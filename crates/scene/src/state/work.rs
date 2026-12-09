@@ -263,9 +263,9 @@ fn solid_work(
     Ok(())
 }
 
-/// Whether a haloed object's path segments are lines, which its halo strokes again. A shape of
-/// width 0 strokes none, and a rect shape's, unless dashed, and a box or ring highlight's are a
-/// border band, whose halo paint work charges.
+/// Whether a haloed object's path segments are lines, which its halo strokes again, as an
+/// underline's and an arrow highlight's are. A shape of width 0 strokes none, and a rect shape's,
+/// unless dashed, and a box or ring highlight's are a border band, whose halo paint work charges.
 fn halo_strokes(op: &Op) -> bool {
     super::object::visual(op).is_some_and(|visual| visual.kind.haloed())
         && match op {
@@ -273,7 +273,10 @@ fn halo_strokes(op: &Op) -> bool {
                 r.width.is_none_or(|width| width.get() > 0.0)
                     && (r.kind != crate::record::ShapeKind::Rect || r.dash)
             }
-            Op::Highlight(r) => r.style == crate::record::HighlightStyle::Underline,
+            Op::Highlight(r) => matches!(
+                r.style,
+                crate::record::HighlightStyle::Underline | crate::record::HighlightStyle::Arrow
+            ),
             _ => true,
         }
 }
@@ -284,6 +287,8 @@ fn fixed_segments(op: &Op) -> usize {
         Op::Highlight(r) => match r.style {
             crate::record::HighlightStyle::Marker => 0,
             crate::record::HighlightStyle::Underline => 1,
+            // A tail and a head in each of the screen's two tones.
+            crate::record::HighlightStyle::Arrow => 8,
             _ => path::ROUND_RECT_SEGMENTS,
         },
         Op::Table(r) => r.cols.len() + 6,

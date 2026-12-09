@@ -7,21 +7,26 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use kumochi_protocol::message::{
-    ConnectionKind, DataToShell, ModelInfo, Phase, RunId, SettingsView, ThreadId,
+    ConnectionKind, DataToShell, DraftId, ModelInfo, Phase, RunId, SettingsView, ThreadId,
 };
 use kumochi_shell_core::link::{LinkEvent, PageSend, Session, policy};
 use kumochi_shell_core::presence::wanted::{Generation, Tab};
 use kumochi_shell_core::runs::{Applied, Runs, Shown, Target};
 use kumochi_shell_core::tasks::{self as task_intent, Open, Sleeping};
 use kumochi_shell_core::threads::chat::{
-    Answer, AnswerHandoff, ChatRows, Day, LiveAnswer, Mapping, MineFacts, Reading, RunPreview,
+    Answer, AnswerHandoff, Card, CardFacts, ChatRows, Connected, Day, LiveAnswer, Mapping,
+    MineFacts, Reading, RunPreview,
 };
 use kumochi_shell_core::threads::{HistoryEdge, MainHistoryInvalidation, Threads};
 
-use super::{Next, Owed, Page, Shell};
+use super::{Next, Owed, Page, Scenes, Shell};
 
 #[path = "chat/compose.rs"]
 pub(crate) mod compose;
+#[path = "chat/edits.rs"]
+mod edits;
+#[path = "chat/issues.rs"]
+pub(crate) mod issues;
 #[path = "chat/pick.rs"]
 pub(crate) mod pick;
 #[path = "chat/tasks.rs"]
@@ -67,11 +72,25 @@ pub(crate) enum Input {
     Scrolled(Mapping, Reading, HistoryEdge),
     Latest,
     Retry,
+    /// The card's Pick another model: open the box's picker.
+    PickModel,
     /// A message's Try again or Ask again, as its row offered it.
     Repeat(
         kumochi_protocol::message::EventId,
         kumochi_protocol::message::RepeatHow,
     ),
+    /// A saved issue's Dismiss.
+    IssueDismiss(DraftId),
+    /// A saved issue's Check again, for an outcome it couldn't confirm.
+    IssueCheckAgain(DraftId),
+    /// A saved issue's Review to file…, which asks the brain for a fresh review.
+    IssueReview(DraftId),
+    /// Cancel while that review is being saved.
+    IssueCancelReview(DraftId),
+    /// The File issue question's File issue.
+    IssueFile(issues::Ticket),
+    /// The File issue question's Cancel or Esc.
+    IssueCancel(issues::Ticket),
 }
 
 /// The Tasks tab's visit: Browse lists tasks only while a tab shows it. Its Debug prints no
@@ -92,6 +111,15 @@ pub(crate) enum TasksInput {
     },
     /// A card, a reply's Open the task, All tasks, Next or New task.
     Open(Open),
+    /// The answer to a task's Delete… question.
+    Delete(ThreadId),
+    /// The open task's new name, as typed.
+    Rename {
+        thread: ThreadId,
+        title: String,
+    },
+    /// The open task's Carry on.
+    CarryOn,
 }
 
 impl fmt::Debug for TasksInput {
@@ -107,6 +135,13 @@ impl fmt::Debug for TasksInput {
                 .field("len", &words.len())
                 .finish(),
             Self::Open(open) => f.debug_tuple("Open").field(open).finish(),
+            Self::Delete(thread) => f.debug_tuple("Delete").field(thread).finish(),
+            Self::Rename { thread, title } => f
+                .debug_struct("Rename")
+                .field("thread", thread)
+                .field("len", &title.len())
+                .finish(),
+            Self::CarryOn => f.write_str("CarryOn"),
         }
     }
 }
@@ -147,6 +182,9 @@ struct Model {
     overview: tasks::Pump,
     /// The models on offer, so a model change's line can name its model.
     models: Vec<(ConnectionKind, ModelInfo)>,
+    /// Nothing connected could answer.
+    connected: Connected,
+    issues: issues::Issues,
 }
 
 impl Model {
@@ -296,6 +334,8 @@ impl Chat {
             compose: compose::Compose::default(),
             overview: tasks::Pump::default(),
             models: Vec::new(),
+            connected: Connected::Something,
+            issues: issues::Issues::default(),
         })))
     }
 
@@ -309,6 +349,29 @@ impl Chat {
             .map(|(connection, model)| (connection, model.clone()))
             .collect();
         m.refresh();
+    }
+
+    /// Whether anything connected could answer, for the card above the box.
+    pub(crate) fn set_connected(&self, connected: Connected) {
+        let mut m = self.0.borrow_mut();
+        if m.connected != connected {
+            m.connected = connected;
+            m.refresh();
+        }
+    }
+
+    /// The card above the box, from the shown conversation's page and whether anything could
+    /// answer.
+    pub(crate) fn card(&self) -> Option<Card> {
+        let m = self.0.borrow();
+        kumochi_shell_core::threads::chat::card(
+            m.member().0,
+            CardFacts {
+                connected: m.connected,
+                live: m.answer().is_some(),
+                picks: !m.on_task(),
+            },
+        )
     }
 
     pub(crate) fn models<T>(&self, f: impl FnOnce(&[(ConnectionKind, ModelInfo)]) -> T) -> T {
@@ -378,6 +441,19 @@ impl Chat {
         Ref::map(self.0.borrow(), |m| &m.runs)
     }
 
+    /// The working task a hold stops once its words are sent, by name; empty when unnamed.
+    pub(super) fn hold_stops(&self) -> Option<String> {
+        let m = self.0.borrow();
+        let working = m
+            .runs
+            .hold_replacement()
+            .filter(|working| m.runs.hold_warning() == Some(*working))?;
+        let row = m.threads.row(working.thread);
+        let title = row
+            .and_then(|row| kumochi_shell_core::presence::kumo::task::working_title(working, row));
+        Some(title.unwrap_or_default().to_owned())
+    }
+
     pub(super) fn runs_mut(&self) -> RefMut<'_, Runs> {
         RefMut::map(self.0.borrow_mut(), |m| &mut m.runs)
     }
@@ -430,7 +506,14 @@ impl Chat {
             }
             Input::Latest => m.conversation().latest_chat(),
             Input::Retry => m.conversation().retry_chat_history(),
-            Input::Repeat(..) => return,
+            Input::Repeat(..)
+            | Input::PickModel
+            | Input::IssueDismiss(_)
+            | Input::IssueCheckAgain(_)
+            | Input::IssueReview(_)
+            | Input::IssueCancelReview(_)
+            | Input::IssueFile(_)
+            | Input::IssueCancel(_) => return,
         }
         m.refresh();
     }
@@ -463,8 +546,13 @@ impl Chat {
                 m.overview.open = open;
                 m.intend(Tab::Tasks);
             }
-            // The Shell answers it, since it sends on the pair.
-            TasksInput::Answer { .. } => return None,
+            // The Shell answers these, since they send on the pair.
+            TasksInput::Answer { .. }
+            | TasksInput::Delete(_)
+            | TasksInput::Rename { .. }
+            | TasksInput::CarryOn => {
+                return None;
+            }
         }
         m.overview.dirty = true;
         due
@@ -566,6 +654,7 @@ pub(super) fn takes(message: &DataToShell) -> bool {
             | DataToShell::PageFailed { .. }
             | DataToShell::IssueCardRead { .. }
             | DataToShell::IssueCardsDone { .. }
+            | DataToShell::IssueReview { .. }
             | DataToShell::EventsChanged { .. }
     )
 }
@@ -595,6 +684,21 @@ impl Shell {
         }
     }
 
+    /// Lets the histories name the stored steps whose drawing is on screen now.
+    fn follow_drawn(&mut self) {
+        let Scenes::Drawn(drawings) = &self.scenes else {
+            return;
+        };
+        let drawn = drawings.presenter().on_screen();
+        let mut m = self.chat.0.borrow_mut();
+        let followed = [m.threads.follow_drawn(drawn), m.browse.follow_drawn(drawn)];
+        if followed.contains(&true) {
+            m.version = m.version.wrapping_add(1);
+            m.project = true;
+            m.changed |= m.visit.is_some();
+        }
+    }
+
     fn admits_chat(&self, host: Host) -> bool {
         !self.quit
             && !self.inert()
@@ -608,8 +712,15 @@ impl Shell {
     }
 
     pub(super) fn chat_input(&mut self, visit: Visit, input: Input) {
+        if self.issue_input(&visit, input) {
+            return;
+        }
         if let Input::Repeat(event, how) = input {
             self.repeat(visit, event, how);
+        } else if let Input::PickModel = input {
+            if self.chat.card() == Some(Card::PlanUsedUp { pick: true }) {
+                self.compose(visit, compose::Input::Pick(pick::PickInput::Open));
+            }
         } else if matches!(input, Input::Leave) || self.admits_chat(visit.host()) {
             self.chat.input(visit, input);
         }
@@ -619,17 +730,29 @@ impl Shell {
         if input != TasksInput::Leave && !self.admits_chat(visit.host()) {
             return;
         }
-        if let TasksInput::Answer { thread, words } = input {
-            self.answer_in_place(&visit, thread, words);
-        } else if let Some(at) = self.chat.tasks_input(visit, input, now) {
-            self.owed.push(Owed::Next(Next::Wake(at)));
+        match input {
+            TasksInput::Answer { thread, words } => self.answer_in_place(&visit, thread, words),
+            TasksInput::Delete(thread) => self.task_delete(&visit, thread, now),
+            TasksInput::Rename { thread, title } => self.task_rename(&visit, thread, &title),
+            TasksInput::CarryOn => {
+                if self.chat.0.borrow().tasks.as_ref() == Some(&visit) {
+                    self.carry_on();
+                }
+            }
+            input => {
+                if let Some(at) = self.chat.tasks_input(visit, input, now) {
+                    self.owed.push(Owed::Next(Next::Wake(at)));
+                }
+            }
         }
     }
 
     pub(super) fn chat_settle(&mut self, now: Instant) {
+        self.follow_drawn();
         self.pace(now);
         self.compose_settle(now);
         self.tasks_settle(now);
+        self.issues_settle();
         let hosts = {
             let m = self.chat.0.borrow();
             [&m.visit, &m.tasks].map(|visit| visit.as_ref().map(Visit::host))
@@ -677,6 +800,9 @@ impl Shell {
 
     /// Follows `event` into the chat; a run state returns what the runs applied.
     pub(super) fn chat_heard(&self, event: &LinkEvent) -> Option<Applied> {
+        if matches!(event, LinkEvent::Connected(_) | LinkEvent::State(_)) {
+            self.issue_heard(event);
+        }
         let mut m = self.chat.0.borrow_mut();
         let mut ran = None;
         match event {
@@ -703,6 +829,13 @@ impl Shell {
             }
             _ if m.runs.maintenance_connection() => return None,
             _ if self.session.as_ref().is_none_or(|s| !s.open()) => return None,
+            LinkEvent::ActionState { .. }
+            | LinkEvent::IssueRefused { .. }
+            | LinkEvent::IssueUnavailable { .. } => {
+                drop(m);
+                self.issue_heard(event);
+                return None;
+            }
             LinkEvent::ThreadsChanged => {
                 m.threads.changed();
                 m.browse.changed();
@@ -820,6 +953,8 @@ impl Shell {
             DataToShell::Page { request, .. }
             | DataToShell::ThreadList { request, .. }
             | DataToShell::PageFailed { request }
+            | DataToShell::IssueCardRead { request, .. }
+            | DataToShell::IssueCardsDone { request, .. }
                 if m.browse.owns_request(request) =>
             {
                 m.requests = true;
@@ -829,6 +964,11 @@ impl Shell {
                     m.refresh();
                 }
                 credit
+            }
+            DataToShell::IssueReview { request, card } => {
+                drop(m);
+                self.issue_review_data(request, card);
+                bytes
             }
             _ => bytes,
         };

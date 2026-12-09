@@ -23,7 +23,7 @@ use crate::drawing::{Sink, route};
 
 const A: SceneId = SceneId(1);
 const PANEL: SpeechEscapeOwner = SpeechEscapeOwner::Panel;
-const OUTSIDE: SpeechEscapeOwner = SpeechEscapeOwner::Outside;
+pub(super) const OUTSIDE: SpeechEscapeOwner = SpeechEscapeOwner::Outside;
 
 /// Counts its wakes.
 #[derive(Default)]
@@ -712,6 +712,69 @@ fn a_typed_esc_drops_its_run_s_late_commit_on_a_drawing_shell() {
     assert_eq!(opens(&stage), [], "nothing of the late commit opens a host");
 }
 
+/// Plain Esc while Kumo speaks a drawing run whose scene credit the shell still holds: the brain's
+/// stop goes out on the control pipe at once, then the speaker's, and the held credit is released
+/// to the brain. Mutations: leave the speaker's stop unqueued once the brain took the stop; hold
+/// the dropped scene's credit.
+///
+/// Not a twin of the GPUI test: the real-brain fixture is Windows- and debug-only, so this models
+/// credit exhaustion as held commit bytes against a scripted speaker. An exhausted data pipe is
+/// not exercised.
+#[test]
+fn plain_escape_stops_a_speaking_drawing_run_while_its_data_credit_is_held() {
+    use kumochi_shell_core::speaker::Command;
+
+    let jobs = Jobs::default();
+    let (link, heard) = recording();
+    let (painter, stage) = fixture::painter();
+    let drawings = Drawings::new(staged(), painter, queued(&jobs), system_dark);
+    let (mut shell, _) = place_with(
+        Shell::drawing(link.clone(), drawings),
+        WIRED,
+        Instant::now(),
+    );
+    let (session, open) = connected(1);
+    for event in open {
+        let _ = shell.apply(event);
+    }
+    let (speaker, _tail) = link.output().scripted(1);
+    let _ = shell.apply(answering());
+    let _ = shell.apply(scene(1, begin(A), 10));
+    let _ = shell.apply(scene(1, commit_frame(A, 0, rect("a")), 20));
+    link.output().speech_for_tests(|speech| {
+        speech.lease = Some((1, RUN, Instant::now() + Duration::from_secs(5)));
+    });
+    assert!(shell.native(NativeEvent::Tick, Instant::now()).is_none());
+    drop(controls(&heard));
+    assert_eq!(
+        session.granted(),
+        10,
+        "the begin's 10 bytes went back; the commit's 20 are held until its step is shown"
+    );
+    assert!(speaker.try_recv().is_err(), "nothing stops before the Esc");
+    assert_eq!(
+        key_escape(&mut shell, OUTSIDE),
+        ["wake"],
+        "the speaker's stop is owed a pump turn"
+    );
+    assert_eq!(controls(&heard), [stopped(A, 0)]);
+    assert_eq!(speaker.try_recv(), Ok(Command::Stop(RUN)));
+    assert!(speaker.try_recv().is_err(), "the speaker is stopped once");
+    assert_eq!(shell.chat.runs().stoppable(), None, "the run is fenced");
+    assert_eq!(
+        prepare(&mut shell, &jobs),
+        1,
+        "the held commit's preparation still runs"
+    );
+    shell.drawn();
+    assert_eq!(opens(&stage), [], "and shows nothing of the stopped run");
+    assert_eq!(
+        session.granted(),
+        30,
+        "the held credit goes back to the brain"
+    );
+}
+
 #[test]
 fn with_the_panel_open_esc_stops_then_clears_a_drawing_before_it_dismisses() {
     let jobs = Jobs::default();
@@ -864,7 +927,7 @@ fn from_welcome_esc_stops_then_clears_a_drawing_before_it_closes_welcome() {
 }
 
 /// A drawing shell whose scene A is prepared, opened and presented.
-fn presented(jobs: &Jobs) -> (Shell, Receiver<ControlToBrain>, fixture::Stage) {
+pub(super) fn presented(jobs: &Jobs) -> (Shell, Receiver<ControlToBrain>, fixture::Stage) {
     presented_with(jobs, WIRED)
 }
 
@@ -904,7 +967,7 @@ fn escape_asks(shell: &mut Shell) -> Vec<EscapeAsk> {
         .collect()
 }
 
-fn key_escape(shell: &mut Shell, owner: SpeechEscapeOwner) -> Vec<String> {
+pub(super) fn key_escape(shell: &mut Shell, owner: SpeechEscapeOwner) -> Vec<String> {
     let effect = KeyEffect::Escape(owner);
     let next = shell.native(NativeEvent::Keys { stamp: 1, effect }, Instant::now());
     assert!(next.is_none(), "a key asks no request of the binding");
@@ -1081,6 +1144,50 @@ fn failed_keys_and_a_refused_plain_escape_put_the_shortcut_first_and_stop_below(
             Some(Action::Escape(Escape::Stop)),
             true
         )
+    );
+}
+
+/// Where plain Esc is a lease of its own (the Mac's pointer), neither newer keys nor lost keys
+/// touch it: the refusal stays on the peek and the lease's presses still stop and clear the
+/// drawing. Mutations: let newer keys clear the refusal; let lost keys fail plain Esc.
+#[test]
+fn a_lost_chord_and_newer_keys_leave_the_own_plain_escape_lease_working() {
+    let jobs = Jobs::default();
+    let report = Report::wired(&[Role::Surfaces, Role::Escape, Role::Drawing, Role::Keys]);
+    let (mut shell, heard, _stage) = presented_with(&jobs, report);
+    shell.plain_escape.source = EscapeSource::Own;
+    assert_eq!(escape_asks(&mut shell), [EscapeAsk::Hold]);
+    shell.native(
+        NativeEvent::PlainEscape(KeyEffect::EscapeRefused(true)),
+        Instant::now(),
+    );
+    assert_eq!(
+        peek_button(&mut shell),
+        Some(("Stop".into(), Some(Action::Escape(Escape::Stop)))),
+        "the refusal puts Esc's Stop on the peek"
+    );
+    let newer = KeyEffect::Ended(kumochi_protocol::message::GestureId(9));
+    shell.native(
+        NativeEvent::Keys {
+            stamp: 2,
+            effect: newer,
+        },
+        Instant::now(),
+    );
+    shell.native(NativeEvent::KeysLost, Instant::now());
+    assert_eq!(
+        shell.escape_control(Instant::now()),
+        Some(Escape::Stop),
+        "the lease's refusal stays shown"
+    );
+    assert_eq!(escape_asks(&mut shell), [], "the hold stays asked");
+    leased(&mut shell, KeyEffect::Escape(OUTSIDE));
+    assert_eq!(controls(&heard), [stopped(A, 1)], "the press stops it");
+    leased(&mut shell, KeyEffect::Escape(OUTSIDE));
+    assert_eq!(
+        controls(&heard),
+        [ControlToBrain::ClearDrawing { scene_ids: vec![A] }],
+        "the second clears it"
     );
 }
 

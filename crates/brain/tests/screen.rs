@@ -10,6 +10,16 @@ use kumochi_brain::screen::{Generation, HoldClient, WorkerFault, WorkerLost};
 use tokio::time::Instant;
 
 const WORKER: &str = env!("CARGO_BIN_EXE_kumochid");
+
+/// Prints the supervisor's warnings, a failed start or a loss with its reason, when a test fails.
+fn trace() {
+    drop(
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_test_writer()
+            .try_init(),
+    );
+}
 const PATIENCE: Duration = Duration::from_secs(10);
 /// The screen budget, which the hold client caps every capture at.
 const BUDGET: Duration = Duration::from_millis(1500);
@@ -34,6 +44,7 @@ async fn within_patience<T>(next: impl std::future::Future<Output = T>) -> T {
 
 #[tokio::test]
 async fn ping_loss_respawn_and_fourth_loss_backoff() {
+    trace();
     let job = Arc::new(Job::new().expect("job"));
     let screen = HoldClient::start(PathBuf::from(WORKER), Arc::clone(&job)).expect("worker");
     let mut losses = screen.lost();
@@ -91,6 +102,7 @@ async fn ping_loss_respawn_and_fourth_loss_backoff() {
 #[tokio::test]
 #[ignore = "quiet-machine timing: 1,500–1,600 ms kill window"]
 async fn hang_uses_one_absolute_deadline_and_kills_all_pending_work() {
+    trace();
     let job = Arc::new(Job::new().expect("job"));
     let screen = HoldClient::start(PathBuf::from(WORKER), Arc::clone(&job)).expect("worker");
     assert_eq!(screen.ping(until()).await, Ok(()));
@@ -120,6 +132,7 @@ async fn hang_uses_one_absolute_deadline_and_kills_all_pending_work() {
 async fn injected_deadline_does_not_restart_for_queued_work() {
     use std::future::Future as _;
     use std::task::{Context, Poll, Waker};
+    trace();
     let job = Arc::new(Job::new().expect("job"));
     let screen = HoldClient::start(PathBuf::from(WORKER), Arc::clone(&job)).expect("worker");
     let mut losses = screen.lost();
@@ -180,6 +193,7 @@ fn closing_the_job_ends_a_piped_worker() {
 
 #[tokio::test]
 async fn an_idle_worker_killed_from_outside_is_reported_and_replaced() {
+    trace();
     let job = Arc::new(Job::new().expect("job"));
     let screen = HoldClient::start(PathBuf::from(WORKER), Arc::clone(&job)).expect("worker");
     let mut losses = screen.lost();

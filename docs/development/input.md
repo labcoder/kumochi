@@ -221,6 +221,72 @@ sequenceDiagram
   an out-of-context WinEvent, not a keyboard hook. If the session or desktop watcher can't
   be registered, arming fails and undoes what it registered.
 
+### The Mac's key events
+
+The Mac hears the chord through an event tap (below; nothing arms it yet). Its events reach the same
+`Gesture` through shell-core's `platform::mac_keys::decode`, a pure function that every system's
+tests run. It takes the flags last seen, the raw event (`Raw`: a modifier change, a key down or
+up, the tap disabled, sleep or the session resigning, or the deadline) and whether secure input
+is on, and returns up to four gesture events and the flags to keep.
+
+- **The chord's edges are flag changes.** Left Control (`0x1`) and left Option (`0x20`) go down
+  or up when their device-dependent bit changes, so any keyboard event that carries flags, a
+  key's included, repairs a missed modifier change. Their keycodes alone mean nothing.
+- **Only the keyboard's events repair.** An event another process posted (a clipboard manager's
+  Cmd+V, dictation) is reported by other apps to carry no side bits; unverified here. Its flags
+  would fake a release of a held chord, so it keeps the flags last seen and gives only its own
+  key's edges: a posted key still cancels, as Windows' injected keys do, a posted modifier goes
+  down and up, and a posted left Control or left Option gives nothing, since the chord's edges
+  come only from the keyboard's flags. The tap marks one posted when its
+  `kCGEventSourceStateID` isn't the HID system state's; what posted events carry there is unknown.
+  A posted key's slot is its keycode plus 512, a bank of its own, as Windows banks each keyboard
+  with `identity(bank, slot)`, so a posted release never ends the keyboard's press of the same
+  key. A posted Esc is still `Escape`, in that bank.
+- **Every other modifier is another key.** Right Control, right Option, Shift, Command and fn go
+  down or up with their own bit and cancel like Windows' right Alt. Caps Lock reports only a
+  toggle, so it goes down and up at once and can't stay stuck. Esc keeps its keycode, 53, as its
+  slot; other keys are `Other` by keycode. An autorepeat is no edge.
+- **A disabled tap, sleep and the session resigning reset.**
+- **Secure input refuses the chord.** Under secure input a tap still sees modifier changes but
+  not the keys typed (reported by other apps; unverified here), so they can't cancel a chord held
+  into a password field. While it's on, the chord's edges and the deadline become `Reset`, so
+  neither a hold nor a double tap can start; other keys still pass.
+- **`exact_chord`** answers the re-arm read: left Control and left Option set, no other modifier
+  bit, and no other keycode reading down. Caps Lock's light isn't a key down.
+
+### The Mac's event tap
+
+`platform::macos::keys::MacKeys` hears the keyboard through a listen-only session event tap on
+the main run loop, and hands each decoded event to the same `Deliver` Windows' dispatcher feeds.
+Nothing arms it yet: the shell wires it with the shared hold, after `HOSTING` is on.
+
+- **No prompt.** `arm` reads Input Monitoring with `CGPreflightListenEventAccess` and, without
+  the grant, returns `NotGranted` before anything is made. It never asks for the grant.
+- **Common modes.** The tap's source and its one timer run in `kCFRunLoopCommonModes`, so a menu
+  being tracked doesn't stall a chord edge or a deadline.
+- **The flags start as the keyboard's.** `prev` is seeded from `CGEventSourceFlagsState` at arm,
+  so a chord already down when the tap starts makes no press, as Windows refuses a stale make.
+- **Each event's timing.** A chord key's press carries its event's mach timestamp scaled to
+  nanoseconds with `mach_timebase_info`. That is the Mac's keyboard clock, `CLOCK_UPTIME_RAW`
+  nanoseconds, which also stamps the voice's readiness; ticks are only ordered, never added to. A
+  keyboard event carries the exact re-arm read: `CGEventSourceKeyState` for each keycode and
+  `CGEventSourceFlagsState`, through `exact_chord`, refusing with `Refusal::Chord`. The Mac's
+  layout is always current, since a keycode is a physical position.
+- **One timer.** It fires at the deadline `Deliver` returns, and, while a chord key is down, every
+  250 ms to check the grant, since a revoke may come with no event. At rest it never fires.
+- **Resets and loss.** A disabled tap, sleep and the session resigning deliver `Reset`. A disabled
+  tap is enabled again while the grant holds. A revoked grant, seen at a tick, at a disabled tap or
+  as the app becomes active, delivers `Reset` and tells `lost` once; nothing is delivered after.
+- **Teardown.** Dropping the keys delivers `Reset` unless they're already lost, then disables and
+  invalidates the tap, takes its source off the run loop, invalidates the timer and removes the
+  observers.
+- **The talk Esc's retirement.** Windows' dispatcher retires the talk Esc before it delivers an
+  edge that ends the hold and unregisters it right after (`defer_terminal`, which only the GPUI
+  shell reads). On the Mac the hold's end drops its `MacEscape`, which clears its live serial and
+  unregisters it inside that delivery, so a press queued before then is stale by its serial. A
+  give-back Carbon refuses marks the talk Esc untrusted for the process, and an untrusted
+  give-back makes no later end continuous.
+
 ## What each effect does
 
 | Effect | Current shell action |

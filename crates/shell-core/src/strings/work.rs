@@ -13,10 +13,18 @@ impl Strings {
         self.format(text.id(), Some(&args))
     }
 
-    /// The activity row's counted facts, joined: "2 tool calls · 1 ended in an error".
+    /// The activity row's counted facts, joined: "2 tool calls · 1 ended in an error". A drawing
+    /// still on screen ends the line: "3 drawing steps · Drawing shown on screen".
     pub fn work_summary(&self, tally: Tally) -> String {
-        [
-            (Text::WorkSteps, tally.steps),
+        let mut facts: Vec<String> = [
+            (
+                if tally.drawing_unfinished {
+                    Text::WorkStepsUnfinished
+                } else {
+                    Text::WorkSteps
+                },
+                tally.steps,
+            ),
             (Text::WorkCalls, tally.calls),
             (Text::WorkErrors, tally.errors),
             (Text::WorkStopped, tally.stopped),
@@ -25,8 +33,11 @@ impl Strings {
         .into_iter()
         .filter(|(_, count)| *count > 0)
         .map(|(text, count)| self.counted(text, count))
-        .collect::<Vec<_>>()
-        .join(&self.get(Text::WorkSeparator))
+        .collect();
+        if tally.on_screen {
+            facts.push(self.get(Text::ThreadDrawingShown));
+        }
+        facts.join(&self.get(Text::WorkSeparator))
     }
 
     /// What a running call of `tool` is doing: "Drawing".
@@ -71,11 +82,35 @@ mod tests {
             errors,
             stopped: 0,
             notes,
+            drawing_unfinished: false,
+            on_screen: false,
         };
         assert_eq!(
             strings.work_summary(tally(3, 2, 1, 1)),
             "3 drawing steps · 2 tool calls · 1 ended in an error · 1 note"
         );
         assert_eq!(strings.work_summary(tally(0, 1, 0, 0)), "1 tool call");
+        assert_eq!(
+            strings.work_summary(Tally {
+                on_screen: true,
+                ..tally(3, 1, 0, 0)
+            }),
+            "3 drawing steps · 1 tool call · Drawing shown on screen"
+        );
+        let unfinished = Tally {
+            drawing_unfinished: true,
+            ..tally(3, 1, 0, 0)
+        };
+        assert_eq!(
+            strings.work_summary(unfinished),
+            "3 drawing steps, unfinished · 1 tool call"
+        );
+        assert_eq!(
+            strings.work_summary(Tally {
+                steps: 1,
+                ..unfinished
+            }),
+            "1 drawing step, unfinished · 1 tool call"
+        );
     }
 }

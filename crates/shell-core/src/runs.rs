@@ -305,6 +305,8 @@ pub struct Runs {
     /// The typed run a newer run replaced as the live one. Its end isn't told, but a view it
     /// starts late must still know whether its state ended.
     superseded: Option<Live>,
+    /// The run the newest replacement whose run was named stopped, and where its words went.
+    stopped_by: Option<(RunId, Target)>,
     /// The highest run Esc stopped; anything of it or older is dropped when applied.
     fence: RunId,
     clear: clear::Clear,
@@ -357,6 +359,7 @@ impl fmt::Debug for Runs {
             .field("live", &self.live)
             .field("replaced", &self.replaced)
             .field("superseded", &self.superseded)
+            .field("stopped_by", &self.stopped_by)
             .field("fence", &self.fence)
             .field("answered", &self.answered)
             .field("submitted", &self.submitted)
@@ -749,10 +752,32 @@ impl Runs {
         {
             return Err(Refused::Busy);
         }
-        match consent {
+        let result = match consent {
             Some(offer) => self.confirm_task_replacement(offer, text, audio, send),
             None => self.submit_with_audio(text, audio, send),
+        };
+        // Carry on's words aren't a draft: a refusal gives nothing back to the box.
+        if result.is_ok() {
+            self.forget_confirmed_draft(|_| true);
         }
+        result
+    }
+
+    /// The target that addresses `thread`.
+    fn addressed(&self, thread: ThreadId) -> Target {
+        if Some(thread) == self.main {
+            Target::Kumo
+        } else {
+            Target::Task(thread)
+        }
+    }
+
+    /// Where the send that stopped `run` went, once its replacing run was named on this
+    /// connection.
+    pub fn stopped_by(&self, run: RunId) -> Option<Target> {
+        self.stopped_by
+            .filter(|(stopped, _)| *stopped == run)
+            .map(|(_, to)| to)
     }
 
     /// The highest run any `RunState` has named so far on this brain.
@@ -1320,6 +1345,7 @@ impl Runs {
         self.live = None;
         self.replaced = None;
         self.superseded = None;
+        self.stopped_by = None;
         self.selected_admission = None;
         self.pending_stops.clear();
         self.ended = None;
@@ -1429,6 +1455,9 @@ impl Runs {
                     });
                 }
                 submitted.thread = Some(thread);
+                if let Some(stopped) = submitted.replaces {
+                    self.stopped_by = Some((stopped, self.addressed(thread)));
+                }
                 self.named = (run > self.fence).then_some((run, submitted));
             }
             if self.target == Target::Task(thread) && !deleted {

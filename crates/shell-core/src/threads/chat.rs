@@ -4,13 +4,18 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use kumochi_protocol::message::{
-    DeliveryProof, EventId, HeldScreen, HistoryFailure, HistoryFailureCause, PageEvent,
+    DeliveryProof, DraftId, EventId, HeldScreen, HistoryFailure, HistoryFailureCause, PageEvent,
     PageEventKind, RepeatHow, RunId, ThreadId, Tool,
 };
 
 use super::{HistoryAnchor, HistoryEdge, Read, Threads, WindowReading};
 use crate::runs::turn::{Tally, WorkGroup, is_work};
 use crate::runs::{Asking, Shown};
+use crate::strings::Text;
+
+mod card;
+
+pub use card::{Card, CardFacts, Connected, card};
 
 /// A local calendar day, counted from the Unix epoch in the reader's time zone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -47,6 +52,8 @@ pub enum Row {
     Work(WorkRow),
     Day,
     Notice,
+    /// A saved issue's card, read from the history's issue cache.
+    Issue(DraftId),
     Greeting,
     Loading,
 }
@@ -526,7 +533,7 @@ fn project(
         if preview.is_some_and(|answer| previewed(event, answer.run)) {
             // The live preview stands for it until it hands over.
         } else if is_work(&event.kind) {
-            if !fold_work(&mut rows, group) {
+            if !fold_work(&mut rows, group, threads) {
                 let day = day_at(event.created_ms);
                 if days.insert(day) {
                     rows.push((RowKey::Day(day), Row::Day));
@@ -539,7 +546,7 @@ fn project(
                     events: Some((event.id, event.id)),
                 };
                 rows.push((RowKey::Event(event.id), Row::Work(work)));
-                fold_work(&mut rows, group);
+                fold_work(&mut rows, group, threads);
             }
         } else if let Some(row) = project_event(event, newest, &facts) {
             let day = day_at(event.created_ms);
@@ -583,7 +590,7 @@ fn project(
 
 /// Counts a stored work group into the last row, when that is its run's stored work row. The
 /// row is keyed by its newest event, which an older page never changes.
-fn fold_work(rows: &mut [(RowKey, Row)], group: &[PageEvent]) -> bool {
+fn fold_work(rows: &mut [(RowKey, Row)], group: &[PageEvent], threads: &Threads) -> bool {
     let Some((key, Row::Work(work))) = rows.last_mut() else {
         return false;
     };
@@ -595,6 +602,9 @@ fn fold_work(rows: &mut [(RowKey, Row)], group: &[PageEvent]) -> bool {
     }
     for event in group {
         work.tally.count(&event.kind);
+        if let PageEventKind::NoVisual { scene } = event.kind {
+            work.tally.on_screen |= threads.drawing_label(scene) == Text::ThreadDrawingShown;
+        }
         *first = (*first).min(event.id);
         *last = (*last).max(event.id);
     }
@@ -699,8 +709,11 @@ fn project_event(
         PageEventKind::AssistantText => {
             return Some((RowKey::Event(event.id), Row::Kumo(Answer::Stored)));
         }
-        PageEventKind::Issue { .. } => {
-            return Some((RowKey::Notice(Notice::Issue, Some(event.id)), Row::Notice));
+        PageEventKind::Issue { draft } => {
+            return Some((
+                RowKey::Notice(Notice::Issue, Some(event.id)),
+                Row::Issue(draft),
+            ));
         }
         PageEventKind::TaskDeleted => {
             return Some((

@@ -53,13 +53,16 @@ pub(super) fn without_desktop(cx: &mut TestAppContext) {
 #[cfg(not(windows))]
 #[test]
 fn detached_defaults_do_not_replace_or_restore_expired_overrides() {
+    // The Mac's layout is always current, with or without a keyboard fixture.
+    const MAC: bool = cfg!(target_os = "macos");
     let mut app = TestAppContext::single();
     let event = platform::EventTime::new(std::time::Instant::now());
     {
         let _area = platform::work_area_fixture::set([20, 30, 600, 400]);
         let _cursor = platform::cursor_fixture::scoped([100, 100]);
-        assert!(
-            !event.layout_current(),
+        assert_eq!(
+            event.layout_current(),
+            MAC,
             "an area alone is not a keyboard fixture"
         );
         without_desktop(&mut app);
@@ -76,7 +79,7 @@ fn detached_defaults_do_not_replace_or_restore_expired_overrides() {
     ));
     app.quit();
     drop(app);
-    assert!(!event.layout_current());
+    assert_eq!(event.layout_current(), MAC);
     assert!(matches!(
         platform::work_area(),
         Err(platform::PresenceError::GeometryUnavailable)

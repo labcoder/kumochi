@@ -242,6 +242,13 @@ from the root's mount, while the link is still starting.
 - **Shared model.** The labels and the pick mapping live in the shared `tray_menu.rs`. The menu
   model (`TrayMenu`, `TrayPick`) lives in shell-core's shared `presence/tray.rs`, and Windows
   re-exports it.
+- **The dock's keys** are built but unarmed: `REPORT` lacks `Keys`, so `macos/keys.rs` arms no
+  event tap and the pump fails the keys. Once wired, shell-core's `MacKeys` feeds the shared
+  `Hold` (see [the dock's keys](#the-docks-keys)), whose talk Esc is a Carbon hot key on
+  Control+Option+Esc (`MacEscape::register_talk`); its press ends the gesture with a `Reset`. A
+  refused or lost tap tells the pump `KeysLost` and loses the hold, and a lost hold drops the tap.
+  Plain Esc stays the pointer's own lease (`EscapeSource::Own`). There's no shortcut listener, so
+  the talk shortcut reads `Legacy::Unwired`.
 - **Every other role** answers dormant (below).
 
 **One lock and one log.** It uses the GPUI shell's `SHELL_LOCK` and `SHELL_LOG` on purpose: the
@@ -361,8 +368,8 @@ appearance leaves alone, and `Unsupported` says dark, the palette's default.
 Mac, until each of its roles lands, and `Unsupported`, though its `start` refuses before the root
 runs. `Surfaces`, `Dock` and `Panels` have their own markers, `DormantSurfaces`, `DormantDock` and
 `DormantPanels`, which only `Unsupported` carries, since the Mac binds the dock's window, shows the
-menu bar item and serves the typing panel. `Keys` answers for a backend marked `DormantKeys`, both
-of them, whose `escape` is the backend's own plain Esc lease if it has one: the Mac's pointer. A dormant `REPORT` wires none of those roles, so the pump fails the
+menu bar item and serves the typing panel. `Keys` answers for a backend marked `DormantKeys`:
+`Unsupported`, whose `escape` would be its own plain Esc lease if it had one. A dormant `REPORT` wires none of those roles, so the pump fails the
 keys, plain Esc and the screen watch, and `Unsupported` asks no bind. Every other
 answer refuses: a bind is `Refused`, an exclusion `Failed` (never `Read(None)`, which would let a
 lease go on with nothing excluded), the tray's Retry isn't shown and its menu closes unpicked, the
@@ -1079,7 +1086,10 @@ Kumo's facts as `Next::Kumo`, once per change: the link's state, a task at work,
 hop with what follows it, the standing notice, and the main chat reply's
 [expression](reply-mood.md) from `Runs`, with its Done window's end as what follows it. A
 completion's hop hides the expression, so at most one of those ends is ahead; the presenter wakes
-at it ([kumo.md](kumo.md#expressions)). Kumo is Speaking while the output presents a reply on the
+at it ([kumo.md](kumo.md#expressions)). Beside them, `Next::Heard` hands the root the pending
+hold's `VoiceLevel` once as the hold begins, and a fresh silent one once no hold is pending, so an
+ended hold leaves Listening's light at 0 even before its forwarder clears the hold's own level.
+Kumo is Speaking while the output presents a reply on the
 open pair: each turn reads the output's speech lease (`Shell::read_speech`) by the GPUI shell's
 rule. A busy output keeps only a lease still live for this pair, and the pump's own wake tries
 again after 10 ms, doubling to 80 ms; it never sleeps. The playing run's
@@ -1354,8 +1364,7 @@ copies ("Copy your message", "Copy Kumo’s message"), so Tab doesn't read a lon
 recorded `HistoryFailureCause` adds Kumo's sentence under the delivery line, with one move where
 one mends it here: Sign in again (ChatGPT, Claude Code) or Open Connections (an Anthropic key
 refused or out of credit). Both open Settings › Connections through the header's navigation.
-A plan used up says so with no move until Manage usage and Pick another model have pages, and
-no recorded cause adds nothing. The cause never offers a resend. A message whose screenshot left
+A plan used up says so, and its moves are on the card below; no recorded cause adds nothing. The cause never offers a resend. A message whose screenshot left
 the machine (`Mine::screenshot_left`) has a small monitor mark after its Copy, in a 24-point
 square that always shows and takes the pointer. Its note, "A screenshot of your screen was sent in
 this message. Kumochi keeps no copy.", is its accessible name and its tooltip, which shows while the
@@ -1379,6 +1388,34 @@ repeat shows its reason alone. The store's refusal fails the run, shown as any f
 message itself changes only with its page: once a later turn repeats it, it keeps its stored delivery line, adds "Asked again below"
 and offers nothing. The list's row estimate, 82
 points, is a one-line message with its Copy row.
+
+Under the list, right above the box, a card says why Kumo can't answer now
+(`chat_view/card.rs`). shell-core's `threads::chat::card` decides it once per projection:
+- **No model yet** ("I need a model to think with", Open Connections) while nothing connected
+  could answer: `Connections::no_engine` (ChatGPT's, Claude Code's and the key's states have all
+  arrived and each reads not set up) and no catalog lists a model, which covers a local model.
+  An unknown, checking, failed or connected engine never shows it, so a signed-in user sees no
+  flash while catalogs load. It wins over the other card.
+- **Plan used up** ("Your ChatGPT plan is used up for now", Manage usage · Pick another model)
+  while the page, read at its newest end with no live answer, ends on a turn stored with
+  `ChatGptUsageLimit`: a later turn or a model change takes it away, and a reload shows it again.
+  It reads only the stored cause: a usage-limit 429 that arrives before the turn's upload
+  finishes is stored with no cause, so that turn reads "Something went wrong" and shows no card,
+  after a reload too.
+
+Open Connections opens Settings › Connections through the same callback as a cause's move. Pick
+another model sends `chat::Input::PickModel`, which opens the box's own picker as its chip does,
+only while the card still offers it. The press hands the focus
+to the message box, as a repeat does, so it never stays on a card that's going; the picker's
+search field takes it as the picker opens. The picker writes the default, whose model
+change the brain notes only in Kumo's conversation, so only Kumo's card offers it
+(`CardFacts::picks`) and a task's card has Manage usage alone. Manage usage opens ChatGPT's usage
+page in the browser, once until that open answers, and says "Couldn't open the link." if it
+couldn't. Each move is admitted on the list's visit and spends nothing. The card is a polite live
+region. The box stays, so you can write ahead.
+
+shortcut: a local-only setup can show No model yet for a moment at start, until the local
+catalog arrives, since local chat has no Connections state; add one if it's seen.
 
 A spoken reply's text shows as its speech reaches it (`runs::pacing`). The
 live run's `Pacing` starts unpaced; `ReplySpeech { spoken: true }` before its first text makes
@@ -1471,6 +1508,80 @@ the focus back to the link it took it from. A batch that removes the focused lin
 a focused view no stop, clears that focus and reports its `Blur` in the same batch, before
 anything reads the focus.
 
+#### Issue cards
+
+A saved issue's event is a `Row::Issue(draft)`. Each history member's `pump_requests` reads the
+cards its page displays after its list and page reads, and the pump routes `IssueCardRead` and
+`IssueCardsDone` to whichever member owns the request, so a task's card reply frees its read slot
+too. A card conflict ends the pair. `ActionState`, `IssueRefused` and `IssueUnavailable` from the
+current pair update the cache both members share (`shell/chat/issues.rs`); their requests and the
+app's one review route live in the chat model's `Issues`.
+
+`Chat::issue_row` projects a row from the conversation's member: `Strings::issue_row`'s status,
+title, details with the literal body (no Markdown) and read-only line, the duplicate warning and
+feedback; Check again and Dismiss as `action_allowed` offers them; and the guidance
+`review_control` gives, with Open Connections when Connections can mend it (connect GitHub, or
+refresh its repository list), and a note while the event's title was cut and no card replaces
+it. The guidance reads the pair and GitHub as Connections last projected them: each Connections
+projection hands the chat a snapshot and moves its version. That snapshot only guides the row; a
+filing decision must read Connections' `github()` at press time. A row is computed again only
+when the chat's version moves, not on every live-text publish. A press is checked again
+against the admitted host, the current visit and `action_allowed` before `Reviews::send` sends
+`Discard` or `CheckAgain`.
+
+**Review to file and File issue.** The chat model's `Issues` holds the app's one review route
+and at most one confirmation, `Pending<Ticket>`, bound to the visit and the surface (Kumo's chat
+or a task) that showed the card as well as everything `Opening` records. A `Ticket` is the File
+issue question's identity and is never reused. Every filing decision builds its `Facts` from the
+open pair, Connections' own `github()` and the history of the confirmation's surface, never
+from the row's snapshot.
+
+- *Review to file…* (`IssueReview`) settles first, then `Opening::new` checks the card again and
+  `Reviews::begin` sends `Rearm{draft, version, hash}`; the row shows "Saving a fresh review…" and
+  Cancel (`IssueCancelReview`).
+- The brain's `IssueReview{request, card}` reaches `issue_review_data`: `deliver`,
+  `review_reply`, `accepts` and `Threads::issue_review`, then `offer(Ticket)`. Anything else
+  retires the confirmation and cancels the review.
+- The conversation shows `question()` while `Chat::issue_question` finds an offer that still
+  stands for that visit and surface: the literal title, details with the body, and the
+  consequence line, Cancel focused first and File issue styled Destructive.
+- *File issue* (`IssueFile(t)`) takes the confirmation only if its dialog is `t` and the visit is
+  its own, checks the binding, and calls `consent(true, ..)` then `Reviews::confirm`, which sends
+  the one `Consent{draft, hash, approval, File}`. A second press, a press before the offer or one
+  from a closed question finds nothing; a failed check cancels the review instead.
+- Esc goes to `EscapeTaker::Consent`, right after a pending hold, whenever a question is offered
+  (`issue_consent_open`), which can be just before the view has drawn it; it and the question's
+  own Esc and Cancel (`IssueCancel(t)`) call `issue_cancel`, which sends
+  `CancelReview{draft, review}` by the original rearm id. Esc never reaches the panel's dismissal
+  while a question is offered.
+- `issues_settle` runs at the start of each chat settle, before a hidden host drops the chat's
+  visit, and cancels the confirmation when its host stops admitting chat, its visit or surface
+  changes, or `stale` finds its card, scope, pair or GitHub origin moved on.
+- A pair change (`Connected` or `State`) retires the route with no pair to send on, which retires
+  the confirmation; the history caches, GitHub's new origin and `matches`' generation and issue
+  session are each a further guard, and the brain's offers die with the old pair.
+- Row guidance waits until GitHub's view for the pair has arrived, then says to connect, sign in
+  again or refresh, with Open Connections.
+
+```mermaid
+sequenceDiagram
+  participant V as chat row / question (nsh)
+  participant S as Shell issues (Pending, Reviews)
+  participant B as brain (offers + store)
+  V->>S: IssueReview(draft) [admits_chat, visit]
+  S->>B: Issue{Rearm{draft, version, hash}} (route r)
+  B-->>S: DataToShell::IssueReview{r, card(A)}
+  S->>S: deliver, review_reply, accepts, offer(Ticket t)
+  alt File issue (t, bound visit and surface, card unchanged)
+    V->>S: IssueFile(t) -> Pending::consent -> Confirmed -> Reviews::confirm
+    S->>B: Issue{Consent{draft, hash, A, File}}
+  else Esc / Cancel / hide / switch / card changed
+    S->>B: Issue{CancelReview{draft, r}}
+  else reconnect
+    S->>S: route retired, nothing sent
+  end
+```
+
 ### The message box
 
 The box sits under the conversation: the field, named and hinted "Message Kumo" (14/20, one line
@@ -1560,10 +1671,14 @@ sequenceDiagram
   event the watch passes reads the window in front again, so one of ours that hides gives Esc back
   to the drawing. The pump follows plain Esc in its own `EscapeRole` (failed, asked, refused),
   apart from the chord's `KeysRole`, and asks for the hold only while `Role::Escape` is wired and
-  no `KeysLost` came; a failed `Keys` role alone doesn't stop it, so a system that gives plain Esc
-  without the hold chord still clears a drawing with it. Windows wires both, its plain Esc is its
-  keys' own registration, so its effects ride the keys' stamp and `KeysLost` fails both. The Mac's
-  lease tells `PlainEscape`, which no keys' stamp orders.
+  plain Esc hasn't been lost with the keys; a failed `Keys` role alone doesn't stop it, so a
+  system that gives plain Esc without the hold chord still clears a drawing with it. Each backend
+  states once whose registration plain Esc is (`Keys::PLAIN_ESCAPE`, an `EscapeSource`), and `run`
+  reads it before `start`. Windows' is `Keys`: its plain Esc is its keys' own registration, so
+  its effects ride the keys' stamp, newer keys clear its refusal since they register afresh, and
+  `KeysLost` fails both. The Mac's is `Own`: its lease tells `PlainEscape`, which no keys' stamp
+  orders, so newer keys leave its refusal shown and a lost chord leaves it working (OSC-1535).
+  Unsupported is `Own` too, and wires no plain Esc.
 - **Esc on Kumo's speech.** shell-core's `SpeechPress` takes the lease a held press found and
   its owner, and routes it (`SpeechPress::route`) once a pending hold hasn't taken it. A press
   from outside Kumochi only stops the speech: it closes no question and cancels no edit. A press
@@ -1588,10 +1703,10 @@ sequenceDiagram
 - **Esc that isn't held.** D1 shows Stop in its status panel when Windows refuses the held Esc;
   NativeShell has no status panel, so the peek offers it. The lease tells each change of the
   drawing's refusal, which the keys send as `KeyEffect::EscapeRefused`. While a drawing wants Esc
-  and it isn't held, because the newest keys' last answer was a refusal or the keys can't hold it
-  (`Role::Escape` unwired or `KeysLost`), the peek's second line becomes a Stop or Clear button,
-  worded by the same decision a press takes with the panel closed; it takes a Retry link's place,
-  since Retry stays in the tray.
+  and it isn't held, because its last answer was a refusal or it can't be held (`Role::Escape`
+  unwired, or `KeysLost` where plain Esc is the keys' own), the peek's second line becomes a Stop
+  or Clear button, worded by the same decision a press takes with the panel closed; it takes a
+  Retry link's place, since Retry stays in the tray.
   Its press is `Pick::Escape` with the word it showed, which runs `Shell::escape(Panel::Closed)` as
   the key would, only while the control still shows that word; once nothing is left to stop or
   clear, the button goes. It also goes while a pending hold, an open question or a playing voice
@@ -1710,9 +1825,8 @@ A reply's words are lost if the brain refuses its run after naming it, since the
 by then (a shortcut in `tasks_settle`).
 
 shortcut: a reply while another task works says "One task works at a time." instead of asking to
-stop it, until cards get the one-task question (OSC-945). Deleting shows on cards with OSC-877
-PR 5. The overview shows Browse's first page; card times refresh with each change or visit, not on
-a timer.
+stop it, until cards get the one-task question (OSC-945). The overview shows Browse's first page;
+card times refresh with each change or visit, not on a timer.
 
 #### A task open
 
@@ -1744,7 +1858,7 @@ stateDiagram-v2
   the return, which reads nothing again. The view shows the conversation once the pump's page reads
   what the box addresses (`caught_up`), so a tab switch never shows the other thread's rows.
 - **The header.** All tasks (link), Next: <the first other Needs you card> (link), then the
-  task's name and state. Kumo's state word names the open task ("Listening · Clouds deck"), and
+  task's name with Rename and Delete… on one line, and its state under it (see Rename and delete). Kumo's state word names the open task ("Listening · Clouds deck"), and
   the box reads "Message <task>", or "Start a task" for a new one, whose conversation says what
   it's for until its first message. A task just named has no title until Browse lists it, so its
   head shows no name and the box reads "Start a task" until then.
@@ -1769,9 +1883,91 @@ stateDiagram-v2
 - **Empty.** With no task to list and no search, the tab shows "No tasks yet", its line and New
   task, centred, with Search hidden; a search that finds nothing keeps Search and its no-match line.
 
-shortcut: Rename and Delete in the header come with OSC-877 PR 5; the new task's line leaves out
-the model it starts on until the model picker (N-5). A new task a hold started isn't owed to
-`apply`, so leaving it before it is named returns to an empty New.
+shortcut: the new task's line leaves out the model it starts on until the model picker (N-5). A new
+task a hold started isn't owed to `apply`, so leaving it before it is named returns to an empty New.
+
+#### One task at a time
+
+Typing to Kumo or a task while another task works asks first: the box's question ("<task> is
+working. Sending this stops it.", Not now / Send and stop it) spends one `TaskReplacement`.
+A hold asks nothing, since it can't show a question: the hold owner's `Facts.warns` says the
+host shows the warning, so `voice::owner` keeps the working task in the ticket and begins it
+with `begin_warned_screen_hold` (`TaskHoldRecognized`). The peek's second line then reads
+"Asking now stops <task> · Esc cancels" while `Runs::hold_replacement` names it; Esc cancels
+the hold first, and the task stops only when the brain admits the hold's words. The GPUI shell
+sets `warns: false` and keeps refusing such a hold.
+
+`Runs` records the run a replacement stopped and where its words went (`stopped_by`) once the
+brain names the replacing run: a typed turn's first state, or a warned hold's adopted run. A
+replacement the brain refused records nothing, and the record goes with the pair. A task open
+whose latest run was stopped shows a polite line under its head, from Browse's row:
+"Stopped when you sent to <task>.", "Stopped when you asked in chat." or, for a stop this
+connection didn't make, "Stopped before it finished.", with **Carry on**. Carry on posts
+`TasksInput::CarryOn`; the pump pins it with `Runs::offer_carry_on` and sends "Carry on." as a new
+turn in that task, or, while another task works, opens the box's question with the same
+`CarryOn` (`Question::CarryOn`), which Send and stop it spends. A refusal is the box's notice, and
+gives nothing back to the box: `Runs::carry_on` forgets the sent words. The button is spent once
+per projection and hands the focus to the box. The peek's warning goes as soon as the task it
+names stops working (`Chat::hold_stops` checks `hold_warning`).
+
+#### Rename and delete
+
+Nothing new crosses the pipe: the pump drives the brain's existing `DeleteThread`,
+`ThreadDeleted` and `ThreadOp::Rename` through the rules shell-core already keeps (`shell/chat/edits.rs`).
+
+| State | Owner |
+|---|---|
+| Delete slots, the fence on a deleted task's runs, input leaving it | `Runs` |
+| Each confirmed delete until the brain answers, resent once per connection | `LinkHandle` |
+| The connection whose scenes were heard, the retry wake, the refused task | `tasks::Pump` |
+| A card's `Pending` and `deletes_full` | `Cards`, projected by `tasks::overview` |
+| The open Delete… question (one per host), the rename editor and its words | `TasksState` (view) |
+
+- **Delete… asks first.** The open task's Delete…, or a refused card's Try again, opens the
+  question (`ui::question`: Cancel first and focused). Delete takes the question before it posts
+  `TasksInput::Delete`, so a second press finds nothing. The pump admits it only from the shown
+  Tasks visit, for a listed task, and `Runs::confirm_delete` refuses a full table or a task already
+  holding a slot, so a stale or repeated press changes nothing. The confirm cancels a hold, takes a
+  slot (input returns to Kumo, so the tab follows to the overview), and the link holds the delete.
+- **When it goes.** Held deletes go once the connection's `ScenesV1` (or legacy `Scenes`) is
+  heard, so the brain's removal of the task's scenes follows a known membership; a full control
+  queue retries 250 ms later on the pump's wake. A new connection resends what's unanswered.
+- **The answer.** Hidden or Removed: `Runs` fences the task's runs and returns held credit, the
+  link settles the delete, Browse drops the task and the drawing owner drops a replacement it was
+  waiting for. NotHidden: the card says "Couldn't delete the task. It's still here; try again."
+  with Try again, which asks again; its page is read again and nothing else comes back (input stays
+  with Kumo, no draft returns). The next confirmed delete clears the refusal.
+- **While it waits.** The card reads Deleting… and can't open; with all four slots held, Delete…
+  is disabled with "Wait for the other deletes to finish." under the name. The card's delete line
+  and the header's note are polite live regions, and the card's accessible name carries them.
+- **Focus.** The confirm takes away the control that asked (the header, or Try again), so the
+  focus moves to the Tasks tab on the next frame.
+- **Rename in place.** Rename swaps the name for a field, focused with its words selected, with
+  Save and Cancel. Enter or Save posts `TasksInput::Rename`; the pump checks it with
+  `Threads::prepare_rename` (the brain's own `ThreadTitle` rule: not blank, at most 80 characters,
+  one line; titles needn't be unique) and answers `Next::Renamed`. No reason closes the editor and
+  hands Rename the focus: the rename went, or nothing changed. A reason keeps it open with the text
+  under the field in a polite live region: the title's rule, offline, or a full control queue. The
+  brain doesn't answer a rename; Browse reads its list again until the new title shows.
+
+```mermaid
+sequenceDiagram
+    participant V as Tasks view
+    participant P as Pump
+    participant L as Link
+    participant B as Brain
+    V->>V: Delete… asks (Cancel focused)
+    V->>P: Delete(task)
+    P->>P: Runs::confirm_delete (slot, back to Kumo)
+    P->>L: delete(task), sent after this connection's scenes
+    L->>B: DeleteThread
+    B-->>P: ThreadDeleted(Hidden, Removed or NotHidden)
+    P->>P: fence and settle; drop the task, or mark it refused
+    P-->>V: Cards (Deleting…, gone, or the refusal with Try again)
+```
+
+shortcut: Esc doesn't close the rename editor yet (Cancel does); the shared Esc order's
+`Panel::Rename` step comes when NativeShell's Esc reads the editor.
 
 ### Connections
 
@@ -1821,6 +2017,49 @@ sequenceDiagram
   else Welcome left Connect, or Settings pressed
     Note over C: mark handed over: nothing cancels
   end
+```
+
+**GitHub.** The row offers **Connect** (`GitHubOp::Connect`), **Cancel** (`CancelConnect`) while
+the device flow runs, **Sign in again** on `NeedsSignIn`, **Refresh** (`RefreshRepos`, **Check
+again** on `NotVerified`) and **Disconnect**. Connect and Sign in again are offered only when the
+build has a registered client ID (`GitHubAdmission`); otherwise the row explains that instead.
+`sign_in` checks the kind first, so a GitHub Disconnect still needs its confirmation, and sends
+GitHub's ops through `GitHubConnections::send` with no Welcome mark. The heading is
+`GitHubConnections::status`, and the notice is, first match wins, the missing client ID, the
+owner's error text, a refused send, or an expired code. An unlisted, empty or incomplete listing
+gets its own line while no op waits. A refusal on GitHub's page reaches the shell as
+`SignInFailed` and reads as the generic GitHub failure. While a code is live the row offers
+**Copy code** and the details show the code with **Open GitHub verification** (`open_url` on
+GitHub's fixed device page); at expiry they disappear and Cancel stays. `Connections::repo_choices`
+offers a complete, non-empty listing as **Default repository**, bound to the view it was read
+from, and disabled while an op waits; `choose_repository` sends one `SetDefaultRepo` for a choice
+from that same view, and nothing for one from a replaced view or from Welcome. A refusal keeps the
+previous default. Welcome skips the GitHub row (title, heading, notice) and its details.
+
+No hide cancels a device flow: the code is entered in the browser, whose foreground hides the
+panel. Reopening Connections shows the same code while it lives. An attempt ends by
+Cancel, completion (the brain's durable Connected), the code's expiry, a refusal or failure, or
+the pair ending, since the brain applies the disconnect fence to an interactive Connect.
+
+```mermaid
+sequenceDiagram
+  participant V as Connections view
+  participant C as Connections + GitHubConnections
+  participant B as brain
+  participant G as GitHub (browser)
+  V->>C: Press(SignIn "Connect")
+  C->>B: GitHubOp::Connect [allows? admitted?]
+  B-->>C: Requesting, then AwaitingUser{code, expires_in_s}
+  V->>G: Open GitHub verification
+  Note over V: the panel hides as the browser takes focus: nothing is cancelled
+  alt authorized
+    B-->>C: Connected{repos, default}
+  else Cancel
+    V->>C: Press(CancelSignIn) -> B: CancelConnect
+  else refused, expired or the pair ended
+    B-->>C: GitHubError, SignedOut: Connect again
+  end
+  V->>C: ChooseRepository(visit, choices, repo) -> B: SetDefaultRepo(repo)
 ```
 
 Each press belongs to its window and section visit and carries the displayed row's action.
@@ -2041,9 +2280,15 @@ thread:
   `KeysLost` and loses the hold (below), so no later dock arms either.
 - The hold the keys feed (core's `Fence`, `Gesture` and `HoldPresses`, and the talk Esc's
   `TalkEscape`) lives on the UI thread for the process's life, so a rebuilt dock's gestures stay
-  newer than any the link's collection gate has seen. A hold is admitted as in the GPUI shell: on
-  the link's generation, when `can_start_voice_gesture` allows it, and with both presses queued
-  after the link's voice was ready.
+  newer than any the link's collection gate has seen. It is shared code, `Hold<K: ChordKeys>` in
+  `src/keys.rs`: a system's keys lend it the talk Esc, whether the last Esc give-back is trusted,
+  the talk shortcut's state (`Legacy`), the pointer and the input stamp. The hold runs the hook
+  its keys gave it once, at the first loss: Windows' gives plain Esc back, the Mac's drops its tap.
+  Plain Esc, its press, and the deferred rebuild stay in `platform/windows/keys.rs`;
+  `deliver` returns a double tap's open so the keys tell the pump the hold's effects, then a plain
+  Esc, then the open. A hold is admitted as in the GPUI shell: on the link's generation, when
+  `can_start_voice_gesture` allows it, and with both presses queued after the link's voice was
+  ready.
 - A recognized hold tries once for Ctrl+Alt+Esc (`EscapeHotkey::register_with_talk_keys`). On a
   release, a reset, an Esc or another key, core's dispatcher retires that lease before it delivers
   the event and unregisters it right after. A refused hold's collection generation is retired at
@@ -2067,8 +2312,8 @@ thread:
   armed or not: the pump's `KeysRole` drops an older one's effects, and an end for any hold but
   its current one. `KeysLost`, or a `Report`
   without `Keys`, fails the role for good; a newer `KeysUi` starts its stamp over but never revives
-  a failed role. `KeysLost` fails plain Esc too, and a `Report` without `Escape` fails plain Esc
-  alone.
+  a failed role. Where plain Esc is the keys' own (`EscapeSource::Keys`), `KeysLost` fails it
+  too; a `Report` without `Escape` fails plain Esc alone.
 - A double tap (`Effect::OpenInput`) opens the typing panel, as the Gate opener does.
 
 ```mermaid

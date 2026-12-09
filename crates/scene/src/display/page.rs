@@ -3,10 +3,32 @@
 
 use std::fmt;
 
+use super::Prim;
 use crate::limits::{LABEL_PAGE, MAX_PAGE_LABELS};
 
-/// The cell a label measured at `size` logical pixels takes, `[width, height]`: rounded up to
-/// whole pixels with a pixel of margin on every side; none when it can't be a page's cell.
+/// Pixels a label's halo reaches past its ink.
+pub const LABEL_HALO: u16 = 2;
+
+/// A label's cell on the page.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct LabelCell {
+    /// `[width, height]`, its margins included.
+    pub size: [u16; 2],
+    /// Its margin left of its ink and above it, `[columns, rows]`; the same lies right and below.
+    pub inset: [u16; 2],
+}
+
+/// A cell's size tells a label's: nothing.
+impl fmt::Debug for LabelCell {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("LabelCell")
+    }
+}
+
+/// The cell a label measured at `size` logical pixels takes: rounded up to whole pixels with a
+/// pixel of margin on every side, and up to `halo` more, [`LABEL_HALO`] for a haloed label, as
+/// much as the page leaves, so a halo never narrows what a label may be. None when it can't be
+/// a page's cell.
 #[must_use]
 #[expect(
     clippy::as_conversions,
@@ -14,14 +36,32 @@ use crate::limits::{LABEL_PAGE, MAX_PAGE_LABELS};
     clippy::cast_sign_loss,
     reason = "a whole value, checked to be in range first"
 )]
-pub fn label_cell(size: [f32; 2]) -> Option<[u16; 2]> {
-    let [width, height] = size.map(|value| {
-        let value = value.ceil() + 2.0;
-        (0.0..=f32::from(u16::MAX))
-            .contains(&value)
-            .then_some(value as u16)
-    });
-    Some([width?, height?])
+pub fn label_cell(size: [f32; 2], halo: u16) -> Option<LabelCell> {
+    let axis = |value: f32, page: u16| {
+        let ink = value.ceil();
+        if !(0.0..=f32::from(u16::MAX - 2)).contains(&ink) {
+            return None;
+        }
+        let ink = ink as u16;
+        let spare = page.saturating_sub(ink + 2) / 2;
+        let inset = 1 + spare.min(halo);
+        Some((ink + 2 * inset, inset))
+    };
+    let (width, left) = axis(size[0], LABEL_PAGE[0])?;
+    let (height, top) = axis(size[1], LABEL_PAGE[1])?;
+    Some(LabelCell {
+        size: [width, height],
+        inset: [left, top],
+    })
+}
+
+/// Whether an item's own fill backs its labels, so its halo, which is for ink with no backing,
+/// leaves them alone.
+#[must_use]
+pub fn backs_its_labels(primitives: &[Prim]) -> bool {
+    primitives
+        .iter()
+        .any(|prim| matches!(prim, Prim::Fill { .. } | Prim::Rect { fill: Some(_), .. }))
 }
 
 /// The page's rows: cells pack left to right, and a cell that doesn't fit its row starts the
@@ -83,13 +123,57 @@ mod tests {
 
     #[test]
     fn a_cell_rounds_up_and_adds_its_margin() {
-        assert_eq!(label_cell([0.0, 0.0]), Some([2, 2]));
-        assert_eq!(label_cell([10.2, 19.0]), Some([13, 21]));
-        assert_eq!(label_cell([2046.0, 318.0]), Some([2048, 320]));
-        assert_eq!(label_cell([f32::NAN, 1.0]), None);
-        assert_eq!(label_cell([1.0, f32::INFINITY]), None);
-        assert_eq!(label_cell([-3.5, 1.0]), None);
-        assert_eq!(label_cell([65_534.0, 1.0]), None);
+        let size = |size, halo| label_cell(size, halo).map(|cell| cell.size);
+        assert_eq!(size([0.0, 0.0], 0), Some([2, 2]));
+        assert_eq!(size([10.2, 19.0], 0), Some([13, 21]));
+        assert_eq!(size([2046.0, 318.0], 0), Some([2048, 320]));
+        assert_eq!(size([65_533.0, 1.0], 0), Some([65_535, 3]));
+        for halo in [0, LABEL_HALO] {
+            assert_eq!(size([f32::NAN, 1.0], halo), None);
+            assert_eq!(size([1.0, f32::INFINITY], halo), None);
+            assert_eq!(size([-3.5, 1.0], halo), None);
+            assert_eq!(size([65_534.0, 1.0], halo), None);
+        }
+    }
+
+    #[test]
+    fn a_halo_widens_the_margin_by_two_as_far_as_the_page_leaves() {
+        let cell = |size| label_cell(size, LABEL_HALO).map(|cell| (cell.size, cell.inset));
+        assert_eq!(cell([10.2, 19.0]), Some(([17, 25], [3, 3])));
+        assert_eq!(cell([2042.0, 314.0]), Some(([2048, 320], [3, 3])));
+        assert_eq!(
+            cell([2043.0, 315.0]),
+            Some(([2047, 319], [2, 2])),
+            "a pixel each side is all the page leaves"
+        );
+        assert_eq!(cell([2046.0, 318.0]), Some(([2048, 320], [1, 1])));
+        assert_eq!(
+            cell([3000.0, 400.0]),
+            Some(([3002, 402], [1, 1])),
+            "past the page, as without a halo"
+        );
+        assert_eq!(
+            label_cell([10.2, 19.0], 0).map(|cell| cell.inset),
+            Some([1, 1])
+        );
+    }
+
+    #[test]
+    fn a_fill_or_a_filled_rect_backs_an_item_s_labels_and_a_border_or_a_line_does_not() {
+        let paint = crate::display::Paint::from(crate::theme::Theme::light().fg);
+        let rect = |fill| Prim::Rect {
+            rect: crate::geom::Rect::default(),
+            radius: 0.0,
+            fill,
+            border: Some((paint, 1.0)),
+        };
+        assert!(!backs_its_labels(&[]));
+        assert!(!backs_its_labels(&[rect(None)]));
+        assert!(backs_its_labels(&[rect(Some(paint))]));
+        assert!(backs_its_labels(&[Prim::Fill {
+            points: std::sync::Arc::from([]),
+            color: paint,
+        }]));
     }
 
     #[test]

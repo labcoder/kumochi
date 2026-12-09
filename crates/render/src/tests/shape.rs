@@ -70,3 +70,31 @@ fn a_kept_layout_spaces_a_fallback_line_at_the_faces_line() {
         );
     }
 }
+
+/// A cut label whose last kept line reads right to left keeps its kept lines: the cut counts its
+/// clusters' advances in reading order, so its ellipsis stays on that line.
+#[cfg(windows)]
+#[test]
+fn a_cut_right_to_left_last_line_ends_on_its_kept_lines() {
+    let mut system = Shaper::new(FAMILY).expect("the system ships its family");
+    let mut text16 = Vec::new();
+    units(
+        "א
+שלום עולם שלום עולם שלום עולם שלום עולם
+א",
+        &mut text16,
+    );
+    let shaped = system
+        .shaped(&text16, 100.0, Weight::Regular, Some(600.0), Align::Left)
+        .expect("it lays out");
+    let two = 2.0 * LINE / 14.0 * 100.0;
+    assert!(
+        (shaped.size[1] - two).abs() < 1e-2,
+        "two lines fit the page"
+    );
+    let (_, [_, _, height, _]) = shaped.spacing().expect("its metrics");
+    assert!(
+        (height - two).abs() < 1e-2,
+        "the cut keeps two lines, {two} tall, not {height}"
+    );
+}

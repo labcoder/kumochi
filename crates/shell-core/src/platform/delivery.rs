@@ -12,7 +12,7 @@ pub enum Refusal {
     /// The event came with no exact key-state read.
     Unread,
     /// A key other than the chord's was down, or a chord key wasn't.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     Chord,
     /// The foreground changed during the read.
     #[cfg(windows)]
@@ -26,7 +26,7 @@ impl Refusal {
     pub fn line(self) -> &'static str {
         match self {
             Self::Unread => "rearm refused check=unread",
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             Self::Chord => "rearm refused check=chord",
             #[cfg(windows)]
             Self::Foreground => "rearm refused check=foreground",
@@ -43,7 +43,8 @@ thread_local! {
 }
 
 /// Off Windows, lets a test fixture say whether this thread has a current keyboard layout, which
-/// [`EventTime::layout_current`] then reports.
+/// [`EventTime::layout_current`] then reports; on the Mac, whose layout is always current, it
+/// changes nothing.
 #[cfg(not(windows))]
 #[cfg(any(test, feature = "test-support"))]
 pub fn detached_layout(current: fn() -> bool) {
@@ -61,7 +62,8 @@ pub struct EventTime {
     pub repeated_modifier: bool,
     /// Whether the edge gives back the talk keys' Esc hotkey, so ending waits for it.
     pub defer_terminal: bool,
-    /// When a left modifier's press was queued, in keyboard ticks, when known.
+    /// When a left modifier's press was queued, in keyboard ticks, when known. The unit differs by
+    /// platform, so ticks are only ordered against each other, never added to.
     pub queued_press: Option<u64>,
     /// Which surface owns a plain Esc.
     pub speech_escape_owner: crate::escape::SpeechEscapeOwner,
@@ -103,9 +105,19 @@ impl EventTime {
             .is_none_or(|layout| super::keys::raw::foreground_layout() == Some(layout))
     }
 
-    /// Off Windows there's no layout to check, so this is false, unless a test fixture stands in
-    /// for one.
-    #[cfg(not(windows))]
+    /// On the Mac a key code is a physical position and no layout synthesizes a chord key, as
+    /// Windows' right-Alt layouts do with a left Ctrl, so the event's layout is always current. A
+    /// hold's end can then be continuous, which matters only once the Mac holds the screen; today
+    /// it doesn't.
+    #[cfg(target_os = "macos")]
+    pub fn layout_current(self) -> bool {
+        let _ = self;
+        true
+    }
+
+    /// Elsewhere there's no layout to check, so this is false, unless a test fixture stands in for
+    /// one.
+    #[cfg(not(any(windows, target_os = "macos")))]
     pub fn layout_current(self) -> bool {
         let _ = self;
         #[cfg(any(test, feature = "test-support"))]

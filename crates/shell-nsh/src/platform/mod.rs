@@ -49,6 +49,15 @@ mod dormant;
 pub(crate) mod erase;
 #[path = "../hold_source.rs"]
 mod hold_source;
+#[cfg_attr(
+    not(windows),
+    expect(
+        dead_code,
+        reason = "only Windows' dock keys feed the hold until the Mac's event tap (OSC-1559)"
+    )
+)]
+#[path = "../keys.rs"]
+mod keys;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg_attr(
@@ -171,8 +180,26 @@ pub(crate) trait Host {
     fn run(root: Root) -> ExitCode;
 }
 
+/// Whose registration plain Esc is, which each backend states once (`Keys::PLAIN_ESCAPE`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum EscapeSource {
+    /// The dock keys' own (Windows): lost with them, and registered afresh by each newer keys.
+    #[default]
+    Keys,
+    /// A lease of its own (the Mac's pointer), which neither lost keys nor newer keys touch.
+    #[cfg_attr(
+        all(windows, not(test)),
+        expect(dead_code, reason = "Windows' plain Esc is its keys' own")
+    )]
+    Own,
+}
+
 /// The dock's keys and their shortcut listener, on the UI thread unless a function says otherwise.
 pub(crate) trait Keys {
+    /// Whose registration plain Esc is: the keys' own, lost with them and made afresh by each
+    /// newer keys, or a lease of its own that neither touches.
+    const PLAIN_ESCAPE: EscapeSource;
+
     /// Keeps the link and the route to the pump for the dock's keys; queued before the first bind.
     fn watch(link: LinkHandle, route: Sender<NativeEvent>);
 

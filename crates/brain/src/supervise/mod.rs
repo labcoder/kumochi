@@ -944,9 +944,6 @@ async fn run<K: Kind>(
                 }
                 Err(_) => tracing::error!(kind = K::NAME, code = 2, "worker spawn task failed"),
             }
-            while let Ok(command) = commands.try_recv() {
-                command.answer.fail();
-            }
         }
     }
 }

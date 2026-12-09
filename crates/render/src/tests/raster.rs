@@ -457,20 +457,16 @@ fn a_label_past_the_page_height_keeps_its_whole_lines_and_ends_in_an_ellipsis() 
         );
         assert_eq!(drawn, Ok(()), "{what}");
         assert_eq!(only(&sheet)[2..], [202, rows(f32::from(KEPT))], "{what}");
-        trimmed(&page, &sheet, (KEPT, 14.0), what);
+        trimmed(&mut page, &sheet, (KEPT, 14.0), what);
     }
 }
 
-/// On the Mac, a cut label under a wrap wider than its text ends in an ellipsis inside its cell: its last
-/// line is shortened to the cell, not to the wrap, when it is the widest, and a widest first line
-/// is still whole. Its lines stay aligned in the wrap: Right's ink ends at the wrap's right edge
+/// A cut label under a wrap wider than its text ends in an ellipsis inside its cell: its last line
+/// is shortened to the cell, not to the wrap, when it is the widest, and a widest first line is
+/// still whole. Its lines stay aligned in the wrap: Right's ink ends at the wrap's right edge
 /// and Center's is centred on its middle, as an uncut label's. At 100 px, two lines fit the page
 /// on both systems.
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "Windows still trims to the wrap, so its widest last line gets no ellipsis (OSC-1540); run with cargo test -p kumochi-render -- --ignored a_cut_label_under_a_wide_wrap"
-)]
 fn a_cut_label_under_a_wide_wrap_ends_in_an_ellipsis_inside_its_cell_aligned_in_the_wrap() {
     let mut measure = Measure::new(FAMILY).expect("the system ships its family");
     let [widest, _] = measure
@@ -497,13 +493,13 @@ fn a_cut_label_under_a_wide_wrap_ends_in_an_ellipsis_inside_its_cell_aligned_in_
             let cell = only(&sheet);
             assert_eq!(
                 Some([cell[2], cell[3]]),
-                label_cell([width, height]),
+                label_cell([width, height], 0).map(|cell| cell.size),
                 "{what}: the cell is the measure's"
             );
             let all = page.read().expect("the page");
             let pixels = pixels(&all, cell);
             assert!(ring_empty(&pixels), "{what}: nothing on the margin ring");
-            trimmed(&page, &sheet, (2, 100.0), &what);
+            trimmed(&mut page, &sheet, (2, 100.0), &what);
             let placed = &sheet.placed()[0].label;
             let [first, last] = ink_columns(&pixels, 0..pixels.len());
             let x = placed.anchor[0] - ORIGIN[0];
@@ -540,7 +536,7 @@ fn ink_columns(cell: &[Vec<[u8; 4]>], rows: std::ops::Range<usize>) -> [f32; 2] 
 
 /// Checks that the label on `sheet`, `kept` lines of `size` px, ends its last kept line but one
 /// in a W and its last in the ellipsis.
-fn trimmed(page: &Raster, sheet: &Sheet, (kept, size): (u16, f32), what: &str) {
+fn trimmed(page: &mut Raster, sheet: &Sheet, (kept, size): (u16, f32), what: &str) {
     let scale = size / 14.0;
     let line = LINE * scale;
     let cell = pixels(&page.read().expect("the page"), only(sheet));
@@ -739,7 +735,7 @@ fn a_label_the_measure_cuts_fits_its_cell() {
             (0..KEPT).all(|at| inked(&line_rows(&pixels, at))),
             "{what}: every kept line is drawn"
         );
-        trimmed(&page, &sheet, (KEPT, 14.0), &what);
+        trimmed(&mut page, &sheet, (KEPT, 14.0), &what);
     }
     let mut page = raster();
     let (sheet, drawn) = rastered(&mut page, &[text(&"x".repeat(400), None, Align::Left)]);
@@ -758,14 +754,74 @@ fn a_wipe_clears_the_page() {
     let mut page = raster();
     let (_, drawn) = rastered(&mut page, &[text("Hi 🙂", None, Align::Left)]);
     assert_eq!(drawn, Ok(()));
-    let read = |page: &Raster| {
+    let read = |page: &mut Raster| {
         page.read()
             .expect("the page")
             .iter()
             .filter(|byte| **byte != 0)
             .count()
     };
-    assert!(read(&page) > 0, "the label is drawn");
+    assert!(read(&mut page) > 0, "the label is drawn");
     page.wipe();
-    assert_eq!(read(&page), 0, "nothing is left");
+    assert_eq!(read(&mut page), 0, "nothing is left");
+}
+
+/// Rasters `prim` as an item of `halo`'s bit and a halo paint, rings it as the stage does, and
+/// answers its cell's pixels and the cell.
+fn ringed(prim: &Prim, item: super::label::Item) -> (Vec<Vec<[u8; 4]>>, [u16; 4]) {
+    let paint = Paint::from(Rgb::try_from(0x10_20_30).expect("a colour"));
+    let labels = crate::RenderCache::of(
+        1,
+        Some(paint),
+        vec![(
+            super::handle(0),
+            1.0,
+            std::sync::Arc::from(vec![prim.clone()]),
+            item == super::label::Item::Haloed,
+        )],
+    );
+    let mut input = BuildInput::new();
+    input.add(&labels, Cursor::START).expect("the part copies");
+    let part = input.part(labels.id()).expect("its part");
+    let mut page = raster();
+    let mut sheet = Sheet::new();
+    sheet.begin(labels.id());
+    assert_eq!(page.extend(&mut sheet, &input, part), Ok(()));
+    let cell = only(&sheet);
+    let placed = sheet.placed().to_vec();
+    page.page(cell[1] + cell[3], |bytes, stride| {
+        crate::stage::ring(&placed, sheet.halo(), bytes, stride);
+    })
+    .expect("the page");
+    let all = page.read().expect("the page");
+    (pixels(&all, cell), cell)
+}
+
+#[test]
+fn a_haloed_label_keeps_its_ink_two_pixels_further_in_and_rings_it_in_red_coverage() {
+    let prim = text("HH", None, Align::Left);
+    let (plain, plain_cell) = ringed(&prim, super::label::Item::Plain);
+    let (haloed, cell) = ringed(&prim, super::label::Item::Haloed);
+    assert_eq!(
+        [cell[2] - plain_cell[2], cell[3] - plain_cell[3]],
+        [4, 4],
+        "two more pixels of margin on every side"
+    );
+    for (y, row) in plain.iter().enumerate() {
+        for (x, texel) in row.iter().enumerate() {
+            assert_eq!(texel[3], haloed[y + 2][x + 2][3], "ink alpha at {x},{y}");
+        }
+    }
+    let reach = |x: usize, y: usize| haloed[y][x][2];
+    let ringed = haloed.iter().flatten().filter(|texel| texel[2] > 0).count();
+    let inked = plain.iter().flatten().filter(|texel| texel[3] > 0).count();
+    assert!(
+        ringed > inked,
+        "the ring is wider than the ink: {ringed} against {inked}"
+    );
+    assert_eq!(reach(0, 0), 0, "nothing in the cell's corner");
+    assert!(
+        plain.iter().flatten().all(|texel| texel[2] <= texel[3]),
+        "the plain label's red is its ink's, never past its alpha"
+    );
 }

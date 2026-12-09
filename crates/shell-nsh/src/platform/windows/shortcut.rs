@@ -23,6 +23,7 @@ use nsh_core::{NodeId, element::run_on_main_thread};
 use nsh_platform_windows::element_bounds;
 use windows::Win32::Foundation::HWND;
 
+pub(super) use crate::platform::keys::Legacy;
 use crate::platform::{
     shell::NativeEvent,
     shortcut::{ACTIVE, CLOSED_THROUGH, Event, Lease, REQUESTED, Section},
@@ -72,6 +73,9 @@ pub(super) fn wire(tell: Sender<NativeEvent>) {
 }
 
 impl crate::platform::Keys for super::Windows {
+    /// Plain Esc is the dock keys' own hotkey.
+    const PLAIN_ESCAPE: crate::platform::EscapeSource = crate::platform::EscapeSource::Keys;
+
     fn watch(link: LinkHandle, route: Sender<NativeEvent>) {
         super::keys::watch(link, route);
     }
@@ -289,12 +293,6 @@ pub(super) fn observe_neutral(keys: &Keys) {
 
 pub(super) fn invalidate() {
     ACTIVE.store(0, Ordering::SeqCst);
-}
-
-pub(super) enum Legacy {
-    Unwired,
-    Suspended,
-    Active(Lease),
 }
 
 pub(super) fn legacy() -> Legacy {

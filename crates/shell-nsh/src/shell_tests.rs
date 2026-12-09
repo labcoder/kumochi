@@ -23,8 +23,12 @@ use crate::ui::theme::Backdrop;
 
 #[path = "shell/chat/compose_tests.rs"]
 mod compose;
+#[path = "shell/chat/edits_tests.rs"]
+mod edits;
 #[path = "shell/escape_tests.rs"]
 mod escape;
+#[path = "shell/chat/issues_tests.rs"]
+mod issues;
 #[path = "shell/chat/tasks_tests.rs"]
 mod tasks;
 
@@ -711,6 +715,7 @@ pub(super) fn owed(shell: &mut Shell) -> Vec<String> {
                 owed,
                 Owed::Next(
                     Next::Kumo(_)
+                        | Next::Heard(_)
                         | Next::PeekCopy(_)
                         | Next::Announce(_)
                         | Next::Shortcut(_)
@@ -743,6 +748,7 @@ pub(super) fn owed(shell: &mut Shell) -> Vec<String> {
             Owed::Next(Next::SettleBar(stamp)) => format!("settled bar {stamp}"),
             Owed::Next(Next::Watch(_)) => "watch".to_owned(),
             Owed::Next(Next::Kumo(_)) => "kumo".to_owned(),
+            Owed::Next(Next::Heard(_)) => "heard".to_owned(),
             Owed::Next(Next::PeekCopy(_)) => "peek copy".to_owned(),
             Owed::Next(Next::Announce(_)) => "announce".to_owned(),
             Owed::Next(Next::Drawable(drawable)) => format!("{drawable:?}"),
@@ -751,6 +757,7 @@ pub(super) fn owed(shell: &mut Shell) -> Vec<String> {
             Owed::Next(Next::ChatChanged) => "chat changed".to_owned(),
             Owed::Next(Next::Tasks(_)) => "tasks".to_owned(),
             Owed::Next(Next::Answered(..)) => "answered".to_owned(),
+            Owed::Next(Next::Renamed(..)) => "renamed".to_owned(),
             Owed::Next(Next::Compose(_)) => "compose".to_owned(),
             Owed::Next(Next::Composer(_)) => "composer".to_owned(),
             Owed::Next(Next::CopyConnectionCode(_)) => "copy connection code".to_owned(),

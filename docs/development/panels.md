@@ -112,7 +112,8 @@ while a host shows the Tasks tab:
   its opening and draft stamp in cells that no signal tracks. A memoized host kept the `None` it
   saw before activation, so no visit began until typing changed the draft.
 - The pump sends each member's `pump_requests`: Kumo's page first, then Browse's list page and,
-  once a task is open, its page. NativeShell never reads issue cards.
+  once a task is open, its page. Each member's `pump_requests` also reads its displayed issue
+  cards, and a member whose cards conflict (`cards_broken`) ends the pair, as GPUI does.
 - A reply goes to the member that owns its request, and its whole frame is credited back, as it
   is for Chat. A reply nobody owns is credited too.
 - `ThreadsChanged` and each `RunState` read the list again. A reconnect starts it over from the

@@ -5,6 +5,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use kumochi_shell_core::presence::issue_review::machine;
+use kumochi_shell_core::presence::messages::consent::machine::Confirmed;
 
 use machine::{Effect, Reviews};
 
@@ -86,11 +87,10 @@ impl Presence {
 
     pub(super) fn confirm_issue_review(
         &mut self,
-        review: u64,
-        op: IssueOp,
+        confirmed: Confirmed,
         cx: &mut Context<'_, Self>,
     ) -> bool {
-        self.review(cx, |reviews| reviews.confirm(review, op))
+        self.review(cx, |reviews| reviews.confirm(confirmed))
     }
 
     pub(super) fn accept_issue_review(

@@ -6,7 +6,7 @@ use std::rc::Rc;
 use kumochi_protocol::message::{Phase, ThreadId};
 use kumochi_shell_core::presence::typing;
 use kumochi_shell_core::strings::{Strings, Text};
-use kumochi_shell_core::tasks::{Ago, Group, List, Open, Sleeping, ago};
+use kumochi_shell_core::tasks::{Ago, Group, List, Open, Pending, Sleeping, ago};
 use nsh_base::{button, theme};
 use nsh_core::element::{
     Accessible, AdaptiveColor, Element, FontWeight, IntoElement, IntoReactive, ParentElement,
@@ -36,6 +36,12 @@ pub(crate) struct TasksState {
     replying: Signal<Option<ThreadId>>,
     /// Why the last reply wasn't sent.
     pub(crate) notice: Signal<Option<Text>>,
+    /// The task whose Delete… question shows; each host asks its own.
+    pub(crate) asking: Signal<Option<ThreadId>>,
+    /// The open task whose name is being edited, with why the last words weren't sent.
+    pub(crate) renaming: Signal<Option<(ThreadId, Option<Text>)>>,
+    /// The words typed for it.
+    pub(crate) name: Signal<String>,
 }
 
 impl TasksState {
@@ -47,6 +53,27 @@ impl TasksState {
             reply: signal(String::new()),
             replying: signal(None),
             notice: signal(None),
+            asking: signal(None),
+            renaming: signal(None),
+            name: signal(String::new()),
+        }
+    }
+
+    /// This host's copy, with its own Delete… question, so only the window that asked shows it.
+    pub(crate) fn for_host(self) -> Self {
+        Self {
+            asking: signal(None),
+            ..self
+        }
+    }
+
+    /// The pump's answer to a rename: none closes the editor; a reason keeps it open under it.
+    pub(crate) fn renamed(self, thread: ThreadId, notice: Option<Text>) {
+        if self
+            .renaming
+            .with_untracked(|editing| editing.is_some_and(|(open, _)| open == thread))
+        {
+            self.renaming.set(notice.map(|text| (thread, Some(text))));
         }
     }
 
@@ -195,19 +222,20 @@ pub(crate) fn content(
 }
 
 /// A task open's head: All tasks, and Next to the following task that needs you, over the task's
-/// name and state. A new task shows All tasks alone.
-// shortcut: Rename and Delete… come with OSC-877 PR 5.
+/// name with Rename and Delete…, and its state. A new task shows All tasks alone.
 pub(crate) fn task_header(
     state: TasksState,
     send: impl Fn(TasksInput) + Clone + 'static,
 ) -> impl IntoElement {
     let strings = Rc::new(Strings::english());
     let cards = state.cards;
-    let back = send.clone();
+    let (back, edit) = (send.clone(), send.clone());
     let next = move || cards.with(|c| c.next().map(|card| (card.id, card.title.clone())));
     let open = move || {
         cards.with(|c| match &c.open {
-            Opened::Task { title, group, .. } => Some((title.clone(), *group)),
+            Opened::Task {
+                id, title, group, ..
+            } => Some((*id, title.clone(), *group)),
             Opened::Overview | Opened::New => None,
         })
     };
@@ -262,19 +290,19 @@ pub(crate) fn task_header(
                 )),
         )
         .child(when(
-            move || open().is_some_and(|(title, _)| !title.is_empty()),
+            move || open().is_some_and(|(_, title, _)| !title.is_empty()),
             move || {
-                let group = move || open().and_then(|(_, group)| group);
+                let group = move || open().and_then(|(_, _, group)| group);
                 let strings = Rc::clone(&strings);
                 view()
                     .flex_col()
                     .gap(px(4.0))
                     .px(pad)
                     .pt(px(16.0))
-                    .child(heading(
-                        move || open().map_or_default(|(title, _)| title),
-                        Size::TextTitle,
-                        Size::LeadingTitle,
+                    .child(edits::name_row(
+                        state,
+                        move || open().map(|(id, title, _)| (id, title)),
+                        edit.clone(),
                     ))
                     .child(when(
                         move || group().is_some(),
@@ -471,6 +499,7 @@ fn card_view(
     (state, send): (TasksState, impl Fn(TasksInput) + Clone + 'static),
 ) -> impl IntoElement {
     let id = card.with_untracked(|card| card.id);
+    let pending = move || card.with(|card| card.pending);
     let open = move || group == Group::NeedsYou && state.answering.get() == Some(id);
     let (replied, named) = (Rc::clone(&strings), Rc::clone(&strings));
     let opens = send.clone();
@@ -520,7 +549,9 @@ fn card_view(
     let head = button()
         .accessibility_label(move || {
             let title = card.with(|card| card.title.clone());
-            let line = if group == Group::NeedsYou {
+            let line = if let Some(text) = edits::pending_text(pending()) {
+                named.get(text)
+            } else if group == Group::NeedsYou {
                 question()
             } else {
                 said()
@@ -528,6 +559,7 @@ fn card_view(
             Some(named.task_card(&title, group_name(group), &line).into())
         })
         .rounded(px(8.0))
+        .disabled(move || pending() == Pending::Deleting)
         .pressable(clear, || theme().foreground);
     let head = if group == Group::NeedsYou {
         head.expanded(move || Some(open()))
@@ -551,6 +583,7 @@ fn card_view(
             }
         })
         .child(head)
+        .child(edits::pending_line(state, id, pending))
         .child(when(open, move || {
             reply(state, card, Rc::clone(&replied), send.clone())
         }))
@@ -712,6 +745,17 @@ fn dot(group: Group, size: f32) -> impl IntoElement {
         .bg(move || ink(group))
 }
 
+#[path = "tasks_view/stopped.rs"]
+mod stopped;
+pub(crate) use stopped::stopped_line;
+
+#[path = "tasks_view/edits.rs"]
+mod edits;
+pub(crate) use edits::delete_question;
+
+#[cfg(test)]
+#[path = "tasks_view/edits_tests.rs"]
+mod edits_tests;
 #[cfg(test)]
 #[path = "tasks_view/tests.rs"]
 mod tests;

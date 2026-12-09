@@ -14,6 +14,11 @@ pub mod host;
 pub mod input;
 #[cfg(target_os = "macos")]
 pub(crate) mod logging;
+#[cfg_attr(
+    not(any(test, target_os = "macos")),
+    expect(dead_code, reason = "only the Mac's event tap decodes through it")
+)]
+mod mac_keys;
 #[cfg(target_os = "macos")]
 pub mod macos;
 pub mod microphone;
@@ -71,7 +76,10 @@ pub use windows::presence;
 #[cfg(windows)]
 pub use windows::{data_dir, keyboard_ticks, session_id};
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub(crate) use macos::keyboard_ticks;
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) const fn keyboard_ticks() -> u64 {
     0
 }

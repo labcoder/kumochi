@@ -16,7 +16,8 @@ enum AccountsVisit {
     Requested,
 }
 
-#[derive(Default)]
+/// Clone gives a reader a snapshot; its origins stay those of the owner it was taken from.
+#[derive(Clone, Default)]
 pub struct GitHubConnections {
     pub generation: Option<u64>,
     pub view: Option<GitHubView>,

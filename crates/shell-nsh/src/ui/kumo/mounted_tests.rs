@@ -13,8 +13,8 @@ use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::voice::level::VoiceLevel;
 use nsh_core::desktop::{Display, DisplayId};
 use nsh_core::element::{
-    Component, IntoElement, NoEvent, ParentElement, Root, Scope, computed, effect, signal, spawn,
-    timer, view,
+    Component, IntoElement, NoEvent, ParentElement, Root, Scope, SignalEquals, computed, effect,
+    signal, signal_with, spawn, timer, view,
 };
 use nsh_core::time::{Clock, ClockGuard, FRAME, Instant};
 use nsh_core::{
@@ -34,6 +34,9 @@ thread_local! {
     static PLACEMENTS: Cell<Vec<(u64, Option<DockGeometry>)>> = const { Cell::new(Vec::new()) };
     static GROUNDS: Cell<Vec<(u64, Choice)>> = const { Cell::new(Vec::new()) };
     static RATES: Cell<Vec<(u64, KumoRate)>> = const { Cell::new(Vec::new()) };
+    /// The levels the root holds for the hold, each from so many ms on; one at 0 is set before the
+    /// peek mounts.
+    static HEARD: Cell<Vec<(u64, VoiceLevel)>> = const { Cell::new(Vec::new()) };
     static PRESET: Cell<Option<Preset>> = const { Cell::new(None) };
     static BAR_FACTS: Cell<Told> = const { Cell::new(Told::UNLINKED) };
     static REFRESH_HZ: Cell<Option<f32>> = const { Cell::new(None) };
@@ -113,6 +116,17 @@ impl Component for Peek {
                 });
             });
         }
+        let heard = signal_with(VoiceLevel::default(), SignalEquals::Never);
+        for (after, level) in HEARD.take() {
+            if after == 0 {
+                heard.set(level);
+                continue;
+            }
+            spawn(async move {
+                timer(Duration::from_millis(after)).await;
+                heard.set(level);
+            });
+        }
         let preset = PRESET.take();
         let reveal = Reveal::new(geometry, preset);
         let facts = displayed_facts(live, reveal, preset);
@@ -146,7 +160,7 @@ impl Component for Peek {
             |offer| {
                 drop(OFFER.replace(offer));
             },
-            VoiceLevel::default(),
+            (heard, VoiceLevel::default()),
         ))
     }
 }
@@ -387,6 +401,40 @@ fn announcements(items: &[MountItem]) -> Vec<&str> {
             _ => None,
         })
         .collect()
+}
+
+/// The inner light's centre, radius and rim in the last of `steps` steps that sent Kumo's words.
+fn last_glow(peek: &mut Mounted, steps: usize) -> Option<[f32; 4]> {
+    let mut glow = None;
+    for _ in 0..steps {
+        let words = layers(&peek.step()).into_iter().flatten();
+        for layer in words.filter(|layer| layer.len() == 4 * 18) {
+            let word = layer[4 * 6..4 * 7].iter().map(|bits| f32::from_bits(*bits));
+            glow = <[f32; 4]>::try_from(word.collect::<Vec<_>>()).ok();
+        }
+    }
+    glow
+}
+
+/// A listening Kumo's light follows the level the root holds: one set before Kumo mounted, then a
+/// silent one in its place. Mutation: drop the effect that hands the stage the level.
+#[test]
+fn a_mounted_listening_kumo_s_light_follows_the_root_s_level() {
+    let loud = VoiceLevel::default();
+    loud.hear_for_tests(&[i16::MAX; 64]);
+    HEARD.set(vec![(0, loud), (2500, VoiceLevel::default())]);
+    let (mut peek, _) = mount("listening", &[]);
+    // A second and a half on, the level has eased all the way in: the light's radius
+    // grows by a quarter of Listening's level glow, 1.1, and the rim by six tenths of it.
+    let opened = last_glow(&mut peek, 90).expect("Kumo drew on the open peek");
+    let near = |got: f32, want: f32| (got - want).abs() < 1e-6;
+    assert!(
+        near(opened[2], 0.59 * 1.275) && near(opened[3], 1.66),
+        "{opened:?}"
+    );
+    // Three seconds after the silent level came, it has eased all the way out.
+    let silent = last_glow(&mut peek, 240).expect("Kumo kept drawing");
+    assert!(near(silent[2], 0.59) && near(silent[3], 1.0), "{silent:?}");
 }
 
 #[test]

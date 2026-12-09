@@ -33,16 +33,59 @@ pub enum ClipboardRefusal {
 
 pub type KeyClipboardResult = Result<Zeroizing<String>, ClipboardRefusal>;
 
-/// Whether the key row offers Paste: only a Mac Dev debug build made for the owner's acceptance
-/// run, until the signed paste checks admit the product. Off on Windows until the new shell
-/// Connections ship; the GPUI shell's own Paste doesn't ask.
+/// Whether the key row offers Paste: every Windows build, release included, and on the Mac only
+/// the Dev debug build made for the owner's acceptance run, until the signed paste checks admit
+/// the product. The GPUI shell's own Paste doesn't ask.
 pub fn key_paste_admitted() -> bool {
-    cfg!(all(
-        target_os = "macos",
-        debug_assertions,
-        feature = "first-light",
-        feature = "key-paste-acceptance"
-    )) && ProductIdentity::ACTIVE == ProductIdentity::DEV
+    Build::this().admits()
+}
+
+/// What a build is, as far as the key row's Paste admission reads it.
+#[derive(Clone, Copy, Debug)]
+struct Build {
+    os: Os,
+    debug: bool,
+    first_light: bool,
+    acceptance: bool,
+    identity: ProductIdentity,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Os {
+    Windows,
+    Macos,
+    Other,
+}
+
+impl Build {
+    fn this() -> Self {
+        Self {
+            os: if cfg!(windows) {
+                Os::Windows
+            } else if cfg!(target_os = "macos") {
+                Os::Macos
+            } else {
+                Os::Other
+            },
+            debug: cfg!(debug_assertions),
+            first_light: cfg!(feature = "first-light"),
+            acceptance: cfg!(feature = "key-paste-acceptance"),
+            identity: ProductIdentity::ACTIVE,
+        }
+    }
+
+    fn admits(self) -> bool {
+        match self.os {
+            Os::Windows => true,
+            Os::Macos => {
+                self.debug
+                    && self.first_light
+                    && self.acceptance
+                    && self.identity == ProductIdentity::DEV
+            }
+            Os::Other => false,
+        }
+    }
 }
 
 pub struct KeyClipboardRead {
@@ -91,6 +134,52 @@ impl KeyClipboardRead {
     pub fn read(self, _: Instant, _: impl Fn() -> bool) -> KeyClipboardResult {
         let Self {} = self;
         Err(ClipboardRefusal::Unsupported)
+    }
+}
+
+#[cfg(test)]
+mod admission_tests {
+    use super::*;
+
+    /// Windows admits every build; the Mac only its Dev debug acceptance build; no other system.
+    /// Mutations: refuse Windows; drop any one Mac condition; admit another system.
+    #[test]
+    fn paste_is_admitted_on_every_windows_build_and_only_the_mac_acceptance_build() {
+        let (dev, release, gate) = (
+            ProductIdentity::DEV,
+            ProductIdentity::RELEASE,
+            ProductIdentity::GATE,
+        );
+        let build = |os, debug, first_light, acceptance, identity| {
+            Build {
+                os,
+                debug,
+                first_light,
+                acceptance,
+                identity,
+            }
+            .admits()
+        };
+        let table = [
+            build(Os::Windows, false, false, false, release),
+            build(Os::Windows, true, false, false, dev),
+            build(Os::Windows, true, true, false, gate),
+            build(Os::Macos, true, true, true, dev),
+            build(Os::Macos, false, true, true, dev),
+            build(Os::Macos, true, false, true, dev),
+            build(Os::Macos, true, true, false, dev),
+            build(Os::Macos, true, true, true, release),
+            build(Os::Macos, true, true, true, gate),
+            build(Os::Macos, false, false, false, release),
+            build(Os::Other, true, true, true, dev),
+            build(Os::Other, false, false, false, release),
+        ];
+        assert_eq!(
+            table,
+            [
+                true, true, true, true, false, false, false, false, false, false, false, false
+            ]
+        );
     }
 }
 

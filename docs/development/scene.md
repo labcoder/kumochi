@@ -199,9 +199,17 @@ semantic admission still refuses them.
   that model is known to take pictures. A header's JSON has no `display` key when it has no stamp, so every other
   surface's stored header keeps its form; the binary frames always carry the field.
 - **What it admits** (`screen::admit`, at admission): `highlight` and `callout` with a box or
-  `ref` target. Everything else, `line` and `arrow` included, a point target, a callout `at`,
-  `in` and `set` are `Unsupported`, and `screen_draw_schema` doesn't offer lines or arrows: a
-  line between two marks would end at their centres, over both targets. A box outside the
+  `ref` target. Everything else, `line` and `arrow` objects included, a point target, a callout
+  `at`, `in`, `set` and a written `color` are `Unsupported`, and `screen_draw_schema` doesn't
+  offer lines or arrow objects: a line between two marks would end at their centres, over both
+  targets. To point, a highlight's `arrow` style aims at its own box instead. Kumochi chooses
+  every mark's colour, so a `color` is refused at `put[i].color`. A scene puts at most
+  `MAX_SCREEN_MARKS` (12) highlights and callouts across its steps, with no credit for a
+  `remove`: the next is `OverBudget(ScreenMarks)` at its `put[i]`. There is no step cap. A
+  spotlight refuses every other highlight and still allows callouts, which may sit under its
+  dim: a spotlight in a scene that holds another highlight, and any highlight in a scene with a
+  spotlight, are `Unsupported` at `put[i].style`.
+  `ScreenSeen` is what the earlier kept steps put. A box outside the
   picture is `OutOfRange`. A label is one line of at most `MAX_SCREEN_LABEL_CHARS` (24).
   `LabelTooLong` at `put[i].text` also refuses control characters, U+2028 and U+2029,
   Unicode 17.0.0 default-ignorable characters and a few other invisible layout controls
@@ -213,14 +221,26 @@ semantic admission still refuses them.
   decodes but must meet this rule if admitted again. The restriction does not make a label
   trustworthy. A box target is the only position a screen scene holds.
 - **Dressing** (`layout::screen`). Chrome is sized in logical pixels: the stamp gives
-  logical pixels per canvas unit, at most `MAX_SCREEN_SCALE` (4). A box, ring or spotlight
-  is a two-tone rounded outline (a 2 px `#6B5CF0` stroke with a 1 px white edge each side)
-  wholly outside the target's padded box. Its inner edge is grown by `r(1 − 1/√2)` for a
-  corner radius `r`, so the corner arc clears the padded corner. A ring round a small thing
-  and a box round a wide, short one get round ends. An underline is a bar a pad below the
-  box. A marker is a wash at most `MAX_MARKER_OPACITY` (30%) opaque, and a spotlight dims
-  the rest with `#0B0B10` at most `MAX_SPOTLIGHT_DIM` (35%) opaque; a scene holds one spotlight, and a second is
-  `Unsupported` at its `style`. A label sits off every other object, every box a mark points
+  logical pixels per canvas unit, at most `MAX_SCREEN_SCALE` (4). The numbers are the
+  designer's (the marks board's "The numbers"); the ring's ellipse is drawn as today's rounded
+  outline. A box, ring or spotlight is a two-tone rounded outline (a 2 px `#6B5CF0` stroke with
+  a 1 px white edge each side, the same in both palettes) wholly outside the target's padded
+  box: 4 px out for a box, with corners of 6, and for a ring, with corners of `RING_RADIUS` (12),
+  and 6 px out with corners of 8 for a spotlight. Its inner edge is grown by `r(1 − 1/√2)` for a corner radius `r`, so the corner
+  arc clears the padded corner. A ring round a small thing and a box round a wide, short one get
+  round ends. An underline is the same two-tone bar 2 px below the thing, as wide as it. A
+  marker is the one mark over its thing, by design: `#6B5CF0` at `MAX_MARKER_OPACITY` (28%)
+  over the thing plus 2 px, corners 3, with no edge. A spotlight dims the rest with `#0B0B10` at
+  `MAX_SPOTLIGHT_DIM` (35%) outside its outline. An arrow is the same two-tone stroke, a
+  round-ended tail and a head 5 px each side, `ARROW_LENGTH` (48 px) from the tail's end to the
+  tip, which stops 4 px outside the padded box. `primitives::aim` picks its side, shared with boards: the side with the most
+  canvas room (left, top, right, then bottom on a tie) whose tail and head stay on the canvas and
+  off every other box the scene's marks point at. With none, the step fails with `NoRoom` at
+  `put[i].highlight`. An arrow laid out before keeps its place, so a later mark whose box meets
+  its drawn bounds fails with `NoRoom` at `put[i].highlight` or `put[i].callout`. On a board, an arrow highlight
+  is a single-colour tail and head aimed the same way at its padded target, with no keep-out, or `NoRoom` at its
+  `put[i].highlight`.
+  A label sits off every other object, every box a mark points
   at, and its own target's marked box grown to cover any object around that target: first on
   the named side, then on the others. Labels are laid out after the other marks of their
   step, and every step lays the earlier labels out again: a label stays where it is until a
@@ -230,7 +250,8 @@ semantic admission still refuses them.
   room while it sits out. Every drawn object's bounds count as taken, so a
   label never sits inside a larger mark's bounds: a label on a button inside a highlighted
   panel goes outside the panel. The constants live in `screen` and
-  `limits` for the designer to change.
+  `limits` for the designer to change. Not yet measured on the reference machine: marks over a
+  light and a dark desktop.
 - **Placement.** `screen::placement` is a pure function from the stamped display, the canvas
   size and the overlay's display to the canvas-to-overlay transform, in logical pixels. It
   returns `None` when the overlay's display isn't the stamped one, or the scale is over
@@ -987,6 +1008,7 @@ Prepared residency remains the preparation layer's separate limit.
 | Prepared residency | Charged at preparation, independent of admission | 64 MiB |
 | Decoded images | Reserved for capture/image support | 64 MiB |
 | Visible scenes | — | 4 |
+| Screen marks | 12 highlights and callouts per screen scene, no step cap | — |
 | 3D | 1 view, 160 solids, 24,000 triangles; 6,000 in a moving view | 24,000 triangles |
 
 `limits.rs` also reserves architecture §4.4's slice-5 constants: 160 solids,
@@ -1018,7 +1040,8 @@ every ink at AA over a black or a white desktop. The contrast test checks each i
 too. The painter strokes a haloed line again under it, wider, and bands a haloed border again, so
 admission charges a haloed object's line segments twice and paint work its outline points twice.
 A rect shape's segments, unless it is dashed, and a box or ring highlight's are a band, so they
-count once, as does a shape of width 0. Round lines and fills take no halo, and free text has
+count once, as does a shape of width 0. An underline's and an arrow highlight's are lines, so they
+count twice; an arrow highlight reserves a tail and a head in each of the screen's two tones. Round lines and fills take no halo, and free text has
 none yet.
 
 `display` defines immutable prepared primitives and handle-tagged items. Polygon and
@@ -1144,10 +1167,16 @@ bounds a shell layout that keeps three promises (the numbers below are the built
   em, and at most 1 em unless the font's own advance is wider (bold `W` is 1.005 em, charged
   1.01). To regenerate that table, read the advances of U+0020 to U+007E from the `hmtx`
   tables of `segoeui.ttf` and `segoeuib.ttf`, divide by the units per em and apply the rule.
-  CJK ideographs, kana, hangul and full-width forms are charged 1 em; private use, everything
+  CJK ideographs, kana, hangul and full-width forms are charged 1.01 em; private use, everything
   past the Basic Multilingual Plane and nine measured wider characters 2 em; the rest 1.5 em.
   Measured on Windows 11 in Segoe UI and its bold and the fallback fonts the reference machine
-  carries, where emoji are 1.37 em and the widest BMP glyph 1.99 em.
+  carries, where emoji are 1.37 em and the widest BMP glyph 1.99 em. The system message fonts of
+  non-English Windows, Microsoft YaHei UI, Yu Gothic UI, Malgun Gothic and Microsoft JhengHei UI,
+  were measured from the same tables (regular, light and bold) and raise seven characters of the
+  table: the space (0.36), `!` (0.49), `@` (1.04), `M` (1.03), `W` (1.08), `\` (0.77, Malgun Gothic's)
+  and `s` (0.50), and the CJK charge to 1.01 (Malgun Gothic Bold's widest ideograph is 1.004).
+  Meiryo UI's `%` and digits and Nirmala UI's U+0BCC are wider still and stay uncovered (see the
+  shortcut in `display/wide.rs`).
 - Lines are no taller than 1.5 em. Segoe UI's ascent and descent come to 1.33 em.
 - Lines break wherever this rule may, and only once a line is full: a line may break before a
   word character that follows a space, or before any other character but a space, once it holds
@@ -1334,7 +1363,8 @@ the latched sample showed as a still angle when the cut view is the same view.
 The shell's renderer rasters every label of one picture into one label page,
 `limits::LABEL_PAGE`, 2,048 by 320 pixels, at most `MAX_PAGE_LABELS` (4,096) labels.
 `display::label_cell` gives a label's cell, its measured size rounded up with a pixel of margin on
-every side, and `display::Shelf` packs cells in rows, left to right, starting a row below when a
+every side (up to two more for a haloed label, as far as the page leaves, which
+`display::backs_its_labels` decides: an item with a fill of its own backs its labels), and `display::Shelf` packs cells in rows, left to right, starting a row below when a
 cell doesn't fit its row. The renderer's sheet and preparation use these two, so they can't
 disagree on how a page fills.
 

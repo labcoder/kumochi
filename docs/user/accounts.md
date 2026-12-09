@@ -100,7 +100,7 @@ it, pressing Esc in it or closing the pop-out window doesn't cancel a sign-in yo
 The sign-in ends when you finish it, press **Cancel**, it fails, or it times out (Claude Code
 after five minutes); open Connections again to see it. Welcome's **Finish later**, Esc or closing
 its window cancels a sign-in you started on its Connect step. Continuing past Connect keeps it
-running.
+running. GitHub is connected from Settings only; see [GitHub connection](github.md).
 
 ## Claude Code
 
@@ -125,12 +125,18 @@ Code runs with your own Windows profile folders so it can open your browser, so 
 own logs or cache there, for example under `%LOCALAPPDATA%`. Disconnect removes only Kumochi's
 Claude Code folder.
 
-A Console or API-key sign-in chosen in Claude Code's window also works. It's kept inside
-Kumochi's Claude Code folder too, and Disconnect removes it.
+A Console or API-key sign-in chosen in Claude Code's window also works.
+
+Kumochi points Claude Code's sign-in stores at its own Claude Code folder, and Disconnect removes
+that folder. Some Claude Code versions keep a sign-in in Windows Credential Manager instead,
+which Disconnect doesn't remove. Disconnect never signs out with Anthropic, and an API key Claude
+Code created stays valid in the Console until you delete it there. Once Kumochi has asked Claude
+Code to sign in, or found it signed in, **Delete everything** reports that not every provider
+sign-out was confirmed.
 
 Sign-in stops after five minutes. **Cancel** stops it sooner; if a sign-in was already saved,
-Cancel does not sign it out. **Disconnect Claude Code** asks for confirmation, signs Claude Code
-out of Kumochi, and removes Kumochi's Claude Code folder. Your other apps' sign-ins are not
+Cancel does not sign it out. **Disconnect Claude Code** asks for confirmation and removes
+Kumochi's Claude Code folder, with the sign-in kept there. Your other apps' sign-ins are not
 changed.
 
 **Cleanup pending** means removing the folder has not finished. Choose **Look again** to retry
@@ -215,7 +221,8 @@ sign-ins from another copy's. It deletes nothing and says the profile is too old
 To start over, start a fresh profile:
 
 1. If Claude Code is connected, choose **Disconnect Claude Code** and wait until it shows as
-   disconnected. Its sign-in is a file inside the profile, so this removes it first.
+   disconnected. This removes a sign-in kept in the profile's Claude Code folder first; one
+   Claude Code kept in Credential Manager stays, and a new profile in the same place may find it.
 2. Quit Kumochi.
 3. Rename the `Kumochi` folders in `%APPDATA%` and `%LOCALAPPDATA%` where they are, for example
    to `Kumochi old`. Don't move or copy them to another drive or a synced folder.

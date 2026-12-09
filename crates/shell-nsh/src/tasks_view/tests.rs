@@ -7,6 +7,7 @@ use nsh_core::{Core, EventKind, EventPayload, MountItem, Points, Size as Extent}
 
 use super::*;
 use crate::platform::TextEngine;
+use crate::platform::shell::chat::tasks::{Stopped, StoppedBy};
 use crate::ui::theme as palette;
 
 fn card(id: u64, title: &str, line: Option<CardLine>) -> Card {
@@ -15,6 +16,7 @@ fn card(id: u64, title: &str, line: Option<CardLine>) -> Card {
         title: title.into(),
         line,
         moved_ms: SHOWN_MS,
+        pending: Pending::None,
     }
 }
 
@@ -97,7 +99,7 @@ impl Component for Overview {
 }
 
 /// Every group but Earlier, with two sleeping tasks hidden.
-fn shown() -> Cards {
+pub(super) fn shown() -> Cards {
     ready(
         vec![
             (
@@ -231,7 +233,7 @@ fn mounted(cards: Cards) -> (Core<TextEngine>, Vec<MountItem>) {
 }
 
 /// Every text mounted, in tree order, empty ones included.
-fn texts(items: &[MountItem]) -> Vec<String> {
+pub(super) fn texts(items: &[MountItem]) -> Vec<String> {
     let order = items
         .iter()
         .rev()
@@ -552,6 +554,7 @@ impl Component for Opening {
                 id: ThreadId(4),
                 title: "Clouds deck".into(),
                 group: Some(Group::Done),
+                stopped: None,
             },
             ..shown()
         });
@@ -565,7 +568,11 @@ impl Component for Opening {
 }
 
 /// The button named `label`, or holding a text that reads it.
-fn pressable(core: &Core<TextEngine>, items: &[MountItem], label: &str) -> nsh_core::NodeId {
+pub(super) fn pressable(
+    core: &Core<TextEngine>,
+    items: &[MountItem],
+    label: &str,
+) -> nsh_core::NodeId {
     let button = |id: &nsh_core::NodeId| {
         items.iter().any(|item| {
             matches!(item, MountItem::ViewProps { id: of, props } if of == id
@@ -641,6 +648,7 @@ impl Component for Headed {
                 id: ThreadId(4),
                 title: "Clouds deck".into(),
                 group: Some(Group::Done),
+                stopped: None,
             },
             ..shown()
         });
@@ -651,6 +659,7 @@ impl Component for Headed {
                     id: ThreadId(4),
                     title: "Clouds deck".into(),
                     group: Some(Group::Earlier),
+                    stopped: None,
                 };
                 state.cards.set(earlier);
             }),
@@ -736,6 +745,7 @@ fn next_is_the_first_task_that_needs_you_other_than_the_open_one() {
         id: ThreadId(id),
         title: String::new(),
         group: None,
+        stopped: None,
     };
     assert_eq!(next(&needs_you(open(2))), Some(ThreadId(5)));
     assert_eq!(next(&needs_you(open(4))), Some(ThreadId(2)));
@@ -744,4 +754,136 @@ fn next_is_the_first_task_that_needs_you_other_than_the_open_one() {
         ..ready(vec![(Group::NeedsYou, vec![card(2, "Trip", None)])], 0)
     };
     assert_eq!(next(&alone), None);
+}
+
+thread_local! {
+    static CARRIED: RefCell<u32> = const { RefCell::new(0) };
+}
+
+/// Task 4 open and stopped by a send to `by`, its line above a field Carry on focuses.
+struct StoppedOpen;
+
+impl Component for StoppedOpen {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        let state = TasksState::new();
+        state.cards.set(Cards {
+            open: Opened::Task {
+                id: ThreadId(4),
+                title: "Clouds deck".into(),
+                group: Some(Group::NeedsYou),
+                stopped: Some(Stopped {
+                    run: kumochi_protocol::message::RunId(5),
+                    by: StoppedBy::Task("Trip to Lisbon".into()),
+                }),
+            },
+            ..shown()
+        });
+        let field = element_ref();
+        let send = |input| {
+            if input == TasksInput::CarryOn {
+                CARRIED.with_borrow_mut(|n| *n += 1);
+            }
+        };
+        view()
+            .size_full()
+            .child(stopped_line(state, send, field))
+            .child(text_input().label("box").element_ref(&field))
+            .child(text_input().label("pump").on_change(move |_: &str| {
+                let mut later = state.cards.get_untracked();
+                later.shown_ms += 1;
+                state.cards.set(later);
+            }))
+    }
+}
+
+/// The stopped line says what stopped the task, politely, and Carry on goes once per projection,
+/// handing the focus to the box. Mutations: drop the `used` check, its reset, or the focus.
+#[test]
+fn a_stopped_task_says_what_stopped_it_and_carries_on_once_into_the_box() {
+    let (mut core, items) = {
+        let mut core = Core::new(
+            TextEngine::default(),
+            Extent::new(Points(520.0), Points(600.0)),
+        );
+        core.set_tokens(palette::tokens().expect("the product theme"));
+        core.mount_root(&Root::new::<StoppedOpen>(|| ()));
+        let items = core.commit().expect("the line mounted").items;
+        (core, items)
+    };
+    let line = items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Text { id, text, .. }
+                if text.text == "Stopped when you sent to Trip to Lisbon." =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .expect("the line names the task it was sent to");
+    assert!(
+        items
+            .iter()
+            .any(|item| matches!(item, MountItem::ViewProps { id, props }
+        if *id == line && props.accessibility.live_region == LiveRegion::Polite))
+    );
+    let carry = pressable(&core, &items, "Carry on");
+    for _ in 0..2 {
+        core.component_event(
+            carry,
+            EventKind::Press,
+            &EventPayload::Press(nsh_core::PressEvent::default()),
+        );
+    }
+    assert_eq!(CARRIED.take(), 1);
+    let pump = labelled_input(&items, "pump");
+    let field = items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Input { id, .. } if *id != pump => Some(*id),
+            _ => None,
+        })
+        .expect("the box");
+    let focused: Vec<_> = core
+        .commit()
+        .map_or_else(Vec::new, |batch| batch.items)
+        .into_iter()
+        .filter_map(|item| match item {
+            MountItem::Command {
+                id,
+                command: nsh_core::Command::Focus,
+            } => Some(id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(focused, [field]);
+    let edit = EventPayload::Text {
+        text: "on".into(),
+        count: 1,
+    };
+    core.component_event(labelled_input(&items, "pump"), EventKind::ChangeText, &edit);
+    let _ = core.commit();
+    core.component_event(
+        carry,
+        EventKind::Press,
+        &EventPayload::Press(nsh_core::PressEvent::default()),
+    );
+    assert_eq!(CARRIED.take(), 1, "a new projection offers Carry on again");
+}
+
+fn labelled_input(items: &[MountItem], label: &str) -> nsh_core::NodeId {
+    items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::ViewProps { id, props }
+                if props.accessibility.label.as_deref() == Some(label) =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no input named {label:?}"))
 }

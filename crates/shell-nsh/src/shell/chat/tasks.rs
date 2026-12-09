@@ -5,15 +5,17 @@ use std::collections::HashMap;
 use std::fmt;
 use std::time::{Duration, Instant, SystemTime};
 
+use kumochi_protocol::constants::DEFAULT_ASSISTANT_NAME;
 use kumochi_protocol::message::{
-    ControlToBrain, Deleted, Phase, RunId, TaskCounts, ThreadId, ThreadOp, ThreadRow,
+    ControlToBrain, Deleted, Phase, RunId, TaskCounts, TaskRunOutcome, ThreadId, ThreadOp,
+    ThreadRow,
 };
 use kumochi_shell_core::link::{LinkEvent, Session};
 use kumochi_shell_core::presence::typing::{self, Admission, Decision, Submission};
 use kumochi_shell_core::presence::wanted::Tab;
 use kumochi_shell_core::runs::Target;
 use kumochi_shell_core::strings::Text;
-use kumochi_shell_core::tasks::{self, Group, Line, List, Open, Overview, Sleeping};
+use kumochi_shell_core::tasks::{self, Group, Line, List, Open, Overview, Pending, Sleeping};
 
 use super::super::{Next, Owed, Shell};
 use super::Visit;
@@ -43,6 +45,10 @@ pub(crate) struct Cards {
     /// The pump moved `open` between New and its task, named or refused back, so the box keeps
     /// its words.
     pub(crate) named: bool,
+    /// Every delete slot is held, so Delete… waits.
+    pub(crate) deletes_full: bool,
+    /// The assistant's name, for the Delete… question's note.
+    pub(crate) assistant: String,
 }
 
 impl Default for Cards {
@@ -58,6 +64,8 @@ impl Default for Cards {
             shown_ms: 0,
             open: Opened::Overview,
             named: false,
+            deletes_full: false,
+            assistant: DEFAULT_ASSISTANT_NAME.to_owned(),
         }
     }
 }
@@ -76,11 +84,22 @@ impl fmt::Debug for Cards {
             .field("shown_ms", &self.shown_ms)
             .field("open", &self.open)
             .field("named", &self.named)
+            .field("deletes_full", &self.deletes_full)
+            .field("assistant_len", &self.assistant.len())
             .finish()
     }
 }
 
 impl Cards {
+    /// `thread`'s delete as its card shows it.
+    pub(crate) fn pending(&self, thread: ThreadId) -> Pending {
+        self.groups
+            .iter()
+            .flat_map(|(_, cards)| cards)
+            .find(|card| card.id == thread)
+            .map_or(Pending::None, |card| card.pending)
+    }
+
     /// Whether `thread` shows under Needs you, the one group whose cards answer in place.
     fn needs_you(&self, thread: ThreadId) -> bool {
         self.groups.iter().any(|(group, cards)| {
@@ -110,7 +129,25 @@ pub(crate) enum Opened {
         title: String,
         /// The group its card shows under, while the overview shows it.
         group: Option<Group>,
+        /// Its latest run was stopped, so it can carry on.
+        stopped: Option<Stopped>,
     },
+}
+
+/// A stopped task's line: the run, and what was sent when this session's replacement stopped it.
+#[derive(Clone, PartialEq)]
+pub(crate) struct Stopped {
+    pub(crate) run: RunId,
+    pub(crate) by: StoppedBy,
+}
+
+#[derive(Clone, PartialEq)]
+pub(crate) enum StoppedBy {
+    /// Nothing this session knows of: Stop, Esc, a quit or a crash.
+    Unknown,
+    Chat,
+    /// Another task, by its title.
+    Task(String),
 }
 
 impl Opened {
@@ -127,11 +164,17 @@ impl fmt::Debug for Opened {
         match self {
             Self::Overview => f.write_str("Overview"),
             Self::New => f.write_str("New"),
-            Self::Task { id, title, group } => f
+            Self::Task {
+                id,
+                title,
+                group,
+                stopped,
+            } => f
                 .debug_struct("Task")
                 .field("id", id)
                 .field("title_len", &title.len())
                 .field("group", group)
+                .field("stopped", &stopped.as_ref().map(|s| s.run))
                 .finish(),
         }
     }
@@ -145,6 +188,8 @@ pub(crate) struct Card {
     pub(crate) line: Option<CardLine>,
     /// When the task last moved, in Unix milliseconds.
     pub(crate) moved_ms: i64,
+    /// Its delete, while unanswered or refused.
+    pub(crate) pending: Pending,
 }
 
 #[derive(Clone, PartialEq)]
@@ -175,6 +220,12 @@ pub(super) struct Pump {
     acknowledged: HashMap<ThreadId, RunId>,
     /// The pump moved the open between New and its task, until the intent is applied again.
     pub(super) named: bool,
+    /// The task whose delete the brain refused, until the next confirmed delete.
+    pub(super) failed: Option<ThreadId>,
+    /// The connection whose scenes were heard, so its held deletes may go.
+    pub(super) described: Option<u64>,
+    /// When deletes the control queue had no room for are tried again.
+    pub(super) delete_at: Option<Instant>,
 }
 
 impl Pump {
@@ -196,6 +247,7 @@ impl Shell {
     /// Reads a search whose typing rested, and posts the overview when what it shows changed.
     /// Only a link event other than streamed data, a list reply or a Tasks input projects again.
     pub(super) fn tasks_settle(&mut self, now: Instant) {
+        self.deletes_due(now);
         let done = {
             let mut m = self.chat.0.borrow_mut();
             // Named, refused, unsent or dropped with the pair: input follows the tab's intent
@@ -255,7 +307,7 @@ impl Shell {
             &m.browse,
             &self.attention,
             &m.runs,
-            None,
+            m.overview.failed,
             (generation, SystemTime::now()),
             m.overview.sleeping,
         );
@@ -275,9 +327,15 @@ impl Shell {
                         .iter()
                         .find(|(_, cards)| cards.iter().any(|card| card.row.id == id))
                         .map(|(group, _)| *group),
+                    stopped: m.stopped(id),
                 },
             },
             named: m.overview.named,
+            deletes_full: !m.runs.can_delete(),
+            assistant: m.threads.settings.as_ref().map_or_else(
+                || DEFAULT_ASSISTANT_NAME.to_owned(),
+                |settings| settings.assistant_name.as_str().to_owned(),
+            ),
             ..project(&overview)
         };
         // A later time alone posts nothing: the times are read again only with a change or visit.
@@ -294,10 +352,31 @@ impl Shell {
     }
 }
 
+impl super::Model {
+    /// The open task's stopped line, from Browse's row and the replacement `Runs` recorded.
+    fn stopped(&self, id: ThreadId) -> Option<Stopped> {
+        let run = self
+            .browse
+            .row(id)?
+            .task?
+            .latest_run
+            .filter(|run| run.outcome == TaskRunOutcome::Interrupted)?
+            .id;
+        let by = match self.runs.stopped_by(run) {
+            Some(Target::Kumo) => StoppedBy::Chat,
+            Some(Target::Task(to)) => self
+                .browse
+                .row(to)
+                .map_or(StoppedBy::Unknown, |row| StoppedBy::Task(row.title.clone())),
+            Some(Target::New) | None => StoppedBy::Unknown,
+        };
+        Some(Stopped { run, by })
+    }
+}
+
 impl Shell {
     /// What a link event changes in the Tasks tab: a completion of the task it shows is
-    /// acknowledged (M5), and a task deleted while the tab is away won't open on return. The
-    /// delete branch can't fire until OSC-877 PR 5 sends deletes from this shell.
+    /// acknowledged (M5), and a task deleted while the tab is away won't open on return.
     pub(in crate::platform::shell) fn tasks_heard(&mut self, event: &LinkEvent) {
         let done = {
             let mut m = self.chat.0.borrow_mut();
@@ -392,7 +471,7 @@ impl Shell {
                     }
                     Decision::Refused(text) => Submission::Refused(text),
                     // shortcut: a reply while another task works says so rather than asking to
-                    // stop it; cards get the one-task question with OSC-945.
+                    // stop it; see the follow-up for card replies.
                     Decision::Ask(_) => Submission::Refused(Text::TasksOneAtATime),
                     Decision::Wait => Submission::Refused(Text::TurnBusy),
                     Decision::Ignore => Submission::Blank,
@@ -434,6 +513,7 @@ fn project(overview: &Overview<'_>) -> Cards {
             .row
             .task
             .map_or(card.row.updated_ms, |fact| fact.last_activity_ms),
+        pending: card.pending,
     };
     Cards {
         groups: overview

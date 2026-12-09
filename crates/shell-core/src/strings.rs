@@ -10,6 +10,7 @@ use unic_langid::LanguageIdentifier;
 const ENGLISH: &str = include_str!("../../../locales/en/shell.ftl");
 mod claude;
 mod issues;
+pub use issues::IssueRowText;
 mod work;
 
 /// Declares [`Text`] from one table. Each line names a string and its ID in
@@ -119,6 +120,8 @@ texts! {
     PeekModelUnavailable => "peek-model-unavailable",
     PeekConnectionNeeded => "peek-connection-needed",
     PeekTaskRunning => "peek-task-running",
+    PeekHoldStops => "peek-hold-stops",
+    PeekHoldStopsUnnamed => "peek-hold-stops-unnamed",
     PeekExampleTask => "peek-example-task",
     PeekExampleModel => "peek-example-model",
     PerchOn => "carry-perch-on",
@@ -157,6 +160,7 @@ texts! {
     ChatIssue => "chat-issue",
     ChatScreen => "chat-screen",
     WorkSteps => "work-steps",
+    WorkStepsUnfinished => "work-steps-unfinished",
     WorkCalls => "work-calls",
     WorkErrors => "work-errors",
     WorkStopped => "work-stopped",
@@ -185,6 +189,11 @@ texts! {
     ChatCauseAnthropicCredit => "chat-cause-anthropic-credit",
     ChatCauseClaudeSignedOut => "chat-cause-claude-signed-out",
     ChatOpenConnections => "chat-open-connections",
+    ChatNoModelTitle => "chat-no-model-title",
+    ChatNoModelBody => "chat-no-model-body",
+    ChatPlanUsedUpTitle => "chat-plan-used-up-title",
+    ChatPlanUsedUpBody => "chat-plan-used-up-body",
+    ChatPickAnotherModel => "chat-pick-another-model",
     ChatOpenLink => "chat-open-link",
     ChatCopyLink => "chat-copy-link",
     ChatLinkRefused => "chat-link-refused",
@@ -204,6 +213,11 @@ texts! {
     TaskReplaceAskUnnamed => "task-replace-ask-unnamed",
     TaskReplaceNotNow => "task-replace-not-now",
     TaskReplaceConfirm => "task-replace-confirm",
+    TaskCarryOn => "task-carry-on",
+    TaskCarryOnWords => "task-carry-on-words",
+    TaskStopped => "task-stopped",
+    TaskStoppedForChat => "task-stopped-for-chat",
+    TaskStoppedForTask => "task-stopped-for-task",
 
     // Tasks
     Threads => "threads-title",
@@ -245,6 +259,7 @@ texts! {
     TasksAll => "tasks-all",
     TasksNext => "tasks-next",
     TasksOpenTask => "tasks-open-task",
+    TasksDelete => "tasks-delete",
     TasksNewAsk => "tasks-new-ask",
     TasksNewLine => "tasks-new-line",
     MessageHintTask => "message-hint-task",
@@ -260,6 +275,7 @@ texts! {
     DeleteThreadCancel => "thread-delete-cancel",
     ThreadDeleting => "thread-deleting",
     ThreadDeleteFailed => "thread-delete-failed",
+    ThreadDeleteAgain => "thread-delete-again",
     ThreadDeletesFull => "thread-deletes-full",
     ThreadDeleted => "thread-deleted",
     BackToKumo => "action-back-to-kumo",
@@ -284,6 +300,8 @@ texts! {
     IssueCheckAgain => "issue-check-again",
     IssueReplacement => "issue-replacement",
     IssueListRepositories => "issue-list-repositories",
+    IssueConnectGitHub => "issue-connect-github",
+    IssueSignInGitHub => "issue-sign-in-github",
     IssuePending => "issue-pending",
     IssueQueueFailed => "issue-queue-failed",
     IssueActionUnavailable => "issue-action-unavailable",
@@ -324,8 +342,6 @@ texts! {
     ConnectionDisconnectTitle => "connection-disconnect-title",
     ConnectionDisconnectHelp => "connection-disconnect-help",
     ConnectionNeedsYou => "connection-needs-you",
-    ConnectionRepositories => "connection-repositories",
-    ConnectionNoRepositories => "connection-no-repositories",
     ConnectionCopyFailed => "connection-copy-failed",
     GitHubWaiting => "github-waiting",
     GitHubSignedOut => "github-signed-out",
