@@ -496,8 +496,6 @@ impl Drawings {
         };
         if (self.cursor)().is_some_and(|point| sampler.sample(point, Instant::now())) {
             let line = sampler.line();
-            // A full path and the pointer's own place are one past the painter's cap.
-            let line = &line[line.len().saturating_sub(ROUND_POINTS)..];
             self.points.clear();
             self.points.extend(line.iter().map(|at| [at.x, at.y]));
             let width = 2.0 * EDGE * shrink(sampler.display());
