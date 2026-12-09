@@ -6,20 +6,22 @@ use kumochi_scene::{GlobalBudget, display::Prim};
 
 use super::{cache, empty_rect, fixture, label};
 use crate::{
-    BuildInput, Color, Cursor, Failure, GeometryId, Label, Mesh, Shape, Sheet,
+    BuildInput, Color, Cursor, Failure, GeometryId, Label, Mesh, RenderCache, Shape, Sheet,
     limits::{BATCH_TEXT_BYTES, MAX_LABELS},
-    stage::colour_glyphs,
+    stage::{colour_glyphs, ring},
 };
 
 fn ink() -> Label {
     Label {
         baseline: 0,
+        left: 1,
         anchor: [0.0; 2],
         color: Color {
             rgb: 0x33_66_99,
             opacity: 1.0,
         },
         recolour: true,
+        halo: false,
     }
 }
 
@@ -209,12 +211,14 @@ fn a_sheet_and_its_labels_show_no_place_or_colour_in_debug() {
     sheet.begin(GeometryId(1));
     let label = Label {
         baseline: 37,
+        left: 3,
         anchor: [987.5, 654.25],
         color: Color {
             rgb: 0xAB_CD_EF,
             opacity: 0.5,
         },
         recolour: false,
+        halo: true,
     };
     sheet.place(4321, [1234, 56], label).expect("it fits");
     let shown = format!("{sheet:?} {:?} {label:?}", sheet.placed());
@@ -353,6 +357,207 @@ fn every_paint_item_of_the_recorded_drawings_ends_with_its_text() {
                 "drawing {n}: geometry after text in {:?} from {first}",
                 item.handle
             );
+        }
+    }
+}
+
+const RING_STRIDE: usize = 36;
+
+/// A 9 by 9 cell at the page's corner with one opaque ink pixel in its middle, and the ring's
+/// pixel at `[x, y]`, in B, G, R, A order, after ringing it in `halo` as a label with
+/// `recolour`, or as one the halo's own `halo` flag leaves out.
+fn ringed(halo: Option<Color>, (recolour, flagged): (bool, bool), [x, y]: [usize; 2]) -> [u8; 4] {
+    let mut sheet = Sheet::new();
+    sheet.begin(GeometryId(1));
+    let label = Label {
+        recolour,
+        halo: flagged,
+        ..ink()
+    };
+    sheet.place(0, [9, 9], label).expect("it fits");
+    let mut pixels = vec![0_u8; RING_STRIDE * 9];
+    pixels[4 * RING_STRIDE + 4 * 4..][..4].copy_from_slice(&[9, 9, 9, 255]);
+    ring(sheet.placed(), halo, &mut pixels, 36);
+    let at = y * RING_STRIDE + x * 4;
+    [pixels[at], pixels[at + 1], pixels[at + 2], pixels[at + 3]]
+}
+
+#[test]
+fn a_recolourable_label_s_halo_is_coverage_in_red_two_pixels_round_its_ink_and_nowhere_else() {
+    let halo = Some(Color {
+        rgb: 0x20_40_60,
+        opacity: 0.9,
+    });
+    let red = |at| ringed(halo, (true, true), at)[2];
+    assert_eq!(red([4, 4]), 0, "under the ink the halo is hidden by it");
+    assert_eq!(red([4, 2]), 255, "two straight up");
+    assert_eq!(red([2, 3]), 255, "two across and one up");
+    assert_eq!(red([3, 3]), 255, "diagonal");
+    assert_eq!(red([2, 2]), 0, "two across and two up is past the disc");
+    assert_eq!(red([4, 1]), 0, "three up");
+    assert_eq!(
+        ringed(halo, (true, true), [4, 4]),
+        [0, 0, 0, 255],
+        "ink coverage stays in alpha"
+    );
+    assert_eq!(
+        ringed(halo, (true, true), [4, 3])[3],
+        0,
+        "the halo adds no alpha"
+    );
+}
+
+#[test]
+fn a_label_with_colour_glyphs_gets_its_halo_composited_under_its_ink() {
+    let halo = Some(Color {
+        rgb: 0x20_40_60,
+        opacity: 0.5,
+    });
+    assert_eq!(
+        ringed(halo, (false, true), [4, 2]),
+        [48, 32, 16, 128],
+        "half of the halo's paint, premultiplied"
+    );
+    assert_eq!(
+        ringed(halo, (false, true), [4, 4]),
+        [9, 9, 9, 255],
+        "the ink pixel is as it was"
+    );
+    assert_eq!(
+        ringed(halo, (false, true), [4, 6]),
+        [48, 32, 16, 128],
+        "two below the ink"
+    );
+    assert_eq!(
+        ringed(halo, (false, true), [4, 7]),
+        [0; 4],
+        "three below it is past the halo"
+    );
+}
+
+#[test]
+fn no_halo_paint_or_a_label_outside_it_is_left_as_drawn() {
+    let halo = Some(Color {
+        rgb: 0x20_40_60,
+        opacity: 0.9,
+    });
+    assert_eq!(ringed(None, (true, true), [4, 2]), [0; 4], "no paint");
+    assert_eq!(ringed(halo, (true, false), [4, 2]), [0; 4], "not flagged");
+}
+
+/// An item as the layout marks it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Item {
+    Haloed,
+    Plain,
+}
+
+/// Whether the one text of an item of `prims`, under the item's `halo` bit and a halo paint, is
+/// copied as haloed.
+fn text_is_haloed(prims: Vec<Prim>, item: Item) -> bool {
+    let cache = RenderCache::of(
+        7,
+        Some(kumochi_scene::display::Paint::from(
+            kumochi_scene::record::Rgb::try_from(0x11_22_33).expect("a colour"),
+        )),
+        vec![(
+            super::handle(0),
+            1.0,
+            std::sync::Arc::from(prims),
+            item == Item::Haloed,
+        )],
+    );
+    let mut input = BuildInput::new();
+    input.add(&cache, Cursor::START).expect("it copies");
+    let part = input.part(cache.id()).expect("its part");
+    part.objects
+        .iter()
+        .flat_map(|object| input.shapes(object).expect("shapes"))
+        .any(|shape| matches!(shape, Shape::Text { halo: true, .. }))
+}
+
+#[test]
+fn free_text_in_a_haloed_item_is_haloed_and_text_on_the_item_s_own_fill_or_in_a_plain_item_is_not()
+{
+    assert!(text_is_haloed(vec![label("a")], Item::Haloed), "free text");
+    assert!(
+        text_is_haloed(vec![empty_rect(), label("a")], Item::Haloed),
+        "text beside an outline only"
+    );
+    assert!(
+        !text_is_haloed(vec![filled_rect(), label("a")], Item::Haloed),
+        "text on a filled rect"
+    );
+    assert!(
+        !text_is_haloed(vec![label("a")], Item::Plain),
+        "an item without a halo"
+    );
+}
+
+fn filled_rect() -> Prim {
+    match empty_rect() {
+        Prim::Rect {
+            rect,
+            radius,
+            border,
+            ..
+        } => Prim::Rect {
+            rect,
+            radius,
+            fill: Some(super::paint()),
+            border,
+        },
+        other => other,
+    }
+}
+
+#[test]
+fn a_whole_cell_of_scattered_ink_is_ringed_as_a_pixel_by_pixel_reading_of_the_disc() {
+    const WIDTH: i32 = 13;
+    const HEIGHT: i32 = 11;
+    let mut sheet = Sheet::new();
+    sheet.begin(GeometryId(1));
+    let label = Label {
+        halo: true,
+        ..ink()
+    };
+    sheet.place(0, [13, 11], label).expect("it fits");
+    let at = |x: i32, y: i32| usize::try_from(y * WIDTH + x).expect("inside the cell");
+    let alpha: Vec<u8> = (0..at(0, HEIGHT))
+        .map(|n| {
+            if (n * 7 + n / 5) % 11 < 2 {
+                u8::try_from(40 + n * 13 % 200).expect("a byte")
+            } else {
+                0
+            }
+        })
+        .collect();
+    let mut pixels = vec![0_u8; alpha.len() * 4];
+    for (n, value) in alpha.iter().enumerate() {
+        pixels[n * 4 + 3] = *value;
+    }
+    let halo = Some(Color {
+        rgb: 0x20_40_60,
+        opacity: 0.9,
+    });
+    ring(sheet.placed(), halo, &mut pixels, 52);
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let mut most = 0_u8;
+            for dy in -2..=2_i32 {
+                for dx in -2..=2_i32 {
+                    let (nx, ny) = (x + dx, y + dy);
+                    let corner = dx.abs() == 2 && dy.abs() == 2;
+                    if !corner && (0..WIDTH).contains(&nx) && (0..HEIGHT).contains(&ny) {
+                        most = most.max(alpha[at(nx, ny)]);
+                    }
+                }
+            }
+            let ink = alpha[at(x, y)];
+            let under = f32::from(most) * f32::from(255 - ink) / 255.0;
+            let expected = format!("{:.0}", under.round());
+            let [red, drawn] = [2, 3].map(|n| pixels[at(x, y) * 4 + n]);
+            assert_eq!((red.to_string(), drawn), (expected, ink), "pixel {x},{y}");
         }
     }
 }

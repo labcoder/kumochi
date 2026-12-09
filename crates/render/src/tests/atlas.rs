@@ -122,7 +122,7 @@ fn drawn(
 
 /// How far `placed`'s ink, drawn with its anchor rounded, reaches past `bounds`,
 /// `[left, top, right, bottom]`, in pixels; none for a label with no ink.
-fn overreach(raster: &Raster, placed: Placed, bounds: [f32; 4]) -> Option<f32> {
+fn overreach(raster: &mut Raster, placed: Placed, bounds: [f32; 4]) -> Option<f32> {
     let [left, top, width, height] = placed.cell.map(usize::from);
     let ink = raster
         .page(placed.cell[1] + placed.cell[3], |pixels, stride| {
