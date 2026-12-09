@@ -2,8 +2,8 @@ use super::*;
 use crate::runs::turn::Entry;
 use crate::threads::MainHistoryInvalidation::{CommittedClear, UnconfirmedClear};
 use kumochi_protocol::message::{
-    CallOutcome, DataToBrain, DataToShell, HeldScreen, HistoryFailure, PageOf, ScreenClass,
-    ThreadKind, ThreadRow, Work,
+    CallOutcome, DataToBrain, DataToShell, HeldScreen, HistoryFailure, MAX_VISIBLE_SCENES, PageOf,
+    SceneId, ScreenClass, ThreadKind, ThreadRow, Work,
 };
 
 mod card;
@@ -1247,6 +1247,7 @@ fn a_reopened_turn_folds_its_notes_calls_and_steps_into_one_row() {
             stopped: 0,
             notes: 1,
             drawing_unfinished: false,
+            on_screen: false,
         },
         now: None,
         opens: false,
@@ -1317,6 +1318,66 @@ fn a_row_of_drawing_steps_alone_says_them_once_and_has_nothing_to_open() {
     assert_eq!(
         stored_work(&threads, run, (EventId(3), EventId(5))).entries(),
         []
+    );
+}
+
+/// A stored row of drawing steps says its drawing is on screen exactly while one of its steps'
+/// scenes is, and follows the screen. Mutation: never mark the row.
+#[test]
+fn a_row_of_stored_steps_follows_whether_its_drawing_is_on_screen() {
+    let mut threads = open();
+    let (id, _) = request(&mut threads);
+    let run = RunId(9);
+    let step = |id, scene| {
+        of_run(
+            run,
+            id,
+            PageEventKind::NoVisual {
+                scene: SceneId(scene),
+            },
+        )
+    };
+    let stored = vec![
+        of_run(run, 6, PageEventKind::AssistantText),
+        step(5, 7),
+        step(4, 7),
+        step(3, 8),
+        of_run(run, 2, PageEventKind::AssistantText),
+        event(1, 4),
+    ];
+    page(&mut threads, id, stored, None);
+    let mut chat = ChatRows::default();
+    let tally = |chat: &ChatRows| {
+        chat.rows()
+            .iter()
+            .find_map(|(_, row)| match row {
+                Row::Work(work) => Some(work.tally),
+                _ => None,
+            })
+            .expect("one work row")
+    };
+    let shown = |scene| {
+        let mut drawn = [None; MAX_VISIBLE_SCENES];
+        drawn[0] = Some(SceneId(scene));
+        drawn
+    };
+    update(&mut chat, &threads);
+    assert_eq!((tally(&chat).steps, tally(&chat).on_screen), (3, false));
+    for (scene, on_screen) in [(8, true), (9, false), (7, true)] {
+        assert!(
+            threads.follow_drawn(shown(scene)),
+            "scene {scene} changes a label"
+        );
+        update(&mut chat, &threads);
+        assert_eq!(
+            (tally(&chat).steps, tally(&chat).on_screen),
+            (3, on_screen),
+            "scene {scene} on screen"
+        );
+    }
+    assert!(
+        !threads.follow_drawn(shown(7)),
+        "the same scenes change nothing"
     );
 }
 

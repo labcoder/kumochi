@@ -401,3 +401,99 @@ fn a_committed_clear_repays_the_held_answer_and_rereads_the_chat() {
     assert_eq!(pair.granted(), 11);
     assert_ne!(read(&shell), before, "the chat is read again");
 }
+
+/// Both histories name a stored step's scene as shown while the presenter shows it, and the
+/// conversation's row says so, projected again when that changes. Mutations: leave
+/// `Shell::follow_drawn` out of `chat_settle`; skip either history; don't project again.
+#[test]
+fn the_histories_follow_the_scene_the_presenter_has_on_screen() {
+    use kumochi_protocol::message::{
+        DataToBrain, EventId, PageEvent, PageEventKind, PageOf, SceneId, ThreadKind, ThreadRow,
+    };
+    use kumochi_shell_core::strings::Text;
+    use kumochi_shell_core::threads::chat::Row;
+
+    use super::super::drawing_tests::{OUTSIDE, key_escape, presented};
+    use crate::drawing::tests::Jobs;
+
+    let jobs = Jobs::default();
+    let (mut shell, _heard, _stage) = presented(&jobs);
+    let scene = SceneId(1);
+    let main = ThreadId(2);
+    let step = PageEvent {
+        id: EventId(1),
+        created_ms: 0,
+        run: Some(RunId(1)),
+        kind: PageEventKind::NoVisual { scene },
+        text: String::new(),
+        cut: false,
+    };
+    let replies: Vec<DataToShell> = {
+        let mut m = shell.chat.0.borrow_mut();
+        m.browse.events = vec![step.clone()];
+        m.threads.connected();
+        m.threads.show_for(Some(main));
+        m.threads
+            .requests()
+            .into_iter()
+            .map(|message| {
+                let DataToBrain::PageRequest { request, page } = message else {
+                    panic!("only reads");
+                };
+                match page {
+                    PageOf::Threads { .. } => DataToShell::ThreadList {
+                        request,
+                        threads: vec![ThreadRow {
+                            id: main,
+                            title: String::new(),
+                            updated_ms: 0,
+                            kind: ThreadKind::Main,
+                            choice: None,
+                            task: None,
+                            last_line: String::new(),
+                        }],
+                        next: None,
+                    },
+                    PageOf::Events { .. } | PageOf::EventsAfter { .. } => DataToShell::Page {
+                        request,
+                        thread: main,
+                        events: vec![step.clone()],
+                        next: None,
+                    },
+                }
+            })
+            .collect()
+    };
+    for reply in replies {
+        shell.chat_data(1, reply, 0);
+    }
+    let labels = |shell: &Shell| {
+        let m = shell.chat.0.borrow();
+        [&m.threads, &m.browse].map(|threads| threads.drawing_label(scene))
+    };
+    let on_screen = |shell: &Shell| {
+        shell.chat.read(|_, rows, _| {
+            rows.rows().iter().find_map(|(_, row)| match row {
+                Row::Work(work) => Some(work.tally.on_screen),
+                _ => None,
+            })
+        })
+    };
+    let settle = |shell: &mut Shell| {
+        let before = shell.chat.version();
+        shell.chat_settle(Instant::now());
+        shell.chat.version() != before
+    };
+    assert_eq!(on_screen(&shell), Some(false));
+    assert_eq!(labels(&shell), [Text::ThreadNoVisual; 2]);
+    assert!(settle(&mut shell), "the shown scene projects again");
+    assert_eq!(labels(&shell), [Text::ThreadDrawingShown; 2]);
+    assert_eq!(on_screen(&shell), Some(true));
+    assert!(!settle(&mut shell), "nothing moved");
+    key_escape(&mut shell, OUTSIDE);
+    key_escape(&mut shell, OUTSIDE);
+    shell.drawn();
+    assert!(settle(&mut shell), "the cleared scene projects again");
+    assert_eq!(labels(&shell), [Text::ThreadNoVisual; 2]);
+    assert_eq!(on_screen(&shell), Some(false));
+}

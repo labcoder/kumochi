@@ -19,7 +19,7 @@ use kumochi_shell_core::threads::chat::{
 };
 use kumochi_shell_core::threads::{HistoryEdge, MainHistoryInvalidation, Threads};
 
-use super::{Next, Owed, Page, Shell};
+use super::{Next, Owed, Page, Scenes, Shell};
 
 #[path = "chat/compose.rs"]
 pub(crate) mod compose;
@@ -684,6 +684,21 @@ impl Shell {
         }
     }
 
+    /// Lets the histories name the stored steps whose drawing is on screen now.
+    fn follow_drawn(&mut self) {
+        let Scenes::Drawn(drawings) = &self.scenes else {
+            return;
+        };
+        let drawn = drawings.presenter().on_screen();
+        let mut m = self.chat.0.borrow_mut();
+        let followed = [m.threads.follow_drawn(drawn), m.browse.follow_drawn(drawn)];
+        if followed.contains(&true) {
+            m.version = m.version.wrapping_add(1);
+            m.project = true;
+            m.changed |= m.visit.is_some();
+        }
+    }
+
     fn admits_chat(&self, host: Host) -> bool {
         !self.quit
             && !self.inert()
@@ -733,6 +748,7 @@ impl Shell {
     }
 
     pub(super) fn chat_settle(&mut self, now: Instant) {
+        self.follow_drawn();
         self.pace(now);
         self.compose_settle(now);
         self.tasks_settle(now);
