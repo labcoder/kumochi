@@ -2175,9 +2175,14 @@ thread:
   `KeysLost` and loses the hold (below), so no later dock arms either.
 - The hold the keys feed (core's `Fence`, `Gesture` and `HoldPresses`, and the talk Esc's
   `TalkEscape`) lives on the UI thread for the process's life, so a rebuilt dock's gestures stay
-  newer than any the link's collection gate has seen. A hold is admitted as in the GPUI shell: on
-  the link's generation, when `can_start_voice_gesture` allows it, and with both presses queued
-  after the link's voice was ready.
+  newer than any the link's collection gate has seen. It is shared code, `Hold<K: ChordKeys>` in
+  `src/keys.rs`: a system's keys lend it the talk Esc, whether the last Esc give-back is trusted,
+  the talk shortcut's state (`Legacy`), the pointer and the input stamp. Plain Esc, its press and
+  its release when the hold is lost, and the deferred rebuild stay in `platform/windows/keys.rs`;
+  `deliver` returns a double tap's open so the keys tell the pump the hold's effects, then a plain
+  Esc, then the open. A hold is admitted as in the GPUI shell: on the link's generation, when
+  `can_start_voice_gesture` allows it, and with both presses queued after the link's voice was
+  ready.
 - A recognized hold tries once for Ctrl+Alt+Esc (`EscapeHotkey::register_with_talk_keys`). On a
   release, a reset, an Esc or another key, core's dispatcher retires that lease before it delivers
   the event and unregisters it right after. A refused hold's collection generation is retired at
