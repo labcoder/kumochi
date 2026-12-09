@@ -66,7 +66,11 @@ flowchart LR
   it stopped or ended in an error, sets `Tally::drawing_unfinished`, live or stored, and the
   line then reads "3 drawing steps, unfinished": the steps kept are a prefix of the picture. The
   brain's `NoVisual` control message is a legacy advisory the link consumes; a step's history
-  availability is the stored `PageEventKind::NoVisual`. Stored order can differ from live
+  availability is the stored `PageEventKind::NoVisual`. A stored row whose steps' scene is on
+  screen now (`Threads::drawing_label` is `ThreadDrawingShown`) sets `Tally::on_screen`, and its
+  line ends with "Drawing shown on screen". The shell follows the presenter's `on_screen()` in
+  `chat_settle`, for both histories, and projects again when a step's label changes; a drawing
+  that is gone reads as the plain count. Stored order can differ from live
   order around a drawing's steps, and live rows don't count steps, which the shell draws apart
   from the chat.
 - **Handoff.** When storage proves the run, `AnswerHandoff` pairs each live row key with the

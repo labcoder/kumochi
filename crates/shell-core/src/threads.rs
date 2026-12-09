@@ -645,6 +645,9 @@ impl Threads {
 
     /// Takes the scenes on screen now: true when a loaded step's label changes with them.
     pub fn follow_drawn(&mut self, drawn: [Option<SceneId>; MAX_VISIBLE_SCENES]) -> bool {
+        if self.drawn == drawn {
+            return false;
+        }
         let old = std::mem::replace(&mut self.drawn, drawn);
         self.events.iter().any(|event| {
             matches!(event.kind, PageEventKind::NoVisual { scene }

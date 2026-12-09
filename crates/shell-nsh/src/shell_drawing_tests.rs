@@ -23,7 +23,7 @@ use crate::drawing::{Sink, route};
 
 const A: SceneId = SceneId(1);
 const PANEL: SpeechEscapeOwner = SpeechEscapeOwner::Panel;
-const OUTSIDE: SpeechEscapeOwner = SpeechEscapeOwner::Outside;
+pub(super) const OUTSIDE: SpeechEscapeOwner = SpeechEscapeOwner::Outside;
 
 /// Counts its wakes.
 #[derive(Default)]
@@ -927,7 +927,7 @@ fn from_welcome_esc_stops_then_clears_a_drawing_before_it_closes_welcome() {
 }
 
 /// A drawing shell whose scene A is prepared, opened and presented.
-fn presented(jobs: &Jobs) -> (Shell, Receiver<ControlToBrain>, fixture::Stage) {
+pub(super) fn presented(jobs: &Jobs) -> (Shell, Receiver<ControlToBrain>, fixture::Stage) {
     presented_with(jobs, WIRED)
 }
 
@@ -967,7 +967,7 @@ fn escape_asks(shell: &mut Shell) -> Vec<EscapeAsk> {
         .collect()
 }
 
-fn key_escape(shell: &mut Shell, owner: SpeechEscapeOwner) -> Vec<String> {
+pub(super) fn key_escape(shell: &mut Shell, owner: SpeechEscapeOwner) -> Vec<String> {
     let effect = KeyEffect::Escape(owner);
     let next = shell.native(NativeEvent::Keys { stamp: 1, effect }, Instant::now());
     assert!(next.is_none(), "a key asks no request of the binding");
