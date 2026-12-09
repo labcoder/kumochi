@@ -510,3 +510,54 @@ fn filled_rect() -> Prim {
         other => other,
     }
 }
+
+#[test]
+fn a_whole_cell_of_scattered_ink_is_ringed_as_a_pixel_by_pixel_reading_of_the_disc() {
+    const WIDTH: i32 = 13;
+    const HEIGHT: i32 = 11;
+    let mut sheet = Sheet::new();
+    sheet.begin(GeometryId(1));
+    let label = Label {
+        halo: true,
+        ..ink()
+    };
+    sheet.place(0, [13, 11], label).expect("it fits");
+    let at = |x: i32, y: i32| usize::try_from(y * WIDTH + x).expect("inside the cell");
+    let alpha: Vec<u8> = (0..at(0, HEIGHT))
+        .map(|n| {
+            if (n * 7 + n / 5) % 11 < 2 {
+                u8::try_from(40 + n * 13 % 200).expect("a byte")
+            } else {
+                0
+            }
+        })
+        .collect();
+    let mut pixels = vec![0_u8; alpha.len() * 4];
+    for (n, value) in alpha.iter().enumerate() {
+        pixels[n * 4 + 3] = *value;
+    }
+    let halo = Some(Color {
+        rgb: 0x20_40_60,
+        opacity: 0.9,
+    });
+    ring(sheet.placed(), halo, &mut pixels, 52);
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let mut most = 0_u8;
+            for dy in -2..=2_i32 {
+                for dx in -2..=2_i32 {
+                    let (nx, ny) = (x + dx, y + dy);
+                    let corner = dx.abs() == 2 && dy.abs() == 2;
+                    if !corner && (0..WIDTH).contains(&nx) && (0..HEIGHT).contains(&ny) {
+                        most = most.max(alpha[at(nx, ny)]);
+                    }
+                }
+            }
+            let ink = alpha[at(x, y)];
+            let under = f32::from(most) * f32::from(255 - ink) / 255.0;
+            let expected = format!("{:.0}", under.round());
+            let [red, drawn] = [2, 3].map(|n| pixels[at(x, y) * 4 + n]);
+            assert_eq!((red.to_string(), drawn), (expected, ink), "pixel {x},{y}");
+        }
+    }
+}

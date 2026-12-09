@@ -114,65 +114,121 @@ pub(crate) fn ring(placed: &[Placed], halo: Option<Color>, pixels: &mut [u8], st
     let (Some(halo), Ok(stride)) = (halo, usize::try_from(stride)) else {
         return;
     };
-    let mut rows = [0; ROWS * PAGE_WIDTH];
+    let mut planes = Planes::new();
     for label in placed.iter().filter(|label| label.label.halo) {
-        ring_one(label, halo, pixels, stride, &mut rows);
+        ring_one(label, halo, pixels, stride, &mut planes);
     }
 }
 
-/// Pixels a halo reaches past the ink.
-#[expect(
-    clippy::as_conversions,
-    reason = "a u16 widens to usize without loss, and From isn't const"
-)]
-const REACH: usize = LABEL_HALO as usize;
-/// Rows of untouched alpha a cell's ring keeps: the ones above the row it writes, and that row.
-const ROWS: usize = REACH + 1;
 /// The page's width in pixels.
 #[expect(
     clippy::as_conversions,
     reason = "a u16 widens to usize without loss, and From isn't const"
 )]
 const PAGE_WIDTH: usize = PAGE[0] as usize;
+/// Pixels a halo reaches past the ink.
+#[expect(
+    clippy::as_conversions,
+    reason = "a u16 widens to usize without loss, and From isn't const"
+)]
+const REACH: usize = LABEL_HALO as usize;
+/// Rows a ring keeps at once: the row it writes and two on each side.
+const SLOTS: usize = 5;
+const _: () = assert!(
+    LABEL_HALO == 2,
+    "the ring's disc is two pixels, its corners cut: rows within one take a run of five, a row two away a run of three"
+);
 
-/// Rings one label's ink. Writing a row changes only its own pixels, so the reach's rows above,
-/// and the row being written, are read from `rows`, their alpha as the raster left it.
-fn ring_one(
-    placed: &Placed,
-    halo: Color,
-    pixels: &mut [u8],
-    stride: usize,
-    rows: &mut [u8; ROWS * PAGE_WIDTH],
-) {
-    let [left, top, width, height] = placed.cell.map(usize::from);
-    let at = |x: usize, y: usize| (top + y) * stride + (left + x) * 4;
-    let [red, green, blue] = [1, 2, 3].map(|n| f32::from(halo.rgb.to_be_bytes()[n]));
-    for y in 0..height {
-        let row = (y % ROWS) * width;
-        for x in 0..width {
-            rows[row + x] = pixels.get(at(x, y) + 3).copied().unwrap_or(0);
+/// A row of nothing, past a cell's top or bottom.
+const CLEAR: [u8; PAGE_WIDTH] = [0; PAGE_WIDTH];
+
+/// Five rows of one cell's ink alpha as the raster left it, and each one's widest value within
+/// two pixels and within one on its own row, so the disc's rows are maxima of whole runs.
+struct Planes {
+    alpha: [[u8; PAGE_WIDTH]; SLOTS],
+    wide: [[u8; PAGE_WIDTH]; SLOTS],
+    narrow: [[u8; PAGE_WIDTH]; SLOTS],
+}
+
+impl Planes {
+    fn new() -> Self {
+        Self {
+            alpha: [CLEAR; SLOTS],
+            wide: [CLEAR; SLOTS],
+            narrow: [CLEAR; SLOTS],
         }
+    }
+
+    /// Reads row `y` of `cell`, `width` pixels, from `pixels` into its slot.
+    fn load(&mut self, row: &[u8], y: usize, width: usize) {
+        let at = y % SLOTS;
+        let alpha = &mut self.alpha[at][..width];
+        for (slot, texel) in alpha.iter_mut().zip(row.as_chunks::<4>().0) {
+            *slot = texel[3];
+        }
+        let alpha = &self.alpha[at][..width];
         for x in 0..width {
-            let mut most = 0;
-            for near in y.saturating_sub(REACH)..=(y + REACH).min(height - 1) {
-                let dy = near.abs_diff(y);
-                for across in x.saturating_sub(REACH)..=(x + REACH).min(width - 1) {
-                    if dy == REACH && across.abs_diff(x) == REACH {
-                        continue;
-                    }
-                    let alpha = if near <= y {
-                        rows[(near % ROWS) * width + across]
-                    } else {
-                        pixels.get(at(across, near) + 3).copied().unwrap_or(0)
-                    };
-                    most = most.max(alpha);
-                }
-            }
-            let ink = rows[row + x];
-            let Some(pixel) = pixels.get_mut(at(x, y)..at(x, y) + 4) else {
-                continue;
-            };
-            let under = f32::from(most) * f32::from(255 - ink) / 255.0;
+            let near = &alpha[x.saturating_sub(1)..(x + 2).min(width)];
+            let far = &alpha[x.saturating_sub(2)..(x + 3).min(width)];
+            self.narrow[at][x] = near.iter().copied().max().unwrap_or(0);
+            self.wide[at][x] = far.iter().copied().max().unwrap_or(0);
+        }
+    }
+}
+
+/// The bytes of `cell`'s row `y`, `width` pixels of four, in `pixels`.
+fn row_of(
+    pixels: &mut [u8],
+    [left, top]: [usize; 2],
+    y: usize,
+    width: usize,
+    stride: usize,
+) -> Option<&mut [u8]> {
+    let start = (top + y) * stride + left * 4;
+    pixels.get_mut(start..start + width * 4)
+}
+
+/// Rings one label's ink. Rows are read ahead of the one written, so a row's alpha is read as the
+/// raster left it.
+fn ring_one(placed: &Placed, halo: Color, pixels: &mut [u8], stride: usize, planes: &mut Planes) {
+    let [left, top, width, height] = placed.cell.map(usize::from);
+    let [red, green, blue] = [1, 2, 3].map(|n| f32::from(halo.rgb.to_be_bytes()[n]));
+    for ahead in 0..REACH.min(height) {
+        if let Some(row) = row_of(pixels, [left, top], ahead, width, stride) {
+            planes.load(row, ahead, width);
+        }
+    }
+    for y in 0..height {
+        if y + REACH < height
+            && let Some(row) = row_of(pixels, [left, top], y + REACH, width, stride)
+        {
+            planes.load(row, y + REACH, width);
+        }
+        let wide = |j: Option<usize>| {
+            j.filter(|j| *j < height)
+                .map_or(&CLEAR, |j| &planes.wide[j % SLOTS])
+        };
+        let narrow = |j: Option<usize>| {
+            j.filter(|j| *j < height)
+                .map_or(&CLEAR, |j| &planes.narrow[j % SLOTS])
+        };
+        let rows = (
+            [wide(y.checked_sub(1)), wide(Some(y)), wide(Some(y + 1))],
+            [narrow(y.checked_sub(2)), narrow(Some(y + 2))],
+        );
+        let ink = &planes.alpha[y % SLOTS];
+        let Some(row) = row_of(pixels, [left, top], y, width, stride) else {
+            continue;
+        };
+        for (x, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let most = rows
+                .0
+                .iter()
+                .map(|plane| plane[x])
+                .chain(rows.1.iter().map(|plane| plane[x]))
+                .max()
+                .unwrap_or(0);
+            let under = f32::from(most) * f32::from(255 - ink[x]) / 255.0;
             if placed.label.recolour {
                 pixel[..3].copy_from_slice(&[0, 0, byte(under)]);
             } else {
