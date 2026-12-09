@@ -7,9 +7,9 @@ use std::rc::Rc;
 
 use block2::RcBlock;
 use kumochi_protocol::geometry::PhysicalRect;
-use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject};
+use objc2::{MainThreadMarker, Message};
 use objc2_app_kit::{
     NSApplicationDidChangeScreenParametersNotification, NSScreen, NSWindow,
     NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification,
@@ -110,7 +110,9 @@ impl DisplayWatch {
         // SAFETY: a constant AppKit exports.
         let name = unsafe { NSApplicationDidChangeScreenParametersNotification };
         Self {
-            _observer: Observer::new(name, move |_| changed()),
+            _observer: Observer::new(&NSNotificationCenter::defaultCenter(), name, move |_| {
+                changed();
+            }),
         }
     }
 }
@@ -142,16 +144,24 @@ impl KeyWatch {
         };
         Self {
             _observers: [
-                Observer::new(became, move |note| {
-                    if let Some(number) = number(note) {
-                        keyed(Keyed::Became(number));
-                    }
-                }),
-                Observer::new(resign, move |note| {
-                    if let Some(number) = number(note) {
-                        resigned(Keyed::Resigned(number));
-                    }
-                }),
+                Observer::new(
+                    &NSNotificationCenter::defaultCenter(),
+                    became,
+                    move |note| {
+                        if let Some(number) = number(note) {
+                            keyed(Keyed::Became(number));
+                        }
+                    },
+                ),
+                Observer::new(
+                    &NSNotificationCenter::defaultCenter(),
+                    resign,
+                    move |note| {
+                        if let Some(number) = number(note) {
+                            resigned(Keyed::Resigned(number));
+                        }
+                    },
+                ),
             ],
         }
     }
@@ -163,11 +173,18 @@ fn number(note: &NSNotification) -> Option<isize> {
     Some(window.windowNumber())
 }
 
-/// One observer of the default center on the main queue, removed as it drops.
-struct Observer(Retained<ProtocolObject<dyn NSObjectProtocol>>);
+/// One observer of a notification center on the main queue, removed as it drops.
+pub(super) struct Observer {
+    center: Retained<NSNotificationCenter>,
+    token: Retained<ProtocolObject<dyn NSObjectProtocol>>,
+}
 
 impl Observer {
-    fn new(name: &NSNotificationName, heard: impl Fn(&NSNotification) + 'static) -> Self {
+    pub(super) fn new(
+        center: &NSNotificationCenter,
+        name: &NSNotificationName,
+        heard: impl Fn(&NSNotification) + 'static,
+    ) -> Self {
         // SAFETY: the center hands the block a notification that lives for the call.
         let block =
             RcBlock::new(move |note: NonNull<NSNotification>| heard(unsafe { note.as_ref() }));
@@ -175,22 +192,25 @@ impl Observer {
         // SAFETY: the block runs on the main queue, on the main thread where it was made, so it
         // needn't be sendable.
         let token = unsafe {
-            NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+            center.addObserverForName_object_queue_usingBlock(
                 Some(name),
                 None,
                 Some(&queue),
                 &block,
             )
         };
-        Self(token)
+        Self {
+            center: center.retain(),
+            token,
+        }
     }
 }
 
 impl Drop for Observer {
     fn drop(&mut self) {
-        let observer: &AnyObject = (*self.0).as_ref();
-        // SAFETY: the observer is the token the center returned for it.
-        unsafe { NSNotificationCenter::defaultCenter().removeObserver(observer) };
+        let observer: &AnyObject = (*self.token).as_ref();
+        // SAFETY: the observer is the token this center returned for it.
+        unsafe { self.center.removeObserver(observer) };
     }
 }
 

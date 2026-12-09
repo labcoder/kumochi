@@ -321,6 +321,8 @@ pub enum HighlightStyle {
     Underline,
     /// Marker.
     Marker,
+    /// Arrow: a tail and head aimed at the target from outside it.
+    Arrow,
 }
 /// Direction vocabulary.
 #[derive(
