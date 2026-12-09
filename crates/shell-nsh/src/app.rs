@@ -813,8 +813,8 @@ pub(crate) fn hear_quits(ask: impl Fn() + 'static) {
 /// Retires the binding on the UI thread while it still pumps, before the framework quits: the
 /// pump asks the retire and drops `told` once nothing is owed, or asked it as it ended; then a
 /// barrier sweeps render's host panels and drops the watch sources and the root's cleanup sender
-/// on the UI thread, after the retire. The logger ends after the dock's sender drops and its last write finishes. All of
-/// this ends by `ANSWER`, and quit goes on either way.
+/// on the UI thread, after the retire. The logger ends after the dock's sender drops and its last
+/// write finishes. All of this ends by `ANSWER`, and quit goes on either way.
 async fn retire(natives: &Sender<NativeEvent>, cleanups: Receiver<()>) {
     let (told, settled) = async_channel::bounded::<()>(1);
     let asked = natives.try_send(NativeEvent::Quitting(told)).is_ok();
