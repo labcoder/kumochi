@@ -594,6 +594,15 @@ texts! {
     EraseCompleteUnconfirmed => "erase-complete-unconfirmed",
     ClearChatTitle => "clear-chat-title",
     ClearChatOpen => "clear-chat-open",
+    ClearChatHelp => "clear-chat-help",
+    ClearChatAsk => "clear-chat-ask",
+    ClearChatOutside => "clear-chat-outside",
+    ClearChatConfirm => "clear-chat-confirm",
+    ClearChatClearing => "clear-chat-clearing",
+    ClearChatDone => "clear-chat-done",
+    ClearChatBusy => "clear-chat-busy",
+    ClearChatFailed => "clear-chat-failed",
+    ClearChatOffline => "clear-chat-offline",
 
     // Onboarding
     OnboardingTitle => "onboarding-title",

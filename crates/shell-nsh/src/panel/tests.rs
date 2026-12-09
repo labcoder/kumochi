@@ -544,10 +544,10 @@ thread_local! {
 }
 
 /// The shared Settings content on Privacy, in a build that may send a confirmation, recording
-/// what the final button hands on.
-struct OfferedPrivacy;
+/// what the final button hands on; `OFFLINE` has no connection and no settings view.
+struct OfferedPrivacy<const OFFLINE: bool = false>;
 
-impl Component for OfferedPrivacy {
+impl<const OFFLINE: bool> Component for OfferedPrivacy<OFFLINE> {
     type Props = ();
     type Event = NoEvent;
 
@@ -558,16 +558,21 @@ impl Component for OfferedPrivacy {
         let settings = Settings {
             screen: signal(Screen {
                 status: EraseStatus::Available,
-                link: kumochi_shell_core::link::LinkState::Connected,
+                link: if OFFLINE {
+                    kumochi_shell_core::link::LinkState::Reconnecting
+                } else {
+                    kumochi_shell_core::link::LinkState::Connected
+                },
                 offered: true,
                 opening: Some(7),
-                appearance_generation: Some(1),
+                appearance_generation: (!OFFLINE).then_some(1),
                 assistant: "Kumo".to_owned(),
                 privacy: std::sync::Arc::new(PrivacyDisplay {
                     show_screen: Preference {
                         choice: Some(true),
                         ..Preference::default()
                     },
+                    ..PrivacyDisplay::default()
                 }),
                 ..Screen::default()
             }),
@@ -2278,5 +2283,72 @@ fn privacy_shows_paper_s_rows_and_its_switch_sends_under_its_settings_view() {
     assert_eq!(
         PRIVACY_PRESSES.take(),
         [(1, PrivacyPress::ShowScreen(false))]
+    );
+}
+
+/// Clear asks first: its question takes the focus on Cancel, and only its own final button sends
+/// the press, under the opening the question was asked in.
+#[test]
+fn clear_asks_first_with_cancel_focused_and_sends_its_opening() {
+    PRIVACY_PRESSES.with(|all| all.borrow_mut().clear());
+    let (mut core, mut items) = mount::<OfferedPrivacy>();
+    let press = |core: &mut Core<TextEngine>, node| {
+        assert!(core.component_event(
+            node,
+            EventKind::Press,
+            &EventPayload::Press(PressEvent {
+                clicks: 1,
+                ..PressEvent::default()
+            })
+        ));
+    };
+    press(&mut core, labelled(&items, "Clear Kumo’s chat, Clear…"));
+    let opened = core.commit().expect("the question opens").items;
+    items.extend(opened.iter().cloned());
+    assert_eq!(PRIVACY_PRESSES.take(), [], "nothing is sent by asking");
+    let button = |items: &[MountItem], label: &str| {
+        let role = |node| {
+            items.iter().rev().find_map(|item| match item {
+                MountItem::ViewProps { id, props } if *id == node => Some(props.accessibility.role),
+                _ => None,
+            })
+        };
+        path_from_root(items, items_text(items, label))
+            .into_iter()
+            .rev()
+            .find(|&node| role(node) == Some(AccessibilityRole::Button))
+            .unwrap_or_else(|| panic!("{label} is a button"))
+    };
+    let cancel = button(&items, "Cancel");
+    assert!(
+        opened.iter().any(|item| matches!(
+            item,
+            MountItem::Command { id, command: Command::Focus } if *id == cancel
+        )),
+        "Cancel takes the focus"
+    );
+    press(&mut core, button(&items, "Clear chat"));
+    let _closed = core.commit();
+    assert_eq!(
+        PRIVACY_PRESSES.take(),
+        [(1, PrivacyPress::ClearChat { opening: 7 })]
+    );
+}
+
+/// Without a connection Clear… waits and the row says why, so its question can't close unanswered.
+#[test]
+fn an_offline_clear_waits_and_says_to_connect() {
+    let (_core, items) = mount::<OfferedPrivacy<true>>();
+    let clear = labelled(&items, "Clear Kumo’s chat, Clear…");
+    let disabled = items.iter().rev().find_map(|item| match item {
+        MountItem::ViewProps { id, props } if *id == clear => {
+            Some(props.accessibility.state.disabled)
+        }
+        _ => None,
+    });
+    assert_eq!(disabled, Some(true));
+    items_text(
+        &items,
+        "Connect to the background process to clear the chat.",
     );
 }

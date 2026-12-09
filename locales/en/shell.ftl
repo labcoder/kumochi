@@ -657,6 +657,15 @@ erase-complete = This profile’s local data was deleted.
 erase-complete-unconfirmed = This profile’s local data was deleted. Not all provider sign-outs were confirmed. You can check your sessions with your providers.
 clear-chat-title = Clear { $assistant }’s chat
 clear-chat-open = Clear…
+clear-chat-help = Deletes every message in { $assistant }’s chat from this computer. Tasks stay.
+clear-chat-ask = Clear { $assistant }’s chat?
+clear-chat-outside = What you already sent to a model stays with that service. This can’t be undone.
+clear-chat-confirm = Clear chat
+clear-chat-clearing = Clearing…
+clear-chat-done = { $assistant }’s chat was cleared.
+clear-chat-busy = Nothing was cleared. Try again once the current work has finished.
+clear-chat-failed = Couldn’t clear the chat. Try again.
+clear-chat-offline = Connect to the background process to clear the chat.
 erase-others-left = { $count ->
     [one] 1 other { $app } sign-in entry was left in { $store }. This profile didn't create it, so it wasn't touched. It may belong to another copy of { $app } or an earlier install.
    *[other] { $count } other { $app } sign-in entries were left in { $store }. This profile didn't create them, so they weren't touched. They may belong to another copy of { $app } or an earlier install.

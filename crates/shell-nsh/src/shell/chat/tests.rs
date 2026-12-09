@@ -357,3 +357,47 @@ fn hidden_history_retires_its_owned_text_without_reopening_a_maintenance_pair() 
         assert_eq!(threads.settings, None);
     });
 }
+
+/// A committed Clear returns the bytes the cleared answer held to its pair and reads Kumo's chat
+/// again from the start.
+#[test]
+fn a_committed_clear_repays_the_held_answer_and_rereads_the_chat() {
+    use kumochi_protocol::message::{ClearChatOutcome, ControlToBrain};
+    let mut shell = Shell::new(LinkHandle::detached());
+    let pair = Session::detached(1, Incarnation(1));
+    let _ = shell.apply(LinkEvent::Connected(pair.clone()));
+    let _ = shell.apply(settings_at(1, DockPosition::Center));
+    let _ = shell.apply(LinkEvent::Data {
+        generation: 1,
+        message: DataToShell::AssistantText {
+            run: RunId(7),
+            delta: "cleared-sentinel".into(),
+        },
+        bytes: 11,
+    });
+    shell
+        .chat
+        .fixture_update(|threads, _| threads.select(Some(ThreadId(1))));
+    let read = |shell: &Shell| shell.chat.read(|threads, _, _| threads.history_revision());
+    let before = read(&shell);
+    let sent = shell.chat.runs_mut().confirm_clear_main_chat(|message| {
+        message
+            == ControlToBrain::ClearMainChat {
+                request: 1,
+                after_turns: 0,
+            }
+    });
+    assert_eq!(sent, Ok(()));
+    assert_eq!(pair.granted(), 0);
+
+    let _ = shell.apply(LinkEvent::MainChatCleared {
+        generation: 1,
+        request: 1,
+        thread: ThreadId(1),
+        outcome: ClearChatOutcome::CleanupPending {
+            last_run: Some(RunId(7)),
+        },
+    });
+    assert_eq!(pair.granted(), 11);
+    assert_ne!(read(&shell), before, "the chat is read again");
+}
