@@ -1222,6 +1222,49 @@ fn a_tray_pick_the_peek_no_longer_shows_does_nothing() {
 }
 
 #[test]
+fn keys_that_cannot_hold_escape_put_esc_on_the_peek_too() {
+    let jobs = Jobs::default();
+    let (mut shell, heard, _stage) = presented(&jobs);
+    assert_eq!(escape_asks(&mut shell), [EscapeAsk::Hold]);
+    shell.native(NativeEvent::KeysLost, Instant::now());
+    let copy = peek_copy(&mut shell).expect("the lost keys' copy");
+    let failed = kumochi_shell_core::strings::Strings::english()
+        .with_app(kumochi_shell_core::strings::Text::PeekShortcutFailed);
+    assert_eq!(
+        (copy.first, copy.destructive),
+        (failed, true),
+        "the failure keeps the first line"
+    );
+    assert_eq!(
+        copy.action,
+        Some(Action::Escape(Escape::Stop)),
+        "nothing holds the drawing's Esc, so the peek offers its stop"
+    );
+    assert_eq!(escape_asks(&mut shell), [EscapeAsk::Release]);
+    let press = NativeEvent::Picked(Pick::Escape(Escape::Stop));
+    assert!(shell.native(press, Instant::now()).is_none());
+    assert_eq!(controls(&heard), [stopped(A, 1)], "the press stops it");
+}
+
+#[test]
+fn an_unwired_escape_role_puts_esc_on_the_peek_and_never_asks_a_hold() {
+    let jobs = Jobs::default();
+    let report = Report::wired(&[Role::Surfaces, Role::Keys]);
+    let (mut shell, heard, _stage) = presented_with(&jobs, report);
+    assert_eq!(
+        escape_asks(&mut shell),
+        Vec::<EscapeAsk>::new(),
+        "nothing can hold it"
+    );
+    shell.native(NativeEvent::Tick, Instant::now());
+    let (_, action) = peek_button(&mut shell).expect("the drawing's copy");
+    assert_eq!(action, Some(Action::Escape(Escape::Stop)));
+    let press = NativeEvent::Picked(Pick::Escape(Escape::Stop));
+    assert!(shell.native(press, Instant::now()).is_none());
+    assert_eq!(controls(&heard), [stopped(A, 1)], "the press stops it");
+}
+
+#[test]
 fn a_held_escape_newer_keys_or_a_playing_sample_take_the_control_away() {
     let jobs = Jobs::default();
     let (mut shell, _heard, _stage) = presented(&jobs);
