@@ -402,7 +402,7 @@ fn an_activation_that_asks_again_inside_it_is_not_repeated() {
     };
     let activated = Some(TypingEvent::Activated(1));
     assert_eq!(show(1, reentered, || window.0), activated);
-    assert_eq!(inner.get(), Some(TypingEvent::Shown(1)), "latched before");
+    assert_eq!(inner.take(), Some(TypingEvent::Shown(1)), "latched before");
     assert_eq!(tries.get(), 1);
 }
 
