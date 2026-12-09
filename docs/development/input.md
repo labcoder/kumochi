@@ -421,7 +421,8 @@ other key going down cancels the hold, and the chord is never held outside a hol
   cleanup can reach a later hold. An uncertain unregister leaves input inert until the
   proxy is recreated; dropping the ID locally does not prove Windows released it.
   The plain Esc lease is separate, and keeps one ID for its keys' life: a plain press queued
-  behind its give-back is still a press.
+  behind its give-back is still a press, unless a give-back failed. Then only a press while plain
+  Esc is held counts, since Windows may still send the one it couldn't give back.
 - A second ignored fixture, `cargo test -p kumochi-shell -- --ignored talk_keys_escape`,
   registers the chord beside plain Esc on a hidden window, sees a second registration refused,
   and sees dropping the chord free it and leave plain Esc held. Run it only in an approved

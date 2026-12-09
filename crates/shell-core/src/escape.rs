@@ -551,6 +551,11 @@ impl<H> EscapeHold<H> {
     pub fn shows_stop(&self) -> bool {
         self.stop
     }
+
+    /// Whether Esc is held.
+    pub fn held(&self) -> bool {
+        self.hotkey.is_some()
+    }
 }
 
 /// Holds Esc with the talk keys down while a hold's keys are down, so that press cancels the

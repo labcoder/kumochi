@@ -42,6 +42,8 @@ pub struct EscapeLease<T, H, E> {
     drawing: Cell<bool>,
     front: Cell<Front>,
     dragging: Cell<bool>,
+    /// The last give-back was a drag's, and nothing has held Esc since.
+    drag_gave_back: Cell<bool>,
     refused: Cell<bool>,
     tell: Box<dyn Fn(bool)>,
 }
@@ -64,6 +66,7 @@ impl<T: Copy, H, E: Display> EscapeLease<T, H, E> {
             drawing: Cell::new(false),
             front: Cell::new(Front::Other),
             dragging: Cell::new(false),
+            drag_gave_back: Cell::new(false),
             refused: Cell::new(false),
             tell: Box::new(tell),
         })
@@ -76,6 +79,9 @@ impl<T: Copy, H, E: Display> EscapeLease<T, H, E> {
         let wanted = drawing || self.dragging.get();
         let taken = if let Some(target) = self.target.get().filter(|_| wanted) {
             held.acquire(|| (self.register)(target));
+            if held.held() {
+                self.drag_gave_back.set(false);
+            }
             !held.shows_stop()
         } else {
             held.release();
@@ -115,6 +121,12 @@ impl<T: Copy, H, E: Display> EscapeLease<T, H, E> {
         }
     }
 
+    /// Whether a press of Esc that reaches the target now counts: one Windows queued before a
+    /// give-back still does, unless a drag held it, since that drag has ended.
+    pub fn press_counts(&self) -> bool {
+        self.held.borrow().held() || !self.drag_gave_back.get()
+    }
+
     /// Esc for a drag on `target`, which arms a lease not yet armed, until the guard drops; `None`
     /// while another drag holds it or the system refuses it.
     pub fn drag(self: &Rc<Self>, target: T) -> Option<DragEscape<T, H, E>> {
@@ -133,8 +145,11 @@ impl<T: Copy, H, E: Display> EscapeLease<T, H, E> {
 
 impl<T: Copy, H, E: Display> Drop for DragEscape<T, H, E> {
     fn drop(&mut self) {
+        let held = self.0.held.borrow().held();
         self.0.dragging.set(false);
-        self.0.sync();
+        if held && !self.0.sync() {
+            self.0.drag_gave_back.set(true);
+        }
     }
 }
 

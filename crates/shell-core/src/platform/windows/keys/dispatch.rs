@@ -406,9 +406,12 @@ impl Keys {
         Some((event, id))
     }
 
-    /// Whether `message` is the plain Esc hotkey firing.
+    /// Whether `message` is the plain Esc hotkey firing, held now or queued before a give-back.
+    /// Once a give-back failed, only a held one counts, since Windows may still send any other.
     pub fn plain_escape(&self, message: u32, wparam: WPARAM) -> bool {
-        hotkey::fired(message, wparam, self.escapes.plain_id.get())
+        let id = self.escapes.plain_id.get();
+        (self.escape_trusted() || self.escapes.plain.get() == id)
+            && hotkey::fired(message, wparam, id)
     }
 
     /// The id plain Esc is held under, while it is.
@@ -974,6 +977,30 @@ mod tests {
         let other = super::Keys::default();
         let theirs = EscapeHotkey::register(HWND::default(), &other).unwrap();
         assert_ne!(theirs.1, id, "other keys on the thread have their own");
+    }
+
+    #[test]
+    fn an_uncertain_plain_release_leaves_its_presses_inert() {
+        let keys = super::Keys::default();
+        let lease = EscapeHotkey::register(HWND::default(), &keys).unwrap();
+        let id = WPARAM(usize::try_from(lease.1).unwrap());
+        keys.escapes.retire(lease.3, lease.1, || false);
+        assert!(
+            !keys.plain_escape(WM_HOTKEY, id),
+            "Windows may still send it"
+        );
+        assert!(!keys.on_message(HWND::default(), WM_HOTKEY, id, LPARAM(0)));
+    }
+
+    #[test]
+    fn a_held_plain_escape_still_counts_after_another_give_back_failed() {
+        let keys = super::Keys::default();
+        let plain = EscapeHotkey::register(HWND::default(), &keys).unwrap();
+        let talk = EscapeHotkey::register_with_talk_keys(HWND::default(), &keys).unwrap();
+        keys.escapes.retire(talk.3, talk.1, || false);
+        assert!(!keys.escape_trusted());
+        let id = WPARAM(usize::try_from(plain.1).unwrap());
+        assert!(keys.plain_escape(WM_HOTKEY, id), "plain Esc is still held");
     }
 
     #[test]
