@@ -9,17 +9,20 @@ use kumochi_shell_core::threads::HistoryEdge;
 use kumochi_shell_core::threads::chat::{Answer, Delivery, Mine, Notice, Row, RowKey};
 use nsh_base::text_view::Document;
 use nsh_base::theme;
+use nsh_core::canvas::{LineCap, LineJoin};
 use nsh_core::element::{
     AccessibilityRole, AccessibilityState, Accessible, AnyElement, ComponentBuilder, Element,
-    ElementRef, Interactive, IntoElement, IntoReactive, Memo, ParentElement, SharedString, Signal,
-    Styled, TextUpdate, View, append_text, cleanup, computed, effect, element_ref, px, relative,
-    signal, text, view, when,
+    ElementRef, Interactive, IntoElement, IntoReactive, Memo, Painter, ParentElement, SharedString,
+    Signal, Styled, TextUpdate, View, append_text, canvas, cleanup, color, computed, effect,
+    element_ref, px, relative, signal, text, view, when,
 };
+use nsh_core::geometry::{bounds, point, size};
 use nsh_core::{LiveRegion, PointerEvents};
 
 use super::answer::{self, Note, Notes};
 use super::{Conversation, Input, List};
 use crate::ui::button::{Kind, compact};
+use crate::ui::control::focus_ring;
 use crate::ui::theme::{Size, Tone, length};
 use std::rc::Rc;
 
@@ -201,7 +204,19 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
         content = content.child(cause_line(list, &strings, cause));
     }
     if let Some(body) = body.filter(|_| row != Row::Kumo(Answer::Writing)) {
-        content = content.child(copy(&strings, body, (!mine).then_some(assistant), current));
+        let copy = copy(&strings, body, (!mine).then_some(assistant), current);
+        content = content.child(match row {
+            Row::Mine(Mine {
+                screenshot_left: true,
+                ..
+            }) => view()
+                .flex_row()
+                .items_center()
+                .gap(px(4.0))
+                .child(copy)
+                .child(screen_mark(&strings, current)),
+            _ => copy,
+        });
     }
     view().group_named(MESSAGE).child(content)
 }
@@ -383,6 +398,60 @@ fn copy(
             .on_press(move || answer::copy(body.with(|(s, _)| s.to_string()), notes))
             .focusable(move || current.get()),
         )
+}
+
+/// The mark under a message whose screenshot left the machine. It always shows; its note is its
+/// name and shows while the pointer rests on it or the keyboard focuses it. The keyboard reaches it
+/// from the message cursor, as it does Copy.
+fn screen_mark(strings: &Strings, current: Memo<bool>) -> View {
+    let note = SharedString::from(strings.with_app(Text::ChatScreenSent));
+    let monitor = canvas(|| {
+        let pen = Painter::new()
+            .stroke_style(color(theme().muted_foreground))
+            .line_width(1.2)
+            .line_cap(LineCap::Round)
+            .line_join(LineJoin::Round);
+        pen.begin_path()
+            .round_rect(
+                bounds(point(px(1.5), px(2.0)), size(px(11.0), px(7.5))),
+                px(1.5),
+            )
+            .stroke()
+            .begin_path()
+            .move_to(7.0, 9.5)
+            .line_to(7.0, 12.0)
+            .move_to(4.5, 12.0)
+            .line_to(9.5, 12.0)
+            .stroke()
+    });
+    view()
+        .size(px(24.0))
+        .items_center()
+        .justify_center()
+        .rounded(px(4.0))
+        .accessible(true)
+        .role(AccessibilityRole::Image)
+        .label(note.clone())
+        .focusable(move || current.get())
+        .focus_visible(focus_ring)
+        .tooltip(
+            view()
+                .max_w(px(260.0))
+                .px(px(8.0))
+                .py(px(6.0))
+                .rounded(px(6.0))
+                .border_1()
+                .border_color(|| theme().border)
+                .bg(|| theme().popover)
+                .child(
+                    text(note)
+                        .text_size(|| px(length(Size::TextCaption, 12.0)))
+                        .line_height(|| px(length(Size::LeadingCaption, 16.0)))
+                        .text_color(|| theme().popover_foreground),
+                )
+                .into_element(),
+        )
+        .child(monitor.size(px(14.0)))
 }
 
 /// The message's own text: the live answer while it writes as plain appended text, and the person's

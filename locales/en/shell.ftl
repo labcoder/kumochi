@@ -123,6 +123,7 @@ chat-copy-failed = Couldn't copy
 chat-copied-mark = ✓
 chat-copy-mine = Copy your message
 chat-copy-assistant = Copy { $assistant }’s message
+chat-screen-sent = A screenshot of your screen was sent in this message. { $app } keeps no copy.
 chat-cause-chatgpt-signed-out = I’ve been signed out of ChatGPT.
 chat-cause-anthropic-credit = My Anthropic account is out of credit.
 chat-cause-claude-signed-out = I’ve been signed out of Claude Code.

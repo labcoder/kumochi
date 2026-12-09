@@ -171,6 +171,7 @@ texts! {
     ChatCopiedMark => "chat-copied-mark",
     ChatCopyMine => "chat-copy-mine",
     ChatCopyAssistant => "chat-copy-assistant",
+    ChatScreenSent => "chat-screen-sent",
     ChatCauseChatGptSignedOut => "chat-cause-chatgpt-signed-out",
     ChatCauseAnthropicCredit => "chat-cause-anthropic-credit",
     ChatCauseClaudeSignedOut => "chat-cause-claude-signed-out",
