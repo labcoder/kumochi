@@ -409,3 +409,67 @@ fn each_target_keeps_its_own_words_and_a_named_new_task_keeps_its() {
     let _ = state.selected(Tab::Chat);
     assert_eq!(state.draft.get_untracked(), "for kumo");
 }
+
+/// Words a refusal gives back go to the box they were typed in, even while another shows.
+#[test]
+fn given_back_words_wait_for_their_own_target_while_another_shows() {
+    use crate::platform::shell::chat::tasks::{Cards, Opened};
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let state = ViewState::new();
+    state.tasks.cards.set(Cards {
+        open: Opened::New,
+        ..Cards::default()
+    });
+    let _ = state.selected(Tab::Tasks);
+    let _ = state.selected(Tab::Chat);
+    state.told(Told::Restore {
+        words: "for the new task".into(),
+        to: Target::New,
+    });
+    assert_eq!(state.draft.get_untracked(), "", "Kumo's box stays empty");
+    let _ = state.selected(Tab::Tasks);
+    assert_eq!(state.draft.get_untracked(), "for the new task");
+    state.draft.set("typed since".into());
+    let _ = state.selected(Tab::Chat);
+    state.told(Told::Restore {
+        words: "older words".into(),
+        to: Target::New,
+    });
+    let _ = state.selected(Tab::Tasks);
+    assert_eq!(
+        state.draft.get_untracked(),
+        "typed since",
+        "only an empty box takes words back"
+    );
+}
+
+/// A new task refused back to New gives its words to the box that shows its named task.
+#[test]
+fn given_back_words_for_new_fill_the_task_it_named() {
+    use crate::platform::shell::chat::tasks::{Cards, Opened};
+    use kumochi_protocol::message::ThreadId;
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let state = ViewState::new();
+    let named = |open| {
+        state.tasks.cards.set(Cards {
+            open,
+            named: true,
+            ..Cards::default()
+        });
+    };
+    named(Opened::Task {
+        id: ThreadId(4),
+        title: String::new(),
+        group: None,
+    });
+    let _ = state.selected(Tab::Tasks);
+    state.told(Told::Restore {
+        words: "start it".into(),
+        to: Target::New,
+    });
+    assert_eq!(state.draft.get_untracked(), "start it");
+    named(Opened::New);
+    assert_eq!(state.draft.get_untracked(), "start it");
+}
