@@ -74,6 +74,8 @@ pub struct VoiceModel<'a> {
     /// The brain's current state, including checked byte progress while downloading.
     pub state: Option<PartState>,
     pub status: Text,
+    /// The status as a one-line row says it: Paper's plain Installed for a ready model.
+    pub line_status: Text,
     /// Read a fresh section at dispatch, then submit with `Save::Voice`.
     pub setup: Option<VoiceIntent>,
     pub remove: Option<VoiceIntent>,
@@ -178,6 +180,10 @@ impl Settings {
             installed_bytes: part.files().map(|file| file.bytes).sum(),
             state: self.voice_part_state(part),
             status: self.voice_status(part),
+            line_status: match self.voice_part_state(part) {
+                Some(PartState::Ready) => Text::VoiceInstalled,
+                _ => self.voice_status(part),
+            },
             setup: setup.filter(|_| !pending && !offline),
             remove: (!pending).then(|| self.voice_remove_intent(part)).flatten(),
             pending,

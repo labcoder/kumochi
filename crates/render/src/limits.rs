@@ -49,6 +49,29 @@ pub const OPEN_DEADLINE: Duration = Duration::from_secs(3);
 /// How long a retire may go unanswered before its host is uncertain [proposal, unmeasured]: the
 /// same release and a second more.
 pub const RETIRE_DEADLINE: Duration = Duration::from_secs(3);
+/// Reads a surface release or a device drop makes for rest to be proved, each after a sleep of
+/// at least 1 ms.
+pub const RELEASE_POLLS: u32 = 2_000;
+/// The least a release that never proves rest waits: [`RELEASE_POLLS`] sleeps of at least 1 ms,
+/// so 2 s, and more on a busy machine.
+pub const RELEASE_WAIT: Duration = Duration::from_millis(1).saturating_mul(RELEASE_POLLS);
+/// How long the Mac's stage thread gives main to answer one op on its host [proposal,
+/// unmeasured].
+pub const MAIN_OP_DEADLINE: Duration = Duration::from_millis(250);
+/// Main ops a retire's teardown waits for at most, under one deadline across them: the hide its
+/// blank also is, a destroy after that hide fails, and the last destroy.
+pub const TEARDOWN_MAIN_OPS: u32 = 3;
+/// What a retire keeps beside its waits, for the stage thread's own work in the teardown.
+pub const TEARDOWN_SLACK: Duration = Duration::from_millis(250);
+const _: () = assert!(
+    RELEASE_WAIT.as_millis()
+        + MAIN_OP_DEADLINE
+            .saturating_mul(TEARDOWN_MAIN_OPS)
+            .as_millis()
+        + TEARDOWN_SLACK.as_millis()
+        <= RETIRE_DEADLINE.as_millis(),
+    "a teardown's release, its main ops and its slack fit a retire"
+);
 /// How long a frame may go unanswered from its submit [proposal, unmeasured]: the stage
 /// thread's image wait takes up to 1 s that nothing reports, and the draw follows it. RB-4c sets
 /// it from the cold at-limit build.

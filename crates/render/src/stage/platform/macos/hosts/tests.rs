@@ -1,0 +1,593 @@
+//! The registry against a fake main queue: a `VecDeque` each test drains by hand.
+
+use std::{
+    cell::RefCell,
+    collections::VecDeque,
+    panic::{AssertUnwindSafe, catch_unwind},
+    rc::Rc,
+    sync::{Arc, Mutex, PoisonError, mpsc},
+    thread,
+    time::{Duration, Instant},
+};
+
+use kumochi_protocol::geometry::WindowRef;
+use objc2::MainThreadMarker;
+
+use super::{Hosts, Occlusion, Op, Opener, Panel, Posted, Remote, Reply};
+use crate::limits::MAIN_OP_DEADLINE;
+use crate::stage::Stack;
+
+/// What every fake panel did, in order: the act and the panel's number.
+type Log = Arc<Mutex<Vec<(&'static str, u64)>>>;
+
+/// A panel that notes each act with its number, but a place or a stack read, which notes the
+/// anchor's number, 0 for none. Its close is verified only when `closes`, and a show answers
+/// `shown`: none when it doesn't read ordered in, else whether the system reads it visible.
+struct Fake {
+    number: u64,
+    closes: bool,
+    shown: Option<bool>,
+    log: Log,
+}
+
+impl Fake {
+    fn note(&self, act: &'static str) {
+        self.noted(act, self.number);
+    }
+
+    fn noted(&self, act: &'static str, number: u64) {
+        self.log
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((act, number));
+    }
+}
+
+impl Panel for Fake {
+    fn place(&mut self, behind: Option<WindowRef>) -> Stack {
+        self.noted("place", behind.map_or(0, |anchor| anchor.0));
+        Stack::Behind
+    }
+
+    fn show(&mut self) -> Option<bool> {
+        self.note("show");
+        self.shown
+    }
+
+    fn stack(&mut self, behind: Option<WindowRef>) -> Stack {
+        self.noted("stack", behind.map_or(0, |anchor| anchor.0));
+        Stack::Unanchored
+    }
+
+    fn hide(&mut self) -> bool {
+        self.note("hide");
+        true
+    }
+
+    fn close(&mut self) -> bool {
+        self.note("close");
+        self.closes
+    }
+}
+
+/// An opener for panel `number`, whose close is verified.
+fn opener(log: &Log, number: u64) -> Opener {
+    open(Fake {
+        number,
+        closes: true,
+        shown: Some(true),
+        log: Arc::clone(log),
+    })
+}
+
+/// An opener for panel `number`, which main still finds after every close.
+fn stuck(log: &Log, number: u64) -> Opener {
+    open(Fake {
+        number,
+        closes: false,
+        shown: Some(true),
+        log: Arc::clone(log),
+    })
+}
+
+/// An opener that notes its open and makes `panel`.
+fn open(panel: Fake) -> Opener {
+    Box::new(move |_| {
+        panel.note("open");
+        let panel: Box<dyn Panel> = Box::new(panel);
+        Some(panel)
+    })
+}
+
+type Queue = Rc<RefCell<VecDeque<Posted>>>;
+
+/// Main's marker on a test thread.
+fn main() -> MainThreadMarker {
+    // SAFETY: the fake panels reach no object only main may touch, so nothing relies on the
+    // marker's proof.
+    unsafe { MainThreadMarker::new_unchecked() }
+}
+
+/// A stage's end whose posts wait in `queue` until the test drains it.
+fn remote(queue: &Queue) -> Remote<impl Fn(Posted) + use<>> {
+    let queue = Rc::clone(queue);
+    Remote::new(move |posted| queue.borrow_mut().push_back(posted))
+}
+
+/// Runs every queued op on `hosts`, in order, as main would.
+fn drain(queue: &Queue, hosts: &mut Hosts) {
+    loop {
+        let next = queue.borrow_mut().pop_front();
+        let Some(posted) = next else {
+            return;
+        };
+        hosts.run(main(), posted);
+    }
+}
+
+fn acts(log: &Log) -> Vec<(&'static str, u64)> {
+    log.lock().unwrap_or_else(PoisonError::into_inner).clone()
+}
+
+/// The answer to `ticket` already written, without waiting.
+fn answered<P: Fn(Posted)>(remote: &Remote<P>, ticket: u64) -> Option<Reply> {
+    remote.wait(ticket, Instant::now())
+}
+
+/// Posts the next generation's open without waiting, as an open still on main's queue.
+fn post_open<P: Fn(Posted)>(remote: &mut Remote<P>, opener: Opener) -> u64 {
+    remote.generation += 1;
+    remote.send(Op::Open(opener))
+}
+
+/// Runs the next queued op on `hosts`, as main would.
+fn step(queue: &Queue, hosts: &mut Hosts) {
+    let posted = queue.borrow_mut().pop_front().expect("an op is queued");
+    hosts.run(main(), posted);
+}
+
+/// The newest answer in `remote`'s slot.
+fn last<P: Fn(Posted)>(remote: &Remote<P>) -> Option<(u64, Reply)> {
+    *remote
+        .lane
+        .answer
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+#[test]
+fn a_retire_before_main_runs_the_open_makes_no_panel_and_answers_only_gone() {
+    let (queue, log, mut hosts) = (Queue::default(), Log::default(), Hosts::default());
+    let mut stage = remote(&queue);
+    let open = post_open(&mut stage, opener(&log, 1));
+    let destroy = stage.retire();
+    step(&queue, &mut hosts);
+    assert_eq!(
+        last(&stage),
+        Some((open, Reply::Gone)),
+        "the open retired before main ran it answers gone"
+    );
+    step(&queue, &mut hosts);
+    assert_eq!(
+        last(&stage),
+        Some((destroy, Reply::Gone)),
+        "the destroy finds no panel"
+    );
+    assert_eq!(acts(&log), [], "no panel was made");
+}
+
+#[test]
+fn a_stale_place_after_a_newer_open_does_nothing() {
+    let (queue, log, mut hosts) = (Queue::default(), Log::default(), Hosts::default());
+    let mut stage = remote(&queue);
+    post_open(&mut stage, opener(&log, 1));
+    drain(&queue, &mut hosts);
+    // A place that timed out at the stage, still queued behind main's stall.
+    let queued = stage.send(Op::Place(None));
+    stage.retire();
+    let open = post_open(&mut stage, opener(&log, 2));
+    step(&queue, &mut hosts);
+    assert_eq!(
+        last(&stage),
+        Some((queued, Reply::Ran(false))),
+        "the queued place, retired with its panel still held, fails at once"
+    );
+    drain(&queue, &mut hosts);
+    assert_eq!(
+        last(&stage),
+        Some((open, Reply::Ran(true))),
+        "the newer open ran"
+    );
+    let hide = stage.send(Op::Hide);
+    step(&queue, &mut hosts);
+    assert_eq!(
+        last(&stage),
+        Some((hide, Reply::Ran(true))),
+        "the current generation's op runs"
+    );
+    hosts.run(
+        main(),
+        Posted {
+            lane: Arc::clone(&stage.lane),
+            generation: 1,
+            ticket: queued,
+            op: Op::Place(None),
+        },
+    );
+    assert_eq!(
+        acts(&log),
+        [("open", 1), ("close", 1), ("open", 2), ("hide", 2)],
+        "neither stale place touches a panel"
+    );
+    assert_eq!(
+        last(&stage),
+        Some((queued, Reply::Gone)),
+        "a place after the newer open finds no panel of its generation"
+    );
+}
+
+#[test]
+fn a_destroy_that_times_out_is_not_gone_and_its_late_gone_is_ignored() {
+    let (queue, log, mut hosts) = (Queue::default(), Log::default(), Hosts::default());
+    let mut stage = remote(&queue);
+    post_open(&mut stage, opener(&log, 1));
+    drain(&queue, &mut hosts);
+    let asked = Instant::now();
+    assert!(
+        !stage.destroy(asked + MAIN_OP_DEADLINE),
+        "a destroy main hasn't run isn't proved gone"
+    );
+    assert!(
+        asked.elapsed() >= MAIN_OP_DEADLINE,
+        "the destroy waited until its deadline"
+    );
+    drain(&queue, &mut hosts);
+    assert_eq!(
+        acts(&log),
+        [("open", 1), ("close", 1)],
+        "the late drain closes"
+    );
+    assert_eq!(
+        last(&stage),
+        Some((2, Reply::Gone)),
+        "the late drain answers the destroy, the second op, gone"
+    );
+    let open = post_open(&mut stage, opener(&log, 2));
+    assert_eq!(
+        answered(&stage, open),
+        None,
+        "the retired generation's gone answers nothing newer"
+    );
+    drain(&queue, &mut hosts);
+    assert_eq!(
+        answered(&stage, open),
+        Some(Reply::Ran(true)),
+        "the open's own answer"
+    );
+}
+
+#[test]
+fn a_destroy_waits_only_until_the_deadline_it_is_given() {
+    let queue = Queue::default();
+    let mut stage = remote(&queue);
+    post_open(&mut stage, opener(&Log::default(), 1));
+    let asked = Instant::now();
+    assert!(!stage.destroy(asked), "nothing answered, so not gone");
+    assert!(
+        asked.elapsed() < MAIN_OP_DEADLINE,
+        "a teardown's spent deadline leaves its last destroy no wait"
+    );
+}
+
+#[test]
+fn an_open_that_times_out_retires_its_generation() {
+    let (queue, log, mut hosts) = (Queue::default(), Log::default(), Hosts::default());
+    let mut stage = remote(&queue);
+    assert_eq!(
+        stage.open(opener(&log, 1), Instant::now()),
+        None,
+        "main ran nothing in time"
+    );
+    drain(&queue, &mut hosts);
+    assert_eq!(acts(&log), [], "the late open makes no panel");
+    assert_eq!(
+        last(&stage),
+        Some((2, Reply::Gone)),
+        "the retire's destroy, the second op, finds no panel"
+    );
+}
+
+#[test]
+fn an_open_whose_opener_fails_holds_nothing() {
+    let (queue, mut hosts) = (Queue::default(), Hosts::default());
+    let mut stage = remote(&queue);
+    let open = post_open(&mut stage, Box::new(|_| None));
+    drain(&queue, &mut hosts);
+    assert_eq!(
+        answered(&stage, open),
+        Some(Reply::Ran(false)),
+        "the open failed"
+    );
+    let place = stage.send(Op::Place(None));
+    drain(&queue, &mut hosts);
+    assert_eq!(
+        answered(&stage, place),
+        Some(Reply::Gone),
+        "no panel is held for it"
+    );
+}
+
+#[test]
+fn a_destroy_main_cannot_verify_stays_not_gone() {
+    let (queue, log, mut hosts) = (Queue::default(), Log::default(), Hosts::default());
+    let mut stage = remote(&queue);
+    post_open(&mut stage, stuck(&log, 1));
+    drain(&queue, &mut hosts);
+    stage.retire();
+    let again = stage.retire();
+    drain(&queue, &mut hosts);
+    assert_eq!(
+        acts(&log),
+        [("open", 1), ("close", 1), ("close", 1)],
+        "the second destroy tries the kept panel again"
+    );
+    assert_eq!(
+        answered(&stage, again),
+        Some(Reply::Ran(false)),
+        "still not gone"
+    );
+}
+
+#[test]
+fn an_open_while_an_entry_is_live_is_refused_unrun() {
+    let (queue, log, mut hosts) = (Queue::default(), Log::default(), Hosts::default());
+    let mut stage = remote(&queue);
+    post_open(&mut stage, opener(&log, 1));
+    drain(&queue, &mut hosts);
+    let second = post_open(&mut stage, opener(&log, 2));
+    let posted = queue
+        .borrow_mut()
+        .pop_front()
+        .expect("the second open is queued");
+    let refused = catch_unwind(AssertUnwindSafe(|| hosts.run(main(), posted)));
+    let named = refused.as_ref().err().is_some_and(|panic| {
+        panic
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+            .is_some_and(|message| message.starts_with("a stage owns at most one host"))
+    });
+    assert_eq!(
+        named,
+        cfg!(debug_assertions),
+        "a debug build names the invariant"
+    );
+    assert_eq!(
+        answered(&stage, second),
+        Some(Reply::Ran(false)),
+        "refused in every build"
+    );
+    assert_eq!(acts(&log), [("open", 1)], "the second opener never ran");
+    assert_eq!(hosts.entries.len(), 1, "the first panel stays held");
+}
+
+#[test]
+fn retire_all_closes_every_panel_and_drops_later_ops() {
+    let (queue, log, mut hosts) = (Queue::default(), Log::default(), Hosts::default());
+    let (mut first, mut second) = (remote(&queue), remote(&queue));
+    post_open(&mut first, opener(&log, 1));
+    post_open(&mut second, opener(&log, 2));
+    drain(&queue, &mut hosts);
+    first.send(Op::Place(None));
+    hosts.retire_all();
+    let open = post_open(&mut second, opener(&log, 3));
+    let destroy = first.retire();
+    drain(&queue, &mut hosts);
+    assert_eq!(
+        acts(&log),
+        [("open", 1), ("open", 2), ("close", 1), ("close", 2)],
+        "both panels closed and nothing ran after"
+    );
+    assert!(hosts.entries.is_empty(), "no panel is held");
+    assert_eq!(
+        answered(&second, open),
+        Some(Reply::Gone),
+        "the open after quit"
+    );
+    assert_eq!(
+        answered(&first, destroy),
+        Some(Reply::Gone),
+        "the destroy after quit"
+    );
+}
+
+#[test]
+fn retire_all_keeps_a_panel_main_still_finds() {
+    let (queue, log, mut hosts) = (Queue::default(), Log::default(), Hosts::default());
+    let mut stage = remote(&queue);
+    post_open(&mut stage, stuck(&log, 1));
+    drain(&queue, &mut hosts);
+    hosts.retire_all();
+    let hide = stage.send(Op::Hide);
+    step(&queue, &mut hosts);
+    assert_eq!(
+        last(&stage),
+        Some((hide, Reply::Ran(false))),
+        "an op after quit fails at once while the panel is still found"
+    );
+    let destroy = stage.retire();
+    step(&queue, &mut hosts);
+    assert_eq!(
+        acts(&log),
+        [("open", 1), ("close", 1), ("close", 1)],
+        "the destroy after quit tries the kept panel again"
+    );
+    assert_eq!(
+        last(&stage),
+        Some((destroy, Reply::Ran(false))),
+        "still not gone"
+    );
+}
+
+/// Runs `stage.wait(ticket, until)` on a thread of its own, after telling `started`; its answer
+/// and how long it took arrive on the receiver.
+fn waiter(
+    lane: Arc<super::Lane>,
+    ticket: u64,
+    bound: Duration,
+) -> (
+    mpsc::Receiver<()>,
+    mpsc::Receiver<(Option<Reply>, Duration)>,
+) {
+    let (started, waiting) = mpsc::channel();
+    let (done, ended) = mpsc::channel();
+    thread::spawn(move || {
+        let stage = Remote {
+            post: |_: Posted| {},
+            lane,
+            generation: 1,
+            ticket,
+        };
+        let asked = Instant::now();
+        started.send(()).ok();
+        let answer = stage.wait(ticket, asked + bound);
+        done.send((answer, asked.elapsed())).ok();
+    });
+    (waiting, ended)
+}
+
+#[test]
+fn a_wait_ends_at_its_deadline_through_other_answers() {
+    let mut stage = remote(&Queue::default());
+    let ticket = post_open(&mut stage, opener(&Log::default(), 1));
+    let bound = Duration::from_millis(200);
+    let (waiting, ended) = waiter(Arc::clone(&stage.lane), ticket, bound);
+    waiting.recv().expect("the waiter starts");
+    stage.lane.answer(ticket + 1, Reply::Gone);
+    let (answer, elapsed) = ended
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the wait ends by its deadline");
+    assert_eq!(answer, None, "another ticket's answer isn't this one's");
+    assert!(
+        elapsed >= bound,
+        "the wait ran to its deadline, {elapsed:?}"
+    );
+}
+
+#[test]
+fn a_wait_ends_when_its_answer_comes() {
+    let mut stage = remote(&Queue::default());
+    let ticket = post_open(&mut stage, opener(&Log::default(), 1));
+    let bound = Duration::from_secs(5);
+    let (waiting, ended) = waiter(Arc::clone(&stage.lane), ticket, bound);
+    waiting.recv().expect("the waiter starts");
+    // Long enough for the waiter to be parked in its wait, so only the answer's wake ends it.
+    thread::sleep(Duration::from_millis(50));
+    stage.lane.answer(ticket, Reply::Ran(true));
+    let (answer, elapsed) = ended.recv_timeout(bound * 2).expect("the wait ends");
+    assert_eq!(answer, Some(Reply::Ran(true)), "its own answer");
+    assert!(elapsed < bound, "woken by the answer, {elapsed:?}");
+}
+
+#[test]
+fn a_stale_generation_never_overwrites_a_newer_answer() {
+    let occlusion = Occlusion::default();
+    occlusion.write(2, true);
+    occlusion.write(1, false);
+    assert!(
+        occlusion.visible(2),
+        "the older generation's late write changed nothing"
+    );
+    assert!(!occlusion.visible(1), "another generation reads hidden");
+    occlusion.write(2, false);
+    assert!(!occlusion.visible(2), "the same generation overwrites");
+    occlusion.write(3, true);
+    assert_eq!(
+        [occlusion.visible(2), occlusion.visible(3)],
+        [false, true],
+        "a newer generation overwrites"
+    );
+}
+
+#[test]
+fn a_show_keeps_what_the_system_reads_not_a_constant() {
+    let (queue, log, mut hosts) = (Queue::default(), Log::default(), Hosts::default());
+    let mut stage = remote(&queue);
+    post_open(
+        &mut stage,
+        open(Fake {
+            number: 1,
+            closes: true,
+            shown: Some(false),
+            log: Arc::clone(&log),
+        }),
+    );
+    let show = stage.send(Op::Show);
+    drain(&queue, &mut hosts);
+    assert_eq!(answered(&stage, show), Some(Reply::Ran(true)), "ordered in");
+    assert!(
+        !stage.lane.occlusion.visible(1),
+        "ordered in while the system reads it occluded, it reads hidden"
+    );
+    stage.retire();
+    post_open(&mut stage, opener(&log, 2));
+    let show = stage.send(Op::Show);
+    drain(&queue, &mut hosts);
+    assert_eq!(answered(&stage, show), Some(Reply::Ran(true)), "ordered in");
+    assert!(
+        stage.lane.occlusion.visible(2),
+        "read visible, it reads visible"
+    );
+}
+
+#[test]
+fn a_place_and_a_stack_read_each_answer_their_own_read() {
+    let (queue, log, mut hosts) = (Queue::default(), Log::default(), Hosts::default());
+    let mut stage = remote(&queue);
+    post_open(&mut stage, opener(&log, 1));
+    let place = stage.send(Op::Place(Some(WindowRef(7))));
+    drain(&queue, &mut hosts);
+    let placed = answered(&stage, place);
+    let stack = stage.send(Op::Stack(Some(WindowRef(7))));
+    drain(&queue, &mut hosts);
+    assert_eq!(
+        (placed, answered(&stage, stack)),
+        (
+            Some(Reply::Stacked(Stack::Behind)),
+            Some(Reply::Stacked(Stack::Unanchored))
+        ),
+        "the fake's place reads behind and its stack unanchored"
+    );
+    assert_eq!(
+        acts(&log),
+        [("open", 1), ("place", 7), ("stack", 7)],
+        "each read was given its anchor"
+    );
+}
+
+#[test]
+fn a_show_not_ordered_in_answers_false_and_keeps_no_occlusion() {
+    let (queue, log, mut hosts) = (Queue::default(), Log::default(), Hosts::default());
+    let mut stage = remote(&queue);
+    post_open(
+        &mut stage,
+        open(Fake {
+            number: 1,
+            closes: true,
+            shown: None,
+            log: Arc::clone(&log),
+        }),
+    );
+    stage.lane.occlusion.write(1, true);
+    let show = stage.send(Op::Show);
+    drain(&queue, &mut hosts);
+    assert_eq!(
+        answered(&stage, show),
+        Some(Reply::Ran(false)),
+        "not ordered in"
+    );
+    assert!(
+        stage.lane.occlusion.visible(1),
+        "the occlusion main kept before is unchanged"
+    );
+}

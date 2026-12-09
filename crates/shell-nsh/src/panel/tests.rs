@@ -183,6 +183,141 @@ impl<const ACTIVE: bool> Component for MountedPanel<ACTIVE> {
     }
 }
 
+/// An active panel on Tasks with no task yet, beside a field whose edit is the pump opening New.
+struct StartingPanel;
+
+impl Component for StartingPanel {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        use crate::platform::shell::chat::tasks::{Cards, Opened};
+        use nsh_core::element::Accessible as _;
+        let (send, _reports) = async_channel::unbounded();
+        let state = ViewState::new();
+        let none = Cards {
+            list: kumochi_shell_core::tasks::List::Ready,
+            ..Cards::default()
+        };
+        state.show_tasks(none.clone());
+        let panel = Panel::make(send, Owner::current(), None, None, None, state);
+        panel.window_life.set(Some(1));
+        let field = element_ref();
+        panel.field.set(Some(field));
+        let now = Instant::now();
+        let (_arrival, _stopped) = panel.begin(1, now);
+        let bodies = panel.bodies(1, field);
+        panel.finish(1, TypingEvent::Activated(1), now);
+        view().size_full().child(bodies).child(
+            crate::ui::theme::text_input()
+                .label("pump")
+                .on_change(move |_: &str| {
+                    state.show_tasks(Cards {
+                        open: Opened::New,
+                        ..none.clone()
+                    });
+                }),
+        )
+    }
+}
+
+#[test]
+fn new_task_hands_the_box_the_focus_once_it_shows() {
+    let (mut core, mut items) = mount::<StartingPanel>();
+    activate_tab(&mut core, tab_node(&items, "Tasks"));
+    items.extend(core.commit().expect("Tasks selected").items);
+    let words = items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Text { id, text, .. } if text.text == "New task" => Some(*id),
+            _ => None,
+        })
+        .expect("New task mounted");
+    let new_task = path_from_root(&items, words)
+        .into_iter()
+        .rev()
+        .find(|node| {
+            items.iter().any(|item| {
+                matches!(item, MountItem::ViewProps { id, props }
+                    if id == node && props.accessibility.role == AccessibilityRole::Button)
+            })
+        })
+        .expect("New task's button");
+    activate_tab(&mut core, new_task);
+    let pressed = core.commit().map_or_else(Vec::new, |batch| batch.items);
+    let focused = |batch: &[MountItem]| {
+        batch
+            .iter()
+            .filter_map(|item| match item {
+                MountItem::Command {
+                    id,
+                    command: Command::Focus,
+                } => Some(*id),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        focused(&pressed),
+        Vec::<NodeId>::new(),
+        "the box shows only once the pump opens New"
+    );
+    items.extend(pressed);
+    let edit = EventPayload::Text {
+        text: "on".into(),
+        count: 1,
+    };
+    core.component_event(labelled(&items, "pump"), EventKind::ChangeText, &edit);
+    let shown = core.commit().expect("New shown").items;
+    assert_eq!(focused(&shown), [mounted_input(&items)]);
+}
+
+#[test]
+fn a_new_task_press_that_never_reached_new_does_not_focus_a_later_new() {
+    let (mut core, mut items) = mount::<StartingPanel>();
+    activate_tab(&mut core, tab_node(&items, "Tasks"));
+    items.extend(core.commit().expect("Tasks selected").items);
+    let words = items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Text { id, text, .. } if text.text == "New task" => Some(*id),
+            _ => None,
+        })
+        .expect("New task mounted");
+    let new_task = path_from_root(&items, words)
+        .into_iter()
+        .rev()
+        .find(|node| {
+            items.iter().any(|item| {
+                matches!(item, MountItem::ViewProps { id, props }
+                    if id == node && props.accessibility.role == AccessibilityRole::Button)
+            })
+        })
+        .expect("New task's button");
+    activate_tab(&mut core, new_task);
+    items.extend(core.commit().map_or_else(Vec::new, |batch| batch.items));
+    for tab in ["Chat", "Tasks"] {
+        activate_tab(&mut core, tab_node(&items, tab));
+        items.extend(core.commit().map_or_else(Vec::new, |batch| batch.items));
+    }
+    let edit = EventPayload::Text {
+        text: "on".into(),
+        count: 1,
+    };
+    core.component_event(labelled(&items, "pump"), EventKind::ChangeText, &edit);
+    let shown = core.commit().expect("New shown").items;
+    assert!(
+        !shown.iter().any(|item| matches!(
+            item,
+            MountItem::Command {
+                command: Command::Focus,
+                ..
+            }
+        )),
+        "Chat showing first spent the press"
+    );
+}
+
 fn mount_panel<const ACTIVE: bool>() -> (Core<TextEngine>, Vec<MountItem>) {
     mount::<MountedPanel<ACTIVE>>()
 }
@@ -406,6 +541,112 @@ fn a_save_refusal_announces_the_error_without_replacing_the_appearance_control()
             if props.accessibility.live_region == nsh_core::LiveRegion::Polite
     )));
     assert!(core.listens(radio, EventKind::Press), "same Look control");
+}
+
+#[test]
+fn each_theme_choice_is_a_card_whose_edge_follows_its_radio() {
+    use nsh_core::Checked;
+    /// Day's `primary` and `border` (12% of its foreground), the look a fresh core draws.
+    const DAY_PRIMARY: u32 = 0x4F48_C9FF;
+    const DAY_BORDER: u32 = 0x1B1A_2B1F;
+    /// Dusk's and Day's `background`.
+    const DUSK_PANEL: u32 = 0x1413_1CFF;
+    const DAY_PANEL: u32 = 0xFAF9_FFFF;
+    let (_core, items) = mount::<BareSettings>();
+    let mut seen = Vec::new();
+    for label in ["Match system", "Dusk", "Day"] {
+        let radio = appearance_radio(&items, label);
+        let checked = items.iter().rev().find_map(|item| match item {
+            MountItem::ViewProps { id, props } if *id == radio => props.accessibility.state.checked,
+            _ => None,
+        });
+        let card = appearance_card(&items, radio);
+        let hidden = items.iter().rev().any(|item| {
+            matches!(item, MountItem::ViewProps { id, props }
+                if *id == card && props.accessibility.hidden)
+        });
+        let edge = items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::ViewStyle { id, style } if *id == card => {
+                    Some((style.borders.widths.top, style.borders.colors[0].0))
+                }
+                _ => None,
+            })
+            .expect("the card's style");
+        seen.push((label, checked, hidden, edge));
+    }
+    assert_eq!(
+        seen,
+        [
+            (
+                "Match system",
+                Some(Checked::True),
+                true,
+                (Points(2.0), DAY_PRIMARY)
+            ),
+            (
+                "Dusk",
+                Some(Checked::False),
+                true,
+                (Points(2.0), DAY_BORDER)
+            ),
+            ("Day", Some(Checked::False), true, (Points(2.0), DAY_BORDER)),
+        ]
+    );
+
+    // Each picture's panel is its own look's `background`, whatever look shows the cards.
+    let panels = |label: &str| {
+        let mut under = vec![appearance_radio(&items, label)];
+        let mut fills = Vec::new();
+        while let Some(node) = under.pop() {
+            for item in &items {
+                match item {
+                    MountItem::Insert { parent, child, .. } if *parent == node => {
+                        under.push(*child);
+                    }
+                    MountItem::ViewStyle { id, style } if *id == node => {
+                        let fill = style.background_color.0;
+                        if [DUSK_PANEL, DAY_PANEL].contains(&fill) {
+                            fills.push(fill);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        fills.sort_unstable();
+        fills
+    };
+    assert_eq!(panels("Match system"), [DUSK_PANEL, DAY_PANEL]);
+    assert_eq!(panels("Dusk"), [DUSK_PANEL]);
+    assert_eq!(panels("Day"), [DAY_PANEL]);
+}
+
+#[test]
+fn an_appearance_card_dims_while_its_choice_cant_be_made() {
+    let style = |items: &[MountItem]| {
+        let card = appearance_card(items, appearance_radio(items, "Dusk"));
+        items.iter().rev().find_map(|item| match item {
+            MountItem::ViewStyle { id, style } if *id == card => Some(style.opacity),
+            _ => None,
+        })
+    };
+    let (_core, offline) = mount::<BareSettings<true>>();
+    let (_core, online) = mount::<BareSettings>();
+    assert_eq!((style(&offline), style(&online)), (Some(0.5), Some(1.0)));
+}
+
+/// The card of appearance radio `radio`: its first child.
+fn appearance_card(items: &[MountItem], radio: NodeId) -> NodeId {
+    items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Insert { parent, child, .. } if *parent == radio => Some(*child),
+            _ => None,
+        })
+        .expect("the radio's first child, its card")
 }
 
 fn appearance_radio(items: &[MountItem], label: &str) -> NodeId {
@@ -1504,4 +1745,200 @@ fn items_text(items: &[MountItem], text: &str) -> NodeId {
             _ => None,
         })
         .unwrap_or_else(|| panic!("no text {text}"))
+}
+
+/// Dusk's card in Appearance: its picture's tint and the radio's own fill, at rest, under the
+/// pointer and pressed, each as RGBA, with the tint's frame against the card's.
+fn dusk_card_tint<C: Component<Props = ()>>() -> ([[u32; 2]; 3], bool) {
+    use nsh_core::tailwind::state;
+    fn fill(items: &[MountItem], of: NodeId) -> u32 {
+        items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::ViewStyle { id, style } if *id == of => Some(style.background_color.0),
+                _ => None,
+            })
+            .unwrap_or(0)
+    }
+    let frame = |items: &[MountItem], of: NodeId| {
+        items.iter().rev().find_map(|item| match item {
+            MountItem::Frame { id, frame } if *id == of => Some(frame.size),
+            _ => None,
+        })
+    };
+    let (mut core, items) = mount::<C>();
+    let radio = appearance_radio(&items, "Dusk");
+    let card = appearance_card(&items, radio);
+    let tint = items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::Insert { parent, child, .. } if *parent == card => Some(*child),
+            _ => None,
+        })
+        .expect("the card's last child, its tint");
+    let card_size = frame(&items, card).expect("the card's frame");
+    let inside = frame(&items, tint)
+        == Some(Size::new(
+            card_size.width - Points(4.0),
+            card_size.height - Points(4.0),
+        ));
+    let mut seen = items;
+    let mut fills = [[0; 2]; 3];
+    for (i, states) in [0, state::HOVERED, state::HOVERED | state::PRESSED]
+        .into_iter()
+        .enumerate()
+    {
+        core.set_states(radio, states);
+        seen.extend(core.commit().map_or_default(|batch| batch.items));
+        fills[i] = [fill(&seen, tint), fill(&seen, radio)];
+    }
+    (fills, inside)
+}
+
+#[test]
+fn an_appearance_card_s_pointer_tint_stays_inside_its_picture() {
+    /// Day's foreground (`1B1A2B`) at 6% under the pointer and 12% pressed, over a clear rest.
+    const HOVER: u32 = 0x1B1A_2B0F;
+    const PRESS: u32 = 0x1B1A_2B1F;
+    let (fills, inside) = dusk_card_tint::<BareSettings>();
+    assert!(
+        inside,
+        "the tint covers the picture inside the card's 2 pt edge"
+    );
+    assert_eq!(
+        fills.map(|[tint, radio]| [tint & 0xff, radio & 0xff]),
+        [[0, 0], [0x0f, 0], [0x1f, 0]],
+        "only the picture is tinted"
+    );
+    assert_eq!(fills.map(|[tint, _]| tint), [fills[0][0], HOVER, PRESS]);
+}
+
+#[test]
+fn an_appearance_card_takes_no_tint_while_its_choice_cant_be_made() {
+    let (fills, _) = dusk_card_tint::<BareSettings<true>>();
+    assert_eq!(
+        fills.map(|[tint, radio]| [tint & 0xff, radio & 0xff]),
+        [[0, 0]; 3]
+    );
+}
+
+#[test]
+fn the_theme_says_match_system_follows_your_system() {
+    use kumochi_shell_core::strings::{Strings, Text};
+    let (_core, items) = mount::<BareSettings>();
+    let parent = |of: NodeId| {
+        items.iter().find_map(|item| match item {
+            MountItem::Insert { parent, child, .. } if *child == of => Some(*parent),
+            _ => None,
+        })
+    };
+    let help = items_text(
+        &items,
+        "Match system follows your system’s light or dark setting",
+    );
+    let theme = items_text(&items, &Strings::english().get(Text::AppearanceLook));
+    assert_eq!(
+        parent(help),
+        parent(theme).and_then(parent),
+        "the help sits in Theme's group, under its label"
+    );
+}
+
+/// An active panel on Settings › Voice, with both voice models installed or neither.
+struct VoicePanel<const INSTALLED: bool>;
+
+impl<const INSTALLED: bool> Component for VoicePanel<INSTALLED> {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        const BYTES: [u64; 2] = [670_478_772, 65_051_089];
+        use crate::platform::erase::Screen;
+        use crate::platform::settings_view::VoiceDisplay;
+        let (send, _reports) = async_channel::unbounded();
+        let settings = Settings {
+            screen: signal(Screen {
+                appearance_generation: Some(1),
+                voice: Some(std::sync::Arc::new(if INSTALLED {
+                    VoiceDisplay::installed(BYTES)
+                } else {
+                    VoiceDisplay::not_installed(BYTES)
+                })),
+                ..Screen::default()
+            }),
+            ..Settings::new(crate::platform::shortcut_section)
+        };
+        let panel = Panel::make(
+            send,
+            Owner::current(),
+            None,
+            None,
+            Some(settings),
+            ViewState::new(),
+        );
+        panel.window_life.set(Some(1));
+        let field = element_ref();
+        panel.field.set(Some(field));
+        let now = Instant::now();
+        let (_arrival, _stopped) = panel.begin(1, now);
+        let bodies = panel.bodies(1, field);
+        panel.finish(1, TypingEvent::Activated(1), now);
+        let header = panel.header.get().expect("the mounted header");
+        header.navigate(None, panel.view, |n| {
+            n.settings(Some(SettingsTarget::Section(Section::Voice)))
+        });
+        bodies
+    }
+}
+
+#[test]
+fn the_voice_page_fits_the_panel_without_scrolling() {
+    use kumochi_shell_core::strings::{Strings, Text};
+    for (models, (_core, items)) in [
+        ("both models installed", mount::<VoicePanel<true>>()),
+        ("neither model installed", mount::<VoicePanel<false>>()),
+    ] {
+        let label = items_text(&items, &Strings::english().get(Text::VoiceHearingYou));
+        let scrolls: Vec<NodeId> = items
+            .iter()
+            .filter_map(|item| match item {
+                MountItem::Create {
+                    id,
+                    kind: nsh_core::ViewKind::Scroll,
+                } => Some(*id),
+                _ => None,
+            })
+            .collect();
+        let parent = |of: NodeId| {
+            items.iter().find_map(|item| match item {
+                MountItem::Insert { parent, child, .. } if *child == of => Some(*parent),
+                _ => None,
+            })
+        };
+        let page = std::iter::successors(Some(label), |&id| parent(id))
+            .find(|id| scrolls.contains(id))
+            .expect("the Voice page scrolls inside the panel");
+        let viewport = items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::Frame { id, frame } if *id == page => Some(frame.size.height),
+                _ => None,
+            })
+            .expect("the page's scroll view has a frame");
+        let content = items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::ScrollContent { id, size } if *id == page => Some(size.height),
+                _ => None,
+            })
+            .expect("the page's content has a size");
+        assert!(
+            content <= viewport,
+            "with {models}, the Voice page is {content:?} tall in a {viewport:?} view"
+        );
+    }
 }

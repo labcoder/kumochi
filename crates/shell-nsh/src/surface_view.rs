@@ -9,6 +9,7 @@ use kumochi_shell_core::presence::navigation::{Focus, Intent, Navigation, Settin
 use kumochi_shell_core::presence::wanted::Tab;
 use kumochi_shell_core::runs::Target;
 use kumochi_shell_core::strings::{Strings, Text};
+use kumochi_shell_core::tasks::Open;
 use nsh_core::element::desktop::WindowRef;
 use nsh_core::element::{
     Accessible, ElementRef, Interactive, IntoElement, Memo, ParentElement, Signal, Stored, Styled,
@@ -153,8 +154,21 @@ impl ViewState {
                     self.replay.set(Some(sent));
                 }
             }
-            Told::Restore(words) => {
-                if let Some(words) = typing::restore(&self.draft.get_untracked(), words) {
+            Told::Restore { words, to } => {
+                // Words given back while another target shows wait parked for theirs.
+                let named = self.tasks.cards.with_untracked(|c| c.named);
+                let words = self.held.with(|(now, parked)| {
+                    if *now == Some(to) || named && new_and_its_task(*now, Some(to)) {
+                        return Some(words);
+                    }
+                    if !parked.iter().any(|(key, _)| *key == to) {
+                        parked.push((to, words.as_str().to_owned()));
+                    }
+                    None
+                });
+                if let Some(words) =
+                    words.and_then(|words| typing::restore(&self.draft.get_untracked(), words))
+                {
                     self.draft.set(words.as_str().to_owned());
                 }
             }
@@ -278,6 +292,8 @@ pub(super) struct ChatMount {
     natives: Sender<NativeEvent>,
     /// The conversation shows: on Chat, or on Tasks with a task or a new one open.
     converses: Memo<bool>,
+    /// A new task's conversation, which shows what it's for until it has one.
+    fresh: Memo<bool>,
     /// The conversation reads what the box addresses.
     caught_up: Memo<bool>,
 }
@@ -306,12 +322,14 @@ impl ChatMount {
             visit,
             natives,
             converses,
+            fresh,
             caught_up,
             ..
         } = self;
         let active = move || {
             header.admitted.get()
                 && converses.get()
+                && !fresh.get()
                 && caught_up.get()
                 && visit.with(Option::is_some)
         };
@@ -343,6 +361,12 @@ impl Header {
             tasks
                 .cards
                 .with(|c| addressed(navigation.get().tab(), &c.open).is_some())
+        });
+        let fresh = computed(move || {
+            tasks
+                .cards
+                .with(|c| addressed(navigation.get().tab(), &c.open))
+                == Some(Target::New)
         });
         let caught_up = computed(move || {
             let reads = conversation.thread();
@@ -383,6 +407,7 @@ impl Header {
             tasks,
             natives,
             converses,
+            fresh,
             caught_up,
         }
     }
@@ -428,13 +453,7 @@ fn keep_drafts(
             if *from == to {
                 return;
             }
-            let named = named
-                && matches!(
-                    (*from, to),
-                    (Some(Target::New), Some(Target::Task(_)))
-                        | (Some(Target::Task(_)), Some(Target::New))
-                );
-            if !named {
+            if !(named && new_and_its_task(*from, to)) {
                 if let Some(from) = *from {
                     parked.retain(|(key, _)| *key != from);
                     let words = draft.get_untracked();
@@ -450,6 +469,15 @@ fn keep_drafts(
             *from = to;
         });
     });
+}
+
+/// Whether `from` and `to` are New and a task: one box when the pump moved between them
+/// (`Cards.named`).
+fn new_and_its_task(from: Option<Target>, to: Option<Target>) -> bool {
+    matches!(
+        (from, to),
+        (Some(Target::New), Some(Target::Task(_))) | (Some(Target::Task(_)), Some(Target::New))
+    )
 }
 
 /// A new visit each time `host` shows a tab, told to the pump as it enters and as it leaves.
@@ -595,8 +623,26 @@ impl Mount {
         });
         let (move_host, mount) = (press.clone(), chat.as_ref());
         let compose = ChatMount::route(mount, |m| m.visit, NativeEvent::Compose);
-        let overview = ChatMount::route(mount, |m| m.tasks, NativeEvent::Tasks);
-        let heading = overview.clone();
+        let route = ChatMount::route(mount, |m| m.tasks, NativeEvent::Tasks);
+        // New task hands the box the focus once it shows, as Chat's Composer focus does.
+        let starting = signal(false);
+        let overview = move |input: chat::TasksInput| {
+            starting.set(matches!(input, chat::TasksInput::Open(Open::New)));
+            route(input);
+        };
+        // The next target shown spends the press: one that never reached New can't focus later.
+        let target = computed(shown);
+        effect(move || {
+            if let Some(to) = target.get()
+                && starting.get_untracked()
+            {
+                starting.set(false);
+                if to == Target::New {
+                    field.focus();
+                }
+            }
+        });
+        let (heading, fresh) = (overview.clone(), chat.as_ref().map(|m| m.fresh));
         let settings_panel = settings.map(|settings| {
             let (save, delete, connect) = (press.clone(), press.clone(), press);
             let accepts = move || admitted.get() && !inactive(Tab::Settings);
@@ -649,18 +695,26 @@ impl Mount {
                             .child(when(task_open, move || {
                                 tasks_view::task_header(state.tasks, heading.clone())
                             }))
-                            .child(view().flex_1().min_h(px(0.0)).child(typing_view::field(
-                                field,
-                                state.box_state(admitted),
-                                move || wide.get(),
-                                chat.map(|mount| mount.content(header)),
-                                typing_view::BoxEvents {
-                                    changed: edited,
-                                    focused,
-                                    dismiss,
-                                    compose,
-                                },
-                            ))),
+                            .child(
+                                view().flex_1().min_h(px(0.0)).child(typing_view::field(
+                                    field,
+                                    state.box_state(admitted),
+                                    move || wide.get(),
+                                    view()
+                                        .size_full()
+                                        .children(chat.map(|mount| mount.content(header)))
+                                        .child(when(
+                                            move || fresh.is_some_and(|fresh| fresh.get()),
+                                            tasks_view::new_prompt,
+                                        )),
+                                    typing_view::BoxEvents {
+                                        changed: edited,
+                                        focused,
+                                        dismiss,
+                                        compose,
+                                    },
+                                )),
+                            ),
                     )
                     .child(
                         body(move || inactive(Tab::Tasks) || shown().is_some())

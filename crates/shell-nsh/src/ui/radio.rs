@@ -1,63 +1,129 @@
-//! The app's radio: one of a few choices side by side, a ring before its label that fills with a
-//! `primary` dot while chosen, as Paper draws Theme and Backdrop.
+//! The app's radio, as Paper draws Theme and Backdrop: one of a few choices side by side, each a
+//! card over a ring that fills with a `primary` dot while chosen, and its label.
 
 use nsh_base::{RadioElement, radio, theme};
-use nsh_core::element::{ParentElement, Styled, px, text, view};
+use nsh_core::element::{
+    Accessible, AdaptiveColor, ComponentBuilder, IntoElement, ParentElement, Styled, View, px,
+    text, view,
+};
 
-use super::control::{Pressable, clear};
+use kumochi_shell_core::button::motion;
+use nsh_core::PointerEvents;
+
+use super::control::{clear, focus_ring, hovered, pressed};
 use super::theme::{Size, length};
 
-/// A choice labelled `label`; `pick` runs when a person chooses it.
-pub(crate) fn choice(
+/// A choice drawn as `preview` in a card, its ring and `label` under it. The card is only a
+/// picture: the radio keeps its name, role and checked state. Its edge turns `primary` while
+/// chosen, it dims while the choice can't be made, and the pointer's tint stays inside it.
+pub(crate) fn card(
     label: String,
+    preview: impl IntoElement,
     checked: impl Fn() -> bool + Clone + 'static,
     disabled: impl Fn() -> bool + Clone + 'static,
     pick: impl Fn() + 'static,
 ) -> RadioElement {
-    let (ring, dot, dim) = (checked.clone(), checked.clone(), disabled.clone());
-    let ink = move || {
-        if dim() {
-            theme().muted_foreground
-        } else {
-            theme().foreground
-        }
-    };
+    let ink = ink(disabled.clone());
+    let (edge, dim, off) = (checked.clone(), disabled.clone(), disabled.clone());
+    // The pointer's tint over the picture: none while the choice can't be made.
+    let tint = move || if off() { clear() } else { theme().foreground };
+    let [x1, y1, x2, y2] = motion::EASE_OUT;
+    chosen(checked.clone(), disabled, pick)
+        .flex_1()
+        .gap(px(8.0))
+        .rounded(|| px(length(Size::RadiusCard, 12.0)))
+        .group()
+        .focus_visible(focus_ring)
+        .child(
+            view()
+                .accessibility_elements_hidden(true)
+                .h(px(64.0))
+                .opacity(move || if dim() { 0.5_f32 } else { 1.0 })
+                .overflow_hidden()
+                .rounded(|| px(length(Size::RadiusCard, 12.0)))
+                .border_2()
+                .border_color(move || {
+                    if edge() {
+                        theme().primary
+                    } else {
+                        theme().border
+                    }
+                })
+                .child(preview)
+                .child(
+                    view()
+                        .absolute()
+                        .size_full()
+                        .pointer_events(|| PointerEvents::None)
+                        .bg(clear)
+                        .transition_colors()
+                        .ease_bezier(x1, y1, x2, y2)
+                        .duration(motion::HOVER_OUT_MS)
+                        .group_hover(hovered(clear, tint.clone()))
+                        .group_active(pressed(clear, tint)),
+                ),
+        )
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .child(ring(checked))
+                .child(label_text(label, ink)),
+        )
+}
+
+fn chosen(
+    checked: impl Fn() -> bool + Clone + 'static,
+    disabled: impl Fn() -> bool + Clone + 'static,
+    pick: impl Fn() + 'static,
+) -> RadioElement {
     radio()
         .checked(checked)
         .disabled(disabled)
         .on_change(move |_: &bool| pick())
-        .flex_row()
+}
+
+/// The label's colour: `foreground`, muted while the choice can't be made.
+fn ink(
+    disabled: impl Fn() -> bool + Clone + 'static,
+) -> impl Fn() -> AdaptiveColor + Clone + 'static {
+    move || {
+        if disabled() {
+            theme().muted_foreground
+        } else {
+            theme().foreground
+        }
+    }
+}
+
+/// The ring, filled with a `primary` dot while `checked` holds.
+fn ring(checked: impl Fn() -> bool + Clone + 'static) -> View {
+    let dot = checked.clone();
+    view()
+        .size(px(18.0))
         .items_center()
-        .gap(px(8.0))
-        .px(px(6.0))
-        .py(px(4.0))
-        .rounded(|| px(length(Size::RadiusSm, 8.0)))
-        .pressable(clear, ink.clone())
+        .justify_center()
+        .rounded_full()
+        .border_1()
+        .border_color(move || {
+            if checked() {
+                theme().primary
+            } else {
+                theme().input
+            }
+        })
         .child(
             view()
-                .size(px(18.0))
-                .items_center()
-                .justify_center()
+                .size(px(8.0))
                 .rounded_full()
-                .border_1()
-                .border_color(move || {
-                    if ring() {
-                        theme().primary
-                    } else {
-                        theme().input
-                    }
-                })
-                .child(
-                    view()
-                        .size(px(8.0))
-                        .rounded_full()
-                        .bg(move || if dot() { theme().primary } else { clear() }),
-                ),
+                .bg(move || if dot() { theme().primary } else { clear() }),
         )
-        .child(
-            text(label)
-                .text_size(|| px(length(Size::TextBody, 14.0)))
-                .line_height(|| px(length(Size::LeadingBody, 20.0)))
-                .text_color(ink),
-        )
+}
+
+fn label_text(label: String, ink: impl Fn() -> AdaptiveColor + 'static) -> impl IntoElement {
+    text(label)
+        .text_size(|| px(length(Size::TextBody, 14.0)))
+        .line_height(|| px(length(Size::LeadingBody, 20.0)))
+        .text_color(ink)
 }
