@@ -293,6 +293,8 @@ impl Mesh {
             for (at, shape) in shapes.iter().enumerate() {
                 push(&mut self.starts, INPUT_PRIMS, index(self.indices.len())?)?;
                 // An object's halos all go under its first primitive, so none covers its ink.
+                // shortcut: an object split across batches builds its later halos over the ink
+                // its first batch drew; build halos per view when an object that large matters.
                 if let Some(halo) = part.halo.filter(|_| at == 0) {
                     for shape in shapes {
                         self.halo(input, *shape, halo)?;

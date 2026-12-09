@@ -1008,16 +1008,17 @@ tinted with the ink's own hue, each over a black and a white desktop. Host foreg
 overrides don't change the named hues.
 
 Ink with no backing of its own meets whatever is behind the overlay, so it gets a halo
-(OSC-1492). Lines, paths, shapes, text, callouts and edges are haloed kinds (`Kind::haloed`);
-nodes, tables, charts and their rows and series paint their own backing, and a screen mark has
-its own two-tone edge. A haloed item sets `Item::halo`, and its layout holds one halo paint for
-all of them, from the
-palette its items were prepared in: the surface at `HALO_OPACITY`, 0.9, the least that keeps
+(OSC-1492). Lines, paths, shapes, text, callouts, highlights and edges are haloed kinds
+(`Kind::haloed`); nodes, tables, charts and their rows and series paint their own backing.
+Screen-surface marks and labels have their own two-tone edge, so their items take no halo,
+though admission, which doesn't know the surface, still charges them. A haloed item sets
+`Item::halo`, and its layout holds one halo paint for all of them, from the palette its items
+were prepared in: the surface at `HALO_OPACITY`, 0.9, the least that keeps
 every ink at AA over a black or a white desktop. The contrast test checks each ink on that halo
 too. The painter strokes a haloed line again under it, wider, and bands a haloed border again, so
 admission charges a haloed object's line segments twice and paint work its outline points twice.
-A rect shape's segments, unless it is dashed, are a band, so they count once, as do a shape of
-width 0's. Round lines and fills take no halo, and free text has
+A rect shape's segments, unless it is dashed, and a box or ring highlight's are a band, so they
+count once, as does a shape of width 0. Round lines and fills take no halo, and free text has
 none yet.
 
 `display` defines immutable prepared primitives and handle-tagged items. Polygon and

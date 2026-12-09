@@ -53,12 +53,19 @@ impl Kind {
     }
     /// Whether its ink has no backing of its own, so a halo strokes its lines and bands its
     /// borders again under it: preparation sets its items' halo, admission charges the segments
-    /// it strokes twice and paint work its bands, so the painter's caps hold both. A screen mark
-    /// has its own two-tone edge, so it takes none.
+    /// it strokes twice and paint work its bands, so the painter's caps hold both. Screen chrome
+    /// has its own two-tone edge, so its items take none; admission, which doesn't know the
+    /// surface, still charges them.
     pub(crate) fn haloed(self) -> bool {
         matches!(
             self,
-            Self::Line | Self::Path | Self::Shape | Self::Text | Self::Callout | Self::Edge
+            Self::Line
+                | Self::Path
+                | Self::Shape
+                | Self::Text
+                | Self::Callout
+                | Self::Highlight
+                | Self::Edge
         )
     }
 }

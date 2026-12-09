@@ -264,8 +264,8 @@ fn solid_work(
 }
 
 /// Whether a haloed object's path segments are lines, which its halo strokes again. A shape of
-/// width 0 strokes none, and a rect shape's, unless dashed, are a border band, whose halo paint
-/// work charges.
+/// width 0 strokes none, and a rect shape's, unless dashed, and a box or ring highlight's are a
+/// border band, whose halo paint work charges.
 fn halo_strokes(op: &Op) -> bool {
     super::object::visual(op).is_some_and(|visual| visual.kind.haloed())
         && match op {
@@ -273,6 +273,7 @@ fn halo_strokes(op: &Op) -> bool {
                 r.width.is_none_or(|width| width.get() > 0.0)
                     && (r.kind != crate::record::ShapeKind::Rect || r.dash)
             }
+            Op::Highlight(r) => r.style == crate::record::HighlightStyle::Underline,
             _ => true,
         }
 }

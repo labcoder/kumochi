@@ -1549,9 +1549,9 @@ fn procedural_outputs_fit_the_admission_reservations_and_share_stroked_vertices(
     .expect("input");
     let first = prepare(input, &mut measure, &AtomicBool::new(false)).expect("procedural geometry");
     // 261 reserved, and again for the lines halos stroke: the dashed rect's 29, the circle's 48,
-    // the polygon's 3, the arrow's 22, the path's 8, the edge's 19 and the callout's 1. Screen
-    // marks have their own two-tone edge and take no halo.
-    assert_eq!(scene.usage().segments, 261 + 130);
+    // the polygon's 3, the arrow's 22, the path's 8, the edge's 19, the underline's and the
+    // callout's 1. Box and ring highlights band their borders, so their 29 each count once.
+    assert_eq!(scene.usage().segments, 261 + 131);
     for (name, expected, halo) in [
         ("rect", 28, true),
         ("circle", 48, true),
@@ -1562,7 +1562,7 @@ fn procedural_outputs_fit_the_admission_reservations_and_share_stroked_vertices(
         ("cylinder", 32, false),
         ("note", 7, false),
         ("edge", 19, true),
-        ("underline", 1, false),
+        ("underline", 1, true),
         ("callout", 1, true),
     ] {
         let item = first
