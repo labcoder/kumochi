@@ -974,6 +974,9 @@ async fn a_screen_hold_reaches_its_run_with_its_picture(
         assert_eq!(round.recv().await, Some(()));
         told_at_the_grant(&mut shell, &go).await;
         assert!(matches!(shell.data().await, DataToShell::Models { .. }));
+        if let Some(thread) = task {
+            assert_eq!(shell.data().await, DataToShell::EventsChanged { thread });
+        }
         shell.held(G, "words and a picture").await;
         shell.read_to_end(run).await;
         drop(shell);
@@ -1075,6 +1078,10 @@ async fn a_voice_hold_uses_the_committed_task_model_and_effort() {
         let (run, phase) = shell.state().await;
         assert_eq!(phase, Phase::Thinking);
         assert!(matches!(shell.data().await, DataToShell::Models { .. }));
+        assert_eq!(
+            shell.data().await,
+            DataToShell::EventsChanged { thread: task }
+        );
         shell.held(G, "new spoken words").await;
         assert_eq!(shell.read_to_end(run).await, "selected answer".len());
         assert_eq!(shell.state().await, (run, Phase::Answering));
@@ -1177,6 +1184,10 @@ async fn a_screen_hold_on_a_seeing_task_under_a_blind_default_runs_its_exact_cho
         let (run, phase) = shell.state().await;
         assert_eq!(phase, Phase::Thinking);
         assert!(matches!(shell.data().await, DataToShell::Models { .. }));
+        assert_eq!(
+            shell.data().await,
+            DataToShell::EventsChanged { thread: task }
+        );
         shell.held(G, "new spoken words").await;
         assert_eq!(shell.read_to_end(run).await, "selected answer".len());
         assert_eq!(shell.state().await, (run, Phase::Answering));
