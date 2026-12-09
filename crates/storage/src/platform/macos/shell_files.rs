@@ -157,7 +157,7 @@ impl fmt::Debug for AdmittedLog {
 }
 
 impl AdmittedLock {
-    /// Takes the standard nonblocking exclusive lock; closing this owner releases it.
+    /// Takes the standard nonblocking exclusive lock; dropping this owner releases it.
     ///
     /// # Errors
     /// Returns `WouldBlock` for another holder, or the standard lock error.
@@ -172,6 +172,16 @@ impl AdmittedLock {
     /// The first folder that no longer passes, or an inspection that fails.
     pub fn check(&self) -> Result<(), AcquisitionError> {
         self.directories.check()
+    }
+}
+
+impl Drop for AdmittedLock {
+    /// A `flock` belongs to the open file description, so a child that inherited the descriptor
+    /// would keep it past this owner's close; unlock first so the owner's end releases it.
+    fn drop(&mut self) {
+        // shortcut: a failed unlock is ignored here, the descriptor's close that follows still
+        // releases it unless a child holds a copy; upgrade if a log sink reaches storage.
+        let _ = self.file.unlock();
     }
 }
 
