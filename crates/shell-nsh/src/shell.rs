@@ -12,8 +12,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use async_channel::{Receiver, RecvError, Sender, TryRecvError};
 use kumochi_protocol::message::{
-    AppearanceSettings, CaptureFor, ControlToBrain, DockPosition, GestureId, LeaseGeneration,
-    ModelChoice, SettingsOp, SettingsView,
+    AppearanceSettings, CaptureFor, ControlToBrain, DataToShell, DockPosition, GestureId,
+    LeaseGeneration, ModelChoice, SettingsOp, SettingsView,
 };
 use kumochi_render::Event as StageEvent;
 use kumochi_scene::text::Bounded;
@@ -1748,6 +1748,22 @@ impl Shell {
                 answer: true,
                 ..
             } if self.replay_owed == Some(generation) => self.replay_owed = None,
+            // Credited with every other frame below; only the catalog is kept here.
+            LinkEvent::Data {
+                generation,
+                message:
+                    DataToShell::Models {
+                        connection,
+                        ref models,
+                    },
+                ..
+            } if self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.generation() == generation) =>
+            {
+                self.prefs.set_models(connection, models.clone());
+            }
             LinkEvent::VoiceHold {
                 generation,
                 gesture,

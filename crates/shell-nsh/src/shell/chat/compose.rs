@@ -8,6 +8,7 @@ use std::time::Instant;
 use kumochi_protocol::message::Content;
 use kumochi_shell_core::escape::{self, MovingStop};
 use kumochi_shell_core::link::{LinkEvent, Session};
+use kumochi_shell_core::picker::Picker;
 use kumochi_shell_core::presence::kumo::task::working_title;
 use kumochi_shell_core::presence::typing::{self, Decision, Submission};
 use kumochi_shell_core::presenter::owner::{self, Port};
@@ -16,6 +17,7 @@ use kumochi_shell_core::strings::Text;
 
 use super::super::{Next, Owed, Scenes, Shell};
 use super::Visit;
+use super::pick::{self, ModelShown, PickInput, PickerShown};
 
 /// What the box asks of the pump.
 pub(crate) enum Input {
@@ -27,6 +29,8 @@ pub(crate) enum Input {
     NotNow,
     /// Stop, or Esc while Kumo works.
     Stop,
+    /// The model chip and its picker.
+    Pick(PickInput),
 }
 
 impl fmt::Debug for Input {
@@ -39,6 +43,7 @@ impl fmt::Debug for Input {
                 .finish(),
             Self::NotNow => f.write_str("NotNow"),
             Self::Stop => f.write_str("Stop"),
+            Self::Pick(input) => f.debug_tuple("Pick").field(input).finish(),
         }
     }
 }
@@ -91,6 +96,10 @@ pub(crate) struct Composer {
     pub(crate) stops: bool,
     /// The open question.
     pub(crate) asking: Option<Asking>,
+    /// The model chip.
+    pub(crate) model: ModelShown,
+    /// The model picker, while it's open.
+    pub(crate) picker: Option<PickerShown>,
 }
 
 /// What ends the message box's second row.
@@ -137,6 +146,8 @@ impl fmt::Debug for Composer {
             .field("working", &self.working)
             .field("stops", &self.stops)
             .field("asking", &self.asking)
+            .field("model", &self.model)
+            .field("picker", &self.picker)
             .finish()
     }
 }
@@ -149,6 +160,8 @@ pub(super) struct Compose {
     told: Vec<Told>,
     /// What the box was last told, while a visit shows it.
     shown: Option<Composer>,
+    /// The model picker, while it's open.
+    pub(super) picker: Option<Picker>,
 }
 
 impl Compose {
@@ -177,6 +190,7 @@ impl Shell {
             Input::Stop => {
                 self.stop_moving();
             }
+            Input::Pick(input) => self.pick(input),
         }
     }
 
@@ -400,6 +414,9 @@ impl Shell {
         if !held {
             m.compose.held = None;
         }
+        if m.visit.is_none() {
+            m.compose.picker = None;
+        }
         let shown = Composer {
             online: online && !m.runs.maintenance_connection(),
             // Another task's run asks before it stops, so Send stays for it.
@@ -415,6 +432,12 @@ impl Shell {
                         .map(str::to_owned),
                 }
             }),
+            model: pick::model_shown(&self.prefs),
+            picker: m
+                .compose
+                .picker
+                .as_ref()
+                .map(|picker| pick::picker_shown(picker, &self.prefs)),
         };
         let told = std::mem::take(&mut m.compose.told);
         // Told again on each visit, so no box shows what was true before it was hidden.

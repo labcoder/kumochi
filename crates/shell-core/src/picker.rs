@@ -12,6 +12,30 @@ use kumochi_protocol::message::{
 };
 
 use crate::settings::Settings;
+use crate::strings::Text;
+
+/// The heading a connection's models sit under.
+#[must_use]
+pub const fn connection_title(connection: ConnectionKind) -> Text {
+    match connection {
+        ConnectionKind::ChatGpt => Text::ConnectionChatGptPlan,
+        ConnectionKind::AnthropicKey => Text::AnthropicTitle,
+        ConnectionKind::ClaudeCode => Text::ConnectionClaudePlan,
+        ConnectionKind::LocalChat => Text::ModelLocal,
+    }
+}
+
+/// A level's name.
+#[must_use]
+pub const fn effort_name(effort: Effort) -> Text {
+    match effort {
+        Effort::Low => Text::EffortLow,
+        Effort::Medium => Text::EffortMedium,
+        Effort::High => Text::EffortHigh,
+        Effort::XHigh => Text::EffortXHigh,
+        Effort::Max => Text::EffortMax,
+    }
+}
 
 /// What the chip shows for a choice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

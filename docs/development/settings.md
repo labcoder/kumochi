@@ -130,6 +130,7 @@ also keeps keyboard focus on the same connection and slug as rows move within a 
 If that radio disappears or the link reconnects, focus returns to the Settings frame instead
 of the row that took its place. General draws one radio per choice and asks Core to send
 `SetDefaultModel` with the newest choice's wanted effort on the same connection, else `Low`.
+NativeShell's model picker sends a whole choice, its level included, with `send_model_choice`.
 The brain resolves ChatGPT's actual request effort at admission; this layer doesn't rewrite
 the saved choice to match the catalog.
 
