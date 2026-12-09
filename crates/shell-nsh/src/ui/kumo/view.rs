@@ -257,9 +257,7 @@ fn mounted(
             cloud
                 .uniform("w", move || {
                     let placed = place.get().unwrap_or_default();
-                    let mut pose = words.get();
-                    pose.pose[0] *= 1.0 + placed.squash;
-                    pose.pose[1] *= 1.0 - placed.squash;
+                    let pose = words.get();
                     let numbers = pose.packed().into_iter().chain(placed.packed());
                     let palette = PALETTE.map(|tone| color(tint(tone)).into());
                     UniformValue::List(numbers.map(UniformValue::from).chain(palette).collect())

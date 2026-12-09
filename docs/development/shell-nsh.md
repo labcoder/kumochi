@@ -370,9 +370,8 @@ Code names a token and never writes a raw colour, length or timing:
   `ui::theme::Size`; each has its name in the file as `token()`. The first surface adds their
   readers, and decides what a token the theme lacks reads as.
 - The look a person picks is `ui::theme::Look`: Match system, Dusk or Day.
-- The springs are `ui::motion`'s `window` and `kumo`, each a response (how
-  long one swing would take undamped) and a damping ratio, made by NativeShell's
-  `Spring::new(response).damping_ratio(ratio)`.
+- The window's spring is `ui::motion::window`, a response (how long one swing would take
+  undamped) and a damping ratio, made by NativeShell's `Spring::new(response).damping_ratio(ratio)`.
 
 Views build their controls from the same layer: `ui::button` (`Kind`, `action`, `action_button`,
 `compact`; see [buttons.md](buttons.md)),

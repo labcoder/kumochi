@@ -26,11 +26,6 @@ pub(crate) fn window() -> Spring {
     Spring::new(440.0).damping_ratio(0.84)
 }
 
-/// Kumo's body: 0.30 s, 0.50.
-pub(crate) fn kumo() -> Spring {
-    Spring::new(300.0).damping_ratio(0.50)
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Target {
     Hidden,
