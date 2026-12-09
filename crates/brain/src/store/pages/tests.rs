@@ -1355,7 +1355,7 @@ fn a_kind_a_newer_brain_wrote_is_skipped_and_the_page_still_reads() {
     assert_eq!(
         (
             rows.iter()
-                .map(|row| (row.id, row.kind, row.text.as_str()))
+                .map(|row| (row.id, row.kind.clone(), row.text.as_str()))
                 .collect::<Vec<_>>(),
             before
         ),
