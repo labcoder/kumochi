@@ -18,12 +18,14 @@ pub enum SessionLockError {
     Io(#[from] io::Error),
 }
 
-/// Owns the account session until dropped, when closing the file releases its lock.
+/// Owns the account session until dropped, when it unlocks its file before closing it: another
+/// handle to that file, such as one a child spawned meanwhile inherited, would keep the lock past
+/// the close. So the release is complete when the drop returns.
 ///
 /// Keep this guard for the brain's whole session, including until all blocking vault work ends.
 #[must_use = "dropping the guard releases account-session ownership"]
 pub struct SessionLock {
-    _guard: Guard,
+    guard: Guard,
     /// The credential authority beside the locked file, fixed when the lock was taken.
     authority: PathBuf,
 }
@@ -31,7 +33,7 @@ pub struct SessionLock {
 /// What holds the lock: this guard's own file, or session custody's shared lock.
 #[expect(
     dead_code,
-    reason = "each guard is held only for its drop, which releases the lock"
+    reason = "a lent guard is held only for its drop, which releases the lock"
 )]
 enum Guard {
     File(File),
@@ -86,7 +88,7 @@ impl SessionLock {
         let lock = loan.into_lock();
         let authority = lock.product().join(AUTHORITY_FILE);
         Self {
-            _guard: Guard::Lent(lock),
+            guard: Guard::Lent(lock),
             authority,
         }
     }
@@ -97,9 +99,22 @@ impl SessionLock {
             TryLockError::Error(error) => SessionLockError::Io(error),
         })?;
         Ok(Self {
-            _guard: Guard::File(file),
+            guard: Guard::File(file),
             authority,
         })
+    }
+}
+
+impl Drop for SessionLock {
+    fn drop(&mut self) {
+        if let Guard::File(file) = &self.guard
+            && let Err(error) = file.unlock()
+        {
+            tracing::warn!(
+                kind = ?error.kind(),
+                "unlocking the session lock failed; its close releases it"
+            );
+        }
     }
 }
 
@@ -177,6 +192,21 @@ mod tests {
             fs::read(&path).expect("lock contents").is_empty(),
             "the lock holds no data"
         );
+    }
+
+    #[test]
+    fn the_lock_is_free_once_dropped_while_another_handle_shares_its_file() {
+        let scratch = Scratch::new("session-lock-shared");
+        let path = scratch.dir().join(SESSION_LOCK);
+        let lock = SessionLock::try_acquire(&path).expect("lock");
+        // What a child spawned meanwhile holds until it execs: the lock's own open file.
+        let Guard::File(file) = &lock.guard else {
+            panic!("a taken lock holds its own file");
+        };
+        let shared = file.try_clone().expect("a second handle to the file");
+        drop(lock);
+        drop(SessionLock::try_acquire(&path).expect("the release is complete at the drop"));
+        drop(shared);
     }
 
     #[test]
