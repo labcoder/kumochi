@@ -62,7 +62,8 @@ pub struct EventTime {
     pub repeated_modifier: bool,
     /// Whether the edge gives back the talk keys' Esc hotkey, so ending waits for it.
     pub defer_terminal: bool,
-    /// When a left modifier's press was queued, in keyboard ticks, when known.
+    /// When a left modifier's press was queued, in keyboard ticks, when known. The unit differs by
+    /// platform, so ticks are only ordered against each other, never added to.
     pub queued_press: Option<u64>,
     /// Which surface owns a plain Esc.
     pub speech_escape_owner: crate::escape::SpeechEscapeOwner,
