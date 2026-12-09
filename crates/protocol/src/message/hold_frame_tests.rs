@@ -157,7 +157,7 @@ fn an_unproven_delivery_appends_tag_three_and_an_older_reader_refuses_it() {
     }
     assert!(matches!(
         postcard::from_bytes::<OlderProof>(&[3]),
-        Err(postcard::Error::DeserializeBadEnum)
+        Err(postcard::Error::SerdeDeCustom)
     ));
 }
 
