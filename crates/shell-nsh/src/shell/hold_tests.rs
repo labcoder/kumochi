@@ -527,7 +527,7 @@ fn heard_level(shell: &mut Shell) -> Option<VoiceLevel> {
         Owed::Next(Next::Heard(level)) => Some(level),
         _ => None,
     })
-    .last()
+    .next_back()
 }
 
 /// Kumo follows a pending hold's own level, and an ended hold leaves it at 0 though the hold's

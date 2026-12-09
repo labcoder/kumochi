@@ -718,7 +718,7 @@ const SHOUT: [i16; 64] = [i16::MAX; 64];
 /// A stage for `facts` at `now` whose hold last heard `heard`, as the view hands it the hold's
 /// level.
 fn listening_stage(facts: Facts, now: Instant, heard: &[i16]) -> Stage {
-    let mut stage = Stage::new(facts, now, VoiceLevel::default());
+    let stage = Stage::new(facts, now, VoiceLevel::default());
     stage.heard.hear_for_tests(heard);
     stage
 }

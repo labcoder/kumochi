@@ -227,10 +227,8 @@ fn mounted(
         let stage = Rc::clone(&stage);
         effect(move || stage.borrow_mut().rate = appearance.with(|settings| settings.kumo_rate));
     }
-    {
-        let stage = Rc::clone(&stage);
-        effect(move || stage.borrow_mut().heard = heard.get());
-    }
+    let hearing = Rc::clone(&stage);
+    effect(move || hearing.borrow_mut().heard = heard.get());
     let begun = stage.borrow_mut().step(first, start);
     let (words, mood) = (signal(begun.words), signal(begun.state));
     let show = move |next: Shown| {
