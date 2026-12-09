@@ -5,14 +5,16 @@ use std::time::{Duration, SystemTime};
 
 use async_channel::{Receiver, Sender};
 use kumochi_protocol::message::{
-    ClaudeCodeView, ConnectionOp, ConnectionsView, ControlToBrain, ControlToShell, ErrorKey,
-    GitHubLogin, GitHubOp, GitHubView, Incarnation, KeyStageId, KeyStagePlan, KeyView, RepoName,
-    UserCode,
+    AccountOp, AccountView, ClaudeCodeView, ConnectionOp, ConnectionsView, ControlToBrain,
+    ControlToShell, ErrorKey, GitHubLogin, GitHubOp, GitHubView, Incarnation, KeyStageId,
+    KeyStagePlan, KeyView, RepoName, UserCode,
 };
 use kumochi_scene::text::Bounded;
 use kumochi_shell_core::connections::{Connections, Provider, Status};
 use kumochi_shell_core::link::LinkHandle;
+use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::presence::navigation::{Navigation, Section};
+use kumochi_shell_core::presence::wanted::Front;
 use nsh_core::clipboard::{ClipboardBackend, MemoryClipboard};
 use nsh_core::element::{
     Component, Environment, IntoElement, NoEvent, ParentElement, Root, Scope, element_ref, px,
@@ -30,7 +32,7 @@ use super::{
     WriteKey,
 };
 use crate::platform::app::app_capabilities;
-use crate::platform::erase::Page;
+use crate::platform::erase::{Page, Press};
 use crate::platform::settings_view::{self, Settings};
 use crate::platform::shell::{NativeEvent, TypingEvent};
 use crate::platform::{TextEngine, clipboard, typing_view};
@@ -659,4 +661,151 @@ fn settle_expires_a_paste_at_its_deadline() {
         [ActionKind::PasteKey]
     );
     assert!(controls.is_empty(), "an expired read sends nothing");
+}
+
+fn chatgpt(view: AccountView) -> LinkEvent {
+    LinkEvent::Account {
+        generation: 1,
+        view,
+    }
+}
+
+const SIGNED_OUT: AccountView = AccountView::SignedOut {
+    revocation_unconfirmed: false,
+};
+
+fn chatgpt_kinds(shell: &Shell, now: Instant) -> Vec<ActionKind> {
+    shell.connections.model.rows(now)[0]
+        .actions
+        .iter()
+        .map(kumochi_shell_core::connections::Action::kind)
+        .collect()
+}
+
+/// Enter `host`'s visit and press its ChatGPT row's current `kind`.
+fn press_chatgpt(shell: &mut Shell, host: Host, kind: ActionKind, now: Instant) {
+    let visit = Visit::default();
+    shell.connections_input(host, Input::Enter(visit.clone()), now);
+    let action = shell.connections.model.rows(now)[0]
+        .actions
+        .iter()
+        .find(|action| action.kind() == kind)
+        .expect("the ChatGPT control")
+        .clone();
+    shell.connections_input(host, Input::Press(visit, action), now);
+}
+
+fn sent(controls: &Receiver<ControlToBrain>) -> Vec<ControlToBrain> {
+    std::iter::from_fn(|| controls.try_recv().ok()).collect()
+}
+
+#[test]
+fn connections_mount_presses_continue_with_chatgpt_and_cancel() {
+    let (mut app, first) = Mounted::new();
+    app.press(named(&first, AccessibilityRole::Tab, "Connections"));
+    let signed_out = app.event(chatgpt(SIGNED_OUT));
+    assert!(words(&signed_out).contains(&"Use your ChatGPT plan"));
+    app.press(named(
+        &signed_out,
+        AccessibilityRole::Button,
+        "ChatGPT plan, Continue with ChatGPT",
+    ));
+    assert_eq!(
+        sent(&app.controls),
+        [ControlToBrain::AccountOp(AccountOp::SignIn)]
+    );
+    let signing_in = app.event(chatgpt(AccountView::SigningIn));
+    assert!(words(&signing_in).contains(&"Finish signing in with your browser"));
+    named(
+        &signing_in,
+        AccessibilityRole::Button,
+        "ChatGPT plan, Open again",
+    );
+    app.press(named(
+        &signing_in,
+        AccessibilityRole::Button,
+        "ChatGPT plan, Cancel",
+    ));
+    assert_eq!(
+        sent(&app.controls),
+        [ControlToBrain::AccountOp(AccountOp::CancelSignIn)]
+    );
+}
+
+/// Welcome's Esc cancels the sign-in Welcome started. The panel's own focus-loss hide doesn't
+/// cancel one started there, and the reopened panel still offers Cancel.
+#[test]
+fn welcome_escape_cancels_its_sign_in_but_panel_hide_does_not() {
+    let now = Instant::now();
+    let mut link = LinkHandle::detached();
+    let controls = link.record_controls();
+    let mut shell = Shell::new(link);
+    shell.apply(LinkEvent::Connected(Session::detached(1, Incarnation(1))));
+    shell.show(Page::Welcome(Welcome::Connect));
+    shell.apply(chatgpt(SIGNED_OUT));
+    let host = Host::Welcome(shell.window);
+    press_chatgpt(&mut shell, host, ActionKind::SignIn, now);
+    shell.apply(chatgpt(AccountView::SigningIn));
+    assert_eq!(
+        sent(&controls),
+        [ControlToBrain::AccountOp(AccountOp::SignIn)]
+    );
+    let window = shell.window;
+    shell.native(NativeEvent::Erase(Press::WelcomeEscape { window }), now);
+    assert_eq!(shell.page, Page::Hidden);
+    assert_eq!(
+        sent(&controls),
+        [ControlToBrain::AccountOp(AccountOp::CancelSignIn)]
+    );
+
+    let (mut shell, controls) = with_panel(now);
+    shell.apply(chatgpt(SIGNED_OUT));
+    press_chatgpt(&mut shell, PANEL, ActionKind::SignIn, now);
+    shell.apply(chatgpt(AccountView::SigningIn));
+    assert_eq!(
+        sent(&controls),
+        [ControlToBrain::AccountOp(AccountOp::SignIn)]
+    );
+    for event in [
+        TypingEvent::Deactivated(1, Front::Other),
+        TypingEvent::Hidden(1),
+    ] {
+        shell.native(NativeEvent::Typing(event), now);
+    }
+    assert!(shell.panel().is_none(), "the browser's focus hid the panel");
+    shell.connections_settle(now);
+    assert_eq!(chatgpt_kinds(&shell, now), [], "the section closed");
+    shell.native(NativeEvent::OpenTyping, now);
+    for event in [TypingEvent::Shown(2), TypingEvent::Activated(2)] {
+        shell.native(NativeEvent::Typing(event), now);
+    }
+    shell.connections_input(Host::Panel(2), Input::Enter(Visit::default()), now);
+    assert_eq!(
+        chatgpt_kinds(&shell, now),
+        [ActionKind::CancelSignIn, ActionKind::SignIn]
+    );
+    assert_eq!(sent(&controls), []);
+}
+
+#[test]
+fn leaving_welcome_connect_forward_hands_over_its_sign_in() {
+    let now = Instant::now();
+    let mut link = LinkHandle::detached();
+    let controls = link.record_controls();
+    let mut shell = Shell::new(link);
+    shell.apply(LinkEvent::Connected(Session::detached(1, Incarnation(1))));
+    shell.show(Page::Welcome(Welcome::Connect));
+    shell.apply(chatgpt(SIGNED_OUT));
+    let host = Host::Welcome(shell.window);
+    press_chatgpt(&mut shell, host, ActionKind::SignIn, now);
+    shell.apply(chatgpt(AccountView::SigningIn));
+    assert_eq!(
+        sent(&controls),
+        [ControlToBrain::AccountOp(AccountOp::SignIn)]
+    );
+    shell.show(Page::Welcome(Welcome::Voice));
+    let window = shell.window;
+    shell.native(NativeEvent::Erase(Press::FinishLater { window }), now);
+    assert_eq!(shell.page, Page::Hidden);
+    assert_eq!(sent(&controls), []);
 }

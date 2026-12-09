@@ -4,10 +4,10 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use kumochi_protocol::message::{RepoName, UserCode};
-use kumochi_shell_core::connections::{Action, ActionKind, Connections, Row};
+use kumochi_shell_core::connections::{Action, ActionKind, Connections, Row, Surface};
 use kumochi_shell_core::key_paste::{Attempt, ClipboardAttempt, KeyWriteJob, KeyWriteResult};
 use kumochi_shell_core::link::{LinkEvent, Session};
-use kumochi_shell_core::onboarding::Welcome;
+use kumochi_shell_core::onboarding::{Leave, Welcome};
 use kumochi_shell_core::platform::clipboard::KeyClipboardResult;
 
 use super::{Next, Owed, Shell};
@@ -26,6 +26,14 @@ impl Host {
             Self::Welcome(_) => 0,
             Self::Panel(_) => 1,
             Self::Window(_) => 2,
+        }
+    }
+
+    fn surface(self) -> Surface {
+        if matches!(self, Self::Welcome(_)) {
+            Surface::Welcome
+        } else {
+            Surface::Settings
         }
     }
 }
@@ -229,6 +237,9 @@ impl Shell {
                             self.owed.push(Owed::Next(Next::Wake(deadline)));
                         }
                     }
+                    ActionKind::SignIn | ActionKind::CancelSignIn => {
+                        model.sign_in(&action, host.surface(), send);
+                    }
                     ActionKind::Disconnect => {}
                 }
             }
@@ -239,6 +250,20 @@ impl Shell {
             }
             _ => {}
         }
+    }
+
+    /// Welcome's dismissal cancels the sign-ins it asked for; leaving Connect otherwise hands them over.
+    pub(super) fn connections_welcome(&mut self, leave: Leave) {
+        let session = self.session.as_ref().filter(|s| s.open());
+        let model = &mut self.connections.model;
+        match leave {
+            Leave::CancelSignIns => model.welcome_dismissed(|message| {
+                session.is_some_and(|s| self.link.send_control(s, message))
+            }),
+            Leave::HandOverSignIns => model.welcome_handed_over(),
+            _ => return,
+        }
+        self.connections.dirty = true;
     }
 
     pub(super) fn connections_settle(&mut self, now: Instant) {
