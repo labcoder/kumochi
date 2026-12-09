@@ -1773,6 +1773,27 @@ stateDiagram-v2
   return. `Pump.acknowledged` keeps each task's latest run, and run ids only grow, so each completed
   run is acknowledged once and a stale row sends nothing.
 - **Away.** A task deleted while the tab is away won't open on return.
+
+#### One task at a time
+
+Typing to Kumo or a task while another task works asks first: the box's question ("<task> is
+working. Sending this stops it.", Not now / Send and stop it) spends one `TaskReplacement`.
+A hold asks nothing, since it can't show a question: the hold owner's `Facts.warns` says the
+host shows the warning, so `voice::owner` keeps the working task in the ticket and begins it
+with `begin_warned_screen_hold` (`TaskHoldRecognized`). The peek's second line then reads
+"Asking now stops <task> · Esc cancels" while `Runs::hold_replacement` names it; Esc cancels
+the hold first, and the task stops only when the brain admits the hold's words. The GPUI shell
+sets `warns: false` and keeps refusing such a hold.
+
+`Runs` records the run a replacement stopped and where its words went (`stopped_by`), set when a
+replacing turn is sent or a warned hold's run is adopted, and dropped with the pair. A task open
+whose latest run was stopped shows a polite line under its head, from Browse's row:
+"Stopped when you sent to <task>.", "Stopped when you asked in chat." or, for a stop this
+connection didn't make, "Stopped before it finished.", with **Carry on**. Carry on posts
+`TasksInput::CarryOn`; the pump pins it with `Runs::offer_carry_on` and sends "Carry on." as a new
+turn in that task, or, while another task works, opens the box's question with the same
+`CarryOn` (`Question::CarryOn`), which Send and stop it spends. A refusal is the box's notice.
+The button is spent once per stopped run and hands the focus to the box.
 - **Empty.** With no task to list and no search, the tab shows "No tasks yet", its line and New
   task, centred, with Search hidden; a search that finds nothing keeps Search and its no-match line.
 

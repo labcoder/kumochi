@@ -305,6 +305,8 @@ pub struct Runs {
     /// The typed run a newer run replaced as the live one. Its end isn't told, but a view it
     /// starts late must still know whether its state ended.
     superseded: Option<Live>,
+    /// The run the newest confirmed replacement stopped, and where its words went.
+    stopped_by: Option<(RunId, Target)>,
     /// The highest run Esc stopped; anything of it or older is dropped when applied.
     fence: RunId,
     clear: clear::Clear,
@@ -357,6 +359,7 @@ impl fmt::Debug for Runs {
             .field("live", &self.live)
             .field("replaced", &self.replaced)
             .field("superseded", &self.superseded)
+            .field("stopped_by", &self.stopped_by)
             .field("fence", &self.fence)
             .field("answered", &self.answered)
             .field("submitted", &self.submitted)
@@ -755,6 +758,13 @@ impl Runs {
         }
     }
 
+    /// Where the send that stopped `run` went, when one of this connection's replacements did.
+    pub fn stopped_by(&self, run: RunId) -> Option<Target> {
+        self.stopped_by
+            .filter(|(stopped, _)| *stopped == run)
+            .map(|(_, to)| to)
+    }
+
     /// The highest run any `RunState` has named so far on this brain.
     pub fn newest_run(&self) -> RunId {
         self.answered
@@ -1105,6 +1115,9 @@ impl Runs {
         if !send(message) {
             return Err(Refused::Offline);
         }
+        if let Some(working) = working {
+            self.stopped_by = Some((working.run, self.target));
+        }
         if working.is_some() || audio == AudioSession::QueuedRequired {
             self.forget_texts(|_| true);
         }
@@ -1320,6 +1333,7 @@ impl Runs {
         self.live = None;
         self.replaced = None;
         self.superseded = None;
+        self.stopped_by = None;
         self.selected_admission = None;
         self.pending_stops.clear();
         self.ended = None;

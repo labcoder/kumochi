@@ -712,6 +712,10 @@ fn dot(group: Group, size: f32) -> impl IntoElement {
         .bg(move || ink(group))
 }
 
+#[path = "tasks_view/stopped.rs"]
+mod stopped;
+pub(crate) use stopped::stopped_line;
+
 #[cfg(test)]
 #[path = "tasks_view/tests.rs"]
 mod tests;

@@ -6,7 +6,8 @@ use std::fmt;
 use std::time::{Duration, Instant, SystemTime};
 
 use kumochi_protocol::message::{
-    ControlToBrain, Deleted, Phase, RunId, TaskCounts, ThreadId, ThreadOp, ThreadRow,
+    ControlToBrain, Deleted, Phase, RunId, TaskCounts, TaskRunOutcome, ThreadId, ThreadOp,
+    ThreadRow,
 };
 use kumochi_shell_core::link::{LinkEvent, Session};
 use kumochi_shell_core::presence::typing::{self, Admission, Decision, Submission};
@@ -110,7 +111,25 @@ pub(crate) enum Opened {
         title: String,
         /// The group its card shows under, while the overview shows it.
         group: Option<Group>,
+        /// Its latest run was stopped, so it can carry on.
+        stopped: Option<Stopped>,
     },
+}
+
+/// A stopped task's line: the run, and what was sent when this session's replacement stopped it.
+#[derive(Clone, PartialEq)]
+pub(crate) struct Stopped {
+    pub(crate) run: RunId,
+    pub(crate) by: StoppedBy,
+}
+
+#[derive(Clone, PartialEq)]
+pub(crate) enum StoppedBy {
+    /// Nothing this session knows of: Stop, Esc, a quit or a crash.
+    Unknown,
+    Chat,
+    /// Another task, by its title.
+    Task(String),
 }
 
 impl Opened {
@@ -127,11 +146,17 @@ impl fmt::Debug for Opened {
         match self {
             Self::Overview => f.write_str("Overview"),
             Self::New => f.write_str("New"),
-            Self::Task { id, title, group } => f
+            Self::Task {
+                id,
+                title,
+                group,
+                stopped,
+            } => f
                 .debug_struct("Task")
                 .field("id", id)
                 .field("title_len", &title.len())
                 .field("group", group)
+                .field("stopped", &stopped.as_ref().map(|s| s.run))
                 .finish(),
         }
     }
@@ -275,6 +300,7 @@ impl Shell {
                         .iter()
                         .find(|(_, cards)| cards.iter().any(|card| card.row.id == id))
                         .map(|(group, _)| *group),
+                    stopped: m.stopped(id),
                 },
             },
             named: m.overview.named,
@@ -291,6 +317,28 @@ impl Shell {
             m.overview.told = cards.clone();
             self.owed.push(Owed::Next(Next::Tasks(cards)));
         }
+    }
+}
+
+impl super::Model {
+    /// The open task's stopped line, from Browse's row and the replacement `Runs` recorded.
+    fn stopped(&self, id: ThreadId) -> Option<Stopped> {
+        let run = self
+            .browse
+            .row(id)?
+            .task?
+            .latest_run
+            .filter(|run| run.outcome == TaskRunOutcome::Interrupted)?
+            .id;
+        let by = match self.runs.stopped_by(run) {
+            Some(Target::Kumo) => StoppedBy::Chat,
+            Some(Target::Task(to)) => self
+                .browse
+                .row(to)
+                .map_or(StoppedBy::Unknown, |row| StoppedBy::Task(row.title.clone())),
+            Some(Target::New) | None => StoppedBy::Unknown,
+        };
+        Some(Stopped { run, by })
     }
 }
 

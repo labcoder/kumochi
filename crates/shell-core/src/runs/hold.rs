@@ -436,6 +436,14 @@ impl Runs {
                     Target::Task(thread)
                 };
             }
+            if let Some(working) = self.hold.and_then(|hold| hold.working) {
+                let to = if Some(thread) == self.main {
+                    Target::Kumo
+                } else {
+                    Target::Task(thread)
+                };
+                self.stopped_by = Some((working.run, to));
+            }
             if ends {
                 self.hold = None;
                 return Some(HoldState::Ended(gesture));

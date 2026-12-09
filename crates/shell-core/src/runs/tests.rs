@@ -88,6 +88,36 @@ fn task_replacement_consent_is_exact_and_one_use() {
     );
 }
 
+/// The replacement that stopped a run says where its words went, until the pair goes; a send
+/// that didn't leave records nothing. Mutations: record before the send, or keep it past
+/// `disconnected`.
+#[test]
+fn a_sent_replacement_records_where_it_went_until_the_pair_goes() {
+    use kumochi_protocol::message::{AudioSession, WorkingTask};
+
+    let mut runs = answering(1);
+    let working = WorkingTask {
+        thread: ThreadId(8),
+        run: RunId(2),
+    };
+    runs.apply_state(working.run, working.thread, Phase::Thinking, None);
+    let other = ThreadId(9);
+    assert!(runs.select_thread(Some(other)));
+    let unsent = runs.offer_task_replacement("go").unwrap().unwrap();
+    assert_eq!(
+        runs.confirm_task_replacement(unsent, "go", AudioSession::Legacy, |_| false),
+        Err(Refused::Offline),
+    );
+    assert_eq!(runs.stopped_by(working.run), None);
+    let offer = runs.offer_task_replacement("go").unwrap().unwrap();
+    runs.confirm_task_replacement(offer, "go", AudioSession::Legacy, |_| true)
+        .unwrap();
+    assert_eq!(runs.stopped_by(working.run), Some(Target::Task(other)));
+    assert_eq!(runs.stopped_by(RunId(1)), None);
+    runs.disconnected();
+    assert_eq!(runs.stopped_by(working.run), None);
+}
+
 #[test]
 fn carry_on_uses_the_displayed_interruption_and_needs_current_replacement_consent() {
     use kumochi_protocol::message::{

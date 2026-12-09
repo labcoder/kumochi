@@ -363,6 +363,7 @@ impl Shell {
                     hold_to_talk: self.prefs.hold_to_talk_notice(),
                     view: self.prefs.view().is_some(),
                     show_pending: self.prefs.show_screen_pending(),
+                    warns: true,
                 };
                 self.owner(|mut owner, cx| {
                     let pointer = pointer.map(|at| at.0);

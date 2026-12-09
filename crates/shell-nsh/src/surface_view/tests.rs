@@ -265,6 +265,7 @@ fn the_conversation_waits_for_the_page_of_what_the_box_addresses() {
         id: task,
         title: String::new(),
         group: None,
+        stopped: None,
     };
     let on_task = Some(Target::Task(task));
     assert!(caught_up(on_task, &open, Some(task)));
@@ -291,6 +292,7 @@ fn a_task_named_before_browse_lists_it_reads_as_a_new_one() {
                 id: ThreadId(4),
                 title: title.into(),
                 group: None,
+                stopped: None,
             },
             ..Cards::default()
         });
@@ -314,6 +316,7 @@ fn a_late_answer_settles_the_words_of_the_target_it_was_sent_from() {
             id: ThreadId(4),
             title: "task 4".into(),
             group: None,
+            stopped: None,
         },
         ..Cards::default()
     });
@@ -357,6 +360,7 @@ fn each_target_keeps_its_own_words_and_a_named_new_task_keeps_its() {
         id: ThreadId(id),
         title: format!("task {id}"),
         group: None,
+        stopped: None,
     };
     state.draft.set("for kumo".into());
     open(task(4));
@@ -463,6 +467,7 @@ fn given_back_words_for_new_fill_the_task_it_named() {
         id: ThreadId(4),
         title: String::new(),
         group: None,
+        stopped: None,
     });
     let _ = state.selected(Tab::Tasks);
     state.told(Told::Restore {

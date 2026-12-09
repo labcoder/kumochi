@@ -85,6 +85,8 @@ peek-claude-signed-out = Claude Code is signed out.
 peek-model-unavailable = This conversation’s model is unavailable.
 peek-connection-needed = I need a connected model to answer.
 peek-task-running = Task still running
+peek-hold-stops = Asking now stops { $task } · Esc cancels
+peek-hold-stops-unnamed = Asking now stops the working task · Esc cancels
 peek-example-task = Example task
 peek-example-model = Example model
 peek-pair = { $lead } · { $detail }
@@ -197,6 +199,11 @@ task-replace-ask = { $task } is working. Sending this stops it.
 task-replace-ask-unnamed = A task is working. Sending this stops it.
 task-replace-not-now = Not now
 task-replace-confirm = Send and stop it
+task-carry-on = Carry on
+task-carry-on-words = Carry on.
+task-stopped = Stopped before it finished.
+task-stopped-for-chat = Stopped when you asked in chat.
+task-stopped-for-task = Stopped when you sent to { $task }.
 
 # Tasks
 

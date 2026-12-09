@@ -163,6 +163,8 @@ pub(super) struct Key<'a> {
     model: Cow<'a, str>,
     action: Option<Action>,
     destructive: bool,
+    /// A hold's warning: the working task it stops once sent, empty when unnamed.
+    stops: Option<Cow<'a, str>>,
 }
 
 impl Default for Key<'_> {
@@ -190,6 +192,7 @@ impl<'a> Key<'a> {
             model: Cow::Borrowed(""),
             action: None,
             destructive: mood == Mood::Failed,
+            stops: None,
         }
     }
 
@@ -296,6 +299,21 @@ impl<'a> Key<'a> {
         }
     }
 
+    /// A hold that would stop `task` says so on the second line, in place of what it shows.
+    pub(super) fn stops(self, task: Option<&'a str>) -> Self {
+        match task {
+            Some(task) => Self {
+                hint: None,
+                second: None,
+                model: Cow::Borrowed(""),
+                action: None,
+                stops: Some(Cow::Borrowed(task)),
+                ..self
+            },
+            None => self,
+        }
+    }
+
     pub(super) fn changed(self, previous: &mut Key<'static>) -> Option<PeekCopy> {
         if self == *previous {
             return None;
@@ -304,6 +322,7 @@ impl<'a> Key<'a> {
         *previous = Key {
             detail: Cow::Owned(self.detail.into_owned()),
             model: Cow::Owned(self.model.into_owned()),
+            stops: self.stops.map(|task| Cow::Owned(task.into_owned())),
             ..self
         };
         Some(copy)
@@ -354,7 +373,11 @@ impl<'a> Key<'a> {
                 first,
                 state_end,
                 hint,
-                second: self.second.map_or_else(String::new, |word| words.get(word)),
+                second: match self.stops.as_deref() {
+                    Some("") => words.get(Text::PeekHoldStopsUnnamed),
+                    Some(task) => words.with_task(Text::PeekHoldStops, task),
+                    None => self.second.map_or_else(String::new, |word| words.get(word)),
+                },
                 dot: self.second == Some(Text::PeekVoiceConfigured),
                 model: self.model.clone().into_owned(),
                 action: self.action,
@@ -388,6 +411,32 @@ mod tests {
     use crate::platform::shell::{
         KeyEffect, LinkEvent, LinkHandle, NativeEvent, Next, Owed, Pick, Shell, tests::settings_at,
     };
+
+    /// A warned hold says what it stops on the second line, in place of Esc's control, and an
+    /// unnamed task still warns. Mutation: render `second` without `stops`.
+    #[test]
+    fn a_warned_hold_names_the_task_it_stops_in_place_of_the_control() {
+        let key = |task| {
+            Key::mood(Mood::Listening)
+                .escape(Some(Escape::Stop), false)
+                .stops(task)
+                .render()
+        };
+        let warned = key(Some("Pricing notes"));
+        assert_eq!(
+            (warned.second.as_str(), warned.action),
+            ("Asking now stops Pricing notes · Esc cancels", None)
+        );
+        assert_eq!(
+            key(Some("")).second,
+            "Asking now stops the working task · Esc cancels"
+        );
+        let plain = key(None);
+        assert_eq!(
+            (plain.second.as_str(), plain.action),
+            ("Stop", Some(Action::Escape(Escape::Stop)))
+        );
+    }
 
     fn shell() -> Shell {
         let mut shell = Shell::new(LinkHandle::detached());

@@ -13,7 +13,7 @@ use kumochi_shell_core::strings::Text;
 use super::*;
 use crate::platform::shell::chat::compose::{self, Told};
 use crate::platform::shell::chat::tasks::{
-    Card, CardLine, Cards, Opened, SEARCH_DELAY, answered_early,
+    Card, CardLine, Cards, Opened, SEARCH_DELAY, Stopped, StoppedBy, answered_early,
 };
 use crate::platform::shell::chat::{self, Host, TasksInput, Visit};
 
@@ -419,6 +419,7 @@ fn the_overview_and_a_search_carry_no_words_into_debug() {
             id: ThreadId(2),
             title: MARK.into(),
             group: Some(Group::NeedsYou),
+            stopped: None,
         },
         ..Cards::default()
     };
@@ -903,6 +904,7 @@ fn a_card_opens_its_task_once_and_leaving_the_tab_returns_input_to_kumo() {
             id: ThreadId(4),
             title: "task 4".into(),
             group: Some(Group::Done),
+            stopped: None,
         })
     );
     assert_eq!(target(&shell), Target::Task(ThreadId(4)));
@@ -1229,4 +1231,223 @@ fn a_task_deleted_while_the_tab_is_away_returns_to_the_overview() {
         Some(Opened::Overview)
     );
     assert_eq!(target(&shell), Target::Kumo);
+}
+
+/// Task 3, its latest run `run` stopped.
+fn stopped_task(run: u64) -> ThreadRow {
+    let mut row = task(3, TaskState::NeedsYou, wall_ms());
+    row.task.as_mut().expect("a task").latest_run = Some(TaskRun {
+        id: RunId(run),
+        outcome: TaskRunOutcome::Interrupted,
+    });
+    row
+}
+
+/// The newest list read among `frames`.
+fn list_read(frames: &[DataToBrain]) -> Option<u32> {
+    frames.iter().rev().find_map(|frame| match frame {
+        DataToBrain::PageRequest {
+            request,
+            page: PageOf::Threads { .. },
+        } => Some(*request),
+        _ => None,
+    })
+}
+
+/// Browse's list read again after a change, or the read already out, answered with `threads`.
+fn relist(
+    shell: &mut Shell,
+    sent: &Receiver<DataToBrain>,
+    out: Option<u32>,
+    threads: Vec<ThreadRow>,
+) {
+    let _ = shell.apply(LinkEvent::ThreadsChanged);
+    shell.chat_settle(Instant::now());
+    let request = list_read(&reads(sent))
+        .or(out)
+        .expect("the list is read again");
+    listed(shell, request, threads);
+}
+
+/// The Tasks tab with stopped task 3 open and its conversation's box shown.
+fn stopped_open() -> (Shell, Visit, Receiver<DataToBrain>) {
+    let (mut shell, visit, sent) = tasks_shown();
+    listed(
+        &mut shell,
+        1,
+        vec![stopped_task(5), task(4, TaskState::Done, wall_ms())],
+    );
+    let _ = shell.native(
+        NativeEvent::Chat(visit.clone(), chat::Input::Enter),
+        Instant::now(),
+    );
+    let _ = intend(
+        &mut shell,
+        &visit,
+        TasksInput::Open(Open::Task(ThreadId(3))),
+    );
+    drop(reads(&sent));
+    (shell, visit, sent)
+}
+
+/// What the box was told, and whether its question is open when that changed, after one settle.
+fn box_told(shell: &mut Shell) -> (Vec<Submission>, Option<bool>) {
+    shell.chat_settle(Instant::now());
+    let (mut told, mut asking) = (Vec::new(), None);
+    for owed in shell.owed.drain(..) {
+        match owed {
+            Owed::Next(Next::Compose(Told::Answered { submission, .. })) => told.push(submission),
+            Owed::Next(Next::Composer(shown)) => asking = Some(shown.asking.is_some()),
+            _ => {}
+        }
+    }
+    (told, asking)
+}
+
+/// Carry on sends one new turn into the stopped task; pressed again before the brain answers,
+/// nothing more goes. Mutation: skip `offer_carry_on`'s check, or send to Kumo's thread.
+#[test]
+fn carry_on_sends_one_turn_into_the_stopped_task() {
+    let (mut shell, visit, sent) = stopped_open();
+    for _ in 0..2 {
+        let _ = shell.native(
+            NativeEvent::Tasks(visit.clone(), TasksInput::CarryOn),
+            Instant::now(),
+        );
+    }
+    assert_eq!(
+        box_told(&mut shell).0,
+        [Submission::Sent, Submission::Refused(Text::TurnBusy)]
+    );
+    assert_eq!(
+        typed(&sent),
+        [DataToBrain::TextSubmit {
+            turn: 1,
+            screen: ScreenChoice::None,
+            thread: Some(ThreadId(3)),
+            text: "Carry on.".into(),
+        }]
+    );
+}
+
+/// A task whose latest run wasn't stopped has nothing to carry on. Mutation: offer Carry on
+/// for any latest run.
+#[test]
+fn carry_on_for_a_run_that_wasnt_stopped_is_refused() {
+    let (mut shell, visit, sent) = stopped_open();
+    relist(
+        &mut shell,
+        &sent,
+        None,
+        vec![task(3, TaskState::Done, wall_ms())],
+    );
+    let _ = shell.native(
+        NativeEvent::Tasks(visit, TasksInput::CarryOn),
+        Instant::now(),
+    );
+    assert_eq!(
+        box_told(&mut shell).0,
+        [Submission::Refused(Text::TurnBusy)]
+    );
+    assert_eq!(typed(&sent), []);
+}
+
+/// While another task works, Carry on asks the box's question first: Not now sends nothing, and
+/// Send and stop it replaces that task with the carry-on turn, which the stopped task's line then
+/// names. Mutations: send Carry on without the question, or spend the box's words instead.
+#[test]
+fn carry_on_while_another_task_works_asks_first_and_names_the_task_it_stopped() {
+    let (mut shell, visit, sent) = stopped_open();
+    let _ = shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RunId(2),
+        thread: ThreadId(4),
+        phase: Phase::Thinking,
+        error: None,
+        origin: None,
+    });
+    let press = |shell: &mut Shell| {
+        let _ = shell.native(
+            NativeEvent::Tasks(visit.clone(), TasksInput::CarryOn),
+            Instant::now(),
+        );
+        box_told(shell)
+    };
+    assert_eq!(press(&mut shell), (vec![], Some(true)));
+    let _ = shell.native(
+        NativeEvent::Compose(visit.clone(), compose::Input::NotNow),
+        Instant::now(),
+    );
+    assert_eq!(box_told(&mut shell), (vec![], Some(false)));
+    assert_eq!(press(&mut shell), (vec![], Some(true)));
+    let _ = shell.native(
+        NativeEvent::Compose(visit.clone(), compose::Input::Replace("box words".into())),
+        Instant::now(),
+    );
+    assert_eq!(box_told(&mut shell).0, [Submission::Sent]);
+    let frames = reads(&sent);
+    assert_eq!(
+        frames
+            .iter()
+            .filter(|frame| matches!(frame, DataToBrain::ReplaceTask { .. }))
+            .cloned()
+            .collect::<Vec<_>>(),
+        [DataToBrain::ReplaceTask {
+            turn: 1,
+            target: Some(ThreadId(3)),
+            working: kumochi_protocol::message::WorkingTask {
+                thread: ThreadId(4),
+                run: RunId(2),
+            },
+            text: "Carry on.".into(),
+        }]
+    );
+    let _ = shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RunId(2),
+        thread: ThreadId(4),
+        phase: Phase::Interrupted,
+        error: None,
+        origin: None,
+    });
+    let mut four = task(4, TaskState::NeedsYou, wall_ms());
+    four.task.as_mut().expect("a task").latest_run = Some(TaskRun {
+        id: RunId(2),
+        outcome: TaskRunOutcome::Interrupted,
+    });
+    relist(
+        &mut shell,
+        &sent,
+        list_read(&frames),
+        vec![stopped_task(5), four],
+    );
+    assert_eq!(
+        intend(
+            &mut shell,
+            &visit,
+            TasksInput::Open(Open::Task(ThreadId(4)))
+        ),
+        Some(Opened::Task {
+            id: ThreadId(4),
+            title: "task 4".into(),
+            group: Some(Group::NeedsYou),
+            stopped: Some(Stopped {
+                run: RunId(2),
+                by: StoppedBy::Task("task 3".into()),
+            }),
+        })
+    );
+    let debug = format!(
+        "{:?}",
+        Opened::Task {
+            id: ThreadId(4),
+            title: "sentinel title".into(),
+            group: None,
+            stopped: Some(Stopped {
+                run: RunId(2),
+                by: StoppedBy::Task("sentinel name".into()),
+            }),
+        }
+    );
+    assert!(!debug.contains("sentinel"), "{debug}");
 }

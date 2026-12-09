@@ -652,6 +652,7 @@ impl Mount {
             }
         });
         let (heading, fresh) = (overview.clone(), chat.as_ref().map(|m| m.fresh));
+        let carry = overview.clone();
         let settings_panel = settings.map(|settings| {
             let (save, delete, connect) = (press.clone(), press.clone(), press);
             let accepts = move || admitted.get() && !inactive(Tab::Settings);
@@ -703,6 +704,9 @@ impl Mount {
                             .flex_col()
                             .child(when(task_open, move || {
                                 tasks_view::task_header(state.tasks, heading.clone())
+                            }))
+                            .child(when(task_open, move || {
+                                tasks_view::stopped_line(state.tasks, carry.clone(), field)
                             }))
                             .child(
                                 view().flex_1().min_h(px(0.0)).child(typing_view::field(
