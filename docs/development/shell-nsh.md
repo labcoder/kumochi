@@ -1562,9 +1562,12 @@ sequenceDiagram
   listener on Windows; so Tab doesn't leave the search, and Esc closes only the picker, never the
   panel. Enter is the search's submit. The highlighted row scrolls into view. Leaving the chat
   closes it, and a pick that couldn't be sent puts it back on the chip's model.
+- **The model line.** A committed choice comes back as a stored `ModelChanged` event and is shown
+  as a centred caption, "Now on Terra · High", named by shell-core's `picker::changed_line` from
+  the catalogs the pump copies into the chat on each `Models`. A model no catalog lists is named
+  by its id; a line read before its catalog arrives keeps the id until its row is drawn again.
 
-shortcut: a pick leaves no line in the conversation until the brain records the change (OSC-878's
-third pull request); no + menu yet, since + has nothing to offer before "Include my screen"
+shortcut: no + menu yet, since + has nothing to offer before "Include my screen"
 (N-8.4) and "Screen settings…" (N-6.6).
 
 ### Tasks

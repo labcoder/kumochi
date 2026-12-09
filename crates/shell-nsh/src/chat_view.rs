@@ -4,8 +4,9 @@ use std::{collections::HashMap, rc::Rc, sync::Arc, time::Duration};
 
 use kumochi_protocol::{
     constants::DEFAULT_ASSISTANT_NAME,
-    message::{EventId, ThreadId},
+    message::{EventId, PageEventKind, ThreadId},
 };
+use kumochi_shell_core::picker::changed_line;
 use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::threads::chat::{
     AnswerHandoff, Day, Mapping, Notice, Reading, Row, RowKey, Tail,
@@ -335,6 +336,28 @@ impl Conversation {
                         .into(),
                     false,
                 ),
+                // shortcut: a line drawn before its connection's catalog arrives keeps the model's
+                // id until the row is drawn again; make the catalog a signal if that shows.
+                RowKey::Notice(Notice::ModelChanged, Some(id)) => threads
+                    .events
+                    .iter()
+                    .find(|e| e.id == id)
+                    .map_or_default(|e| match &e.kind {
+                        PageEventKind::ModelChanged { choice } => (
+                            chat.models(|models| {
+                                self.strings.with(|s| {
+                                    changed_line(
+                                        s,
+                                        models.iter().map(|(c, m)| (*c, m)),
+                                        choice.as_ref(),
+                                    )
+                                })
+                            })
+                            .into(),
+                            false,
+                        ),
+                        _ => Default::default(),
+                    }),
                 RowKey::Event(id) | RowKey::Notice(_, Some(id)) => threads
                     .events
                     .iter()

@@ -2,8 +2,8 @@
 //! reaches the store.
 
 use kumochi_protocol::message::{
-    ChoiceRead, ChoiceRev, ControlToShell, Deleted, Effort, ModelChoice, ModelSlug, Phase, RunId,
-    SavedChoice, ThreadId, ThreadOp, ThreadTitle,
+    ChoiceRead, ChoiceRev, ControlToShell, DataToShell, Deleted, Effort, ModelChoice, ModelSlug,
+    Phase, RunId, SavedChoice, ThreadId, ThreadOp, ThreadTitle,
 };
 
 use super::{R, T, fresh, state};
@@ -105,11 +105,15 @@ fn model_results_echo_the_exact_write_and_refusals_have_an_answer() {
             thread: T,
             result: result.clone(),
         };
-        let expected = vec![Effect::Control(ControlToShell::ThreadModelSet {
+        let mut expected = Vec::new();
+        if matches!(result, ChoiceRead::Found { .. }) {
+            expected.push(Effect::Data(DataToShell::EventsChanged { thread: T }));
+        }
+        expected.push(Effect::Control(ControlToShell::ThreadModelSet {
             request: 7,
             thread: T,
             result,
-        })];
+        }));
         for debug in [
             format!("{input:?}"),
             format!("{expected:?}"),

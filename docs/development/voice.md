@@ -126,9 +126,9 @@ every final and every partial. Junctions, symbolic links, redirected ancestors a
 are refused without cleanup or writes through them. Writable partials must have one name and
 stay open exclusively across hashing, resets and writes; publication renames that checked handle
 into its held parent, without replacing an unexpected arrival. A partial whose checks refuse it
-right after it's created is removed through the handle that created and locked it, so the
-refusal leaves nothing behind; a partial another holder has locked is never removed. Read-only final hardlinks
-remain supported for the development installer, with writers and rebinding excluded while held.
+right after it's created is removed through the handle that created and locked it; if another
+holder has it locked, it stays. Read-only final hardlinks remain supported for the development
+installer, with writers and rebinding excluded while held.
 Both model constructors hold their checked parents and model files until the loaded engine is
 destroyed. These storage guarantees are the platform adapter contract; model policy has no OS
 conditionals. Intentional linked-folder relocation is not supported.

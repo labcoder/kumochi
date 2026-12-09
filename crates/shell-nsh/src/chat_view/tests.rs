@@ -2235,7 +2235,7 @@ fn page(threads: &mut Threads, events: &[(PageEventKind, &str)]) {
             id: EventId(id),
             created_ms: 0,
             run: None,
-            kind: *kind,
+            kind: kind.clone(),
             text: (*text).into(),
             cut: false,
         })

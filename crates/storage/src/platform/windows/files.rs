@@ -406,7 +406,7 @@ type Pause = (PathBuf, Box<dyn FnOnce() + Send>);
 static PAUSES: std::sync::Mutex<Vec<Pause>> = std::sync::Mutex::new(Vec::new());
 
 /// Runs `hook` once, when the deletion walk has checked the folder at `path` and before it lists
-/// what's in it.
+/// what's in it, or when a new model partial at `path` is created and before it's locked.
 #[cfg(any(test, feature = "test-support"))]
 pub fn pause_after_check(path: PathBuf, hook: Box<dyn FnOnce() + Send>) {
     PAUSES
