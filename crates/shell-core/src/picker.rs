@@ -5,6 +5,8 @@
 //! The levels follow only the picked model, never the highlight or the pointer, so they can't
 //! change under a pointer crossing other rows on its way to them.
 
+use std::fmt;
+
 use kumochi_protocol::message::{
     ConnectionKind, Effort, ModelChoice, ModelInfo, ModelName, effective_effort,
 };
@@ -78,8 +80,9 @@ pub struct Outcome {
     pub close: bool,
 }
 
-/// One open popover: its search, what it has picked and where the keys are.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// One open popover: its search, what it has picked and where the keys are. Its Debug prints
+/// the search's length, never its words.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Picker {
     query: String,
     picked: Option<ModelChoice>,
@@ -87,6 +90,17 @@ pub struct Picker {
     highlight: Option<usize>,
     /// The level the keys are on, once Right or Tab moved them to the levels.
     level: Option<Effort>,
+}
+
+impl fmt::Debug for Picker {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Picker")
+            .field("query_len", &self.query.len())
+            .field("picked", &self.picked)
+            .field("highlight", &self.highlight)
+            .field("level", &self.level)
+            .finish()
+    }
 }
 
 impl Picker {

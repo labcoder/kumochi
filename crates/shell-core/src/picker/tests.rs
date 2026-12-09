@@ -365,3 +365,18 @@ fn an_empty_catalog_offers_nothing_to_press() {
     assert_eq!(picker.press_model(&settings, 0, Click::Double), NOTHING);
     assert_eq!(picker.press_level(&settings, Low), NOTHING);
 }
+
+#[test]
+fn the_debug_never_prints_the_search() {
+    let settings = offered();
+    let mut picker = Picker::open(&settings, None);
+    picker.search(&settings, "MARKER-7f3a");
+    let printed = format!("{picker:?}");
+    assert!(!printed.contains("MARKER-7f3a"), "{printed}");
+    assert!(printed.contains("query_len: 11"), "{printed}");
+    let as_list = format!("{:?}", "MARKER-7f3a".as_bytes());
+    assert!(
+        !printed.contains(as_list.trim_matches(['[', ']'])),
+        "{printed}"
+    );
+}
