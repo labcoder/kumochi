@@ -17,7 +17,9 @@ use nsh_core::{
 
 use super::*;
 use crate::platform::TextEngine;
-use crate::platform::settings_view::{GeneralDisplay, GeneralPress, NameDisplay, NameInput};
+use crate::platform::settings_view::{
+    GeneralDisplay, GeneralPress, NameDisplay, NameInput, Preference, PrivacyDisplay, PrivacyPress,
+};
 
 #[test]
 fn a_queued_shortcut_open_loses_authority_before_it_can_take_focus() {
@@ -538,6 +540,7 @@ impl<const OFFLINE: bool, const GENERAL: bool> Component for BareSettings<OFFLIN
 
 thread_local! {
     static CONFIRMED: std::cell::RefCell<Vec<(u64, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static PRIVACY_PRESSES: std::cell::RefCell<Vec<(u64, PrivacyPress)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// The shared Settings content on Privacy, in a build that may send a confirmation, recording
@@ -559,6 +562,13 @@ impl Component for OfferedPrivacy {
                 offered: true,
                 opening: Some(7),
                 appearance_generation: Some(1),
+                assistant: "Kumo".to_owned(),
+                privacy: std::sync::Arc::new(PrivacyDisplay {
+                    show_screen: Preference {
+                        choice: Some(true),
+                        ..Preference::default()
+                    },
+                }),
                 ..Screen::default()
             }),
             ..Settings::new(crate::platform::shortcut_section)
@@ -568,7 +578,11 @@ impl Component for OfferedPrivacy {
             || Section::Privacy,
             (px(160.0), settings_view::section_refs()),
             |_| {},
-            |_, _| {},
+            |generation, press| {
+                if let settings_view::PreferencePress::Privacy(press) = press {
+                    PRIVACY_PRESSES.with(|all| all.borrow_mut().push((generation, press)));
+                }
+            },
             |opening, remove_models| {
                 CONFIRMED.with(|c| c.borrow_mut().push((opening, remove_models)));
             },
@@ -2222,5 +2236,47 @@ fn general_sends_its_presses_under_their_settings_view() {
             ),
             (1, GeneralPress::Quit),
         ]
+    );
+}
+
+/// Privacy reads as Paper lays it out: the screen switch, what stays, what leaves and no tracking,
+/// then Your data. The switch sends its press under the settings view it was made on.
+#[test]
+fn privacy_shows_paper_s_rows_and_its_switch_sends_under_its_settings_view() {
+    use nsh_core::Checked;
+    PRIVACY_PRESSES.with(|all| all.borrow_mut().clear());
+    let (mut core, items) = mount::<OfferedPrivacy>();
+    let switch = labelled(&items, "Kumo can see what you see");
+    let checked = items.iter().rev().find_map(|item| match item {
+        MountItem::ViewProps { id, props } if *id == switch => props.accessibility.state.checked,
+        _ => None,
+    });
+    assert_eq!(checked, Some(Checked::True));
+    let tops: Vec<f32> = [
+        "It all stays here",
+        "What leaves",
+        "No tracking",
+        "Your data",
+    ]
+    .into_iter()
+    .map(|text| top(&items, items_text(&items, text)))
+    .collect();
+    assert!(top(&items, switch) < tops[0], "the switch comes first");
+    assert!(
+        tops.is_sorted_by(|a, b| a < b),
+        "in Paper's order: {tops:?}"
+    );
+
+    assert!(core.component_event(
+        switch,
+        EventKind::Press,
+        &EventPayload::Press(PressEvent {
+            clicks: 1,
+            ..PressEvent::default()
+        })
+    ));
+    assert_eq!(
+        PRIVACY_PRESSES.take(),
+        [(1, PrivacyPress::ShowScreen(false))]
     );
 }

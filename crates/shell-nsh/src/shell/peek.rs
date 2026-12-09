@@ -499,6 +499,9 @@ impl Shell {
             SettingsPress::General { generation, press } => {
                 return self.general_pressed(host, generation, press, now);
             }
+            SettingsPress::Privacy { generation, press } => {
+                self.privacy_pressed(host, generation, press);
+            }
             SettingsPress::ConfirmErase {
                 opening,
                 remove_models,

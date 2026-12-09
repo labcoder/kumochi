@@ -18,7 +18,7 @@ use nsh_core::element::{
     scroll, signal, text, view, when, window,
 };
 
-use super::settings_view::{GeneralDisplay, Settings, VoiceDisplay, VoicePress};
+use super::settings_view::{GeneralDisplay, PrivacyDisplay, Settings, VoiceDisplay, VoicePress};
 use super::welcome_view::{Detail, WelcomeInput, welcome};
 use crate::platform::shell::connections;
 use crate::ui::button::{Kind, action};
@@ -62,6 +62,7 @@ pub(crate) struct Screen {
     pub(crate) appearance_error: AppearanceFields,
     pub(crate) voice: Option<Arc<VoiceDisplay>>,
     pub(crate) general: Arc<GeneralDisplay>,
+    pub(crate) privacy: Arc<PrivacyDisplay>,
 }
 
 impl Default for Screen {
@@ -82,6 +83,7 @@ impl Default for Screen {
             appearance_error: AppearanceFields::default(),
             voice: None,
             general: Arc::default(),
+            privacy: Arc::default(),
         }
     }
 }
@@ -103,6 +105,7 @@ impl fmt::Debug for Screen {
             .field("appearance_saving", &self.appearance_saving)
             .field("appearance_error", &self.appearance_error)
             .field("general", &self.general)
+            .field("privacy", &self.privacy)
             .finish_non_exhaustive()
     }
 }
