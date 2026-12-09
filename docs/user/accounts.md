@@ -125,8 +125,12 @@ Code runs with your own Windows profile folders so it can open your browser, so 
 own logs or cache there, for example under `%LOCALAPPDATA%`. Disconnect removes only Kumochi's
 Claude Code folder.
 
-A Console or API-key sign-in chosen in Claude Code's window also works. It's kept inside
-Kumochi's Claude Code folder too, and Disconnect removes it.
+A Console or API-key sign-in chosen in Claude Code's window also works. Kumochi points Claude
+Code's stores at its own Claude Code folder, and Disconnect removes that folder, but some Claude
+Code versions keep a sign-in in Windows Credential Manager instead, which Disconnect doesn't
+remove. Disconnect never signs out with Anthropic, and an API key Claude Code created stays
+valid in the Console until you delete it there. Once Kumochi has asked Claude Code to sign in,
+**Delete everything** reports that not every provider sign-out was confirmed.
 
 Sign-in stops after five minutes. **Cancel** stops it sooner; if a sign-in was already saved,
 Cancel does not sign it out. **Disconnect Claude Code** asks for confirmation, signs Claude Code

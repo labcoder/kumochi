@@ -78,8 +78,8 @@ pub(crate) struct Claude {
     cleaning: bool,
     /// The generation a Cancel started: its Status decides whether Kumochi's folder goes.
     cancelled: Option<u64>,
-    /// Whether the last deletion found a sign-in in Kumochi's folder; `None` while one is out,
-    /// after one failed, before the first, or once a sign-in was asked for since.
+    /// Whether the last deletion found that the profile may hold a sign-in; `None` while one is
+    /// out, after one failed, before the first, or once a sign-in was asked for since.
     sign_in_file: Option<bool>,
     /// The launches admitted, until each one's teardown is over and its report, if one is due,
     /// was heard.
@@ -341,16 +341,12 @@ impl Claude {
     }
 
     /// Delete everything's local Disconnect, which runs with Claude Code off too, so its
-    /// deletion tells whether there was a sign-in. False when there's no lane, it refused cleanup,
-    /// or it stopped a sign-in, which may have made a session before saving anything.
+    /// deletion tells whether there was a sign-in. False when there's no lane or it refused cleanup.
     pub(crate) fn disconnect_for_erase(&mut self) -> bool {
-        let signing_in = self.out == Some(Work::Login);
         if self.sign_in == SignInStore::FileWithDacl && !self.cleaning {
             self.disconnect();
         }
-        !signing_in
-            && self.lane.is_some()
-            && (self.sign_in != SignInStore::FileWithDacl || self.cleaning)
+        self.lane.is_some() && (self.sign_in != SignInStore::FileWithDacl || self.cleaning)
     }
 
     fn disconnect(&mut self) {
@@ -363,8 +359,9 @@ impl Claude {
     }
 
     /// Waits for local Disconnect, then confirms a `FileWithDacl` provider sign-out only when none
-    /// was needed: its deletion found no sign-in file. Kumochi never runs `auth logout`, since the
-    /// CLI cannot prove custody of the session it would end, so a deleted sign-in stays unconfirmed.
+    /// was needed: the profile never asked for a sign-in and its deletion found no sign-in file.
+    /// Kumochi never runs `auth logout`, since the CLI cannot prove custody of the session it would
+    /// end, so any sign-in stays unconfirmed.
     pub(crate) fn erase_signed_out(&self) -> Option<bool> {
         (!self.cleaning || self.out.is_none()).then_some(
             self.sign_in != SignInStore::FileWithDacl || self.sign_in_file == Some(false),

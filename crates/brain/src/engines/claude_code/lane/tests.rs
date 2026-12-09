@@ -109,7 +109,11 @@ pub(crate) fn fake(args: Vec<OsString>) -> i32 {
             if kind == "loginhang" {
                 std::thread::sleep(Duration::from_secs(60));
             }
-            if kind == "profile" {
+            // `hidden` keeps its sign-in where Kumochi can't see it, as Credential Manager or an
+            // API key in `.claude.json` would.
+            if kind == "hidden" {
+                fs::write(Path::new(&config).join(".claude.json"), b"{}").expect("sign in");
+            } else if kind == "profile" {
                 for folder in ["credentials", "configs"] {
                     fs::create_dir_all(store.join(folder)).expect("the profile store");
                 }
@@ -133,8 +137,13 @@ pub(crate) fn fake(args: Vec<OsString>) -> i32 {
         stdout.flush().expect("stdout");
         return 0;
     }
-    let signed_in =
-        kind == "in" || kind == "newer" || kind == "replay" || token.exists() || profile.exists();
+    let hidden = kind == "hidden" && Path::new(&config).join(".claude.json").exists();
+    let signed_in = kind == "in"
+        || kind == "newer"
+        || kind == "replay"
+        || token.exists()
+        || profile.exists()
+        || hidden;
     let method = if signed_in { "claude.ai" } else { "none" };
     let mut json = format!(
         r#"{{"loggedIn":{signed_in},"authMethod":"{method}","apiProvider":"firstParty","configDirectory":{}}}"#,

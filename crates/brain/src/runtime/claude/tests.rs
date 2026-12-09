@@ -500,9 +500,78 @@ async fn an_erase_that_stops_a_sign_in_is_unconfirmed() {
     let mut claude = signed_out(&base, "loginhang").await;
     claude.op(ConnectionOp::ConnectClaudeCode);
     started(&base, "auth login").await;
-    assert!(!claude.disconnect_for_erase());
+    assert!(claude.disconnect_for_erase());
     settle(&mut claude).await;
     assert!(!base.marker().exists());
+    assert_eq!(claude.erase_signed_out(), Some(false));
+    assert!(claude.close(soon()).await);
+}
+
+/// A sign-in Claude Code keeps where Kumochi can't see it, in Credential Manager or as an API key
+/// in `.claude.json`, still leaves the erase unconfirmed: the profile asked for one.
+#[cfg(windows)]
+#[tokio::test]
+async fn an_erase_after_a_sign_in_kumochi_cant_see_is_unconfirmed() {
+    let base = Base::new("erase-hidden-sign-in");
+    let mut claude = signed_out(&base, "hidden").await;
+    claude.op(ConnectionOp::ConnectClaudeCode);
+    settle(&mut claude).await;
+    assert_eq!(claude.view(), READY);
+    assert!(claude.disconnect_for_erase());
+    settle(&mut claude).await;
+    assert_eq!(claude.erase_signed_out(), Some(false));
+    assert!(claude.close(soon()).await);
+}
+
+/// Disconnect deletes the folder but not the record that a sign-in was asked for.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_sign_in_request_outlives_a_disconnect() {
+    let base = Base::new("sign-in-outlives-disconnect");
+    let mut claude = signed_out(&base, "hidden").await;
+    claude.op(ConnectionOp::ConnectClaudeCode);
+    settle(&mut claude).await;
+    assert_eq!(claude.view(), READY);
+    claude.op(ConnectionOp::DisconnectClaudeCode);
+    settle(&mut claude).await;
+    assert_eq!(claude.view(), ClaudeCodeView::SignedOut { version: V });
+    assert!(claude.disconnect_for_erase());
+    settle(&mut claude).await;
+    assert_eq!(claude.erase_signed_out(), Some(false));
+    assert!(claude.close(soon()).await);
+}
+
+/// A sign-in that Cancel ended before Claude Code saved anything still counts as asked for.
+#[cfg(windows)]
+#[tokio::test]
+async fn an_erase_after_a_cancelled_sign_in_is_unconfirmed() {
+    let base = Base::new("erase-after-cancel");
+    let mut claude = signed_out(&base, "loginhang").await;
+    claude.op(ConnectionOp::ConnectClaudeCode);
+    started(&base, "auth login").await;
+    claude.op(ConnectionOp::CancelClaudeSignIn);
+    settle(&mut claude).await;
+    assert_eq!(claude.view(), ClaudeCodeView::SignedOut { version: V });
+    assert!(claude.disconnect_for_erase());
+    settle(&mut claude).await;
+    assert_eq!(claude.erase_signed_out(), Some(false));
+    assert!(claude.close(soon()).await);
+}
+
+/// When the sign-in can't be recorded, `auth login` never runs and the erase stays unconfirmed.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_sign_in_that_cant_be_recorded_never_runs() {
+    let base = Base::new("sign-in-unrecorded");
+    let mut claude = signed_out(&base, "hidden").await;
+    std::fs::create_dir(base.0.join("claude-code.sign-in")).expect("a folder at the record");
+    claude.op(ConnectionOp::ConnectClaudeCode);
+    settle(&mut claude).await;
+    assert_eq!(claude.view(), ClaudeCodeView::Failed);
+    assert_eq!(base.calls(), FOUND);
+    assert!(claude.disconnect_for_erase());
+    settle(&mut claude).await;
+    assert_eq!(claude.erase_signed_out(), Some(false));
     assert!(claude.close(soon()).await);
 }
 

@@ -332,8 +332,14 @@ stateDiagram-v2
   from the profile, roaming and local application data Known Folders, never the brain's
   environment, so the browser it opens uses the user's real profile instead of making one in
   Kumochi's folder. `CLAUDE_CONFIG_DIR`, `ANTHROPIC_CONFIG_DIR`, the switches and the temporary
-  folders stay Kumochi's, so the sign-in still lands in Kumochi's `config`, or as a profile in its
-  `appdata\Anthropic`. If a Known Folder can't be read, nothing starts
+  folders stay Kumochi's, so the stores Claude Code documents are Kumochi's: `.credentials.json`
+  in `config`, an Anthropic profile in `appdata\Anthropic`, or, for the legacy route that creates
+  a Console API key, Claude Code's own `config\.claude.json`. Kumochi doesn't control where a
+  given version keeps a sign-in, though: Claude Code can also keep one in Windows Credential
+  Manager, under a name keyed to `CLAUDE_CONFIG_DIR`, which Disconnect doesn't remove. Before
+  `auth login` runs, the lane makes the `claude-code.sign-in` marker beside Kumochi's Claude Code
+  folder; if it can't, nothing starts and the call fails as a folder failure. Disconnect leaves
+  the marker and only Delete everything removes it. If a Known Folder can't be read, nothing starts
   and the call fails as a spawn failure. So during sign-in Claude Code may leave its own logs or
   cache in the user's folders (for example under `%LOCALAPPDATA%`), and Disconnect removes only
   Kumochi's Claude Code folder, not those. The Accounts screen shows the managed-policy notice and manual paste-code guidance
@@ -361,15 +367,17 @@ stateDiagram-v2
   pending is ignored; one the lane can't queue marks nothing and may be asked again.
   Delete everything uses the same local cleanup. Neither route invokes `auth logout`: a copied
   config can be signed in, and neither a trusted folder nor the CLI's status proves custody of
-  the provider session. Before deleting, the lane checks, from metadata alone, for a sign-in in
-  either place Claude Code documents keeping one under Kumochi's settings: `.credentials.json`
-  in `config`, and the `credentials` or `configs` folder of the pinned profile store. The
-  deletion's result carries that. The erase's deletion runs with Claude Code turned off too, so
-  a profile that never used it still gets the check. An erase reports its Claude Code sign-out
-  confirmed only when that deletion finished and found neither: Kumochi then holds no sign-in
-  it could have ended. That isn't proof no session exists elsewhere, only that none was saved
-  here. A sign-in that was deleted, a deletion that failed or never ran (no lane), an erase that
-  stopped a running sign-in, or a check that couldn't rule a path out leaves it unconfirmed.
+  the provider session. Before deleting, the lane checks, from metadata alone, whether the
+  `claude-code.sign-in` marker exists, so this profile ever ran `auth login` however that
+  ended, and whether a copied config left `.credentials.json` in `config` or a `credentials` or
+  `configs` folder in the pinned profile store. The deletion's result carries that. The erase's
+  deletion runs with Claude Code turned off too, so a profile that never used it still gets the
+  check. An erase reports its Claude Code sign-out confirmed only when that deletion finished
+  and found none of them: the profile never asked Claude Code for a sign-in and holds none
+  Kumochi can see. Any sign-in, wherever Claude Code kept it, a deletion that failed or never
+  ran (no lane), or a check that couldn't rule a path out leaves it unconfirmed. Profiles that
+  signed in before the marker existed have none: their erase is unconfirmed only while a sign-in
+  file or profile store is still in the folder, and one already removed can't be detected.
 - **While the marker stands,** every call that would start `claude` first tries the deletion, and
   if it can't finish, starts nothing and answers `CleanupPending`. A marker is taken only through
   the same checks Disconnect uses, with the chain held, and removed through that handle; anything

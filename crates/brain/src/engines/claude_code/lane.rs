@@ -50,10 +50,13 @@ pub(super) const POLL: Duration = Duration::from_millis(20);
 pub(super) const PIPE_GRACE: Duration = Duration::from_secs(1);
 /// Where Claude Code keeps its sign-in under `CLAUDE_CONFIG_DIR` on Windows and Linux, as its
 /// authentication docs say.
-// shortcut: a renamed file reads as no sign-in; recheck it with each Claude Code version bump.
 const SIGN_IN_FILE: &str = ".credentials.json";
 /// The Anthropic profile store's folders that hold a profile sign-in's secrets and its profiles.
 const PROFILE_STORE: [&str; 2] = ["credentials", "configs"];
+/// The marker beside Kumochi's Claude Code folder that a Login makes before `auth login` runs.
+/// Disconnect leaves it and only the erase removes it, so the profile is known to have asked for
+/// a sign-in wherever Claude Code kept it: Credential Manager, `.claude.json` or a later store.
+const SIGN_IN_ASKED: &str = "claude-code.sign-in";
 
 /// What the lane starts. `prefix` comes before the entry point's own arguments; only the tests'
 /// fake has one.
@@ -108,8 +111,8 @@ pub(crate) enum Outcome {
     },
     /// The sign-in ended, however it went; a Status tells.
     LoginEnded,
-    /// Kumochi's local deletion finished, or there was no marker to finish. `sign_in_file`: Claude
-    /// Code's sign-in file was in Kumochi's folder before it, from the file's metadata alone.
+    /// Kumochi's local deletion finished, or there was no marker to finish. `sign_in_file`: before
+    /// it, this profile had asked for a sign-in or held a sign-in file, from metadata alone.
     Removed {
         sign_in_file: bool,
     },
@@ -398,6 +401,9 @@ impl Worker {
                 self.settle()?;
                 let (program, _) = self.found()?;
                 let folders = self.preflight()?;
+                // `folders` holds the base, the marker's parent; no marker, no sign-in.
+                platform::mark(&self.host.base.join(SIGN_IN_ASKED))
+                    .map_err(|_| Failure::Folders)?;
                 let login = Call {
                     generation,
                     stdio: self.host.console,
@@ -474,19 +480,24 @@ impl Worker {
         platform::unmark(marker).map_err(|_| Failure::Cleanup)
     }
 
-    /// Whether a sign-in is in Kumochi's folder: Claude Code's own file, or the Anthropic profile
-    /// store `policy` pins there. From metadata, never contents; only a confirmed absence counts.
-    // shortcut: valid only for `FileWithDacl` on the Windows-only lane; macOS keeps Claude Code's
-    // sign-in in the Keychain, so this needs its own check before the lane runs there.
+    /// Whether this profile may hold a sign-in: it ever asked for one, or Kumochi's folder holds
+    /// Claude Code's own file or the Anthropic profile store `policy` pins there, as a copied
+    /// config would. From metadata, never contents; only a confirmed absence counts.
+    // shortcut: a copied config in a store not named here reads as none; macOS keeps Claude Code's
+    // sign-in in the Keychain, so check there too before the lane runs on it.
     fn sign_in_file(&self) -> bool {
         let root = self.host.base.join(CLAUDE_CODE_DIR);
         let store = root.join("appdata").join(policy::ANTHROPIC_DIR);
-        std::iter::once(root.join("config").join(SIGN_IN_FILE))
-            .chain(PROFILE_STORE.map(|folder| store.join(folder)))
-            .any(|path| match std::fs::symlink_metadata(path) {
-                Ok(_) => true,
-                Err(error) => error.kind() != io::ErrorKind::NotFound,
-            })
+        [
+            self.host.base.join(SIGN_IN_ASKED),
+            root.join("config").join(SIGN_IN_FILE),
+        ]
+        .into_iter()
+        .chain(PROFILE_STORE.map(|folder| store.join(folder)))
+        .any(|path| match std::fs::symlink_metadata(path) {
+            Ok(_) => true,
+            Err(error) => error.kind() != io::ErrorKind::NotFound,
+        })
     }
 
     /// Deletes what launches leave: every launch folder, and the session records and MCP logs
