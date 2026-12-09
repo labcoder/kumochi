@@ -230,8 +230,9 @@ pub enum PageEventKind {
         /// The scene identified by the stored step, not a provider call id.
         scene: super::SceneId,
     },
-    /// The user's turn of a screen hold, with what the hold carried into it; not whether a request
-    /// carrying it left the machine. Appended.
+    /// The user's turn of a screen hold, with what the hold carried into it. A picture here is the
+    /// receipt that a request carrying it may have left the machine; one not yet sent reads as
+    /// `User`. Appended.
     HeldTurn {
         /// The image, or why not.
         screen: super::HeldScreen,

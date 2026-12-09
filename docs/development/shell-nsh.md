@@ -1282,7 +1282,14 @@ recorded `HistoryFailureCause` adds Kumo's sentence under the delivery line, wit
 one mends it here: Sign in again (ChatGPT, Claude Code) or Open Connections (an Anthropic key
 refused or out of credit). Both open Settings › Connections through the header's navigation.
 A plan used up says so with no move until Manage usage and Pick another model have pages, and
-no recorded cause adds nothing. The cause never offers a resend. The list's row estimate, 82
+no recorded cause adds nothing. The cause never offers a resend. A message whose screenshot left
+the machine (`Mine::screenshot_left`) has a small monitor mark after its Copy, in a 24-point
+square that always shows and takes the pointer. Its note, "A screenshot of your screen was sent in
+this message. Kumochi keeps no copy.", is its accessible name and its tooltip, which shows while the
+pointer rests on it or, on Windows, the keyboard focuses it (macOS tooltips follow only the
+pointer); like Copy it's a Tab stop only under the message cursor. A turn whose picture wasn't
+included, was withdrawn or wasn't sent yet when history was read has none, and the next read adds
+it. The list's row estimate, 82
 points, is a one-line message with its Copy row.
 
 A spoken reply's text shows as its speech reaches it (`runs::pacing`). The
