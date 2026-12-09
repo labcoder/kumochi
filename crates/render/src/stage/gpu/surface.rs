@@ -15,6 +15,7 @@ use std::{
 };
 
 use super::{Built, Drawn, FORMAT, Gpu, GpuFailure, SAMPLES, View, scoped};
+use crate::limits::RELEASE_POLLS;
 use crate::stage::{
     FrameBuf,
     platform::{self, Visual},
@@ -22,7 +23,7 @@ use crate::stage::{
 
 /// Reads a release or a drop makes, a millisecond apart, about 2 s, for rest to be proved and
 /// the counted work to retire.
-pub(super) const POLLS: u32 = 2_000;
+pub(super) const POLLS: u32 = RELEASE_POLLS;
 /// Frames queued ahead of the compositor, so Direct3D 12 keeps two buffers.
 const LATENCY: u32 = 1;
 /// Bytes a surface requests a pixel: four samples, then two buffers, of four bytes each.
@@ -148,9 +149,7 @@ impl Gpu {
         let surface = platform::surface(&self.instance, visual).ok_or(GpuFailure::Refused)?;
         let can = surface.get_capabilities(&self.adapter);
         if !can.formats.contains(&FORMAT)
-            || !can
-                .alpha_modes
-                .contains(&wgpu::CompositeAlphaMode::PreMultiplied)
+            || !can.alpha_modes.contains(&platform::ALPHA)
             || !can.present_modes.contains(&wgpu::PresentMode::Fifo)
         {
             return Err(GpuFailure::NoDevice);
@@ -164,11 +163,11 @@ impl Gpu {
             height,
             present_mode: wgpu::PresentMode::Fifo,
             desired_maximum_frame_latency: LATENCY,
-            alpha_mode: wgpu::CompositeAlphaMode::PreMultiplied,
+            alpha_mode: platform::ALPHA,
             view_formats: Vec::new(),
         };
         let made = scoped(&self.device, || {
-            surface.configure(&self.device, &config);
+            platform::configure(&surface, || surface.configure(&self.device, &config));
             self.device
                 .create_texture(&wgpu::TextureDescriptor {
                     label: None,

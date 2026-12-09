@@ -25,7 +25,7 @@ pub use stage::{
     FrameBuf, FrameLease, GeometryId, Gpu, GpuFailure, HostEnd, HostFailure, HostId, Label, Line,
     Mesh, Object, Open, OpenFailure, Opened, Outcome, Page, Part, Picture, Piece, Placed, Record,
     Released, Report, RequestId, Shape, Sheet, Span, Stack, SubmissionId, Surface, Swap, Target,
-    Tick, Vertex, View,
+    Tick, Vertex, View, retire_all,
 };
 
 #[cfg(test)]

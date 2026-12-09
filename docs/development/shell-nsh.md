@@ -357,11 +357,12 @@ Code names a token and never writes a raw colour, length or timing:
 
 Views build their controls from the same layer: `ui::button` (`Kind`, `action`, `action_button`,
 `compact`; see [buttons.md](buttons.md)),
-`ui::text` (`body`, `muted`, `heading`), `ui::keycap` (a key drawn inline in body text) and
+`ui::text` (`body`, `muted`, `caption`, `heading`), `ui::keycap` (a key drawn inline in body text) and
 `ui::theme::length`, which reads a size token.
 Settings is drawn as Paper lays it out, from five more:
 - `ui::setting::row`: the label and its notes (description, status, errors) on the left, the
-  control on the right, and a `border` divider below. The row makes the control with the notes'
+  control on the right, 10 points above and below, and a `border` divider below. Notes are
+  `caption`, Paper's muted 12/16 (`text-caption`). The row makes the control with the notes'
   ref. A switch or dropdown the notes are about points `accessibility_described_by` at it, so
   screen readers read the notes after the control's name. `ui::setting::title` is a section's
   heading, at Paper's 20/26 (`text-heading`).
@@ -371,12 +372,24 @@ Settings is drawn as Paper lays it out, from five more:
   that shows the choice. Its items are named by their place in the list. With none chosen, the
   trigger shows the caller's placeholder, muted, and screen readers hear it as the value: the
   microphone's "Choose one" when the saved one isn't connected.
-- `ui::radio::choice` for one of a few side by side (Theme, Backdrop): a ring that fills with a
-  `primary` dot. `ui::tab::section_tab` is the section list's row.
+- `ui::radio::card` for one of a few side by side (Theme, Backdrop): a card picturing the choice
+  over a ring that fills with a `primary` dot. The card's edge turns `primary` while chosen, and
+  the pointer's tint lies over the picture only, not behind the ring and label. The picture is
+  hidden from screen readers, so the radio keeps its name, role, checked state and arrow keys.
+  `settings_view::preview` draws the pictures: Dusk's and Day's skies stay the same in either
+  look, and the backdrops show this look's `glass` and `background`. The skies, the blur behind
+  and Solid's stripes are `preview-*` tokens. The picture dims while the choice can't be made.
+  `ui::tab::section_tab` is the section list's row.
 
 The sections are listed in Paper's order: General, Appearance, Connections, Voice, Shortcut,
 Privacy. Kumo's frame rate is a dropdown row under General; it saves with the appearance and
-shows Saving… and a refusal in its notes.
+shows Saving… and a refusal in its notes. A voice model's row is one line, what it does, its
+status and its size (`Strings::voice_model_line`, from the catalog's `installed_bytes`); the
+model's name is that line's accessible description and its buttons' hint, so screen readers
+still hear which model a button acts on. A ready model says Installed, and Install and Remove
+say only the verb (`button_label`), so the line fits beside them. With both models installed
+or neither, the Voice page fits the panel without scrolling; a setup in progress may still
+scroll.
 
 Buttons draw Buttons v2 ([buttons.md](buttons.md)). Every other pressable control takes its
 states from `ui::control::Pressable`, set once there:
@@ -1502,9 +1515,9 @@ a timer.
 
 #### A task open
 
-Pressing a card other than Needs you, a reply field's **Open the task** or **Next** posts
-`TasksInput::Open(Open)`. The pump keeps that intent in `Pump.open`; `Runs` alone keeps the target.
-shell-core's `tasks::apply` makes the target follow the tab and the intent, and is called on
+Pressing a card other than Needs you, a reply field's **Open the task**, **Next** or **New task**
+posts `TasksInput::Open(Open)`. The pump keeps that intent in `Pump.open`; `Runs` alone keeps the
+target. shell-core's `tasks::apply` makes the target follow the tab and the intent, and is called on
 each Tasks visit's Enter and Leave (a hidden panel leaves) and on each `Open`. It compares
 `runs.target()` first, because `select_thread` and `back_to_kumo` each cancel a hold and forget held
 texts. `tasks::reconcile` then runs in every `tasks_settle` while the tab shows, so a link event
@@ -1531,14 +1544,20 @@ stateDiagram-v2
   what the box addresses (`caught_up`), so a tab switch never shows the other thread's rows.
 - **The header.** All tasks (link), Next: <the first other Needs you card> (link), then the
   task's name and state. Kumo's state word names the open task ("Listening · Clouds deck"), and
-  the box reads "Message <task>". A task just named has no title until Browse lists it, so its head
-  shows no name and the box reads "Start a task" until then.
+  the box reads "Message <task>", or "Start a task" for a new one, whose conversation says what
+  it's for until its first message. A task just named has no title until Browse lists it, so its
+  head shows no name and the box reads "Start a task" until then.
+  New task hands the box the focus once the view addresses New, as the Chat tab's Composer focus
+  does. The next target shown spends the press, so one that never reached New (a tab switch
+  first, a dropped visit) can't take the focus later.
 - **Drafts (M4).** The view keeps the box's words per target (Kumo, New, a task) in
   `keep_drafts`: switching parks the old target's words and brings back the new one's, so words
   typed to Kumo never reach a task. New and its task share words only when the pump moved between
   them (`Cards.named`: named, or refused back), not when a switch passed through the overview.
   A send's answer names its target (`Told::Answered.to`), so one that lands after a switch settles
-  that target's parked words, not the box now shown.
+  that target's parked words, not the box now shown. Words a refusal gives back name theirs too
+  (`Told::Restore.to`): they fill that target's box only while it is empty, parked if another
+  shows.
 - **Done (M5).** A Done task open on the shown tab is acknowledged with
   `Attention::acknowledge_open` as it opens, as the tab returns to it, and when
   `TaskAttention.completed` names it. The check repeats with each overview change while the task
@@ -1546,10 +1565,12 @@ stateDiagram-v2
   return. `Pump.acknowledged` keeps each task's latest run, and run ids only grow, so each completed
   run is acknowledged once and a stale row sends nothing.
 - **Away.** A task deleted while the tab is away won't open on return.
+- **Empty.** With no task to list and no search, the tab shows "No tasks yet", its line and New
+  task, centred, with Search hidden; a search that finds nothing keeps Search and its no-match line.
 
-shortcut: Rename and Delete in the header come with OSC-877 PR 5, and New task, which opens New,
-with the empty state in OSC-877 PR 4b. A new task a hold started isn't owed to `apply`, so leaving
-it before it is named returns to an empty New.
+shortcut: Rename and Delete in the header come with OSC-877 PR 5; the new task's line leaves out
+the model it starts on until the model picker (N-5). A new task a hold started isn't owed to
+`apply`, so leaving it before it is named returns to an empty New.
 
 ### Connections
 
@@ -1897,7 +1918,9 @@ a link that couldn't start. The first ask goes on and later asks do nothing:
    it ended. Then a no-op queued on the UI thread after the
    retire runs. Both waits share one deadline, `ANSWER` from the start of this step, inside the
    1.8 s the grace keeps spare; a deadline in the first skips the second, and the quit goes on
-   however they end. The no-op is a best-effort barrier, not proof that the retire ran.
+   however they end. The no-op is a best-effort barrier, not proof that the retire ran. It
+   first calls `kumochi_render::retire_all`, which closes the Mac's host panels on main
+   (render.md) and does nothing on Windows.
 5. It calls `Host::release` on the blocking pool and waits for it: nothing on Windows, where
    `main` holds the lock until the process ends; the Mac's slot empties.
 6. It calls NativeShell's `quit()`, once.

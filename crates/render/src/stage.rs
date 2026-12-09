@@ -34,6 +34,7 @@ pub(crate) use mesh::earliest;
 pub use mesh::{Mesh, Piece, Vertex};
 #[cfg(test)]
 pub(crate) use platform::Timer;
+pub use platform::retire_all;
 pub(crate) use platform::{Raster, Shaper, Signal, Weight};
 #[cfg(all(test, windows))]
 pub(crate) use platform::{

@@ -97,6 +97,8 @@ impl Told {
 
 /// How long the Done hop names its task before the standing mood takes its place.
 pub const DONE: Duration = Duration::from_millis(1500);
+/// How long a Ready Kumo with full motion rests between blinks.
+pub const IDLE_BLINK: Duration = Duration::from_millis(3600);
 const NEEDS_YOU: Duration = Duration::from_secs(4);
 const FAILED: Duration = Duration::from_secs(5);
 /// An excited reply's two quick hops each take this long; its lift holds after them.
@@ -453,6 +455,8 @@ pub struct Presenter {
     /// The reply's mood that shows over the state, and when it began to.
     reply: Option<(ReplyMood, Instant)>,
     sampled_at: Option<Instant>,
+    /// How long Ready rests between blinks, or `None` for no blink at rest.
+    idle_blink: Option<Duration>,
     blink_at: Option<Instant>,
     /// Whether the last presentation asked for a frame, so the gap since it steps blinks.
     framed: bool,
@@ -476,10 +480,17 @@ impl Presenter {
             rain_at: None,
             reply: None,
             sampled_at: None,
+            idle_blink: Some(IDLE_BLINK),
             blink_at: None,
             framed: false,
             frames: FrameLoop::default(),
         }
+    }
+
+    /// Sets how long Ready rests between blinks from the next presentation on; `None` stops the
+    /// blink at rest, and any blink under way finishes.
+    pub fn set_idle_blink(&mut self, gap: Option<Duration>) {
+        self.idle_blink = gap;
     }
 
     /// Projects what it's `told` into a drawable pose and a wake request, at `now`. Its owner
@@ -534,8 +545,7 @@ impl Presenter {
         self.motion = motion;
         self.animator.set_motion(motion);
         let mut next_wake = Wake::None;
-        if full && state == Mood::Ready {
-            let gap = Duration::from_millis(3600);
+        if let Some(gap) = self.idle_blink.filter(|_| full && state == Mood::Ready) {
             let mut at = self.blink_at.unwrap_or_else(|| now + gap);
             if now >= at {
                 self.animator.engage();
@@ -633,6 +643,12 @@ impl Presenter {
             self.frames.uncapped_frame(now, refresh);
             true
         }
+    }
+
+    /// When the loop stepping at `rate` for `focus` asks for its next display frame; `None` asks at
+    /// once, as every frame does uncapped.
+    pub fn request_at(&self, rate: KumoRate, focus: Focus) -> Option<Instant> {
+        kumo_cap(rate, focus).and_then(|cap| self.frames.request_at(cap))
     }
 
     /// What shows at `at` of the way from the last change's accent to `target`.

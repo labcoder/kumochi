@@ -164,6 +164,7 @@ fn the_overview_shows_each_group_with_its_count_then_show_sleeping_at_the_foot()
     assert_eq!(
         texts,
         [
+            "New task",
             "Needs you",
             "1",
             "Trip to Lisbon",
@@ -692,6 +693,26 @@ fn an_open_task_that_drops_to_earlier_shows_the_overviews_mark_for_it() {
         !said.contains(&"\u{2713}".to_owned()),
         "Earlier has no mark"
     );
+}
+
+#[test]
+fn the_tab_is_empty_only_with_no_task_and_no_search_so_a_no_match_keeps_search() {
+    assert!(none_yet(&ready(Vec::new(), 0)));
+    let searched = Cards {
+        searched: Some("zebra".into()),
+        ..ready(Vec::new(), 0)
+    };
+    assert!(!none_yet(&searched), "a no-match keeps Search");
+    assert!(!none_yet(&ready(Vec::new(), 2)), "sleeping tasks to show");
+    let loading = Cards {
+        list: List::Loading,
+        ..ready(Vec::new(), 0)
+    };
+    assert!(
+        !none_yet(&loading),
+        "nothing is known before the first page"
+    );
+    assert!(!none_yet(&shown()));
 }
 
 #[test]

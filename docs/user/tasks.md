@@ -14,7 +14,8 @@ Pressing a task under **Needs you** in the typing panel's Tasks tab opens a repl
 the task takes a reply sent from it, holding to talk goes to that task, not Kumo. **Open the
 task** under the field, or pressing any other task, opens it in the panel: what you type and say
 goes to it until you choose **All tasks** or another tab. **Next** goes to the following task
-that needs you. Each task keeps its own unsent words, so words you typed to Kumo stay with Kumo.
+that needs you. **New task** starts a separate conversation, saved and named from its first
+message. Each one keeps its own unsent words, so words you typed to Kumo stay with Kumo.
 
 To continue the task you're reading, choose **Switch to this task**. Double-tap left Ctrl +
 left Alt to type; the typing panel names the task you're in. **Back to Kumo** returns input to
