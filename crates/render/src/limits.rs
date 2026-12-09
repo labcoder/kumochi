@@ -39,8 +39,8 @@ pub const SINK_EVENTS: usize = FRAME_BUFFERS + CONTROL_SLOTS + 4;
 /// a picture's while that one still draws. Each slot's range tables hold a geometry at the caps.
 pub const UPLOADED: usize = PICTURES + 1;
 
-/// The bytes each renderer's device may charge [proposal; RB-4c fixes it]: 64 MiB for geometry
-/// and the record buffer, and one surface at 24 bytes a pixel on the largest display accepted,
+/// The bytes each renderer's device may charge [proposal; RB-4c fixes it]: 64 MiB for geometry,
+/// the record buffer and the hold line's slot (3,162,176 bytes), and one surface at 24 bytes a pixel on the largest display accepted,
 /// 7680 by 4320.
 pub const GPU_BUDGET: u64 = 64 * 1024 * 1024 + 24 * 7680 * 4320;
 /// How long an open may go unanswered before its host is uncertain [proposal, unmeasured]: a

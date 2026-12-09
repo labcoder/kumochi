@@ -214,7 +214,7 @@ impl Painter {
     }
 
     /// Sets the hold's line drawn over every picture, or none. A line past [`ROUND_POINTS`] or
-    /// `ROUND_WIDTH` is no line. A change owes a frame.
+    /// `ROUND_WIDTH`, or with a point not finite, is no line. A change owes a frame.
     pub fn set_line(&mut self, line: Option<Line<'_>>) {
         self.owed |= self.line.set(line);
     }
@@ -285,7 +285,9 @@ impl Painter {
         };
         let swap = frames.swap();
         buf.set_swap(swap.map(swap_of));
-        buf.set_line(&self.line);
+        if buf.line().revision() != self.line.revision() {
+            buf.set_line(&self.line);
+        }
         let mut batch = self.renderer.input();
         let (mut tickets, mut parts) = ([None; PICTURES], [None; PICTURES]);
         let mut failed = false;

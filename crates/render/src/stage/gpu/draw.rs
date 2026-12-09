@@ -2,7 +2,7 @@
 //! per record one indexed draw and one draw of its labels, then the hold line's draw over them,
 //! into a 4x multisampled image, resolved into the target.
 
-use std::{fmt, sync::atomic::Ordering};
+use std::fmt;
 
 use super::{Built, FORMAT, Gpu, GpuFailure, SAMPLES, Target, bytes, channels, label, scoped};
 use crate::limits::{DASH, STAGE_RECORDS};
@@ -270,15 +270,7 @@ impl Gpu {
             );
             Some(())
         });
-        match staged {
-            Ok(Some(())) => Ok(()),
-            Ok(None) => {
-                // As in an upload: a write refused with both scopes clean is a loss.
-                self.lost.store(true, Ordering::Release);
-                Err(GpuFailure::Lost)
-            }
-            Err(failure) => Err(self.live().err().unwrap_or(failure)),
-        }
+        self.staged(staged)
     }
 }
 

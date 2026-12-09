@@ -1313,9 +1313,10 @@ flowchart LR
 ```
 
 - **Owner.** `Painter::set_line` copies the points into a buffer reserved at `ROUND_POINTS`.
-  A line past `ROUND_POINTS` or `ROUND_WIDTH` is no line. Only a change moves its revision and
-  owes a frame. `paint` writes the current line, or none, into every frame it submits, so a
-  frame never depends on an earlier one arriving.
+  A line past `ROUND_POINTS` or `ROUND_WIDTH`, or with a point not finite, is no line. Only a
+  change moves its revision and owes a frame. Every frame `paint` submits carries the current
+  line, or none, copied only into a buffer holding another revision, so a frame never depends
+  on an earlier one arriving.
 - **Stage.** `Stage::build_line` runs in each drawn frame and rebuilds only when the frame's
   revision differs from the one built, so an unchanged line costs a compare. It reuses the
   stage's `Mesh`, and while that mesh holds an unfinished geometry it waits: the

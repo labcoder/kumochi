@@ -5,6 +5,7 @@
 
 use std::{fmt, ops::Range};
 
+use kumochi_shell_core::voice::line::{CORE, EDGE, PINK, WHITE};
 use lyon::{
     math::{Point, point},
     path::{ControlPointId, EndpointId, IdEvent, PositionStore},
@@ -23,8 +24,13 @@ use crate::limits::{
     ROUND_POINTS, ROUND_WIDTH, STROKE_CAP, STROKE_JOIN, TOLERANCE, rounded_point, tessellate_fill,
 };
 
-/// A hold's line: its white edge at its width, then its pink core at three fifths of it.
-const HOLD_LINE: [(u32, f32); 2] = [(0x00FF_FFFF, 1.0), (0x00FF_1493, 0.6)];
+/// A hold's line, as the shell's sampler and the brain paint it: its white edge at its width,
+/// then its pink core at the core's share of it.
+const HOLD_LINE: [(u32, f32); 2] = [(rgb(WHITE), 1.0), (rgb(PINK), CORE / EDGE)];
+
+const fn rgb([red, green, blue]: [u8; 3]) -> u32 {
+    u32::from_be_bytes([0, red, green, blue])
+}
 
 /// One mesh vertex in primitive space. A consumer interpolates `along`, `reveal` and `weight`
 /// across a triangle and reads `skip` flat from the triangle's first index.
@@ -216,7 +222,7 @@ impl Mesh {
     }
 
     /// Whether a build is open, its next batch still to come.
-    pub fn building(&self) -> bool {
+    pub(crate) fn building(&self) -> bool {
         self.building.is_some()
     }
 
@@ -225,7 +231,7 @@ impl Mesh {
     ///
     /// # Errors
     /// [`Failure::Build`] past [`ROUND_POINTS`] or [`ROUND_WIDTH`], or past the mesh's caps.
-    pub fn hold_line(&mut self, points: &[[f32; 2]], width: f32) -> Result<(), Failure> {
+    pub(crate) fn hold_line(&mut self, points: &[[f32; 2]], width: f32) -> Result<(), Failure> {
         self.begin(GeometryId(u64::MAX));
         self.cancel();
         HOLD_LINE.iter().try_for_each(|&(rgb, share)| {

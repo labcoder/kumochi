@@ -1736,7 +1736,7 @@ fn tiny() -> Prim {
 
 /// A one-object geometry of 700 tiny labels, which takes two batches.
 #[cfg(windows)]
-fn long(id: u64) -> RenderCache {
+pub(super) fn long(id: u64) -> RenderCache {
     super::cache(id, 1, &vec![tiny(); 700])
 }
 
@@ -2193,7 +2193,7 @@ fn a_cut_whose_present_fails_builds_nothing_and_ends_the_host_after_the_answer()
 
 /// A batch of `whole` and the first part of `long`, and where `long` stopped.
 #[cfg(windows)]
-fn half(rig: &Rig, whole: &RenderCache, long: &RenderCache) -> (BatchLease, Cursor) {
+pub(super) fn half(rig: &Rig, whole: &RenderCache, long: &RenderCache) -> (BatchLease, Cursor) {
     let mut batch = BatchLease::new(rig.renderer);
     assert_eq!(batch.add(whole, Cursor::START), Ok(None));
     let rest = batch
@@ -2205,7 +2205,7 @@ fn half(rig: &Rig, whole: &RenderCache, long: &RenderCache) -> (BatchLease, Curs
 
 /// A batch of `view` from `from` to its end.
 #[cfg(windows)]
-fn rest(rig: &Rig, view: &RenderCache, from: Cursor) -> BatchLease {
+pub(super) fn rest(rig: &Rig, view: &RenderCache, from: Cursor) -> BatchLease {
     let mut batch = BatchLease::new(rig.renderer);
     assert_eq!(batch.add(view, from), Ok(None));
     batch

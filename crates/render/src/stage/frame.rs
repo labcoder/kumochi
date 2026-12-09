@@ -104,10 +104,13 @@ impl LineBuf {
         }
     }
 
-    /// Takes `line`, or no line for one past a round line's caps; whether that changed it.
+    /// Takes `line`, or no line for one past a round line's caps or with a point not finite;
+    /// whether that changed it.
     pub(crate) fn set(&mut self, line: Option<Line<'_>>) -> bool {
         let line = line.filter(|line| {
-            line.points.len() <= ROUND_POINTS && (0.0..=ROUND_WIDTH).contains(&line.width)
+            line.points.len() <= ROUND_POINTS
+                && (0.0..=ROUND_WIDTH).contains(&line.width)
+                && line.points.iter().flatten().all(|at| at.is_finite())
         });
         if self.get() == line.map(|line| (line.points, line.width)) {
             return false;

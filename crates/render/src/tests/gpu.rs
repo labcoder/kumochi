@@ -1031,11 +1031,11 @@ fn a_target_charges_both_its_textures_to_the_byte_and_nothing_when_refused() {
     assert_eq!(
         Gpu::software(OPEN_BYTES - 1).err(),
         Some(GpuFailure::Budget),
-        "the record buffer comes first"
+        "the record buffer and the line's slot come first"
     );
-    let records_only = software(OPEN_BYTES);
-    assert_eq!(records_only.charged(), OPEN_BYTES, "and fits to the byte");
-    drop(records_only);
+    let at_open = software(OPEN_BYTES);
+    assert_eq!(at_open.charged(), OPEN_BYTES, "and fit to the byte");
+    drop(at_open);
     let mut short = software(exact - 1);
     assert_eq!(short.target(8, 8).err(), Some(GpuFailure::Budget));
     assert_eq!(short.charged(), OPEN_BYTES);

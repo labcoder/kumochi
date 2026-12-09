@@ -88,6 +88,13 @@ fn a_line_past_the_round_caps_is_no_line_and_one_at_them_is_carried_whole() {
         };
         assert!(!line.set(Some(refused)), "a width off the caps is no line");
     }
+    for at in [f32::NAN, f32::INFINITY] {
+        let refused = Line {
+            points: &[[1.0, 2.0], [at, 3.0]],
+            width: 4.0,
+        };
+        assert!(!line.set(Some(refused)), "a point not finite is no line");
+    }
     assert_eq!(buf.reserved(), FrameBuf::BYTES, "nothing grew");
 }
 
@@ -107,7 +114,11 @@ fn no_debug_output_carries_the_line_s_points() {
     }));
     let mut buf = FrameBuf::new();
     buf.set_line(&line);
-    let printed = format!("{painter:?} {painter:#?} {buf:?} {buf:#?} {line:?}");
+    let public = Line {
+        points: &marked,
+        width: 4.0,
+    };
+    let printed = format!("{painter:?} {painter:#?} {buf:?} {buf:#?} {line:?} {public:?}");
     let lists = [31_337.5_f32, 4_242.5].map(|marker| format!("{:?}", marker.to_le_bytes()));
     for marker in ["31337", "4242"]
         .into_iter()
@@ -127,13 +138,14 @@ mod device {
     };
 
     use crate::{
-        BatchLease, BuildInput, Drawn, Gpu, GpuFailure, Mesh, RenderCache, RequestId, View,
+        BatchLease, BuildInput, Drawn, Gpu, GpuFailure, Line, Mesh, Outcome, RenderCache,
+        RequestId, View,
         limits::{PICTURES, ROUND_POINTS, ROUND_WIDTH},
         stage::{Control, FrameBuf, LineBuf, Step},
         tests::{
             build, cache, filler, filler_for,
             gpu::shared,
-            turn::{Rig, opened, shape, trace, traced},
+            turn::{Rig, answers, earned, half, long, opened, rest, shape, trace, traced},
         },
     };
 
@@ -251,19 +263,22 @@ mod device {
         );
     }
 
-    /// Queues a frame for `host` listing `view` whole and carrying `line`, with `input`.
+    /// Queues a frame for `host` listing each of `views` whole as scenes 1 on and carrying
+    /// `line`, with `input`.
     fn send(
         rig: &Rig,
         host: crate::HostId,
-        view: &RenderCache,
+        views: &[&RenderCache],
         line: &LineBuf,
         input: Option<BatchLease>,
     ) {
         let mut buf = rig.lease();
-        let listed = buf.picture(SceneId(1), view.id(), None, |list| {
-            list.push(filler_for(view, 0))
-        });
-        assert_eq!(listed, Ok(true));
+        for (scene, view) in (1..).zip(views) {
+            let listed = buf.picture(SceneId(scene), view.id(), None, |list| {
+                list.push(filler_for(view, 0))
+            });
+            assert_eq!(listed, Ok(true));
+        }
         buf.set_line(line);
         rig.queue(host, buf, input);
     }
@@ -283,7 +298,7 @@ mod device {
         let mut frames = Vec::new();
         for frame in 0..3 {
             let input = (frame == 0).then(|| rig.batch(&[&one]));
-            send(&rig, host, &one, &line, input);
+            send(&rig, host, &[&one], &line, input);
             rig.turn();
             let presents = rig.presents();
             let charged = rig.stage.direct().0.charged();
@@ -314,7 +329,7 @@ mod device {
         let one = shape(1);
         let mut line = LineBuf::with_capacity(ROUND_POINTS);
         line.set(Some(super::line()));
-        send(&rig, host, &one, &line, Some(rig.batch(&[&one])));
+        send(&rig, host, &[&one], &line, Some(rig.batch(&[&one])));
         rig.turn();
         let (drawn, presents) = (slot(&mut rig), rig.presents());
         let mut keep = [None; PICTURES];
@@ -327,11 +342,11 @@ mod device {
         rig.turn();
         let through = (slot(&mut rig), rig.presents());
         line.set(None);
-        send(&rig, host, &one, &line, None);
+        send(&rig, host, &[&one], &line, None);
         rig.turn();
         let cleared = slot(&mut rig);
         line.set(Some(super::line()));
-        send(&rig, host, &one, &line, None);
+        send(&rig, host, &[&one], &line, None);
         rig.turn();
         let again = slot(&mut rig);
         rig.send(Control::Retire {
@@ -353,5 +368,53 @@ mod device {
             "none clears it, and it comes back"
         );
         assert_eq!(retired, Some(0), "the host's retire clears the slot");
+    }
+
+    #[test]
+    fn a_changed_line_waits_for_an_unfinished_geometry_and_lands_with_its_last_batch() {
+        let (mut rig, host, _) = opened();
+        let (one, tall) = (shape(1), long(2));
+        let mut line = LineBuf::with_capacity(ROUND_POINTS);
+        line.set(Some(super::line()));
+        send(&rig, host, &[&one], &line, Some(rig.batch(&[&one])));
+        rig.turn();
+        let first = slot(&mut rig);
+        line.set(Some(Line {
+            points: &super::POINTS[..2],
+            width: 4.0,
+        }));
+        trace();
+        let (batch, from) = half(&rig, &one, &tall);
+        send(&rig, host, &[&one, &tall], &line, Some(batch));
+        rig.turn();
+        let waiting = (slot(&mut rig), traced());
+        trace();
+        let batch = rest(&rig, &tall, from);
+        send(&rig, host, &[&one, &tall], &line, Some(batch));
+        rig.turn();
+        let landed = (slot(&mut rig), traced());
+        let reports = rig.reports();
+        let built = |steps: &[Step]| steps.iter().filter(|step| **step == Step::Line).count();
+        assert!(first > 0, "the first line is built");
+        assert_eq!(
+            (waiting.0, built(&waiting.1)),
+            (first, 0),
+            "the old line stays while the mesh holds the unfinished geometry"
+        );
+        assert_eq!(
+            built(&landed.1),
+            1,
+            "the frame that finishes it builds the new revision"
+        );
+        assert!(
+            landed.0 > 0 && landed.0 != first,
+            "and the slot holds the new line: {first} then {}",
+            landed.0
+        );
+        assert_eq!(
+            answers(&reports).last(),
+            Some(&(earned(&[Outcome::Presented, Outcome::Presented]), Some(1))),
+            "both scenes present: {reports:?}"
+        );
     }
 }

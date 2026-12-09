@@ -328,10 +328,6 @@ impl Gpu {
     /// reach the GPU with the device's next submission. A reservation short of bytes a release
     /// still holds submits once and polls without waiting, so it can answer `Budget` and a
     /// later one succeed.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one charge, one error scope and one answer, which split only by passing them on"
-    )]
     pub fn upload(&mut self, mesh: &Mesh, labels: Option<Page<'_>>) -> Result<Built, GpuFailure> {
         self.usable()?;
         let geometry = mesh.geometry().ok_or(GpuFailure::Unfinished)?;
@@ -378,35 +374,14 @@ impl Gpu {
             ];
             let [vertices, indices, pieces] = &made;
             let bind = draw::bind(&self.device, &self.layout, &self.records, pieces);
-            let staged = stage::<VERTEX_WORDS>(
-                &self.queue,
-                vertices,
-                mesh.vertices().len(),
-                mesh.vertices().iter().flat_map(vertex_words),
-            )
-            .and_then(|()| {
-                queued = true;
-                stage::<1>(
-                    &self.queue,
-                    indices,
-                    mesh.indices().len(),
-                    mesh.indices().iter().copied(),
-                )
-            })
-            .and_then(|()| {
-                stage::<PIECE_WORDS>(
-                    &self.queue,
-                    pieces,
-                    mesh.pieces().len(),
-                    mesh.pieces().iter().flat_map(piece_words),
-                )
-            })
-            .and_then(|()| match labels {
-                Some(page) => {
-                    label::upload(&self.device, &self.queue, &self.labels, page).map(Some)
-                }
-                None => Some(None),
-            });
+            let buffers = [vertices, indices, pieces];
+            let staged =
+                stage_mesh(&self.queue, buffers, mesh, &mut queued).and_then(|()| match labels {
+                    Some(page) => {
+                        label::upload(&self.device, &self.queue, &self.labels, page).map(Some)
+                    }
+                    None => Some(None),
+                });
             (made, bind, staged)
         });
         let failure = match made {
@@ -456,34 +431,28 @@ impl Gpu {
     pub(crate) fn write_line(&mut self, mesh: &Mesh) -> Result<(), GpuFailure> {
         self.line.len = 0;
         self.usable()?;
-        let (vertices, indices, pieces) = (mesh.vertices(), mesh.indices(), mesh.pieces());
-        if vertices.len() > LINE_VERTICES
-            || indices.len() > LINE_INDICES
-            || pieces.len() > LINE_PIECES
+        if mesh.vertices().len() > LINE_VERTICES
+            || mesh.indices().len() > LINE_INDICES
+            || mesh.pieces().len() > LINE_PIECES
         {
             return Err(GpuFailure::Budget);
         }
-        let len = u32::try_from(indices.len()).map_err(|_| GpuFailure::Budget)?;
-        let line = &self.line;
+        let len = u32::try_from(mesh.indices().len()).map_err(|_| GpuFailure::Budget)?;
+        let buffers = [&self.line.vertices, &self.line.indices, &self.line.pieces];
         let staged = scoped(&self.device, || {
-            let words = vertices.iter().flat_map(vertex_words);
-            stage::<VERTEX_WORDS>(&self.queue, &line.vertices, vertices.len(), words)?;
-            stage::<1>(
-                &self.queue,
-                &line.indices,
-                indices.len(),
-                indices.iter().copied(),
-            )?;
-            let words = pieces.iter().flat_map(piece_words);
-            stage::<PIECE_WORDS>(&self.queue, &line.pieces, pieces.len(), words)
+            stage_mesh(&self.queue, buffers, mesh, &mut false)
         });
+        self.staged(staged)?;
+        self.line.len = len;
+        Ok(())
+    }
+
+    /// What a write staged under [`scoped`] came to. One refused with both scopes clean is a
+    /// loss: wgpu drops a lost device's errors, so nothing else explains it.
+    fn staged(&self, staged: Result<Option<()>, GpuFailure>) -> Result<(), GpuFailure> {
         match staged {
-            Ok(Some(())) => {
-                self.line.len = len;
-                Ok(())
-            }
+            Ok(Some(())) => Ok(()),
             Ok(None) => {
-                // As in an upload: a write refused with both scopes clean is a loss.
                 self.lost.store(true, Ordering::Release);
                 Err(GpuFailure::Lost)
             }
@@ -1007,6 +976,23 @@ fn stage<const N: usize>(
         .write_iter(words.map(u32::to_le_bytes));
     rest.fill(0);
     Some(())
+}
+
+/// Stages `mesh`'s vertices, indices and pieces for the starts of `buffers`, setting `queued`
+/// once the first write is queued.
+fn stage_mesh(
+    queue: &wgpu::Queue,
+    [vertices, indices, pieces]: [&wgpu::Buffer; 3],
+    mesh: &Mesh,
+    queued: &mut bool,
+) -> Option<()> {
+    let words = mesh.vertices().iter().flat_map(vertex_words);
+    stage::<VERTEX_WORDS>(queue, vertices, mesh.vertices().len(), words)?;
+    *queued = true;
+    let words = mesh.indices().iter().copied();
+    stage::<1>(queue, indices, mesh.indices().len(), words)?;
+    let words = mesh.pieces().iter().flat_map(piece_words);
+    stage::<PIECE_WORDS>(queue, pieces, mesh.pieces().len(), words)
 }
 
 /// The instance and adapter a device opens on, and whether its devices are independent of every
