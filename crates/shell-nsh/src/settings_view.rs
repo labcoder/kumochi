@@ -15,9 +15,8 @@ use nsh_core::element::{
 };
 use nsh_core::geometry::Axis;
 
-use super::erase::{self, Screen, row};
+use super::erase::Screen;
 use super::shell::connections::{Input, Projection};
-use crate::ui::button::{Kind, action};
 use crate::ui::dropdown::dropdown;
 use crate::ui::radio::card;
 use crate::ui::setting::{self, title};
@@ -31,6 +30,8 @@ mod connections_view;
 mod general;
 #[path = "settings_view/preview.rs"]
 mod preview;
+#[path = "settings_view/privacy.rs"]
+mod privacy;
 #[path = "settings_view/voice.rs"]
 mod voice;
 
@@ -38,6 +39,9 @@ use connections_view::Mode;
 #[cfg(test)]
 pub(crate) use general::NameDisplay;
 pub(crate) use general::{GeneralDisplay, GeneralPress, NameInput};
+pub(crate) use privacy::{PrivacyDisplay, PrivacyPress};
+#[cfg(test)]
+pub(crate) use voice::Preference;
 pub(crate) use voice::{VoiceDisplay, VoicePress};
 
 #[derive(Clone)]
@@ -45,6 +49,7 @@ pub(super) enum PreferencePress {
     Appearance(AppearanceChange),
     Voice(VoicePress),
     General(GeneralPress),
+    Privacy(PrivacyPress),
 }
 
 #[derive(Clone, Copy)]
@@ -184,7 +189,20 @@ pub(super) fn content(
                             .section(settings, active, connect.clone(), Mode::Settings)
                             .into_element(),
                         Section::Shortcut => when(visible, shortcut).into_element(),
-                        Section::Privacy => privacy(screen, delete).into_element(),
+                        Section::Privacy => {
+                            let generation = displayed_generation.get();
+                            let preference = preference.clone();
+                            privacy::content(
+                                screen,
+                                move |press| {
+                                    if let Some(generation) = generation {
+                                        preference(generation, PreferencePress::Privacy(press));
+                                    }
+                                },
+                                delete,
+                            )
+                            .into_element()
+                        }
                     }
                 }))),
         )
@@ -412,63 +430,5 @@ fn appearance_choices<T: Copy + Eq + 'static, const N: usize>(
                         move || save(value),
                     )
                 })),
-        )
-}
-
-fn privacy(screen: Signal<Screen>, open: impl Fn() + 'static) -> impl IntoElement {
-    let strings = Strings::english();
-    let (status, link, assistant) =
-        screen.with(|screen| (screen.status, screen.link, screen.assistant.clone()));
-    let row_state = row(status, link);
-    let gap = || px(length(Size::GapGroupHeader, 8.0));
-    let under = row_state.status.map_or_else(
-        || muted(strings.get(Text::EraseRowHelp)).into_element(),
-        |status| erase::status_line(erase::Line::Status(status)),
-    );
-    let erase_row = view()
-        .gap(gap)
-        .child(erase::erase_row(
-            under,
-            row_state
-                .open
-                .map(|enabled| erase::delete_button(move || !enabled, open)),
-        ))
-        .child(
-            view()
-                .accessibility_live_region(|| LiveRegion::Polite)
-                .gap(gap)
-                .children(
-                    row_state
-                        .lines
-                        .into_iter()
-                        .map(|line| body(strings.with_app(line))),
-                ),
-        );
-    view()
-        .gap(|| px(length(Size::GapGroup, 20.0)))
-        .child(title(strings.get(Text::Privacy)))
-        .child(
-            view()
-                .gap(|| px(length(Size::GapCard, 6.0)))
-                .child(muted(strings.get(Text::EraseGroup)))
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(12.0))
-                        .child(
-                            view()
-                                .flex_1()
-                                .child(body(strings.with_names(Text::ClearChatTitle, &assistant))),
-                        )
-                        // shortcut: Clear's flow isn't built here, so its row is placed inert.
-                        .child(action(
-                            strings.get(Text::ClearChatOpen),
-                            Kind::Secondary,
-                            || true,
-                            || {},
-                        )),
-                )
-                .child(erase_row),
         )
 }

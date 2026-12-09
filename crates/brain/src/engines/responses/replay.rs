@@ -20,7 +20,7 @@ use crate::coordinator::SendKey;
 use crate::engines::{Engine, EngineFailure, Finish, Round, RunRequest, SendGate, TurnEvent};
 use crate::platform::qpc_now;
 
-pub(crate) const MODEL: &str = "draw-replay";
+pub(crate) const MODEL: &str = kumochi_protocol::constants::DRAW_REPLAY_MODEL;
 const RECORDED: &str = include_str!("../../../fixtures/responses/draw_y_squared_1.json");
 const STAGED: [&str; 3] = [
     r#"{"step":{"id":"timing-first","say":"one two three four","put":[{"shape":{"id":"timing-a-now","kind":"rect","box":[92,380,14,35],"enter":"none"}},{"shape":{"id":"timing-a","kind":"rect","box":[120,380,35,35],"enter":"none","delay":150}}]}}"#,

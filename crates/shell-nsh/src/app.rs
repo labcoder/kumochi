@@ -190,8 +190,28 @@ static OPEN_TYPING: OnceLock<Duration> = OnceLock::new();
 /// The Kumo a Gate build's launch asked the peek to show.
 static KUMO: OnceLock<Preset> = OnceLock::new();
 
-/// Set when a Gate launch asked to time a drawing ([`Launch::draw_timing`]).
+/// Set when an admitted launch asked to time a drawing ([`Launch::draw_timing`]).
 static DRAW_TIMING: OnceLock<()> = OnceLock::new();
+
+/// What the shell's drawing admission admits this launch to: on the Mac, `Draw` only for one given
+/// `--draw-timing`, so first light without it draws nothing.
+pub(crate) fn start_mode() -> constants::StartMode {
+    mode_for(DRAW_TIMING.get(), crate::launch::draw_admission)
+}
+
+/// What `admit` admits a launch to, `flag` set when it took `--draw-timing`. A refusal can't come
+/// back: the flag is taken only where the admission answers `Draw`.
+fn mode_for(
+    flag: Option<&()>,
+    admit: impl FnOnce(constants::StartMode) -> Result<constants::StartMode, constants::DrawRefusal>,
+) -> constants::StartMode {
+    let asked = if flag.is_some() {
+        constants::StartMode::Draw
+    } else {
+        constants::StartMode::Normal
+    };
+    admit(asked).unwrap_or(constants::StartMode::Normal)
+}
 
 /// What a draw-timing launch asks; the brain's offline replay answers with its recorded drawing.
 const DRAW_FIXTURE: &str = "Draw the timing fixture.";
@@ -225,16 +245,20 @@ impl Component for EmptyApp {
         let root = Owner::current();
         let (natives, heard) = async_channel::unbounded();
         let system_dark = Os::system_dark;
-        let started = Drawings::started(Os::REPORT, system_dark, &natives).and_then(|started| {
-            // The engine thread writes no log; a refused thread is noted from the blocking pool.
-            started
-                .inspect_err(|_| {
-                    drop(blocking(|| {
-                        tracing::warn!("a preparation thread didn't start; drawings are refused");
-                    }));
-                })
-                .ok()
-        });
+        let started = Drawings::started(start_mode(), Os::REPORT, system_dark, &natives).and_then(
+            |started| {
+                // The engine thread writes no log; a refused thread is noted from the blocking pool.
+                started
+                    .inspect_err(|_| {
+                        drop(blocking(|| {
+                            tracing::warn!(
+                                "a preparation thread didn't start; drawings are refused"
+                            );
+                        }));
+                    })
+                    .ok()
+            },
+        );
         let drawing = started.map(|(mut drawings, events)| {
             if KUMO.get().is_some_and(|preset| preset.look.is_some()) {
                 drawings.hold_shown_look();

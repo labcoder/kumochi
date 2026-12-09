@@ -80,7 +80,8 @@ in a debug Dev build with this crate's `first-light` feature, which turns on she
 other build exits 69. With no log yet, a bad flag exits 1 unlogged. The backstop arms right after,
 at process start, since there's no lock to arm behind.
 
-`Mac::link` is shell-core's `prepare_first_light` with the ordinary queued speaker. Its first
+`Mac::link` is shell-core's `prepare_first_light` with the ordinary queued speaker, on the
+drawing replay when `--draw-timing` was given ([the flag](#the-draw-timing-flag)). Its first
 touch runs on the link's worker at the brain's READY: it takes the lock in the product folder the
 brain made (`InstanceLock::try_acquire_existing`, which never creates it), starts the shell's log
 in the lock's storage, keeps both (`Admitted`) in the backend's slot and logs `shell started`
@@ -241,7 +242,31 @@ feature) also takes `--open-typing-after-ms=<n>`, the same range, at most once: 
 root mounts, it sends the pump the one explicit request to type, the one a later shortcut will
 send. Any other build refuses it as an unknown flag.
 
+### The draw-timing flag
+
+`--draw-timing`, at most once, asks the brain's offline drawing replay once the pair admits turns.
+Protocol's `draw_admission` decides who takes it: one plain function of the side, the system,
+the identity and the build's switches, whose table states the brain's rows and the shell's
+(`launch::draw_admission` passes the shell's). On Windows the shell's answer is the Gate identity
+alone, in every profile, so a release Gate shell (`xtask gate draw-timing --nsh --prebuilt`) takes
+the flag and draws, with or without it. On the Mac only a `first-light` Dev debug build takes it,
+and `Mac::link` then starts its brain with `--parent-bound --draw-replay`. First light keeps no
+settings file and its catalog is empty while signed out, so that shell also sends
+`SetDefaultModel` for `draw-replay` at low effort on ChatGPT on each open connection
+(`Host::replay_model`). It asks its question only once the brain has answered that op, since a
+turn doesn't wait for a model change still in flight. Windows' gate writes the same choice into
+its settings file instead. Any other build refuses it as an unknown flag. A build draws only when
+the admission answers yes and its platform reports the Drawing role available (`drawing::draws`).
+The Mac reports only Surfaces, so it still draws nothing, flag or not, until the Mac's Drawing
+role is wired.
+
 ## The app
+
+**Icons.** `build.rs` packs `assets/icon`'s PNGs into the Windows executable's icon resources,
+with nothing but the standard library: resource 1 is the app icon (16 to 256 px), which
+NativeShell's window class loads, so every window, the taskbar and Alt+Tab show it; 2 and 3 are
+the tray's white and dark outlines (16 to 32 px, see [the tray](#the-tray)). New art is new PNGs
+under the same names. The Mac's app icon and menu bar image aren't wired yet.
 
 The Rust app root owns the link and quit tasks. NativeShell's host stays hidden; the root declares
 a separate `window()` with id `main` for the dock's invisible marker and line (both below).
@@ -1060,7 +1085,11 @@ at medium priority.
 
 ### The tray
 
-The dock's first placement adds the core's tray icon to its proxy (`IDI_APPLICATION`). Primary
+The dock's first placement adds the core's tray icon to its proxy: Kumo's outline in white on a
+dark taskbar and in dark on a light one, as `SystemUsesLightTheme` sets it, at the system's
+small-icon size. Each `WM_SETTINGCHANGE` re-reads that setting and swaps the icon, through
+`TrayIcon::set_icon`, only when the taskbar needs the other one; Explorer's re-add shows the
+current icon. If the executable lacks its icons the tray falls back to `IDI_APPLICATION`. Primary
 activation toggles the panel. The surface reducer joins a tray click and the panel's departure
 within 250 ms in either order so one click cannot close and reopen the panel. Secondary activation
 opens the system menu. **Open Kumochi** opens Chat on the dock or returns to the existing pop-out;
@@ -2016,8 +2045,15 @@ stateDiagram-v2
 - What each page says is a plain projection, `row` and `maintenance`, tested without NativeShell. The views only lay it out.
 - The dialog's checkbox and open state live in the view. The checkbox is unchecked at every opening.
 
-**Settings → Privacy.** "Your data" holds Clear's row, placed with an inert **Clear…** (its flow
-isn't built here), and the Delete everything row.
+**Settings → Privacy.** `settings_view::privacy` draws Paper's rows: the screen switch, then It
+all stays here, What leaves and No tracking, then "Your data". The switch reads a `PrivacyDisplay`
+built from the shared settings and saves `Save::ShowScreen` through `Shell::privacy_pressed`, one
+save at a time, under the settings view it was pressed on; a refusal returns it to the saved
+choice with the reason. NativeShell admits no screen hold yet (OSC-953), so the save's revoke and
+refresh steps have no offer to act on, and the help is the general one, never Claude Code's.
+Paper's Your files row with Open folder isn't drawn: no shell has a way to open the profile's
+folder yet. "Your data" holds Clear's row, placed with an inert **Clear…** (its flow isn't built
+here), and the Delete everything row.
 
 - **Delete…** opens a solid alert dialog with the approved consent in the Settings host where it was pressed, the panel or the pop-out (`erase::consent`, mounted by `settings_view::content`). No other window opens for it. A host that leaves Settings, a panel that closes on a departure, fullscreen, Escape or the tray, cancels it, and the next visit starts fresh. Cancel takes the focus as it opens. The dialog is never taller than the window: its body scrolls and its buttons stay in reach.
 - Escape closes the dialog. A press on its backdrop does nothing, and nothing clicks through.

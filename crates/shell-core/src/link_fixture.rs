@@ -182,6 +182,7 @@ fn authenticated_with_output(
         shared: Arc::new(shared),
         relaunch: super::Relaunch::Ordinary,
         at_ready: None,
+        mode: kumochi_protocol::constants::StartMode::Normal,
     };
     let (handle, start) = start(link, sender);
     let link = thread::spawn(move || {
@@ -328,6 +329,7 @@ pub(super) fn attended_with(
         shared,
         relaunch: super::Relaunch::Ordinary,
         at_ready: None,
+        mode: kumochi_protocol::constants::StartMode::Normal,
     };
     attended_prepared(label, start(link, sender), events, incarnation)
 }
