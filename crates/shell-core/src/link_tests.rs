@@ -962,6 +962,10 @@ fn bare_link() -> Link {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one handshake per audio mode, each with its scripted brain"
+)]
 fn real_handshake_writer_preserves_hellos_and_sends_one_text_profile() {
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -1008,6 +1012,7 @@ fn real_handshake_writer_preserves_hellos_and_sends_one_text_profile() {
                     super::DrawingText {
                         profile,
                         font_family: Some(family),
+                        probing: false,
                     },
                     || {
                         assert!(allowed.load(Ordering::Acquire), "data opens after Welcome");

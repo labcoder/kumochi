@@ -47,6 +47,9 @@ texts! {
     CredentialStoreWindows => "credential-store-windows",
     CredentialStoreMacos => "credential-store-macos",
     CredentialStoreOther => "credential-store-other",
+    TrayMenuWindows => "tray-menu-windows",
+    TrayMenuMacos => "tray-menu-macos",
+    TrayMenuOther => "tray-menu-other",
     Retry => "action-retry",
     Stop => "action-stop",
     Clear => "action-clear",
@@ -830,6 +833,8 @@ pub struct Strings {
     bundle: FluentBundle<FluentResource>,
     /// The platform's name for its credential store, every message's `$store`.
     store: String,
+    /// The platform's name for the app's tray menu, every message's `$tray`.
+    tray: String,
 }
 
 impl std::fmt::Debug for Strings {
@@ -952,8 +957,10 @@ impl Strings {
         let mut strings = Self {
             bundle,
             store: String::new(),
+            tray: String::new(),
         };
         strings.store = strings.get(crate::platform::credential::STORE_NAME);
+        strings.tray = strings.with_app(crate::platform::TRAY_MENU);
         strings
     }
 
@@ -1183,6 +1190,7 @@ impl Strings {
         };
         let mut all = FluentArgs::new();
         all.set("store", self.store.as_str());
+        all.set("tray", self.tray.as_str());
         for (name, value) in args.into_iter().flat_map(FluentArgs::iter) {
             all.set(name, value.clone());
         }
@@ -1472,6 +1480,31 @@ mod tests {
     }
 
     #[test]
+    fn the_peek_s_keyboard_hints_name_the_platform_s_tray_menu() {
+        let app = kumochi_protocol::constants::DISPLAY_NAME;
+        let tray = if cfg!(windows) {
+            "the notification area menu".to_owned()
+        } else if cfg!(target_os = "macos") {
+            format!("the {app} menu in the menu bar")
+        } else {
+            format!("the {app} tray menu")
+        };
+        let strings = Strings::english();
+        assert_eq!(
+            strings.with_app(Text::PeekKeyboardOpen),
+            format!("Double-tap the shortcut, or choose Open {app} in {tray}.")
+        );
+        assert_eq!(
+            strings.get(Text::PeekKeyboardRetry),
+            format!("Choose Retry in {tray}.")
+        );
+        assert_eq!(
+            strings.get(Text::PeekKeyboardEscape),
+            format!("Choose Stop or Clear in {tray}.")
+        );
+    }
+
+    #[test]
     fn a_full_store_says_where_to_make_room_and_to_choose_retry() {
         let strings = Strings::english();
         let store = strings.get(crate::platform::credential::STORE_NAME);
@@ -1556,6 +1589,7 @@ mod tests {
         let strings = Strings {
             bundle,
             store: String::new(),
+            tray: String::new(),
         };
         let error = UserError::new(
             ErrorKey::SettingsRefused,
