@@ -99,7 +99,7 @@ pub(super) async fn read_control<const WATCH_FATAL: bool>(
                 return Ended::Quit { deadline };
             }
             Ok(Some(sized)) => {
-                #[cfg(all(windows, any(debug_assertions, feature = "gate-draw-replay")))]
+                #[cfg(draw_replay)]
                 mark_shown(&sized.0);
                 if WATCH_FATAL {
                     let permit = frames.reserve().await;
@@ -129,7 +129,7 @@ pub(super) async fn read_control<const WATCH_FATAL: bool>(
 
 /// Stamps a `StepShown` for the Gate drawing replay's receipt as the control pipe delivers it,
 /// which is first ink's endpoint for every shell.
-#[cfg(all(windows, any(debug_assertions, feature = "gate-draw-replay")))]
+#[cfg(draw_replay)]
 fn mark_shown(message: &ControlToBrain) {
     use crate::connections::model::text_observation::{DrawStage, Observation};
 

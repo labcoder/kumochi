@@ -232,7 +232,7 @@ struct Out<'a, const REPLAY: bool> {
     stamp: Option<Stamp>,
 }
 
-#[cfg(all(windows, any(debug_assertions, feature = "gate-draw-replay")))]
+#[cfg(draw_replay)]
 pub(super) async fn replay_round(
     connect: impl Connect,
     request: &RunRequest,
@@ -294,7 +294,7 @@ impl<const REPLAY: bool> Events for Out<'_, REPLAY> {
 
     async fn taken(&mut self) -> ControlFlow<()> {
         for event in self.round.take() {
-            #[cfg(all(windows, any(debug_assertions, feature = "gate-draw-replay")))]
+            #[cfg(draw_replay)]
             let event = if REPLAY {
                 match event {
                     TurnEvent::ToolArgsDelta { call, delta } => {

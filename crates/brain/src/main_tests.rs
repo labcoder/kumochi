@@ -3,7 +3,7 @@ use std::{fs, io};
 use kumochi_brain::ipc::IpcError;
 
 use super::{
-    BrainError, DevCheck, Route, constants, detached_exit, log_brain_stopped,
+    BrainError, DevCheck, Route, StartMode, constants, detached_exit, log_brain_stopped,
     log_scene_start_failed, logging, route,
 };
 
@@ -41,7 +41,7 @@ fn only_the_first_flag_selects_a_route() {
             &["--mcp-bridge", LAUNCH, "--parent-bound"],
             Route::Bridge(LAUNCH.to_owned()),
         ),
-        (&["--parent-bound"], Route::ParentBound),
+        (&["--parent-bound"], Route::ParentBound(StartMode::Normal)),
         (&["--parent-bound", ""], Route::BadArguments),
         (&["--parent-bound", "--screen"], Route::BadArguments),
     ] {
@@ -60,6 +60,36 @@ fn only_the_first_flag_selects_a_route() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn only_a_mac_first_light_debug_brain_takes_the_draw_replay_argument() {
+    let draw = if cfg!(all(
+        target_os = "macos",
+        feature = "first-light",
+        debug_assertions
+    )) {
+        Route::ParentBound(StartMode::Draw)
+    } else {
+        Route::BadArguments
+    };
+    for (args, expected) in [
+        (&["--parent-bound", "--draw-replay"][..], draw),
+        (
+            &["--parent-bound", "--draw-replay", ""],
+            Route::BadArguments,
+        ),
+        (
+            &["--parent-bound", "--draw-replay", "--draw-replay"],
+            Route::BadArguments,
+        ),
+        (&["--parent-bound", "--draw-replay "], Route::BadArguments),
+        (&["--parent-bound", "draw"], Route::BadArguments),
+        (&["--draw-replay", "--parent-bound"], Route::Detached),
+        (&["--draw-replay"], Route::Detached),
+    ] {
+        assert!(route(args.iter().map(Into::into)) == expected, "{args:?}");
     }
 }
 

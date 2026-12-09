@@ -60,7 +60,7 @@ use tokio::task::JoinSet;
 
 use crate::connections::model::budget::Budget;
 use crate::connections::model::conn::{ModelClient, Tls};
-#[cfg(all(windows, any(debug_assertions, feature = "gate-draw-replay")))]
+#[cfg(draw_replay)]
 use crate::connections::model::text_observation::Observation;
 #[cfg(debug_assertions)]
 use crate::engines::fixture::Fixture;
@@ -69,6 +69,20 @@ use crate::ipc::{Identity, Pipes, Session};
 use crate::platform::Job;
 use crate::runtime::{Brain, Selected};
 use crate::startup::run_admitted;
+
+// Pins build.rs's alias to its rule, so a wrong alias can't change what Windows compiles.
+const _: () = assert!(
+    cfg!(draw_replay)
+        == cfg!(any(
+            all(windows, any(debug_assertions, feature = "gate-draw-replay")),
+            all(
+                target_os = "macos",
+                feature = "first-light",
+                debug_assertions
+            )
+        )),
+    "build.rs's draw_replay alias disagrees with its rule"
+);
 
 #[cfg(feature = "gate-fixture")]
 const _: () = assert!(
@@ -207,19 +221,17 @@ impl BrainError {
 pub fn shut_down(runtime: tokio::runtime::Runtime) {
     end_runtime(
         runtime,
-        #[cfg(all(windows, any(debug_assertions, feature = "gate-draw-replay")))]
+        #[cfg(draw_replay)]
         Observation::current().map(AsRef::as_ref),
     );
 }
 
 fn end_runtime(
     runtime: tokio::runtime::Runtime,
-    #[cfg(all(windows, any(debug_assertions, feature = "gate-draw-replay")))] observation: Option<
-        &Observation,
-    >,
+    #[cfg(draw_replay)] observation: Option<&Observation>,
 ) {
     runtime.shutdown_timeout(Duration::ZERO);
-    #[cfg(all(windows, any(debug_assertions, feature = "gate-draw-replay")))]
+    #[cfg(draw_replay)]
     if let Some(observation) = observation {
         observation.finish();
     }
@@ -276,7 +288,10 @@ pub enum ParentBoundError {
 /// # Errors
 /// `Unsupported` before it reads `fds` unless this is a supporting build's Dev edition; Gate and
 /// Release names would reach another edition's data.
-pub fn run_parent_bound(fds: platform::InheritedFds) -> Result<(), ParentBoundError> {
+pub fn run_parent_bound(
+    fds: platform::InheritedFds,
+    mode: StartMode,
+) -> Result<(), ParentBoundError> {
     use kumochi_protocol::constants::ProductIdentity;
 
     if !platform::admits_parent_bound(ProductIdentity::ACTIVE) {
@@ -290,15 +305,20 @@ pub fn run_parent_bound(fds: platform::InheritedFds) -> Result<(), ParentBoundEr
         .enable_all()
         .build()
         .map_err(|_| ParentBoundError::Refused)?;
-    let ended = runtime.block_on(startup::parent_bound::run_production(pair, &shell, by));
+    let ended = runtime.block_on(startup::parent_bound::run_production(
+        pair, &shell, by, mode,
+    ));
     drop(runtime);
     drop(shell);
     ended
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum StartMode {
+/// What a brain serves: the configured engines, or the offline drawing replay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartMode {
+    /// The configured engines.
     Normal,
+    /// The offline drawing replay, in a build that compiles it in.
     Draw,
 }
 
@@ -309,11 +329,7 @@ fn draw_admission(
     use kumochi_protocol::constants::ProductIdentity;
 
     let draw = mode == Some("draw");
-    let refusal = if draw
-        && !cfg!(all(
-            windows,
-            any(debug_assertions, feature = "gate-draw-replay")
-        )) {
+    let refusal = if draw && !cfg!(draw_replay) {
         Some("drawing replay is not compiled in")
     } else if (draw
         || cfg!(all(
@@ -487,7 +503,7 @@ fn draw_opt_in_refuses_a_different_model() {
     }
 }
 
-#[cfg(all(windows, any(debug_assertions, feature = "gate-draw-replay")))]
+#[cfg(draw_replay)]
 fn draw_engine() -> Result<Selected, BrainError> {
     let observation = Observation::drawing().ok_or_else(|| {
         BrainError::Fixture(io::Error::other(

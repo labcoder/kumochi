@@ -62,7 +62,7 @@ mod tests {
         let _unowned = control.into_raw_fd();
         drop(data);
         let before = open_descriptors();
-        let code = crate::parent_bound();
+        let code = crate::parent_bound(kumochi_brain::StartMode::Normal);
         assert!(Path::new("/dev/fd/3").exists(), "a refused claim closed 3");
         assert!(!Path::new("/dev/fd/4").exists(), "4 stays closed");
         assert_eq!(

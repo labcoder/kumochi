@@ -10,29 +10,29 @@ use kumochi_protocol::constants::{
     BRAIN_EXE, LIVE_BUDGET_ENV, LIVE_CHATGPT_TEXT_ENV, LIVE_CHATGPT_TEXT_STAMPS_FILE,
     LIVE_RUN_BIN_DIR, LIVE_RUNS_DIR, ProductIdentity,
 };
-#[cfg(debug_assertions)]
+#[cfg(all(windows, debug_assertions))]
 use kumochi_protocol::message::Effort;
 
 mod drawing;
 pub(crate) use drawing::{DrawStage, REPLAY_CALL, REPLAY_STEPS};
 
-#[cfg(debug_assertions)]
+#[cfg(all(windows, debug_assertions))]
 use crate::connections::catalog::DEFAULT_SLUG;
-#[cfg(debug_assertions)]
+#[cfg(all(windows, debug_assertions))]
 use crate::connections::http_client::Endpoint;
-#[cfg(debug_assertions)]
+#[cfg(all(windows, debug_assertions))]
 use crate::coordinator::SendKey;
-#[cfg(debug_assertions)]
+#[cfg(all(windows, debug_assertions))]
 use crate::engines::RunRequest;
 use crate::platform::qpc_now;
 
 static OBSERVATION: OnceLock<Option<Arc<Observation>>> = OnceLock::new();
-#[cfg(debug_assertions)]
+#[cfg(all(windows, debug_assertions))]
 const MAX_AUX: u32 = 64;
 
 pub(crate) struct Observation {
     pid: u32,
-    #[cfg(debug_assertions)]
+    #[cfg(all(windows, debug_assertions))]
     ceiling: u32,
     invalid: AtomicBool,
     counts: Mutex<Counts>,
@@ -45,7 +45,7 @@ struct Counts {
     out: Option<Box<dyn Write + Send>>,
     model: u32,
     aux: u32,
-    #[cfg(debug_assertions)]
+    #[cfg(all(windows, debug_assertions))]
     rows: Vec<Row>,
 }
 
@@ -56,9 +56,9 @@ fn opening(
     exe: &Path,
 ) -> Option<(u32, PathBuf)> {
     let draw = identity == ProductIdentity::GATE && opt_in == "draw";
-    #[cfg(debug_assertions)]
+    #[cfg(all(windows, debug_assertions))]
     let live = identity == ProductIdentity::DEV && opt_in == "1";
-    #[cfg(not(debug_assertions))]
+    #[cfg(not(all(windows, debug_assertions)))]
     let live = false;
     if !draw && !live {
         return None;
@@ -85,7 +85,7 @@ impl Observation {
         OBSERVATION.get_or_init(|| Self::open(exe));
     }
 
-    #[cfg(debug_assertions)]
+    #[cfg(all(windows, debug_assertions))]
     pub(crate) fn active() -> Option<&'static Arc<Self>> {
         Self::current().filter(|record| record.draw.is_none())
     }
@@ -137,14 +137,14 @@ impl Observation {
         writeln!(out, "ready {pid} {ceiling} {}", qpc_now()?).ok()?;
         Some(Arc::new(Self {
             pid,
-            #[cfg(debug_assertions)]
+            #[cfg(all(windows, debug_assertions))]
             ceiling,
             invalid: AtomicBool::new(false),
             counts: Mutex::new(Counts {
                 out: Some(Box::new(out)),
                 model: 0,
                 aux: 0,
-                #[cfg(debug_assertions)]
+                #[cfg(all(windows, debug_assertions))]
                 rows: Vec::with_capacity(usize::try_from(3 * ceiling + MAX_AUX).ok()?),
             }),
             draw: draw.map(Mutex::new),
@@ -152,12 +152,21 @@ impl Observation {
         }))
     }
 
-    #[cfg(all(windows, debug_assertions, feature = "test-support"))]
+    /// The macOS first-light drawing receipt, asked for by the draw mode, not the environment:
+    /// one model request, stamped on the brain's own clock and written nowhere, since nothing
+    /// reads a Mac receipt yet. The draw timing reaches the shell in the existing reports.
+    #[cfg(all(target_os = "macos", feature = "first-light"))]
+    pub(crate) fn prepare_draw() {
+        OBSERVATION
+            .get_or_init(|| Self::start_mode(io::sink(), 1, Some(drawing::DrawReceipt::default())));
+    }
+
+    #[cfg(all(debug_assertions, feature = "test-support"))]
     pub(crate) fn silent_replay() -> Arc<Self> {
         Self::start_mode(std::io::sink(), 1, None).expect("the offline replay has a clock")
     }
 
-    #[cfg(debug_assertions)]
+    #[cfg(all(windows, debug_assertions))]
     fn record(&self, at: Option<u64>, append: impl FnOnce(&mut Counts, u64) -> bool) {
         if self.invalid.load(Ordering::Acquire) {
             return;
@@ -183,12 +192,12 @@ impl Observation {
             return;
         }
         let pid = self.pid;
-        #[cfg(debug_assertions)]
+        #[cfg(all(windows, debug_assertions))]
         let result = counts
             .rows
             .iter()
             .try_for_each(|row| row.write(pid, &mut out));
-        #[cfg(not(debug_assertions))]
+        #[cfg(not(all(windows, debug_assertions)))]
         let result: io::Result<()> = Ok(());
         if result.is_ok()
             && self.draw.as_ref().is_none_or(|draw| {
@@ -208,7 +217,7 @@ impl Observation {
         self.invalid.store(true, Ordering::Release);
     }
 
-    #[cfg(debug_assertions)]
+    #[cfg(all(windows, debug_assertions))]
     pub(crate) fn auxiliary(&self, endpoint: &Endpoint) {
         let at = qpc_now();
         let class = match endpoint {
@@ -230,12 +239,13 @@ impl Observation {
     }
 
     #[cfg(test)]
+    #[cfg(windows)]
     pub(crate) fn buffered_for_tests(&self) -> usize {
         self.counts.lock().unwrap().rows.len()
     }
 }
 
-#[cfg(debug_assertions)]
+#[cfg(all(windows, debug_assertions))]
 impl Counts {
     fn push(&mut self, at: u64, ordinal: u32, event: Event) -> bool {
         if self.rows.len() == self.rows.capacity() {
@@ -246,14 +256,14 @@ impl Counts {
     }
 }
 
-#[cfg(debug_assertions)]
+#[cfg(all(windows, debug_assertions))]
 struct Row {
     at: u64,
     ordinal: u32,
     event: Event,
 }
 
-#[cfg(debug_assertions)]
+#[cfg(all(windows, debug_assertions))]
 enum Event {
     Reserve(Identity),
     Text,
@@ -263,7 +273,7 @@ enum Event {
     Aux(u8),
 }
 
-#[cfg(debug_assertions)]
+#[cfg(all(windows, debug_assertions))]
 impl Row {
     fn write(&self, pid: u32, out: &mut impl Write) -> io::Result<()> {
         let Self { at, ordinal, event } = self;
@@ -289,7 +299,7 @@ impl Row {
 }
 
 /// The ordinal joins the transport and parser records for one actual reservation.
-#[cfg(debug_assertions)]
+#[cfg(all(windows, debug_assertions))]
 #[derive(Clone)]
 pub(crate) struct Stamp {
     observation: Arc<Observation>,
@@ -297,7 +307,7 @@ pub(crate) struct Stamp {
     identity: Identity,
 }
 
-#[cfg(debug_assertions)]
+#[cfg(all(windows, debug_assertions))]
 #[derive(Clone, Copy)]
 struct Identity {
     run: u64,
@@ -308,14 +318,14 @@ struct Identity {
     effort: u8,
 }
 
-#[cfg(debug_assertions)]
+#[cfg(all(windows, debug_assertions))]
 #[derive(Clone, Copy)]
 pub(super) enum End {
     Pooled,
     NoIo,
 }
 
-#[cfg(debug_assertions)]
+#[cfg(all(windows, debug_assertions))]
 impl Stamp {
     pub(crate) fn new(request: &RunRequest, observation: &Arc<Observation>) -> Self {
         let (owner, key, round) = match request.key {
@@ -404,6 +414,7 @@ impl Stamp {
 }
 
 #[cfg(test)]
+#[cfg(windows)]
 pub(crate) fn fixture(
     ceiling: u32,
     receive: impl FnMut(&str) + Send + 'static,
@@ -451,6 +462,7 @@ fn fixture_mode(
 }
 
 #[cfg(test)]
+#[cfg(windows)]
 pub(crate) fn stalled_fixture(
     ceiling: u32,
     mut receive: impl FnMut(&str) + Send + 'static,
@@ -477,7 +489,10 @@ mod tests {
         BRAIN_EXE, LIVE_CHATGPT_TEXT_STAMPS_FILE, LIVE_RUN_BIN_DIR, LIVE_RUNS_DIR, ProductIdentity,
     };
 
-    use super::{Event, Observation, opening};
+    #[cfg(windows)]
+    use super::Event;
+    use super::{Observation, opening};
+    #[cfg(windows)]
     use crate::connections::http_client::Endpoint;
     use crate::test_support::Scratch;
 
@@ -533,6 +548,7 @@ mod tests {
         assert_eq!(opening(ProductIdentity::GATE, "draw", "2", &exe), None);
     }
 
+    #[cfg(windows)]
     #[test]
     fn observation_opening_checks_the_opt_in_budget_and_copy_layout() {
         let live = Path::new("target").join(LIVE_RUNS_DIR);
@@ -609,6 +625,7 @@ mod tests {
         assert_eq!(std::fs::read(path).unwrap(), ready);
     }
 
+    #[cfg(windows)]
     #[test]
     fn observation_finishes_after_a_late_auxiliary_call_invalidates_teardown() {
         use std::future::pending;
@@ -652,6 +669,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     #[test]
     fn observation_invalidates_a_busy_buffer_without_waiting() {
         use std::sync::{Arc, Mutex, mpsc};
@@ -681,6 +699,7 @@ mod tests {
         assert!(seen[0].starts_with("ready "));
     }
 
+    #[cfg(windows)]
     #[test]
     fn observation_does_not_grow_a_full_buffer() {
         use std::sync::{Arc, Mutex};
@@ -698,6 +717,7 @@ mod tests {
         assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
+    #[cfg(windows)]
     #[test]
     fn observation_writes_no_final_if_persistence_fails() {
         use std::io::{self, Write};

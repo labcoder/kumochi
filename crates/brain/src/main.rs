@@ -6,7 +6,7 @@ use std::{ffi::OsString, io, process::ExitCode};
 use kumochi_brain::platform::{Mode, admits_parent_bound, supports};
 use kumochi_brain::{
     BrainError, MCP_BRIDGE, PARENT_BOUND, ParentBoundError, Restart, SCREEN_WORKER, SPEECH_WORKER,
-    VOICE_WORKER, logging,
+    StartMode, VOICE_WORKER, logging,
 };
 use kumochi_protocol::constants::{self, BRAIN_EXIT_BUSY, BRAIN_EXIT_STORE_FULL, ProductIdentity};
 
@@ -24,7 +24,7 @@ const REFUSED: u8 = 76;
 #[derive(PartialEq, Eq)]
 enum Route {
     Detached,
-    ParentBound,
+    ParentBound(StartMode),
     BadArguments,
     Bridge(String),
     Screen,
@@ -46,13 +46,19 @@ enum DevCheck {
 
 fn route(mut args: impl Iterator<Item = OsString>) -> Route {
     match args.next().as_deref() {
-        Some(arg) if arg == PARENT_BOUND => {
-            if args.next().is_none() {
-                Route::ParentBound
-            } else {
-                Route::BadArguments
+        Some(arg) if arg == PARENT_BOUND => match (args.next(), args.next()) {
+            (None, _) => Route::ParentBound(StartMode::Normal),
+            (Some(mode), None)
+                if cfg!(all(
+                    target_os = "macos",
+                    feature = "first-light",
+                    debug_assertions
+                )) && mode == constants::DRAW_REPLAY_ARG =>
+            {
+                Route::ParentBound(StartMode::Draw)
             }
-        }
+            _ => Route::BadArguments,
+        },
         Some(arg) if arg == MCP_BRIDGE => Route::Bridge(
             args.next()
                 .and_then(|arg| arg.into_string().ok())
@@ -91,7 +97,7 @@ fn route(mut args: impl Iterator<Item = OsString>) -> Route {
 
 fn main() -> ExitCode {
     let route = route(std::env::args_os().skip(1));
-    let mode = if route == Route::ParentBound {
+    let mode = if matches!(route, Route::ParentBound(_)) {
         Mode::ParentBound
     } else {
         Mode::Detached
@@ -99,7 +105,7 @@ fn main() -> ExitCode {
     match route {
         Route::BadArguments => ExitCode::from(BAD_ARGUMENTS),
         _ if !supports(mode) => ExitCode::from(UNAVAILABLE),
-        Route::ParentBound => ExitCode::from(parent_bound()),
+        Route::ParentBound(start) => ExitCode::from(parent_bound(start)),
         Route::Detached => run_detached(),
         Route::Bridge(launch) => match kumochi_brain::bridge::serve(&launch) {
             Ok(()) => ExitCode::SUCCESS,
@@ -141,14 +147,14 @@ fn main() -> ExitCode {
 
 /// Takes descriptors 3 and 4 only after the mode and identity checks, and before anything else in
 /// the process can open a descriptor. Only a supporting build's Dev edition gets that far.
-fn parent_bound() -> u8 {
+fn parent_bound(mode: StartMode) -> u8 {
     if !admits_parent_bound(ProductIdentity::ACTIVE) {
         return UNAVAILABLE;
     }
     let Ok(fds) = platform::claim_inherited() else {
         return REFUSED;
     };
-    match kumochi_brain::run_parent_bound(fds) {
+    match kumochi_brain::run_parent_bound(fds, mode) {
         Ok(()) => 0,
         Err(ParentBoundError::Unsupported) => UNAVAILABLE,
         Err(ParentBoundError::Busy) => BRAIN_EXIT_BUSY,

@@ -438,6 +438,8 @@ pub(crate) mod sherpa;
 )]
 pub(crate) mod llama;
 
+#[cfg(all(target_os = "macos", draw_replay))]
+pub(crate) use macos::clock::qpc_now;
 #[cfg(all(windows, debug_assertions))]
 pub(crate) use windows::call_throwing_export;
 #[cfg(all(test, windows))]
@@ -448,7 +450,7 @@ pub(crate) use windows::local_app_data;
 pub(crate) use windows::ocr::open as open_ocr;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub(crate) use windows::own_process_limit;
-#[cfg(all(windows, any(debug_assertions, feature = "gate-draw-replay")))]
+#[cfg(all(windows, draw_replay))]
 pub(crate) use windows::qpc_now;
 #[cfg(all(windows, debug_assertions))]
 pub use windows::raise_access_violation;
