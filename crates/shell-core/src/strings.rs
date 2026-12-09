@@ -158,6 +158,7 @@ texts! {
     ChatIssue => "chat-issue",
     ChatScreen => "chat-screen",
     WorkSteps => "work-steps",
+    WorkStepsUnfinished => "work-steps-unfinished",
     WorkCalls => "work-calls",
     WorkErrors => "work-errors",
     WorkStopped => "work-stopped",
