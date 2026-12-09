@@ -87,8 +87,9 @@ to delete Kumochi's Claude Code folder, Kumochi still tries to finish that clean
 
 ## NativeShell
 
-In NativeShell, Settings' **Connections** section and Welcome's **Connect** step have the same
-controls. **Continue with ChatGPT** signs in with your browser; while it waits, **Cancel** stops it
+In NativeShell, Settings' **Connections** section and Welcome's **Connect** step share the same
+controls, except that Welcome has no **Disconnect**. **Continue with ChatGPT** signs in with your
+browser; while it waits, **Cancel** stops it
 and **Open again** replaces the attempt. **Sign in again** and **Enable** appear when the account
 needs them. For Claude Code, **Connect…** shows the notice below, **Connect Claude Code** opens
 its window, **Cancel** stops a sign-in, and **Look again** retries discovery. Claude Code sign-in

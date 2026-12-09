@@ -1774,7 +1774,8 @@ Both hosts read four rows (ChatGPT plan, Claude plan, Claude API key and GitHub)
 portable `Connections` section. The shell pump supplies ordered account updates and opens a visit
 while a host shows Connections. A saved but unlisted GitHub account gets one repository
 listing request on that visit; loading a different Settings section doesn't list repositories.
-Claude Code's Check is **Look again** (`FindClaudeCode`), offered wherever its owner allows it.
+Claude Code's Check is **Look again** (`FindClaudeCode`), offered wherever its owner allows it
+except on `CleanupPending`, where `FindClaudeCode` belongs to the Disconnect control.
 
 **Sign-in controls.** The ChatGPT row offers **Continue with ChatGPT**, **Cancel** and **Open again**
 while signing in, **Sign in again** and **Enable**; the Claude row offers **Connect…** (the local
