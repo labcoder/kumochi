@@ -382,8 +382,17 @@ Settings is drawn as Paper lays it out, from five more:
   `ui::tab::section_tab` is the section list's row.
 
 The sections are listed in Paper's order: General, Appearance, Connections, Voice, Shortcut,
-Privacy. Kumo's frame rate is a dropdown row under General; it saves with the appearance and
-shows Saving… and a refusal in its notes. A voice model's row is one line, what it does, its
+Privacy. General (`settings_view::general`) draws Paper's rows from a `GeneralDisplay` the shell
+reads from the shared settings: both names as fields, which edit, save and cancel through
+shell-core's `Field` drafts as Welcome's do, with no Esc of their own: while a name is unsaved the
+shell hands Esc's order `Panel::SettingsEdit`, so one Esc cancels the edit and the next follows the
+order (stop, clear, then dismiss); Language, English alone; Bar position, which takes the
+tray's position path and so moves the dock; and Quit, the tray's quit with its working-task
+question. A `GeneralPress` carries a name's text, so Settings presses aren't `Copy`, and its Debug
+prints only lengths. Show in the taskbar and Open when Windows starts aren't drawn: NativeShell has
+no taskbar entry to show, and starting with the system waits on its own work. Kumo's frame rate is
+a dropdown row under General; it saves with the appearance and shows Saving… and a refusal in its
+notes. A voice model's row is one line, what it does, its
 status and its size (`Strings::voice_model_line`, from the catalog's `installed_bytes`); the
 model's name is that line's accessible description and its buttons' hint, so screen readers
 still hear which model a button acts on. A ready model says Installed, and Install and Remove

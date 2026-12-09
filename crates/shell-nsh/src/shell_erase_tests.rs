@@ -32,7 +32,7 @@ fn recording() -> (LinkHandle, Receiver<ControlToBrain>) {
     (link, controls)
 }
 
-fn sent(heard: &Receiver<ControlToBrain>) -> Vec<ControlToBrain> {
+pub(super) fn sent(heard: &Receiver<ControlToBrain>) -> Vec<ControlToBrain> {
     std::iter::from_fn(|| heard.try_recv().ok()).collect()
 }
 
@@ -721,7 +721,7 @@ fn restarting_tells_the_window_before_it_ends() {
 }
 
 /// A shell with its dock placed and showing at rest and its profile open.
-fn placed_with_a_profile(now: Instant) -> (Shell, Receiver<ControlToBrain>) {
+pub(super) fn placed_with_a_profile(now: Instant) -> (Shell, Receiver<ControlToBrain>) {
     let (mut shell, heard) = super::capture_tests::connected(now);
     shell.consent = Consent::On;
     shell.apply(settings_at(1, DockPosition::Center));
@@ -768,7 +768,7 @@ fn only_the_active_panel_can_save_appearance_or_confirm_an_erase() {
         shell.native(NativeEvent::Typing(TypingEvent::Settings(id, press)), now);
         shell.erase_screen();
     };
-    panel_press(&mut shell, 1, appearance);
+    panel_press(&mut shell, 1, appearance.clone());
     panel_press(&mut shell, 1, delete(before));
     assert_eq!(sent(&heard), [], "shown but not yet activated");
 
@@ -776,7 +776,7 @@ fn only_the_active_panel_can_save_appearance_or_confirm_an_erase() {
     let opening = shell.opening.expect("the visit's opening");
     panel_press(&mut shell, 1, delete(before));
     assert_eq!(sent(&heard), [], "an opening from before the visit");
-    panel_press(&mut shell, 2, appearance);
+    panel_press(&mut shell, 2, appearance.clone());
     panel_press(&mut shell, 2, delete(opening));
     assert_eq!(sent(&heard), [], "another panel's opening");
 
@@ -821,7 +821,7 @@ fn a_departed_panel_s_confirmation_erases_nothing() {
     );
     shell.native(NativeEvent::Typing(TypingEvent::Hidden(1)), now);
     assert!(shell.panel().is_none(), "the departure closed the panel");
-    shell.native(NativeEvent::Typing(queued), now);
+    shell.native(NativeEvent::Typing(queued.clone()), now);
     assert_eq!(sent(&heard), []);
     assert_eq!(shell.opening, Some(opening), "nothing spent it");
 

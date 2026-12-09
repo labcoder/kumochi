@@ -27,18 +27,24 @@ use crate::ui::theme::{LiveAppearance, Size, length};
 
 #[path = "connections_view.rs"]
 mod connections_view;
+#[path = "settings_view/general.rs"]
+mod general;
 #[path = "settings_view/preview.rs"]
 mod preview;
 #[path = "settings_view/voice.rs"]
 mod voice;
 
 use connections_view::Mode;
+#[cfg(test)]
+pub(crate) use general::NameDisplay;
+pub(crate) use general::{GeneralDisplay, GeneralPress, NameInput};
 pub(crate) use voice::{VoiceDisplay, VoicePress};
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) enum PreferencePress {
     Appearance(AppearanceChange),
     Voice(VoicePress),
+    General(GeneralPress),
 }
 
 #[derive(Clone, Copy)]
@@ -144,13 +150,8 @@ pub(super) fn content(
                     match selected_section.get() {
                         Section::General => {
                             let generation = displayed_generation.get();
-                            let preference = preference.clone();
-                            general(screen, appearance, move |change| {
-                                if let Some(generation) = generation {
-                                    preference(generation, PreferencePress::Appearance(change));
-                                }
-                            })
-                            .into_element()
+                            general::content(screen, appearance, generation, preference.clone())
+                                .into_element()
                         }
                         Section::Appearance => {
                             let generation = displayed_generation.get();
@@ -318,18 +319,13 @@ fn not_saved(screen: Signal<Screen>, mine: fn(AppearanceFields) -> bool) -> impl
     )
 }
 
-fn general(
-    screen: Signal<Screen>,
-    appearance: LiveAppearance,
-    save: impl Fn(AppearanceChange) + 'static,
-) -> impl IntoElement {
-    let strings = Strings::english();
-    view()
-        .gap(px(8.0))
-        .child(title(strings.get(Text::General)))
-        .child(muted(strings.get(Text::AssistantName)))
-        .child(body(screen.with(|s| s.assistant.clone())))
-        .child(frame_rate(screen, appearance, save))
+/// A muted caption line that shows only while `read` has one.
+fn line(read: impl Fn() -> Option<String> + 'static) -> impl IntoElement {
+    let line = computed(read);
+    dynamic(move || match line.get() {
+        Some(text) => caption(text).into_element(),
+        None => view().into_element(),
+    })
 }
 
 /// Kumo's frame rate, a General row as Paper places it, saved with the appearance.
