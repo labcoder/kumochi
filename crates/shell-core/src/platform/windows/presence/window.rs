@@ -1,8 +1,8 @@
-use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::Win32::Foundation::{E_FAIL, HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint,
+    GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint,
 };
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GetCursorPos, GetWindowLongPtrW, HWND_TOPMOST, IsWindowVisible, SWP_HIDEWINDOW,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowPos,
@@ -64,6 +64,37 @@ pub fn scale(hwnd: HWND) -> Result<f32, WindowError> {
 /// # Errors
 /// Fails when Windows can't report it.
 pub fn primary_work_area() -> windows::core::Result<[i32; 4]> {
+    let RECT {
+        left,
+        top,
+        right,
+        bottom,
+    } = primary()?.1.rcWork;
+    Ok([left, top, right - left, bottom - top])
+}
+
+/// The primary monitor's whole size in physical pixels, from the desktop's origin, and its
+/// scale.
+///
+/// # Errors
+/// Fails when Windows can't report it.
+pub fn primary_monitor() -> windows::core::Result<([u32; 2], f32)> {
+    let (monitor, info) = primary()?;
+    let (mut dpi, mut unused) = (0, 0);
+    // SAFETY: a monitor handle and two writable integers.
+    unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &raw mut dpi, &raw mut unused) }?;
+    let RECT {
+        left,
+        top,
+        right,
+        bottom,
+    } = info.rcMonitor;
+    let size = [right - left, bottom - top].map(i32::unsigned_abs);
+    let dpi = u16::try_from(dpi).map_err(|_| windows::core::Error::from_hresult(E_FAIL))?;
+    Ok((size, f32::from(dpi) / 96.0))
+}
+
+fn primary() -> windows::core::Result<(HMONITOR, MONITORINFO)> {
     // SAFETY: a plain query; there is always a primary monitor.
     let monitor = unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) };
     let mut info = MONITORINFO {
@@ -72,13 +103,7 @@ pub fn primary_work_area() -> windows::core::Result<[i32; 4]> {
     };
     // SAFETY: `info` is writable for the call and names its own size.
     unsafe { GetMonitorInfoW(monitor, &raw mut info) }.ok()?;
-    let RECT {
-        left,
-        top,
-        right,
-        bottom,
-    } = info.rcWork;
-    Ok([left, top, right - left, bottom - top])
+    Ok((monitor, info))
 }
 
 /// Where the pointer is, `[x, y]` in physical screen pixels.

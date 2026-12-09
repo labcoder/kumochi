@@ -219,6 +219,14 @@ impl Painter {
         self.owed |= self.line.set(line);
     }
 
+    /// The hold's line as last set; none without one.
+    #[must_use]
+    pub fn line(&self) -> Option<Line<'_>> {
+        self.line
+            .get()
+            .map(|(points, width)| Line { points, width })
+    }
+
     /// Asks for one tick at the next refresh.
     pub fn want_tick(&mut self) {
         self.renderer.want_tick();
