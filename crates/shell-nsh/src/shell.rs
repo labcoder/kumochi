@@ -128,6 +128,8 @@ pub(crate) mod connections;
 mod erase;
 #[path = "shell/escape.rs"]
 mod escape;
+#[path = "shell/general.rs"]
+mod general;
 #[path = "shell/hold.rs"]
 mod hold;
 pub(crate) use hold::{Join, Listen, MicEvent};
@@ -359,7 +361,7 @@ struct KeysRole {
 
 /// What the typing panel reports, each for the opening it served, so one for an older opening
 /// changes nothing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum TypingEvent {
     /// It is visible.
     Shown(u64),
@@ -376,7 +378,7 @@ pub(crate) enum TypingEvent {
     Hidden(u64),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum SettingsPress {
     Appearance {
         generation: u64,
@@ -386,11 +388,15 @@ pub(crate) enum SettingsPress {
         generation: u64,
         press: crate::platform::settings_view::VoicePress,
     },
+    General {
+        generation: u64,
+        press: crate::platform::settings_view::GeneralPress,
+    },
     /// Delete everything's final button, under the erase opening its dialog was made for.
     ConfirmErase { opening: u64, remove_models: bool },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum WindowEvent {
     Open(u64, Tab),
     Back(Generation, Tab),
@@ -1037,14 +1043,8 @@ impl Shell {
                 None
             }
             NativeEvent::Tray(reply) => self.tray_reply(reply, now),
-            NativeEvent::Typing(event) => {
-                self.typed(event, now);
-                None
-            }
-            NativeEvent::Window(event) => {
-                self.window_event(event, now);
-                None
-            }
+            NativeEvent::Typing(event) => self.typed(event, now),
+            NativeEvent::Window(event) => self.window_event(event, now),
             NativeEvent::Keys { stamp, effect } => {
                 self.keyed(stamp, effect, now);
                 None
@@ -2447,3 +2447,7 @@ mod drawing_tests;
 #[cfg(test)]
 #[path = "shell_erase_tests.rs"]
 mod erase_tests;
+
+#[cfg(test)]
+#[path = "shell_general_tests.rs"]
+mod general_tests;

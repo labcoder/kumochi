@@ -731,6 +731,9 @@ fn preference(generation: u64, press: settings_view::PreferencePress) -> ViewPre
             SettingsPress::Appearance { generation, change }
         }
         settings_view::PreferencePress::Voice(press) => SettingsPress::Voice { generation, press },
+        settings_view::PreferencePress::General(press) => {
+            SettingsPress::General { generation, press }
+        }
     })
 }
 

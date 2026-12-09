@@ -15,7 +15,7 @@ use super::super::erase::Screen;
 use super::super::shell::voice_settings::{
     MicrophoneView, Observation, SampleView, welcome_offers,
 };
-use super::Mode;
+use super::{Mode, line};
 use crate::ui::button::{Kind, action, action_button, compact};
 use crate::ui::dropdown::dropdown;
 use crate::ui::setting::{row, title};
@@ -417,14 +417,6 @@ fn microphone_item(place: usize) -> Option<usize> {
 
 fn local(text: Text) -> String {
     Strings::english().get(text)
-}
-
-fn line(read: impl Fn() -> Option<String> + 'static) -> impl IntoElement {
-    let line = computed(read);
-    dynamic(move || match line.get() {
-        Some(text) => caption(text).into_element(),
-        None => view().into_element(),
-    })
 }
 
 fn feedback<T>(value: &Preference<T>) -> Option<String> {

@@ -18,7 +18,11 @@ and Down in the sidebar to choose a section, then Tab into its controls. Under *
 **Theme** offers **Match system**, **Dusk**, or **Day**. You can also choose a **Backdrop** of
 **Blurred** or **Solid** where the system supports blur. If blur isn't available, the dock uses
 Solid without changing your preference. Each choice is a picture of it over a round button; use the
-arrow keys to change a focused choice. Under **General**, **Kumo’s frame rate** offers **Balanced**
+arrow keys to change a focused choice. **General** has **Kumo’s name** and **Your name**, which
+save when you press Enter or leave the field; Esc puts the saved name back. **Language** offers
+English. **Bar position** moves the bar to one of nine places, as the tray's positions do; you can
+also drag the bar along any edge. **Quit Kumochi** quits as the tray's **Quit** does, asking first
+while Kumo is working. **Kumo’s frame rate** offers **Balanced**
 (up to 60 FPS when Kumo has your attention, up to 30 otherwise) or **Uncapped** (the display's
 refresh rate while Kumo is animating). Each setting shows **Saving…** and keeps its previous choice
 until the save settles. Confirmed changes take effect without restarting.

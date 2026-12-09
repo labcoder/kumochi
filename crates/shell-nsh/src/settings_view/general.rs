@@ -1,0 +1,277 @@
+//! Settings → General: the names, the language, the bar's position and Quit, as Paper lays them out.
+
+use std::fmt;
+
+use kumochi_protocol::message::DockPosition;
+use kumochi_shell_core::settings::{Field, Settings as Prefs};
+use kumochi_shell_core::strings::{Strings, Text};
+use nsh_base::theme;
+use nsh_core::LiveRegion;
+use nsh_core::element::{
+    Accessible, ElementTarget, Interactive, IntoElement, ParentElement, Signal, Styled, computed,
+    px, view,
+};
+
+use super::super::erase::Screen;
+use super::PreferencePress;
+use crate::ui::button::{Kind, action};
+use crate::ui::control::focus_ring;
+use crate::ui::dropdown::dropdown;
+use crate::ui::setting::{row, title};
+use crate::ui::text::caption;
+use crate::ui::theme::{LiveAppearance, text_input};
+
+/// What General shows, read from the shared settings each time the screen is made.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(crate) struct GeneralDisplay {
+    pub(crate) assistant: NameDisplay,
+    pub(crate) user: NameDisplay,
+    /// The bar's named position in Paper's order; an along-edge choice reads as its nearest.
+    pub(crate) position: Option<usize>,
+    pub(crate) position_notice: Option<Text>,
+}
+
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(crate) struct NameDisplay {
+    pub(crate) value: String,
+    /// Saving…, or why the name wasn't saved.
+    pub(crate) status: Option<String>,
+}
+
+impl GeneralDisplay {
+    pub(crate) fn new(prefs: &Prefs) -> Self {
+        let name = |field| {
+            let (saving, error) = prefs.field_status(field, &Strings::english());
+            NameDisplay {
+                value: prefs.value(field).to_owned(),
+                status: saving.or(error),
+            }
+        };
+        Self {
+            assistant: name(Field::Assistant),
+            user: name(Field::User),
+            position: prefs.dock_position_index(),
+            position_notice: prefs.dock_notice(),
+        }
+    }
+
+    fn name(&self, field: Field) -> &NameDisplay {
+        match field {
+            Field::Assistant => &self.assistant,
+            Field::User => &self.user,
+        }
+    }
+}
+
+/// Lengths only: the names are the user's.
+impl fmt::Debug for GeneralDisplay {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GeneralDisplay")
+            .field("assistant_len", &self.assistant.value.len())
+            .field("user_len", &self.user.value.len())
+            .field("position", &self.position)
+            .field("position_notice", &self.position_notice)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum GeneralPress {
+    Name(Field, NameInput),
+    Position(DockPosition),
+    Quit,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum NameInput {
+    /// The field's whole new text.
+    Change(String),
+    /// Enter or leaving the field.
+    Save,
+    /// Escape: back to the saved name.
+    Cancel,
+}
+
+/// Kinds and lengths only: a name is the user's.
+impl fmt::Debug for GeneralPress {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Name(field, NameInput::Change(text)) => {
+                write!(f, "Name({field:?}, Change(len {}))", text.len())
+            }
+            Self::Name(field, NameInput::Save) => write!(f, "Name({field:?}, Save)"),
+            Self::Name(field, NameInput::Cancel) => write!(f, "Name({field:?}, Cancel)"),
+            Self::Position(position) => write!(f, "Position({position:?})"),
+            Self::Quit => f.write_str("Quit"),
+        }
+    }
+}
+
+/// General's rows, sending presses for the settings view `generation` they were made on.
+pub(super) fn content(
+    screen: Signal<Screen>,
+    appearance: LiveAppearance,
+    generation: Option<u64>,
+    preference: impl Fn(u64, PreferencePress) + Clone + 'static,
+) -> impl IntoElement {
+    let strings = Strings::english();
+    let save = {
+        let preference = preference.clone();
+        move |change| {
+            if let Some(generation) = generation {
+                preference(generation, PreferencePress::Appearance(change));
+            }
+        }
+    };
+    let press = move |press| {
+        if let Some(generation) = generation {
+            preference(generation, PreferencePress::General(press));
+        }
+    };
+    let quit = press.clone();
+    view()
+        .child(title(strings.get(Text::General)))
+        .child(name(screen, Field::Assistant, press.clone()))
+        .child(name(screen, Field::User, press.clone()))
+        .child(language())
+        .child(position(screen, press))
+        .child(super::frame_rate(screen, appearance, save))
+        .child(view().pt(px(16.0)).items_end().child(action(
+            strings.with_app(Text::QuitApp),
+            Kind::Secondary,
+            || false,
+            move || quit(GeneralPress::Quit),
+        )))
+}
+
+fn name(
+    screen: Signal<Screen>,
+    field: Field,
+    press: impl Fn(GeneralPress) + Clone + 'static,
+) -> impl IntoElement {
+    let strings = Strings::english();
+    let label = strings.get(match field {
+        Field::Assistant => Text::SettingsKumoName,
+        Field::User => Text::UserName,
+    });
+    let shown = computed(move || screen.with(|s| s.general.name(field).clone()));
+    let offline = move || screen.with(|s| s.appearance_generation.is_none());
+    let notes = view()
+        .children((field == Field::User).then(|| caption(strings.get(Text::SettingsUserNameHint))))
+        .child(
+            view()
+                .accessibility_live_region(|| LiveRegion::Polite)
+                .child(super::line(move || shown.get().status)),
+        );
+    let change = press.clone();
+    let submit = press.clone();
+    let escape = press.clone();
+    row(label.clone(), notes, move |notes| {
+        text_input()
+            .label(label)
+            .readonly(offline)
+            .value(move || shown.get().value)
+            .on_change(move |value: &str| {
+                change(GeneralPress::Name(
+                    field,
+                    NameInput::Change(value.to_owned()),
+                ));
+            })
+            .on_submit(move |_: &str| submit(GeneralPress::Name(field, NameInput::Save)))
+            .on_blur(move || press(GeneralPress::Name(field, NameInput::Save)))
+            .on_key_press(move |key: &str| {
+                if key == "Escape" {
+                    escape(GeneralPress::Name(field, NameInput::Cancel));
+                }
+            })
+            .accessibility_described_by(move || Some(notes))
+            .w(px(150.0))
+            .h(px(36.0))
+            .px(px(12.0))
+            .rounded_md()
+            .border_1()
+            .border_color(|| theme().input)
+            .focus_visible(focus_ring)
+    })
+}
+
+/// English is the only language yet, so the list holds it alone and choosing saves nothing.
+fn language() -> impl IntoElement {
+    let strings = Strings::english();
+    let label = strings.get(Text::OnboardingLanguage);
+    row(label.clone(), view(), move |_| {
+        dropdown(
+            label,
+            vec![strings.get(Text::OnboardingEnglish)],
+            None,
+            || Some(0),
+            || false,
+            |_| {},
+        )
+    })
+}
+
+fn position(screen: Signal<Screen>, press: impl Fn(GeneralPress) + 'static) -> impl IntoElement {
+    let strings = Strings::english();
+    let label = strings.get(Text::SettingsBarPosition);
+    let options: Vec<_> = Prefs::dock_position_options().collect();
+    let titles = options.iter().map(|(_, text)| strings.get(*text)).collect();
+    let notes = view()
+        .child(caption(strings.get(Text::SettingsBarPositionHelp)))
+        .child(
+            view()
+                .accessibility_live_region(|| LiveRegion::Polite)
+                .child(super::line(move || {
+                    screen.with(|s| {
+                        s.general
+                            .position_notice
+                            .map(|text| Strings::english().get(text))
+                    })
+                })),
+        );
+    row(label.clone(), notes, move |notes| {
+        dropdown(
+            label,
+            titles,
+            None,
+            move || screen.with(|s| s.general.position),
+            move || screen.with(|s| s.appearance_generation.is_none()),
+            move |place| {
+                if let Some((position, _)) = options.get(place) {
+                    press(GeneralPress::Position(*position));
+                }
+            },
+        )
+        .accessibility_described_by(move || Option::<ElementTarget>::from(notes))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn general_s_debug_never_prints_a_name() {
+        const MARK: &str = "Zebra-7731";
+        let name = || NameDisplay {
+            value: MARK.to_owned(),
+            status: None,
+        };
+        let display = GeneralDisplay {
+            assistant: name(),
+            user: name(),
+            ..GeneralDisplay::default()
+        };
+        let press = GeneralPress::Name(Field::User, NameInput::Change(MARK.to_owned()));
+        for text in [format!("{display:?}"), format!("{press:?}")] {
+            assert!(!text.contains(MARK), "{text}");
+            assert!(
+                !text
+                    .as_bytes()
+                    .windows(MARK.len())
+                    .any(|window| window == MARK.as_bytes()),
+                "{text}"
+            );
+        }
+    }
+}

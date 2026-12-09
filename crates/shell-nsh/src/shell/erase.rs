@@ -11,7 +11,7 @@ use kumochi_shell_core::settings::{AppearanceChange, Field, Save, VoiceHost};
 
 use super::{Act, Next, Offer, Owed, Shell};
 use crate::platform::erase::{Page, Press, Screen};
-use crate::platform::settings_view::{VoiceDisplay, VoicePress};
+use crate::platform::settings_view::{GeneralDisplay, VoiceDisplay, VoicePress};
 use crate::platform::welcome_view::Detail;
 use crate::ui::theme::Backdrop;
 
@@ -298,16 +298,8 @@ impl Shell {
         let appearance_generation = self.prefs.view_generation().filter(|_| !self.inert());
         let appearance_saving = self.prefs.appearance_saving();
         let appearance_error = self.prefs.appearance_not_saved();
-        let microphone = self.microphone_view();
-        let voice = VoiceDisplay::new(
-            self.prefs.voice_section(VoiceHost {
-                microphone: microphone.current(),
-                sample_available: self.sample_available(),
-                ..Default::default()
-            }),
-            microphone.clone(),
-            self.sample_view(),
-        );
+        let voice = self.voice_display();
+        let general = GeneralDisplay::new(&self.prefs);
         let old = &self.screen;
         if old.page == self.page
             && old.status == status
@@ -322,6 +314,7 @@ impl Shell {
             && old.appearance_saving == appearance_saving
             && old.appearance_error == appearance_error
             && old.voice.as_deref() == Some(&voice)
+            && *old.general == general
         {
             return;
         }
@@ -340,9 +333,23 @@ impl Shell {
             appearance_saving,
             appearance_error,
             voice: Some(std::sync::Arc::new(voice)),
+            general: std::sync::Arc::new(general),
         };
         self.screen = screen.clone();
         self.owed.push(Owed::Next(Next::Screen(screen)));
+    }
+
+    fn voice_display(&self) -> VoiceDisplay {
+        let microphone = self.microphone_view();
+        VoiceDisplay::new(
+            self.prefs.voice_section(VoiceHost {
+                microphone: microphone.current(),
+                sample_available: self.sample_available(),
+                ..Default::default()
+            }),
+            microphone.clone(),
+            self.sample_view(),
+        )
     }
 
     pub(super) fn voice_settings_pressed(
@@ -353,7 +360,7 @@ impl Shell {
     ) {
         use super::voice_settings::{Admission, MicPress};
         let admission = Admission { host, generation };
-        if !self.voice_admitted(admission) {
+        if !self.settings_admitted(admission) {
             return;
         }
         match press {

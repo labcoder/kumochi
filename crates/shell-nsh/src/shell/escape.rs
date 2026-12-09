@@ -36,7 +36,9 @@ impl Shell {
     /// pop-out's, which never dismisses.
     pub(super) fn key_escape(&mut self, owner: SpeechEscapeOwner, now: Instant) {
         match self.panel().filter(|_| owner == SpeechEscapeOwner::Panel) {
-            Some(panel) => self.typed(TypingEvent::Escape(panel.opening.id()), now),
+            Some(panel) => {
+                self.typed(TypingEvent::Escape(panel.opening.id()), now);
+            }
             None => {
                 self.escape(Panel::Closed);
             }
