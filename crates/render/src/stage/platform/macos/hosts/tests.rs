@@ -96,7 +96,7 @@ fn open(panel: Fake) -> Opener {
 type Queue = Rc<RefCell<VecDeque<Posted>>>;
 
 /// A stage's end whose posts wait in `queue` until the test drains it.
-fn remote(queue: &Queue) -> Remote<impl Fn(Posted)> {
+fn remote(queue: &Queue) -> Remote<impl Fn(Posted) + use<>> {
     let queue = Rc::clone(queue);
     Remote::new(move |posted| queue.borrow_mut().push_back(posted))
 }
@@ -121,6 +121,12 @@ fn answered<P: Fn(Posted)>(remote: &Remote<P>, ticket: u64) -> Option<Reply> {
     remote.wait(ticket, Instant::now())
 }
 
+/// Posts the next generation's open without waiting, as an open still on main's queue.
+fn post_open<P: Fn(Posted)>(remote: &mut Remote<P>, opener: Opener) -> u64 {
+    remote.generation += 1;
+    remote.send(Op::Open(opener))
+}
+
 /// Runs the next queued op on `hosts`, as main would.
 fn step(queue: &Queue, hosts: &mut Hosts) {
     let posted = queue.borrow_mut().pop_front().expect("an op is queued");
@@ -137,10 +143,10 @@ fn last<P: Fn(Posted)>(remote: &Remote<P>) -> Option<(u64, Reply)> {
 }
 
 #[test]
-fn a_quit_with_main_stalled_makes_no_panel_and_answers_only_gone() {
+fn a_retire_before_main_runs_the_open_makes_no_panel_and_answers_only_gone() {
     let (queue, log, mut hosts) = (Queue::default(), Log::default(), Hosts::default());
     let mut stage = remote(&queue);
-    let open = stage.open(opener(&log, 1));
+    let open = post_open(&mut stage, opener(&log, 1));
     let destroy = stage.retire();
     step(&queue, &mut hosts);
     assert_eq!(
@@ -161,17 +167,17 @@ fn a_quit_with_main_stalled_makes_no_panel_and_answers_only_gone() {
 fn a_stale_place_after_a_newer_open_does_nothing() {
     let (queue, log, mut hosts) = (Queue::default(), Log::default(), Hosts::default());
     let mut stage = remote(&queue);
-    let first = stage.open(opener(&log, 1));
+    post_open(&mut stage, opener(&log, 1));
     drain(&queue, &mut hosts);
     // A place that timed out at the stage, still queued behind main's stall.
     let queued = stage.send(Op::Place(None));
     stage.retire();
-    let open = stage.open(opener(&log, 2));
+    let open = post_open(&mut stage, opener(&log, 2));
     step(&queue, &mut hosts);
     assert_eq!(
         last(&stage),
-        Some((first, Reply::Ran(true))),
-        "the queued place, retired with its panel still held, answers nothing"
+        Some((queued, Reply::Ran(false))),
+        "the queued place, retired with its panel still held, fails at once"
     );
     drain(&queue, &mut hosts);
     assert_eq!(
@@ -208,16 +214,16 @@ fn a_stale_place_after_a_newer_open_does_nothing() {
 fn a_destroy_that_times_out_is_not_gone_and_its_late_gone_is_ignored() {
     let (queue, log, mut hosts) = (Queue::default(), Log::default(), Hosts::default());
     let mut stage = remote(&queue);
-    stage.open(opener(&log, 1));
+    post_open(&mut stage, opener(&log, 1));
     drain(&queue, &mut hosts);
     let asked = Instant::now();
     assert!(
-        !stage.destroy(),
+        !stage.destroy(asked + MAIN_OP_DEADLINE),
         "a destroy main hasn't run isn't proved gone"
     );
     assert!(
         asked.elapsed() >= MAIN_OP_DEADLINE,
-        "the destroy elapsed its whole bound"
+        "the destroy waited until its deadline"
     );
     drain(&queue, &mut hosts);
     assert_eq!(
@@ -227,10 +233,10 @@ fn a_destroy_that_times_out_is_not_gone_and_its_late_gone_is_ignored() {
     );
     assert_eq!(
         last(&stage),
-        Some((stage.ticket, Reply::Gone)),
-        "the late drain writes the destroy's gone"
+        Some((2, Reply::Gone)),
+        "the late drain answers the destroy, the second op, gone"
     );
-    let open = stage.open(opener(&log, 2));
+    let open = post_open(&mut stage, opener(&log, 2));
     assert_eq!(
         answered(&stage, open),
         None,
@@ -245,12 +251,63 @@ fn a_destroy_that_times_out_is_not_gone_and_its_late_gone_is_ignored() {
 }
 
 #[test]
+fn a_destroy_waits_only_until_the_deadline_it_is_given() {
+    let queue = Queue::default();
+    let mut stage = remote(&queue);
+    post_open(&mut stage, opener(&Log::default(), 1));
+    let asked = Instant::now();
+    assert!(!stage.destroy(asked), "nothing answered, so not gone");
+    assert!(
+        asked.elapsed() < MAIN_OP_DEADLINE,
+        "a teardown's spent deadline leaves its last destroy no wait"
+    );
+}
+
+#[test]
+fn an_open_that_times_out_retires_its_generation() {
+    let (queue, log, mut hosts) = (Queue::default(), Log::default(), Hosts::default());
+    let mut stage = remote(&queue);
+    assert_eq!(
+        stage.open(opener(&log, 1), Instant::now()),
+        None,
+        "main ran nothing in time"
+    );
+    drain(&queue, &mut hosts);
+    assert_eq!(acts(&log), [], "the late open makes no panel");
+    assert_eq!(
+        last(&stage),
+        Some((2, Reply::Gone)),
+        "the retire's destroy, the second op, finds no panel"
+    );
+}
+
+#[test]
+fn an_open_whose_opener_fails_holds_nothing() {
+    let (queue, mut hosts) = (Queue::default(), Hosts::default());
+    let mut stage = remote(&queue);
+    let open = post_open(&mut stage, Box::new(|| None));
+    drain(&queue, &mut hosts);
+    assert_eq!(
+        answered(&stage, open),
+        Some(Reply::Ran(false)),
+        "the open failed"
+    );
+    let place = stage.send(Op::Place);
+    drain(&queue, &mut hosts);
+    assert_eq!(
+        answered(&stage, place),
+        Some(Reply::Gone),
+        "no panel is held for it"
+    );
+}
+
+#[test]
 fn a_destroy_main_cannot_verify_stays_not_gone() {
     let (queue, log, mut hosts) = (Queue::default(), Log::default(), Hosts::default());
     let mut stage = remote(&queue);
-    stage.open(stuck(&log, 1));
+    post_open(&mut stage, stuck(&log, 1));
     drain(&queue, &mut hosts);
-    let first = stage.retire();
+    stage.retire();
     let again = stage.retire();
     drain(&queue, &mut hosts);
     assert_eq!(
@@ -263,35 +320,37 @@ fn a_destroy_main_cannot_verify_stays_not_gone() {
         Some(Reply::Ran(false)),
         "still not gone"
     );
-    assert_eq!(answered(&stage, first), None, "one slot: the newest answer");
 }
 
 #[test]
 fn an_open_while_an_entry_is_live_is_refused_unrun() {
     let (queue, log, mut hosts) = (Queue::default(), Log::default(), Hosts::default());
     let mut stage = remote(&queue);
-    stage.open(opener(&log, 1));
+    post_open(&mut stage, opener(&log, 1));
     drain(&queue, &mut hosts);
-    let second = stage.open(opener(&log, 2));
+    let second = post_open(&mut stage, opener(&log, 2));
     let posted = queue
         .borrow_mut()
         .pop_front()
         .expect("the second open is queued");
     let refused = catch_unwind(AssertUnwindSafe(|| hosts.run(posted)));
-    let message = refused.as_ref().err().and_then(|panic| {
+    let named = refused.as_ref().err().is_some_and(|panic| {
         panic
             .downcast_ref::<&str>()
             .copied()
             .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+            .is_some_and(|message| message.starts_with("a stage owns at most one host"))
     });
-    if cfg!(debug_assertions) {
-        assert!(
-            message.is_some_and(|message| message.starts_with("a stage owns at most one host")),
-            "a debug build names the invariant"
-        );
-    } else {
-        assert_eq!(answered(&stage, second), Some(Reply::Ran(false)), "refused");
-    }
+    assert_eq!(
+        named,
+        cfg!(debug_assertions),
+        "a debug build names the invariant"
+    );
+    assert_eq!(
+        answered(&stage, second),
+        Some(Reply::Ran(false)),
+        "refused in every build"
+    );
     assert_eq!(acts(&log), [("open", 1)], "the second opener never ran");
     assert_eq!(hosts.entries.len(), 1, "the first panel stays held");
 }
@@ -300,12 +359,12 @@ fn an_open_while_an_entry_is_live_is_refused_unrun() {
 fn retire_all_closes_every_panel_and_drops_later_ops() {
     let (queue, log, mut hosts) = (Queue::default(), Log::default(), Hosts::default());
     let (mut first, mut second) = (remote(&queue), remote(&queue));
-    first.open(opener(&log, 1));
-    second.open(opener(&log, 2));
+    post_open(&mut first, opener(&log, 1));
+    post_open(&mut second, opener(&log, 2));
     drain(&queue, &mut hosts);
     first.send(Op::Place(None));
     hosts.retire_all();
-    let open = second.open(opener(&log, 3));
+    let open = post_open(&mut second, opener(&log, 3));
     let destroy = first.retire();
     drain(&queue, &mut hosts);
     assert_eq!(
@@ -327,29 +386,68 @@ fn retire_all_closes_every_panel_and_drops_later_ops() {
 }
 
 #[test]
-fn a_wait_ends_at_its_deadline_through_other_answers() {
-    let (queue, log) = (Queue::default(), Log::default());
+fn retire_all_keeps_a_panel_main_still_finds() {
+    let (queue, log, mut hosts) = (Queue::default(), Log::default(), Hosts::default());
     let mut stage = remote(&queue);
-    let ticket = stage.open(opener(&log, 1));
-    let lane = Arc::clone(&stage.lane);
-    let bound = Duration::from_millis(200);
+    post_open(&mut stage, stuck(&log, 1));
+    drain(&queue, &mut hosts);
+    hosts.retire_all();
+    let hide = stage.send(Op::Hide);
+    step(&queue, &mut hosts);
+    assert_eq!(
+        last(&stage),
+        Some((hide, Reply::Ran(false))),
+        "an op after quit fails at once while the panel is still found"
+    );
+    let destroy = stage.retire();
+    step(&queue, &mut hosts);
+    assert_eq!(
+        acts(&log),
+        [("open", 1), ("close", 1), ("close", 1)],
+        "the destroy after quit tries the kept panel again"
+    );
+    assert_eq!(
+        last(&stage),
+        Some((destroy, Reply::Ran(false))),
+        "still not gone"
+    );
+}
+
+/// Runs `stage.wait(ticket, until)` on a thread of its own, after telling `started`; its answer
+/// and how long it took arrive on the receiver.
+fn waiter(
+    lane: Arc<super::Lane>,
+    ticket: u64,
+    bound: Duration,
+) -> (
+    mpsc::Receiver<()>,
+    mpsc::Receiver<(Option<Reply>, Duration)>,
+) {
+    let (started, waiting) = mpsc::channel();
     let (done, ended) = mpsc::channel();
-    let waiter = thread::spawn({
-        let lane = Arc::clone(&lane);
-        move || {
-            let stage = Remote {
-                post: |_: Posted| {},
-                lane,
-                generation: 1,
-                ticket,
-            };
-            let asked = Instant::now();
-            let answer = stage.wait(ticket, asked + bound);
-            done.send((answer, asked.elapsed())).ok();
-        }
+    thread::spawn(move || {
+        let stage = Remote {
+            post: |_: Posted| {},
+            lane,
+            generation: 1,
+            ticket,
+        };
+        let asked = Instant::now();
+        started.send(()).ok();
+        let answer = stage.wait(ticket, asked + bound);
+        done.send((answer, asked.elapsed())).ok();
     });
-    thread::sleep(bound / 4);
-    lane.answer(ticket + 1, Reply::Gone);
+    (waiting, ended)
+}
+
+#[test]
+fn a_wait_ends_at_its_deadline_through_other_answers() {
+    let mut stage = remote(&Queue::default());
+    let ticket = post_open(&mut stage, opener(&Log::default(), 1));
+    let bound = Duration::from_millis(200);
+    let (waiting, ended) = waiter(Arc::clone(&stage.lane), ticket, bound);
+    waiting.recv().expect("the waiter starts");
+    stage.lane.answer(ticket + 1, Reply::Gone);
     let (answer, elapsed) = ended
         .recv_timeout(Duration::from_secs(5))
         .expect("the wait ends by its deadline");
@@ -358,7 +456,21 @@ fn a_wait_ends_at_its_deadline_through_other_answers() {
         elapsed >= bound,
         "the wait ran to its deadline, {elapsed:?}"
     );
-    waiter.join().expect("the waiter ends");
+}
+
+#[test]
+fn a_wait_ends_when_its_answer_comes() {
+    let mut stage = remote(&Queue::default());
+    let ticket = post_open(&mut stage, opener(&Log::default(), 1));
+    let bound = Duration::from_secs(5);
+    let (waiting, ended) = waiter(Arc::clone(&stage.lane), ticket, bound);
+    waiting.recv().expect("the waiter starts");
+    // Long enough for the waiter to be parked in its wait, so only the answer's wake ends it.
+    thread::sleep(Duration::from_millis(50));
+    stage.lane.answer(ticket, Reply::Ran(true));
+    let (answer, elapsed) = ended.recv_timeout(bound * 2).expect("the wait ends");
+    assert_eq!(answer, Some(Reply::Ran(true)), "its own answer");
+    assert!(elapsed < bound, "woken by the answer, {elapsed:?}");
 }
 
 #[test]
