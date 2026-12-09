@@ -8,6 +8,7 @@ use std::rc::Rc;
 use async_channel::Sender;
 use kumochi_protocol::geometry::WindowRef;
 
+use kumochi_shell_core::escape::Escape;
 use kumochi_shell_core::platform::presence::{self, CleanupFailure, Proxy, WindowError};
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::Visibility;
@@ -587,14 +588,14 @@ pub(super) fn offer(id: Option<u64>) -> Option<bool> {
 }
 
 /// Arms the dock's tray menu for `ticket`. `None` while a turn holds the dock, to ask again.
-pub(super) fn tray_menu(ticket: TrayTicket, at: [i32; 2]) -> Option<bool> {
+pub(super) fn tray_menu(ticket: TrayTicket, at: [i32; 2], escape: Option<Escape>) -> Option<bool> {
     if busy() {
         return None;
     }
     let held = DOCK.take();
-    let armed = held
-        .as_ref()
-        .is_some_and(|ui| !ui.destroyed.get() && ui.tray.queue_menu(ui.proxy.hwnd(), ticket, at));
+    let armed = held.as_ref().is_some_and(|ui| {
+        !ui.destroyed.get() && ui.tray.queue_menu(ui.proxy.hwnd(), ticket, at, escape)
+    });
     DOCK.set(held);
     Some(armed)
 }
@@ -621,6 +622,23 @@ pub(super) fn escape_given_back() {
     if let Some((pointer, proxy)) = live {
         pointer.escape_given_back(proxy);
     }
+}
+
+/// Loses the dock's live proxy for the rebuild a current hold made wait. False while a turn holds
+/// the dock, to ask again.
+pub(super) fn rebuild() -> bool {
+    if busy() {
+        return false;
+    }
+    let ui = DOCK.take();
+    let live = ui
+        .as_ref()
+        .map(|ui| (Rc::clone(&ui.pointer), ui.proxy.hwnd()));
+    DOCK.set(ui);
+    if let Some((pointer, proxy)) = live {
+        pointer.refuse_live_proxy(proxy);
+    }
+    true
 }
 
 /// The binding retires: its proxy goes with its owner, now or as the open turn ends, so it takes no
@@ -663,10 +681,11 @@ impl crate::platform::Dock for super::Windows {
     fn tray_menu(
         ticket: TrayTicket,
         at: [i32; 2],
+        escape: Option<Escape>,
         root: nsh_core::element::Owner,
         natives: &Sender<NativeEvent>,
     ) {
-        super::tray::ask_menu(ticket, at, root, natives);
+        super::tray::ask_menu(ticket, at, escape, root, natives);
     }
 
     fn watch_cleanup(reports: Sender<CleanupFailure>) {
@@ -1018,6 +1037,35 @@ pub(super) mod tests {
                 |event| matches!(event, NativeEvent::Noted(note) if *note == pointer::UNTRUSTED),
             )
             .count()
+    }
+
+    #[test]
+    fn a_refused_drag_cleanup_waits_for_the_current_hold() {
+        use pointer::native::{OWNER, REFUSE_RELEASE};
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONUP;
+
+        let _held = keys::wired(keys::ready());
+        with_bound_drag(|_, proxy, told| {
+            let dock = DOCK.take().expect("bound");
+            let ui_keys = dock.keys.clone().expect("wired");
+            DOCK.set(Some(dock));
+            let due = keys::hold(&ui_keys, Instant::now());
+            REFUSE_RELEASE.set(true);
+            drag_message(proxy, WM_LBUTTONUP, 209);
+            OWNER.set(HWND::default());
+            assert!(alive(proxy), "a rebuild now would reset the hold");
+            keys::release(&ui_keys, due);
+            assert!(ui_keys.on_message(proxy, keys::REBUILT, WPARAM(0), LPARAM(0)));
+            assert!(
+                !alive(proxy),
+                "once it's done, the refused cleanup retires the proxy"
+            );
+            assert!(
+                std::iter::from_fn(|| told.try_recv().ok())
+                    .any(|event| matches!(event, NativeEvent::Destroyed(id) if id == DOCK_SURFACE))
+            );
+        });
     }
 
     fn assert_refused_cleanup(refuse: &'static std::thread::LocalKey<Cell<bool>>, notes: usize) {
@@ -1648,6 +1696,87 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn keys_that_kept_escape_keep_their_proxy_until_the_current_hold_and_its_input_are_done() {
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+
+        let _turn = turn();
+        let (notices, retired) = async_channel::unbounded();
+        binding::watch(notices);
+        let link = keys::ready();
+        let told = keys::wired(link.clone());
+        let proxy = made(DOCK_SURFACE);
+        let _dropped = Dropped;
+        let held = DOCK.take().expect("made");
+        let ui_keys = held.keys.clone().expect("wired");
+        DOCK.set(Some(held));
+        let due = keys::hold(&ui_keys, Instant::now());
+        link.track_input(GestureId(1));
+        let destroyed = || {
+            std::iter::from_fn(|| retired.try_recv().ok())
+                .any(|event| matches!(event, NativeEvent::Destroyed(id) if id == DOCK_SURFACE))
+        };
+        pointer::native::REFUSE_ESCAPE_RELEASE.set(true);
+        escape_given_back();
+        assert!(!destroyed(), "a rebuild now would reset the hold");
+        assert!(link.input_is(GestureId(1)), "its input stays tracked");
+        assert_eq!(
+            keys::heard(&told),
+            [(1, KeyEffect::Recognized(GestureId(1)))]
+        );
+        keys::release(&ui_keys, due);
+        keys::delivered(&ui_keys, proxy);
+        assert!(
+            !rebuild_posted(proxy),
+            "nor its tail while the input is tracked"
+        );
+        link.clear_input(GestureId(1));
+        keys::delivered(&ui_keys, proxy);
+        assert!(
+            rebuild_posted(proxy),
+            "the first delivery that finds it done posts the rebuild"
+        );
+        keys::delivered(&ui_keys, proxy);
+        assert!(!rebuild_posted(proxy), "once");
+        TURN.set(Turn::Open);
+        assert!(ui_keys.on_message(proxy, keys::REBUILT, WPARAM(0), LPARAM(0)));
+        TURN.set(Turn::Idle);
+        assert!(!destroyed(), "a turn holding the dock puts it off");
+        keys::delivered(&ui_keys, proxy);
+        assert!(rebuild_posted(proxy), "to the next delivery");
+        assert!(ui_keys.on_message(proxy, keys::REBUILT, WPARAM(0), LPARAM(0)));
+        assert!(
+            destroyed(),
+            "once both are done, keys that kept Esc lose their proxy"
+        );
+    }
+
+    /// Drops the dock when the test ends, a failing one too, before the thread's locals go.
+    struct Dropped;
+
+    impl Drop for Dropped {
+        fn drop(&mut self) {
+            drop(DOCK.take());
+        }
+    }
+
+    /// Takes the rebuild the keys posted to `proxy`, if they did.
+    fn rebuild_posted(proxy: HWND) -> bool {
+        use windows::Win32::UI::WindowsAndMessaging::{MSG, PM_REMOVE, PeekMessageW};
+        let mut msg = MSG::default();
+        // SAFETY: takes only the keys' own message from this test's hidden proxy.
+        unsafe {
+            PeekMessageW(
+                &raw mut msg,
+                Some(proxy),
+                keys::REBUILT,
+                keys::REBUILT,
+                PM_REMOVE,
+            )
+        }
+        .as_bool()
+    }
+
+    #[test]
     fn a_dropped_dock_clears_only_its_own_proxy_for_capture() {
         let _turn = turn();
         let ui = DockUi::new(DOCK_SURFACE, [58, 21]).expect("a hidden proxy");
@@ -1739,7 +1868,7 @@ pub(super) mod tests {
             taskbar_created(proxy);
             assert_eq!(offer(Some(1)), None, "the turn holds the dock");
             assert_eq!(
-                tray_menu(TrayTicket::new(1), [0, 0]),
+                tray_menu(TrayTicket::new(1), [0, 0], None),
                 None,
                 "a menu asked inside the turn asks again after it"
             );

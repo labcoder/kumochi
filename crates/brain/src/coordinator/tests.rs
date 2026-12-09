@@ -43,6 +43,8 @@ mod leases;
 pub(super) mod mcp;
 #[path = "model_choice_tests.rs"]
 mod model_choice;
+#[path = "repeat_tests.rs"]
+mod repeats;
 #[path = "reply_mood_tests.rs"]
 mod reply_mood;
 #[path = "route_tests.rs"]

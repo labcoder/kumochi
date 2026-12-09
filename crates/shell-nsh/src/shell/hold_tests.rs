@@ -82,13 +82,13 @@ pub(super) fn key(shell: &mut Shell, key: HoldKey, now: Instant) {
     shell.native(NativeEvent::Hold { stamp, key }, now);
 }
 
-pub(super) fn warm(shell: &mut Shell, gesture: GestureId, now: Instant) {
+pub(in crate::platform::shell) fn warm(shell: &mut Shell, gesture: GestureId, now: Instant) {
     key(shell, HoldKey::Warm { gesture, qpc: 1 }, now);
 }
 
 /// `gesture`'s hold is recognized with a generation armed for it, as its keys took the Esc, with
 /// the pointer where its keys saw it.
-pub(super) fn recognize(
+pub(in crate::platform::shell) fn recognize(
     shell: &mut Shell,
     gesture: GestureId,
     pointer: Option<ReleasePointer>,

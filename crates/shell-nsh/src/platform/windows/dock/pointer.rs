@@ -191,7 +191,12 @@ impl Pointer {
         }
     }
 
-    fn refuse_live_proxy(&self, hwnd: HWND) {
+    /// Loses `hwnd` if it is the live proxy, so the dock is rebuilt; after the current hold, since
+    /// the old keys' disarm would reset it.
+    pub(super) fn refuse_live_proxy(&self, hwnd: HWND) {
+        if super::super::keys::defer_rebuild() {
+            return;
+        }
         if super::PROXY.with_borrow(|proxy| {
             proxy
                 .as_ref()
@@ -377,8 +382,14 @@ impl Pointer {
     ) -> Option<LRESULT> {
         let stamp = self.rules.held_stamp();
         let held = stamp.is_some();
-        if held && self.keys.plain_escape(msg, wparam) {
-            self.interrupt();
+        if self.keys.plain_escape(msg, wparam) && (held || !self.escape.press_counts()) {
+            // A press queued behind the drag's give-back was the drag's, which has ended.
+            // shortcut: read when handled, not when queued, so a hold taken between the drag's
+            // give-back and its queued press lets that press count; add a per-press generation
+            // if that is ever seen.
+            if held {
+                self.interrupt();
+            }
             return Some(LRESULT(0));
         }
         match msg {
@@ -843,6 +854,34 @@ mod tests {
             Some(id),
             "the drawing keeps its Esc"
         );
+    }
+
+    #[test]
+    fn a_press_queued_behind_a_drag_s_give_back_is_swallowed_with_the_drag() {
+        let pointer = Pointer::new(DOCK_SURFACE, None);
+        let g = DockGeometry::new(
+            Position::TopCenter,
+            [0, 0, 800, 600],
+            1.0,
+            Some(Visibility::Open),
+        )
+        .expect("fits");
+        pointer.set(Some(g));
+        let bar = Press {
+            hit: Hit::Bar,
+            touch_or_pen: false,
+        };
+        pointer.begin(HWND::default(), [400, 4], g, bar);
+        let id = plain_id(&pointer.keys).expect("the drag holds Esc");
+        let press = || pointer.message(HWND::default(), WM_HOTKEY, WPARAM(id), LPARAM(0));
+        assert_eq!(press(), Some(LRESULT(0)), "the press cancels the drag");
+        assert_eq!(plain_id(&pointer.keys), None, "which gave Esc back");
+        assert!(
+            pointer.keys.plain_escape(WM_HOTKEY, WPARAM(id)),
+            "the keys would take a second press Windows queued"
+        );
+        assert_eq!(press(), Some(LRESULT(0)), "the drag's, so it goes nowhere");
+        assert_eq!(pointer.rules.held_stamp(), None);
     }
 
     #[test]

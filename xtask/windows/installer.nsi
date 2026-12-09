@@ -20,7 +20,7 @@ DirText "$(InstallDirectoryExists)"
 !macro Payload operation
   !insertmacro ${operation} "${SHELL_EXE}"
   !insertmacro ${operation} "${BRAIN_EXE}"
-  !insertmacro ${operation} "LICENSE"
+  !insertmacro ${operation} "LICENSE.txt"
   !insertmacro ${operation} "third-party.txt"
 !macroend
 

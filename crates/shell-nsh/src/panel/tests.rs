@@ -18,7 +18,8 @@ use nsh_core::{
 use super::*;
 use crate::platform::TextEngine;
 use crate::platform::settings_view::{
-    GeneralDisplay, GeneralPress, NameDisplay, NameInput, Preference, PrivacyDisplay, PrivacyPress,
+    Document, GeneralDisplay, GeneralPress, NameDisplay, NameInput, Preference, PrivacyDisplay,
+    PrivacyPress,
 };
 
 #[test]
@@ -899,7 +900,7 @@ fn the_sidebar_lists_the_sections_in_paper_s_order() {
             MountItem::Text { text, .. } => Some(&*text.text),
             _ => None,
         })
-        .take(6)
+        .take(7)
         .collect();
     assert_eq!(
         tabs,
@@ -909,7 +910,8 @@ fn the_sidebar_lists_the_sections_in_paper_s_order() {
             "Connections",
             "Voice",
             "Shortcut",
-            "Privacy"
+            "Privacy",
+            "About"
         ]
     );
 }
@@ -2351,4 +2353,88 @@ fn an_offline_clear_waits_and_says_to_connect() {
         &items,
         "Connect to the background process to clear the chat.",
     );
+}
+
+thread_local! {
+    static OPENED: std::cell::RefCell<Vec<(u64, Document)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The shared Settings content on About, where the platform found the license but not the
+/// notices.
+struct AboutPage;
+
+impl Component for AboutPage {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        use crate::platform::erase::Screen;
+        use crate::platform::settings_view::{self, AboutDisplay, PreferencePress};
+        let settings = Settings {
+            screen: signal(Screen {
+                appearance_generation: Some(3),
+                about: AboutDisplay {
+                    shipped: [true, false],
+                    failed: false,
+                },
+                ..Screen::default()
+            }),
+            ..Settings::new(crate::platform::shortcut_section)
+        };
+        settings_view::content(
+            settings,
+            || Section::About,
+            (px(160.0), settings_view::section_refs()),
+            |_| {},
+            |generation, press| {
+                if let PreferencePress::Open(document) = press {
+                    OPENED.with(|all| all.borrow_mut().push((generation, document)));
+                }
+            },
+            |_, _| {},
+            (|| true, |_| {}),
+        )
+    }
+}
+
+/// About names the app and this build's version, links Help and the source, and offers only the
+/// documents the platform found; pressing one asks for it under the settings view shown.
+#[test]
+fn about_offers_only_the_documents_found_and_asks_for_them_by_name() {
+    OPENED.with(|all| all.borrow_mut().clear());
+    let (mut core, items) = mount::<AboutPage>();
+    for text in [
+        "Kumochi",
+        &format!("Version {}", env!("CARGO_PKG_VERSION")),
+        "Help",
+        "Source code",
+    ] {
+        items_text(&items, text);
+    }
+    assert!(
+        !items.iter().any(|item| matches!(
+            item,
+            MountItem::Text { text, .. } if &*text.text == "Third-party notices"
+        )),
+        "the notices weren't found"
+    );
+    let license = path_from_root(&items, items_text(&items, "License"))
+        .into_iter()
+        .rev()
+        .find(|node| {
+            items.iter().any(|item| {
+                matches!(item, MountItem::ViewProps { id, props }
+                    if id == node && props.accessibility.role == AccessibilityRole::Button)
+            })
+        })
+        .expect("License is a button");
+    assert!(core.component_event(
+        license,
+        EventKind::Press,
+        &EventPayload::Press(PressEvent {
+            clicks: 1,
+            ..PressEvent::default()
+        })
+    ));
+    assert_eq!(OPENED.take(), [(3, Document::License)]);
 }

@@ -983,6 +983,107 @@ fn plain_escape_needs_only_its_own_role_and_outlives_the_hold_chord() {
     );
 }
 
+/// What the pump does with plain Esc's own lease telling `effect`, as the Mac's pointer tells it.
+fn leased(shell: &mut Shell, effect: KeyEffect) -> Vec<String> {
+    let next = shell.native(NativeEvent::PlainEscape(effect), Instant::now());
+    assert!(next.is_none(), "plain Esc asks no request of the binding");
+    owed(shell)
+}
+
+/// A lost chord, here a `Keys` role not wired, leaves plain Esc's own lease working. Mutation:
+/// fail plain Esc's effects with the chord.
+#[test]
+fn a_lost_chord_leaves_the_leases_plain_escape_stopping_and_clearing_a_drawing() {
+    let jobs = Jobs::default();
+    let report = Report::wired(&[Role::Surfaces, Role::Escape, Role::Drawing]);
+    let (mut shell, heard, _stage) = presented_with(&jobs, report);
+    assert_eq!(escape_asks(&mut shell), [EscapeAsk::Hold]);
+    assert_eq!(
+        leased(&mut shell, KeyEffect::Escape(OUTSIDE)),
+        Vec::<String>::new()
+    );
+    assert_eq!(controls(&heard), [stopped(A, 1)], "the press stops it");
+    assert_eq!(
+        leased(&mut shell, KeyEffect::Escape(OUTSIDE)),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        controls(&heard),
+        [ControlToBrain::ClearDrawing { scene_ids: vec![A] }],
+        "the second clears it"
+    );
+}
+
+/// The lease's plain Esc is no keys' effect, so newer keys never make its press stale. Mutation:
+/// hand the lease's effects to the keys at stamp 0.
+#[test]
+fn newer_keys_leave_the_leases_plain_escape_current() {
+    let jobs = Jobs::default();
+    let (mut shell, heard, _stage) = presented(&jobs);
+    assert_eq!(escape_asks(&mut shell), [EscapeAsk::Hold]);
+    let newer = KeyEffect::Ended(kumochi_protocol::message::GestureId(9));
+    shell.native(
+        NativeEvent::Keys {
+            stamp: 5,
+            effect: newer,
+        },
+        Instant::now(),
+    );
+    leased(&mut shell, KeyEffect::Escape(OUTSIDE));
+    assert_eq!(controls(&heard), [stopped(A, 1)], "the press stops it");
+}
+
+/// The keys lost with the plain Esc they register fail the lease's too. Mutation: let the lease's
+/// effects past a failed plain Esc.
+#[test]
+fn a_failed_plain_escape_ignores_its_leases_press() {
+    let jobs = Jobs::default();
+    let (mut shell, heard, _stage) = presented(&jobs);
+    assert_eq!(escape_asks(&mut shell), [EscapeAsk::Hold]);
+    shell.native(NativeEvent::KeysLost, Instant::now());
+    assert_eq!(escape_asks(&mut shell), [EscapeAsk::Release]);
+    leased(&mut shell, KeyEffect::Escape(OUTSIDE));
+    assert_eq!(controls(&heard), [], "the press does nothing");
+}
+
+/// With the keys failed and plain Esc refused, which only the Mac reaches, the peek says the
+/// shortcut failed first, destructive, and offers Esc's Stop below it. Mutation: let Esc's control
+/// keep the shortcut's second line.
+#[test]
+fn failed_keys_and_a_refused_plain_escape_put_the_shortcut_first_and_stop_below() {
+    let jobs = Jobs::default();
+    let report = Report::wired(&[Role::Surfaces, Role::Escape, Role::Drawing]);
+    let (mut shell, _heard, _stage) = presented_with(&jobs, report);
+    assert_eq!(escape_asks(&mut shell), [EscapeAsk::Hold]);
+    shell.native(
+        NativeEvent::PlainEscape(KeyEffect::EscapeRefused(true)),
+        Instant::now(),
+    );
+    let copy = shell
+        .owed
+        .drain(..)
+        .filter_map(|owed| match owed {
+            Owed::Next(Next::PeekCopy(copy)) => Some(copy),
+            _ => None,
+        })
+        .next_back()
+        .expect("the refusal changes the peek");
+    assert_eq!(
+        (
+            copy.first.as_str(),
+            copy.second.as_str(),
+            copy.action,
+            copy.destructive
+        ),
+        (
+            "Kumochi can’t hear your shortcut.",
+            "Stop",
+            Some(Action::Escape(Escape::Stop)),
+            true
+        )
+    );
+}
+
 #[test]
 fn without_its_role_plain_escape_is_never_asked_while_the_keys_still_work() {
     let jobs = Jobs::default();
@@ -1116,6 +1217,131 @@ fn a_refused_plain_escape_puts_esc_on_the_peek_until_its_presses_end_the_drawing
     assert_eq!(controls(&heard), [], "a late press does nothing");
 }
 
+/// The tray menu a right-click on the icon asks for, and its ticket.
+fn tray_menu(shell: &mut Shell) -> (tray::Ticket, Option<Escape>) {
+    shell.native(NativeEvent::TrayMenu([0, 0]), Instant::now());
+    let asks: Vec<_> = shell
+        .owed
+        .drain(..)
+        .filter_map(|owed| match owed {
+            Owed::Next(Next::Tray(tray::Ask::Menu(ticket, _, escape))) => Some((ticket, escape)),
+            _ => None,
+        })
+        .collect();
+    let [menu] = asks[..] else {
+        panic!("one right-click asks one menu");
+    };
+    menu
+}
+
+#[test]
+fn the_tray_menu_mirrors_the_peeks_esc_control_and_its_pick_stops_the_drawing() {
+    let jobs = Jobs::default();
+    let (mut shell, heard, _stage) = presented(&jobs);
+    let (ticket, escape) = tray_menu(&mut shell);
+    assert_eq!(escape, None, "Esc is held, so the menu has no Stop");
+    shell.native(
+        NativeEvent::Tray(tray::Reply::MenuClosed(ticket, None)),
+        Instant::now(),
+    );
+    refused(&mut shell, KeyEffect::EscapeRefused(true));
+    let (ticket, escape) = tray_menu(&mut shell);
+    assert_eq!(
+        escape,
+        Some(Escape::Stop),
+        "the menu offers the peek's stop"
+    );
+    let pick = Some(Pick::Escape(Escape::Stop));
+    shell.native(
+        NativeEvent::Tray(tray::Reply::MenuClosed(ticket, pick)),
+        Instant::now(),
+    );
+    assert_eq!(controls(&heard), [stopped(A, 1)], "the pick stops it");
+}
+
+/// The Esc action of the peek's newest copy and the tray menu's Esc, each picked after.
+fn offered(shell: &mut Shell, now: Instant) -> (Option<Action>, Option<Escape>) {
+    shell.native(NativeEvent::Tick, now);
+    let peek = peek_button(shell).and_then(|(_, action)| action);
+    let (ticket, tray) = tray_menu(shell);
+    let pick = Some(Pick::Escape(Escape::Stop));
+    shell.native(
+        NativeEvent::Tray(tray::Reply::MenuClosed(ticket, pick)),
+        now,
+    );
+    shell.native(NativeEvent::Picked(Pick::Escape(Escape::Stop)), now);
+    (peek, tray)
+}
+
+/// A presented drawing whose plain Esc Windows refused, with voice ready and hold-to-talk on.
+fn refused_with_voice(jobs: &Jobs) -> (Shell, Receiver<ControlToBrain>) {
+    let (mut shell, heard, _stage) = presented(jobs);
+    assert_eq!(
+        refused(&mut shell, KeyEffect::EscapeRefused(true)).map(|button| button.1),
+        Some(Some(Action::Escape(Escape::Stop))),
+        "the peek offers the drawing's stop"
+    );
+    shell.link.output().begin_quiet(1);
+    let ready = kumochi_protocol::message::PartState::Ready;
+    let view = kumochi_protocol::message::VoiceView {
+        speech_input: ready,
+        spoken_replies: ready,
+    };
+    shell.apply(LinkEvent::Voice {
+        generation: 1,
+        view,
+    });
+    let center = kumochi_protocol::message::DockPosition::Center;
+    shell.apply(super::tests::settings_at(1, center));
+    (shell, heard)
+}
+
+/// A pending hold takes Esc before the drawing, so neither the peek nor the tray menu offers Esc's
+/// stop while it lasts, a stale pick of it leaves the hold alone, and the stop comes back once the
+/// hold's own Esc ends it. Mutation: let the control ignore a pending hold.
+#[test]
+fn a_pending_hold_takes_esc_before_the_peeks_control() {
+    use super::hold::tests::{recognize, warm};
+    let jobs = Jobs::default();
+    let (mut shell, heard) = refused_with_voice(&jobs);
+    let now = Instant::now();
+    let gesture = kumochi_protocol::message::GestureId(1);
+    warm(&mut shell, gesture, now);
+    recognize(&mut shell, gesture, None, now);
+    assert_eq!(
+        shell.hold.state.escape_owner(),
+        Some(gesture),
+        "the hold is pending"
+    );
+    drop(controls(&heard));
+    assert_eq!(
+        offered(&mut shell, now),
+        (None, None),
+        "the hold takes Esc first"
+    );
+    assert_eq!(
+        shell.hold.state.escape_owner(),
+        Some(gesture),
+        "a stale pick leaves the hold"
+    );
+    assert_eq!(controls(&heard), [], "and tells the brain nothing");
+    let press = NativeEvent::PlainEscape(KeyEffect::Escape(OUTSIDE));
+    assert!(shell.native(press, now).is_none());
+    assert_eq!(
+        shell.hold.state.escape_owner(),
+        None,
+        "Esc cancels the hold"
+    );
+    drop(controls(&heard));
+    let stop = Some(Action::Escape(Escape::Stop));
+    assert_eq!(offered(&mut shell, now), (stop, Some(Escape::Stop)));
+    assert_eq!(
+        controls(&heard),
+        [stopped(A, 1)],
+        "and its pick stops the drawing"
+    );
+}
+
 #[test]
 fn keys_that_cannot_hold_escape_put_esc_on_the_peek_too() {
     let jobs = Jobs::default();
@@ -1157,6 +1383,26 @@ fn an_unwired_escape_role_puts_esc_on_the_peek_and_never_asks_a_hold() {
     let press = NativeEvent::Picked(Pick::Escape(Escape::Stop));
     assert!(shell.native(press, Instant::now()).is_none());
     assert_eq!(controls(&heard), [stopped(A, 1)], "the press stops it");
+}
+
+#[test]
+fn a_tray_pick_the_peek_no_longer_shows_does_nothing() {
+    let jobs = Jobs::default();
+    let (mut shell, heard, _stage) = presented(&jobs);
+    refused(&mut shell, KeyEffect::EscapeRefused(true));
+    let (ticket, escape) = tray_menu(&mut shell);
+    assert_eq!(escape, Some(Escape::Stop));
+    refused(&mut shell, KeyEffect::EscapeRefused(false));
+    let pick = Some(Pick::Escape(Escape::Stop));
+    shell.native(
+        NativeEvent::Tray(tray::Reply::MenuClosed(ticket, pick)),
+        Instant::now(),
+    );
+    assert_eq!(
+        controls(&heard),
+        [],
+        "Esc is held again, so the stale pick stops nothing"
+    );
 }
 
 #[test]

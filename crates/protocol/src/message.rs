@@ -53,8 +53,8 @@ pub use issues::{
 };
 pub use pages::{
     DeliveryProof, EventId, HistoryFailure, HistoryFailureCause, MAX_LAST_LINE_BYTES, PageEvent,
-    PageEventKind, PageOf, TaskCounts, TaskFact, TaskRun, TaskRunOutcome, TaskState, ThreadCursor,
-    ThreadRow, WorkingTask,
+    PageEventKind, PageOf, RepeatHow, TaskCounts, TaskFact, TaskRun, TaskRunOutcome, TaskState,
+    ThreadCursor, ThreadRow, WorkingTask,
 };
 pub use scenes::{
     MAX_SCENE_LOG_ENTRIES, MAX_SCENE_SNAPSHOT_BYTES, MAX_SCENE_STAGING_BYTES, SceneCut, SceneCuts,
@@ -898,8 +898,8 @@ pub enum ControlToShell {
     /// Whether a hold also shows the model the window under the pointer. Sent when the shell
     /// connects and whenever it changes.
     ScreenHolds(ScreenHolds),
-    /// What a screen hold carried into its turn, sent once: an image when the first send carrying
-    /// it is granted, anything else when its run's first request starts.
+    /// What a screen hold carried into its turn, sent once: an image when a send carrying it
+    /// settles after attempting a write, anything else when its run's first request starts.
     HoldScreen {
         /// The hold's gesture.
         gesture: GestureId,
@@ -984,8 +984,9 @@ pub enum ControlToShell {
     TaskCounts(TaskCounts),
 }
 
-/// What a screen hold carried into its turn. It never says the window was sent: a run can end
-/// before its first send is granted.
+/// What a screen hold carried into its turn. A picture (`Attached`, `Screen`) is told only once a
+/// request carrying it may have been written: `HoldScreen` after such a send settles, and a history
+/// page once the store marked it sent or its run ended with that send authorized.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HeldScreen {
     /// The window's image was attached to the turn.
@@ -1132,6 +1133,22 @@ pub enum DataToBrain {
         working: WorkingTask,
         /// The new turn, never a replay of the old one.
         text: Content,
+    },
+    /// A stored message sent again as a new turn that names it. The brain reads its words from
+    /// `event`, and no screenshot goes. Answered like a [`DataToBrain::TextSubmit`] by one run
+    /// state or one refusal; a run whose turn the store can't repeat fails with
+    /// [`ErrorKey::NotRepeatable`]. Appended.
+    Repeat {
+        /// Counted with ordinary typed turns on this connection.
+        turn: u32,
+        /// The thread holding `event`.
+        thread: ThreadId,
+        /// The user turn to repeat: the thread's newest, failed and not repeated before.
+        event: EventId,
+        /// How its recorded failure lets it be repeated.
+        how: RepeatHow,
+        /// A confirmed replacement of one working task, as [`DataToBrain::ReplaceTask`]'s.
+        working: Option<WorkingTask>,
     },
 }
 

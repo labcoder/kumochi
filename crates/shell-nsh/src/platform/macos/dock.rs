@@ -4,7 +4,9 @@
 
 use std::cell::Cell;
 
-use kumochi_shell_core::platform::macos::desktop;
+use kumochi_protocol::geometry::WindowRef;
+use kumochi_shell_core::escape::Front;
+use kumochi_shell_core::platform::macos::desktop::{self, Keyed};
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::surface::{Failure, Outcome, SurfaceId};
 use nsh_platform_macos::objc2::MainThreadMarker;
@@ -16,6 +18,7 @@ use nsh_platform_macos::objc2_app_kit::NSWindow;
 use nsh_platform_macos::objc2_foundation::{NSPoint, NSRect, NSSize};
 
 use super::{binding, pointer};
+use crate::drawing::Anchor;
 use crate::platform::shell::peek::DockPicture;
 use crate::platform::shell::{DockGeometry, NativeEvent, Presentation};
 
@@ -34,6 +37,10 @@ thread_local! {
     static WANTED: Cell<Option<Position>> = const { Cell::new(None) };
     /// The displays changed inside a Place's resize or a preview's move, which handles it as it ends.
     static DISPLAYS_CHANGED: Cell<bool> = const { Cell::new(false) };
+    /// The placed dock's window number.
+    static NUMBER: Cell<Option<isize>> = const { Cell::new(None) };
+    /// The number of this app's key window, as its notices last told.
+    static KEY: Cell<Option<isize>> = const { Cell::new(None) };
 }
 
 /// Moves `window`, `surface`'s dock, to `position` and shows it; a desktop it can't be placed on,
@@ -87,7 +94,35 @@ pub(super) fn place(
     }
     super::tray::placed(geometry.position.standard_index());
     draw(geometry);
+    anchor(window.windowNumber());
     Outcome::Done
+}
+
+/// Tells the pump the placed dock's window `number`, which the drawing host sits behind; none
+/// for a window with no number, which reads 0 or less.
+fn anchor(number: isize) {
+    if let Ok(told) = u64::try_from(number)
+        && told > 0
+    {
+        NUMBER.set(Some(number));
+        binding::tell(NativeEvent::Anchored(Anchor(WindowRef(told))));
+    }
+}
+
+/// Which window is in front for plain Esc after `keyed`: one of this app's that takes the keyboard
+/// is ours, as on Windows, and the dock never is, nor any before the dock is placed. A resign
+/// clears only the window still key, whatever order `AppKit` tells them in. The pointer's and the
+/// drawings' panels are borderless, so they never become key.
+pub(super) fn front(keyed: Keyed) -> Front {
+    match keyed {
+        Keyed::Became(number) => KEY.set(Some(number)),
+        Keyed::Resigned(number) if KEY.get() == Some(number) => KEY.set(None),
+        Keyed::Resigned(_) => {}
+    }
+    match (KEY.get(), NUMBER.get()) {
+        (Some(key), Some(dock)) if key != dock => Front::Ours,
+        _ => Front::Other,
+    }
 }
 
 /// Hides `window`, the dock, in place; a dock never placed is hidden already.
@@ -440,6 +475,59 @@ mod tests {
             peek_opening: NonZeroU64::new(opening),
             ..placed
         }
+    }
+
+    /// The placed dock's window number is the drawing host's anchor; a window with none names
+    /// nothing. Mutations: tell any number as an anchor, or 0.
+    #[test]
+    fn the_placed_docks_window_number_anchors_the_drawing_host() {
+        let (_placed, heard) = a_placed_dock();
+        anchor(-1);
+        anchor(0);
+        anchor(42);
+        let anchors: Vec<_> = std::iter::from_fn(|| heard.try_recv().ok())
+            .map(|event| match event {
+                NativeEvent::Anchored(anchor) => anchor,
+                _ => panic!("only the anchor is told"),
+            })
+            .collect();
+        assert_eq!(anchors, [Anchor(WindowRef(42))]);
+    }
+
+    /// Another of this app's windows key is ours for plain Esc; the dock key, none, or any before
+    /// the dock is placed, is not. Mutations: count the dock as ours, or no key window, or any
+    /// before the dock's number.
+    #[test]
+    fn a_key_window_of_ours_but_the_dock_is_in_front_for_plain_esc() {
+        let before = front(Keyed::Became(7));
+        anchor(42);
+        assert_eq!(
+            [
+                Keyed::Became(7),
+                Keyed::Became(42),
+                Keyed::Resigned(42),
+                Keyed::Became(7),
+                Keyed::Resigned(7)
+            ]
+            .map(front),
+            [
+                Front::Ours,
+                Front::Other,
+                Front::Other,
+                Front::Ours,
+                Front::Other
+            ]
+        );
+        assert_eq!(before, Front::Other, "no dock placed yet");
+    }
+
+    /// A window becoming key before the old one's resign arrives still ends ours. Mutation: clear
+    /// the key on any resign.
+    #[test]
+    fn a_resign_told_after_the_next_window_became_key_leaves_it_key() {
+        anchor(42);
+        let fronts = [Keyed::Became(7), Keyed::Became(8), Keyed::Resigned(7)].map(front);
+        assert_eq!(fronts, [Front::Ours, Front::Ours, Front::Ours]);
     }
 
     #[test]

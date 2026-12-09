@@ -53,6 +53,8 @@ pub use reader::scene_naming;
 
 /// How long one connection attempt may take, starting the brain included.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// How often an attempt asks again for a text profile still being probed.
+const PROFILE_POLL: Duration = Duration::from_millis(5);
 /// How long Quit waits for the brain to take `Quitting` and close the pipe.
 pub(crate) const QUIT_TIMEOUT: Duration = Duration::from_secs(3);
 /// A second brain loss within this long needs the user's Retry [guess, v1 §2.3].
@@ -61,6 +63,12 @@ const REPEAT_WINDOW: Duration = Duration::from_secs(60);
 /// sends a handful at a time: Stop, `ClearDrawing`, `Pong`, up to four deletes and `Quitting`.
 const CONTROL_QUEUE: usize = 64;
 const QUIT_INPUT: u64 = 1 << 32;
+
+/// Whether the input word holds a tracked hold's gesture.
+const fn tracks(input: u64) -> bool {
+    input != 0 && input < QUIT_INPUT
+}
+
 /// Marks the watched recovery gesture as revoked.
 const REVOKED: u64 = 1 << 32;
 const DEFERRED_CANCEL: u64 = 1 << 33;
@@ -930,7 +938,7 @@ impl Shared {
         let gesture = self
             .input
             .try_update(Ordering::AcqRel, Ordering::Acquire, |input| {
-                (input != 0 && input < QUIT_INPUT && tracked(input)).then_some(0)
+                (tracks(input) && tracked(input)).then_some(0)
             })
             .ok()?;
         let _marked = self.recovery.compare_exchange(
@@ -1381,6 +1389,10 @@ impl LinkHandle {
     }
     pub fn input_is(&self, gesture: GestureId) -> bool {
         self.shared.input_is(gesture)
+    }
+    /// Whether a hold's input is tracked, from its recognition until its owner clears or revokes it.
+    pub fn tracks_input(&self) -> bool {
+        tracks(self.shared.input.load(Ordering::Acquire))
     }
     pub fn clear_input(&self, gesture: GestureId) {
         self.shared.clear_input(gesture);
@@ -1873,7 +1885,11 @@ impl LinkHandle {
                 ..
             }
             | DataToBrain::ReplaceTask { turn, .. } => Some(*turn),
-            DataToBrain::TextSubmit { .. } | DataToBrain::AskAbout { .. } if session.io.queued => {
+            DataToBrain::TextSubmit { .. }
+            | DataToBrain::AskAbout { .. }
+            | DataToBrain::Repeat { .. }
+                if session.io.queued =>
+            {
                 return false;
             }
             _ => None,
@@ -1909,6 +1925,7 @@ impl LinkHandle {
                     DataOut::Submit(
                         DataToBrain::TextSubmit { .. }
                             | DataToBrain::ReplaceTask { .. }
+                            | DataToBrain::Repeat { .. }
                             | DataToBrain::AskAbout { .. }
                     )
                 );
@@ -2074,10 +2091,12 @@ pub struct LinkStart {
 }
 
 /// One attempt's drawing snapshot. Only the numeric profile goes over the pipe.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct DrawingText {
     pub profile: Option<TextMetricsV1>,
     pub font_family: Option<Arc<str>>,
+    /// A probe for the profile is still out within its budget, so asking again may find it.
+    pub probing: bool,
 }
 
 /// Prepares the link. It reports on `events` once started, and ends when the UI drops the
@@ -2271,7 +2290,9 @@ fn start(link: Link, events: Sender<LinkEvent>) -> (LinkHandle, LinkStart) {
 
 impl LinkStart {
     /// Starts connecting on the link thread, which may start the brain.
-    /// The host selects its drawing font and samples it, with a bounded wait, on each attempt.
+    /// The host selects its drawing font and samples it on each attempt, before any pipe opens;
+    /// the attempt asks again while the sample says a probe is out. Each attempt passes its own
+    /// fresh deadline, so the host may key per-attempt state on it.
     ///
     /// # Errors
     /// Fails when the thread can't start.
@@ -2305,6 +2326,8 @@ impl Link {
         mut text_metrics: impl FnMut(Instant) -> DrawingText,
     ) {
         self.run_with(events, retries, |repair_of, reconnect_by| {
+            let drawing = settled_text(&mut text_metrics, reconnect_by, &self.shared, events)
+                .ok_or(platform::LinkError::Quitting)?;
             platform::connect(
                 &self.brain,
                 self.session,
@@ -2316,7 +2339,7 @@ impl Link {
                 |control| {
                     self.quit_parked(control);
                 },
-                &mut text_metrics,
+                |_| drawing.clone(),
                 self.at_ready.as_ref(),
                 self.mode,
             )
@@ -2359,6 +2382,11 @@ impl Link {
                     }
                     return;
                 }
+                // Quitting without Quit is the drawing wait's: the UI dropped the link.
+                Err(platform::Failed {
+                    error: platform::LinkError::Quitting,
+                    child: None,
+                }) if events.is_closed() => return,
                 Err(platform::Failed { error, .. }) => {
                     error.log_unreachable();
                     if self.relaunch == Relaunch::Never {
@@ -2880,6 +2908,28 @@ fn spawn_helper(
 ) -> std::io::Result<()> {
     helpers.push(thread::Builder::new().name(name.to_owned()).spawn(run)?);
     Ok(())
+}
+
+/// An attempt's drawing snapshot, asked again every [`PROFILE_POLL`] while a probe is out, until
+/// `by` or Quit; the handshake then takes it as a value, and Quit's own rule decides whether it
+/// runs. `None` once the UI drops `events`, checked before each ask.
+fn settled_text(
+    text_metrics: &mut impl FnMut(Instant) -> DrawingText,
+    by: Instant,
+    shared: &Shared,
+    events: &Sender<LinkEvent>,
+) -> Option<DrawingText> {
+    loop {
+        if events.is_closed() {
+            return None;
+        }
+        let text = text_metrics(by);
+        let left = by.saturating_duration_since(Instant::now());
+        if !text.probing || left.is_zero() || shared.quitting() {
+            return Some(text);
+        }
+        thread::sleep(PROFILE_POLL.min(left));
+    }
 }
 
 /// Shows `state`, `Failed` or `StoreFull`, and waits for the user's Retry; false when the UI has
@@ -3684,6 +3734,10 @@ mod tests;
 
 #[cfg(test)]
 mod disconnected_tests;
+
+#[cfg(test)]
+#[path = "link_text_tests.rs"]
+mod text_tests;
 
 #[cfg(all(test, windows))]
 mod task_attention_tests;

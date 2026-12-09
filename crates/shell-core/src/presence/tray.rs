@@ -14,6 +14,8 @@ pub struct TrayMenu<'a> {
     pub position_menu: &'a str,
     /// The nine dock positions, in the order [`TrayPick::Position`] indexes.
     pub positions: &'a [String; 9],
+    /// The Stop or Clear item, while the peek offers the drawing's Esc.
+    pub escape: Option<&'a str>,
     /// The Retry item, if this shell offers it.
     pub retry: Option<&'a str>,
     /// The Quit item.
@@ -32,6 +34,8 @@ pub enum TrayPick {
     Settings,
     /// One of the nine positions, `0..9`.
     Position(usize),
+    /// Stop or Clear, only while it was shown.
+    Escape,
     /// Retry, only while it was enabled.
     Retry,
     /// Quit.

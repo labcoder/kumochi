@@ -42,6 +42,7 @@ pub mod key_paste;
 pub mod link;
 pub mod logging;
 pub mod onboarding;
+pub mod picker;
 pub mod platform;
 pub mod presence;
 pub mod presenter;

@@ -19,7 +19,11 @@ use kumochi_scene::{
 use super::{cache, empty_rect};
 #[cfg(windows)]
 use crate::stage::{join, leave};
-use crate::{BuildInput, Cursor, Failure, Measure, Sheet, limits::PAGE, stage::Raster};
+use crate::{
+    BuildInput, Cursor, Failure, Measure, Sheet,
+    limits::{PAGE, label_cell},
+    stage::Raster,
+};
 
 /// A family the system ships.
 #[cfg(windows)]
@@ -453,14 +457,92 @@ fn a_label_past_the_page_height_keeps_its_whole_lines_and_ends_in_an_ellipsis() 
         );
         assert_eq!(drawn, Ok(()), "{what}");
         assert_eq!(only(&sheet)[2..], [202, rows(f32::from(KEPT))], "{what}");
-        trimmed(&page, &sheet, what);
+        trimmed(&page, &sheet, (KEPT, 14.0), what);
     }
 }
 
-/// Checks that the label on `sheet`'s last kept line but one ends in a W and its last in the
-/// ellipsis.
-fn trimmed(page: &Raster, sheet: &Sheet, what: &str) {
-    let line = LINE;
+/// On the Mac, a cut label under a wrap wider than its text ends in an ellipsis inside its cell: its last
+/// line is shortened to the cell, not to the wrap, when it is the widest, and a widest first line
+/// is still whole. Its lines stay aligned in the wrap: Right's ink ends at the wrap's right edge
+/// and Center's is centred on its middle, as an uncut label's. At 100 px, two lines fit the page
+/// on both systems.
+#[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows still trims to the wrap, so its widest last line gets no ellipsis (OSC-1540); run with cargo test -p kumochi-render -- --ignored a_cut_label_under_a_wide_wrap"
+)]
+fn a_cut_label_under_a_wide_wrap_ends_in_an_ellipsis_inside_its_cell_aligned_in_the_wrap() {
+    let mut measure = Measure::new(FAMILY).expect("the system ships its family");
+    let [widest, _] = measure
+        .measure("WW", style(100.0), None)
+        .expect("it measures");
+    for content in ["W\nWW\nW", "WW\nW\nW"] {
+        let [width, height] = measure
+            .measure(content, style(100.0), Some(1_000.0))
+            .expect("it measures");
+        assert_eq!(
+            width, widest,
+            "{content:?}: the measure is the widest line's"
+        );
+        for (align, flush) in [
+            (Align::Left, 0.0),
+            (Align::Center, 0.5),
+            (Align::Right, 1.0),
+        ] {
+            let what = format!("{content:?} {align:?}");
+            let mut page = raster();
+            let (sheet, drawn) =
+                rastered(&mut page, &[sized(content, 100.0, Some(1_000.0), align)]);
+            assert_eq!(drawn, Ok(()), "{what}");
+            let cell = only(&sheet);
+            assert_eq!(
+                Some([cell[2], cell[3]]),
+                label_cell([width, height]),
+                "{what}: the cell is the measure's"
+            );
+            let all = page.read().expect("the page");
+            let pixels = pixels(&all, cell);
+            assert!(ring_empty(&pixels), "{what}: nothing on the margin ring");
+            trimmed(&page, &sheet, (2, 100.0), &what);
+            let placed = &sheet.placed()[0].label;
+            let [first, last] = ink_columns(&pixels, 0..pixels.len());
+            let x = placed.anchor[0] - ORIGIN[0];
+            let [left, right] = [x + first - 1.0, x + last];
+            let due = 1_000.0 * flush;
+            let at = left + (right - left) * flush;
+            assert!(
+                (at - due).abs() <= INK_SLACK,
+                "{what}: the ink spans {left}..{right} of the wrap, not at {due}"
+            );
+            if content.starts_with("WW") {
+                let baseline = usize::from(placed.baseline);
+                let [_, reach] = ink_columns(&pixels, 0..baseline + 1);
+                assert!(
+                    reach >= f32::from(cell[2]) - 2.0 - INK_SLACK,
+                    "{what}: the whole widest first line reaches the cell's right edge, at {reach}"
+                );
+            }
+        }
+    }
+}
+
+/// How far a 100 px W's or ellipsis's ink may stop short of its advance's edge, in pixels.
+const INK_SLACK: f32 = 4.0;
+
+/// The first and the last column of `cell` inked in `rows`.
+fn ink_columns(cell: &[Vec<[u8; 4]>], rows: std::ops::Range<usize>) -> [f32; 2] {
+    let inked = |column: &usize| cell[rows.clone()].iter().any(|row| row[*column][3] > 0);
+    let columns = 0..cell[0].len();
+    let [first, last] = [columns.clone().find(inked), columns.rev().find(inked)]
+        .map(|column| column.expect("the label has ink"));
+    [first, last].map(|column| f32::from(u16::try_from(column).expect("a cell column")))
+}
+
+/// Checks that the label on `sheet`, `kept` lines of `size` px, ends its last kept line but one
+/// in a W and its last in the ellipsis.
+fn trimmed(page: &Raster, sheet: &Sheet, (kept, size): (u16, f32), what: &str) {
+    let scale = size / 14.0;
+    let line = LINE * scale;
     let cell = pixels(&page.read().expect("the page"), only(sheet));
     let row = |index: usize| f32::from(u16::try_from(index).expect("a cell row"));
     let first = f32::from(sheet.placed()[0].label.baseline);
@@ -480,11 +562,11 @@ fn trimmed(page: &Raster, sheet: &Sheet, what: &str) {
             .fold(0.0_f32, f32::max)
     };
     assert!(
-        reach(f32::from(KEPT - 1)) > 6.0,
+        reach(f32::from(kept - 1)) > 6.0 * scale,
         "{what}: a W's right edge is its top"
     );
     assert!(
-        reach(f32::from(KEPT)) <= 4.0,
+        reach(f32::from(kept)) <= 4.0 * scale,
         "{what}: the last line ends in the ellipsis's dots"
     );
 }
@@ -657,7 +739,7 @@ fn a_label_the_measure_cuts_fits_its_cell() {
             (0..KEPT).all(|at| inked(&line_rows(&pixels, at))),
             "{what}: every kept line is drawn"
         );
-        trimmed(&page, &sheet, &what);
+        trimmed(&page, &sheet, (KEPT, 14.0), &what);
     }
     let mut page = raster();
     let (sheet, drawn) = rastered(&mut page, &[text(&"x".repeat(400), None, Align::Left)]);

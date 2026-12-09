@@ -266,6 +266,8 @@ fn gone() -> HRESULT {
 }
 
 impl crate::platform::Aids for super::Windows {
+    const DOCUMENTS: bool = true;
+
     fn announce_start(link: Option<LinkHandle>, root: Owner) -> Sender<(Announcement, Instant)> {
         start(link, root)
     }
