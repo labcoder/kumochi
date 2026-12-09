@@ -634,9 +634,12 @@ mod native {
     }
 
     /// Whose plain Esc a press is: the typing panel's while it has the keyboard.
-    // shortcut: a drawing holds plain Esc even while the typing panel has the keyboard, so its
-    // composition's Esc reaches the pump as the panel's press; follow the key window into the
-    // lease's `front` if first light shows a composition losing Esc.
+    // shortcut: a drawing holds plain Esc even while the typing panel has the keyboard, and the
+    // exclusive Carbon hot key takes Esc before the key window sees it: Esc can't cancel an IME
+    // composition there, and the pump's Esc may stop the run or dismiss the panel mid-composition.
+    // Windows avoids it with `front(Front::Ours)`, which gives the hold back. Feed the typing
+    // panel's key-window changes into the lease's `front`, as Windows feeds the foreground, before
+    // or in the change that flips render's `HOSTING`.
     pub(super) fn owner() -> SpeechEscapeOwner {
         let panel = MainThreadMarker::new()
             .and_then(super::super::binding::panel)

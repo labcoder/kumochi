@@ -163,14 +163,20 @@ the preview, ignoring the pointer, until the pump's replay ends it: its Place, a
 does, or `Dock::settle` for its own stamp when no Place was needed. A release the pump can't hear
 settles at once. Another button pressed over the panels, a press whose release went unseen, a
 presentation with no peek, or a Hide cancels the drag, as on Windows. `admit_panel` refuses a
-panel while a preview shows. While the bar is held or a drawing is shown, the pointer holds plain
-Esc system-wide through the one shared lease, as a Carbon hot key (`MacEscape` in shell-core's
+panel while a preview shows. While the bar is held or a drawing wants Esc (one is shown, or a
+drawing run goes on while the typing panel is open), the pointer holds plain Esc system-wide
+through the one shared lease, as a Carbon hot key (`MacEscape` in shell-core's
 `platform::macos::escape`), which needs no permission. Each hold registers under a fresh serial,
 so a press queued before Esc went back, or for an earlier hold, is dropped. A press
 ends the drag and its preview; with no drag holding Esc it is the drawing's, told to the pump as
 `NativeEvent::PlainEscape` (the typing panel's own while that panel is the key window), and so is
 each change in the drawing's refusal. The Mac has no dock keys, so `Keys::escape` is the
-pointer's `draw`, and the drawing holds Esc whichever window is in front. A placed dock tells the
+pointer's `draw`, and the drawing holds Esc whichever window is in front. The hot key is exclusive
+and takes Esc before the key window sees it, so while the typing panel has the keyboard its IME
+composition can't be cancelled with Esc, and the pump's Esc may stop the run or dismiss the panel
+mid-composition. Windows gives the hold back while its own window is in front
+(`Front::Ours`); the Mac owes the same, fed by the typing panel's key-window changes, before or
+with the change that flips render's `HOSTING`. A placed dock tells the
 pump `Anchored` with its window number, which the drawing host sits behind. An unregister that
 answers `eventHotKeyInvalidErr` (-9879) counts as given back; any other failure is logged. Every end of the
 drag gives Esc back, including a release the panels never hear (the screen locked mid-drag, for

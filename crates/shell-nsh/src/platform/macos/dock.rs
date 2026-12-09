@@ -94,9 +94,11 @@ pub(super) fn place(
 }
 
 /// Tells the pump the placed dock's window `number`, which the drawing host sits behind; none
-/// for a window with no number.
+/// for a window with no number, which reads 0 or less.
 fn anchor(number: isize) {
-    if let Ok(number) = u64::try_from(number) {
+    if let Ok(number) = u64::try_from(number)
+        && number > 0
+    {
         binding::tell(NativeEvent::Anchored(Anchor(WindowRef(number))));
     }
 }
@@ -454,11 +456,12 @@ mod tests {
     }
 
     /// The placed dock's window number is the drawing host's anchor; a window with none names
-    /// nothing. Mutation: tell a negative number as an anchor.
+    /// nothing. Mutations: tell any number as an anchor, or 0.
     #[test]
     fn the_placed_docks_window_number_anchors_the_drawing_host() {
         let (_placed, heard) = a_placed_dock();
         anchor(-1);
+        anchor(0);
         anchor(42);
         let anchors: Vec<_> = std::iter::from_fn(|| heard.try_recv().ok())
             .map(|event| match event {

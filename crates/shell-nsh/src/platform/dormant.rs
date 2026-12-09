@@ -310,7 +310,7 @@ mod tests {
     impl DormantPanels for Idle {}
 
     #[test]
-    fn no_role_but_the_docks_window_is_wired() {
+    fn no_dormant_role_is_wired() {
         for role in [Role::Pointer, Role::Dock, Role::Tray, Role::Keys] {
             assert_eq!(
                 Os::REPORT.get(role),

@@ -990,22 +990,14 @@ fn leased(shell: &mut Shell, effect: KeyEffect) -> Vec<String> {
     owed(shell)
 }
 
-/// A lost chord leaves plain Esc's own lease working, whatever newer keys say. Mutation: fail
-/// plain Esc's effects with the chord.
+/// A lost chord, here a `Keys` role not wired, leaves plain Esc's own lease working. Mutation:
+/// fail plain Esc's effects with the chord.
 #[test]
 fn a_lost_chord_leaves_the_leases_plain_escape_stopping_and_clearing_a_drawing() {
     let jobs = Jobs::default();
     let report = Report::wired(&[Role::Surfaces, Role::Escape, Role::Drawing]);
     let (mut shell, heard, _stage) = presented_with(&jobs, report);
     assert_eq!(escape_asks(&mut shell), [EscapeAsk::Hold]);
-    let newer = KeyEffect::Ended(kumochi_protocol::message::GestureId(9));
-    shell.native(
-        NativeEvent::Keys {
-            stamp: 5,
-            effect: newer,
-        },
-        Instant::now(),
-    );
     assert_eq!(
         leased(&mut shell, KeyEffect::Escape(OUTSIDE)),
         Vec::<String>::new()
