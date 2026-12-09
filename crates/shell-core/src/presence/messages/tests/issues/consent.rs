@@ -83,7 +83,7 @@ fn a_bound_draft_waits_for_listing_instead_of_needing_replacement() {
     let stale = Session::detached(2, Incarnation(1));
     let entry = f.models[0].issue(DraftId(9)).unwrap();
     assert_eq!(
-        review_control(&entry, Some((&stale, &f.settings))),
+        review_control(&entry, Some((&stale, &f.settings.github))),
         ReviewControl::Unavailable { listing_hint: None }
     );
 }
@@ -204,7 +204,7 @@ impl Fixture {
     fn facts(&self, at: usize) -> Facts<'_> {
         Facts {
             model: &self.models[at],
-            connection: Some((&self.session, &self.settings)),
+            connection: Some((&self.session, &self.settings.github)),
         }
     }
 
