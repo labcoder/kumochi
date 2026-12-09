@@ -20,7 +20,7 @@ use crate::ui::button::{Kind, action, action_button, compact};
 use crate::ui::dropdown::dropdown;
 use crate::ui::setting::{row, title};
 use crate::ui::switch::switch;
-use crate::ui::text::muted;
+use crate::ui::text::caption;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum VoicePress {
@@ -72,7 +72,7 @@ impl From<VoiceModel<'_>> for Model {
         Self {
             bytes: value.installed_bytes,
             state: value.state,
-            status: value.status,
+            status: value.line_status,
             setup: value.setup,
             remove: value.remove,
             pending: value.pending,
@@ -128,7 +128,7 @@ impl VoiceDisplay {
         let model = |bytes, part| Model {
             bytes,
             state: Some(PartState::Ready),
-            status: Text::VoiceReady,
+            status: Text::VoiceInstalled,
             setup: None,
             remove: Some(VoiceIntent::for_tests(part, VoiceAction::Remove)),
             pending: false,
@@ -183,14 +183,13 @@ pub(super) fn content(
     let mic = press.clone();
     let sample = press.clone();
     view()
-        .gap(px(4.0))
         .children((mode == Mode::Settings).then(|| title(strings.get(Text::Voice))))
         .child(line(move || {
             screen.with(|s| s.voice.as_ref().and_then(|v| v.link_notice).map(local))
         }))
         .child(toggle(
             Text::VoiceUse,
-            muted(local(Text::VoiceUseHelp)),
+            caption(local(Text::VoiceUseHelp)),
             move || {
                 screen.with(|s| {
                     s.voice
@@ -213,7 +212,7 @@ pub(super) fn content(
         .child(toggle(
             Text::SpeakAnswersAloud,
             view()
-                .child(muted(local(Text::SpeakAnswersHelp)))
+                .child(caption(local(Text::SpeakAnswersHelp)))
                 .child(line(move || {
                     screen.with(|s| {
                         s.voice
@@ -244,8 +243,8 @@ pub(super) fn content(
         .child(idle(screen, press))
         .children((mode == Mode::Settings).then(|| {
             view()
-                .pt(px(16.0))
-                .child(muted(local(Text::VoiceLocalNote)))
+                .pt(px(8.0))
+                .child(caption(local(Text::VoiceLocalNote)))
         }))
 }
 
@@ -393,7 +392,7 @@ fn local(text: Text) -> String {
 fn line(read: impl Fn() -> Option<String> + 'static) -> impl IntoElement {
     let line = computed(read);
     dynamic(move || match line.get() {
-        Some(text) => muted(text).into_element(),
+        Some(text) => caption(text).into_element(),
         None => view().into_element(),
     })
 }
@@ -457,9 +456,8 @@ fn model(
         read_model().map(|m| Strings::english().voice_model_line(does, m.status, m.bytes))
     });
     let notes = view()
-        .gap(px(2.0))
         .child(dynamic(move || match summary.get() {
-            Some(summary) => muted(summary)
+            Some(summary) => caption(summary)
                 .accessibility_description(local(name))
                 .into_element(),
             None => view().into_element(),
@@ -469,6 +467,7 @@ fn model(
             move || {
                 progress()
                     .accessibility_label(Some(local(label).into()))
+                    .mt(px(4.0))
                     .value(move || percent(read_model().and_then(|m| m.state)))
                     .track_style(|s| s.h(px(4.0)).bg(|| theme().muted))
                     .indicator_style(|s| s.h(px(4.0)).bg(|| theme().primary))
@@ -503,7 +502,7 @@ fn model(
                 .chain(remove.map(|intent| {
                     (
                         intent,
-                        compact(local(intent.label()), Kind::Secondary, || false),
+                        compact(local(Text::VoiceRemove), Kind::Secondary, || false),
                     )
                 }))
                 .map(move |(intent, button)| {
@@ -537,7 +536,7 @@ fn idle(screen: Signal<Screen>, press: impl Fn(VoicePress) + Clone + 'static) ->
     };
     let label = local(Text::VoiceFreeMemory);
     let notes = view()
-        .child(muted(local(Text::VoiceFreeMemoryHelp)))
+        .child(caption(local(Text::VoiceFreeMemoryHelp)))
         .child(line(move || feedback(&read())));
     row(label.clone(), notes, |notes| {
         dropdown(
@@ -652,7 +651,7 @@ mod tests {
                 .child(idle(screen, |_| {}))
                 .child(toggle(
                     Text::SpeakAnswersAloud,
-                    muted(local(Text::SpokenRepliesRestartToHear)),
+                    caption(local(Text::SpokenRepliesRestartToHear)),
                     saving,
                     |_| {},
                 ))
@@ -914,12 +913,12 @@ mod tests {
         for (label, line, name) in [
             (
                 Text::VoiceHearingYou,
-                "Speech to text · Installed · ready · 670 MB",
+                "Speech to text · Installed · 670 MB",
                 "Parakeet TDT 0.6B v3 · int8",
             ),
             (
                 Text::VoiceTalkingBack,
-                "Juniper’s voice · Installed · ready · 65 MB",
+                "Juniper’s voice · Installed · 65 MB",
                 "Phonon 31M (Q8) · Juniper",
             ),
         ] {
@@ -933,7 +932,7 @@ mod tests {
             .filter_map(|item| match item {
                 MountItem::ViewProps { id, props }
                     if props.accessibility.role == AccessibilityRole::Button
-                        && texts_under(&items, *id) == [local(Text::VoiceRemoveModel)] =>
+                        && texts_under(&items, *id) == [local(Text::VoiceRemove)] =>
                 {
                     props.accessibility.hint.as_deref()
                 }
@@ -943,7 +942,7 @@ mod tests {
         assert_eq!(
             removes,
             ["Parakeet TDT 0.6B v3 · int8", "Phonon 31M (Q8) · Juniper"],
-            "each Remove model names the model it removes"
+            "each Remove names the model it removes"
         );
         assert!(
             items.iter().all(|item| !matches!(

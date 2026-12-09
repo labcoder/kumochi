@@ -357,11 +357,12 @@ Code names a token and never writes a raw colour, length or timing:
 
 Views build their controls from the same layer: `ui::button` (`Kind`, `action`, `action_button`,
 `compact`; see [buttons.md](buttons.md)),
-`ui::text` (`body`, `muted`, `heading`), `ui::keycap` (a key drawn inline in body text) and
+`ui::text` (`body`, `muted`, `caption`, `heading`), `ui::keycap` (a key drawn inline in body text) and
 `ui::theme::length`, which reads a size token.
 Settings is drawn as Paper lays it out, from five more:
 - `ui::setting::row`: the label and its notes (description, status, errors) on the left, the
-  control on the right, and a `border` divider below. The row makes the control with the notes'
+  control on the right, 10 points above and below, and a `border` divider below. Notes are
+  `caption`, Paper's muted 12/16 (`text-caption`). The row makes the control with the notes'
   ref. A switch or dropdown the notes are about points `accessibility_described_by` at it, so
   screen readers read the notes after the control's name. `ui::setting::title` is a section's
   heading, at Paper's 20/26 (`text-heading`).
@@ -384,7 +385,8 @@ Privacy. Kumo's frame rate is a dropdown row under General; it saves with the ap
 shows Saving… and a refusal in its notes. A voice model's row is one line, what it does, its
 status and its size (`Strings::voice_model_line`, from the catalog's `installed_bytes`); the
 model's name is that line's accessible description and its buttons' hint, so screen readers
-still hear which model a button acts on.
+still hear which model a button acts on. A ready model says Installed, and its button says
+Remove, so the line fits beside it. The Voice page fits the panel without scrolling.
 
 Buttons draw Buttons v2 ([buttons.md](buttons.md)). Every other pressable control takes its
 states from `ui::control::Pressable`, set once there:

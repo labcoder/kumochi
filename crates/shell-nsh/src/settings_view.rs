@@ -22,7 +22,7 @@ use crate::ui::dropdown::dropdown;
 use crate::ui::radio::card;
 use crate::ui::setting::{self, title};
 use crate::ui::tab::section_tab;
-use crate::ui::text::{body, muted};
+use crate::ui::text::{body, caption, muted};
 use crate::ui::theme::{LiveAppearance, Size, length};
 
 #[path = "connections_view.rs"]
@@ -296,7 +296,9 @@ fn appearance_section(
                         |saving| saving.backdrop,
                         move |choice| backdrop(AppearanceChange::Backdrop(choice)),
                     ))
-                    .child(muted(Strings::english().get(Text::AppearanceBackdropNote)))
+                    .child(caption(
+                        Strings::english().get(Text::AppearanceBackdropNote),
+                    ))
             },
         ))
         .child(not_saved(screen, |refused| {
@@ -344,11 +346,11 @@ fn frame_rate(
     let label = strings.get(Text::AppearanceKumoRate);
     let saving = move || screen.with(|screen| screen.appearance_saving.kumo_rate);
     let notes = view()
-        .child(muted(strings.get(Text::AppearanceKumoRateHelp)))
+        .child(caption(strings.get(Text::AppearanceKumoRateHelp)))
         .child(when(saving, move || {
             view()
                 .accessibility_live_region(|| LiveRegion::Polite)
-                .child(muted(Strings::english().get(Text::SettingsSaving)))
+                .child(caption(Strings::english().get(Text::SettingsSaving)))
         }))
         .child(not_saved(screen, |refused| refused.kumo_rate));
     setting::row(label.clone(), notes, move |notes| {
@@ -398,7 +400,7 @@ fn appearance_choices<T: Copy + Eq + 'static, const N: usize>(
                         .child(muted(Strings::english().get(Text::SettingsSaving)))
                 })),
         )
-        .children(help.map(|help| muted(strings.get(help))))
+        .children(help.map(|help| caption(strings.get(help))))
         .child(
             radio_group()
                 .accessibility_label(label)
