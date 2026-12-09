@@ -465,6 +465,9 @@ struct ModalNav {
     /// presented: it gets it back when the modal closes, if it is still a
     /// shown, enabled stop of that window.
     restore_focus: Option<NshView>,
+    /// The link of `restore_focus`'s text that had the focus: it gets it
+    /// back instead, while it is still one of the view's link stops.
+    restore_link: Option<NodeId>,
     /// The root view of the window of the app's own it is presented in
     /// (`ModalConfig::window`); `None`: the main window's.
     host: Option<NshView>,
@@ -1178,6 +1181,7 @@ impl Nav {
         let Some(view) = m.view.take() else { return };
         let restore = m.restore.take();
         let restore_focus = m.restore_focus.take();
+        let restore_link = m.restore_link.take();
         let host = m.host.take().unwrap_or_else(|| surface.root.clone());
         let own = modal_motion(m.config.animation, reduce_motion(surface));
         let shader = self.shader(surface, id);
@@ -1213,11 +1217,10 @@ impl Nav {
         if !restored
             && let Some(focus) = restore_focus
             && focus.attached()
-            && crate::keyboard::is_stop(&focus)
             && crate::text_input::focused(surface).is_none()
             && is_ancestor(&self.focus_scope(surface), &focus)
         {
-            crate::keyboard::focus_control(surface, &focus);
+            restore_custom_focus(surface, &focus, restore_link);
         }
         match image {
             Some(picture) => {
@@ -1637,9 +1640,11 @@ pub(crate) fn present(surface: &Rc<Surface>, view: &NshView) {
     // window keeps its own focus throughout.
     let window = m.config.window;
     let focus = crate::keyboard::focused_in(surface, window);
+    let link = crate::keyboard::focused_link(surface, window).map(|(_, link)| link.node);
     crate::keyboard::blur_window(surface, window);
     m.restore = field;
     m.restore_focus = focus;
+    m.restore_link = link;
     m.view = Some(view.clone());
     m.closed = false;
     m.reported = Reported::default();
@@ -1705,10 +1710,10 @@ pub(crate) fn release(surface: &Rc<Surface>, view: &NshView) {
     let id = view.id();
     nav.order.retain(|&m| m != id);
     nav.presenting.retain(|&m| m != id);
-    let (restore, restore_focus) = nav
-        .modals
-        .remove(&id)
-        .map_or((None, None), |m| (m.restore, m.restore_focus));
+    let (restore, restore_focus, restore_link) =
+        nav.modals.remove(&id).map_or((None, None, None), |m| {
+            (m.restore, m.restore_focus, m.restore_link)
+        });
     drop(nav);
     view.unparent();
     set_fade(view, 1.0);
@@ -1723,10 +1728,23 @@ pub(crate) fn release(surface: &Rc<Surface>, view: &NshView) {
     // back when the modal leaves for its own window.
     if let Some(focus) = restore_focus
         && focus.attached()
-        && crate::keyboard::is_stop(&focus)
         && crate::text_input::focused(surface).is_none()
     {
-        crate::keyboard::focus_control(surface, &focus);
+        restore_custom_focus(surface, &focus, restore_link);
+    }
+}
+
+/// A closing modal gives the keyboard focus back to custom view `focus`,
+/// or to its text's link `link`, while it is still a stop.
+fn restore_custom_focus(surface: &Rc<Surface>, focus: &NshView, link: Option<NodeId>) {
+    match link {
+        Some(node) => {
+            crate::keyboard::focus_link(surface, focus, node);
+        }
+        None if crate::keyboard::is_stop(focus) => {
+            crate::keyboard::focus_control(surface, focus);
+        }
+        None => {}
     }
 }
 

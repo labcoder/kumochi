@@ -1784,36 +1784,63 @@ pub(crate) fn keyboard_context_menu_opened(surface: &Surface) -> bool {
 /// Tab and Shift + Tab move the keyboard focus between the stops, in tree
 /// order (GTK's focus chain does this on Linux), within the newest modal
 /// of the window the input is in: the text fields and the focusable custom
-/// views ([`crate::keyboard::is_stop`]). The field reached has its text
-/// selected, as in Windows' dialogs; a custom view reports its focus and
-/// scrolls into view.
+/// views ([`crate::keyboard::is_stop`]), each followed by the links of its
+/// text ([`crate::keyboard::link_stops`]). The field reached has its text
+/// selected, as in Windows' dialogs; a custom view or a link reports its
+/// focus and scrolls into view.
 pub(crate) fn tab(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
     let m = event.modifiers;
     if event.vk != VK_TAB || m.ctrl || m.alt || m.meta {
         return false;
     }
-    let mut stops = Vec::new();
-    collect_stops(&crate::navigation::focus_scope(surface), &mut stops);
-    let current = crate::keyboard::focused_in(surface, surface.input_root().id())
-        .and_then(|f| stops.iter().position(|v| *v == f))
+    let mut views = Vec::new();
+    collect_stops(&crate::navigation::focus_scope(surface), &mut views);
+    let stops = with_links(views);
+    let window = surface.input_root().id();
+    let link = crate::keyboard::focused_link(surface, window).map(|(_, link)| link.node);
+    let current = crate::keyboard::focused_in(surface, window)
+        .and_then(|f| stops.iter().position(|(v, l)| *v == f && *l == link))
         .or_else(|| {
-            crate::text_input::focused(surface).and_then(|f| stops.iter().position(|v| *v == f))
+            crate::text_input::focused(surface)
+                .and_then(|f| stops.iter().position(|(v, l)| *v == f && l.is_none()))
         });
     let Some(next) = input::tab_stop(current, stops.len(), m.shift, true) else {
         return false;
     };
-    let target = &stops[next];
-    if target.kind() == ViewKind::Input {
-        crate::text_input::tab_to(target);
-    } else {
-        crate::keyboard::focus_control(surface, target);
+    match &stops[next] {
+        (target, Some(node)) => {
+            crate::keyboard::focus_link(surface, target, *node);
+        }
+        (target, None) if target.kind() == ViewKind::Input => crate::text_input::tab_to(target),
+        (target, None) => {
+            crate::keyboard::focus_control(surface, target);
+        }
     }
     true
 }
 
+/// The stops of `views` in Tab's order: each view that is a stop itself,
+/// then the links of its text, by their span's node.
+fn with_links(views: Vec<NshView>) -> Vec<(NshView, Option<NodeId>)> {
+    let mut stops = Vec::with_capacity(views.len());
+    for view in views {
+        let links = crate::keyboard::link_stops(&view);
+        if view.kind() == ViewKind::Input || crate::keyboard::is_stop(&view) {
+            stops.push((view.clone(), None));
+        }
+        stops.extend(
+            links
+                .into_iter()
+                .map(|link| (view.clone(), Some(link.node))),
+        );
+    }
+    stops
+}
+
 /// The enabled focus stops shown under `view`, in tree order (a scroll
 /// view's content as it is on screen; a shown overlay's content after the
-/// view it follows, [`input::tab_order`]).
+/// view it follows, [`input::tab_order`]), and the text views with link
+/// stops.
 fn collect_stops(view: &NshView, out: &mut Vec<NshView>) {
     let skipped = |view: &NshView| {
         let s = view.state();
@@ -1842,7 +1869,9 @@ fn collect_stops(view: &NshView, out: &mut Vec<NshView>) {
         let field = view.state().kind == ViewKind::Input;
         // A field in a `display: none` view has no area, as a custom stop
         // there has none (`keyboard::has_area`).
-        (field && crate::keyboard::has_area(view)) || crate::keyboard::is_stop(view)
+        (field && crate::keyboard::has_area(view))
+            || crate::keyboard::is_stop(view)
+            || !crate::keyboard::link_stops(view).is_empty()
     }));
 }
 
