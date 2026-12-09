@@ -153,7 +153,10 @@ pub fn create_model_write(path: &Path) -> Result<File, Untrusted> {
         .create_new(true)
         .open(path)
         .map_err(|_| Untrusted::Io)?;
-    // Locked first, as on macOS: a file another process has locked is never removed.
+    #[cfg(any(test, feature = "test-support"))]
+    super::files::paused(path);
+    // Removal happens only under this handle's own lock, the rule macOS keeps too: a partial
+    // another holder locked first is left where it is.
     file.try_lock().map_err(|_| Untrusted::Io)?;
     match check_marker(&file, path) {
         Ok(()) => Ok(file),
@@ -314,6 +317,42 @@ mod tests {
         assert_eq!(
             std::fs::symlink_metadata(&partial).unwrap_err().kind(),
             std::io::ErrorKind::NotFound
+        );
+    }
+
+    #[test]
+    fn a_created_partial_another_holder_locks_first_is_left_in_place() {
+        let (_scratch, case) = trusted("model-create-locked");
+        let dir = case.join("part");
+        std::fs::create_dir_all(&dir).unwrap();
+        let partial = dir.join("model.part");
+        let (held, holder) = std::sync::mpsc::channel();
+        let at = partial.clone();
+        super::super::pause_after_check(
+            partial.clone(),
+            Box::new(move || {
+                // Another holder opens and locks the new partial before its creator does.
+                let other = std::fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+                    .open(&at)
+                    .unwrap();
+                other.lock().unwrap();
+                held.send(other).unwrap();
+            }),
+        );
+        assert_eq!(create_model_write(&partial).err(), Some(Untrusted::Io));
+        drop(
+            holder
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap(),
+        );
+        assert_eq!(
+            std::fs::symlink_metadata(&partial)
+                .map(|found| found.is_file())
+                .map_err(|error| error.kind()),
+            Ok(true),
+            "the other holder's partial stays"
         );
     }
 

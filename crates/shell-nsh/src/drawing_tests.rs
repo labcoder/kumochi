@@ -1190,3 +1190,124 @@ fn only_an_admitted_build_whose_platform_wires_the_stage_draws() {
 
 #[path = "drawing_place_tests.rs"]
 mod place;
+
+thread_local! {
+    /// Where this test's pointer is.
+    static POINTER: Cell<Option<PhysicalPoint>> = const { Cell::new(None) };
+}
+
+fn pointer() -> Option<PhysicalPoint> {
+    POINTER.get()
+}
+
+/// A 2560 by 1440 primary display, and a 3840 by 2160 one, both at 100%.
+const PRIMARY_1440: Primary = || {
+    Some((
+        PhysicalRect {
+            origin: [0, 0],
+            size: [2560, 1440],
+        },
+        1.0,
+    ))
+};
+const PRIMARY_2160: Primary = || {
+    Some((
+        PhysicalRect {
+            origin: [0, 0],
+            size: [3840, 2160],
+        },
+        1.0,
+    ))
+};
+
+type Primary = fn() -> Option<(PhysicalRect, f32)>;
+
+impl Rig {
+    /// A screen hold's line started with the pointer at (100, 100) on `primary`.
+    fn start_line(&mut self, primary: Primary) {
+        self.drawings.cursor = pointer;
+        self.drawings.primary = primary;
+        self.drawings
+            .start_line(GestureId(1), PhysicalPoint([100, 100]));
+        drop(self.stage().controls());
+    }
+
+    /// One tick with the pointer at `at`, then the settle after it: what the stage was asked.
+    fn tick_at(&mut self, at: [i32; 2]) -> Vec<Asked> {
+        POINTER.set(Some(PhysicalPoint(at)));
+        let tick = self.stage().tick(None);
+        self.driver().stage(tick);
+        self.driver().settle();
+        self.stage().controls()
+    }
+
+    /// The painter's line: its points and width.
+    fn line(&self) -> Option<(Vec<[f32; 2]>, f32)> {
+        let line = self.drawings.painter.line()?;
+        Some((line.points.to_vec(), line.width))
+    }
+}
+
+/// The line starts past the dead zone, 24 logical pixels from where the hold began: short of it
+/// the painter has no line and no host opens; at it the painter takes the line, the middle of
+/// each pixel, and the host opens for it alone. Mutations: keep the host wanted for a line with
+/// no points; hand the painter the line on every tick.
+#[test]
+fn a_hold_s_line_opens_the_host_only_past_the_dead_zone() {
+    let mut rig = Rig::new();
+    rig.start_line(PRIMARY_1440);
+    let short = rig.tick_at([123, 100]);
+    assert_eq!(
+        (opens(&short).len(), rig.line()),
+        (0, None),
+        "inside the dead zone"
+    );
+    let past = rig.tick_at([124, 100]);
+    let points = vec![[100.5, 100.5], [124.5, 100.5]];
+    assert_eq!((opens(&past).len(), rig.line()), (1, Some((points, 10.0))));
+}
+
+/// The line is the brain's painter's edge at the display's shrink to the picture: 2 for
+/// 2560 by 1440 and 3 for 3840 by 2160. Mutation: draw at the core's width.
+#[test]
+fn a_hold_s_line_is_as_wide_as_the_picture_s_edge_on_its_display() {
+    let widths = [PRIMARY_1440, PRIMARY_2160].map(|primary| {
+        let mut rig = Rig::new();
+        rig.start_line(primary);
+        rig.tick_at([200, 100]);
+        rig.line().map(|(_, width)| width)
+    });
+    assert_eq!(widths, [Some(10.0), Some(15.0)]);
+}
+
+/// A stopped line leaves the painter none at once and retires the host it alone wanted.
+#[test]
+fn a_stopped_line_clears_and_retires_its_host() {
+    let mut rig = Rig::new();
+    rig.start_line(PRIMARY_1440);
+    let asked = rig.tick_at([200, 100]);
+    let [(host, request)] = opens(&asked)[..] else {
+        panic!("the line opened the host");
+    };
+    let opened = rig.stage().opened(host, request);
+    rig.driver().stage(opened);
+    assert!(
+        rig.drawings.stop_line().is_some(),
+        "the sampler goes to the release"
+    );
+    rig.driver().settle();
+    let asked = rig.stage().controls();
+    let retires = asked
+        .iter()
+        .filter(|asked| matches!(asked, Asked::Retire { .. }));
+    assert_eq!((rig.line(), retires.count()), (None, 1));
+}
+
+/// With no line running, a tick at rest asks for no other. Mutation: keep ticking with no line.
+#[test]
+fn a_tick_after_the_line_stopped_asks_for_no_other() {
+    let mut rig = Rig::new();
+    rig.start_line(PRIMARY_1440);
+    assert!(rig.drawings.stop_line().is_some());
+    assert_eq!(rig.tick_at([200, 100]), []);
+}

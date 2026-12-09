@@ -361,6 +361,7 @@ fn install(
             opacity: crate::state::object::visual(&source)
                 .and_then(|visual| visual.opacity)
                 .map_or(1.0, crate::Finite::get),
+            halo: false,
         },
         source,
         previous,

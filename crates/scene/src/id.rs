@@ -5,7 +5,7 @@ use crate::{
     limits::{MAX_ID_CHARS, MAX_MOTION_MS, MAX_STEP_OPS, MAX_STEPS},
 };
 use serde::{Deserialize, Serialize};
-use std::fmt;
+use std::{fmt, num::NonZeroU32};
 
 /// A validated model id, independent of the host handle namespace.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -50,10 +50,11 @@ impl fmt::Debug for WireId {
     }
 }
 
-/// A stable host identity, never a model-chosen id.
+/// A stable host identity, never a model-chosen id. Its revision is one-based, so it is never
+/// zero and an `Option<Handle>` takes no more room than a handle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "u32", into = "u32")]
-pub struct Handle(u32);
+pub struct Handle(NonZeroU32);
 
 impl Handle {
     /// Encodes a one-based commit revision and zero-based expanded put slot.
@@ -66,22 +67,24 @@ impl Handle {
             return Err(ErrorCode::OutOfRange);
         }
         let slot = u32::try_from(slot).map_err(|_| ErrorCode::OutOfRange)?;
-        Ok(Self((revision << 10) | slot))
+        NonZeroU32::new((revision << 10) | slot)
+            .map(Self)
+            .ok_or(ErrorCode::OutOfRange)
     }
 
     /// Returns the stable wire representation.
     pub fn get(self) -> u32 {
-        self.0
+        self.0.get()
     }
 
     /// Returns the original one-based commit revision.
     pub fn revision(self) -> u32 {
-        self.0 >> 10
+        self.get() >> 10
     }
 
     /// Returns the original zero-based expanded put slot.
     pub fn slot(self) -> usize {
-        let [low, high, ..] = self.0.to_le_bytes();
+        let [low, high, ..] = self.get().to_le_bytes();
         usize::from(u16::from_le_bytes([low, high & 3]))
     }
 }
@@ -95,7 +98,7 @@ impl TryFrom<u32> for Handle {
 }
 impl From<Handle> for u32 {
     fn from(value: Handle) -> Self {
-        value.0
+        value.get()
     }
 }
 

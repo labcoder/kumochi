@@ -22,8 +22,9 @@ impl Engine for SceneLoad {
                 .await
                 .expect("text");
             let curve = "M0 0 C0 20000 20000 20000 20000 0 ";
-            let long = curve.repeat(8);
-            let short = format!("{curve}{}", "L0 0 ".repeat(392));
+            // 2,500 segments a scene, which their halos charge twice.
+            let long = curve.repeat(4);
+            let short = format!("M0 0 {}", "L0 0 ".repeat(452));
             for name in ["one", "two", "three", "four"] {
                 let call = CallId::new(name).expect("call id");
                 let args = json!({"records":[

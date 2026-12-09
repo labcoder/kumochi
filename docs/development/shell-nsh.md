@@ -847,8 +847,17 @@ flowchart LR
   goes on with the snapshot it has, under Quit's own connect rule; after the drop it connects
   nothing. The handshake takes the snapshot as a value. So the profile, the preparation and the label raster
   use one text engine and one family.
-- **Not wired yet.** Narration, the plain escape, line repaints, activity and run changes do
-  nothing: this shell asks for plain narration and has no run state to update. Outside a Gate
+- **The hold's line.** A screen hold's `StartLine` gives `Drawings` a `Sampler` over the primary
+  display (`Watch::primary_display`: the monitor the host covers, not its work area). Each stage
+  tick samples `Watch::cursor` into it and hands the painter a changed line (`Painter::set_line`)
+  at the brain's edge width for that display (`2 · EDGE · shrink`). The host is wanted while the
+  line has points, past the 24-logical-pixel dead zone, and ticks go on while it runs, so
+  `repaint_line` has nothing to do. `StopLine` clears the painter's line and hands the sampler
+  back for the release's path. The keys read the pointer at a recognition and at each end they
+  deliver (`HoldKey`'s `pointer`, a `ReleasePointer` whose `Debug` prints no numbers); an end
+  only the fence sees has none. `Begin` offers no screen until screen holds are admitted
+  (OSC-953 PR 11), so no line starts yet.
+- **Not wired yet.** Narration, the plain escape, activity and run changes do nothing: this shell asks for plain narration and has no run state to update. Outside a Gate
   build the shell starts neither the drawing owner nor `text_profiles`, so it measures nothing,
   opens no host and still refuses every drawing. What the next parts inherit:
   - Every frame is a live run's (`RunDisposition::Live`), so a stopped run's late commit is still

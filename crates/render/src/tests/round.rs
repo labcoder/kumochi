@@ -15,7 +15,7 @@ const PINK: Color = Color {
 fn round(points: &[[f32; 2]], width: f32) -> Result<Mesh, Failure> {
     let (mut input, mut mesh) = (BuildInput::new(), Mesh::new());
     let id = GeometryId(1);
-    input.begin(id, Cursor::START)?;
+    input.begin(id, Cursor::START, None)?;
     input.object()?;
     let points = input.push_points(points.iter().copied())?;
     input.shape(Shape::Line {
@@ -25,6 +25,7 @@ fn round(points: &[[f32; 2]], width: f32) -> Result<Mesh, Failure> {
         width,
         dashed: false,
         round: true,
+        halo: false,
     })?;
     input.end(None)?;
     mesh.begin(id);

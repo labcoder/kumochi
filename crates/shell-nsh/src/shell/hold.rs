@@ -27,7 +27,7 @@ use kumochi_shell_core::voice::release::{Live, Screen};
 use kumochi_shell_core::voice::source::{Forward, SourceEvent};
 use kumochi_shell_core::voice::{Collection, FailureReason, FailureStage, Stamp, State};
 
-use super::{Act, HoldKey, Next, Owed, Page, Shell, SurfaceEvent};
+use super::{Act, HoldKey, Next, Owed, Page, Scenes, Shell, SurfaceEvent};
 
 /// The pending hold and its gates, decided in shell-core.
 #[derive(Default)]
@@ -199,6 +199,7 @@ impl Shell {
                 generation,
                 qpc,
                 checked,
+                pointer,
             } => {
                 if generation.is_ok() {
                     self.hold.escape = Some(gesture);
@@ -224,13 +225,15 @@ impl Shell {
                     show_pending: self.prefs.show_screen_pending(),
                 };
                 self.owner(|mut owner, cx| {
-                    owner.recognized(cx, facts, gesture, generation, stamp, qpc, None)
+                    let pointer = pointer.map(|at| at.0);
+                    owner.recognized(cx, facts, gesture, generation, stamp, qpc, pointer)
                 })
             }
             HoldKey::End {
                 gesture,
                 cancelled,
                 qpc,
+                pointer,
             } => {
                 // Its keys gave the Esc back as they went up.
                 if self.hold.escape == Some(gesture) {
@@ -245,7 +248,10 @@ impl Shell {
                 };
                 let (steps, _voice_only) = self.owner(|mut owner, mut cx| {
                     let live = None::<&VoiceOnly>;
-                    owner.released(&mut cx, gesture, cancelled, stamp, qpc, None, &screen, live)
+                    let pointer = pointer.map(|at| at.0);
+                    owner.released(
+                        &mut cx, gesture, cancelled, stamp, qpc, pointer, &screen, live,
+                    )
                 });
                 steps
             }
@@ -675,20 +681,28 @@ impl Shell {
                     let steps = self.owner(|mut owner, cx| owner.fenced(&cx, ticket, false));
                     self.apply_hold(steps, now);
                 }
-                // shortcut: voice only, with no screen offer or inputs; admit screen holds
-                // (OSC-953 PR 11).
+                // shortcut: voice only, with no screen offer or inputs, so no line starts yet;
+                // admit screen holds (OSC-953 PR 11).
                 Step::Begin(ticket) => {
                     let steps =
                         self.owner(|mut owner, cx| owner.begin(cx, ticket, None, false, None));
                     self.apply_hold(steps, now);
                 }
                 Step::Admitted { dispatch: true } => self.hold.gates.poke(),
-                // shortcut: no line, marks or screen release here until the line and screen holds
-                // land. tell_kumo follows each event.
-                Step::StopLine
-                | Step::MarksDropped(_)
+                Step::StartLine(gesture, origin) => {
+                    if let Scenes::Drawn(drawings) = &mut self.scenes {
+                        drawings.start_line(gesture, origin);
+                    }
+                }
+                Step::StopLine => {
+                    if let Scenes::Drawn(drawings) = &mut self.scenes {
+                        drop(drawings.stop_line());
+                    }
+                }
+                // shortcut: no marks or screen release here until screen holds land. tell_kumo
+                // follows each event.
+                Step::MarksDropped(_)
                 | Step::MarksChanged
-                | Step::StartLine(..)
                 | Step::Dock
                 | Step::ShowAnswer
                 | Step::Admitted { dispatch: false }

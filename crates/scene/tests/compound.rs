@@ -411,23 +411,34 @@ fn a_diagram_can_rank_48_direct_nodes_alongside_child_clusters() {
     );
 }
 
+/// A step of `count` texts, which charge no path segments.
+fn texts(count: usize) -> Value {
+    let put: Vec<_> = (0..count)
+        .map(|n| json!({"text":{"id":format!("t{n:x}"),"at":[0,0],"text":"T"}}))
+        .collect();
+    json!({"id":"caps","put":put})
+}
+
 #[test]
 fn compound_cap_fixtures_share_the_global_object_budget() {
     for fixture in [fixtures::Fixture::Local, fixtures::Fixture::CrossGroup] {
         let mut budget = GlobalBudget::default();
         let mut retained = Vec::new();
-        for (index, count) in [600, 600, 150, 150].into_iter().enumerate() {
+        // Edge halos double every edge's segments, so a second pair of capped diagrams would
+        // pass the path-segment cap before the object cap: the other two scenes are text.
+        let scenes = [(600, true), (600, false), (150, true), (150, false)];
+        for (index, (count, compound)) in scenes.into_iter().enumerate() {
             let mut scene = named_scene(&format!("caps{index}"));
             let before = LayoutState::new(&scene);
-            let prepared = picture(
-                &mut scene,
-                &mut budget,
-                &before,
-                fixtures::capped_step(count, fixture),
-            );
+            let step = if compound {
+                fixtures::capped_step(count, fixture)
+            } else {
+                texts(count)
+            };
+            let prepared = picture(&mut scene, &mut budget, &before, step);
             assert_eq!(scene.usage().objects, count);
             assert_eq!(prepared.after.items().len(), count);
-            if count == 600 && matches!(fixture, fixtures::Fixture::CrossGroup) {
+            if compound && count == 600 && matches!(fixture, fixtures::Fixture::CrossGroup) {
                 let items = prepared.after.items();
                 let root = prepared.after.handle(&id("g0")).expect("root");
                 assert_eq!(

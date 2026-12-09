@@ -567,8 +567,9 @@ fn every_global_cap_is_checked_at_apply_at_the_cap_and_one_over() {
         |usage| usage.marks,
         MAX_GLOBAL_CHART_MARKS,
     );
-    let mut paths: Vec<_> = (0..4).map(|n| (0, path(&format!("p{n}"), 8, 0))).collect();
-    paths.push((0, path("last", 7, 32)));
+    // A path's halo charges each of its segments twice.
+    let mut paths: Vec<_> = (0..2).map(|n| (0, path(&format!("p{n}"), 8, 0))).collect();
+    paths.push((0, path("last", 3, 272)));
     let line = vec![json!({"path":{"id":"extra","d":"M0 0 L1 0"}})];
     refused_at_cap(
         1,

@@ -116,6 +116,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Weak};
 
 use async_channel::Sender;
+use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
 use kumochi_protocol::message::{GestureId, ModelChoice};
 use kumochi_shell_core::input::shortcut::binding::{Action, Route};
 use kumochi_shell_core::link::{LinkEvent, LinkHandle, LinkStart};
@@ -296,6 +297,13 @@ pub(crate) trait Watch {
 
     /// Ends the backdrop's subscription.
     fn backdrop_stop();
+
+    /// Where the pointer is, in physical desktop pixels; none when it can't be read. Any thread.
+    fn cursor() -> Option<PhysicalPoint>;
+
+    /// The primary display, which a drawing's host covers, in physical desktop pixels, and its
+    /// scale; none when it can't be read. Any thread.
+    fn primary_display() -> Option<(PhysicalRect, f32)>;
 }
 
 /// The engine's timers, which a paced frame loop waits on between the frames it draws.

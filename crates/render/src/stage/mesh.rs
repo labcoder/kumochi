@@ -15,13 +15,14 @@ use lyon::{
     },
 };
 
-use super::{
-    BuildInput, Color, Cursor, Failure, GeometryId, Part, Record, Shape, Span, index, push,
-};
+use super::{BuildInput, Color, Cursor, Failure, GeometryId, Part, Record, Shape, index, push};
 use crate::limits::{
     INPUT_OBJECTS, INPUT_PRIMS, MESH_INDICES, MESH_PIECES, MESH_VERTICES, MITER_LIMIT,
     ROUND_POINTS, ROUND_WIDTH, STROKE_CAP, STROKE_JOIN, TOLERANCE, rounded_point, tessellate_fill,
 };
+
+/// How far a halo reaches past the ink on each side, in primitive units.
+const HALO: f32 = 2.0;
 
 /// A hold's line, as the shell's sampler and the brain paint it: its white edge at its width,
 /// then its pink core at the core's share of it. The stage names no shell-core, so a test pins
@@ -72,6 +73,24 @@ pub struct Piece {
     /// The return leg of a closed line of two points, drawn over its outward leg: skip it when
     /// the line is drawn whole and undashed, as main draws that leg once.
     pub retrace: bool,
+    /// Ink, or a halo under it, which a colour track fades but doesn't recolour.
+    pub layer: Layer,
+}
+
+/// What a piece paints: the drawing's ink, or the halo under ink with no backing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layer {
+    /// The drawing's own ink.
+    Ink,
+    /// The halo under ink with no backing.
+    Halo,
+}
+
+/// How a stroke's joins and ends are drawn: the scene's, or a hold's pointer path's round ones.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ends {
+    Scene,
+    Round,
 }
 
 /// One geometry's mesh, built into buffers reserved once and reused for the next geometry.
@@ -230,17 +249,13 @@ impl Mesh {
     pub(crate) fn hold_line(&mut self, points: &[[f32; 2]], width: f32) -> Result<(), Failure> {
         self.begin(GeometryId(u64::MAX));
         self.cancel();
+        let line = Polyline {
+            points,
+            closed: false,
+        };
         HOLD_LINE.iter().try_for_each(|&(rgb, share)| {
-            let shape = Shape::Line {
-                // Its points come apart, so its span is never read.
-                points: Span { start: 0, len: 0 },
-                closed: false,
-                color: Color { rgb, opacity: 1.0 },
-                width: width * share,
-                dashed: false,
-                round: true,
-            };
-            self.line(points, shape)
+            let piece = stroke(Color { rgb, opacity: 1.0 }, Layer::Ink);
+            self.line(line, width * share, Ends::Round, piece)
         })
     }
 
@@ -274,12 +289,73 @@ impl Mesh {
             if n > 0 || part.from.prim == 0 {
                 push(&mut self.objects, INPUT_OBJECTS, index(self.starts.len())?)?;
             }
-            for shape in input.shapes(object).ok_or(Failure::Build)? {
+            let shapes = input.shapes(object).ok_or(Failure::Build)?;
+            for (at, shape) in shapes.iter().enumerate() {
                 push(&mut self.starts, INPUT_PRIMS, index(self.indices.len())?)?;
+                // An object's halos all go under its first primitive, so none covers its ink.
+                // shortcut: an object split across batches builds its later halos over the ink
+                // its first batch drew; build halos per view when an object that large matters.
+                if let Some(halo) = part.halo.filter(|_| at == 0) {
+                    for shape in shapes {
+                        self.halo(input, *shape, halo)?;
+                    }
+                }
                 self.shape(input, *shape)?;
             }
         }
         Ok(())
+    }
+
+    /// The halo under `shape`'s border or stroke, if its part bands or strokes it.
+    fn halo(&mut self, input: &BuildInput, shape: Shape, halo: Color) -> Result<(), Failure> {
+        match shape {
+            Shape::Rect {
+                rect,
+                radius,
+                segments,
+                border: Some((_, width, true)),
+                ..
+            } => {
+                let [x, y, w, h] = rect;
+                if width.min(w.min(h) / 2.0) <= 0.0 {
+                    return Ok(());
+                }
+                let inset = (width + HALO).min(w.min(h) / 2.0);
+                let grown = Rounded {
+                    rect: [x - HALO, y - HALO, w + HALO * 2.0, h + HALO * 2.0],
+                    radius: if segments == 0 { radius } else { radius + HALO },
+                    segments,
+                };
+                let inner = Rounded {
+                    rect: [x + inset, y + inset, w - inset * 2.0, h - inset * 2.0],
+                    radius: (radius - inset).max(0.0),
+                    segments,
+                };
+                self.ring(grown, inner, halo, Layer::Halo)
+            }
+            Shape::Line {
+                points,
+                closed,
+                width,
+                dashed,
+                round: false,
+                halo: true,
+                ..
+            } => {
+                let points = input.points(points).ok_or(Failure::Build)?;
+                let piece = Piece {
+                    dashed,
+                    ..stroke(halo, Layer::Halo)
+                };
+                self.line(
+                    Polyline { points, closed },
+                    width + HALO * 2.0,
+                    Ends::Scene,
+                    piece,
+                )
+            }
+            _ => Ok(()),
+        }
     }
 
     fn shape(&mut self, input: &BuildInput, shape: Shape) -> Result<(), Failure> {
@@ -299,7 +375,7 @@ impl Mesh {
                 if let Some(color) = fill {
                     self.fill(outer.points(), color)?;
                 }
-                if let Some((color, width)) = border {
+                if let Some((color, width, _)) = border {
                     let [x, y, w, h] = rect;
                     let width = width.min(w.min(h) / 2.0);
                     if width > 0.0 {
@@ -308,7 +384,7 @@ impl Mesh {
                             radius: (radius - width).max(0.0),
                             segments,
                         };
-                        self.ring(outer, inner, color)?;
+                        self.ring(outer, inner, color, Layer::Ink)?;
                     }
                 }
                 Ok(())
@@ -317,28 +393,45 @@ impl Mesh {
                 let points = input.points(points).ok_or(Failure::Build)?;
                 self.fill(points.iter().copied(), color)
             }
-            Shape::Line { points, .. } => {
+            Shape::Line {
+                points,
+                closed,
+                color,
+                width,
+                dashed,
+                round,
+                ..
+            } => {
                 let points = input.points(points).ok_or(Failure::Build)?;
-                self.line(points, shape)
+                let ends = if round { Ends::Round } else { Ends::Scene };
+                self.line(
+                    Polyline { points, closed },
+                    width,
+                    ends,
+                    Piece {
+                        dashed,
+                        ..stroke(color, Layer::Ink)
+                    },
+                )
             }
             Shape::Text { .. } => Ok(()),
         }
     }
 
-    /// A line shape over `points`, which its span named.
-    fn line(&mut self, points: &[[f32; 2]], shape: Shape) -> Result<(), Failure> {
-        let Shape::Line {
-            closed,
-            color,
-            width,
-            dashed,
-            round,
-            ..
-        } = shape
-        else {
-            return Err(Failure::Build);
-        };
-        let line = Polyline { points, closed };
+    /// Strokes `line` with `piece`, its length set from the line's.
+    ///
+    /// # Errors
+    /// [`Failure::Build`] for round ends past [`ROUND_POINTS`] or [`ROUND_WIDTH`], or past the
+    /// mesh's caps.
+    fn line(
+        &mut self,
+        line: Polyline<'_>,
+        width: f32,
+        ends: Ends,
+        piece: Piece,
+    ) -> Result<(), Failure> {
+        let points = line.points;
+        let round = ends == Ends::Round;
         if round && (points.len() > ROUND_POINTS || !(0.0..=ROUND_WIDTH).contains(&width)) {
             return Err(Failure::Build);
         }
@@ -358,17 +451,14 @@ impl Mesh {
         let Some((mut walk, turn)) = Walk::new(line, width) else {
             // The brain paints each pair: two points lyon merges still paint a disc.
             return if round && points.len() > 1 {
-                self.disc(line, &options, color)
+                self.disc(line, &options, piece.color)
             } else {
                 Ok(())
             };
         };
         let piece = Piece {
-            color,
-            dashed,
-            revealed: true,
             length: narrow(walk.total),
-            retrace: false,
+            ..piece
         };
         let ends = index(points.len())?;
         let out = self.piece(piece)?;
@@ -418,6 +508,7 @@ impl Mesh {
             revealed: false,
             length: 0.0,
             retrace: false,
+            layer: Layer::Ink,
         })?;
         let last = EndpointId(index(line.points.len())?.saturating_sub(1));
         let events = [
@@ -457,6 +548,7 @@ impl Mesh {
             revealed: false,
             length: 0.0,
             retrace: false,
+            layer: Layer::Ink,
         })?;
         let mut sink = Sink::new(&mut self.vertices, &mut self.indices, piece, None);
         let result = tessellate_fill(&mut self.fill, points, &mut sink);
@@ -469,13 +561,20 @@ impl Mesh {
     /// edge is parallel to the outer one, so that fraction is a ratio of two quantities linear
     /// across the quad, carried as `reveal` and `weight`; a corner the inset collapses has an
     /// inner edge of length 0 and weight 0, and every cut there meets at the inner corner.
-    fn ring(&mut self, outer: Rounded, inner: Rounded, color: Color) -> Result<(), Failure> {
+    fn ring(
+        &mut self,
+        outer: Rounded,
+        inner: Rounded,
+        color: Color,
+        layer: Layer,
+    ) -> Result<(), Failure> {
         let piece = self.piece(Piece {
             color,
             dashed: false,
             revealed: true,
             length: 0.0,
             retrace: false,
+            layer,
         })?;
         let points = outer.len();
         if self.vertices.len() + 4 * points > MESH_VERTICES
@@ -577,6 +676,18 @@ fn finished(result: &TessellationResult, sink: &Sink<'_, '_>) -> Result<(), Fail
         return Err(Failure::Build);
     }
     Ok(())
+}
+
+/// A stroke's piece before its length is known.
+fn stroke(color: Color, layer: Layer) -> Piece {
+    Piece {
+        color,
+        dashed: false,
+        revealed: true,
+        length: 0.0,
+        retrace: false,
+        layer,
+    }
 }
 
 /// A stroke's source points as lyon endpoints; endpoint `points.len()` is the first point again.

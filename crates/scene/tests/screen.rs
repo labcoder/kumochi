@@ -618,10 +618,16 @@ fn a_cut_callout_laid_out_again_for_a_new_mark_cuts_only_its_own_step() {
 
 #[test]
 fn a_box_mark_is_a_two_tone_outline_outside_the_padded_box_in_logical_pixels() {
-    let result = prepared(&[
-        json!([{"highlight":{"id":"h","target":{"box":[100,100,40,20]},"style":"box"}}]),
-    ])
+    let result = prepared(&[json!([
+        {"highlight":{"id":"h","target":{"box":[100,100,40,20]},"style":"box"}},
+        {"callout":{"id":"c","target":{"box":[100,100,40,20]},"text":"a"}}
+    ])])
     .expect("prepared");
+    assert_eq!(
+        [item(&result, "h").halo, item(&result, "c").halo],
+        [false; 2],
+        "screen chrome carries its own edge and takes no halo"
+    );
     let drawn = rects(&item(&result, "h"));
     let padded = rect([98.0, 98.0, 44.0, 24.0]);
     let white = outline(&drawn, 0x00FF_FFFF);
