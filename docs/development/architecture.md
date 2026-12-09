@@ -95,7 +95,9 @@ per session until exit, named `<SHELL_LOCK>-<session id>.lock` in the existing d
 macOS has no Windows-style session ID. Its lock is per user and product identity:
 `~/Library/Application Support/<DATA_DIR>/<SHELL_LOCK>.lock` (`kumochi-dev-shell.lock` for Dev).
 The file is mode `0600` and is locked exclusively without waiting. The file stays in place:
-closing the lock handle or exiting the process releases the lock. Platforms without an
+dropping the lock owner unlocks before closing, so the lock is free when the drop returns even
+while a forked child still holds a copy of the descriptor, and exiting the process releases it
+too. Platforms without an
 admitted lock target still refuse before opening a file, with no fallback location.
 
 Every first write to a product folder goes through one check: the Shell's instance lock and
