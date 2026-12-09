@@ -20,7 +20,7 @@ use windows::Win32::{
         Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
         Imaging::{
             CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICBitmap, IWICImagingFactory,
-            WICBitmapCacheOnDemand, WICBitmapLockRead, WICRect,
+            WICBitmapCacheOnDemand, WICBitmapLockRead, WICBitmapLockWrite, WICRect,
         },
     },
     System::Com::{
@@ -31,7 +31,7 @@ use windows::Win32::{
 use windows_numerics::Vector2;
 
 use super::text::Shaper;
-use crate::limits::{LABEL_TEXT_UNITS, PAGE, label_cell};
+use crate::limits::{LABEL_HALO, LABEL_TEXT_UNITS, PAGE, label_cell};
 use crate::stage::platform::whole;
 use crate::stage::{BuildInput, Failure, Label, Part, Shape, Sheet, Weight, colour_glyphs, units};
 
@@ -197,6 +197,7 @@ impl Raster {
             color,
             max_width,
             align,
+            halo,
             ..
         } = shape
         else {
@@ -207,18 +208,21 @@ impl Raster {
             .shaper
             .shaped(&self.text16, size, weight, max_width, align)
             .ok_or(Failure::Label)?;
-        let (Some([width, height]), Some(baseline)) =
-            (label_cell(shaped.size), whole(shaped.ascent.round() + 1.0))
-        else {
-            return Err(Failure::Label);
-        };
+        let halo = halo && sheet.halo().is_some();
+        let cell =
+            label_cell(shaped.size, if halo { LABEL_HALO } else { 0 }).ok_or(Failure::Label)?;
+        let [left, top] = cell.inset;
+        let baseline = whole(shaped.ascent.round() + f32::from(top)).ok_or(Failure::Label)?;
         let label = Label {
             baseline,
+            left,
             anchor: [origin[0] + shaped.left, origin[1] + shaped.ascent],
             color,
             recolour: !colour_glyphs(text),
+            halo,
         };
-        let [x, y] = sheet.place(prim, [width, height], label)?.map(f32::from);
+        let [width, height] = cell.size;
+        let [x, y] = sheet.place(prim, cell.size, label)?.map(f32::from);
         let [red, green, blue] = [1, 2, 3].map(|at| f32::from(color.rgb.to_be_bytes()[at]) / 255.0);
         let colour = D2D1_COLOR_F {
             r: red,
@@ -233,7 +237,7 @@ impl Raster {
             bottom: y + f32::from(height),
         };
         let at = Vector2 {
-            X: x + 1.0 - shaped.left,
+            X: x + f32::from(left) - shaped.left,
             Y: y + f32::from(baseline) - shaped.ascent,
         };
         // SAFETY: a colour that outlives the call.
@@ -301,8 +305,12 @@ impl Drop for Apartment {
 
 impl Raster {
     /// Lends the page's top `rows` rows, in place, to `read`: their bytes, premultiplied BGRA,
-    /// and the stride between rows. None when WIC refuses the lock.
-    pub(crate) fn page<T>(&self, rows: u16, read: impl FnOnce(&[u8], u32) -> T) -> Option<T> {
+    /// which it may change, and the stride between rows. None when WIC refuses the lock.
+    pub(crate) fn page<T>(
+        &mut self,
+        rows: u16,
+        read: impl FnOnce(&mut [u8], u32) -> T,
+    ) -> Option<T> {
         #[cfg(test)]
         if self.refuse_lock {
             return None;
@@ -310,15 +318,15 @@ impl Raster {
         self.lock(rows, read)
     }
 
-    fn lock<T>(&self, rows: u16, read: impl FnOnce(&[u8], u32) -> T) -> Option<T> {
+    fn lock<T>(&mut self, rows: u16, read: impl FnOnce(&mut [u8], u32) -> T) -> Option<T> {
         let rect = WICRect {
             X: 0,
             Y: 0,
             Width: i32::from(PAGE[0]),
             Height: i32::from(rows),
         };
-        let flags = u32::try_from(WICBitmapLockRead.0).ok()?;
-        // SAFETY: a rectangle inside the page that outlives the call, for reading.
+        let flags = u32::try_from(WICBitmapLockRead.0 | WICBitmapLockWrite.0).ok()?;
+        // SAFETY: a rectangle inside the page that outlives the call, for reading and writing.
         let lock = unsafe { self.page.Lock(&raw const rect, flags) }.ok()?;
         // SAFETY: takes nothing.
         let stride = unsafe { lock.GetStride() }.ok()?;
@@ -328,8 +336,9 @@ impl Raster {
         if data.is_null() {
             return None;
         }
-        // SAFETY: the lock keeps `size` bytes at `data` readable until it drops, after `read`.
-        let bytes = unsafe { std::slice::from_raw_parts(data, usize::try_from(size).ok()?) };
+        // SAFETY: the lock keeps `size` bytes at `data` readable and writable, and nothing else
+        // reaches them, until it drops, after `read`.
+        let bytes = unsafe { std::slice::from_raw_parts_mut(data, usize::try_from(size).ok()?) };
         Some(read(bytes, stride))
     }
 }
@@ -337,7 +346,7 @@ impl Raster {
 #[cfg(test)]
 impl Raster {
     /// The page's pixels, row after row, four bytes each in B, G, R, A order.
-    pub(crate) fn read(&self) -> Option<Vec<u8>> {
+    pub(crate) fn read(&mut self) -> Option<Vec<u8>> {
         let row = usize::from(PAGE[0]) * 4;
         self.lock(PAGE[1], |bytes, stride| {
             bytes

@@ -1521,7 +1521,7 @@ fn the_last_host_s_retire_drops_its_device_and_the_next_open_draws_on_a_new_one(
 #[test]
 fn the_last_host_s_retire_gives_back_the_mesh_and_the_label_raster_and_the_next_open_remakes_them()
 {
-    let holds = |rig: &Rig| {
+    let holds = |rig: &mut Rig| {
         (
             rig.stage.mesh_reserved(),
             rig.stage.label_page().1.is_some(),
@@ -1534,7 +1534,7 @@ fn the_last_host_s_retire_gives_back_the_mesh_and_the_label_raster_and_the_next_
     settle(&mut rig);
     let held = (Mesh::BYTES, true);
     assert_eq!(
-        (answers(&rig.reports()), holds(&rig)),
+        (answers(&rig.reports()), holds(&mut rig)),
         (presented.clone(), held),
         "a drawing host holds the mesh at its cap and a made raster"
     );
@@ -1550,7 +1550,7 @@ fn the_last_host_s_retire_gives_back_the_mesh_and_the_label_raster_and_the_next_
         gone: true,
     };
     assert_eq!(
-        (rig.reports(), holds(&rig)),
+        (rig.reports(), holds(&mut rig)),
         (vec![retired], (size_of::<Mesh>(), false)),
         "a stage with no host holds neither"
     );
@@ -1558,7 +1558,7 @@ fn the_last_host_s_retire_gives_back_the_mesh_and_the_label_raster_and_the_next_
     rig.list(next, &[(3, &labelled, None)], Some(rig.batch(&[&labelled])));
     settle(&mut rig);
     assert_eq!(
-        (answers(&rig.reports()), holds(&rig)),
+        (answers(&rig.reports()), holds(&mut rig)),
         (presented, held),
         "the next host draws its labels on a mesh reserved at its cap again"
     );

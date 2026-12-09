@@ -2,7 +2,7 @@
 //! each rect's corner pieces here, with the scene crate's own count at the scale it charged.
 
 use kumochi_scene::{
-    display::{OUTLINE_POINT_LIMIT, Paint, Prim, rect_corners},
+    display::{OUTLINE_POINT_LIMIT, Paint, Prim, backs_its_labels, rect_corners},
     geom::Rect,
     record::Align as Placed,
 };
@@ -58,6 +58,7 @@ impl BuildInput {
         self.begin(cache.id(), from, cache.halo().map(color))?;
         for (object, (_, paint_scale, prims, halo)) in sources.iter().enumerate().skip(first) {
             let start = if object == first { start } else { 0 };
+            let labels = *halo && !backs_its_labels(prims);
             if prims.is_empty() {
                 if !self.fits(0, 0, 1) {
                     let to = at(object, 0)?;
@@ -82,7 +83,12 @@ impl BuildInput {
                     self.object()?;
                 }
                 let shape = self.shape_of(prim, *paint_scale)?;
-                self.shape(if *halo { shape.haloed() } else { shape })?;
+                let haloed = if matches!(prim, Prim::Text { .. }) {
+                    labels
+                } else {
+                    *halo
+                };
+                self.shape(if haloed { shape.haloed() } else { shape })?;
             }
         }
         Ok(None)
@@ -150,6 +156,7 @@ impl BuildInput {
                     Placed::Center => Align::Center,
                     Placed::Right => Align::Right,
                 },
+                halo: false,
             },
         })
     }
