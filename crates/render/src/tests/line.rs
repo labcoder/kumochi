@@ -1,0 +1,429 @@
+//! The hold's line: every frame carries it and only a change moves it, a line past the round
+//! caps is none, the stage builds it once per change and keeps it through a barrier, its slot
+//! is charged once at open, and it draws over every picture.
+
+use kumochi_shell_core::presenter::fixture::{LIVE, rect};
+use kumochi_shell_core::voice::line::{CORE, EDGE, PINK, WHITE};
+
+use super::painter::{presenter_of, shown_host};
+use crate::{
+    FrameBuf, Line, Painter, Renderer,
+    limits::{FRAME_BUFFERS, ROUND_POINTS, ROUND_WIDTH},
+    stage::{HOLD_LINE, LineBuf},
+};
+
+const POINTS: [[f32; 2]; 3] = [[1.0, 2.0], [5.0, 2.0], [5.0, 6.0]];
+
+fn line() -> Line<'static> {
+    Line {
+        points: &POINTS,
+        width: 4.0,
+    }
+}
+
+/// What a frame carries of the line: its revision, and its points and width.
+type Carried = (u64, Option<(Vec<[f32; 2]>, f32)>);
+
+fn carried(buf: &FrameBuf) -> Carried {
+    let line = buf.line();
+    let got = line.get().map(|(points, width)| (points.to_vec(), width));
+    (line.revision(), got)
+}
+
+/// The stage keeps the line's colours and widths as literals, since it names no shell-core;
+/// they stay the sampler's and the brain's painter's.
+#[test]
+fn the_stage_s_line_is_the_sampler_s_colours_and_widths() {
+    let rgb = |[red, green, blue]: [u8; 3]| u32::from_be_bytes([0, red, green, blue]);
+    assert_eq!(HOLD_LINE, [(rgb(WHITE), 1.0), (rgb(PINK), CORE / EDGE)]);
+}
+
+#[test]
+fn every_frame_carries_the_line_and_only_a_change_moves_it_and_owes_a_frame() {
+    let (_presenter, frames, now) = presenter_of(vec![(LIVE, vec![rect("old")])]);
+    let (renderer, inbox) = Renderer::linked(|| {});
+    let mut painter = Painter::with(renderer);
+    shown_host(&mut painter, &inbox, &frames, now);
+    painter.set_line(Some(line()));
+    let mut seen = Vec::new();
+    for _ in 0..FRAME_BUFFERS {
+        assert!(
+            painter.paint(&frames.borrow(), now).submitted,
+            "a frame goes"
+        );
+        painter.set_line(Some(line()));
+        let frame = inbox.frame().expect("a frame is queued");
+        seen.push((carried(&frame.buf), painter.owed()));
+    }
+    let first = (1, Some((POINTS.to_vec(), 4.0)));
+    assert_eq!(
+        seen,
+        vec![(first, false); FRAME_BUFFERS],
+        "each frame carries the one revision, and the same line again owes nothing"
+    );
+    painter.set_line(Some(Line {
+        points: &POINTS[..2],
+        width: 4.0,
+    }));
+    assert!(painter.owed(), "a changed line owes a frame");
+}
+
+#[test]
+fn a_line_past_the_round_caps_is_no_line_and_one_at_them_is_carried_whole() {
+    let at_caps = vec![[3.0, 4.0]; ROUND_POINTS];
+    let over = vec![[3.0, 4.0]; ROUND_POINTS + 1];
+    let mut line = LineBuf::with_capacity(ROUND_POINTS);
+    let mut buf = FrameBuf::new();
+    assert!(line.set(Some(Line {
+        points: &at_caps,
+        width: ROUND_WIDTH,
+    })));
+    buf.set_line(&line);
+    assert_eq!(buf.line().get(), Some((&at_caps[..], ROUND_WIDTH)));
+    assert!(line.set(Some(Line {
+        points: &over,
+        width: ROUND_WIDTH,
+    })));
+    buf.set_line(&line);
+    assert_eq!(
+        (buf.line().get(), buf.line().revision()),
+        (None, 2),
+        "one point over is no line"
+    );
+    for width in [ROUND_WIDTH + 0.5, -1.0, f32::NAN] {
+        let refused = Line {
+            points: &POINTS,
+            width,
+        };
+        assert!(!line.set(Some(refused)), "a width off the caps is no line");
+    }
+    for at in [f32::NAN, f32::INFINITY] {
+        let refused = Line {
+            points: &[[1.0, 2.0], [at, 3.0]],
+            width: 4.0,
+        };
+        assert!(!line.set(Some(refused)), "a point not finite is no line");
+    }
+    assert_eq!(buf.reserved(), FrameBuf::BYTES, "nothing grew");
+}
+
+#[test]
+fn no_debug_output_carries_the_line_s_points() {
+    let marked = [[31_337.5, 4_242.5]; 3];
+    let (renderer, _inbox) = Renderer::linked(|| {});
+    let mut painter = Painter::with(renderer);
+    painter.set_line(Some(Line {
+        points: &marked,
+        width: 4.0,
+    }));
+    let mut line = LineBuf::with_capacity(ROUND_POINTS);
+    line.set(Some(Line {
+        points: &marked,
+        width: 4.0,
+    }));
+    let mut buf = FrameBuf::new();
+    buf.set_line(&line);
+    let public = Line {
+        points: &marked,
+        width: 4.0,
+    };
+    let printed = format!("{painter:?} {painter:#?} {buf:?} {buf:#?} {line:?} {public:?}");
+    let lists = [31_337.5_f32, 4_242.5].map(|marker| format!("{:?}", marker.to_le_bytes()));
+    for marker in ["31337", "4242"]
+        .into_iter()
+        .chain(lists.iter().map(String::as_str))
+    {
+        assert!(!printed.contains(marker), "no {marker} in {printed}");
+    }
+}
+
+#[cfg(windows)]
+mod device {
+    use kumochi_protocol::message::SceneId;
+    use kumochi_scene::{
+        display::{Paint, Prim},
+        geom::{Rect, Vec2},
+        record::Rgb,
+    };
+
+    use crate::{
+        BatchLease, BuildInput, Drawn, Gpu, GpuFailure, Line, Mesh, Outcome, RenderCache,
+        RequestId, View,
+        limits::{PICTURES, ROUND_POINTS, ROUND_WIDTH},
+        stage::{Control, FrameBuf, LineBuf, Step},
+        tests::{
+            build, cache, filler, filler_for,
+            gpu::shared,
+            turn::{Rig, answers, earned, half, long, opened, rest, shape, trace, traced},
+        },
+    };
+
+    const BUDGET: u64 = 64 * 1024 * 1024;
+    /// A device's charge at open, worked by hand: 6,001 records of 64 bytes, and the line's slot
+    /// of an edge and a core, each 19 vertices of 28 bytes and 60 indices of 4 a point for 2,048
+    /// points, and 2 pieces of 32.
+    const OPEN: u64 = 6_001 * 64 + 2 * 19 * 2_048 * 28 + 2 * 60 * 2_048 * 4 + 2 * 32;
+    const BLUE: [u8; 4] = [0xFF, 0x00, 0x00, 0xFF];
+    /// The core's pink, 0xFF1493, as `[B, G, R, A]`.
+    const PINK: [u8; 4] = [0x93, 0x14, 0xFF, 0xFF];
+
+    fn software(budget: u64) -> Gpu {
+        Gpu::software(budget).expect("Direct3D 12's software adapter")
+    }
+
+    /// Geometry `id`: one opaque 8 by 8 square of `rgb` at the origin.
+    fn square(mesh: &mut Mesh, id: u64, rgb: u32) -> RenderCache {
+        let fill = Paint {
+            rgb: Rgb::try_from(rgb).expect("fixture colour"),
+            opacity: 1.0,
+        };
+        let square = Prim::Rect {
+            rect: Rect {
+                origin: Vec2::new(0.0, 0.0),
+                size: Vec2::new(8.0, 8.0),
+            },
+            radius: 0.0,
+            fill: Some(fill),
+            border: None,
+        };
+        let view = cache(id, 1, &[square]);
+        build(&mut BuildInput::new(), mesh, &view).expect("it builds");
+        view
+    }
+
+    #[test]
+    fn the_line_draws_over_every_picture_and_a_cleared_one_draws_nothing() {
+        let _one_at_a_time = shared();
+        let mut gpu = software(BUDGET);
+        let mut mesh = Mesh::new();
+        square(&mut mesh, 41, 0xFF_00_00);
+        let red = gpu.upload(&mesh, None).expect("it uploads");
+        square(&mut mesh, 42, 0x00_00_FF);
+        let blue = gpu.upload(&mesh, None).expect("it uploads");
+        let mut buf = FrameBuf::new();
+        for (scene, built) in [(1, &red), (2, &blue)] {
+            let listed = buf.picture(SceneId(scene), built.geometry(), None, |list| {
+                list.push(filler(0, 0, 1))
+            });
+            assert_eq!(listed, Ok(true));
+        }
+        mesh.hold_line(&[[0.0, 4.0], [8.0, 4.0]], 4.0)
+            .expect("the line builds");
+        gpu.write_line(&mesh).expect("the line is written");
+        let target = gpu.target(8, 8).expect("a target");
+        let view = View {
+            origin: [0.0, 0.0],
+            scale: 1.0,
+        };
+        let draw = |gpu: &mut Gpu| {
+            let drawn = gpu.draw(&target, &buf, None, &[&red, &blue], view);
+            assert_eq!(
+                drawn,
+                Ok(Drawn {
+                    drawn: 2,
+                    empty: 0,
+                    unbuilt: 0
+                })
+            );
+            let pixels = gpu.read(&target);
+            [[4, 0], [4, 4], [4, 7]].map(|[x, y]| pixels[y * 8 + x])
+        };
+        let lined = draw(&mut gpu);
+        gpu.clear_line();
+        let cleared = draw(&mut gpu);
+        assert_eq!(
+            lined,
+            [BLUE, PINK, BLUE],
+            "the second picture over the first, the line's core over both"
+        );
+        assert_eq!(cleared, [BLUE; 3], "a cleared line draws nothing");
+        gpu.release_target(target).expect("its own target");
+        gpu.release_built(red).expect("its own geometry");
+        gpu.release_built(blue).expect("its own geometry");
+    }
+
+    #[test]
+    fn the_line_s_slot_is_charged_once_at_open_and_holds_a_line_at_the_round_caps() {
+        let _one_at_a_time = shared();
+        assert_eq!(Gpu::software(OPEN - 1).err(), Some(GpuFailure::Budget));
+        let mut gpu = software(OPEN);
+        assert_eq!(gpu.charged(), OPEN, "the slot is charged at open");
+        let zigzag: Vec<[f32; 2]> = (0..ROUND_POINTS)
+            .map(|at| {
+                [
+                    f32::from(u16::try_from(at % 2).expect("0 or 1")) * 40.0,
+                    0.0,
+                ]
+            })
+            .collect();
+        let mut mesh = Mesh::new();
+        mesh.hold_line(&zigzag, ROUND_WIDTH)
+            .expect("a line at the caps builds");
+        gpu.write_line(&mesh).expect("and fits the slot");
+        assert_eq!(
+            (gpu.line_len(), gpu.charged()),
+            (u32::try_from(mesh.indices().len()).expect("indices"), OPEN),
+            "the slot draws every index, and the write charged nothing"
+        );
+        let over = vec![[0.0, 0.0]; ROUND_POINTS + 1];
+        assert!(
+            mesh.hold_line(&over, ROUND_WIDTH).is_err(),
+            "one more is refused"
+        );
+    }
+
+    /// Queues a frame for `host` listing each of `views` whole as scenes 1 on and carrying
+    /// `line`, with `input`.
+    fn send(
+        rig: &Rig,
+        host: crate::HostId,
+        views: &[&RenderCache],
+        line: &LineBuf,
+        input: Option<BatchLease>,
+    ) {
+        let mut buf = rig.lease();
+        for (scene, view) in (1..).zip(views) {
+            let listed = buf.picture(SceneId(scene), view.id(), None, |list| {
+                list.push(filler_for(view, 0))
+            });
+            assert_eq!(listed, Ok(true));
+        }
+        buf.set_line(line);
+        rig.queue(host, buf, input);
+    }
+
+    /// The indices the stage's device draws of the line.
+    fn slot(rig: &mut Rig) -> u32 {
+        rig.stage.direct().0.line_len()
+    }
+
+    #[test]
+    fn an_unchanged_line_is_built_once_and_drawn_in_every_frame() {
+        let (mut rig, host, _) = opened();
+        let one = shape(1);
+        let mut line = LineBuf::with_capacity(ROUND_POINTS);
+        line.set(Some(super::line()));
+        trace();
+        let mut frames = Vec::new();
+        for frame in 0..3 {
+            let input = (frame == 0).then(|| rig.batch(&[&one]));
+            send(&rig, host, &[&one], &line, input);
+            rig.turn();
+            let presents = rig.presents();
+            let charged = rig.stage.direct().0.charged();
+            frames.push((slot(&mut rig) > 0, presents, charged));
+        }
+        rig.reports();
+        let built = traced()
+            .into_iter()
+            .filter(|step| *step == Step::Line)
+            .count();
+        assert_eq!(built, 1, "one build for one revision");
+        assert!(
+            frames.iter().all(|(drawn, ..)| *drawn),
+            "the slot draws in every frame: {frames:?}"
+        );
+        assert!(
+            frames
+                .windows(2)
+                .all(|pair| pair[1].1 > pair[0].1 && pair[1].2 == pair[0].2),
+            "each frame presents, and an unchanged line charges nothing: {frames:?}"
+        );
+    }
+
+    #[test]
+    fn the_line_stays_through_a_barrier_until_it_is_cleared_or_the_host_retires() {
+        let (mut rig, host, _) = opened();
+        rig.warm.store(true, std::sync::atomic::Ordering::Release);
+        let one = shape(1);
+        let mut line = LineBuf::with_capacity(ROUND_POINTS);
+        line.set(Some(super::line()));
+        send(&rig, host, &[&one], &line, Some(rig.batch(&[&one])));
+        rig.turn();
+        let (drawn, presents) = (slot(&mut rig), rig.presents());
+        let mut keep = [None; PICTURES];
+        keep[0] = Some(SceneId(1));
+        rig.send(Control::Barrier {
+            request: RequestId::next(),
+            keep,
+            swap: None,
+        });
+        rig.turn();
+        let through = (slot(&mut rig), rig.presents());
+        line.set(None);
+        send(&rig, host, &[&one], &line, None);
+        rig.turn();
+        let cleared = slot(&mut rig);
+        line.set(Some(super::line()));
+        send(&rig, host, &[&one], &line, None);
+        rig.turn();
+        let again = slot(&mut rig);
+        rig.send(Control::Retire {
+            request: RequestId::next(),
+            host,
+        });
+        rig.turn();
+        let retired = rig.stage.device().map(|gpu| gpu.line_len());
+        rig.reports();
+        assert!(drawn > 0, "the first frame builds the line");
+        assert_eq!(
+            through,
+            (drawn, presents + 1),
+            "the barrier's redraw presents with the line still in its slot"
+        );
+        assert_eq!(
+            (cleared, again),
+            (0, drawn),
+            "none clears it, and it comes back"
+        );
+        assert_eq!(retired, Some(0), "the host's retire clears the slot");
+    }
+
+    #[test]
+    fn a_changed_line_waits_for_an_unfinished_geometry_and_lands_with_its_last_batch() {
+        let (mut rig, host, _) = opened();
+        let (one, tall) = (shape(1), long(2));
+        let mut line = LineBuf::with_capacity(ROUND_POINTS);
+        line.set(Some(super::line()));
+        send(&rig, host, &[&one], &line, Some(rig.batch(&[&one])));
+        rig.turn();
+        let first = slot(&mut rig);
+        line.set(Some(Line {
+            points: &super::POINTS[..2],
+            width: 4.0,
+        }));
+        trace();
+        let (batch, from) = half(&rig, &one, &tall);
+        send(&rig, host, &[&one, &tall], &line, Some(batch));
+        rig.turn();
+        let waiting = (slot(&mut rig), traced());
+        trace();
+        let batch = rest(&rig, &tall, from);
+        send(&rig, host, &[&one, &tall], &line, Some(batch));
+        rig.turn();
+        let landed = (slot(&mut rig), traced());
+        let reports = rig.reports();
+        let built = |steps: &[Step]| steps.iter().filter(|step| **step == Step::Line).count();
+        assert!(first > 0, "the first line is built");
+        assert_eq!(
+            (waiting.0, built(&waiting.1)),
+            (first, 0),
+            "the old line stays while the mesh holds the unfinished geometry"
+        );
+        assert_eq!(
+            built(&landed.1),
+            1,
+            "the frame that finishes it builds the new revision"
+        );
+        assert!(
+            landed.0 > 0 && landed.0 != first,
+            "and the slot holds the new line: {first} then {}",
+            landed.0
+        );
+        assert_eq!(
+            answers(&reports).last(),
+            Some(&(earned(&[Outcome::Presented, Outcome::Presented]), Some(1))),
+            "both scenes present: {reports:?}"
+        );
+    }
+}

@@ -19,7 +19,8 @@ pub use event::{
     Opened, Report, RequestId, Stack, SubmissionId, Tick,
 };
 pub(crate) use event::{Control, Inbox, Sight, Submission, Visibility, fresh, queues};
-pub use frame::{FrameBuf, Picture, Record, Swap};
+pub(crate) use frame::LineBuf;
+pub use frame::{FrameBuf, Line, Picture, Record, Swap};
 pub use gpu::{Built, Drawn, Gpu, GpuFailure, Page, Released, Surface, Target, View};
 #[cfg(all(test, windows))]
 pub(crate) use gpu::{assert_lost_shader_allocations, shader_device};
@@ -29,7 +30,7 @@ pub(crate) use label::colour_glyphs;
 pub(crate) use label::extent;
 pub use label::{Label, Placed, Sheet};
 #[cfg(test)]
-pub(crate) use mesh::earliest;
+pub(crate) use mesh::{HOLD_LINE, earliest};
 pub use mesh::{Mesh, Piece, Vertex};
 #[cfg(test)]
 pub(crate) use platform::Timer;

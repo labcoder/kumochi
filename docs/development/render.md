@@ -74,7 +74,8 @@ points: round joins and ends, a disc where its points all merge, and nothing for
 It takes at most `ROUND_POINTS` (2,048) at `ROUND_WIDTH` (30, the brain's 5-pixel line fitted
 to an 8K display), whose round arcs `ROUND_VERTICES` and `ROUND_INDICES` bound; more is
 refused. A round line is built in a geometry of its own, which holds two: the caller paints
-its white edge first, then its pink core over it, as two lines on the same points. A
+its white edge first, then its pink core over it, as two lines on the same points. The
+stage builds the hold's own line the same way, through `Mesh::hold_line` (below). A
 border is the band between a rect's outline and its inset, one quad of its own per outline
 edge. Main fills that band even-odd, which covers the same area.
 
@@ -161,9 +162,10 @@ dormant: no Mac build opens a host or draws yet, and only its tests open one.
   release drops it when the device was at rest and otherwise forgets it and pins the device
   (below).
 - **Budget.** `Gpu` keeps a budget of requested resource bytes: the sizes its buffers and
-  textures ask wgpu for, not measured video memory. The record buffer, 6,000 records of 64
+  textures ask wgpu for, not measured video memory. The record buffer, 6,001 records of 64
   bytes, is the first charge: the most one of the stage's lists holds
-  (`limits::STAGE_RECORDS`).
+  (`limits::STAGE_RECORDS`), and the hold line's record. The line's slot comes with it,
+  3,162,176 bytes (below).
   An operation reserves its whole charge with checked arithmetic
   before it creates anything and creates inside validation and out-of-memory error scopes.
   wgpu holds a resource until the last submission that uses it, so a released charge waits for
@@ -1507,6 +1509,35 @@ vertices a label:
 At the caps the five slots request about 52.4 MB of the device's budget: meshes of 32-byte GPU
 pieces, a full 2,621,440-byte atlas and 4,096 labels each, and the record buffer.
 
+## The hold's line
+
+A hold's pointer line is the stage's top layer, drawn over every picture in the same pass,
+after the last picture's labels. It is no picture: it has no scene, ticket or geometry slot.
+
+```mermaid
+flowchart LR
+  A["Painter::set_line"] -->|"copied into every frame"| B["FrameBuf line + revision"]
+  B -->|"revision moved"| C["Mesh::hold_line"]
+  C --> D["Gpu::write_line: queue writes into the slot"]
+  D --> E["encode: one indexed draw after the pictures"]
+```
+
+- **Owner.** `Painter::set_line` copies the points into a buffer reserved at `ROUND_POINTS`.
+  A line past `ROUND_POINTS` or `ROUND_WIDTH`, or with a point not finite, is no line. Only a
+  change moves its revision and owes a frame. Every frame `paint` submits carries the current
+  line, or none, copied only into a buffer holding another revision, so a frame never depends
+  on an earlier one arriving.
+- **Stage.** `Stage::build_line` runs in each drawn frame and rebuilds only when the frame's
+  revision differs from the one built, so an unchanged line costs a compare. It reuses the
+  stage's `Mesh`, and while that mesh holds an unfinished geometry it waits: the
+  continuation comes with the next frame. A barrier keeps the line, and a host's end clears it.
+- **GPU.** `Gpu::open` makes the slot's vertex, index and piece buffers at the caps of an edge
+  and a core, `LINE_VERTICES` and `LINE_INDICES` (2 × `ROUND_VERTICES`, 2 ×
+  `ROUND_INDICES`) and 2 pieces, and charges them to the budget: 3,162,176 bytes. A
+  `write_line` only queues writes of the used part, so nothing is created or charged per tick.
+  The line's record is the record buffer's last slot, an identity pose in target pixels, staged
+  with each present while the line draws. Points are in the target's pixels, not world units.
+
 ## What is charged and what is fixed
 
 A `RenderCache` is charged with its scene like any paint cache: its `bytes()`, fixed when it
@@ -1518,8 +1549,9 @@ returns its sum, a constant (`limits::FIXED_BYTES`):
 
 | Buffer | Sized for | Bytes |
 |---|---|---|
-| Three `FrameBuf`s | 4 pictures and 3,000 64-byte records: both passes of 1,500 objects | 3 × 192,312 |
-| The stage's two lists | 5 pictures and 6,000 records each, for its one host | 2 × 384,352 |
+| Three `FrameBuf`s | 4 pictures, 3,000 64-byte records (both passes of 1,500 objects) and a hold's line of 2,048 points | 3 × 208,736 |
+| The painter's hold line | 2,048 points of 8 bytes | 16,384 |
+| The stage's two lists | 5 pictures and 6,000 records each, for its one host | 2 × 384,392 |
 | One `BuildInput` batch | 1,500 objects, 27,449 primitive headers, 42,048 points, 262,144 bytes of text | 2,038,156 |
 | One `Mesh` | 165,120 28-byte vertices, 376,896 indices, 47,602 16-byte pieces | 7,008,928 |
 | Five geometry slots' range tables | 27,450 primitive starts, 1,500 object starts and 4,096 label primitives each | 5 × 132,256 |
@@ -1527,7 +1559,7 @@ returns its sum, a constant (`limits::FIXED_BYTES`):
 | One label `Sheet` | 4,096 32-byte placements | 131,144 |
 | The label page | 2,048 by 320 pixels, premultiplied BGRA | 2,621,440 |
 | The label raster's copy of one label | 1,600 UTF-16 units, its longest UTF-8 length | 3,200 |
-| Total | | 15,906,940 |
+| Total | | 15,972,684 |
 
 The range tables are reserved when a `Gpu` opens. The page and the label's copy are charged
 ahead of the label raster that reserves them. What the GPU's buffers and textures request is
