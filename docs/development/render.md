@@ -991,18 +991,18 @@ its host by a generation number. The panel is `platform/macos/panel.rs`'s and th
 nothing made and nothing posted while `HOSTING` is false, which it stays until the Mac's drawing
 role is wired, so only the quit's sweep below runs today.
 
-- **Ops.** The stage thread's end, `Remote`, asks each op with a deadline: `open(opener,
-  until, grace)`, `ask(op, until)` and `destroy(until)`. Each posts the op to main's dispatch queue
-  with its lane, the generation and a ticket, and the registry runs it there. The ops are `Open` (with the opener that makes the panel on main),
-  `Place` and `Stack` with the anchor they read against, answered with where the panel reads,
-  `Show`, `Hide` and `Destroy`. Main answers in the lane's one reply slot, which holds the
-  newest answer and the ticket it answers. A wait takes only its own ticket's answer, so a late
-  answer to an op that timed out is never read as a newer op's.
-- **Bound.** Each op gets `MAIN_OP_DEADLINE` (150 ms). A retire's teardown waits for three at
-  most (`TEARDOWN_MAIN_OPS`): the hide its blank also is, a destroy after that hide fails, and
-  the last destroy, so its ops take at most three deadlines. An open waits for five at most
-  (`OPEN_MAIN_OPS`): the open, the place, the show, the stack read and the destroy after a
-  refused stack, of which one main doesn't answer uses two: the open and its destroy. `limits.rs` asserts
+- **Ops.** The stage thread's end, `Remote`, asks each op with a deadline: `open(opener, until,
+  grace)`, `ask(op, until)` and `destroy(until)`. Each posts the op to main's dispatch queue with
+  its lane, the generation and a ticket, and the registry runs it there. The ops are `Open` (with
+  the opener that makes the panel on main), `Place` and `Stack` with the anchor they read against,
+  answered with where the panel reads, `Show`, `Hide` and `Destroy`. Main answers in the lane's one
+  reply slot, which holds the newest answer and the ticket it answers. A wait takes only its own
+  ticket's answer, so a late answer to an op that timed out is never read as a newer op's.
+- **Bound.** Each op gets `MAIN_OP_DEADLINE` (150 ms). A retire's teardown waits for three at most
+  (`TEARDOWN_MAIN_OPS`): the hide its blank also is, a destroy after that hide fails, and the last
+  destroy, so its ops take at most three deadlines. An open waits for five at most
+  (`OPEN_MAIN_OPS`): the open, the place, the show, the stack read and the destroy after a refused
+  stack, of which one main doesn't answer uses two: the open and its destroy. `limits.rs` asserts
   that the release's polling (`RELEASE_WAIT`, 2,000 polls of at least 1 ms), each set of ops and
   `STAGE_SLACK` fit `RETIRE_DEADLINE` and `OPEN_DEADLINE`.
 - **Cancel.** The stage owns at most one host, so one watermark per lane, `retired`, cancels
@@ -1078,18 +1078,18 @@ holds the object. No test makes a window or a panel.
   the stage's `Remote` lives in a stage-thread local. Its generations and its occlusion word
   outlive each host, so a stale op or a stale note from the host before can't reach the next.
   `Window`'s methods take `&self` and borrow it for one op each.
-- **The stage's window.** `open` reads the main display through Core Graphics (pixels and points
-  of its mode, so its scale), makes a `CAMetalLayer` and hands it to the opener, which main runs.
-  An open main doesn't answer in time is destroyed with one op's grace, so a late open main has
-  closed since reads gone and the host machine closes rather than losing the session; one main
-  never ran reads not gone. Each other op waits `MAIN_OP_DEADLINE`. `moved` reads the display
-  through Core Graphics on the stage thread, with no hop, but only once main noted a screen
-  change since its last read, and once after the open for a change before the panel observed
-  them, so the read after each wait allocates nothing. `blank` and `attach` answer true with no hop: the layer joined its root on
-  main, and the hide that follows a blank orders the panel out. `visible` reads the lane's
-  occlusion for the current generation. `exclude` answers refused and `restore` true: the Mac's
-  capture leaves the shell process out through its content filter, and until that capture is
-  active nothing proves the cover.
+- **The stage's window.** `open` reads the main display through Core Graphics (pixels and points of
+  its mode, so its scale), makes a `CAMetalLayer` and hands it to the opener, which main runs. An
+  open main doesn't answer in time is destroyed with one op's grace, so a late open main has closed
+  since reads gone and the host machine closes rather than losing the session; one main never ran
+  reads not gone. Each other op waits `MAIN_OP_DEADLINE`. `moved` reads the display through Core
+  Graphics on the stage thread, with no hop, but only once main noted a screen change since its last
+  read, and once after the open for a change before the panel observed them, so the read after each
+  wait allocates nothing. `blank` and `attach` answer true with no hop: the layer joined its root on
+  main, and the hide that follows a blank orders the panel out. `visible` reads the lane's occlusion
+  for the current generation. `exclude` answers refused and `restore` true: the Mac's capture leaves
+  the shell process out through its content filter, and until that capture is active nothing proves
+  the cover.
 - **Occlusion notes.** The panel observes `NSWindowDidChangeOcclusionStateNotification` with no
   queue, so AppKit runs the block on main as it posts. The block keeps the panel's
   `occlusionState` for its generation, then signals the stage's wait once the wait has handed
@@ -1107,15 +1107,15 @@ holds the object. No test makes a window or a panel.
   wait for ever). wgpu's configure itself sets `opaque = NO` for the post-multiplied alpha. The
   surface is made on the layer with `CoreAnimationLayer`, and wgpu retains it.
 
-The stage side's tests (`platform/macos/window/tests.rs`) run the registry on a fake main thread:
-an open answers `Window` with nothing left unless main made the panel (the opener's own
-`NoWindow` read-back is checked in `panel/tests.rs`); an open main answers late is destroyed and
-proved gone, and one main never answers is not; and each note wakes a sleeping wait before its
-due. `moved` reads the display once after the open and then only after a real screen-change
-notification on the default center. On a real Metal device, and skipped without one, a headless
-`CAMetalLayer` configured through `Gpu::surface` lets its acquire time out and isn't opaque. Beside the registry's
-tests: a note is written before the stage is woken, and is news before the wait takes the lane;
-and a destroy takes the panel's observer off its center, on a real notification center.
+The stage side's tests (`platform/macos/window/tests.rs`) run the registry on a fake main thread: an
+open answers `Window` with nothing left unless main made the panel (the opener's own `NoWindow`
+read-back is checked in `panel/tests.rs`); an open main answers late is destroyed and proved gone,
+and one main never answers is not; and each note wakes a sleeping wait before its due. `moved` reads
+the display once after the open and then only after a real screen-change notification on the default
+center. On a real Metal device, and skipped without one, a headless `CAMetalLayer` configured
+through `Gpu::surface` lets its acquire time out and isn't opaque. Beside the registry's tests: a
+note is written before the stage is woken, and is news before the wait takes the lane; and a destroy
+takes the panel's observer off its center, on a real notification center.
 
 #### First-light checklist
 
@@ -1142,14 +1142,18 @@ before the Mac's drawing role is wired, and each records what it saw.
    generation's notification after a newer seed.
 6. **Pacing.** The presented interval's distribution at 60 and 120 Hz, timer only, against
    Windows' pacing budget.
+7. **Cold open.** `STAGE_SLACK` must also cover a cold device open when no warm came first,
+   about 300 ms on the reference machine. Measure it on the Mac, and if it doesn't fit, raise the
+   slack against the open's budget or warm the device first.
 
-Also recorded there: that right after `close`, inside its autorelease pool and once the entry
-lets go, the panel's weak reference reads nil and its number finds no window, so `Destroy`
-answers `Gone` on its first try (if AppKit keeps it a run-loop turn longer, the first answer is
-`Ran(false)` and the stage's next `Destroy` must read it gone); that ordering below an anchor at the anchor's level reads `Behind`; and that the
-panel hosts the layer at the display's scale with no stale size. And measured there: the Mac's
-surface release time and each main op's latency, against `MAIN_OP_DEADLINE` and `STAGE_SLACK`,
-since the budget `limits.rs` asserts counts the release's floor, not its ceiling.
+Also recorded there: that right after `close`, inside its autorelease pool and once the entry lets
+go, the panel's weak reference reads nil and its number finds no window, so `Destroy` answers `Gone`
+on its first try (if AppKit keeps it a run-loop turn longer, the first answer is `Ran(false)` and
+the stage's next `Destroy` must read it gone); that ordering below an anchor at the anchor's level
+reads `Behind`; and that the panel hosts the layer at the display's scale with no stale size. And
+measured there: the Mac's surface release time and each main op's latency, against
+`MAIN_OP_DEADLINE` and `STAGE_SLACK`, since the budget `limits.rs` asserts counts the release's
+floor, not its ceiling.
 
 ## The stage thread
 

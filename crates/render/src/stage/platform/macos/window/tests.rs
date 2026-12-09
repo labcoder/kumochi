@@ -17,7 +17,7 @@ use objc2_app_kit::NSApplicationDidChangeScreenParametersNotification;
 use objc2_foundation::NSNotificationCenter;
 use objc2_quartz_core::CAMetalLayer;
 
-use super::{STAGE, Visual, Window, open, unread};
+use super::{STAGE, Visual, Window, display, open, unread};
 use crate::stage::platform::macos::hosts::{Hosts, Opener, Panel, Posted, Remote};
 use crate::stage::platform::macos::{panel, watch::tests::gpu};
 use crate::stage::platform::{Signal, Timer, Woke, wait};
@@ -164,29 +164,34 @@ fn a_configured_layer_lets_its_acquire_time_out_and_stays_clear() {
 #[test]
 fn moved_reads_the_display_only_after_a_screen_change_main_noted() {
     let lane = STAGE.with_borrow(|remote| Arc::clone(remote.lane()));
-    let window = Window {
+    let window = |opened| Window {
         visual: Visual(CAMetalLayer::new()),
-        // No display reads as this, so each read reports a move.
-        opened: Opened {
-            scale: 7.0,
-            size: [1, 1],
-            excluded: None,
-        },
+        opened,
         gone: true,
         screens: unread(STAGE.with_borrow(Remote::screens)),
     };
-    let first = window.moved();
-    let unchanged = window.moved();
+    // No display reads as this, so each read reports a move.
+    let elsewhere = window(Opened {
+        scale: 7.0,
+        size: [1, 1],
+        excluded: None,
+    });
+    // The display as it reads now; none where Core Graphics reads none, as on a headless runner.
+    let here = display().map(window);
+    let first = (elsewhere.moved(), here.as_ref().map(Window::moved));
+    let unchanged = elsewhere.moved();
     let _observer = panel::screens(lane);
     // SAFETY: a constant AppKit exports, posted with no object or user info.
     unsafe {
         NSNotificationCenter::defaultCenter()
             .postNotificationName_object(NSApplicationDidChangeScreenParametersNotification, None);
     }
+    let noted = (elsewhere.moved(), here.as_ref().map(Window::moved));
+    let still = here.is_some().then_some(false);
     assert_eq!(
-        (first, unchanged, window.moved()),
-        (true, false, true),
-        "read once after the open, then only after main noted a change"
+        (first, unchanged, noted),
+        ((true, still), false, (true, still)),
+        "read once after the open, then only after main noted a change, and a moved display only"
     );
 }
 

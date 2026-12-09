@@ -283,7 +283,7 @@ fn a_destroy_waits_only_until_the_deadline_it_is_given() {
     assert!(!stage.destroy(asked), "nothing answered, so not gone");
     assert!(
         asked.elapsed() < MAIN_OP_DEADLINE,
-        "a teardown's spent deadline leaves its last destroy no wait"
+        "a destroy given a spent deadline doesn't wait"
     );
 }
 

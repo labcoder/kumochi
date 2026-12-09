@@ -227,10 +227,10 @@ pub(super) struct AppPanel {
 
 impl AppPanel {
     /// Makes the panel over the main display the stage `opened`, ordered out, with `layer` under
-    /// its root layer, and observes its occlusion for `generation` and the screens into `lane`. Every property of
-    /// the layer the stage's configure doesn't own is set here, before it joins the root. None
-    /// for a display [`frame`] refuses, with nothing made, or when `NoWindow` doesn't read back
-    /// as the layer's delegate, with the panel closed.
+    /// its root layer, and observes its occlusion for `generation` and the screens into `lane`.
+    /// Every property of the layer the stage's configure doesn't own is set here, before it joins
+    /// the root. None for a display [`frame`] refuses, with nothing made, or when `NoWindow`
+    /// doesn't read back as the layer's delegate, with the panel closed.
     fn open(
         mtm: MainThreadMarker,
         layer: Retained<CAMetalLayer>,
