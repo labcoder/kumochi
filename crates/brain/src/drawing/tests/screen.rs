@@ -445,7 +445,7 @@ fn a_label_with_no_room_after_a_mark_names_its_own_put_index() {
         assert_eq!(
             out.calls[0].tool_text(),
             format!(
-                "drawn: []; stopped: step s1: put[{index}].callout: scene.NoRoom: no free side outside the marks has room for this label{RETRY}{NOT_KEPT}"
+                "drawn: []; stopped: step s1: put[{index}].callout: scene.NoRoom: no free side outside the other marks has room for this mark{RETRY}{NOT_KEPT}"
             )
         );
         assert_eq!(store.scenes.len(), 0);
