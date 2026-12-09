@@ -131,6 +131,11 @@ fn lost_keys_reset_then_tell_lost_once_and_deliver_nothing_more() {
     );
     tap.lose(KeysRefused::Disabled);
     tap.hear(TYPED, None);
+    assert_eq!(
+        tap.prev.get(),
+        Flags(0),
+        "lost keys decode nothing, so nothing sets the timer again"
+    );
     drop(MacKeys { tap });
     assert_eq!(log.borrow().len(), 2, "nothing more, not even at the drop");
 }
