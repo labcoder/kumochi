@@ -49,7 +49,8 @@ request.
 Shell Core decides whether a displayed card shows Review to file, repository-listing or
 replacement guidance, or neither. It reads the pair's `Session` and the `GitHubConnections`
 owner, which GPUI takes from its settings and NativeShell from its Connections projection. A card
-with a repository and account while no GitHub account is verified gets the connect hint instead. A Draft or Failed card with a usable bound connection
+with a repository and account while GitHub has no account login (signed out, or a sign-in still
+under way) gets the connect hint instead. A Draft or Failed card with a usable bound connection
 offers review; a pending action disables it, and an unresolved save after possible filing
 suppresses it. An Unknown card never offers review. This projection does not grant consent:
 the view renders the control and the opener checks eligibility again before it sends

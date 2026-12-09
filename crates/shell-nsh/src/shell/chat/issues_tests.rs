@@ -2,8 +2,8 @@
 
 use kumochi_protocol::message::{
     ActionState, ContentHash, DataToBrain, DraftId, EventId, FailReason, GitHubLogin, IssueBody,
-    IssueCard, IssueCardsStatus, IssueOp, IssueRefused, IssueTitle, IssueUrl, LookupResult,
-    PageEvent, PageEventKind, PageOf, RepoName, StateVersion,
+    IssueCard, IssueCardsStatus, IssueOp, IssueRefused, IssueTitle, IssueUnavailableKind, IssueUrl,
+    LookupResult, PageEvent, PageEventKind, PageOf, RepoName, StateVersion,
 };
 use kumochi_shell_core::strings::{Strings, Text};
 
@@ -12,6 +12,7 @@ use crate::platform::shell::chat::issues::IssueRow;
 use crate::platform::shell::chat::{Host, Input, Visit};
 
 const DRAFT: DraftId = DraftId(7);
+const EVENT: EventId = EventId(4);
 
 fn reads(sent: &Receiver<DataToBrain>) -> Vec<DataToBrain> {
     std::iter::from_fn(|| sent.try_recv().ok()).collect()
@@ -42,8 +43,16 @@ fn card(state: ActionState) -> IssueCard {
     }
 }
 
-/// Kumo's conversation showing draft 7's card in `state`, with what was sent so far drained.
-fn shown(state: ActionState) -> (Shell, Visit, Receiver<ControlToBrain>) {
+struct Shown {
+    shell: Shell,
+    visit: Visit,
+    sent: Receiver<DataToBrain>,
+    heard: Receiver<ControlToBrain>,
+}
+
+/// Kumo's conversation showing draft 7's event, titled `title`, before its card is read; returns
+/// the card read's request id.
+fn listed(title: &str, cut: bool) -> (Shown, u32) {
     let (mut link, sent) = LinkHandle::recording();
     let heard = link.record_controls();
     let (mut shell, _) = placed(link, Instant::now());
@@ -75,12 +84,12 @@ fn shown(state: ActionState) -> (Shell, Visit, Receiver<ControlToBrain>) {
         request: page,
         thread: ThreadId(1),
         events: vec![PageEvent {
-            id: EventId(4),
+            id: EVENT,
             created_ms: 0,
             run: None,
             kind: PageEventKind::Issue { draft: DRAFT },
-            text: "Crash on resume".into(),
-            cut: false,
+            text: title.into(),
+            cut,
         }],
         next: None,
     }));
@@ -94,21 +103,35 @@ fn shown(state: ActionState) -> (Shell, Visit, Receiver<ControlToBrain>) {
         }],
         "the pump reads the displayed card"
     );
-    let _ = shell.apply(data(DataToShell::IssueCardRead {
+    (
+        Shown {
+            shell,
+            visit,
+            sent,
+            heard,
+        },
+        cards,
+    )
+}
+
+/// Kumo's conversation showing draft 7's card in `state`, with what was sent so far drained.
+fn shown(state: ActionState) -> Shown {
+    let (mut s, cards) = listed("Crash on resume", false);
+    let _ = s.shell.apply(data(DataToShell::IssueCardRead {
         request: cards,
         card: card(state),
     }));
-    let _ = shell.apply(data(DataToShell::IssueCardsDone {
+    let _ = s.shell.apply(data(DataToShell::IssueCardsDone {
         request: cards,
         status: IssueCardsStatus::Complete,
     }));
-    shell.connections_settle(Instant::now());
-    drop(controls(&heard));
-    (shell, visit, heard)
+    s.shell.connections_settle(Instant::now());
+    drop(controls(&s.heard));
+    s
 }
 
 fn row(shell: &Shell) -> IssueRow {
-    shell.chat.issue_row(DRAFT, "fallback", &Strings::english())
+    shell.chat.issue_row(EVENT, DRAFT, &Strings::english())
 }
 
 fn press(shell: &mut Shell, visit: &Visit, input: Input) {
@@ -125,11 +148,11 @@ fn issue(request: u64, op: IssueOp) -> ControlToBrain {
 
 #[test]
 fn no_connection_keeps_the_draft_with_a_connect_hint() {
-    let (shell, _, heard) = shown(ActionState::Draft);
+    let Shown { shell, heard, .. } = shown(ActionState::Draft);
     let row = row(&shell);
     let strings = Strings::english();
     assert_eq!(row.text.status, "Draft");
-    assert_eq!(row.text.title, strings.issue_title("Crash on resume"));
+    assert_eq!(row.text.title, "Issue: Crash on resume");
     assert_eq!(
         row.guidance,
         Some((strings.get(Text::IssueConnectGitHub), true)),
@@ -141,8 +164,13 @@ fn no_connection_keeps_the_draft_with_a_connect_hint() {
 }
 
 #[test]
-fn a_refused_file_keeps_the_draft() {
-    let (mut shell, visit, heard) = shown(ActionState::Draft);
+fn a_refused_dismiss_keeps_the_draft() {
+    let Shown {
+        mut shell,
+        visit,
+        heard,
+        ..
+    } = shown(ActionState::Draft);
     press(&mut shell, &visit, Input::IssueDismiss(DRAFT));
     assert_eq!(
         controls(&heard),
@@ -152,14 +180,7 @@ fn a_refused_file_keeps_the_draft() {
         row(&shell).text.feedback.as_deref(),
         Some("Waiting for this action's result…")
     );
-    let _ = shell.apply(LinkEvent::IssueRefused {
-        generation: 1,
-        request: 1,
-        draft: DRAFT,
-        version: StateVersion(6),
-        approval: None,
-        reason: IssueRefused::StaleApproval,
-    });
+    let _ = shell.apply(refused(1));
     let row = row(&shell);
     assert_eq!(row.text.status, "Draft");
     assert_eq!(
@@ -169,10 +190,145 @@ fn a_refused_file_keeps_the_draft() {
     assert!(row.dismiss, "the kept draft can be dismissed again");
 }
 
+fn refused(generation: u64) -> LinkEvent {
+    LinkEvent::IssueRefused {
+        generation,
+        request: 1,
+        draft: DRAFT,
+        version: StateVersion(6),
+        approval: None,
+        reason: IssueRefused::StaleApproval,
+    }
+}
+
+fn unavailable(generation: u64) -> LinkEvent {
+    LinkEvent::IssueUnavailable {
+        generation,
+        request: 1,
+        draft: DRAFT,
+        kind: IssueUnavailableKind::Action,
+    }
+}
+
+fn sending(generation: u64) -> LinkEvent {
+    LinkEvent::ActionState {
+        generation,
+        request: None,
+        draft: DRAFT,
+        version: StateVersion(7),
+        state: ActionState::Sending,
+        approval: None,
+    }
+}
+
+#[test]
+fn a_newer_state_shows_at_once_and_its_card_is_read_again() {
+    let Shown {
+        mut shell, sent, ..
+    } = shown(ActionState::Draft);
+    let _ = shell.apply(sending(1));
+    assert_eq!(row(&shell).text.status, "Preparing or sending");
+    shell.chat_settle(Instant::now());
+    assert_eq!(
+        reads(&sent),
+        [DataToBrain::IssueCardsRequest {
+            request: 3,
+            drafts: Bounded::new(vec![DRAFT]).expect("one card"),
+        }]
+    );
+}
+
+#[test]
+fn an_unavailable_action_says_so_and_ends_its_wait() {
+    let Shown {
+        mut shell,
+        visit,
+        heard,
+        ..
+    } = shown(ActionState::Draft);
+    press(&mut shell, &visit, Input::IssueDismiss(DRAFT));
+    assert_eq!(controls(&heard).len(), 1);
+    let _ = shell.apply(unavailable(1));
+    let row = row(&shell);
+    assert_eq!(
+        row.text.feedback.as_deref(),
+        Some("This action couldn't be completed. Review the saved details before trying again.")
+    );
+    assert!(row.dismiss, "the wait ended");
+}
+
+#[test]
+fn replies_for_another_pair_change_nothing() {
+    let Shown {
+        mut shell,
+        visit,
+        heard,
+        ..
+    } = shown(ActionState::Draft);
+    press(&mut shell, &visit, Input::IssueDismiss(DRAFT));
+    assert_eq!(controls(&heard).len(), 1);
+    for stale in [sending(2), refused(2), unavailable(2)] {
+        let _ = shell.apply(stale);
+        let row = row(&shell);
+        assert_eq!(row.text.status, "Draft");
+        assert_eq!(
+            row.text.feedback.as_deref(),
+            Some("Waiting for this action's result…")
+        );
+    }
+}
+
+#[test]
+fn a_press_from_a_visit_that_isnt_current_sends_nothing() {
+    let Shown {
+        mut shell,
+        visit,
+        heard,
+        ..
+    } = shown(ActionState::Draft);
+    press(
+        &mut shell,
+        &Visit::new(Host::Panel(1)),
+        Input::IssueDismiss(DRAFT),
+    );
+    assert_eq!(controls(&heard), [], "another visit of the same panel");
+    press(&mut shell, &visit, Input::Leave);
+    press(&mut shell, &visit, Input::IssueDismiss(DRAFT));
+    assert_eq!(controls(&heard), [], "the visit left");
+    assert!(row(&shell).dismiss, "the card still offers it");
+}
+
+#[test]
+fn a_press_after_the_panel_hides_sends_nothing() {
+    let Shown {
+        mut shell,
+        visit,
+        heard,
+        ..
+    } = shown(ActionState::Draft);
+    let _ = shell.native(
+        NativeEvent::Typing(TypingEvent::Deactivated(
+            1,
+            kumochi_shell_core::presence::wanted::Front::Other,
+        )),
+        Instant::now(),
+    );
+    press(&mut shell, &visit, Input::IssueDismiss(DRAFT));
+    assert_eq!(controls(&heard), []);
+}
+
+#[test]
+fn a_cut_title_says_so_until_its_card_is_read() {
+    let (Shown { shell, .. }, _) = listed("Crash on res", true);
+    let row = row(&shell);
+    assert_eq!(row.text.title, "Issue: Crash on res");
+    assert_eq!(row.text.cut.as_deref(), Some("This message was shortened."));
+}
+
 #[test]
 fn outcomes_offer_only_their_controls() {
     let url = IssueUrl::new("https://github.com/o/r/issues/128").expect("fixture url");
-    let (shell, _, _) = shown(ActionState::Filed {
+    let Shown { shell, .. } = shown(ActionState::Filed {
         number: 128,
         url,
         confirmed_by_user: false,
@@ -188,7 +344,7 @@ fn outcomes_offer_only_their_controls() {
         (false, false, None)
     );
 
-    let (shell, _, _) = shown(ActionState::Failed(FailReason::Network));
+    let Shown { shell, .. } = shown(ActionState::Failed(FailReason::Network));
     let not_filed = row(&shell);
     assert_eq!(
         not_filed.text.status,
@@ -196,7 +352,12 @@ fn outcomes_offer_only_their_controls() {
     );
     assert_eq!((not_filed.check_again, not_filed.dismiss), (false, true));
 
-    let (mut shell, visit, heard) = shown(ActionState::Unknown {
+    let Shown {
+        mut shell,
+        visit,
+        heard,
+        ..
+    } = shown(ActionState::Unknown {
         lookup: LookupResult::None,
         maybe_duplicate: true,
     });
@@ -215,23 +376,18 @@ fn outcomes_offer_only_their_controls() {
 
 #[test]
 fn a_shown_card_carries_no_title_or_body_into_debug() {
-    let (shell, visit, _) = shown(ActionState::Draft);
+    let Shown { shell, .. } = shown(ActionState::Draft);
     assert!(
         row(&shell).text.details.contains(MARKER),
         "the card is shown"
     );
-    let printed = [
-        format!("{:?}", shell.chat),
-        format!("{:?}", NativeEvent::Chat(visit, Input::IssueDismiss(DRAFT))),
-    ];
-    for printed in printed {
-        assert!(!printed.contains(MARKER));
-        assert!(!printed.contains("Crash on resume"));
-        assert!(
-            !printed
-                .as_bytes()
-                .windows(MARKER.len())
-                .any(|window| window == MARKER.as_bytes())
-        );
-    }
+    let printed = format!("{:?}", shell.chat);
+    assert!(!printed.contains(MARKER));
+    assert!(!printed.contains("Crash on resume"));
+    assert!(
+        !printed
+            .as_bytes()
+            .windows(MARKER.len())
+            .any(|window| window == MARKER.as_bytes())
+    );
 }

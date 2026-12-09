@@ -14,11 +14,19 @@ pub struct IssueRowText {
     pub details: String,
     pub warning: Option<String>,
     pub feedback: Option<String>,
+    /// Says the event's title was cut, while no card replaces it.
+    pub cut: Option<String>,
 }
 
 impl Strings {
-    /// A saved issue's row: its card while one is read, else its event's `fallback_title`.
-    pub fn issue_row(&self, entry: Option<&IssueEntry>, fallback_title: &str) -> IssueRowText {
+    /// A saved issue's row: its card while one is read, else its event's `fallback_title`, which
+    /// may have been `cut`.
+    pub fn issue_row(
+        &self,
+        entry: Option<&IssueEntry>,
+        fallback_title: &str,
+        cut: bool,
+    ) -> IssueRowText {
         let loading = entry.is_some_and(IssueEntry::loading);
         let state = entry.and_then(IssueEntry::state);
         let card = entry.and_then(IssueEntry::card);
@@ -69,6 +77,7 @@ impl Strings {
             details: format!("{details}\n\n{}", self.get(Text::IssueReadOnly)),
             warning: duplicate.then(|| self.get(Text::IssueDuplicate)),
             feedback,
+            cut: (cut && card.is_none()).then(|| self.get(Text::ThreadCut)),
         }
     }
 

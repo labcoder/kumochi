@@ -141,6 +141,8 @@ pub(crate) struct Conversation {
     passage: Stored<Option<Passage>>,
     known_end: Stored<Option<RowPlace>>,
     live: Signal<u64>,
+    /// The chat version of the last page built, which moves only when the chat changed.
+    revision: Signal<u64>,
     spoken: Signal<u64>,
     speaking: Stored<Option<(u64, ThreadId)>>,
     /// Activity rows the reader opened or closed, by key, until the reading life ends.
@@ -164,6 +166,7 @@ impl Conversation {
             passage: stored(None),
             known_end: stored(None),
             live: signal(0),
+            revision: signal(0),
             spoken: signal(0),
             speaking: stored(None),
             opened: stored(HashMap::new()),
@@ -286,6 +289,7 @@ impl Conversation {
                 }
             }
             self.page.set(page);
+            self.revision.set(self.version.get());
         }
         self.live.update(|n| *n = n.wrapping_add(1));
     }
@@ -309,20 +313,11 @@ impl Conversation {
         });
     }
 
-    /// A saved issue's row, read again on every publish, titled by its event until its card is
-    /// read.
-    fn issue(self, key: RowKey, draft: DraftId) -> IssueRow {
-        self.live.get();
-        let (title, _) = self.body(key);
-        self.chat.with(|chat| {
-            self.strings.with(|s| {
-                if title.is_empty() {
-                    chat.issue_row(draft, &s.get(Text::ChatIssue), s)
-                } else {
-                    chat.issue_row(draft, &title, s)
-                }
-            })
-        })
+    /// A saved issue's row, read again only when the chat's version moves.
+    fn issue(self, event: EventId, draft: DraftId) -> IssueRow {
+        self.revision.get();
+        self.chat
+            .with(|chat| self.strings.with(|s| chat.issue_row(event, draft, s)))
     }
 
     fn body(self, key: RowKey) -> (SharedString, bool) {

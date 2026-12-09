@@ -1307,8 +1307,8 @@ fn a_task_card_reply_is_applied_and_frees_its_slot() {
         status: IssueCardsStatus::Complete,
     }));
     let strings = Strings::english();
-    let row = shell.chat.issue_row(DraftId(7), "Saved title", &strings);
-    assert_eq!(row.text.title, strings.issue_title("Read title"));
+    let row = shell.chat.issue_row(EventId(1), DraftId(7), &strings);
+    assert_eq!(row.text.title, "Issue: Read title");
     assert_eq!(row.text.status, "Draft");
     assert!(
         !shell.chat.read(|threads, _, _| threads.owns_request(cards)),

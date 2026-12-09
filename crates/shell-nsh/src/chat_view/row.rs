@@ -2,7 +2,9 @@
 
 use std::time::Duration;
 
-use kumochi_protocol::message::{DeliveryProof, DraftId, HistoryFailureCause, RunId, ThreadId};
+use kumochi_protocol::message::{
+    DeliveryProof, DraftId, EventId, HistoryFailureCause, RunId, ThreadId,
+};
 use kumochi_shell_core::runs::Shown;
 use kumochi_shell_core::runs::{Asking, RepeatRefusal};
 use kumochi_shell_core::strings::{Strings, Text};
@@ -42,7 +44,9 @@ pub(super) fn row(list: List, assistant: &str, key: RowKey, row: Row) -> impl In
     match (key, row) {
         (_, Row::Mine(_) | Row::Kumo(_)) => message(list, assistant, key, row),
         (_, Row::Work(work)) => super::work::row(list, key, work),
-        (_, Row::Issue(draft)) => issue(list, key, draft),
+        (RowKey::Notice(Notice::Issue, Some(event)), Row::Issue(draft)) => {
+            issue(list, event, draft)
+        }
         (RowKey::Day(_), _) => view()
             .flex_row()
             .items_center()
@@ -386,10 +390,10 @@ fn cause(cause: HistoryFailureCause) -> (Text, Option<Text>) {
 
 /// A saved issue's card: its state, title, details and notes, Check again and Dismiss, and what
 /// would let it be filed. The card is plain text; nothing in it is read as Markdown.
-fn issue(list: List, key: RowKey, draft: DraftId) -> View {
+fn issue(list: List, event: EventId, draft: DraftId) -> View {
     let c = list.conversation;
     let strings = c.strings.get();
-    let shown = computed(move || c.issue(key, draft));
+    let shown = computed(move || c.issue(event, draft));
     let line = move |read: fn(&IssueRow) -> &str| {
         move || SharedString::from(shown.with(|row| read(row).to_owned()))
     };
@@ -421,6 +425,7 @@ fn issue(list: List, key: RowKey, draft: DraftId) -> View {
         .gap(|| px(length(Size::GapCard, 6.0)))
         .child(caption(line(|row| &row.text.status)))
         .child(body(line(|row| &row.text.title)).font_weight(FontWeight::SEMIBOLD))
+        .child(note(|row| row.text.cut.as_deref()))
         .child(note(|row| row.text.warning.as_deref()))
         .child(body(line(|row| &row.text.details)))
         .child(note(|row| row.text.feedback.as_deref()))

@@ -1,7 +1,7 @@
 //! Saved issue cards in the conversation: what each row shows and offers, its Dismiss and Check
 //! again, and the brain's replies about them.
 
-use kumochi_protocol::message::{DraftId, IssueOp};
+use kumochi_protocol::message::{DraftId, EventId, IssueOp};
 use kumochi_shell_core::github_connections::GitHubConnections;
 use kumochi_shell_core::link::{LinkEvent, Session};
 use kumochi_shell_core::presence::issue_review::machine::{Effect, Reviews, Route};
@@ -32,16 +32,20 @@ pub(crate) struct IssueRow {
 }
 
 impl Chat {
-    /// The row of `draft` in the conversation's history, titled `fallback_title` until its card
-    /// is read.
-    pub(crate) fn issue_row(
-        &self,
-        draft: DraftId,
-        fallback_title: &str,
-        strings: &Strings,
-    ) -> IssueRow {
+    /// The row of `draft` saved by `event` in the conversation's history, titled by the event
+    /// until its card is read.
+    pub(crate) fn issue_row(&self, event: EventId, draft: DraftId, strings: &Strings) -> IssueRow {
         let m = self.0.borrow();
         let threads = m.member().0;
+        let (title, cut) = threads
+            .events
+            .iter()
+            .find(|e| e.id == event)
+            .filter(|e| !e.text.is_empty())
+            .map_or_else(
+                || (strings.get(Text::ChatIssue), false),
+                |e| (e.text.clone(), e.cut),
+            );
         let entry = threads.issue(draft);
         let shown = Window {
             active: true,
@@ -65,7 +69,7 @@ impl Chat {
                 ReviewControl::Hidden | ReviewControl::Open { .. } => None,
             });
         IssueRow {
-            text: strings.issue_row(entry.as_deref(), fallback_title),
+            text: strings.issue_row(entry.as_deref(), &title, cut),
             check_again: offers(IssueOp::CheckAgain { draft }),
             dismiss: offers(IssueOp::Discard { draft }),
             guidance,
@@ -80,6 +84,7 @@ impl Chat {
     ) {
         let mut m = self.0.borrow_mut();
         m.issues.connection = pair.map(|pair| (pair.clone(), github.clone()));
+        m.version = m.version.wrapping_add(1);
         m.changed |= m.visit.is_some();
     }
 }

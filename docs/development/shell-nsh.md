@@ -1514,8 +1514,11 @@ app's one review route live in the chat model's `Issues`.
 title, details with the literal body (no Markdown) and read-only line, the duplicate warning and
 feedback; Check again and Dismiss as `action_allowed` offers them; and the guidance
 `review_control` gives, with Open Connections when Connections can mend it (connect GitHub, or
-refresh its repository list). The guidance reads the pair and GitHub as Connections last
-projected them: each Connections projection hands the chat a snapshot. A press is checked again
+refresh its repository list), and a note while the event's title was cut and no card replaces
+it. The guidance reads the pair and GitHub as Connections last projected them: each Connections
+projection hands the chat a snapshot and moves its version. That snapshot only guides the row; a
+filing decision must read Connections' `github()` at press time. A row is computed again only
+when the chat's version moves, not on every live-text publish. A press is checked again
 against the admitted host, the current visit and `action_allowed` before `Reviews::send` sends
 `Discard` or `CheckAgain`. Review to file and its consent dialog aren't on NativeShell yet.
 

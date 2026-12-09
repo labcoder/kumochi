@@ -46,8 +46,11 @@ impl LinkHandle {
 }
 
 fn queue(threads: &mut Threads, send: impl FnMut(DataToBrain) -> bool) -> PageSend {
+    if threads.cards_broken() {
+        return PageSend::Refused;
+    }
     let requests = threads.pump_requests();
-    if threads.exhausted() || threads.cards_broken() || !requests.into_iter().all(send) {
+    if threads.exhausted() || !requests.into_iter().all(send) {
         PageSend::Refused
     } else {
         PageSend::Queued
@@ -90,6 +93,9 @@ mod tests {
             chat.action_state(DraftId(9), StateVersion(4), state, None, None);
         }
         assert!(chat.cards_broken(), "two states at one version conflict");
+        chat.events_changed(ThreadId(3));
         assert_eq!(link.try_send_pages(&pair, &mut chat), PageSend::Refused);
+        assert!(!chat.owns_request(3), "a broken history claims no read");
+        assert!(sent.try_recv().is_err(), "and sends none");
     }
 }
