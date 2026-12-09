@@ -753,9 +753,13 @@ instead.
   systems can't drift: a line past `LABEL_LINE` is refused, text wider than
   `limits::LABEL_WIDTH`, the page's width less a cell's margin, wraps at it, and text taller than
   `LABEL_HEIGHT` keeps the whole lines that fit, at least one, the last ending in an ellipsis. The measure is that cut size, so each label fits the page on its own.
-  On the Mac a cut label's last line is trimmed to its cell, not the wrap, so a last line that
-  is the widest is still shortened and its ellipsis lands inside the cell; its lines are still
-  aligned in the wrap. Windows still trims to the wrap (OSC-1540).
+  On both systems a cut label's last line runs on to its paragraph's end and is cut to its cell,
+  not the wrap, leaving room for the ellipsis after it, so a last line that is the widest is
+  still shortened and its ellipsis lands inside the cell; its lines are still aligned in the
+  wrap. DirectWrite's own trimming signs only a line that overflows its box, so on Windows
+  `shaped` writes the cut itself: the kept lines' text, a break before the last if it was
+  wrapped, the last line's paragraph cut after the clusters, in reading order, whose advances
+  leave room for it, and an ellipsis. Summing advances keeps a right-to-left line's cut right.
   The labels of one geometry together must still fit it, or the picture fails with `Label`. At
   15 px a line is (2,210 + 514) / 2,048 em, 19.95 px, so a full-width label of two lines takes a
   2,048 by 42 cell and seven fill the page's 320 rows; a 14 px label of about 100 by 19 pixels

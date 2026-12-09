@@ -461,16 +461,12 @@ fn a_label_past_the_page_height_keeps_its_whole_lines_and_ends_in_an_ellipsis() 
     }
 }
 
-/// On the Mac, a cut label under a wrap wider than its text ends in an ellipsis inside its cell: its last
-/// line is shortened to the cell, not to the wrap, when it is the widest, and a widest first line
-/// is still whole. Its lines stay aligned in the wrap: Right's ink ends at the wrap's right edge
+/// A cut label under a wrap wider than its text ends in an ellipsis inside its cell: its last line
+/// is shortened to the cell, not to the wrap, when it is the widest, and a widest first line is
+/// still whole. Its lines stay aligned in the wrap: Right's ink ends at the wrap's right edge
 /// and Center's is centred on its middle, as an uncut label's. At 100 px, two lines fit the page
 /// on both systems.
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "Windows still trims to the wrap, so its widest last line gets no ellipsis (OSC-1540); run with cargo test -p kumochi-render -- --ignored a_cut_label_under_a_wide_wrap"
-)]
 fn a_cut_label_under_a_wide_wrap_ends_in_an_ellipsis_inside_its_cell_aligned_in_the_wrap() {
     let mut measure = Measure::new(FAMILY).expect("the system ships its family");
     let [widest, _] = measure

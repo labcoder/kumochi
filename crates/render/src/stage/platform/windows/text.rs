@@ -5,15 +5,14 @@
 
 use windows::{
     Win32::Graphics::DirectWrite::{
-        DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_METRICS, DWRITE_FONT_STRETCH_NORMAL,
-        DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_BOLD,
-        DWRITE_FONT_WEIGHT_NORMAL, DWRITE_LINE_SPACING_METHOD_UNIFORM,
-        DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
-        DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS, DWRITE_TRIMMING,
-        DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_EMERGENCY_BREAK,
-        DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteFactory2,
-        IDWriteFontCollection, IDWriteFontFamily, IDWriteTextAnalysisSource, IDWriteTextFormat,
-        IDWriteTextLayout,
+        DWRITE_CLUSTER_METRICS, DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_METRICS,
+        DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT,
+        DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_LINE_METRICS,
+        DWRITE_LINE_SPACING_METHOD_UNIFORM, DWRITE_TEXT_ALIGNMENT_CENTER,
+        DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS,
+        DWRITE_WORD_WRAPPING_EMERGENCY_BREAK, DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory,
+        IDWriteFactory, IDWriteFactory2, IDWriteFontCollection, IDWriteFontFamily,
+        IDWriteTextAnalysisSource, IDWriteTextFormat, IDWriteTextLayout,
     },
     Win32::UI::WindowsAndMessaging::{
         NONCLIENTMETRICSW, SPI_GETNONCLIENTMETRICS, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
@@ -23,8 +22,14 @@ use windows::{
 };
 
 use super::source::Source;
-use crate::stage::platform::Fit;
+use crate::stage::platform::{Fit, whole};
 use crate::stage::{Align, Weight};
+
+/// The sign a cut label's last kept line ends in.
+const ELLIPSIS: u16 = 0x2026;
+
+/// The one break the label text keeps, as `stage::units` maps it.
+const BREAK: u16 = 0x000A;
 
 /// The one locale every format and text source names.
 pub(super) const LOCALE: PCWSTR = w!("en-us");
@@ -133,8 +138,11 @@ impl Shaper {
     /// The kept one's box is the wrap, or the text's own width when nothing wraps it, so an
     /// alignment moves lines only inside it. It spaces every line at the face's line with its
     /// baseline at the face's ascent, as the measure counts, so a line that falls back to a
-    /// taller font doesn't push the next one down. It fits the page as [`Fit`] has it, the last
-    /// kept line ending in an ellipsis.
+    /// taller font doesn't push the next one down. It fits the page as [`Fit`] has it: a cut
+    /// label keeps its first lines and ends the last in an ellipsis inside its cell, as [`cut`]
+    /// writes it.
+    ///
+    /// [`cut`]: Self::cut
     pub(crate) fn shaped(
         &mut self,
         text: &[u16],
@@ -173,14 +181,21 @@ impl Shaper {
         let unwrapped = self.laid(text, &format, None)?;
         let width = metrics(&unwrapped)?.widthIncludingTrailingWhitespace;
         let fit = Fit::new(line, width, wrap);
-        let layout = if let Some(wrap) = fit.wrap {
+        let mut layout = if let Some(wrap) = fit.wrap {
             drop(unwrapped);
             self.laid(text, &format, Some(wrap))?
         } else {
-            // SAFETY: a value.
-            unsafe { unwrapped.SetMaxWidth(width) }.ok()?;
             unwrapped
         };
+        let kept = fit.kept(metrics(&layout)?.lineCount)?;
+        if kept.cut {
+            let shown = self.cut(text, &format, &layout, kept.lines, kept.size[0])?;
+            layout = self.laid(&shown, &format, fit.wrap)?;
+        }
+        if fit.wrap.is_none() {
+            // SAFETY: a value.
+            unsafe { layout.SetMaxWidth(width) }.ok()?;
+        }
         let ascent = self.faces[at][0] * size;
         // SAFETY: plain values.
         unsafe { layout.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, line, ascent) }.ok()?;
@@ -191,20 +206,6 @@ impl Shaper {
         };
         // SAFETY: a value.
         unsafe { layout.SetTextAlignment(align) }.ok()?;
-        let kept = fit.kept(metrics(&layout)?.lineCount)?;
-        if kept.cut {
-            // SAFETY: a value.
-            unsafe { layout.SetMaxHeight(kept.lines * line) }.ok()?;
-            // SAFETY: the format outlives the call.
-            let sign = unsafe { self.factory.CreateEllipsisTrimmingSign(&format) }.ok()?;
-            let trimming = DWRITE_TRIMMING {
-                granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-                delimiter: 0,
-                delimiterCount: 0,
-            };
-            // SAFETY: a record that outlives the call; the layout keeps its own sign.
-            unsafe { layout.SetTrimming(&raw const trimming, &sign) }.ok()?;
-        }
         let metrics = metrics(&layout)?;
         Some(Shaped {
             size: kept.size,
@@ -262,6 +263,70 @@ impl Shaper {
             at = at.saturating_add(mapped);
         }
         length > 0
+    }
+
+    /// The text a cut label draws: its first `kept` lines of `layout`, the last one running on to
+    /// its paragraph's end, cut short after the clusters, in reading order, whose advances leave
+    /// room in a `cell`-wide line for the ellipsis after it. DirectWrite's own trimming signs
+    /// only a line that overflows its box, so a widest last line ending its paragraph would get
+    /// no ellipsis, and one under a wide wrap would get it past its cell. The last line follows a
+    /// break, so the cut can't pull it back onto the line before.
+    fn cut(
+        &self,
+        text: &[u16],
+        format: &IDWriteTextFormat,
+        layout: &IDWriteTextLayout,
+        kept: f32,
+        cell: f32,
+    ) -> Option<Vec<u16>> {
+        let mut lines =
+            vec![DWRITE_LINE_METRICS::default(); usize::try_from(metrics(layout)?.lineCount).ok()?];
+        let mut count = 0;
+        // SAFETY: room for every line the metrics counted, and a writable count.
+        unsafe { layout.GetLineMetrics(Some(&mut lines), &raw mut count) }.ok()?;
+        let last = usize::from(whole(kept)?).checked_sub(1)?;
+        let length = |lines: &[DWRITE_LINE_METRICS]| {
+            usize::try_from(lines.iter().map(|line| line.length).sum::<u32>()).ok()
+        };
+        let start = length(lines.get(..last)?)?;
+        let ends = lines
+            .iter()
+            .skip(last)
+            .position(|line| line.newlineLength > 0)
+            .map_or(lines.len() - 1, |at| last + at);
+        let end = length(lines.get(..=ends)?)? - usize::try_from(lines[ends].newlineLength).ok()?;
+        let rest = text.get(start..end)?;
+        let sign =
+            metrics(&self.laid(&[ELLIPSIS], format, None)?)?.widthIncludingTrailingWhitespace;
+        let room = cell - sign;
+        let mut shown = Vec::with_capacity(end + 2);
+        match last.checked_sub(1).map(|before| lines[before]) {
+            Some(before) if before.newlineLength == 0 => {
+                let spaces = usize::try_from(before.trailingWhitespaceLength).ok()?;
+                shown.extend_from_slice(text.get(..start.checked_sub(spaces)?)?);
+                shown.push(BREAK);
+            }
+            _ => shown.extend_from_slice(text.get(..start)?),
+        }
+        let mut keep = 0;
+        if !rest.is_empty() && room > 0.0 {
+            let laid = self.laid(rest, format, None)?;
+            let mut clusters = vec![DWRITE_CLUSTER_METRICS::default(); rest.len()];
+            let mut count = 0;
+            // SAFETY: room for a cluster per unit, the most there can be, and a writable count.
+            unsafe { laid.GetClusterMetrics(Some(&mut clusters), &raw mut count) }.ok()?;
+            let mut width = 0.0;
+            for cluster in clusters.get(..usize::try_from(count).ok()?)? {
+                width += cluster.width;
+                if width > room {
+                    break;
+                }
+                keep += usize::from(cluster.length);
+            }
+        }
+        shown.extend_from_slice(rest.get(..keep)?);
+        shown.push(ELLIPSIS);
+        Some(shown)
     }
 
     /// One layout, wrapped at `wrap` or not at all.
