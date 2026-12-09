@@ -23,7 +23,7 @@ use crate::drawing::{Sink, route};
 
 const A: SceneId = SceneId(1);
 const PANEL: SpeechEscapeOwner = SpeechEscapeOwner::Panel;
-const OUTSIDE: SpeechEscapeOwner = SpeechEscapeOwner::Outside;
+pub(super) const OUTSIDE: SpeechEscapeOwner = SpeechEscapeOwner::Outside;
 
 /// Counts its wakes.
 #[derive(Default)]
@@ -927,7 +927,7 @@ fn from_welcome_esc_stops_then_clears_a_drawing_before_it_closes_welcome() {
 }
 
 /// A drawing shell whose scene A is prepared, opened and presented.
-fn presented(jobs: &Jobs) -> (Shell, Receiver<ControlToBrain>, fixture::Stage) {
+pub(super) fn presented(jobs: &Jobs) -> (Shell, Receiver<ControlToBrain>, fixture::Stage) {
     presented_with(jobs, WIRED)
 }
 
@@ -967,7 +967,7 @@ fn escape_asks(shell: &mut Shell) -> Vec<EscapeAsk> {
         .collect()
 }
 
-fn key_escape(shell: &mut Shell, owner: SpeechEscapeOwner) -> Vec<String> {
+pub(super) fn key_escape(shell: &mut Shell, owner: SpeechEscapeOwner) -> Vec<String> {
     let effect = KeyEffect::Escape(owner);
     let next = shell.native(NativeEvent::Keys { stamp: 1, effect }, Instant::now());
     assert!(next.is_none(), "a key asks no request of the binding");
@@ -1004,29 +1004,6 @@ fn plain_escape_is_asked_for_while_a_drawing_is_shown_and_its_press_never_dismis
     );
     assert_eq!(key_escape(&mut shell, OUTSIDE), Vec::<String>::new());
     assert_eq!(controls(&heard), [], "a late press does nothing");
-}
-
-/// The chat's history names a stored step's scene as shown on screen exactly while the presenter
-/// shows it. Mutation: leave `Shell::follow_drawn` out of `chat_settle`.
-#[test]
-fn the_chat_history_follows_the_scene_the_presenter_has_on_screen() {
-    use kumochi_shell_core::strings::Text;
-
-    let jobs = Jobs::default();
-    let (mut shell, _heard, _stage) = presented(&jobs);
-    let label = |shell: &Shell| shell.chat.read(|threads, _, _| threads.drawing_label(A));
-    assert_eq!(label(&shell), Text::ThreadNoVisual, "nothing followed yet");
-    shell.chat_settle(Instant::now());
-    assert_eq!(label(&shell), Text::ThreadDrawingShown);
-    key_escape(&mut shell, OUTSIDE);
-    key_escape(&mut shell, OUTSIDE);
-    shell.drawn();
-    shell.chat_settle(Instant::now());
-    assert_eq!(
-        label(&shell),
-        Text::ThreadNoVisual,
-        "cleared from the screen"
-    );
 }
 
 #[test]
