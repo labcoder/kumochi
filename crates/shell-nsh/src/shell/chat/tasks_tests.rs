@@ -1178,6 +1178,36 @@ fn a_new_task_becomes_its_task_when_named_and_one_left_unnamed_returns_to_the_ov
     assert_eq!(target(&shell), Target::Kumo);
 }
 
+/// A new task's first turn the brain refused before keeping it gives its words back to New.
+#[test]
+fn a_new_task_s_refused_first_turn_gives_its_words_back_to_new() {
+    let (mut shell, visit, _sent, _) = openable();
+    let _ = intend(&mut shell, &visit, TasksInput::Open(Open::New));
+    typed_in_box(&mut shell, "plan the trip");
+    shell.chat_settle(Instant::now());
+    shell.owed.clear();
+    let _ = shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RunId(9),
+        thread: ThreadId(9),
+        phase: Phase::Failed,
+        error: Some(kumochi_protocol::message::ErrorKey::LocalOff.into()),
+        origin: Some(RunOrigin::Typed { turn: 1 }),
+    });
+    shell.chat_settle(Instant::now());
+    let given: Vec<_> = shell
+        .owed
+        .drain(..)
+        .filter_map(|owed| match owed {
+            Owed::Next(Next::Compose(Told::Restore { words, to })) => {
+                Some((words.as_str().to_owned(), to))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(given, [("plan the trip".to_owned(), Target::New)]);
+}
+
 #[test]
 fn a_task_deleted_while_the_tab_is_away_returns_to_the_overview() {
     let (mut shell, visit, _sent, _) = openable();
