@@ -916,7 +916,7 @@ fn only_the_newest_message_offers_the_repeat_its_delivery_allows() {
             id,
             vec![
                 PageEvent {
-                    kind,
+                    kind: kind.clone(),
                     ..event(2, 1)
                 },
                 older,
