@@ -181,18 +181,18 @@ fn screen_hold_at(
 /// The keys release the hold at `at`.
 fn release(shell: &mut Shell, at: PhysicalPoint, now: Instant) {
     shell.link.microphone_gate().release(G1);
-    key(shell, end(at, true), now);
+    key(shell, end(at), now);
 }
 
-/// The hold's end at `at`, as the keys read it.
-fn end(at: PhysicalPoint, continuous: bool) -> HoldKey {
+/// The hold's end at `at`, read continuous.
+fn end(at: PhysicalPoint) -> HoldKey {
     HoldKey::End {
         gesture: G1,
         cancelled: false,
         qpc: 3,
         pointer: Some(ReleasePointer(at)),
         held: TalkHeld::default(),
-        continuous,
+        continuous: true,
     }
 }
 
@@ -639,7 +639,7 @@ fn a_notice_that_goes_off_and_back_leaves_the_hold_voice_only() {
     link.microphone_gate().release(G1);
     let released = NativeEvent::Hold {
         stamp: at,
-        key: end(ACROSS, true),
+        key: end(ACROSS),
     };
     assert!(natives.try_send(released).is_ok());
     turn();
@@ -803,7 +803,15 @@ fn a_release_the_keys_read_discontinuous_sends_no_screen() {
     let (mut shell, stage, heard) = screen_ready(now);
     let (join, _) = screen_hold(&mut shell, &stage, now);
     shell.link.microphone_gate().release(G1);
-    key(&mut shell, end(ACROSS, false), now);
+    let discontinuous = HoldKey::End {
+        gesture: G1,
+        cancelled: false,
+        qpc: 3,
+        pointer: Some(ReleasePointer(ACROSS)),
+        held: TalkHeld::default(),
+        continuous: false,
+    };
+    key(&mut shell, discontinuous, now);
     assert!(exclusions(&mut shell).is_empty(), "nothing is covered");
     receipt(&mut shell, join, now);
     assert_eq!(counts(&told(&heard)), (0, 1));
