@@ -16,7 +16,14 @@ impl Strings {
     /// The activity row's counted facts, joined: "2 tool calls · 1 ended in an error".
     pub fn work_summary(&self, tally: Tally) -> String {
         [
-            (Text::WorkSteps, tally.steps),
+            (
+                if tally.drawing_unfinished {
+                    Text::WorkStepsUnfinished
+                } else {
+                    Text::WorkSteps
+                },
+                tally.steps,
+            ),
             (Text::WorkCalls, tally.calls),
             (Text::WorkErrors, tally.errors),
             (Text::WorkStopped, tally.stopped),
@@ -71,11 +78,27 @@ mod tests {
             errors,
             stopped: 0,
             notes,
+            drawing_unfinished: false,
         };
         assert_eq!(
             strings.work_summary(tally(3, 2, 1, 1)),
             "3 drawing steps · 2 tool calls · 1 ended in an error · 1 note"
         );
         assert_eq!(strings.work_summary(tally(0, 1, 0, 0)), "1 tool call");
+        let unfinished = Tally {
+            drawing_unfinished: true,
+            ..tally(3, 1, 0, 0)
+        };
+        assert_eq!(
+            strings.work_summary(unfinished),
+            "3 drawing steps, unfinished · 1 tool call"
+        );
+        assert_eq!(
+            strings.work_summary(Tally {
+                steps: 1,
+                ..unfinished
+            }),
+            "1 drawing step, unfinished · 1 tool call"
+        );
     }
 }

@@ -1241,6 +1241,7 @@ fn a_reopened_turn_folds_its_notes_calls_and_steps_into_one_row() {
             errors: 1,
             stopped: 0,
             notes: 1,
+            drawing_unfinished: false,
         },
         now: None,
         opens: false,
@@ -1461,6 +1462,7 @@ fn an_older_page_never_rekeys_a_later_work_row() {
                 tally: Tally {
                     calls: 1,
                     errors: 1,
+                    drawing_unfinished: true,
                     ..Tally::default()
                 },
                 now: None,
