@@ -334,21 +334,28 @@ impl Claude {
             }
             // A Disconnect the lane can't take leaves nothing marked, so it may be asked again.
             ConnectionOp::DisconnectClaudeCode if signs_in && self.finds && !self.cleaning => {
-                // End every launch before the lane deletes the local connection.
-                self.revoke_all();
-                self.cleaning = self.begin(Work::Disconnect);
-                if self.cleaning {
-                    self.view = ClaudeCodeView::CleanupPending;
-                }
+                self.disconnect();
             }
             _ => {}
         }
     }
 
-    /// Delete everything's local Disconnect. False when there's no lane or it refused cleanup.
+    /// Delete everything's local Disconnect, which runs with Claude Code off too, so its
+    /// deletion tells whether there was a sign-in. False when there's no lane or it refused cleanup.
     pub(crate) fn disconnect_for_erase(&mut self) -> bool {
-        self.op(ConnectionOp::DisconnectClaudeCode);
+        if self.sign_in == SignInStore::FileWithDacl && !self.cleaning {
+            self.disconnect();
+        }
         self.lane.is_some() && (self.sign_in != SignInStore::FileWithDacl || self.cleaning)
+    }
+
+    fn disconnect(&mut self) {
+        // End every launch before the lane deletes the local connection.
+        self.revoke_all();
+        self.cleaning = self.begin(Work::Disconnect);
+        if self.cleaning {
+            self.view = ClaudeCodeView::CleanupPending;
+        }
     }
 
     /// Waits for local Disconnect, then confirms a `FileWithDacl` provider sign-out only when none

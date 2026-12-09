@@ -622,6 +622,42 @@ async fn with_the_off_switch_only_a_marked_deletion_runs() {
     assert_eq!(base.calls(), Vec::<String>::new());
 }
 
+/// An erase with Claude Code off still checks Kumochi's folder: no sign-in file confirms it.
+#[cfg(windows)]
+#[tokio::test]
+async fn an_erase_with_claude_code_off_and_no_sign_in_file_is_confirmed() {
+    let base = Base::new("erase-off-never-signed-in");
+    let (host, _switches) = host(&base, "out");
+    let mut claude = Claude::turned_off(Some(Lane::start(host).expect("lane")));
+    settle(&mut claude).await;
+    assert!(claude.disconnect_for_erase());
+    settle(&mut claude).await;
+    assert_eq!(claude.view(), ClaudeCodeView::TurnedOff);
+    assert_eq!(claude.erase_signed_out(), Some(true));
+    assert_eq!(base.calls(), Vec::<String>::new());
+    assert!(claude.close(soon()).await);
+}
+
+/// With Claude Code off, a sign-in file in Kumochi's folder is deleted and stays unconfirmed.
+#[cfg(windows)]
+#[tokio::test]
+async fn an_erase_with_claude_code_off_and_a_sign_in_file_is_unconfirmed() {
+    let base = Base::new("erase-off-signed-in");
+    let config = base.owned().join("config");
+    std::fs::create_dir_all(&config).expect("the folder");
+    let credential = config.join(".credentials.json");
+    std::fs::write(&credential, b"").expect("a sign-in file");
+    let (host, _switches) = host(&base, "in");
+    let mut claude = Claude::turned_off(Some(Lane::start(host).expect("lane")));
+    settle(&mut claude).await;
+    assert!(claude.disconnect_for_erase());
+    settle(&mut claude).await;
+    assert!(!credential.exists());
+    assert_eq!(claude.erase_signed_out(), Some(false));
+    assert_eq!(base.calls(), Vec::<String>::new());
+    assert!(claude.close(soon()).await);
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn another_kumochi_holding_claude_code_shows_it_in_use() {

@@ -359,10 +359,11 @@ stateDiagram-v2
   config can be signed in, and neither a trusted folder nor the CLI's status proves custody of
   the provider session. Before deleting, the lane checks whether Claude Code's sign-in file
   (`.credentials.json` in the config folder) exists, from its metadata alone, and the
-  deletion's result carries that. An erase reports its Claude Code sign-out confirmed only when
-  that deletion finished and found no file, because then there was no session to end. A
-  sign-in file that was deleted, a deletion that failed or never ran, or a check that couldn't
-  rule the file out leaves it unconfirmed.
+  deletion's result carries that. The erase's deletion runs with Claude Code turned off too, so
+  a profile that never used it still gets the check. An erase reports its Claude Code sign-out
+  confirmed only when that deletion finished and found no file, because then there was no
+  session to end. A sign-in file that was deleted, a deletion that failed or never ran (no
+  lane), or a check that couldn't rule the file out leaves it unconfirmed.
 - **While the marker stands,** every call that would start `claude` first tries the deletion, and
   if it can't finish, starts nothing and answers `CleanupPending`. A marker is taken only through
   the same checks Disconnect uses, with the chain held, and removed through that handle; anything

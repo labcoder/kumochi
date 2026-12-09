@@ -50,6 +50,7 @@ pub(super) const POLL: Duration = Duration::from_millis(20);
 pub(super) const PIPE_GRACE: Duration = Duration::from_secs(1);
 /// Where Claude Code keeps its sign-in under `CLAUDE_CONFIG_DIR` on Windows and Linux, as its
 /// authentication docs say.
+// shortcut: a renamed file reads as no sign-in; recheck it with each Claude Code version bump.
 const SIGN_IN_FILE: &str = ".credentials.json";
 
 /// What the lane starts. `prefix` comes before the entry point's own arguments; only the tests'
