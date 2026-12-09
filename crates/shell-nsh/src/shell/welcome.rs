@@ -134,7 +134,8 @@ impl Shell {
                 }
                 Leave::PutOff => self.onboarding_run = ThisRun::PutOff,
                 Leave::Close => self.show(Page::Hidden),
-                Leave::CancelSignIns | Leave::HandOverSignIns | Leave::Land(_) => {}
+                Leave::CancelSignIns | Leave::HandOverSignIns => self.connections_welcome(action),
+                Leave::Land(_) => {}
             }
         }
     }

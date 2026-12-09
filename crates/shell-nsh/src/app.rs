@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use async_channel::{Receiver, Sender};
 use kumochi_protocol::constants;
 use kumochi_render::limits::RETIRE_DEADLINE;
+use kumochi_render::system_family;
 use kumochi_scene::theme::Theme;
 use kumochi_shell_core::input::shortcut::binding::Action;
 use kumochi_shell_core::link::LinkHandle;
@@ -260,6 +261,11 @@ impl Component for EmptyApp {
             },
         );
         let drawing = started.map(|(mut drawings, events)| {
+            drop(blocking(|| {
+                if system_family().is_none() {
+                    tracing::warn!("the system names no UI font family; every drawn label fails");
+                }
+            }));
             if KUMO.get().is_some_and(|preset| preset.look.is_some()) {
                 drawings.hold_shown_look();
             }
@@ -392,7 +398,7 @@ impl Component for EmptyApp {
                     {
                         settings.copy_failed.set(None);
                     }
-                    settings.connections.set(next);
+                    settings.connections.set(*next);
                 }
                 Next::CopyConnectionCode(challenge) => clipboard::copy(challenge, settings),
                 Next::ReadKey(shell::connections::ReadKey(attempt)) => {

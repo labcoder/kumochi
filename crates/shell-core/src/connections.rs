@@ -5,10 +5,10 @@ use std::time::Instant;
 
 use kumochi_protocol::message::{
     AccountOp, AccountView, ClaudeCodeView, Cleanup, ConnectionOp, ControlToBrain, ControlToShell,
-    GitHubOp, GitHubView, KeyView, PlanState, RepoName, UserCode,
+    ErrorKey, GitHubOp, GitHubView, KeyView, PlanState, RepoName, UserCode, UserError,
 };
 
-use crate::accounts::Accounts;
+use crate::accounts::{Accounts, StatusLine};
 use crate::claude_accounts::ClaudeAccounts;
 use crate::github_connections::GitHubConnections;
 use crate::key_paste::{
@@ -16,6 +16,7 @@ use crate::key_paste::{
 };
 use crate::link::LinkEvent;
 use crate::platform::clipboard::{KeyClipboardResult, key_paste_admitted};
+use crate::sign_in_mark::{Seen, Shows, SignInMark};
 use crate::strings::Text;
 
 /// The connections supported as engines or integrations in this build.
@@ -76,25 +77,16 @@ impl Status {
     }
 }
 
-/// What the control says. Disconnect is only dispatched after user confirmation.
+/// What the control does. Disconnect is only dispatched after user confirmation. `SignIn` starts,
+/// replaces or enables a plan sign-in, or first shows Claude Code's notice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActionKind {
     PasteKey,
     Check,
     Disconnect,
     CopyCode,
-}
-
-impl ActionKind {
-    /// The localized control label.
-    pub const fn text(self) -> Text {
-        match self {
-            Self::PasteKey => Text::AnthropicPaste,
-            Self::Check => Text::ConnectionCheck,
-            Self::Disconnect => Text::ConnectionDisconnect,
-            Self::CopyCode => Text::GitHubCopyCode,
-        }
-    }
+    SignIn,
+    CancelSignIn,
 }
 
 /// A control bound to the row it was displayed for, not just its provider.
@@ -102,6 +94,7 @@ impl ActionKind {
 pub struct Action {
     provider: Provider,
     kind: ActionKind,
+    label: Text,
     origin: Arc<()>,
 }
 
@@ -110,12 +103,18 @@ impl Action {
     pub const fn kind(&self) -> ActionKind {
         self.kind
     }
+
+    /// The localized control label, chosen with the view it was drawn for.
+    pub const fn label(&self) -> Text {
+        self.label
+    }
 }
 
 impl PartialEq for Action {
     fn eq(&self, other: &Self) -> bool {
         self.provider == other.provider
             && self.kind == other.kind
+            && self.label == other.label
             && Arc::ptr_eq(&self.origin, &other.origin)
     }
 }
@@ -128,6 +127,35 @@ const KEY_NOTES: [Text; 4] = {
     [intro, disclosure, billing, Text::AnthropicReplaceNote]
 };
 
+/// Claude Code's notes while its Connect is reviewed, and while it signs in.
+const CLAUDE_BEFORE: [Text; 4] = [
+    Text::ClaudePolicyNotice,
+    Text::ClaudeBefore,
+    Text::ClaudeFallback,
+    Text::ClaudeDeadline,
+];
+const CLAUDE_DURING: [Text; 4] = [
+    Text::ClaudePolicyNotice,
+    Text::ClaudeDuring,
+    Text::ClaudeFallback,
+    Text::ClaudeDeadline,
+];
+
+/// Which host pressed. Only Welcome's dismissal cancels a sign-in, and only one it asked for:
+/// Settings hides whenever the browser or Claude Code's window takes the foreground.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Surface {
+    Settings,
+    Welcome,
+}
+
+/// A line of a row's status copy, announced with it. Errors hold a key and numbers only.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Line {
+    Text(Text),
+    Error(UserError),
+}
+
 /// A provider's status and the controls currently available.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
@@ -137,6 +165,10 @@ pub struct Row {
     pub actions: Vec<Action>,
     /// Lines under the title, in order.
     pub notes: &'static [Text],
+    /// The status as shown: the account's own heading where it has one.
+    pub heading: Text,
+    /// The account's status copy under the heading, announced with it.
+    pub lines: Vec<Line>,
     /// That a key is stored, announced with its status.
     pub saved: Option<Text>,
     /// Why a failed row failed, announced with its status.
@@ -146,6 +178,8 @@ pub struct Row {
 enum Intent {
     ChatGpt(AccountOp),
     Claude(ConnectionOp),
+    /// Show Claude Code's notice and its Connect; nothing is sent.
+    ReviewClaude,
     CheckKey,
     RetryKeyRemoval,
     RemoveKey(RemovalConfirmation),
@@ -172,6 +206,8 @@ pub struct Connections {
     key: KeyPaste,
     paste: PasteAdmission,
     github: GitHubConnections,
+    /// The plan sign-ins Welcome asked for, by provider index.
+    welcome: [SignInMark; 2],
 }
 
 impl Connections {
@@ -222,8 +258,24 @@ impl Connections {
                 self.chatgpt
                     .receive(self.session, *generation, view.clone());
                 self.invalidate(Provider::ChatGptPlan);
+                self.seen(Provider::ChatGptPlan, *generation, send);
             }
             LinkEvent::Error { generation, error } if self.session == Some(*generation) => {
+                // An error offering only Retry comes from a renewal or a refused start: it ends nothing.
+                if matches!(
+                    error.key(),
+                    ErrorKey::BrowserUnavailable
+                        | ErrorKey::SignInTimedOut
+                        | ErrorKey::SignInFailed
+                        | ErrorKey::SignInOtherAccount
+                        | ErrorKey::AccountOffline
+                        | ErrorKey::CredentialsUnavailable
+                ) && error
+                    .actions()
+                    .contains(&kumochi_protocol::message::Action::SignIn)
+                {
+                    self.welcome[Provider::ChatGptPlan.index()].failed();
+                }
                 let previous = self.chatgpt.error.clone();
                 self.chatgpt.error(error);
                 if self.chatgpt.error != previous {
@@ -238,6 +290,7 @@ impl Connections {
                 if claude_changed {
                     self.invalidate(Provider::ClaudePlan);
                 }
+                self.seen(Provider::ClaudePlan, *generation, send);
                 if self.key.receive(view.anthropic, view.anthropic_revision) {
                     self.invalidate(Provider::ClaudeKey);
                 }
@@ -299,42 +352,68 @@ impl Connections {
         Provider::ALL.map(|provider| {
             let (status, needs_you) = self.status(provider, now);
             let actions = [
+                ActionKind::CancelSignIn,
+                ActionKind::SignIn,
                 ActionKind::PasteKey,
                 ActionKind::Check,
                 ActionKind::Disconnect,
                 ActionKind::CopyCode,
             ]
             .into_iter()
-            .filter(|kind| match kind {
-                ActionKind::CopyCode => {
-                    provider == Provider::GitHub && self.device_code(now).is_some()
-                }
-                ActionKind::PasteKey => provider == Provider::ClaudeKey && self.pastes(),
-                _ => self.intent(provider, *kind).is_some(),
-            })
             .filter(|_| self.open)
-            .map(|kind| Action {
-                provider,
-                kind,
-                origin: Arc::clone(&self.origins[provider.index()]),
+            .filter_map(|kind| {
+                let label = match kind {
+                    ActionKind::CopyCode => (provider == Provider::GitHub
+                        && self.device_code(now).is_some())
+                    .then_some(Text::GitHubCopyCode),
+                    ActionKind::PasteKey => (provider == Provider::ClaudeKey && self.pastes())
+                        .then_some(Text::AnthropicPaste),
+                    _ => self
+                        .intent(provider, kind)
+                        .filter(|intent| self.allowed(intent))
+                        .map(|intent| self.label(kind, &intent)),
+                }?;
+                Some(Action {
+                    provider,
+                    kind,
+                    label,
+                    origin: Arc::clone(&self.origins[provider.index()]),
+                })
             })
             .collect::<Vec<_>>();
-            let (notes, saved, notice): (&[Text], _, _) = if provider == Provider::ClaudeKey {
-                let offered = actions
-                    .iter()
-                    .any(|action| action.kind == ActionKind::PasteKey);
-                (
-                    if offered {
-                        &KEY_NOTES
-                    } else {
-                        &KeyPaste::NOTES
+            let (notes, saved, notice): (&[Text], _, _) = match provider {
+                Provider::ClaudeKey => {
+                    let offered = actions
+                        .iter()
+                        .any(|action| action.kind == ActionKind::PasteKey);
+                    (
+                        if offered {
+                            &KEY_NOTES
+                        } else {
+                            &KeyPaste::NOTES
+                        },
+                        self.key.saved_line(),
+                        (status == Status::Failed)
+                            .then(|| self.key.notice().unwrap_or_else(|| self.key.status_text())),
+                    )
+                }
+                Provider::ClaudePlan => (
+                    match self.claude.view {
+                        Some(ClaudeCodeView::SigningIn) => &CLAUDE_DURING,
+                        Some(ClaudeCodeView::SignedOut { .. }) if self.claude.connect_screen => {
+                            &CLAUDE_BEFORE
+                        }
+                        _ => &[],
                     },
-                    self.key.saved_line(),
-                    (status == Status::Failed)
-                        .then(|| self.key.notice().unwrap_or_else(|| self.key.status_text())),
-                )
+                    None,
+                    self.claude.send_failed.then_some(Text::AccountSendFailed),
+                ),
+                _ => (&[], None, None),
+            };
+            let (heading, lines) = if provider == Provider::ChatGptPlan {
+                self.account_copy(status)
             } else {
-                (&[], None, None)
+                (status.text(), Vec::new())
             };
             Row {
                 provider,
@@ -342,6 +421,8 @@ impl Connections {
                 needs_you,
                 actions,
                 notes,
+                heading,
+                lines,
                 saved,
                 notice,
             }
@@ -361,6 +442,35 @@ impl Connections {
             ]
             .into_iter()
             .all(|provider| self.status(provider, now).0 == Status::Empty)
+    }
+
+    /// The account's own heading and copy; before its first view, and while an op waits, the
+    /// row's status instead.
+    fn account_copy(&self, status: Status) -> (Text, Vec<Line>) {
+        let (heading, lines) = self.chatgpt.status(None);
+        let texts = |texts: &[Text]| texts.iter().copied().map(Line::Text).collect::<Vec<_>>();
+        let lines = lines
+            .into_iter()
+            .flat_map(|line| match line {
+                StatusLine::Note(text) | StatusLine::SendFailed(text) => texts(&[text]),
+                StatusLine::Local {
+                    heading,
+                    error,
+                    help,
+                } => texts(&[heading, error, help]),
+                StatusLine::Remote { heading, note } => texts(&[heading, note]),
+                StatusLine::Backlog {
+                    lead,
+                    followups: [retry, expiry, recovery],
+                } => texts(&[lead, retry, expiry, recovery]),
+                StatusLine::Error(error) => vec![Line::Error(error.clone())],
+            })
+            .collect();
+        if self.chatgpt.view.is_none() || self.chatgpt.waiting.is_some() {
+            (status.text(), lines)
+        } else {
+            (heading, lines)
+        }
     }
 
     /// Whether to mark Settings even when the section isn't mounted.
@@ -466,6 +576,97 @@ impl Connections {
         self.activate(action, ActionKind::Disconnect, send)
     }
 
+    /// Dispatch the current sign-in control; true once an op is queued. The account owner's own
+    /// send is the only gate. Welcome's start marks the attempt as Welcome's to cancel; any other
+    /// press leaves it to the app.
+    pub fn sign_in(
+        &mut self,
+        action: &Action,
+        from: Surface,
+        send: impl FnOnce(ControlToBrain) -> bool,
+    ) -> bool {
+        if !matches!(
+            action.provider,
+            Provider::ChatGptPlan | Provider::ClaudePlan
+        ) || !matches!(action.kind, ActionKind::SignIn | ActionKind::CancelSignIn)
+        {
+            return false;
+        }
+        let shown = self.shows(action.provider) == Shows::Waiting;
+        if !self.activate(action, action.kind, send) {
+            return false;
+        }
+        let mark = &mut self.welcome[action.provider.index()];
+        match (from, action.kind, self.session) {
+            (Surface::Welcome, ActionKind::SignIn, Some(generation)) => {
+                mark.sent(generation);
+                // Open again replaces a wait already shown, without a new view.
+                if shown {
+                    mark.view(generation, Shows::Waiting);
+                }
+            }
+            _ => *mark = SignInMark::Settled,
+        }
+        true
+    }
+
+    /// Welcome was dismissed: cancel each sign-in it asked for that hasn't ended, once. Off the
+    /// mark's connection the cancel is owed until the next one shows the wait.
+    pub fn welcome_dismissed(&mut self, mut send: impl FnMut(ControlToBrain) -> bool) {
+        for provider in [Provider::ChatGptPlan, Provider::ClaudePlan] {
+            if self.welcome[provider.index()].take_on(self.session)
+                && self.cancel(provider, &mut send)
+            {
+                self.welcome[provider.index()].cancel_sent();
+            }
+        }
+    }
+
+    /// Welcome left its Connect step without a dismissal: its sign-ins are the app's now.
+    pub fn welcome_handed_over(&mut self) {
+        self.welcome.iter_mut().for_each(SignInMark::hand_over);
+    }
+
+    fn shows(&self, provider: Provider) -> Shows {
+        let waiting = match provider {
+            Provider::ChatGptPlan => self.chatgpt.view == Some(AccountView::SigningIn),
+            Provider::ClaudePlan => self.claude.view == Some(ClaudeCodeView::SigningIn),
+            Provider::ClaudeKey | Provider::GitHub => false,
+        };
+        if waiting {
+            Shows::Waiting
+        } else {
+            Shows::Other
+        }
+    }
+
+    /// An accepted sign-in view: an owed cancel goes now.
+    fn seen(
+        &mut self,
+        provider: Provider,
+        generation: u64,
+        send: impl FnOnce(ControlToBrain) -> bool,
+    ) {
+        let shows = self.shows(provider);
+        if self.welcome[provider.index()].view(generation, shows) == Seen::SendCancel
+            && self.cancel(provider, send)
+        {
+            self.welcome[provider.index()].cancel_sent();
+        }
+    }
+
+    /// The ungated cancel: the brain may not have shown the sign-in yet.
+    fn cancel(&mut self, provider: Provider, send: impl FnOnce(ControlToBrain) -> bool) -> bool {
+        self.invalidate(provider);
+        if provider == Provider::ChatGptPlan {
+            self.chatgpt
+                .cancel_sign_in(|op| send(ControlToBrain::AccountOp(op)))
+        } else {
+            self.claude
+                .cancel_sign_in(|op| send(ControlToBrain::Connection(op)))
+        }
+    }
+
     fn activate(
         &mut self,
         action: &Action,
@@ -489,6 +690,10 @@ impl Connections {
             Intent::GitHub(op) => self
                 .github
                 .send(self.session, op, |op| send(ControlToBrain::GitHub(op))),
+            Intent::ReviewClaude => {
+                self.claude.open_connect();
+                false
+            }
             Intent::CheckKey | Intent::RetryKeyRemoval | Intent::RemoveKey(_) => {
                 let mut queued = false;
                 let record = |op| {
@@ -531,8 +736,68 @@ impl Connections {
         self.origins[provider.index()] = Arc::default();
     }
 
+    /// Whether the owner would take the intent now; sign-in intents are chosen from the view
+    /// alone, so the owner's send stays their one gate at press time.
+    fn allowed(&self, intent: &Intent) -> bool {
+        match *intent {
+            Intent::ChatGpt(op) => self.chatgpt.allows(op),
+            Intent::Claude(op) => self.claude.allows(op),
+            Intent::ReviewClaude => self.claude.allows(ConnectionOp::FindClaudeCode),
+            _ => true,
+        }
+    }
+
+    /// A control's label, for the view its intent was chosen from.
+    fn label(&self, kind: ActionKind, intent: &Intent) -> Text {
+        match (kind, intent) {
+            (ActionKind::Check, Intent::Claude(_)) => Text::ClaudeFind,
+            (ActionKind::Disconnect, _) => Text::ConnectionDisconnect,
+            (ActionKind::CancelSignIn, _) => Text::AccountCancel,
+            (ActionKind::SignIn, Intent::ReviewClaude) => Text::ClaudeReview,
+            (ActionKind::SignIn, Intent::Claude(_)) => Text::ClaudeConnect,
+            (ActionKind::SignIn, Intent::ChatGpt(AccountOp::EnablePlan)) => Text::AccountEnable,
+            (ActionKind::SignIn, _) => match self.chatgpt.view {
+                Some(AccountView::SigningIn) => Text::AccountOpenAgain,
+                Some(AccountView::SignedIn { .. }) => Text::AccountSignInAgain,
+                _ => Text::AccountContinue,
+            },
+            // Check is the only other kind with an intent.
+            _ => Text::ConnectionCheck,
+        }
+    }
+
     fn intent(&self, provider: Provider, kind: ActionKind) -> Option<Intent> {
         let intent = match (provider, kind) {
+            (Provider::ChatGptPlan, ActionKind::SignIn) => {
+                Intent::ChatGpt(match self.chatgpt.view {
+                    Some(AccountView::SignedIn {
+                        plan: PlanState::Declined,
+                        recovery: None,
+                        ..
+                    }) if !self.chatgpt.sign_in_again() => AccountOp::EnablePlan,
+                    Some(_) => AccountOp::SignIn,
+                    None => return None,
+                })
+            }
+            (Provider::ChatGptPlan, ActionKind::CancelSignIn) => {
+                Intent::ChatGpt(AccountOp::CancelSignIn)
+            }
+            (Provider::ClaudePlan, ActionKind::SignIn) if self.claude.connect_screen => {
+                Intent::Claude(ConnectionOp::ConnectClaudeCode)
+            }
+            (Provider::ClaudePlan, ActionKind::SignIn)
+                if matches!(self.claude.view, Some(ClaudeCodeView::SignedOut { .. })) =>
+            {
+                Intent::ReviewClaude
+            }
+            (Provider::ClaudePlan, ActionKind::CancelSignIn) => {
+                Intent::Claude(ConnectionOp::CancelClaudeSignIn)
+            }
+            (Provider::ClaudePlan, ActionKind::Check)
+                if self.claude.view != Some(ClaudeCodeView::CleanupPending) =>
+            {
+                Intent::Claude(ConnectionOp::FindClaudeCode)
+            }
             (Provider::ChatGptPlan, ActionKind::Check) => {
                 [AccountOp::CheckSavedSignIn, AccountOp::LoadModels]
                     .into_iter()

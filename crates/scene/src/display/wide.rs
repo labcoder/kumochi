@@ -22,7 +22,12 @@ const LINE: f32 = 1.5;
 ///
 /// shortcut: advances come from Segoe UI and its bold, Segoe UI Symbol, Emoji and Historic,
 /// `Microsoft YaHei`, Yu Gothic, Malgun Gothic, Ebrima, Gadugi, Leelawadee UI, `MingLiU`, `SimSun`
-/// and Arial on Windows 11. A font outside that set (macOS's are unmeasured), cuneiform (Segoe UI
+/// and Arial on Windows 11, and from the UI fonts a non-English Windows draws its messages in:
+/// Microsoft `YaHei` UI, Yu Gothic UI, Malgun Gothic and Microsoft `JhengHei` UI, each in its regular,
+/// light and bold faces. Meiryo UI, MS UI Gothic and Nirmala UI, the older Japanese UI fonts and
+/// the Indic fallback, are measured but not covered: Meiryo UI's `%` is 1.14 em against the
+/// table's 0.96 and its digits 0.68 against 0.64, and Nirmala UI's U+0BCC (a Tamil vowel) is 2.7
+/// em against the 1.5 charged. A font outside that set (macOS's are unmeasured), cuneiform (Segoe UI
 /// Historic draws some at up to 4.6 em), breaks hidden inside one glyph (a ligature or an emoji
 /// sequence) and a character drawn as several glyphs (the split vowels of Tamil, Malayalam or
 /// Bengali, which give the shell a break inside it) can still under-count, and the shell's guard refuses that scene after the call
@@ -193,20 +198,23 @@ fn word(ch: char) -> bool {
 
 /// Printable ASCII from the space to `~`, in ems: the wider of regular and bold Segoe UI's
 /// advance plus a tenth, rounded up to a hundredth, at most 1 em unless Segoe UI's own is wider
-/// (bold `W` is 1.005 em).
+/// (bold `W` is 1.005 em), and where the regular, light and bold faces of Microsoft `YaHei` UI, Yu
+/// Gothic UI, Malgun Gothic and Microsoft `JhengHei` UI, the other Windows UI fonts, are wider, those
+/// advances rounded up to a hundredth: the space, `!`, `@`, `M`, `W`, `\` and `s`.
 ///
 /// These are the fallback advances when the shell doesn't supply a valid profile.
 const ASCII: [f32; 95] = [
-    0.31, 0.36, 0.55, 0.66, 0.64, 0.96, 0.94, 0.33, 0.41, 0.41, 0.51, 0.78, 0.30, 0.45, 0.30, 0.49,
+    0.36, 0.49, 0.55, 0.66, 0.64, 0.96, 0.94, 0.33, 0.41, 0.41, 0.51, 0.78, 0.30, 0.45, 0.30, 0.49,
     0.64, 0.64, 0.64, 0.64, 0.64, 0.64, 0.64, 0.64, 0.64, 0.64, 0.30, 0.30, 0.78, 0.78, 0.78, 0.50,
-    1.00, 0.78, 0.71, 0.69, 0.82, 0.59, 0.58, 0.79, 0.85, 0.35, 0.49, 0.72, 0.57, 1.00, 0.87, 0.84,
-    0.68, 0.84, 0.72, 0.62, 0.65, 0.80, 0.74, 1.01, 0.73, 0.67, 0.67, 0.41, 0.48, 0.41, 0.78, 0.46,
+    1.04, 0.78, 0.71, 0.69, 0.82, 0.59, 0.58, 0.79, 0.85, 0.35, 0.49, 0.72, 0.57, 1.03, 0.87, 0.84,
+    0.68, 0.84, 0.72, 0.62, 0.65, 0.80, 0.74, 1.08, 0.73, 0.67, 0.67, 0.41, 0.77, 0.41, 0.78, 0.46,
     0.35, 0.60, 0.69, 0.53, 0.69, 0.60, 0.43, 0.69, 0.67, 0.32, 0.32, 0.62, 0.32, 1.00, 0.67, 0.68,
-    0.69, 0.69, 0.44, 0.49, 0.43, 0.67, 0.60, 0.88, 0.61, 0.60, 0.53, 0.41, 0.36, 0.41, 0.78,
+    0.69, 0.69, 0.44, 0.50, 0.43, 0.67, 0.60, 0.88, 0.61, 0.60, 0.53, 0.41, 0.36, 0.41, 0.78,
 ];
 
 /// The widest advance in ems the measured fonts give `ch`: printable ASCII from [`ASCII`], CJK
-/// ideographs, kana, hangul and full-width forms at most 1, the rest of the Basic Multilingual
+/// ideographs, kana, hangul and full-width forms at most 1.01 (Malgun Gothic Bold's widest is
+/// 1.004), the rest of the Basic Multilingual
 /// Plane at most 1.5, and the few wider characters, private use and everything past the plane at
 /// most 2.
 fn advance(ch: char, profile: Option<&TextMetricsV1>) -> f32 {
@@ -221,7 +229,7 @@ fn advance(ch: char, profile: Option<&TextMetricsV1>) -> f32 {
         | '\u{4E00}'..='\u{9FFF}'
         | '\u{AC00}'..='\u{D7AF}'
         | '\u{F900}'..='\u{FAFF}'
-        | '\u{FF00}'..='\u{FFEF}' => (0, 1.0),
+        | '\u{FF00}'..='\u{FFEF}' => (0, 1.01),
         '\0'..='\u{1F}'
         | '\u{7F}'
         | '\u{0603}'..='\u{0604}'
@@ -242,6 +250,26 @@ fn advance(ch: char, profile: Option<&TextMetricsV1>) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The widest advances, in ems read from the `hmtx` tables on Windows 11, that Microsoft `YaHei`
+    /// UI, Yu Gothic UI, Malgun Gothic and Microsoft `JhengHei` UI (regular, light and bold) give
+    /// the characters Segoe UI's table was short on, and the widest CJK ideograph among them.
+    #[test]
+    fn the_built_in_table_covers_the_windows_ui_fonts() {
+        for (ch, widest) in [
+            (' ', 0.3516),
+            ('!', 0.4824),
+            ('@', 1.0312),
+            ('M', 1.0283),
+            ('W', 1.0762),
+            ('\\', 0.7637),
+            ('s', 0.4937),
+            ('\u{699C}', 1.0039),
+        ] {
+            let charged = advance(ch, None);
+            assert!(charged >= widest, "{ch:?} is charged {charged}");
+        }
+    }
 
     /// Width and height at 10 px, to a thousandth of a pixel.
     fn measure(text: &str, max_width: Option<f32>) -> [f32; 2] {
@@ -268,9 +296,9 @@ mod tests {
     #[test]
     fn characters_are_charged_at_their_widest_measured_advance() {
         assert_eq!(measure("i.m", None), [16.2, 15.0]);
-        assert_eq!(measure("WW", None), [20.2, 15.0]);
-        assert_eq!(measure("\u{2019}\u{4E2D}\u{042E}", None), [40.0, 15.0]);
-        assert_eq!(measure("\u{1F680} \u{2E3B}\t\u{E000}", None), [83.1, 15.0]);
+        assert_eq!(measure("WW", None), [21.6, 15.0]);
+        assert_eq!(measure("\u{2019}\u{4E2D}\u{042E}", None), [40.1, 15.0]);
+        assert_eq!(measure("\u{1F680} \u{2E3B}\t\u{E000}", None), [83.6, 15.0]);
     }
 
     #[test]
@@ -285,18 +313,18 @@ mod tests {
             bold: false,
         };
         assert_eq!(custom.measure("WW", style, Some(25.0)), Ok([25.0, 40.0]));
-        assert_eq!(measure("WW", Some(25.0)), [20.2, 15.0]);
+        assert_eq!(measure("WW", Some(25.0)), [21.6, 15.0]);
         assert_eq!(custom.measure("中Ω🚀", style, None), Ok([90.0, 20.0]));
     }
 
     #[test]
     fn a_width_past_the_label_width_still_wraps_at_it() {
-        assert_eq!(measure(&"W".repeat(400), Some(3000.0)), [2046.0, 30.0]);
+        assert_eq!(measure(&"W".repeat(400), Some(3000.0)), [2046.0, 45.0]);
     }
 
     #[test]
     fn a_label_past_the_label_width_wraps_and_a_profile_line_stacks_to_the_label_height() {
-        assert_eq!(measure(&"W".repeat(400), None), [MAX_LABEL_WIDTH, 30.0]);
+        assert_eq!(measure(&"W".repeat(400), None), [MAX_LABEL_WIDTH, 45.0]);
         let mut custom = ProfileMeasure::new(Some(TextMetricsV1 {
             advances: [8192; 95],
             line_height: 4096,
@@ -372,7 +400,7 @@ mod tests {
     #[test]
     fn leading_spaces_open_no_break_and_text_that_fits_keeps_its_own_width() {
         assert_eq!(measure("     mmmmmmmmmm", Some(100.0)), [100.0, 30.0]);
-        assert_eq!(measure("mmm mmm", Some(100.0)), [63.1, 15.0]);
+        assert_eq!(measure("mmm mmm", Some(100.0)), [63.6, 15.0]);
     }
 
     #[test]
