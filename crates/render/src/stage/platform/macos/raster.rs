@@ -12,7 +12,7 @@ use objc2_core_graphics::{
 };
 
 use super::text::Shaper;
-use crate::limits::{LABEL_TEXT_UNITS, PAGE, label_cell};
+use crate::limits::{LABEL_HALO, LABEL_TEXT_UNITS, PAGE, label_cell};
 use crate::stage::platform::whole;
 use crate::stage::{BuildInput, Failure, Label, Part, Shape, Sheet, Weight, colour_glyphs, units};
 
@@ -91,16 +91,22 @@ impl Raster {
     }
 
     /// Lends the page's top `rows` rows, in place, to `read`: their bytes, premultiplied BGRA,
-    /// and the stride between rows. None past the page's rows or without its bytes.
-    pub(crate) fn page<T>(&self, rows: u16, read: impl FnOnce(&[u8], u32) -> T) -> Option<T> {
+    /// which it may change, and the stride between rows. None past the page's rows or without
+    /// its bytes.
+    pub(crate) fn page<T>(
+        &mut self,
+        rows: u16,
+        read: impl FnOnce(&mut [u8], u32) -> T,
+    ) -> Option<T> {
         let data = CGBitmapContextGetData(Some(&self.page));
         let stride = CGBitmapContextGetBytesPerRow(Some(&self.page));
         if data.is_null() || rows > PAGE[1] {
             return None;
         }
         // SAFETY: the context holds `stride` bytes for each of the page's rows at `data` for as
-        // long as it lives, past `read`; nothing draws into them while `&self` is lent.
-        let bytes = unsafe { slice::from_raw_parts(data.cast::<u8>(), stride * usize::from(rows)) };
+        // long as it lives, past `read`; nothing else reaches them while `&mut self` is lent.
+        let bytes =
+            unsafe { slice::from_raw_parts_mut(data.cast::<u8>(), stride * usize::from(rows)) };
         Some(read(bytes, u32::try_from(stride).ok()?))
     }
 
@@ -141,6 +147,7 @@ impl Raster {
             color,
             max_width,
             align,
+            halo,
             ..
         } = shape
         else {
@@ -151,18 +158,21 @@ impl Raster {
             .shaper
             .shaped(&self.text16, size, weight, max_width, align)
             .ok_or(Failure::Label)?;
-        let (Some([width, height]), Some(baseline)) =
-            (label_cell(shaped.size), whole(shaped.ascent.round() + 1.0))
-        else {
-            return Err(Failure::Label);
-        };
+        let halo = halo && sheet.halo().is_some();
+        let cell =
+            label_cell(shaped.size, if halo { LABEL_HALO } else { 0 }).ok_or(Failure::Label)?;
+        let [left, top] = cell.inset;
+        let baseline = whole(shaped.ascent.round() + f32::from(top)).ok_or(Failure::Label)?;
         let label = Label {
             baseline,
+            left,
             anchor: [origin[0] + shaped.left, origin[1] + shaped.ascent],
             color,
             recolour: !colour_glyphs(text),
+            halo,
         };
-        let [x, y] = sheet.place(prim, [width, height], label)?.map(f32::from);
+        let [width, height] = cell.size;
+        let [x, y] = sheet.place(prim, cell.size, label)?.map(f32::from);
         let [red, green, blue] = [1, 2, 3].map(|at| f64::from(color.rgb.to_be_bytes()[at]) / 255.0);
         // Core Graphics counts up from the page's bottom, where the sheet counts down from its top.
         let up = |down: f32| f64::from(f32::from(PAGE[1]) - down);
@@ -176,7 +186,7 @@ impl Raster {
         CGContext::clip_to_rect(context, cell);
         CGContext::set_rgb_fill_color(context, red, green, blue, 1.0);
         for (line, [across, down]) in &shaped.lines {
-            let pen = x + 1.0 - shaped.left + across;
+            let pen = x + f32::from(left) - shaped.left + across;
             CGContext::set_text_position(context, f64::from(pen), up(top + down));
             // SAFETY: a line and the page's context, which outlive the call.
             unsafe { line.draw(&self.page) };
@@ -197,7 +207,7 @@ impl Drop for Raster {
 #[cfg(test)]
 impl Raster {
     /// The page's pixels, row after row, four bytes each in B, G, R, A order.
-    pub(crate) fn read(&self) -> Option<Vec<u8>> {
+    pub(crate) fn read(&mut self) -> Option<Vec<u8>> {
         let row = usize::from(PAGE[0]) * 4;
         self.page(PAGE[1], |bytes, stride| {
             bytes

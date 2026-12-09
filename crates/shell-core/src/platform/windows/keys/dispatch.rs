@@ -1993,6 +1993,32 @@ mod tests {
             "the next gesture's deadline"
         );
     }
+
+    /// The screen watch hears each event before the hold's delivery does. Mutation: hear it after
+    /// the delivery.
+    #[test]
+    fn the_screen_watch_hears_an_event_before_the_hold_s_delivery() {
+        use crate::platform::screen_watch::{self, Changed};
+
+        let keys = super::Keys::default();
+        let changed = Changed::default();
+        screen_watch::arm(
+            changed.clone(),
+            std::sync::Arc::new(|| {}),
+            crate::input::TalkHeld::default(),
+        );
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let marked = Rc::clone(&seen);
+        let deliver: super::Deliver = Box::new(move |_, _| {
+            marked.borrow_mut().push(changed.is_set());
+            None
+        });
+        assert!(keys.deliver.set(deliver).is_ok());
+        let at = super::EventTime::new(std::time::Instant::now());
+        keys.forward(HWND::default(), Event::Reset, None, at);
+        screen_watch::disarm();
+        assert_eq!(*seen.borrow(), [true]);
+    }
 }
 
 #[cfg(test)]

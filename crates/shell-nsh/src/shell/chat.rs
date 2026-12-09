@@ -23,6 +23,8 @@ use super::{Next, Owed, Page, Shell};
 
 #[path = "chat/compose.rs"]
 pub(crate) mod compose;
+#[path = "chat/edits.rs"]
+mod edits;
 #[path = "chat/issues.rs"]
 pub(crate) mod issues;
 #[path = "chat/pick.rs"]
@@ -101,6 +103,13 @@ pub(crate) enum TasksInput {
     },
     /// A card, a reply's Open the task, All tasks, Next or New task.
     Open(Open),
+    /// The answer to a task's Delete… question.
+    Delete(ThreadId),
+    /// The open task's new name, as typed.
+    Rename {
+        thread: ThreadId,
+        title: String,
+    },
 }
 
 impl fmt::Debug for TasksInput {
@@ -116,6 +125,12 @@ impl fmt::Debug for TasksInput {
                 .field("len", &words.len())
                 .finish(),
             Self::Open(open) => f.debug_tuple("Open").field(open).finish(),
+            Self::Delete(thread) => f.debug_tuple("Delete").field(thread).finish(),
+            Self::Rename { thread, title } => f
+                .debug_struct("Rename")
+                .field("thread", thread)
+                .field("len", &title.len())
+                .finish(),
         }
     }
 }
@@ -503,8 +518,10 @@ impl Chat {
                 m.overview.open = open;
                 m.intend(Tab::Tasks);
             }
-            // The Shell answers it, since it sends on the pair.
-            TasksInput::Answer { .. } => return None,
+            // The Shell answers these, since they send on the pair.
+            TasksInput::Answer { .. } | TasksInput::Delete(_) | TasksInput::Rename { .. } => {
+                return None;
+            }
         }
         m.overview.dirty = true;
         due
@@ -667,10 +684,15 @@ impl Shell {
         if input != TasksInput::Leave && !self.admits_chat(visit.host()) {
             return;
         }
-        if let TasksInput::Answer { thread, words } = input {
-            self.answer_in_place(&visit, thread, words);
-        } else if let Some(at) = self.chat.tasks_input(visit, input, now) {
-            self.owed.push(Owed::Next(Next::Wake(at)));
+        match input {
+            TasksInput::Answer { thread, words } => self.answer_in_place(&visit, thread, words),
+            TasksInput::Delete(thread) => self.task_delete(&visit, thread, now),
+            TasksInput::Rename { thread, title } => self.task_rename(&visit, thread, &title),
+            input => {
+                if let Some(at) = self.chat.tasks_input(visit, input, now) {
+                    self.owed.push(Owed::Next(Next::Wake(at)));
+                }
+            }
         }
     }
 

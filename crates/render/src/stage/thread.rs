@@ -16,6 +16,7 @@ use super::{
     Page, Part, Raster, Report, RequestId, Shape, Sheet, Show, Stack, Submission, Surface, Swap,
     Tick, View, Visibility, extent,
     platform::{Signal, Timer, Window, Woke, dispatch, refresh, wait},
+    ring,
     show::Geometry,
 };
 use crate::limits::{GPU_BUDGET, MAX_IN_FLIGHT, PICTURES, UPLOADED};
@@ -1008,14 +1009,16 @@ impl Stage {
             if part.to.is_none() {
                 #[cfg(test)]
                 step(Step::Upload);
-                let placed = self.sheet.placed();
-                let uploaded = self.gpu.as_mut().map(|gpu| match &self.raster {
+                let (placed, halo) = (self.sheet.placed(), self.sheet.halo());
+                let uploaded = self.gpu.as_mut().map(|gpu| match &mut self.raster {
                     Labels::Ready(raster) if !placed.is_empty() => raster
                         .page(extent(placed)[1], |pixels, stride| {
+                            ring(placed, halo, pixels, stride);
                             let page = Page {
                                 placed,
                                 pixels,
                                 stride,
+                                halo,
                             };
                             gpu.upload(&self.mesh, Some(page))
                         })
@@ -1122,8 +1125,8 @@ impl Stage {
     }
 
     /// The label sheet, and the page once the raster is made.
-    pub(crate) fn label_page(&self) -> (&Sheet, Option<Vec<u8>>) {
-        let page = match &self.raster {
+    pub(crate) fn label_page(&mut self) -> (&Sheet, Option<Vec<u8>>) {
+        let page = match &mut self.raster {
             Labels::Ready(raster) => raster.read(),
             _ => None,
         };

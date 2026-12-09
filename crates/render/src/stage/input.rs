@@ -94,6 +94,8 @@ pub enum Shape {
         max_width: Option<f32>,
         /// Alignment in the wrapping width.
         align: Align,
+        /// Whether its part's halo rings its glyphs.
+        halo: bool,
     },
 }
 
@@ -103,13 +105,14 @@ const _: () = assert!(
 );
 
 impl Shape {
-    /// This shape with its border or stroke under its part's halo.
+    /// This shape with its border, stroke or glyphs under its part's halo.
     pub(crate) fn haloed(mut self) -> Self {
         if let Self::Rect {
             border: Some((_, _, halo)),
             ..
         }
-        | Self::Line { halo, .. } = &mut self
+        | Self::Line { halo, .. }
+        | Self::Text { halo, .. } = &mut self
         {
             *halo = true;
         }
