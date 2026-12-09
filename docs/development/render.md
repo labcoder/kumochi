@@ -1026,8 +1026,9 @@ Its tests (`platform/macos/hosts/tests.rs`) drive the registry through a fake ma
 newer open, a destroy that times out, a destroy's deadline, an open that times out, a failed
 opener, an unverifiable close, a second open, `retire_all` with closable and stuck panels, and
 a wait that ends at its deadline or at its answer. Beside them: a show keeps what the system
-reads, not a constant; a place and a stack read each answer their own read; and an older
-generation's write never overwrites a newer one's.
+reads, not a constant; a show not ordered in answers false and keeps nothing; a place and a stack
+read each answer their own read, given their anchor; and an older generation's write never
+overwrites a newer one's.
 
 - **Occlusion.** Each lane holds one word, `Occlusion`: the generation main last read the host
   for, and whether it read visible. A `Show` keeps what the system reads straight after the
@@ -1036,15 +1037,23 @@ generation's write never overwrites a newer one's.
   generation than the one kept changes nothing, and a read for any generation but the kept one
   answers hidden, so a stale host's late notification can't speak for a newer host.
 - **The panel.** `AppPanel` is a borderless, non-activating, click-through, clear panel over the
-  primary display at the status level, on every Space, made ordered out. Its content view hosts
-  a plain root `CALayer`, and the stage's `CAMetalLayer` is the root's sublayer. Main sets the
-  metal layer's `opaque = NO`, `contentsScale`, frame, `pixelFormat` and `framebufferOnly` before
-  it joins the root, inside an explicit transaction with implicit actions off.
+  primary display, on every Space, made ordered out; an empty size or a scale that isn't a
+  positive number makes none. Its content view hosts a plain root `CALayer`, and the stage's
+  `CAMetalLayer` is the root's sublayer. Main sets the metal layer's `opaque = NO`,
+  `contentsScale`, frame, `pixelFormat` (render's `Bgra8Unorm`) and `framebufferOnly` before it
+  joins the root, inside an explicit transaction with implicit actions off. Ordered behind an
+  anchor it takes the anchor's level, and unanchored the status level.
+- **Close.** The panel isn't released by its close, so the entry holds it until then. `close`
+  takes the layer off its root, orders the panel out and closes it inside an autorelease pool,
+  then lets go of it and reads a weak reference to it: the panel is gone only once that reads
+  nil, which proves it deallocated, and this app no longer finds a window by its number. One
+  still held stays in the registry, and the next `Destroy` reads both again.
 - **`NoWindow`.** wgpu-hal's occlusion probe walks up from the metal layer and messages the first
   delegate it finds for `window`, off main. So the metal layer's delegate is `NoWindow`, an
   `NSObject` subclass whose `window` is nil and which answers no other delegate method. There is
-  one per process, made on main and never let go, because a layer holds its delegate weakly. The
-  open reads the delegate back and fails, with the panel closed, unless it is that object.
+  one per process, in a static, made once and never let go, because a layer holds its delegate
+  weakly; with no ivars it is safe on any thread. The open reads the delegate back and fails,
+  with the panel closed, unless it is that object.
 - **Order by window numbers.** `NSApp.orderedWindows` leaves panels out, so the panel's place is
   read from `+[NSWindow windowNumbersWithOptions:]` with every app's windows, front to back on
   the active Space. `Behind` means the anchor's number comes right before the host's; any window
@@ -1054,8 +1063,9 @@ generation's write never overwrites a newer one's.
   anchor's level, or in front with none.
 
 Its tests (`platform/macos/panel/tests.rs`) read the order rule over number lists, check that
-only the immortal `NoWindow` reads back as itself, and read it back from a real `CALayer`. No test
-makes a window or a panel.
+only the immortal `NoWindow` reads back as itself, read it back from a real `CALayer`, check the
+frame's guard and the unanchored level, and check that a release is proved only once nothing else
+holds the object. No test makes a window or a panel.
 
 #### First-light checklist
 
@@ -1083,8 +1093,10 @@ before the Mac's drawing role is wired, and each records what it saw.
 6. **Pacing.** The presented interval's distribution at 60 and 120 Hz, timer only, against
    Windows' pacing budget.
 
-Also recorded there: that a closed panel's number no longer finds a window, so `Destroy` can
-answer `Gone`; that ordering below an anchor at the anchor's level reads `Behind`; and that the
+Also recorded there: that right after `close`, inside its autorelease pool and once the entry
+lets go, the panel's weak reference reads nil and its number finds no window, so `Destroy`
+answers `Gone` on its first try (if AppKit keeps it a run-loop turn longer, the first answer is
+`Ran(false)` and the stage's next `Destroy` must read it gone); that ordering below an anchor at the anchor's level reads `Behind`; and that the
 panel hosts the layer at the display's scale with no stale size. And measured there: the Mac's
 surface release time and each main op's latency, against `TEARDOWN_SLACK`, since the budget
 `limits.rs` asserts counts the release's floor, not its ceiling.

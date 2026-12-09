@@ -1,9 +1,12 @@
 //! The panel's pure reads, and the delegate readback against a real layer, with no window made.
 
-use objc2::runtime::{AnyObject, NSObject};
+use objc2::{
+    rc::Weak,
+    runtime::{AnyObject, NSObject},
+};
 use objc2_quartz_core::{CALayer, CATransaction};
 
-use super::{adopt, begin, is_no_window, no_window, stacked};
+use super::{adopt, begin, frame, is_no_window, level, no_window, released, stacked};
 use crate::stage::Stack;
 
 /// The host and its anchor, numbered as `windowNumbersWithOptions:` would.
@@ -80,10 +83,44 @@ fn a_layer_reads_no_window_back_as_its_delegate_after_the_adopt() {
     begin();
     let adopted = adopt(&layer);
     CATransaction::commit();
-    let read = layer.delegate();
-    assert!(adopted, "the readback is NoWindow");
     assert!(
-        is_no_window(read.as_deref().map(AsRef::as_ref)),
-        "a weak delegate that never goes still reads back"
+        adopted,
+        "a weak delegate that never goes reads back as NoWindow"
     );
+}
+
+#[test]
+fn a_frame_needs_a_size_and_a_positive_scale() {
+    let rows = [
+        ([2880, 1800], 2.0, Some([1440.0, 900.0])),
+        ([1920, 1080], 1.0, Some([1920.0, 1080.0])),
+        ([0, 1800], 2.0, None),
+        ([2880, 0], 2.0, None),
+        ([2880, 1800], 0.0, None),
+        ([2880, 1800], -2.0, None),
+        ([2880, 1800], f32::NAN, None),
+        ([2880, 1800], f32::INFINITY, None),
+    ];
+    for (size, scale, points) in rows {
+        let read = frame(size, scale).map(|rect| [rect.size.width, rect.size.height]);
+        assert_eq!(read, points, "{size:?} at {scale}");
+    }
+}
+
+#[test]
+fn an_unanchored_panel_orders_in_at_the_status_level() {
+    assert_eq!([level(None), level(Some(3))], [25, 3]);
+}
+
+#[test]
+fn a_release_is_proved_only_once_nothing_else_holds_the_object() {
+    let only = NSObject::new();
+    let weak = Weak::from_retained(&only);
+    assert!(released(Some(only), &weak), "the last holder let go");
+    let shared = NSObject::new();
+    let weak = Weak::from_retained(&shared);
+    let other = shared.clone();
+    assert!(!released(Some(shared), &weak), "another holder keeps it");
+    assert!(released(Some(other), &weak), "until it lets go too");
+    assert!(released(None, &weak), "a later close reads it again");
 }

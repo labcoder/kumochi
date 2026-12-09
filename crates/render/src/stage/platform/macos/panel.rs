@@ -3,17 +3,17 @@
 //! window numbers. The layer's delegate is [`NoWindow`], so wgpu's occlusion probe on the stage
 //! thread messages no view or window.
 
-use std::ptr;
+use std::{ptr, sync::OnceLock};
 
 use kumochi_protocol::geometry::WindowRef;
 use objc2::{
-    AnyThread as _, MainThreadMarker, MainThreadOnly as _, define_class, msg_send,
-    rc::Retained,
+    AnyThread as _, MainThreadMarker, MainThreadOnly as _, Message, define_class, msg_send,
+    rc::{self, Retained, autoreleasepool},
     runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject},
 };
 use objc2_app_kit::{
     NSApplication, NSBackingStoreType, NSColor, NSPanel, NSStatusWindowLevel, NSView, NSWindow,
-    NSWindowCollectionBehavior, NSWindowNumberListOptions, NSWindowOcclusionState,
+    NSWindowCollectionBehavior, NSWindowLevel, NSWindowNumberListOptions, NSWindowOcclusionState,
     NSWindowOrderingMode, NSWindowStyleMask,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize};
@@ -57,15 +57,19 @@ impl NoWindow {
     }
 }
 
-thread_local! {
-    /// The one `NoWindow` of the thread that opens panels, main, made once and never let go: a
-    /// layer holds its delegate weakly, so a delegate that could go would read back nil.
-    static NO_WINDOW: &'static NoWindow = Box::leak(Box::new(NoWindow::new()));
-}
+// SAFETY: `NoWindow` has no ivars and its one method answers nil, so any thread may hold it,
+// share it or send it its message.
+unsafe impl Send for NoWindow {}
+// SAFETY: as above.
+unsafe impl Sync for NoWindow {}
+
+/// The process's one `NoWindow`, made once and never let go: a layer holds its delegate weakly,
+/// so a delegate that could go would read back nil.
+static NO_WINDOW: OnceLock<Retained<NoWindow>> = OnceLock::new();
 
 /// The immortal `NoWindow`.
 pub(super) fn no_window() -> &'static NoWindow {
-    NO_WINDOW.with(|one| *one)
+    NO_WINDOW.get_or_init(NoWindow::new)
 }
 
 /// Whether a delegate read back from a layer is the immortal `NoWindow`.
@@ -104,9 +108,36 @@ pub(super) fn stacked(list: &[isize], host: isize, behind: Option<isize>) -> Sta
     }
 }
 
-/// A host's panel, its metal layer under a root layer, and the anchor its place kept.
+/// The panel's frame in points over the main display, `size` pixels at `scale`; none for an
+/// empty size or a scale that isn't a positive number, which Core Animation would refuse.
+pub(super) fn frame(size: [u32; 2], scale: f32) -> Option<NSRect> {
+    if size.contains(&0) || !(scale.is_finite() && scale > 0.0) {
+        return None;
+    }
+    let scale = f64::from(scale);
+    let [width, height] = size.map(|side| f64::from(side) / scale);
+    Some(NSRect::new(NSPoint::ZERO, NSSize::new(width, height)))
+}
+
+/// The level the panel orders in at: its anchor's, so it can go right behind it, or the status
+/// level with none.
+pub(super) fn level(anchor: Option<NSWindowLevel>) -> NSWindowLevel {
+    anchor.unwrap_or(NSStatusWindowLevel)
+}
+
+/// Lets go of `held` inside an autorelease pool, so nothing the pool kept outlives it, then
+/// whether `weak` proves the object deallocated.
+pub(super) fn released<T: Message>(held: Option<Retained<T>>, weak: &rc::Weak<T>) -> bool {
+    autoreleasepool(|_| drop(held));
+    weak.load().is_none()
+}
+
+/// A host's panel until its close, its metal layer under a root layer, the anchor its place
+/// kept, and what proves the panel gone: a weak reference to it, and its window number.
 pub(super) struct AppPanel {
-    panel: Retained<NSPanel>,
+    panel: Option<Retained<NSPanel>>,
+    gone: rc::Weak<NSPanel>,
+    number: isize,
     layer: Retained<CAMetalLayer>,
     anchor: Option<Retained<NSWindow>>,
     mtm: MainThreadMarker,
@@ -115,8 +146,9 @@ pub(super) struct AppPanel {
 impl AppPanel {
     /// Makes the panel over the primary display, `size` pixels at `scale`, ordered out, with
     /// `layer` under its root layer. Every property of the layer the stage's configure doesn't
-    /// own is set here, before it joins the root. None when `NoWindow` doesn't read back as the
-    /// layer's delegate, with the panel closed.
+    /// own is set here, before it joins the root. None for a size or scale [`frame`] refuses,
+    /// with nothing made, or when `NoWindow` doesn't read back as the layer's delegate, with the
+    /// panel closed.
     #[expect(
         dead_code,
         reason = "D5b2's main-queue post runs the opener that calls it"
@@ -127,9 +159,7 @@ impl AppPanel {
         size: [u32; 2],
         scale: f32,
     ) -> Option<Self> {
-        let scale = f64::from(scale);
-        let points = NSSize::new(f64::from(size[0]) / scale, f64::from(size[1]) / scale);
-        let frame = NSRect::new(NSPoint::ZERO, points);
+        let frame = frame(size, scale)?;
         let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
             NSPanel::alloc(mtm),
             frame,
@@ -137,7 +167,7 @@ impl AppPanel {
             NSBackingStoreType::Buffered,
             false,
         );
-        // SAFETY: the entry holds the panel until main no longer finds it, so a close must not
+        // SAFETY: the entry holds the panel until its close lets go of it, so the close must not
         // release it too.
         unsafe { panel.setReleasedWhenClosed(false) };
         panel.setOpaque(false);
@@ -155,8 +185,9 @@ impl AppPanel {
         let root = CALayer::new();
         begin();
         layer.setOpaque(false);
-        layer.setContentsScale(scale);
+        layer.setContentsScale(f64::from(scale));
         layer.setFrame(frame);
+        // Render's surface format, Bgra8Unorm, which wgpu's configure sets again.
         layer.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
         layer.setFramebufferOnly(true);
         let adopted = adopt(&layer);
@@ -174,30 +205,38 @@ impl AppPanel {
         view.setWantsLayer(true);
         panel.setContentView(Some(&view));
         Some(Self {
-            panel,
+            gone: rc::Weak::from_retained(&panel),
+            number: panel.windowNumber(),
+            panel: Some(panel),
             layer,
             anchor: None,
             mtm,
         })
     }
 
-    /// Orders the panel behind its kept anchor, at the anchor's level, or in front with none.
+    /// Orders the panel behind its kept anchor, at the anchor's level, or in front at the status
+    /// level with none. A closed panel stays closed.
     fn order(&self) {
+        let Some(panel) = &self.panel else {
+            return;
+        };
+        panel.setLevel(level(self.anchor.as_ref().map(|anchor| anchor.level())));
         match &self.anchor {
             Some(anchor) => {
-                self.panel.setLevel(anchor.level());
-                self.panel
-                    .orderWindow_relativeTo(NSWindowOrderingMode::Below, anchor.windowNumber());
+                panel.orderWindow_relativeTo(NSWindowOrderingMode::Below, anchor.windowNumber());
             }
-            None => self.panel.orderFrontRegardless(),
+            None => panel.orderFrontRegardless(),
         }
     }
 }
 
 impl Panel for AppPanel {
     /// An anchor must be a live window of this app on the active Space; any other leaves the
-    /// panel as it was and reads `Wrong`.
+    /// panel as it was and reads `Wrong`, as a closed panel does.
     fn place(&mut self, behind: Option<WindowRef>) -> Stack {
+        let Some(panel) = &self.panel else {
+            return Stack::Wrong;
+        };
         let anchor = match behind {
             None => None,
             Some(number) => {
@@ -210,8 +249,9 @@ impl Panel for AppPanel {
                 }
             }
         };
+        let shown = panel.isVisible();
         self.anchor = anchor;
-        if !self.panel.isVisible() {
+        if !shown {
             return if behind.is_some() {
                 Stack::Behind
             } else {
@@ -224,18 +264,20 @@ impl Panel for AppPanel {
 
     fn show(&mut self) -> Option<bool> {
         self.order();
-        self.panel.isVisible().then(|| {
-            self.panel
+        let panel = self.panel.as_ref()?;
+        panel.isVisible().then(|| {
+            panel
                 .occlusionState()
                 .contains(NSWindowOcclusionState::Visible)
         })
     }
 
     fn stack(&mut self, behind: Option<WindowRef>) -> Stack {
-        let Some(list) = NSWindow::windowNumbersWithOptions(
+        let list = NSWindow::windowNumbersWithOptions(
             NSWindowNumberListOptions::AllApplications,
             self.mtm,
-        ) else {
+        );
+        let (Some(list), Some(_)) = (list, &self.panel) else {
             return Stack::Wrong;
         };
         let list: Vec<isize> = list.iter().map(|number| number.integerValue()).collect();
@@ -244,25 +286,32 @@ impl Panel for AppPanel {
             Some(Ok(number)) => Some(number),
             Some(Err(_)) => return Stack::Wrong,
         };
-        stacked(&list, self.panel.windowNumber(), behind)
+        stacked(&list, self.number, behind)
     }
 
     fn hide(&mut self) -> bool {
-        self.panel.orderOut(None);
-        !self.panel.isVisible()
+        self.panel.as_ref().is_none_or(|panel| {
+            panel.orderOut(None);
+            !panel.isVisible()
+        })
     }
 
-    /// Takes the layer off its root, orders the panel out and closes it, then reads whether this
-    /// app still finds a window by its number.
+    /// Takes the layer off its root, orders the panel out and closes it inside an autorelease
+    /// pool, and lets go of it. Gone only once the weak reference proves it deallocated and this
+    /// app no longer finds a window by its number; a later close reads both again.
     fn close(&mut self) -> bool {
-        let number = self.panel.windowNumber();
-        begin();
-        self.layer.removeFromSuperlayer();
-        CATransaction::commit();
-        self.panel.orderOut(None);
-        self.panel.close();
-        NSApplication::sharedApplication(self.mtm)
-            .windowWithWindowNumber(number)
-            .is_none()
+        let closed = self.panel.take().inspect(|panel| {
+            autoreleasepool(|_| {
+                begin();
+                self.layer.removeFromSuperlayer();
+                CATransaction::commit();
+                panel.orderOut(None);
+                panel.close();
+            });
+        });
+        released(closed, &self.gone)
+            && NSApplication::sharedApplication(self.mtm)
+                .windowWithWindowNumber(self.number)
+                .is_none()
     }
 }
