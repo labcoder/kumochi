@@ -78,6 +78,9 @@ pub(crate) struct Claude {
     cleaning: bool,
     /// The generation a Cancel started: its Status decides whether Kumochi's folder goes.
     cancelled: Option<u64>,
+    /// Whether the last deletion found that the profile may hold a sign-in; `None` while one is
+    /// out, after one failed, before the first, or once a sign-in was asked for since.
+    sign_in_file: Option<bool>,
     /// The launches admitted, until each one's teardown is over and its report, if one is due,
     /// was heard.
     launches: Vec<Held>,
@@ -193,6 +196,7 @@ impl Claude {
             again: false,
             cleaning: false,
             cancelled: None,
+            sign_in_file: None,
             launches: Vec::new(),
             warm: None,
             notes: mpsc::unbounded_channel(),
@@ -265,6 +269,9 @@ impl Claude {
             .is_some_and(|lane| lane.submit(self.generation, work));
         let drained = admitted && self.full && self.view == ClaudeCodeView::Unavailable;
         self.out = admitted.then_some(work);
+        if matches!(work, Work::Disconnect | Work::Cleanup | Work::Login) {
+            self.sign_in_file = None;
+        }
         self.full = !admitted;
         if drained {
             self.view = ClaudeCodeView::Finding;
@@ -327,27 +334,38 @@ impl Claude {
             }
             // A Disconnect the lane can't take leaves nothing marked, so it may be asked again.
             ConnectionOp::DisconnectClaudeCode if signs_in && self.finds && !self.cleaning => {
-                // End every launch before the lane deletes the local connection.
-                self.revoke_all();
-                self.cleaning = self.begin(Work::Disconnect);
-                if self.cleaning {
-                    self.view = ClaudeCodeView::CleanupPending;
-                }
+                self.disconnect();
             }
             _ => {}
         }
     }
 
-    /// Delete everything's local Disconnect. False when there's no lane or it refused cleanup.
+    /// Delete everything's local Disconnect, which runs with Claude Code off too, so its
+    /// deletion tells whether there was a sign-in. False when there's no lane or it refused cleanup.
     pub(crate) fn disconnect_for_erase(&mut self) -> bool {
-        self.op(ConnectionOp::DisconnectClaudeCode);
+        if self.sign_in == SignInStore::FileWithDacl && !self.cleaning {
+            self.disconnect();
+        }
         self.lane.is_some() && (self.sign_in != SignInStore::FileWithDacl || self.cleaning)
     }
 
-    /// Waits for local Disconnect but never confirms a `FileWithDacl` provider sign-out: the CLI
-    /// cannot prove custody of the session it would end.
+    fn disconnect(&mut self) {
+        // End every launch before the lane deletes the local connection.
+        self.revoke_all();
+        self.cleaning = self.begin(Work::Disconnect);
+        if self.cleaning {
+            self.view = ClaudeCodeView::CleanupPending;
+        }
+    }
+
+    /// Waits for local Disconnect, then confirms a `FileWithDacl` provider sign-out only when none
+    /// was needed: the profile never asked for a sign-in and its deletion found no sign-in file.
+    /// Kumochi never runs `auth logout`, since the CLI cannot prove custody of the session it would
+    /// end, so any sign-in stays unconfirmed.
     pub(crate) fn erase_signed_out(&self) -> Option<bool> {
-        (!self.cleaning || self.out.is_none()).then_some(self.sign_in != SignInStore::FileWithDacl)
+        (!self.cleaning || self.out.is_none()).then_some(
+            self.sign_in != SignInStore::FileWithDacl || self.sign_in_file == Some(false),
+        )
     }
 
     /// A lane result and, for a failed question, its terminal before the sign-out is published.
@@ -393,7 +411,8 @@ impl Claude {
                     (false, SignInStore::FileWithDacl) => ClaudeCodeView::SignedOut { version },
                 };
             }
-            Ok(Outcome::Removed) => {
+            Ok(Outcome::Removed { sign_in_file }) => {
+                self.sign_in_file = Some(sign_in_file);
                 self.cleaning = false;
                 if self.finds {
                     self.again = true;

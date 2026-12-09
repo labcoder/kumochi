@@ -541,20 +541,23 @@ fn assert_unmarked(debug: &str) {
 }
 
 #[test]
-fn only_the_mac_acceptance_build_offers_paste_by_default() {
+fn only_windows_and_the_mac_acceptance_build_offer_paste_by_default() {
     let now = Instant::now();
     let mut model = Connections::default();
     model.set_session(Some(1));
     model.open(|_| false);
     model.receive(&key_row(KeyView::Missing), now, |_| false);
-    let acceptance = cfg!(all(
-        target_os = "macos",
-        feature = "first-light",
-        feature = "key-paste-acceptance"
+    let admitted = cfg!(any(
+        windows,
+        all(
+            target_os = "macos",
+            feature = "first-light",
+            feature = "key-paste-acceptance"
+        )
     ));
     assert_eq!(
         paste_kinds(&model, now),
-        if acceptance {
+        if admitted {
             vec![ActionKind::PasteKey]
         } else {
             vec![]
