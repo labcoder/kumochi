@@ -27,6 +27,8 @@ mod macos;
 #[cfg(not(windows))]
 pub(crate) use self::host::{Window, dispatch, refresh};
 #[cfg(target_os = "macos")]
+pub use self::macos::retire_all;
+#[cfg(target_os = "macos")]
 pub(crate) use self::macos::{ALPHA, BACKEND, Raster, Shaper, Watch, configure, removed};
 #[cfg(target_os = "macos")]
 pub(crate) use self::macos::{Signal, Timer, wait};
@@ -80,6 +82,11 @@ pub(crate) enum Weight {
     Regular,
     Bold,
 }
+
+/// At quit, on the UI thread: nothing, since only the Mac's host panels are owned off the stage
+/// thread.
+#[cfg(not(target_os = "macos"))]
+pub fn retire_all() {}
 
 /// Direct3D 12, which no build here enables, so the open answers `NoAdapter`.
 #[cfg(not(any(windows, target_os = "macos")))]

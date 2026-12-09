@@ -979,6 +979,54 @@ nothing, need a look at the screen, which no test here takes. The cover is check
 reading the affinity back, which shows the system took the flag. No capture has been looked at
 to see the host left out of it; that is S2 of the native session.
 
+### The Mac's host panels, owned on main
+
+`AppKit` objects belong to the main thread, so on the Mac the stage thread never holds one. The
+registry in `platform/macos/hosts.rs` keeps every host panel on main, and the stage thread names
+its host by a generation number. The panel, its layer and the main-queue post come with D5b, so
+`Window` has no value on the Mac yet and only the quit's sweep below is reached.
+
+- **Ops.** The stage thread's end, `Remote`, asks each op with a deadline: `open(opener,
+  until)`, `ask(op, until)` and `destroy(until)`. Each posts the op with its lane, the
+  generation and a ticket. The ops are `Open` (with the opener that makes the panel on main),
+  `Place`, `Hide` and `Destroy`, the set these tests drive; D5b extends it with `Show`, `Stack`,
+  an anchored `Place`, a richer answer and handing back the layer. Main answers in the lane's
+  one reply slot, which holds the newest answer and the ticket it answers. A wait takes only
+  its own ticket's answer, so a late answer to an op that timed out is never read as a newer
+  op's.
+- **Bound.** One op gets `MAIN_OP_DEADLINE` (250 ms). A retire's teardown waits for three at
+  most under one deadline across them: the hide its blank also is, a destroy after that hide
+  fails, and the last destroy, which gets whatever the deadline has left. `limits.rs` asserts
+  that the release's polling (`RELEASE_WAIT`, 2,000 polls of at least 1 ms), the three ops and
+  `TEARDOWN_SLACK` fit `RETIRE_DEADLINE`.
+- **Cancel.** The stage owns at most one host, so one watermark per lane, `retired`, cancels
+  its stale ops: a retire raises it to the host's generation before it posts `Destroy`. Main
+  drops every op at or below the watermark unrun, but `Destroy`. A dropped op answers `Gone`
+  when main holds no panel of its generation, and `Ran(false)` at once while one is still held.
+  An open that isn't answered in time retires its generation the same way, so a late open makes
+  nothing and the queued `Destroy` closes one already made, as Windows destroys the window of a
+  failed open.
+- **One host.** An `Open` while the lane holds a panel is refused unrun with `Ran(false)` in
+  every build, and a debug assertion then names the invariant; a second host would need a
+  watermark per host.
+- **Absence.** `Destroy` closes the panel and answers `Gone` only once main no longer finds it;
+  with no panel of its generation it answers `Gone` at once. A panel main still finds stays in
+  the registry, and the next `Destroy` tries again. A `Destroy` the stage stops waiting for is
+  not gone, as on Windows.
+- **Quit.** `kumochi_render::retire_all` is the one render call at quit. The NativeShell shell
+  calls it on every system in the quit's last UI-thread barrier, before the backend's release,
+  and skips it with the rest of that barrier when the pump doesn't settle in time. It does
+  nothing on Windows. On the Mac it closes every panel synchronously on main and drops every
+  later op but `Destroy`. A stage still waiting reads `Gone` once main reaches its op, or
+  `Ran(false)` while main still finds its panel, which stays for a later `Destroy`. It joins no
+  thread, and nothing joins main.
+
+Its tests (`platform/macos/hosts/tests.rs`) drive the registry through a fake main queue, a
+`VecDeque` each test drains by hand: a retire before main runs the open, a stale place after a
+newer open, a destroy that times out, a destroy's deadline, an open that times out, a failed
+opener, an unverifiable close, a second open, `retire_all` with closable and stuck panels, and
+a wait that ends at its deadline or at its answer.
+
 ## The stage thread
 
 `stage/thread.rs` holds what the stage thread owns, `Stage`, and one `turn` of it. `run` is the
