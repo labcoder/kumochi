@@ -1357,8 +1357,7 @@ copies ("Copy your message", "Copy Kumo’s message"), so Tab doesn't read a lon
 recorded `HistoryFailureCause` adds Kumo's sentence under the delivery line, with one move where
 one mends it here: Sign in again (ChatGPT, Claude Code) or Open Connections (an Anthropic key
 refused or out of credit). Both open Settings › Connections through the header's navigation.
-A plan used up says so with no move until Manage usage and Pick another model have pages, and
-no recorded cause adds nothing. The cause never offers a resend. A message whose screenshot left
+A plan used up says so, and its moves are on the card below; no recorded cause adds nothing. The cause never offers a resend. A message whose screenshot left
 the machine (`Mine::screenshot_left`) has a small monitor mark after its Copy, in a 24-point
 square that always shows and takes the pointer. Its note, "A screenshot of your screen was sent in
 this message. Kumochi keeps no copy.", is its accessible name and its tooltip, which shows while the
@@ -1382,6 +1381,34 @@ repeat shows its reason alone. The store's refusal fails the run, shown as any f
 message itself changes only with its page: once a later turn repeats it, it keeps its stored delivery line, adds "Asked again below"
 and offers nothing. The list's row estimate, 82
 points, is a one-line message with its Copy row.
+
+Under the list, right above the box, a card says why Kumo can't answer now
+(`chat_view/card.rs`). shell-core's `threads::chat::card` decides it once per projection:
+- **No model yet** ("I need a model to think with", Open Connections) while nothing connected
+  could answer: `Connections::no_engine` (ChatGPT's, Claude Code's and the key's states have all
+  arrived and each reads not set up) and no catalog lists a model, which covers a local model.
+  An unknown, checking, failed or connected engine never shows it, so a signed-in user sees no
+  flash while catalogs load. It wins over the other card.
+- **Plan used up** ("Your ChatGPT plan is used up for now", Manage usage · Pick another model)
+  while the page, read at its newest end with no live answer, ends on a turn stored with
+  `ChatGptUsageLimit`: a later turn or a model change takes it away, and a reload shows it again.
+  It reads only the stored cause: a usage-limit 429 that arrives before the turn's upload
+  finishes is stored with no cause, so that turn reads "Something went wrong" and shows no card,
+  after a reload too.
+
+Open Connections opens Settings › Connections through the same callback as a cause's move. Pick
+another model sends `chat::Input::PickModel`, which opens the box's own picker as its chip does,
+only while the card still offers it. The press hands the focus
+to the message box, as a repeat does, so it never stays on a card that's going; the picker's
+search field takes it as the picker opens. The picker writes the default, whose model
+change the brain notes only in Kumo's conversation, so only Kumo's card offers it
+(`CardFacts::picks`) and a task's card has Manage usage alone. Manage usage opens ChatGPT's usage
+page in the browser, once until that open answers, and says "Couldn't open the link." if it
+couldn't. Each move is admitted on the list's visit and spends nothing. The card is a polite live
+region. The box stays, so you can write ahead.
+
+shortcut: a local-only setup can show No model yet for a moment at start, until the local
+catalog arrives, since local chat has no Connections state; add one if it's seen.
 
 A spoken reply's text shows as its speech reaches it (`runs::pacing`). The
 live run's `Pacing` starts unpaced; `ReplySpeech { spoken: true }` before its first text makes
