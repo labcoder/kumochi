@@ -266,6 +266,11 @@ it. Each read uses one snapshot transaction, finished before returning, so no sn
 Reads neither stop the purge's copy nor postpone it: a page request never reaches the store
 thread's queue, so it doesn't reset the quiet deadline an owed purge waits for.
 
+An event page selects only the stored kinds it shows, listed once in `PAGE_KINDS` with how each
+reads (`store/pages.rs`). A kind a newer brain wrote is skipped, so an older brain still reads the
+rest of that thread; a shown row whose fields are malformed still fails the page. A new shown kind
+joins with one line in that list.
+
 The plain task list and ranked search attach task facts after selecting their rows. In the same
 snapshot, an indexed lookup reads each selected task's latest run by ID. Activity is the latest
 of the stored thread update, run start and real terminal time; the time written by crash recovery
