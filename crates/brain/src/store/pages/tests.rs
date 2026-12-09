@@ -411,7 +411,7 @@ fn saved_failure_marks_only_its_user_event_and_preserves_partial_history() {
     };
     assert_eq!(
         rows.iter()
-            .map(|event| (event.run, event.kind, event.text.as_str()))
+            .map(|event| (event.run, event.kind.clone(), event.text.as_str()))
             .collect::<Vec<_>>(),
         [
             (Some(crashed), PageEventKind::FailedUser, "waiting"),
@@ -583,9 +583,12 @@ fn old_unknown_and_unproven_reasons_stay_generic() {
     };
     assert_eq!(
         rows.into_iter().map(|row| row.kind).collect::<Vec<_>>(),
-        [PageEventKind::FailedHeldTurn {
-            screen: HeldScreen::Screen
-        }; 6]
+        vec![
+            PageEventKind::FailedHeldTurn {
+                screen: HeldScreen::Screen
+            };
+            6
+        ]
     );
 }
 
@@ -1163,8 +1166,11 @@ fn page_failures_never_expose_sqlite_content() {
         .expect("test corruption");
     store
         .conn
-        .execute("UPDATE events SET kind = 'private content'", [])
-        .expect("bad kind");
+        .execute(
+            "UPDATE events SET kind = 'action', body = 'private content'",
+            [],
+        )
+        .expect("bad issue body");
     let error = store
         .pages()
         .read_page(
@@ -1249,7 +1255,7 @@ fn kumos_page_shows_a_deleted_tasks_note_beside_its_messages() {
     let (rows, before) = store.pages().events_page(main, None, 50).expect("page");
     let rows: Vec<_> = rows
         .iter()
-        .map(|row| (row.run, row.kind, row.text.as_str()))
+        .map(|row| (row.run, row.kind.clone(), row.text.as_str()))
         .collect();
     assert_eq!(
         rows,
@@ -1260,6 +1266,107 @@ fn kumos_page_shows_a_deleted_tasks_note_beside_its_messages() {
         ]
     );
     assert_eq!(before, None);
+}
+
+/// Whether a page shows `kind`. No wildcard, so a new kind fails to compile here until it is
+/// placed; add it to `EVENT_KINDS` too.
+fn shown_on_a_page(kind: EventKind) -> bool {
+    match kind {
+        EventKind::User
+        | EventKind::AssistantText
+        | EventKind::Note
+        | EventKind::ToolCall
+        | EventKind::SceneStep => true,
+        EventKind::Revealed
+        | EventKind::SceneBegin
+        | EventKind::SceneCleared
+        | EventKind::SceneCut
+        | EventKind::OutputItem
+        | EventKind::ToolResult => false,
+    }
+}
+
+const EVENT_KINDS: [EventKind; 11] = [
+    EventKind::User,
+    EventKind::AssistantText,
+    EventKind::Note,
+    EventKind::ToolCall,
+    EventKind::SceneStep,
+    EventKind::Revealed,
+    EventKind::SceneBegin,
+    EventKind::SceneCleared,
+    EventKind::SceneCut,
+    EventKind::OutputItem,
+    EventKind::ToolResult,
+];
+
+#[test]
+fn every_written_kind_is_shown_or_hidden_once_and_shown_kinds_quote_as_plain_words() {
+    // The kinds written as raw strings: issue drafts and actions (actions.rs), the deleted
+    // task's note (mod.rs) and the model line (threads.rs); each is shown.
+    let raw = [
+        ("draft", true),
+        ("action", true),
+        ("task_deleted", true),
+        ("model_changed", true),
+    ];
+    let mut shown: Vec<&str> = EVENT_KINDS
+        .map(|kind| (kind.as_str(), shown_on_a_page(kind)))
+        .into_iter()
+        .chain(raw)
+        .filter_map(|(kind, shown)| shown.then_some(kind))
+        .collect();
+    let mut paged: Vec<&str> = PAGE_KINDS.iter().map(|(kind, _)| *kind).collect();
+    shown.sort_unstable();
+    paged.sort_unstable();
+    let plain = PAGE_KINDS.iter().all(|(kind, _)| {
+        !kind.is_empty() && kind.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+    });
+    assert_eq!((paged, plain), (shown, true));
+}
+
+#[test]
+fn a_kind_a_newer_brain_wrote_is_skipped_and_the_page_still_reads() {
+    let scratch = Scratch::new("pages-newer-kind");
+    let mut store = Store::open(&scratch.db()).expect("store");
+    let thread = ThreadId(1);
+    store
+        .begin_turn(thread, Some("fixture"), RunId(1), "hello")
+        .expect("turn");
+    store
+        .conn
+        .execute(
+            "INSERT INTO events(thread,run,kind,text,created_ms) VALUES (?1,1,'from_a_newer_brain','x',1)",
+            params![bounded_id(thread.0)],
+        )
+        .expect("newer row");
+    store
+        .append(
+            thread,
+            RunId(1),
+            &[NewEvent {
+                kind: EventKind::AssistantText,
+                text: Some("hi"),
+                body: None,
+            }],
+        )
+        .expect("reply");
+    let (rows, before) = store.pages().events_page(thread, None, 2).expect("page");
+    assert_eq!(
+        (
+            rows.iter()
+                .map(|row| (row.id, row.kind.clone(), row.text.as_str()))
+                .collect::<Vec<_>>(),
+            before
+        ),
+        (
+            vec![
+                (EventId(3), PageEventKind::AssistantText, "hi"),
+                (EventId(1), PageEventKind::User, "hello"),
+            ],
+            None
+        )
+    );
 }
 
 fn typed_scene(store: &mut Store, thread: ThreadId, run: RunId) -> SceneId {

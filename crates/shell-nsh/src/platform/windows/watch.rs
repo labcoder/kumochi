@@ -4,6 +4,8 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 use async_channel::Sender;
+use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
+use kumochi_shell_core::platform::presence;
 use kumochi_shell_core::platform::screen_watch::{Changed, ScreenSources, Sources};
 use windows::Win32::UI::WindowsAndMessaging::{WM_DISPLAYCHANGE, WM_DPICHANGED, WM_NCDESTROY};
 
@@ -119,6 +121,21 @@ impl crate::platform::Watch for super::Windows {
 
     fn backdrop_stop() {
         super::backdrop::stop();
+    }
+
+    fn cursor() -> Option<PhysicalPoint> {
+        presence::cursor_position().ok().map(PhysicalPoint)
+    }
+
+    fn primary_display() -> Option<(PhysicalRect, f32)> {
+        let (size, scale) = presence::primary_monitor().ok()?;
+        Some((
+            PhysicalRect {
+                origin: [0, 0],
+                size,
+            },
+            scale,
+        ))
     }
 }
 

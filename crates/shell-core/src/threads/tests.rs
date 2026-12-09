@@ -2148,14 +2148,18 @@ fn a_repair_brings_a_shown_turn_s_screen_mark_up_to_date_and_keeps_its_history()
         text: text.to_owned(),
         cut,
     };
-    for stored in [PageEventKind::User, marked] {
+    for stored in [PageEventKind::User, marked.clone()] {
         let mut state = loaded();
         state.select(Some(ThreadId(3)));
         let first = request_id(&state.requests()[0]);
         state.apply(DataToShell::Page {
             request: first,
             thread: ThreadId(3),
-            events: vec![turn(marked, "the whole turn", false), event(5), event(4)],
+            events: vec![
+                turn(marked.clone(), "the whole turn", false),
+                event(5),
+                event(4),
+            ],
             next: Some(EventId(4)),
         });
         state.run_state(ThreadId(3));
@@ -2175,7 +2179,7 @@ fn a_repair_brings_a_shown_turn_s_screen_mark_up_to_date_and_keeps_its_history()
         state.apply(DataToShell::Page {
             request: request_id(&repair),
             thread: ThreadId(3),
-            events: vec![event(8), event(7), turn(stored, "the", true)],
+            events: vec![event(8), event(7), turn(stored.clone(), "the", true)],
             next: Some(EventId(6)),
         });
         let ids: Vec<u64> = state.events.iter().map(|event| event.id.0).collect();

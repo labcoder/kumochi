@@ -274,11 +274,12 @@ fn ready_states_reserve_componentwise_maxima_until_the_old_rest_is_replaced() {
     presenter
         .completed(job.run(&mut Shaper), now)
         .expect("second answer");
+    // The rect's border, and its halo's band again.
     let both = PaintWork {
         dash_pieces: 12,
         fill_vertices: 25,
         largest_fill: 25,
-        outline_points: 25,
+        outline_points: 2 * 25,
         largest_outline: 25,
     };
     assert_eq!(presenter.paint_work(), both);

@@ -8,6 +8,7 @@ override PERIOD: f32;
 const DASHED: u32 = 1u;
 const REVEALED: u32 = 2u;
 const RETRACE: u32 = 4u;
+const HALO: u32 = 8u;
 
 // pose: a, b, c, d to clip space; place: e, f, opacity, draw; dash: phase, override, the
 // target's width and height; over: the override's red, green, blue and opacity.
@@ -94,8 +95,10 @@ fn fragment(s: Sample) -> @location(0) vec4<f32> {
         discard;
     }
     var color = piece.color;
+    // A colour track recolours the ink and only fades its halo.
     if r.dash.y > 0.0 {
-        color = vec4(r.over.xyz, r.over.w * piece.color.w);
+        let over = select(r.over.xyz, piece.color.xyz, (piece.flags & HALO) != 0u);
+        color = vec4(over, r.over.w * piece.color.w);
     }
     let alpha = clamp(color.w * r.place.z, 0.0, 1.0);
     return vec4(color.xyz * alpha, alpha);

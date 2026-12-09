@@ -70,6 +70,7 @@ pub fn prepare(
     build.check_cancel()?;
     let mut after = before.clone();
     after.canvas = viewport;
+    after.halo = Some(theme.ink_halo());
     if !ticket.extras.is_empty() {
         after
             .extras
@@ -242,6 +243,7 @@ pub fn prepare(
                 bounds: bounds.map(rect).or(measured).unwrap_or_default(),
                 transform: Affine::default(),
                 opacity: opacity.map_or(1.0, crate::Finite::get),
+                halo: false,
             },
             Arc::clone(source),
             previous.as_ref(),
@@ -397,6 +399,13 @@ pub fn prepare(
             .ok_or_else(invariant)?;
         // The fit's largest scale enters once, beside the object's own scale.
         let scale = (envelope * surface_limit * PAINT_DRIFT).min(crate::limits::MAX_COMPOSED_SCALE);
+        let halo = |work: PaintWork| {
+            if object.item.halo {
+                work.haloed()
+            } else {
+                work
+            }
+        };
         object.work = match (before.objects.get(id), paint_cap) {
             (Some(old), _)
                 if Arc::ptr_eq(&old.item.primitives, &object.item.primitives)
@@ -404,9 +413,11 @@ pub fn prepare(
             {
                 old.work
             }
-            (_, None) => PaintWork::of(&object.item.primitives, scale),
-            (_, Some(cap)) => PaintWork::within(&object.item.primitives, total, cap, scale)
-                .ok_or(PrepareError::OverPaintWork)?,
+            (_, None) => halo(PaintWork::of(&object.item.primitives, scale)),
+            (_, Some(cap)) => halo(
+                PaintWork::within(&object.item.primitives, total, cap, scale)
+                    .ok_or(PrepareError::OverPaintWork)?,
+            ),
         };
         object.paint_scale = scale;
         total = total + object.work;
@@ -1044,6 +1055,7 @@ mod tests {
                 },
                 Prim::Fill { points, color },
             ]),
+            halo: false,
         };
         assert_eq!(
             residency(

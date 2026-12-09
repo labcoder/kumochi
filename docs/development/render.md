@@ -104,6 +104,15 @@ triangle, and reads `skip` flat from the triangle's first index:
   the inner edge. Don't divide: where the inset collapses a corner, the inner edge has length
   0, so `reveal` and `weight` are both 0 there and every cut meets at the inner corner. Draw a
   full reveal whole and an empty one not at all, without the comparison.
+- **Halos.** A view's part carries its layout's halo paint once, and a line or border shape
+  carries a bit for whether it takes it. Such a line or border is built twice over the same
+  points: the stroke 2 units wider on each side, or the band grown 2 units each way, as a piece
+  of `Layer::Halo` with the line's dash and reveal. All of an object's halos come first, ranged
+  with its first primitive, so no halo covers its own object's earlier ink: an arrow's head, a
+  shape's fill. A colour track fades a halo
+  piece but never recolours it. Round lines take none. The scene charges a haloed line's
+  segments and a haloed border's outline points twice, so the mesh's reservation, derived from
+  its caps, holds both.
 
 Known differences from main's painter:
 
@@ -1563,14 +1572,14 @@ returns its sum, a constant (`limits::FIXED_BYTES`):
 | Three `FrameBuf`s | 4 pictures, 3,000 64-byte records (both passes of 1,500 objects) and a hold's line of 2,048 points | 3 × 208,736 |
 | The painter's hold line | 2,048 points of 8 bytes | 16,384 |
 | The stage's two lists | 5 pictures and 6,000 records each, for its one host | 2 × 384,392 |
-| One `BuildInput` batch | 1,500 objects, 27,449 primitive headers, 42,048 points, 262,144 bytes of text | 2,038,156 |
+| One `BuildInput` batch | 4 views with their halo paint, 1,500 objects, 27,449 primitive headers, 42,048 points, 262,144 bytes of text | 2,038,188 |
 | One `Mesh` | 165,120 28-byte vertices, 376,896 indices, 47,602 16-byte pieces | 7,008,928 |
 | Five geometry slots' range tables | 27,450 primitive starts, 1,500 object starts and 4,096 label primitives each | 5 × 132,256 |
 | lyon's working memory | an allowance, main's 2 MiB for the same tessellators | 2,097,152 |
 | One label `Sheet` | 4,096 32-byte placements | 131,144 |
 | The label page | 2,048 by 320 pixels, premultiplied BGRA | 2,621,440 |
 | The label raster's copy of one label | 1,600 UTF-16 units, its longest UTF-8 length | 3,200 |
-| Total | | 15,972,684 |
+| Total | | 15,972,716 |
 
 The range tables are reserved when a `Gpu` opens. The page and the label's copy are charged
 ahead of the label raster that reserves them. What the GPU's buffers and textures request is

@@ -6,7 +6,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use kumochi_protocol::message::{DataToShell, Phase, RunId, SettingsView, ThreadId};
+use kumochi_protocol::message::{
+    ConnectionKind, DataToShell, ModelInfo, Phase, RunId, SettingsView, ThreadId,
+};
 use kumochi_shell_core::link::{LinkEvent, PageSend, Session, policy};
 use kumochi_shell_core::presence::wanted::{Generation, Tab};
 use kumochi_shell_core::runs::{Applied, Runs, Shown, Target};
@@ -138,6 +140,8 @@ struct Model {
     published: Option<Paced>,
     compose: compose::Compose,
     overview: tasks::Pump,
+    /// The models on offer, so a model change's line can name its model.
+    models: Vec<(ConnectionKind, ModelInfo)>,
 }
 
 impl Model {
@@ -283,7 +287,24 @@ impl Chat {
             published: None,
             compose: compose::Compose::default(),
             overview: tasks::Pump::default(),
+            models: Vec::new(),
         })))
+    }
+
+    /// The catalogs changed: model-change lines name what they now offer.
+    pub(crate) fn set_models<'a>(
+        &self,
+        models: impl Iterator<Item = (ConnectionKind, &'a ModelInfo)>,
+    ) {
+        let mut m = self.0.borrow_mut();
+        m.models = models
+            .map(|(connection, model)| (connection, model.clone()))
+            .collect();
+        m.refresh();
+    }
+
+    pub(crate) fn models<T>(&self, f: impl FnOnce(&[(ConnectionKind, ModelInfo)]) -> T) -> T {
+        f(&self.0.borrow().models)
     }
 
     pub(crate) fn read<T>(&self, f: impl FnOnce(&Threads, &ChatRows, Option<&Shown>) -> T) -> T {

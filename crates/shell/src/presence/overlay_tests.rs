@@ -718,7 +718,7 @@ fn a_large_admitted_scene_releases_its_rect_scratch_within_the_owner_charge() {
     prepare_canvas_step_at(
         &mut presenter,
         0,
-        br#"{"step":{"id":"bound","start":"now","put":[{"diagram":{"id":"g"}},{"anim":{"target":"g","track":"scale","keys":[[0,2]]}},{"shape":{"id":"fill","in":"g","kind":"rect","box":[-10000,-10000,20000,20000],"radius":10000,"fill":"blue","width":0,"enter":"none"}},{"shape":{"id":"ring","in":"g","kind":"rect","box":[-10000,-10000,20000,20000],"radius":7250,"width":4,"enter":"none"}}]}}"#,
+        br#"{"step":{"id":"bound","start":"now","put":[{"diagram":{"id":"g"}},{"anim":{"target":"g","track":"scale","keys":[[0,2]]}},{"shape":{"id":"fill","in":"g","kind":"rect","box":[-10000,-10000,20000,20000],"radius":10000,"fill":"blue","width":0,"enter":"none"}},{"shape":{"id":"ring","in":"g","kind":"rect","box":[-10000,-10000,20000,20000],"radius":1775,"width":4,"enter":"none"}}]}}"#,
         now,
     );
     assert!(
@@ -760,7 +760,8 @@ fn a_large_admitted_scene_releases_its_rect_scratch_within_the_owner_charge() {
             Ok::<(), BuildError>(())
         }));
         assert_eq!(rects, 2);
-        assert_eq!((work.fill_vertices, work.outline_points), (897, 765));
+        // The ring's halo bands its 381 outline points again, 762 of the 768 the cap admits.
+        assert_eq!((work.fill_vertices, work.outline_points), (897, 381));
         scratch
     });
     let retained = allocated - released;

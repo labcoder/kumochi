@@ -824,20 +824,34 @@ flowchart LR
   hasn't been split further. GPU memory isn't sampled. A lost device is still dropped, and the next open makes a new one.
 - **Preparation and text.** `Drawings::start` builds a presenter on the
   overlay surface staged by render's `Stager`, a `Painter` that shapes labels in `FAMILY`
-  (Segoe UI) and posts to the route it returns, and the preparation threads
+  (the backend's `Host::DRAWING_FAMILY`: Segoe UI on Windows, `.AppleSystemUIFont` on the Mac)
+  and posts to the route it returns, and the preparation threads
   (`drawing/prepare.rs`). There is one thread per visible picture on one async-channel queue, so
   four jobs run at once; the presenter's eight job slots, cancelled jobs included, bound what
   waits. Each thread
-  makes its own render `Measure` in `FAMILY`, since DirectWrite measures on the thread that made
-  it, and hands each `Completion` to the pump as `NativeEvent::Prepared`. Without the family (off
-  Windows) every label fails at once with the measure's failure. A job is enqueued without waiting;
+  makes its own render `Measure` in `FAMILY`, since a shaper measures on the thread that made it,
+  and hands each `Completion` to the pump as `NativeEvent::Prepared`. Without the family (no
+  shaper) every label fails at once with the measure's failure. A job is enqueued without waiting;
   the threads end once the spawn drops. `text_profiles` is the link's per-attempt snapshot when the
-  shell draws: the shared corpus sampled with `Measure` in `FAMILY` on its own thread, waited for until
-  the attempt's deadline or 250 ms, whichever is first, never joined, one probe out at a time, kept
-  once it has one, and always the family. So the profile, the preparation and the label raster
+  shell draws: the shared corpus sampled with `Measure` in `FAMILY` on its own thread, never joined,
+  one probe out at a time and one started per attempt, kept once it has one, and always the family.
+  The sample itself never waits; it says the probe is out until the attempt's deadline or 250 ms,
+  whichever is first. The link asks again every 5 ms while it is, before opening any pipe, and
+  stops on the answer, that deadline, Quit or the UI dropping the link. After Quit the attempt
+  goes on with the snapshot it has, under Quit's own connect rule; after the drop it connects
+  nothing. The handshake takes the snapshot as a value. So the profile, the preparation and the label raster
   use one text engine and one family.
-- **Not wired yet.** Narration, the plain escape, line repaints, activity and run changes do
-  nothing: this shell asks for plain narration and has no run state to update. Outside a Gate
+- **The hold's line.** A screen hold's `StartLine` gives `Drawings` a `Sampler` over the primary
+  display (`Watch::primary_display`: the monitor the host covers, not its work area). Each stage
+  tick samples `Watch::cursor` into it and hands the painter a changed line (`Painter::set_line`)
+  at the brain's edge width for that display (`2 · EDGE · shrink`). The host is wanted while the
+  line has points, past the 24-logical-pixel dead zone, and ticks go on while it runs, so
+  `repaint_line` has nothing to do. `StopLine` clears the painter's line and hands the sampler
+  back for the release's path. The keys read the pointer at a recognition and at each end they
+  deliver (`HoldKey`'s `pointer`, a `ReleasePointer` whose `Debug` prints no numbers); an end
+  only the fence sees has none. `Begin` offers no screen until screen holds are admitted
+  (OSC-953 PR 11), so no line starts yet.
+- **Not wired yet.** Narration, the plain escape, activity and run changes do nothing: this shell asks for plain narration and has no run state to update. Outside a Gate
   build the shell starts neither the drawing owner nor `text_profiles`, so it measures nothing,
   opens no host and still refuses every drawing. What the next parts inherit:
   - Every frame is a live run's (`RunDisposition::Live`), so a stopped run's late commit is still
@@ -1548,9 +1562,12 @@ sequenceDiagram
   listener on Windows; so Tab doesn't leave the search, and Esc closes only the picker, never the
   panel. Enter is the search's submit. The highlighted row scrolls into view. Leaving the chat
   closes it, and a pick that couldn't be sent puts it back on the chip's model.
+- **The model line.** A committed choice comes back as a stored `ModelChanged` event and is shown
+  as a centred caption, "Now on Terra · High", named by shell-core's `picker::changed_line` from
+  the catalogs the pump copies into the chat on each `Models`. A model no catalog lists is named
+  by its id; a line read before its catalog arrives keeps the id until its row is drawn again.
 
-shortcut: a pick leaves no line in the conversation until the brain records the change (OSC-878's
-third pull request); no + menu yet, since + has nothing to offer before "Include my screen"
+shortcut: no + menu yet, since + has nothing to offer before "Include my screen"
 (N-8.4) and "Screen settings…" (N-6.6).
 
 ### Tasks
@@ -1788,9 +1805,12 @@ not send a request, and the draft never enters the pump, logs or storage.
 
 ### Keyboard and accessibility
 
-Double-tapping the shortcut or choosing Open Kumochi in the notification-area menu opens Chat.
+Double-tapping the shortcut or choosing Open Kumochi in the tray menu opens Chat.
 The overlay and hit proxy are not keyboard surfaces. The peek exposes names and hints for its
-pointer actions without advertising a keyboard stop or a separate Invoke action. The native menu
+pointer actions without advertising a keyboard stop or a separate Invoke action. Its hints name the
+tray menu through `$tray`, which `Strings` fills in for every message from shell-core's
+`platform::TRAY_MENU`: the notification area menu on Windows, the app's menu in the menu bar on
+macOS. The native menu
 offers the same Open and Retry actions with localized names, as well as Position and Quit. Retry
 still requires its live offer. The tray callback receiver does not own the popup: either the
 confirmed Chat handoff or a separate temporary menu window takes foreground for the menu.

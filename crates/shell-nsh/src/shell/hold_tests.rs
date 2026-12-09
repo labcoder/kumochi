@@ -3,6 +3,7 @@
 
 use std::time::{Duration, Instant};
 
+use kumochi_protocol::geometry::{PhysicalPoint, ReleasePointer};
 use kumochi_protocol::message::{
     ControlToBrain, DockPosition, GestureId, HoldStatus, Incarnation, PartState, ThreadId,
     VoiceView,
@@ -93,6 +94,7 @@ pub(in crate::platform::shell) fn recognize(shell: &mut Shell, gesture: GestureI
         generation,
         qpc: 2,
         checked: None,
+        pointer: None,
     };
     key(shell, recognized, now);
 }
@@ -256,6 +258,7 @@ fn a_refused_hold_gives_its_talk_escape_back_once_and_stays_refused() {
         generation: Ok(generation),
         qpc: 2,
         checked: None,
+        pointer: None,
     };
     shell.native(
         NativeEvent::Hold {
@@ -423,6 +426,7 @@ pub(in crate::platform::shell) fn cancel(shell: &mut Shell, join: Join, now: Ins
         gesture,
         cancelled: true,
         qpc: 3,
+        pointer: None,
     };
     key(shell, end, now);
     let receipt = joined(&mut mic);
@@ -471,6 +475,7 @@ fn a_refused_newer_hold_leaves_the_older_hold_s_tail() {
         gesture: G1,
         cancelled: false,
         qpc: 3,
+        pointer: None,
     };
     key(&mut shell, end, now);
     assert!(joined(&mut mic).is_ok(), "its device joined");
@@ -621,4 +626,48 @@ fn lost_keys_end_a_pending_hold_and_give_its_escape_back() {
         shell.link.microphone_gate().arm(G2).is_ok(),
         "its generation retired"
     );
+}
+
+/// Where the pointer was is the user's: the event carrying it prints none of it, as text or as
+/// its bytes. Mutation: print an end's pointer.
+#[test]
+fn no_debug_output_carries_a_hold_s_pointer() {
+    let link = LinkHandle::detached();
+    let pointer = Some(ReleasePointer(PhysicalPoint([31_337, 4_242])));
+    let generation = link.microphone_gate().arm(G1);
+    assert!(generation.is_ok(), "armed");
+    let recognized = HoldKey::Recognized {
+        gesture: G1,
+        generation,
+        qpc: 2,
+        checked: None,
+        pointer,
+    };
+    let end = HoldKey::End {
+        gesture: G1,
+        cancelled: false,
+        qpc: 3,
+        pointer,
+    };
+    for key in [recognized, end] {
+        let event = NativeEvent::Hold {
+            stamp: stamp(&link),
+            key,
+        };
+        let text = format!("{event:?}");
+        if let NativeEvent::Hold {
+            key:
+                HoldKey::Recognized {
+                    generation: Ok(generation),
+                    ..
+                },
+            ..
+        } = event
+        {
+            generation.discard_unstarted().ok();
+        }
+        for marker in ["31337", "4242", "105, 122", "146, 16"] {
+            assert!(!text.contains(marker), "{text} carries {marker}");
+        }
+    }
 }

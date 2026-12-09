@@ -12,7 +12,7 @@ use kumochi_protocol::message::{
 };
 
 use crate::settings::Settings;
-use crate::strings::Text;
+use crate::strings::{Strings, Text};
 
 /// The heading a connection's models sit under.
 #[must_use]
@@ -70,6 +70,29 @@ pub fn chip<'a>(settings: &'a Settings, choice: Option<&ModelChoice>) -> Chip<'a
         None if settings.model_choices().next().is_none() => Chip::Unknown,
         None => Chip::PickAnother,
     }
+}
+
+/// The conversation's line for a committed choice: the catalog's name, else the model's id, with
+/// its level unless the catalog lists the model without levels.
+#[must_use]
+pub fn changed_line<'a>(
+    strings: &Strings,
+    mut models: impl Iterator<Item = (ConnectionKind, &'a ModelInfo)>,
+    choice: Option<&ModelChoice>,
+) -> String {
+    let Some(choice) = choice else {
+        return strings.get(Text::ModelChangedDefault);
+    };
+    let listed = models
+        .find(|(connection, model)| is(choice, *connection, model))
+        .map(|(_, model)| model);
+    let name = listed.map_or(choice.model.as_str(), |model| model.display_name.as_str());
+    let model = if listed.is_some_and(|model| model.supported_efforts.is_none()) {
+        name.to_owned()
+    } else {
+        format!("{name} · {}", strings.get(effort_name(choice.effort)))
+    };
+    strings.with_model(Text::ModelChanged, &model)
 }
 
 fn is(choice: &ModelChoice, connection: ConnectionKind, model: &ModelInfo) -> bool {
