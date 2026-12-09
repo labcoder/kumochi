@@ -573,9 +573,17 @@ async fn a_recheck_that_expires_in_preflight_never_starts_status() {
     rig.close().await;
 }
 
+/// Runs alone in a child (OSC-1537): it holds the process-wide spawn lock for up to `WAIT`, which
+/// would starve another test's launch past its `SERVER_WAIT`.
 #[tokio::test]
 async fn a_recheck_expiring_at_the_windows_spawn_lock_never_creates_a_process() {
     use crate::platform::{self, SpawnEdge};
+
+    if crate::test_support::ran_in_child(
+        "runtime::claude::question_tests::a_recheck_expiring_at_the_windows_spawn_lock_never_creates_a_process",
+    ) {
+        return;
+    }
 
     let (probe, mut spawn) = mpsc::unbounded_channel();
     let mut rig = Rig::new("question-recheck-held-spawn-lock", &provider_failure()).await;
