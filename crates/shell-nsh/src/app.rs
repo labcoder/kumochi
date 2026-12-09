@@ -45,7 +45,7 @@ use crate::platform::capture::{Answer, Ask, Held, Op, Reply};
 use crate::platform::chat_view::LINK_SCHEMES;
 use crate::platform::erase::{self as erase_view, Page, Press, Screen};
 use crate::platform::quit_question;
-use crate::platform::settings_view::Settings;
+use crate::platform::settings_view::{DocumentAsk, Settings};
 use crate::platform::shell::{
     self, ANSWER, Act, Begun, DockGeometry, NativeEvent, Next, Pick, Post, Quit, Verdict, before,
 };
@@ -327,6 +327,7 @@ impl Component for EmptyApp {
             });
         }
         scheduled_typing(&natives);
+        Os::documents(&natives, DocumentAsk::Find);
         let poster = natives.clone();
         let marker = element_ref();
         let copy = signal(shell::PeekCopy::default());
@@ -399,6 +400,7 @@ impl Component for EmptyApp {
                     }));
                 }
                 Next::Microphone(work) => Os::microphones(&poster, work),
+                Next::Document(document) => Os::documents(&poster, DocumentAsk::Open(document)),
                 Next::Shortcut(next) => {
                     Os::route(next.route);
                     shortcut.set(next);

@@ -19,6 +19,7 @@ use nsh_core::element::Owner;
 
 use super::capture::{Held, Op, Reply};
 use super::panel::{Location, Placement, Shaped};
+use super::settings_view::DocumentAsk;
 use super::shell::tray::{self, Ticket};
 use super::shell::voice_settings::{Observation, PrivacyLaunch, Work};
 use super::shell::{
@@ -136,6 +137,15 @@ impl<T: Dormant> Aids for T {
             Work::Privacy(ticket) => {
                 NativeEvent::MicrophonePrivacy(ticket, PrivacyLaunch::Unavailable)
             }
+        }));
+    }
+
+    // shortcut: no document is found here, so About shows neither; find them where the Mac's
+    // packaging places them once it decides.
+    fn documents(natives: &Sender<NativeEvent>, ask: DocumentAsk) {
+        drop(natives.try_send(match ask {
+            DocumentAsk::Find => NativeEvent::Documents([false; 2]),
+            DocumentAsk::Open(_) => NativeEvent::DocumentFailed,
         }));
     }
 }

@@ -27,6 +27,7 @@ use windows::core::{BSTR, GUID, HRESULT, IUnknown, IUnknown_Vtbl, Interface, Res
 
 use super::binding;
 use super::dock::{PeekOpening, peek_opening};
+use crate::platform::settings_view::DocumentAsk;
 use crate::platform::shell::voice_settings::Work;
 use crate::platform::shell::{Announcement, NativeEvent};
 
@@ -272,6 +273,10 @@ impl crate::platform::Aids for super::Windows {
 
     fn microphones(natives: &Sender<NativeEvent>, work: Work) {
         super::voice_devices::work(natives, work);
+    }
+
+    fn documents(natives: &Sender<NativeEvent>, ask: DocumentAsk) {
+        super::documents::run(natives, ask);
     }
 }
 

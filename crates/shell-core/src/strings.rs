@@ -358,6 +358,13 @@ texts! {
     PrivacyStaysHelp => "privacy-stays-help",
     PrivacyLeaves => "privacy-leaves",
     PrivacyLeavesHelp => "privacy-leaves-help",
+    About => "settings-about",
+    AboutVersion => "about-version",
+    AboutHelp => "about-help",
+    AboutSource => "about-source",
+    AboutLicence => "about-licence",
+    AboutNotices => "about-notices",
+    AboutOpenFailed => "about-open-failed",
     PrivacyTracking => "privacy-tracking",
     PrivacyTrackingHelp => "privacy-tracking-help",
     SpeechInput => "voice-speech-input",
@@ -889,6 +896,13 @@ impl Strings {
         let mut args = FluentArgs::new();
         args.set("app", kumochi_protocol::constants::DISPLAY_NAME);
         self.format(text.id(), Some(&args))
+    }
+
+    /// About's line with this build's `version`.
+    pub fn about_version(&self, version: &str) -> String {
+        let mut args = FluentArgs::new();
+        args.set("version", version);
+        self.format(Text::AboutVersion.id(), Some(&args))
     }
 
     /// A text that names the assistant as well as the product.
