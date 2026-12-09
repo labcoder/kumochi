@@ -143,7 +143,9 @@ const _: () = assert!(
 /// fill emits: a polygon and a rect body both go through `tessellate_fill`, on the points and
 /// outline `rounded_point` samples, and each is charged at least its points, its vertices and
 /// half its triangles (`display::fill_units`). The fill cap's units therefore hold every fill's
-/// vertices. A border band takes four per outline edge.
+/// vertices. A border band takes four per outline edge. A halo strokes a line, or bands a
+/// border, again over the same points, so it emits as many again; the scene charges a haloed
+/// item's segments and outline points twice, so these terms already hold both.
 pub const MESH_VERTICES: usize =
     8 * MAX_GLOBAL_PATH_SEGMENTS + MAX_GLOBAL_FILL_VERTICES + 4 * MAX_GLOBAL_OUTLINE_POINTS;
 /// Mesh indices. A stroke emits at most two triangles per edge and two per join: an open line
@@ -183,7 +185,11 @@ pub const LINE_INDICES: usize = 2 * ROUND_INDICES;
 pub const LINE_PIECES: usize = 2;
 /// Mesh pieces: one per drawn primitive, a second for a rect with both a fill and a border,
 /// whose border charges at least five outline points, and a second for a closed line of two
-/// kept points, whose return leg is its own piece; every line charges at least one segment.
+/// kept points, whose return leg is its own piece; every line charges at least one segment. A
+/// halo adds one piece under each line, two under such a closed line, and one under each
+/// border, and doubles their charge: a haloed line charges at least two segments, a closed one
+/// at least four, since a closed line is charged its close as a segment of its own, and a
+/// haloed border ten outline points.
 pub const MESH_PIECES: usize =
     INPUT_PRIMS + MAX_GLOBAL_OUTLINE_POINTS / RECT_POINTS + MAX_GLOBAL_PATH_SEGMENTS;
 /// Labels one geometry places [reservation]: the most its sheet's list holds, not the usual

@@ -59,7 +59,8 @@ use kumochi_shell_core::presenter::{
 };
 
 use crate::{
-    BuildInput, Built, Cursor, Failure, FrameBuf, Mesh, Record, RenderCache, Shape, Sheet, Stager,
+    BuildInput, Built, Cursor, Failure, FrameBuf, Layer, Mesh, Record, RenderCache, Shape, Sheet,
+    Stager,
     limits::{
         BATCH_TEXT_BYTES, INPUT_OBJECTS, INPUT_POINTS, INPUT_PRIMS, LABEL_TEXT_UNITS, PAGE_BYTES,
         RECORDS, ROUND_POINTS, TESSELLATOR_BYTES, UPLOADED,
@@ -134,9 +135,9 @@ fn empty_rect() -> Prim {
 fn cache(id: u64, objects: usize, prims: &[Prim]) -> RenderCache {
     let prims: Arc<[Prim]> = prims.into();
     let sources = (0..objects)
-        .map(|slot| (handle(slot), 1.0, Arc::clone(&prims)))
+        .map(|slot| (handle(slot), 1.0, Arc::clone(&prims), false))
         .collect();
-    RenderCache::of(id, sources)
+    RenderCache::of(id, None, sources)
 }
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
@@ -326,9 +327,10 @@ fn a_copy_starts_only_at_a_cursor_add_returned_and_once_per_view() {
     let two = cache(6, 2, &[label("a")]);
     let empty_first = RenderCache::of(
         7,
+        None,
         vec![
-            (handle(0), 1.0, Arc::from(Vec::<Prim>::new())),
-            (handle(1), 1.0, Arc::from(vec![label("b")])),
+            (handle(0), 1.0, Arc::from(Vec::<Prim>::new()), false),
+            (handle(1), 1.0, Arc::from(vec![label("b")]), false),
         ],
     );
     for (view, cursor) in [
@@ -515,14 +517,22 @@ fn four_views_at_the_global_object_cap_and_the_paint_caps_fit_one_batch_and_buil
     let view = fixture::view("limits", &fixture::at_limits(), &mut budget);
     assert_eq!(
         budget.usage().segments,
-        19_955,
-        "the fixture's 19,955 of the 20,000 path segments"
+        20_000,
+        "the fixture's lines and their halos reach the path-segment cap"
     );
     let boxed = stager.stage(&view);
     assert_eq!(
         build(&mut input, &mut mesh, render(&*boxed)),
         Ok(1),
-        "geometry at the paint caps fits one batch and the mesh's reservation"
+        "geometry at the paint caps, halos included, fits one batch and the mesh's reservation"
+    );
+    assert_eq!(
+        mesh.pieces()
+            .iter()
+            .filter(|piece| piece.layer == Layer::Halo)
+            .count(),
+        18 + 18,
+        "a halo under each line and each box"
     );
     let fills = fixture::view("fills", &[fixture::fills()], &mut GlobalBudget::default());
     let boxed = stager.stage(&fills);
@@ -673,7 +683,7 @@ fn a_cache_retired_after_its_copy_leaves_nothing_on_the_stage_side() {
     // dropper another test may have started; holding the dropper fixes the counts until it drains.
     let release = hold_dropper();
     let view = fixture::view("s", &labelled("go"), &mut GlobalBudget::default());
-    let (_, _, prims) = view.shared_sources().next().expect("an object");
+    let (_, _, prims, _) = view.shared_sources().next().expect("an object");
     let held = Arc::clone(prims);
     let alone = Arc::strong_count(&held);
     let boxed = Stager::new().stage(&view);
@@ -919,10 +929,15 @@ fn a_rect_builds_its_corners_at_the_scale_it_was_charged() {
     );
     let (mut input, mut mesh) = (BuildInput::new(), Mesh::new());
     build(&mut input, &mut mesh, render(&*boxed)).expect("the rect builds");
+    let body = mesh
+        .pieces()
+        .iter()
+        .position(|piece| piece.layer == Layer::Ink)
+        .expect("its fill, after its border's halo");
     assert_eq!(
         mesh.vertices()
             .iter()
-            .filter(|vertex| vertex.piece == 0)
+            .filter(|vertex| usize::try_from(vertex.piece).ok() == Some(body))
             .count(),
         4 * (18 + 1),
         "the convex body is four corners of 18 pieces"
@@ -1455,9 +1470,9 @@ fn generated_self_crossing_fills_at_the_cap_build_beside_every_stroke_and_border
     let sources = [fills, lines, boxes]
         .into_iter()
         .enumerate()
-        .map(|(slot, prims)| (handle(slot), 1.0, Arc::<[Prim]>::from(prims)))
+        .map(|(slot, prims)| (handle(slot), 1.0, Arc::<[Prim]>::from(prims), false))
         .collect();
-    let cache = RenderCache::of(0, sources);
+    let cache = RenderCache::of(0, None, sources);
     build(&mut input, &mut mesh, &cache).expect("the view at every cap builds");
 }
 

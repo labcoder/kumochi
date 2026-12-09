@@ -834,14 +834,15 @@ fn episode(outer: &mut gpui_kit::TestAppContext, case: Case) {
     );
     // Bytes include each held LayoutState's empty behind-anchor and fit maps (24 bytes each, no
     // allocation): two in the kept Scene (rest and view) and four in the recovered-scenes buffer.
-    // They also include the screen unit each step's preparation carries (8 bytes, never retained).
+    // They also include the screen unit each step's preparation carries (8 bytes, never retained),
+    // and each held LayoutState's halo paint (16 bytes, no allocation).
     #[cfg(windows)]
     let bound = match case {
         // No case opens a host: a closed one is replaced only by the next show.
-        Case::A => [150, 46_140, 21, 8_432],
-        Case::B => [159, 46_276, 30, 8_568],
-        Case::C | Case::E => [149, 46_108, 65, 19_394],
-        Case::D => [162, 47_340, 33, 9_632],
+        Case::A => [150, 46_236, 21, 8_464],
+        Case::B => [159, 46_332, 30, 8_568],
+        Case::C | Case::E => [149, 46_204, 65, 19_426],
+        Case::D => [162, 47_396, 33, 9_632],
     };
     #[cfg(windows)]
     assert!(
