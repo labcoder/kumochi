@@ -1113,6 +1113,24 @@ fn a_refused_plain_escape_puts_esc_on_the_peek_until_its_presses_end_the_drawing
 }
 
 #[test]
+fn keys_that_cannot_hold_escape_put_esc_on_the_peek_too() {
+    let jobs = Jobs::default();
+    let (mut shell, heard, _stage) = presented(&jobs);
+    assert_eq!(escape_asks(&mut shell), [EscapeAsk::Hold]);
+    shell.native(NativeEvent::KeysLost, Instant::now());
+    let (_, action) = peek_button(&mut shell).expect("the lost keys' copy");
+    assert_eq!(
+        action,
+        Some(Action::Escape(Escape::Stop)),
+        "nothing holds the drawing's Esc, so the peek offers its stop"
+    );
+    assert_eq!(escape_asks(&mut shell), [EscapeAsk::Release]);
+    let press = NativeEvent::Picked(Pick::Escape(Escape::Stop));
+    assert!(shell.native(press, Instant::now()).is_none());
+    assert_eq!(controls(&heard), [stopped(A, 1)], "the press stops it");
+}
+
+#[test]
 fn a_held_escape_newer_keys_or_a_playing_sample_take_the_control_away() {
     let jobs = Jobs::default();
     let (mut shell, _heard, _stage) = presented(&jobs);
