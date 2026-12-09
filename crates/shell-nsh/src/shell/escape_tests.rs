@@ -2,8 +2,12 @@
 //! Esc's stop of a live run or an ended run's tail. Shell-core's tests own the press's decision;
 //! the message box's tests (`compose_tests`) show the press's route around an open question.
 
-use kumochi_protocol::message::{ControlToBrain, Phase, RunId, ThreadId};
-use kumochi_shell_core::escape::SpeechEscapeOwner;
+use crate::platform::shell::Pick;
+use kumochi_protocol::message::{
+    ControlToBrain, DataToShell, DockPosition, Phase, RunId, SegmentId, ThreadId,
+};
+use kumochi_shell_core::escape::{Escape, SpeechEscapeOwner};
+use kumochi_shell_core::speaker::{Command, Frontier};
 
 use super::*;
 
@@ -281,4 +285,223 @@ fn the_peek_shows_no_esc_hint_while_kumo_speaks_and_plain_esc_failed() {
 fn press_refused(shell: &mut Shell) {
     let effect = KeyEffect::EscapeRefused(true);
     shell.native(NativeEvent::Keys { stamp: 1, effect }, Instant::now());
+}
+
+/// A spoken reply of two sentences, run 7 on pair 1, as the pump sees it: its text and segments
+/// received, Kumo's speech lease live until `until`, and the speaker scripted, so its stops are
+/// read from `speaker` and its frontier is moved by hand.
+///
+/// What it can't cover: the queued speaker and its device. Their fixtures are Windows- and
+/// debug-only, so the lease is the output owner's test lease and the frontier is set by the test;
+/// the speaker's quiet receipt, real audio and a hold cutting speech (OSC-1495) aren't exercised.
+struct Reply {
+    shell: Shell,
+    heard: Receiver<ControlToBrain>,
+    speaker: std::sync::mpsc::Receiver<Command>,
+    until: Instant,
+}
+
+const FIRST: usize = 5;
+const WHOLE: usize = 9;
+
+fn reply() -> Reply {
+    let (link, heard) = recording();
+    let (mut shell, _) = placed(link.clone(), Instant::now());
+    let _ = shell.apply(LinkEvent::Connected(session(1)));
+    let _ = shell.apply(settings_at(1, DockPosition::Center));
+    let (speaker, _tail) = link.output().scripted(1);
+    let run = RunId(7);
+    let data = |message| LinkEvent::Data {
+        generation: 1,
+        message,
+        bytes: 8,
+    };
+    for event in [
+        run_state(7, Phase::Answering),
+        data(DataToShell::ReplySpeech { run, spoken: true }),
+        data(DataToShell::AssistantText {
+            run,
+            delta: "One. Two.".into(),
+        }),
+        data(DataToShell::ReplySegment {
+            run,
+            segment: SegmentId(0),
+            text_end: 5,
+        }),
+        data(DataToShell::ReplySegment {
+            run,
+            segment: SegmentId(1),
+            text_end: 9,
+        }),
+    ] {
+        let _ = shell.apply(event);
+    }
+    let until = Instant::now() + LONG;
+    speak(&shell, Some((7, until)));
+    tick(&mut shell, Instant::now());
+    drop(controls(&heard));
+    Reply {
+        shell,
+        heard,
+        speaker,
+        until,
+    }
+}
+
+/// What the pump owed since the last look: Kumo's last told voice, the plain Esc asks, and the
+/// peek's state line.
+fn settled(shell: &mut Shell) -> (Option<Voice>, Vec<EscapeAsk>, Option<String>) {
+    shell.escape_settle();
+    let (mut voice, mut asks, mut line) = (None, Vec::new(), None);
+    for owed in shell.owed.drain(..) {
+        match owed {
+            Owed::Next(Next::Kumo(told)) => voice = Some(told.facts.voice),
+            Owed::Next(Next::Escape(ask)) => asks.push(ask),
+            Owed::Next(Next::PeekCopy(copy)) => line = Some(copy.first),
+            _ => {}
+        }
+    }
+    (voice, asks, line)
+}
+
+/// How much of the reply the chat shows now.
+fn revealed(shell: &mut Shell) -> Option<usize> {
+    shell.chat_settle(Instant::now());
+    shell
+        .chat
+        .read(|_, _, shown| shown.map(|shown| shown.pacing.revealed()))
+}
+
+/// The speaker has started `segment` and finished the one before it.
+fn started(shell: &mut Shell, segment: u32) {
+    let level = Frontier {
+        run: RunId(7),
+        started: Some(SegmentId(segment)),
+        finished: segment.checked_sub(1).map(SegmentId),
+        silent: false,
+    };
+    shell.chat.runs_mut().frontier(level, Instant::now());
+}
+
+/// Mutations: show the text unpaced; ignore the speaker's frontier; drop `voice = Speaking`; keep
+/// plain Esc held once the lease is gone; tell the brain or the speaker anything while no one
+/// stops.
+#[test]
+fn a_spoken_reply_shows_as_its_speech_reaches_it_and_ends_quiet_with_nothing_stopped() {
+    let Reply {
+        mut shell,
+        heard,
+        speaker,
+        until,
+    } = reply();
+    assert_eq!(
+        settled(&mut shell),
+        (
+            Some(Voice::Speaking),
+            vec![EscapeAsk::Hold],
+            Some("Speaking · Esc to stop".to_owned())
+        )
+    );
+    assert_eq!(
+        revealed(&mut shell),
+        Some(0),
+        "the text waits for its speech"
+    );
+    started(&mut shell, 0);
+    assert_eq!(
+        revealed(&mut shell),
+        Some(FIRST),
+        "the first sentence is reached"
+    );
+    started(&mut shell, 1);
+    assert_eq!(revealed(&mut shell), Some(WHOLE), "and then the second");
+    let _ = shell.apply(run_state(7, Phase::Done));
+    speak(&shell, None);
+    tick(&mut shell, until);
+    assert_eq!(
+        settled(&mut shell),
+        (
+            Some(Voice::On),
+            vec![EscapeAsk::Release],
+            Some("Ready".to_owned())
+        ),
+        "the lease gone, Kumo is quiet and plain Esc is given back"
+    );
+    assert_eq!(controls(&heard), []);
+    assert!(speaker.try_recv().is_err(), "nothing was stopped");
+}
+
+/// Mutations: leave the speaker's stop unqueued once the brain took the stop; send no stop to the
+/// brain; leave the text paced after a stop; leave plain Esc held after the speech ends.
+#[test]
+fn esc_on_a_spoken_reply_stops_the_brain_then_the_speaker_and_shows_the_whole_reply() {
+    let Reply {
+        mut shell,
+        heard,
+        speaker,
+        ..
+    } = reply();
+    started(&mut shell, 0);
+    assert_eq!(revealed(&mut shell), Some(FIRST));
+    press(&mut shell, OUTSIDE);
+    assert_eq!(
+        controls(&heard),
+        [ControlToBrain::Stop {
+            run: RunId(7),
+            revealed: Vec::new()
+        }]
+    );
+    assert_eq!(speaker.try_recv(), Ok(Command::Stop(RunId(7))));
+    assert!(speaker.try_recv().is_err(), "the speaker is stopped once");
+    tick(&mut shell, Instant::now());
+    assert_eq!(
+        settled(&mut shell),
+        (Some(Voice::On), vec![], Some("Ready".to_owned())),
+        "Kumo is quiet once the stopped speech is gone"
+    );
+    assert_eq!(
+        shell.plain_escape.ask,
+        EscapeAsk::Release,
+        "and plain Esc is given back"
+    );
+    assert_eq!(
+        revealed(&mut shell),
+        Some(WHOLE),
+        "a stopped speech opens the whole reply"
+    );
+    press(&mut shell, OUTSIDE);
+    assert_eq!(controls(&heard), [], "a second press stops nothing more");
+    assert!(speaker.try_recv().is_err());
+}
+
+/// With plain Esc refused the peek offers its own Stop, which cuts a spoken reply as Esc does.
+/// Mutations: ignore the peek's pick; stop the speaker without the brain.
+#[test]
+fn the_peeks_stop_cuts_a_spoken_reply_as_esc_does_when_plain_esc_is_refused() {
+    let Reply {
+        mut shell,
+        heard,
+        speaker,
+        ..
+    } = reply();
+    started(&mut shell, 0);
+    press_refused(&mut shell);
+    assert_eq!(
+        settled(&mut shell).2.as_deref(),
+        Some("Speaking"),
+        "the peek's own Stop covers the refused Esc"
+    );
+    shell.native(
+        NativeEvent::Picked(Pick::Escape(Escape::Stop)),
+        Instant::now(),
+    );
+    assert_eq!(
+        controls(&heard),
+        [ControlToBrain::Stop {
+            run: RunId(7),
+            revealed: Vec::new()
+        }]
+    );
+    assert_eq!(speaker.try_recv(), Ok(Command::Stop(RunId(7))));
+    assert_eq!(revealed(&mut shell), Some(WHOLE));
 }
