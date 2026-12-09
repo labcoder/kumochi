@@ -155,12 +155,19 @@ impl Pair {
 }
 
 /// A cut hold stops its run once, waits through wakes the pair won't take it on, and goes on
-/// once, its held-back `KeyDown` sent first; a stop the host couldn't make ends it failed.
-/// Mutations: leave `stopped` false after the stop, stop another run, or skip the `KeyDown`.
+/// once, its held-back `KeyDown` sent first and its inhibit recognized; a stop the host couldn't
+/// make ends it failed. Mutations: leave `stopped` false after the stop, stop another run, skip
+/// the `KeyDown`, or skip the inhibit's warm or its recognition.
 #[test]
 fn a_cut_hold_stops_its_run_once_and_goes_on_only_once_the_pair_is_ready() {
     let mut p = Pair::new();
-    assert_eq!(p.cut(G1, 1, p.t0), [Seen::Notice(Text::HoldPreparing)]);
+    let hold = p.hold(G1);
+    let Input::Hold(HeldHold { token, .. }) = &hold else {
+        panic!("a hold");
+    };
+    let token = token.clone();
+    let preparing = p.barge.cut(&p.gates, p.t0, 1, Some((R7, true)), 1, hold);
+    assert_eq!(seen(preparing), [Seen::Notice(Text::HoldPreparing)]);
     assert_eq!(
         p.wake(&speaking(), p.t0),
         [Seen::Stop(PRESS, SpeechStop::Run)]
@@ -181,6 +188,11 @@ fn a_cut_hold_stops_its_run_once_and_goes_on_only_once_the_pair_is_ready() {
         }]
     );
     assert_eq!((p.gates.draining(1), p.barge.wake(p.at(100))), (None, None));
+    assert_eq!(
+        p.gates.recognize(p.link.output(), G1, &token),
+        Ok(None),
+        "the hold goes on holding its inhibit, recognized"
+    );
     let mut p = Pair::new();
     let _preparing = p.cut(G1, 1, p.t0);
     assert_eq!(
@@ -485,4 +497,140 @@ fn wake_is_the_recheck_or_the_deadline() {
     let _preparing = p.cut(G1, 1, p.t0);
     assert_eq!(p.barge.wake(p.t0), Some(p.at(25)));
     assert_eq!(p.barge.wake(p.at(2990)), Some(p.at(3000)));
+}
+
+/// A pair gone while the hold waits ends it cancelled, with its drain. Mutation: delete the
+/// pair's currency check.
+#[test]
+fn a_pair_gone_while_waiting_ends_the_hold_cancelled() {
+    let mut p = Pair::new();
+    let _preparing = p.cut(G1, 1, p.t0);
+    assert_eq!(
+        p.wake(&speaking(), p.t0),
+        [Seen::Stop(PRESS, SpeechStop::Run)]
+    );
+    let gone = PairRead {
+        current: false,
+        ..quiet()
+    };
+    assert_eq!(
+        p.wake(&gone, p.at(25)),
+        [Seen::Drop(Held::Hold(G1, G1), Some(Text::HoldCancelled))]
+    );
+    assert_eq!(
+        (p.sent(), p.gates.draining(1), p.barge.wake(p.at(25))),
+        (vec![], None, None)
+    );
+}
+
+/// A hold turned off after its stop went out gives way, but the drain keeps its run, so a later
+/// question joins it with no second stop and goes on once quiet. Mutation: end the drain anyway.
+#[test]
+fn a_refusal_after_the_stop_keeps_the_drain_for_a_later_input() {
+    let mut p = Pair::new();
+    let _preparing = p.cut(G1, 1, p.t0);
+    assert_eq!(
+        p.wake(&speaking(), p.t0),
+        [Seen::Stop(PRESS, SpeechStop::Run)]
+    );
+    let off = PairRead {
+        refusal: Some(Some(Text::HoldDisabled)),
+        ..speaking()
+    };
+    assert_eq!(
+        p.wake(&off, p.at(25)),
+        [Seen::Drop(Held::Hold(G1, G1), Some(Text::HoldDisabled))]
+    );
+    assert_eq!(p.gates.draining(1), Some(R7));
+    let question = p.barge.cut(&p.gates, p.at(50), 1, None, 2, Input::Typed(2));
+    assert_eq!(seen(question), []);
+    assert_eq!(p.wake(&speaking(), p.at(50)), [], "no second stop");
+    assert_eq!(p.wake(&quiet(), p.at(75)), [Seen::GoOn(Held::Typed(2))]);
+    assert_eq!((p.sent(), p.gates.draining(1)), (vec![], None));
+}
+
+/// The stop waits for its run's state to reach the UI, and a queue that no longer holds the run
+/// ends the hold failed. Mutations: end on `Interrupt::Wait`, or wait on `Gone`.
+#[test]
+fn the_stop_waits_for_its_run_and_ends_once_the_queue_lost_it() {
+    let mut p = Pair::new();
+    let _preparing = p.cut(G1, 1, p.t0);
+    let unseen = PairRead {
+        interrupt: Interrupt::Wait,
+        ..speaking()
+    };
+    assert_eq!(p.wake(&unseen, p.t0), []);
+    assert_eq!(p.gates.draining(1), Some(R7));
+    let lost = PairRead {
+        active: Ok(None),
+        interrupt: Interrupt::Gone,
+        ..speaking()
+    };
+    assert_eq!(
+        p.wake(&lost, p.at(25)),
+        [Seen::Drop(Held::Hold(G1, G1), Some(Text::HoldFailed))]
+    );
+    assert_eq!(p.gates.draining(1), None);
+}
+
+/// A question that cut speech waits without a notice, and goes on with no `KeyDown`; an edit or
+/// a refusal without a notice drops it silently. Mutations: skip `drop_typed`'s drop, or give
+/// a silent refusal a notice.
+#[test]
+fn a_waiting_question_goes_on_without_a_key_down_or_gives_way_silently() {
+    let mut p = Pair::new();
+    let question = p
+        .barge
+        .cut(&p.gates, p.t0, 1, Some((R7, true)), 1, Input::Typed(1));
+    assert_eq!((seen(question), p.barge.typed_waits()), (vec![], true));
+    assert_eq!(
+        p.wake(&speaking(), p.t0),
+        [Seen::Stop(PRESS, SpeechStop::Run)]
+    );
+    assert_eq!(p.wake(&quiet(), p.at(25)), [Seen::GoOn(Held::Typed(1))]);
+    assert_eq!((p.sent(), p.gates.draining(1)), (vec![], None));
+    let mut p = Pair::new();
+    let _waits = p
+        .barge
+        .cut(&p.gates, p.t0, 1, Some((R7, true)), 1, Input::Typed(1));
+    assert_eq!(
+        seen(p.barge.drop_typed(&p.gates)),
+        [Seen::Drop(Held::Typed(1), None)]
+    );
+    assert_eq!((p.barge.typed_waits(), p.gates.draining(1)), (false, None));
+    let mut p = Pair::new();
+    let _waits = p
+        .barge
+        .cut(&p.gates, p.t0, 1, Some((R7, true)), 1, Input::Typed(1));
+    let edited = PairRead {
+        refusal: Some(None),
+        ..speaking()
+    };
+    assert_eq!(p.wake(&edited, p.t0), [Seen::Drop(Held::Typed(1), None)]);
+    assert_eq!(p.gates.draining(1), None);
+}
+
+/// A hold whose held-back `KeyDown` can't go to its own pair ends failed instead of going on.
+/// Mutation: go on without the send.
+#[test]
+fn a_hold_whose_key_down_is_refused_ends_failed() {
+    let mut p = Pair::new();
+    let Input::Hold(hold) = p.hold(G1) else {
+        panic!("a hold");
+    };
+    let elsewhere = Input::Hold(HeldHold {
+        stamp: Stamp {
+            session: 2,
+            ..hold.stamp
+        },
+        ..hold
+    });
+    let _preparing = p
+        .barge
+        .cut(&p.gates, p.t0, 1, Some((R7, true)), 1, elsewhere);
+    assert_eq!(
+        p.wake(&quiet(), p.t0),
+        [Seen::Drop(Held::Hold(G1, G1), Some(Text::HoldFailed))]
+    );
+    assert_eq!((p.sent(), p.gates.draining(1)), (vec![], None));
 }
