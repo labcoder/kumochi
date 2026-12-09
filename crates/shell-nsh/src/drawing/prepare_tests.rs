@@ -218,12 +218,30 @@ fn a_held_probe_leaves_the_attempt_with_the_family_and_answers_a_later_one() {
 
 #[test]
 fn a_held_probe_is_reported_out_until_the_attempts_deadline_and_not_after() {
+    // Timing is under test: the probe is out until the 50 ms deadline and not after it.
     let release = Arc::new(AtomicBool::new(false));
     let held = Arc::clone(&release);
     let mut text = profiles("Test Family", move |_, _| until(&held).then_some(PROFILE));
     let attempt = Instant::now() + Duration::from_millis(50);
     let at_first = text(attempt).probing;
     thread::sleep(attempt.saturating_duration_since(Instant::now()));
+    let after = text(attempt);
+    release.store(true, Ordering::SeqCst);
+    assert_eq!(
+        (at_first, after.probing, after.profile),
+        (true, false, None)
+    );
+}
+
+#[test]
+fn a_held_probe_is_reported_out_for_the_budget_at_most_on_a_long_attempt() {
+    // Timing is under test: a 10 s attempt still stops waiting at the 250 ms budget.
+    let release = Arc::new(AtomicBool::new(false));
+    let held = Arc::clone(&release);
+    let mut text = profiles("Test Family", move |_, _| until(&held).then_some(PROFILE));
+    let attempt = Instant::now() + WAIT;
+    let at_first = text(attempt).probing;
+    thread::sleep(PROBE_BUDGET + Duration::from_millis(20));
     let after = text(attempt);
     release.store(true, Ordering::SeqCst);
     assert_eq!(

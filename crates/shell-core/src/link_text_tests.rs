@@ -67,20 +67,25 @@ fn counted(
 }
 
 #[test]
-fn a_held_probe_ends_the_wait_when_the_link_quits() {
+fn a_held_probe_ends_the_wait_with_its_snapshot_when_the_link_quits() {
     let shared = Arc::new(Shared::default());
     let (events, _ui) = async_channel::unbounded();
     let quitter = Arc::clone(&shared);
-    thread::spawn(move || {
-        thread::sleep(Duration::from_millis(20));
-        quit(&quitter);
+    let (asks, text) = counted(move |ask| {
+        if ask == 2 {
+            quit(&quitter);
+        }
+        held()
     });
-    let result = waited(|_| held(), Instant::now() + 2 * WAIT, shared, events);
-    assert_eq!(result, Ok(None));
+    let result = waited(text, Instant::now() + 2 * WAIT, shared, events);
+    assert_eq!(
+        (result, asks.load(Ordering::SeqCst)),
+        (Ok(Some((None, true))), 3)
+    );
 }
 
 #[test]
-fn a_profile_answered_after_quit_does_not_revive_the_attempt() {
+fn a_profile_answered_after_quit_is_not_asked_for() {
     let shared = Arc::new(Shared::default());
     let (events, _ui) = async_channel::unbounded();
     let quitter = Arc::clone(&shared);
@@ -93,7 +98,10 @@ fn a_profile_answered_after_quit_does_not_revive_the_attempt() {
         _ => answered(),
     });
     let result = waited(text, Instant::now() + 2 * WAIT, shared, events);
-    assert_eq!((result, asks.load(Ordering::SeqCst)), (Ok(None), 2));
+    assert_eq!(
+        (result, asks.load(Ordering::SeqCst)),
+        (Ok(Some((None, true))), 2)
+    );
 }
 
 #[test]
@@ -112,6 +120,7 @@ fn a_held_probe_ends_the_wait_when_the_ui_drops_the_link() {
 
 #[test]
 fn a_held_probe_is_waited_for_until_the_attempts_deadline_and_not_after() {
+    // Timing is under test: the wait must end on the 50 ms deadline, not before it or never.
     let (events, _ui) = async_channel::unbounded();
     let by = Instant::now() + Duration::from_millis(50);
     let result = waited(|_| held(), by, Arc::default(), events);

@@ -836,9 +836,9 @@ flowchart LR
   one probe out at a time and one started per attempt, kept once it has one, and always the family.
   The sample itself never waits; it says the probe is out until the attempt's deadline or 250 ms,
   whichever is first. The link asks again every 5 ms while it is, before opening any pipe, and
-  stops on the answer, that deadline, Quit or the UI dropping the link; after Quit or the drop the
-  attempt connects nothing, whatever the probe answers later. The handshake takes the snapshot as a
-  value. So the profile, the preparation and the label raster
+  stops on the answer, that deadline, Quit or the UI dropping the link. After Quit the attempt
+  goes on with the snapshot it has, under Quit's own connect rule; after the drop it connects
+  nothing. The handshake takes the snapshot as a value. So the profile, the preparation and the label raster
   use one text engine and one family.
 - **Not wired yet.** Narration, the plain escape, line repaints, activity and run changes do
   nothing: this shell asks for plain narration and has no run state to update. Outside a Gate

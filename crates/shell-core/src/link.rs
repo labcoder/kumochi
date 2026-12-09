@@ -2286,7 +2286,8 @@ fn start(link: Link, events: Sender<LinkEvent>) -> (LinkHandle, LinkStart) {
 impl LinkStart {
     /// Starts connecting on the link thread, which may start the brain.
     /// The host selects its drawing font and samples it on each attempt, before any pipe opens;
-    /// the attempt asks again while the sample says a probe is out.
+    /// the attempt asks again while the sample says a probe is out. Each attempt passes its own
+    /// fresh deadline, so the host may key per-attempt state on it.
     ///
     /// # Errors
     /// Fails when the thread can't start.
@@ -2376,6 +2377,11 @@ impl Link {
                     }
                     return;
                 }
+                // Quitting without Quit is the drawing wait's: the UI dropped the link.
+                Err(platform::Failed {
+                    error: platform::LinkError::Quitting,
+                    child: None,
+                }) if events.is_closed() => return,
                 Err(platform::Failed { error, .. }) => {
                     error.log_unreachable();
                     if self.relaunch == Relaunch::Never {
@@ -2900,8 +2906,8 @@ fn spawn_helper(
 }
 
 /// An attempt's drawing snapshot, asked again every [`PROFILE_POLL`] while a probe is out, until
-/// `by`; the handshake then takes it as a value. `None` once the link quits or the UI drops
-/// `events`, checked before each ask, so a profile answered after either doesn't count.
+/// `by` or Quit; the handshake then takes it as a value, and Quit's own rule decides whether it
+/// runs. `None` once the UI drops `events`, checked before each ask.
 fn settled_text(
     text_metrics: &mut impl FnMut(Instant) -> DrawingText,
     by: Instant,
@@ -2909,12 +2915,12 @@ fn settled_text(
     events: &Sender<LinkEvent>,
 ) -> Option<DrawingText> {
     loop {
-        if shared.quitting() || events.is_closed() {
+        if events.is_closed() {
             return None;
         }
         let text = text_metrics(by);
         let left = by.saturating_duration_since(Instant::now());
-        if !text.probing || left.is_zero() {
+        if !text.probing || left.is_zero() || shared.quitting() {
             return Some(text);
         }
         thread::sleep(PROFILE_POLL.min(left));
