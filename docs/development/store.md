@@ -587,9 +587,9 @@ original's words and no screen, and links the run. Anything else answers `Unrepe
 writes nothing.
 
 A page shows the original as `Repeated { how, failure, screen }` from then on. The model's
-context leaves it out: `conversation`, `plain_conversation` and `span` skip every event of a
-run whose user event a later run repeats, so neither the question nor a partial answer to it
-is read twice.
+context leaves it out: `conversation`, `plain_conversation`, `span` and the quote's `excerpt`
+skip every event of a run whose user event a later run repeats, so neither the question nor a
+partial answer to it is read twice.
 
 V19 adds the two columns and the index. Like every migration it is forward-only: it runs in
 the one migration transaction and never rewrites a row, and older runs keep NULL. An older

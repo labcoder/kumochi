@@ -9,8 +9,12 @@ use super::{R, T, WALL_CLOCK, state};
 use crate::coordinator::{Coordinator, Effect, Input, StoreOp};
 
 fn repeat(working: Option<WorkingTask>) -> Input {
+    repeat_turn(1, working)
+}
+
+fn repeat_turn(turn: u32, working: Option<WorkingTask>) -> Input {
     Input::Repeat {
-        turn: 1,
+        turn,
         thread: T,
         event: EventId(5),
         how: RepeatHow::AskAgain,
@@ -43,6 +47,25 @@ fn a_repeat_starts_a_run_whose_turn_the_store_writes_from_the_event() {
                 after: WALL_CLOCK,
             },
         ])
+    );
+}
+
+#[test]
+fn a_second_repeat_in_the_thread_is_refused_and_leaves_the_answering_one_alone() {
+    let mut core =
+        Coordinator::ready_for_tests(kumochi_protocol::message::ThreadId(1), T, R, Vec::new());
+    let run = RunId(R.0 + 1);
+    let first = core.handle(repeat(None)).expect("first");
+    assert!(
+        matches!(first[..], [Effect::Store(StoreOp::BeginRepeat { run: begun, .. }), _, _] if begun == run),
+        "{first:?}"
+    );
+    assert_eq!(
+        core.handle(repeat_turn(2, None)),
+        Ok(vec![Effect::Control(ControlToShell::TurnRefused {
+            turn: 2,
+            thread: Some(T),
+        })])
     );
 }
 

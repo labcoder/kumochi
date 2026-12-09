@@ -473,6 +473,9 @@ impl Snapshot<'_> {
         let mut statement = self.0.prepare(
             "SELECT id, kind, coalesce(text, '') FROM events
              WHERE thread = ?1 AND id BETWEEN ?2 AND ?3
+             AND (run IS NULL OR run NOT IN (SELECT o.run FROM runs r JOIN events o
+                                             ON o.id = r.repeats
+                                             WHERE r.thread = ?1 AND o.run IS NOT NULL))
              AND kind IN ('user', 'assistant_text') ORDER BY id",
         )?;
         let mut rows = statement.query(params![thread, first, last])?;

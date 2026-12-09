@@ -287,6 +287,10 @@ fn a_repeated_turn_and_its_partial_answer_stay_out_of_the_models_context() {
             .collect::<Vec<_>>(),
         [WORDS]
     );
+    let quoted = snapshot
+        .excerpt(thread, EventId(1), EventId(u64::from(u32::MAX)), usize::MAX)
+        .expect("excerpt");
+    assert_eq!(quoted.text, format!("user: {WORDS}"));
 }
 
 #[test]

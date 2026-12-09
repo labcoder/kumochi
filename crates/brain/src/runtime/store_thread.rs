@@ -1115,8 +1115,6 @@ fn clear(store: &mut Store, scenes: Vec<SceneId>) -> Input {
     Input::ScenesCleared { scenes, ok }
 }
 
-/// Runs one write in one transaction and answers it, holding off the purge meanwhile. Errors are
-/// logged by classification only, never content. Only committed run boundaries change attention.
 /// Where a turn of `thread` is stored: bound to the local server `local` names, on the saved
 /// route, or refused. A local task's turn is kept only bound to the server it arrived under; one
 /// that inherits a local default, or a default that can't be read and may name it, never.
@@ -1139,6 +1137,8 @@ fn turn_route(
     })
 }
 
+/// Runs one write in one transaction and answers it, holding off the purge meanwhile. Errors are
+/// logged by classification only, never content. Only committed run boundaries change attention.
 fn write(
     store: &mut Store,
     purger: &mut Purger,

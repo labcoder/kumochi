@@ -274,11 +274,13 @@ was already enqueued.
 `DataToBrain::Repeat` sends a stored message again ([ipc](ipc.md#repeating-a-message)). The
 coordinator counts and admits it as a typed turn (`coordinator/delete.rs`): a delete pending or
 fenced, the preview, or replacement consent that doesn't match the working task answers
-`TurnRefused` before it gets a run. Otherwise it starts a run in the message's thread with no
+`TurnRefused` before it gets a run, and so does a run already current in the thread, since
+replacing it could lose a repeat that's answering. Otherwise it starts a run in the message's thread with no
 words of its own. Its first store op is `StoreOp::BeginRepeat`, so the store decides whether
 the event can be repeated and copies its words ([store](store.md#repeats)). A refusal there
 fails the run with `NotRepeatable`, as a local turn the store refuses fails. A repeat carries no
-screenshot.
+screenshot. Like a typed turn, a repeat replaces another thread's current run when it starts, so
+a repeat the store then refuses has still ended that run.
 
 ## Ids and staleness
 

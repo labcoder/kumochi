@@ -141,8 +141,9 @@ impl Coordinator {
         }
     }
 
-    /// A stored message sent again, admitted as a typed turn is. Its words are the store's to
-    /// read: the store refuses the turn, failing its run, when `repeats` can't be repeated.
+    /// A stored message sent again, admitted as a typed turn is, but never over its own thread's
+    /// current run: replacing it would lose a repeat that's answering. Its words are the store's
+    /// to read: the store refuses the turn, failing its run, when `repeats` can't be repeated.
     pub(super) fn repeated(
         &mut self,
         turn: u32,
@@ -154,7 +155,12 @@ impl Coordinator {
         if !self.count(effects) {
             return;
         }
-        if !self.admits_typed(turn, Some(thread), working) {
+        if !self.admits_typed(turn, Some(thread), working)
+            || self
+                .current
+                .as_ref()
+                .is_some_and(|current| current.thread == thread)
+        {
             let refused = ControlToShell::TurnRefused {
                 turn,
                 thread: Some(thread),
@@ -163,6 +169,9 @@ impl Coordinator {
             return;
         }
         let (event, how) = repeats;
+        // shortcut: this replaces another thread's current run before the store decides, so a
+        // repeat the store refuses still ended it; deciding first needs a pending-repeat state
+        // and an out-of-order turn write. Upgrade when c2's shell can send a stale repeat.
         self.start_turn(
             RunOrigin::Typed { turn },
             Some(thread),
