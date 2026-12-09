@@ -7,11 +7,13 @@ use kumochi_shell_core::picker::{Click, Key, connection_title, effort_name};
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::{PopoverEvent, popover, theme};
 use nsh_core::element::{
-    Accessible, Element, ElementRef, Interactive, IntoElement, ParentElement, PressEvent,
-    SharedString, Signal, Styled, View, each, element_ref, px, scroll, text, view,
+    Accessible, Element, ElementRef, Interactive, IntoElement, KeyOptions, ParentElement,
+    PressEvent, SharedString, Signal, Styled, View, each, effect, element_ref, on_key_with, px,
+    scroll, text, view, when,
 };
+use nsh_core::keymap::When;
 use nsh_core::overlay::Placement;
-use nsh_core::{AccessibilityState, KeyEvent};
+use nsh_core::{AccessibilityState, RevealOptions, ScrollAlignment};
 
 use super::button::{Kind, compact};
 use super::control::{clear, pressable_view};
@@ -43,10 +45,11 @@ pub(crate) fn model_chip(
     admitted: Signal<bool>,
     pick: impl Fn(PickInput) + Clone + 'static,
 ) -> impl IntoElement {
-    let changed = pick.clone();
+    let (changed, keys) = (pick.clone(), pick.clone());
     let search_field = element_ref();
-    popover()
-        .open(move || Some(composer.with(|c| c.picker.is_some())))
+    let open = move || composer.with(|c| c.picker.is_some());
+    let picker = popover()
+        .open(move || Some(open()))
         .on_open_change(move |event: &PopoverEvent| {
             if let PopoverEvent::OpenChange(open, _) = event {
                 changed(if *open {
@@ -68,7 +71,34 @@ pub(crate) fn model_chip(
                 Some(SharedString::from(composer.with(|c| chip_text(&c.model))))
             }),
         )
-        .child(content(composer, search_field, pick))
+        .child(content(composer, search_field, pick));
+    view()
+        .child(picker)
+        .child(when(open, move || picker_keys(keys.clone())))
+}
+
+/// Binds the picker's keys while it's open. They come before the search field's own use of
+/// them, which a view's key listener can't, and Esc taken here never reaches the panel.
+fn picker_keys(pick: impl Fn(PickInput) + Clone + 'static) -> impl IntoElement {
+    for (stroke, key) in [
+        ("up", Key::Up),
+        ("down", Key::Down),
+        ("left", Key::Left),
+        ("right", Key::Right),
+        ("tab", Key::Tab),
+        ("escape", Key::Escape),
+    ] {
+        let pick = pick.clone();
+        on_key_with(
+            stroke,
+            KeyOptions {
+                when: When::Always,
+                ..KeyOptions::default()
+            },
+            move |_| pick(PickInput::Key(key)),
+        );
+    }
+    view()
 }
 
 /// What the open picker shows through `read`; the default while it's closed.
@@ -76,14 +106,14 @@ fn shown<T: Default>(composer: Signal<Composer>, read: impl Fn(&PickerShown) -> 
     composer.with(|c| c.picker.as_ref().map_or_default(read))
 }
 
-/// The search over the two sides; the keys act wherever the focus is inside.
+/// The search over the two sides.
 fn content(
     composer: Signal<Composer>,
     search_field: ElementRef,
     pick: impl Fn(PickInput) + Clone + 'static,
 ) -> impl IntoElement {
     let strings = Strings::english();
-    let (keys, search, submit) = (pick.clone(), pick.clone(), pick.clone());
+    let (search, submit) = (pick.clone(), pick.clone());
     view()
         .w(px(440.0))
         .h(px(HEIGHT))
@@ -94,11 +124,6 @@ fn content(
         .border_1()
         .border_color(|| theme().border)
         .bg(|| theme().popover)
-        .on_key_down(move |event: &KeyEvent| {
-            if let Some(key) = key_of(&event.key) {
-                keys(PickInput::Key(key));
-            }
-        })
         .child(
             text_input()
                 .label(strings.get(Text::ModelSearch))
@@ -194,16 +219,25 @@ fn model_row(
                 .is_some_and(|p| p.highlight == Some(place))
         })
     };
-    choice_row(row.name, picked, highlighted).on_press(move |event: &PressEvent| {
-        pick(PickInput::Model(
-            place,
-            if event.clicks >= 2 {
-                Click::Double
-            } else {
-                Click::Single
-            },
-        ));
-    })
+    let me = element_ref();
+    let keyed = highlighted;
+    effect(move || {
+        if keyed() {
+            me.reveal(RevealOptions::default().vertical(ScrollAlignment::Nearest));
+        }
+    });
+    choice_row(row.name, picked, highlighted)
+        .element_ref(&me)
+        .on_press(move |event: &PressEvent| {
+            pick(PickInput::Model(
+                place,
+                if event.clicks >= 2 {
+                    Click::Double
+                } else {
+                    Click::Single
+                },
+            ));
+        })
 }
 
 /// A level of the picked model: ticked when it's the picked level.
@@ -264,17 +298,4 @@ fn choice_row(
         },
         || theme().foreground,
     )
-}
-
-/// The keys the picker acts on, by their DOM names.
-fn key_of(name: &str) -> Option<Key> {
-    Some(match name {
-        "ArrowUp" => Key::Up,
-        "ArrowDown" => Key::Down,
-        "ArrowLeft" => Key::Left,
-        "ArrowRight" => Key::Right,
-        "Tab" => Key::Tab,
-        "Escape" => Key::Escape,
-        _ => return None,
-    })
 }

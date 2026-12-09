@@ -162,11 +162,17 @@ impl Shell {
         if let Some(choice) = outcome.send {
             let session = self.open_session();
             let link = &self.link;
-            self.prefs.send_model_choice(choice, |op| {
+            let sent = self.prefs.send_model_choice(choice, |op| {
                 session
                     .as_ref()
                     .is_some_and(|session| link.send_control(session, ControlToBrain::Settings(op)))
             });
+            // An unsent pick leaves the popover on what the chip still shows.
+            if !sent && let Some(open) = &mut self.chat.0.borrow_mut().compose.picker {
+                let query = open.query().to_owned();
+                *open = Picker::open(&self.prefs, self.prefs.default_model_choice().cloned());
+                open.search(&self.prefs, &query);
+            }
         }
     }
 }

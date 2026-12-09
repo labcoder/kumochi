@@ -881,4 +881,47 @@ mod picker {
         );
         assert_eq!(opened.step().0.map(|c| c.picker), Some(None));
     }
+
+    #[test]
+    fn an_unsent_pick_leaves_the_picker_on_the_chips_model() {
+        let mut opened = offered(choice("gpt-a", High, ChatGpt));
+        opened.ask(Input::Pick(PickInput::Open));
+        drop(opened.step());
+        opened.ask(Input::Pick(PickInput::Search("a".into())));
+        opened.shell.session.as_ref().expect("connected").close();
+        opened.ask(Input::Pick(PickInput::Model(1, Click::Single)));
+        assert_eq!(controls_of(&opened.controls), []);
+        let picker = opened.step().0.and_then(|c| c.picker).expect("still open");
+        assert_eq!(
+            (picker.query.as_str(), picker.levels, picker.level),
+            ("a", vec![Low, Medium, High], Some(High)),
+            "Luna's levels, the search kept"
+        );
+        assert_eq!(
+            picker.groups,
+            [(ChatGpt, vec![picked(0, "Luna"), row(1, "Terra")])]
+        );
+    }
+
+    #[test]
+    fn a_catalog_from_an_older_connection_is_dropped() {
+        let mut opened = offered(choice("gpt-a", High, ChatGpt));
+        let LinkEvent::Data { message, bytes, .. } =
+            catalog(ChatGpt, &[("gpt-b", "Terra", &[Low])])
+        else {
+            unreachable!("catalog gives data");
+        };
+        let _ = opened.shell.apply(LinkEvent::Data {
+            generation: 0,
+            message,
+            bytes,
+        });
+        assert_eq!(
+            opened.step().0.map(|c| c.model),
+            Some(ModelShown::Model {
+                name: "Luna".into(),
+                effort: Some(High)
+            })
+        );
+    }
 }

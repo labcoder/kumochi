@@ -1527,9 +1527,12 @@ sequenceDiagram
   The pump keeps each `DataToShell::Models` catalog in its `Settings` (credited as any frame).
   Pressing the chip opens an nsh-base popover above it at one fixed height: a search, the models
   under their connections' headings in a list that alone scrolls, and the picked model's levels.
-  shell-core's `Picker` decides each press and key (Up, Down, Left, Right, Tab, Enter, Esc, from
-  the popover's `on_key_down`); the pump keeps it and projects `PickerShown`. Leaving the chat
-  closes it.
+  shell-core's `Picker` decides each press and key; the pump keeps it and projects
+  `PickerShown`. While it's open, Up, Down, Left, Right, Tab and Esc are app key bindings
+  (`on_key_with`, `When::Always`), since a focused text field never hands those to a view's key
+  listener on Windows; so Tab doesn't leave the search, and Esc closes only the picker, never the
+  panel. Enter is the search's submit. The highlighted row scrolls into view. Leaving the chat
+  closes it, and a pick that couldn't be sent puts it back on the chip's model.
 
 shortcut: a pick leaves no line in the conversation until the brain records the change (OSC-878's
 third pull request); no + menu yet, since + has nothing to offer before "Include my screen"
