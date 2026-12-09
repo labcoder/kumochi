@@ -266,7 +266,7 @@ fn appearance_section(
         .child(appearance_choices(
             screen,
             Text::AppearanceLook,
-            None,
+            Some(Text::AppearanceLookHelp),
             [
                 (Look::MatchSystem, Text::AppearanceSystem),
                 (Look::Dusk, Text::AppearanceDusk),
