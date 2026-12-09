@@ -8,11 +8,12 @@
 
 use std::{
     cell::RefCell,
+    ptr,
     sync::{
         Arc, Condvar, Mutex, OnceLock, PoisonError,
         atomic::{self, AtomicBool, AtomicU64, Ordering},
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use dispatch2::{DispatchQueue, DispatchRetained, DispatchSemaphore};
@@ -103,6 +104,8 @@ pub(crate) struct Lane {
     wake: OnceLock<DispatchRetained<DispatchSemaphore>>,
     /// Main noted the host since the wait last asked.
     noted: AtomicBool,
+    /// How many screen changes main noted since the lane was made.
+    screens: AtomicU64,
 }
 
 /// Whether a stage's host shows, as main last read it: one word holding the generation it was
@@ -150,6 +153,18 @@ impl Lane {
         signal: impl FnOnce(&DispatchSemaphore),
     ) {
         self.occlusion.write(generation, visible);
+        self.noted(signal);
+    }
+
+    /// Counts a screen change main noted, then wakes the stage as [`Lane::note`] does.
+    pub(crate) fn screened(&self, signal: impl FnOnce(&DispatchSemaphore)) {
+        self.screens.fetch_add(1, Ordering::AcqRel);
+        self.noted(signal);
+    }
+
+    /// Marks the lane noted, then hands the stage's semaphore to `signal` once its wait has taken
+    /// the lane.
+    fn noted(&self, signal: impl FnOnce(&DispatchSemaphore)) {
         self.noted.store(true, Ordering::Release);
         // Paired with `Remote::wake`'s: one side sees the other, so no note goes unseen.
         atomic::fence(Ordering::SeqCst);
@@ -180,20 +195,28 @@ impl<P: Fn(Posted)> Remote<P> {
     }
 
     /// Opens the next generation's host with `opener`, waiting until `until` at most for main's
-    /// answer. One that doesn't come in time retires the generation, so a late open makes
-    /// nothing, and main's `Destroy` closes one already made; none then, as nothing is proved.
-    pub(crate) fn open(&mut self, opener: Opener, until: Instant) -> Option<Reply> {
+    /// answer. One that doesn't come in time is destroyed with `grace` more: the retire makes a
+    /// late open make nothing, and main's `Destroy` closes one already made. Then the error says
+    /// whether main proved no panel is left.
+    pub(crate) fn open(
+        &mut self,
+        opener: Opener,
+        until: Instant,
+        grace: Duration,
+    ) -> Result<Reply, bool> {
         self.generation += 1;
-        let reply = self.ask(Op::Open(opener), until);
-        if reply.is_none() {
-            self.retire();
-        }
-        reply
+        self.ask(Op::Open(opener), until)
+            .ok_or_else(|| self.destroy(Instant::now() + grace))
     }
 
-    /// Hands the stage thread's `semaphore` to the lane, so main's notes wake its wait.
+    /// Hands the stage thread's `semaphore` to the lane, so main's notes wake its wait. The lane
+    /// keeps the first it is handed: a stage thread waits on its one `Signal`.
     pub(crate) fn wake(&self, semaphore: &DispatchRetained<DispatchSemaphore>) {
-        self.lane.wake.get_or_init(|| semaphore.clone());
+        let held = self.lane.wake.get_or_init(|| semaphore.clone());
+        debug_assert!(
+            ptr::eq::<DispatchSemaphore>(&raw const **held, &raw const **semaphore),
+            "one signal waits on a stage thread"
+        );
         atomic::fence(Ordering::SeqCst);
     }
 
@@ -209,6 +232,11 @@ impl<P: Fn(Posted)> Remote<P> {
         &self.lane
     }
 
+    /// How many screen changes main noted for this stage.
+    pub(crate) fn screens(&self) -> u64 {
+        self.lane.screens.load(Ordering::Acquire)
+    }
+
     /// Whether the current generation's host reads visible.
     pub(crate) fn visible(&self) -> bool {
         self.lane.occlusion.visible(self.generation)
@@ -221,8 +249,7 @@ impl<P: Fn(Posted)> Remote<P> {
     }
 
     /// Retires the current generation and waits until `until` at most for main to find no panel
-    /// of it, so a teardown's last destroy gets what its deadline has left. False when main
-    /// answers otherwise or not in time.
+    /// of it. False when main answers otherwise or not in time.
     pub(crate) fn destroy(&mut self, until: Instant) -> bool {
         let ticket = self.retire();
         self.wait(ticket, until) == Some(Reply::Gone)

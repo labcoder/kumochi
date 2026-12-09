@@ -19,8 +19,9 @@ mod windows;
 #[cfg(target_os = "macos")]
 #[expect(
     unsafe_code,
-    reason = "the Metal calls wgpu doesn't wrap, a device's marker command buffers, Core Text's \
-              layout for the measure, and Core Graphics' bitmap for the label raster"
+    reason = "the Metal calls wgpu doesn't wrap, a device's marker command buffers, the host \
+              panel and its notification observers on main, Core Text's layout for the measure, \
+              and Core Graphics' bitmap for the label raster"
 )]
 mod macos;
 
@@ -53,7 +54,7 @@ use crate::limits::{LABEL_HEIGHT, LABEL_LINE, LABEL_WIDTH};
 /// What woke the stage thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Woke {
-    /// The signal was raised.
+    /// The signal was raised, or on the Mac main noted the stage's host.
     Signal,
     /// The timer fired.
     Timer,

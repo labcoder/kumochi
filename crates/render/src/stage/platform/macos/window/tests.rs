@@ -1,9 +1,8 @@
 //! The stage side's host against a fake main thread that runs the registry, with no panel or
-//! window made: the open's answers, the configure's transaction, and the wait's wake on a note.
+//! window made: the open's answers, the wait's wake on a note, and the display read on a screen
+//! change. The configure runs on a headless layer, and skips with no Metal adapter.
 
 use std::{
-    cell::RefCell,
-    rc::Rc,
     sync::{
         Arc,
         mpsc::{self, Receiver},
@@ -13,16 +12,16 @@ use std::{
 };
 
 use kumochi_protocol::geometry::WindowRef;
-use objc2::{
-    MainThreadMarker,
-    runtime::{AnyObject, NSObject},
-};
+use objc2::MainThreadMarker;
+use objc2_app_kit::NSApplicationDidChangeScreenParametersNotification;
+use objc2_foundation::NSNotificationCenter;
+use objc2_quartz_core::CAMetalLayer;
 
-use super::{STAGE, open, wrapped};
+use super::{STAGE, Visual, Window, open, unread};
 use crate::stage::platform::macos::hosts::{Hosts, Opener, Panel, Posted, Remote};
-use crate::stage::platform::macos::panel::{is_no_window, no_window};
+use crate::stage::platform::macos::{panel, watch::tests::gpu};
 use crate::stage::platform::{Signal, Timer, Woke, wait};
-use crate::stage::{HostFailure, OpenFailure, Stack};
+use crate::stage::{HostFailure, OpenFailure, Opened, Released, Stack};
 
 /// How long a test waits for any thread before it fails.
 const BOUND: Duration = Duration::from_secs(5);
@@ -80,13 +79,11 @@ fn main_thread(posts: Receiver<Posted>, held: usize) -> thread::JoinHandle<()> {
     })
 }
 
-/// An opener whose panel is made only when `delegate` reads back as `NoWindow`.
-fn reading(delegate: fn() -> bool) -> Opener {
-    Box::new(move |_, _, _| {
-        delegate().then(|| {
-            let panel: Box<dyn Panel> = Box::new(Fake);
-            panel
-        })
+/// An opener that makes a panel, as when its layer's delegate reads back.
+fn making() -> Opener {
+    Box::new(|_, _, _| {
+        let panel: Box<dyn Panel> = Box::new(Fake);
+        Some(panel)
     })
 }
 
@@ -102,15 +99,9 @@ fn opened(opener: Opener, held: usize) -> Result<(), OpenFailure> {
 }
 
 #[test]
-fn an_open_whose_delegate_reads_back_as_anything_but_no_window_fails_as_window() {
-    let other = || {
-        let other = NSObject::new();
-        let other: &AnyObject = other.as_ref();
-        is_no_window(Some(other))
-    };
-    let own = || is_no_window(Some(no_window().as_ref()));
+fn an_open_answers_window_with_nothing_left_unless_main_made_the_panel() {
     assert_eq!(
-        (opened(reading(other), 0), opened(reading(own), 0)),
+        (opened(Box::new(|_, _, _| None), 0), opened(making(), 0)),
         (
             Err(OpenFailure {
                 kind: HostFailure::Window,
@@ -124,8 +115,8 @@ fn an_open_whose_delegate_reads_back_as_anything_but_no_window_fails_as_window()
 #[test]
 fn an_open_main_answers_late_is_destroyed_and_proved_gone() {
     let asked = Instant::now();
-    // Main holds the open until the timed-out open's retire has posted its destroy.
-    let answer = opened(reading(|| true), 2);
+    // Main holds the open until the timed-out open has posted its destroy.
+    let answer = opened(making(), 2);
     assert_eq!(
         answer,
         Err(OpenFailure {
@@ -138,19 +129,65 @@ fn an_open_main_answers_late_is_destroyed_and_proved_gone() {
 }
 
 #[test]
-fn the_configure_runs_inside_the_transaction_and_the_fix_follows_it() {
-    let steps = Rc::new(RefCell::new(Vec::new()));
-    let step = |name: &'static str| {
-        let steps = Rc::clone(&steps);
-        move || steps.borrow_mut().push(name)
-    };
-    wrapped(
-        step("begin"),
-        step("configure"),
-        step("fix"),
-        step("commit"),
+fn an_open_main_never_answers_is_not_proved_gone() {
+    let asked = Instant::now();
+    // Main holds every post past the open and its destroy, so it runs neither in time.
+    let answer = opened(making(), 3);
+    assert_eq!(
+        answer,
+        Err(OpenFailure {
+            kind: HostFailure::Window,
+            gone: false
+        }),
+        "nothing proves the open made no panel"
     );
-    assert_eq!(*steps.borrow(), ["begin", "configure", "fix", "commit"]);
+    assert!(asked.elapsed() < BOUND, "every wait ended");
+}
+
+#[test]
+fn a_configured_layer_lets_its_acquire_time_out_and_stays_clear() {
+    let Some(mut gpu) = gpu() else {
+        return;
+    };
+    let layer = CAMetalLayer::new();
+    let surface = gpu
+        .surface(&Visual(layer.clone()), [64, 64])
+        .expect("a headless layer takes a surface");
+    assert_eq!(
+        (layer.allowsNextDrawableTimeout(), layer.isOpaque()),
+        (true, false),
+        "the fix outlasts wgpu's configure, and the alpha composites"
+    );
+    assert_eq!(gpu.release_surface(surface).ok(), Some(Released::Dropped));
+}
+
+#[test]
+fn moved_reads_the_display_only_after_a_screen_change_main_noted() {
+    let lane = STAGE.with_borrow(|remote| Arc::clone(remote.lane()));
+    let window = Window {
+        visual: Visual(CAMetalLayer::new()),
+        // No display reads as this, so each read reports a move.
+        opened: Opened {
+            scale: 7.0,
+            size: [1, 1],
+            excluded: None,
+        },
+        gone: true,
+        screens: unread(STAGE.with_borrow(Remote::screens)),
+    };
+    let first = window.moved();
+    let unchanged = window.moved();
+    let _observer = panel::screens(lane);
+    // SAFETY: a constant AppKit exports, posted with no object or user info.
+    unsafe {
+        NSNotificationCenter::defaultCenter()
+            .postNotificationName_object(NSApplicationDidChangeScreenParametersNotification, None);
+    }
+    assert_eq!(
+        (first, unchanged, window.moved()),
+        (true, false, true),
+        "read once after the open, then only after main noted a change"
+    );
 }
 
 #[test]

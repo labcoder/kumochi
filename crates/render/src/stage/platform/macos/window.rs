@@ -3,7 +3,10 @@
 //! host, the `CAMetalLayer` wgpu's surface draws to, and the transaction the surface is
 //! configured in. Every op on the panel itself runs on main. No Mac build opens one yet.
 
-use std::{cell::RefCell, time::Instant};
+use std::{
+    cell::{Cell, RefCell},
+    time::Instant,
+};
 
 use dispatch2::{DispatchRetained, DispatchSemaphore};
 use kumochi_protocol::geometry::WindowRef;
@@ -91,41 +94,50 @@ pub(crate) fn surface(
 
 /// Runs `configure` once, on this thread, so the caller's error scope sees its errors, inside one
 /// explicit transaction with implicit actions off: this thread has no run loop to commit an
-/// implicit one. After it, and inside the transaction, the layer's acquire is bounded and it
-/// stays non-opaque.
+/// implicit one. After it, and inside the transaction, the layer's acquire is bounded.
 pub(crate) fn configure(surface: &wgpu::Surface<'_>, configure: impl FnOnce()) {
-    wrapped(
-        panel::begin,
-        configure,
-        || fix(surface),
-        CATransaction::commit,
-    );
-}
-
-/// `begin`, `configure`, `fix` and `commit`, in that order.
-fn wrapped(
-    begin: impl FnOnce(),
-    configure: impl FnOnce(),
-    fix: impl FnOnce(),
-    commit: impl FnOnce(),
-) {
-    begin();
+    let _committed = Transaction::begin();
     configure();
-    fix();
-    commit();
+    fix(surface);
 }
 
-/// Lets a drawable that doesn't come in a second answer nil, which wgpu's configure turns off,
-/// and says `opaque = NO` again. The layer's lock is taken only now, after wgpu's configure
-/// released it.
+/// An explicit transaction with implicit actions off, committed when it drops, an unwind's
+/// included, so no path leaves this thread's transaction open.
+struct Transaction;
+
+impl Transaction {
+    fn begin() -> Self {
+        panel::begin();
+        Self
+    }
+}
+
+impl Drop for Transaction {
+    fn drop(&mut self) {
+        CATransaction::commit();
+    }
+}
+
+/// Lets a drawable that doesn't come in a second answer nil, which wgpu's configure turns off.
+/// wgpu's configure already set `opaque = NO` for the post-multiplied alpha. The layer's lock is
+/// taken only now, after wgpu's configure released it.
 fn fix(surface: &wgpu::Surface<'_>) {
     // SAFETY: the surface is only read for its layer; wgpu keeps owning it.
-    let Some(surface) = (unsafe { surface.as_hal::<wgpu::hal::api::Metal>() }) else {
+    let metal = unsafe { surface.as_hal::<wgpu::hal::api::Metal>() };
+    // Never none: the stage's instance has only the Metal backend.
+    let Some(metal) = metal else {
         return;
     };
-    let layer = surface.render_layer().lock();
-    layer.setAllowsNextDrawableTimeout(true);
-    layer.setOpaque(false);
+    metal
+        .render_layer()
+        .lock()
+        .setAllowsNextDrawableTimeout(true);
+}
+
+/// A count of screen changes `moved` hasn't read the display at: one short of `screens`, so the
+/// first `moved` after an open reads it, and sees a change from before the panel observed them.
+fn unread(screens: u64) -> Cell<u64> {
+    Cell::new(screens.wrapping_sub(1))
 }
 
 /// The main display's size in pixels and its scale, its pixels per point; none when it reads as
@@ -149,25 +161,26 @@ fn display() -> Option<Opened> {
 }
 
 /// Opens `remote`'s next host with `opener`. A failed open made nothing. One main doesn't answer
-/// in time is retired, then destroyed with a grace of one op, so a late open main has since
-/// closed reads gone, and only one main still holds is left.
+/// in time is destroyed with a grace of one op, so a late open main has since closed reads gone,
+/// and only one main still holds, or never ran, is left.
 fn open<P: Fn(Posted)>(remote: &mut Remote<P>, opener: Opener) -> Result<(), OpenFailure> {
-    match remote.open(opener, Instant::now() + MAIN_OP_DEADLINE) {
-        Some(Reply::Ran(true)) => Ok(()),
-        Some(_) => Err(WINDOW),
-        None => Err(OpenFailure {
+    match remote.open(opener, Instant::now() + MAIN_OP_DEADLINE, MAIN_OP_DEADLINE) {
+        Ok(Reply::Ran(true)) => Ok(()),
+        Ok(_) => Err(WINDOW),
+        Err(gone) => Err(OpenFailure {
             kind: HostFailure::Window,
-            gone: remote.destroy(Instant::now() + MAIN_OP_DEADLINE),
+            gone,
         }),
     }
 }
 
-/// A stage thread's host: the panel main holds for this generation, the layer it hosts, and the
-/// display it opened over.
+/// A stage thread's host: the panel main holds for this generation, the layer it hosts, the
+/// display it opened over, and the screen changes `moved` last read it at.
 pub(crate) struct Window {
     visual: Visual,
     opened: Opened,
     gone: bool,
+    screens: Cell<u64>,
 }
 
 impl Window {
@@ -183,11 +196,15 @@ impl Window {
         let opened = display().ok_or(WINDOW)?;
         let layer = CAMetalLayer::new();
         let make = panel::opener(Handed(layer.clone()), opened);
-        STAGE.with_borrow_mut(|remote| open(remote, make))?;
+        let screens = STAGE.with_borrow_mut(|remote| {
+            open(remote, make)?;
+            Ok(remote.screens())
+        })?;
         Ok(Self {
             visual: Visual(layer),
             opened,
             gone: false,
+            screens: unread(screens),
         })
     }
 
@@ -206,10 +223,11 @@ impl Window {
         self.opened
     }
 
-    /// Whether the main display no longer reads as it did at open: three Core Graphics reads on
-    /// this thread, with no hop to main.
+    /// Whether the main display no longer reads as it did at open. Core Graphics is read on this
+    /// thread, with no hop to main, only once a screen change main noted since the last read.
     pub(crate) fn moved(&self) -> bool {
-        display() != Some(self.opened)
+        let screens = STAGE.with_borrow(Remote::screens);
+        screens != self.screens.replace(screens) && display() != Some(self.opened)
     }
 
     /// Anchors the panel behind `behind`, or none; where it reads.

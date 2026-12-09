@@ -9,7 +9,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-use block2::{DynBlock, RcBlock};
+use block2::RcBlock;
 use kumochi_protocol::geometry::WindowRef;
 use objc2::{
     AnyThread as _, MainThreadMarker, MainThreadOnly as _, Message, define_class, msg_send,
@@ -17,7 +17,8 @@ use objc2::{
     runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject},
 };
 use objc2_app_kit::{
-    NSApplication, NSBackingStoreType, NSColor, NSPanel, NSStatusWindowLevel, NSView, NSWindow,
+    NSApplication, NSApplicationDidChangeScreenParametersNotification, NSBackingStoreType, NSColor,
+    NSPanel, NSStatusWindowLevel, NSView, NSWindow, NSWindowAnimationBehavior,
     NSWindowCollectionBehavior, NSWindowDidChangeOcclusionStateNotification, NSWindowLevel,
     NSWindowNumberListOptions, NSWindowOcclusionState, NSWindowOrderingMode, NSWindowStyleMask,
 };
@@ -170,21 +171,36 @@ pub(super) struct Observer {
 
 impl Observer {
     /// Observes `name` from `object`, or from anything with none, with no queue, so the center
-    /// runs `block` on the posting thread before the post returns.
+    /// runs `noted` on the posting thread before the post returns.
     pub(super) fn new(
         center: Retained<NSNotificationCenter>,
         name: &NSNotificationName,
         object: Option<&AnyObject>,
-        block: &DynBlock<dyn Fn(NonNull<NSNotification>)>,
+        noted: impl Fn(NonNull<NSNotification>) + Send + Sync + 'static,
     ) -> Self {
-        // SAFETY: with no queue the block runs on the posting thread. A window's notes are posted
-        // on main, where the block was made, so it needn't be sendable; the center keeps the
-        // block until the drop removes the token.
+        let block = RcBlock::new(noted);
+        // SAFETY: with no queue the block runs on whichever thread posts, which its bounds allow;
+        // the center keeps the block until the drop removes the token.
         let token = unsafe {
-            center.addObserverForName_object_queue_usingBlock(Some(name), object, None, block)
+            center.addObserverForName_object_queue_usingBlock(Some(name), object, None, &block)
         };
         Self { center, token }
     }
+}
+
+/// Counts each change of the screens main notes into `lane`, waking the stage.
+pub(super) fn screens(lane: Arc<Lane>) -> Observer {
+    Observer::new(
+        NSNotificationCenter::defaultCenter(),
+        // SAFETY: a constant AppKit exports.
+        unsafe { NSApplicationDidChangeScreenParametersNotification },
+        None,
+        move |_| {
+            lane.screened(|wake| {
+                wake.signal();
+            });
+        },
+    )
 }
 
 impl Drop for Observer {
@@ -197,7 +213,7 @@ impl Drop for Observer {
 
 /// A host's panel until its close, its metal layer under a root layer, the anchor its place
 /// kept, what proves the panel gone (a weak reference to it, and its window number), and the
-/// observer of its occlusion, which goes with it.
+/// observers of its occlusion and of the screens, which go with it.
 pub(super) struct AppPanel {
     panel: Option<Retained<NSPanel>>,
     gone: rc::Weak<NSPanel>,
@@ -205,12 +221,13 @@ pub(super) struct AppPanel {
     layer: Retained<CAMetalLayer>,
     anchor: Option<Retained<NSWindow>>,
     _occlusion: Observer,
+    _screens: Observer,
     mtm: MainThreadMarker,
 }
 
 impl AppPanel {
     /// Makes the panel over the main display the stage `opened`, ordered out, with `layer` under
-    /// its root layer, and observes its occlusion into `lane` for `generation`. Every property of
+    /// its root layer, and observes its occlusion for `generation` and the screens into `lane`. Every property of
     /// the layer the stage's configure doesn't own is set here, before it joins the root. None
     /// for a display [`frame`] refuses, with nothing made, or when `NoWindow` doesn't read back
     /// as the layer's delegate, with the panel closed.
@@ -244,6 +261,7 @@ impl AppPanel {
                 | NSWindowCollectionBehavior::FullScreenAuxiliary,
         );
         panel.setHidesOnDeactivate(false);
+        panel.setAnimationBehavior(NSWindowAnimationBehavior::None);
         let root = CALayer::new();
         begin();
         layer.setOpaque(false);
@@ -266,26 +284,30 @@ impl AppPanel {
         view.setLayer(Some(&root));
         view.setWantsLayer(true);
         panel.setContentView(Some(&view));
-        let noted = RcBlock::new(move |note: NonNull<NSNotification>| {
-            // SAFETY: the center passes a live notification for the block's call.
-            let window = unsafe { note.as_ref() }.object();
-            let visible = window
-                .and_then(|window| window.downcast::<NSWindow>().ok())
-                .is_some_and(|window| {
-                    window
-                        .occlusionState()
-                        .contains(NSWindowOcclusionState::Visible)
-                });
-            lane.note(generation, visible, |wake| {
-                wake.signal();
-            });
-        });
-        let observer = Observer::new(
+        let screens = screens(Arc::clone(&lane));
+        let occlusion = Observer::new(
             NSNotificationCenter::defaultCenter(),
             // SAFETY: a constant AppKit exports.
             unsafe { NSWindowDidChangeOcclusionStateNotification },
             Some(&panel),
-            &noted,
+            move |note: NonNull<NSNotification>| {
+                // A window is read only on main, where AppKit posts its notes.
+                if MainThreadMarker::new().is_none() {
+                    return;
+                }
+                // SAFETY: the center passes a live notification for the block's call.
+                let window = unsafe { note.as_ref() }.object();
+                let visible = window
+                    .and_then(|window| window.downcast::<NSWindow>().ok())
+                    .is_some_and(|window| {
+                        window
+                            .occlusionState()
+                            .contains(NSWindowOcclusionState::Visible)
+                    });
+                lane.note(generation, visible, |wake| {
+                    wake.signal();
+                });
+            },
         );
         Some(Self {
             gone: rc::Weak::from_retained(&panel),
@@ -293,7 +315,8 @@ impl AppPanel {
             panel: Some(panel),
             layer,
             anchor: None,
-            _occlusion: observer,
+            _occlusion: occlusion,
+            _screens: screens,
             mtm,
         })
     }

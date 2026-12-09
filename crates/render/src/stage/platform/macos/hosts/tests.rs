@@ -15,7 +15,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use block2::RcBlock;
 use dispatch2::DispatchSemaphore;
 use kumochi_protocol::geometry::WindowRef;
 use objc2::MainThreadMarker;
@@ -293,9 +292,9 @@ fn an_open_that_times_out_retires_its_generation() {
     let (queue, log, mut hosts) = (Queue::default(), Log::default(), Hosts::default());
     let mut stage = remote(&queue);
     assert_eq!(
-        stage.open(opener(&log, 1), Instant::now()),
-        None,
-        "main ran nothing in time"
+        stage.open(opener(&log, 1), Instant::now(), Duration::ZERO),
+        Err(false),
+        "main ran nothing in time, nor the destroy after it"
     );
     drain(&queue, &mut hosts);
     assert_eq!(acts(&log), [], "the late open makes no panel");
@@ -655,12 +654,12 @@ fn a_destroy_takes_the_panels_observer_off_its_center() {
     post_open(
         &mut stage,
         Box::new(move |_, _, _| {
-            let block = RcBlock::new(move |_: NonNull<NSNotification>| {
+            let heard = move |_: NonNull<NSNotification>| {
                 observing.fetch_add(1, Ordering::Relaxed);
-            });
+            };
             let center = NSNotificationCenter::defaultCenter();
             let panel: Box<dyn Panel> =
-                Box::new(Watched(Observer::new(center, name(), None, &block)));
+                Box::new(Watched(Observer::new(center, name(), None, heard)));
             Some(panel)
         }),
     );
@@ -675,4 +674,13 @@ fn a_destroy_takes_the_panels_observer_off_its_center() {
         1,
         "heard before the destroy, and not after"
     );
+}
+
+#[test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "one signal waits on a stage thread")]
+fn a_second_semaphore_handed_to_a_lane_is_refused_in_debug() {
+    let stage = remote(&Queue::default());
+    stage.wake(&DispatchSemaphore::new(0));
+    stage.wake(&DispatchSemaphore::new(0));
 }

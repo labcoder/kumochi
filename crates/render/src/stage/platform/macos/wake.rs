@@ -1,6 +1,6 @@
 //! The stage thread's one wake on the Mac: a dispatch semaphore that the signal, the timer's due,
-//! the device watch's markers and main's occlusion notes on the host all reach, with no lock or allocation per wake
-//! (docs/development/render.md).
+//! the device watch's markers and main's notes on the host all reach, with no lock or allocation
+//! per wake (docs/development/render.md).
 
 use std::{
     sync::atomic::{AtomicBool, Ordering},
@@ -65,10 +65,10 @@ impl Timer {
 }
 
 /// Sleeps until the device `watch` watches completes a marker, failed or not, the signal is
-/// raised, main notes the host's occlusion, or the due passes; a timer wake forgets the due. Each
-/// signals the one semaphore, and a count left by a wake already answered only sleeps again. A
-/// note answers as the signal does, since the turn after any wake reads the host again. Never
-/// none: the wait can't fail.
+/// raised, main notes the host's occlusion or a screen change, or the due passes; a timer wake
+/// forgets the due. Each signals the one semaphore, and a count left by a wake already answered
+/// only sleeps again. A note answers as the signal does, since the turn after any wake reads the
+/// host again. Never none: the wait can't fail.
 pub(crate) fn wait(signal: &Signal, timer: &mut Timer, watch: Option<&Watch>) -> Option<Woke> {
     if let Some(watch) = watch {
         watch.wake(&signal.semaphore);
