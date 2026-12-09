@@ -3,17 +3,19 @@
 //! to main with a ticket, and waits a bounded time for the answer in its [`Lane`]. An op for a
 //! generation the stage retired is dropped unrun, but a `Destroy`, which answers `Gone` only once
 //! main no longer finds the panel. Main answers a show with what the system reads of the panel
-//! straight after, into the stage's [`Occlusion`]. The main-queue post is D5b2's.
+//! straight after, into the stage's [`Occlusion`], and the panel's occlusion notes keep it after,
+//! waking the stage's wait once the wait has taken the lane.
 
 use std::{
     cell::RefCell,
     sync::{
-        Arc, Condvar, Mutex, PoisonError,
-        atomic::{AtomicU64, Ordering},
+        Arc, Condvar, Mutex, OnceLock, PoisonError,
+        atomic::{self, AtomicBool, AtomicU64, Ordering},
     },
     time::Instant,
 };
 
+use dispatch2::{DispatchQueue, DispatchRetained, DispatchSemaphore};
 use kumochi_protocol::geometry::WindowRef;
 use objc2::MainThreadMarker;
 
@@ -38,8 +40,9 @@ pub(crate) trait Panel {
     fn close(&mut self) -> bool;
 }
 
-/// Makes a host's panel on main; none when it can't, with nothing left.
-pub(crate) type Opener = Box<dyn FnOnce() -> Option<Box<dyn Panel>> + Send>;
+/// Makes a host's panel on main for the lane and the generation it opens; none when it can't,
+/// with nothing left.
+pub(crate) type Opener = Box<dyn FnOnce(&Arc<Lane>, u64) -> Option<Box<dyn Panel>> + Send>;
 
 /// One op on a host's panel, one per step of the shared `Window`.
 pub(crate) enum Op {
@@ -94,6 +97,10 @@ pub(crate) struct Lane {
     answered: Condvar,
     /// Whether the stage's host shows, as main last read it.
     occlusion: Occlusion,
+    /// The stage thread's semaphore, once its wait has taken the lane.
+    wake: OnceLock<DispatchRetained<DispatchSemaphore>>,
+    /// Main noted the host since the wait last asked.
+    noted: AtomicBool,
 }
 
 /// Whether a stage's host shows, as main last read it: one word holding the generation it was
@@ -117,10 +124,6 @@ impl Occlusion {
     }
 
     /// Whether `generation`'s host reads visible.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "D5b2's window reads it for the stage")
-    )]
     pub(crate) fn visible(&self, generation: u64) -> bool {
         self.0.load(Ordering::Acquire) == generation << 1 | 1
     }
@@ -130,6 +133,27 @@ impl Lane {
     fn answer(&self, ticket: u64, reply: Reply) {
         *self.answer.lock().unwrap_or_else(PoisonError::into_inner) = Some((ticket, reply));
         self.answered.notify_all();
+    }
+
+    /// Keeps what main read of `generation`'s host, then hands the stage's semaphore to `signal`
+    /// once its wait has taken the lane, so the stage reads the write after it wakes.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "what the system reads of a host is one yes or no"
+    )]
+    pub(crate) fn note(
+        &self,
+        generation: u64,
+        visible: bool,
+        signal: impl FnOnce(&DispatchSemaphore),
+    ) {
+        self.occlusion.write(generation, visible);
+        self.noted.store(true, Ordering::Release);
+        // Paired with `Remote::wake`'s: one side sees the other, so no note goes unseen.
+        atomic::fence(Ordering::SeqCst);
+        if let Some(wake) = self.wake.get() {
+            signal(wake);
+        }
     }
 }
 
@@ -163,6 +187,29 @@ impl<P: Fn(Posted)> Remote<P> {
             self.retire();
         }
         reply
+    }
+
+    /// Hands the stage thread's `semaphore` to the lane, so main's notes wake its wait.
+    pub(crate) fn wake(&self, semaphore: &DispatchRetained<DispatchSemaphore>) {
+        self.lane.wake.get_or_init(|| semaphore.clone());
+        atomic::fence(Ordering::SeqCst);
+    }
+
+    /// Whether main noted the host since the wait last asked, including before the wait took the
+    /// lane.
+    pub(crate) fn news(&self) -> bool {
+        self.lane.noted.swap(false, Ordering::AcqRel)
+    }
+
+    /// The lane main answers this remote in.
+    #[cfg(test)]
+    pub(crate) fn lane(&self) -> &Arc<Lane> {
+        &self.lane
+    }
+
+    /// Whether the current generation's host reads visible.
+    pub(crate) fn visible(&self) -> bool {
+        self.lane.occlusion.visible(self.generation)
     }
 
     /// Asks `op` of the current generation, waiting until `until` at most for main's answer.
@@ -308,7 +355,7 @@ impl Hosts {
 
     /// Makes `generation`'s panel for `lane`; whether it did.
     fn open(&mut self, lane: &Arc<Lane>, generation: u64, opener: Opener) -> bool {
-        let Some(panel) = opener() else {
+        let Some(panel) = opener(lane, generation) else {
             return false;
         };
         self.entries.push(Entry {
@@ -330,6 +377,11 @@ impl Hosts {
 thread_local! {
     /// The registry, on main only.
     static HOSTS: RefCell<Hosts> = RefCell::default();
+}
+
+/// Hands `posted` to main's queue, where the registry runs it.
+pub(crate) fn post(posted: Posted) {
+    DispatchQueue::main().exec_async(move || HOSTS.with_borrow_mut(|hosts| hosts.run(posted)));
 }
 
 /// At quit, on main: closes every host panel synchronously, and drops every op still queued for

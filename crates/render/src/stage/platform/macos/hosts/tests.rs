@@ -4,17 +4,26 @@ use std::{
     cell::RefCell,
     collections::VecDeque,
     panic::{AssertUnwindSafe, catch_unwind},
+    ptr::NonNull,
     rc::Rc,
-    sync::{Arc, Mutex, PoisonError, mpsc},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
 
+use block2::RcBlock;
+use dispatch2::DispatchSemaphore;
 use kumochi_protocol::geometry::WindowRef;
+use objc2_foundation::{NSNotification, NSNotificationCenter, ns_string};
 
 use super::{Hosts, Occlusion, Op, Opener, Panel, Posted, Remote, Reply};
 use crate::limits::MAIN_OP_DEADLINE;
 use crate::stage::Stack;
+use crate::stage::platform::macos::panel::Observer;
 
 /// What every fake panel did, in order: the act and the panel's number.
 type Log = Arc<Mutex<Vec<(&'static str, u64)>>>;
@@ -86,7 +95,7 @@ fn stuck(log: &Log, number: u64) -> Opener {
 
 /// An opener that notes its open and makes `panel`.
 fn open(panel: Fake) -> Opener {
-    Box::new(move || {
+    Box::new(move |_, _| {
         panel.note("open");
         let panel: Box<dyn Panel> = Box::new(panel);
         Some(panel)
@@ -285,7 +294,7 @@ fn an_open_that_times_out_retires_its_generation() {
 fn an_open_whose_opener_fails_holds_nothing() {
     let (queue, mut hosts) = (Queue::default(), Hosts::default());
     let mut stage = remote(&queue);
-    let open = post_open(&mut stage, Box::new(|| None));
+    let open = post_open(&mut stage, Box::new(|_, _| None));
     drain(&queue, &mut hosts);
     assert_eq!(
         answered(&stage, open),
@@ -541,5 +550,81 @@ fn a_place_and_a_stack_read_each_answer_their_own_read() {
             Some(Reply::Stacked(Stack::Unanchored))
         ),
         "the fake's place reads behind and its stack unanchored"
+    );
+}
+
+#[test]
+fn a_note_is_written_before_the_stage_is_woken_and_is_news_before_the_wait_takes_the_lane() {
+    let stage = remote(&Queue::default());
+    let lane = Arc::clone(&stage.lane);
+    lane.note(1, true, |_| panic!("no wait has taken the lane"));
+    assert!(stage.news(), "a note before the wait is still news");
+    assert!(!stage.news(), "news is answered once");
+    stage.wake(&DispatchSemaphore::new(0));
+    let mut seen = None;
+    lane.note(2, true, |_| {
+        seen = Some((lane.occlusion.visible(2), stage.news()));
+    });
+    assert_eq!(seen, Some((true, true)), "the wake finds the note written");
+}
+
+/// A panel that only holds an observer, and closes verified.
+struct Watched(#[expect(dead_code, reason = "held for its drop")] Observer);
+
+impl Panel for Watched {
+    fn place(&mut self, _: Option<WindowRef>) -> Stack {
+        Stack::Wrong
+    }
+
+    fn show(&mut self) -> Option<bool> {
+        None
+    }
+
+    fn stack(&mut self, _: Option<WindowRef>) -> Stack {
+        Stack::Wrong
+    }
+
+    fn hide(&mut self) -> bool {
+        true
+    }
+
+    fn close(&mut self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn a_destroy_takes_the_panels_observer_off_its_center() {
+    let name = || ns_string!("StageTestDestroyRemovesItsObserver");
+    let post = || {
+        // SAFETY: the name is a constant string, and no object or user info is passed.
+        unsafe { NSNotificationCenter::defaultCenter().postNotificationName_object(name(), None) };
+    };
+    let (queue, mut hosts) = (Queue::default(), Hosts::default());
+    let mut stage = remote(&queue);
+    let heard = Arc::new(AtomicUsize::new(0));
+    let observing = Arc::clone(&heard);
+    post_open(
+        &mut stage,
+        Box::new(move |_, _| {
+            let block = RcBlock::new(move |_: NonNull<NSNotification>| {
+                observing.fetch_add(1, Ordering::Relaxed);
+            });
+            let center = NSNotificationCenter::defaultCenter();
+            let panel: Box<dyn Panel> =
+                Box::new(Watched(Observer::new(center, name(), None, &block)));
+            Some(panel)
+        }),
+    );
+    drain(&queue, &mut hosts);
+    post();
+    let destroy = stage.retire();
+    drain(&queue, &mut hosts);
+    post();
+    assert_eq!(answered(&stage, destroy), Some(Reply::Gone), "destroyed");
+    assert_eq!(
+        heard.load(Ordering::Relaxed),
+        1,
+        "heard before the destroy, and not after"
     );
 }
