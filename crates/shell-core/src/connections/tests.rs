@@ -2161,6 +2161,8 @@ fn shown(model: &Connections, now: Instant) -> String {
 /// refused send and an expiry. Mutation: name the key in the key row's Debug.
 #[test]
 fn a_pasted_key_reaches_no_row_debug_op_or_log_on_save_failure_or_expiry() {
+    use std::fmt::Write as _;
+
     let dir = crate::scratch::dir("key-paste-log");
     let subscriber = crate::logging::file_subscriber(&dir, "shell").expect("a log");
     let now = Instant::now();
@@ -2175,7 +2177,7 @@ fn a_pasted_key_reaches_no_row_debug_op_or_log_on_save_failure_or_expiry() {
             let read = model
                 .paste(&action(model, now, provider, ActionKind::PasteKey), now)
                 .expect("the current Paste");
-            seen.push_str(&format!("{:?}", read.attempt()));
+            write!(seen, "{:?}", read.attempt()).expect("a String takes text");
             model.key_clipboard_read(read.attempt(), Ok(marked()), now, |op| {
                 sent.push(op);
                 send
@@ -2222,7 +2224,7 @@ fn a_pasted_key_reaches_no_row_debug_op_or_log_on_save_failure_or_expiry() {
         let at = paste(&mut model, true, &mut seen, &mut sent);
         assert!(model.expire_key(at.deadline));
         seen.push_str(&shown(&model, now));
-        seen.push_str(&format!("{sent:?}"));
+        write!(seen, "{sent:?}").expect("a String takes text");
         seen
     });
     let log: String = std::fs::read_dir(&dir)
