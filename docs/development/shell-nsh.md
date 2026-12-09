@@ -813,15 +813,15 @@ flowchart LR
   `repaint_line` has nothing to do. `StopLine` clears the painter's line and hands the sampler
   back for the release's path. The keys read the pointer at a recognition and at each end they
   deliver (`HoldKey`'s `pointer`, a `ReleasePointer` whose `Debug` prints no numbers); an end
-  only the fence sees has none. `Begin` offers no screen until screen holds are admitted
-  (OSC-953 PR 11), so no line starts yet.
+  only the fence sees has none. `Begin` shows the screen only under the offer its key-down
+  saw, still current: `current_offer` is the brain's `ScreenHolds::On` for exactly the default
+  model, with the show-screen choice on, while this shell draws and has a display, its watch and
+  keys, and an input counter. So the Mac stays voice only.
 - **Not wired yet.** Narration, the plain escape, activity and run changes do nothing: this shell asks for plain narration and has no run state to update. Outside a Gate
   build the shell starts neither the drawing owner nor `text_profiles`, so it measures nothing,
   opens no host and still refuses every drawing. What the next parts inherit:
   - Every frame is a live run's (`RunDisposition::Live`), so a stopped run's late commit is still
     prepared and shown until this shell records stopped runs and maps them through `scene_disposition`.
-  - The host's drawing slot is bound to the capture lease, but a lease can't begin here, since
-    this shell admits no screen hold.
 - **Draw timing.** A Gate build's `--draw-timing` gives the pump the replay's question, which
   `ask_fixture` sends once its pair admits turns and the stage has reported `Warmed` (or
   stopped, so a refusal still shows), so step 0 times first ink in a session already up, through `typing::submit` as a typed send
@@ -1816,9 +1816,18 @@ sequenceDiagram
     S->>C: drawing_answered: Granted
 ```
 
-Nothing here admits a screen hold yet. A hold's end asks for its capture, and the request is
-refused (`NoAdmission`) before any lease begins, so no window's affinity changes and no
-`ScreenRelease` is written. The tests drive the lease with an admitted request.
+Only a screen hold's release asks for a capture. `released` gives a `Cover`, and `hold_cover`
+stops the line, takes its sampler and requests the capture under the release's `Admission::Screen`;
+a refused request refuses the release at once. Each ticket lives in one `WatchPhase`:
+`Covering` holds the cover, `Starting` the watch, and `Listening` none. `advance_watch` waits
+while the cover is acquired, then reads the input counter (`Watch::INPUT_COUNTER`), after the
+last exclude, through `covered`, and starts the screen watch if `holds` passes; `WatchStarted`
+answers `watched`, which sends the one `ScreenRelease` and publishes its lease. The watch's one
+exit, once it isn't current or its hold's gesture is over, answers the phase's ticket (which
+refuses the release), stops a started watch and gives back a lease still acquiring or granted.
+The hold's words wait for that answer (voice.md), and the lease's own lifetime bounds it. The link's
+`ScreenHolds` and the model catalog are kept for the offer, and every link batch ends with
+`hold_screen_changed`, which republishes it and stops a hold's line once the notice isn't `On`.
 
 For an admitted request, the first dock snapshot prepares core's mouse worker without
 registering for input. Only after exclusion is granted does the UI thread synchronously start
@@ -2053,8 +2062,9 @@ stateDiagram-v2
 all stays here, What leaves and No tracking, then "Your data". The switch reads a `PrivacyDisplay`
 built from the shared settings and saves `Save::ShowScreen` through `Shell::privacy_pressed`, one
 save at a time, under the settings view it was pressed on; a refusal returns it to the saved
-choice with the reason. NativeShell admits no screen hold yet (OSC-953), so the save's revoke and
-refresh steps have no offer to act on, and the help is the general one, never Claude Code's.
+choice with the reason. The save's revoke and refresh steps aren't run: no notice or marks show
+here, and a hold's `Begin` and release read the choice in flight. The help is the general one,
+never Claude Code's.
 Paper's Your files row with Open folder isn't drawn: no shell has a way to open the profile's
 folder yet. "Your data" holds Clear Kumo's chat, then Delete everything.
 
@@ -2122,7 +2132,7 @@ flowchart LR
 
 Guide links ship only with activation, which picks the corrected public guide. Until then the
 help text stands alone. The window isn't one of the capture exclusion's slots yet, so a capture is
-refused while it shows. Screen holds aren't admitted in this shell. Not covered by tests: the
+refused while it shows. Not covered by tests: the
 views themselves (a headless check would need `nsh-testing`, whose driver brings a network stack into
 the test build), native focus and announcements, scaled text and reduced motion.
 

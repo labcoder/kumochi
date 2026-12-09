@@ -254,8 +254,8 @@ pub(crate) struct Drawings {
     /// The line's points as the painter takes them, reserved once.
     points: Vec<[f32; 2]>,
     /// Where the pointer is, and the primary display the host covers.
-    cursor: fn() -> Option<PhysicalPoint>,
-    primary: fn() -> Option<(PhysicalRect, f32)>,
+    pub(crate) cursor: fn() -> Option<PhysicalPoint>,
+    pub(crate) primary: fn() -> Option<(PhysicalRect, f32)>,
 }
 
 /// What picks the palette of drawings begun next.

@@ -74,6 +74,10 @@ pub enum Source {
 }
 
 /// The pending hold. Every field changes only here.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent facts: collected, shows the screen, unretired, a screen release out"
+)]
 pub struct Hold {
     token: Generation,
     stamp: Stamp,
@@ -93,6 +97,8 @@ pub struct Hold {
     /// A speaking queued hold's release waits for its own inhibit's retirement: its reply can
     /// start before then.
     unretired: bool,
+    /// A screen release is out: the words wait until its `ScreenRelease` is written or refused.
+    releasing: bool,
     /// How loud this hold's microphone is: only its own forwarder writes it, so a late one
     /// can't move the next hold's Kumo.
     level: VoiceLevel,
@@ -146,8 +152,8 @@ impl Hold {
     /// The release that sends the hold's words: once its keys came up, its source joined every
     /// packet it forwarded, and its own inhibit retired.
     fn key_up(&self) -> Option<ControlToBrain> {
-        let (Source::Joined(chunks), Some(t_qpc), false) =
-            (self.source, self.released, self.unretired)
+        let (Source::Joined(chunks), Some(t_qpc), false, false) =
+            (self.source, self.released, self.unretired, self.releasing)
         else {
             return None;
         };
@@ -490,6 +496,7 @@ impl State {
             terminal: None,
             run: None,
             unretired,
+            releasing: false,
             level: VoiceLevel::default(),
         });
     }
@@ -960,6 +967,22 @@ impl State {
         }
         // The pointer picks the display, so a release that couldn't read it shows none.
         pointer.ok_or(VoiceOnly::Refused(Refused::PointerUnread))
+    }
+
+    /// `gesture`'s screen release went out or was refused, or begins when `releasing`: its words
+    /// wait while one is out.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "whether the screen release is out"
+    )]
+    fn screen_releasing(&mut self, gesture: GestureId, releasing: bool) {
+        if let Some(hold) = self
+            .pending
+            .as_mut()
+            .filter(|hold| hold.token.gesture() == gesture)
+        {
+            hold.releasing = releasing;
+        }
     }
 
     /// `gesture`'s own inhibit retired: a speaking queued hold's release may go now. False when

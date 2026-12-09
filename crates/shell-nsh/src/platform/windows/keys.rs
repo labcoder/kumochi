@@ -18,7 +18,7 @@ use kumochi_protocol::geometry::{PhysicalPoint, ReleasePointer};
 use kumochi_protocol::message::GestureId;
 use kumochi_shell_core::escape::{self, Front, TalkEscape};
 use kumochi_shell_core::input::hold::{Fence, HoldPresses, Intent};
-use kumochi_shell_core::input::{Effect, Event, Gesture};
+use kumochi_shell_core::input::{Effect, Event, Gesture, TalkHeld};
 use kumochi_shell_core::link::LinkHandle;
 use kumochi_shell_core::platform::delivery::EventTime;
 use kumochi_shell_core::platform::keys::dispatch::{self, EscapeHotkey, Keys, KeysError};
@@ -243,6 +243,7 @@ impl Hold {
                         cancelled,
                         qpc: qpc(),
                         pointer: pointer(),
+                        held: at.held,
                     });
                     KeyEffect::Ended(gesture)
                 }
@@ -295,6 +296,7 @@ impl Hold {
                 cancelled: true,
                 qpc,
                 pointer: None,
+                held: TalkHeld::default(),
             });
         }
     }
