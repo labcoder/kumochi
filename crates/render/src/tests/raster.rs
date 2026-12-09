@@ -754,16 +754,16 @@ fn a_wipe_clears_the_page() {
     let mut page = raster();
     let (_, drawn) = rastered(&mut page, &[text("Hi 🙂", None, Align::Left)]);
     assert_eq!(drawn, Ok(()));
-    let read = |page: &Raster| {
+    let read = |page: &mut Raster| {
         page.read()
             .expect("the page")
             .iter()
             .filter(|byte| **byte != 0)
             .count()
     };
-    assert!(read(&page) > 0, "the label is drawn");
+    assert!(read(&mut page) > 0, "the label is drawn");
     page.wipe();
-    assert_eq!(read(&page), 0, "nothing is left");
+    assert_eq!(read(&mut page), 0, "nothing is left");
 }
 
 /// Rasters `prim` as an item of `halo`'s bit and a halo paint, rings it as the stage does, and

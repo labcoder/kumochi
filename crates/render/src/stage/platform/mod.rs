@@ -242,7 +242,7 @@ impl Raster {
     }
 
     /// Never reached: no raster exists.
-    pub(crate) fn page<T>(&self, _: u16, _: impl FnOnce(&[u8], u32) -> T) -> Option<T> {
+    pub(crate) fn page<T>(&mut self, _: u16, _: impl FnOnce(&mut [u8], u32) -> T) -> Option<T> {
         match *self {}
     }
 }

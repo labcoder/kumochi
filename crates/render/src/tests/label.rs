@@ -423,6 +423,16 @@ fn a_label_with_colour_glyphs_gets_its_halo_composited_under_its_ink() {
         [9, 9, 9, 255],
         "the ink pixel is as it was"
     );
+    assert_eq!(
+        ringed(halo, (false, true), [4, 6]),
+        [48, 32, 16, 128],
+        "two below the ink"
+    );
+    assert_eq!(
+        ringed(halo, (false, true), [4, 7]),
+        [0; 4],
+        "three below it is past the halo"
+    );
 }
 
 #[test]

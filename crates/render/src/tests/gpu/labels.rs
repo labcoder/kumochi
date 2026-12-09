@@ -496,8 +496,8 @@ fn a_haloed_recolourable_label_paints_its_coverage_in_its_own_colour_and_the_hal
         pixels: &pixels,
         stride: STRIDE,
         halo: Some(Color {
-            rgb: 0x00_FF_00,
-            opacity: 1.0,
+            rgb: 0x20_40_60,
+            opacity: 0.5,
         }),
     };
     let built = gpu.upload(&mesh, Some(page)).expect("it uploads");
@@ -515,8 +515,8 @@ fn a_haloed_recolourable_label_paints_its_coverage_in_its_own_colour_and_the_hal
     let (_, image) = draw(&mut gpu, &built, &records, [8, 8]);
     assert_eq!(
         pixel(&image, 8, [1, 2]),
-        [0, 255, 0, 255],
-        "the halo's colour"
+        [16, 32, 48, 128],
+        "the halo's colour at half opacity, premultiplied"
     );
     assert_eq!(
         pixel(&image, 8, [2, 2]),
@@ -525,7 +525,7 @@ fn a_haloed_recolourable_label_paints_its_coverage_in_its_own_colour_and_the_hal
     );
     assert_eq!(
         pixel(&image, 8, [5, 2]),
-        [0, 128, 0, 128],
+        [8, 16, 24, 64],
         "an override fades the halo without recolouring it"
     );
     assert_eq!(

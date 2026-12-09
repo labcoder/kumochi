@@ -116,7 +116,7 @@ fn refused() -> Result<(), String> {
     Err(PrepareError::OverLabelPage.to_string())
 }
 
-/// Four cells of 1,024 by 160 pixels, a pixel of margin on every side included, fill the page.
+/// Four cells of 1,024 by 160 pixels, three pixels of margin on every side included, fill the page.
 const FULL: [&str; 4] = ["1018x154"; 4];
 
 #[test]
@@ -177,6 +177,17 @@ fn labels_filling_the_page_exactly_fit_and_one_more_is_refused() {
 fn a_halo_costs_free_text_two_more_pixels_of_margin_each_side_where_the_page_has_room() {
     // Without a halo these four cells of 1,024 by 160 would fill the page.
     assert_eq!(fit(&layout(&[labels(&["1022x158"; 4])])), refused());
+}
+
+#[test]
+fn labels_on_a_fill_keep_their_one_pixel_margin() {
+    let backed: Vec<Value> = (0..4)
+        .map(|n| {
+            json!({"shape":{"id":format!("r{n}"),"kind":"rect","box":[0,0,40,40],
+                "fill":"#88ccff","label":"1022x158"}})
+        })
+        .collect();
+    assert_eq!(fit(&layout(&[Value::Array(backed)])), Ok(()));
 }
 
 #[test]

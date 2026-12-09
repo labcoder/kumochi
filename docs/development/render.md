@@ -204,7 +204,7 @@ dormant: no Mac build opens a host or draws yet, and only its tests open one.
   wgpu refuses answers `Refused` when a scope caught why and `Lost` otherwise. A geometry with
   labels also takes a `Page`: the sheet's placements and the label page, read in place. Its
   atlas, a `Bgra8Unorm` texture of the part of the page the cells cover, is written by
-  `Queue::write_texture` straight from the page, and its 32-byte labels are staged like the
+  `Queue::write_texture` straight from the page, and its 40-byte labels are staged like the
   pieces; both are charged with the mesh in one reservation and released with it. wgpu copies
   the atlas's rows, up to the page's 2,621,440 bytes, into an upload buffer of its own, as it
   does a mesh's bytes: that copy is uncounted, can hold label pixels until the submission that
@@ -1538,7 +1538,7 @@ vertices a label:
   clamped to 1, and blending is premultiplied. An override replaces the colour of a label
   without colour glyphs, `override × coverage`, and fades every label by its opacity.
 
-At the caps the five slots request about 52.4 MB of the device's budget: meshes of 32-byte GPU
+At the caps the five slots request about 52.6 MB of the device's budget: meshes of 32-byte GPU
 pieces, a full 2,621,440-byte atlas and 4,096 labels each, and the record buffer.
 
 ## The hold's line
@@ -1588,10 +1588,10 @@ returns its sum, a constant (`limits::FIXED_BYTES`):
 | One `Mesh` | 165,120 28-byte vertices, 376,896 indices, 47,602 16-byte pieces | 7,008,928 |
 | Five geometry slots' range tables | 27,450 primitive starts, 1,500 object starts and 4,096 label primitives each | 5 × 132,256 |
 | lyon's working memory | an allowance, main's 2 MiB for the same tessellators | 2,097,152 |
-| One label `Sheet` | 4,096 32-byte placements | 131,144 |
+| One label `Sheet` | 4,096 36-byte placements | 147,544 |
 | The label page | 2,048 by 320 pixels, premultiplied BGRA | 2,621,440 |
 | The label raster's copy of one label | 1,600 UTF-16 units, its longest UTF-8 length | 3,200 |
-| Total | | 15,972,716 |
+| Total | | 15,989,108 |
 
 The range tables are reserved when a `Gpu` opens. The page and the label's copy are charged
 ahead of the label raster that reserves them. What the GPU's buffers and textures request is
