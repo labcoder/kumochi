@@ -3,12 +3,13 @@
 //! is charged once at open, and it draws over every picture.
 
 use kumochi_shell_core::presenter::fixture::{LIVE, rect};
+use kumochi_shell_core::voice::line::{CORE, EDGE, PINK, WHITE};
 
 use super::painter::{presenter_of, shown_host};
 use crate::{
     FrameBuf, Line, Painter, Renderer,
     limits::{FRAME_BUFFERS, ROUND_POINTS, ROUND_WIDTH},
-    stage::LineBuf,
+    stage::{HOLD_LINE, LineBuf},
 };
 
 const POINTS: [[f32; 2]; 3] = [[1.0, 2.0], [5.0, 2.0], [5.0, 6.0]];
@@ -27,6 +28,14 @@ fn carried(buf: &FrameBuf) -> Carried {
     let line = buf.line();
     let got = line.get().map(|(points, width)| (points.to_vec(), width));
     (line.revision(), got)
+}
+
+/// The stage keeps the line's colours and widths as literals, since it names no shell-core;
+/// they stay the sampler's and the brain's painter's.
+#[test]
+fn the_stage_s_line_is_the_sampler_s_colours_and_widths() {
+    let rgb = |[red, green, blue]: [u8; 3]| u32::from_be_bytes([0, red, green, blue]);
+    assert_eq!(HOLD_LINE, [(rgb(WHITE), 1.0), (rgb(PINK), CORE / EDGE)]);
 }
 
 #[test]

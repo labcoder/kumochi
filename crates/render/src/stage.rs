@@ -30,7 +30,7 @@ pub(crate) use label::colour_glyphs;
 pub(crate) use label::extent;
 pub use label::{Label, Placed, Sheet};
 #[cfg(test)]
-pub(crate) use mesh::earliest;
+pub(crate) use mesh::{HOLD_LINE, earliest};
 pub use mesh::{Mesh, Piece, Vertex};
 #[cfg(test)]
 pub(crate) use platform::Timer;

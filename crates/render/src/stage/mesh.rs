@@ -5,7 +5,6 @@
 
 use std::{fmt, ops::Range};
 
-use kumochi_shell_core::voice::line::{CORE, EDGE, PINK, WHITE};
 use lyon::{
     math::{Point, point},
     path::{ControlPointId, EndpointId, IdEvent, PositionStore},
@@ -25,12 +24,9 @@ use crate::limits::{
 };
 
 /// A hold's line, as the shell's sampler and the brain paint it: its white edge at its width,
-/// then its pink core at the core's share of it.
-const HOLD_LINE: [(u32, f32); 2] = [(rgb(WHITE), 1.0), (rgb(PINK), CORE / EDGE)];
-
-const fn rgb([red, green, blue]: [u8; 3]) -> u32 {
-    u32::from_be_bytes([0, red, green, blue])
-}
+/// then its pink core at the core's share of it. The stage names no shell-core, so a test pins
+/// these to its `voice::line`.
+pub(crate) const HOLD_LINE: [(u32, f32); 2] = [(0x00FF_FFFF, 1.0), (0x00FF_1493, 0.6)];
 
 /// One mesh vertex in primitive space. A consumer interpolates `along`, `reveal` and `weight`
 /// across a triangle and reads `skip` flat from the triangle's first index.
