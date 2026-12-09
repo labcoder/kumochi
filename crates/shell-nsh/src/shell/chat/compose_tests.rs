@@ -127,7 +127,7 @@ fn answers(told: &[Told]) -> Vec<(&str, Submission)> {
             Told::Answered {
                 sent, submission, ..
             } => Some((sent.as_str(), *submission)),
-            Told::Restore(_) | Told::Ready(_) => None,
+            Told::Restore { .. } | Told::Ready(_) => None,
         })
         .collect()
 }
@@ -344,10 +344,15 @@ fn a_replacement_the_brain_refuses_gives_its_words_back() {
         thread: Some(ThreadId(1)),
     });
     let (_, told) = chat.step();
-    let [Told::Restore(words)] = told.as_slice() else {
+    let [Told::Restore { words, to }] = told.as_slice() else {
         panic!("the words come back once");
     };
     assert_eq!(words.as_str(), "my words");
+    assert_eq!(
+        *to,
+        kumochi_shell_core::runs::Target::Kumo,
+        "typed on the Chat tab"
+    );
 }
 
 #[test]
@@ -461,7 +466,10 @@ fn what_the_box_is_told_never_prints_its_words() {
             submission: Submission::Sent,
             to: kumochi_shell_core::runs::Target::Kumo,
         }),
-        Next::Compose(Told::Restore(MARK.into())),
+        Next::Compose(Told::Restore {
+            words: MARK.into(),
+            to: kumochi_shell_core::runs::Target::Kumo,
+        }),
         Next::Compose(Told::Ready(MARK.into())),
         Next::Composer(Composer {
             online: true,

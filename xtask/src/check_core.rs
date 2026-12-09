@@ -60,8 +60,10 @@ const FRAMEWORKS: [&str; 2] = ["gpui", "nsh"];
 /// Direct2D draws text at; `objc2-core-foundation`, `objc2-core-text` and `objc2-core-graphics`
 /// are the Mac's, for Core Text's measure and the label raster's bitmap; `objc2-metal`, `objc2`,
 /// `block2` and `dispatch2` are the Mac's too, for the device watch's marker command buffers,
-/// their completion handler and the stage thread's one semaphore.
-const RENDER_DEPENDENCIES: [&str; 18] = [
+/// their completion handler and the stage thread's one semaphore; `objc2-app-kit`,
+/// `objc2-foundation` and `objc2-quartz-core` are the Mac's host panel, owned on main, and the
+/// layers it hosts.
+const RENDER_DEPENDENCIES: [&str; 21] = [
     "block2",
     "dispatch2",
     "kumochi-protocol",
@@ -71,10 +73,13 @@ const RENDER_DEPENDENCIES: [&str; 18] = [
     "lyon",
     "lyon_tessellation",
     "objc2",
+    "objc2-app-kit",
     "objc2-core-foundation",
     "objc2-core-graphics",
     "objc2-core-text",
+    "objc2-foundation",
     "objc2-metal",
+    "objc2-quartz-core",
     "thiserror",
     "wgpu",
     "windows",
