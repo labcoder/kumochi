@@ -236,7 +236,8 @@ impl Shell {
             || (self.chat.runs().drawing() && self.panel().is_some())
     }
 
-    /// Whether plain Esc is wanted and neither refused nor lost, so a press of it stops what wants it.
+    /// Whether plain Esc is wanted and neither refused nor lost, so a press of it stops what
+    /// wants it.
     pub(super) fn escape_held(&self) -> bool {
         self.escape_wanted() && !(self.plain_escape.refused || self.plain_escape.failed)
     }
