@@ -647,12 +647,18 @@ impl<M: TextEngine> Core<M> {
     }
 
     /// Whether the focus moving now is the keyboard's, by the surface's
-    /// last input: unless that was a pointer, so the keyboard's moves
+    /// last input: when that was a key, so the keyboard's moves
     /// count (Tab, a group's arrows, a shortcut) and so does a move the
     /// app makes (`focus()`, a calendar or a dialog moving it as it opens)
     /// after a key, while a press, a tap or a move after one do not.
-    /// Before any input it counts, as a browser's `autofocus` shows its
-    /// focus. `focus-visible:` ([`Self::focus_shows`]) follows it; the
+    /// Before any input it doesn't count, as Windows keeps a window's focus
+    /// rectangles hidden until the keyboard is used in it: an app's first
+    /// focus is placed unseen and shows once a key is typed
+    /// ([`Self::set_input_modality`]). When the user asked for the focus
+    /// to show at all times ([`crate::platform::Environment::focus_cues`]),
+    /// every move counts, a press's too, as Windows then draws focus
+    /// rectangles in every window whatever the input. Modified for Kumochi.
+    /// `focus-visible:` ([`Self::focus_shows`]) follows it; the
     /// hints the focus shows (`Core::focus_hints`) ask for a key first
     /// and a platform whose tooltips follow the focus
     /// ([`Self::focus_shows_hints`]).
@@ -677,7 +683,7 @@ impl<M: TextEngine> Core<M> {
     }
 
     fn keyboard_moves_focus(&self) -> bool {
-        self.modality != Some(InputModality::Pointer)
+        self.components.environment.focus_cues || self.modality == Some(InputModality::Keyboard)
     }
 
     /// Puts `FOCUS_VISIBLE` on the focus while it shows and takes it off

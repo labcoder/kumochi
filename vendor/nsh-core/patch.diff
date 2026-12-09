@@ -362,6 +362,41 @@ index 0000000..2d8c569
 +        assert_eq!(&*held.text, "old");
 +    }
 +}
+diff --git a/src/core/classes.rs b/src/core/classes.rs
+index 37f94db..4b4d2e8 100644
+--- a/src/core/classes.rs
++++ b/src/core/classes.rs
+@@ -647,12 +647,18 @@ impl<M: TextEngine> Core<M> {
+     }
+ 
+     /// Whether the focus moving now is the keyboard's, by the surface's
+-    /// last input: unless that was a pointer, so the keyboard's moves
++    /// last input: when that was a key, so the keyboard's moves
+     /// count (Tab, a group's arrows, a shortcut) and so does a move the
+     /// app makes (`focus()`, a calendar or a dialog moving it as it opens)
+     /// after a key, while a press, a tap or a move after one do not.
+-    /// Before any input it counts, as a browser's `autofocus` shows its
+-    /// focus. `focus-visible:` ([`Self::focus_shows`]) follows it; the
++    /// Before any input it doesn't count, as Windows keeps a window's focus
++    /// rectangles hidden until the keyboard is used in it: an app's first
++    /// focus is placed unseen and shows once a key is typed
++    /// ([`Self::set_input_modality`]). When the user asked for the focus
++    /// to show at all times ([`crate::platform::Environment::focus_cues`]),
++    /// every move counts, a press's too, as Windows then draws focus
++    /// rectangles in every window whatever the input. Modified for Kumochi.
++    /// `focus-visible:` ([`Self::focus_shows`]) follows it; the
+     /// hints the focus shows (`Core::focus_hints`) ask for a key first
+     /// and a platform whose tooltips follow the focus
+     /// ([`Self::focus_shows_hints`]).
+@@ -677,7 +683,7 @@ impl<M: TextEngine> Core<M> {
+     }
+ 
+     fn keyboard_moves_focus(&self) -> bool {
+-        self.modality != Some(InputModality::Pointer)
++        self.components.environment.focus_cues || self.modality == Some(InputModality::Keyboard)
+     }
+ 
+     /// Puts `FOCUS_VISIBLE` on the focus while it shows and takes it off
 diff --git a/src/core/components.rs b/src/core/components.rs
 index 3f98e58..78c5e8d 100644
 --- a/src/core/components.rs
@@ -764,6 +799,109 @@ index 6c63e63..b07dc66 100644
              if greedy && size.width.0 <= measured {
                  cx.same_lines = Some(SameLines {
                      narrowest: size.width.0,
+diff --git a/src/core/tests.rs b/src/core/tests.rs
+index f7b1e56..7bda403 100644
+--- a/src/core/tests.rs
++++ b/src/core/tests.rs
+@@ -15165,15 +15165,20 @@ fn a_part_projected_focused_follows_a_press_moving_the_focus() {
+ }
+ 
+ #[test]
+-fn focus_shows_before_any_input() {
+-    use crate::tailwind::state::FOCUSED;
+-    // An app's first focus (an `autoFocus`) shows, as a browser's does.
++fn focus_before_any_input_shows_once_a_key_is_typed() {
++    use crate::{platform::InputModality, tailwind::state::FOCUSED};
++    // An app's first focus (an `autoFocus`) is placed unseen, as Windows
++    // hides focus rectangles until the keyboard is used; a key shows it.
+     let mut c = core();
+     views(&mut c, &[(2, ROOT_ID, "focus-visible:opacity-50")]);
+     c.commit();
+     c.set_states(2, FOCUSED);
++    c.commit();
++    assert!(!focus_visible(&c, 2));
++    c.set_input_modality(InputModality::Keyboard);
+     let batch = c.commit().unwrap();
+     assert_eq!(view_style_of(&batch, 2).unwrap().opacity, 0.5);
++    assert!(focus_visible(&c, 2));
+ }
+ 
+ #[test]
+@@ -15208,6 +15213,9 @@ fn an_input_that_edits_shows_its_focus_whatever_gave_it() {
+         ],
+     );
+     c.commit();
++    c.set_states(2, FOCUSED);
++    c.commit();
++    assert!(focus_visible(&c, 2), "a field focused before any input shows its focus");
+     c.set_input_modality(InputModality::Pointer);
+     c.set_states(2, FOCUSED);
+     c.commit();
+@@ -43503,11 +43511,12 @@ fn a_click_into_a_field_shows_its_focus_but_leaves_its_tooltip_to_the_pointer()
+ }
+ 
+ #[test]
+-fn a_focus_before_any_input_shows_its_ring_but_no_tooltip() {
++fn a_focus_before_any_input_shows_neither_ring_nor_tooltip() {
+     use crate::tailwind::state::FOCUSED;
+     // The app's first focus (an `autoFocus` at launch) comes after no
+-    // input: it shows `focus-visible:`, as a browser's `autofocus` does,
+-    // but no hint, as WinUI shows none for a focus the user did not move.
++    // input: no `focus-visible:`, as Windows hides focus rectangles until
++    // the keyboard is used, and no hint, as WinUI shows none for a focus
++    // the user did not move.
+     for os in [crate::platform::Os::Windows, crate::platform::Os::Linux] {
+         let mut c = core_on(os);
+         add(
+@@ -43521,11 +43530,47 @@ fn a_focus_before_any_input_shows_its_ring_but_no_tooltip() {
+         c.commit();
+         c.set_states(2, FOCUSED);
+         c.commit();
+-        assert!(focus_visible(&c, 2), "{os:?}");
++        assert!(!focus_visible(&c, 2), "{os:?}");
+         assert!(!tooltip_shown(&c, 2), "{os:?}");
+     }
+ }
+ 
++#[test]
++fn with_focus_cues_on_every_focus_shows_its_ring_but_only_the_keyboard_shows_a_tooltip() {
++    use StyleValue::Number;
++
++    use crate::{platform::InputModality, tailwind::state::FOCUSED};
++    // Windows' "Underline access keys" draws focus rectangles at all
++    // times: the first focus shows its ring, and so does a focus placed
++    // after a press (a window the click opened). The user moved neither
++    // with the keyboard, so no hint. Modified for Kumochi.
++    let mut c = core();
++    c.set_environment(crate::element::Environment {
++        os: crate::platform::Os::Windows,
++        idiom: crate::platform::Idiom::Desktop,
++        focus_cues: true,
++        ..crate::element::Environment::default()
++    });
++    add(&mut c, 2, Tag::View, ROOT_ID, &[("height", Number(40.0))]);
++    add(&mut c, 8, Tag::View, ROOT_ID, &[("height", Number(40.0))]);
++    give_tooltip(&mut c, 2, 4, "Saves it");
++    c.commit();
++    c.set_states(2, FOCUSED);
++    c.commit();
++    assert!(focus_visible(&c, 2));
++    assert!(!tooltip_shown(&c, 2));
++    c.set_input_modality(InputModality::Pointer);
++    c.set_states(8, FOCUSED);
++    c.set_states(2, 0);
++    c.commit();
++    assert!(focus_visible(&c, 8));
++    c.set_states(2, FOCUSED);
++    c.set_states(8, 0);
++    c.commit();
++    assert!(focus_visible(&c, 2));
++    assert!(!tooltip_shown(&c, 2));
++}
++
+ #[test]
+ fn the_keyboard_focus_shows_no_tooltip_on_macos_and_ios() {
+     use StyleValue::Number;
 diff --git a/src/core/views.rs b/src/core/views.rs
 index e21f60f..bd39c23 100644
 --- a/src/core/views.rs
@@ -1017,6 +1155,28 @@ index 081dde1..08b6c72 100644
  /// An image loading `src`: a URL, a file path or `asset:/` URI, or an
  /// [`super::ImageAsset`] (`asset!("logo@2x.png")`), which lays out at its
  /// natural size before it loads.
+diff --git a/src/element/env.rs b/src/element/env.rs
+index 990d828..1bc40ff 100644
+--- a/src/element/env.rs
++++ b/src/element/env.rs
+@@ -36,6 +36,9 @@ pub struct Environment {
+     pub reduce_motion: bool,
+     /// A screen reader runs.
+     pub screen_reader: bool,
++    /// The keyboard focus shows at all times
++    /// ([`crate::platform::Environment::focus_cues`]). Modified for Kumochi.
++    pub focus_cues: bool,
+     /// The platform's screen readers follow active descendants
+     /// ([`crate::platform::Environment::reads_active_descendants`]).
+     pub reads_active_descendants: bool,
+@@ -148,6 +151,7 @@ impl Default for Environment {
+             font_scale: 1.0,
+             reduce_motion: false,
+             screen_reader: false,
++            focus_cues: false,
+             reads_active_descendants: false,
+             rtl: false,
+             pixel_ratio: 1.0,
 diff --git a/src/element/events.rs b/src/element/events.rs
 index 171f156..c30ef50 100644
 --- a/src/element/events.rs
@@ -1191,6 +1351,30 @@ index c1d8952..dbe3353 100644
      /// `snapToInterval`: stops at multiples of this length (0: off).
      #[prop(js = "snapToInterval", on = SCROLLING)]
      SnapInterval(Points),
+diff --git a/src/platform.rs b/src/platform.rs
+index b82ecd1..6654bc3 100644
+--- a/src/platform.rs
++++ b/src/platform.rs
+@@ -459,6 +459,11 @@ pub struct Environment {
+     pub pixel_ratio: f32,
+     /// A screen reader runs (VoiceOver, TalkBack).
+     pub screen_reader: bool,
++    /// The user asked for the keyboard focus to show at all times
++    /// (Windows' "Underline access keys", `SPI_GETKEYBOARDCUES`): a focus
++    /// placed before any input shows (`focus-visible:`). Modified for
++    /// Kumochi.
++    pub focus_cues: bool,
+     /// The platform's screen readers follow the active descendant a
+     /// focused view names (`accessibilityActiveDescendant`): they read the
+     /// element named as it changes while the focus stays. `nsh-base`'s
+@@ -664,6 +669,7 @@ impl Default for Environment {
+             reduce_motion: false,
+             pixel_ratio: 1.0,
+             screen_reader: false,
++            focus_cues: false,
+             reads_active_descendants: false,
+             os: Os::default(),
+             platform: None,
 diff --git a/src/scroll.rs b/src/scroll.rs
 index 63aed7a..be2aa75 100644
 --- a/src/scroll.rs

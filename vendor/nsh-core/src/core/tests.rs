@@ -15165,15 +15165,20 @@ fn a_part_projected_focused_follows_a_press_moving_the_focus() {
 }
 
 #[test]
-fn focus_shows_before_any_input() {
-    use crate::tailwind::state::FOCUSED;
-    // An app's first focus (an `autoFocus`) shows, as a browser's does.
+fn focus_before_any_input_shows_once_a_key_is_typed() {
+    use crate::{platform::InputModality, tailwind::state::FOCUSED};
+    // An app's first focus (an `autoFocus`) is placed unseen, as Windows
+    // hides focus rectangles until the keyboard is used; a key shows it.
     let mut c = core();
     views(&mut c, &[(2, ROOT_ID, "focus-visible:opacity-50")]);
     c.commit();
     c.set_states(2, FOCUSED);
+    c.commit();
+    assert!(!focus_visible(&c, 2));
+    c.set_input_modality(InputModality::Keyboard);
     let batch = c.commit().unwrap();
     assert_eq!(view_style_of(&batch, 2).unwrap().opacity, 0.5);
+    assert!(focus_visible(&c, 2));
 }
 
 #[test]
@@ -15208,6 +15213,9 @@ fn an_input_that_edits_shows_its_focus_whatever_gave_it() {
         ],
     );
     c.commit();
+    c.set_states(2, FOCUSED);
+    c.commit();
+    assert!(focus_visible(&c, 2), "a field focused before any input shows its focus");
     c.set_input_modality(InputModality::Pointer);
     c.set_states(2, FOCUSED);
     c.commit();
@@ -43503,11 +43511,12 @@ fn a_click_into_a_field_shows_its_focus_but_leaves_its_tooltip_to_the_pointer() 
 }
 
 #[test]
-fn a_focus_before_any_input_shows_its_ring_but_no_tooltip() {
+fn a_focus_before_any_input_shows_neither_ring_nor_tooltip() {
     use crate::tailwind::state::FOCUSED;
     // The app's first focus (an `autoFocus` at launch) comes after no
-    // input: it shows `focus-visible:`, as a browser's `autofocus` does,
-    // but no hint, as WinUI shows none for a focus the user did not move.
+    // input: no `focus-visible:`, as Windows hides focus rectangles until
+    // the keyboard is used, and no hint, as WinUI shows none for a focus
+    // the user did not move.
     for os in [crate::platform::Os::Windows, crate::platform::Os::Linux] {
         let mut c = core_on(os);
         add(
@@ -43521,9 +43530,45 @@ fn a_focus_before_any_input_shows_its_ring_but_no_tooltip() {
         c.commit();
         c.set_states(2, FOCUSED);
         c.commit();
-        assert!(focus_visible(&c, 2), "{os:?}");
+        assert!(!focus_visible(&c, 2), "{os:?}");
         assert!(!tooltip_shown(&c, 2), "{os:?}");
     }
+}
+
+#[test]
+fn with_focus_cues_on_every_focus_shows_its_ring_but_only_the_keyboard_shows_a_tooltip() {
+    use StyleValue::Number;
+
+    use crate::{platform::InputModality, tailwind::state::FOCUSED};
+    // Windows' "Underline access keys" draws focus rectangles at all
+    // times: the first focus shows its ring, and so does a focus placed
+    // after a press (a window the click opened). The user moved neither
+    // with the keyboard, so no hint. Modified for Kumochi.
+    let mut c = core();
+    c.set_environment(crate::element::Environment {
+        os: crate::platform::Os::Windows,
+        idiom: crate::platform::Idiom::Desktop,
+        focus_cues: true,
+        ..crate::element::Environment::default()
+    });
+    add(&mut c, 2, Tag::View, ROOT_ID, &[("height", Number(40.0))]);
+    add(&mut c, 8, Tag::View, ROOT_ID, &[("height", Number(40.0))]);
+    give_tooltip(&mut c, 2, 4, "Saves it");
+    c.commit();
+    c.set_states(2, FOCUSED);
+    c.commit();
+    assert!(focus_visible(&c, 2));
+    assert!(!tooltip_shown(&c, 2));
+    c.set_input_modality(InputModality::Pointer);
+    c.set_states(8, FOCUSED);
+    c.set_states(2, 0);
+    c.commit();
+    assert!(focus_visible(&c, 8));
+    c.set_states(2, FOCUSED);
+    c.set_states(8, 0);
+    c.commit();
+    assert!(focus_visible(&c, 2));
+    assert!(!tooltip_shown(&c, 2));
 }
 
 #[test]

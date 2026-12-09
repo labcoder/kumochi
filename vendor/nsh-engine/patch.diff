@@ -115,7 +115,7 @@ index bcbde23..dbd4d58 100644
              match self.surfaces.as_mut().expect("surfaces").free(device) {
                  Ok(Some(_)) => return Some(crate::shader_surfaces::FORMAT),
 diff --git a/src/lib.rs b/src/lib.rs
-index 43bac73..c86a53e 100644
+index 43bac73..48f1b6b 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -1,3 +1,4 @@
@@ -150,7 +150,15 @@ index 43bac73..c86a53e 100644
      /// Reports that a scroll key moved scroll view `id` by `key_move`. Sent
      /// after the platform started its own key scroll, for every key move
      /// and not End alone: the core takes a list on to its real end from
-@@ -5301,6 +5315,11 @@ fn handle<M: TextEngine>(script: Option<&Script>, state: &mut State<M>, message:
+@@ -4982,6 +4996,7 @@ fn ui_environment(env: &Environment, window: Size<Points>) -> nsh_core::element:
+         font_scale: env.font_scale,
+         reduce_motion: env.reduce_motion,
+         screen_reader: env.screen_reader,
++        focus_cues: env.focus_cues,
+         reads_active_descendants: env.reads_active_descendants,
+         rtl: env.rtl,
+         pixel_ratio: env.pixel_ratio,
+@@ -5301,6 +5316,11 @@ fn handle<M: TextEngine>(script: Option<&Script>, state: &mut State<M>, message:
                  log::info!(target: "nsh::perf", "event js: {}µs", start.elapsed().as_micros());
              }
          }
