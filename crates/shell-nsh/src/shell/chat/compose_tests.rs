@@ -348,7 +348,11 @@ fn a_replacement_the_brain_refuses_gives_its_words_back() {
         panic!("the words come back once");
     };
     assert_eq!(words.as_str(), "my words");
-    assert_eq!(*to, kumochi_shell_core::runs::Target::Kumo, "typed on the Chat tab");
+    assert_eq!(
+        *to,
+        kumochi_shell_core::runs::Target::Kumo,
+        "typed on the Chat tab"
+    );
 }
 
 #[test]

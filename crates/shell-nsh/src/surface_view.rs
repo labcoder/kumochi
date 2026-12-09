@@ -158,7 +158,7 @@ impl ViewState {
                 // Words given back while another target shows wait parked for theirs.
                 let named = self.tasks.cards.with_untracked(|c| c.named);
                 let words = self.held.with(|(now, parked)| {
-                    if one_box(*now, Some(to), named) {
+                    if *now == Some(to) || named && new_and_its_task(*now, Some(to)) {
                         return Some(words);
                     }
                     if !parked.iter().any(|(key, _)| *key == to) {
@@ -453,7 +453,7 @@ fn keep_drafts(
             if *from == to {
                 return;
             }
-            if !one_box(*from, to, named) {
+            if !(named && new_and_its_task(*from, to)) {
                 if let Some(from) = *from {
                     parked.retain(|(key, _)| *key != from);
                     let words = draft.get_untracked();
@@ -471,16 +471,13 @@ fn keep_drafts(
     });
 }
 
-/// Whether `from` and `to` are one box: the same target, or New and the task the pump named
-/// from it or refused back.
-fn one_box(from: Option<Target>, to: Option<Target>, named: bool) -> bool {
-    from == to
-        || named
-            && matches!(
-                (from, to),
-                (Some(Target::New), Some(Target::Task(_)))
-                    | (Some(Target::Task(_)), Some(Target::New))
-            )
+/// Whether `from` and `to` are New and a task: one box when the pump moved between them
+/// (`Cards.named`).
+fn new_and_its_task(from: Option<Target>, to: Option<Target>) -> bool {
+    matches!(
+        (from, to),
+        (Some(Target::New), Some(Target::Task(_))) | (Some(Target::Task(_)), Some(Target::New))
+    )
 }
 
 /// A new visit each time `host` shows a tab, told to the pump as it enters and as it leaves.
@@ -634,8 +631,9 @@ impl Mount {
             route(input);
         };
         // The next target shown spends the press: one that never reached New can't focus later.
+        let target = computed(shown);
         effect(move || {
-            if let Some(to) = shown()
+            if let Some(to) = target.get()
                 && starting.get_untracked()
             {
                 starting.set(false);
