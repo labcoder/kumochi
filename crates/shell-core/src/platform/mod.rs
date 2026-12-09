@@ -14,6 +14,14 @@ pub mod host;
 pub mod input;
 #[cfg(target_os = "macos")]
 pub(crate) mod logging;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the Mac's event tap, still to come, decodes through it"
+    )
+)]
+mod mac_keys;
 #[cfg(target_os = "macos")]
 pub mod macos;
 pub mod microphone;

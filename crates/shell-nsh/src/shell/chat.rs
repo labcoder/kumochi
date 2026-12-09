@@ -14,7 +14,8 @@ use kumochi_shell_core::presence::wanted::{Generation, Tab};
 use kumochi_shell_core::runs::{Applied, Runs, Shown, Target};
 use kumochi_shell_core::tasks::{self as task_intent, Open, Sleeping};
 use kumochi_shell_core::threads::chat::{
-    Answer, AnswerHandoff, ChatRows, Day, LiveAnswer, Mapping, MineFacts, Reading, RunPreview,
+    Answer, AnswerHandoff, Card, CardFacts, ChatRows, Connected, Day, LiveAnswer, Mapping,
+    MineFacts, Reading, RunPreview,
 };
 use kumochi_shell_core::threads::{HistoryEdge, MainHistoryInvalidation, Threads};
 
@@ -67,6 +68,8 @@ pub(crate) enum Input {
     Scrolled(Mapping, Reading, HistoryEdge),
     Latest,
     Retry,
+    /// The card's Pick another model: open the box's picker.
+    PickModel,
     /// A message's Try again or Ask again, as its row offered it.
     Repeat(
         kumochi_protocol::message::EventId,
@@ -147,6 +150,8 @@ struct Model {
     overview: tasks::Pump,
     /// The models on offer, so a model change's line can name its model.
     models: Vec<(ConnectionKind, ModelInfo)>,
+    /// Nothing connected could answer.
+    connected: Connected,
 }
 
 impl Model {
@@ -296,6 +301,7 @@ impl Chat {
             compose: compose::Compose::default(),
             overview: tasks::Pump::default(),
             models: Vec::new(),
+            connected: Connected::Something,
         })))
     }
 
@@ -309,6 +315,29 @@ impl Chat {
             .map(|(connection, model)| (connection, model.clone()))
             .collect();
         m.refresh();
+    }
+
+    /// Whether anything connected could answer, for the card above the box.
+    pub(crate) fn set_connected(&self, connected: Connected) {
+        let mut m = self.0.borrow_mut();
+        if m.connected != connected {
+            m.connected = connected;
+            m.refresh();
+        }
+    }
+
+    /// The card above the box, from the shown conversation's page and whether anything could
+    /// answer.
+    pub(crate) fn card(&self) -> Option<Card> {
+        let m = self.0.borrow();
+        kumochi_shell_core::threads::chat::card(
+            m.member().0,
+            CardFacts {
+                connected: m.connected,
+                live: m.answer().is_some(),
+                picks: !m.on_task(),
+            },
+        )
     }
 
     pub(crate) fn models<T>(&self, f: impl FnOnce(&[(ConnectionKind, ModelInfo)]) -> T) -> T {
@@ -430,7 +459,7 @@ impl Chat {
             }
             Input::Latest => m.conversation().latest_chat(),
             Input::Retry => m.conversation().retry_chat_history(),
-            Input::Repeat(..) => return,
+            Input::Repeat(..) | Input::PickModel => return,
         }
         m.refresh();
     }
@@ -610,6 +639,10 @@ impl Shell {
     pub(super) fn chat_input(&mut self, visit: Visit, input: Input) {
         if let Input::Repeat(event, how) = input {
             self.repeat(visit, event, how);
+        } else if let Input::PickModel = input {
+            if self.chat.card() == Some(Card::PlanUsedUp { pick: true }) {
+                self.compose(visit, compose::Input::Pick(pick::PickInput::Open));
+            }
         } else if matches!(input, Input::Leave) || self.admits_chat(visit.host()) {
             self.chat.input(visit, input);
         }

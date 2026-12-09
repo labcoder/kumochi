@@ -946,6 +946,39 @@ mod picker {
     }
 
     #[test]
+    fn the_plan_cards_pick_opens_kumos_picker_only_while_the_card_offers_it() {
+        use kumochi_protocol::message::{
+            DeliveryProof, HistoryFailure, HistoryFailureCause, PageEventKind,
+        };
+        use kumochi_shell_core::threads::chat::Card;
+
+        let mut opened = offered(choice("gpt-a", High, ChatGpt));
+        let pick_another = |opened: &mut Opened| {
+            let next = opened.shell.native(
+                NativeEvent::Chat(opened.visit.clone(), chat::Input::PickModel),
+                Instant::now(),
+            );
+            assert!(next.is_none());
+            opened.step().0.and_then(|c| c.chip.picker).is_some()
+        };
+        assert!(!pick_another(&mut opened), "no card, no picker");
+        opened.stored(PageEventKind::ConnectionFailed {
+            failure: HistoryFailure {
+                cause: HistoryFailureCause::ChatGptUsageLimit,
+                delivery: DeliveryProof::NotAccepted,
+            },
+            screen: None,
+        });
+        drop(opened.step());
+        assert_eq!(
+            opened.shell.chat.card(),
+            Some(Card::PlanUsedUp { pick: true })
+        );
+        assert!(pick_another(&mut opened), "the box's own picker opens");
+        assert_eq!(controls_of(&opened.controls), [], "opening picks nothing");
+    }
+
+    #[test]
     fn leaving_the_chat_closes_the_picker() {
         let mut opened = offered(choice("gpt-a", High, ChatGpt));
         opened.ask(Input::Pick(PickInput::Open));
