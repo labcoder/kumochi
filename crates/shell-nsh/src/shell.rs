@@ -1723,7 +1723,9 @@ impl Shell {
                     refuser.connected(session.generation());
                 }
                 let open = session.open();
-                if open && let Some(choice) = &self.replay {
+                // Only once the pair is up: the brain drops a shell op that comes before it. A
+                // closed session refuses it in `send_control`.
+                if let Some(choice) = &self.replay {
                     // shortcut: its answer isn't a pending setting, so a setting changed before it
                     // lands takes it; first light's replay only, until the replay keeps a model.
                     let op = ControlToBrain::Settings(SettingsOp::SetDefaultModel(choice.clone()));

@@ -129,20 +129,32 @@ fn a_replay_shell_sends_its_model_on_each_open_connection_and_no_other_shell_doe
         effort: kumochi_protocol::message::Effort::Low,
         connection: kumochi_protocol::message::ConnectionKind::ChatGpt,
     };
+    let sent = [ControlToBrain::Settings(SettingsOp::SetDefaultModel(
+        choice.clone(),
+    ))];
     let closed = session(1);
     closed.close();
     let (link, heard) = recording();
     let mut shell = Shell::new(link);
-    shell.replay = Some(choice.clone());
-    applied(&mut shell, [LinkEvent::Connected(closed)]);
-    assert_eq!(controls(&heard), [], "a closed connection is sent nothing");
-    applied(&mut shell, [LinkEvent::Connected(session(2))]);
-    assert_eq!(
-        controls(&heard),
-        [ControlToBrain::Settings(SettingsOp::SetDefaultModel(
-            choice
-        ))]
+    shell.replay = Some(choice);
+    applied(
+        &mut shell,
+        [
+            LinkEvent::State(LinkState::Connecting),
+            LinkEvent::Connected(closed),
+        ],
     );
+    assert_eq!(controls(&heard), [], "nothing before the pair is up");
+    applied(&mut shell, [LinkEvent::Connected(session(2))]);
+    assert_eq!(controls(&heard), sent, "once, on the open connection");
+    applied(
+        &mut shell,
+        [
+            LinkEvent::State(LinkState::Reconnecting),
+            LinkEvent::Connected(session(3)),
+        ],
+    );
+    assert_eq!(controls(&heard), sent, "again on the next one");
     let (link, heard) = recording();
     let mut shell = Shell::new(link);
     assert_eq!(shell.replay, None, "this backend starts no replay brain");
