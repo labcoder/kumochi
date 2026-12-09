@@ -147,6 +147,7 @@ fn hold(
 ) -> Hold {
     let gate = CollectionGate::default();
     let token = gate.arm(GESTURE).unwrap();
+    token.advance(ARMED, OPENING).unwrap();
     let session = AtomicBool::new(true);
     let (output, queue) = async_channel::bounded(2);
     let mut boundary = PacketBoundary::default();
@@ -270,6 +271,7 @@ fn an_unconfirmed_stop_or_pump_is_an_error_and_never_a_receipt() {
 fn a_cancel_while_the_stream_is_destroyed_discards_the_last_packet() {
     let gate = CollectionGate::default();
     let token = gate.arm(GESTURE).unwrap();
+    token.advance(ARMED, OPENING).unwrap();
     let session = AtomicBool::new(true);
     let (output, queue) = async_channel::bounded(2);
     let stream = Fake {
@@ -366,6 +368,7 @@ fn a_stream_that_never_opened_releases_empty_only_when_revoked_by_release() {
     ] {
         let gate = CollectionGate::default();
         let token = gate.arm(GESTURE).unwrap();
+        token.advance(ARMED, OPENING).unwrap();
         if released {
             gate.release(GESTURE);
         }
@@ -388,6 +391,7 @@ fn an_open_whose_teardown_failed_is_an_error_and_never_a_receipt() {
     for released in [false, true] {
         let gate = CollectionGate::default();
         let token = gate.arm(GESTURE).unwrap();
+        token.advance(ARMED, OPENING).unwrap();
         if released {
             gate.release(GESTURE);
         }

@@ -22,7 +22,11 @@ pub(crate) fn muted(content: impl IntoReactive<SharedString>) -> nsh_core::eleme
         .text_color(|| theme().muted_foreground)
 }
 
-pub(crate) fn heading(content: String, size: Size, leading: Size) -> impl IntoElement {
+pub(crate) fn heading(
+    content: impl IntoReactive<SharedString>,
+    size: Size,
+    leading: Size,
+) -> impl IntoElement {
     text(content)
         .role(AccessibilityRole::Header)
         .font_weight(FontWeight::SEMIBOLD)

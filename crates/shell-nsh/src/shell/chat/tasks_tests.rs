@@ -3,7 +3,7 @@
 use kumochi_protocol::message::{
     DataToBrain, DockPosition, PageOf, TaskCounts, ThreadKind, ThreadRow,
 };
-use kumochi_shell_core::tasks::{Group, List, Sleeping};
+use kumochi_shell_core::tasks::{Group, List, Open, Sleeping};
 
 use kumochi_protocol::message::{RunOrigin, ScreenChoice};
 use kumochi_shell_core::presence::typing::{Admission, Submission};
@@ -12,7 +12,9 @@ use kumochi_shell_core::strings::Text;
 
 use super::*;
 use crate::platform::shell::chat::compose::{self, Told};
-use crate::platform::shell::chat::tasks::{Card, CardLine, Cards, SEARCH_DELAY, answered_early};
+use crate::platform::shell::chat::tasks::{
+    Card, CardLine, Cards, Opened, SEARCH_DELAY, answered_early,
+};
 use crate::platform::shell::chat::{self, Host, TasksInput, Visit};
 
 fn reads(sent: &Receiver<DataToBrain>) -> Vec<DataToBrain> {
@@ -213,7 +215,12 @@ fn task(id: u64, state: TaskState, activity: i64) -> ThreadRow {
 
 /// A connected, opened shell whose Tasks tab shows, after its first list read went out.
 fn tasks_shown() -> (Shell, Visit, Receiver<DataToBrain>) {
-    let (link, sent) = LinkHandle::recording();
+    shown_on(LinkHandle::recording())
+}
+
+fn shown_on(
+    (link, sent): (LinkHandle, Receiver<DataToBrain>),
+) -> (Shell, Visit, Receiver<DataToBrain>) {
     let (mut shell, _) = placed(link, Instant::now());
     let _ = shell.apply(LinkEvent::Connected(session(1)));
     let _ = shell.apply(settings_at(1, DockPosition::Center));
@@ -408,11 +415,17 @@ fn the_overview_and_a_search_carry_no_words_into_debug() {
             }],
         )],
         searched: Some(MARK.into()),
+        open: Opened::Task {
+            id: ThreadId(2),
+            title: MARK.into(),
+            group: Some(Group::NeedsYou),
+        },
         ..Cards::default()
     };
     let answered = Told::Answered {
         sent: MARK.into(),
         submission: Submission::Sent,
+        to: Target::Task(ThreadId(2)),
     };
     let answer = TasksInput::Answer {
         thread: ThreadId(2),
@@ -796,4 +809,394 @@ fn an_enter_with_the_words_searched_or_pending_searches_nothing_again() {
         at,
     );
     assert_eq!(search_wakes(&mut shell), 0, "already pending");
+}
+
+/// The tab listing task 3 (Needs you) and task 4 (Done just now), whose controls the test reads.
+fn openable() -> (
+    Shell,
+    Visit,
+    Receiver<DataToBrain>,
+    Receiver<kumochi_protocol::message::ControlToBrain>,
+) {
+    let (mut link, sent) = LinkHandle::recording();
+    let heard = link.record_controls();
+    let (mut shell, visit, sent) = shown_on((link, sent));
+    let now = wall_ms();
+    listed(
+        &mut shell,
+        1,
+        vec![
+            task(3, TaskState::NeedsYou, now - 20),
+            task(4, TaskState::Done, now - 30),
+        ],
+    );
+    drop(cards_posted(&mut shell, Instant::now()));
+    drop(reads(&sent));
+    (shell, visit, sent, heard)
+}
+
+/// Sends the tab's intent, and returns what the overview last said is open.
+fn intend(shell: &mut Shell, visit: &Visit, input: TasksInput) -> Option<Opened> {
+    let _ = shell.native(NativeEvent::Tasks(visit.clone(), input), Instant::now());
+    cards_posted(shell, Instant::now())
+        .pop()
+        .map(|cards| cards.open)
+}
+
+fn events_read(sent: &Receiver<DataToBrain>, thread: u64) -> usize {
+    reads(sent)
+        .iter()
+        .filter(|frame| {
+            matches!(
+                frame,
+                DataToBrain::PageRequest {
+                    page: PageOf::Events { thread: read, .. },
+                    ..
+                } if *read == ThreadId(thread)
+            )
+        })
+        .count()
+}
+
+/// Each Done acknowledged, as its task and run.
+fn acknowledged(heard: &Receiver<kumochi_protocol::message::ControlToBrain>) -> Vec<(u64, u64)> {
+    std::iter::from_fn(|| heard.try_recv().ok())
+        .filter_map(|control| match control {
+            kumochi_protocol::message::ControlToBrain::ThreadOp(
+                kumochi_protocol::message::ThreadOp::AcknowledgeDone { thread, run },
+            ) => Some((thread.0, run.0)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Task 4, Done with run `run`.
+fn done_with(run: u64) -> ThreadRow {
+    let mut row = task(4, TaskState::Done, wall_ms());
+    row.task.as_mut().expect("a task").latest_run = Some(TaskRun {
+        id: RunId(run),
+        outcome: TaskRunOutcome::Done,
+    });
+    row
+}
+
+/// Task 4's run `run` completing.
+fn completed(run: u64) -> LinkEvent {
+    LinkEvent::TaskAttention {
+        generation: 1,
+        task: None,
+        completed: Some(Box::new(done_with(run))),
+    }
+}
+
+#[test]
+fn a_card_opens_its_task_once_and_leaving_the_tab_returns_input_to_kumo() {
+    let (mut shell, visit, sent, _) = openable();
+    let before = revision(&shell);
+    assert_eq!(
+        intend(
+            &mut shell,
+            &visit,
+            TasksInput::Open(Open::Task(ThreadId(4)))
+        ),
+        Some(Opened::Task {
+            id: ThreadId(4),
+            title: "task 4".into(),
+            group: Some(Group::Done),
+        })
+    );
+    assert_eq!(target(&shell), Target::Task(ThreadId(4)));
+    assert_eq!(revision(&shell), before + 1);
+    let request = reads(&sent)
+        .into_iter()
+        .find_map(|frame| match frame {
+            DataToBrain::PageRequest {
+                request,
+                page:
+                    PageOf::Events {
+                        thread: ThreadId(4),
+                        ..
+                    },
+            } => Some(request),
+            _ => None,
+        })
+        .expect("Browse reads the task's history");
+    let _ = shell.apply(LinkEvent::Data {
+        generation: 1,
+        message: DataToShell::Page {
+            request,
+            thread: ThreadId(4),
+            events: vec![kumochi_protocol::message::PageEvent {
+                id: kumochi_protocol::message::EventId(1),
+                created_ms: 0,
+                run: None,
+                kind: kumochi_protocol::message::PageEventKind::User,
+                text: "Make the deck".into(),
+                cut: false,
+            }],
+            next: None,
+        },
+        bytes: 10,
+    });
+    shell.chat_settle(Instant::now());
+
+    let _ = shell.native(
+        NativeEvent::Tasks(visit.clone(), TasksInput::Leave),
+        Instant::now(),
+    );
+    shell.chat_settle(Instant::now());
+    assert_eq!(target(&shell), Target::Kumo);
+    assert_eq!(revision(&shell), before + 2);
+
+    let back = Visit::new(Host::Panel(1));
+    let _ = shell.native(
+        NativeEvent::Tasks(back, TasksInput::Enter(String::new())),
+        Instant::now(),
+    );
+    shell.chat_settle(Instant::now());
+    assert_eq!(
+        target(&shell),
+        Target::Task(ThreadId(4)),
+        "the intent stays"
+    );
+    assert_eq!(revision(&shell), before + 3);
+    assert_eq!(events_read(&sent, 4), 0, "Browse kept the task's history");
+    assert_eq!(
+        shell.chat.read(|threads, _, _| threads.open),
+        Some(ThreadId(4)),
+        "the conversation reads the task again"
+    );
+}
+
+#[test]
+fn the_conversation_shows_the_open_task_and_kumo_on_chat() {
+    let (mut shell, visit, _sent, _) = openable();
+    let open = |shell: &Shell| shell.chat.read(|threads, _, _| threads.open);
+    assert_eq!(open(&shell), Some(ThreadId(1)), "Kumo's thread");
+    let _ = intend(
+        &mut shell,
+        &visit,
+        TasksInput::Open(Open::Task(ThreadId(4))),
+    );
+    assert_eq!(open(&shell), Some(ThreadId(4)));
+    let _ = intend(&mut shell, &visit, TasksInput::Leave);
+    assert_eq!(
+        open(&shell),
+        Some(ThreadId(1)),
+        "Kumo's thread kept its place"
+    );
+}
+
+#[test]
+fn a_done_task_open_on_the_tab_is_acknowledged_as_it_opens_and_as_it_completes() {
+    let (mut shell, visit, _sent, heard) = openable();
+    let _ = intend(
+        &mut shell,
+        &visit,
+        TasksInput::Open(Open::Task(ThreadId(4))),
+    );
+    assert_eq!(acknowledged(&heard), [(4, 4)]);
+    let _ = shell.apply(completed(4));
+    shell.chat_settle(Instant::now());
+    assert_eq!(acknowledged(&heard), [], "each completed run once");
+    let _ = shell.apply(completed(40));
+    shell.chat_settle(Instant::now());
+    assert_eq!(
+        acknowledged(&heard),
+        [(4, 40)],
+        "a completion while it shows"
+    );
+
+    let _ = intend(
+        &mut shell,
+        &visit,
+        TasksInput::Open(Open::Task(ThreadId(3))),
+    );
+    assert_eq!(acknowledged(&heard), [], "a task that needs you isn't done");
+    let _ = intend(&mut shell, &visit, TasksInput::Open(Open::Overview));
+    let _ = shell.apply(completed(41));
+    shell.chat_settle(Instant::now());
+    assert_eq!(
+        acknowledged(&heard),
+        [],
+        "the overview acknowledges nothing"
+    );
+}
+
+#[test]
+fn a_completion_while_the_tab_is_away_is_acknowledged_once_its_list_returns() {
+    let (mut shell, visit, sent, heard) = openable();
+    let _ = intend(
+        &mut shell,
+        &visit,
+        TasksInput::Open(Open::Task(ThreadId(4))),
+    );
+    assert_eq!(acknowledged(&heard), [(4, 4)]);
+    let _ = intend(&mut shell, &visit, TasksInput::Leave);
+    let _ = shell.apply(completed(40));
+    shell.chat_settle(Instant::now());
+    let back = Visit::new(Host::Panel(1));
+    let _ = intend(&mut shell, &back, TasksInput::Enter(String::new()));
+    assert_eq!(acknowledged(&heard), [], "the cached row predates it");
+    let request = reads(&sent)
+        .into_iter()
+        .find_map(|frame| match frame {
+            DataToBrain::PageRequest {
+                request,
+                page: PageOf::Threads { .. },
+            } => Some(request),
+            _ => None,
+        })
+        .expect("the return reads the list");
+    let now = wall_ms();
+    listed(
+        &mut shell,
+        request,
+        vec![task(3, TaskState::NeedsYou, now - 20), done_with(40)],
+    );
+    drop(cards_posted(&mut shell, Instant::now()));
+    assert_eq!(acknowledged(&heard), [(4, 40)]);
+    shell.chat.tasks_changed();
+    drop(cards_posted(&mut shell, Instant::now()));
+    assert_eq!(acknowledged(&heard), [], "each run once");
+}
+
+#[test]
+fn a_completion_while_the_tab_is_hidden_is_not_acknowledged() {
+    let (mut shell, visit, _sent, heard) = openable();
+    let _ = intend(
+        &mut shell,
+        &visit,
+        TasksInput::Open(Open::Task(ThreadId(4))),
+    );
+    assert_eq!(acknowledged(&heard), [(4, 4)]);
+    let _ = intend(&mut shell, &visit, TasksInput::Leave);
+    let _ = shell.apply(completed(40));
+    shell.chat_settle(Instant::now());
+    assert_eq!(acknowledged(&heard), [], "the tab is hidden");
+}
+
+#[test]
+fn a_reply_whose_task_is_opened_meanwhile_keeps_it_the_target_once_answered() {
+    let (mut shell, visit, _sent, _) = openable();
+    let before = revision(&shell);
+    assert_eq!(
+        answer(&mut shell, &visit, 3, "21 to 25"),
+        [(ThreadId(3), Submission::Sent)]
+    );
+    let _ = intend(
+        &mut shell,
+        &visit,
+        TasksInput::Open(Open::Task(ThreadId(3))),
+    );
+    let _ = shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RunId(7),
+        thread: ThreadId(3),
+        phase: Phase::Thinking,
+        error: None,
+        origin: Some(RunOrigin::Typed { turn: 1 }),
+    });
+    let opened = cards_posted(&mut shell, Instant::now())
+        .pop()
+        .map(|cards| cards.open.task());
+    assert_eq!(opened, Some(Some(ThreadId(3))));
+    assert_eq!(target(&shell), Target::Task(ThreadId(3)));
+    assert_eq!(revision(&shell), before + 1, "the reply's one switch");
+}
+
+/// Sends words from the message box, as Enter in a box Chat or a task shows.
+fn typed_in_box(shell: &mut Shell, words: &str) {
+    let visit = Visit::new(Host::Panel(1));
+    let _ = shell.native(
+        NativeEvent::Chat(visit.clone(), chat::Input::Enter),
+        Instant::now(),
+    );
+    let _ = shell.native(
+        NativeEvent::Compose(visit, compose::Input::Send(words.into())),
+        Instant::now(),
+    );
+}
+
+#[test]
+fn a_new_task_becomes_its_task_when_named_and_one_left_unnamed_returns_to_the_overview() {
+    let (mut shell, visit, sent, _) = openable();
+    assert_eq!(
+        intend(&mut shell, &visit, TasksInput::Open(Open::New)),
+        Some(Opened::New)
+    );
+    assert_eq!(target(&shell), Target::New);
+    typed_in_box(&mut shell, "plan the trip");
+    assert_eq!(
+        typed(&sent),
+        [DataToBrain::TextSubmit {
+            turn: 1,
+            screen: ScreenChoice::None,
+            thread: None,
+            text: "plan the trip".into(),
+        }]
+    );
+    let _ = shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RunId(9),
+        thread: ThreadId(9),
+        phase: Phase::Thinking,
+        error: None,
+        origin: Some(RunOrigin::Typed { turn: 1 }),
+    });
+    let named = cards_posted(&mut shell, Instant::now())
+        .pop()
+        .map(|cards| cards.open.task());
+    assert_eq!(named, Some(Some(ThreadId(9))));
+    assert_eq!(target(&shell), Target::Task(ThreadId(9)));
+    let _ = shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RunId(9),
+        thread: ThreadId(9),
+        phase: Phase::Done,
+        error: None,
+        origin: Some(RunOrigin::Typed { turn: 1 }),
+    });
+
+    assert_eq!(
+        intend(&mut shell, &visit, TasksInput::Open(Open::New)),
+        Some(Opened::New)
+    );
+    typed_in_box(&mut shell, "another");
+    assert_eq!(
+        typed(&sent).len(),
+        1,
+        "the second task's first message went"
+    );
+    let _ = intend(&mut shell, &visit, TasksInput::Leave);
+    let back = Visit::new(Host::Panel(1));
+    assert_eq!(
+        intend(&mut shell, &back, TasksInput::Enter(String::new())),
+        Some(Opened::Overview),
+        "its card shows on the overview once it is named"
+    );
+    assert_eq!(target(&shell), Target::Kumo);
+}
+
+#[test]
+fn a_task_deleted_while_the_tab_is_away_returns_to_the_overview() {
+    let (mut shell, visit, _sent, _) = openable();
+    let _ = intend(
+        &mut shell,
+        &visit,
+        TasksInput::Open(Open::Task(ThreadId(4))),
+    );
+    let _ = intend(&mut shell, &visit, TasksInput::Leave);
+    let _ = shell.apply(LinkEvent::ThreadDeleted {
+        generation: 1,
+        thread: ThreadId(4),
+        outcome: kumochi_protocol::message::Deleted::Removed,
+        last_run: None,
+    });
+    let back = Visit::new(Host::Panel(1));
+    assert_eq!(
+        intend(&mut shell, &back, TasksInput::Enter(String::new())),
+        Some(Opened::Overview)
+    );
+    assert_eq!(target(&shell), Target::Kumo);
 }

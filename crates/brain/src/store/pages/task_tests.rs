@@ -411,6 +411,34 @@ fn first_line_skips_blank_lines_and_cuts_at_a_character_boundary() {
 }
 
 #[test]
+fn first_line_reads_markdown_as_plain_text() {
+    for (said, line) in [
+        ("## Sky notes\nThe sky is blue", "Sky notes"),
+        ("Sky notes\n===\nbody", "Sky notes"),
+        ("**Done**: the _sky_ is `blue`", "Done: the sky is blue"),
+        ("- first item\n- second item", "first item"),
+        ("3. third step", "third step"),
+        ("- [x] checked off", "checked off"),
+        ("```rust\nfn main() {}\n```\nAfter", "fn main() {}"),
+        ("\n\n> a *quoted* line", "a quoted line"),
+        ("---\n\nAfter the rule", "After the rule"),
+        (
+            "See [the docs](https://example.com) now",
+            "See the docs now",
+        ),
+        ("| a | b |\n|---|---|\n| 1 | 2 |", "a b"),
+        ("<details>\n\nInside", "<details>"),
+        ("Returns Option<String> now", "Returns Option<String> now"),
+        ("![Sky diagram](sky.png)\nbelow", "Sky diagram"),
+        ("![Sky][s]\n\n[s]: sky.png", "Sky"),
+        ("first  \nsecond", "first"),
+        ("2 \\* 3 and snake_case_name", "2 * 3 and snake_case_name"),
+    ] {
+        assert_eq!(first_line(said.as_bytes()), line, "{said:?}");
+    }
+}
+
+#[test]
 fn a_listed_task_carries_the_first_line_of_its_last_message() {
     let scratch = Scratch::new("task-last-line");
     let mut store = opened(&scratch);
