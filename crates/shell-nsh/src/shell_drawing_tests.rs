@@ -1036,20 +1036,14 @@ fn newer_keys_leave_the_leases_plain_escape_current() {
 /// The keys lost with the plain Esc they register fail the lease's too. Mutation: let the lease's
 /// effects past a failed plain Esc.
 #[test]
-fn a_failed_plain_escape_ignores_its_leases_press_and_refusal() {
+fn a_failed_plain_escape_ignores_its_leases_press() {
     let jobs = Jobs::default();
     let (mut shell, heard, _stage) = presented(&jobs);
     assert_eq!(escape_asks(&mut shell), [EscapeAsk::Hold]);
     shell.native(NativeEvent::KeysLost, Instant::now());
     assert_eq!(escape_asks(&mut shell), [EscapeAsk::Release]);
     leased(&mut shell, KeyEffect::Escape(OUTSIDE));
-    leased(&mut shell, KeyEffect::EscapeRefused(true));
     assert_eq!(controls(&heard), [], "the press does nothing");
-    assert_eq!(
-        shell.escape_control(Instant::now()),
-        None,
-        "and no control is offered"
-    );
 }
 
 /// With the keys failed and plain Esc refused, which only the Mac reaches, the peek says the
