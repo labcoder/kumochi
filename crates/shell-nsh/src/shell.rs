@@ -1605,6 +1605,10 @@ impl Shell {
         match watch.phase {
             WatchPhase::Covering(_, Some(ticket)) => {
                 self.hold_covered(ticket, Err(Error::Busy), now);
+                // Only an ended hold leaves the wait; its cover goes back though still acquiring.
+                if self.capture.stand() == Stand::Acquiring {
+                    self.capture.revoke();
+                }
             }
             WatchPhase::Starting(Some(ticket)) => self.hold_watched(ticket, false, now),
             _ => {}
@@ -1613,8 +1617,7 @@ impl Shell {
             watch.changed.set();
             self.owed.push(Owed::Next(Next::Watch(WatchAsk::Stop)));
         }
-        // A cover still acquiring goes back too: only an ended hold's leaves the wait.
-        if matches!(self.capture.stand(), Stand::Acquiring | Stand::Granted) {
+        if self.capture.stand() == Stand::Granted {
             self.capture.revoke();
         }
     }
