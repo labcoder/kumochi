@@ -282,7 +282,7 @@ pub(super) fn charge<'a>(
         let mut work = Usage::default();
         let mut motions = BTreeMap::<&'static str, Motion>::new();
         for version in versions {
-            work = work.peak(version.work.usage);
+            work = work.peak(version.work.charged());
             for (key, value) in &version.work.motion {
                 motions
                     .entry(key)

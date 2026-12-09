@@ -100,6 +100,37 @@ impl StoredChoice {
     }
 }
 
+/// A model change's stored body: the choice's stored spellings, or none for a cleared choice.
+pub(super) fn change_body(choice: Option<&ModelChoice>) -> Option<String> {
+    choice.map(|choice| {
+        serde_json::json!({
+            "model": choice.model.as_str(),
+            "effort": effort_text(choice.effort),
+            "connection": connection_text(choice.connection),
+        })
+        .to_string()
+    })
+}
+
+/// Reads back what [`change_body`] wrote, refusing a body no build writes.
+pub(super) fn changed_choice(body: Option<&[u8]>) -> rusqlite::Result<Option<ModelChoice>> {
+    let Some(body) = body else {
+        return Ok(None);
+    };
+    let body: serde_json::Value =
+        serde_json::from_slice(body).map_err(|_| rusqlite::Error::InvalidQuery)?;
+    match StoredChoice::decode(
+        body["model"].as_str(),
+        body["effort"].as_str(),
+        body["connection"].as_str(),
+    )
+    .saved()
+    {
+        SavedChoice::Chosen(choice) => Ok(Some(choice)),
+        SavedChoice::Inherit | SavedChoice::Unavailable => Err(rusqlite::Error::InvalidQuery),
+    }
+}
+
 pub(super) fn connection_text(connection: ConnectionKind) -> &'static str {
     facts::of(connection).stored
 }

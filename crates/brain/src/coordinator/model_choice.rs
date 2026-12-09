@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use kumochi_protocol::message::{
-    ChoiceRead, ControlToShell, MAX_PENDING_MODEL_READS, ModelChoice, ThreadId,
+    ChoiceRead, ControlToShell, DataToShell, MAX_PENDING_MODEL_READS, ModelChoice, ThreadId,
 };
 use tokio::time::Instant;
 
@@ -110,6 +110,10 @@ impl Coordinator {
         result: ChoiceRead,
         effects: &mut Vec<Effect>,
     ) {
+        // The note is stored whichever pair asked, so any open view reads it.
+        if matches!(result, ChoiceRead::Found { .. }) {
+            effects.push(Effect::Data(DataToShell::EventsChanged { thread }));
+        }
         if session == self.model_choices.session {
             effects.push(Effect::Control(ControlToShell::ThreadModelSet {
                 request,

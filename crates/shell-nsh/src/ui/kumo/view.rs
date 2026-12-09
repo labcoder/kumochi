@@ -10,6 +10,7 @@ use kumochi_protocol::message::AppearanceSettings;
 use kumochi_shell_core::presence::frame_rate::Focus;
 use kumochi_shell_core::presence::geometry::peek::Action;
 use kumochi_shell_core::presence::kumo::Wake;
+use kumochi_shell_core::voice::level::VoiceLevel;
 use nsh_base::theme;
 use nsh_core::color::Rgba;
 use nsh_core::element::desktop::{displays, window_state};
@@ -85,7 +86,11 @@ const SILHOUETTE: [[f32; 4]; 4] = [
 ];
 
 /// Kumo on the open peek, mounted and gone with it, and the warm-up before the first one. `facts`
-/// are the same ones the bar reads.
+/// are the same ones the bar reads, and `spoken` is the link speaker's level.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the peek's Kumo reads each root-owned signal and level it shows"
+)]
 pub(crate) fn on_peek(
     facts: Memo<Told>,
     geometry: Signal<Option<DockGeometry>>,
@@ -94,6 +99,7 @@ pub(crate) fn on_peek(
     copy: Signal<PeekCopy>,
     appearance: Signal<AppearanceSettings>,
     publish: fn(Weak<Action>),
+    spoken: VoiceLevel,
 ) -> [AnyElement; 2] {
     let place = computed(move || {
         let geometry = geometry.get()?;
@@ -170,6 +176,7 @@ pub(crate) fn on_peek(
                     reveal,
                     copy,
                     publish,
+                    spoken.clone(),
                 )
             },
         )
@@ -178,6 +185,10 @@ pub(crate) fn on_peek(
 }
 
 /// The open peek's Kumo: the stage and its clock, the cloud's box and the word.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the open peek's Kumo reads each root-owned signal and level it shows"
+)]
 fn mounted(
     facts: Memo<Told>,
     place: Memo<Option<Place>>,
@@ -186,6 +197,7 @@ fn mounted(
     reveal: Reveal,
     copy: Signal<PeekCopy>,
     publish: fn(Weak<Action>),
+    spoken: VoiceLevel,
 ) -> [AnyElement; 2] {
     let start = now();
     let compiles = program.is_some();
@@ -205,7 +217,11 @@ fn mounted(
         input
     };
     let first = untracked(read);
-    let stage = Rc::new(RefCell::new(Stage::new(first.told.at(start), start)));
+    let stage = Rc::new(RefCell::new(Stage::new(
+        first.told.at(start),
+        start,
+        spoken,
+    )));
     {
         let stage = Rc::clone(&stage);
         effect(move || stage.borrow_mut().rate = appearance.with(|settings| settings.kumo_rate));

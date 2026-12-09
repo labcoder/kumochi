@@ -411,7 +411,7 @@ fn saved_failure_marks_only_its_user_event_and_preserves_partial_history() {
     };
     assert_eq!(
         rows.iter()
-            .map(|event| (event.run, event.kind, event.text.as_str()))
+            .map(|event| (event.run, event.kind.clone(), event.text.as_str()))
             .collect::<Vec<_>>(),
         [
             (Some(crashed), PageEventKind::FailedUser, "waiting"),
@@ -583,9 +583,12 @@ fn old_unknown_and_unproven_reasons_stay_generic() {
     };
     assert_eq!(
         rows.into_iter().map(|row| row.kind).collect::<Vec<_>>(),
-        [PageEventKind::FailedHeldTurn {
-            screen: HeldScreen::Screen
-        }; 6]
+        vec![
+            PageEventKind::FailedHeldTurn {
+                screen: HeldScreen::Screen
+            };
+            6
+        ]
     );
 }
 
@@ -1252,7 +1255,7 @@ fn kumos_page_shows_a_deleted_tasks_note_beside_its_messages() {
     let (rows, before) = store.pages().events_page(main, None, 50).expect("page");
     let rows: Vec<_> = rows
         .iter()
-        .map(|row| (row.run, row.kind, row.text.as_str()))
+        .map(|row| (row.run, row.kind.clone(), row.text.as_str()))
         .collect();
     assert_eq!(
         rows,
@@ -1299,9 +1302,14 @@ const EVENT_KINDS: [EventKind; 11] = [
 
 #[test]
 fn every_written_kind_is_shown_or_hidden_once_and_shown_kinds_quote_as_plain_words() {
-    // The kinds written as raw strings: issue drafts and actions (actions.rs), and the deleted
-    // task's note (mod.rs); each is shown.
-    let raw = [("draft", true), ("action", true), ("task_deleted", true)];
+    // The kinds written as raw strings: issue drafts and actions (actions.rs), the deleted
+    // task's note (mod.rs) and the model line (threads.rs); each is shown.
+    let raw = [
+        ("draft", true),
+        ("action", true),
+        ("task_deleted", true),
+        ("model_changed", true),
+    ];
     let mut shown: Vec<&str> = EVENT_KINDS
         .map(|kind| (kind.as_str(), shown_on_a_page(kind)))
         .into_iter()
@@ -1347,7 +1355,7 @@ fn a_kind_a_newer_brain_wrote_is_skipped_and_the_page_still_reads() {
     assert_eq!(
         (
             rows.iter()
-                .map(|row| (row.id, row.kind, row.text.as_str()))
+                .map(|row| (row.id, row.kind.clone(), row.text.as_str()))
                 .collect::<Vec<_>>(),
             before
         ),

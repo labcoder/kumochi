@@ -87,7 +87,7 @@ pub fn round_line(
     width: f32,
 ) -> Result<GeometryId, Failure> {
     let id = GeometryId(u64::MAX);
-    input.begin(id, Cursor::START)?;
+    input.begin(id, Cursor::START, None)?;
     input.object()?;
     let points = input.push_points(points.iter().copied())?;
     for (rgb, width) in [(0x00FF_FFFF, width), (0x00FF_1493, width * 0.6)] {
@@ -98,6 +98,7 @@ pub fn round_line(
             width,
             dashed: false,
             round: true,
+            halo: false,
         })?;
     }
     input.end(None)?;
