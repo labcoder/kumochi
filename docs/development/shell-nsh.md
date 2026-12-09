@@ -1474,7 +1474,7 @@ flowchart LR
   tv -->|link or picture press| opener{Kumochi's opener}
   opener -->|https, http, mailto| core[core openUrl grant: same three schemes]
   opener -->|anything else| note[note: only web and email links]
-  tv -->|Copy code| clip[set_clipboard] --> result[Copied / Couldn't copy]
+  tv -->|Copy code| clip[set_clipboard_text] --> result[Copied / Couldn't copy]
 ```
 
 Untrusted Markdown makes no request of its own: HTML and math are off, the image hook returns
@@ -2696,9 +2696,9 @@ that test red.
 ## The NativeShell pin
 
 The framework is consumed from upstream, `github.com/longbridge/nsh`, at one pinned revision:
-NativeShell v0.8.0, `9a8afffa70042b74600217e0862ae7e364635e61`. No local copy or patch of it is
-kept. The pin is written in three `[workspace.dependencies]` entries in the root `Cargo.toml`,
-`nsh-core`, the Windows backend `nsh-platform-windows` and `nsh-base`, for the theme, with the
+NativeShell v0.9.0, `24aaed6cad66d4456cbaae5145694dd9c1aafae0`. Three of its packages are carried
+patched under `vendor/` (below). The pin is written in three `[workspace.dependencies]` entries
+in the root `Cargo.toml`, `nsh-core`, the Windows backend `nsh-platform-windows` and `nsh-base`, for the theme, with the
 same revision; the backend's and `nsh-base`'s default features are off, and the update and
 network features are banned (above). `deny.toml` allows that one git source.
 
@@ -2716,7 +2716,8 @@ removal-safe wgpu-core used by the drawing renderer (see [render.md](render.md#t
 An ordinary build with `shader` alone does not opt into automatic teardown and replacement.
 
 `nsh-core`, `nsh-engine` and `nsh-platform-windows` are carried under `vendor/`. Their published
-0.8.0 packages identify the same `9a8afffa` source revision. Each `patch.diff` records the
+0.9.0 packages identify source revision `82eb033`, whose sources of these three packages are
+identical to the `24aaed6c` tag. Each `patch.diff` records the
 changes from that package, including restoring its NativeShell sibling dependencies to the
 same git revision. The root patches the existing `longbridge/nsh` source rather than adding
 a fork. `cargo xtask check-vendor` checks the resolved paths and patch records. On an
