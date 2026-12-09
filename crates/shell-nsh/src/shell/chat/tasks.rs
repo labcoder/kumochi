@@ -64,7 +64,7 @@ impl Default for Cards {
             open: Opened::Overview,
             named: false,
             deletes_full: false,
-            assistant: String::new(),
+            assistant: DEFAULT_ASSISTANT_NAME.to_owned(),
         }
     }
 }
