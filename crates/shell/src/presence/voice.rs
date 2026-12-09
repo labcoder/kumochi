@@ -630,6 +630,7 @@ impl Presence {
             hold_to_talk: settings.hold_to_talk_notice(),
             view: settings.view().is_some(),
             show_pending: settings.show_screen_pending(),
+            warns: false,
         };
         let (mut owner, ctx) = owner!(self);
         let steps = owner.recognized(ctx, facts, gesture, generation, stamp, qpc, pointer);

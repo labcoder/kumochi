@@ -1,7 +1,8 @@
 use std::time::Instant;
 
 use kumochi_protocol::message::{
-    GestureId, HoldFailure, HoldStatus, Incarnation, Phase, RunId, ThreadId,
+    ControlToBrain, GestureId, HoldFailure, HoldStatus, Incarnation, Phase, RunId, ThreadId,
+    WorkingTask,
 };
 
 use super::{Ctx, Facts, Owner, Step, Steps};
@@ -94,6 +95,7 @@ fn a_recognition_that_replaces_a_pending_hold_fits_its_steps_in_order() {
             hold_to_talk: None,
             view: true,
             show_pending: false,
+            warns: false,
         },
         GestureId(2),
         CollectionGate::default().arm(GestureId(2)),
@@ -142,6 +144,104 @@ fn a_recognition_that_replaces_a_pending_hold_fits_its_steps_in_order() {
             },
         ]
     ));
+}
+
+/// A hold while another task works: a host with the peek's warning starts the warned hold that
+/// names that task; one without refuses it with the notice. Mutations: drop the `warns` filter,
+/// or begin the ticket as an unwarned hold.
+#[test]
+fn only_a_warning_host_starts_the_hold_that_stops_the_working_task() {
+    const G: GestureId = GestureId(2);
+    let working = WorkingTask {
+        thread: ThreadId(2),
+        run: RunId(7),
+    };
+    for warns in [false, true] {
+        let (mut link, _data) = LinkHandle::recording();
+        let controls = link.record_controls();
+        let session = Session::detached(1, Incarnation(1));
+        let mut runs = Runs::default();
+        runs.met(session.incarnation());
+        runs.connected(session.generation());
+        runs.settings(ThreadId(1));
+        runs.apply_scenes(&[]).expect("valid");
+        runs.apply_state(working.run, working.thread, Phase::Thinking, None);
+        let stamp = Stamp {
+            target: (runs.thread(), runs.revision()),
+            session: 1,
+            choice: link.choice_revision(),
+        };
+        let mut state = State::default();
+        let gates = Gates::default();
+        gates.follow(true);
+        gates.warm(link.output(), G, 1, stamp.choice);
+        gates.recognized(G, true);
+        link.track_input(G);
+        let mut owner = Owner {
+            state: &mut state,
+            gates: &gates,
+        };
+        let facts = Facts {
+            hold_to_talk: None,
+            view: true,
+            show_pending: false,
+            warns,
+        };
+        let cx = Ctx {
+            link: &link,
+            session: Some(&session),
+            runs: &mut runs,
+        };
+        let steps: Vec<_> = owner
+            .recognized(
+                cx,
+                facts,
+                G,
+                CollectionGate::default().arm(G),
+                stamp,
+                0,
+                None,
+            )
+            .into_iter()
+            .collect();
+        if !warns {
+            assert!(matches!(
+                steps.as_slice(),
+                [Step::Notice {
+                    text: Text::AnotherTaskWorking,
+                    ..
+                }]
+            ));
+            assert_eq!(runs.hold_replacement(), None);
+            continue;
+        }
+        let Ok([Step::Dismiss(ticket)]) = <[Step; 1]>::try_from(steps) else {
+            panic!("a warned hold waits on the panels");
+        };
+        let cx = Ctx {
+            link: &link,
+            session: Some(&session),
+            runs: &mut runs,
+        };
+        let Ok([Step::Begin(ticket)]) = <[Step; 1]>::try_from(
+            owner
+                .dismissed(&cx, ticket, true, Instant::now(), || true)
+                .into_iter()
+                .collect::<Vec<_>>(),
+        ) else {
+            panic!("an admitted hold begins");
+        };
+        let _steps = owner.begin(cx, ticket, None, false, None);
+        assert_eq!(runs.hold_replacement(), Some(working));
+        let sent: Vec<_> = std::iter::from_fn(|| controls.try_recv().ok()).collect();
+        assert!(sent.contains(&ControlToBrain::TaskHoldRecognized {
+            gesture: G,
+            thread: Some(ThreadId(1)),
+            selection: runs.revision(),
+            working,
+            screen: None,
+        }));
+    }
 }
 
 /// A stamp is current only under the choice it saw. Mutation: compare the stamp's own choice in

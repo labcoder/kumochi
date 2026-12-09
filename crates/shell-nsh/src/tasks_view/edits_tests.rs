@@ -58,6 +58,7 @@ fn task_open() -> Cards {
             id: ThreadId(4),
             title: "Clouds deck".into(),
             group: Some(Group::Done),
+            stopped: None,
         },
         assistant: "Kumo".into(),
         ..shown()
