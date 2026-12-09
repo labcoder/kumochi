@@ -1376,7 +1376,7 @@ it.
 The thread's newest message, when its page says it failed in a way that allows it, offers a
 repeat on its delivery line: Try again for one that was never sent, whatever its hold held (a
 repeat carries no screenshot), and Ask again for one that may have been read (a broken-off
-answer, or no recorded delivery). Not delivered offers none: its cause's move mends it. The
+answer, an unproven delivery, or no recorded delivery). Not delivered offers none: its cause's move mends it. The
 button's name is its label and the message's words. A press goes to the pump as
 `chat::Input::Repeat`, which asks `Runs` and decides it as a send is decided: it waits for its
 pair's `TextReady`, and one that would stop another task's run asks the box's question first,
@@ -1399,9 +1399,10 @@ Under the list, right above the box, a card says why Kumo can't answer now
 - **Plan used up** ("Your ChatGPT plan is used up for now", Manage usage · Pick another model)
   while the page, read at its newest end with no live answer, ends on a turn stored with
   `ChatGptUsageLimit`: a later turn or a model change takes it away, and a reload shows it again.
-  It reads only the stored cause: a usage-limit 429 that arrives before the turn's upload
-  finishes is stored with no cause, so that turn reads "Something went wrong" and shows no card,
-  after a reload too.
+  It reads only the stored cause. A usage-limit refusal that nothing ties to delivery, such as a
+  429 that arrives before the turn's upload finishes, is stored as `Unproven`: the turn reads
+  "Something went wrong. Kumo may already have started on this." with the plan's sentence under
+  it, offers Ask again, and shows the card, after a reload too.
 
 Open Connections opens Settings › Connections through the same callback as a cause's move. Pick
 another model sends `chat::Input::PickModel`, which opens the box's own picker as its chip does,

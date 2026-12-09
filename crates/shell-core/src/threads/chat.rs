@@ -673,7 +673,7 @@ fn repeat(kind: &PageEventKind) -> Repeat {
         PageEventKind::ConnectionFailed {
             failure:
                 HistoryFailure {
-                    delivery: DeliveryProof::PartialAnswer,
+                    delivery: DeliveryProof::PartialAnswer | DeliveryProof::Unproven,
                     ..
                 },
             ..

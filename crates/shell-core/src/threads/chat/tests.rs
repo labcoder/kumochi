@@ -885,6 +885,11 @@ fn only_the_newest_message_offers_the_repeat_its_delivery_allows() {
             Repeat::AskAgain,
             false,
         ),
+        (
+            failed(DeliveryProof::Unproven, None),
+            Repeat::AskAgain,
+            false,
+        ),
         (PageEventKind::FailedUser, Repeat::AskAgain, false),
         (
             PageEventKind::FailedHeldTurn {

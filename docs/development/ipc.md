@@ -826,6 +826,15 @@ far anyway, because the handshake refuses a different build id first, and data t
 builds isn't promised ([CONTRIBUTING](../../CONTRIBUTING.md)). The pipe tap names `Repeat` but
 records no fields, and it never records pages, so no recording format changes.
 
+`DeliveryProof::Unproven` (tag 3) is appended for a saved failure whose cause is known but whose
+delivery nothing proves: a usage limit refused before the upload finished, or inside the stream
+before any answer text ([runs](runs.md#availability)). History pages carry it in
+`ConnectionFailed`. **Old readers:** no existing tag moves. An older build decoding it hits an
+unknown variant index, which postcard refuses, so the page frame fails to decode and that side's
+data reader ends the connection, as for the tags above; the handshake refuses a different build
+first. The pipe tap never records pages, so no recording format changes. The store's
+`runs.reason` gains the value `unproven` ([store](store.md)).
+
 ## Thread ops
 
 The ordered store writer publishes one standing task mark, with Needs you ahead of

@@ -116,6 +116,52 @@ fn a_repeat_and_its_page_kind_and_refusal_append_their_tags() {
 }
 
 #[test]
+fn an_unproven_delivery_appends_tag_three_and_an_older_reader_refuses_it() {
+    use super::{DeliveryProof, HistoryFailure, HistoryFailureCause, PageEventKind};
+
+    /// `DeliveryProof` as builds before `Unproven` decode it.
+    #[derive(Debug, serde::Deserialize)]
+    enum OlderProof {
+        NotSent,
+        NotAccepted,
+        PartialAnswer,
+    }
+
+    for (proof, tag) in [
+        (DeliveryProof::NotSent, 0),
+        (DeliveryProof::NotAccepted, 1),
+        (DeliveryProof::PartialAnswer, 2),
+        (DeliveryProof::Unproven, 3),
+    ] {
+        assert_eq!(postcard::to_allocvec(&proof).unwrap(), [tag]);
+    }
+    let failed = PageEventKind::ConnectionFailed {
+        failure: HistoryFailure {
+            cause: HistoryFailureCause::ChatGptUsageLimit,
+            delivery: DeliveryProof::Unproven,
+        },
+        screen: None,
+    };
+    let bytes = [9, 1, 3, 0];
+    assert_eq!(postcard::to_allocvec(&failed).unwrap(), bytes);
+    assert_eq!(
+        postcard::from_bytes::<PageEventKind>(&bytes).unwrap(),
+        failed
+    );
+    for (tag, older) in [0u8, 1, 2]
+        .into_iter()
+        .zip(["NotSent", "NotAccepted", "PartialAnswer"])
+    {
+        let read = postcard::from_bytes::<OlderProof>(&[tag]).unwrap();
+        assert_eq!(format!("{read:?}"), older);
+    }
+    assert!(matches!(
+        postcard::from_bytes::<OlderProof>(&[3]),
+        Err(postcard::Error::DeserializeBadEnum)
+    ));
+}
+
+#[test]
 fn done_ack_and_attention_append_their_wire_tags() {
     let op = ControlToBrain::ThreadOp(super::ThreadOp::AcknowledgeDone {
         thread: ThreadId(2),
