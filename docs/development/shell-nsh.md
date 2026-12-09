@@ -1779,7 +1779,49 @@ Both hosts read four rows (ChatGPT plan, Claude plan, Claude API key and GitHub)
 portable `Connections` section. The shell pump supplies ordered account updates and opens a visit
 while a host shows Connections. A saved but unlisted GitHub account gets one repository
 listing request on that visit; loading a different Settings section doesn't list repositories.
-There are no sign-in controls here, and Claude Code has no standalone Check.
+Claude Code's Check is **Look again** (`FindClaudeCode`), offered wherever its owner allows it
+except on `CleanupPending`, where `FindClaudeCode` belongs to the Disconnect control.
+
+**Sign-in controls.** The ChatGPT row offers **Continue with ChatGPT**, **Cancel** and **Open again**
+while signing in, **Sign in again** and **Enable**; the Claude row offers **Connect…** (the local
+notice review, nothing sent), then **Connect Claude Code**, and **Cancel** while signing in. Each
+is an `ActionKind::SignIn` or `CancelSignIn` whose label the view chose. `Connections::rows`
+draws a control only where the account owner allows its op; at press time
+`Connections::sign_in` picks the op from the view alone and dispatches through
+`Accounts::send` or `ClaudeAccounts::send`, which are the only gate. The ChatGPT row's heading
+and lines come from `Accounts::status`, so its errors, Backlog copy and send failure read as they
+do everywhere else. There is no code to show: the brain opens the browser, and Claude Code signs
+in through its own window.
+
+Only Welcome cancels a sign-in when it's dismissed (Finish later, Esc or closing it), and only one
+it asked for. `Connections` keeps one `SignInMark` per provider for Welcome; a press from Settings
+settles it, so the attempt is the app's. Settings never cancels on hide: the panel hides as soon as
+the browser or Claude Code's window takes the foreground (`wanted.rs`, `PanelReport::Left`), so
+the panel's life isn't the sign-in's, and closing the pop-out doesn't cancel either. A sign-in ends
+by Cancel, completion, failure or the brain's deadline, and the row offers Cancel again on the next
+visit. Leaving Welcome's Connect step for any page other than through a dismissal hands its
+sign-ins over. A dismissal while the pair is closed owes the cancel: it goes at the next
+connection's first waiting view, or is dropped by one that shows none. The brain's attempt fence
+drops a cancelled listener's result, so no late timeout lands. A sign-in error offering a new
+sign-in settles Welcome's ChatGPT mark. macOS has no Claude Code lane, so its row never offers
+Connect there.
+
+```mermaid
+sequenceDiagram
+  participant V as row (Welcome or Settings)
+  participant C as Connections
+  participant A as Accounts / ClaudeAccounts
+  participant B as brain
+  V->>C: Press(SignIn, surface)
+  C->>A: send(op) [allows?]
+  A->>B: AccountOp::SignIn / ConnectClaudeCode
+  B-->>C: SigningIn view (Welcome's mark shown)
+  alt Welcome dismissed
+    C->>A: cancel_sign_in (ungated, once)
+  else Welcome left Connect, or Settings pressed
+    Note over C: mark handed over: nothing cancels
+  end
+```
 
 Each press belongs to its window and section visit and carries the displayed row's action.
 Disconnect requires a Cancel-first confirmation. Leaving the view, replacing the row action or

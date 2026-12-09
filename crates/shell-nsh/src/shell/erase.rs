@@ -6,7 +6,7 @@ use std::time::Instant;
 use kumochi_shell_core::escape::Panel as EscapePanel;
 use kumochi_shell_core::key_paste::KeyPaste;
 use kumochi_shell_core::link::LinkEvent;
-use kumochi_shell_core::onboarding::{NameAdvance, Welcome};
+use kumochi_shell_core::onboarding::{Leave, NameAdvance, Welcome};
 use kumochi_shell_core::runs::EraseStatus;
 use kumochi_shell_core::settings::{AppearanceChange, Field, Save, VoiceHost};
 
@@ -151,6 +151,9 @@ impl Shell {
             self.welcome_name_advance = NameAdvance::default();
             if self.page == Page::Welcome(Welcome::Voice) {
                 self.left_welcome_voice();
+            }
+            if self.page == Page::Welcome(Welcome::Connect) {
+                self.connections_welcome(Leave::HandOverSignIns);
             }
         }
         if page != Page::Hidden

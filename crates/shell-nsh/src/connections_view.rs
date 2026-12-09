@@ -1,6 +1,6 @@
 //! The shared Connections page and its Cancel-first consent.
 
-use kumochi_shell_core::connections::{Action, ActionKind, Provider, Row};
+use kumochi_shell_core::connections::{Action, ActionKind, Line, Provider, Row};
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::{dialog, theme};
 use nsh_core::LiveRegion;
@@ -170,7 +170,13 @@ fn provider_row(row: Row, press: impl Fn(Provider, Action) + Clone + 'static) ->
         .child(
             view()
                 .accessibility_live_region(|| LiveRegion::Polite)
-                .child(muted(strings.get(row.status.text())))
+                .child(muted(strings.get(row.heading)))
+                .children(row.lines.iter().map(|line| {
+                    muted(match line {
+                        Line::Text(text) => strings.get(*text),
+                        Line::Error(error) => strings.error(error),
+                    })
+                }))
                 .children(row.saved.map(|saved| muted(strings.get(saved))))
                 .children(row.notice.map(|notice| muted(strings.get(notice)))),
         )
@@ -179,13 +185,14 @@ fn provider_row(row: Row, press: impl Fn(Provider, Action) + Clone + 'static) ->
                 .flex_row()
                 .gap(px(8.0))
                 .children(row.actions.into_iter().map(|item| {
-                    let label = strings.get(item.kind().text());
+                    let label = strings.get(item.label());
                     let name = format!("{}, {label}", strings.get(provider.title()));
                     let (kind, dense) = match item.kind() {
-                        ActionKind::PasteKey => (Kind::Secondary, false),
+                        ActionKind::PasteKey | ActionKind::CancelSignIn => (Kind::Secondary, false),
                         ActionKind::CopyCode => (Kind::Link, false),
                         ActionKind::Check => (Kind::Link, true),
                         ActionKind::Disconnect => (Kind::Secondary, true),
+                        ActionKind::SignIn => (Kind::Primary, false),
                     };
                     let press = press.clone();
                     let button = if dense {
