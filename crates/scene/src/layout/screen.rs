@@ -2,7 +2,7 @@
 //! beside them, with every chrome size in logical pixels.
 use super::{
     PrepareError,
-    primitives::{Build, Geometry, rect, target},
+    primitives::{Build, Geometry, aim, arrow_head_sized, point_bounds, rect, target},
     state::{LayoutState, Placed},
 };
 use crate::{
@@ -12,8 +12,9 @@ use crate::{
     limits::{MAX_MARKER_OPACITY, MAX_SPOTLIGHT_DIM},
     record::{Align, Callout, Highlight, HighlightStyle, Rgb, Side, Target},
     screen::{
-        LABEL_GAP, LABEL_PAD, MARK_EDGE, MARK_EDGE_RGB, MARK_PAD, MARK_RADIUS, MARK_RGB,
-        MARK_STROKE, RING_LOOP_MAX, RING_RADIUS, SPOTLIGHT_RGB,
+        ARROW_HEAD, ARROW_LENGTH, LABEL_GAP, LABEL_PAD, MARK_EDGE, MARK_EDGE_RGB, MARK_PAD,
+        MARK_RADIUS, MARK_RGB, MARK_STROKE, MARKER_PAD, MARKER_RADIUS, RING_LOOP_MAX, RING_RADIUS,
+        SPOTLIGHT_PAD, SPOTLIGHT_RADIUS, SPOTLIGHT_RGB, UNDERLINE_GAP,
     },
 };
 use std::{f32::consts::FRAC_1_SQRT_2, sync::Arc};
@@ -56,11 +57,13 @@ fn grow(rect: Rect, by: f32) -> Rect {
 }
 
 /// Lays out a highlight on the screen surface, where `unit` is canvas units per logical pixel.
-/// Its box, ring and underline lie wholly outside the target's padded box: a rounded outline's
-/// inner edge is grown by `r(1 - 1/√2)` so its corner arc of radius `r` clears the padded corner.
+/// Its box, ring, spotlight, underline and arrow lie wholly outside the target's padded box: a
+/// rounded outline's inner edge is grown by `r(1 - 1/√2)` so its corner arc of radius `r` clears
+/// the padded corner. A marker's wash is the one mark over its thing.
 pub(super) fn highlight(
     build: &Build<'_>,
     highlight: &Highlight,
+    handle: Handle,
     state: &LayoutState,
     parent: Option<Handle>,
     cached: Option<&Placed>,
@@ -73,13 +76,16 @@ pub(super) fn highlight(
         },
         None => target(state, &highlight.target, parent)?.1,
     };
-    let pad = highlight.pad.map_or(MARK_PAD * unit, crate::Finite::get);
+    let pad = match highlight.style {
+        HighlightStyle::Underline => UNDERLINE_GAP,
+        HighlightStyle::Marker => MARKER_PAD,
+        HighlightStyle::Spotlight => SPOTLIGHT_PAD,
+        _ => MARK_PAD,
+    };
+    let pad = highlight.pad.map_or(pad * unit, crate::Finite::get);
     let (stroke, edge) = (MARK_STROKE * unit, MARK_EDGE * unit);
     let outline = stroke + edge * 2.0;
-    let color = highlight.color.as_ref().map_or_else(
-        || paint(MARK_RGB),
-        |color| build.theme.resolve(color).into(),
-    );
+    let color = paint(MARK_RGB);
     let padded = grow(target, pad);
     let (long, short) = (
         padded.size.x.max(padded.size.y),
@@ -90,6 +96,7 @@ pub(super) fn highlight(
         HighlightStyle::Ring if long <= RING_LOOP_MAX * unit => looped,
         HighlightStyle::Ring => RING_RADIUS * unit,
         _ if long >= short * 3.0 => looped,
+        HighlightStyle::Spotlight => SPOTLIGHT_RADIUS * unit,
         _ => MARK_RADIUS * unit,
     };
     let outer = grow(grow(padded, radius * (1.0 - FRAC_1_SQRT_2)), outline);
@@ -124,12 +131,20 @@ pub(super) fn highlight(
         HighlightStyle::Marker => {
             primitives.push(Prim::Rect {
                 rect: padded,
-                radius: MARK_RADIUS * unit,
+                radius: MARKER_RADIUS * unit,
                 fill: Some(color.faded(MAX_MARKER_OPACITY)),
                 border: None,
             });
             return Ok(Geometry {
                 bounds: padded,
+                anchors: [target.origin, target.size],
+                primitives,
+            });
+        }
+        HighlightStyle::Arrow => {
+            let (bounds, primitives) = arrow(build, handle, state, padded, cached, unit)?;
+            return Ok(Geometry {
+                bounds,
                 anchors: [target.origin, target.size],
                 primitives,
             });
@@ -158,12 +173,84 @@ pub(super) fn highlight(
     })
 }
 
-/// A label with no side left: `NoRoom` at its path, in the step the build lays out.
-fn no_room(build: &Build<'_>, handle: Handle) -> PrepareError {
+/// A screen arrow aimed at `padded` from outside it, its tip a pad short, keeping off every
+/// other box the scene's marks point at: the core's tail and head over the edge's, which is the
+/// core grown by the edge on every side. One laid out before keeps its place when no side is left.
+/// # Errors
+/// `NoRoom` at the highlight's path when no side fits for an arrow of this step.
+fn arrow(
+    build: &Build<'_>,
+    handle: Handle,
+    state: &LayoutState,
+    padded: Rect,
+    cached: Option<&Placed>,
+    unit: f32,
+) -> Result<(Rect, Vec<Prim>), PrepareError> {
+    let (stroke, edge, length) = (MARK_STROKE * unit, MARK_EDGE * unit, ARROW_LENGTH * unit);
+    let [head, side] = ARROW_HEAD.map(|number| number * unit);
+    // The edge's head leads the core's by `lead`, so each of its sides lies `edge` outside.
+    let lead = edge * head.hypot(side) / side;
+    let (edge_head, edge_side) = (lead + head + edge, (lead + head + edge) * side / head);
+    let mut taken = build
+        .screen
+        .as_ref()
+        .map_or_else(Vec::new, |screen| screen.marked.clone());
+    taken.extend(
+        state
+            .objects
+            .values()
+            .filter(|object| object.item.handle != handle)
+            .filter_map(|object| marked(&object.source)),
+    );
+    let aimed = aim(
+        padded,
+        MARK_PAD * unit,
+        length,
+        edge_side * 2.0,
+        build.viewport,
+        &taken,
+    );
+    let Some([tail, tip]) = aimed else {
+        return match cached {
+            Some(old) => Ok((old.item.bounds, old.item.primitives.to_vec())),
+            None => Err(no_room(build, handle, "highlight")),
+        };
+    };
+    let toward = (tip - tail) * (1.0 / length);
+    let base = tip - toward * (lead + head);
+    let line = |width, color| Prim::Line {
+        points: Arc::from([tail, base]),
+        closed: false,
+        color,
+        width,
+        dashed: false,
+    };
+    let outer = arrow_head_sized(tail, tip, edge_head, edge_side);
+    let bounds =
+        point_bounds(&outer)?.union(grow(point_bounds(&[tail, base])?, stroke * 0.5 + edge));
+    Ok((
+        bounds,
+        vec![
+            line(stroke + edge * 2.0, paint(MARK_EDGE_RGB)),
+            Prim::Fill {
+                points: outer.into(),
+                color: paint(MARK_EDGE_RGB),
+            },
+            line(stroke, paint(MARK_RGB)),
+            Prim::Fill {
+                points: arrow_head_sized(tail, tip - toward * lead, head, side).into(),
+                color: paint(MARK_RGB),
+            },
+        ],
+    ))
+}
+
+/// A mark with no side left: `NoRoom` at its path, in the step the build lays out.
+fn no_room(build: &Build<'_>, handle: Handle, name: &'static str) -> PrepareError {
     let path = FieldPath::default()
         .field("put")
         .index(handle.slot())
-        .field("callout");
+        .field(name);
     PrepareError::Layout(match build.screen.as_ref() {
         Some(screen) => StepError::in_step(&screen.step, path, ErrorCode::NoRoom),
         None => StepError::new(ErrorCode::NoRoom),
@@ -245,12 +332,9 @@ pub(super) fn callout(
             old.anchors[1],
             Rect::centered(old.anchors[1], Vec2::default()),
         ),
-        (None, None) => return Err(no_room(build, handle)),
+        (None, None) => return Err(no_room(build, handle, "callout")),
     };
-    let color = callout.color.as_ref().map_or_else(
-        || paint(MARK_RGB),
-        |color| build.theme.resolve(color).into(),
-    );
+    let color = paint(MARK_RGB);
     let primitives: Arc<[Prim]> = if shown.is_none() {
         Arc::from([])
     } else {

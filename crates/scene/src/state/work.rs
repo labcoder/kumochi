@@ -273,7 +273,10 @@ fn halo_strokes(op: &Op) -> bool {
                 r.width.is_none_or(|width| width.get() > 0.0)
                     && (r.kind != crate::record::ShapeKind::Rect || r.dash)
             }
-            Op::Highlight(r) => r.style == crate::record::HighlightStyle::Underline,
+            Op::Highlight(r) => matches!(
+                r.style,
+                crate::record::HighlightStyle::Underline | crate::record::HighlightStyle::Arrow
+            ),
             _ => true,
         }
 }
@@ -284,6 +287,8 @@ fn fixed_segments(op: &Op) -> usize {
         Op::Highlight(r) => match r.style {
             crate::record::HighlightStyle::Marker => 0,
             crate::record::HighlightStyle::Underline => 1,
+            // A tail and a head in each of the screen's two tones.
+            crate::record::HighlightStyle::Arrow => 8,
             _ => path::ROUND_RECT_SEGMENTS,
         },
         Op::Table(r) => r.cols.len() + 6,

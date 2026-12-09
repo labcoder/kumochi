@@ -1,8 +1,8 @@
 //! The screen surface: what it admits, the brain's stamp, its stored form and its placement.
 use crate::{
-    Begin, ErrorCode, FieldPath, Op, Step, StepError,
+    Begin, Budget, ErrorCode, FieldPath, Op, Step, StepError,
     geom::Affine,
-    limits::{MAX_SCREEN_LABEL_CHARS, MAX_SCREEN_SCALE},
+    limits::{MAX_SCREEN_LABEL_CHARS, MAX_SCREEN_MARKS, MAX_SCREEN_SCALE},
     record::{Anchor, HighlightStyle, ScreenDisplay, Surface, Target},
     text::{Bounded, Finite},
 };
@@ -28,6 +28,21 @@ pub const MARK_RADIUS: f32 = 6.0;
 pub const RING_RADIUS: f32 = 12.0;
 /// Longest padded side, in logical pixels, a ring still loops round [placeholder].
 pub const RING_LOOP_MAX: f32 = 96.0;
+/// Space between the thing and its underline, in logical pixels [designer's number].
+pub const UNDERLINE_GAP: f32 = 2.0;
+/// Space between the thing and the edge of its marker's wash, in logical pixels [designer's number].
+pub const MARKER_PAD: f32 = 2.0;
+/// Corner radius of a marker's wash, in logical pixels [designer's number].
+pub const MARKER_RADIUS: f32 = 3.0;
+/// Space between the thing and its spotlight's outline, in logical pixels [designer's number].
+pub const SPOTLIGHT_PAD: f32 = 6.0;
+/// Corner radius inside a spotlight's outline, in logical pixels [designer's number].
+pub const SPOTLIGHT_RADIUS: f32 = 8.0;
+/// An arrow's length from its tail to its tip, in logical pixels [placeholder].
+pub const ARROW_LENGTH: f32 = 48.0;
+/// An arrow head's length and its reach each side of the stroke's middle, in logical pixels: the
+/// board's length and the designer's reach.
+pub const ARROW_HEAD: [f32; 2] = [9.0, 5.0];
 /// Space between a mark's outside and its label, in logical pixels [placeholder].
 pub const LABEL_GAP: f32 = 6.0;
 /// A label's inner padding, in logical pixels [placeholder].
@@ -66,16 +81,44 @@ fn hidden_screen_label_char(ch: char) -> bool {
         || matches!(ch, '\u{fff9}'..='\u{fffb}' | '\u{13430}'..='\u{13442}')
 }
 
-/// Checks a step of a screen scene: only marks that never cover their target are admitted. A
-/// highlight or callout targets a box or a mark, and a label is one short line. Nothing else
-/// holds a position, so a box target is the only one.
-/// A scene holds at most one spotlight, so the screen is dimmed by at most `MAX_SPOTLIGHT_DIM`;
-/// `spotlights` counts those its earlier steps put.
+/// What a screen scene's earlier steps put, as its admission counts them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScreenSeen {
+    /// Highlights and callouts.
+    pub marks: usize,
+    /// Whether any highlight was put.
+    pub highlighted: bool,
+    /// Whether a spotlight was put.
+    pub spotlit: bool,
+}
+
+impl ScreenSeen {
+    /// Counts `op` as put.
+    pub fn put(&mut self, op: &Op) {
+        match op {
+            Op::Highlight(mark) => {
+                self.marks += 1;
+                self.highlighted = true;
+                self.spotlit |= mark.style == HighlightStyle::Spotlight;
+            }
+            Op::Callout(_) => self.marks += 1,
+            _ => {}
+        }
+    }
+}
+
+/// Checks a step of a screen scene: only marks in Kumochi's own colour that never cover their
+/// target, the marker's wash aside, are admitted. A highlight or callout targets a box or a mark,
+/// and a label is one short line. Nothing else holds a position, so a box target is the only one.
+/// A scene puts at most `MAX_SCREEN_MARKS`, and a spotlight stands alone, so its dimming never
+/// falls on another marked thing; `seen` is what its earlier steps put.
 /// # Errors
-/// Returns `Unsupported` at the first other kind or field and at a second spotlight's `style`,
-/// `OutOfRange` for a box outside the canvas of `size`, and `LabelTooLong` for a label
-/// that is too long, breaks the line or contains hidden formatting controls.
-pub fn admit(step: &Step, size: [f32; 2], mut spotlights: usize) -> Result<(), StepError> {
+/// Returns `Unsupported` at the first other kind or field, at a written `color`, and at the
+/// `style` of a spotlight beside another highlight or a highlight beside a spotlight,
+/// `OverBudget(ScreenMarks)` at the mark past the cap, `OutOfRange` for a box outside the canvas
+/// of `size`, and `LabelTooLong` for a label that is too long, breaks the line or contains
+/// hidden formatting controls.
+pub fn admit(step: &Step, size: [f32; 2], mut seen: ScreenSeen) -> Result<(), StepError> {
     let fail = |path, code| Err(StepError::in_step(&step.id, path, code));
     if !step.set.is_empty() {
         return fail(FieldPath::default().field("set"), ErrorCode::Unsupported);
@@ -97,16 +140,15 @@ pub fn admit(step: &Step, size: [f32; 2], mut spotlights: usize) -> Result<(), S
             return fail(at("target"), ErrorCode::OutOfRange);
         }
         if let Op::Highlight(mark) = op
-            && mark.style == HighlightStyle::Spotlight
+            && ((mark.style == HighlightStyle::Spotlight && seen.highlighted) || seen.spotlit)
         {
-            if spotlights > 0 {
-                return fail(at("style"), ErrorCode::Unsupported);
-            }
-            spotlights += 1;
+            return fail(at("style"), ErrorCode::Unsupported);
         }
         let refused = match op {
             Op::Highlight(mark) if mark.parent.is_some() => Some(at("in")),
             Op::Highlight(mark) if !marked(&mark.target) => Some(at("target")),
+            Op::Highlight(mark) if mark.color.is_some() => Some(at("color")),
+            Op::Callout(label) if label.color.is_some() => Some(at("color")),
             Op::Callout(label) if label.parent.is_some() => Some(at("in")),
             Op::Callout(label) if !marked(&label.target) => Some(at("target")),
             Op::Callout(label) if label.at.is_some() => Some(at("at")),
@@ -125,6 +167,13 @@ pub fn admit(step: &Step, size: [f32; 2], mut spotlights: usize) -> Result<(), S
         if let Some(path) = refused {
             return fail(path, ErrorCode::Unsupported);
         }
+        if seen.marks == MAX_SCREEN_MARKS {
+            return fail(
+                FieldPath::default().field("put").index(index),
+                ErrorCode::OverBudget(Budget::ScreenMarks),
+            );
+        }
+        seen.put(op);
     }
     Ok(())
 }

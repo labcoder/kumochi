@@ -3801,3 +3801,41 @@ fn bounded_second_step_counts_reused_fill_work_before_new_objects() {
         );
     }
 }
+
+/// A board's arrow highlight is a tail and a head in the highlight's colour, aimed from the side
+/// with the most room at its padded target. Mutation: drop the board arrow's head.
+#[test]
+fn a_board_arrow_highlight_draws_a_tail_and_a_head() {
+    let mut scene = SceneState::begin(header()).expect("scene");
+    let mut budget = GlobalBudget::default();
+    let before = LayoutState::new(&scene);
+    let mut measure = Measure::default();
+    let first = committed(
+        &mut scene,
+        &mut budget,
+        json!({"id":"pointed","put":[
+            {"shape":{"id":"rect","kind":"rect","box":[20,20,100,60]}},
+            {"highlight":{"id":"arrow","target":{"ref":"rect"},"style":"arrow"}}
+        ]}),
+    );
+    let result = picture(&scene, first, &before, &mut measure).expect("prepared");
+    let drawn: Vec<(&str, Vec<[f32; 2]>)> = item(&result.after, "arrow")
+        .primitives
+        .iter()
+        .map(|primitive| match primitive {
+            Prim::Fill { points, .. } => ("head", points.iter().map(|p| [p.x, p.y]).collect()),
+            Prim::Line { points, .. } => ("tail", points.iter().map(|p| [p.x, p.y]).collect()),
+            _ => panic!("an arrow draws only its head and tail"),
+        })
+        .collect();
+    // An inline board is 360 wide and runs on down, so the bottom has the most room. The rect
+    // padded by 6 ends at y 86 under its middle, x 70: the tip touches it, 9 behind it the head
+    // is 4 each side, and the tail runs 48 down.
+    assert_eq!(
+        drawn,
+        [
+            ("head", vec![[70.0, 86.0], [74.0, 95.0], [66.0, 95.0]]),
+            ("tail", vec![[70.0, 134.0], [70.0, 86.0]]),
+        ]
+    );
+}

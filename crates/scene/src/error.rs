@@ -43,6 +43,8 @@ pub enum Budget {
     MovingTriangles,
     /// Extrude outline points in one step.
     OutlinePoints,
+    /// Highlights and callouts in one screen scene.
+    ScreenMarks,
 }
 
 /// A stable diagnostic code; never contains drawing content.
