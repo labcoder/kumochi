@@ -92,6 +92,11 @@ impl super::Host for Windows {
         Role::Drawing,
     ]);
 
+    /// Segoe UI.
+    // shortcut: Windows' UI font under the English UI, where GPUI's `.SystemUIFont` resolves to it;
+    // read the system's message font when another UI language ships.
+    const DRAWING_FAMILY: &'static str = "Segoe UI";
+
     /// The session's lock, taken before the app runs, with the log open.
     type Held = InstanceLock;
 

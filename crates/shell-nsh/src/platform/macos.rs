@@ -75,6 +75,9 @@ impl Host for Mac {
     /// refuses any other. The pump fails the keys and the screen watch.
     const REPORT: Report = Report::wired(&[Role::Surfaces, Role::Escape, Role::Drawing]);
 
+    /// The system font's family as Core Text names it, `.AppleSystemUIFont` (San Francisco).
+    const DRAWING_FAMILY: &'static str = ".AppleSystemUIFont";
+
     /// The slot, which first touch fills later.
     type Held = Hold;
 

@@ -824,13 +824,14 @@ flowchart LR
   hasn't been split further. GPU memory isn't sampled. A lost device is still dropped, and the next open makes a new one.
 - **Preparation and text.** `Drawings::start` builds a presenter on the
   overlay surface staged by render's `Stager`, a `Painter` that shapes labels in `FAMILY`
-  (Segoe UI) and posts to the route it returns, and the preparation threads
+  (the backend's `Host::DRAWING_FAMILY`: Segoe UI on Windows, `.AppleSystemUIFont` on the Mac)
+  and posts to the route it returns, and the preparation threads
   (`drawing/prepare.rs`). There is one thread per visible picture on one async-channel queue, so
   four jobs run at once; the presenter's eight job slots, cancelled jobs included, bound what
   waits. Each thread
-  makes its own render `Measure` in `FAMILY`, since DirectWrite measures on the thread that made
-  it, and hands each `Completion` to the pump as `NativeEvent::Prepared`. Without the family (off
-  Windows) every label fails at once with the measure's failure. A job is enqueued without waiting;
+  makes its own render `Measure` in `FAMILY`, since a shaper measures on the thread that made it,
+  and hands each `Completion` to the pump as `NativeEvent::Prepared`. Without the family (no
+  shaper) every label fails at once with the measure's failure. A job is enqueued without waiting;
   the threads end once the spawn drops. `text_profiles` is the link's per-attempt snapshot when the
   shell draws: the shared corpus sampled with `Measure` in `FAMILY` on its own thread, waited for until
   the attempt's deadline or 250 ms, whichever is first, never joined, one probe out at a time, kept

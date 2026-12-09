@@ -1,5 +1,5 @@
 //! The drawing's text off the engine thread: the preparation threads, each measuring with its own
-//! DirectWrite `Measure`, and the link's text profile in the same family, so one text engine
+//! render `Measure`, and the link's text profile in the same family, so one text engine
 //! measures and paints every label (docs/development/shell-nsh.md).
 
 use std::io;
@@ -15,12 +15,11 @@ use kumochi_shell_core::link::DrawingText;
 use kumochi_shell_core::presenter::{Completion, text_profile};
 
 use super::Spawn;
+use crate::platform::{Host as _, Os};
 
 /// The drawing font: the family the text profile is sampled in, preparations measure in and the
-/// stage shapes labels in.
-// shortcut: Windows' UI font under the English UI, where GPUI's `.SystemUIFont` resolves to it;
-// read the system's message font when another UI language ships.
-pub(crate) const FAMILY: &str = "Segoe UI";
+/// stage shapes labels in, as the system's backend names it.
+pub(crate) const FAMILY: &str = Os::DRAWING_FAMILY;
 
 /// How long a connection attempt waits for the profile, as the GPUI shell waits.
 const PROBE_BUDGET: Duration = Duration::from_millis(250);
@@ -68,7 +67,7 @@ fn pool<T: 'static>(
     }))
 }
 
-/// What a thread measures with when the family can't be made (no DirectWrite, off Windows): every
+/// What a thread measures with when the family can't be made (no shaper on this system): every
 /// label fails at once, so a labelled step fails with the measure's failure, not a timeout.
 struct Unmeasured;
 
