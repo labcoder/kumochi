@@ -221,6 +221,29 @@ sequenceDiagram
   an out-of-context WinEvent, not a keyboard hook. If the session or desktop watcher can't
   be registered, arming fails and undoes what it registered.
 
+### The Mac's key events
+
+The Mac will hear the chord through an event tap (not wired yet). Its events reach the same
+`Gesture` through shell-core's `platform::mac_keys::decode`, a pure function that every system's
+tests run. It takes the flags last seen, the raw event (`Raw`: a modifier change, a key down or
+up, the tap disabled, sleep or the session resigning, or the deadline) and whether secure input
+is on, and returns up to four gesture events and the flags to keep.
+
+- **The chord's edges are flag changes.** Left Control (`0x1`) and left Option (`0x20`) go down
+  or up when their device-dependent bit changes, so any event that carries flags, a key's
+  included, repairs a missed modifier change. Their keycodes alone mean nothing.
+- **Every other modifier is another key.** Right Control, right Option, Shift, Command and fn go
+  down or up with their own bit and cancel like Windows' right Alt. Caps Lock reports only a
+  toggle, so it goes down and up at once and can't stay stuck. Esc keeps its keycode, 53, as its
+  slot; other keys are `Other` by keycode. An autorepeat is no edge.
+- **A disabled tap, sleep and the session resigning reset.**
+- **Secure input refuses the chord.** A tap still sees modifier changes under secure input, but
+  not the keys typed, so they can't cancel a chord held into a password field. While it's on,
+  the chord's edges and the deadline become `Reset`, so neither a hold nor a double tap can
+  start; other keys still pass.
+- **`exact_chord`** answers the re-arm read: left Control and left Option set, no other modifier
+  bit, and no other keycode reading down. Caps Lock's light isn't a key down.
+
 ## What each effect does
 
 | Effect | Current shell action |

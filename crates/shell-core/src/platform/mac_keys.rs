@@ -1,0 +1,146 @@
+//! The Mac's key events as the shared gesture reads them. Pure, with no system calls, so every
+//! system's tests run it: the Mac's event tap hands each event here with the flags it last saw
+//! and whether secure input is on. How it fits: docs/development/input.md, "The Mac's key events".
+
+use crate::input::{Edge, Event, Key, PhysicalKey};
+
+/// The device-dependent modifier word a Mac key event carries (`CGEventFlags`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Flags(pub(crate) u64);
+
+/// `NX_DEVICELCTLKEYMASK` and `NX_DEVICELALTKEYMASK`: the chord's two keys.
+const LEFT_CONTROL: u64 = 0x1;
+const LEFT_OPTION: u64 = 0x20;
+const CHORD: u64 = LEFT_CONTROL | LEFT_OPTION;
+/// Left Control's and left Option's keycodes, whose edges come from the flags alone.
+const CHORD_KEYS: [u16; 2] = [59, 58];
+const ESCAPE: u16 = 53;
+
+/// Every other sided modifier and fn, with its bit: each cancels the chord as another key does.
+const OTHER_MODIFIERS: [(u16, u64); 7] = [
+    (62, 0x2000),    // right Control
+    (61, 0x40),      // right Option
+    (56, 0x2),       // left Shift
+    (60, 0x4),       // right Shift
+    (55, 0x8),       // left Command
+    (54, 0x10),      // right Command
+    (63, 0x80_0000), // fn
+];
+
+/// What the event tap hands over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Raw {
+    FlagsChanged {
+        keycode: u16,
+        flags: Flags,
+    },
+    KeyDown {
+        keycode: u16,
+        repeat: bool,
+        flags: Flags,
+    },
+    KeyUp {
+        keycode: u16,
+        flags: Flags,
+    },
+    /// The system disabled the tap, by timeout or by user input.
+    TapDisabled,
+    /// Sleep, or the session resigning.
+    Lifecycle,
+    /// The gesture's one-shot deadline.
+    Deadline,
+}
+
+/// The gesture events `raw` means, in order, given the flags last seen and whether secure input is
+/// on now, and the flags to keep for the next event. The chord's edges are the flags' change, so
+/// any event that carries flags repairs a missed one. While secure input is on, the keys typed
+/// may be hidden and can't cancel the chord, so its edges and the deadline become `Reset`.
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "whether secure input is on, as the tap reads it for each event"
+)]
+pub(crate) fn decode(prev: Flags, raw: Raw, secure: bool) -> ([Option<Event>; 4], Flags) {
+    let (flags, keys) = match raw {
+        Raw::TapDisabled | Raw::Lifecycle => return (only(Event::Reset), prev),
+        Raw::Deadline if secure => return (only(Event::Reset), prev),
+        Raw::Deadline => return (only(Event::Deadline), prev),
+        Raw::FlagsChanged { keycode, flags } => (flags, modifier(keycode, flags)),
+        Raw::KeyDown {
+            repeat: true,
+            flags,
+            ..
+        } => (flags, [None; 2]),
+        Raw::KeyDown { keycode, flags, .. } => (flags, [key(keycode, Edge::Down), None]),
+        Raw::KeyUp { keycode, flags } => (flags, [key(keycode, Edge::Up), None]),
+    };
+    let chord = [
+        (LEFT_CONTROL, Key::LeftControl),
+        (LEFT_OPTION, Key::LeftAlt),
+    ]
+    .map(|(bit, key)| {
+        ((prev.0 ^ flags.0) & bit != 0).then_some(Event::Key {
+            key,
+            edge: if flags.0 & bit == 0 {
+                Edge::Up
+            } else {
+                Edge::Down
+            },
+        })
+    });
+    let chord = if secure && chord.iter().any(Option::is_some) {
+        [Some(Event::Reset), None]
+    } else {
+        chord
+    };
+    let mut events = [None; 4];
+    for (slot, event) in events
+        .iter_mut()
+        .zip(chord.into_iter().chain(keys).flatten())
+    {
+        *slot = Some(event);
+    }
+    (events, flags)
+}
+
+/// Whether exactly the chord is down: left Control and left Option in `flags`, no other modifier
+/// there, and no other key down as `down` reads a keycode's state.
+pub(crate) fn exact_chord(mut down: impl FnMut(u16) -> bool, flags: Flags) -> bool {
+    let modifiers = OTHER_MODIFIERS
+        .iter()
+        .fold(CHORD, |modifiers, &(_, bit)| modifiers | bit);
+    flags.0 & modifiers == CHORD
+        && (0..128)
+            .filter(|keycode| !CHORD_KEYS.contains(keycode))
+            .all(|keycode| !down(keycode))
+}
+
+fn only(event: Event) -> [Option<Event>; 4] {
+    [Some(event), None, None, None]
+}
+
+/// A modifier's own edge. The chord's come from the flags instead; Caps Lock, and any modifier
+/// with no bit of its own, reports only a toggle, so it goes down and up at once.
+fn modifier(keycode: u16, flags: Flags) -> [Option<Event>; 2] {
+    if CHORD_KEYS.contains(&keycode) {
+        return [None; 2];
+    }
+    match OTHER_MODIFIERS.iter().find(|&&(code, _)| code == keycode) {
+        Some(&(_, bit)) if flags.0 & bit == 0 => [key(keycode, Edge::Up), None],
+        Some(_) => [key(keycode, Edge::Down), None],
+        None => [key(keycode, Edge::Down), key(keycode, Edge::Up)],
+    }
+}
+
+fn key(keycode: u16, edge: Edge) -> Option<Event> {
+    let slot = PhysicalKey::new(keycode)?;
+    let key = if keycode == ESCAPE {
+        Key::Escape(slot)
+    } else {
+        Key::Other(slot)
+    };
+    Some(Event::Key { key, edge })
+}
+
+#[cfg(test)]
+#[path = "mac_keys_tests.rs"]
+mod tests;
