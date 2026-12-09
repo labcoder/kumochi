@@ -4,7 +4,7 @@
 
 use std::io;
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -22,7 +22,7 @@ use super::Spawn;
 // read the system's message font when another UI language ships.
 pub(crate) const FAMILY: &str = "Segoe UI";
 
-/// How long a connection attempt waits for the profile, as the GPUI shell waits.
+/// How long a probe is reported out, so the link waits for it, as the GPUI shell waits.
 const PROBE_BUDGET: Duration = Duration::from_millis(250);
 
 /// One job for a preparation thread, answered with `T`.
@@ -90,10 +90,11 @@ fn probe(family: &'static str, deadline: Instant) -> Option<TextMetricsV1> {
     text_profile::sample(&mut measure, deadline)
 }
 
-/// [`text_profiles`] over `probe`, with GPUI's contract: one probe out at a time on its own
-/// thread, waited for only until the attempt's deadline or [`PROBE_BUDGET`], whichever is first,
-/// and never joined. A probe still out is asked again on the next attempt; a missing profile is
-/// probed again; a profile, once had, is kept.
+/// [`text_profiles`] over `probe`, never waiting: one probe out at a time on its own thread, never
+/// joined, started once per attempt (its deadline) while no profile is kept, and reported out
+/// until the attempt's deadline or [`PROBE_BUDGET`], whichever is first, so the link asks again
+/// until then. A probe still out is asked again on later attempts; a missing profile is probed
+/// again on the next attempt; a profile, once had, is kept.
 fn profiles<P>(
     family: &'static str,
     probe: P,
@@ -102,9 +103,10 @@ where
     P: Fn(&'static str, Instant) -> Option<TextMetricsV1> + Clone + Send + 'static,
 {
     let mut kept = None;
-    let mut out: Option<Receiver<Option<TextMetricsV1>>> = None;
+    let mut out: Option<(Receiver<Option<TextMetricsV1>>, Instant)> = None;
+    let mut probed_for = None;
     move |connect_by| {
-        if let Some(answer) = &out {
+        if let Some((answer, _)) = &out {
             match answer.try_recv() {
                 Ok(profile) => (kept, out) = (profile, None),
                 Err(TryRecvError::Disconnected) => out = None,
@@ -112,23 +114,25 @@ where
             }
         }
         let probe_by = connect_by.min(Instant::now() + PROBE_BUDGET);
-        if kept.is_none() && out.is_none() && Instant::now() < probe_by {
+        if kept.is_none()
+            && out.is_none()
+            && probed_for != Some(connect_by)
+            && Instant::now() < probe_by
+        {
+            probed_for = Some(connect_by);
             let (answered, answer) = mpsc::sync_channel(1);
             let probe = probe.clone();
             let started = thread::Builder::new()
                 .name("kumochi-text-profile".into())
                 .spawn(move || answered.send(probe(family, probe_by)).ok());
             if started.is_ok() {
-                match answer.recv_timeout(probe_by.saturating_duration_since(Instant::now())) {
-                    Ok(profile) => kept = profile,
-                    Err(RecvTimeoutError::Timeout) => out = Some(answer),
-                    Err(RecvTimeoutError::Disconnected) => {}
-                }
+                out = Some((answer, probe_by));
             }
         }
         DrawingText {
             profile: kept,
             font_family: Some(Arc::from(family)),
+            probing: out.as_ref().is_some_and(|&(_, by)| Instant::now() < by),
         }
     }
 }

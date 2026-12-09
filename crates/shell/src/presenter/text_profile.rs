@@ -103,6 +103,7 @@ pub(crate) fn text_profiles(
         DrawingText {
             profile: cached,
             font_family: Some(Arc::clone(&family)),
+            probing: false,
         }
     }
 }
