@@ -15,11 +15,8 @@ pub mod input;
 #[cfg(target_os = "macos")]
 pub(crate) mod logging;
 #[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the Mac's event tap, still to come, decodes through it"
-    )
+    not(any(test, target_os = "macos")),
+    expect(dead_code, reason = "only the Mac's event tap decodes through it")
 )]
 mod mac_keys;
 #[cfg(target_os = "macos")]

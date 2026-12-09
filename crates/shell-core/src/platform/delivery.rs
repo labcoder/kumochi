@@ -12,7 +12,7 @@ pub enum Refusal {
     /// The event came with no exact key-state read.
     Unread,
     /// A key other than the chord's was down, or a chord key wasn't.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     Chord,
     /// The foreground changed during the read.
     #[cfg(windows)]
@@ -26,7 +26,7 @@ impl Refusal {
     pub fn line(self) -> &'static str {
         match self {
             Self::Unread => "rearm refused check=unread",
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             Self::Chord => "rearm refused check=chord",
             #[cfg(windows)]
             Self::Foreground => "rearm refused check=foreground",
