@@ -351,9 +351,8 @@ Code names a token and never writes a raw colour, length or timing:
   `ui::theme::Size`; each has its name in the file as `token()`. The first surface adds their
   readers, and decides what a token the theme lacks reads as.
 - The look a person picks is `ui::theme::Look`: Match system, Dusk or Day.
-- The springs are `ui::motion`'s `window` and `kumo`, each a response (how
-  long one swing would take undamped) and a damping ratio, made by NativeShell's
-  `Spring::new(response).damping_ratio(ratio)`.
+- The window's spring is `ui::motion::window`, a response (how long one swing would take
+  undamped) and a damping ratio, made by NativeShell's `Spring::new(response).damping_ratio(ratio)`.
 
 Views build their controls from the same layer: `ui::button` (`Kind`, `action`, `action_button`,
 `compact`; see [buttons.md](buttons.md)),
@@ -1241,6 +1240,21 @@ can lag by up to a quarter hour.
 Local day keys and the live-to-stored handoff keep row identity stable. The view publishes
 streamed text and its caret together on the next display frame. Arrow keys move the message
 cursor without adding a Tab stop per row.
+
+Every settled message, yours or Kumo's, has a Copy link under it; the answer still writing has
+none. Its row fades in under the pointer, with the message cursor or the focus, and fades out
+otherwise without giving up its height, so nothing under it moves; faded, it takes no pointer, so
+a tap under a message copies nothing. Only the cursor's Copy is a
+Tab stop, so Tab from the list reaches it. It copies the words as stored (an answer's Markdown,
+not its drawing) through Copy code's write and outcome, and for 1.4 s reads Copied with a tick
+when the clipboard took them, or Couldn't copy when it didn't. Its name says whose message it
+copies ("Copy your message", "Copy Kumo’s message"), so Tab doesn't read a long answer again. A failed message's fill dims to half, and its words keep their contrast. Its
+recorded `HistoryFailureCause` adds Kumo's sentence under the delivery line, with one move where
+one mends it here: Sign in again (ChatGPT, Claude Code) or Open Connections (an Anthropic key
+refused or out of credit). Both open Settings › Connections through the header's navigation.
+A plan used up says so with no move until Manage usage and Pick another model have pages, and
+no recorded cause adds nothing. The cause never offers a resend. The list's row estimate, 82
+points, is a one-line message with its Copy row.
 
 A spoken reply's text shows as its speech reaches it (`runs::pacing`). The
 live run's `Pacing` starts unpaced; `ReplySpeech { spoken: true }` before its first text makes
