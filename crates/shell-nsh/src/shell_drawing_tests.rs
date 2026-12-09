@@ -983,6 +983,107 @@ fn plain_escape_needs_only_its_own_role_and_outlives_the_hold_chord() {
     );
 }
 
+/// What the pump does with plain Esc's own lease telling `effect`, as the Mac's pointer tells it.
+fn leased(shell: &mut Shell, effect: KeyEffect) -> Vec<String> {
+    let next = shell.native(NativeEvent::PlainEscape(effect), Instant::now());
+    assert!(next.is_none(), "plain Esc asks no request of the binding");
+    owed(shell)
+}
+
+/// A lost chord, here a `Keys` role not wired, leaves plain Esc's own lease working. Mutation:
+/// fail plain Esc's effects with the chord.
+#[test]
+fn a_lost_chord_leaves_the_leases_plain_escape_stopping_and_clearing_a_drawing() {
+    let jobs = Jobs::default();
+    let report = Report::wired(&[Role::Surfaces, Role::Escape, Role::Drawing]);
+    let (mut shell, heard, _stage) = presented_with(&jobs, report);
+    assert_eq!(escape_asks(&mut shell), [EscapeAsk::Hold]);
+    assert_eq!(
+        leased(&mut shell, KeyEffect::Escape(OUTSIDE)),
+        Vec::<String>::new()
+    );
+    assert_eq!(controls(&heard), [stopped(A, 1)], "the press stops it");
+    assert_eq!(
+        leased(&mut shell, KeyEffect::Escape(OUTSIDE)),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        controls(&heard),
+        [ControlToBrain::ClearDrawing { scene_ids: vec![A] }],
+        "the second clears it"
+    );
+}
+
+/// The lease's plain Esc is no keys' effect, so newer keys never make its press stale. Mutation:
+/// hand the lease's effects to the keys at stamp 0.
+#[test]
+fn newer_keys_leave_the_leases_plain_escape_current() {
+    let jobs = Jobs::default();
+    let (mut shell, heard, _stage) = presented(&jobs);
+    assert_eq!(escape_asks(&mut shell), [EscapeAsk::Hold]);
+    let newer = KeyEffect::Ended(kumochi_protocol::message::GestureId(9));
+    shell.native(
+        NativeEvent::Keys {
+            stamp: 5,
+            effect: newer,
+        },
+        Instant::now(),
+    );
+    leased(&mut shell, KeyEffect::Escape(OUTSIDE));
+    assert_eq!(controls(&heard), [stopped(A, 1)], "the press stops it");
+}
+
+/// The keys lost with the plain Esc they register fail the lease's too. Mutation: let the lease's
+/// effects past a failed plain Esc.
+#[test]
+fn a_failed_plain_escape_ignores_its_leases_press() {
+    let jobs = Jobs::default();
+    let (mut shell, heard, _stage) = presented(&jobs);
+    assert_eq!(escape_asks(&mut shell), [EscapeAsk::Hold]);
+    shell.native(NativeEvent::KeysLost, Instant::now());
+    assert_eq!(escape_asks(&mut shell), [EscapeAsk::Release]);
+    leased(&mut shell, KeyEffect::Escape(OUTSIDE));
+    assert_eq!(controls(&heard), [], "the press does nothing");
+}
+
+/// With the keys failed and plain Esc refused, which only the Mac reaches, the peek says the
+/// shortcut failed first, destructive, and offers Esc's Stop below it. Mutation: let Esc's control
+/// keep the shortcut's second line.
+#[test]
+fn failed_keys_and_a_refused_plain_escape_put_the_shortcut_first_and_stop_below() {
+    let jobs = Jobs::default();
+    let report = Report::wired(&[Role::Surfaces, Role::Escape, Role::Drawing]);
+    let (mut shell, _heard, _stage) = presented_with(&jobs, report);
+    assert_eq!(escape_asks(&mut shell), [EscapeAsk::Hold]);
+    shell.native(
+        NativeEvent::PlainEscape(KeyEffect::EscapeRefused(true)),
+        Instant::now(),
+    );
+    let copy = shell
+        .owed
+        .drain(..)
+        .filter_map(|owed| match owed {
+            Owed::Next(Next::PeekCopy(copy)) => Some(copy),
+            _ => None,
+        })
+        .next_back()
+        .expect("the refusal changes the peek");
+    assert_eq!(
+        (
+            copy.first.as_str(),
+            copy.second.as_str(),
+            copy.action,
+            copy.destructive
+        ),
+        (
+            "Kumochi can’t hear your shortcut.",
+            "Stop",
+            Some(Action::Escape(Escape::Stop)),
+            true
+        )
+    );
+}
+
 #[test]
 fn without_its_role_plain_escape_is_never_asked_while_the_keys_still_work() {
     let jobs = Jobs::default();

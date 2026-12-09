@@ -97,6 +97,7 @@ impl Shell {
         self.openings += 1;
         self.opening = Some(self.openings);
         self.clear_said = None;
+        self.about.failed = false;
     }
 
     pub(super) fn erase_status(&self) -> EraseStatus {
@@ -328,6 +329,7 @@ impl Shell {
             && old.voice.as_deref() == Some(&voice)
             && *old.general == general
             && *old.privacy == privacy
+            && old.about == self.about
         {
             return;
         }
@@ -348,6 +350,7 @@ impl Shell {
             voice: Some(std::sync::Arc::new(voice)),
             general: std::sync::Arc::new(general),
             privacy: std::sync::Arc::new(privacy),
+            about: self.about,
         };
         self.screen = screen.clone();
         self.owed.push(Owed::Next(Next::Screen(screen)));

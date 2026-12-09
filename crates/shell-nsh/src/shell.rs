@@ -120,6 +120,8 @@ pub(crate) use copy::{Hint, PeekCopy};
 #[path = "shell/announce.rs"]
 mod announce;
 pub(crate) use announce::Announcement;
+#[path = "shell/about.rs"]
+mod about;
 #[path = "shell/chat.rs"]
 pub(crate) mod chat;
 #[path = "shell/connections.rs"]
@@ -201,6 +203,10 @@ pub(crate) enum NativeEvent {
     KeyWritten(KeyWriteResult),
     MicrophoneObserved(u64, voice_settings::Observation),
     MicrophonePrivacy(u64, voice_settings::PrivacyLaunch),
+    /// Which of About's documents are there to open.
+    Documents([bool; 2]),
+    /// The system didn't open a document.
+    DocumentFailed,
     PreviewSubmitted(voice_settings::PreviewReceipt),
     Welcome {
         window: u64,
@@ -225,7 +231,15 @@ pub(crate) enum NativeEvent {
         stamp: Stamp,
         key: HoldKey,
     },
-    /// The dock's keys couldn't be armed.
+    /// Plain Esc's own lease, apart from the keys (the Mac's pointer), told its `Escape` press or
+    /// `EscapeRefused`: no keys' stamp orders it, and a lost chord leaves it working.
+    #[cfg_attr(
+        all(windows, not(test)),
+        expect(dead_code, reason = "Windows' plain Esc is its keys', told as `Keys`")
+    )]
+    PlainEscape(KeyEffect),
+    /// The dock's keys couldn't be armed, and with them the plain Esc they register: sent only
+    /// where plain Esc is the keys' own (Windows).
     KeysLost,
     /// What the root heard of the admitted hold's microphone.
     Mic(MicEvent),
@@ -274,6 +288,8 @@ impl fmt::Debug for NativeEvent {
             Self::KeyWritten(_) => "KeyWritten",
             Self::MicrophoneObserved(..) => "MicrophoneObserved",
             Self::MicrophonePrivacy(..) => "MicrophonePrivacy",
+            Self::Documents(_) => "Documents",
+            Self::DocumentFailed => "DocumentFailed",
             Self::PreviewSubmitted(..) => "PreviewSubmitted",
             Self::Chat(_, _) => "Chat",
             Self::Tasks(_, _) => "Tasks",
@@ -286,6 +302,7 @@ impl fmt::Debug for NativeEvent {
             Self::Window(_) => "Window",
             Self::Keys { .. } => "Keys",
             Self::Hold { .. } => "Hold",
+            Self::PlainEscape(_) => "PlainEscape",
             Self::KeysLost => "KeysLost",
             Self::Mic(_) => "Mic",
             Self::Shortcut(_) => "Shortcut",
@@ -352,12 +369,17 @@ struct KeysRole {
     current: Option<GestureId>,
     /// Not wired, or couldn't be armed: final.
     failed: bool,
-    /// Plain Esc not wired, or its keys lost: final, and apart from `failed`, since a system can
-    /// give plain Esc without the hold chord.
-    escape_failed: bool,
+}
+
+/// Plain Esc for a shown drawing as the pump follows it, apart from the keys: a system can give it
+/// without the permission the hold chord needs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct EscapeRole {
+    /// Not wired, or lost with the keys that held it: final.
+    failed: bool,
     /// What plain Esc was last asked.
-    escape: EscapeAsk,
-    /// Windows refused that ask's hold.
+    ask: EscapeAsk,
+    /// The system refused that ask's hold.
     refused: bool,
 }
 
@@ -397,6 +419,11 @@ pub(crate) enum SettingsPress {
     Privacy {
         generation: u64,
         press: crate::platform::settings_view::PrivacyPress,
+    },
+    /// One of About's documents, to open in the system's viewer.
+    OpenDocument {
+        generation: u64,
+        document: crate::platform::settings_view::Document,
     },
     /// Delete everything's final button, under the erase opening its dialog was made for.
     ConfirmErase { opening: u64, remove_models: bool },
@@ -509,6 +536,8 @@ pub(crate) enum Next {
     SettleBar(u64),
     /// A request for the UI thread.
     Post(Post),
+    /// Open one of About's documents.
+    Document(crate::platform::settings_view::Document),
     /// The bind's first final outcome, for its log line.
     Bound(Verdict),
     /// The binding ended with its marker's window or its proxy while no bind was out, for its log
@@ -649,6 +678,7 @@ pub(crate) struct Shell {
     /// The last offer's id.
     offers: u64,
     keys: KeysRole,
+    plain_escape: EscapeRole,
     /// The pending hold, its notice and its gates.
     hold: hold::HoldOwner,
     /// The capture exclusion's lease; this shell's one request for it is refused.
@@ -678,6 +708,9 @@ pub(crate) struct Shell {
     window: u64,
     /// What the last Clear of Kumo's chat came to, until the next Settings visit.
     clear_said: Option<Text>,
+    /// The documents the platform found to open, and whether the last one failed to, until the
+    /// next Settings visit.
+    about: crate::platform::settings_view::AboutDisplay,
 }
 
 impl Shell {
@@ -715,6 +748,7 @@ impl Shell {
             tray: tray::Tray::default(),
             offers: 0,
             keys: KeysRole::default(),
+            plain_escape: EscapeRole::default(),
             hold: hold::HoldOwner::default(),
             capture: Capture::default(),
             watch: None,
@@ -734,6 +768,7 @@ impl Shell {
             openings: 0,
             window: 0,
             clear_said: None,
+            about: crate::platform::settings_view::AboutDisplay::default(),
         }
     }
 
@@ -827,7 +862,7 @@ impl Shell {
     /// are failed.
     pub(crate) fn start(&mut self, report: Report, now: Instant) -> Option<Post> {
         self.keys.failed |= report.get(Role::Keys) != Capability::Available;
-        self.keys.escape_failed |= report.get(Role::Escape) != Capability::Available;
+        self.plain_escape.failed |= report.get(Role::Escape) != Capability::Available;
         self.watch_failed |= report.get(Role::Pointer) != Capability::Available;
         let request = self.dock.bind(report, now.checked_add(ANSWER)?).ok()?;
         self.asked = Some(now);
@@ -908,6 +943,14 @@ impl Shell {
             }
             NativeEvent::MicrophonePrivacy(ticket, result) => {
                 self.microphone_privacy_result(ticket, result);
+                None
+            }
+            NativeEvent::Documents(shipped) => {
+                self.about.shipped = shipped;
+                None
+            }
+            NativeEvent::DocumentFailed => {
+                self.about.failed = true;
                 None
             }
             NativeEvent::PreviewSubmitted(receipt) => {
@@ -1067,6 +1110,10 @@ impl Shell {
                 self.keyed(stamp, effect, now);
                 None
             }
+            NativeEvent::PlainEscape(effect) => {
+                self.plain_escaped(effect, now);
+                None
+            }
             NativeEvent::Hold { stamp, key } => {
                 self.hold_key(stamp, key, now);
                 None
@@ -1077,7 +1124,7 @@ impl Shell {
             }
             NativeEvent::KeysLost => {
                 self.keys.failed = true;
-                self.keys.escape_failed = true;
+                self.plain_escape.failed = true;
                 let serial = self.prefs.shortcut.route().serial;
                 self.prefs
                     .check_shortcut(serial, Listener::Unavailable, |_, _| false);
@@ -1308,7 +1355,7 @@ impl Shell {
     /// the hold owner's (`hold.rs`), and its end's capture is refused.
     fn keyed(&mut self, stamp: u64, effect: KeyEffect, now: Instant) {
         let failed = match effect {
-            KeyEffect::Escape(_) | KeyEffect::EscapeRefused(_) => self.keys.escape_failed,
+            KeyEffect::Escape(_) | KeyEffect::EscapeRefused(_) => self.plain_escape.failed,
             _ => self.keys.failed,
         };
         if failed || stamp < self.keys.stamp {
@@ -1318,10 +1365,10 @@ impl Shell {
             self.keys = KeysRole {
                 stamp,
                 failed: self.keys.failed,
-                escape_failed: self.keys.escape_failed,
-                escape: self.keys.escape,
                 ..KeysRole::default()
             };
+            // Newer keys register a plain Esc of their own, not refused yet.
+            self.plain_escape.refused = false;
         }
         match effect {
             KeyEffect::OpenInput => self.surface(SurfaceEvent::DoubleTap, now),
@@ -1340,8 +1387,7 @@ impl Shell {
                 self.request_capture(CaptureFor::Gesture(gesture), refused, now)
                     .ok();
             }
-            KeyEffect::Escape(owner) => self.key_escape(owner, now),
-            KeyEffect::EscapeRefused(refused) => self.keys.refused = refused,
+            KeyEffect::Escape(_) | KeyEffect::EscapeRefused(_) => self.plain_escaped(effect, now),
             KeyEffect::Ended(_) | KeyEffect::CheckedOpen(_) | KeyEffect::CheckedHold(..) => {}
         }
     }

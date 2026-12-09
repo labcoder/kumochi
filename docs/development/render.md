@@ -1006,8 +1006,9 @@ to see the host left out of it; that is S2 of the native session.
 registry in `platform/macos/hosts.rs` keeps every host panel on main, and the stage thread names
 its host by a generation number. The panel is `platform/macos/panel.rs`'s and the stage side's
 `Window` is `platform/macos/window.rs`'s. Both are dormant: `Window::open` answers `Window` with
-nothing made and nothing posted while `HOSTING` is false, which it stays until the Mac's drawing
-role is wired, so only the quit's sweep below runs today.
+nothing made and nothing posted while `HOSTING` is false, which it stays until the first-light
+checklist below has run on the window server, so only the quit's sweep below runs today. The
+shell wires the Mac's drawing role already, so a first-light drawing is answered `Window`.
 
 - **Ops.** The stage thread's end, `Remote`, asks each op with a deadline: `open(opener, until,
   grace)`, `ask(op, until)` and `destroy(until)`. Each posts the op to main's dispatch queue with
@@ -1138,7 +1139,7 @@ takes the panel's observer off its center, on a real notification center.
 #### First-light checklist
 
 These need the window server, so no test here takes them. They run in the first-light session,
-before the Mac's drawing role is wired, and each records what it saw.
+before `HOSTING` flips, and each records what it saw.
 
 1. **The delegate chain.** Under root-layer hosting, record every layer's delegate from the metal
    layer up; the metal layer's reads back as `NoWindow` and wgpu-hal's probe never reaches a view.

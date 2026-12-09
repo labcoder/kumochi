@@ -16,6 +16,19 @@ pub const GITHUB_CLIENT_ID: Option<&str> = if cfg!(debug_assertions) {
     None
 };
 
+/// Where Kumochi's source code is published.
+pub const SOURCE_URL: &str = "https://github.com/labcoder/kumochi";
+
+/// Where Kumochi's user guide is published.
+pub const HELP_URL: &str = "https://github.com/labcoder/kumochi/tree/main/docs/user";
+
+/// Kumochi's own documents: where the repository keeps each, and the name the Windows package
+/// gives it beside the executables. About opens them by that name.
+pub const DOCUMENTS: [(&str, &str); 2] = [
+    ("LICENSE", "LICENSE.txt"),
+    ("assets/licenses/third-party.txt", "third-party.txt"),
+];
+
 /// The assistant's name until the user picks their own.
 pub const DEFAULT_ASSISTANT_NAME: &str = "Kumo";
 
