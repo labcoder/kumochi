@@ -974,30 +974,18 @@ mod tests {
             panic!("the composer should be the only input");
         };
         let input = *input;
-        let send = initial
-            .items
-            .iter()
-            .find_map(|item| match item {
+        let labelled = |label: &str| {
+            initial.items.iter().find_map(|item| match item {
                 MountItem::ViewProps { id, props }
-                    if props.accessibility.label.as_deref() == Some("Send") =>
+                    if props.accessibility.label.as_deref() == Some(label) =>
                 {
                     Some(*id)
                 }
                 _ => None,
             })
-            .expect("the box has its Send button");
-        let chip = initial
-            .items
-            .iter()
-            .find_map(|item| match item {
-                MountItem::ViewProps { id, props }
-                    if props.accessibility.label.as_deref() == Some("Choose a model") =>
-                {
-                    Some(*id)
-                }
-                _ => None,
-            })
-            .expect("the box has its model chip");
+        };
+        let send = labelled("Send").expect("the box has its Send button");
+        let chip = labelled("Choose a model").expect("the box has its model chip");
         assert!(
             !initial.items.iter().any(|item| {
                 let id = match item {

@@ -728,11 +728,18 @@ mod picker {
         }
     }
 
-    fn row(place: usize, name: &str, picked: bool) -> ModelRow {
+    fn row(place: usize, name: &str) -> ModelRow {
         ModelRow {
             place,
             name: name.into(),
-            picked,
+            picked: false,
+        }
+    }
+
+    fn picked(place: usize, name: &str) -> ModelRow {
+        ModelRow {
+            picked: true,
+            ..row(place, name)
         }
     }
 
@@ -790,8 +797,8 @@ mod picker {
         assert_eq!(
             picker.groups,
             [
-                (ChatGpt, vec![row(0, "Luna", true), row(1, "Terra", false)]),
-                (ClaudeCode, vec![row(2, "Opus", false)]),
+                (ChatGpt, vec![picked(0, "Luna"), row(1, "Terra")]),
+                (ClaudeCode, vec![row(2, "Opus")]),
             ]
         );
         assert_eq!(
