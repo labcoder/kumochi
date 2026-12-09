@@ -401,7 +401,7 @@ impl Component for EmptyApp {
                     {
                         settings.copy_failed.set(None);
                     }
-                    settings.connections.set(next);
+                    settings.connections.set(*next);
                 }
                 Next::CopyConnectionCode(challenge) => clipboard::copy(challenge, settings),
                 Next::ReadKey(shell::connections::ReadKey(attempt)) => {
