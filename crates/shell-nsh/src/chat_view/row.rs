@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use kumochi_protocol::message::{DeliveryProof, HistoryFailureCause, RunId, ThreadId};
+use kumochi_shell_core::presence::navigation::Section;
 use kumochi_shell_core::runs::Shown;
 use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::threads::HistoryEdge;
@@ -287,7 +288,6 @@ fn cause(cause: HistoryFailureCause) -> (Text, Option<Text>) {
             Text::ChatCauseChatGptSignedOut,
             Some(Text::AccountSignInAgain),
         ),
-        // shortcut: Manage usage and Pick another model wait for their pages (OSC-941d).
         HistoryFailureCause::ChatGptUsageLimit => (Text::PeekChatGptLimit, None),
         HistoryFailureCause::AnthropicKeyRejected => (
             Text::PeekAnthropicKeyRejected,
@@ -315,7 +315,7 @@ fn cause_line(list: List, strings: &Strings, failure: HistoryFailureCause) -> Vi
         .children(fix.map(|fix| {
             compact(strings.get(fix), Kind::Link, move || !list.active.get()).on_press(move || {
                 if list.accepts(visit) {
-                    list.connections();
+                    list.settings(Section::Connections);
                 }
             })
         }))

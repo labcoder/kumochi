@@ -7,9 +7,10 @@ use kumochi_protocol::{
     message::{EventId, PageEventKind, ThreadId},
 };
 use kumochi_shell_core::picker::changed_line;
+use kumochi_shell_core::presence::navigation::Section;
 use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::threads::chat::{
-    AnswerHandoff, Day, Mapping, Notice, Reading, Row, RowKey, Tail,
+    AnswerHandoff, Card, Day, Mapping, Notice, Reading, Row, RowKey, Tail,
 };
 use nsh_base::theme;
 use nsh_core::element::{
@@ -31,6 +32,8 @@ use crate::ui::control::focus_ring;
 
 #[path = "chat_view/answer.rs"]
 mod answer;
+#[path = "chat_view/card.rs"]
+mod card;
 pub(crate) use answer::LINK_SCHEMES;
 #[path = "chat_view/reading.rs"]
 mod reading;
@@ -120,6 +123,7 @@ struct Page {
     older: bool,
     assistant: String,
     writing: bool,
+    card: Option<Card>,
 }
 
 impl Page {
@@ -206,6 +210,7 @@ impl Conversation {
             assistant,
             alias: chat.handoff(),
             writing: chat.writing(),
+            card: chat.card(),
         }
     }
 
@@ -425,8 +430,8 @@ struct List {
     sizes: Stored<HashMap<RowKey, Size<Points>>>,
     serial: Stored<u64>,
     send: Stored<Rc<dyn Fn(Input)>>,
-    /// Opens Settings › Connections, where a failure's cause is mended.
-    connections: Stored<Rc<dyn Fn()>>,
+    /// Opens a Settings section: Connections, where a failure's cause is mended, or Models.
+    settings: Stored<Rc<dyn Fn(Section)>>,
 }
 
 impl List {
@@ -440,8 +445,8 @@ impl List {
         }
     }
 
-    fn connections(self) {
-        (self.connections.get())();
+    fn settings(self, section: Section) {
+        (self.settings.get())(section);
     }
 
     fn observe_layout(self, mapping: Memo<Mapping>) {
@@ -699,7 +704,7 @@ pub(crate) fn content(
     active: impl Fn() -> bool + 'static,
     authority: Signal<Option<Visit>>,
     send: impl Fn(Visit, Input) + 'static,
-    connections: impl Fn() + 'static,
+    settings: impl Fn(Section) + 'static,
 ) -> impl IntoElement {
     let active = computed(active);
     let life = conversation.life;
@@ -742,7 +747,7 @@ pub(crate) fn content(
                 send(visit, input);
             }
         })),
-        connections: stored(Rc::new(connections)),
+        settings: stored(Rc::new(settings)),
     };
     conversation.follow_today();
     list.observe_cursor();
@@ -781,4 +786,10 @@ pub(crate) fn content(
                     }))
             },
         ))
+        .child(dynamic(move || {
+            conversation
+                .page
+                .with(|p| p.card)
+                .map(|shown| card::card(list, shown))
+        }))
 }

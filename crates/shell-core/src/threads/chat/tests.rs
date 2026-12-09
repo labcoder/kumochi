@@ -6,6 +6,8 @@ use kumochi_protocol::message::{
     ThreadKind, ThreadRow, Work,
 };
 
+mod card;
+
 const MAIN: ThreadId = ThreadId(2);
 const DAY_MS: i64 = 86_400_000;
 

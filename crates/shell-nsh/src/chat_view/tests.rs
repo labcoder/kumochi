@@ -1,4 +1,4 @@
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
 use std::rc::Rc;
@@ -37,6 +37,8 @@ use nsh_platform_windows::DWriteTextEngine;
 
 use super::{Chat, Conversation, Input, Visit, content};
 use crate::platform::shell::chat::Host;
+use kumochi_shell_core::presence::navigation::Section;
+use kumochi_shell_core::threads::chat::Connected;
 
 const MAIN: ThreadId = ThreadId(2);
 
@@ -64,7 +66,7 @@ struct Fixture {
     changes: Receiver<Change>,
     inputs: Sender<Input>,
     two_lists: bool,
-    connections: Rc<Cell<u32>>,
+    connections: Rc<RefCell<Vec<Section>>>,
 }
 
 thread_local! {
@@ -78,7 +80,7 @@ fn fixture_list(
     host: Host,
     active: impl Fn() -> bool + Copy + 'static,
     inputs: Sender<Input>,
-    connections: Rc<Cell<u32>>,
+    connections: Rc<RefCell<Vec<Section>>>,
 ) -> impl IntoElement {
     let visit = signal(None::<Visit>);
     effect(move || visit.set(active().then(|| Visit::new(host))));
@@ -89,7 +91,7 @@ fn fixture_list(
         move |_, input| {
             inputs.try_send(input).expect("mounted input receiver");
         },
-        move || connections.set(connections.get() + 1),
+        move |section| connections.borrow_mut().push(section),
     )
 }
 
@@ -234,7 +236,7 @@ struct Mounted {
     chat: Chat,
     changes: Sender<Change>,
     inputs: Receiver<Input>,
-    connections: Rc<Cell<u32>>,
+    connections: Rc<RefCell<Vec<Section>>>,
     woken: Arc<AtomicBool>,
 }
 
@@ -269,7 +271,7 @@ impl Mounted {
         chat.fixture_input(Input::Enter);
         let (changes, feed) = async_channel::unbounded();
         let (send, inputs) = async_channel::unbounded();
-        let connections = Rc::new(Cell::new(0));
+        let connections = Rc::new(RefCell::new(Vec::new()));
         FIXTURE.replace(Some(Fixture {
             chat: chat.clone(),
             changes: feed,
@@ -2434,11 +2436,6 @@ fn a_failed_message_says_its_recorded_cause_and_offers_only_that_causes_fix() {
             Some("Sign in again"),
         ),
         (
-            HistoryFailureCause::ChatGptUsageLimit,
-            "Your ChatGPT plan is used up for now.",
-            None,
-        ),
-        (
             HistoryFailureCause::AnthropicKeyRejected,
             "Anthropic turned my key down.",
             Some("Open Connections"),
@@ -2461,7 +2458,11 @@ fn a_failed_message_says_its_recorded_cause_and_offers_only_that_causes_fix() {
         assert_eq!(m.words(), expected, "{cause:?}");
         if let Some(fix) = fix {
             m.press(fix);
-            assert_eq!(m.connections.get(), 1, "{fix} opens Settings › Connections");
+            assert_eq!(
+                *m.connections.borrow(),
+                [Section::Connections],
+                "{fix} opens Settings › Connections"
+            );
             assert!(m.inputs.is_empty(), "{fix} asks the core for nothing");
         }
     }
@@ -2476,6 +2477,51 @@ fn a_failed_message_says_its_recorded_cause_and_offers_only_that_causes_fix() {
         ],
         "no cause recorded: the delivery line stands alone, with no move"
     );
+}
+
+#[test]
+fn a_turn_the_plan_limit_failed_shows_the_plan_card_whose_move_opens_models() {
+    let mut m = stored(&[(not_accepted(HistoryFailureCause::ChatGptUsageLimit), MINE)]);
+    let words = m.words();
+    for line in [
+        "Your ChatGPT plan is used up for now.",
+        "Your ChatGPT plan is used up for now",
+        "Wait for it to reset, or pick a model from another connection.",
+        "Manage usage",
+        "Pick another model",
+    ] {
+        assert!(words.contains(&line), "{line}");
+    }
+    m.press("Pick another model");
+    assert_eq!(*m.connections.borrow(), [Section::Models]);
+    assert!(m.inputs.is_empty(), "a move asks the core for nothing");
+    let m = stored(&[
+        (
+            not_accepted(HistoryFailureCause::ChatGptUsageLimit),
+            "Older",
+        ),
+        (PageEventKind::User, MINE),
+    ]);
+    assert!(
+        !m.words().contains(&"Pick another model"),
+        "a later turn takes the card away"
+    );
+}
+
+#[test]
+fn with_nothing_connected_the_card_asks_for_a_model_and_opens_connections() {
+    let mut m = stored(&[(PageEventKind::User, MINE)]);
+    assert!(!m.words().contains(&"I need a model to think with"));
+    m.chat.set_connected(Connected::Nothing);
+    m.change(Change::Publish);
+    let words = m.words();
+    assert!(words.contains(&"I need a model to think with"));
+    assert!(words.contains(&"Connect a plan or a key and I’m good to go."));
+    m.press("Open Connections");
+    assert_eq!(*m.connections.borrow(), [Section::Connections]);
+    m.chat.set_connected(Connected::Something);
+    m.change(Change::Publish);
+    assert!(!m.words().contains(&"I need a model to think with"));
 }
 
 const SCREEN_SENT: &str =

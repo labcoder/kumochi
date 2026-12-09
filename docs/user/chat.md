@@ -88,6 +88,12 @@ your next message; an answer already under way finishes on the model it started 
 leaves a line in the conversation, such as **Now on Luna · High**. If your accounts no longer
 offer the model, the chip says **Pick another**.
 
+If nothing is connected that could answer, a card above the box says **I need a model to think
+with**, and **Open Connections** takes you there; the box stays, so you can write ahead. If your
+newest message failed because your ChatGPT plan is used up, the card says so, with **Manage
+usage**, which opens ChatGPT's usage page, and **Pick another model**, which opens Settings ›
+Models. It goes away once you send another message or pick another model.
+
 While the box is empty, its corner shows the keys to hold to talk instead (Ctrl and Alt by
 default); **Send** takes their place once you type. Type in the box under the conversation and
 press Enter or **Send**; Shift+Enter starts a new line.

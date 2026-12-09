@@ -318,7 +318,7 @@ impl ChatMount {
         }
     }
 
-    fn content(self, header: Header, connections: impl Fn() + 'static) -> impl IntoElement {
+    fn content(self, header: Header, settings: impl Fn(Section) + 'static) -> impl IntoElement {
         let Self {
             conversation,
             visit,
@@ -346,7 +346,7 @@ impl ChatMount {
                 move |visit, input| {
                     drop(natives.try_send(NativeEvent::Chat(visit, input)));
                 },
-                connections,
+                settings,
             ))
     }
 }
@@ -706,10 +706,10 @@ impl Mount {
                                     view()
                                         .size_full()
                                         .children(chat.map(|mount| {
-                                            mount.content(header, move || {
+                                            mount.content(header, move |section| {
                                                 header.navigate(Some(field), state, |n| {
                                                     n.settings(Some(SettingsTarget::Section(
-                                                        Section::Connections,
+                                                        section,
                                                     )))
                                                 });
                                             })

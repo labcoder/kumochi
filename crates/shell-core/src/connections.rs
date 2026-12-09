@@ -348,6 +348,21 @@ impl Connections {
         })
     }
 
+    /// Whether every engine's state has arrived and none is set up, being checked or failing:
+    /// nothing is connected that could answer.
+    pub fn no_engine(&self, now: Instant) -> bool {
+        self.chatgpt.view.is_some()
+            && self.claude.view.is_some()
+            && self.key.view().is_some()
+            && [
+                Provider::ChatGptPlan,
+                Provider::ClaudePlan,
+                Provider::ClaudeKey,
+            ]
+            .into_iter()
+            .all(|provider| self.status(provider, now).0 == Status::Empty)
+    }
+
     /// Whether to mark Settings even when the section isn't mounted.
     pub fn needs_you(&self, now: Instant) -> bool {
         Provider::ALL
