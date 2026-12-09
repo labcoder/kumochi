@@ -3,6 +3,7 @@
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::DEFAULT_WARN_ON_WORKING_QUIT;
+use kumochi_shell_core::escape::Escape;
 use kumochi_shell_core::settings::{QuitWarningAnswer, Save};
 
 use super::{Next, Owed, Pick, Request, Shell};
@@ -38,7 +39,8 @@ pub(crate) enum Reply {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Ask {
-    Menu(Ticket, [i32; 2]),
+    /// The menu at the point, mirroring the peek's Esc control while it shows.
+    Menu(Ticket, [i32; 2], Option<Escape>),
     Question(Ticket),
     Saving(Ticket),
     SaveFailed(Ticket),
@@ -243,8 +245,9 @@ impl Shell {
             _ if self.capture.has_published_capture(now) => {}
             Flow::Menu(Some(at)) => {
                 self.tray.pending = Some((ticket, Flow::Menu(None)));
+                let escape = self.escape_control(now);
                 self.owed
-                    .push(Owed::Next(Next::Tray(Ask::Menu(ticket, at))));
+                    .push(Owed::Next(Next::Tray(Ask::Menu(ticket, at, escape))));
             }
             Flow::Quit(Question::Waiting) => {
                 if self.needs_quit_question() {

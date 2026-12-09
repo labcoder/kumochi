@@ -218,8 +218,9 @@ without trying to repaint, open a host, or report a scene failure on the closing
 
 The icon and its menu are shell-core's `TrayIcon`
 (`crates/shell-core/src/platform/windows/presence/tray.rs`), on any shell's owner window: the
-owner lends the labels, the checked position and whether Retry is enabled for each menu, and
-turns the pick into its own event. A Retry picked while disabled picks nothing. The icon is
+owner lends the labels, the checked position, whether Retry is enabled and any Stop or Clear
+item for each menu, and turns the pick into its own event. A Retry picked while disabled picks
+nothing. The icon is
 removed on the window's `WM_NCDESTROY`, while the handle still names it, and from then on
 neither Explorer's `TaskbarCreated` re-add nor the drop touches the handle. A re-add is a plain
 add, so one sent while the icon still exists is refused and leaves one icon. After the menu,

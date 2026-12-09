@@ -220,8 +220,9 @@ from the root's mount, while the link is still starting.
   back as `MenuClosed` once the menu closes, chosen or dismissed. The Mac
   never sends `TrayClicked`, so a click only ever asks for the menu. A secondary click does
   nothing yet: NativeShell sends it to the item's own menu, which it doesn't have (OSC-1433).
-- **Rows.** The rows match Windows' tray menu: an enabled Retry first, Open, Open as window,
-  Settings, the dock positions with the placed one checked, then a disabled Retry and Quit.
+- **Rows.** The rows match Windows' tray menu: the peek's Stop or Clear and an enabled Retry
+  first, Open, Open as window, Settings, the dock positions with the placed one checked, then a
+  disabled Retry and Quit.
 - **Shared model.** The labels and the pick mapping live in the shared `tray_menu.rs`. The menu
   model (`TrayMenu`, `TrayPick`) lives in shell-core's shared `presence/tray.rs`, and Windows
   re-exports it.
@@ -1101,7 +1102,9 @@ Explorer re-adds the latest wording on restart. A refused icon leaves the dock w
 told to the pump. Its position check follows the last placement Windows read back. Retry is absent
 unless the pump offered it for a permanent link failure. An available Retry is the
 first item and has the same offer ID as the link on the card; an old press or menu can never
-retry a newer failure. A pick goes to the pump: a
+retry a newer failure. While the peek shows its Esc control, the menu leads with the same Stop or
+Clear: the pump words it as it admits the menu, and the pick comes back as `Pick::Escape` with that
+word, which does nothing once the peek no longer shows it. A pick goes to the pump: a
 position is saved through `Settings` and wanted, so it moves the dock and the brain keeps it; Quit
 goes through the working-task question below. The proxy's callback reads only the tray's own state,
 never the dock, since the
@@ -1482,8 +1485,8 @@ sequenceDiagram
   since Retry stays in the tray.
   Its press is `Pick::Escape` with the word it showed, which runs `Shell::escape(Panel::Closed)` as
   the key would, only while the control still shows that word; once nothing is left to stop or
-  clear, the button goes. shortcut: keyboard and screen-reader users reach it only through the
-  peek; a follow-up mirrors it in the tray menu.
+  clear, the button goes. The tray menu mirrors it for keyboard and screen-reader users, and the
+  peek's hint points there ([the tray](#the-tray)).
 - **Projection.** The pump tells the box `Composer { online, working, asking }` only while a
   visit shows it, and again on each visit, so a box never shows what was true before it was hidden.
 
