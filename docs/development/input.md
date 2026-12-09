@@ -280,10 +280,12 @@ Nothing arms it yet: the shell wires it with the shared hold, after `HOSTING` is
 - **Teardown.** Dropping the keys delivers `Reset` unless they're already lost, then disables and
   invalidates the tap, takes its source off the run loop, invalidates the timer and removes the
   observers.
-- **Not here yet: the talk Esc's retirement.** Windows' dispatcher retires the talk Esc before it
-  delivers an edge that ends the hold and unregisters it right after (`defer_terminal`). The Mac's
-  adapter needs the same once it takes the talk Esc, which the shell's wiring (OSC-1559 PR 6) must
-  track.
+- **The talk Esc's retirement.** Windows' dispatcher retires the talk Esc before it delivers an
+  edge that ends the hold and unregisters it right after (`defer_terminal`, which only the GPUI
+  shell reads). On the Mac the hold's end drops its `MacEscape`, which clears its live serial and
+  unregisters it inside that delivery, so a press queued before then is stale by its serial. A
+  give-back Carbon refuses marks the talk Esc untrusted for the process, and an untrusted
+  give-back makes no later end continuous.
 
 ## What each effect does
 

@@ -25,9 +25,14 @@ use nsh_core::{
 };
 use time::{Date, UtcDateTime, macros::format_description};
 
-use super::shell::chat::{Chat, Input, Visit, issues::IssueRow};
+use super::shell::chat::{
+    Chat, Input, Visit,
+    issues::{IssueQuestion, IssueRow},
+};
 use crate::ui::button::{Kind, compact, floating};
 use crate::ui::control::focus_ring;
+use crate::ui::question::question;
+use crate::ui::text::{body, muted};
 
 #[path = "chat_view/answer.rs"]
 mod answer;
@@ -310,6 +315,13 @@ impl Conversation {
                 now = refresh();
             }
         });
+    }
+
+    /// The File issue question `visit` shows, read again only when the chat's version moves.
+    fn issue_question(self, visit: &Visit) -> Option<IssueQuestion> {
+        self.version.get();
+        self.chat
+            .with(|chat| self.strings.with(|s| chat.issue_question(visit, s)))
     }
 
     /// A saved issue's row, read again only when the chat's version moves.
@@ -733,6 +745,10 @@ pub(crate) fn content(
     });
     let visit = computed(move || scope.with(|scope| scope.as_ref().map(|(id, _)| *id)));
     let mapping = computed(move || conversation.page.with(|p| p.mapping));
+    let question = computed(move || {
+        let visit = scope.with(|scope| scope.as_ref().map(|(_, visit)| visit.clone()))?;
+        conversation.issue_question(&visit)
+    });
     let list = List {
         conversation,
         field,
@@ -805,4 +821,33 @@ pub(crate) fn content(
                 .with(|p| p.card)
                 .map(|shown| card::card(list, shown))
         }))
+        .child(dynamic(move || {
+            question.get().map(|shown| issue_question(list, shown))
+        }))
+}
+
+/// File issue's question over the conversation: the exact card it files, Cancel first. Esc and
+/// Cancel both end the review.
+fn issue_question(list: List, shown: IssueQuestion) -> impl IntoElement {
+    let strings = list.conversation.strings.get();
+    let IssueQuestion {
+        ticket,
+        title,
+        details,
+    } = shown;
+    question(
+        strings.get(Text::IssueConsentTitle),
+        view()
+            .gap(px(8.0))
+            .child(body(title))
+            .child(body(details))
+            .child(muted(strings.get(Text::IssueConsentConsequence))),
+        (
+            strings.get(Text::IssueConsentCancel),
+            strings.get(Text::IssueConsentConfirm),
+        ),
+        || false,
+        move || list.send(Input::IssueCancel(ticket)),
+        move || list.send(Input::IssueFile(ticket)),
+    )
 }

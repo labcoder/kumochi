@@ -1,6 +1,7 @@
-//! Plain Esc held system-wide on the Mac: a Carbon hot key, which needs no permission from the
-//! user, unlike an event tap or a global key monitor. Exclusive, so an app that already holds plain
-//! Esc refuses it. On the main thread, where Carbon delivers its presses.
+//! Esc held system-wide on the Mac: a Carbon hot key, which needs no permission from the user,
+//! unlike an event tap or a global key monitor. Two kinds: plain Esc, and the talk Esc, Esc with
+//! Control and Option, which a recognized hold takes. Exclusive, so an app that already holds one
+//! refuses it. On the main thread, where Carbon delivers its presses.
 //!
 //! `NativeShell` installs its own hot-key handler on the same target; each handles only its own
 //! signature and passes the other's on. The Carbon declarations and the handler adapt
@@ -38,6 +39,11 @@ const HOT_KEY_INVALID: OsStatus = -9879;
 const ESCAPE: u32 = 53;
 /// The signature of Kumochi's hot keys' ids.
 const SIGNATURE: u32 = code(*b"KMes");
+/// Carbon's `controlKey | optionKey`: the talk chord's modifiers.
+const TALK_MODIFIERS: u32 = 0x1000 | 0x0800;
+/// The two kinds' places in `LIVE` and `SINK`.
+const PLAIN: usize = 0;
+const TALK: usize = 1;
 
 #[repr(C)]
 struct EventTypeSpec {
@@ -83,21 +89,27 @@ unsafe extern "C" {
     ) -> OsStatus;
 }
 
+/// Where a kind's press goes, once one is held.
+type Sink = Option<fn()>;
+
 thread_local! {
     /// The handler was installed on the application's target.
     static HANDLER: Cell<bool> = const { Cell::new(false) };
     /// The last registration's serial.
     static SERIAL: Cell<u32> = const { Cell::new(0) };
-    /// The serial of the plain Esc held now.
-    static LIVE: Cell<Option<u32>> = const { Cell::new(None) };
-    /// Where a press goes.
-    static SINK: Cell<Option<fn()>> = const { Cell::new(None) };
+    /// The serial of each kind's Esc held now.
+    static LIVE: Cell<[Option<u32>; 2]> = const { Cell::new([None; 2]) };
+    /// Where each kind's press goes.
+    static SINK: Cell<[Sink; 2]> = const { Cell::new([None; 2]) };
+    /// No talk Esc's give-back has failed, so the chord's keys are still seen as they are.
+    static TALK_TRUSTED: Cell<bool> = const { Cell::new(true) };
 }
 
-/// Plain Esc, registered system-wide until dropped.
+/// Plain Esc or the talk Esc, registered system-wide until dropped.
 pub struct MacEscape {
     hot_key: EventHotKeyRef,
     serial: u32,
+    kind: usize,
 }
 
 impl fmt::Debug for MacEscape {
@@ -124,7 +136,26 @@ impl MacEscape {
     /// # Errors
     /// `MacEscapeRefused::Status` when the handler can't be installed or the system refuses the hot
     /// key.
-    pub fn register(_mtm: MainThreadMarker, press: fn()) -> Result<Self, MacEscapeRefused> {
+    pub fn register(mtm: MainThreadMarker, press: fn()) -> Result<Self, MacEscapeRefused> {
+        Self::hold(mtm, PLAIN, 0, press)
+    }
+
+    /// Holds Esc with Control and Option, the talk chord's, for this app alone; each press of it
+    /// calls `press`, on the main thread.
+    ///
+    /// # Errors
+    /// `MacEscapeRefused::Status` when the handler can't be installed or the system refuses the hot
+    /// key.
+    pub fn register_talk(mtm: MainThreadMarker, press: fn()) -> Result<Self, MacEscapeRefused> {
+        Self::hold(mtm, TALK, TALK_MODIFIERS, press)
+    }
+
+    fn hold(
+        _mtm: MainThreadMarker,
+        kind: usize,
+        modifiers: u32,
+        press: fn(),
+    ) -> Result<Self, MacEscapeRefused> {
         install_handler().map_err(MacEscapeRefused::Status)?;
         let serial = SERIAL.get().wrapping_add(1);
         SERIAL.set(serial);
@@ -138,7 +169,7 @@ impl MacEscape {
         let status = unsafe {
             RegisterEventHotKey(
                 ESCAPE,
-                0,
+                modifiers,
                 id,
                 target,
                 EVENT_HOT_KEY_EXCLUSIVE,
@@ -148,21 +179,37 @@ impl MacEscape {
         if status != 0 {
             return Err(MacEscapeRefused::Status(status));
         }
-        LIVE.set(Some(serial));
-        SINK.set(Some(press));
-        Ok(Self { hot_key, serial })
+        let (mut live, mut sink) = (LIVE.get(), SINK.get());
+        live[kind] = Some(serial);
+        sink[kind] = Some(press);
+        LIVE.set(live);
+        SINK.set(sink);
+        Ok(Self {
+            hot_key,
+            serial,
+            kind,
+        })
     }
+}
+
+/// Whether no talk Esc's give-back has failed on this thread: after one did, a chord key's state
+/// may be hidden behind a hot key the system still holds.
+pub fn talk_trusted() -> bool {
+    TALK_TRUSTED.get()
 }
 
 impl Drop for MacEscape {
     fn drop(&mut self) {
-        if LIVE.get() == Some(self.serial) {
-            LIVE.set(None);
+        let mut live = LIVE.get();
+        if live[self.kind] == Some(self.serial) {
+            live[self.kind] = None;
+            LIVE.set(live);
         }
         // SAFETY: a hot key `RegisterEventHotKey` gave, unregistered once, on the main thread.
         let status = unsafe { UnregisterEventHotKey(self.hot_key) };
         if !given_back(status) {
             tracing::warn!(status, "UnregisterEventHotKey failed");
+            TALK_TRUSTED.set(TALK_TRUSTED.get() && self.kind != TALK);
         }
     }
 }
@@ -179,17 +226,18 @@ enum Heard {
     Foreign,
     /// Queued before a release, or for an earlier registration: it stops here.
     Stale,
-    /// The plain Esc held now: it reaches the sink.
-    Live,
+    /// The kind's Esc held now: it reaches that kind's sink.
+    Live(usize),
 }
 
-/// What a press with `id` is while the plain Esc `held` is the live serial.
-fn heard(held: Option<u32>, id: &EventHotKeyId) -> Heard {
-    match (id.signature == SIGNATURE, held == Some(id.id)) {
-        (false, _) => Heard::Foreign,
-        (true, false) => Heard::Stale,
-        (true, true) => Heard::Live,
+/// What a press with `id` is while `held` are each kind's live serial.
+fn heard(held: [Option<u32>; 2], id: &EventHotKeyId) -> Heard {
+    if id.signature != SIGNATURE {
+        return Heard::Foreign;
     }
+    held.iter()
+        .position(|&serial| serial == Some(id.id))
+        .map_or(Heard::Stale, Heard::Live)
 }
 
 /// The application's event target, where its hot keys' presses arrive.
@@ -249,8 +297,8 @@ unsafe extern "C" fn pressed(
     match heard(LIVE.get(), &id) {
         Heard::Foreign => EVENT_NOT_HANDLED,
         Heard::Stale => 0,
-        Heard::Live => {
-            if let Some(press) = SINK.get() {
+        Heard::Live(kind) => {
+            if let Some(press) = SINK.get()[kind] {
                 press();
             }
             0
@@ -276,14 +324,14 @@ mod tests {
             signature: SIGNATURE,
             id,
         };
-        assert_eq!(heard(Some(3), &ours(3)), Heard::Live);
+        assert_eq!(heard([Some(3), None], &ours(3)), Heard::Live(PLAIN));
         assert_eq!(
-            heard(Some(4), &ours(3)),
+            heard([Some(4), None], &ours(3)),
             Heard::Stale,
             "an earlier registration's press is stale"
         );
         assert_eq!(
-            heard(None, &ours(3)),
+            heard([None, None], &ours(3)),
             Heard::Stale,
             "a press queued before the release is stale"
         );
@@ -291,7 +339,25 @@ mod tests {
             signature: code(*b"NSHk"),
             id: 3,
         };
-        assert_eq!(heard(Some(3), &other), Heard::Foreign, "NativeShell's own");
+        assert_eq!(
+            heard([Some(3), None], &other),
+            Heard::Foreign,
+            "NativeShell's own"
+        );
+    }
+
+    /// Each kind's press reaches its own sink by its serial, and a talk Esc given back is stale.
+    /// Mutation: every live press is plain Esc's.
+    #[test]
+    fn the_talk_escape_s_press_is_its_own_kind_s_by_serial() {
+        let ours = |id| EventHotKeyId {
+            signature: SIGNATURE,
+            id,
+        };
+        assert_eq!(heard([Some(3), Some(4)], &ours(4)), Heard::Live(TALK));
+        assert_eq!(heard([Some(3), Some(4)], &ours(3)), Heard::Live(PLAIN));
+        assert_eq!(heard([Some(3), None], &ours(4)), Heard::Stale);
+        assert_eq!(TALK_MODIFIERS, 0x1800, "controlKey | optionKey");
     }
 
     #[test]

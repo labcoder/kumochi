@@ -51,6 +51,32 @@ fn only_a_warned_hold_can_name_the_working_task_and_a_stale_warning_spends_the_g
     assert_eq!(runs.stoppable(), Some(RunId(8)));
 }
 
+/// A warned hold's run, once the brain names it, records that the hold stopped the working task
+/// for Kumo's chat; a cancelled one records nothing. Mutation: skip the record on adoption.
+#[test]
+fn an_adopted_warned_hold_records_the_task_it_stopped() {
+    let mut runs = ready();
+    let working = WorkingTask {
+        thread: ThreadId(2),
+        run: RunId(7),
+    };
+    runs.apply_state(working.run, working.thread, Phase::Thinking, None);
+    runs.begin_warned_screen_hold(GestureId(1), 0, None, None, working)
+        .expect("warned");
+    runs.cancel_hold();
+    assert!(runs.take_hold_cancel().is_some());
+    assert_eq!(runs.stopped_by(working.run), None);
+    runs.begin_warned_screen_hold(GestureId(2), 0, None, None, working)
+        .expect("warned");
+    assert_eq!(
+        runs.stopped_by(working.run),
+        None,
+        "recognition stops nothing"
+    );
+    state(&mut runs, 8, 1, 2, Phase::Thinking);
+    assert_eq!(runs.stopped_by(working.run), Some(Target::Kumo));
+}
+
 #[test]
 fn owned_stop_registration_is_released_without_allocating_on_duplicate_or_raw_end() {
     let mut runs = ready();
