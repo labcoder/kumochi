@@ -192,6 +192,11 @@ impl Shaper {
         None
     }
 
+    /// None: this system has no shaper to name a family for.
+    pub(crate) fn system_family() -> Option<String> {
+        None
+    }
+
     /// Never reached: no shaper exists.
     pub(crate) fn line(&self, _: Weight, _: f32) -> f32 {
         match *self {}

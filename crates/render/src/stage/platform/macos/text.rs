@@ -10,8 +10,8 @@ use objc2_core_foundation::{
     CFType,
 };
 use objc2_core_text::{
-    CTFont, CTFontDescriptor, CTFontSymbolicTraits, CTLine, CTLineTruncationType, CTRun,
-    CTTypesetter, kCTFontAttributeName, kCTFontFamilyNameAttribute,
+    CTFont, CTFontDescriptor, CTFontSymbolicTraits, CTFontUIFontType, CTLine, CTLineTruncationType,
+    CTRun, CTTypesetter, kCTFontAttributeName, kCTFontFamilyNameAttribute,
     kCTForegroundColorFromContextAttributeName,
 };
 
@@ -90,6 +90,15 @@ impl Shaper {
             faces: [regular, bold],
             sized: [None, None],
         })
+    }
+
+    /// The system UI font's family as Core Text names it, which `new` finds by that name.
+    pub(crate) fn system_family() -> Option<String> {
+        // SAFETY: a UI font type, the default size and the user's language.
+        let font =
+            unsafe { CTFont::new_ui_font_for_language(CTFontUIFontType::System, 0.0, None) }?;
+        // SAFETY: takes nothing.
+        Some(unsafe { font.family_name() }.to_string())
     }
 
     /// The size `text` takes at `size` logical pixels, as the Windows shaper measures: lines of

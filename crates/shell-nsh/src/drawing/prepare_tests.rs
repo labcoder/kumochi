@@ -312,6 +312,7 @@ fn a_spent_deadline_starts_no_probe_and_still_names_the_family() {
 }
 
 /// The system's UI family, the one each system's drawings measure and paint in.
+// Holds under an English Windows UI, where the message font is Segoe UI; OSC-1549 tracks others.
 #[cfg(windows)]
 const SYSTEM_UI: &str = "Segoe UI";
 

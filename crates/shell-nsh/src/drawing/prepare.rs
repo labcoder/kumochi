@@ -3,23 +3,26 @@
 //! measures and paints every label (docs/development/shell-nsh.md).
 
 use std::io;
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::{Arc, LazyLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::MAX_VISIBLE_SCENES;
-use kumochi_render::Measure;
+use kumochi_render::{Measure, system_family};
 use kumochi_scene::display::{MeasureError, TextMeasure, TextMetricsV1, TextStyle};
 use kumochi_shell_core::link::DrawingText;
 use kumochi_shell_core::presenter::{Completion, text_profile};
 
 use super::Spawn;
-use crate::platform::{Host as _, Os};
 
-/// The drawing font: the family the text profile is sampled in, preparations measure in and the
-/// stage shapes labels in, as the system's backend names it.
-pub(crate) const FAMILY: &str = Os::DRAWING_FAMILY;
+/// The drawing font: the system's UI family as render reads it, which the text profile is sampled
+/// in, preparations measure in and the stage shapes labels in. Empty when the system names none,
+/// a family no shaper finds, so every label fails at once.
+// A reference rather than a function, so it passes as `&str` wherever the family is taken.
+pub(crate) const FAMILY: &LazyLock<&str> = &SYSTEM_FAMILY;
+
+static SYSTEM_FAMILY: LazyLock<&str> = LazyLock::new(|| system_family().unwrap_or_default());
 
 /// How long a probe is reported out, so the link waits for it, as the GPUI shell waits.
 const PROBE_BUDGET: Duration = Duration::from_millis(250);

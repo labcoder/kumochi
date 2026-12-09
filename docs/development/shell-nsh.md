@@ -372,8 +372,9 @@ question are never confirmed.
 
 This crate writes no log on the engine thread, since a log write can block and the engine thread
 still has work that frees the lock. Its logs there are written on the blocking pool: a link that
-couldn't start, a refused scene refusal, `the hidden window's bind answered` and `the hidden
-window's marker or proxy was destroyed before its binding retired` (both below).
+couldn't start, a refused scene refusal, a drawing build whose system names no UI font family,
+`the hidden window's bind answered` and `the hidden window's marker or proxy was destroyed before
+its binding retired` (both below).
 The dock's proxy and hit mask return typed cleanup failures. The root records them on the
 blocking pool (operation and Win32 code, where available), through a route that outlives the
 link pump. The retire barrier drops the root's sender, but a dock held by a nested placement
@@ -836,8 +837,8 @@ flowchart LR
   hasn't been split further. GPU memory isn't sampled. A lost device is still dropped, and the next open makes a new one.
 - **Preparation and text.** `Drawings::start` builds a presenter on the
   overlay surface staged by render's `Stager`, a `Painter` that shapes labels in `FAMILY`
-  (the backend's `Host::DRAWING_FAMILY`: Segoe UI on Windows, `.AppleSystemUIFont` on the Mac)
-  and posts to the route it returns, and the preparation threads
+  (render's `system_family`: Segoe UI on Windows under an English UI, `.AppleSystemUIFont` on
+  the Mac) and posts to the route it returns, and the preparation threads
   (`drawing/prepare.rs`). There is one thread per visible picture on one async-channel queue, so
   four jobs run at once; the presenter's eight job slots, cancelled jobs included, bound what
   waits. Each thread
@@ -855,12 +856,13 @@ flowchart LR
   use one text engine and one family.
 - **The hold's line.** A screen hold's `StartLine` gives `Drawings` a `Sampler` over the primary
   display (`Watch::primary_display`: the monitor the host covers, not its work area). Each stage
-  tick samples `Watch::cursor` into it and hands the painter a changed line (`Painter::set_line`)
-  at the brain's edge width for that display (`2 · EDGE · shrink`). The host is wanted while the
-  line has points, past the 24-logical-pixel dead zone, and ticks go on while it runs, so
-  `repaint_line` has nothing to do. `StopLine` clears the painter's line and hands the sampler
-  back for the release's path. The keys read the pointer at a recognition and at each end they
-  deliver (`HoldKey`'s `pointer`, a `ReleasePointer` whose `Debug` prints no numbers); an end
+  tick samples `Watch::cursor` into it at the tick's own time (`Tick::at`), so the line eases by
+  the refresh clock however late the pump handles the tick, and hands the painter a changed line
+  (`Painter::set_line`) at the brain's edge width for that display (`2 · EDGE · shrink`). The host
+  is wanted while the line has points, past the 24-logical-pixel dead zone, and ticks go on while
+  it runs, so `repaint_line` has nothing to do. `StopLine` clears the painter's line and hands the
+  sampler back for the release's path. The keys read the pointer at a recognition and at each end
+  they deliver (`HoldKey`'s `pointer`, a `ReleasePointer` whose `Debug` prints no numbers); an end
   only the fence sees has none. `Begin` shows the screen only under the offer its key-down
   saw, still current: `current_offer` is the brain's `ScreenHolds::On` for exactly the default
   model, with the show-screen choice on, while this shell draws and has a display, its watch and
