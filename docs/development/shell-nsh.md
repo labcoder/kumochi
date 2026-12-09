@@ -1396,8 +1396,9 @@ sequenceDiagram
   the peek and a drawing never activate, so they never count as ours. A drag holds Esc whichever
   window is in front. A press that beats the foreground event still takes the panel route above;
   one queued behind it is lost, as a press queued behind a drawing's release already is. Every
-  event the watch passes reads the window in front again, so one of ours that hides gives Esc back
-  to the drawing. The pump asks for the hold only while `Role::Escape` is wired and no `KeysLost`
+  event the watch passes reads the window in front again, so one of ours that closes gives Esc
+  back to the drawing; a hidden one still in front, as the tray menu's owner is, takes the keys
+  and keeps it. The pump asks for the hold only while `Role::Escape` is wired and no `KeysLost`
   came; a failed `Keys` role alone doesn't stop it, so a system that gives plain Esc without the
   hold chord still clears a drawing with it. Windows wires both, and `KeysLost` fails both.
 - **Esc that can't be given back.** If Windows doesn't confirm a plain Esc's unregistration, the
