@@ -41,8 +41,11 @@ mod instance;
     )
 )]
 pub(super) mod key_stage;
-#[expect(unsafe_code, reason = "reads the keyboard clock")]
-mod keys;
+#[expect(
+    unsafe_code,
+    reason = "reads the keyboard clock and hears the keyboard through an event tap"
+)]
+pub mod keys;
 mod leg;
 #[cfg(test)]
 mod link_tests;
