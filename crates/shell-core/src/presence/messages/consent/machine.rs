@@ -1,5 +1,5 @@
+use crate::github_connections::GitHubConnections;
 use crate::link::Session;
-use crate::settings::Settings;
 use crate::strings::Text;
 use crate::threads::{IssueEntry, Threads};
 use kumochi_protocol::message::{
@@ -10,10 +10,10 @@ use std::cell::{Cell, Ref};
 use std::rc::Rc;
 use std::sync::Arc;
 
-/// What the consent decisions read: the view's threads and the owner's connection, if any.
+/// What the consent decisions read: the view's threads and the owner's pair and GitHub, if any.
 pub struct Facts<'a> {
     pub model: &'a Threads,
-    pub connection: Option<(&'a Session, &'a Settings)>,
+    pub connection: Option<(&'a Session, &'a GitHubConnections)>,
 }
 
 /// Whether the view's window is the active one and shown.
@@ -34,6 +34,19 @@ pub struct Opening {
     generation: u64,
     origin: Arc<()>,
     live: Rc<Cell<bool>>,
+}
+
+/// Made only by `Pending::consent`: a confirmed press on a live offer for the exact card shown.
+/// It closes the `Reviews` path only; the brain's offer set and the store stay the final gates.
+pub struct Confirmed {
+    review: u64,
+    op: IssueOp,
+}
+
+impl Confirmed {
+    pub(crate) fn into_parts(self) -> (u64, IssueOp) {
+        (self.review, self.op)
+    }
 }
 
 pub struct Pending<D> {
@@ -104,7 +117,7 @@ pub enum ReviewControl {
 /// Projects review controls for the card displayed by a history surface.
 pub fn review_control(
     entry: &IssueEntry,
-    connection: Option<(&Session, &Settings)>,
+    connection: Option<(&Session, &GitHubConnections)>,
 ) -> ReviewControl {
     let Some(card) = entry.card() else {
         return ReviewControl::Hidden;
@@ -122,7 +135,7 @@ pub fn review_control(
         ActionState::Unknown { .. } => !bound_to_connection(card, connection),
         _ => false,
     };
-    if needs_guidance && !entry.pending() {
+    if needs_guidance && !entry.pending() && reported(connection) {
         ReviewControl::Unavailable {
             listing_hint: repository_listing_hint(card, connection),
         }
@@ -131,17 +144,19 @@ pub fn review_control(
     }
 }
 
-fn fileable(card: &IssueCard, connection: Option<(&Session, &Settings)>) -> bool {
+fn fileable(card: &IssueCard, connection: Option<(&Session, &GitHubConnections)>) -> bool {
     matches!(card.state, ActionState::Draft | ActionState::Failed(_))
         && bound_to_connection(card, connection)
 }
 
-fn bound_to_connection(card: &IssueCard, connection: Option<(&Session, &Settings)>) -> bool {
-    let Some((session, settings)) = connection else {
+fn bound_to_connection(
+    card: &IssueCard,
+    connection: Option<(&Session, &GitHubConnections)>,
+) -> bool {
+    let Some((session, github)) = connection else {
         return false;
     };
     let generation = session.generation();
-    let github = &settings.github;
     github.generation == Some(generation)
         && github.error.is_none()
         && github.allows(Some(generation), &GitHubOp::RefreshRepos)
@@ -150,23 +165,34 @@ fn bound_to_connection(card: &IssueCard, connection: Option<(&Session, &Settings
                 && card.repo.as_ref().is_some_and(|repo| repos.contains(repo)))
 }
 
+/// Whether the pair's brain has said what GitHub's state is: until it has, no guidance shows,
+/// since an unknown state isn't a disconnected one.
+fn reported(connection: Option<(&Session, &GitHubConnections)>) -> bool {
+    connection.is_none_or(|(_, github)| github.view.is_some())
+}
+
+/// The guidance for a bound card the connection can't file: connect GitHub when no account is
+/// verified, sign in again when its saved sign-in can't be used, or refresh the repository listing.
 fn repository_listing_hint(
     card: &IssueCard,
-    connection: Option<(&Session, &Settings)>,
+    connection: Option<(&Session, &GitHubConnections)>,
 ) -> Option<Text> {
-    let (session, settings) = connection?;
-    let github = &settings.github;
-    let GitHubView::ConnectedUnlisted { login, listing } = github.view.as_ref()? else {
-        return None;
+    let (session, github) = connection?;
+    let account = card.account.as_ref().filter(|_| card.repo.is_some())?;
+    let Some(login) = github.login() else {
+        return Some(Text::IssueConnectGitHub);
     };
-    (github.generation == Some(session.generation())
-        && card.account.as_ref() == Some(login)
-        && card.repo.is_some())
-    .then_some(if *listing {
-        Text::GitHubRefreshing
-    } else {
-        Text::IssueListRepositories
-    })
+    if github.generation != Some(session.generation()) || account != login {
+        return None;
+    }
+    match github.view.as_ref()? {
+        GitHubView::ConnectedUnlisted { listing: true, .. } => Some(Text::GitHubRefreshing),
+        GitHubView::ConnectedUnlisted { .. } => Some(Text::IssueListRepositories),
+        GitHubView::NeedsSignIn { .. }
+        | GitHubView::NotVerified { .. }
+        | GitHubView::NotInstalled { .. } => Some(Text::IssueSignInGitHub),
+        _ => None,
+    }
 }
 
 /// Discard and check again apply only to a current card in a state that offers them.
@@ -206,7 +232,7 @@ impl Opening {
             return None;
         }
         let card = eligible(facts, draft)?;
-        let (session, settings) = facts.connection.expect("eligibility checked the session");
+        let (session, github) = facts.connection.expect("eligibility checked the session");
         Some(Self {
             draft,
             thread: card.thread,
@@ -216,7 +242,7 @@ impl Opening {
             scope: facts.model.issue_scope(),
             session: session.issue_session(),
             generation: session.generation(),
-            origin: Arc::clone(&settings.github.origin),
+            origin: Arc::clone(&github.origin),
             live: Rc::new(Cell::new(true)),
         })
     }
@@ -247,16 +273,27 @@ impl<D> Pending<D> {
         self.review
     }
 
+    pub fn draft(&self) -> DraftId {
+        self.opening.draft
+    }
+
     pub fn awaiting(&self) -> bool {
         matches!(self.stage, Stage::Awaiting)
     }
 
+    /// The dialog this intent was offered with, once it was.
+    pub fn dialog(&self) -> Option<&D> {
+        match &self.stage {
+            Stage::Offered { dialog, .. } => Some(dialog),
+            Stage::Awaiting => None,
+        }
+    }
+
     fn matches(&self, facts: &Facts<'_>) -> bool {
         let pending = &self.opening;
-        let Some((session, settings)) = facts.connection else {
+        let Some((session, github)) = facts.connection else {
             return false;
         };
-        let github = &settings.github;
         if session.generation() != pending.generation
             || session.issue_session() != pending.session
             || !Arc::ptr_eq(&github.origin, &pending.origin)
@@ -312,7 +349,7 @@ impl<D> Pending<D> {
         confirmed: bool,
         window: &Window,
         facts: &Facts<'_>,
-    ) -> Option<(u64, IssueOp)> {
+    ) -> Option<Confirmed> {
         let Stage::Offered { approval, .. } = self.stage else {
             return None;
         };
@@ -325,15 +362,15 @@ impl<D> Pending<D> {
             return None;
         }
         self.opening.live.set(false);
-        Some((
-            self.review,
-            IssueOp::Consent {
+        Some(Confirmed {
+            review: self.review,
+            op: IssueOp::Consent {
                 draft: self.opening.draft,
                 hash: self.opening.hash,
                 approval,
                 decision: Decision::File,
             },
-        ))
+        })
     }
 
     /// Ignore unrelated or duplicate replies; retire a matching reply that can no longer be

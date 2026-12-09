@@ -305,6 +305,10 @@ impl Shell {
         if !std::mem::take(&mut mounted.dirty) && !expired {
             return;
         }
+        self.chat.set_github(
+            self.session.as_ref().filter(|s| s.open()),
+            mounted.model.github(),
+        );
         let next = Projection::read(&mounted.model, now);
         if next != mounted.last {
             self.owed
@@ -315,6 +319,11 @@ impl Shell {
 }
 
 impl Mounted {
+    /// Connections' own GitHub, which a filing decision reads at press time.
+    pub(super) fn github(&self) -> &kumochi_shell_core::github_connections::GitHubConnections {
+        self.model.github()
+    }
+
     fn set_session(&mut self, session: Option<u64>) {
         if self.session != session {
             self.session = session;

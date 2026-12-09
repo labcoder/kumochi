@@ -48,6 +48,8 @@ pub struct Tally {
     pub errors: u32,
     pub stopped: u32,
     pub notes: u32,
+    /// The last drawing call stopped or ended in an error, so its steps are a prefix of the picture.
+    pub drawing_unfinished: bool,
 }
 
 impl Turn {
@@ -218,7 +220,7 @@ impl WorkGroup {
         for entry in &self.entries {
             match entry {
                 Entry::Note(_) => tally.notes += 1,
-                Entry::Call { outcome, .. } => tally.call(*outcome),
+                Entry::Call { tool, outcome, .. } => tally.call(*tool, *outcome),
             }
         }
         tally
@@ -249,18 +251,22 @@ impl Tally {
     pub fn count(&mut self, kind: &PageEventKind) {
         match kind {
             PageEventKind::Note => self.notes += 1,
-            PageEventKind::ToolCall { outcome, .. } => self.call(Some(*outcome)),
+            PageEventKind::ToolCall { tool, outcome, .. } => self.call(*tool, Some(*outcome)),
             PageEventKind::SceneStep | PageEventKind::NoVisual { .. } => self.steps += 1,
             _ => {}
         }
     }
 
-    fn call(&mut self, outcome: Option<CallOutcome>) {
+    fn call(&mut self, tool: Tool, outcome: Option<CallOutcome>) {
         self.calls += 1;
         match outcome {
             Some(CallOutcome::Error) => self.errors += 1,
             Some(CallOutcome::Stopped) => self.stopped += 1,
             Some(CallOutcome::Done) | None => {}
+        }
+        if tool == Tool::Draw {
+            self.drawing_unfinished =
+                matches!(outcome, Some(CallOutcome::Error | CallOutcome::Stopped));
         }
     }
 }

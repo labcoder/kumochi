@@ -2,7 +2,9 @@
 
 use std::time::Duration;
 
-use kumochi_protocol::message::{DeliveryProof, HistoryFailureCause, RunId, ThreadId};
+use kumochi_protocol::message::{
+    DeliveryProof, DraftId, EventId, HistoryFailureCause, RunId, ThreadId,
+};
 use kumochi_shell_core::runs::Shown;
 use kumochi_shell_core::runs::{Asking, RepeatRefusal};
 use kumochi_shell_core::strings::{Strings, Text};
@@ -13,17 +15,18 @@ use nsh_base::theme;
 use nsh_core::canvas::{LineCap, LineJoin};
 use nsh_core::element::{
     AccessibilityRole, AccessibilityState, Accessible, AnyElement, ComponentBuilder, Element,
-    ElementRef, Interactive, IntoElement, IntoReactive, Memo, Painter, ParentElement, SharedString,
-    Signal, Styled, TextUpdate, View, append_text, canvas, cleanup, color, computed, effect,
-    element_ref, px, relative, signal, text, view, when,
+    ElementRef, FontWeight, Interactive, IntoElement, IntoReactive, Memo, Painter, ParentElement,
+    SharedString, Signal, Styled, TextUpdate, View, append_text, canvas, cleanup, color, computed,
+    effect, element_ref, px, relative, signal, text, view, when,
 };
 use nsh_core::geometry::{bounds, point, size};
 use nsh_core::{LiveRegion, PointerEvents};
 
 use super::answer::{self, Note, Notes};
-use super::{Conversation, Input, List};
+use super::{Conversation, Input, IssueRow, List};
 use crate::ui::button::{Kind, compact};
 use crate::ui::control::focus_ring;
+use crate::ui::text::body;
 use crate::ui::theme::{Size, Tone, length};
 use std::rc::Rc;
 
@@ -41,6 +44,9 @@ pub(super) fn row(list: List, assistant: &str, key: RowKey, row: Row) -> impl In
     match (key, row) {
         (_, Row::Mine(_) | Row::Kumo(_)) => message(list, assistant, key, row),
         (_, Row::Work(work)) => super::work::row(list, key, work),
+        (RowKey::Notice(Notice::Issue, Some(event)), Row::Issue(draft)) => {
+            issue(list, event, draft)
+        }
         (RowKey::Day(_), _) => view()
             .flex_row()
             .items_center()
@@ -85,9 +91,8 @@ pub(super) fn row(list: List, assistant: &str, key: RowKey, row: Row) -> impl In
         }
         (RowKey::Notice(kind, _), _) => {
             let fallback = SharedString::from(strings.get(match kind {
-                Notice::Issue => Text::ChatIssue,
                 Notice::Screen => Text::ChatScreen,
-                _ => unreachable!("status notices have their own rows"),
+                _ => unreachable!("status and issue notices have their own rows"),
             }));
             let body = words(c, key);
             centered(caption(move || {
@@ -381,6 +386,109 @@ fn cause(cause: HistoryFailureCause) -> (Text, Option<Text>) {
             Some(Text::AccountSignInAgain),
         ),
     }
+}
+
+/// A saved issue's card: its state, title, details and notes, Review to file… (or Cancel while
+/// its review is saved), Check again and Dismiss, and what would let it be filed. The card is
+/// plain text; nothing in it is read as Markdown.
+fn issue(list: List, event: EventId, draft: DraftId) -> View {
+    let c = list.conversation;
+    let strings = c.strings.get();
+    let shown = computed(move || c.issue(event, draft));
+    let line = move |read: fn(&IssueRow) -> &str| {
+        move || SharedString::from(shown.with(|row| read(row).to_owned()))
+    };
+    let note = move |read: fn(&IssueRow) -> Option<&str>| {
+        when(
+            move || shown.with(|row| read(row).is_some()),
+            move || {
+                caption(move || {
+                    SharedString::from(shown.with(|row| read(row).unwrap_or_default().to_owned()))
+                })
+            },
+        )
+    };
+    let visit = list.visit.get();
+    let press = move |input| {
+        move || {
+            if list.accepts(visit) {
+                list.send(input);
+            }
+        }
+    };
+    let (review, cancel, check, dismiss) = (
+        strings.get(Text::IssueConsentOpen),
+        strings.get(Text::IssueConsentCancel),
+        strings.get(Text::IssueCheckAgain),
+        strings.get(Text::IssueDismiss),
+    );
+    let open = strings.get(Text::ChatOpenConnections);
+    view()
+        .flex_col()
+        .gap(|| px(length(Size::GapCard, 6.0)))
+        .child(caption(line(|row| &row.text.status)))
+        .child(body(line(|row| &row.text.title)).font_weight(FontWeight::SEMIBOLD))
+        .child(note(|row| row.text.cut.as_deref()))
+        .child(note(|row| row.text.warning.as_deref()))
+        .child(body(line(|row| &row.text.details)))
+        .child(note(|row| row.text.feedback.as_deref()))
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(|| px(length(Size::GapCard, 6.0)))
+                .child(when(
+                    move || shown.with(|row| row.review.is_some()),
+                    move || {
+                        compact(review.clone(), Kind::Primary, move || {
+                            !list.active.get() || shown.with(|row| row.review == Some(true))
+                        })
+                        .on_press(press(Input::IssueReview(draft)))
+                    },
+                ))
+                .child(when(
+                    move || shown.with(|row| row.cancel_review),
+                    move || {
+                        compact(cancel.clone(), Kind::Secondary, move || !list.active.get())
+                            .on_press(press(Input::IssueCancelReview(draft)))
+                    },
+                ))
+                .child(when(
+                    move || shown.with(|row| row.check_again),
+                    move || {
+                        compact(check.clone(), Kind::Secondary, move || !list.active.get())
+                            .on_press(press(Input::IssueCheckAgain(draft)))
+                    },
+                ))
+                .child(when(
+                    move || shown.with(|row| row.dismiss),
+                    move || {
+                        compact(dismiss.clone(), Kind::Link, move || !list.active.get())
+                            .on_press(press(Input::IssueDismiss(draft)))
+                    },
+                )),
+        )
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(|| px(length(Size::GapCard, 6.0)))
+                .child(note(|row| {
+                    row.guidance.as_ref().map(|(text, _)| text.as_str())
+                }))
+                .child(when(
+                    move || shown.with(|row| row.guidance.as_ref().is_some_and(|(_, mend)| *mend)),
+                    move || {
+                        compact(open.clone(), Kind::Link, move || !list.active.get()).on_press(
+                            move || {
+                                if list.accepts(visit) {
+                                    list.connections();
+                                }
+                            },
+                        )
+                    },
+                )),
+        )
 }
 
 fn cause_line(list: List, strings: &Strings, failure: HistoryFailureCause) -> View {

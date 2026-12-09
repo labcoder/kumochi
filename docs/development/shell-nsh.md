@@ -242,6 +242,13 @@ from the root's mount, while the link is still starting.
 - **Shared model.** The labels and the pick mapping live in the shared `tray_menu.rs`. The menu
   model (`TrayMenu`, `TrayPick`) lives in shell-core's shared `presence/tray.rs`, and Windows
   re-exports it.
+- **The dock's keys** are built but unarmed: `REPORT` lacks `Keys`, so `macos/keys.rs` arms no
+  event tap and the pump fails the keys. Once wired, shell-core's `MacKeys` feeds the shared
+  `Hold` (see [the dock's keys](#the-docks-keys)), whose talk Esc is a Carbon hot key on
+  Control+Option+Esc (`MacEscape::register_talk`); its press ends the gesture with a `Reset`. A
+  refused or lost tap tells the pump `KeysLost` and loses the hold, and a lost hold drops the tap.
+  Plain Esc stays the pointer's own lease (`EscapeSource::Own`). There's no shortcut listener, so
+  the talk shortcut reads `Legacy::Unwired`.
 - **Every other role** answers dormant (below).
 
 **One lock and one log.** It uses the GPUI shell's `SHELL_LOCK` and `SHELL_LOG` on purpose: the
@@ -361,8 +368,8 @@ appearance leaves alone, and `Unsupported` says dark, the palette's default.
 Mac, until each of its roles lands, and `Unsupported`, though its `start` refuses before the root
 runs. `Surfaces`, `Dock` and `Panels` have their own markers, `DormantSurfaces`, `DormantDock` and
 `DormantPanels`, which only `Unsupported` carries, since the Mac binds the dock's window, shows the
-menu bar item and serves the typing panel. `Keys` answers for a backend marked `DormantKeys`, both
-of them, whose `escape` is the backend's own plain Esc lease if it has one: the Mac's pointer. A dormant `REPORT` wires none of those roles, so the pump fails the
+menu bar item and serves the typing panel. `Keys` answers for a backend marked `DormantKeys`:
+`Unsupported`, whose `escape` would be its own plain Esc lease if it had one. A dormant `REPORT` wires none of those roles, so the pump fails the
 keys, plain Esc and the screen watch, and `Unsupported` asks no bind. Every other
 answer refuses: a bind is `Refused`, an exclusion `Failed` (never `Read(None)`, which would let a
 lease go on with nothing excluded), the tray's Retry isn't shown and its menu closes unpicked, the
@@ -1501,6 +1508,80 @@ the focus back to the link it took it from. A batch that removes the focused lin
 a focused view no stop, clears that focus and reports its `Blur` in the same batch, before
 anything reads the focus.
 
+#### Issue cards
+
+A saved issue's event is a `Row::Issue(draft)`. Each history member's `pump_requests` reads the
+cards its page displays after its list and page reads, and the pump routes `IssueCardRead` and
+`IssueCardsDone` to whichever member owns the request, so a task's card reply frees its read slot
+too. A card conflict ends the pair. `ActionState`, `IssueRefused` and `IssueUnavailable` from the
+current pair update the cache both members share (`shell/chat/issues.rs`); their requests and the
+app's one review route live in the chat model's `Issues`.
+
+`Chat::issue_row` projects a row from the conversation's member: `Strings::issue_row`'s status,
+title, details with the literal body (no Markdown) and read-only line, the duplicate warning and
+feedback; Check again and Dismiss as `action_allowed` offers them; and the guidance
+`review_control` gives, with Open Connections when Connections can mend it (connect GitHub, or
+refresh its repository list), and a note while the event's title was cut and no card replaces
+it. The guidance reads the pair and GitHub as Connections last projected them: each Connections
+projection hands the chat a snapshot and moves its version. That snapshot only guides the row; a
+filing decision must read Connections' `github()` at press time. A row is computed again only
+when the chat's version moves, not on every live-text publish. A press is checked again
+against the admitted host, the current visit and `action_allowed` before `Reviews::send` sends
+`Discard` or `CheckAgain`.
+
+**Review to file and File issue.** The chat model's `Issues` holds the app's one review route
+and at most one confirmation, `Pending<Ticket>`, bound to the visit and the surface (Kumo's chat
+or a task) that showed the card as well as everything `Opening` records. A `Ticket` is the File
+issue question's identity and is never reused. Every filing decision builds its `Facts` from the
+open pair, Connections' own `github()` and the history of the confirmation's surface, never
+from the row's snapshot.
+
+- *Review to file…* (`IssueReview`) settles first, then `Opening::new` checks the card again and
+  `Reviews::begin` sends `Rearm{draft, version, hash}`; the row shows "Saving a fresh review…" and
+  Cancel (`IssueCancelReview`).
+- The brain's `IssueReview{request, card}` reaches `issue_review_data`: `deliver`,
+  `review_reply`, `accepts` and `Threads::issue_review`, then `offer(Ticket)`. Anything else
+  retires the confirmation and cancels the review.
+- The conversation shows `question()` while `Chat::issue_question` finds an offer that still
+  stands for that visit and surface: the literal title, details with the body, and the
+  consequence line, Cancel focused first and File issue styled Destructive.
+- *File issue* (`IssueFile(t)`) takes the confirmation only if its dialog is `t` and the visit is
+  its own, checks the binding, and calls `consent(true, ..)` then `Reviews::confirm`, which sends
+  the one `Consent{draft, hash, approval, File}`. A second press, a press before the offer or one
+  from a closed question finds nothing; a failed check cancels the review instead.
+- Esc goes to `EscapeTaker::Consent`, right after a pending hold, whenever a question is offered
+  (`issue_consent_open`), which can be just before the view has drawn it; it and the question's
+  own Esc and Cancel (`IssueCancel(t)`) call `issue_cancel`, which sends
+  `CancelReview{draft, review}` by the original rearm id. Esc never reaches the panel's dismissal
+  while a question is offered.
+- `issues_settle` runs at the start of each chat settle, before a hidden host drops the chat's
+  visit, and cancels the confirmation when its host stops admitting chat, its visit or surface
+  changes, or `stale` finds its card, scope, pair or GitHub origin moved on.
+- A pair change (`Connected` or `State`) retires the route with no pair to send on, which retires
+  the confirmation; the history caches, GitHub's new origin and `matches`' generation and issue
+  session are each a further guard, and the brain's offers die with the old pair.
+- Row guidance waits until GitHub's view for the pair has arrived, then says to connect, sign in
+  again or refresh, with Open Connections.
+
+```mermaid
+sequenceDiagram
+  participant V as chat row / question (nsh)
+  participant S as Shell issues (Pending, Reviews)
+  participant B as brain (offers + store)
+  V->>S: IssueReview(draft) [admits_chat, visit]
+  S->>B: Issue{Rearm{draft, version, hash}} (route r)
+  B-->>S: DataToShell::IssueReview{r, card(A)}
+  S->>S: deliver, review_reply, accepts, offer(Ticket t)
+  alt File issue (t, bound visit and surface, card unchanged)
+    V->>S: IssueFile(t) -> Pending::consent -> Confirmed -> Reviews::confirm
+    S->>B: Issue{Consent{draft, hash, A, File}}
+  else Esc / Cancel / hide / switch / card changed
+    S->>B: Issue{CancelReview{draft, r}}
+  else reconnect
+    S->>S: route retired, nothing sent
+  end
+```
+
 ### The message box
 
 The box sits under the conversation: the field, named and hinted "Message Kumo" (14/20, one line
@@ -1804,6 +1885,30 @@ stateDiagram-v2
 
 shortcut: the new task's line leaves out the model it starts on until the model picker (N-5). A new
 task a hold started isn't owed to `apply`, so leaving it before it is named returns to an empty New.
+
+#### One task at a time
+
+Typing to Kumo or a task while another task works asks first: the box's question ("<task> is
+working. Sending this stops it.", Not now / Send and stop it) spends one `TaskReplacement`.
+A hold asks nothing, since it can't show a question: the hold owner's `Facts.warns` says the
+host shows the warning, so `voice::owner` keeps the working task in the ticket and begins it
+with `begin_warned_screen_hold` (`TaskHoldRecognized`). The peek's second line then reads
+"Asking now stops <task> · Esc cancels" while `Runs::hold_replacement` names it; Esc cancels
+the hold first, and the task stops only when the brain admits the hold's words. The GPUI shell
+sets `warns: false` and keeps refusing such a hold.
+
+`Runs` records the run a replacement stopped and where its words went (`stopped_by`) once the
+brain names the replacing run: a typed turn's first state, or a warned hold's adopted run. A
+replacement the brain refused records nothing, and the record goes with the pair. A task open
+whose latest run was stopped shows a polite line under its head, from Browse's row:
+"Stopped when you sent to <task>.", "Stopped when you asked in chat." or, for a stop this
+connection didn't make, "Stopped before it finished.", with **Carry on**. Carry on posts
+`TasksInput::CarryOn`; the pump pins it with `Runs::offer_carry_on` and sends "Carry on." as a new
+turn in that task, or, while another task works, opens the box's question with the same
+`CarryOn` (`Question::CarryOn`), which Send and stop it spends. A refusal is the box's notice, and
+gives nothing back to the box: `Runs::carry_on` forgets the sent words. The button is spent once
+per projection and hands the focus to the box. The peek's warning goes as soon as the task it
+names stops working (`Chat::hold_stops` checks `hold_warning`).
 
 #### Rename and delete
 
@@ -2220,8 +2325,9 @@ thread:
   `TalkEscape`) lives on the UI thread for the process's life, so a rebuilt dock's gestures stay
   newer than any the link's collection gate has seen. It is shared code, `Hold<K: ChordKeys>` in
   `src/keys.rs`: a system's keys lend it the talk Esc, whether the last Esc give-back is trusted,
-  the talk shortcut's state (`Legacy`), the pointer and the input stamp. Plain Esc, its press and
-  its release when the hold is lost, and the deferred rebuild stay in `platform/windows/keys.rs`;
+  the talk shortcut's state (`Legacy`), the pointer and the input stamp. The hold runs the hook
+  its keys gave it once, at the first loss: Windows' gives plain Esc back, the Mac's drops its tap.
+  Plain Esc, its press, and the deferred rebuild stay in `platform/windows/keys.rs`;
   `deliver` returns a double tap's open so the keys tell the pump the hold's effects, then a plain
   Esc, then the open. A hold is admitted as in the GPUI shell: on the link's generation, when
   `can_start_voice_gesture` allows it, and with both presses queued after the link's voice was

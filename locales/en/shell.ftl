@@ -85,6 +85,8 @@ peek-claude-signed-out = Claude Code is signed out.
 peek-model-unavailable = This conversation’s model is unavailable.
 peek-connection-needed = I need a connected model to answer.
 peek-task-running = Task still running
+peek-hold-stops = Asking now stops { $task } · Esc cancels
+peek-hold-stops-unnamed = Asking now stops the working task · Esc cancels
 peek-example-task = Example task
 peek-example-model = Example model
 peek-pair = { $lead } · { $detail }
@@ -155,6 +157,10 @@ work-steps = { $count ->
     [one] 1 drawing step
    *[other] { $count } drawing steps
 }
+work-steps-unfinished = { $count ->
+    [one] 1 drawing step, unfinished
+   *[other] { $count } drawing steps, unfinished
+}
 work-calls = { $count ->
     [one] 1 tool call
    *[other] { $count } tool calls
@@ -202,6 +208,11 @@ task-replace-ask = { $task } is working. Sending this stops it.
 task-replace-ask-unnamed = A task is working. Sending this stops it.
 task-replace-not-now = Not now
 task-replace-confirm = Send and stop it
+task-carry-on = Carry on
+task-carry-on-words = Carry on.
+task-stopped = Stopped before it finished.
+task-stopped-for-chat = Stopped when you asked in chat.
+task-stopped-for-task = Stopped when you sent to { $task }.
 
 # Tasks
 
@@ -233,7 +244,9 @@ issue-consent-open = Review to file…
 issue-dismiss = Dismiss
 issue-check-again = Check again
 issue-replacement = This saved destination or approval isn't usable. Dismiss this draft and ask for a replacement after connecting the intended account and repository. This draft won't be retargeted.
-issue-list-repositories = Open Settings → Accounts and select Refresh to check this repository.
+issue-list-repositories = Open GitHub in Settings and select Refresh to check this repository.
+issue-connect-github = Connect GitHub in Settings to continue with this issue.
+issue-sign-in-github = Sign in to GitHub again in Settings to continue with this issue.
 issue-pending = Waiting for this action's result…
 issue-queue-failed = The action wasn't queued. Try again when connected.
 issue-action-unavailable = This action couldn't be completed. Review the saved details before trying again.

@@ -47,7 +47,13 @@ request.
 ## Confirmation handoff
 
 Shell Core decides whether a displayed card shows Review to file, repository-listing or
-replacement guidance, or neither. A Draft or Failed card with a usable bound connection
+replacement guidance, or neither. It reads the pair's `Session` and the `GitHubConnections`
+owner, which GPUI takes from its settings and NativeShell from its Connections projection. No
+guidance shows while the pair's brain hasn't yet said what GitHub's state is (`view` is `None`):
+unknown isn't disconnected. A card with a repository and account while GitHub has no account login
+(signed out, or a sign-in still under way) gets the connect hint instead, and one whose account's
+saved sign-in needs signing in again, isn't verified or lacks the app's installation gets the
+sign-in hint. A Draft or Failed card with a usable bound connection
 offers review; a pending action disables it, and an unresolved save after possible filing
 suppresses it. An Unknown card never offers review. This projection does not grant consent:
 the view renders the control and the opener checks eligibility again before it sends
@@ -76,7 +82,12 @@ original rearm request, even before a revision is known. Cancel, dismissal, fail
 creation, stale state and a full queue retire that intent; failed retirement enqueue ends the
 session. A late reply cannot open a replacement window or resurrect the confirmation.
 
-An explicit confirmation emits only the existing File consent operation. It does
+An explicit confirmation emits only the existing File consent operation. `Pending::consent`
+makes the one `Confirmed` value, for a confirmed press on a live offer of the exact card shown,
+and `Reviews::confirm(Confirmed)` is the only path that queues a `Consent`; `Reviews::send` takes
+Dismiss and Check again and refuses `Consent`. That closes the `Reviews` path only: `IssueOp` and
+`LinkHandle::send_control` stay public, so "no `IssueOp::Consent` outside `consent/machine.rs`
+and tests" is a review check, and the brain's offer set and the store stay the final gates. It does
 not mark Sending or Filed, certify numeric account identity, admit a send or
 resolve Unknown. The brain owns ephemeral single-use permission; the store still owns
 version/numeric-account/hash/approval admission and durable consumption, including refusals.

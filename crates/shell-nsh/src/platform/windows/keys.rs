@@ -86,7 +86,14 @@ thread_local! {
 /// Keeps the link and the route to the pump; the root's one call is queued before its bind.
 pub(super) fn watch(link: LinkHandle, route: Sender<NativeEvent>) {
     let hold = DockHold {
-        hold: Hold::new(link, route),
+        // A lost hold no longer hears the pump's drawing, so it gives plain Esc back.
+        hold: Hold::new(link, route, || {
+            HOLD.with(|cell| {
+                if let Some(hold) = cell.get() {
+                    hold.draw(EscapeAsk::Release);
+                }
+            });
+        }),
         drawing: Cell::new(EscapeAsk::Release),
         front: Cell::new(Front::Other),
         escape: RefCell::default(),
@@ -170,33 +177,21 @@ fn pointer() -> Option<ReleasePointer> {
 }
 
 impl DockHold {
-    /// Runs `step` on the hold; one that loses it gives plain Esc back as well.
-    fn step<R>(&self, step: impl FnOnce(&Hold<Chord>) -> R) -> R {
-        let lost = self.hold.lost();
-        let result = step(&self.hold);
-        if !lost && self.hold.lost() {
-            self.draw(EscapeAsk::Release);
-        }
-        result
-    }
-
     /// Delivers `event` to the hold, then tells the pump of a plain Esc and a double tap's open,
     /// in that order; returns the gesture's next deadline.
     fn deliver(&self, stamp: u64, chord: &Chord, event: Event, at: EventTime) -> Option<Instant> {
-        self.step(|hold| {
-            let delivered = hold.deliver(stamp, chord, event, at);
-            // The plain lease fires only with no modifier down, and a hold's own Esc comes as Reset
-            // through the talk chord, so every Escape is a press, even when the fence also ends a
-            // hold that was let go earlier.
-            if event == Event::Escape {
-                let effect = KeyEffect::Escape(at.speech_escape_owner);
-                hold.send(NativeEvent::Keys { stamp, effect });
-            }
-            if let Some(effect) = delivered.open_input {
-                hold.send(NativeEvent::Keys { stamp, effect });
-            }
-            delivered.deadline
-        })
+        let delivered = self.hold.deliver(stamp, chord, event, at);
+        // The plain lease fires only with no modifier down, and a hold's own Esc comes as Reset
+        // through the talk chord, so every Escape is a press, even when the fence also ends a
+        // hold that was let go earlier.
+        if event == Event::Escape {
+            let effect = KeyEffect::Escape(at.speech_escape_owner);
+            self.hold.send(NativeEvent::Keys { stamp, effect });
+        }
+        if let Some(effect) = delivered.open_input {
+            self.hold.send(NativeEvent::Keys { stamp, effect });
+        }
+        delivered.deadline
     }
 
     /// Takes the rebuild a hold made wait, once that hold is done.
@@ -259,7 +254,7 @@ impl KeysUi {
         let told = Rc::clone(&hold);
         let escape = escape_lease(&keys, move |refused| {
             let effect = KeyEffect::EscapeRefused(refused);
-            told.step(|hold| hold.send(NativeEvent::Keys { stamp, effect }));
+            told.hold.send(NativeEvent::Keys { stamp, effect });
         });
         escape.draw(hold.drawing.get());
         escape.front(hold.front.get());
@@ -310,10 +305,8 @@ impl KeysUi {
             shortcut::armed(&self.keys, proxy);
             self.escape.arm(proxy);
         } else {
-            self.hold.step(|hold| {
-                hold.send(NativeEvent::KeysLost);
-                hold.lose();
-            });
+            self.hold.hold.send(NativeEvent::KeysLost);
+            self.hold.hold.lose();
         }
     }
 
@@ -965,7 +958,7 @@ pub(super) mod tests {
     }
 
     /// A chord whose Warm send loses the hold gives the drawing's plain Esc back with it.
-    /// Mutation: no draw in `DockHold::step`.
+    /// Mutation: no `on_lost` call in `Hold::lose`.
     #[test]
     fn a_hold_lost_at_a_chord_gives_plain_escape_back() {
         let told = wired(ready());

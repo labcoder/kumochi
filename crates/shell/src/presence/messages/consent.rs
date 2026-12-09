@@ -1,10 +1,10 @@
 use super::*;
 use crate::confirmation;
 use crate::link::Session;
-use crate::settings::Settings;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{AnyWindowHandle, AppContext as _};
 use kumochi_protocol::message::{DraftId, IssueCard, IssueOp};
+use kumochi_shell_core::github_connections::GitHubConnections;
 
 use kumochi_shell_core::presence::messages::consent::machine;
 mod presentation;
@@ -16,9 +16,9 @@ pub(super) type Pending = machine::Pending<confirmation::Handle>;
 fn connection<'a>(
     owner: &WeakEntity<Presence>,
     cx: &'a App,
-) -> Option<(&'a Session, &'a Settings)> {
+) -> Option<(&'a Session, &'a GitHubConnections)> {
     let owner = owner.upgrade()?.read(cx);
-    Some((owner.session.as_ref()?, owner.settings.read(cx)))
+    Some((owner.session.as_ref()?, &owner.settings.read(cx).github))
 }
 
 fn shown(window: &Window) -> machine::Window {
@@ -112,13 +112,13 @@ impl Messages {
         let Some(pending) = self.pending_issue.take() else {
             return false;
         };
-        let Some((review, op)) = pending.consent(confirmed, &shown(window), &self.facts(cx)) else {
+        let Some(confirmed) = pending.consent(confirmed, &shown(window), &self.facts(cx)) else {
             self.pending_issue = Some(pending);
             self.retire_issue(window, cx);
             return false;
         };
         self.owner
-            .update(cx, |owner, cx| owner.confirm_issue_review(review, op, cx))
+            .update(cx, |owner, cx| owner.confirm_issue_review(confirmed, cx))
             .unwrap_or(false)
     }
 

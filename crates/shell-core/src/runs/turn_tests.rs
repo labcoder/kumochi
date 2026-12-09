@@ -1,4 +1,6 @@
-use kumochi_protocol::message::{CallOutcome, DataToShell, Phase, RunId, ThreadId, Tool, Work};
+use kumochi_protocol::message::{
+    CallOutcome, DataToShell, PageEventKind, Phase, RunId, ThreadId, Tool, Work,
+};
 
 use super::{Entry, Tally, Turn};
 use crate::runs::Runs;
@@ -278,4 +280,70 @@ fn an_opened_row_has_something_to_list_only_with_a_note_or_a_call() {
         ],
         [false, false, true, true, true]
     );
+}
+
+/// The last drawing call decides whether the picture is a prefix: a redraw after a failed one
+/// completes it, and a stop after a good one cuts it. Another tool's calls never decide. Mutation:
+/// set the flag with `|=` instead of assigning it.
+#[test]
+fn the_last_drawing_call_decides_whether_the_steps_are_unfinished() {
+    use CallOutcome::{Done, Error, Stopped};
+    let calls = |calls: &[(Tool, CallOutcome)]| {
+        let stored = {
+            let mut tally = Tally::default();
+            tally.count(&PageEventKind::SceneStep);
+            for (call, &(tool, outcome)) in (0..).zip(calls) {
+                tally.count(&PageEventKind::ToolCall {
+                    call,
+                    tool,
+                    outcome,
+                });
+            }
+            tally.drawing_unfinished
+        };
+        let mut turn = Turn::default();
+        for (call, &(tool, outcome)) in (0..).zip(calls) {
+            turn.work(Work::CallStarted { call, tool });
+            turn.work(Work::CallEnded { call, outcome });
+        }
+        let live = turn
+            .groups()
+            .first()
+            .is_some_and(|(_, group)| group.tally().drawing_unfinished);
+        (stored, live)
+    };
+    let draw = Tool::Draw;
+    assert_eq!(
+        [
+            calls(&[(draw, Stopped)]),
+            calls(&[(draw, Error)]),
+            calls(&[(draw, Done)]),
+            calls(&[(draw, Error), (draw, Done)]),
+            calls(&[(draw, Done), (draw, Stopped)]),
+            calls(&[(draw, Stopped), (Tool::Other, Done)]),
+            calls(&[(draw, Done), (Tool::Other, Stopped)]),
+        ],
+        [
+            (true, true),
+            (true, true),
+            (false, false),
+            (false, false),
+            (true, true),
+            (true, true),
+            (false, false),
+        ]
+    );
+}
+
+/// A turn that ends stops its running drawing call, which leaves the picture unfinished.
+#[test]
+fn a_drawing_call_the_turn_ends_on_leaves_its_steps_unfinished() {
+    let mut turn = Turn::default();
+    turn.work(Work::CallStarted {
+        call: 0,
+        tool: Tool::Draw,
+    });
+    assert!(!turn.groups()[0].1.tally().drawing_unfinished);
+    turn.end();
+    assert!(turn.groups()[0].1.tally().drawing_unfinished);
 }

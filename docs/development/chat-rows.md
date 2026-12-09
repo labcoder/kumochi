@@ -14,7 +14,8 @@ Reproject after settings or a thread-list reply if it confirms the selected thre
 The caller supplies its local calendar conversion so daylight-saving changes
 don't change event order. A day gets one key across page boundaries. Drawing groups,
 issue cards, task deletion notices and screen notes use the identities already in
-`Threads`. Loading and failed page reads use their own keys, separate from the task
+`Threads`. An issue event projects as `Row::Issue(DraftId)` under its notice key; the view reads
+the card from the history's issue cache. Loading and failed page reads use their own keys, separate from the task
 list's reads. A disconnected, unselected, deleting or exhausted history is unavailable.
 An empty page alone does not prove a thread exists: the store also returns it for a
 missing thread. Use the known main thread, a fresh thread row or the committed Clear.
@@ -61,7 +62,11 @@ flowchart LR
   fold into one row keyed by its newest event, which an older page never changes, with counted
   facts (`Tally`) and its first and last event; `stored_work` reads its notes and calls again
   when it opens. Steps are only counted, so an opened row never repeats its line, and a row of
-  steps alone (`Tally::lists` is false) has nothing to open. Stored order can differ from live
+  steps alone (`Tally::lists` is false) has nothing to open. The last drawing call of a row, if
+  it stopped or ended in an error, sets `Tally::drawing_unfinished`, live or stored, and the
+  line then reads "3 drawing steps, unfinished": the steps kept are a prefix of the picture. The
+  brain's `NoVisual` control message is a legacy advisory the link consumes; a step's history
+  availability is the stored `PageEventKind::NoVisual`. Stored order can differ from live
   order around a drawing's steps, and live rows don't count steps, which the shell draws apart
   from the chat.
 - **Handoff.** When storage proves the run, `AnswerHandoff` pairs each live row key with the

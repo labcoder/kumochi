@@ -1241,6 +1241,7 @@ fn a_reopened_turn_folds_its_notes_calls_and_steps_into_one_row() {
             errors: 1,
             stopped: 0,
             notes: 1,
+            drawing_unfinished: false,
         },
         now: None,
         opens: false,
@@ -1461,6 +1462,7 @@ fn an_older_page_never_rekeys_a_later_work_row() {
                 tally: Tally {
                     calls: 1,
                     errors: 1,
+                    drawing_unfinished: true,
                     ..Tally::default()
                 },
                 now: None,
@@ -1540,5 +1542,23 @@ fn a_model_change_is_its_own_notice_between_messages() {
             RowKey::Notice(Notice::ModelChanged, Some(EventId(2))),
             RowKey::Event(EventId(3)),
         ]
+    );
+}
+
+#[test]
+fn an_issue_event_projects_its_own_draft() {
+    let mut threads = open();
+    let mut chat = ChatRows::default();
+    let (id, _) = request(&mut threads);
+    let mut issue = event(4, 5);
+    issue.kind = PageEventKind::Issue { draft: DraftId(9) };
+    page(&mut threads, id, vec![issue], None);
+    update(&mut chat, &threads);
+    assert_eq!(
+        chat.rows().last(),
+        Some(&(
+            RowKey::Notice(Notice::Issue, Some(EventId(4))),
+            Row::Issue(DraftId(9))
+        ))
     );
 }

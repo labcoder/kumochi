@@ -1,0 +1,168 @@
+//! The dock's keys on the Mac: shell-core's event tap feeding the shared [`Hold`], whose talk Esc
+//! is a Carbon hot key on Control+Option+Esc. Plain Esc is the pointer's own lease, which the keys
+//! never hold. Nothing is armed while the backend's `REPORT` lacks `Keys`. A refused or lost tap
+//! tells the pump `KeysLost` and loses the hold, and a lost hold drops the tap.
+
+use std::cell::{OnceCell, RefCell};
+use std::rc::Rc;
+use std::time::Instant;
+
+use async_channel::Sender;
+use kumochi_protocol::geometry::ReleasePointer;
+use kumochi_protocol::message::GestureId;
+use kumochi_shell_core::escape::TalkEscape;
+use kumochi_shell_core::input::Event;
+use kumochi_shell_core::link::LinkHandle;
+use kumochi_shell_core::platform::delivery::{Deliver, EventTime};
+use kumochi_shell_core::platform::macos::escape::{self, MacEscape};
+use kumochi_shell_core::platform::macos::keys::{self as tap, KeysRefused, MacKeys};
+use kumochi_shell_core::presence::role::{Capability, Role};
+use nsh_platform_macos::objc2::MainThreadMarker;
+
+use super::Mac;
+use crate::platform::keys::{ChordKeys, Hold, Legacy};
+use crate::platform::shell::NativeEvent;
+use crate::platform::{Host, Watch};
+
+/// What the Mac's keys lend the hold.
+struct Chord;
+
+impl ChordKeys for Chord {
+    type Talk = MacEscape;
+
+    fn take_talk(&self, talk: &mut TalkEscape<MacEscape>) -> bool {
+        MainThreadMarker::new().is_some_and(|mtm| {
+            let register = || MacEscape::register_talk(mtm, talk_pressed);
+            talk.acquire(register).is_ok()
+        })
+    }
+
+    fn escape_trusted(&self) -> bool {
+        escape::talk_trusted()
+    }
+
+    /// No shortcut listener here yet, so the default route has nothing to check.
+    fn legacy() -> Legacy {
+        Legacy::Unwired
+    }
+
+    fn pointer() -> Option<ReleasePointer> {
+        <Mac as Watch>::cursor().map(ReleasePointer)
+    }
+
+    fn input_stamp() -> u64 {
+        tap::input_stamp()
+    }
+}
+
+/// The hold the tap feeds, and the tap, one per UI thread for the process's life.
+struct Dock {
+    hold: Rc<Hold<Chord>>,
+    /// Shared with a talk Esc press while it delivers, so a loss meanwhile can drop the tap.
+    keys: RefCell<Option<Rc<MacKeys>>>,
+}
+
+thread_local! {
+    static DOCK: OnceCell<Dock> = const { OnceCell::new() };
+}
+
+/// What the tap tells when it can no longer hear the keys.
+type Lost = Box<dyn Fn(KeysRefused)>;
+
+/// Keeps the link and the route to the pump, and hears the keys if `REPORT` wires them.
+pub(super) fn watch(link: LinkHandle, route: Sender<NativeEvent>) {
+    watch_with(link, route, Mac::REPORT.get(Role::Keys), |deliver, lost| {
+        let mtm = MainThreadMarker::new().ok_or(KeysRefused::Tap)?;
+        MacKeys::arm(mtm, deliver, lost)
+    });
+}
+
+/// `watch`, with the keys' capability as `REPORT` gives it and what makes the tap.
+fn watch_with(
+    link: LinkHandle,
+    route: Sender<NativeEvent>,
+    keys: Capability,
+    make: impl FnOnce(Deliver, Lost) -> Result<MacKeys, KeysRefused>,
+) {
+    let hold = Rc::new(Hold::new(link, route, drop_keys));
+    let keys = (keys == Capability::Available)
+        .then(|| arm(&hold, Chord, make))
+        .flatten();
+    let dock = Dock {
+        hold,
+        keys: RefCell::new(keys.map(Rc::new)),
+    };
+    DOCK.with(|cell| cell.set(dock)).ok();
+}
+
+/// Gives the talk Esc back if `gesture`'s keys still hold it: the pump's owner refused that hold.
+pub(super) fn release_talk(gesture: GestureId) {
+    DOCK.with(|cell| {
+        if let Some(dock) = cell.get() {
+            dock.hold.release_talk(gesture);
+        }
+    });
+}
+
+/// Makes the keys with `make`, each event going through `hold` with `chord`'s help. A refusal,
+/// or a later loss the keys tell, tells the pump `KeysLost` and loses the hold.
+fn arm<K: ChordKeys + 'static, T>(
+    hold: &Rc<Hold<K>>,
+    chord: K,
+    make: impl FnOnce(Deliver, Lost) -> Result<T, KeysRefused>,
+) -> Option<T> {
+    let stamp = hold.next_stamp()?;
+    let delivering = Rc::downgrade(hold);
+    let deliver: Deliver = Box::new(move |event, at| {
+        let hold = delivering.upgrade()?;
+        deliver_event(&hold, &chord, stamp, event, at)
+    });
+    let losing = Rc::downgrade(hold);
+    let lost: Lost = Box::new(move |why| {
+        if let Some(hold) = losing.upgrade() {
+            lose(&hold, why);
+        }
+    });
+    make(deliver, lost).map_err(|why| lose(hold, why)).ok()
+}
+
+/// Delivers `event` to the hold, then tells the pump of a double tap's open; returns the gesture's
+/// next deadline. The tap gives no plain Esc: that is the pointer's.
+fn deliver_event<K: ChordKeys>(
+    hold: &Hold<K>,
+    chord: &K,
+    stamp: u64,
+    event: Event,
+    at: EventTime,
+) -> Option<Instant> {
+    let delivered = hold.deliver(stamp, chord, event, at);
+    if let Some(effect) = delivered.open_input {
+        hold.send(NativeEvent::Keys { stamp, effect });
+    }
+    delivered.deadline
+}
+
+/// The keys can't be heard: the pump fails them for good.
+fn lose<K: ChordKeys>(hold: &Hold<K>, why: KeysRefused) {
+    tracing::warn!(%why, "the dock's keys can't be heard");
+    hold.send(NativeEvent::KeysLost);
+    hold.lose();
+}
+
+/// The hold was lost: the tap stops hearing the keyboard.
+fn drop_keys() {
+    let keys = DOCK.with(|cell| cell.get().and_then(|dock| dock.keys.borrow_mut().take()));
+    drop(keys);
+}
+
+/// The talk Esc was pressed: the gesture ends with a `Reset`, as Windows' talk Esc ends it.
+fn talk_pressed() {
+    let keys = DOCK.with(|cell| cell.get().and_then(|dock| dock.keys.borrow().clone()));
+    if let Some(keys) = keys {
+        keys.reset();
+    }
+}
+
+#[cfg(test)]
+#[path = "keys_tests.rs"]
+mod tests;

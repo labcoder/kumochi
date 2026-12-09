@@ -648,6 +648,84 @@ async fn a_replacement_left_running_by_its_failed_start_refuses_every_handle() {
     );
 }
 
+/// OSC-1574: a request made after the loss, held while the first replacement start fails, is
+/// served by the immediate retry instead of failing with the start.
+#[tokio::test]
+async fn a_request_held_through_a_failed_start_is_served_by_the_retry() {
+    let (asked, _asks) = blocking::channel();
+    let (decide, exited) = blocking::channel();
+    decide.send(true).expect("the first worker exits");
+    let held = Held {
+        asked,
+        exited,
+        terminations: Arc::default(),
+    };
+    let (first, (_written, lose)) = staged(Some(Box::new(held)));
+    let (next, (requests, replies)) = staged(None);
+    let next = Arc::new(Mutex::new(Some(next)));
+    let (started, starts) = blocking::channel();
+    let (refuse, refusals) = blocking::channel::<()>();
+    let refusals = Arc::new(Mutex::new(refusals));
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&attempts);
+    let spawn = move || -> Result<Worker<Test>, SpawnFailure> {
+        if counted.fetch_add(1, Ordering::Relaxed) == 0 {
+            started.send(()).expect("the test listens");
+            refusals
+                .lock()
+                .expect("unpoisoned")
+                .recv()
+                .expect("the test refuses the first start");
+            return Err(SpawnFailure::Failed(io::Error::other("refused once")));
+        }
+        next.lock()
+            .expect("unpoisoned")
+            .take()
+            .ok_or_else(|| SpawnFailure::Failed(io::Error::other("one replacement")))
+    };
+    let (handle, receive, intents) = handle();
+    let mut losses = handle.lost();
+    let running = tokio::spawn(run(
+        spawn,
+        first,
+        receive,
+        handle.notices.clone(),
+        intents,
+        Generation(0),
+    ));
+    lose.send(None).await.expect("the supervisor reads");
+    assert_eq!(losses.recv().await, Ok(Generation(0)));
+    let started = tokio::task::spawn_blocking(move || starts.recv_timeout(Duration::from_secs(5)));
+    assert_eq!(
+        started.await.expect("joined"),
+        Ok(()),
+        "the first start is in flight"
+    );
+    let sender = handle.clone();
+    let until = Instant::now() + Duration::from_secs(60);
+    let mut after: Request =
+        Box::pin(async move { sender.request(b"after".to_vec(), until).await });
+    let mut context = Context::from_waker(Waker::noop());
+    assert!(after.as_mut().poll(&mut context).is_pending(), "queued");
+    refuse.send(()).expect("the first start waits");
+    let written =
+        tokio::task::spawn_blocking(move || requests.recv_timeout(Duration::from_secs(5)));
+    let (id, body) = tokio::select! {
+        written = written => written.expect("joined").expect("the retry is written the request"),
+        early = &mut after => panic!("answered before the retry: {early:?}"),
+    };
+    assert_eq!(body, b"after");
+    for frame in frames(id, &"served", Test::MAX_REPLY) {
+        replies
+            .send(Some(frame))
+            .await
+            .expect("the supervisor reads");
+    }
+    assert_eq!(after.await, Ok(("served".to_owned(), Generation(1))));
+    assert_eq!(attempts.load(Ordering::Relaxed), 2);
+    running.abort();
+}
+
 #[tokio::test]
 async fn a_respawn_refused_by_a_shut_down_job_ends_the_supervisor_without_fatal() {
     assert_eq!(

@@ -13,7 +13,7 @@ use kumochi_shell_core::strings::Text;
 use super::*;
 use crate::platform::shell::chat::compose::{self, Told};
 use crate::platform::shell::chat::tasks::{
-    Card, CardLine, Cards, Opened, SEARCH_DELAY, answered_early,
+    Card, CardLine, Cards, Opened, SEARCH_DELAY, Stopped, StoppedBy, answered_early,
 };
 use crate::platform::shell::chat::{self, Host, TasksInput, Visit};
 
@@ -420,6 +420,7 @@ fn the_overview_and_a_search_carry_no_words_into_debug() {
             id: ThreadId(2),
             title: MARK.into(),
             group: Some(Group::NeedsYou),
+            stopped: None,
         },
         ..Cards::default()
     };
@@ -904,6 +905,7 @@ fn a_card_opens_its_task_once_and_leaving_the_tab_returns_input_to_kumo() {
             id: ThreadId(4),
             title: "task 4".into(),
             group: Some(Group::Done),
+            stopped: None,
         })
     );
     assert_eq!(target(&shell), Target::Task(ThreadId(4)));
@@ -1230,4 +1232,394 @@ fn a_task_deleted_while_the_tab_is_away_returns_to_the_overview() {
         Some(Opened::Overview)
     );
     assert_eq!(target(&shell), Target::Kumo);
+}
+
+/// Task 3, its latest run `run` stopped.
+fn stopped_task(run: u64) -> ThreadRow {
+    let mut row = task(3, TaskState::NeedsYou, wall_ms());
+    row.task.as_mut().expect("a task").latest_run = Some(TaskRun {
+        id: RunId(run),
+        outcome: TaskRunOutcome::Interrupted,
+    });
+    row
+}
+
+/// The newest list read among `frames`.
+fn list_read(frames: &[DataToBrain]) -> Option<u32> {
+    frames.iter().rev().find_map(|frame| match frame {
+        DataToBrain::PageRequest {
+            request,
+            page: PageOf::Threads { .. },
+        } => Some(*request),
+        _ => None,
+    })
+}
+
+/// Browse's list read again after a change, or the read already out, answered with `threads`.
+fn relist(
+    shell: &mut Shell,
+    sent: &Receiver<DataToBrain>,
+    out: Option<u32>,
+    threads: Vec<ThreadRow>,
+) {
+    let _ = shell.apply(LinkEvent::ThreadsChanged);
+    shell.chat_settle(Instant::now());
+    let request = list_read(&reads(sent))
+        .or(out)
+        .expect("the list is read again");
+    listed(shell, request, threads);
+}
+
+/// The Tasks tab with stopped task 3 open and its conversation's box shown.
+fn stopped_open() -> (Shell, Visit, Receiver<DataToBrain>) {
+    let (mut shell, visit, sent) = tasks_shown();
+    listed(
+        &mut shell,
+        1,
+        vec![stopped_task(5), task(4, TaskState::Done, wall_ms())],
+    );
+    let _ = shell.native(
+        NativeEvent::Chat(visit.clone(), chat::Input::Enter),
+        Instant::now(),
+    );
+    let _ = intend(
+        &mut shell,
+        &visit,
+        TasksInput::Open(Open::Task(ThreadId(3))),
+    );
+    drop(reads(&sent));
+    (shell, visit, sent)
+}
+
+/// What the box was told, and whether its question is open when that changed, after one settle.
+fn box_told(shell: &mut Shell) -> (Vec<Submission>, Option<bool>) {
+    shell.chat_settle(Instant::now());
+    let (mut told, mut asking) = (Vec::new(), None);
+    for owed in shell.owed.drain(..) {
+        match owed {
+            Owed::Next(Next::Compose(Told::Answered { submission, .. })) => told.push(submission),
+            Owed::Next(Next::Composer(shown)) => asking = Some(shown.asking.is_some()),
+            _ => {}
+        }
+    }
+    (told, asking)
+}
+
+/// Carry on sends one new turn into the stopped task; pressed again before the brain answers,
+/// nothing more goes. Mutation: skip `offer_carry_on`'s check, or send to Kumo's thread.
+#[test]
+fn carry_on_sends_one_turn_into_the_stopped_task() {
+    let (mut shell, visit, sent) = stopped_open();
+    for _ in 0..2 {
+        let _ = shell.native(
+            NativeEvent::Tasks(visit.clone(), TasksInput::CarryOn),
+            Instant::now(),
+        );
+    }
+    assert_eq!(
+        box_told(&mut shell).0,
+        [Submission::Sent, Submission::Refused(Text::TurnBusy)]
+    );
+    assert_eq!(
+        typed(&sent),
+        [DataToBrain::TextSubmit {
+            turn: 1,
+            screen: ScreenChoice::None,
+            thread: Some(ThreadId(3)),
+            text: "Carry on.".into(),
+        }]
+    );
+}
+
+/// A task whose latest run wasn't stopped has nothing to carry on. Mutation: offer Carry on
+/// for any latest run.
+#[test]
+fn carry_on_for_a_run_that_wasnt_stopped_is_refused() {
+    let (mut shell, visit, sent) = stopped_open();
+    relist(
+        &mut shell,
+        &sent,
+        None,
+        vec![task(3, TaskState::Done, wall_ms())],
+    );
+    let _ = shell.native(
+        NativeEvent::Tasks(visit, TasksInput::CarryOn),
+        Instant::now(),
+    );
+    assert_eq!(
+        box_told(&mut shell).0,
+        [Submission::Refused(Text::TurnBusy)]
+    );
+    assert_eq!(typed(&sent), []);
+}
+
+/// Task 4's run 2 interrupted and listed so, then opened: what its stopped line says stopped it.
+fn task_4_stopped(
+    shell: &mut Shell,
+    visit: &Visit,
+    sent: &Receiver<DataToBrain>,
+    out: Option<u32>,
+) -> Option<StoppedBy> {
+    let _ = shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RunId(2),
+        thread: ThreadId(4),
+        phase: Phase::Interrupted,
+        error: None,
+        origin: None,
+    });
+    let mut four = task(4, TaskState::NeedsYou, wall_ms());
+    four.task.as_mut().expect("a task").latest_run = Some(TaskRun {
+        id: RunId(2),
+        outcome: TaskRunOutcome::Interrupted,
+    });
+    relist(shell, sent, out, vec![stopped_task(5), four]);
+    match intend(shell, visit, TasksInput::Open(Open::Task(ThreadId(4)))) {
+        Some(Opened::Task {
+            stopped: Some(Stopped { run: RunId(2), by }),
+            ..
+        }) => Some(by),
+        _ => None,
+    }
+}
+
+/// Task 3's Carry on, confirmed over working task 4 and sent; the frames sent since.
+fn carried_on_over_task_4() -> (Shell, Visit, Receiver<DataToBrain>, Vec<DataToBrain>) {
+    let (mut shell, visit, sent) = stopped_open();
+    let _ = shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RunId(2),
+        thread: ThreadId(4),
+        phase: Phase::Thinking,
+        error: None,
+        origin: None,
+    });
+    let _ = shell.native(
+        NativeEvent::Tasks(visit.clone(), TasksInput::CarryOn),
+        Instant::now(),
+    );
+    let _ = shell.native(
+        NativeEvent::Compose(visit.clone(), compose::Input::Replace("box words".into())),
+        Instant::now(),
+    );
+    assert_eq!(box_told(&mut shell).0, [Submission::Sent]);
+    let frames = reads(&sent);
+    (shell, visit, sent, frames)
+}
+
+/// A Carry on the brain refuses gives nothing back to the box, and the task it would have
+/// stopped, stopped later some other way, says only that it stopped. Mutations: drop the forget
+/// in `Runs::carry_on`, or record the replacement when it's sent.
+#[test]
+fn a_refused_carry_on_gives_nothing_back_and_records_no_stop() {
+    let (mut shell, visit, sent, frames) = carried_on_over_task_4();
+    let _ = shell.apply(LinkEvent::TurnRefused {
+        generation: 1,
+        turn: 1,
+        thread: Some(ThreadId(3)),
+    });
+    shell.chat_settle(Instant::now());
+    assert!(
+        !shell
+            .owed
+            .iter()
+            .any(|owed| matches!(owed, Owed::Next(Next::Compose(Told::Restore { .. })))),
+        "no Carry on words in the box"
+    );
+    shell.owed.clear();
+    // StoppedBy carries a title, so it has no Debug to compare with.
+    assert!(
+        task_4_stopped(&mut shell, &visit, &sent, list_read(&frames)) == Some(StoppedBy::Unknown)
+    );
+}
+
+/// A hold's warning names the working task only while it still works. Mutation: drop the
+/// `hold_warning` filter in `Chat::hold_stops`.
+#[test]
+fn the_hold_warning_goes_once_the_task_it_names_ends() {
+    let (shell, _visit, _sent) = tasks_shown();
+    let working = kumochi_protocol::message::WorkingTask {
+        thread: ThreadId(2),
+        run: RunId(7),
+    };
+    {
+        let mut runs = shell.chat.runs_mut();
+        runs.apply_state(working.run, working.thread, Phase::Thinking, None);
+        runs.begin_warned_screen_hold(
+            kumochi_protocol::message::GestureId(1),
+            0,
+            None,
+            None,
+            working,
+        )
+        .expect("a warned hold");
+    }
+    assert_eq!(shell.chat.hold_stops(), Some(String::new()));
+    shell
+        .chat
+        .runs_mut()
+        .apply_state(working.run, working.thread, Phase::Done, None);
+    assert_eq!(shell.chat.hold_stops(), None);
+}
+
+/// While another task works, Carry on asks the box's question first: Not now sends nothing, and
+/// Send and stop it replaces that task with the carry-on turn, which the stopped task's line then
+/// names. Mutations: send Carry on without the question, or spend the box's words instead.
+#[test]
+fn carry_on_while_another_task_works_asks_first_and_names_the_task_it_stopped() {
+    let (mut shell, visit, sent) = stopped_open();
+    let _ = shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RunId(2),
+        thread: ThreadId(4),
+        phase: Phase::Thinking,
+        error: None,
+        origin: None,
+    });
+    let press = |shell: &mut Shell| {
+        let _ = shell.native(
+            NativeEvent::Tasks(visit.clone(), TasksInput::CarryOn),
+            Instant::now(),
+        );
+        box_told(shell)
+    };
+    assert_eq!(press(&mut shell), (vec![], Some(true)));
+    let _ = shell.native(
+        NativeEvent::Compose(visit.clone(), compose::Input::NotNow),
+        Instant::now(),
+    );
+    assert_eq!(box_told(&mut shell), (vec![], Some(false)));
+    assert_eq!(press(&mut shell), (vec![], Some(true)));
+    let _ = shell.native(
+        NativeEvent::Compose(visit.clone(), compose::Input::Replace("box words".into())),
+        Instant::now(),
+    );
+    assert_eq!(box_told(&mut shell).0, [Submission::Sent]);
+    let frames = reads(&sent);
+    assert_eq!(
+        frames
+            .iter()
+            .filter(|frame| matches!(frame, DataToBrain::ReplaceTask { .. }))
+            .cloned()
+            .collect::<Vec<_>>(),
+        [DataToBrain::ReplaceTask {
+            turn: 1,
+            target: Some(ThreadId(3)),
+            working: kumochi_protocol::message::WorkingTask {
+                thread: ThreadId(4),
+                run: RunId(2),
+            },
+            text: "Carry on.".into(),
+        }]
+    );
+    let _ = shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RunId(9),
+        thread: ThreadId(3),
+        phase: Phase::Thinking,
+        error: None,
+        origin: Some(RunOrigin::Typed { turn: 1 }),
+    });
+    // StoppedBy carries a title, so it has no Debug to compare with.
+    assert!(
+        task_4_stopped(&mut shell, &visit, &sent, list_read(&frames))
+            == Some(StoppedBy::Task("task 3".into()))
+    );
+    let debug = format!(
+        "{:?}",
+        Opened::Task {
+            id: ThreadId(4),
+            title: "sentinel title".into(),
+            group: None,
+            stopped: Some(Stopped {
+                run: RunId(2),
+                by: StoppedBy::Task("sentinel name".into()),
+            }),
+        }
+    );
+    assert!(!debug.contains("sentinel"), "{debug}");
+}
+
+#[test]
+fn a_task_card_reply_is_applied_and_frees_its_slot() {
+    use kumochi_protocol::message::{
+        ActionState, ContentHash, DraftId, EventId, IssueBody, IssueCard, IssueCardsStatus,
+        IssueTitle, PageEvent, PageEventKind, StateVersion,
+    };
+    use kumochi_shell_core::strings::Strings;
+
+    let (mut shell, visit, sent, _) = openable();
+    let _ = intend(
+        &mut shell,
+        &visit,
+        TasksInput::Open(Open::Task(ThreadId(4))),
+    );
+    let page = reads(&sent)
+        .into_iter()
+        .find_map(|frame| match frame {
+            DataToBrain::PageRequest {
+                request,
+                page:
+                    PageOf::Events {
+                        thread: ThreadId(4),
+                        ..
+                    },
+            } => Some(request),
+            _ => None,
+        })
+        .expect("Browse reads the task's history");
+    let data = |message| LinkEvent::Data {
+        generation: 1,
+        message,
+        bytes: 10,
+    };
+    let _ = shell.apply(data(DataToShell::Page {
+        request: page,
+        thread: ThreadId(4),
+        events: vec![PageEvent {
+            id: EventId(1),
+            created_ms: 0,
+            run: None,
+            kind: PageEventKind::Issue { draft: DraftId(7) },
+            text: "Saved title".into(),
+            cut: false,
+        }],
+        next: None,
+    }));
+    shell.chat_settle(Instant::now());
+    let cards = page + 1;
+    assert_eq!(
+        reads(&sent),
+        [DataToBrain::IssueCardsRequest {
+            request: cards,
+            drafts: Bounded::new(vec![DraftId(7)]).expect("one card"),
+        }]
+    );
+    let _ = shell.apply(data(DataToShell::IssueCardRead {
+        request: cards,
+        card: IssueCard {
+            draft: DraftId(7),
+            thread: ThreadId(4),
+            repo: None,
+            account: None,
+            title: IssueTitle::new("Read title").expect("fixture title"),
+            body: IssueBody::new("Steps").expect("fixture body"),
+            hash: ContentHash([3; 32]),
+            approval: None,
+            version: StateVersion(2),
+            state: ActionState::Draft,
+        },
+    }));
+    let _ = shell.apply(data(DataToShell::IssueCardsDone {
+        request: cards,
+        status: IssueCardsStatus::Complete,
+    }));
+    let strings = Strings::english();
+    let row = shell.chat.issue_row(EventId(1), DraftId(7), &strings);
+    assert_eq!(row.text.title, "Issue: Read title");
+    assert_eq!(row.text.status, "Draft");
+    assert!(
+        !shell.chat.read(|threads, _, _| threads.owns_request(cards)),
+        "the card's read slot is free"
+    );
 }

@@ -32,10 +32,11 @@ pub(super) struct Speech {
     woken: Option<Instant>,
 }
 
-/// What a press of Esc goes to, in Esc's order: a pending hold, an open question, a playing voice
-/// sample, then the panel's own decision.
+/// What a press of Esc goes to, in Esc's order: a pending hold, the File issue question, an open
+/// question, a playing voice sample, then the panel's own decision.
 enum EscapeTaker {
     Hold,
+    Consent,
     Question,
     Sample,
     Panel(Panel),
@@ -61,6 +62,10 @@ impl Shell {
         match taker {
             EscapeTaker::Hold => {
                 self.hold_cancel();
+                return false;
+            }
+            EscapeTaker::Consent => {
+                self.issue_cancel();
                 return false;
             }
             EscapeTaker::Question => {
@@ -91,6 +96,8 @@ impl Shell {
     fn escape_taker(&self, panel: Panel) -> EscapeTaker {
         if self.hold.state.escape_owner().is_some() {
             EscapeTaker::Hold
+        } else if self.issue_consent_open() {
+            EscapeTaker::Consent
         } else if self.asking() {
             EscapeTaker::Question
         } else if self.sample_view().active {

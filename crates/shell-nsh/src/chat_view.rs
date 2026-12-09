@@ -4,7 +4,7 @@ use std::{collections::HashMap, rc::Rc, sync::Arc, time::Duration};
 
 use kumochi_protocol::{
     constants::DEFAULT_ASSISTANT_NAME,
-    message::{EventId, PageEventKind, ThreadId},
+    message::{DraftId, EventId, PageEventKind, ThreadId},
 };
 use kumochi_shell_core::picker::changed_line;
 use kumochi_shell_core::strings::{Strings, Text};
@@ -25,9 +25,14 @@ use nsh_core::{
 };
 use time::{Date, UtcDateTime, macros::format_description};
 
-use super::shell::chat::{Chat, Input, Visit};
+use super::shell::chat::{
+    Chat, Input, Visit,
+    issues::{IssueQuestion, IssueRow},
+};
 use crate::ui::button::{Kind, compact, floating};
 use crate::ui::control::focus_ring;
+use crate::ui::question::question;
+use crate::ui::text::{body, muted};
 
 #[path = "chat_view/answer.rs"]
 mod answer;
@@ -136,7 +141,8 @@ pub(crate) struct Conversation {
     chat: Stored<Chat>,
     page: Signal<Page>,
     life: Memo<Option<(u64, ThreadId)>>,
-    version: Stored<u64>,
+    /// The chat version of the last page built; issue rows read again only when it moves.
+    version: Signal<u64>,
     reading: Signal<Reading>,
     passage: Stored<Option<Passage>>,
     known_end: Stored<Option<RowPlace>>,
@@ -158,7 +164,7 @@ impl Conversation {
         Self {
             page,
             life: computed(move || page.with(|p| p.life)),
-            version: stored(chat.version()),
+            version: signal(chat.version()),
             chat: stored(chat),
             reading: signal(Reading::Following),
             passage: stored(None),
@@ -245,9 +251,10 @@ impl Conversation {
 
     fn publish(self) {
         let page = self.chat.with(|chat| {
-            (self.version.replace(chat.version()) != chat.version()).then(|| Self::page(chat))
+            let version = chat.version();
+            (self.version.get_untracked() != version).then(|| (version, Self::page(chat)))
         });
-        if let Some(page) = page {
+        if let Some((version, page)) = page {
             if self.page.with_untracked(|old| old.life != page.life) {
                 self.opened.with(HashMap::clear);
                 self.known_end.replace(None);
@@ -286,6 +293,7 @@ impl Conversation {
                 }
             }
             self.page.set(page);
+            self.version.set(version);
         }
         self.live.update(|n| *n = n.wrapping_add(1));
     }
@@ -307,6 +315,20 @@ impl Conversation {
                 now = refresh();
             }
         });
+    }
+
+    /// The File issue question `visit` shows, read again only when the chat's version moves.
+    fn issue_question(self, visit: &Visit) -> Option<IssueQuestion> {
+        self.version.get();
+        self.chat
+            .with(|chat| self.strings.with(|s| chat.issue_question(visit, s)))
+    }
+
+    /// A saved issue's row, read again only when the chat's version moves.
+    fn issue(self, event: EventId, draft: DraftId) -> IssueRow {
+        self.version.get();
+        self.chat
+            .with(|chat| self.strings.with(|s| chat.issue_row(event, draft, s)))
     }
 
     fn body(self, key: RowKey) -> (SharedString, bool) {
@@ -723,6 +745,10 @@ pub(crate) fn content(
     });
     let visit = computed(move || scope.with(|scope| scope.as_ref().map(|(id, _)| *id)));
     let mapping = computed(move || conversation.page.with(|p| p.mapping));
+    let question = computed(move || {
+        let visit = scope.with(|scope| scope.as_ref().map(|(_, visit)| visit.clone()))?;
+        conversation.issue_question(&visit)
+    });
     let list = List {
         conversation,
         field,
@@ -795,4 +821,33 @@ pub(crate) fn content(
                 .with(|p| p.card)
                 .map(|shown| card::card(list, shown))
         }))
+        .child(dynamic(move || {
+            question.get().map(|shown| issue_question(list, shown))
+        }))
+}
+
+/// File issue's question over the conversation: the exact card it files, Cancel first. Esc and
+/// Cancel both end the review.
+fn issue_question(list: List, shown: IssueQuestion) -> impl IntoElement {
+    let strings = list.conversation.strings.get();
+    let IssueQuestion {
+        ticket,
+        title,
+        details,
+    } = shown;
+    question(
+        strings.get(Text::IssueConsentTitle),
+        view()
+            .gap(px(8.0))
+            .child(body(title))
+            .child(body(details))
+            .child(muted(strings.get(Text::IssueConsentConsequence))),
+        (
+            strings.get(Text::IssueConsentCancel),
+            strings.get(Text::IssueConsentConfirm),
+        ),
+        || false,
+        move || list.send(Input::IssueCancel(ticket)),
+        move || list.send(Input::IssueFile(ticket)),
+    )
 }

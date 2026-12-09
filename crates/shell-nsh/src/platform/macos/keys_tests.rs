@@ -1,0 +1,243 @@
+//! The Mac's dock keys driven by fake events through the shared hold; no tap, hot key or window is
+//! made.
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use async_channel::Receiver;
+use kumochi_protocol::geometry::ReleasePointer;
+use kumochi_protocol::message::GestureId;
+use kumochi_shell_core::escape::TalkEscape;
+use kumochi_shell_core::input::{Edge, Event, Key};
+use kumochi_shell_core::link::LinkHandle;
+use kumochi_shell_core::platform::delivery::{Deliver, EventTime};
+use kumochi_shell_core::platform::macos::keys::{KeysRefused, MacKeys};
+use kumochi_shell_core::presence::role::{Capability, Role};
+
+use super::{DOCK, Mac, arm, talk_pressed, watch_with};
+use crate::platform::Host;
+use crate::platform::keys::{ChordKeys, Hold, Legacy};
+use crate::platform::shell::{HoldKey, KeyEffect, NativeEvent};
+
+/// Keys whose talk Esc is refused while `refuse` says so, and whose give-back is `trusted`.
+struct Fake {
+    refuse: Rc<Cell<bool>>,
+    trusted: bool,
+}
+
+impl ChordKeys for Fake {
+    type Talk = ();
+
+    fn take_talk(&self, talk: &mut TalkEscape<()>) -> bool {
+        let refuse = self.refuse.get();
+        talk.acquire(|| if refuse { Err(()) } else { Ok(()) })
+            .is_ok()
+    }
+
+    fn escape_trusted(&self) -> bool {
+        self.trusted
+    }
+
+    fn legacy() -> Legacy {
+        Legacy::Unwired
+    }
+
+    fn pointer() -> Option<ReleasePointer> {
+        None
+    }
+
+    fn input_stamp() -> u64 {
+        1
+    }
+}
+
+/// A hold on `link` with `fake`'s keys armed, the tap's delivery, and what the pump hears.
+fn armed(link: LinkHandle, fake: Fake) -> (Rc<Hold<Fake>>, Deliver, Receiver<NativeEvent>) {
+    let (route, told) = async_channel::unbounded();
+    let hold = Rc::new(Hold::new(link, route, || {}));
+    let deliver = arm(&hold, fake, |deliver, _| Ok(deliver)).expect("armed");
+    (hold, deliver, told)
+}
+
+fn ready() -> LinkHandle {
+    LinkHandle::recording().0
+}
+
+fn trusted() -> Fake {
+    Fake {
+        refuse: Rc::default(),
+        trusted: true,
+    }
+}
+
+/// Both chord keys' `edge` at `at`, as the tap delivers them; the last one's deadline.
+fn chord(deliver: &Deliver, edge: Edge, at: Instant) -> Option<Instant> {
+    let time = EventTime::new(at)
+        .with_queued_press(2)
+        .with_keyboard_read(Ok);
+    [Key::LeftControl, Key::LeftAlt].map(|key| deliver(Event::Key { key, edge }, time))[1]
+}
+
+/// A hold from `at`, recognized at its deadline and released then.
+fn hold_and_release(deliver: &Deliver, at: Instant) -> Instant {
+    let due = chord(deliver, Edge::Down, at).expect("a deadline");
+    deliver(Event::Deadline, EventTime::new(due));
+    chord(deliver, Edge::Up, due);
+    due
+}
+
+fn told(told: &Receiver<NativeEvent>) -> Vec<NativeEvent> {
+    std::iter::from_fn(|| told.try_recv().ok()).collect()
+}
+
+fn effects(events: &[NativeEvent]) -> Vec<KeyEffect> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            NativeEvent::Keys { effect, .. } => Some(*effect),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Mutation: drop the adapter's open send.
+#[test]
+fn a_double_tap_tells_open_input_once() {
+    let (_hold, deliver, heard) = armed(ready(), trusted());
+    let at = Instant::now();
+    for at in [at, at + Duration::from_millis(100)] {
+        chord(&deliver, Edge::Down, at);
+        chord(&deliver, Edge::Up, at);
+    }
+    assert_eq!(effects(&told(&heard)), [KeyEffect::OpenInput]);
+}
+
+/// A hold whose talk Esc is refused tells nothing and retires its generation at once, so a newer
+/// gesture arms while it is still held. Mutation: keep a refused hold's generation.
+#[test]
+fn a_hold_with_a_refused_talk_escape_retires_its_generation() {
+    let fake = Fake {
+        refuse: Rc::new(Cell::new(true)),
+        trusted: true,
+    };
+    let link = ready();
+    let gate = link.microphone_gate();
+    let (_hold, deliver, heard) = armed(link, fake);
+    let due = chord(&deliver, Edge::Down, Instant::now()).expect("a deadline");
+    deliver(Event::Deadline, EventTime::new(due));
+    assert_eq!(gate.latest(), 1, "hold 1 armed");
+    assert_eq!(
+        gate.arm(GestureId(2))
+            .map(|generation| generation.gesture()),
+        Ok(GestureId(2)),
+        "hold 1's gate was retired while it is held"
+    );
+    chord(&deliver, Edge::Up, due);
+    assert_eq!(effects(&told(&heard)), [KeyEffect::Ended(GestureId(1))]);
+}
+
+/// Without the grant the pump hears `KeysLost`, the hold is lost and nothing is armed. Mutation:
+/// keep the hold on a refusal.
+#[test]
+fn not_granted_tells_keys_lost_and_arms_nothing() {
+    let (route, heard) = async_channel::unbounded();
+    let lost = Rc::new(Cell::new(0));
+    let counted = Rc::clone(&lost);
+    let hold = Rc::new(Hold::new(ready(), route, move || {
+        counted.set(counted.get() + 1);
+    }));
+    let armed = arm(&hold, trusted(), |_, _| {
+        Err::<(), _>(KeysRefused::NotGranted)
+    });
+    assert_eq!(armed, None);
+    assert!(matches!(told(&heard)[..], [NativeEvent::KeysLost]));
+    assert_eq!((hold.lost(), lost.get()), (true, 1));
+    assert_eq!(hold.next_stamp(), None, "no later keys");
+}
+
+/// With `REPORT` lacking `Keys`, nothing makes a tap; once wired, the one call does. Mutation:
+/// arm whatever `REPORT` says.
+#[test]
+fn with_report_lacking_keys_watch_arms_nothing() {
+    let made = Rc::new(Cell::new(0));
+    let watch = |keys| {
+        let made = Rc::clone(&made);
+        let (route, _heard) = async_channel::unbounded();
+        watch_with(ready(), route, keys, move |_, _| {
+            made.set(made.get() + 1);
+            Err(KeysRefused::Tap)
+        });
+    };
+    watch(Mac::REPORT.get(Role::Keys));
+    assert_eq!(made.get(), 0);
+    watch(Capability::Available);
+    assert_eq!(made.get(), 1);
+}
+
+/// A hold's end is continuous when its talk Esc went back for sure, and not when the give-back
+/// may have failed. Mutation: drop the trust from the end.
+#[test]
+fn a_hold_s_end_is_continuous_only_after_a_trusted_give_back() {
+    for trusted in [true, false] {
+        let fake = Fake {
+            refuse: Rc::default(),
+            trusted,
+        };
+        let (_hold, deliver, heard) = armed(ready(), fake);
+        hold_and_release(&deliver, Instant::now());
+        let ends: Vec<_> = told(&heard)
+            .into_iter()
+            .filter_map(|event| match event {
+                NativeEvent::Hold {
+                    key: HoldKey::End { continuous, .. },
+                    ..
+                } => Some(continuous),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ends, [trusted]);
+    }
+}
+
+/// A talk Esc press ends the tracked hold through the keys, and a loss meanwhile drops them.
+/// Mutations: an empty `talk_pressed`; an empty `drop_keys`.
+#[test]
+fn a_talk_escape_press_ends_the_hold_and_a_loss_drops_the_keys() {
+    let link = ready();
+    let (route, heard) = async_channel::unbounded();
+    watch_with(
+        link.clone(),
+        route,
+        Capability::Available,
+        |deliver, lost| Ok(MacKeys::portless(deliver, lost)),
+    );
+    let dock = || {
+        DOCK.with(|cell| {
+            cell.get()
+                .map(|dock| (dock.keys.borrow().is_some(), dock.hold.lost()))
+        })
+    };
+    link.track_input(GestureId(1));
+    talk_pressed();
+    assert!(matches!(
+        told(&heard)[..],
+        [NativeEvent::Hold {
+            key: HoldKey::End {
+                gesture: GestureId(1),
+                cancelled: true,
+                ..
+            },
+            ..
+        }]
+    ));
+    assert_eq!(dock(), Some((true, false)));
+    link.track_input(GestureId(2));
+    heard.close();
+    talk_pressed();
+    assert_eq!(
+        dock(),
+        Some((false, true)),
+        "the lost hold dropped the keys"
+    );
+}

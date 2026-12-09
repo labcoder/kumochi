@@ -10,6 +10,7 @@ use unic_langid::LanguageIdentifier;
 const ENGLISH: &str = include_str!("../../../locales/en/shell.ftl");
 mod claude;
 mod issues;
+pub use issues::IssueRowText;
 mod work;
 
 /// Declares [`Text`] from one table. Each line names a string and its ID in
@@ -119,6 +120,8 @@ texts! {
     PeekModelUnavailable => "peek-model-unavailable",
     PeekConnectionNeeded => "peek-connection-needed",
     PeekTaskRunning => "peek-task-running",
+    PeekHoldStops => "peek-hold-stops",
+    PeekHoldStopsUnnamed => "peek-hold-stops-unnamed",
     PeekExampleTask => "peek-example-task",
     PeekExampleModel => "peek-example-model",
     PerchOn => "carry-perch-on",
@@ -157,6 +160,7 @@ texts! {
     ChatIssue => "chat-issue",
     ChatScreen => "chat-screen",
     WorkSteps => "work-steps",
+    WorkStepsUnfinished => "work-steps-unfinished",
     WorkCalls => "work-calls",
     WorkErrors => "work-errors",
     WorkStopped => "work-stopped",
@@ -209,6 +213,11 @@ texts! {
     TaskReplaceAskUnnamed => "task-replace-ask-unnamed",
     TaskReplaceNotNow => "task-replace-not-now",
     TaskReplaceConfirm => "task-replace-confirm",
+    TaskCarryOn => "task-carry-on",
+    TaskCarryOnWords => "task-carry-on-words",
+    TaskStopped => "task-stopped",
+    TaskStoppedForChat => "task-stopped-for-chat",
+    TaskStoppedForTask => "task-stopped-for-task",
 
     // Tasks
     Threads => "threads-title",
@@ -291,6 +300,8 @@ texts! {
     IssueCheckAgain => "issue-check-again",
     IssueReplacement => "issue-replacement",
     IssueListRepositories => "issue-list-repositories",
+    IssueConnectGitHub => "issue-connect-github",
+    IssueSignInGitHub => "issue-sign-in-github",
     IssuePending => "issue-pending",
     IssueQueueFailed => "issue-queue-failed",
     IssueActionUnavailable => "issue-action-unavailable",

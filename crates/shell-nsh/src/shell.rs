@@ -1381,6 +1381,7 @@ impl Shell {
             let level = pending.map_or_else(VoiceLevel::default, |hold| hold.level().clone());
             self.owed.push(Owed::Next(Next::Heard(level)));
         }
+        let stops = self.chat.hold_stops();
         let key = copy::Key::project(
             view.facts.mood(now),
             view.notice.map(|row| row.title.as_str()),
@@ -1391,7 +1392,8 @@ impl Shell {
             self.offer,
             self.hold.failed(now).map(|(_, text)| text),
         )
-        .escape(self.escape_control(now), self.escape_held());
+        .escape(self.escape_control(now), self.escape_held())
+        .stops(stops.as_deref());
         let event = match (key.status_word(), view.facts.run) {
             (Text::KumoDone, Run::Done(_)) => self
                 .session
@@ -2188,6 +2190,9 @@ impl Shell {
             | LinkEvent::Account { .. }
             | LinkEvent::Connections { .. }
             | LinkEvent::GitHub { .. }
+            | LinkEvent::ActionState { .. }
+            | LinkEvent::IssueRefused { .. }
+            | LinkEvent::IssueUnavailable { .. }
             | LinkEvent::ScreenHolds { .. }
             | LinkEvent::RunState { .. }
             | LinkEvent::VoiceHold { .. }
@@ -2207,9 +2212,6 @@ impl Shell {
             | LinkEvent::ModelChoice { .. }
             | LinkEvent::KeyStage { .. }
             | LinkEvent::GitHubError { .. }
-            | LinkEvent::ActionState { .. }
-            | LinkEvent::IssueRefused { .. }
-            | LinkEvent::IssueUnavailable { .. }
             | LinkEvent::HistoryCleanupPending { .. }
             // `erase_heard` took it.
             | LinkEvent::ProfileErase { .. }

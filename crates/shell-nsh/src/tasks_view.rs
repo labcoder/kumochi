@@ -233,7 +233,9 @@ pub(crate) fn task_header(
     let next = move || cards.with(|c| c.next().map(|card| (card.id, card.title.clone())));
     let open = move || {
         cards.with(|c| match &c.open {
-            Opened::Task { id, title, group } => Some((*id, title.clone(), *group)),
+            Opened::Task {
+                id, title, group, ..
+            } => Some((*id, title.clone(), *group)),
             Opened::Overview | Opened::New => None,
         })
     };
@@ -742,6 +744,10 @@ fn dot(group: Group, size: f32) -> impl IntoElement {
         .rounded(px(size / 2.0))
         .bg(move || ink(group))
 }
+
+#[path = "tasks_view/stopped.rs"]
+mod stopped;
+pub(crate) use stopped::stopped_line;
 
 #[path = "tasks_view/edits.rs"]
 mod edits;

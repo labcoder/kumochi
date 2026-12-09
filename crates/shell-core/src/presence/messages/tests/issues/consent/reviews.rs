@@ -206,3 +206,19 @@ fn cancelling_before_mint_and_superseding_in_the_peer_view_leave_no_old_authorit
     assert_eq!(f.controls.try_recv().unwrap(), payload(6, 2));
     assert!(f.controls.try_recv().is_err());
 }
+
+#[test]
+fn reviews_send_never_queues_a_consent() {
+    let mut f = fixture(ActionState::Draft);
+    f.open(0);
+    let forged = IssueOp::Consent {
+        draft: DraftId(9),
+        hash: ContentHash([7; 32]),
+        approval: ApprovalRev(2),
+        decision: Decision::File,
+    };
+    assert!(!f.review(|reviews| reviews.send(forged)));
+    assert!(f.controls.try_recv().is_err(), "nothing reaches the link");
+    f.decide(0, true, &SHOWN);
+    assert_eq!(f.controls.try_recv().unwrap(), payload(2, 2));
+}
