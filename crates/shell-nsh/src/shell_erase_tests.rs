@@ -1,4 +1,4 @@
-//! Delete everything in the pump: the switch that keeps it off, one confirmation per opening,
+//! Delete everything in the pump: the switch that offers it, one confirmation per opening,
 //! the maintenance window that holds the profile, and the restart that ends the shell once.
 
 use std::time::{Duration, Instant};
@@ -592,29 +592,28 @@ fn offer(shell: &Shell) -> u64 {
     }
 }
 
-/// The shipped shell sends no confirmation, whatever is pressed: activation changes this test
-/// on purpose, with `erase::OFFERED`.
+/// The shipped shell offers Delete everything: Privacy's row is available and the dialog's final
+/// button live, and its press sends one confirmation with the checkbox as it stood.
 #[test]
-fn erase_is_off_in_the_shipped_shell() {
+fn the_shipped_shell_offers_delete_everything() {
     let (mut shell, heard, panel) = with_panel(Instant::now());
-    assert!(!shell.screen.offered, "the final button shows disabled");
-    sent(&heard);
-    for remove_models in [true, false, true] {
-        let opening = shell
-            .screen
-            .opening
-            .expect("an open profile shows an opening");
-        in_panel(
-            &mut shell,
-            panel,
-            SettingsPress::ConfirmErase {
-                opening,
-                remove_models,
-            },
-        );
-    }
-    assert_eq!(sent(&heard), []);
+    assert!(shell.screen.offered, "the final button shows enabled");
     assert_eq!(shell.screen.status, EraseStatus::Available);
+    sent(&heard);
+    let opening = shell
+        .screen
+        .opening
+        .expect("an open profile shows an opening");
+    in_panel(
+        &mut shell,
+        panel,
+        SettingsPress::ConfirmErase {
+            opening,
+            remove_models: true,
+        },
+    );
+    assert_eq!(sent(&heard), [erase(1, true)]);
+    assert_eq!(shell.screen.status, EraseStatus::Requesting);
 }
 
 /// The pump issues an opening when the profile opens and takes one press for it: a press for

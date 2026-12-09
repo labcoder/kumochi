@@ -249,4 +249,5 @@ profile you've used on this Windows account, you can remove them yourself:
      `Kumochi/chatgpt/0/3`
    - `anthropic-key.Kumochi` or `anthropic-key-staged.Kumochi`
 4. Expand each one and choose **Remove**. Leave every other entry alone.
-5. Start Kumochi and choose Delete everything again.
+5. Start Kumochi. It tries the unfinished deletion again on its own; choose **Try again** only if
+   the window still offers it.

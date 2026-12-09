@@ -16,10 +16,10 @@ use crate::platform::settings_view::{GeneralDisplay, PrivacyDisplay, VoiceDispla
 use crate::platform::welcome_view::Detail;
 use crate::ui::theme::Backdrop;
 
-/// Delete everything stays off until the native complete-erase run passes (OSC-917): while this
-/// is false no build sends a confirmation, though the row and its dialog show. Activation changes
-/// this and `erase_is_off_in_the_shipped_shell` together, on purpose.
-pub(super) const OFFERED: bool = false;
+/// Delete everything is offered (OSC-917). False would keep every build from sending a
+/// confirmation while the row and its dialog still show; `the_shipped_shell_offers_delete_everything`
+/// pins it on.
+pub(super) const OFFERED: bool = true;
 
 /// Whether this shell takes a confirmation at all.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -2272,11 +2272,10 @@ folder yet. "Your data" holds Clear Kumo's chat, then Delete everything.
 - Opening, the checkbox, Cancel, Escape and closing the window send nothing.
 - The row then reads the status: requesting, the brain's refusal, a local refusal, offline or in use. It never reads "deleted". On the brain's `Restarting` it reads Paper's "Deleting…", the asking shell's last frame before it exits.
 
-**Off until activation.** `shell/erase.rs`'s `OFFERED` is false. While it is false, `Shell` takes no
-confirmation at all, and the dialog's final button shows disabled. The row and dialog still show,
-so they can be reviewed. `erase_is_off_in_the_shipped_shell` fails if it flips, and activation
-changes both on purpose. Maintenance's Try again isn't gated: it exists only after an erase was
-recorded.
+**One switch.** `shell/erase.rs`'s `OFFERED` is true since the native complete erase passed
+(OSC-917), and `the_shipped_shell_offers_delete_everything` pins it. False would make `Shell` take
+no confirmation at all and show the dialog's final button disabled, while the row and dialog still
+show. Maintenance's Try again isn't gated: it exists only after an erase was recorded.
 
 **Maintenance.** The first maintenance status opens the window on the maintenance page, even on a
 launch that never showed Settings. Escape does nothing there; the close press, Alt+F4 included,
