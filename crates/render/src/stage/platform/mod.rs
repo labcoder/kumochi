@@ -19,19 +19,24 @@ mod windows;
 #[cfg(target_os = "macos")]
 #[expect(
     unsafe_code,
-    reason = "the Metal calls wgpu doesn't wrap, a device's marker command buffers, Core Text's \
-              layout for the measure, and Core Graphics' bitmap for the label raster"
+    reason = "the Metal calls wgpu doesn't wrap, a device's marker command buffers, the host \
+              panel and its notification observers on main, Core Text's layout for the measure, \
+              and Core Graphics' bitmap for the label raster"
 )]
 mod macos;
 
+#[cfg(not(any(windows, target_os = "macos")))]
+pub(crate) use self::host::Window;
 #[cfg(not(windows))]
-pub(crate) use self::host::{Window, dispatch, refresh};
+pub(crate) use self::host::{dispatch, refresh};
 #[cfg(target_os = "macos")]
 pub use self::macos::retire_all;
 #[cfg(target_os = "macos")]
 pub(crate) use self::macos::{ALPHA, BACKEND, Raster, Shaper, Watch, configure, removed};
 #[cfg(target_os = "macos")]
 pub(crate) use self::macos::{Signal, Timer, wait};
+#[cfg(target_os = "macos")]
+pub(crate) use self::macos::{Visual, Window, surface};
 #[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) use self::wake::{Signal, Timer, wait};
 #[cfg(windows)]
@@ -49,7 +54,7 @@ use crate::limits::{LABEL_HEIGHT, LABEL_LINE, LABEL_WIDTH};
 /// What woke the stage thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Woke {
-    /// The signal was raised.
+    /// The signal was raised, or on the Mac main noted the stage's host.
     Signal,
     /// The timer fired.
     Timer,
@@ -243,11 +248,11 @@ impl Raster {
 }
 
 /// Without a compositor in this build there is no visual: no value of this type is ever made.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 #[derive(Debug)]
 pub(crate) enum Visual {}
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 impl Visual {
     /// Never reached: no visual exists.
     pub(crate) fn attach(&self) -> bool {
@@ -261,7 +266,7 @@ impl Visual {
 }
 
 /// None: no visual exists on this system to make a surface on.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) fn surface(_: &wgpu::Instance, _: &Visual) -> Option<wgpu::Surface<'static>> {
     None
 }
@@ -393,14 +398,19 @@ mod wake {
     }
 }
 
-/// Off Windows every open answers `Window` with nothing left.
+/// Off Windows no window notes anything and no compositor is read, and off the Mac too every
+/// open answers `Window` with nothing left.
 #[cfg(not(windows))]
 mod host {
     use std::time::{Duration, Instant};
 
+    #[cfg(not(target_os = "macos"))]
     use kumochi_protocol::geometry::WindowRef;
 
-    use super::{Seen, Visual};
+    use super::Seen;
+    #[cfg(not(target_os = "macos"))]
+    use super::Visual;
+    #[cfg(not(target_os = "macos"))]
     use crate::stage::{HostFailure, OpenFailure, Opened, Stack};
 
     /// Nothing: no window exists to note anything.
@@ -414,8 +424,10 @@ mod host {
     }
 
     /// No value of this type is ever made.
+    #[cfg(not(target_os = "macos"))]
     pub(crate) enum Window {}
 
+    #[cfg(not(target_os = "macos"))]
     impl Window {
         /// Always `Window`, with nothing left.
         pub(crate) fn open() -> Result<Self, OpenFailure> {
@@ -457,6 +469,11 @@ mod host {
 
         /// Never reached: no window exists.
         pub(crate) fn hide(&self) -> bool {
+            match *self {}
+        }
+
+        /// Never reached: no window exists.
+        pub(crate) fn visible(&self) -> bool {
             match *self {}
         }
 

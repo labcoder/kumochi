@@ -3,17 +3,20 @@
 //! to main with a ticket, and waits a bounded time for the answer in its [`Lane`]. An op for a
 //! generation the stage retired is dropped unrun, but a `Destroy`, which answers `Gone` only once
 //! main no longer finds the panel. Main answers a show with what the system reads of the panel
-//! straight after, into the stage's [`Occlusion`]. The main-queue post is D5b2's.
+//! straight after, into the stage's [`Occlusion`], and the panel's occlusion notes keep it after,
+//! waking the stage's wait once the wait has taken the lane.
 
 use std::{
     cell::RefCell,
+    ptr,
     sync::{
-        Arc, Condvar, Mutex, PoisonError,
-        atomic::{AtomicU64, Ordering},
+        Arc, Condvar, Mutex, OnceLock, PoisonError,
+        atomic::{self, AtomicBool, AtomicU64, Ordering},
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 
+use dispatch2::{DispatchQueue, DispatchRetained, DispatchSemaphore};
 use kumochi_protocol::geometry::WindowRef;
 use objc2::MainThreadMarker;
 
@@ -38,8 +41,10 @@ pub(crate) trait Panel {
     fn close(&mut self) -> bool;
 }
 
-/// Makes a host's panel on main, which the marker proves; none when it can't, with nothing left.
-pub(crate) type Opener = Box<dyn FnOnce(MainThreadMarker) -> Option<Box<dyn Panel>> + Send>;
+/// Makes a host's panel on main, which the marker proves, for the lane and the generation it
+/// opens; none when it can't, with nothing left.
+pub(crate) type Opener =
+    Box<dyn FnOnce(MainThreadMarker, &Arc<Lane>, u64) -> Option<Box<dyn Panel>> + Send>;
 
 /// One op on a host's panel, one per step of the shared `Window`.
 pub(crate) enum Op {
@@ -95,6 +100,12 @@ pub(crate) struct Lane {
     answered: Condvar,
     /// Whether the stage's host shows, as main last read it.
     occlusion: Occlusion,
+    /// The stage thread's semaphore, once its wait has taken the lane.
+    wake: OnceLock<DispatchRetained<DispatchSemaphore>>,
+    /// Main noted the host since the wait last asked.
+    noted: AtomicBool,
+    /// How many screen changes main noted since the lane was made.
+    screens: AtomicU64,
 }
 
 /// Whether a stage's host shows, as main last read it: one word holding the generation it was
@@ -118,10 +129,6 @@ impl Occlusion {
     }
 
     /// Whether `generation`'s host reads visible.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "D5b2's window reads it for the stage")
-    )]
     pub(crate) fn visible(&self, generation: u64) -> bool {
         self.0.load(Ordering::Acquire) == generation << 1 | 1
     }
@@ -131,6 +138,39 @@ impl Lane {
     fn answer(&self, ticket: u64, reply: Reply) {
         *self.answer.lock().unwrap_or_else(PoisonError::into_inner) = Some((ticket, reply));
         self.answered.notify_all();
+    }
+
+    /// Keeps what main read of `generation`'s host, then hands the stage's semaphore to `signal`
+    /// once its wait has taken the lane, so the stage reads the write after it wakes.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "what the system reads of a host is one yes or no"
+    )]
+    pub(crate) fn note(
+        &self,
+        generation: u64,
+        visible: bool,
+        signal: impl FnOnce(&DispatchSemaphore),
+    ) {
+        self.occlusion.write(generation, visible);
+        self.noted(signal);
+    }
+
+    /// Counts a screen change main noted, then wakes the stage as [`Lane::note`] does.
+    pub(crate) fn screened(&self, signal: impl FnOnce(&DispatchSemaphore)) {
+        self.screens.fetch_add(1, Ordering::AcqRel);
+        self.noted(signal);
+    }
+
+    /// Marks the lane noted, then hands the stage's semaphore to `signal` once its wait has taken
+    /// the lane.
+    fn noted(&self, signal: impl FnOnce(&DispatchSemaphore)) {
+        self.noted.store(true, Ordering::Release);
+        // Paired with `Remote::wake`'s: one side sees the other, so no note goes unseen.
+        atomic::fence(Ordering::SeqCst);
+        if let Some(wake) = self.wake.get() {
+            signal(wake);
+        }
     }
 }
 
@@ -155,15 +195,51 @@ impl<P: Fn(Posted)> Remote<P> {
     }
 
     /// Opens the next generation's host with `opener`, waiting until `until` at most for main's
-    /// answer. One that doesn't come in time retires the generation, so a late open makes
-    /// nothing, and main's `Destroy` closes one already made; none then, as nothing is proved.
-    pub(crate) fn open(&mut self, opener: Opener, until: Instant) -> Option<Reply> {
+    /// answer. One that doesn't come in time is destroyed with `grace` more: the retire makes a
+    /// late open make nothing, and main's `Destroy` closes one already made. Then the error says
+    /// whether main proved no panel is left.
+    pub(crate) fn open(
+        &mut self,
+        opener: Opener,
+        until: Instant,
+        grace: Duration,
+    ) -> Result<Reply, bool> {
         self.generation += 1;
-        let reply = self.ask(Op::Open(opener), until);
-        if reply.is_none() {
-            self.retire();
-        }
-        reply
+        self.ask(Op::Open(opener), until)
+            .ok_or_else(|| self.destroy(Instant::now() + grace))
+    }
+
+    /// Hands the stage thread's `semaphore` to the lane, so main's notes wake its wait. The lane
+    /// keeps the first it is handed: a stage thread waits on its one `Signal`.
+    pub(crate) fn wake(&self, semaphore: &DispatchRetained<DispatchSemaphore>) {
+        let held = self.lane.wake.get_or_init(|| semaphore.clone());
+        debug_assert!(
+            ptr::eq::<DispatchSemaphore>(&raw const **held, &raw const **semaphore),
+            "one signal waits on a stage thread"
+        );
+        atomic::fence(Ordering::SeqCst);
+    }
+
+    /// Whether main noted the host since the wait last asked, including before the wait took the
+    /// lane.
+    pub(crate) fn news(&self) -> bool {
+        self.lane.noted.swap(false, Ordering::AcqRel)
+    }
+
+    /// The lane main answers this remote in.
+    #[cfg(test)]
+    pub(crate) fn lane(&self) -> &Arc<Lane> {
+        &self.lane
+    }
+
+    /// How many screen changes main noted for this stage.
+    pub(crate) fn screens(&self) -> u64 {
+        self.lane.screens.load(Ordering::Acquire)
+    }
+
+    /// Whether the current generation's host reads visible.
+    pub(crate) fn visible(&self) -> bool {
+        self.lane.occlusion.visible(self.generation)
     }
 
     /// Asks `op` of the current generation, waiting until `until` at most for main's answer.
@@ -173,8 +249,7 @@ impl<P: Fn(Posted)> Remote<P> {
     }
 
     /// Retires the current generation and waits until `until` at most for main to find no panel
-    /// of it, so a teardown's last destroy gets what its deadline has left. False when main
-    /// answers otherwise or not in time.
+    /// of it. False when main answers otherwise or not in time.
     pub(crate) fn destroy(&mut self, until: Instant) -> bool {
         let ticket = self.retire();
         self.wait(ticket, until) == Some(Reply::Gone)
@@ -315,7 +390,7 @@ impl Hosts {
         generation: u64,
         opener: Opener,
     ) -> bool {
-        let Some(panel) = opener(mtm) else {
+        let Some(panel) = opener(mtm, lane, generation) else {
             return false;
         };
         self.entries.push(Entry {
@@ -337,6 +412,16 @@ impl Hosts {
 thread_local! {
     /// The registry, on main only.
     static HOSTS: RefCell<Hosts> = RefCell::default();
+}
+
+/// Hands `posted` to main's queue, where the registry runs it. Main's queue runs on main, so the
+/// marker is always there; were it not, the op would be dropped unanswered, as a late one is.
+pub(crate) fn post(posted: Posted) {
+    DispatchQueue::main().exec_async(move || {
+        if let Some(mtm) = MainThreadMarker::new() {
+            HOSTS.with_borrow_mut(|hosts| hosts.run(mtm, posted));
+        }
+    });
 }
 
 /// At quit, on main: closes every host panel synchronously, and drops every op still queued for

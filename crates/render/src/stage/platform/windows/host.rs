@@ -464,13 +464,20 @@ impl Window {
 
     /// Shows the window without activating it or changing its place; whether it reads shown.
     pub(crate) fn show(&self) -> bool {
-        self.visible(SWP_SHOWWINDOW)
+        self.set_shown(SWP_SHOWWINDOW)
     }
 
     /// Hides the window without changing its place; whether it reads hidden. A window already
     /// destroyed reads hidden.
     pub(crate) fn hide(&self) -> bool {
-        self.visible(SWP_HIDEWINDOW)
+        self.set_shown(SWP_HIDEWINDOW)
+    }
+
+    /// Whether the window can be seen, so its surface gives images: always here, where a
+    /// composition swap chain takes a present whatever covers the window, so no host is hidden.
+    #[expect(clippy::unused_self, reason = "the Mac reads its window's occlusion")]
+    pub(crate) fn visible(&self) -> bool {
+        true
     }
 
     /// Keeps the window out of every capture and reads it back: the affinity it had before. A
@@ -507,7 +514,7 @@ impl Window {
         set.is_ok() && self.affinity() == Some(affinity)
     }
 
-    fn visible(&self, flag: SET_WINDOW_POS_FLAGS) -> bool {
+    fn set_shown(&self, flag: SET_WINDOW_POS_FLAGS) -> bool {
         let shown = flag == SWP_SHOWWINDOW;
         let Some(hwnd) = self.hwnd else {
             return !shown;

@@ -39,7 +39,7 @@ use crate::{
 use crate::{
     BuildInput, Drawn, Failure, FrameBuf, Gpu, HostEnd, Mesh, Sheet, Swap, View,
     limits::{GPU_BUDGET, MAX_IN_FLIGHT, UPLOADED},
-    stage::{Raster, Step, TRACE, Woke, dispatch, probe},
+    stage::{Raster, Sight, Step, TRACE, Woke, dispatch, probe},
 };
 
 /// None in a copy of the test binary that runs one case alone: the lock is a device of its own
@@ -97,6 +97,9 @@ pub(super) struct Rig {
     /// The owner's end of the warm wish.
     #[cfg(windows)]
     pub(super) warm: Arc<AtomicBool>,
+    /// The owner's end of the host's visibility.
+    #[cfg(windows)]
+    pub(super) sight: Arc<Sight>,
     pub(super) stage: Stage,
     events: Receiver<Event>,
     _lock: Lock,
@@ -118,6 +121,8 @@ fn rig_on(sink: Box<dyn EventSink>, events: Receiver<Event>, family: &str) -> Ri
     let (frames, controls, inbox) = queues(renderer);
     #[cfg(windows)]
     let warm = inbox.warmth();
+    #[cfg(windows)]
+    let sight = inbox.sight();
     let signal = Arc::new(Signal::new().expect("an event"));
     let timer = Timer::new().expect("a timer");
     #[cfg_attr(
@@ -135,6 +140,8 @@ fn rig_on(sink: Box<dyn EventSink>, events: Receiver<Event>, family: &str) -> Ri
         signal,
         #[cfg(windows)]
         warm,
+        #[cfg(windows)]
+        sight,
         stage,
         events,
         _lock: lock,
@@ -203,7 +210,7 @@ impl Rig {
 
     /// The host's swap chain's count of presents.
     #[cfg(windows)]
-    fn presents(&mut self) -> u32 {
+    pub(super) fn presents(&mut self) -> u32 {
         self.stage.direct().1.swap_chain()[0]
     }
 
@@ -251,7 +258,7 @@ pub(super) fn shape(id: u64) -> RenderCache {
 
 /// What each frame answered: its pictures' outcomes and the parts taken.
 #[cfg(windows)]
-fn answers(reports: &[Report]) -> Vec<([Option<Outcome>; PICTURES], Option<u32>)> {
+pub(super) fn answers(reports: &[Report]) -> Vec<([Option<Outcome>; PICTURES], Option<u32>)> {
     reports
         .iter()
         .filter_map(|report| match *report {
@@ -265,7 +272,7 @@ fn answers(reports: &[Report]) -> Vec<([Option<Outcome>; PICTURES], Option<u32>)
 
 /// `outcomes` by the frame's places.
 #[cfg(windows)]
-fn earned(outcomes: &[Outcome]) -> [Option<Outcome>; PICTURES] {
+pub(super) fn earned(outcomes: &[Outcome]) -> [Option<Outcome>; PICTURES] {
     let mut all = [None; PICTURES];
     for (place, outcome) in all.iter_mut().zip(outcomes) {
         *place = Some(*outcome);

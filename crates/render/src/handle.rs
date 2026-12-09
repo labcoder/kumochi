@@ -22,7 +22,7 @@ use crate::{
     limits::{FRAME_BUFFERS, PICTURES},
     stage::{
         BatchLease, Control, Event, EventSink, FrameLease, HostId, Inbox, Open, Report, RequestId,
-        Signal, Submission, SubmissionId, Swap, fresh, queues, run,
+        Sight, Signal, Submission, SubmissionId, Swap, Visibility, fresh, queues, run,
     },
 };
 
@@ -64,6 +64,8 @@ pub struct Answer {
     pub sent: Option<RequestId>,
     /// The waiting restack this event let go, now sent.
     pub restacked: Option<RequestId>,
+    /// What a `Visibility` report's settle read the host as; none for any other report.
+    pub(crate) seen: Option<Visibility>,
 }
 
 struct Queues {
@@ -106,6 +108,7 @@ pub struct Renderer {
     restoring: Option<RequestId>,
     tick: bool,
     warm: Arc<AtomicBool>,
+    sight: Arc<Sight>,
     start: Option<Start>,
     thread: Option<JoinHandle<()>>,
 }
@@ -217,6 +220,7 @@ impl Renderer {
         let id = fresh();
         let (frames, controls, inbox) = queues(id);
         let warm = inbox.warmth();
+        let sight = inbox.sight();
         let mut leases = Vec::with_capacity(FRAME_BUFFERS);
         leases.extend((0..FRAME_BUFFERS).map(|_| FrameLease::new(id)));
         let renderer = Self {
@@ -238,6 +242,7 @@ impl Renderer {
             restoring: None,
             tick: false,
             warm,
+            sight,
             start: None,
             thread: None,
         };
@@ -507,6 +512,7 @@ impl Renderer {
             report,
             sent: None,
             restacked: None,
+            seen: None,
         };
         if !ours {
             return None;
@@ -559,6 +565,7 @@ impl Renderer {
                 lost = Some((host, gone));
             }
             Report::Ended { host, .. } if self.current == Some(host) => self.current = None,
+            Report::Visibility { .. } => answer.seen = Some(self.sight.settle()),
             Report::Stopped { host, gone } => {
                 self.queues = None;
                 lost = host.filter(|_| gone).map(|host| (host, true));

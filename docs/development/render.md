@@ -598,17 +598,23 @@ stage thread that reads them is "The stage thread" below.
 - **Reports.** `Report` is plain data: a frame answered, with each picture's `Outcome`, the
   parts built when a batch rode and a tick if one was due; a barrier, open, restack, exclude,
   restore or retire receipt; a
-  host that ended unasked (`Ended`); the thread ending (`Stopped`); a tick; and the warm done
-  (`Warmed`), which answers no control. The stage answers each control it takes with exactly
+  host that ended unasked (`Ended`); the thread ending (`Stopped`); a tick; the warm done
+  (`Warmed`); and the held host read hidden or visible again (`Visibility`). The last two answer
+  no control. The stage answers each control it takes with exactly
   one report, one that changes nothing included.
 - **Leases.** A `FrameLease` lends one of the three `FrameBuf`s and a `BatchLease` the one
   `BuildInput`. Neither can be made or cloned outside the crate, and a dropped one is lost to
   its renderer; a dropped batch lease wipes what it copied. Their `Debug` prints counts only.
 - **Events.** An `Event` is a `Report` and the leases it brings home. The host shell's
   `EventSink` must carry events in order without blocking or, once warm, allocating, and hold
-  thirteen at once (`limits::SINK_EVENTS`): three frames, one each of barrier, open, retire,
-  restack and tick, an `Ended`, a `Stopped`, a `Warmed`, and two kept for the capture cover's
-  receipts.
+  fourteen at once (`limits::SINK_EVENTS`): three frames, one each of barrier, open, retire,
+  restack and tick, an `Ended`, a `Stopped`, a `Warmed`, a `Visibility`, and two kept for the
+  capture cover's receipts.
+- **Visibility.** `Visibility { host }` carries no state. The stage writes the host's state to
+  an atomic the `Inbox` shares with the handle (`Sight`) and posts the report only when none is
+  unsettled; the handle's settle clears that flag, then reads the state into `Answer` for the
+  painter. However often the host flips, the route holds at most one, and the settle reads the
+  latest flip.
 - **A fake stage for shells' tests.** `fixture` (under `cfg(test)` or the `test-support` feature)
   pairs a real `Painter` with a `Stage` the test drives on its own thread: it lists the requests
   queued (`controls`) and makes the stage's answers (`opened`, `answer`, `cleared`, `tick`), so a
@@ -833,7 +839,15 @@ leases are lost to their own.
   the waiting swap (`Frames::swap`) on the buffer and submits, keeping a flight: the submission,
   the connection, the host, a sequence number, the time, the placement count and the tickets.
   `Pass::failed` means call `paint_failed` once the borrow ends. It submits nothing before a
-  confirmed show, on an uncertain host, while a barrier is out or once closed.
+  confirmed show, on a hidden or an uncertain host, while a barrier is out or once closed.
+- **A hidden host.** A settled `Visibility` naming the current host reads the stage's state.
+  While it reads hidden, `owed()` is false and `paint` submits nothing, so a `Dropped`
+  answer, which still forgets a whole geometry and owes a frame, sends nothing until the host
+  reads visible; then exactly one frame is owed. This is apart from `shown`, which the presence
+  owner confirms and revokes. A report naming any other host changes nothing, and the host's end
+  forgets the state with the host, so the next host starts visible. While hidden nothing is
+  presented, so no paint counts and the reopen budget of the drawing host machine doesn't
+  refill: two unasked ends during one lock still reach `Lost`, as they always have.
 - **Geometry.** The painter marks what the host holds of each geometry: whole, or unfinished up
   to a cursor. `paint` copies what the host lacks into the batch when the batch is home, by
   `BuildInput::add` from the mark's cursor or the first primitive: the successor's geometry
@@ -846,7 +860,7 @@ leases are lost to their own.
   confirmed show, a sample skipped for want of a buffer, a barrier's receipt, a `Dropped`, a pose
   failure dropped as out of date, and a submit refused for anything but closed queues. A submit
   clears it, and so do `reconnect`, a hide and the host's end. It reads false while nothing can
-  be submitted: no host shown, an uncertain one or a closed painter. `Painter::shown` and the
+  be submitted: no host shown, a hidden or an uncertain one, or a closed painter. `Painter::shown` and the
   presenter's `Frames::shown` are separate, and the owner sets both from the same receipt: a
   frame painted while `Frames::shown` is false is still copied and drawn, but counts nothing.
 - **An answer.** `take(event, frames, now)` settles the event first, so its leases are home, and
@@ -928,8 +942,11 @@ and destroys its compositor target and host window itself, on its own queue.
   since it last asked, then `Signal`, then `Timer`; a count left by a wake already answered only
   sleeps again. The first wait that takes a watch gives it the semaphore, and a completion before
   then is still answered, since the wait reads the count first. Nothing signals while nothing is
-  handed, so an idle stage takes no wake. The Mac has no host window yet, so `dispatch` notes
-  nothing and `Window::open` refuses as off Windows.
+  handed, so an idle stage takes no wake. Main's occlusion notes on the host reach the same
+  semaphore the watch's way: each wait hands it to the stage's lane, a note keeps what main read
+  before it signals, and the wait answers a note as `Signal`, since the turn after any wake reads
+  the host again. A note before the wait took the lane is still answered. `dispatch` notes
+  nothing on the Mac: the panel can't be closed from outside, and the display is read by `moved`.
 - **Elsewhere** the signal is a flag and a `Condvar`, and the wait sleeps on it until the
   timer's due, so the stage thread's loop is the same code.
 
@@ -969,6 +986,8 @@ stage thread's turn.
 - **Reads.** `Window::moved` reads the primary monitor again (three system calls), so it is
   for after a noted change or a wait that slept, not every turn. `refresh` reads the
   compositor's last vertical blank and answers the next refresh after now and the period.
+  `Window::visible` is always true: a composition swap chain takes a present whatever covers the
+  window, so no host here is ever hidden ("The stage thread").
 - **Off Windows** `Window::open` answers `Window` with nothing left, no window is ever made
   and `refresh` answers none.
 
@@ -983,29 +1002,32 @@ to see the host left out of it; that is S2 of the native session.
 
 `AppKit` objects belong to the main thread, so on the Mac the stage thread never holds one. The
 registry in `platform/macos/hosts.rs` keeps every host panel on main, and the stage thread names
-its host by a generation number. The panel (`platform/macos/panel.rs`) is built; the stage-side
-`Window`, the main-queue post, the occlusion observer and the configure transaction are still to
-come, so `Window` has no value on the Mac yet and only the quit's sweep below is reached.
+its host by a generation number. The panel is `platform/macos/panel.rs`'s and the stage side's
+`Window` is `platform/macos/window.rs`'s. Both are dormant: `Window::open` answers `Window` with
+nothing made and nothing posted while `HOSTING` is false, which it stays until the Mac's drawing
+role is wired, so only the quit's sweep below runs today.
 
-- **Ops.** The stage thread's end, `Remote`, asks each op with a deadline: `open(opener,
-  until)`, `ask(op, until)` and `destroy(until)`. Each posts the op with its lane, the
-  generation and a ticket. The ops are `Open` (with the opener that makes the panel on main),
-  `Place` and `Stack` with the anchor they read against, answered with where the panel reads,
-  `Show`, `Hide` and `Destroy`. Main answers in the lane's one reply slot, which holds the
-  newest answer and the ticket it answers. A wait takes only its own ticket's answer, so a late
-  answer to an op that timed out is never read as a newer op's.
-- **Bound.** One op gets `MAIN_OP_DEADLINE` (250 ms). A retire's teardown waits for three at
-  most under one deadline across them: the hide its blank also is, a destroy after that hide
-  fails, and the last destroy, which gets whatever the deadline has left. `limits.rs` asserts
-  that the release's polling (`RELEASE_WAIT`, 2,000 polls of at least 1 ms), the three ops and
-  `TEARDOWN_SLACK` fit `RETIRE_DEADLINE`.
+- **Ops.** The stage thread's end, `Remote`, asks each op with a deadline: `open(opener, until,
+  grace)`, `ask(op, until)` and `destroy(until)`. Each posts the op to main's dispatch queue with
+  its lane, the generation and a ticket, and the registry runs it there. The ops are `Open` (with
+  the opener that makes the panel on main), `Place` and `Stack` with the anchor they read against,
+  answered with where the panel reads, `Show`, `Hide` and `Destroy`. Main answers in the lane's one
+  reply slot, which holds the newest answer and the ticket it answers. A wait takes only its own
+  ticket's answer, so a late answer to an op that timed out is never read as a newer op's.
+- **Bound.** Each op gets `MAIN_OP_DEADLINE` (150 ms). A retire's teardown waits for three at most
+  (`TEARDOWN_MAIN_OPS`): the hide its blank also is, a destroy after that hide fails, and the last
+  destroy, so its ops take at most three deadlines. An open waits for five at most
+  (`OPEN_MAIN_OPS`): the open, the place, the show, the stack read and the destroy after a refused
+  stack, of which one main doesn't answer uses two: the open and its destroy. `limits.rs` asserts
+  that the release's polling (`RELEASE_WAIT`, 2,000 polls of at least 1 ms), each set of ops and
+  `STAGE_SLACK` fit `RETIRE_DEADLINE` and `OPEN_DEADLINE`.
 - **Cancel.** The stage owns at most one host, so one watermark per lane, `retired`, cancels
   its stale ops: a retire raises it to the host's generation before it posts `Destroy`. Main
   drops every op at or below the watermark unrun, but `Destroy`. A dropped op answers `Gone`
   when main holds no panel of its generation, and `Ran(false)` at once while one is still held.
-  An open that isn't answered in time retires its generation the same way, so a late open makes
-  nothing and the queued `Destroy` closes one already made, as Windows destroys the window of a
-  failed open.
+  An open that isn't answered in time is destroyed the same way, with one op's grace, so a late
+  open makes nothing and the queued `Destroy` closes one already made, as Windows destroys the
+  window of a failed open.
 - **One host.** An `Open` while the lane holds a panel is refused unrun with `Ran(false)` in
   every build, and a debug assertion then names the invariant; a second host would need a
   watermark per host.
@@ -1025,7 +1047,8 @@ Its tests (`platform/macos/hosts/tests.rs`) drive the registry through a fake ma
 `VecDeque` each test drains by hand: a retire before main runs the open, a stale place after a
 newer open, a destroy that times out, a destroy's deadline, an open that times out, a failed
 opener, an unverifiable close, a second open, `retire_all` with closable and stuck panels, and
-a wait that ends at its deadline or at its answer. Beside them: a show keeps what the system
+a wait that ends at its deadline or at its answer, and a second semaphore handed to a lane,
+which a debug assertion refuses. Beside them: a show keeps what the system
 reads, not a constant; a show not ordered in answers false and keeps nothing; a place and a stack
 read each answer their own read, given their anchor; and an older generation's write never
 overwrites a newer one's.
@@ -1067,6 +1090,49 @@ only the immortal `NoWindow` reads back as itself, read it back from a real `CAL
 frame's guard and the unanchored level, and check that a release is proved only once nothing else
 holds the object. No test makes a window or a panel.
 
+- **One remote per stage.** `Window::open` takes no stage, and the stage thread is the stage, so
+  the stage's `Remote` lives in a stage-thread local. Its generations and its occlusion word
+  outlive each host, so a stale op or a stale note from the host before can't reach the next.
+  `Window`'s methods take `&self` and borrow it for one op each.
+- **The stage's window.** `open` reads the main display through Core Graphics (pixels and points of
+  its mode, so its scale), makes a `CAMetalLayer` and hands it to the opener, which main runs. An
+  open main doesn't answer in time is destroyed with one op's grace, so a late open main has closed
+  since reads gone and the host machine closes rather than losing the session; one main never ran
+  reads not gone. Each other op waits `MAIN_OP_DEADLINE`. `moved` reads the display through Core
+  Graphics on the stage thread, with no hop, but only once main noted a screen change since its last
+  read, and once after the open for a change before the panel observed them, so the read after each
+  wait allocates nothing. `blank` and `attach` answer true with no hop: the layer joined its root on
+  main, and the hide that follows a blank orders the panel out. `visible` reads the lane's occlusion
+  for the current generation. `exclude` answers refused and `restore` true: the Mac's capture leaves
+  the shell process out through its content filter, and until that capture is active nothing proves
+  the cover.
+- **Occlusion notes.** The panel observes `NSWindowDidChangeOcclusionStateNotification` with no
+  queue, so AppKit runs the block on main as it posts. The block keeps the panel's
+  `occlusionState` for its generation, then signals the stage's wait once the wait has handed
+  its semaphore over. The observer belongs to the panel's entry, so the `Destroy` that drops the
+  entry removes it from the center. A block runs on whichever thread posts, so its type is
+  `Send + Sync`, and the occlusion block reads the window only when main's marker is there.
+- **Screen changes.** The panel also observes `NSApplicationDidChangeScreenParametersNotification`.
+  Its block counts the change in the lane and wakes the stage as a note does, so a display
+  change ends the host on the next turn, as Windows' display message does.
+- **Configure.** wgpu's configure writes the layer from the stage thread, which has no run loop
+  to commit an implicit transaction. So `platform::configure` wraps it in one explicit
+  transaction with implicit actions off, which a guard commits on every path, an unwind
+  included, and after it, still inside, takes the layer's lock and sets
+  `allowsNextDrawableTimeout = YES` (wgpu's configure turns it off, which would let an acquire
+  wait for ever). wgpu's configure itself sets `opaque = NO` for the post-multiplied alpha. The
+  surface is made on the layer with `CoreAnimationLayer`, and wgpu retains it.
+
+The stage side's tests (`platform/macos/window/tests.rs`) run the registry on a fake main thread: an
+open answers `Window` with nothing left unless main made the panel (the opener's own `NoWindow`
+read-back is checked in `panel/tests.rs`); an open main answers late is destroyed and proved gone,
+and one main never answers is not; and each note wakes a sleeping wait before its due. `moved` reads
+the display once after the open and then only after a real screen-change notification on the default
+center. On a real Metal device, and skipped without one, a headless `CAMetalLayer` configured
+through `Gpu::surface` lets its acquire time out and isn't opaque. Beside the registry's tests: a
+note is written before the stage is woken, and is news before the wait takes the lane; and a destroy
+takes the panel's observer off its center, on a real notification center.
+
 #### First-light checklist
 
 These need the window server, so no test here takes them. They run in the first-light session,
@@ -1092,14 +1158,18 @@ before the Mac's drawing role is wired, and each records what it saw.
    generation's notification after a newer seed.
 6. **Pacing.** The presented interval's distribution at 60 and 120 Hz, timer only, against
    Windows' pacing budget.
+7. **Cold open.** `STAGE_SLACK` must also cover a cold device open when no warm came first,
+   about 300 ms on the reference machine. Measure it on the Mac, and if it doesn't fit, raise the
+   slack against the open's budget or warm the device first.
 
-Also recorded there: that right after `close`, inside its autorelease pool and once the entry
-lets go, the panel's weak reference reads nil and its number finds no window, so `Destroy`
-answers `Gone` on its first try (if AppKit keeps it a run-loop turn longer, the first answer is
-`Ran(false)` and the stage's next `Destroy` must read it gone); that ordering below an anchor at the anchor's level reads `Behind`; and that the
-panel hosts the layer at the display's scale with no stale size. And measured there: the Mac's
-surface release time and each main op's latency, against `TEARDOWN_SLACK`, since the budget
-`limits.rs` asserts counts the release's floor, not its ceiling.
+Also recorded there: that right after `close`, inside its autorelease pool and once the entry lets
+go, the panel's weak reference reads nil and its number finds no window, so `Destroy` answers `Gone`
+on its first try (if AppKit keeps it a run-loop turn longer, the first answer is `Ran(false)` and
+the stage's next `Destroy` must read it gone); that ordering below an anchor at the anchor's level
+reads `Behind`; and that the panel hosts the layer at the display's scale with no stale size. And
+measured there: the Mac's surface release time and each main op's latency, against
+`MAIN_OP_DEADLINE` and `STAGE_SLACK`, since the budget `limits.rs` asserts counts the release's
+floor, not its ceiling.
 
 ## The stage thread
 
@@ -1108,13 +1178,13 @@ body the first `open` spawns; tests drive a `Stage` built by hand, with the turn
 in.
 
 - **One turn.** It dispatches the thread's messages, takes every control in the order sent,
-  removes the holds that ran out and presents what is left, then takes at most one frame while
-  the device has room for it, then posts a tick that is due with no frame to ride, then reads
-  the device once (`Gpu::observe`). A turn that
-  took a frame looks again before waiting; one that found nothing arms the timer for the earlier
-  of the wanted tick and the next hold, or disarms it, and waits. The thread ends when the wait
-  answers none, or when the control queue is closed, which std reports only after every control
-  sent before the close.
+  presents a hidden host that reads visible again ("A hidden host"), removes the holds that ran
+  out and presents what is left, then takes at most one frame while the device has room for it,
+  then posts a tick that is due with no frame to ride, then reads the device once
+  (`Gpu::observe`). A turn that took a frame looks again before waiting; one that found nothing
+  arms the timer for the earlier of the wanted tick and the next hold, or disarms it, and waits.
+  The thread ends when the wait answers none, or when the control queue is closed, which std
+  reports only after every control sent before the close.
 - **In flight.** Before it takes a frame the turn reads the device's unretired submissions. At
   `limits::MAX_IN_FLIGHT`, 4 (the swap chain's two images, a present and the submit a short
   reservation makes), it polls once; still at the limit, it takes no frame, drops nothing and
@@ -1154,9 +1224,10 @@ in.
   - A barrier answers every queued frame `Dropped` before its receipt, drops any unfinished
     mesh and label sheet, cuts the shown list to what its keep-list and swap name (the rule a
     frame's unlisting uses) and presents the cut, an empty one too. `cleared` is true only when
-    that present returned with nothing caught and no loss seen after it. With no host to draw to
-    nothing is presented, so it is false: nothing of ours is on screen to cut, and false is the
-    safe answer.
+    that present returned with nothing caught and no loss seen after it, or when the host reads
+    hidden: nothing of it can be seen or captured, and the cut is presented once it reads
+    visible. With no host to draw to nothing is presented, so it is false: nothing of ours is on
+    screen to cut, and false is the safe answer.
   - `Tick` wants a tick at the compositor's next refresh, or a sixtieth of a second on.
 - **A frame.** For the host it can draw to, the shown list is cut to what the frame lists (the
   swap's frozen pictures stay until its deadline), and when something left and a batch rides, the
@@ -1175,6 +1246,20 @@ in.
   the host with `Ended { Device }` after the frame's answer. A loss while the surface is
   configured and a frame unproved then fails closed at the retire: the release forgets the
   surface and pins the device.
+- **A hidden host.** Hidden is neither a loss nor a loop. `Stage::present` answers `Shown`,
+  `Hidden` or `Failed`: it reads `Window::visible` first and presents nothing to a window that
+  can't be seen, and a `NoImage` while the window then reads hidden is `Hidden` too, since the
+  system gives no image to a window it doesn't show. `Failed` is what a failed present always
+  was. At the expiry, the barrier, a frame's cut and its candidate, `Hidden` ends nothing, drops
+  the frame there, so a frame takes at most one image, and marks the host hidden, posting
+  `Visibility` once on the change, before that frame's answer. While the host stands hidden its
+  wanted tick is held: `due` takes none, and none counts toward the wait's due, so the stage
+  doesn't spin. Each turn reads `visible` again, after its controls, so a barrier taken in the
+  same wake cuts first; for the Mac's occlusion change to wake the stage, D5b passes the
+  `Signal` to `Window::open`. Once it reads visible, the stage posts `Visibility`, presents
+  the shown list once, as a barrier would, before any frame, and the held tick is due again. A cut made while hidden
+  may show the old drawing for a frame or two on return, until that present. On Windows
+  `visible` is always true, so none of this arises there.
 - **A lost device.** The turn's read finds a removal with nothing sent and ends the host with
   `Ended { Device }`, once. When the device was at rest, the retire's release drops the surface,
   the stage drops the device, and the next open makes a new one; a healthy device goes the same
