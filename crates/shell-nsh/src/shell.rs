@@ -49,6 +49,7 @@ use kumochi_shell_core::presenter::{Completion, Naming, Refuser};
 use kumochi_shell_core::settings::{AppearanceChange, Save, Settings, Update};
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::voice::Stamp;
+use kumochi_shell_core::voice::level::VoiceLevel;
 
 use super::backstop::{Backstop, Order};
 use super::capture::{
@@ -596,6 +597,9 @@ pub(crate) enum Next {
     Wake(Instant),
     /// What Kumo shows changed.
     Kumo(Told),
+    /// The pending hold's level, which Kumo follows while it listens, or a silent one once no hold
+    /// is pending.
+    Heard(VoiceLevel),
     /// Have a screen reader say this, from the dock's window.
     Announce(Announcement),
     /// The richest backdrop the system can draw changed.
@@ -711,6 +715,8 @@ pub(crate) struct Shell {
     linked: LinkState,
     /// Kumo's facts as the root last heard them.
     kumo: Told,
+    /// The hold whose level the root last heard, if one was pending.
+    heard: Option<GestureId>,
     offer: Offer,
     tray: tray::Tray,
     /// The last offer's id.
@@ -792,6 +798,7 @@ impl Shell {
             sample: voice_settings::Sample::default(),
             linked: Told::UNLINKED.facts.link,
             kumo: Told::UNLINKED,
+            heard: None,
             offer: Offer::None,
             tray: tray::Tray::default(),
             offers: 0,
@@ -1323,6 +1330,13 @@ impl Shell {
         if self.kumo.settled(now) != told {
             self.kumo = told;
             self.owed.push(Owed::Next(Next::Kumo(told)));
+        }
+        // One clone of a hold's level as it begins, and a silent level once it ends, however.
+        let pending = self.hold.state.pending.as_ref();
+        if pending.map(|hold| hold.token().gesture()) != self.heard {
+            self.heard = pending.map(|hold| hold.token().gesture());
+            let level = pending.map_or_else(VoiceLevel::default, |hold| hold.level().clone());
+            self.owed.push(Owed::Next(Next::Heard(level)));
         }
         let key = copy::Key::project(
             view.facts.mood(now),
