@@ -25,8 +25,11 @@ impl Shell {
             return false;
         }
         // An unsaved name in either Settings host is the host's edit, which Esc's order cancels
-        // before it dismisses anything.
-        let panel = if NAMES.into_iter().any(|field| self.prefs.editing(field)) {
+        // before it dismisses anything; one already saving can't be cancelled, so it isn't one.
+        let panel = if NAMES
+            .into_iter()
+            .any(|field| self.prefs.editing(field) && !self.prefs.field(field).saving)
+        {
             Panel::SettingsEdit
         } else {
             panel

@@ -203,3 +203,14 @@ fn a_typed_name_never_shows_in_the_event_s_debug() {
         "{text}"
     );
 }
+
+/// A name already saving is no edit Esc can cancel, so Esc follows the order and dismisses.
+#[test]
+fn esc_while_a_name_saves_dismisses_the_panel() {
+    let now = Instant::now();
+    let (mut shell, heard) = active_panel(now);
+    rename(&mut shell, 1, "Momo", now);
+    assert_eq!(sent(&heard).len(), 1, "the save is in flight");
+    shell.native(NativeEvent::Typing(TypingEvent::Escape(1)), now);
+    assert!(shell.panel_hiding());
+}
