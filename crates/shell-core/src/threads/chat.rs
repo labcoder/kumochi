@@ -645,6 +645,7 @@ fn project_event(
         PageEventKind::HeldTurn { screen }
             | PageEventKind::FailedHeldTurn { screen }
             | PageEventKind::ConnectionFailed { screen: Some(screen), .. }
+            | PageEventKind::Repeated { screen: Some(screen), .. }
             if matches!(screen, HeldScreen::Attached | HeldScreen::Screen)
     );
     let MineFacts { repeat } = facts(event.id);

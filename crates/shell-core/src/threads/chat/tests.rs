@@ -906,6 +906,22 @@ fn only_a_picture_the_page_reads_as_sent_marks_a_message_and_a_reload_keeps_it()
             },
             false,
         ),
+        (
+            PageEventKind::Repeated {
+                how: kumochi_protocol::message::RepeatHow::AskAgain,
+                failure: Some(failure),
+                screen: Some(HeldScreen::Screen),
+            },
+            true,
+        ),
+        (
+            PageEventKind::Repeated {
+                how: kumochi_protocol::message::RepeatHow::TryAgain,
+                failure: None,
+                screen: Some(HeldScreen::NotIncluded(ScreenClass::Changed)),
+            },
+            false,
+        ),
     ];
     let marks = |chat: &ChatRows| {
         chat.rows()
