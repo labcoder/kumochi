@@ -253,7 +253,7 @@ impl Icon {
     /// The icon resource `id` at the system's small-icon size, or `None` if the executable
     /// lacks it.
     // shortcut: the size follows the DPI the process started at, so a primary-scale change
-    // shows a scaled icon until restart; reload on WM_DPICHANGED if that looks soft.
+    // shows a scaled icon until restart; load with LoadIconMetric(LIM_SMALL) if that looks soft.
     fn load(id: u16) -> Option<Self> {
         // SAFETY: a plain query.
         let dpi = unsafe { GetDpiForSystem() };
