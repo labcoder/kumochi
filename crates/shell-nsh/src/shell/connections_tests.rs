@@ -29,8 +29,8 @@ use nsh_core::{
 };
 
 use super::{
-    ActionKind, Host, Input, Instant, LinkEvent, Next, Owed, ReadKey, Session, Shell, Visit,
-    WriteKey,
+    ActionKind, Host, Input, Instant, LinkEvent, Next, Owed, Projection, ReadKey, Session, Shell,
+    Visit, WriteKey,
 };
 use crate::platform::app::app_capabilities;
 use crate::platform::erase::{Page, Press};
@@ -879,6 +879,69 @@ fn panel_hide_keeps_a_device_flow_and_its_code() {
 }
 
 #[test]
+fn welcome_chooses_no_repository() {
+    let mut link = LinkHandle::detached();
+    let controls = link.record_controls();
+    let mut shell = Shell::new(link);
+    shell.apply(LinkEvent::Connected(Session::detached(1, Incarnation(1))));
+    shell.show(Page::Welcome(Welcome::Connect));
+    shell.apply(listed());
+    let now = Instant::now();
+    let host = Host::Welcome(shell.window);
+    let visit = Visit::default();
+    shell.connections_input(host, Input::Enter(visit.clone()), now);
+    let choices = shell
+        .connections
+        .model
+        .repo_choices()
+        .expect("a complete listing");
+    let repo = RepoName::new("example/repository").expect("fixture repository");
+    shell.connections_input(host, Input::ChooseRepository(visit, choices, repo), now);
+    assert_eq!(sent(&controls), []);
+}
+
+struct WelcomeApp;
+
+thread_local! {
+    static WELCOME: RefCell<Option<Projection>> = const { RefCell::new(None) };
+}
+
+impl Component for WelcomeApp {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        let settings = Settings::new(crate::platform::shortcut_section);
+        settings
+            .connections
+            .set(WELCOME.take().expect("one projection"));
+        settings_view::welcome_connections(settings, || true, |_| {})
+    }
+}
+
+#[test]
+fn welcome_shows_no_github_row() {
+    let now = Instant::now();
+    let mut model = Connections::default();
+    model.set_session(Some(1));
+    model.open(|_| true);
+    WELCOME.replace(Some(Projection::read(&model, now)));
+    let mut core = Core::new(
+        TextEngine::default(),
+        Size::new(Points(640.0), Points(700.0)),
+    );
+    core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
+    core.mount_root(&Root::new::<WelcomeApp>(|| ()));
+    core.run_component_tasks();
+    let items = core.commit().map_or_default(|batch| batch.items);
+    let text = words(&items);
+    for row in ["ChatGPT plan", "Claude plan", "Anthropic API key"] {
+        assert!(text.contains(&row), "missing {row}");
+    }
+    assert!(!text.contains(&"GitHub"));
+}
+
+#[test]
 fn a_repository_choice_from_a_replaced_visit_sends_nothing() {
     let now = Instant::now();
     let (mut shell, controls) = with_panel(now);
@@ -903,6 +966,22 @@ fn a_repository_choice_from_a_replaced_visit_sends_nothing() {
     );
 }
 
+/// The default-repository dropdown's trigger and whether it is disabled, as last committed.
+fn repository_dropdown(items: &[MountItem]) -> (NodeId, bool) {
+    items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::ViewProps { id, props }
+                if props.accessibility.label.as_deref() == Some("Default repository") =>
+            {
+                Some((*id, props.accessibility.state.disabled))
+            }
+            _ => None,
+        })
+        .expect("the default-repository dropdown")
+}
+
 #[test]
 fn connections_mount_saves_the_repository_picked_in_its_dropdown() {
     let (mut app, first) = Mounted::new();
@@ -915,18 +994,8 @@ fn connections_mount_saves_the_repository_picked_in_its_dropdown() {
         truncated: false,
         default: Some(repo("alpha/one")),
     }));
-    let trigger = items
-        .iter()
-        .rev()
-        .find_map(|item| match item {
-            MountItem::ViewProps { id, props }
-                if props.accessibility.label.as_deref() == Some("Default repository") =>
-            {
-                Some(*id)
-            }
-            _ => None,
-        })
-        .expect("the default-repository dropdown");
+    let (trigger, disabled) = repository_dropdown(&items);
+    assert!(!disabled);
     assert!(
         app.core
             .component_event(trigger, EventKind::Focus, &EventPayload::None)
@@ -949,7 +1018,12 @@ fn connections_mount_saves_the_repository_picked_in_its_dropdown() {
         EventKind::KeyCommand,
         &EventPayload::Value(PayloadValue::Number(f64::from(binding)))
     ));
-    let saving = app.flush();
+    let mut saving = app.flush();
+    saving.extend(app.flush());
+    assert!(
+        repository_dropdown(&saving).1,
+        "no second choice while the save waits"
+    );
     assert_eq!(
         sent(&app.controls),
         [ControlToBrain::GitHub(GitHubOp::SetDefaultRepo(repo(

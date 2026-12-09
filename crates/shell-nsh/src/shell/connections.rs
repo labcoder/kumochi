@@ -250,7 +250,7 @@ impl Shell {
                 model.disconnect_confirmed(&action, send);
             }
             Input::ChooseRepository(token, choices, repo)
-                if current(&token) && session.is_some() =>
+                if !matches!(host, Host::Welcome(_)) && current(&token) && session.is_some() =>
             {
                 model.choose_repository(&choices, &repo, send);
             }

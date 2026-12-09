@@ -324,8 +324,6 @@ texts! {
     ConnectionDisconnectTitle => "connection-disconnect-title",
     ConnectionDisconnectHelp => "connection-disconnect-help",
     ConnectionNeedsYou => "connection-needs-you",
-    ConnectionRepositories => "connection-repositories",
-    ConnectionNoRepositories => "connection-no-repositories",
     ConnectionCopyFailed => "connection-copy-failed",
     GitHubWaiting => "github-waiting",
     GitHubSignedOut => "github-signed-out",

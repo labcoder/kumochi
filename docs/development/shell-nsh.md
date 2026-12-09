@@ -1831,23 +1831,24 @@ sequenceDiagram
 ```
 
 **GitHub.** The row offers **Connect** (`GitHubOp::Connect`), **Cancel** (`CancelConnect`) while
-the device flow runs, **Sign in again** on `NeedsSignIn`, **Refresh** (`RefreshRepos`) and
-**Disconnect**. Connect and Sign in again are offered only when the build has a registered client
-ID (`GitHubAdmission`); otherwise the row explains that instead. `sign_in` checks the kind first,
-so a GitHub Disconnect still needs its confirmation, and sends GitHub's ops through
-`GitHubConnections::send` with no Welcome mark. The new code is in `connections/github.rs`. The
-heading is `GitHubConnections::status`, and the notice is, first match wins, the missing client
-ID, the owner's error text, a refused send, or an expired code. An unlisted, empty or incomplete
-listing gets its own line. A refusal on GitHub's page reaches the shell as `SignInFailed` and
-reads as the generic GitHub failure. While a code is live the details show it with Copy and **Open
-GitHub verification** (`open_url` on GitHub's fixed device page); at expiry they disappear and
-Cancel stays. `Connections::repo_choices` offers a complete, non-empty listing as **Default
-repository**, bound to the view it was read from; `choose_repository` sends one `SetDefaultRepo`
-for a choice from that same view, and nothing for one from a replaced view. A refusal keeps the
-previous default. Welcome shows no GitHub controls or details.
+the device flow runs, **Sign in again** on `NeedsSignIn`, **Refresh** (`RefreshRepos`, **Check
+again** on `NotVerified`) and **Disconnect**. Connect and Sign in again are offered only when the
+build has a registered client ID (`GitHubAdmission`); otherwise the row explains that instead.
+`sign_in` checks the kind first, so a GitHub Disconnect still needs its confirmation, and sends
+GitHub's ops through `GitHubConnections::send` with no Welcome mark. The heading is
+`GitHubConnections::status`, and the notice is, first match wins, the missing client ID, the
+owner's error text, a refused send, or an expired code. An unlisted, empty or incomplete listing
+gets its own line while no op waits. A refusal on GitHub's page reaches the shell as
+`SignInFailed` and reads as the generic GitHub failure. While a code is live the row offers
+**Copy code** and the details show the code with **Open GitHub verification** (`open_url` on
+GitHub's fixed device page); at expiry they disappear and Cancel stays. `Connections::repo_choices`
+offers a complete, non-empty listing as **Default repository**, bound to the view it was read
+from, and disabled while an op waits; `choose_repository` sends one `SetDefaultRepo` for a choice
+from that same view, and nothing for one from a replaced view or from Welcome. A refusal keeps the
+previous default. Welcome skips the GitHub row (title, heading, notice) and its details.
 
 No hide cancels a device flow: the code is entered in the browser, whose foreground hides the
-panel. Reopening Connections shows the same code and its remaining time. An attempt ends by
+panel. Reopening Connections shows the same code while it lives. An attempt ends by
 Cancel, completion (the brain's durable Connected), the code's expiry, a refusal or failure, or
 the pair ending, since the brain applies the disconnect fence to an interactive Connect.
 

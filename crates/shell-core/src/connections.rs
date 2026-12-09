@@ -173,7 +173,7 @@ pub struct Row {
     pub lines: Vec<Line>,
     /// That a key is stored, announced with its status.
     pub saved: Option<Text>,
-    /// Why a failed row failed, announced with its status.
+    /// Why a failed row failed, or the GitHub row's missing client ID, announced with its status.
     pub notice: Option<Text>,
 }
 
@@ -605,7 +605,13 @@ impl Connections {
     fn label(&self, kind: ActionKind, intent: &Intent) -> Text {
         match (kind, intent) {
             (ActionKind::Check, Intent::Claude(_)) => Text::ClaudeFind,
-            (ActionKind::Check, Intent::GitHub(_)) => Text::GitHubRefresh,
+            (ActionKind::Check, Intent::GitHub(_)) => {
+                if matches!(self.github.view, Some(GitHubView::NotVerified { .. })) {
+                    Text::GitHubCheckAgain
+                } else {
+                    Text::GitHubRefresh
+                }
+            }
             (ActionKind::Disconnect, _) => Text::ConnectionDisconnect,
             (ActionKind::CancelSignIn, _) => Text::AccountCancel,
             (ActionKind::SignIn, Intent::ReviewClaude) => Text::ClaudeReview,

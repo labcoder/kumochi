@@ -560,7 +560,7 @@ fn github_lists_on_entry_not_on_background_receipt_or_failed_visit_retry() {
     let mut model = Connections::default();
     model.set_session(Some(CURRENT));
     model.receive(&github(CURRENT, unlisted()), now, unexpected);
-    assert_eq!(model.repositories(), None);
+    assert_eq!(model.repo_choices(), None);
     model.open(|op| {
         assert_eq!(op, ControlToBrain::GitHub(GitHubOp::ListReposIfUnlisted));
         false
@@ -605,10 +605,15 @@ fn github_lists_on_entry_not_on_background_receipt_or_failed_visit_retry() {
         &[ActionKind::Check, ActionKind::Disconnect],
     );
     assert_eq!(
-        model.repositories().unwrap()[0].as_str(),
+        model.repo_choices().unwrap().repos[0].as_str(),
         "example/repository"
     );
     model.close();
+    assert_eq!(
+        model.repo_choices(),
+        None,
+        "a closed visit offers no choice"
+    );
     model.open(unexpected);
 }
 
@@ -625,7 +630,7 @@ fn open_before_first_snapshot_lists_once_but_never_replays_on_a_replacement_link
     });
     model.set_session(Some(CURRENT + 1));
     model.receive(&github(CURRENT + 1, unlisted()), now, unexpected);
-    assert_eq!(model.repositories(), None);
+    assert_eq!(model.repo_choices(), None);
 }
 
 #[test]
@@ -662,7 +667,7 @@ fn github_disconnect_supersedes_a_check_without_showing_its_late_repositories() 
     ] {
         model.receive(&event, now, unexpected);
         assert_row(&model, now, provider, Status::Checking, &[]);
-        assert_eq!(model.repositories(), None);
+        assert_eq!(model.repo_choices(), None);
     }
     model.receive(
         &github(
@@ -1912,4 +1917,72 @@ fn unregistered_builds_offer_no_connect() {
         unexpected,
     );
     assert_eq!(github_kinds(&model, now), [ActionKind::Disconnect]);
+}
+
+fn github_lines(model: &Connections, now: Instant) -> Vec<Line> {
+    model.rows(now)[Provider::GitHub.index()].lines.clone()
+}
+
+#[test]
+fn github_row_says_why_there_is_no_repository_to_choose_and_stays_quiet_while_an_op_waits() {
+    let now = Instant::now();
+    let mut model = opened();
+    model.receive(&github(CURRENT, unlisted()), now, |_| true);
+    model.receive(&github(CURRENT, unlisted()), now, unexpected);
+    assert_eq!(
+        github_lines(&model, now),
+        [Line::Text(Text::GitHubUnlistedRepositories)]
+    );
+    let listed_with = |repos: Vec<RepoName>, truncated| GitHubView::Connected {
+        login: login(),
+        repos: Bounded::new(repos).unwrap(),
+        default: None,
+        truncated,
+    };
+    model.receive(
+        &github(CURRENT, listed_with(vec![], false)),
+        now,
+        unexpected,
+    );
+    assert_eq!(
+        github_lines(&model, now),
+        [Line::Text(Text::GitHubEmptyRepositories)]
+    );
+    assert_eq!(model.repo_choices(), None);
+    model.receive(&github(CURRENT, listed()), now, unexpected);
+    assert_eq!(github_lines(&model, now), []);
+    model.receive(
+        &github(CURRENT, listed_with(vec![], false)),
+        now,
+        unexpected,
+    );
+    let refresh = action(&model, now, Provider::GitHub, ActionKind::Check);
+    assert!(model.check(&refresh, |_| true));
+    assert_eq!(
+        github_lines(&model, now),
+        [],
+        "no listing note while a refresh waits"
+    );
+}
+
+#[test]
+fn an_unverified_github_account_offers_check_again_not_refresh() {
+    let now = Instant::now();
+    let mut model = opened();
+    model.receive(
+        &github(CURRENT, GitHubView::NotVerified { login: login() }),
+        now,
+        unexpected,
+    );
+    let check = action(&model, now, Provider::GitHub, ActionKind::Check);
+    assert_eq!(check.label(), Text::GitHubCheckAgain);
+    assert!(model.check(&check, |op| {
+        assert_eq!(op, ControlToBrain::GitHub(GitHubOp::RefreshRepos));
+        true
+    }));
+    model.receive(&github(CURRENT, listed()), now, unexpected);
+    assert_eq!(
+        action(&model, now, Provider::GitHub, ActionKind::Check).label(),
+        Text::GitHubRefresh
+    );
 }

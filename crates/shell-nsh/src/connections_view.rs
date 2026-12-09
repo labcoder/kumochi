@@ -20,6 +20,9 @@ use crate::ui::setting::title;
 use crate::ui::text::{body, heading, muted};
 use crate::ui::theme::length;
 
+/// GitHub's place in `Connections::rows`; Welcome shows no GitHub row.
+const GITHUB_ROW: usize = 3;
+
 #[derive(Clone, PartialEq, Eq)]
 struct Consent {
     provider: Provider,
@@ -72,38 +75,42 @@ impl Mount {
         view()
             .gap(|| px(length(Size::GapGroupHeader, 8.0)))
             .children(manage.then(|| title(strings.get(Text::Connections))))
-            .children((0..4).map(|index| {
-                let row = computed(move || settings.connections.with(|p| p.rows[index].clone()));
-                let send = send.clone();
-                dynamic(move || {
-                    let send = send.clone();
-                    let rendered = self.visit.get();
-                    let mut row = row.get();
-                    if !manage {
-                        let github = row.provider == Provider::GitHub;
-                        row.actions
-                            .retain(|action| !github && action.kind() != ActionKind::Disconnect);
-                    }
-                    provider_row(row, move |provider, action: Action| {
-                        if active()
-                            && let Some(visit) = &rendered
-                            && self.visit.get_untracked().as_ref() == Some(visit)
-                        {
-                            if action.kind() == ActionKind::Disconnect {
-                                if self.consent.get_untracked().is_none() {
-                                    self.consent.set(Some(Consent {
-                                        provider,
-                                        action,
-                                        ticket: Visit::default(),
-                                    }));
-                                }
-                            } else {
-                                send(Input::Press(visit.clone(), action));
+            .children(
+                (0..4)
+                    .filter(|&index| manage || index != GITHUB_ROW)
+                    .map(|index| {
+                        let row =
+                            computed(move || settings.connections.with(|p| p.rows[index].clone()));
+                        let send = send.clone();
+                        dynamic(move || {
+                            let send = send.clone();
+                            let rendered = self.visit.get();
+                            let mut row = row.get();
+                            if !manage {
+                                row.actions
+                                    .retain(|action| action.kind() != ActionKind::Disconnect);
                             }
-                        }
-                    })
-                })
-            }))
+                            provider_row(row, move |provider, action: Action| {
+                                if active()
+                                    && let Some(visit) = &rendered
+                                    && self.visit.get_untracked().as_ref() == Some(visit)
+                                {
+                                    if action.kind() == ActionKind::Disconnect {
+                                        if self.consent.get_untracked().is_none() {
+                                            self.consent.set(Some(Consent {
+                                                provider,
+                                                action,
+                                                ticket: Visit::default(),
+                                            }));
+                                        }
+                                    } else {
+                                        send(Input::Press(visit.clone(), action));
+                                    }
+                                }
+                            })
+                        })
+                    }),
+            )
             .children(manage.then(|| {
                 dynamic(move || {
                     let send = choose.clone();
@@ -281,6 +288,7 @@ fn github_details(
                 .default
                 .as_ref()
                 .and_then(|default| choices.repos.iter().position(|repo| repo == default));
+            let busy = choices.busy;
             let label = strings.get(Text::GitHubDefaultRepository);
             view()
                 .gap(|| px(length(Size::GapCard, 6.0)))
@@ -290,7 +298,7 @@ fn github_details(
                     titles,
                     Some(strings.get(Text::GitHubChooseRepository)),
                     move || chosen,
-                    || false,
+                    move || busy,
                     move |place| {
                         if let Some(repo) = choices.repos.get(place) {
                             choose(choices.clone(), repo.clone());

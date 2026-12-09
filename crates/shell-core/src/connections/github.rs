@@ -24,6 +24,8 @@ impl Default for GitHubAdmission {
 pub struct RepoChoices {
     pub repos: Vec<RepoName>,
     pub default: Option<RepoName>,
+    /// An op waits or the owner refuses a refresh now: show the choice, but don't take one.
+    pub busy: bool,
     origin: Arc<()>,
 }
 
@@ -31,6 +33,7 @@ impl PartialEq for RepoChoices {
     fn eq(&self, other: &Self) -> bool {
         self.repos == other.repos
             && self.default == other.default
+            && self.busy == other.busy
             && Arc::ptr_eq(&self.origin, &other.origin)
     }
 }
@@ -59,17 +62,6 @@ impl Connections {
             return None;
         }
         self.device_code(now).map(|(code, _)| code)
-    }
-
-    /// The last listed repositories, or none while unlisted or disconnecting.
-    pub fn repositories(&self) -> Option<&[RepoName]> {
-        if self.github.disconnecting() {
-            return None;
-        }
-        match self.github.view.as_ref() {
-            Some(GitHubView::Connected { repos, .. }) => Some(repos),
-            _ => None,
-        }
     }
 
     pub(super) fn list_repositories(&mut self, send: impl FnOnce(ControlToBrain) -> bool) {
@@ -102,6 +94,7 @@ impl Connections {
             }) if !repos.is_empty() => Some(RepoChoices {
                 repos: repos.to_vec(),
                 default: default.clone(),
+                busy: !self.github.allows(self.session, &GitHubOp::RefreshRepos),
                 origin: Arc::clone(&self.github.controls_origin),
             }),
             _ => None,
