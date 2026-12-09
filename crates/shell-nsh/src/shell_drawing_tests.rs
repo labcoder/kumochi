@@ -1259,11 +1259,10 @@ fn the_tray_menu_mirrors_the_peeks_esc_control_and_its_pick_stops_the_drawing() 
     assert_eq!(controls(&heard), [stopped(A, 1)], "the pick stops it");
 }
 
-/// The peek's Esc control and the tray menu's, after a pick of each: `Some` only while each offers
-/// Esc's stop.
-fn offered(shell: &mut Shell, now: Instant) -> (Option<Option<Action>>, Option<Escape>) {
+/// The Esc action of the peek's newest copy and the tray menu's Esc, each picked after.
+fn offered(shell: &mut Shell, now: Instant) -> (Option<Action>, Option<Escape>) {
     shell.native(NativeEvent::Tick, now);
-    let peek = peek_button(shell).map(|(_, action)| action);
+    let peek = peek_button(shell).and_then(|(_, action)| action);
     let (ticket, tray) = tray_menu(shell);
     let pick = Some(Pick::Escape(Escape::Stop));
     shell.native(
@@ -1317,7 +1316,7 @@ fn a_pending_hold_takes_esc_before_the_peeks_control() {
     drop(controls(&heard));
     assert_eq!(
         offered(&mut shell, now),
-        (Some(None), None),
+        (None, None),
         "the hold takes Esc first"
     );
     assert_eq!(
@@ -1335,7 +1334,7 @@ fn a_pending_hold_takes_esc_before_the_peeks_control() {
     );
     drop(controls(&heard));
     let stop = Some(Action::Escape(Escape::Stop));
-    assert_eq!(offered(&mut shell, now), (Some(stop), Some(Escape::Stop)));
+    assert_eq!(offered(&mut shell, now), (stop, Some(Escape::Stop)));
     assert_eq!(
         controls(&heard),
         [stopped(A, 1)],
