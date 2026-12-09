@@ -298,6 +298,10 @@ pub(crate) trait Watch {
     /// Ends the backdrop's subscription.
     fn backdrop_stop();
 
+    /// The input counter a screen release is stamped with, on the brain's clock; none where it
+    /// isn't read yet, which leaves every hold voice only. Any thread.
+    const INPUT_COUNTER: Option<fn() -> i64>;
+
     /// Where the pointer is, in physical desktop pixels; none when it can't be read. Any thread.
     fn cursor() -> Option<PhysicalPoint>;
 

@@ -50,8 +50,9 @@ pub struct Watch {
 }
 
 impl Owner<'_> {
-    /// The hold's keys came up. The host answers a returned [`Cover`] before the steps, whose
-    /// [`Step::Stopping`] then says the hold stops if it is still live.
+    /// The hold's keys came up. The host answers a returned [`Cover`], whose settle then says
+    /// the hold stops ([`Step::Stopping`]); its words wait until then. With no cover, the steps
+    /// say it.
     #[expect(
         clippy::too_many_arguments,
         reason = "a release's own facts, each read once"
@@ -72,7 +73,6 @@ impl Owner<'_> {
         live: Option<&L>,
     ) -> (Steps, Option<Cover>) {
         let mut steps = Steps::default();
-        let mut cover = None;
         match self.state.release(gesture, cancelled, qpc, stamp) {
             Release::Refused(reason) => {
                 tracing::debug!(stage = ?FailureStage::Release, ?reason, "held speech input refused");
@@ -83,12 +83,14 @@ impl Owner<'_> {
                     let live = live.filter(|_| same);
                     match self.screen(cx, gesture, pointer, screen, live) {
                         Some(pointer) => {
-                            cover = Some(Cover {
+                            self.state.screen_releasing(gesture, true);
+                            let cover = Cover {
                                 gesture,
                                 session,
                                 pointer,
                                 qpc,
-                            });
+                            };
+                            return (steps, Some(cover));
                         }
                         None => steps.push(Step::StopLine),
                     }
@@ -96,7 +98,7 @@ impl Owner<'_> {
                 steps.push(Step::Stopping(gesture));
             }
         }
-        (steps, cover)
+        (steps, None)
     }
 
     /// Asks once whether the release still shows the screen, before any cover.
@@ -136,9 +138,10 @@ impl Owner<'_> {
 
     /// The host stopped the line, returning `sampler`, then covered presence with `cover`'s
     /// lease and the input counter `read`, which stamps the cover after it; `None` when it has
-    /// no counter. A ticket whose hold isn't live any more only gives its lease back.
+    /// no counter. A ticket whose hold isn't live any more only gives its lease back; a live one
+    /// that goes no further settles its release.
     pub fn covered(
-        &self,
+        &mut self,
         cx: &mut Ctx<'_>,
         ticket: Cover,
         sampler: Option<Sampler>,
@@ -161,6 +164,7 @@ impl Owner<'_> {
         let Some((cover, read)) = cover else {
             tracing::debug!(stage = ?FailureStage::Release, reason = ?FailureReason::CaptureClockUnavailable, "screen release refused; voice only");
             cx.runs.hold_screen_refused(gesture);
+            self.settled(gesture, &mut steps);
             return (steps, None);
         };
         let stamped = cover.and_then(|lease| {
@@ -176,6 +180,7 @@ impl Owner<'_> {
             Err(reason) => {
                 tracing::debug!(stage = ?FailureStage::Release, ?reason, "screen release refused; voice only");
                 cx.runs.hold_screen_refused(gesture);
+                self.settled(gesture, &mut steps);
                 return (steps, None);
             }
         };
@@ -200,6 +205,7 @@ impl Owner<'_> {
         };
         let Some(message) = cx.runs.screen_release(gesture, own_model, default, release) else {
             steps.push(release_failed(gesture, lease));
+            self.settled(gesture, &mut steps);
             return (steps, None);
         };
         let watch = Watch {
@@ -218,13 +224,13 @@ impl Owner<'_> {
 
     /// The host started the screen watch when `started`. The watch starts before the message is
     /// written: the brain takes the picture only once it reads it, so the sources are listening
-    /// before the picture exists.
+    /// before the picture exists. Either way the release settles.
     #[expect(
         clippy::fn_params_excessive_bools,
         reason = "whether the host started the watch"
     )]
     pub fn watched(
-        &self,
+        &mut self,
         cx: &mut Ctx<'_>,
         watch: Watch,
         started: bool,
@@ -239,7 +245,14 @@ impl Owner<'_> {
         } else {
             steps.push(release_failed(watch.gesture, watch.lease));
         }
+        self.settled(watch.gesture, &mut steps);
         steps
+    }
+
+    /// The screen release went out or was refused: the hold's words may go, and it stops.
+    fn settled(&mut self, gesture: GestureId, steps: &mut Steps) {
+        self.state.screen_releasing(gesture, false);
+        steps.push(Step::Stopping(gesture));
     }
 
     fn permits(
