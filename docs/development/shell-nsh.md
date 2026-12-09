@@ -177,7 +177,8 @@ key: shell-core's `KeyWatch` hears this app's `NSWindowDidBecomeKey` and `NSWind
 notifications, and `dock::front` keeps the key window's number: a window that becomes key is
 kept, and a resign clears only the window still kept, so the order `AppKit` tells them in doesn't
 matter. The kept window is `Front::Ours` unless it is the dock's own (its window number, kept as
-it is anchored), or no dock is placed yet; none is `Front::Other`. The pointer's and the drawings' panels are borderless and never become key. While ours is
+it is anchored), or no dock is placed yet; none is `Front::Other`. The pointer's and the
+drawings' panels are borderless and never become key. While ours is
 key, the typing panel and its IME composition see Esc; a drag holds it whichever window is key.
 A press that beats the notice still takes the panel's route. A placed dock tells the
 pump `Anchored` with its window number, which the drawing host sits behind. An unregister that
