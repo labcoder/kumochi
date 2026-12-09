@@ -8,7 +8,8 @@ use std::process::ExitCode;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use async_channel::Sender;
-use kumochi_protocol::constants::{self, ProductIdentity};
+use kumochi_protocol::constants::{self, ProductIdentity, StartMode};
+use kumochi_protocol::message::{ConnectionKind, Effort, ModelChoice, ModelSlug};
 use kumochi_shell_core::instance::FirstTouchError;
 use kumochi_shell_core::link::{LinkEvent, LinkHandle, LinkStart};
 use kumochi_shell_core::platform::macos::Admitted;
@@ -23,7 +24,7 @@ use nsh_platform_macos::{
 };
 
 use super::dormant::Dormant;
-use super::{Host, Scheme};
+use super::{Host, Scheme, Timers};
 use crate::launch::{Launch, LaunchError};
 
 mod binding;
@@ -39,6 +40,17 @@ pub(crate) struct Mac;
 
 impl Dormant for Mac {}
 
+/// Nothing to hold: macOS timers are taken to fire on time (assumed, unmeasured).
+pub(crate) struct OnTime;
+
+impl Timers for Mac {
+    type Fine = OnTime;
+
+    fn fine() -> OnTime {
+        OnTime
+    }
+}
+
 impl Scheme for Mac {
     /// The system's appearance as System Settings keeps it, which the app's own appearance, set
     /// by the look, leaves alone; light when the key is absent.
@@ -51,7 +63,7 @@ impl Scheme for Mac {
 }
 
 impl Host for Mac {
-    /// The dock's window only: the pump fails the keys and the screen watch, and render has no
+    /// The dock's window only: the pump fails the keys, plain Esc and the screen watch; render has no
     /// macOS stage, so drawings stay refused.
     const REPORT: Report = Report::wired(&[Role::Surfaces]);
 
@@ -72,6 +84,12 @@ impl Host for Mac {
     // the owner opens it again; choose a relaunch owner (NativeShell's restart) after first light.
     fn link(events: Sender<LinkEvent>) -> std::io::Result<(LinkHandle, LinkStart)> {
         first_light(events)
+    }
+
+    /// The replay's model at low effort, only when `link` starts the brain on the replay: first
+    /// light keeps no settings file, and its catalog is empty while signed out.
+    fn replay_model() -> Option<ModelChoice> {
+        replay_model(super::app::start_mode())
     }
 
     /// Logout, restart and shutdown too, so each runs the one quit before `AppKit` ends the process.
@@ -135,6 +153,16 @@ fn admit(
     launch.map_err(|_| ExitCode::FAILURE)
 }
 
+/// The model a brain started serving `mode` needs chosen: the replay's, at low effort on `ChatGpt`,
+/// for `Draw` alone.
+fn replay_model(mode: StartMode) -> Option<ModelChoice> {
+    (mode == StartMode::Draw).then(|| ModelChoice {
+        model: ModelSlug::new(constants::DRAW_REPLAY_MODEL).expect("the replay's model is a slug"),
+        effort: Effort::Low,
+        connection: ConnectionKind::ChatGpt,
+    })
+}
+
 #[cfg(feature = "first-light")]
 fn first_light(events: Sender<LinkEvent>) -> std::io::Result<(LinkHandle, LinkStart)> {
     use kumochi_protocol::message::AudioSession;
@@ -144,6 +172,7 @@ fn first_light(events: Sender<LinkEvent>) -> std::io::Result<(LinkHandle, LinkSt
         events,
         AudioSession::QueuedRequired,
         AtReady::new(first_touch),
+        super::app::start_mode(),
     )
 }
 
@@ -238,6 +267,19 @@ mod tests {
     use nsh_core::{Command, Core, EventKind, EventPayload, MountItem, Points, Size};
 
     use super::*;
+
+    #[test]
+    fn only_a_brain_started_on_the_replay_gets_its_model_chosen() {
+        assert_eq!(
+            replay_model(StartMode::Draw),
+            Some(ModelChoice {
+                model: ModelSlug::new("draw-replay").expect("slug"),
+                effort: Effort::Low,
+                connection: ConnectionKind::ChatGpt,
+            })
+        );
+        assert_eq!(replay_model(StartMode::Normal), None);
+    }
 
     #[test]
     fn the_docks_window_is_wired() {

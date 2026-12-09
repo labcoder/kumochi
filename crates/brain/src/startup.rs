@@ -15,7 +15,7 @@ use kumochi_protocol::message::{
 use crate::config::Config;
 use crate::config::tuning::{OAuthTuning, TokenTuning};
 use crate::connections::model::budget::Budget;
-#[cfg(all(windows, any(debug_assertions, feature = "gate-draw-replay")))]
+#[cfg(draw_replay)]
 use crate::connections::model::text_observation::Observation;
 use crate::erase;
 use crate::ipc::{self, Identity, Maintained, Pipes};
@@ -543,13 +543,13 @@ fn open_state(
     store: &Path,
     acquired: &mut bool,
 ) -> Result<OpenedState, BrainError> {
-    #[cfg(all(windows, any(debug_assertions, feature = "gate-draw-replay")))]
+    #[cfg(draw_replay)]
     Observation::prepare(exe);
-    #[cfg(all(windows, any(debug_assertions, feature = "gate-draw-replay")))]
+    #[cfg(draw_replay)]
     let replay = (mode == StartMode::Draw)
         .then(super::draw_engine)
         .transpose()?;
-    #[cfg(not(all(windows, any(debug_assertions, feature = "gate-draw-replay"))))]
+    #[cfg(not(draw_replay))]
     let replay = {
         let _ = (mode, exe);
         None

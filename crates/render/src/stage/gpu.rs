@@ -1,15 +1,17 @@
-//! The GPU half of the stage side: one Direct3D 12 device, a budget of the resource bytes it
-//! requests, meshes uploaded as [`Built`] geometries and [`Target`] images to draw into. Only a
-//! surface waits on the GPU; elsewhere wgpu answers its native futures at once, and a charge the
-//! GPU may still read is held until the submission that last reads it retires
-//! (docs/development/render.md).
+//! The GPU half of the stage side: one device, Direct3D 12's on Windows and Metal's on the Mac, a
+//! budget of the resource bytes it requests, meshes uploaded as [`Built`] geometries and
+//! [`Target`] images to draw into. Only a surface waits on the GPU; elsewhere wgpu answers its
+//! native futures at once, and a charge the GPU may still read is held until the submission that
+//! last reads it retires (docs/development/render.md).
 //!
 //! Known limits: this crate's calls avoid every wgpu entry that reaches wgpu's fatal handler, and
 //! the carried wgpu-core reports a device removed under a queue write as lost. Other Direct3D
 //! failures still panic inside wgpu: for example, wgpu-hal unwraps the timestamp frequency while a
 //! device opens, and dropping the device after a submission panics when a wait fails
-//! unexpectedly, or when its last wait runs out of memory or meets a hang. A release build aborts
-//! on panic, so these must be closed before a shell hosts the renderer.
+//! unexpectedly, or when its last wait runs out of memory or meets a hang. On Metal, wgpu-hal's
+//! present unwraps the queue's `commandBuffer()` (`metal/mod.rs` 611), so a queue that gives
+//! none panics there. A release build aborts on panic, so these must be closed before a shell
+//! hosts the renderer.
 
 mod draw;
 mod label;
@@ -41,7 +43,10 @@ use super::{
     mesh::{range, span},
     platform::{self, Watch},
 };
-use crate::limits::{ABANDONED, INPUT_OBJECTS, INPUT_PRIMS, MAX_LABELS, STAGE_RECORDS, UPLOADED};
+use crate::limits::{
+    ABANDONED, INPUT_OBJECTS, INPUT_PRIMS, LINE_INDICES, LINE_PIECES, LINE_VERTICES, MAX_LABELS,
+    STAGE_RECORDS, UPLOADED,
+};
 
 /// The image format drawing needs, as GPUI's Windows renderer draws paths.
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
@@ -57,8 +62,8 @@ static RETAINED: AtomicUsize = AtomicUsize::new(0);
 /// Why the GPU side can't do what it was asked: a fixed kind with no content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum GpuFailure {
-    /// No Direct3D 12 back end in this build, or no adapter of the kind asked for.
-    #[error("no Direct3D 12 adapter")]
+    /// No back end of the platform's in this build, or no adapter of the kind asked for.
+    #[error("no GPU adapter of the platform's back end")]
     NoAdapter,
     /// The adapter lacks what drawing needs, or wgpu didn't answer at once.
     #[error("the GPU can't open the device drawing needs")]
@@ -93,10 +98,10 @@ pub enum GpuFailure {
     Poisoned,
 }
 
-/// One Direct3D 12 device and what every draw on it shares.
+/// One device and what every draw on it shares.
 pub struct Gpu {
     id: u64,
-    /// The device's marker fence and its wake, taken only by the drop. It drops before the device
+    /// The device's marker watch and its wake, taken only by the drop. It drops before the device
     /// it holds, or is retained with it.
     watch: Option<Watch>,
     /// Set once something leaves this device's work in doubt; never cleared.
@@ -129,6 +134,7 @@ pub struct Gpu {
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
     labels: label::Labels,
+    line: LineSlot,
     #[cfg(all(test, windows))]
     on_cpu: bool,
     #[cfg(all(test, windows))]
@@ -136,16 +142,16 @@ pub struct Gpu {
 }
 
 impl Gpu {
-    /// Opens the default Direct3D 12 adapter with `budget` bytes of resources to request, the
-    /// record buffer's first.
+    /// Opens the default adapter of the platform's back end with `budget` bytes of resources to
+    /// request, the record buffer's first.
     ///
     /// # Errors
-    /// [`GpuFailure::NoAdapter`] without Direct3D 12 or an adapter; [`GpuFailure::NoDevice`]
+    /// [`GpuFailure::NoAdapter`] without the back end or an adapter; [`GpuFailure::NoDevice`]
     /// when the adapter lacks 4x multisampling and resolve of the image format, sample-rate
     /// shading or vertex-stage storage buffers, or when the device is lost, can't be watched or
     /// refuses its pipeline while opening, or once the process retains more devices than
     /// [`ABANDONED`] allows;
-    /// [`GpuFailure::Budget`] when the record buffer doesn't fit.
+    /// [`GpuFailure::Budget`] when the record buffer and the hold line's slot don't fit.
     pub fn open(budget: u64) -> Result<Self, GpuFailure> {
         Self::open_with(&wgpu::RequestAdapterOptions::default(), budget)
     }
@@ -158,12 +164,13 @@ impl Gpu {
         if RETAINED.load(Ordering::Acquire) > ABANDONED {
             return Err(GpuFailure::NoDevice);
         }
-        if !wgpu::Instance::enabled_backend_features().contains(wgpu::Backends::DX12) {
+        if !wgpu::Instance::enabled_backend_features().contains(platform::BACKEND) {
             return Err(GpuFailure::NoAdapter);
         }
         let mut budget = Budget::new(budget);
-        let records_bytes = bytes(STAGE_RECORDS, draw::RECORD_BYTES)?;
-        budget.reserve(records_bytes)?;
+        let records_bytes = bytes(STAGE_RECORDS + 1, draw::RECORD_BYTES)?;
+        let line_sizes = LineSlot::sizes()?;
+        budget.reserve(line_sizes.iter().sum::<u64>() + records_bytes)?;
         let (instance, adapter, independent) = adapter(options)?;
         let format = adapter.get_texture_format_features(FORMAT);
         let needs =
@@ -203,10 +210,13 @@ impl Gpu {
         });
         let latch = Arc::clone(&lost);
         device.on_uncaptured_error(Arc::new(move |_| latch.store(true, Ordering::Release)));
-        let watch = Watch::new(&device).ok_or(GpuFailure::NoDevice)?;
-        let (records, layout, pipeline, labels) =
-            scoped(&device, || draw::pipeline(&device, records_bytes))
-                .map_err(|_| GpuFailure::NoDevice)?;
+        let watch = Watch::new(&device, &queue).ok_or(GpuFailure::NoDevice)?;
+        let ((records, layout, pipeline, labels), line) = scoped(&device, || {
+            let made = draw::pipeline(&device, records_bytes);
+            let line = LineSlot::new(&device, &made.1, &made.0, line_sizes);
+            (made, line)
+        })
+        .map_err(|_| GpuFailure::NoDevice)?;
         // A pipeline that fails to link reports outside both scopes, to the handler.
         if lost.load(Ordering::Acquire) {
             return Err(GpuFailure::NoDevice);
@@ -238,6 +248,7 @@ impl Gpu {
             layout,
             pipeline,
             labels,
+            line,
         })
     }
 
@@ -319,10 +330,6 @@ impl Gpu {
     /// reach the GPU with the device's next submission. A reservation short of bytes a release
     /// still holds submits once and polls without waiting, so it can answer `Budget` and a
     /// later one succeed.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one charge, one error scope and one answer, which split only by passing them on"
-    )]
     pub fn upload(&mut self, mesh: &Mesh, labels: Option<Page<'_>>) -> Result<Built, GpuFailure> {
         self.usable()?;
         let geometry = mesh.geometry().ok_or(GpuFailure::Unfinished)?;
@@ -369,35 +376,14 @@ impl Gpu {
             ];
             let [vertices, indices, pieces] = &made;
             let bind = draw::bind(&self.device, &self.layout, &self.records, pieces);
-            let staged = stage::<VERTEX_WORDS>(
-                &self.queue,
-                vertices,
-                mesh.vertices().len(),
-                mesh.vertices().iter().flat_map(vertex_words),
-            )
-            .and_then(|()| {
-                queued = true;
-                stage::<1>(
-                    &self.queue,
-                    indices,
-                    mesh.indices().len(),
-                    mesh.indices().iter().copied(),
-                )
-            })
-            .and_then(|()| {
-                stage::<PIECE_WORDS>(
-                    &self.queue,
-                    pieces,
-                    mesh.pieces().len(),
-                    mesh.pieces().iter().flat_map(piece_words),
-                )
-            })
-            .and_then(|()| match labels {
-                Some(page) => {
-                    label::upload(&self.device, &self.queue, &self.labels, page).map(Some)
-                }
-                None => Some(None),
-            });
+            let buffers = [vertices, indices, pieces];
+            let staged =
+                stage_mesh(&self.queue, buffers, mesh, &mut queued).and_then(|()| match labels {
+                    Some(page) => {
+                        label::upload(&self.device, &self.queue, &self.labels, page).map(Some)
+                    }
+                    None => Some(None),
+                });
             (made, bind, staged)
         });
         let failure = match made {
@@ -436,6 +422,49 @@ impl Gpu {
             self.budget.refund(total);
         }
         Err(failure)
+    }
+
+    /// Writes the line `mesh` holds into the hold line's slot, drawn over every picture from the
+    /// next submission on. Nothing is created or charged: the slot was, at open.
+    ///
+    /// # Errors
+    /// [`GpuFailure::Budget`] for a line past the slot; [`GpuFailure::Refused`] and
+    /// [`GpuFailure::Lost`] as an upload's writes answer them. The slot draws nothing then.
+    pub(crate) fn write_line(&mut self, mesh: &Mesh) -> Result<(), GpuFailure> {
+        self.line.len = 0;
+        self.usable()?;
+        if mesh.vertices().len() > LINE_VERTICES
+            || mesh.indices().len() > LINE_INDICES
+            || mesh.pieces().len() > LINE_PIECES
+        {
+            return Err(GpuFailure::Budget);
+        }
+        let len = u32::try_from(mesh.indices().len()).map_err(|_| GpuFailure::Budget)?;
+        let buffers = [&self.line.vertices, &self.line.indices, &self.line.pieces];
+        let staged = scoped(&self.device, || {
+            stage_mesh(&self.queue, buffers, mesh, &mut false)
+        });
+        self.staged(staged)?;
+        self.line.len = len;
+        Ok(())
+    }
+
+    /// What a write staged under [`scoped`] came to. One refused with both scopes clean is a
+    /// loss: wgpu drops a lost device's errors, so nothing else explains it.
+    fn staged(&self, staged: Result<Option<()>, GpuFailure>) -> Result<(), GpuFailure> {
+        match staged {
+            Ok(Some(())) => Ok(()),
+            Ok(None) => {
+                self.lost.store(true, Ordering::Release);
+                Err(GpuFailure::Lost)
+            }
+            Err(failure) => Err(self.live().err().unwrap_or(failure)),
+        }
+    }
+
+    /// The hold line's slot draws nothing from the next submission on.
+    pub(crate) fn clear_line(&mut self) {
+        self.line.len = 0;
     }
 
     /// Gives back `built`'s geometry slot at once, and its charge once the last submission that
@@ -497,8 +526,8 @@ impl Gpu {
             self.submit(None)?;
         }
         // The one call here wired to wgpu's fatal handler. A non-blocking poll can't reach it on
-        // Direct3D 12, whose only poll error is a fence read that never fails there; recheck this
-        // if another back end is ever enabled.
+        // Direct3D 12 or Metal, whose only poll error is a fence read that never fails there;
+        // recheck this if another back end is ever enabled.
         let polled = self.device.poll(wgpu::PollType::Poll).is_ok();
         // The poll runs the loss callback in the same pass as stale work-done callbacks.
         self.live()?;
@@ -737,6 +766,51 @@ impl Tables {
     }
 }
 
+/// The hold line's buffers, made and charged once at open, and the indices it draws: none at 0.
+struct LineSlot {
+    vertices: wgpu::Buffer,
+    indices: wgpu::Buffer,
+    pieces: wgpu::Buffer,
+    /// The shared records and its pieces.
+    bind: wgpu::BindGroup,
+    len: u32,
+}
+
+impl LineSlot {
+    /// Bytes of its vertex, index and piece buffers.
+    fn sizes() -> Result<[u64; 3], GpuFailure> {
+        Ok([
+            bytes(LINE_VERTICES, VERTEX_WORDS * 4)?,
+            bytes(LINE_INDICES, 4)?,
+            bytes(LINE_PIECES, PIECE_WORDS * 4)?,
+        ])
+    }
+
+    fn new(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        records: &wgpu::Buffer,
+        [vertices, indices, pieces]: [u64; 3],
+    ) -> Self {
+        let buffer = |size, usage| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size,
+                usage: usage | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        let pieces = buffer(pieces, wgpu::BufferUsages::STORAGE);
+        Self {
+            vertices: buffer(vertices, wgpu::BufferUsages::VERTEX),
+            indices: buffer(indices, wgpu::BufferUsages::INDEX),
+            bind: draw::bind(device, layout, records, &pieces),
+            pieces,
+            len: 0,
+        }
+    }
+}
+
 /// A resource's charge and the last submission that reads it: the one that carries its writes
 /// until a draw reads it, and 0 for none.
 struct Held {
@@ -889,21 +963,40 @@ fn bytes(len: usize, each: usize) -> Result<u64, GpuFailure> {
         .ok_or(GpuFailure::Budget)
 }
 
-/// Stages `words` for the start of `buffer` and zeros for the rest. Dropping the view queues
-/// the copy; none answers when wgpu refuses the write or the device is lost.
+/// Stages `items` of `N` words for the start of `buffer`, or one item of zeros for none.
+/// Dropping the view queues the copy; none answers when wgpu refuses the write or the device is
+/// lost.
 fn stage<const N: usize>(
     queue: &wgpu::Queue,
     buffer: &wgpu::Buffer,
     items: usize,
     words: impl Iterator<Item = u32>,
 ) -> Option<()> {
-    let mut view = queue.write_buffer_with(buffer, 0, wgpu::BufferSize::new(buffer.size())?)?;
+    let size = wgpu::BufferSize::new(bytes(items, N * 4).ok()?)?;
+    let mut view = queue.write_buffer_with(buffer, 0, size)?;
     let (head, mut rest) = view.slice(..).split_at(items * N * 4);
     head.into_chunks::<4>()
         .0
         .write_iter(words.map(u32::to_le_bytes));
     rest.fill(0);
     Some(())
+}
+
+/// Stages `mesh`'s vertices, indices and pieces for the starts of `buffers`, setting `queued`
+/// once the first write is queued.
+fn stage_mesh(
+    queue: &wgpu::Queue,
+    [vertices, indices, pieces]: [&wgpu::Buffer; 3],
+    mesh: &Mesh,
+    queued: &mut bool,
+) -> Option<()> {
+    let words = mesh.vertices().iter().flat_map(vertex_words);
+    stage::<VERTEX_WORDS>(queue, vertices, mesh.vertices().len(), words)?;
+    *queued = true;
+    let words = mesh.indices().iter().copied();
+    stage::<1>(queue, indices, mesh.indices().len(), words)?;
+    let words = mesh.pieces().iter().flat_map(piece_words);
+    stage::<PIECE_WORDS>(queue, pieces, mesh.pieces().len(), words)
 }
 
 /// The instance and adapter a device opens on, and whether its devices are independent of every
@@ -916,24 +1009,21 @@ fn adapter(
     options: &wgpu::RequestAdapterOptions<'_, '_>,
 ) -> Result<(wgpu::Instance, wgpu::Adapter, bool), GpuFailure> {
     let descriptor = || wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::DX12,
+        backends: platform::BACKEND,
         flags: wgpu::InstanceFlags::empty(),
         ..wgpu::InstanceDescriptor::new_without_display_handle()
     };
     let software = |adapter: &wgpu::Adapter| {
         !options.force_fallback_adapter && adapter.get_info().device_type == wgpu::DeviceType::Cpu
     };
-    let factory = platform::system_runtime().and_then(|(sdk_path, sdk_version)| {
-        let mut descriptor = descriptor();
-        descriptor.backend_options.dx12.agility_sdk = Some(wgpu::wgt::Dx12AgilitySDK {
-            sdk_version,
-            sdk_path,
-            on_load_failure: wgpu::wgt::Dx12AgilitySDKLoadFailure::Error,
-        });
-        let instance = wgpu::Instance::new(descriptor);
-        let adapter = ready(instance.request_adapter(options))?.ok()?;
-        Some((instance, adapter))
-    });
+    let mut independent = descriptor();
+    let factory = platform::independent(&mut independent.backend_options)
+        .then(|| {
+            let instance = wgpu::Instance::new(independent);
+            let adapter = ready(instance.request_adapter(options))?.ok()?;
+            Some((instance, adapter))
+        })
+        .flatten();
     let hardware = factory
         .as_ref()
         .is_some_and(|(_, adapter)| !software(adapter));
@@ -999,6 +1089,11 @@ impl Gpu {
 
     pub(crate) fn free_tables(&self) -> usize {
         self.tables.len()
+    }
+
+    /// The indices the hold line's slot draws; 0 for none.
+    pub(crate) fn line_len(&self) -> u32 {
+        self.line.len
     }
 
     /// Makes every later upload's second buffer refuse its write, and every later target's
@@ -1200,7 +1295,7 @@ mod tests {
         );
     }
 
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     #[test]
     fn without_direct3d_12_in_the_build_there_is_no_adapter() {
         assert_eq!(

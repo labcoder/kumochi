@@ -74,7 +74,8 @@ points: round joins and ends, a disc where its points all merge, and nothing for
 It takes at most `ROUND_POINTS` (2,048) at `ROUND_WIDTH` (30, the brain's 5-pixel line fitted
 to an 8K display), whose round arcs `ROUND_VERTICES` and `ROUND_INDICES` bound; more is
 refused. A round line is built in a geometry of its own, which holds two: the caller paints
-its white edge first, then its pink core over it, as two lines on the same points. A
+its white edge first, then its pink core over it, as two lines on the same points. The
+stage builds the hold's own line the same way, through `Mesh::hold_line` (below). A
 border is the band between a rect's outline and its inset, one quad of its own per outline
 edge. Main fills that band even-odd, which covers the same area.
 
@@ -126,10 +127,12 @@ pass the mesh's reservation, fails its picture as `Failure::Build`.
 ## Drawing with the GPU
 
 `Gpu` (`src/stage/gpu.rs`, with drawing in `gpu/draw.rs` and its shader `gpu/draw.wgsl`) is the
-stage side's one Direct3D 12 device. Only the stage side names wgpu.
+stage side's one device: Direct3D 12's on Windows and Metal's on the Mac, the back end the
+platform module names (`platform::BACKEND`). Only the stage side names wgpu. The Mac's device is
+dormant: no Mac build opens a host or draws yet, and only its tests open one.
 
-- **Opening.** `Gpu::open` refuses as `GpuFailure::NoAdapter` when the build has no Direct3D
-  12 back end (`wgpu::Instance::enabled_backend_features`, checked before an instance exists,
+- **Opening.** `Gpu::open` refuses as `GpuFailure::NoAdapter` when the build has no such
+  back end (`wgpu::Instance::enabled_backend_features`, checked before an instance exists,
   since wgpu panics without one) or no adapter answers. It refuses as `NoDevice` when the
   adapter lacks what drawing needs: 4x multisampling and resolve of `Bgra8Unorm`,
   sample-rate shading (`DownlevelFlags::MULTISAMPLED_SHADING`) and storage buffers in the
@@ -159,9 +162,10 @@ stage side's one Direct3D 12 device. Only the stage side names wgpu.
   release drops it when the device was at rest and otherwise forgets it and pins the device
   (below).
 - **Budget.** `Gpu` keeps a budget of requested resource bytes: the sizes its buffers and
-  textures ask wgpu for, not measured video memory. The record buffer, 6,000 records of 64
+  textures ask wgpu for, not measured video memory. The record buffer, 6,001 records of 64
   bytes, is the first charge: the most one of the stage's lists holds
-  (`limits::STAGE_RECORDS`).
+  (`limits::STAGE_RECORDS`), and the hold line's record. The line's slot comes with it,
+  3,162,176 bytes (below).
   An operation reserves its whole charge with checked arithmetic
   before it creates anything and creates inside validation and out-of-memory error scopes.
   wgpu holds a resource until the last submission that uses it, so a released charge waits for
@@ -181,8 +185,8 @@ stage side's one Direct3D 12 device. Only the stage side names wgpu.
   tracked one by one; past them a release merges into the newest, which only holds that charge
   longer.
 - **The one poll.** That poll is the one call here wired to wgpu's fatal handler, for a poll
-  error wgpu can't convert. It can't reach it: a non-blocking poll on Direct3D 12 sets no wait,
-  so its only error is reading the fence, which never fails there. It must be rechecked if
+  error wgpu can't convert. It can't reach it: a non-blocking poll on Direct3D 12 or Metal sets
+  no wait, so its only error is reading the fence, which never fails there. It must be rechecked if
   another back end is ever enabled; check-core pins the feature set.
 - **Upload.** `Gpu::upload` takes the geometry the mesh last finished, `Mesh::geometry`, and
   stages its vertices, indices and pieces for buffers created unmapped, each encoded field by
@@ -242,14 +246,17 @@ and the colour is premultiplied by it once and blended over. A full reveal draws
 whole and an empty one nothing, without the comparison; fills are never revealed. A retraced leg
 is skipped when its line is drawn whole and undashed.
 
-The device tests build on Windows only. They ask for Direct3D 12's software adapter
-(`force_fallback_adapter`, a CPU adapter) and fail with a fixed message when it is absent; they
-never skip. They read the resolved image back and check pixels worked by hand. The software
+The pixel and loss device tests build on Windows only. They ask for Direct3D 12's software
+adapter (`force_fallback_adapter`, a CPU adapter) and fail with a fixed message when it is
+absent; they never skip. They read the resolved image back and check pixels worked by hand. The software
 adapter faults when two devices in one process work on different threads at once, so the device
 tests take turns through one lock. Product code only drops a device and never calls
 `wgpu::Device::destroy`, which those faults needed; `clippy.toml` disallows it everywhere but the
-loss tests' helper. Without Direct3D 12 in the build, on Linux, one test checks that `Gpu::open`
-answers `NoAdapter`.
+loss tests' helper. On the Mac, five tests beside the watch (`platform/macos/watch/tests.rs`) open
+a Metal device, and two beside the wake test the signal with none. A device test skips, printing
+`skipped: this machine has no Metal adapter`, only when wgpu lists no Metal adapter, which it
+checks apart from `Gpu::open`; with one listed, `Gpu::open` must succeed. Without a back end in
+the build, on Linux, one test checks that `Gpu::open` answers `NoAdapter`.
 
 **Known limits.** This crate's own calls avoid every wgpu entry that reaches wgpu's fatal
 handler, and the carried wgpu-core (below) reports a device removed under a queue write as lost.
@@ -260,7 +267,9 @@ panics in `Gpu::open`, while one caught as the queue is built returns an error. 
 in adapter discovery and the format-capability query (`dx12/adapter.rs` lines 121 to 128 and
 1099 to 1108). Dropping the device after a submission waits for the GPU, and panics when a
 wait fails unexpectedly, or when the last of its waits runs out of memory or times out on a GPU
-that hangs without being removed. These must be closed before a shell hosts the renderer.
+that hangs without being removed. On Metal, wgpu-hal's present unwraps the queue's
+`commandBuffer()` (`metal/mod.rs:611`), so a queue that gives none panics there. These must be
+closed before a shell hosts the renderer.
 A pinned device (below) is retained for the process, never torn down. One lost at rest is torn
 down and reopened ("A device lost at rest"); one lost with work in flight is pinned at its
 surface's release and retained, and a new device opens in its place ("A device lost mid-frame").
@@ -425,11 +434,26 @@ retains the device instead ("A device lost mid-frame").
   an `Open` whose configure meets the removal. That device is retained ("A device lost
   mid-frame").
 - **Another system's watch.** The contract is the platform module's: a wake when the device
-  finished what it was handed or is gone, and one read that tells the two apart. Metal has a
-  completed handler on the present's command buffer and a removal notification for the device.
-  Vulkan has a fence for a marker but no removal notification, so a loss at rest would go unseen
-  until the next call; that limit has to be stated before such a back end is enabled. Off Windows
-  `Watch` has no value and no device opens.
+  finished what it was handed or is gone, and one read that tells the two apart. Vulkan has a
+  fence for a marker but no removal notification, so a loss at rest would go unseen until the
+  next call; that limit has to be stated before such a back end is enabled. Without Windows or
+  the Mac, `Watch` has no value and no device opens.
+- **The Mac's watch** (`platform/macos/watch.rs`). A marker is an empty command buffer committed
+  on wgpu's own queue (`Queue::as_hal`), which runs one queue's command buffers in the order
+  committed, so it completes after the work before it. Every marker runs one completion handler,
+  made once with the watch, which counts it in a shared `completed`, latches `errored` for good
+  when its status isn't `Completed`, and signals the stage thread's semaphore. The watch counts
+  the markers it committed: `reached` answers reached only while `completed` equals that count,
+  so a completion read before a newer marker never stands for it, and none once `errored` is set,
+  whatever completes later. A queue that gives no command buffer commits nothing, so the work
+  stays `Handed`. Metal reports no removal on the device itself, so `platform::removed` only
+  fails closed for a device that isn't Metal's: a removal shows as a marker's error or wgpu's
+  loss callback, and a removal at rest goes unseen until the next marker. A marker's error
+  reaches `Gpu::gone` only through the next `observe`, whose `reached` latches it as lost;
+  until then `gone` reads the device as there, and every path that tears down reads `observe`
+  first. The tests run on a real
+  device, holding the queue behind a shared event, and simulate the error by marking the next
+  completion failed, since Metal can't remove a GPU on demand.
 
 Crashes out of runs in a standalone program that follows this crate's calls, on the software
 adapter (`d3d10warp.dll` 10.0.26100.9818), the device removed through
@@ -475,15 +499,17 @@ flowchart TD
     O -->|yes| X[every Open answers Device until restart]
 ```
 
-- **Independent devices.** `Gpu::open` gives wgpu's instance Direct3D 12's independent-device
-  factory on the system's own `D3D12Core.dll` (`platform::system_runtime` reads its folder and
-  the SDK version it exports; nothing ships with the app), so its device is never the adapter's
-  per-process singleton and a new one opens while a removed one is still held. It also keeps the
+- **Independent devices.** On Windows `Gpu::open` gives wgpu's instance Direct3D 12's
+  independent-device factory on the system's own `D3D12Core.dll` (`platform::independent` points
+  the backend options at its folder and the SDK version it exports; nothing ships with the app),
+  so its device is never the adapter's per-process singleton and a new one opens while a removed
+  one is still held. It also keeps the
   stage's device apart from another component's in the same process, such as NativeShell's shader
   device. Where the factory is missing, or offers only the software adapter while the singleton
   path offers another, the singleton path is used while nothing is retained; once a device is
   retained only the factory may open the next, since the singleton path could hand back the very
-  device retained.
+  device retained. The Mac has no such factory, so there one device dropped without proved rest
+  is retained and every later open answers `NoDevice` until restart.
 - **No completion from a removed fence.** A removed device's fence reads `u64::MAX`. The carried
   wgpu-core reads that as a loss, never as completion ("The carried wgpu-core"), so no poll,
   submission or configure ever retires the frame's work or releases its resources, and every
@@ -574,17 +600,23 @@ stage thread that reads them is "The stage thread" below.
 - **Reports.** `Report` is plain data: a frame answered, with each picture's `Outcome`, the
   parts built when a batch rode and a tick if one was due; a barrier, open, restack, exclude,
   restore or retire receipt; a
-  host that ended unasked (`Ended`); the thread ending (`Stopped`); a tick; and the warm done
-  (`Warmed`), which answers no control. The stage answers each control it takes with exactly
+  host that ended unasked (`Ended`); the thread ending (`Stopped`); a tick; the warm done
+  (`Warmed`); and the held host read hidden or visible again (`Visibility`). The last two answer
+  no control. The stage answers each control it takes with exactly
   one report, one that changes nothing included.
 - **Leases.** A `FrameLease` lends one of the three `FrameBuf`s and a `BatchLease` the one
   `BuildInput`. Neither can be made or cloned outside the crate, and a dropped one is lost to
   its renderer; a dropped batch lease wipes what it copied. Their `Debug` prints counts only.
 - **Events.** An `Event` is a `Report` and the leases it brings home. The host shell's
   `EventSink` must carry events in order without blocking or, once warm, allocating, and hold
-  thirteen at once (`limits::SINK_EVENTS`): three frames, one each of barrier, open, retire,
-  restack and tick, an `Ended`, a `Stopped`, a `Warmed`, and two kept for the capture cover's
-  receipts.
+  fourteen at once (`limits::SINK_EVENTS`): three frames, one each of barrier, open, retire,
+  restack and tick, an `Ended`, a `Stopped`, a `Warmed`, a `Visibility`, and two kept for the
+  capture cover's receipts.
+- **Visibility.** `Visibility { host }` carries no state. The stage writes the host's state to
+  an atomic the `Inbox` shares with the handle (`Sight`) and posts the report only when none is
+  unsettled; the handle's settle clears that flag, then reads the state into `Answer` for the
+  painter. However often the host flips, the route holds at most one, and the settle reads the
+  latest flip.
 - **A fake stage for shells' tests.** `fixture` (under `cfg(test)` or the `test-support` feature)
   pairs a real `Painter` with a `Stage` the test drives on its own thread: it lists the requests
   queued (`controls`) and makes the stage's answers (`opened`, `answer`, `cleared`, `tick`), so a
@@ -684,11 +716,16 @@ nothing settles.
 
 ## The text measure
 
-`Measure` (`measure.rs`) is a `TextMeasure` on DirectWrite for the preparation worker. The
-NativeShell shell's preparation threads each make one on themselves, and its text profile makes
-one on its probe's thread ([shell-nsh.md](shell-nsh.md#the-drawing-owners-port)), so no COM object
-crosses a thread. Its shaping is `Shaper` in
-`stage/platform/windows/text.rs`; off Windows `Measure::new` is refused.
+`Measure` (`measure.rs`) is a `TextMeasure` on the system's shaper for the preparation worker:
+DirectWrite on Windows, Core Text on the Mac. The NativeShell shell's preparation threads each
+make one on themselves, and its text profile makes one on its probe's thread
+([shell-nsh.md](shell-nsh.md#the-drawing-owners-port)), so no COM or Core Foundation object
+crosses a thread. Its shaping is `Shaper` in `stage/platform/windows/text.rs` and
+`stage/platform/macos/text.rs`, one set of names on both; on any other system `Measure::new` is
+refused. The Mac's shaper is dormant: no Mac build draws yet. The family, rule, bounds, fit,
+breaks and `shaped` below hold on both systems; the formats, DirectWrite's ellipsis and the text
+source are DirectWrite's alone, and [the Mac's measure](#the-macs-measure) says what the Mac does
+instead.
 
 - **The family.** `new(family)` refuses a family the system's collection doesn't hold, since
   DirectWrite would otherwise substitute one without saying so.
@@ -699,9 +736,10 @@ crosses a thread. Its shaping is `Shaper` in
   than the brain's charge is a stop, read in the text engine measurement.
 - **Bounds.** As the GPUI measure's: a size or wrap that isn't finite, positive and at most
   `MAX_COORD` is refused, and so is a line past it.
-- **Fit.** Text wider than `limits::LABEL_WIDTH`, the page's width less a cell's margin, wraps at
-  it, and text taller than `LABEL_HEIGHT` keeps the whole lines that fit, the last ending in
-  DirectWrite's ellipsis. The measure is that cut size, so each label fits the page on its own.
+- **Fit.** One policy, `Fit` in `stage/platform/mod.rs`, which both shapers call, so the
+  systems can't drift: a line past `LABEL_LINE` is refused, text wider than
+  `limits::LABEL_WIDTH`, the page's width less a cell's margin, wraps at it, and text taller than
+  `LABEL_HEIGHT` keeps the whole lines that fit, at least one, the last ending in an ellipsis. The measure is that cut size, so each label fits the page on its own.
   The labels of one geometry together must still fit it, or the picture fails with `Label`. At
   15 px a line is (2,210 + 514) / 2,048 em, 19.95 px, so a full-width label of two lines takes a
   2,048 by 42 cell and seven fill the page's 320 rows; a 14 px label of about 100 by 19 pixels
@@ -746,6 +784,44 @@ crosses a thread. Its shaping is `Shaper` in
 
 Not checked: agreement with GPUI's widths on real labels, which the measurement reads.
 
+### The Mac's measure
+
+The Mac's `Shaper` keeps the same rule with Core Text, where DirectWrite's calls have no
+counterpart:
+
+- **The family.** `new` looks the family up by its family name through a font descriptor, and
+  Core Text substitutes one it lacks, so `new` checks the found font's family name, case aside,
+  and refuses any other. A family with no bold face is bold in its regular one, as DirectWrite
+  takes the nearest weight. One font per weight is kept at the last size asked.
+- **The line.** Core Text's ascent and descent at a size aren't exact (Helvetica Neue's ascent at
+  12 px reads 11.42395, not 11.424), and a face's metrics are whole design units, so each is
+  rounded back to its units before it is kept in ems: Helvetica Neue's line at 15 px is
+  (952 + 213) / 1,000 em, 17.475 px, as its `hhea` table holds it.
+- **Breaks.** `CTTypesetterSuggestLineBreak` breaks between words, and inside a word only when it
+  can't fit a line, at a cluster, so a combining mark or an emoji sequence stays whole. A line's
+  trailing spaces hang past the wrap, as DirectWrite's do. Each `\n` paragraph counts at least
+  one line, so an empty one counts as DirectWrite counts it.
+- **Coverage.** Core Text draws a character no font has in its `LastResort` face without saying
+  so, so `covers` is false when any run of the label's line is in that face.
+- **Label text.** Each call copies the label into a `CFString`; it, the attributed string, the
+  typesetter and the lines made from it, which may hold copies of their own, are let go before
+  the call answers. Like DirectWrite's layouts they are freed, not zeroed.
+- **Shaped.** `shaped` breaks the label into rows as above, keeps what `Fit` keeps and makes a
+  `CTLine` for each kept row that isn't empty, with its pen's place in the box: aligned by the
+  line's width without its trailing spaces, and its baseline the face's ascent plus a line per
+  row, so a taller fallback font never moves the next line. The measure is its size, as on
+  Windows. A cut label's last kept line runs on to its paragraph's end, is cut by
+  `CTLineCreateTruncatedLine` with no token to leave room for an ellipsis line drawn after it, so
+  it ends in the ellipsis whether the cut falls inside a paragraph or at its end.
+- **The brain's charge.** `tests/measure.rs` measures a fixed corpus across the scripts, emoji
+  and symbols the brain's charge covers in the Mac's UI font, `.AppleSystemUIFont`, at 15 px,
+  regular and bold, unwrapped and at a 120 px wrap. All of it measures within the charge except
+  four glyphs that are wider in the Mac's fonts than in the Windows fonts the charge was measured
+  on: U+FDFD, the cuneiform U+1242B, the three-em dash U+2E3B and the Tamil U+0BF8. A scene
+  holding one of them is refused by the shell's guard after the call. The corpus was measured on
+  macOS 26, so a failure after a system upgrade is first a sign the fonts changed. A Mac drawing
+  build will take the UI font from `CTFontCreateUIFontForLanguage` rather than by its name.
+
 ## The painter
 
 `Painter` (`painter.rs`) is the owner's end of one renderer: it lists the presenter's frames for
@@ -765,7 +841,15 @@ leases are lost to their own.
   the waiting swap (`Frames::swap`) on the buffer and submits, keeping a flight: the submission,
   the connection, the host, a sequence number, the time, the placement count and the tickets.
   `Pass::failed` means call `paint_failed` once the borrow ends. It submits nothing before a
-  confirmed show, on an uncertain host, while a barrier is out or once closed.
+  confirmed show, on a hidden or an uncertain host, while a barrier is out or once closed.
+- **A hidden host.** A settled `Visibility` naming the current host reads the stage's state.
+  While it reads hidden, `owed()` is false and `paint` submits nothing, so a `Dropped`
+  answer, which still forgets a whole geometry and owes a frame, sends nothing until the host
+  reads visible; then exactly one frame is owed. This is apart from `shown`, which the presence
+  owner confirms and revokes. A report naming any other host changes nothing, and the host's end
+  forgets the state with the host, so the next host starts visible. While hidden nothing is
+  presented, so no paint counts and the reopen budget of the drawing host machine doesn't
+  refill: two unasked ends during one lock still reach `Lost`, as they always have.
 - **Geometry.** The painter marks what the host holds of each geometry: whole, or unfinished up
   to a cursor. `paint` copies what the host lacks into the batch when the batch is home, by
   `BuildInput::add` from the mark's cursor or the first primitive: the successor's geometry
@@ -778,7 +862,7 @@ leases are lost to their own.
   confirmed show, a sample skipped for want of a buffer, a barrier's receipt, a `Dropped`, a pose
   failure dropped as out of date, and a submit refused for anything but closed queues. A submit
   clears it, and so do `reconnect`, a hide and the host's end. It reads false while nothing can
-  be submitted: no host shown, an uncertain one or a closed painter. `Painter::shown` and the
+  be submitted: no host shown, a hidden or an uncertain one, or a closed painter. `Painter::shown` and the
   presenter's `Frames::shown` are separate, and the owner sets both from the same receipt: a
   frame painted while `Frames::shown` is false is still copied and drawn, but counts nothing.
 - **An answer.** `take(event, frames, now)` settles the event first, so its leases are home, and
@@ -853,7 +937,19 @@ and destroys its compositor target and host window itself, on its own queue.
   a paint, so a window marked for painting can't keep the drain going: one dispatch leaves a
   shown host with no paint pending. A show leaves one paint for the next dispatch, so the first
   wait after an open returns at once.
-- **Off Windows** the signal is a flag and a `Condvar`, and the wait sleeps on it until the
+- **On the Mac** (`platform/macos/wake.rs`) `Signal`, `Timer` and `wait` share one dispatch
+  semaphore, made with the signal: a raise signals it once until the wait answers it, and the
+  device watch's completion handler signals it for each marker, with no lock or allocation per
+  wake. The wait sleeps on it until the timer's due and answers `Device` for a marker completed
+  since it last asked, then `Signal`, then `Timer`; a count left by a wake already answered only
+  sleeps again. The first wait that takes a watch gives it the semaphore, and a completion before
+  then is still answered, since the wait reads the count first. Nothing signals while nothing is
+  handed, so an idle stage takes no wake. Main's occlusion notes on the host reach the same
+  semaphore the watch's way: each wait hands it to the stage's lane, a note keeps what main read
+  before it signals, and the wait answers a note as `Signal`, since the turn after any wake reads
+  the host again. A note before the wait took the lane is still answered. `dispatch` notes
+  nothing on the Mac: the panel can't be closed from outside, and the display is read by `moved`.
+- **Elsewhere** the signal is a flag and a `Condvar`, and the wait sleeps on it until the
   timer's due, so the stage thread's loop is the same code.
 
 ## The host window
@@ -892,6 +988,8 @@ stage thread's turn.
 - **Reads.** `Window::moved` reads the primary monitor again (three system calls), so it is
   for after a noted change or a wait that slept, not every turn. `refresh` reads the
   compositor's last vertical blank and answers the next refresh after now and the period.
+  `Window::visible` is always true: a composition swap chain takes a present whatever covers the
+  window, so no host here is ever hidden ("The stage thread").
 - **Off Windows** `Window::open` answers `Window` with nothing left, no window is ever made
   and `refresh` answers none.
 
@@ -902,6 +1000,179 @@ nothing, need a look at the screen, which no test here takes. The cover is check
 reading the affinity back, which shows the system took the flag. No capture has been looked at
 to see the host left out of it; that is S2 of the native session.
 
+### The Mac's host panels, owned on main
+
+`AppKit` objects belong to the main thread, so on the Mac the stage thread never holds one. The
+registry in `platform/macos/hosts.rs` keeps every host panel on main, and the stage thread names
+its host by a generation number. The panel is `platform/macos/panel.rs`'s and the stage side's
+`Window` is `platform/macos/window.rs`'s. Both are dormant: `Window::open` answers `Window` with
+nothing made and nothing posted while `HOSTING` is false, which it stays until the Mac's drawing
+role is wired, so only the quit's sweep below runs today.
+
+- **Ops.** The stage thread's end, `Remote`, asks each op with a deadline: `open(opener, until,
+  grace)`, `ask(op, until)` and `destroy(until)`. Each posts the op to main's dispatch queue with
+  its lane, the generation and a ticket, and the registry runs it there. The ops are `Open` (with
+  the opener that makes the panel on main), `Place` and `Stack` with the anchor they read against,
+  answered with where the panel reads, `Show`, `Hide` and `Destroy`. Main answers in the lane's one
+  reply slot, which holds the newest answer and the ticket it answers. A wait takes only its own
+  ticket's answer, so a late answer to an op that timed out is never read as a newer op's.
+- **Bound.** Each op gets `MAIN_OP_DEADLINE` (150 ms). A retire's teardown waits for three at most
+  (`TEARDOWN_MAIN_OPS`): the hide its blank also is, a destroy after that hide fails, and the last
+  destroy, so its ops take at most three deadlines. An open waits for five at most
+  (`OPEN_MAIN_OPS`): the open, the place, the show, the stack read and the destroy after a refused
+  stack, of which one main doesn't answer uses two: the open and its destroy. `limits.rs` asserts
+  that the release's polling (`RELEASE_WAIT`, 2,000 polls of at least 1 ms), each set of ops and
+  `STAGE_SLACK` fit `RETIRE_DEADLINE` and `OPEN_DEADLINE`.
+- **Cancel.** The stage owns at most one host, so one watermark per lane, `retired`, cancels
+  its stale ops: a retire raises it to the host's generation before it posts `Destroy`. Main
+  drops every op at or below the watermark unrun, but `Destroy`. A dropped op answers `Gone`
+  when main holds no panel of its generation, and `Ran(false)` at once while one is still held.
+  An open that isn't answered in time is destroyed the same way, with one op's grace, so a late
+  open makes nothing and the queued `Destroy` closes one already made, as Windows destroys the
+  window of a failed open.
+- **One host.** An `Open` while the lane holds a panel is refused unrun with `Ran(false)` in
+  every build, and a debug assertion then names the invariant; a second host would need a
+  watermark per host.
+- **Absence.** `Destroy` closes the panel and answers `Gone` only once main no longer finds it;
+  with no panel of its generation it answers `Gone` at once. A panel main still finds stays in
+  the registry, and the next `Destroy` tries again. A `Destroy` the stage stops waiting for is
+  not gone, as on Windows.
+- **Quit.** `kumochi_render::retire_all` is the one render call at quit. The NativeShell shell
+  calls it on every system in the quit's last UI-thread barrier, before the backend's release,
+  and skips it with the rest of that barrier when the pump doesn't settle in time. It does
+  nothing on Windows. On the Mac it closes every panel synchronously on main and drops every
+  later op but `Destroy`. A stage still waiting reads `Gone` once main reaches its op, or
+  `Ran(false)` while main still finds its panel, which stays for a later `Destroy`. It joins no
+  thread, and nothing joins main.
+
+Its tests (`platform/macos/hosts/tests.rs`) drive the registry through a fake main queue, a
+`VecDeque` each test drains by hand: a retire before main runs the open, a stale place after a
+newer open, a destroy that times out, a destroy's deadline, an open that times out, a failed
+opener, an unverifiable close, a second open, `retire_all` with closable and stuck panels, and
+a wait that ends at its deadline or at its answer, and a second semaphore handed to a lane,
+which a debug assertion refuses. Beside them: a show keeps what the system
+reads, not a constant; a show not ordered in answers false and keeps nothing; a place and a stack
+read each answer their own read, given their anchor; and an older generation's write never
+overwrites a newer one's.
+
+- **Occlusion.** Each lane holds one word, `Occlusion`: the generation main last read the host
+  for, and whether it read visible. A `Show` keeps what the system reads straight after the
+  panel is ordered in (`occlusionState` has `Visible`), so a panel ordered in while the screen is
+  locked or the display asleep reads hidden, never a constant visible. A write for an older
+  generation than the one kept changes nothing, and a read for any generation but the kept one
+  answers hidden, so a stale host's late notification can't speak for a newer host.
+- **The panel.** `AppPanel` is a borderless, non-activating, click-through, clear panel over the
+  primary display, on every Space, made ordered out; an empty size or a scale that isn't a
+  positive number makes none. Its content view hosts a plain root `CALayer`, and the stage's
+  `CAMetalLayer` is the root's sublayer. Main sets the metal layer's `opaque = NO`,
+  `contentsScale`, frame, `pixelFormat` (render's `Bgra8Unorm`) and `framebufferOnly` before it
+  joins the root, inside an explicit transaction with implicit actions off. Ordered behind an
+  anchor it takes the anchor's level, and unanchored the status level.
+- **Close.** The panel isn't released by its close, so the entry holds it until then. `close`
+  takes the layer off its root, orders the panel out and closes it inside an autorelease pool,
+  then lets go of it and reads a weak reference to it: the panel is gone only once that reads
+  nil, which proves it deallocated, and this app no longer finds a window by its number. One
+  still held stays in the registry, and the next `Destroy` reads both again.
+- **`NoWindow`.** wgpu-hal's occlusion probe walks up from the metal layer and messages the first
+  delegate it finds for `window`, off main. So the metal layer's delegate is `NoWindow`, an
+  `NSObject` subclass whose `window` is nil and which answers no other delegate method. There is
+  one per process, in a static, made once and never let go, because a layer holds its delegate
+  weakly; with no ivars it is safe on any thread. The open reads the delegate back and fails,
+  with the panel closed, unless it is that object.
+- **Order by window numbers.** `NSApp.orderedWindows` leaves panels out, so the panel's place is
+  read from `+[NSWindow windowNumbersWithOptions:]` with every app's windows, front to back on
+  the active Space. `Behind` means the anchor's number comes right before the host's; any window
+  between them, another app's included, is `Wrong`; an unanchored host listed is `Unanchored`.
+  `Place` keeps an anchor only when it is a live window of this app on the active Space, and
+  orders the panel only when it is already shown; `Show` orders it in behind the anchor at the
+  anchor's level, or in front with none.
+
+Its tests (`platform/macos/panel/tests.rs`) read the order rule over number lists, check that
+only the immortal `NoWindow` reads back as itself, read it back from a real `CALayer`, check the
+frame's guard and the unanchored level, and check that a release is proved only once nothing else
+holds the object. No test makes a window or a panel.
+
+- **One remote per stage.** `Window::open` takes no stage, and the stage thread is the stage, so
+  the stage's `Remote` lives in a stage-thread local. Its generations and its occlusion word
+  outlive each host, so a stale op or a stale note from the host before can't reach the next.
+  `Window`'s methods take `&self` and borrow it for one op each.
+- **The stage's window.** `open` reads the main display through Core Graphics (pixels and points of
+  its mode, so its scale), makes a `CAMetalLayer` and hands it to the opener, which main runs. An
+  open main doesn't answer in time is destroyed with one op's grace, so a late open main has closed
+  since reads gone and the host machine closes rather than losing the session; one main never ran
+  reads not gone. Each other op waits `MAIN_OP_DEADLINE`. `moved` reads the display through Core
+  Graphics on the stage thread, with no hop, but only once main noted a screen change since its last
+  read, and once after the open for a change before the panel observed them, so the read after each
+  wait allocates nothing. `blank` and `attach` answer true with no hop: the layer joined its root on
+  main, and the hide that follows a blank orders the panel out. `visible` reads the lane's occlusion
+  for the current generation. `exclude` answers refused and `restore` true: the Mac's capture leaves
+  the shell process out through its content filter, and until that capture is active nothing proves
+  the cover.
+- **Occlusion notes.** The panel observes `NSWindowDidChangeOcclusionStateNotification` with no
+  queue, so AppKit runs the block on main as it posts. The block keeps the panel's
+  `occlusionState` for its generation, then signals the stage's wait once the wait has handed
+  its semaphore over. The observer belongs to the panel's entry, so the `Destroy` that drops the
+  entry removes it from the center. A block runs on whichever thread posts, so its type is
+  `Send + Sync`, and the occlusion block reads the window only when main's marker is there.
+- **Screen changes.** The panel also observes `NSApplicationDidChangeScreenParametersNotification`.
+  Its block counts the change in the lane and wakes the stage as a note does, so a display
+  change ends the host on the next turn, as Windows' display message does.
+- **Configure.** wgpu's configure writes the layer from the stage thread, which has no run loop
+  to commit an implicit transaction. So `platform::configure` wraps it in one explicit
+  transaction with implicit actions off, which a guard commits on every path, an unwind
+  included, and after it, still inside, takes the layer's lock and sets
+  `allowsNextDrawableTimeout = YES` (wgpu's configure turns it off, which would let an acquire
+  wait for ever). wgpu's configure itself sets `opaque = NO` for the post-multiplied alpha. The
+  surface is made on the layer with `CoreAnimationLayer`, and wgpu retains it.
+
+The stage side's tests (`platform/macos/window/tests.rs`) run the registry on a fake main thread: an
+open answers `Window` with nothing left unless main made the panel (the opener's own `NoWindow`
+read-back is checked in `panel/tests.rs`); an open main answers late is destroyed and proved gone,
+and one main never answers is not; and each note wakes a sleeping wait before its due. `moved` reads
+the display once after the open and then only after a real screen-change notification on the default
+center. On a real Metal device, and skipped without one, a headless `CAMetalLayer` configured
+through `Gpu::surface` lets its acquire time out and isn't opaque. Beside the registry's tests: a
+note is written before the stage is woken, and is news before the wait takes the lane; and a destroy
+takes the panel's observer off its center, on a real notification center.
+
+#### First-light checklist
+
+These need the window server, so no test here takes them. They run in the first-light session,
+before the Mac's drawing role is wired, and each records what it saw.
+
+1. **The delegate chain.** Under root-layer hosting, record every layer's delegate from the metal
+   layer up; the metal layer's reads back as `NoWindow` and wgpu-hal's probe never reaches a view.
+2. **Alpha by pixels, transactions recorded.** Draw known translucent pixels (50% white, 50%
+   black, 25% red, a 1-pixel premultiplied edge) over a light and a dark backdrop window the
+   check owns, with `CA_DEBUG_TRANSACTIONS=1`. Read the composite back with
+   `CGWindowListCreateImage` restricted to the check's own windows and compare against the
+   premultiplied blend within ±1 code value. Any implicit transaction from the stage thread is
+   recorded. The readback names its permission state; refused reads "unreadable" and doesn't pass.
+3. **Bounded acquire.** An acquire under occlusion (the panel ordered out), drawable exhaustion
+   (holding `maximumDrawableCount` drawables) and quit returns within 1.1 s, inside
+   `PRESENT_DEADLINE`.
+4. **Marker order.** A marker's completion implies the earlier present's buffer completed: two
+   buffers on one queue, with their completion timestamps.
+5. **Occlusion.** The published word follows `occlusionState` through ordering out, another app
+   going full screen and a Space switch. The first acquire after a show reads the seed before any
+   notification arrives, and the check records how long the seed lags the order-in. It also
+   covers order-in while the screen is locked, order-in with the display asleep, and a stale
+   generation's notification after a newer seed.
+6. **Pacing.** The presented interval's distribution at 60 and 120 Hz, timer only, against
+   Windows' pacing budget.
+7. **Cold open.** `STAGE_SLACK` must also cover a cold device open when no warm came first,
+   about 300 ms on the reference machine. Measure it on the Mac, and if it doesn't fit, raise the
+   slack against the open's budget or warm the device first.
+
+Also recorded there: that right after `close`, inside its autorelease pool and once the entry lets
+go, the panel's weak reference reads nil and its number finds no window, so `Destroy` answers `Gone`
+on its first try (if AppKit keeps it a run-loop turn longer, the first answer is `Ran(false)` and
+the stage's next `Destroy` must read it gone); that ordering below an anchor at the anchor's level
+reads `Behind`; and that the panel hosts the layer at the display's scale with no stale size. And
+measured there: the Mac's surface release time and each main op's latency, against
+`MAIN_OP_DEADLINE` and `STAGE_SLACK`, since the budget `limits.rs` asserts counts the release's
+floor, not its ceiling.
+
 ## The stage thread
 
 `stage/thread.rs` holds what the stage thread owns, `Stage`, and one `turn` of it. `run` is the
@@ -909,13 +1180,13 @@ body the first `open` spawns; tests drive a `Stage` built by hand, with the turn
 in.
 
 - **One turn.** It dispatches the thread's messages, takes every control in the order sent,
-  removes the holds that ran out and presents what is left, then takes at most one frame while
-  the device has room for it, then posts a tick that is due with no frame to ride, then reads
-  the device once (`Gpu::observe`). A turn that
-  took a frame looks again before waiting; one that found nothing arms the timer for the earlier
-  of the wanted tick and the next hold, or disarms it, and waits. The thread ends when the wait
-  answers none, or when the control queue is closed, which std reports only after every control
-  sent before the close.
+  presents a hidden host that reads visible again ("A hidden host"), removes the holds that ran
+  out and presents what is left, then takes at most one frame while the device has room for it,
+  then posts a tick that is due with no frame to ride, then reads the device once
+  (`Gpu::observe`). A turn that took a frame looks again before waiting; one that found nothing
+  arms the timer for the earlier of the wanted tick and the next hold, or disarms it, and waits.
+  The thread ends when the wait answers none, or when the control queue is closed, which std
+  reports only after every control sent before the close.
 - **In flight.** Before it takes a frame the turn reads the device's unretired submissions. At
   `limits::MAX_IN_FLIGHT`, 4 (the swap chain's two images, a present and the submit a short
   reservation makes), it polls once; still at the limit, it takes no frame, drops nothing and
@@ -955,9 +1226,10 @@ in.
   - A barrier answers every queued frame `Dropped` before its receipt, drops any unfinished
     mesh and label sheet, cuts the shown list to what its keep-list and swap name (the rule a
     frame's unlisting uses) and presents the cut, an empty one too. `cleared` is true only when
-    that present returned with nothing caught and no loss seen after it. With no host to draw to
-    nothing is presented, so it is false: nothing of ours is on screen to cut, and false is the
-    safe answer.
+    that present returned with nothing caught and no loss seen after it, or when the host reads
+    hidden: nothing of it can be seen or captured, and the cut is presented once it reads
+    visible. With no host to draw to nothing is presented, so it is false: nothing of ours is on
+    screen to cut, and false is the safe answer.
   - `Tick` wants a tick at the compositor's next refresh, or a sixtieth of a second on.
 - **A frame.** For the host it can draw to, the shown list is cut to what the frame lists (the
   swap's frozen pictures stay until its deadline), and when something left and a batch rides, the
@@ -976,6 +1248,20 @@ in.
   the host with `Ended { Device }` after the frame's answer. A loss while the surface is
   configured and a frame unproved then fails closed at the retire: the release forgets the
   surface and pins the device.
+- **A hidden host.** Hidden is neither a loss nor a loop. `Stage::present` answers `Shown`,
+  `Hidden` or `Failed`: it reads `Window::visible` first and presents nothing to a window that
+  can't be seen, and a `NoImage` while the window then reads hidden is `Hidden` too, since the
+  system gives no image to a window it doesn't show. `Failed` is what a failed present always
+  was. At the expiry, the barrier, a frame's cut and its candidate, `Hidden` ends nothing, drops
+  the frame there, so a frame takes at most one image, and marks the host hidden, posting
+  `Visibility` once on the change, before that frame's answer. While the host stands hidden its
+  wanted tick is held: `due` takes none, and none counts toward the wait's due, so the stage
+  doesn't spin. Each turn reads `visible` again, after its controls, so a barrier taken in the
+  same wake cuts first; for the Mac's occlusion change to wake the stage, D5b passes the
+  `Signal` to `Window::open`. Once it reads visible, the stage posts `Visibility`, presents
+  the shown list once, as a barrier would, before any frame, and the held tick is due again. A cut made while hidden
+  may show the old drawing for a frame or two on return, until that present. On Windows
+  `visible` is always true, so none of this arises there.
 - **A lost device.** The turn's read finds a removal with nothing sent and ends the host with
   `Ended { Device }`, once. When the device was at rest, the retire's release drops the surface,
   the stage drops the device, and the next open makes a new one; a healthy device goes the same
@@ -1142,8 +1428,8 @@ same way.
 premultiplied BGRA WIC bitmap of `limits::PAGE`, through a Direct2D render target on it. The
 stage thread makes it at the first label it meets, or at the warm, in the family `Renderer::new`
 was given, the measure's. A family the system lacks, or a system without WIC or Direct2D, is remembered: from
-then on every label fails its picture with `Failed(Label)` and no raster is tried again. Off
-Windows there is no raster, so every label fails the same way.
+then on every label fails its picture with `Failed(Label)` and no raster is tried again. The Mac
+has its own, below; on any other system there is no raster, so every label fails the same way.
 
 - **COM.** The raster joins the thread's single-threaded apartment, as a thread that owns a
   window should, and gives its count back when it goes. A thread already in the multithreaded
@@ -1171,6 +1457,26 @@ Windows there is no raster, so every label fails the same way.
   until the next one begins. The upload reads the page in place, under a WIC read lock held for
   that one call, before the wipe that follows it.
   Dropping the raster clears the page once more.
+
+The Mac's raster, `stage/platform/macos/raster.rs`, draws the same page with Core Graphics and
+Core Text and keeps every rule above but COM and the pass, which Core Graphics doesn't have. It
+is dormant: no Mac build draws yet.
+
+- **The page.** A `CGBitmapContext` that allocates and holds the page's bytes: device RGB,
+  premultiplied first and 32-bit little-endian, so B, G, R, A in memory, `limits::PAGE` at one
+  pixel per logical pixel, as Windows' 96 dpi target. Font smoothing is off, so text is grey
+  coverage on the transparent page. The upload reads its bytes in place, at the context's stride.
+- **A cell.** As on Windows: `shaped`'s size through `label_cell`, the same baseline row and
+  anchor, clipped to the cell. Core Graphics counts up from the page's bottom, so each line's
+  pen is the sheet's row turned over the page's height; tests pin the lowest ink on the stored
+  baseline row and the leftmost one pixel in.
+- **Colour.** The label's attributes take the context's fill colour, set to the label's at full
+  alpha; Apple Color Emoji draws in its own. An emoji reaches the face's full ascent, which the
+  baseline row rounds, so it may shade the cell's top margin row by under a pixel; it stays in
+  the cell. Segoe UI's ascent rounds the same way on Windows.
+- **Label text.** Copied through `stage::units` and zeroed on every path, as on Windows; the
+  string, typesetter and lines made from it are let go when the label is drawn. Wipe and drop
+  clear the page with `CGContextClearRect`.
 
 Not checked: where the drawn ink falls against GPUI's text for the same label.
 
@@ -1202,6 +1508,35 @@ vertices a label:
 At the caps the five slots request about 52.4 MB of the device's budget: meshes of 32-byte GPU
 pieces, a full 2,621,440-byte atlas and 4,096 labels each, and the record buffer.
 
+## The hold's line
+
+A hold's pointer line is the stage's top layer, drawn over every picture in the same pass,
+after the last picture's labels. It is no picture: it has no scene, ticket or geometry slot.
+
+```mermaid
+flowchart LR
+  A["Painter::set_line"] -->|"copied into every frame"| B["FrameBuf line + revision"]
+  B -->|"revision moved"| C["Mesh::hold_line"]
+  C --> D["Gpu::write_line: queue writes into the slot"]
+  D --> E["encode: one indexed draw after the pictures"]
+```
+
+- **Owner.** `Painter::set_line` copies the points into a buffer reserved at `ROUND_POINTS`.
+  A line past `ROUND_POINTS` or `ROUND_WIDTH`, or with a point not finite, is no line. Only a
+  change moves its revision and owes a frame. Every frame `paint` submits carries the current
+  line, or none, copied only into a buffer holding another revision, so a frame never depends
+  on an earlier one arriving.
+- **Stage.** `Stage::build_line` runs in each drawn frame and rebuilds only when the frame's
+  revision differs from the one built, so an unchanged line costs a compare. It reuses the
+  stage's `Mesh`, and while that mesh holds an unfinished geometry it waits: the
+  continuation comes with the next frame. A barrier keeps the line, and a host's end clears it.
+- **GPU.** `Gpu::open` makes the slot's vertex, index and piece buffers at the caps of an edge
+  and a core, `LINE_VERTICES` and `LINE_INDICES` (2 × `ROUND_VERTICES`, 2 ×
+  `ROUND_INDICES`) and 2 pieces, and charges them to the budget: 3,162,176 bytes. A
+  `write_line` only queues writes of the used part, so nothing is created or charged per tick.
+  The line's record is the record buffer's last slot, an identity pose in target pixels, staged
+  with each present while the line draws. Points are in the target's pixels, not world units.
+
 ## What is charged and what is fixed
 
 A `RenderCache` is charged with its scene like any paint cache: its `bytes()`, fixed when it
@@ -1213,8 +1548,9 @@ returns its sum, a constant (`limits::FIXED_BYTES`):
 
 | Buffer | Sized for | Bytes |
 |---|---|---|
-| Three `FrameBuf`s | 4 pictures and 3,000 64-byte records: both passes of 1,500 objects | 3 × 192,312 |
-| The stage's two lists | 5 pictures and 6,000 records each, for its one host | 2 × 384,352 |
+| Three `FrameBuf`s | 4 pictures, 3,000 64-byte records (both passes of 1,500 objects) and a hold's line of 2,048 points | 3 × 208,736 |
+| The painter's hold line | 2,048 points of 8 bytes | 16,384 |
+| The stage's two lists | 5 pictures and 6,000 records each, for its one host | 2 × 384,392 |
 | One `BuildInput` batch | 1,500 objects, 27,449 primitive headers, 42,048 points, 262,144 bytes of text | 2,038,156 |
 | One `Mesh` | 165,120 28-byte vertices, 376,896 indices, 47,602 16-byte pieces | 7,008,928 |
 | Five geometry slots' range tables | 27,450 primitive starts, 1,500 object starts and 4,096 label primitives each | 5 × 132,256 |
@@ -1222,7 +1558,7 @@ returns its sum, a constant (`limits::FIXED_BYTES`):
 | One label `Sheet` | 4,096 32-byte placements | 131,144 |
 | The label page | 2,048 by 320 pixels, premultiplied BGRA | 2,621,440 |
 | The label raster's copy of one label | 1,600 UTF-16 units, its longest UTF-8 length | 3,200 |
-| Total | | 15,906,940 |
+| Total | | 15,972,684 |
 
 The range tables are reserved when a `Gpu` opens. The page and the label's copy are charged
 ahead of the label raster that reserves them. What the GPU's buffers and textures request is

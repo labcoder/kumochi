@@ -228,7 +228,7 @@ pub(crate) enum Selected {
     DevFixture(Box<dyn Engine>),
     #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     Fixture(Box<dyn Engine>),
-    #[cfg(all(windows, any(debug_assertions, feature = "gate-draw-replay")))]
+    #[cfg(draw_replay)]
     DrawReplay(Box<dyn Engine>),
     /// The account's engine answers, so runs need a usable account. Its rounds ask for the
     /// bearer on `asks`.
@@ -425,7 +425,7 @@ impl Brain {
             Selected::Fixture(engine) => {
                 (engine, mpsc::unbounded_channel().1, Some(Ready::fixture()))
             }
-            #[cfg(all(windows, any(debug_assertions, feature = "gate-draw-replay")))]
+            #[cfg(draw_replay)]
             Selected::DrawReplay(engine) => (
                 engine,
                 mpsc::unbounded_channel().1,
@@ -2705,7 +2705,7 @@ impl<'a, 't> Link<'a, 't> {
         if let Some(probe) = audio_fixture::probe() {
             probe.queued_scene_data(message);
         }
-        #[cfg(all(windows, any(debug_assertions, feature = "gate-draw-replay")))]
+        #[cfg(draw_replay)]
         if let DataToShell::SceneStepCommit {
             run,
             scene,

@@ -13,13 +13,15 @@ use kumochi_scene::Frame;
 use kumochi_shell_core::presenter::{Drawn, Frames, PaintTicket, Replacement, SceneCache};
 
 use crate::{
-    Answer, BatchLease, Cursor, Event, EventSink, Failure, FrameLease, GeometryId, HostId, Open,
-    Outcome, Refusal, Refused, RenderCache, Renderer, Report, RequestId, Shutdown, SubmissionId,
-    Swap,
+    Answer, BatchLease, Cursor, Event, EventSink, Failure, FrameLease, GeometryId, HostId, Line,
+    Open, Outcome, Refusal, Refused, RenderCache, Renderer, Report, RequestId, Shutdown,
+    SubmissionId, Swap,
     limits::{
-        BARRIER_DEADLINE, FRAME_BUFFERS, OPEN_DEADLINE, PICTURES, PRESENT_DEADLINE, RETIRE_DEADLINE,
+        BARRIER_DEADLINE, FRAME_BUFFERS, OPEN_DEADLINE, PICTURES, PRESENT_DEADLINE,
+        RETIRE_DEADLINE, ROUND_POINTS,
     },
     record,
+    stage::{LineBuf, Visibility},
 };
 
 /// What the host holds of one geometry, as far as the owner knows.
@@ -75,14 +77,17 @@ pub struct Taken {
 }
 
 /// The owner's end of one renderer. It submits nothing before a confirmed show, while a barrier
-/// is out or on an uncertain host, and passes an answer on only for the current connection and
-/// host, at or after the fence.
+/// is out, while the stage reads the host hidden or on an uncertain host, and passes an answer on
+/// only for the current connection and host, at or after the fence.
 #[derive(Debug)]
 pub struct Painter {
     renderer: Renderer,
     connection: u64,
     host: Option<HostId>,
     shown: bool,
+    /// Hidden while the stage reads the host occluded: nothing is owed or submitted until it
+    /// reads visible. Apart from `shown`, which the presence owner confirms and revokes.
+    visibility: Visibility,
     uncertain: bool,
     opening: Option<(HostId, Instant)>,
     retiring: Option<(HostId, Instant)>,
@@ -93,6 +98,8 @@ pub struct Painter {
     flights: [Option<Flight>; FRAME_BUFFERS],
     marks: [Option<Mark>; PICTURES],
     listed: [Option<SceneId>; PICTURES],
+    /// The hold's line, which every frame submitted carries.
+    line: LineBuf,
 }
 
 impl Painter {
@@ -114,6 +121,7 @@ impl Painter {
             connection: 0,
             host: None,
             shown: false,
+            visibility: Visibility::Visible,
             uncertain: false,
             opening: None,
             retiring: None,
@@ -124,6 +132,7 @@ impl Painter {
             flights: [None; FRAME_BUFFERS],
             marks: [None; PICTURES],
             listed: [None; PICTURES],
+            line: LineBuf::with_capacity(ROUND_POINTS),
         }
     }
 
@@ -198,10 +207,16 @@ impl Painter {
     }
 
     /// Whether a frame is owed: call [`Painter::paint`] at the next turn. Never while nothing can
-    /// be submitted: no host shown, an uncertain one or a closed painter.
+    /// be submitted: no host shown, a hidden or an uncertain one, or a closed painter.
     #[must_use]
     pub fn owed(&self) -> bool {
-        self.owed && !self.uncertain && !self.closed()
+        self.owed && self.visibility == Visibility::Visible && !self.uncertain && !self.closed()
+    }
+
+    /// Sets the hold's line drawn over every picture, or none. A line past [`ROUND_POINTS`] or
+    /// `ROUND_WIDTH`, or with a point not finite, is no line. A change owes a frame.
+    pub fn set_line(&mut self, line: Option<Line<'_>>) {
+        self.owed |= self.line.set(line);
     }
 
     /// Asks for one tick at the next refresh.
@@ -244,10 +259,12 @@ impl Painter {
     /// waiting swap. The successor's geometry goes first, else an unfinished one's continuation.
     /// With no buffer free it owes a frame, and cuts if a picture left with no swap to carry it.
     pub fn paint(&mut self, frames: &Frames, now: Instant) -> Pass {
-        let Some(host) = self
-            .host
-            .filter(|_| self.shown && !self.uncertain && !self.closed())
-        else {
+        let Some(host) = self.host.filter(|_| {
+            self.shown
+                && self.visibility == Visibility::Visible
+                && !self.uncertain
+                && !self.closed()
+        }) else {
             return Pass::default();
         };
         if self.barrier.is_some() {
@@ -268,6 +285,9 @@ impl Painter {
         };
         let swap = frames.swap();
         buf.set_swap(swap.map(swap_of));
+        if buf.line().revision() != self.line.revision() {
+            buf.set_line(&self.line);
+        }
         let mut batch = self.renderer.input();
         let (mut tickets, mut parts) = ([None; PICTURES], [None; PICTURES]);
         let mut failed = false;
@@ -347,6 +367,7 @@ impl Painter {
             report,
             sent,
             restacked,
+            seen,
         }) = self.renderer.settle(event)
         else {
             return Taken::default();
@@ -389,6 +410,14 @@ impl Painter {
             } => {
                 if self.host == Some(host) {
                     self.lose();
+                }
+            }
+            Report::Visibility { host } => {
+                if let Some(seen) = seen.filter(|_| self.host == Some(host)) {
+                    self.owed |= self.shown
+                        && self.visibility == Visibility::Hidden
+                        && seen == Visibility::Visible;
+                    self.visibility = seen;
                 }
             }
             Report::Stopped { .. }
@@ -602,6 +631,7 @@ impl Painter {
     fn lose(&mut self) {
         self.host = None;
         self.shown = false;
+        self.visibility = Visibility::Visible;
         self.owed = false;
         self.opening = None;
         self.marks = [None; PICTURES];

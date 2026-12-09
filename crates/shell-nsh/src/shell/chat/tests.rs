@@ -137,7 +137,10 @@ fn a_spoken_reply_waits_for_speech_then_opens_at_its_deadline_or_end() {
 fn a_stop_that_reveals_a_paced_reply_publishes_it_at_the_next_settle() {
     use kumochi_protocol::message::SegmentId;
 
-    let mut shell = Shell::new(LinkHandle::detached());
+    // The brain takes the stop: one refused on the open pair would seal it.
+    let mut link = LinkHandle::detached();
+    let _stops = link.record_controls();
+    let mut shell = Shell::new(link);
     let _ = shell.apply(LinkEvent::Connected(Session::detached(1, Incarnation(1))));
     let _ = shell.apply(settings_at(1, DockPosition::Center));
     let data = |message| LinkEvent::Data {
@@ -353,4 +356,48 @@ fn hidden_history_retires_its_owned_text_without_reopening_a_maintenance_pair() 
         assert_eq!(threads.events, []);
         assert_eq!(threads.settings, None);
     });
+}
+
+/// A committed Clear returns the bytes the cleared answer held to its pair and reads Kumo's chat
+/// again from the start.
+#[test]
+fn a_committed_clear_repays_the_held_answer_and_rereads_the_chat() {
+    use kumochi_protocol::message::{ClearChatOutcome, ControlToBrain};
+    let mut shell = Shell::new(LinkHandle::detached());
+    let pair = Session::detached(1, Incarnation(1));
+    let _ = shell.apply(LinkEvent::Connected(pair.clone()));
+    let _ = shell.apply(settings_at(1, DockPosition::Center));
+    let _ = shell.apply(LinkEvent::Data {
+        generation: 1,
+        message: DataToShell::AssistantText {
+            run: RunId(7),
+            delta: "cleared-sentinel".into(),
+        },
+        bytes: 11,
+    });
+    shell
+        .chat
+        .fixture_update(|threads, _| threads.select(Some(ThreadId(1))));
+    let read = |shell: &Shell| shell.chat.read(|threads, _, _| threads.history_revision());
+    let before = read(&shell);
+    let sent = shell.chat.runs_mut().confirm_clear_main_chat(|message| {
+        message
+            == ControlToBrain::ClearMainChat {
+                request: 1,
+                after_turns: 0,
+            }
+    });
+    assert_eq!(sent, Ok(()));
+    assert_eq!(pair.granted(), 0);
+
+    let _ = shell.apply(LinkEvent::MainChatCleared {
+        generation: 1,
+        request: 1,
+        thread: ThreadId(1),
+        outcome: ClearChatOutcome::CleanupPending {
+            last_run: Some(RunId(7)),
+        },
+    });
+    assert_eq!(pair.granted(), 11);
+    assert_ne!(read(&shell), before, "the chat is read again");
 }

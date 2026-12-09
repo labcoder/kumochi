@@ -16,6 +16,7 @@ use std::thread::{self, JoinHandle, Thread};
 use std::time::{Duration, Instant};
 
 use async_channel::{Receiver, Sender, WeakSender};
+use kumochi_protocol::constants::StartMode;
 use kumochi_protocol::frame::{self, FrameError, Pipe};
 use kumochi_protocol::message::{
     AccountView, AudioSession, ClearChatOutcome, ConnectionsView, ControlToBrain, ControlToShell,
@@ -921,10 +922,15 @@ impl Shared {
     }
 
     fn revoke_input(&self) -> Option<GestureId> {
+        self.revoke_input_if(|_| true)
+    }
+
+    /// Revokes the tracked input if `tracked` accepts it, marking a watched one revoked.
+    fn revoke_input_if(&self, tracked: impl Fn(u64) -> bool) -> Option<GestureId> {
         let gesture = self
             .input
             .try_update(Ordering::AcqRel, Ordering::Acquire, |input| {
-                (input != 0 && input < QUIT_INPUT).then_some(0)
+                (input != 0 && input < QUIT_INPUT && tracked(input)).then_some(0)
             })
             .ok()?;
         let _marked = self.recovery.compare_exchange(
@@ -1392,6 +1398,18 @@ impl LinkHandle {
     pub fn was_revoked(&self, gesture: GestureId) -> bool {
         self.shared.recovery.load(Ordering::Acquire) & !DEFERRED_CANCEL
             == u64::from(gesture.0) | REVOKED
+    }
+    /// Revokes `gesture`'s input if it is the tracked one, so none of its queued PCM is written;
+    /// its wire cancel stays the owner's.
+    pub fn revoke_input_of(&self, gesture: GestureId) -> bool {
+        self.shared
+            .revoke_input_if(|input| input == u64::from(gesture.0))
+            .is_some()
+    }
+    /// Revokes the tracked hold's input, as a reset or a loss must: that hold may be older than
+    /// the one the keys last armed, as a released hold's tail is.
+    pub fn revoke_tracked_input(&self) -> Option<GestureId> {
+        self.shared.revoke_input()
     }
     pub fn cancel_input(&self) -> bool {
         self.cancel_input_gesture().is_some()
@@ -2024,6 +2042,12 @@ impl Session {
     pub fn granted(&self) -> u32 {
         self.io.bytes.load(Ordering::SeqCst)
     }
+
+    /// Its queued worker plays `run`, so that run's playback stop reaches it.
+    pub fn playing_for_tests(&self, run: RunId) {
+        let stop = crate::speaker::queued::StopSignal::for_tests();
+        self.io.playback_stop.store(Some(Arc::new((run, stop))));
+    }
 }
 
 /// Where to find the brain.
@@ -2035,6 +2059,8 @@ struct Link {
     shared: Arc<Shared>,
     relaunch: Relaunch,
     at_ready: Option<AtReady>,
+    /// What a child brain is started to serve; only first light asks for the drawing replay.
+    mode: StartMode,
 }
 
 /// A link that hasn't started connecting, so the UI can arm the keyboard first. Dropping it
@@ -2065,12 +2091,20 @@ pub fn prepare(
     audio: AudioSession,
     narration: Narration,
 ) -> std::io::Result<(LinkHandle, LinkStart)> {
-    prepare_with(events, audio, narration, Relaunch::Ordinary, None)
+    prepare_with(
+        events,
+        audio,
+        narration,
+        Relaunch::Ordinary,
+        None,
+        StartMode::Normal,
+    )
 }
 
 /// Prepares first light's link in the caller's `audio` session: `at_ready` runs at the child's
 /// READY, before the instance item is read, and the first failure or loss ends the link with its
-/// [`Refusal`] instead of relaunching or waiting for Retry.
+/// [`Refusal`] instead of relaunching or waiting for Retry. Its child brain serves `mode`:
+/// the configured engines, or the offline drawing replay.
 ///
 /// # Errors
 /// `Unsupported`, before any worker, unless this is the Dev edition on a platform whose pair runs
@@ -2080,6 +2114,7 @@ pub fn prepare_first_light(
     events: Sender<LinkEvent>,
     audio: AudioSession,
     at_ready: AtReady,
+    mode: StartMode,
 ) -> std::io::Result<(LinkHandle, LinkStart)> {
     prepare_with(
         events,
@@ -2087,6 +2122,7 @@ pub fn prepare_first_light(
         Narration::Plain,
         Relaunch::Never,
         Some(at_ready),
+        mode,
     )
 }
 
@@ -2096,6 +2132,7 @@ fn prepare_with(
     narration: Narration,
     relaunch: Relaunch,
     at_ready: Option<AtReady>,
+    mode: StartMode,
 ) -> std::io::Result<(LinkHandle, LinkStart)> {
     // A link that never relaunches is first light's, so it refuses before any worker elsewhere.
     if relaunch == Relaunch::Never
@@ -2120,6 +2157,7 @@ fn prepare_with(
         shared: Arc::new(Shared::prepared(narration)),
         relaunch,
         at_ready,
+        mode,
     };
     Ok(start(link, events))
 }
@@ -2191,6 +2229,7 @@ pub(crate) fn start_scripted_with(
         shared: Arc::new(Shared::default()),
         relaunch,
         at_ready: None,
+        mode: StartMode::Normal,
     };
     let (handle, start) = start(link, events);
     let word = Arc::clone(&start.link.shared.spawn);
@@ -2279,6 +2318,7 @@ impl Link {
                 },
                 &mut text_metrics,
                 self.at_ready.as_ref(),
+                self.mode,
             )
         });
     }

@@ -45,17 +45,27 @@ jobs:
         env:
           CARGO_NET_OFFLINE: 'true'
         run: cargo clippy -p kumochi-shell-nsh --all-targets --features first-light --locked -- -D warnings
+      - name: Clippy (brain, first light)
+        env:
+          CARGO_NET_OFFLINE: 'true'
+        run: cargo clippy -p kumochi-brain --all-targets --features first-light --locked -- -D warnings
       - name: Build the workspace
         run: cargo build --locked --offline --workspace --exclude kumochi-shell-nsh
       - name: NativeShell shell tests
         run: cargo test --locked --offline --no-fail-fast -p kumochi-shell-nsh
       - name: Storage and session tests
         run: cargo test --locked --offline --no-fail-fast -p kumochi-storage -p kumochi-session
+      - name: Renderer tests
+        run: cargo test --locked --offline --no-fail-fast -p kumochi-render
       - name: macOS platform tests (no TCP)
         run: >-
           cargo test --locked --offline --no-fail-fast
           -p kumochi-brain -p kumochi-shell-core --lib platform::macos::
           -- --skip platform::macos::pair::tests::adoption_refuses_anything_but_two_connected_unix_streams
+      - name: First-light drawing replay tests
+        run: >-
+          cargo test --locked --offline --no-fail-fast -p kumochi-brain --features first-light
+          --lib --bins -- draw_stream_tests:: text_observation:: parent_bound:: draw_replay
       - name: macOS worker custody tests
         run: >-
           cargo test --locked --offline --no-fail-fast

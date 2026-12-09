@@ -4,7 +4,10 @@
 //! through [`release_talk`] when it refuses the hold. The pump hears each effect stamped with the
 //! dispatcher that made it, over a route of its own; once that route fails, the hold gives its Esc
 //! back and delivers nothing more. Plain Esc is one registration on the proxy, held while a drawing is shown
-//! or the dock's drag is held, so neither refuses the other; its press goes to the pump's Esc.
+//! or the dock's drag is held, so neither refuses the other; its press goes to the pump's Esc, and
+//! the drawing's refusal goes to the pump too, which offers Esc's control on the peek instead. A
+//! drawing gives the registration back while a Kumochi window is in front ([`foreground`]), so that
+//! window's own Esc, an editor's composition or a shortcut capture, sees the key.
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::{Rc, Weak};
@@ -12,7 +15,7 @@ use std::time::Instant;
 
 use async_channel::Sender;
 use kumochi_protocol::message::GestureId;
-use kumochi_shell_core::escape::{self, TalkEscape};
+use kumochi_shell_core::escape::{self, Front, TalkEscape};
 use kumochi_shell_core::input::hold::{Fence, HoldPresses, Intent};
 use kumochi_shell_core::input::{Effect, Event, Gesture};
 use kumochi_shell_core::link::LinkHandle;
@@ -40,6 +43,8 @@ struct Hold {
     warm: Cell<bool>,
     /// The pump's last ask, which the newest keys follow.
     drawing: Cell<EscapeAsk>,
+    /// Which window is in front, which the newest keys follow.
+    front: Cell<Front>,
     /// The newest keys' plain Esc.
     escape: RefCell<Weak<EscapeLease>>,
     /// The newest dispatcher's stamp.
@@ -64,6 +69,7 @@ pub(super) fn watch(link: LinkHandle, route: Sender<NativeEvent>) {
         talking: Cell::new(None),
         warm: Cell::new(false),
         drawing: Cell::new(EscapeAsk::Release),
+        front: Cell::new(Front::Other),
         escape: RefCell::default(),
         stamp: Cell::new(0),
         lost: Cell::new(false),
@@ -78,6 +84,21 @@ pub(super) fn escape(ask: EscapeAsk) {
             hold.draw(ask);
         }
     });
+    super::dock::escape_given_back();
+}
+
+/// The window in front changed: while it is a Kumochi window, it takes plain Esc itself, and a shown
+/// drawing gives the registration back to it.
+pub(super) fn foreground(front: Front) {
+    HOLD.with(|cell| {
+        if let Some(hold) = cell.get() {
+            hold.front.set(front);
+            if let Some(escape) = hold.escape.borrow().upgrade() {
+                escape.front(front);
+            }
+        }
+    });
+    super::dock::escape_given_back();
 }
 
 /// Gives the talk Esc back if `gesture`'s keys still hold it: the pump's owner refused that hold.
@@ -97,10 +118,10 @@ pub(super) type EscapeLease = escape::EscapeLease<HWND, EscapeHotkey, KeysError>
 /// A drag's hold on plain Esc, given back as it drops.
 pub(super) type DragEscape = escape::DragEscape<HWND, EscapeHotkey, KeysError>;
 
-/// The lease that registers plain Esc for `keys`.
-pub(super) fn escape_lease(keys: &Rc<Keys>) -> Rc<EscapeLease> {
+/// The lease that registers plain Esc for `keys` and tells `tell` of the drawing's refusal.
+pub(super) fn escape_lease(keys: &Rc<Keys>, tell: impl Fn(bool) + 'static) -> Rc<EscapeLease> {
     let keys = Rc::clone(keys);
-    EscapeLease::new(move |proxy| EscapeHotkey::register(proxy, &keys))
+    EscapeLease::new(move |proxy| EscapeHotkey::register(proxy, &keys), tell)
 }
 
 impl Hold {
@@ -165,6 +186,7 @@ impl Hold {
             self.send(NativeEvent::Hold { stamp: at, key });
         };
         let qpc = || u64::try_from(performance_counter()).unwrap_or_default();
+        self.fence_input(event, &delivery.intents, hold, qpc());
         for intent in delivery.intents.into_iter().flatten() {
             let effect = match intent {
                 Intent::Warm(gesture) => {
@@ -231,6 +253,37 @@ impl Hold {
         state.deadline()
     }
 
+    /// Fences queued PCM here, not when the pump gets to it: a cancelled end revokes its own
+    /// hold's input, and a reset whichever is tracked, which may be a released hold's tail while
+    /// a newer hold isn't tracked yet; the pump hears that hold ended cancelled.
+    fn fence_input(
+        &self,
+        event: Event,
+        intents: &[Option<Intent>],
+        hold: impl Fn(HoldKey),
+        qpc: u64,
+    ) {
+        let ends = || {
+            intents.iter().flatten().filter_map(|intent| match intent {
+                Intent::End { gesture, cancelled } => Some((*gesture, *cancelled)),
+                _ => None,
+            })
+        };
+        for (gesture, cancelled) in ends() {
+            let _revoked = cancelled && self.link.revoke_input_of(gesture);
+        }
+        if matches!(event, Event::Reset | Event::Escape)
+            && let Some(gesture) = self.link.revoke_tracked_input()
+            && !ends().any(|(ended, _)| ended == gesture)
+        {
+            hold(HoldKey::End {
+                gesture,
+                cancelled: true,
+                qpc,
+            });
+        }
+    }
+
     /// Tells the pump `event`. A route that fails loses the hold.
     fn send(&self, event: NativeEvent) {
         if self.lost.get() || self.route.try_send(event).is_ok() {
@@ -242,6 +295,8 @@ impl Hold {
     /// Gives the talk Esc back; the hold delivers nothing more, and no later dock gets keys.
     fn lose(&self) {
         self.lost.set(true);
+        self.link.revoke_tracked_input();
+        self.link.microphone_gate().cancel_current();
         self.release_talk();
         self.draw(EscapeAsk::Release);
     }
@@ -287,8 +342,13 @@ impl KeysUi {
         let stamp = hold.stamp.get() + 1;
         hold.stamp.set(stamp);
         let keys = Rc::new(Keys::new(panel_owns_escape, None));
-        let escape = escape_lease(&keys);
+        let told = Rc::clone(&hold);
+        let escape = escape_lease(&keys, move |refused| {
+            let effect = KeyEffect::EscapeRefused(refused);
+            told.send(NativeEvent::Keys { stamp, effect });
+        });
         escape.draw(hold.drawing.get());
+        escape.front(hold.front.get());
         hold.escape.replace(Rc::downgrade(&escape));
         Some(Self {
             keys,
@@ -363,7 +423,7 @@ pub(super) mod tests {
 
     use super::super::binding::tests::{Window, panel_under};
     use super::*;
-    use crate::platform::shell::KeyEffect::{Ended, Escape, OpenInput, Recognized};
+    use crate::platform::shell::KeyEffect::{Ended, Escape, EscapeRefused, OpenInput, Recognized};
 
     /// Far past any hold's deadline.
     const LATER: Duration = Duration::from_secs(5);
@@ -488,19 +548,13 @@ pub(super) mod tests {
         );
     }
 
-    /// A hold recognized while the owner still holds the last one's generation arms none: the
-    /// owner is told it unarmed, so it can say so, and no Esc is taken for it. Mutation: drop an
-    /// unarmed recognition here.
-    #[test]
-    fn a_hold_recognized_before_the_owner_retires_the_last_is_told_unarmed() {
-        let told = wired(ready());
-        let keys = KeysUi::new().expect("wired");
-        let due = hold(&keys, Instant::now());
-        release(&keys, due);
-        hold(&keys, due + LATER);
-        assert!(!talk_held(), "an unarmed hold takes no Esc");
-        let recognized: Vec<_> = std::iter::from_fn(|| told.try_recv().ok())
-            .filter_map(|event| match event {
+    /// What the pump heard of each recognized hold's generation, and the keys' effects.
+    fn recognitions(
+        told: &Receiver<NativeEvent>,
+    ) -> (Vec<(GestureId, Option<MicError>)>, Vec<KeyEffect>) {
+        let (mut recognized, mut effects) = (Vec::new(), Vec::new());
+        for event in std::iter::from_fn(|| told.try_recv().ok()) {
+            match event {
                 NativeEvent::Hold {
                     key:
                         HoldKey::Recognized {
@@ -509,13 +563,72 @@ pub(super) mod tests {
                             ..
                         },
                     ..
-                } => Some((gesture, generation.err())),
-                _ => None,
-            })
-            .collect();
+                } => recognized.push((gesture, generation.err())),
+                NativeEvent::Keys { effect, .. } => effects.push(effect),
+                _ => {}
+            }
+        }
+        (recognized, effects)
+    }
+
+    /// A hold recognized before the owner's turn retires the last one arms when that one was
+    /// never claimed: it retired as its keys went up. Mutation: end an unclaimed generation as
+    /// RELEASED.
+    #[test]
+    fn a_hold_recognized_before_the_owner_retires_an_unclaimed_last_one_arms() {
+        let told = wired(ready());
+        let keys = KeysUi::new().expect("wired");
+        let due = hold(&keys, Instant::now());
+        release(&keys, due);
+        hold(&keys, due + LATER);
+        assert!(talk_held(), "the second hold took the Esc");
         assert_eq!(
-            recognized,
-            [(GestureId(1), None), (GestureId(2), Some(MicError::Stale))]
+            recognitions(&told),
+            (
+                vec![(GestureId(1), None), (GestureId(2), None)],
+                vec![
+                    Recognized(GestureId(1)),
+                    Ended(GestureId(1)),
+                    Recognized(GestureId(2))
+                ]
+            )
+        );
+    }
+
+    /// A hold recognized while the last one's microphone still joins arms none: the owner is told
+    /// it unarmed, so it can say so, and no Esc, talk hold or key effect is taken for it.
+    /// Mutation: send `KeyEffect::Recognized` for an unarmed hold.
+    #[test]
+    fn a_hold_recognized_while_the_last_one_s_microphone_joins_is_told_unarmed() {
+        let told = wired(ready());
+        let keys = KeysUi::new().expect("wired");
+        let due = hold(&keys, Instant::now());
+        let first = std::iter::from_fn(|| told.try_recv().ok()).find_map(|event| match event {
+            NativeEvent::Hold {
+                key:
+                    HoldKey::Recognized {
+                        generation: Ok(generation),
+                        ..
+                    },
+                ..
+            } => Some(generation),
+            _ => None,
+        });
+        let _joining = first
+            .expect("armed")
+            .reserve()
+            .expect("its start is claimed");
+        release(&keys, due);
+        hold(&keys, due + LATER);
+        assert!(!talk_held(), "an unarmed hold takes no Esc");
+        let talking = HOLD.with(|cell| cell.get().and_then(|hold| hold.talking.get()));
+        assert_eq!(talking, None, "nor the talk hold");
+        assert_eq!(
+            recognitions(&told),
+            (
+                vec![(GestureId(2), Some(MicError::Stale))],
+                vec![Recognized(GestureId(1)), Ended(GestureId(1))]
+            )
         );
     }
 
@@ -534,6 +647,114 @@ pub(super) mod tests {
         assert!(talk_held(), "the earlier hold's refusal leaves it");
         release_talk(GestureId(2));
         assert!(!talk_held(), "its own refusal gives it back");
+    }
+
+    /// A cancel revokes its hold's input before the pump hears it, so no queued PCM of it is
+    /// written meanwhile; a release leaves its tail's. Mutation: no revoke at the edge.
+    #[test]
+    fn a_cancel_revokes_its_hold_s_input_before_the_pump_hears_it() {
+        let link = ready();
+        let told = wired(link.clone());
+        let keys = KeysUi::new().expect("wired");
+        let due = hold(&keys, Instant::now());
+        link.track_input(GestureId(1));
+        keys.deliver(Event::Reset, due);
+        assert!(!link.input_is(GestureId(1)), "revoked at the edge");
+        release(&keys, due);
+        heard(&told);
+        let due = hold(&keys, due + LATER);
+        link.track_input(GestureId(2));
+        release(&keys, due);
+        assert!(link.input_is(GestureId(2)), "a release keeps its tail");
+        assert_eq!(
+            heard(&told),
+            [(1, Recognized(GestureId(2))), (1, Ended(GestureId(2)))]
+        );
+    }
+
+    /// `event` after hold 1's release and hold 2's recognition, which armed hold 2's generation
+    /// before the pump tracked it, revokes hold 1's tracked tail and tells the pump hold 1 ended
+    /// cancelled.
+    fn cancel_revokes_a_released_hold_s_tracked_tail(event: Event) {
+        let link = ready();
+        let told = wired(link.clone());
+        let keys = KeysUi::new().expect("wired");
+        let due = hold(&keys, Instant::now());
+        link.track_input(GestureId(1));
+        release(&keys, due);
+        heard(&told);
+        let later = hold(&keys, due + LATER);
+        assert_eq!(link.microphone_gate().latest(), 2, "hold 2 armed");
+        keys.deliver(event, later);
+        assert!(!link.input_is(GestureId(1)), "its tail was revoked");
+        let ended = std::iter::from_fn(|| told.try_recv().ok()).filter_map(|told| match told {
+            NativeEvent::Hold {
+                key:
+                    HoldKey::End {
+                        gesture,
+                        cancelled: true,
+                        ..
+                    },
+                ..
+            } => Some(gesture),
+            _ => None,
+        });
+        assert_eq!(ended.collect::<Vec<_>>(), [GestureId(1), GestureId(2)]);
+    }
+
+    /// Mutations: revoke only the reset's own end's input; revoke by generation.
+    #[test]
+    fn a_reset_revokes_a_released_hold_s_tracked_tail_and_tells_the_pump() {
+        cancel_revokes_a_released_hold_s_tracked_tail(Event::Reset);
+    }
+
+    /// Mutation: fence only a reset, not an Esc.
+    #[test]
+    fn an_escape_revokes_a_released_hold_s_tracked_tail_and_tells_the_pump() {
+        cancel_revokes_a_released_hold_s_tracked_tail(Event::Escape);
+    }
+
+    /// The route lost as hold 2's recognition is sent, after hold 1's release: hold 1's tracked
+    /// tail is revoked and hold 2's armed generation retires, so a later hold arms. Mutations:
+    /// revoke by generation on loss; drop the loss's `cancel_current`.
+    #[test]
+    fn a_route_lost_at_a_newer_recognition_revokes_the_tracked_tail_and_retires_its_generation() {
+        let link = ready();
+        let told = wired(link.clone());
+        let keys = KeysUi::new().expect("wired");
+        let due = hold(&keys, Instant::now());
+        link.track_input(GestureId(1));
+        release(&keys, due);
+        heard(&told);
+        let later = due + LATER;
+        keys.deliver(key(Key::LeftControl, Edge::Down), later);
+        let due = keys.deliver(key(Key::LeftAlt, Edge::Down), later);
+        assert!(told.close());
+        keys.deliver(Event::Deadline, due.expect("hold 2's deadline"));
+        assert_eq!(link.microphone_gate().latest(), 2, "hold 2 armed");
+        assert!(!link.input_is(GestureId(1)), "its tail was revoked");
+        assert!(
+            link.microphone_gate().arm(GestureId(3)).is_ok(),
+            "hold 2's generation retired"
+        );
+    }
+
+    /// The route lost after hold 1's release revokes its tail, though its keys are up. Mutation:
+    /// revoke only the hold that still has the talk Esc.
+    #[test]
+    fn a_lost_route_revokes_a_released_hold_s_tail() {
+        let link = ready();
+        let told = wired(link.clone());
+        let keys = KeysUi::new().expect("wired");
+        let due = hold(&keys, Instant::now());
+        link.track_input(GestureId(1));
+        release(&keys, due);
+        heard(&told);
+        assert!(told.close());
+        for held in [Key::LeftControl, Key::LeftAlt] {
+            keys.deliver(key(held, Edge::Down), due + LATER);
+        }
+        assert!(!link.input_is(GestureId(1)), "its tail was revoked");
     }
 
     #[test]
@@ -655,7 +876,7 @@ pub(super) mod tests {
     #[test]
     fn plain_escape_is_held_while_a_drawing_or_a_drag_holds_it() {
         let keys = Rc::new(Keys::new(|| false, None));
-        let escape = escape_lease(&keys);
+        let escape = escape_lease(&keys, |_| {});
         let held = || plain_id(&keys).is_some();
         escape.draw(EscapeAsk::Hold);
         assert!(!held(), "nothing is registered before the proxy is armed");
@@ -669,6 +890,22 @@ pub(super) mod tests {
         assert!(held(), "with the drawing cleared, the drag still holds Esc");
         drop(drag);
         assert!(!held(), "with neither, Esc is given back");
+    }
+
+    #[test]
+    fn the_drawing_s_refused_escape_reaches_the_pump_under_its_keys_stamp() {
+        let told = wired(ready());
+        let keys = KeysUi::new().expect("wired");
+        keys.keys.refuse_talk_escape.set(true);
+        keys.escape.arm(HWND::default());
+        escape(EscapeAsk::Hold);
+        assert_eq!(heard(&told), [(1, EscapeRefused(true))]);
+        keys.disarm(HWND::default());
+        assert_eq!(
+            heard(&told),
+            [(1, EscapeRefused(false))],
+            "the proxy going gives the refusal back with its Esc"
+        );
     }
 
     #[test]
@@ -752,5 +989,34 @@ pub(super) mod tests {
         let _marker = panel_under(panel.0);
         assert_eq!(binding::panel(), Some(panel.0));
         assert!(!panel_owns_escape(), "a panel that isn't in front");
+    }
+
+    #[test]
+    fn a_window_of_ours_in_front_gives_the_drawing_s_escape_back_and_another_app_takes_it_again() {
+        let told = wired(ready());
+        let keys = KeysUi::new().expect("wired");
+        keys.escape.arm(HWND::default());
+        escape(EscapeAsk::Hold);
+        assert!(plain_id(&keys.keys).is_some());
+        foreground(Front::Ours);
+        assert!(
+            plain_id(&keys.keys).is_none(),
+            "ours in front takes Esc itself"
+        );
+        foreground(Front::Other);
+        assert!(plain_id(&keys.keys).is_some(), "another app in front");
+        foreground(Front::Ours);
+        let later = KeysUi::new().expect("wired");
+        later.escape.arm(HWND::default());
+        assert!(
+            plain_id(&later.keys).is_none(),
+            "keys made while ours is in front follow it"
+        );
+        foreground(Front::Other);
+        assert!(
+            plain_id(&later.keys).is_some(),
+            "and follow another app in front"
+        );
+        assert!(heard(&told).is_empty(), "no refusal");
     }
 }

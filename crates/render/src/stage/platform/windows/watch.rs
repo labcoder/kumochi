@@ -22,7 +22,7 @@ pub(crate) struct Watch {
 impl Watch {
     /// A watch on `device`, its wake armed for the removal. None when the device isn't Direct3D
     /// 12's, is already removed, or the system gives no fence or event.
-    pub(crate) fn new(device: &wgpu::Device) -> Option<Self> {
+    pub(crate) fn new(device: &wgpu::Device, _: &wgpu::Queue) -> Option<Self> {
         // SAFETY: the hal device is only read for its raw device and queue; wgpu keeps owning both.
         let hal = unsafe { device.as_hal::<wgpu::hal::api::Dx12>() }?;
         // SAFETY: a live device makes a fence that starts at zero, owned by the value made.

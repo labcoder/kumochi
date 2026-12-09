@@ -16,7 +16,7 @@ pub(crate) fn shader_device() -> (wgpu::Device, wgpu::Queue) {
 
 fn shader_device_on(options: &wgpu::RequestAdapterOptions<'_, '_>) -> (wgpu::Device, wgpu::Queue) {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::DX12,
+        backends: super::platform::BACKEND,
         flags: wgpu::InstanceFlags::empty(),
         ..wgpu::InstanceDescriptor::new_without_display_handle()
     });
@@ -125,7 +125,7 @@ pub(crate) fn assert_lost_shader_allocations() {
         usage: wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
-    let mut watch = super::Watch::new(&device).expect("a live device");
+    let mut watch = super::Watch::new(&device, &queue).expect("a live device");
     let gate = watch.hold(&device);
     queue.write_buffer(&buffer, 0, &[9, 5, 2, 7]);
     queue.submit([]);

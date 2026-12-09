@@ -79,7 +79,9 @@ With Talk-back on, each sentence or line of an answer appears as Kumo starts say
 voice is late, stops or can't speak, the whole answer shows at once and the rest streams as it
 arrives.
 
-Type in the box under the conversation and press Enter or **Send**; Shift+Enter starts a new line.
+While the box is empty, its corner shows the keys to hold to talk instead (Ctrl and Alt by
+default); **Send** takes their place once you type. Type in the box under the conversation and
+press Enter or **Send**; Shift+Enter starts a new line.
 While you're composing with an input method (for Japanese, Chinese or Korean, say), Enter and Esc
 go to the input method. Your words stay in the box until Kumo takes them: closing the panel,
 switching tabs, opening it as a window or losing the connection keeps them. If a message can't

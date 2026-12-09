@@ -13,14 +13,14 @@ use std::time::{Duration, Instant, SystemTime};
 use async_channel::{Receiver, RecvError, Sender, TryRecvError};
 use kumochi_protocol::message::{
     AppearanceSettings, CaptureFor, ControlToBrain, DockPosition, GestureId, LeaseGeneration,
-    SettingsView,
+    ModelChoice, SettingsOp, SettingsView,
 };
 use kumochi_render::Event as StageEvent;
 use kumochi_scene::text::Bounded;
 use kumochi_scene::theme::Theme;
 use kumochi_shell_core::chat_notice::Source;
 pub(crate) use kumochi_shell_core::escape::EscapeAsk;
-use kumochi_shell_core::escape::SpeechEscapeOwner;
+use kumochi_shell_core::escape::{Escape, Panel, SpeechEscapeOwner};
 use kumochi_shell_core::input::TalkHeld;
 use kumochi_shell_core::input::shortcut::binding::{Listener, Target as ShortcutTarget};
 use kumochi_shell_core::key_paste::{Attempt, KeyWriteResult};
@@ -42,7 +42,7 @@ use kumochi_shell_core::presence::surface::{
     Binding, Failure, Op, Outcome, Receipt, Request, SurfaceId,
 };
 use kumochi_shell_core::presence::wanted::{
-    Ending, Event as SurfaceEvent, Front, Generation, PeekEvent, Primary, Tab, WindowReport,
+    Event as SurfaceEvent, Front, Generation, PeekEvent, Primary, Tab, WindowReport,
 };
 use kumochi_shell_core::presenter::{Completion, Naming, Refuser};
 use kumochi_shell_core::settings::{AppearanceChange, Save, Settings, Update};
@@ -108,6 +108,8 @@ pub(crate) enum Pick {
     Open,
     Position(DockPosition),
     Retry(u64),
+    /// The peek's Esc control as it was shown, while Windows refuses plain Esc with a drawing shown.
+    Escape(Escape),
     Window(Tab),
     Quit,
 }
@@ -126,12 +128,17 @@ pub(crate) mod connections;
 mod erase;
 #[path = "shell/escape.rs"]
 mod escape;
+#[path = "shell/general.rs"]
+mod general;
 #[path = "shell/hold.rs"]
 mod hold;
+pub(crate) use hold::{Join, Listen, MicEvent};
 #[path = "shell/peek.rs"]
 pub(crate) mod peek;
 #[path = "shell/pointer.rs"]
 pub(crate) mod pointer;
+#[path = "shell/privacy.rs"]
+mod privacy;
 #[path = "shell/tray.rs"]
 pub(crate) mod tray;
 #[path = "shell/voice_settings.rs"]
@@ -220,6 +227,8 @@ pub(crate) enum NativeEvent {
     },
     /// The dock's keys couldn't be armed.
     KeysLost,
+    /// What the root heard of the admitted hold's microphone.
+    Mic(MicEvent),
     Shortcut(ShortcutEvent),
     /// The UI thread's answer to one of the capture exclusion's asks.
     Exclusion(Answer),
@@ -278,6 +287,7 @@ impl fmt::Debug for NativeEvent {
             Self::Keys { .. } => "Keys",
             Self::Hold { .. } => "Hold",
             Self::KeysLost => "KeysLost",
+            Self::Mic(_) => "Mic",
             Self::Shortcut(_) => "Shortcut",
             Self::Exclusion(_) => "Exclusion",
             Self::Display(_) => "Display",
@@ -304,6 +314,8 @@ pub(crate) enum KeyEffect {
     Ended(GestureId),
     /// Plain Esc, held for a drawing, was pressed; `Panel` when the typing panel was in front.
     Escape(SpeechEscapeOwner),
+    /// Windows refused plain Esc for a drawing (`true`), or it is held or given back.
+    EscapeRefused(bool),
 }
 
 /// What the dock's keys tell the pump's hold owner of a held talk chord.
@@ -340,13 +352,18 @@ struct KeysRole {
     current: Option<GestureId>,
     /// Not wired, or couldn't be armed: final.
     failed: bool,
+    /// Plain Esc not wired, or its keys lost: final, and apart from `failed`, since a system can
+    /// give plain Esc without the hold chord.
+    escape_failed: bool,
     /// What plain Esc was last asked.
     escape: EscapeAsk,
+    /// Windows refused that ask's hold.
+    refused: bool,
 }
 
 /// What the typing panel reports, each for the opening it served, so one for an older opening
 /// changes nothing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum TypingEvent {
     /// It is visible.
     Shown(u64),
@@ -363,7 +380,7 @@ pub(crate) enum TypingEvent {
     Hidden(u64),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum SettingsPress {
     Appearance {
         generation: u64,
@@ -373,11 +390,19 @@ pub(crate) enum SettingsPress {
         generation: u64,
         press: crate::platform::settings_view::VoicePress,
     },
+    General {
+        generation: u64,
+        press: crate::platform::settings_view::GeneralPress,
+    },
+    Privacy {
+        generation: u64,
+        press: crate::platform::settings_view::PrivacyPress,
+    },
     /// Delete everything's final button, under the erase opening its dialog was made for.
     ConfirmErase { opening: u64, remove_models: bool },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum WindowEvent {
     Open(u64, Tab),
     Back(Generation, Tab),
@@ -522,6 +547,10 @@ pub(crate) enum Next {
     Escape(EscapeAsk),
     /// Give the talk Esc back if this hold's keys still hold it.
     TalkEscape(GestureId),
+    /// Watch the admitted hold's started microphone.
+    Listen(Box<Listen>),
+    /// Forward the microphone's packets and await its receipt.
+    Join(Box<Join>),
     /// The current brain's confirmed appearance choices.
     Appearance(AppearanceSettings),
 }
@@ -580,6 +609,13 @@ pub(crate) struct Shell {
     scenes: Scenes,
     /// The draw-timing fixture's question, until it is asked.
     fixture: Option<&'static str>,
+    /// The default model sent on each open connection, for a brain started on the drawing replay
+    /// ([`crate::platform::Host::replay_model`]).
+    replay: Option<ModelChoice>,
+    /// The connection whose answer to [`Self::replay`] the draw-timing fixture waits for: a turn
+    /// doesn't wait for a model change still in flight. A refusal releases the question too (the
+    /// brain's as an error then its answer, the link's as nothing owed), and it then starts no run.
+    replay_owed: Option<u64>,
     /// Asked to quit: final.
     quit: bool,
     /// The hidden main window, bound as the dock's surface.
@@ -640,6 +676,8 @@ pub(crate) struct Shell {
     openings: u64,
     /// The app window the page is shown in: [`Screen::window`].
     window: u64,
+    /// What the last Clear of Kumo's chat came to, until the next Settings visit.
+    clear_said: Option<Text>,
 }
 
 impl Shell {
@@ -654,6 +692,8 @@ impl Shell {
             session: None,
             scenes: Scenes::Refused(Refuser::default()),
             fixture: None,
+            replay: Os::replay_model(),
+            replay_owed: None,
             quit: false,
             dock: Binding::new(Slot::Dock),
             placing: Dock::new(ANSWER),
@@ -693,6 +733,7 @@ impl Shell {
             opening: None,
             openings: 0,
             window: 0,
+            clear_said: None,
         }
     }
 
@@ -723,6 +764,9 @@ impl Shell {
                 self.chat.disconnected();
             }
             self.owed.push(Owed::Act(act));
+        }
+        for (session, sent) in drawings.take_told() {
+            self.hold.sent(session, sent);
         }
         Some(out)
     }
@@ -783,6 +827,7 @@ impl Shell {
     /// are failed.
     pub(crate) fn start(&mut self, report: Report, now: Instant) -> Option<Post> {
         self.keys.failed |= report.get(Role::Keys) != Capability::Available;
+        self.keys.escape_failed |= report.get(Role::Escape) != Capability::Available;
         self.watch_failed |= report.get(Role::Pointer) != Capability::Available;
         let request = self.dock.bind(report, now.checked_add(ANSWER)?).ok()?;
         self.asked = Some(now);
@@ -1016,14 +1061,8 @@ impl Shell {
                 None
             }
             NativeEvent::Tray(reply) => self.tray_reply(reply, now),
-            NativeEvent::Typing(event) => {
-                self.typed(event, now);
-                None
-            }
-            NativeEvent::Window(event) => {
-                self.window_event(event, now);
-                None
-            }
+            NativeEvent::Typing(event) => self.typed(event, now),
+            NativeEvent::Window(event) => self.window_event(event, now),
             NativeEvent::Keys { stamp, effect } => {
                 self.keyed(stamp, effect, now);
                 None
@@ -1032,17 +1071,18 @@ impl Shell {
                 self.hold_key(stamp, key, now);
                 None
             }
+            NativeEvent::Mic(event) => {
+                self.hold_mic(event, now);
+                None
+            }
             NativeEvent::KeysLost => {
                 self.keys.failed = true;
+                self.keys.escape_failed = true;
                 let serial = self.prefs.shortcut.route().serial;
                 self.prefs
                     .check_shortcut(serial, Listener::Unavailable, |_, _| false);
-                if self.keys.current.take().is_some() {
-                    self.surface(
-                        SurfaceEvent::Peek(PeekEvent::TurnEnded(Ending::Dropped)),
-                        now,
-                    );
-                }
+                self.keys.current = None;
+                self.hold_cancel();
                 self.capture.revoke();
                 None
             }
@@ -1151,6 +1191,10 @@ impl Shell {
                     Voice::On
                 },
                 run: (self.hold.failed(now)).map_or(Facts::READY.run, |(at, _)| Run::Failed(at)),
+                listening: matches!(
+                    self.hold.state.status,
+                    Some(Text::HoldListening | Text::HoldNearLimit)
+                ),
                 ..Facts::READY
             },
         };
@@ -1179,7 +1223,8 @@ impl Shell {
             self.keys,
             self.offer,
             self.hold.failed(now).map(|(_, text)| text),
-        );
+        )
+        .escape(self.escape_control(now));
         let event = match (key.status_word(), view.facts.run) {
             (Text::KumoDone, Run::Done(_)) => self
                 .session
@@ -1246,7 +1291,11 @@ impl Shell {
                 ]);
                 None
             }
-            Pick::Retry(_) => None,
+            Pick::Escape(shown) if self.escape_control(now) == Some(shown) => {
+                self.escape(Panel::Closed);
+                None
+            }
+            Pick::Retry(_) | Pick::Escape(_) => None,
             Pick::Quit => {
                 self.ask_tray_quit();
                 None
@@ -1255,16 +1304,21 @@ impl Shell {
     }
 
     /// An effect from the `stamp`th keys made: newer keys start over, and an older one's
-    /// is dropped. This is the keys' role, which hold's keys are down for the peek; the hold itself
-    /// is the hold owner's (`hold.rs`), and its end's capture is refused.
+    /// is dropped. This is the keys' role, which hold's keys are down; the hold and its peek are
+    /// the hold owner's (`hold.rs`), and its end's capture is refused.
     fn keyed(&mut self, stamp: u64, effect: KeyEffect, now: Instant) {
-        if self.keys.failed || stamp < self.keys.stamp {
+        let failed = match effect {
+            KeyEffect::Escape(_) | KeyEffect::EscapeRefused(_) => self.keys.escape_failed,
+            _ => self.keys.failed,
+        };
+        if failed || stamp < self.keys.stamp {
             return;
         }
-        let held = self.keys.current.is_some();
         if stamp > self.keys.stamp {
             self.keys = KeysRole {
                 stamp,
+                failed: self.keys.failed,
+                escape_failed: self.keys.escape_failed,
                 escape: self.keys.escape,
                 ..KeysRole::default()
             };
@@ -1287,15 +1341,8 @@ impl Shell {
                     .ok();
             }
             KeyEffect::Escape(owner) => self.key_escape(owner, now),
+            KeyEffect::EscapeRefused(refused) => self.keys.refused = refused,
             KeyEffect::Ended(_) | KeyEffect::CheckedOpen(_) | KeyEffect::CheckedHold(..) => {}
-        }
-        if held != self.keys.current.is_some() {
-            let event = if held {
-                PeekEvent::TurnEnded(Ending::Dropped)
-            } else {
-                PeekEvent::TurnBegan
-            };
-            self.surface(SurfaceEvent::Peek(event), now);
         }
     }
 
@@ -1650,6 +1697,11 @@ impl Shell {
                 self.hold_cancel();
             }
             LinkEvent::Connected(_) => self.hold_cancel(),
+            LinkEvent::Settings {
+                generation,
+                answer: true,
+                ..
+            } if self.replay_owed == Some(generation) => self.replay_owed = None,
             LinkEvent::VoiceHold {
                 generation,
                 gesture,
@@ -1668,6 +1720,7 @@ impl Shell {
         self.ask_fixture();
         self.attention
             .apply(&event, || (Instant::now(), SystemTime::now()));
+        self.tasks_heard(&event);
         // Streamed text and drawing never move a task, so they don't project the overview again.
         if !matches!(event, LinkEvent::Data { .. } | LinkEvent::SceneData { .. }) {
             self.chat.tasks_changed();
@@ -1689,6 +1742,18 @@ impl Shell {
                     refuser.connected(session.generation());
                 }
                 let open = session.open();
+                // Only once the pair is up: the brain drops a shell op that comes before it. A
+                // closed session refuses it in `send_control`.
+                if let Some(choice) = &self.replay {
+                    // shortcut: its answer isn't a pending setting, so a setting changed before it
+                    // lands takes it; first light's replay only, until the replay keeps a model.
+                    let op = ControlToBrain::Settings(SettingsOp::SetDefaultModel(choice.clone()));
+                    let sent = self.link.send_control(&session, op);
+                    if !sent {
+                        tracing::warn!("the drawing replay's model wasn't sent");
+                    }
+                    self.replay_owed = sent.then_some(session.generation());
+                }
                 self.session = Some(session);
                 #[expect(
                     clippy::redundant_closure_for_method_calls,
@@ -1778,6 +1843,15 @@ impl Shell {
                 self.receive_settings(generation, view, update);
                 None
             }
+            LinkEvent::MainChatCleared {
+                generation,
+                request,
+                thread,
+                outcome,
+            } => {
+                self.main_chat_cleared(generation, request, thread, outcome);
+                None
+            }
             LinkEvent::SpokenRepliesDefaulted { generation, view } => {
                 self.receive_settings(generation, view, Update::SpokenRepliesDefaulted);
                 None
@@ -1843,8 +1917,6 @@ impl Shell {
             | LinkEvent::ActionState { .. }
             | LinkEvent::IssueRefused { .. }
             | LinkEvent::IssueUnavailable { .. }
-            // This shell has no Clear command until its Privacy surface is wired.
-            | LinkEvent::MainChatCleared { .. }
             | LinkEvent::HistoryCleanupPending { .. }
             // `erase_heard` took it.
             | LinkEvent::ProfileErase { .. }
@@ -2417,3 +2489,11 @@ mod drawing_tests;
 #[cfg(test)]
 #[path = "shell_erase_tests.rs"]
 mod erase_tests;
+
+#[cfg(test)]
+#[path = "shell_general_tests.rs"]
+mod general_tests;
+
+#[cfg(test)]
+#[path = "shell_privacy_tests.rs"]
+mod privacy_tests;

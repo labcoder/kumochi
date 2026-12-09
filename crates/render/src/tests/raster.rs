@@ -1,9 +1,12 @@
-//! The label raster on Windows: cells sized by the public measure, ink inside the margin ring,
-//! alignment in the wrapping width, grey coverage, the copy zeroed and the pass closed on every
-//! refusal, and the thread's apartment left as it was found.
+//! The label raster on the system's shaper (Segoe UI on Windows, Helvetica Neue on the Mac):
+//! cells sized by the public measure, ink inside the margin ring and on the baseline, alignment
+//! in the wrapping width, grey coverage in BGRA, the copy zeroed and the pass closed on every
+//! refusal, and on Windows the thread's apartment left as it was found.
 
+#[cfg(windows)]
 use std::thread;
 
+#[cfg(windows)]
 use windows::Win32::System::Com::{COINIT, COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED};
 
 use kumochi_scene::{
@@ -13,17 +16,47 @@ use kumochi_scene::{
     record::{Align, Rgb},
 };
 
-use super::{FAMILY, cache, empty_rect};
-use crate::{
-    BuildInput, Cursor, Failure, Measure, Sheet,
-    limits::PAGE,
-    stage::{Raster, join, leave},
-};
+use super::{cache, empty_rect};
+#[cfg(windows)]
+use crate::stage::{join, leave};
+use crate::{BuildInput, Cursor, Failure, Measure, Sheet, limits::PAGE, stage::Raster};
+
+/// A family the system ships.
+#[cfg(windows)]
+const FAMILY: &str = "Segoe UI";
+/// Segoe UI's ascent at 14 px: 2,210 of 2,048 units per em, as `tests/shape.rs` has it.
+#[cfg(windows)]
+const ASCENT: f32 = 2210.0 / 2048.0 * 14.0;
+/// Segoe UI's line at 14 px: its ascent and 514 units of descent, 18.62 px.
+#[cfg(windows)]
+const LINE: f32 = (2210.0 + 514.0) / 2048.0 * 14.0;
+/// The 14 px lines that fit the page's 318 rows: 316.56 px, 319 rows with the margin.
+#[cfg(windows)]
+const KEPT: u16 = 17;
+
+/// A family the system ships.
+#[cfg(target_os = "macos")]
+const FAMILY: &str = "Helvetica Neue";
+/// Helvetica Neue's `hhea` ascent at 14 px: 952 of 1,000 units per em, as `tests/shape.rs` has it.
+#[cfg(target_os = "macos")]
+const ASCENT: f32 = 952.0 / 1000.0 * 14.0;
+/// Helvetica Neue's line at 14 px: its ascent and 213 units of descent, 16.31 px.
+#[cfg(target_os = "macos")]
+const LINE: f32 = (952.0 + 213.0) / 1000.0 * 14.0;
+/// The 14 px lines that fit the page's 318 rows: 309.89 px, 312 rows with the margin.
+#[cfg(target_os = "macos")]
+const KEPT: u16 = 19;
 
 /// Where every fixture label's wrapping box, or ink, starts.
 const ORIGIN: [f32; 2] = [10.0, 20.0];
-/// Segoe UI's ascent at 14 px: 2,210 of 2,048 units per em, as `tests/shape.rs` has it.
-const ASCENT: f32 = 2210.0 / 2048.0 * 14.0;
+
+/// The rows a cell of `lines` 14 px lines takes, its margin included.
+fn rows(lines: f32) -> u16 {
+    let rows = (lines * LINE).ceil() + 2.0;
+    (1..=PAGE[1])
+        .find(|row| f32::from(*row) >= rows)
+        .expect("a whole row count on the page")
+}
 
 fn style(size: f32) -> TextStyle {
     TextStyle { size, bold: false }
@@ -55,7 +88,7 @@ fn painted(content: &str, rgb: u32) -> Prim {
 }
 
 fn raster() -> Raster {
-    Raster::new(FAMILY).expect("Windows ships Segoe UI, WIC and Direct2D")
+    Raster::new(FAMILY).expect("the system ships its family and its raster")
 }
 
 /// Rasters `prims`, one geometry's first part, on a fresh sheet.
@@ -114,7 +147,7 @@ fn a_fresh_raster_s_page_is_clear() {
 fn a_cell_is_the_public_measure_and_a_one_pixel_margin() {
     let content = "a\tb c\rd ef";
     let [width, height] = Measure::new(FAMILY)
-        .expect("Windows ships Segoe UI")
+        .expect("the system ships its family")
         .measure(content, style(14.0), Some(30.0))
         .expect("it measures");
     let mut page = raster();
@@ -159,7 +192,7 @@ fn a_label_s_lowest_ink_sits_on_its_stored_baseline() {
 #[test]
 fn an_aligned_label_is_shifted_within_its_wrap_and_anchored_at_its_ascent() {
     let [width, _] = Measure::new(FAMILY)
-        .expect("Windows ships Segoe UI")
+        .expect("the system ships its family")
         .measure("Hi", style(14.0), Some(100.0))
         .expect("it measures");
     let mut page = raster();
@@ -270,10 +303,10 @@ fn an_empty_or_blank_label_still_takes_a_cell_one_line_tall() {
     assert_eq!(cells.len(), 2, "both take a cell");
     assert_eq!(
         cells[0],
-        [2, 21],
-        "an empty label is the margin and one 18.62 px line"
+        [2, rows(1.0)],
+        "an empty label is the margin and one line"
     );
-    assert!(cells[1][0] > 2 && cells[1][1] == 21, "{cells:?}");
+    assert!(cells[1][0] > 2 && cells[1][1] == rows(1.0), "{cells:?}");
 }
 
 #[test]
@@ -284,11 +317,11 @@ fn a_line_past_the_largest_coordinate_fails_without_a_panic() {
     assert_eq!(sheet.placed().len(), 0);
 }
 
-/// A line taller than the page is kept whole and clipped: at 300 px it is (2,210 + 514) / 2,048
-/// em, 399 px, so the measure is the page's 318 rows and the cell its 320.
+/// A line taller than the page is kept whole and clipped: at 300 px it is 399 px in Segoe UI and
+/// 349.5 px in Helvetica Neue, so the measure is the page's 318 rows and the cell its 320.
 #[test]
 fn a_line_taller_than_the_page_is_kept_and_clipped() {
-    let mut measure = Measure::new(FAMILY).expect("Windows ships Segoe UI");
+    let mut measure = Measure::new(FAMILY).expect("the system ships its family");
     assert_eq!(
         measure.measure("x", style(300.0), None).map(|size| size[1]),
         Ok(318.0)
@@ -300,22 +333,20 @@ fn a_line_taller_than_the_page_is_kept_and_clipped() {
 }
 
 /// A label wider than the page wraps at the page's width less a cell's margin, between words or
-/// inside one: 400 characters at 14 px take two 18.62 px lines, a cell as wide as the page and
-/// 40 rows tall.
+/// inside one: 400 characters at 14 px take two lines and a cell as wide as the page.
 #[test]
 fn a_label_wider_than_the_page_wraps_at_its_width() {
-    let line = (2210.0 + 514.0) / 2048.0 * 14.0;
-    let mut measure = Measure::new(FAMILY).expect("Windows ships Segoe UI");
+    let mut measure = Measure::new(FAMILY).expect("the system ships its family");
     for (content, what) in [("word ".repeat(80), "words"), ("x".repeat(400), "one word")] {
         assert_eq!(
             measure.measure(&content, style(14.0), None),
-            Ok([2046.0, 2.0 * line]),
+            Ok([2046.0, 2.0 * LINE]),
             "{what}"
         );
         let mut page = raster();
         let (sheet, drawn) = rastered(&mut page, &[text(&content, None, Align::Left)]);
         assert_eq!(drawn, Ok(()), "{what}");
-        assert_eq!(only(&sheet)[2..], [PAGE[0], 40], "{what}");
+        assert_eq!(only(&sheet)[2..], [PAGE[0], rows(2.0)], "{what}");
     }
 }
 
@@ -335,7 +366,8 @@ fn every_refusal_zeroes_the_label_copy_and_closes_the_pass() {
     assert_eq!(
         drawn,
         Err(Failure::Label),
-        "two 268-row cells, two 133 px lines each, past the page's 320 rows"
+        "two cells of two 100 px lines each (133 px in Segoe UI, 116.5 in Helvetica Neue), past \
+         the page's 320 rows"
     );
     assert!(zeroed(&page), "after the place is refused");
     assert_eq!(good(&mut page).1, Ok(()), "the refused pass was closed");
@@ -343,22 +375,28 @@ fn every_refusal_zeroes_the_label_copy_and_closes_the_pass() {
     assert_eq!(drawn, Err(Failure::Label), "a size with no line");
     assert!(zeroed(&page), "after the shape is refused");
     assert_eq!(good(&mut page).1, Ok(()), "the refused pass was closed");
-    page.refuse_end();
-    let (_, drawn) = rastered(&mut page, &[text("SENTINEL", None, Align::Left)]);
-    assert_eq!(drawn, Err(Failure::Label), "a pass Direct2D won't close");
-    assert!(zeroed(&page), "after the end is refused");
-    let (sheet, drawn) = good(&mut page);
-    assert_eq!(drawn, Ok(()), "a refused end opens no pass");
-    assert_eq!(sheet.placed().len(), 1);
+    #[cfg(windows)]
+    {
+        page.refuse_end();
+        let (_, drawn) = rastered(&mut page, &[text("SENTINEL", None, Align::Left)]);
+        assert_eq!(drawn, Err(Failure::Label), "a pass Direct2D won't close");
+        assert!(zeroed(&page), "after the end is refused");
+        let (sheet, drawn) = good(&mut page);
+        assert_eq!(drawn, Ok(()), "a refused end opens no pass");
+        assert_eq!(sheet.placed().len(), 1);
+    }
 }
 
 /// `HRESULT`s a join answers.
+#[cfg(windows)]
 const S_OK: i32 = 0;
+#[cfg(windows)]
 const S_FALSE: i32 = 1;
 
 /// On a new thread: joins an apartment first if `before` names one, rasters a label and drops
 /// the raster, then joins `before`'s apartment, or a single-threaded one, again. Answers the
 /// raster's result and the second join's code.
+#[cfg(windows)]
 fn apartment(before: Option<COINIT>) -> (Result<(), Failure>, i32) {
     thread::spawn(move || {
         if let Some(model) = before {
@@ -376,6 +414,7 @@ fn apartment(before: Option<COINIT>) -> (Result<(), Failure>, i32) {
     .expect("the thread ends")
 }
 
+#[cfg(windows)]
 #[test]
 fn the_raster_gives_back_its_own_apartment_count_and_never_another_s() {
     assert_eq!(
@@ -397,17 +436,14 @@ fn the_raster_gives_back_its_own_apartment_count_and_never_another_s() {
 
 /// A label past the page's height keeps the whole lines that fit, in the cell its measure sizes,
 /// and ends the last of them in an ellipsis, whether it breaks inside one word or between words.
-/// At 14 px a line is (2,210 + 514) / 2,048 em, 18.62 px, so 17 lines fit the page's 318 rows:
-/// 316.56 px, 319 rows with the margin. The ellipsis's dots sit just above the baseline, where a
-/// W's right edge is its top.
+/// The ellipsis's dots sit just above the baseline, where a W's right edge is its top.
 #[test]
 fn a_label_past_the_page_height_keeps_its_whole_lines_and_ends_in_an_ellipsis() {
-    let line = (2210.0 + 514.0) / 2048.0 * 14.0;
-    let mut measure = Measure::new(FAMILY).expect("Windows ships Segoe UI");
+    let mut measure = Measure::new(FAMILY).expect("the system ships its family");
     for (content, what) in [("W".repeat(400), "one word"), ("WWW ".repeat(100), "words")] {
         assert_eq!(
             measure.measure(&content, style(14.0), Some(200.0)),
-            Ok([200.0, 17.0 * line]),
+            Ok([200.0, f32::from(KEPT) * LINE]),
             "{what}"
         );
         let mut page = raster();
@@ -416,13 +452,15 @@ fn a_label_past_the_page_height_keeps_its_whole_lines_and_ends_in_an_ellipsis() 
             &[sized(&content, 14.0, Some(200.0), Align::Left)],
         );
         assert_eq!(drawn, Ok(()), "{what}");
-        assert_eq!(only(&sheet)[2..], [202, 319], "{what}");
-        trimmed(&page, &sheet, line, what);
+        assert_eq!(only(&sheet)[2..], [202, rows(f32::from(KEPT))], "{what}");
+        trimmed(&page, &sheet, what);
     }
 }
 
-/// Checks that line 16 of the label on `sheet` ends in a W and line 17 in the ellipsis.
-fn trimmed(page: &Raster, sheet: &Sheet, line: f32, what: &str) {
+/// Checks that the label on `sheet`'s last kept line but one ends in a W and its last in the
+/// ellipsis.
+fn trimmed(page: &Raster, sheet: &Sheet, what: &str) {
+    let line = LINE;
     let cell = pixels(&page.read().expect("the page"), only(sheet));
     let row = |index: usize| f32::from(u16::try_from(index).expect("a cell row"));
     let first = f32::from(sheet.placed()[0].label.baseline);
@@ -441,9 +479,211 @@ fn trimmed(page: &Raster, sheet: &Sheet, line: f32, what: &str) {
             .map(|&at| baseline - row(at))
             .fold(0.0_f32, f32::max)
     };
-    assert!(reach(16.0) > 6.0, "{what}: a W's right edge is its top");
     assert!(
-        reach(17.0) <= 4.0,
+        reach(f32::from(KEPT - 1)) > 6.0,
+        "{what}: a W's right edge is its top"
+    );
+    assert!(
+        reach(f32::from(KEPT)) <= 4.0,
         "{what}: the last line ends in the ellipsis's dots"
     );
+}
+
+/// Whether `pixel` holds a colour of its own rather than grey coverage of the label's white.
+#[cfg(target_os = "macos")]
+fn coloured([blue, green, red, alpha]: [u8; 4]) -> bool {
+    alpha > 0 && !(blue == alpha && green == alpha && red == alpha)
+}
+
+/// The rows of `cell` that its line `at` spans, below the margin row.
+#[cfg(target_os = "macos")]
+fn line_rows(cell: &[Vec<[u8; 4]>], at: u16) -> Vec<Vec<[u8; 4]>> {
+    let top = 1.0 + f32::from(at) * LINE;
+    cell.iter()
+        .zip(0_u16..)
+        .filter(|(_, row)| f32::from(*row) >= top.floor() && f32::from(*row) < (top + LINE).floor())
+        .map(|(pixels, _)| pixels.clone())
+        .collect()
+}
+
+/// Whether any of `rows` holds ink.
+#[cfg(target_os = "macos")]
+fn inked(rows: &[Vec<[u8; 4]>]) -> bool {
+    rows.iter().flatten().any(|pixel| pixel[3] > 0)
+}
+
+/// A Han label and an emoji label fall back to a font that has them and draw inside the cell the
+/// measure sizes, the emoji in its own colours. The emoji's top reaches the face's ascent, which
+/// the baseline row rounds, so it may shade the cell's top margin row; it stays in the cell.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_fallback_label_draws_inside_its_measured_cell() {
+    let mut measure = Measure::new(FAMILY).expect("the system ships its family");
+    for content in ["汉字", "🙂"] {
+        let [width, height] = measure
+            .measure(content, style(14.0), None)
+            .expect("it measures");
+        let mut page = raster();
+        let (sheet, drawn) = rastered(&mut page, &[text(content, None, Align::Left)]);
+        assert_eq!(drawn, Ok(()), "{content}");
+        let cell = only(&sheet);
+        assert_eq!(
+            [cell[2], cell[3]].map(f32::from),
+            [width.ceil() + 2.0, height.ceil() + 2.0],
+            "{content}"
+        );
+        let pixels = pixels(&page.read().expect("the page"), cell);
+        let lit = pixels.iter().flatten().filter(|pixel| pixel[3] > 0).count();
+        assert!(lit > 20, "{content}: {lit} pixels inked");
+    }
+    let mut page = raster();
+    let (sheet, _) = rastered(&mut page, &[text("🙂", None, Align::Left)]);
+    let pixels = pixels(&page.read().expect("the page"), only(&sheet));
+    assert!(
+        pixels.iter().flatten().any(|pixel| coloured(*pixel)),
+        "the emoji is drawn from a colour font"
+    );
+}
+
+/// A wrap narrower than one cluster puts each on its own line whole: two accented letters take
+/// two inked lines, not four, and two emoji families two lines of colour, not ten.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_wrap_draws_each_cluster_whole_on_its_own_line() {
+    let mut measure = Measure::new(FAMILY).expect("the system ships its family");
+    let family = "\u{1F469}\u{200D}\u{1F469}\u{200D}\u{1F467}";
+    for (one, what) in [("e\u{301}", "accented"), (family, "family")] {
+        let [width, _] = measure
+            .measure(one, style(14.0), None)
+            .expect("it measures");
+        let mut page = raster();
+        let (sheet, drawn) = rastered(
+            &mut page,
+            &[text(&one.repeat(2), Some(width * 0.75), Align::Left)],
+        );
+        assert_eq!(drawn, Ok(()), "{what}");
+        let cell = only(&sheet);
+        assert_eq!(cell[3], rows(2.0), "{what}: two lines");
+        let pixels = pixels(&page.read().expect("the page"), cell);
+        assert_eq!(
+            [0, 1].map(|at| inked(&line_rows(&pixels, at))),
+            [true, true],
+            "{what}"
+        );
+    }
+    let mut page = raster();
+    let [width, _] = measure
+        .measure(family, style(14.0), None)
+        .expect("it measures");
+    let (sheet, _) = rastered(
+        &mut page,
+        &[text(&family.repeat(2), Some(width * 0.75), Align::Left)],
+    );
+    let pixels = pixels(&page.read().expect("the page"), only(&sheet));
+    assert!(
+        (0..2).all(|at| line_rows(&pixels, at)
+            .iter()
+            .flatten()
+            .any(|pixel| coloured(*pixel))),
+        "each line holds a family in colour"
+    );
+}
+
+/// Every label of a geometry draws inside its own cell: nothing else on the page is touched, for
+/// aligned, wrapped, cut and fallback labels together, and letters wider than their wrap clipped.
+#[cfg(target_os = "macos")]
+#[test]
+fn no_ink_falls_outside_a_label_s_cell() {
+    let mut page = raster();
+    let (sheet, drawn) = rastered(
+        &mut page,
+        &[
+            text("Hi\nHello there", Some(100.0), Align::Center),
+            text("Right", Some(80.0), Align::Right),
+            text("汉字 🙂 e\u{301}", None, Align::Left),
+            sized(&"W".repeat(60), 14.0, Some(120.0), Align::Center),
+            sized("Ag", 90.0, None, Align::Left),
+            painted("gyp", 0xFF_00_00),
+            text("WW", Some(5.0), Align::Left),
+        ],
+    );
+    assert_eq!(drawn, Ok(()));
+    assert_eq!(sheet.placed().len(), 7);
+    let all = page.read().expect("the page");
+    let inside = |column: u16, row: u16| {
+        sheet.placed().iter().any(|placed| {
+            let [x, y, width, height] = placed.cell;
+            (x..x + width).contains(&column) && (y..y + height).contains(&row)
+        })
+    };
+    let stray = (0..PAGE[1])
+        .flat_map(|row| (0..PAGE[0]).map(move |column| (column, row)))
+        .filter(|&(column, row)| !inside(column, row))
+        .filter(|&(column, row)| {
+            let start = (usize::from(row) * usize::from(PAGE[0]) + usize::from(column)) * 4;
+            all[start..start + 4] != [0; 4]
+        })
+        .count();
+    assert_eq!(stray, 0, "pixels inked outside every cell");
+    for placed in sheet.placed() {
+        assert!(
+            pixels(&all, placed.cell)
+                .iter()
+                .flatten()
+                .any(|pixel| pixel[3] > 0),
+            "every label is drawn"
+        );
+    }
+}
+
+/// A label the measure cuts, at the page's height or its width, draws inside its cell's margin,
+/// every kept line inked and the last ending in the ellipsis, whichever way it is aligned.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_label_the_measure_cuts_fits_its_cell() {
+    for align in [Align::Left, Align::Center, Align::Right] {
+        let what = format!("{align:?}");
+        let mut page = raster();
+        let (sheet, drawn) = rastered(
+            &mut page,
+            &[sized(&"WWW ".repeat(100), 14.0, Some(200.0), align)],
+        );
+        assert_eq!(drawn, Ok(()), "{what}");
+        let cell = only(&sheet);
+        assert_eq!(cell[2..], [202, rows(f32::from(KEPT))], "{what}");
+        let pixels = pixels(&page.read().expect("the page"), cell);
+        assert!(ring_empty(&pixels), "{what}: nothing on the margin ring");
+        assert!(
+            (0..KEPT).all(|at| inked(&line_rows(&pixels, at))),
+            "{what}: every kept line is drawn"
+        );
+        trimmed(&page, &sheet, &what);
+    }
+    let mut page = raster();
+    let (sheet, drawn) = rastered(&mut page, &[text(&"x".repeat(400), None, Align::Left)]);
+    assert_eq!(drawn, Ok(()));
+    let pixels = pixels(&page.read().expect("the page"), only(&sheet));
+    assert!(
+        ring_empty(&pixels),
+        "the width's wrap stays inside the margin"
+    );
+}
+
+/// A wipe clears every label drawn since the last one.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_wipe_clears_the_page() {
+    let mut page = raster();
+    let (_, drawn) = rastered(&mut page, &[text("Hi 🙂", None, Align::Left)]);
+    assert_eq!(drawn, Ok(()));
+    let read = |page: &Raster| {
+        page.read()
+            .expect("the page")
+            .iter()
+            .filter(|byte| **byte != 0)
+            .count()
+    };
+    assert!(read(&page) > 0, "the label is drawn");
+    page.wipe();
+    assert_eq!(read(&page), 0, "nothing is left");
 }

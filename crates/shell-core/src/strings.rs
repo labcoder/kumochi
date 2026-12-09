@@ -3,7 +3,7 @@
 use fluent_bundle::{FluentArgs, FluentBundle, FluentResource};
 use kumochi_protocol::message::{
     ConnectionKind, DockPosition, ErrorArg, ErrorKey, HeldScreen, ScreenClass, ScreenHolds,
-    UserError,
+    ShortcutChord, UserError,
 };
 use unic_langid::LanguageIdentifier;
 
@@ -49,6 +49,7 @@ texts! {
     CredentialStoreOther => "credential-store-other",
     Retry => "action-retry",
     Stop => "action-stop",
+    Clear => "action-clear",
     Quit => "action-quit",
     QuitApp => "action-quit-app",
     QuitQuestion => "quit-question",
@@ -103,6 +104,7 @@ texts! {
     PeekCheckConnections => "peek-check-connections",
     PeekKeyboardOpen => "peek-keyboard-open",
     PeekKeyboardRetry => "peek-keyboard-retry",
+    PeekKeyboardEscape => "peek-keyboard-escape",
     PeekStoreFull => "peek-store-full",
     PeekReplyFailed => "peek-reply-failed",
     PeekChatGptSignedOut => "peek-chatgpt-signed-out",
@@ -166,6 +168,13 @@ texts! {
     ChatCopyCode => "chat-copy-code",
     ChatCopied => "chat-copied",
     ChatCopyFailed => "chat-copy-failed",
+    ChatCopiedMark => "chat-copied-mark",
+    ChatCopyMine => "chat-copy-mine",
+    ChatCopyAssistant => "chat-copy-assistant",
+    ChatCauseChatGptSignedOut => "chat-cause-chatgpt-signed-out",
+    ChatCauseAnthropicCredit => "chat-cause-anthropic-credit",
+    ChatCauseClaudeSignedOut => "chat-cause-claude-signed-out",
+    ChatOpenConnections => "chat-open-connections",
     ChatOpenLink => "chat-open-link",
     ChatCopyLink => "chat-copy-link",
     ChatLinkRefused => "chat-link-refused",
@@ -180,6 +189,7 @@ texts! {
     MessageStop => "message-stop",
     MessageOffline => "message-offline",
     MessageHint => "message-hint",
+    MessageTalkKeys => "message-talk-keys",
     TaskReplaceAsk => "task-replace-ask",
     TaskReplaceAskUnnamed => "task-replace-ask-unnamed",
     TaskReplaceNotNow => "task-replace-not-now",
@@ -222,6 +232,13 @@ texts! {
     TasksHideSleeping => "tasks-hide-sleeping",
     TasksHideSleepingAll => "tasks-hide-sleeping-all",
     TasksReply => "tasks-reply",
+    TasksAll => "tasks-all",
+    TasksNext => "tasks-next",
+    TasksOpenTask => "tasks-open-task",
+    TasksNewAsk => "tasks-new-ask",
+    TasksNewLine => "tasks-new-line",
+    MessageHintTask => "message-hint-task",
+    MessageHintNew => "message-hint-new",
     TasksAgoNow => "tasks-ago-now",
     TasksAgoMinutes => "tasks-ago-minutes",
     TasksAgoHours => "tasks-ago-hours",
@@ -334,8 +351,15 @@ texts! {
     GitHubRefreshing => "github-refreshing",
     Voice => "settings-voice",
     SpeakAnswersAloud => "speak-answers-aloud",
+    SpeakAnswersHelp => "speak-answers-help",
     TalkBackBusy => "talk-back-busy",
     Privacy => "settings-privacy",
+    PrivacyStays => "privacy-stays",
+    PrivacyStaysHelp => "privacy-stays-help",
+    PrivacyLeaves => "privacy-leaves",
+    PrivacyLeavesHelp => "privacy-leaves-help",
+    PrivacyTracking => "privacy-tracking",
+    PrivacyTrackingHelp => "privacy-tracking-help",
     SpeechInput => "voice-speech-input",
     SpokenReplies => "voice-spoken-replies",
     SpokenRepliesModel => "voice-spoken-replies-model",
@@ -355,9 +379,12 @@ texts! {
     SpokenRepliesNotInstalledFailed => "voice-spoken-replies-not-installed-failed",
     VoiceIdlePolicy => "voice-idle-policy",
     VoiceUse => "voice-use",
+    VoiceUseHelp => "voice-use-help",
     VoiceHearingYou => "voice-hearing-you",
     VoiceTalkingBack => "voice-talking-back",
     VoiceRemoveModel => "voice-remove-model",
+    VoiceInstall => "voice-install",
+    VoiceRemove => "voice-remove",
     VoiceDownloadOffline => "voice-download-offline",
     VoiceMicrophone => "voice-microphone",
     VoiceMicrophoneDefault => "voice-microphone-default",
@@ -373,6 +400,8 @@ texts! {
     VoiceStopPreview => "voice-stop-preview",
     VoicePreviewFailed => "voice-preview-failed",
     VoiceFreeMemory => "voice-free-memory",
+    VoiceFreeMemoryHelp => "voice-free-memory-help",
+    VoiceLocalNote => "voice-local-note",
     VoiceKept => "voice-idle-kept",
     Voice15Minutes => "voice-idle-15m",
     Voice1Hour => "voice-idle-1h",
@@ -435,6 +464,10 @@ texts! {
     VoiceInstalledFailed => "voice-installed-failed",
     VoiceNotInstalledFailed => "voice-not-installed-failed",
     VoiceDefaultModel => "voice-default-model",
+    VoiceSpeechToText => "voice-speech-to-text",
+    VoiceInstalled => "voice-installed",
+    VoiceJuniperVoice => "voice-juniper-voice",
+    VoiceSpokenRepliesName => "voice-spoken-replies-name",
     VoiceInstallModel => "voice-install-model",
     VoiceRetryModel => "voice-retry-model",
     VoiceLoadModel => "voice-load-model",
@@ -443,9 +476,14 @@ texts! {
     VoiceCancelAccessible => "voice-cancel-accessible",
     VoiceRequestPending => "voice-request-pending",
     AssistantName => "settings-assistant-name",
+    SettingsKumoName => "settings-kumo-name",
+    SettingsUserNameHint => "settings-user-name-hint",
+    SettingsBarPosition => "settings-bar-position",
+    SettingsBarPositionHelp => "settings-bar-position-help",
     UserName => "settings-user-name",
     UserNameHelp => "settings-user-name-help",
     SettingsSaving => "settings-saving",
+    SettingsChoose => "settings-choose",
     SettingsOffline => "settings-offline",
     RenameBusy => "rename-busy",
     SettingsUnavailable => "settings-unavailable",
@@ -457,13 +495,17 @@ texts! {
     SettingsCopyBuild => "settings-copy-build",
     Appearance => "appearance",
     AppearanceLook => "appearance-look",
+    AppearanceLookHelp => "appearance-look-help",
     AppearanceSystem => "appearance-system",
     AppearanceDusk => "appearance-dusk",
     AppearanceDay => "appearance-day",
     AppearanceBackdrop => "appearance-backdrop",
+    AppearanceBackdropHelp => "appearance-backdrop-help",
+    AppearanceBackdropNote => "appearance-backdrop-note",
     AppearanceBlurred => "appearance-blurred",
     AppearanceSolid => "appearance-solid",
     AppearanceKumoRate => "appearance-kumo-rate",
+    AppearanceKumoRateHelp => "appearance-kumo-rate-help",
     AppearanceKumoBalanced => "appearance-kumo-balanced",
     AppearanceKumoUncapped => "appearance-kumo-uncapped",
     AppearanceNotSaved => "appearance-not-saved",
@@ -552,6 +594,15 @@ texts! {
     EraseCompleteUnconfirmed => "erase-complete-unconfirmed",
     ClearChatTitle => "clear-chat-title",
     ClearChatOpen => "clear-chat-open",
+    ClearChatHelp => "clear-chat-help",
+    ClearChatAsk => "clear-chat-ask",
+    ClearChatOutside => "clear-chat-outside",
+    ClearChatConfirm => "clear-chat-confirm",
+    ClearChatClearing => "clear-chat-clearing",
+    ClearChatDone => "clear-chat-done",
+    ClearChatBusy => "clear-chat-busy",
+    ClearChatFailed => "clear-chat-failed",
+    ClearChatOffline => "clear-chat-offline",
 
     // Onboarding
     OnboardingTitle => "onboarding-title",
@@ -773,6 +824,16 @@ impl Strings {
         self.format("peek-pair", Some(&args))
     }
 
+    /// A voice model's Settings line: what it does, its status, and its download size in whole
+    /// megabytes.
+    pub fn voice_model_line(&self, does: Text, status: Text, bytes: u64) -> String {
+        let mut args = FluentArgs::new();
+        args.set("does", self.get(does));
+        args.set("status", self.get(status));
+        args.set("megabytes", bytes.saturating_add(500_000) / 1_000_000);
+        self.format("voice-model-line", Some(&args))
+    }
+
     pub fn dock_tooltip(&self, state: Text) -> String {
         let mut args = FluentArgs::new();
         args.set("app", kumochi_protocol::constants::DISPLAY_NAME);
@@ -938,6 +999,33 @@ impl Strings {
         self.format("keycap-function", Some(&args))
     }
 
+    /// A chord's keycaps: a left key by its plain name, a right one by its side, then the function
+    /// key.
+    pub fn keycaps(&self, chord: ShortcutChord) -> Vec<String> {
+        let caps = [
+            (1, Text::KeycapCtrl),
+            (2, Text::KeycapRightCtrl),
+            (4, Text::KeycapAlt),
+            (16, Text::KeycapShift),
+            (32, Text::KeycapRightShift),
+            (64, Text::KeycapWin),
+            (128, Text::KeycapRightWin),
+        ];
+        caps.into_iter()
+            .filter(|(bit, _)| chord.modifiers() & bit != 0)
+            .map(|(_, cap)| self.get(cap))
+            .chain(chord.function().map(|key| self.function_key(key)))
+            .collect()
+    }
+
+    /// The message box's talk keys as one sentence, for a screen reader: "Hold Ctrl + Alt to speak".
+    pub fn talk_keys(&self, chord: ShortcutChord) -> String {
+        let join = format!(" {} ", self.get(Text::KeycapJoin));
+        let mut args = FluentArgs::new();
+        args.set("keys", self.keycaps(chord).join(&join));
+        self.format(Text::MessageTalkKeys.id(), Some(&args))
+    }
+
     /// A peek hint's words before and after the keys, which may sit anywhere in it.
     pub fn around_keys(&self, text: Text) -> (String, String) {
         let mut args = FluentArgs::new();
@@ -1003,6 +1091,14 @@ impl Strings {
             },
             Some(&args),
         )
+    }
+
+    /// Kumo's state word with the task it addresses, as the header shows it.
+    pub fn state_with_task(&self, state: Text, task: &str) -> String {
+        let mut args = FluentArgs::new();
+        args.set("state", self.get(state));
+        args.set("task", task);
+        self.format("kumo-state-task", Some(&args))
     }
 
     /// A line that names a task by its title.
@@ -1163,8 +1259,46 @@ mod tests {
     use fluent_bundle::{FluentBundle, FluentResource};
     use kumochi_protocol::message::{
         ConnectionKind, ErrorArg, ErrorKey, ModelName, ModelSlug, NoticeRevision, ScreenHolds,
-        ScreenOff, UserError,
+        ScreenOff, ShortcutChord, UserError,
     };
+
+    /// Every hold notice and speech input status has a peek ending, so a new one can't fall to
+    /// Dropped unseen. Mutation: give a hold notice no ending.
+    #[test]
+    fn every_hold_notice_has_an_ending() {
+        let speech = [
+            Text::VoiceStatusUnknown,
+            Text::VoiceNotInstalled,
+            Text::VoiceVerifying,
+            Text::VoiceDownloading,
+            Text::VoiceLoading,
+            Text::VoiceReady,
+            Text::VoiceUnloaded,
+            Text::VoiceRestartRequired,
+            Text::VoiceInstalledFailed,
+            Text::VoiceNotInstalledFailed,
+        ];
+        let notices = Text::ALL.into_iter().filter(|text| {
+            text.id().starts_with("hold-") && !text.id().starts_with("hold-to-talk")
+        });
+        let missing: Vec<_> = notices
+            .chain(speech)
+            .filter(|&text| crate::voice::owner::ending(text).is_none())
+            .collect();
+        assert_eq!(missing, []);
+    }
+
+    #[test]
+    fn keycaps_name_each_key_of_a_chord_and_the_talk_line_joins_them() {
+        let strings = Strings::english();
+        let three = ShortcutChord::new(2 | 64, Some(9)).unwrap();
+        assert_eq!(strings.keycaps(ShortcutChord::DEFAULT), ["Ctrl", "Alt"]);
+        assert_eq!(strings.keycaps(three), ["Right Ctrl", "Win", "F9"]);
+        assert_eq!(
+            strings.talk_keys(ShortcutChord::DEFAULT),
+            "Hold Ctrl + Alt to speak"
+        );
+    }
 
     #[test]
     fn model_paths_explain_the_local_folder_requirement_without_a_path() {
@@ -1172,6 +1306,26 @@ mod tests {
         assert_eq!(
             strings.error(&ErrorKey::VoiceModelPath.into()),
             "The speech model folder goes through a link or network location, or has unsafe permissions. Use an ordinary local folder."
+        );
+    }
+
+    #[test]
+    fn a_voice_model_line_rounds_its_size_to_whole_megabytes() {
+        let strings = Strings::english();
+        let line =
+            |bytes| strings.voice_model_line(Text::VoiceSpeechToText, Text::VoiceReady, bytes);
+        assert_eq!(
+            line(669_500_000),
+            "Speech to text · Installed · ready · 670 MB"
+        );
+        assert_eq!(
+            line(669_499_999),
+            "Speech to text · Installed · ready · 669 MB"
+        );
+        assert_eq!(line(0), "Speech to text · Installed · ready · 0 MB");
+        assert_eq!(
+            strings.voice_model_line(Text::VoiceJuniperVoice, Text::VoiceNotInstalled, 65_000_000),
+            "Juniper’s voice · Not installed · 65 MB"
         );
     }
 

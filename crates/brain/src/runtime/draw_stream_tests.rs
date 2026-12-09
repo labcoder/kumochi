@@ -30,79 +30,106 @@ const THIRD: &str =
     r#",{"step":{"id":"s3","put":[{"shape":{"id":"c","kind":"rect","box":[40,0,10,10]}}]}}"#;
 const MODEL: &str = "offline-model";
 
-/// Runs the receipt test again alone in a child process, for the draw fixture's process-wide
-/// observation; true in the parent, once the child passed.
-#[cfg(all(windows, debug_assertions))]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the isolated fixture child is spawned under the shared spawn lock"
-)]
-fn ran_in_child() -> bool {
-    use std::process::{Command, Stdio};
-
-    const CHILD: &str = "OFFLINE_DRAW_RECEIPT_CHILD";
-    if std::env::var_os(CHILD).as_deref() == Some(std::ffi::OsStr::new("1")) {
-        return false;
-    }
-    let spawn = crate::platform::spawn_lock();
-    let child = Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "runtime::draw_stream_tests::offline_sse_replay_dispatches_all_step_receipts",
-        ])
-        .env(CHILD, "1")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("isolated draw receipt fixture");
-    drop(spawn);
-    let output = child.wait_with_output().expect("draw receipt output");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success() && stdout.contains("1 passed; 0 failed"),
-        "{stdout}"
-    );
-    true
-}
-
-#[cfg(all(windows, debug_assertions))]
+#[cfg(all(draw_replay, debug_assertions))]
 #[tokio::test]
 async fn offline_sse_replay_dispatches_all_step_receipts() {
     use crate::connections::model::text_observation::draw_fixture;
-    use crate::engines::responses::replay::{MODEL, Replay};
-    use crate::runtime::Selected;
-    use kumochi_protocol::constants::CONFIG_FILE;
-    use kumochi_protocol::message::ControlToBrain;
-    use std::cell::Cell;
-    use std::pin::pin;
+    use crate::engines::responses::replay::Replay;
     use std::sync::{Arc, Mutex};
-    use tokio::io::AsyncWriteExt;
 
-    if ran_in_child() {
+    if test_support::ran_in_child(
+        "runtime::draw_stream_tests::offline_sse_replay_dispatches_all_step_receipts",
+    ) {
         return;
     }
-
-    let scratch = Scratch::new("offline-draw-replay");
-    std::fs::create_dir(scratch.dir()).unwrap();
-    std::fs::write(
-        scratch.dir().join(CONFIG_FILE),
-        format!("default_model = {{ model = \"{MODEL}\", effort = \"Low\", connection = \"ChatGpt\" }}\n"),
-    ).unwrap();
     let rows = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&rows);
     let observation = draw_fixture(move |line| sink.lock().unwrap().push(line.to_owned()));
     let replay = Replay::new(&observation).unwrap();
-    let mut brain = test_support::brain_on(
-        &scratch,
-        Selected::DrawReplay(Box::new(replay)),
-        test_support::accounts(&scratch),
-    );
+    let (run, scene) = Box::pin(replays_the_recorded_drawing(
+        crate::runtime::Selected::DrawReplay(Box::new(replay)),
+        Chosen::ByFile,
+    ))
+    .await;
+    observation.finish();
+    assert_draw_receipt(&rows.lock().unwrap(), run, scene);
+}
+
+/// First light's draw mode opens the same replay on the Mac's own receipt, and it draws.
+#[cfg(all(target_os = "macos", draw_replay))]
+#[tokio::test]
+async fn first_light_draw_mode_replays_the_recorded_drawing() {
+    use crate::connections::model::text_observation::Observation;
+
+    if test_support::ran_in_child(
+        "runtime::draw_stream_tests::first_light_draw_mode_replays_the_recorded_drawing",
+    ) {
+        return;
+    }
+    assert!(Observation::current().is_none());
+    let replay = crate::startup::parent_bound::replay(crate::StartMode::Draw)
+        .expect("the Mac draw receipt opens")
+        .expect("draw mode serves the replay");
+    assert!(Observation::drawing().is_some());
+    Box::pin(replays_the_recorded_drawing(replay, Chosen::ByShell)).await;
+}
+
+/// Who chose the replay's model: the Gate launch's settings file, or the shell's settings op on
+/// first light, whose root may hold no settings file.
+#[cfg(all(draw_replay, debug_assertions))]
+#[derive(Clone, Copy)]
+enum Chosen {
+    ByFile,
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(dead_code, reason = "only first light opens with no settings file")
+    )]
+    ByShell,
+}
+
+/// Serves the recorded drawing through the real brain to a fake shell, which acknowledges each
+/// commit, and checks every step lands in order; answers the run and the scene.
+#[cfg(all(draw_replay, debug_assertions))]
+async fn replays_the_recorded_drawing(
+    replay: crate::runtime::Selected,
+    chosen: Chosen,
+) -> (kumochi_protocol::message::RunId, SceneId) {
+    use crate::engines::responses::replay::MODEL;
+    use kumochi_protocol::constants::CONFIG_FILE;
+    use kumochi_protocol::message::ControlToBrain;
+    use std::cell::Cell;
+    use std::pin::pin;
+    use tokio::io::AsyncWriteExt;
+
+    let scratch = Scratch::new("offline-draw-replay");
+    std::fs::create_dir(scratch.dir()).unwrap();
+    if let Chosen::ByFile = chosen {
+        std::fs::write(
+            scratch.dir().join(CONFIG_FILE),
+            format!("default_model = {{ model = \"{MODEL}\", effort = \"Low\", connection = \"ChatGpt\" }}\n"),
+        ).unwrap();
+    }
+    let mut brain = test_support::brain_on(&scratch, replay, test_support::accounts(&scratch));
+    // A connected shell's session, as serving begins one, so its settings op is the user's.
+    brain.begin_pair();
     let (out, _controls) = mpsc::channel(64);
     let queue = RefCell::new(DataQueue::new(window()));
     let ready = Notify::new();
     let mut tap = Tap::from_env();
     let mut link = Link::new(&out, &queue, &ready, &mut tap);
     link.recovery = brain.describe(&mut link).expect("initial membership");
+    if let Chosen::ByShell = chosen {
+        let choice = ModelChoice {
+            model: ModelSlug::new(MODEL).expect("the replay model's slug"),
+            effort: Effort::Low,
+            connection: ConnectionKind::ChatGpt,
+        };
+        let settings = ControlToBrain::Settings(SettingsOp::SetDefaultModel(choice));
+        brain
+            .control_frame(settings, 0, &mut link, &mut None)
+            .expect("the shell's settings op is taken");
+        brain.drain_settings().await;
+    }
     let run = start(&mut brain, &mut link).await.run;
     let steps = ["plot", "timing-first", "timing-second", "timing-third"];
     // The shell's end of the control pipe: each commit's StepShown is stamped as it's read.
@@ -165,11 +192,10 @@ async fn offline_sse_replay_dispatches_all_step_receipts() {
             .collect::<Vec<_>>()
     );
     brain.close().await;
-    observation.finish();
-    assert_draw_receipt(&rows.lock().unwrap(), run, scene);
+    (run, scene)
 }
 
-#[cfg(all(windows, debug_assertions))]
+#[cfg(all(draw_replay, debug_assertions))]
 fn assert_draw_receipt(rows: &[String], run: kumochi_protocol::message::RunId, scene: SceneId) {
     assert_eq!(
         rows.len(),

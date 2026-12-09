@@ -105,7 +105,7 @@ pub(crate) fn owed(local: &Path) -> Result<Option<Owed>, Untrusted> {
     let mut found = [None; MARKERS.len()];
     for (found, name) in found.iter_mut().zip(MARKERS) {
         *found = platform::marker(&local.join(name))?
-            .map(|marker| marker.metadata().map(|metadata| metadata.len()))
+            .map(|marker| marker.len())
             .transpose()
             .map_err(|_| Untrusted::Io)?;
     }

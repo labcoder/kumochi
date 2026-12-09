@@ -60,7 +60,7 @@ use tokio::task::JoinSet;
 
 use crate::connections::model::budget::Budget;
 use crate::connections::model::conn::{ModelClient, Tls};
-#[cfg(all(windows, any(debug_assertions, feature = "gate-draw-replay")))]
+#[cfg(draw_replay)]
 use crate::connections::model::text_observation::Observation;
 #[cfg(debug_assertions)]
 use crate::engines::fixture::Fixture;
@@ -69,6 +69,20 @@ use crate::ipc::{Identity, Pipes, Session};
 use crate::platform::Job;
 use crate::runtime::{Brain, Selected};
 use crate::startup::run_admitted;
+
+// Pins build.rs's alias to its rule, so a wrong alias can't change what Windows compiles.
+const _: () = assert!(
+    cfg!(draw_replay)
+        == cfg!(any(
+            all(windows, any(debug_assertions, feature = "gate-draw-replay")),
+            all(
+                target_os = "macos",
+                feature = "first-light",
+                debug_assertions
+            )
+        )),
+    "build.rs's draw_replay alias disagrees with its rule"
+);
 
 #[cfg(feature = "gate-fixture")]
 const _: () = assert!(
@@ -207,19 +221,17 @@ impl BrainError {
 pub fn shut_down(runtime: tokio::runtime::Runtime) {
     end_runtime(
         runtime,
-        #[cfg(all(windows, any(debug_assertions, feature = "gate-draw-replay")))]
+        #[cfg(draw_replay)]
         Observation::current().map(AsRef::as_ref),
     );
 }
 
 fn end_runtime(
     runtime: tokio::runtime::Runtime,
-    #[cfg(all(windows, any(debug_assertions, feature = "gate-draw-replay")))] observation: Option<
-        &Observation,
-    >,
+    #[cfg(draw_replay)] observation: Option<&Observation>,
 ) {
     runtime.shutdown_timeout(Duration::ZERO);
-    #[cfg(all(windows, any(debug_assertions, feature = "gate-draw-replay")))]
+    #[cfg(draw_replay)]
     if let Some(observation) = observation {
         observation.finish();
     }
@@ -276,7 +288,10 @@ pub enum ParentBoundError {
 /// # Errors
 /// `Unsupported` before it reads `fds` unless this is a supporting build's Dev edition; Gate and
 /// Release names would reach another edition's data.
-pub fn run_parent_bound(fds: platform::InheritedFds) -> Result<(), ParentBoundError> {
+pub fn run_parent_bound(
+    fds: platform::InheritedFds,
+    mode: StartMode,
+) -> Result<(), ParentBoundError> {
     use kumochi_protocol::constants::ProductIdentity;
 
     if !platform::admits_parent_bound(ProductIdentity::ACTIVE) {
@@ -290,59 +305,46 @@ pub fn run_parent_bound(fds: platform::InheritedFds) -> Result<(), ParentBoundEr
         .enable_all()
         .build()
         .map_err(|_| ParentBoundError::Refused)?;
-    let ended = runtime.block_on(startup::parent_bound::run_production(pair, &shell, by));
+    let ended = runtime.block_on(startup::parent_bound::run_production(
+        pair, &shell, by, mode,
+    ));
     drop(runtime);
     drop(shell);
     ended
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum StartMode {
-    Normal,
-    Draw,
+pub use kumochi_protocol::constants::StartMode;
+
+/// What this build serves as `identity` when a start asks for `asked`: the shared predicate's
+/// brain rows, given this build's switches.
+///
+/// # Errors
+/// The predicate's refusal.
+pub fn draw_replay(
+    asked: StartMode,
+    identity: kumochi_protocol::constants::ProductIdentity,
+) -> Result<StartMode, kumochi_protocol::constants::DrawRefusal> {
+    kumochi_protocol::constants::draw_admission(
+        kumochi_protocol::constants::Side::Brain,
+        kumochi_protocol::platform::Os::CURRENT,
+        identity,
+        cfg!(debug_assertions),
+        cfg!(feature = "gate-draw-replay"),
+        cfg!(feature = "first-light"),
+        asked,
+    )
 }
 
 fn draw_admission(
     mode: Option<&str>,
     identity: kumochi_protocol::constants::ProductIdentity,
 ) -> Result<StartMode, BrainError> {
-    use kumochi_protocol::constants::ProductIdentity;
-
-    let draw = mode == Some("draw");
-    let refusal = if draw
-        && !cfg!(all(
-            windows,
-            any(debug_assertions, feature = "gate-draw-replay")
-        )) {
-        Some("drawing replay is not compiled in")
-    } else if (draw
-        || cfg!(all(
-            windows,
-            feature = "gate-draw-replay",
-            not(debug_assertions)
-        )))
-        && identity != ProductIdentity::GATE
-    {
-        Some("drawing replay requires Gate identity")
-    } else if !draw
-        && cfg!(all(
-            windows,
-            feature = "gate-draw-replay",
-            not(debug_assertions)
-        ))
-    {
-        Some("release drawing replay requires draw mode")
-    } else {
-        None
-    };
-    if let Some(refusal) = refusal {
-        return Err(BrainError::Fixture(io::Error::other(refusal)));
-    }
-    Ok(if draw {
+    let asked = if mode == Some("draw") {
         StartMode::Draw
     } else {
         StartMode::Normal
-    })
+    };
+    draw_replay(asked, identity).map_err(|refusal| BrainError::Fixture(io::Error::other(refusal)))
 }
 
 /// Gives screen holds the brain's one screen worker. One that can't start leaves screen holds
@@ -487,11 +489,11 @@ fn draw_opt_in_refuses_a_different_model() {
     }
 }
 
-#[cfg(all(windows, any(debug_assertions, feature = "gate-draw-replay")))]
+#[cfg(draw_replay)]
 fn draw_engine() -> Result<Selected, BrainError> {
     let observation = Observation::drawing().ok_or_else(|| {
         BrainError::Fixture(io::Error::other(
-            "drawing replay needs a fresh gate receipt",
+            "drawing replay needs a fresh drawing receipt",
         ))
     })?;
     let spoken = match std::env::var(kumochi_protocol::constants::DRAW_NARRATED_ENV) {
@@ -665,6 +667,18 @@ async fn direct_dev_draw_refuses_before_store_or_vault_startup() {
         draw_admission(Some("1"), ProductIdentity::DEV),
         Ok(StartMode::Normal)
     ));
+}
+
+#[test]
+fn the_predicate_compiles_the_replay_in_where_the_alias_does() {
+    use kumochi_protocol::constants::{DrawRefusal, ProductIdentity};
+
+    for identity in [ProductIdentity::DEV, ProductIdentity::GATE] {
+        assert_eq!(
+            draw_replay(StartMode::Draw, identity) != Err(DrawRefusal::NotCompiledIn),
+            cfg!(draw_replay)
+        );
+    }
 }
 
 #[cfg(all(test, not(windows)))]

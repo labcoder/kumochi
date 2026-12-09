@@ -8,13 +8,13 @@ use std::time::{Duration, Instant, SystemTime};
 
 use kumochi_protocol::message::{DataToShell, Phase, RunId, SettingsView, ThreadId};
 use kumochi_shell_core::link::{LinkEvent, PageSend, Session, policy};
-use kumochi_shell_core::presence::wanted::Generation;
-use kumochi_shell_core::runs::{Applied, Runs, Shown};
-use kumochi_shell_core::tasks::Sleeping;
+use kumochi_shell_core::presence::wanted::{Generation, Tab};
+use kumochi_shell_core::runs::{Applied, Runs, Shown, Target};
+use kumochi_shell_core::tasks::{self as task_intent, Open, Sleeping};
 use kumochi_shell_core::threads::chat::{
     Answer, AnswerHandoff, ChatRows, Day, LiveAnswer, Mapping, MineFacts, Reading, RunPreview,
 };
-use kumochi_shell_core::threads::{HistoryEdge, Threads};
+use kumochi_shell_core::threads::{HistoryEdge, MainHistoryInvalidation, Threads};
 
 use super::{Next, Owed, Page, Shell};
 
@@ -81,6 +81,8 @@ pub(crate) enum TasksInput {
         thread: ThreadId,
         words: String,
     },
+    /// A card, a reply's Open the task, All tasks, Next or New task.
+    Open(Open),
 }
 
 impl fmt::Debug for TasksInput {
@@ -95,6 +97,7 @@ impl fmt::Debug for TasksInput {
                 .field("thread", thread)
                 .field("len", &words.len())
                 .finish(),
+            Self::Open(open) => f.debug_tuple("Open").field(open).finish(),
         }
     }
 }
@@ -117,6 +120,8 @@ struct Model {
     phase: Option<LiveAnswer>,
     day_at: fn(i64) -> Day,
     rows: ChatRows,
+    /// Browse's rows, while the conversation shows a task.
+    task_rows: ChatRows,
     handoff: Option<AnswerHandoff>,
     visit: Option<Visit>,
     version: u64,
@@ -149,6 +154,48 @@ impl Model {
         })
     }
 
+    /// Whether the conversation shows Browse: a new task, or the task Browse has open.
+    fn on_task(&self) -> bool {
+        match self.runs.target() {
+            Target::Kumo => false,
+            Target::New => true,
+            Target::Task(thread) => self.browse.open == Some(thread),
+        }
+    }
+
+    /// The member the conversation shows, and its rows.
+    fn member(&self) -> (&Threads, &ChatRows) {
+        if self.on_task() {
+            (&self.browse, &self.task_rows)
+        } else {
+            (&self.threads, &self.rows)
+        }
+    }
+
+    fn conversation(&mut self) -> &mut Threads {
+        if self.on_task() {
+            &mut self.browse
+        } else {
+            &mut self.threads
+        }
+    }
+
+    /// Makes input's target follow `tab` and the Tasks tab's intent, unless a card's reply holds
+    /// the target; its release applies the intent then.
+    // shortcut: a new task a hold started isn't owed to `apply`, so leaving it before it is
+    // named shows an empty New on return; count the hold there if that is seen.
+    fn intend(&mut self, tab: Tab) {
+        if self.overview.answering.is_some() {
+            return;
+        }
+        self.overview.open =
+            task_intent::apply(tab, self.overview.open, &mut self.runs, &mut self.browse);
+        self.overview.acknowledge = tab == Tab::Tasks;
+        self.overview.named = false;
+        self.overview.dirty = true;
+        self.refresh();
+    }
+
     fn project(&mut self) {
         if !std::mem::take(&mut self.project) {
             return;
@@ -159,13 +206,15 @@ impl Model {
             clearing: self.runs.unconfirmed_main_chat_clear(),
             shown: answer.and(self.runs.shown()),
         };
-        let handoff = self.rows.update(&self.threads, preview, self.day_at, |_| {
-            MineFacts::default()
-        });
+        let (threads, rows) = if self.on_task() {
+            (&self.browse, &mut self.task_rows)
+        } else {
+            (&self.threads, &mut self.rows)
+        };
+        let handoff = rows.update(threads, preview, self.day_at, |_| MineFacts::default());
         self.handoff = handoff.or_else(|| {
             self.handoff.take().filter(|old| {
-                self.rows
-                    .rows()
+                rows.rows()
                     .iter()
                     .any(|(key, _)| old.keys.iter().any(|(_, stored)| stored == key))
             })
@@ -174,6 +223,7 @@ impl Model {
 
     fn disconnected(&mut self, surviving_pair: Option<&Session>) {
         let had_history = self.threads.open.is_some()
+            || self.browse.open.is_some()
             || self.threads.settings.is_some()
             || !self.threads.events.is_empty()
             || self.runs.shown().is_some();
@@ -200,7 +250,9 @@ impl Model {
 
     fn leave_tasks(&mut self) {
         self.tasks = None;
-        self.browse.hide();
+        // The intent outlives the visit, so an open task's history waits for the return.
+        self.browse.pause();
+        self.intend(Tab::Chat);
     }
 }
 
@@ -216,6 +268,7 @@ impl Chat {
             phase: None,
             day_at,
             rows: ChatRows::default(),
+            task_rows: ChatRows::default(),
             handoff: None,
             visit: None,
             version: 0,
@@ -236,10 +289,12 @@ impl Chat {
             self.0.borrow_mut().project();
         }
         let model = self.0.borrow();
-        let shown = model.runs.shown().filter(|s| {
-            model.threads.online() && s.thread.is_some() && s.thread == model.threads.open
-        });
-        f(&model.threads, &model.rows, shown)
+        let (threads, rows) = model.member();
+        let shown = model
+            .runs
+            .shown()
+            .filter(|s| threads.online() && s.thread.is_some() && s.thread == threads.open);
+        f(threads, rows, shown)
     }
 
     pub(crate) fn day(&self, ms: i64) -> Day {
@@ -252,10 +307,10 @@ impl Chat {
 
     pub(crate) fn reading_life(&self) -> Option<(u64, ThreadId)> {
         let model = self.0.borrow();
-        model
-            .threads
+        let (threads, _) = model.member();
+        threads
             .open
-            .filter(|_| model.threads.online())
+            .filter(|_| threads.online())
             .map(|thread| (model.retired_at, thread))
     }
 
@@ -267,10 +322,11 @@ impl Chat {
         read: impl FnOnce(Option<&Shown>) -> T,
     ) -> T {
         let model = self.0.borrow();
+        let (threads, _) = model.member();
         read(model.runs.shown().filter(|shown| {
             model.retired_at == epoch
-                && model.threads.online()
-                && model.threads.open == Some(thread)
+                && threads.online()
+                && threads.open == Some(thread)
                 && shown.thread == Some(thread)
                 && shown.run == run
         }))
@@ -280,7 +336,7 @@ impl Chat {
         let model = self.0.borrow();
         model
             .answer()
-            .is_some_and(|a| a.answer == Answer::Writing && Some(a.thread) == model.threads.open)
+            .is_some_and(|a| a.answer == Answer::Writing && Some(a.thread) == model.member().0.open)
     }
 
     pub(crate) fn handoff(&self) -> Option<AnswerHandoff> {
@@ -335,12 +391,14 @@ impl Chat {
             _ if m.visit.as_ref() != Some(&visit) => return,
             Input::Scrolled(mapping, reading, edge) => {
                 m.project();
-                if mapping != m.rows.mapping() || !m.threads.chat_scrolled(reading, edge) {
+                if mapping != m.member().1.mapping()
+                    || !m.conversation().chat_scrolled(reading, edge)
+                {
                     return;
                 }
             }
-            Input::Latest => m.threads.latest_chat(),
-            Input::Retry => m.threads.retry_chat_history(),
+            Input::Latest => m.conversation().latest_chat(),
+            Input::Retry => m.conversation().retry_chat_history(),
         }
         m.refresh();
     }
@@ -363,16 +421,31 @@ impl Chat {
                 if asked {
                     due = Some(m.overview.search_later(words, now));
                 }
+                m.intend(Tab::Tasks);
             }
             _ if m.tasks.as_ref() != Some(&visit) => return None,
             TasksInput::Leave => m.leave_tasks(),
             TasksInput::Search(words) => due = Some(m.overview.search_later(words, now)),
             TasksInput::Sleeping(sleeping) => m.overview.sleeping = sleeping,
+            TasksInput::Open(open) => {
+                m.overview.open = open;
+                m.intend(Tab::Tasks);
+            }
             // The Shell answers it, since it sends on the pair.
             TasksInput::Answer { .. } => return None,
         }
         m.overview.dirty = true;
         due
+    }
+
+    /// The brain cleared Kumo's chat: both history views drop it and read it again.
+    pub(super) fn main_cleared(&self, main: ThreadId) {
+        let mut m = self.0.borrow_mut();
+        m.threads
+            .invalidate_main_history(main, MainHistoryInvalidation::CommittedClear);
+        m.browse
+            .invalidate_main_history(main, MainHistoryInvalidation::CommittedClear);
+        m.refresh();
     }
 
     /// Something the overview reads may have changed.
@@ -624,10 +697,12 @@ impl Shell {
                     tracing::warn!("couldn't send a cancelled turn's stop");
                 }
                 if let Some(text) = applied.restore.take() {
-                    m.compose.restore(text);
+                    let to = m.runs.target();
+                    m.compose.restore(text, to);
                 }
                 if policy::settles(&m.runs, run, phase, &applied) {
                     m.threads.settled(thread, run);
+                    m.browse.settled(thread, run);
                 }
                 if applied.visible && m.phase.is_none_or(|a| a.run <= run) {
                     let answer = match phase {
@@ -684,7 +759,7 @@ impl Shell {
                 let credit = m.runs.apply_data(message, bytes);
                 if before == m.answer() && old_rows == m.runs.shown().map(rows) {
                     m.changed |= m.visit.is_some()
-                        && before.is_some_and(|a| Some(a.thread) == m.threads.open)
+                        && before.is_some_and(|a| Some(a.thread) == m.member().0.open)
                         && (note || old_prefix != m.runs.shown().map(prefix));
                 } else {
                     m.refresh();
@@ -693,6 +768,7 @@ impl Shell {
             }
             DataToShell::EventsChanged { thread } => {
                 m.threads.events_changed(thread);
+                m.browse.events_changed(thread);
                 m.refresh();
                 bytes
             }
@@ -714,7 +790,11 @@ impl Shell {
             {
                 m.requests = true;
                 m.overview.dirty = true;
-                m.browse.receive(message, bytes)
+                let credit = m.browse.receive(message, bytes);
+                if m.on_task() {
+                    m.refresh();
+                }
+                credit
             }
             _ => bytes,
         };

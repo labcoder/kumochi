@@ -38813,6 +38813,42 @@ fn a_focus_before_any_input_shows_neither_ring_nor_tooltip() {
 }
 
 #[test]
+fn with_focus_cues_on_every_focus_shows_its_ring_but_only_the_keyboard_shows_a_tooltip() {
+    use StyleValue::Number;
+
+    use crate::{platform::InputModality, tailwind::state::FOCUSED};
+    // Windows' "Underline access keys" draws focus rectangles at all
+    // times: the first focus shows its ring, and so does a focus placed
+    // after a press (a window the click opened). The user moved neither
+    // with the keyboard, so no hint. Modified for Kumochi.
+    let mut c = core();
+    c.set_environment(crate::element::Environment {
+        os: crate::platform::Os::Windows,
+        idiom: crate::platform::Idiom::Desktop,
+        focus_cues: true,
+        ..crate::element::Environment::default()
+    });
+    add(&mut c, 2, Tag::View, ROOT_ID, &[("height", Number(40.0))]);
+    add(&mut c, 8, Tag::View, ROOT_ID, &[("height", Number(40.0))]);
+    give_tooltip(&mut c, 2, 4, "Saves it");
+    c.commit();
+    c.set_states(2, FOCUSED);
+    c.commit();
+    assert!(focus_visible(&c, 2));
+    assert!(!tooltip_shown(&c, 2));
+    c.set_input_modality(InputModality::Pointer);
+    c.set_states(8, FOCUSED);
+    c.set_states(2, 0);
+    c.commit();
+    assert!(focus_visible(&c, 8));
+    c.set_states(2, FOCUSED);
+    c.set_states(8, 0);
+    c.commit();
+    assert!(focus_visible(&c, 2));
+    assert!(!tooltip_shown(&c, 2));
+}
+
+#[test]
 fn the_keyboard_focus_shows_no_tooltip_on_macos_and_ios() {
     use StyleValue::Number;
 

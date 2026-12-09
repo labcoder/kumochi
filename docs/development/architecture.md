@@ -254,7 +254,15 @@ support table refuses before that anyway. On first light:
   there. Any of these, or a second `open`, refuses before SQLite opens, so
   `Store::recover`'s pending deletions and the purger's leftover removal have nothing to act on.
   A same-user rename between the check and SQLite's pathname open stays possible; this isn't a
-  held store.
+  held store. Only after those checks does a `--draw-replay` start open the drawing replay, with
+  a receipt of its own: one model request, stamped on the brain's clock and written nowhere.
+  The root holds no settings file, so no model is chosen at open: the shell chooses the replay's
+  model (`draw-replay`, Low, ChatGPT) with its `SetDefaultModel` settings op and sends its first
+  turn once the brain answers it; until the brain has saved it, a turn finds no model and starts
+  no run.
+  The replay is compiled in where the brain's build script sets `cfg(draw_replay)`: a Windows
+  debug or `gate-draw-replay` build, or the macOS `first-light` debug build; a const assert in
+  the crate pins the alias to that rule.
 - `accounts` is the real account system; its vault sees the preflight's latched answer.
 - `containment` is none: no Job and no helpers, so voice, Claude Code, the screen worker and
   speech stay unavailable. Worker assembly needs Kernel containment, so it can't run here.
@@ -307,6 +315,18 @@ helpers the macOS adapter shares: descriptor-relative opens and looks that never
 and the owner, mode and link-count checks. `platform/macos/` keeps what only Darwin has (ACLs,
 the APFS volume policy, dataless files, `sysdir` and the Keychain) and the policy built on both.
 The crate builds only for Windows and macOS.
+
+The brain reaches every shared protected operation through one facade, `platform/protected.rs`,
+with one signature per operation on every target; Windows-only operations such as `hold_file` stay
+direct calls into `kumochi-storage`. On Windows the facade forwards to `kumochi-storage`. On macOS
+`hold_chain` and `owner_only_dir` forward, `private_dir` has nothing to add to a folder that is
+already private, and model holds use the generic chain; markers, plain holds, deletion and the
+other model operations return `Unsupported` until the native adapters are activated, except that
+an absent marker reads as none, so a profile that never owed anything opens. A marker is a
+`Marker` on both systems, read with `len` and deleted with `unmark`. Deletion and marker
+durability still differ: macOS flushes the folder after an unmark or a deleted tree, checks the
+tree's own parent chain, and stops 32 folders deep, while Windows relies on the caller's held
+parent and has no bound (OSC-1506).
 
 On macOS, shell and brain use the same Application Support lookup in `kumochi-storage`.
 It asks Darwin for the user-domain path, resolving any home-relative result through the

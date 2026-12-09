@@ -53,7 +53,7 @@ use crate::platform::shortcut::{self, Section as ShortcutSection};
 use crate::platform::{
     Aids as _, DOCK_MARKER, Dock, Host as _, Keys, Log as _, Os, Scheme as _, Surfaces, Watch as _,
 };
-use crate::platform::{clipboard, dock_view, panel, popout, surface_view};
+use crate::platform::{clipboard, dock_view, hold_source, panel, popout, surface_view};
 use crate::ui::kumo::{Preset, view::displayed_facts};
 use crate::ui::theme;
 
@@ -190,8 +190,28 @@ static OPEN_TYPING: OnceLock<Duration> = OnceLock::new();
 /// The Kumo a Gate build's launch asked the peek to show.
 static KUMO: OnceLock<Preset> = OnceLock::new();
 
-/// Set when a Gate launch asked to time a drawing ([`Launch::draw_timing`]).
+/// Set when an admitted launch asked to time a drawing ([`Launch::draw_timing`]).
 static DRAW_TIMING: OnceLock<()> = OnceLock::new();
+
+/// What the shell's drawing admission admits this launch to: on the Mac, `Draw` only for one given
+/// `--draw-timing`, so first light without it draws nothing.
+pub(crate) fn start_mode() -> constants::StartMode {
+    mode_for(DRAW_TIMING.get(), crate::launch::draw_admission)
+}
+
+/// What `admit` admits a launch to, `flag` set when it took `--draw-timing`. A refusal can't come
+/// back: the flag is taken only where the admission answers `Draw`.
+fn mode_for(
+    flag: Option<&()>,
+    admit: impl FnOnce(constants::StartMode) -> Result<constants::StartMode, constants::DrawRefusal>,
+) -> constants::StartMode {
+    let asked = if flag.is_some() {
+        constants::StartMode::Draw
+    } else {
+        constants::StartMode::Normal
+    };
+    admit(asked).unwrap_or(constants::StartMode::Normal)
+}
 
 /// What a draw-timing launch asks; the brain's offline replay answers with its recorded drawing.
 const DRAW_FIXTURE: &str = "Draw the timing fixture.";
@@ -225,16 +245,20 @@ impl Component for EmptyApp {
         let root = Owner::current();
         let (natives, heard) = async_channel::unbounded();
         let system_dark = Os::system_dark;
-        let started = Drawings::started(Os::REPORT, system_dark, &natives).and_then(|started| {
-            // The engine thread writes no log; a refused thread is noted from the blocking pool.
-            started
-                .inspect_err(|_| {
-                    drop(blocking(|| {
-                        tracing::warn!("a preparation thread didn't start; drawings are refused");
-                    }));
-                })
-                .ok()
-        });
+        let started = Drawings::started(start_mode(), Os::REPORT, system_dark, &natives).and_then(
+            |started| {
+                // The engine thread writes no log; a refused thread is noted from the blocking pool.
+                started
+                    .inspect_err(|_| {
+                        drop(blocking(|| {
+                            tracing::warn!(
+                                "a preparation thread didn't start; drawings are refused"
+                            );
+                        }));
+                    })
+                    .ok()
+            },
+        );
         let drawing = started.map(|(mut drawings, events)| {
             if KUMO.get().is_some_and(|preset| preset.look.is_some()) {
                 drawings.hold_shown_look();
@@ -385,6 +409,8 @@ impl Component for EmptyApp {
                         <Os as Keys>::release_talk(gesture);
                     }));
                 }
+                Next::Listen(listen) => root.run(|| hold_source::listen(*listen, &poster)),
+                Next::Join(join) => root.run(|| hold_source::join(*join, &poster)),
                 Next::Drawable(most) => appearance.drawable.set(most),
                 Next::Appearance(saved) => appearance.apply(saved, preset.and_then(|p| p.look)),
                 Next::Announce(said) => drop(speech.try_send((said, Instant::now() + ANSWER))),
@@ -810,9 +836,9 @@ pub(crate) fn hear_quits(ask: impl Fn() + 'static) {
 
 /// Retires the binding on the UI thread while it still pumps, before the framework quits: the
 /// pump asks the retire and drops `told` once nothing is owed, or asked it as it ended; then a
-/// barrier drops the watch sources and the root's cleanup sender on the UI thread, after the
-/// retire. The logger ends after the dock's sender drops and its last write finishes. All of
-/// this ends by `ANSWER`, and quit goes on either way.
+/// barrier sweeps render's host panels and drops the watch sources and the root's cleanup sender
+/// on the UI thread, after the retire. The logger ends after the dock's sender drops and its last
+/// write finishes. All of this ends by `ANSWER`, and quit goes on either way.
 async fn retire(natives: &Sender<NativeEvent>, cleanups: Receiver<()>) {
     let (told, settled) = async_channel::bounded::<()>(1);
     let asked = natives.try_send(NativeEvent::Quitting(told)).is_ok();
@@ -820,6 +846,7 @@ async fn retire(natives: &Sender<NativeEvent>, cleanups: Receiver<()>) {
         asked.then_some(async move { settled.recv().await }),
         || async move {
             let stopped = run_on_main_thread(|| {
+                kumochi_render::retire_all();
                 let fullscreen = Os::fullscreen_stop();
                 Os::screen_shutdown();
                 Os::finish_cleanup();

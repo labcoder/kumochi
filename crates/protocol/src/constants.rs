@@ -179,6 +179,9 @@ pub const EDITION: &str = if cfg!(feature = "gate-identity") {
 /// compile time, so it never builds into a Dev or release product.
 pub const GATE_IDENTITY: bool = cfg!(feature = "gate-identity");
 
+mod draw_admission;
+pub use draw_admission::{DrawRefusal, Side, StartMode, draw_admission};
+
 /// The log folder, in the [`DATA_DIR`] folder in the local application data root.
 pub const LOGS_DIR: &str = "logs";
 
@@ -216,6 +219,13 @@ pub const SESSION_LABEL: &str = "Kumochi session";
 
 /// The sole argument for a brain the shell starts under its own lifetime.
 pub const PARENT_BOUND: &str = "--parent-bound";
+
+/// The argument after [`PARENT_BOUND`] that starts the offline drawing replay; only a macOS
+/// `first-light` debug brain accepts it.
+pub const DRAW_REPLAY_ARG: &str = "--draw-replay";
+
+/// The model slug the offline drawing replay answers as, on the `ChatGpt` connection.
+pub const DRAW_REPLAY_MODEL: &str = "draw-replay";
 
 /// The one byte a parent-bound brain writes on its control leg once its instance item is
 /// published, before the handshake: the shell reads the item only after it.

@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, ensure};
 use kumochi_protocol::constants::{
-    BRAIN_EXE, DRAW_NARRATED_ENV, LIVE_BUDGET_ENV, LIVE_CHATGPT_TEXT_ENV,
+    BRAIN_EXE, DRAW_NARRATED_ENV, DRAW_REPLAY_MODEL, LIVE_BUDGET_ENV, LIVE_CHATGPT_TEXT_ENV,
     LIVE_CHATGPT_TEXT_STAMPS_FILE, LIVE_RUN_BIN_DIR, LIVE_RUNS_DIR, ProductIdentity, SHELL_EXE,
 };
 use kumochi_protocol::message::MaxFrameRate;
@@ -132,7 +132,7 @@ fn prepare(
         crate::voice_assets::place_spoken_replies(&narration.models, &folders.models())?;
         folders.narrate_drawing(narration.max_frame_rate)?;
     } else {
-        folders.choose_model("ChatGpt", "draw-replay")?;
+        folders.choose_model("ChatGpt", DRAW_REPLAY_MODEL)?;
     }
     let launch = folders
         .local

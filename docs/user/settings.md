@@ -15,19 +15,25 @@ editing. **Accounts** manages your [model accounts](accounts.md) and
 
 In NativeShell, open **Settings…** from the tray or press Ctrl+, in the active panel. Use Up
 and Down in the sidebar to choose a section, then Tab into its controls. Under **Appearance**,
-choose **Match system**, **Dusk**, or **Day**. You can also choose **Blurred** or **Solid**
-where the system supports blur. If blur isn't available, the dock uses Solid without changing
-your preference. **Kumo frame rate** offers **Balanced** (up to 60 FPS when Kumo is the focus,
-30 when it is ambient) or **Uncapped** (the display's refresh rate while Kumo is animating).
-Each choice is a round button. Use the arrow keys to change a focused choice. Each group shows **Saving…** and keeps its
-previous selection until the save settles. Confirmed changes take effect without restarting.
+**Theme** offers **Match system**, **Dusk**, or **Day**. You can also choose a **Backdrop** of
+**Blurred** or **Solid** where the system supports blur. If blur isn't available, the dock uses
+Solid without changing your preference. Each choice is a picture of it over a round button; use the
+arrow keys to change a focused choice. **General** has **Kumo’s name** and **Your name**, which
+save when you press Enter or leave the field. Esc puts the saved name back, and the next Esc
+closes the panel. **Language** offers
+English. **Bar position** moves the bar to one of nine places, as the tray's positions do; you can
+also drag the bar along any edge. **Quit Kumochi** quits as the tray's **Quit** does, asking first
+while Kumo is working. **Kumo’s frame rate** offers **Balanced**
+(up to 60 FPS when Kumo has your attention, up to 30 otherwise) or **Uncapped** (the display's
+refresh rate while Kumo is animating). Each setting shows **Saving…** and keeps its previous choice
+until the save settles. Confirmed changes take effect without restarting.
 
 In the GPUI shell's Settings, Ctrl+Tab goes to the next tab and Ctrl+Shift+Tab to the previous
 one, wrapping at either end. Focus returns to the Settings frame; use Tab or Shift+Tab to
 reach its controls and Space to choose a focused radio.
 
 **Voice** shows speech input's reported installation/load status and its idle preference:
-**Keep warm**, **After 15 minutes**, or **After an hour**. A choice says **Saving…** while it
+**Keep loaded**, **After 15 minutes**, or **After an hour**. A choice says **Saving…** while it
 waits for the background process to save it. If saving is refused, the saved choice returns
 and the error stays beside the control until a successful retry. Offline controls are disabled;
 reconnecting reads the saved preference instead of assuming an interrupted save succeeded.
@@ -35,7 +41,8 @@ reconnecting reads the saved preference instead of assuming an interrupted save 
 
 **Speak answers aloud** saves your preference for spoken replies when playback is available.
 You can choose it before a voice is installed; it doesn't download a voice or start recording.
-Use **Install spoken replies** on the same tab to install the voice and see its setup status.
+Use **Install spoken replies** (**Install** beside Talking back in NativeShell) on the same tab
+to install the voice and see its setup status.
 If Settings asks you to finish or stop current work first, the saved choice hasn't changed.
 Try again once that work is done.
 
@@ -47,6 +54,9 @@ Claude Code's own process, which may keep a copy for a while
 ([Pictures with Claude Code](accounts.md#pictures-with-claude-code)). The setting starts on, unless
 you had turned off the earlier setting that shared one window.
 [Voice](voice.md#showing-your-screen) says what is in the screenshot and what is left out.
+In NativeShell it's a switch, and the page goes on to say what stays on this computer, what
+leaves it and that Kumochi does no tracking. NativeShell doesn't send screenshots yet, so there
+the switch only keeps your choice for when it does.
 
 The preference can be chosen before speech input is installed. It doesn't install models,
 start recording, reload an unloaded model or change spoken replies. **Installed · unloaded**

@@ -115,11 +115,12 @@ mod tests {
             return;
         }
         let null = || OwnedFd::from(File::open("/dev/null").expect("the null device"));
-        let code = match run_parent_bound(InheritedFds::new(null(), null())) {
-            Err(ParentBoundError::Unsupported) => 69,
-            Err(ParentBoundError::Refused) => 76,
-            _ => 1,
-        };
+        let code =
+            match run_parent_bound(InheritedFds::new(null(), null()), crate::StartMode::Normal) {
+                Err(ParentBoundError::Unsupported) => 69,
+                Err(ParentBoundError::Refused) => 76,
+                _ => 1,
+            };
         std::process::exit(code);
     }
 

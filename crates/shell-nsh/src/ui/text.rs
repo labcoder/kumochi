@@ -1,4 +1,4 @@
-//! The app's text styles: body, muted and heading, on the theme's type tokens.
+//! The app's text styles: body, muted, caption and heading, on the theme's type tokens.
 
 use nsh_base::theme;
 use nsh_core::element::{
@@ -22,11 +22,23 @@ pub(crate) fn muted(content: impl IntoReactive<SharedString>) -> nsh_core::eleme
         .text_color(|| theme().muted_foreground)
 }
 
-pub(crate) fn heading(content: String, size: Size, leading: Size) -> impl IntoElement {
+pub(crate) fn heading(
+    content: impl IntoReactive<SharedString>,
+    size: Size,
+    leading: Size,
+) -> impl IntoElement {
     text(content)
         .role(AccessibilityRole::Header)
         .font_weight(FontWeight::SEMIBOLD)
         .text_size(move || px(length(size, 20.0)))
         .line_height(move || px(length(leading, 26.0)))
         .text_color(|| theme().foreground)
+}
+
+/// A Settings description, status or note: muted, at Paper's caption size.
+pub(crate) fn caption(content: impl IntoReactive<SharedString>) -> nsh_core::element::Text {
+    text(content)
+        .text_size(|| px(length(Size::TextCaption, 12.0)))
+        .line_height(|| px(length(Size::LeadingCaption, 16.0)))
+        .text_color(|| theme().muted_foreground)
 }

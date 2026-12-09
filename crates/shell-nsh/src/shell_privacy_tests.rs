@@ -1,0 +1,237 @@
+//! Settings → Privacy's presses, from the active panel, and what a Clear of Kumo's chat came to.
+
+use std::time::Instant;
+
+use kumochi_protocol::message::Incarnation;
+use kumochi_protocol::message::{
+    ClearChatOutcome, ControlToBrain, DockPosition, ErrorKey, RunId, SettingsOp, ThreadId,
+    UserError,
+};
+use kumochi_shell_core::link::{LinkEvent, Session};
+use kumochi_shell_core::strings::Text;
+
+use super::erase_tests::sent;
+use super::general_tests::active_panel;
+use super::tests::settings_at;
+use super::{NativeEvent, SettingsPress, Shell, TypingEvent};
+use crate::platform::settings_view::PrivacyPress;
+
+fn press(shell: &mut Shell, generation: u64, press: PrivacyPress, now: Instant) {
+    let press = SettingsPress::Privacy { generation, press };
+    shell.native(NativeEvent::Typing(TypingEvent::Settings(1, press)), now);
+    shell.erase_screen();
+}
+
+fn cleared(shell: &mut Shell, generation: u64, request: u32, outcome: ClearChatOutcome) {
+    shell.apply(LinkEvent::MainChatCleared {
+        generation,
+        request,
+        thread: ThreadId(1),
+        outcome,
+    });
+    shell.erase_screen();
+}
+
+fn clear(request: u32) -> ControlToBrain {
+    ControlToBrain::ClearMainChat {
+        request,
+        after_turns: 0,
+    }
+}
+
+/// The screen switch saves only from the settings view it was pressed on, takes no second press
+/// while its save is in flight, and a refusal returns it to the saved choice with the reason.
+#[test]
+fn privacy_s_screen_switch_saves_once_and_a_refusal_returns_it() {
+    let now = Instant::now();
+    let (mut shell, heard) = active_panel(now);
+    let switch = |shell: &mut Shell, generation, on| {
+        press(shell, generation, PrivacyPress::ShowScreen(on), now);
+    };
+    assert_eq!(shell.screen.privacy.show_screen.choice, Some(true));
+
+    switch(&mut shell, 2, false);
+    assert_eq!(sent(&heard), [], "an older or newer settings view");
+    assert_eq!(shell.screen.privacy.show_screen.choice, Some(true));
+
+    switch(&mut shell, 1, false);
+    assert_eq!(
+        sent(&heard),
+        [ControlToBrain::Settings(SettingsOp::SetShowScreen(false))]
+    );
+    let shown = &shell.screen.privacy.show_screen;
+    assert_eq!((shown.choice, shown.pending), (Some(false), true));
+
+    switch(&mut shell, 1, true);
+    assert_eq!(sent(&heard), [], "one save at a time");
+
+    shell.apply(LinkEvent::Error {
+        generation: 1,
+        error: UserError::from(ErrorKey::SettingsRefused),
+    });
+    let LinkEvent::Settings { view, .. } = settings_at(1, DockPosition::Center) else {
+        unreachable!("settings_at makes a settings event")
+    };
+    shell.apply(LinkEvent::Settings {
+        generation: 1,
+        view,
+        answer: true,
+    });
+    shell.erase_screen();
+    let shown = &shell.screen.privacy.show_screen;
+    assert_eq!(
+        (shown.choice, shown.pending),
+        (Some(true), false),
+        "back to the saved choice"
+    );
+    assert_eq!(
+        shown.error,
+        Some(UserError::from(ErrorKey::SettingsRefused)),
+        "with the reason"
+    );
+}
+
+/// Clear sends once, only under the opening its question was asked in, and reads Clearing… until
+/// the brain answers. A committed Clear says so; an answer for another request or connection
+/// changes nothing, and the next Settings visit drops the line.
+#[test]
+fn clear_sends_under_its_opening_and_says_what_it_came_to() {
+    let now = Instant::now();
+    let (mut shell, heard) = active_panel(now);
+    let opening = shell.opening.expect("the visit's opening");
+
+    press(
+        &mut shell,
+        1,
+        PrivacyPress::ClearChat {
+            opening: opening - 1,
+        },
+        now,
+    );
+    press(&mut shell, 2, PrivacyPress::ClearChat { opening }, now);
+    assert_eq!(
+        sent(&heard),
+        [],
+        "an older opening, or another settings view"
+    );
+    assert!(!shell.screen.privacy.clearing);
+
+    press(&mut shell, 1, PrivacyPress::ClearChat { opening }, now);
+    assert_eq!(sent(&heard), [clear(1)]);
+    assert_eq!(
+        (
+            shell.screen.privacy.clearing,
+            shell.screen.privacy.clear_said
+        ),
+        (true, None)
+    );
+    press(&mut shell, 1, PrivacyPress::ClearChat { opening }, now);
+    assert_eq!(sent(&heard), [], "its opening is spent");
+
+    cleared(&mut shell, 2, 1, ClearChatOutcome::Failed);
+    cleared(&mut shell, 1, 2, ClearChatOutcome::Failed);
+    assert!(shell.screen.privacy.clearing, "not this Clear's answer");
+
+    let last_run = Some(RunId(1));
+    cleared(
+        &mut shell,
+        1,
+        1,
+        ClearChatOutcome::CleanupPending { last_run },
+    );
+    assert_eq!(
+        (
+            shell.screen.privacy.clearing,
+            shell.screen.privacy.clear_said
+        ),
+        (false, Some(Text::ClearChatDone))
+    );
+    cleared(&mut shell, 1, 1, ClearChatOutcome::Complete);
+    assert_eq!(shell.screen.privacy.clear_said, Some(Text::ClearChatDone));
+    press(&mut shell, 1, PrivacyPress::ClearChat { opening }, now);
+    assert_eq!(sent(&heard), [], "its opening stays spent once answered");
+
+    shell.issue_opening();
+    shell.erase_screen();
+    assert_eq!(shell.screen.privacy.clear_said, None, "a new visit");
+}
+
+/// A Clear the brain turns down, or one with no connection to go to, deletes nothing and says why;
+/// the next Clear can still go.
+#[test]
+fn a_refused_clear_says_why_and_the_next_one_can_go() {
+    let now = Instant::now();
+    let (mut shell, heard) = active_panel(now);
+    let current = |shell: &Shell| shell.opening.expect("the visit's opening");
+
+    let opening = current(&shell);
+    press(&mut shell, 1, PrivacyPress::ClearChat { opening }, now);
+    assert_eq!(sent(&heard), [clear(1)]);
+    cleared(&mut shell, 1, 1, ClearChatOutcome::Busy);
+    assert_eq!(
+        (
+            shell.screen.privacy.clearing,
+            shell.screen.privacy.clear_said
+        ),
+        (false, Some(Text::ClearChatBusy))
+    );
+
+    let opening = current(&shell);
+    press(&mut shell, 1, PrivacyPress::ClearChat { opening }, now);
+    assert_eq!(sent(&heard), [clear(2)]);
+    cleared(&mut shell, 1, 2, ClearChatOutcome::Failed);
+    assert_eq!(shell.screen.privacy.clear_said, Some(Text::ClearChatFailed));
+}
+
+/// A Clear still waiting when its connection goes reads as never answered: the next connection
+/// shows no Clearing…, and a late reply from the old one changes nothing and grants nothing.
+#[test]
+fn a_reconnect_drops_a_waiting_clear_and_its_late_reply() {
+    let now = Instant::now();
+    let (mut shell, heard) = active_panel(now);
+    let opening = shell.opening.expect("the visit's opening");
+    press(&mut shell, 1, PrivacyPress::ClearChat { opening }, now);
+    assert_eq!(sent(&heard), [clear(1)]);
+    let pair = Session::detached(2, Incarnation(1));
+    shell.apply(LinkEvent::Connected(pair.clone()));
+    shell.apply(settings_at(2, DockPosition::Center));
+    shell.erase_screen();
+    assert!(!shell.screen.privacy.clearing);
+
+    let last_run = Some(RunId(1));
+    cleared(
+        &mut shell,
+        1,
+        1,
+        ClearChatOutcome::CleanupPending { last_run },
+    );
+    assert_eq!(
+        (
+            shell.screen.privacy.clearing,
+            shell.screen.privacy.clear_said
+        ),
+        (false, None)
+    );
+    assert_eq!(pair.granted(), 0);
+}
+
+/// While Delete everything is asked, Clear sends nothing.
+#[test]
+fn clear_sends_nothing_while_an_erase_is_asked() {
+    let now = Instant::now();
+    let (mut shell, heard) = active_panel(now);
+    let opening = shell.opening.expect("the visit's opening");
+    let erase = SettingsPress::ConfirmErase {
+        opening,
+        remove_models: false,
+    };
+    shell.native(NativeEvent::Typing(TypingEvent::Settings(1, erase)), now);
+    assert!(matches!(
+        sent(&heard).as_slice(),
+        [ControlToBrain::EraseProfile { .. }]
+    ));
+    let opening = shell.opening.expect("a new opening");
+    press(&mut shell, 1, PrivacyPress::ClearChat { opening }, now);
+    assert_eq!(sent(&heard), []);
+    assert!(!shell.screen.privacy.clearing);
+}

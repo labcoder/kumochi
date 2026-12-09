@@ -11,7 +11,7 @@ use kumochi_shell_core::link::LinkState;
 use kumochi_shell_core::presence::frame_rate::Focus;
 use kumochi_shell_core::presence::geometry::peek::RoundedRect;
 use kumochi_shell_core::presence::kumo::{
-    DONE, Facts, FrameState, Mood, Motion, Presenter, Run, Voice, Wake,
+    DONE, Facts, FrameState, IDLE_BLINK, Mood, Motion, Presenter, Run, Voice, Wake,
 };
 
 use crate::platform::shell::{DockGeometry, Told};
@@ -23,6 +23,10 @@ mod mounted_tests;
 #[cfg(test)]
 mod tests;
 pub(crate) mod view;
+
+/// Whether a Ready Kumo blinks at rest in the panel's header, where it's ambient. Off for now;
+/// the peek still blinks.
+const HEADER_BLINKS: bool = false;
 
 /// The drawn body's width in its own units, with the floor at 0. Kumo's width in points over
 /// this is the points in one unit.
@@ -127,8 +131,6 @@ pub(crate) struct Place {
     pub(crate) k: [f32; 4],
     /// How far the box rises above the floor, in units.
     pub(crate) reach: f32,
-    /// A short, foot-rooted landing as the moving card passes eighty percent.
-    pub(crate) squash: f32,
     /// The trail's three puffs, each a floor centre in the box, the points in its unit and alpha.
     pub(crate) puffs: [[f32; 4]; 3],
     /// The card: left, top and width.
@@ -236,21 +238,10 @@ pub(crate) fn place(
         puff[0] -= x0;
         puff[1] -= y0;
     }
-    let landing = if header > 0.0 {
-        header * travel
-    } else {
-        travel
-    };
     Some(Place {
         frame: [x0, y0, x1 - x0, y1 - y0],
         k: [x - x0, y - y0, unit, (y - surface) / unit],
         reach: reach / unit,
-        squash: if landing > 0.8 && landing < 1.0 {
-            let phase = (landing - 0.8) / 0.2;
-            0.08 * (1.0 - phase) * crate::ui::motion::kumo().progress(phase * 300.0)
-        } else {
-            0.0
-        },
         puffs,
         card: [left, top, card_width],
     })
@@ -436,12 +427,19 @@ impl Stage {
         };
         // shortcut: no voice level reaches this shell yet, so a voice state breathes and blinks
         // without following the voice; pass the level once the audio route lands here.
+        let idle_blink = (HEADER_BLINKS || input.focus != Focus::Ambient).then_some(IDLE_BLINK);
+        self.presenter.set_idle_blink(idle_blink);
         let shown = self.presenter.present(input.told, now, motion, 0.0);
         Shown {
             state: shown.state,
             words: words(&shown.pose),
             wake: shown.next_wake,
         }
+    }
+
+    /// When to ask for the next display frame, so refreshes the cap passes over wake nothing.
+    pub(crate) fn request_at(&self, input: Input) -> Option<Instant> {
+        self.presenter.request_at(self.rate, input.focus)
     }
 
     /// Whether the display's frame at `now` is one to step on: every frame when uncapped, else

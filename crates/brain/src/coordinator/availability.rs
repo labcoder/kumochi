@@ -54,7 +54,7 @@ pub struct Ready {
 }
 
 impl Ready {
-    #[cfg(all(windows, any(debug_assertions, feature = "gate-draw-replay")))]
+    #[cfg(draw_replay)]
     pub(crate) fn draw_replay() -> Self {
         use kumochi_protocol::message::{EffortSet, ModelName, ModelSlug};
 

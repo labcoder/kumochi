@@ -28,8 +28,10 @@ pub(super) mod surface;
 
 /// Room for every test's resources on the shared device.
 const BUDGET: u64 = 64 * 1024 * 1024;
-/// The record buffer every device charges first: 6,000 records of 64 bytes.
-const RECORDS_BYTES: u64 = 384_000;
+/// What every device charges at open: its record buffer, 6,000 records and the hold line's one
+/// of 64 bytes, and the line's slot: 77,824 vertices of 28 bytes, 245,760 indices of 4 and 2
+/// pieces of 32.
+const OPEN_BYTES: u64 = 6_001 * 64 + 77_824 * 28 + 245_760 * 4 + 2 * 32;
 /// An 8 by 8 target: four samples and the resolved pixel, four bytes each.
 const TARGET_8_BYTES: u64 = 8 * 8 * 4 * 5;
 /// A 1 by 1 target.
@@ -128,7 +130,7 @@ fn frame(pictures: &[(GeometryId, &[Record])]) -> FrameBuf {
 fn an_upload_charges_its_buffers_to_the_byte_and_nothing_when_refused() {
     let _one_at_a_time = shared();
     let mut mesh = Mesh::new();
-    let mut gpu = software(RECORDS_BYTES + SQUARE_BYTES - 1);
+    let mut gpu = software(OPEN_BYTES + SQUARE_BYTES - 1);
     assert_eq!(
         gpu.upload(&mesh, None).err(),
         Some(GpuFailure::Unfinished),
@@ -140,9 +142,9 @@ fn an_upload_charges_its_buffers_to_the_byte_and_nothing_when_refused() {
         Some(GpuFailure::Budget),
         "one byte short"
     );
-    assert_eq!(gpu.charged(), RECORDS_BYTES, "a refusal charges nothing");
+    assert_eq!(gpu.charged(), OPEN_BYTES, "a refusal charges nothing");
     assert_eq!(gpu.free_tables(), UPLOADED, "and holds no slot");
-    let exact = RECORDS_BYTES + PIXEL_BYTES + SQUARE_BYTES;
+    let exact = OPEN_BYTES + PIXEL_BYTES + SQUARE_BYTES;
     let mut gpu = software(exact);
     let target = gpu.target(1, 1).expect("a target");
     let one = gpu.upload(&mesh, None).expect("it fits to the byte");
@@ -191,7 +193,7 @@ fn an_empty_geometry_uploads_one_padding_item_of_each() {
     let empty = upload(&mut gpu, &mut mesh, 11, 0, &[]);
     assert_eq!(
         gpu.charged(),
-        RECORDS_BYTES + 28 + 4 + 32,
+        OPEN_BYTES + 28 + 4 + 32,
         "one vertex, one index and one piece of padding"
     );
     gpu.release_built(empty).expect("its own geometry");
@@ -208,7 +210,7 @@ fn a_write_refused_after_a_queued_one_holds_the_whole_charge() {
     assert_eq!(gpu.free_tables(), UPLOADED, "the slot comes back at once");
     assert_eq!(
         gpu.charged(),
-        RECORDS_BYTES + SQUARE_BYTES,
+        OPEN_BYTES + SQUARE_BYTES,
         "the vertices' write is queued, so the whole charge waits"
     );
     assert!(!gpu.flagged(), "a refusal a scope caught is no loss");
@@ -225,7 +227,7 @@ fn uploads_fit_their_slots_and_one_more_waits_for_a_release() {
     let charged = gpu.charged();
     assert_eq!(
         charged,
-        RECORDS_BYTES + 5 * SQUARE_BYTES,
+        OPEN_BYTES + 5 * SQUARE_BYTES,
         "five slots, each a square"
     );
     assert_eq!(
@@ -247,7 +249,7 @@ fn uploads_fit_their_slots_and_one_more_waits_for_a_release() {
     assert_eq!(other.free_tables(), UPLOADED, "its slot is back");
     assert_eq!(
         other.charged(),
-        RECORDS_BYTES + SQUARE_BYTES,
+        OPEN_BYTES + SQUARE_BYTES,
         "its charge waits there, not lost"
     );
     let first = other.target(1, 1).expect("a target");
@@ -258,7 +260,7 @@ fn uploads_fit_their_slots_and_one_more_waits_for_a_release() {
     let second = other.target(1, 1).expect("a target");
     assert_eq!(
         other.charged(),
-        RECORDS_BYTES + 2 * PIXEL_BYTES,
+        OPEN_BYTES + 2 * PIXEL_BYTES,
         "and comes back there once the submission that carried it retires"
     );
     other.release_target(first).expect("its own target");
@@ -319,14 +321,14 @@ fn a_charge_waits_for_the_last_draw_that_reads_it() {
     gpu.release_target(target).expect("its own target");
     assert_eq!(
         gpu.charged(),
-        RECORDS_BYTES + TARGET_8_BYTES + SQUARE_BYTES,
+        OPEN_BYTES + TARGET_8_BYTES + SQUARE_BYTES,
         "the first draw retired, the second may still read both"
     );
     gpu.settle();
     let target = gpu.target(1, 1).expect("a target");
     assert_eq!(
         gpu.charged(),
-        RECORDS_BYTES + PIXEL_BYTES,
+        OPEN_BYTES + PIXEL_BYTES,
         "both come back once the second retires"
     );
     gpu.release_target(target).expect("its own target");
@@ -337,7 +339,7 @@ fn a_lost_device_refuses_every_later_call() {
     surface::in_child_at("tests::gpu::a_lost_device_refuses_every_later_call", || {
         let _one_at_a_time = shared();
         let mut mesh = Mesh::new();
-        let mut gpu = software(RECORDS_BYTES + TARGET_8_BYTES + SQUARE_BYTES);
+        let mut gpu = software(OPEN_BYTES + TARGET_8_BYTES + SQUARE_BYTES);
         let one = upload(&mut gpu, &mut mesh, 6, 1, &[red_square([0.0, 0.0])]);
         let target = gpu.target(8, 8).expect("a target");
         let buf = frame(&[(one.geometry(), &[posed(0, 0, 1, [0.0, 0.0])])]);
@@ -386,7 +388,7 @@ fn an_upload_after_a_loss_not_yet_reported_answers_lost() {
     assert!(gpu.flagged(), "the unexplained refusal latches it");
     assert_eq!(
         gpu.charged(),
-        RECORDS_BYTES,
+        OPEN_BYTES,
         "nothing was queued: refunded at once"
     );
     assert_eq!(gpu.free_tables(), UPLOADED);
@@ -416,7 +418,7 @@ fn a_draw_after_a_loss_not_yet_reported_answers_lost() {
 fn a_released_upload_comes_back_without_a_draw() {
     let _one_at_a_time = shared();
     let mut mesh = Mesh::new();
-    let mut gpu = software(RECORDS_BYTES + SQUARE_BYTES);
+    let mut gpu = software(OPEN_BYTES + SQUARE_BYTES);
     let one = upload(&mut gpu, &mut mesh, 25, 1, &[red_square([0.0, 0.0])]);
     gpu.release_built(one).expect("its own geometry");
     // Each short reservation polls once without waiting; the first also submits the writes.
@@ -429,7 +431,7 @@ fn a_released_upload_comes_back_without_a_draw() {
             target
         })
         .expect("the charge comes back within three seconds with no draw to submit its writes");
-    assert_eq!(gpu.charged(), RECORDS_BYTES + PIXEL_BYTES);
+    assert_eq!(gpu.charged(), OPEN_BYTES + PIXEL_BYTES);
     gpu.release_target(target).expect("its own target");
 }
 
@@ -440,7 +442,7 @@ fn a_reservation_that_finds_a_loss_answers_lost_and_credits_nothing() {
         || {
             let _one_at_a_time = shared();
             let mut mesh = Mesh::new();
-            let exact = RECORDS_BYTES + PIXEL_BYTES + SQUARE_BYTES;
+            let exact = OPEN_BYTES + PIXEL_BYTES + SQUARE_BYTES;
             let mut gpu = software(exact);
             let target = gpu.target(1, 1).expect("a target");
             let one = upload(&mut gpu, &mut mesh, 26, 1, &[red_square([0.0, 0.0])]);
@@ -490,7 +492,7 @@ fn a_refused_submission_retires_nothing() {
     let probe = gpu.target(1, 1).expect("a target");
     assert_eq!(
         gpu.charged(),
-        RECORDS_BYTES + SQUARE_BYTES + TARGET_8_BYTES + PIXEL_BYTES,
+        OPEN_BYTES + SQUARE_BYTES + TARGET_8_BYTES + PIXEL_BYTES,
         "the first draw retired; the second upload's writes and the refused image wait"
     );
     gpu.release_target(probe).expect("its own target");
@@ -1025,22 +1027,18 @@ fn a_view_subtracts_its_origin_then_scales() {
 #[test]
 fn a_target_charges_both_its_textures_to_the_byte_and_nothing_when_refused() {
     let _one_at_a_time = shared();
-    let exact = RECORDS_BYTES + TARGET_8_BYTES;
+    let exact = OPEN_BYTES + TARGET_8_BYTES;
     assert_eq!(
-        Gpu::software(RECORDS_BYTES - 1).err(),
+        Gpu::software(OPEN_BYTES - 1).err(),
         Some(GpuFailure::Budget),
-        "the record buffer comes first"
+        "the record buffer and the line's slot come first"
     );
-    let records_only = software(RECORDS_BYTES);
-    assert_eq!(
-        records_only.charged(),
-        RECORDS_BYTES,
-        "and fits to the byte"
-    );
-    drop(records_only);
+    let at_open = software(OPEN_BYTES);
+    assert_eq!(at_open.charged(), OPEN_BYTES, "and fit to the byte");
+    drop(at_open);
     let mut short = software(exact - 1);
     assert_eq!(short.target(8, 8).err(), Some(GpuFailure::Budget));
-    assert_eq!(short.charged(), RECORDS_BYTES);
+    assert_eq!(short.charged(), OPEN_BYTES);
     drop(short);
     let mut gpu = software(BUDGET);
     for (width, height) in [(0, 8), (8, 0), (8_193, 1), (1, 8_193)] {
@@ -1058,18 +1056,14 @@ fn a_target_charges_both_its_textures_to_the_byte_and_nothing_when_refused() {
     );
     assert_eq!(
         gpu.charged(),
-        RECORDS_BYTES,
+        OPEN_BYTES,
         "the first is rolled back with it"
     );
     let mut gpu = software(exact);
     let target = gpu.target(8, 8).expect("it fits to the byte");
     assert_eq!(gpu.charged(), exact);
     gpu.release_target(target).expect("its own target");
-    assert_eq!(
-        gpu.charged(),
-        RECORDS_BYTES,
-        "never drawn: refunded at once"
-    );
+    assert_eq!(gpu.charged(), OPEN_BYTES, "never drawn: refunded at once");
     let target = gpu.target(8, 8).expect("it fits again");
     gpu.draw(&target, &FrameBuf::new(), None, &[], ORIGIN)
         .expect("it clears");

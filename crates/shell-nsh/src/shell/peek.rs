@@ -12,7 +12,9 @@ use kumochi_shell_core::presence::wanted::{
 };
 
 use super::voice_settings::SettingsHost;
-use super::{Next, Owed, SettingsPress, Shell, TypingAsk, TypingEvent, WindowAsk, WindowEvent};
+use super::{
+    Next, Owed, Request, SettingsPress, Shell, TypingAsk, TypingEvent, WindowAsk, WindowEvent,
+};
 use crate::platform::erase::Page;
 
 /// One reducer decision: the picture to draw and the input the proxy may own.
@@ -279,7 +281,7 @@ impl Shell {
         self.surface(Event::Peek(PeekEvent::HoverLeft), now);
     }
 
-    pub(super) fn window_event(&mut self, event: WindowEvent, now: Instant) {
+    pub(super) fn window_event(&mut self, event: WindowEvent, now: Instant) -> Option<Request> {
         let event = match event {
             WindowEvent::Open(id, tab)
                 if !self.quit
@@ -298,12 +300,11 @@ impl Shell {
                 Event::BackToDock(tab)
             }
             WindowEvent::Settings(generation, press) if self.window_admitted(generation) => {
-                self.surface_settings(SettingsHost::Window(generation), press);
-                return;
+                return self.surface_settings(SettingsHost::Window(generation), press, now);
             }
             WindowEvent::Escape(generation) if self.window_admitted(generation) => {
                 self.escape(EscapePanel::Closed);
-                return;
+                return None;
             }
             WindowEvent::Report(generation, report) => {
                 if report == WindowReport::Closed
@@ -317,11 +318,12 @@ impl Shell {
                 if shown && self.window_admitted(generation) {
                     self.host_visited();
                 }
-                return;
+                return None;
             }
-            _ => return,
+            _ => return None,
         };
         self.surface(event, now);
+        None
     }
 
     pub(super) fn surface(&mut self, event: Event, now: Instant) {
@@ -433,7 +435,7 @@ impl Shell {
         }
     }
 
-    pub(super) fn typed(&mut self, event: TypingEvent, now: Instant) {
+    pub(super) fn typed(&mut self, event: TypingEvent, now: Instant) -> Option<Request> {
         let (id, report) = match event {
             TypingEvent::Hidden(id) => {
                 if let Some(peek) = &mut self.peek
@@ -441,7 +443,7 @@ impl Shell {
                 {
                     peek.hiding = None;
                 }
-                return;
+                return None;
             }
             TypingEvent::Shown(id) => (id, PanelReport::Shown),
             TypingEvent::Activated(id) => (id, PanelReport::Activated),
@@ -451,7 +453,7 @@ impl Shell {
                 if self.panel().is_some_and(|panel| panel.opening.id() == id)
                     && !self.escape(EscapePanel::Open)
                 {
-                    return;
+                    return None;
                 }
                 (id, PanelReport::Dismissed)
             }
@@ -461,9 +463,9 @@ impl Shell {
                         .panel()
                         .is_some_and(|p| p.activated && p.opening.id() == id)
                 {
-                    self.surface_settings(SettingsHost::Panel(id), press);
+                    return self.surface_settings(SettingsHost::Panel(id), press, now);
                 }
-                return;
+                return None;
             }
         };
         let activated = matches!(report, PanelReport::Activated);
@@ -477,9 +479,16 @@ impl Shell {
                 self.host_visited();
             }
         }
+        None
     }
 
-    fn surface_settings(&mut self, host: SettingsHost, press: SettingsPress) {
+    /// A press in a Settings host; choosing the bar's position may move the dock.
+    fn surface_settings(
+        &mut self,
+        host: SettingsHost,
+        press: SettingsPress,
+        now: Instant,
+    ) -> Option<Request> {
         match press {
             SettingsPress::Appearance { generation, change } => {
                 self.appearance_pressed(generation, change);
@@ -487,11 +496,18 @@ impl Shell {
             SettingsPress::Voice { generation, press } => {
                 self.voice_settings_pressed(host, generation, press);
             }
+            SettingsPress::General { generation, press } => {
+                return self.general_pressed(host, generation, press, now);
+            }
+            SettingsPress::Privacy { generation, press } => {
+                self.privacy_pressed(host, generation, press);
+            }
             SettingsPress::ConfirmErase {
                 opening,
                 remove_models,
             } => self.confirm_erase(opening, remove_models),
         }
+        None
     }
 
     pub(super) fn panel_hiding(&self) -> bool {

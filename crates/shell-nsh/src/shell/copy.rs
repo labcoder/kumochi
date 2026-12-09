@@ -4,6 +4,9 @@ use std::borrow::Cow;
 use std::fmt;
 
 use kumochi_protocol::message::{ErrorKey, PartState, ShortcutChord};
+use kumochi_shell_core::escape::Escape;
+use kumochi_shell_core::input::shortcut;
+use kumochi_shell_core::presence::geometry::peek::Action;
 use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::strings::{Strings, Text};
 
@@ -23,7 +26,8 @@ pub(crate) struct PeekCopy {
     /// The glance row's word says voice is on, so it gets its dot.
     pub dot: bool,
     pub model: String,
-    pub retry: Option<u64>,
+    /// The second line is this button.
+    pub action: Option<Action>,
     pub destructive: bool,
 }
 
@@ -52,7 +56,7 @@ impl Hint {
 impl fmt::Debug for PeekCopy {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PeekCopy")
-            .field("retry", &self.retry)
+            .field("action", &self.action)
             .field("destructive", &self.destructive)
             .finish_non_exhaustive()
     }
@@ -157,7 +161,7 @@ pub(super) struct Key<'a> {
     second: Option<Text>,
     detail: Cow<'a, str>,
     model: Cow<'a, str>,
-    retry: Option<u64>,
+    action: Option<Action>,
     destructive: bool,
 }
 
@@ -184,7 +188,7 @@ impl<'a> Key<'a> {
             second: None,
             detail: Cow::Borrowed(""),
             model: Cow::Borrowed(""),
-            retry: None,
+            action: None,
             destructive: mood == Mood::Failed,
         }
     }
@@ -239,7 +243,7 @@ impl<'a> Key<'a> {
                 && let Offer::Shown(id) = offer
             {
                 key.second = Some(Text::Retry);
-                key.retry = Some(id);
+                key.action = Some(Action::Retry(id));
             }
         } else if keys.failed {
             key.first = Text::PeekShortcutFailed;
@@ -256,13 +260,29 @@ impl<'a> Key<'a> {
                 key.model = Cow::Borrowed(glance.model);
             }
             if matches!(mood, Mood::Ready | Mood::Quiet) {
-                // shortcut: outside Settings only the default chord is heard yet
-                // (docs/development/input.md); show the stored chord once custom ones are global.
-                let chord = ShortcutChord::DEFAULT;
+                let chord = shortcut::HEARD;
                 key.hint = Some((hint_line(glance.voice, chord), chord));
             }
         }
         key
+    }
+
+    /// Esc's `control`, Stop or Clear, as the second line's button in place of the glance, a
+    /// Retry link or the shortcut's check: plain Esc isn't held while a drawing is shown, so
+    /// nothing else on screen can stop or clear it, and Retry stays in the tray.
+    pub(super) fn escape(self, control: Option<Escape>) -> Self {
+        let word = match control {
+            Some(Escape::Stop) => Text::Stop,
+            Some(Escape::Clear) => Text::Clear,
+            _ => return self,
+        };
+        Self {
+            hint: None,
+            second: Some(word),
+            model: Cow::Borrowed(""),
+            action: control.map(Action::Escape),
+            ..self
+        }
     }
 
     pub(super) fn changed(self, previous: &mut Key<'static>) -> Option<PeekCopy> {
@@ -314,7 +334,7 @@ impl<'a> Key<'a> {
                 let (before, after) = words.around_keys(line);
                 Hint {
                     before,
-                    keys: keycaps(words, chord),
+                    keys: words.keycaps(chord),
                     join: words.get(Text::KeycapJoin),
                     after,
                 }
@@ -326,7 +346,7 @@ impl<'a> Key<'a> {
                 second: self.second.map_or_else(String::new, |word| words.get(word)),
                 dot: self.second == Some(Text::PeekVoiceConfigured),
                 model: self.model.clone().into_owned(),
-                retry: self.retry,
+                action: self.action,
                 destructive: self.destructive,
             }
         })
@@ -341,24 +361,6 @@ fn hint_line(voice: Option<Text>, chord: ShortcutChord) -> Text {
         (true, ..=2) => Text::PeekHint,
         (true, _) => Text::PeekHintHold,
     }
-}
-
-/// A left key by its plain name, a right one by its side, then the function key.
-fn keycaps(words: &Strings, chord: ShortcutChord) -> Vec<String> {
-    let caps = [
-        (1, Text::KeycapCtrl),
-        (2, Text::KeycapRightCtrl),
-        (4, Text::KeycapAlt),
-        (16, Text::KeycapShift),
-        (32, Text::KeycapRightShift),
-        (64, Text::KeycapWin),
-        (128, Text::KeycapRightWin),
-    ];
-    caps.into_iter()
-        .filter(|(bit, _)| chord.modifiers() & bit != 0)
-        .map(|(_, cap)| words.get(cap))
-        .chain(chord.function().map(|key| words.function_key(key)))
-        .collect()
 }
 
 #[cfg(test)]
@@ -426,8 +428,8 @@ mod tests {
             .collect::<Vec<_>>()
             .join(" | ");
         assert_eq!(
-            (shown.as_str(), glance.as_str(), row.retry, row.destructive),
-            (first, second, retry, destructive)
+            (shown.as_str(), glance.as_str(), row.action, row.destructive),
+            (first, second, retry.map(Action::Retry), destructive)
         );
         row
     }
@@ -666,7 +668,7 @@ mod tests {
                 "to speak, double tap to write"
             )
         );
-        assert_eq!(PeekCopy::preset(Mood::Failed).retry, None);
+        assert_eq!(PeekCopy::preset(Mood::Failed).action, None);
         assert_eq!(PeekCopy::default().second, "");
     }
 
@@ -682,7 +684,6 @@ mod tests {
             ],
             [Text::PeekHint, Text::PeekHintHold, Text::PeekHintWrite]
         );
-        assert_eq!(keycaps(&words, three), ["Right Ctrl", "Win", "F9"]);
         assert_eq!(
             words.around_keys(Text::PeekHintHold),
             ("Hold".to_owned(), "to speak".to_owned())

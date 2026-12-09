@@ -47,6 +47,8 @@ pub(crate) mod dock_view;
 mod dormant;
 #[path = "../erase.rs"]
 pub(crate) mod erase;
+#[path = "../hold_source.rs"]
+mod hold_source;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg_attr(
@@ -104,6 +106,8 @@ pub(crate) use macos::Mac as Os;
 pub(crate) use unsupported::Unsupported as Os;
 #[cfg(windows)]
 pub(crate) use windows::Windows as Os;
+#[cfg(all(test, windows))]
+pub(crate) use windows::fine_held;
 
 use std::process::ExitCode;
 use std::time::Instant;
@@ -112,7 +116,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Weak};
 
 use async_channel::Sender;
-use kumochi_protocol::message::GestureId;
+use kumochi_protocol::message::{GestureId, ModelChoice};
 use kumochi_shell_core::input::shortcut::binding::{Action, Route};
 use kumochi_shell_core::link::{LinkEvent, LinkHandle, LinkStart};
 use kumochi_shell_core::presence::exclusion::machine::Slot;
@@ -137,7 +141,7 @@ use shell::{
 
 /// The process's edges, which each system's backend answers: `main` starts, then the root runs.
 pub(crate) trait Host {
-    /// The roles the pump may ask of this backend: Surfaces, Keys and Pointer.
+    /// The roles the pump may ask of this backend, one `Capability` per `Role`.
     const REPORT: Report;
 
     /// What `start` admitted, which `main` holds for the process's life.
@@ -148,6 +152,12 @@ pub(crate) trait Host {
 
     /// Prepares the root's link, which reports on `events`.
     fn link(events: Sender<LinkEvent>) -> std::io::Result<(LinkHandle, LinkStart)>;
+
+    /// The default model the shell sends on each open connection, for a brain this backend starts
+    /// on the drawing replay with no settings file to name it; none where the launcher names it.
+    fn replay_model() -> Option<ModelChoice> {
+        None
+    }
 
     /// Which requests beyond the app's own reach the root's one quit.
     fn quit_requests() -> QuitRequestOptions;
@@ -244,8 +254,8 @@ pub(crate) trait Dock {
     /// Drops the cleanup reports' sender, once a dock still held by a turn has its own.
     fn finish_cleanup();
 
-    /// Keeps the peek's visible Retry `offer`, so the dock's pointer can press it while it lives.
-    fn peek_retry(offer: Weak<u64>);
+    /// Keeps the peek's visible button, so the dock's pointer can press it while it lives.
+    fn peek_action(offer: Weak<kumochi_shell_core::presence::geometry::peek::Action>);
 }
 
 /// What the dock watches on the system, on the UI thread.
@@ -276,6 +286,15 @@ pub(crate) trait Watch {
 
     /// Ends the backdrop's subscription.
     fn backdrop_stop();
+}
+
+/// The engine's timers, which a paced frame loop waits on between the frames it draws.
+pub(crate) trait Timers {
+    /// Millisecond timers while held.
+    type Fine;
+
+    /// Asks for millisecond timers until the value drops.
+    fn fine() -> Self::Fine;
 }
 
 /// The system's own color scheme, which drawings under Match system take.

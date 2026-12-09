@@ -4,36 +4,52 @@ use std::time::Instant;
 
 use kumochi_protocol::message::{Backdrop, KumoRate, Look};
 use kumochi_shell_core::presence::navigation::Section;
-use kumochi_shell_core::settings::{AppearanceChange, AppearanceSaving};
+use kumochi_shell_core::settings::{AppearanceChange, AppearanceFields};
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::{radio_group, tabs};
 use nsh_core::LiveRegion;
 use nsh_core::element::{
-    Accessible, AnyElement, Element, ElementRef, IntoElement, IntoReactive, ParentElement, Signal,
-    Styled, computed, dynamic, effect, element_ref, px, scroll, view, when,
+    Accessible, AnyElement, Element, ElementRef, ElementTarget, IntoElement, IntoReactive,
+    ParentElement, Signal, Styled, View, computed, dynamic, effect, element_ref, px, scroll, view,
+    when,
 };
 use nsh_core::geometry::Axis;
 
-use super::erase::{self, Screen, row};
+use super::erase::Screen;
 use super::shell::connections::{Input, Projection};
-use crate::ui::button::{Kind, action};
-use crate::ui::radio::choice;
+use crate::ui::dropdown::dropdown;
+use crate::ui::radio::card;
+use crate::ui::setting::{self, title};
 use crate::ui::tab::section_tab;
-use crate::ui::text::{body, heading, muted};
+use crate::ui::text::{body, caption, muted};
 use crate::ui::theme::{LiveAppearance, Size, length};
 
 #[path = "connections_view.rs"]
 mod connections_view;
+#[path = "settings_view/general.rs"]
+mod general;
+#[path = "settings_view/preview.rs"]
+mod preview;
+#[path = "settings_view/privacy.rs"]
+mod privacy;
 #[path = "settings_view/voice.rs"]
 mod voice;
 
 use connections_view::Mode;
+#[cfg(test)]
+pub(crate) use general::NameDisplay;
+pub(crate) use general::{GeneralDisplay, GeneralPress, NameInput};
+pub(crate) use privacy::{PrivacyDisplay, PrivacyPress};
+#[cfg(test)]
+pub(crate) use voice::Preference;
 pub(crate) use voice::{VoiceDisplay, VoicePress};
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) enum PreferencePress {
     Appearance(AppearanceChange),
     Voice(VoicePress),
+    General(GeneralPress),
+    Privacy(PrivacyPress),
 }
 
 #[derive(Clone, Copy)]
@@ -63,8 +79,8 @@ pub(super) type SectionRefs = [ElementRef; SECTIONS.len()];
 const SECTIONS: [(Section, Text); 6] = [
     (Section::General, Text::General),
     (Section::Appearance, Text::Appearance),
-    (Section::Voice, Text::Voice),
     (Section::Connections, Text::Connections),
+    (Section::Voice, Text::Voice),
     (Section::Shortcut, Text::ShortcutSection),
     (Section::Privacy, Text::Privacy),
 ];
@@ -107,6 +123,7 @@ pub(super) fn content(
     let connections = connections_view::Mount::new(active, connect.clone());
     let confirmation = connections.confirmation(settings.connections, active, connect.clone());
     let (delete, erase_confirmation) = super::erase::consent(screen, visible, erase);
+    let (clear, clear_confirmation) = privacy::consent(screen, visible, preference.clone());
     let displayed_generation = computed(move || screen.with(|s| s.appearance_generation));
     let recheck_microphone = preference.clone();
     effect(move || {
@@ -120,7 +137,6 @@ pub(super) fn content(
             );
         }
     });
-    let strings = Strings::english();
     view()
         .flex_1()
         .min_h(px(0.0))
@@ -139,16 +155,8 @@ pub(super) fn content(
                 .child(view().px(px(4.0)).pb(px(12.0)).child(dynamic(move || {
                     match selected_section.get() {
                         Section::General => {
-                            let assistant = screen.with(|s| s.assistant.clone());
-                            view()
-                                .gap(px(8.0))
-                                .child(heading(
-                                    strings.get(Text::General),
-                                    Size::TextTitle,
-                                    Size::LeadingTitle,
-                                ))
-                                .child(muted(strings.get(Text::AssistantName)))
-                                .child(body(assistant))
+                            let generation = displayed_generation.get();
+                            general::content(screen, appearance, generation, preference.clone())
                                 .into_element()
                         }
                         Section::Appearance => {
@@ -182,12 +190,26 @@ pub(super) fn content(
                             .section(settings, active, connect.clone(), Mode::Settings)
                             .into_element(),
                         Section::Shortcut => when(visible, shortcut).into_element(),
-                        Section::Privacy => privacy(screen, delete).into_element(),
+                        Section::Privacy => {
+                            let generation = displayed_generation.get();
+                            let preference = preference.clone();
+                            privacy::content(
+                                screen,
+                                move |press| {
+                                    if let Some(generation) = generation {
+                                        preference(generation, PreferencePress::Privacy(press));
+                                    }
+                                },
+                                (clear, delete),
+                            )
+                            .into_element()
+                        }
                     }
                 }))),
         )
         .child(confirmation)
         .child(erase_confirmation)
+        .child(clear_confirmation)
 }
 
 fn section_tabs(
@@ -258,22 +280,20 @@ fn appearance_section(
 ) -> impl IntoElement {
     let strings = Strings::english();
     let look = save.clone();
-    let backdrop = save.clone();
+    let backdrop = save;
     view()
         .gap(|| px(length(Size::GapGroupHeader, 8.0)))
-        .child(heading(
-            strings.get(Text::Appearance),
-            Size::TextTitle,
-            Size::LeadingTitle,
-        ))
+        .child(title(strings.get(Text::Appearance)))
         .child(appearance_choices(
             screen,
             Text::AppearanceLook,
+            Some(Text::AppearanceLookHelp),
             [
                 (Look::MatchSystem, Text::AppearanceSystem),
                 (Look::Dusk, Text::AppearanceDusk),
                 (Look::Day, Text::AppearanceDay),
-            ],
+            ]
+            .map(|(look, text)| (look, text, preview::look(look))),
             move || appearance.saved.get().look,
             |saving| saving.look,
             move |choice| look(AppearanceChange::Look(choice)),
@@ -282,46 +302,100 @@ fn appearance_section(
             move || appearance.drawable.get() == Backdrop::Blurred,
             move || {
                 let backdrop = backdrop.clone();
-                appearance_choices(
-                    screen,
-                    Text::AppearanceBackdrop,
-                    [
-                        (Backdrop::Blurred, Text::AppearanceBlurred),
-                        (Backdrop::Solid, Text::AppearanceSolid),
-                    ],
-                    move || appearance.saved.get().backdrop,
-                    |saving| saving.backdrop,
-                    move |choice| backdrop(AppearanceChange::Backdrop(choice)),
-                )
-            },
-        ))
-        .child(appearance_choices(
-            screen,
-            Text::AppearanceKumoRate,
-            [
-                (KumoRate::Balanced, Text::AppearanceKumoBalanced),
-                (KumoRate::Uncapped, Text::AppearanceKumoUncapped),
-            ],
-            move || appearance.saved.get().kumo_rate,
-            |saving| saving.kumo_rate,
-            move |choice| save(AppearanceChange::KumoRate(choice)),
-        ))
-        .child(when(
-            move || screen.with(|screen| screen.appearance_error),
-            move || {
                 view()
-                    .accessibility_live_region(|| LiveRegion::Polite)
-                    .child(body(Strings::english().get(Text::AppearanceNotSaved)))
+                    .gap(|| px(length(Size::GapGroupHeader, 8.0)))
+                    .child(appearance_choices(
+                        screen,
+                        Text::AppearanceBackdrop,
+                        Some(Text::AppearanceBackdropHelp),
+                        [
+                            (Backdrop::Blurred, Text::AppearanceBlurred),
+                            (Backdrop::Solid, Text::AppearanceSolid),
+                        ]
+                        .map(|(backdrop, text)| (backdrop, text, preview::backdrop(backdrop))),
+                        move || appearance.saved.get().backdrop,
+                        |saving| saving.backdrop,
+                        move |choice| backdrop(AppearanceChange::Backdrop(choice)),
+                    ))
+                    .child(caption(
+                        Strings::english().get(Text::AppearanceBackdropNote),
+                    ))
             },
         ))
+        .child(not_saved(screen, |refused| {
+            refused.look || refused.backdrop
+        }))
+}
+
+/// The refusal of a save of the choices `mine` picks, said where they are made.
+fn not_saved(screen: Signal<Screen>, mine: fn(AppearanceFields) -> bool) -> impl IntoElement {
+    when(
+        move || screen.with(|screen| mine(screen.appearance_error)),
+        move || {
+            view()
+                .accessibility_live_region(|| LiveRegion::Polite)
+                .child(body(Strings::english().get(Text::AppearanceNotSaved)))
+        },
+    )
+}
+
+/// A muted caption line that shows only while `read` has one.
+fn line(read: impl Fn() -> Option<String> + 'static) -> impl IntoElement {
+    let line = computed(read);
+    dynamic(move || match line.get() {
+        Some(text) => caption(text).into_element(),
+        None => view().into_element(),
+    })
+}
+
+/// Kumo's frame rate, a General row as Paper places it, saved with the appearance.
+fn frame_rate(
+    screen: Signal<Screen>,
+    appearance: LiveAppearance,
+    save: impl Fn(AppearanceChange) + 'static,
+) -> impl IntoElement {
+    const RATES: [(KumoRate, Text); 2] = [
+        (KumoRate::Balanced, Text::AppearanceKumoBalanced),
+        (KumoRate::Uncapped, Text::AppearanceKumoUncapped),
+    ];
+    let strings = Strings::english();
+    let label = strings.get(Text::AppearanceKumoRate);
+    let saving = move || screen.with(|screen| screen.appearance_saving.kumo_rate);
+    let notes = view()
+        .child(caption(strings.get(Text::AppearanceKumoRateHelp)))
+        .child(when(saving, move || {
+            view()
+                .accessibility_live_region(|| LiveRegion::Polite)
+                .child(caption(Strings::english().get(Text::SettingsSaving)))
+        }))
+        .child(not_saved(screen, |refused| refused.kumo_rate));
+    setting::row(label.clone(), notes, move |notes| {
+        dropdown(
+            label,
+            RATES.map(|(_, text)| strings.get(text)).to_vec(),
+            None,
+            move || {
+                let saved = appearance.saved.get().kumo_rate;
+                RATES.iter().position(|(rate, _)| *rate == saved)
+            },
+            move || screen.with(|screen| screen.appearance_generation.is_none()) || saving(),
+            move |place| {
+                if let Some((rate, _)) = RATES.get(place) {
+                    save(AppearanceChange::KumoRate(*rate));
+                }
+            },
+        )
+        .accessibility_described_by(move || Option::<ElementTarget>::from(notes))
+    })
 }
 
 fn appearance_choices<T: Copy + Eq + 'static, const N: usize>(
     screen: Signal<Screen>,
     label: Text,
-    choices: [(T, Text); N],
+    help: Option<Text>,
+    choices: [(T, Text, View); N],
     selected: impl Fn() -> T + Copy + 'static,
-    pending: fn(AppearanceSaving) -> bool,
+    pending: fn(AppearanceFields) -> bool,
     save: impl Fn(T) + Clone + 'static,
 ) -> impl IntoElement {
     let strings = Strings::english();
@@ -342,81 +416,21 @@ fn appearance_choices<T: Copy + Eq + 'static, const N: usize>(
                         .child(muted(Strings::english().get(Text::SettingsSaving)))
                 })),
         )
+        .children(help.map(|help| caption(strings.get(help))))
         .child(
             radio_group()
                 .accessibility_label(label)
                 .flex_row()
-                .gap(|| px(length(Size::GapGroupHeader, 8.0)))
-                .children(choices.into_iter().map(|(value, text)| {
+                .gap(px(12.0))
+                .children(choices.into_iter().map(|(value, text, picture)| {
                     let save = save.clone();
-                    choice(
+                    card(
                         strings.get(text),
+                        picture,
                         move || selected() == value,
                         disabled,
                         move || save(value),
                     )
                 })),
-        )
-}
-
-fn privacy(screen: Signal<Screen>, open: impl Fn() + 'static) -> impl IntoElement {
-    let strings = Strings::english();
-    let (status, link, assistant) =
-        screen.with(|screen| (screen.status, screen.link, screen.assistant.clone()));
-    let row_state = row(status, link);
-    let gap = || px(length(Size::GapGroupHeader, 8.0));
-    let under = row_state.status.map_or_else(
-        || muted(strings.get(Text::EraseRowHelp)).into_element(),
-        |status| erase::status_line(erase::Line::Status(status)),
-    );
-    let erase_row = view()
-        .gap(gap)
-        .child(erase::erase_row(
-            under,
-            row_state
-                .open
-                .map(|enabled| erase::delete_button(move || !enabled, open)),
-        ))
-        .child(
-            view()
-                .accessibility_live_region(|| LiveRegion::Polite)
-                .gap(gap)
-                .children(
-                    row_state
-                        .lines
-                        .into_iter()
-                        .map(|line| body(strings.with_app(line))),
-                ),
-        );
-    view()
-        .gap(|| px(length(Size::GapGroup, 20.0)))
-        .child(heading(
-            strings.get(Text::Privacy),
-            Size::TextTitle,
-            Size::LeadingTitle,
-        ))
-        .child(
-            view()
-                .gap(|| px(length(Size::GapCard, 6.0)))
-                .child(muted(strings.get(Text::EraseGroup)))
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(12.0))
-                        .child(
-                            view()
-                                .flex_1()
-                                .child(body(strings.with_names(Text::ClearChatTitle, &assistant))),
-                        )
-                        // shortcut: Clear's flow isn't built here, so its row is placed inert.
-                        .child(action(
-                            strings.get(Text::ClearChatOpen),
-                            Kind::Secondary,
-                            || true,
-                            || {},
-                        )),
-                )
-                .child(erase_row),
         )
 }

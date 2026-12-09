@@ -1,6 +1,8 @@
 //! The dock's one plain Esc: a single system registration, held while a drawing is shown or the
-//! dock's drag is held, so neither holder refuses the other. Each system supplies the registration;
-//! the lease lives on one UI thread.
+//! dock's drag is held, so neither holder refuses the other. A drawing holds it only while another
+//! app is in front: a Kumochi window in front takes plain Esc itself, so its editor's composition,
+//! a shortcut capture or a menu sees the key first. Each system supplies the registration; the
+//! lease lives on one UI thread.
 
 use std::cell::{Cell, RefCell};
 use std::fmt::Display;
@@ -20,43 +22,71 @@ pub enum EscapeAsk {
 
 type Register<T, H, E> = Box<dyn Fn(T) -> Result<H, E>>;
 
+/// Which window is in front, for plain Esc.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Front {
+    /// A Kumochi window that takes plain Esc itself.
+    Ours,
+    /// Another app's, or none known.
+    #[default]
+    Other,
+}
+
 /// Plain Esc, registered on the armed target with `register` while a drawing is shown or a drag
-/// is held. A refusal is logged, and the next change tries again.
+/// is held. A refusal is logged, and the next change tries again. Whether the drawing's hold is
+/// refused is told on each change, so the pump can offer Esc's control in its place.
 pub struct EscapeLease<T, H, E> {
     register: Register<T, H, E>,
     target: Cell<Option<T>>,
     held: RefCell<EscapeHold<H>>,
     drawing: Cell<bool>,
+    front: Cell<Front>,
     dragging: Cell<bool>,
+    refused: Cell<bool>,
+    tell: Box<dyn Fn(bool)>,
 }
 
 /// A drag's hold on plain Esc, given back as it drops.
 pub struct DragEscape<T: Copy, H, E: Display>(Rc<EscapeLease<T, H, E>>);
 
 impl<T: Copy, H, E: Display> EscapeLease<T, H, E> {
-    /// A lease that holds Esc through `register`. Neither `register` nor dropping an `H` may call
-    /// back into the lease: it is borrowed while they run.
-    pub fn new(register: impl Fn(T) -> Result<H, E> + 'static) -> Rc<Self> {
+    /// A lease that holds Esc through `register` and tells `tell` each change in whether the
+    /// drawing's hold is refused. Neither `register` nor dropping an `H` may call back into the
+    /// lease: it is borrowed while they run. `tell` runs after, so it may.
+    pub fn new(
+        register: impl Fn(T) -> Result<H, E> + 'static,
+        tell: impl Fn(bool) + 'static,
+    ) -> Rc<Self> {
         Rc::new(Self {
             register: Box::new(register),
             target: Cell::new(None),
             held: RefCell::default(),
             drawing: Cell::new(false),
+            front: Cell::new(Front::Other),
             dragging: Cell::new(false),
+            refused: Cell::new(false),
+            tell: Box::new(tell),
         })
     }
 
     /// Registers or gives back Esc to match its holders: true when it is held.
     fn sync(&self) -> bool {
         let mut held = self.held.borrow_mut();
-        let wanted = self.drawing.get() || self.dragging.get();
-        if let Some(target) = self.target.get().filter(|_| wanted) {
+        let drawing = self.drawing.get() && self.front.get() == Front::Other;
+        let wanted = drawing || self.dragging.get();
+        let taken = if let Some(target) = self.target.get().filter(|_| wanted) {
             held.acquire(|| (self.register)(target));
             !held.shows_stop()
         } else {
             held.release();
             false
+        };
+        let refused = drawing && held.shows_stop();
+        drop(held);
+        if self.refused.replace(refused) != refused {
+            (self.tell)(refused);
         }
+        taken
     }
 
     /// Registers on `target` from now, for the holders already in.
@@ -75,6 +105,14 @@ impl<T: Copy, H, E: Display> EscapeLease<T, H, E> {
     pub fn draw(&self, ask: EscapeAsk) {
         self.drawing.set(ask == EscapeAsk::Hold);
         self.sync();
+    }
+
+    /// Which window is in front: a Kumochi window takes plain Esc itself while it is. Another
+    /// app's is the default.
+    pub fn front(&self, front: Front) {
+        if self.front.replace(front) != front {
+            self.sync();
+        }
     }
 
     /// Esc for a drag on `target`, which arms a lease not yet armed, until the guard drops; `None`

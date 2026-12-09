@@ -11,7 +11,7 @@ use kumochi_shell_core::link::{LinkEvent, Session};
 use kumochi_shell_core::presence::kumo::task::working_title;
 use kumochi_shell_core::presence::typing::{self, Decision, Submission};
 use kumochi_shell_core::presenter::owner::{self, Port};
-use kumochi_shell_core::runs::TaskReplacement;
+use kumochi_shell_core::runs::{Target, TaskReplacement};
 use kumochi_shell_core::strings::Text;
 
 use super::super::{Next, Owed, Scenes, Shell};
@@ -45,13 +45,14 @@ impl fmt::Debug for Input {
 
 /// What the pump tells the box once.
 pub(crate) enum Told {
-    /// The answer to a send of `sent`.
+    /// The answer to a send of `sent` to `to`.
     Answered {
         sent: String,
         submission: Submission,
+        to: Target,
     },
-    /// A turn the brain refused before keeping it, for an empty box.
-    Restore(Content),
+    /// A turn the brain refused before keeping it, for `to`'s box while it is empty.
+    Restore { words: Content, to: Target },
     /// The pair opened to turns: the box sends `sent` again only if it still holds exactly it.
     Ready(String),
 }
@@ -59,12 +60,21 @@ pub(crate) enum Told {
 impl fmt::Debug for Told {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Answered { sent, submission } => f
+            Self::Answered {
+                sent,
+                submission,
+                to,
+            } => f
                 .debug_struct("Answered")
                 .field("len", &sent.len())
                 .field("submission", submission)
+                .field("to", to)
                 .finish(),
-            Self::Restore(text) => f.debug_struct("Restore").field("len", &text.len()).finish(),
+            Self::Restore { words, to } => f
+                .debug_struct("Restore")
+                .field("len", &words.len())
+                .field("to", to)
+                .finish(),
             Self::Ready(sent) => f.debug_struct("Ready").field("len", &sent.len()).finish(),
         }
     }
@@ -81,6 +91,28 @@ pub(crate) struct Composer {
     pub(crate) stops: bool,
     /// The open question.
     pub(crate) asking: Option<Asking>,
+}
+
+/// What ends the message box's second row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Trailing {
+    /// The talk keys, a reminder while the box is empty.
+    Keys,
+    Send,
+    Stop,
+}
+
+impl Composer {
+    /// Stop while this chat's turn works; otherwise the keys until the box holds words, then Send.
+    pub(crate) fn trailing(&self, draft: &str) -> Trailing {
+        if self.working {
+            Trailing::Stop
+        } else if draft.trim().is_empty() {
+            Trailing::Keys
+        } else {
+            Trailing::Send
+        }
+    }
 }
 
 /// The question a send asks while a task works.
@@ -120,8 +152,8 @@ pub(super) struct Compose {
 }
 
 impl Compose {
-    pub(super) fn restore(&mut self, text: Content) {
-        self.told.push(Told::Restore(text));
+    pub(super) fn restore(&mut self, words: Content, to: Target) {
+        self.told.push(Told::Restore { words, to });
     }
 }
 
@@ -152,6 +184,7 @@ impl Shell {
         let session = self.open_session();
         let admission = typing::admit(&self.link, session.as_ref());
         let mut m = self.chat.0.borrow_mut();
+        let to = m.runs.target();
         // A card's reply holds the target on its task until the brain answers it.
         let decision = if m.overview.answering.is_some() {
             Decision::Refused(Text::TurnBusy)
@@ -177,6 +210,7 @@ impl Shell {
         m.compose.told.push(Told::Answered {
             sent: words,
             submission,
+            to,
         });
     }
 
@@ -186,6 +220,7 @@ impl Shell {
         let Some((_, offer)) = m.compose.asking.take_if(|(asked, _)| *asked == *visit) else {
             return;
         };
+        let to = m.runs.target();
         let audio = self.link.audio_session();
         let result = m
             .runs
@@ -197,15 +232,20 @@ impl Shell {
         m.compose.told.push(Told::Answered {
             sent: words,
             submission: result.into(),
+            to,
         });
     }
 
-    /// Asks the draw-timing fixture's question once the pair admits turns and a drawing stage has
-    /// made its device, as a typed send would, with no box to answer.
+    /// Asks the draw-timing fixture's question once the pair admits turns, the brain has answered
+    /// the replay's model, and a drawing stage has made its device, as a typed send would, with no
+    /// box to answer.
     pub(in crate::platform::shell) fn ask_fixture(&mut self) {
         let Some(ask) = self.fixture else {
             return;
         };
+        if self.replay_owed.is_some() {
+            return;
+        }
         if let Scenes::Drawn(drawings) = &self.scenes
             && !drawings.warmed()
         {
@@ -227,6 +267,11 @@ impl Shell {
 
     /// Esc's first claim: an open question closes as Not now does, stopping nothing. False when
     /// none is open.
+    /// An open question, which Esc closes ahead of anything else.
+    pub(crate) fn asking(&self) -> bool {
+        self.chat.0.borrow().compose.asking.is_some()
+    }
+
     pub(crate) fn close_question(&mut self) -> bool {
         self.chat.0.borrow_mut().compose.asking.take().is_some()
     }
@@ -279,7 +324,7 @@ impl Shell {
             m.runs.stop()
         };
         if let Some(stop) = stop
-            && !self.link.send_control(&session, stop)
+            && !self.tell_stop(session, stop)
         {
             tracing::warn!("couldn't send a typed run's stop");
         }
@@ -314,7 +359,8 @@ impl Shell {
             {
                 let mut m = self.chat.0.borrow_mut();
                 if let Some(text) = m.runs.refused(turn, thread) {
-                    m.compose.restore(text);
+                    let to = m.runs.target();
+                    m.compose.restore(text, to);
                 }
             }
             _ => {}

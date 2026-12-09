@@ -164,6 +164,7 @@ fn the_overview_shows_each_group_with_its_count_then_show_sleeping_at_the_foot()
     assert_eq!(
         texts,
         [
+            "New task",
             "Needs you",
             "1",
             "Trip to Lisbon",
@@ -391,6 +392,7 @@ fn a_reply_keeps_its_words_until_sent_as_they_read_and_then_its_field_closes() {
     let told = |submission| Told::Answered {
         sent: "21 to 25".into(),
         submission,
+        to: kumochi_shell_core::runs::Target::Task(ThreadId(2)),
     };
     state.answered(ThreadId(2), told(Submission::Refused(Text::TurnBusy)));
     assert_eq!(state.reply.get_untracked(), "21 to 25");
@@ -420,6 +422,7 @@ fn a_refused_reply_keeps_its_words_when_its_card_closes_and_opens_again() {
         Told::Answered {
             sent: "21 to 25".into(),
             submission: Submission::Refused(Text::TurnBusy),
+            to: kumochi_shell_core::runs::Target::Task(ThreadId(2)),
         },
     );
     state.toggle(ThreadId(2));
@@ -446,6 +449,7 @@ fn a_reply_closed_before_its_answer_still_settles_its_words() {
         Told::Answered {
             sent: "21 to 25".into(),
             submission: Submission::Sent,
+            to: kumochi_shell_core::runs::Target::Task(ThreadId(2)),
         },
     );
     state.toggle(ThreadId(2));
@@ -523,4 +527,221 @@ fn an_open_reply_field_is_named_for_its_task_and_sends_its_words_there() {
         ["2: 21 to 25"],
         "Enter on blank words sends nothing, as Send can't"
     );
+}
+
+thread_local! {
+    static OPENED: RefCell<Vec<Open>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Task 4's head over the overview with task 2's reply open, each telling `OPENED` what it opens.
+struct Opening;
+
+impl Component for Opening {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        let send = |input| {
+            if let TasksInput::Open(open) = input {
+                OPENED.with_borrow_mut(|all| all.push(open));
+            }
+        };
+        let (head, overview) = (TasksState::new(), TasksState::new());
+        head.cards.set(Cards {
+            open: Opened::Task {
+                id: ThreadId(4),
+                title: "Clouds deck".into(),
+                group: Some(Group::Done),
+            },
+            ..shown()
+        });
+        overview.cards.set(shown());
+        overview.toggle(ThreadId(2));
+        view()
+            .size_full()
+            .child(task_header(head, send))
+            .child(content(overview, send))
+    }
+}
+
+/// The button named `label`, or holding a text that reads it.
+fn pressable(core: &Core<TextEngine>, items: &[MountItem], label: &str) -> nsh_core::NodeId {
+    let button = |id: &nsh_core::NodeId| {
+        items.iter().any(|item| {
+            matches!(item, MountItem::ViewProps { id: of, props } if of == id
+                && props.accessibility.role == nsh_core::AccessibilityRole::Button)
+        })
+    };
+    let named = items.iter().find_map(|item| match item {
+        MountItem::ViewProps { id, props }
+            if props.accessibility.label.as_deref() == Some(label) && button(id) =>
+        {
+            Some(*id)
+        }
+        _ => None,
+    });
+    named
+        .or_else(|| {
+            let text = items.iter().find_map(|item| match item {
+                MountItem::Text { id, text, .. } if text.text == label => Some(*id),
+                _ => None,
+            })?;
+            let mut path = Vec::new();
+            core.key_path(text, &mut path);
+            path.into_iter().find(|id| button(id))
+        })
+        .unwrap_or_else(|| panic!("no button reads {label:?}"))
+}
+
+#[test]
+fn next_open_the_task_and_a_card_other_than_needs_you_open_their_task() {
+    let mut core = Core::new(
+        TextEngine::default(),
+        Extent::new(Points(520.0), Points(1600.0)),
+    );
+    core.set_tokens(palette::tokens().expect("the product theme"));
+    core.mount_root(&Root::new::<Opening>(|| ()));
+    let items = core.commit().expect("the head and overview mounted").items;
+    let press = |core: &mut Core<TextEngine>, label: &str| {
+        let node = pressable(core, &items, label);
+        assert!(core.component_event(
+            node,
+            EventKind::Press,
+            &EventPayload::Press(nsh_core::PressEvent::default())
+        ));
+        OPENED.take()
+    };
+    assert_eq!(
+        press(&mut core, "Next: Trip to Lisbon \u{203a}"),
+        [Open::Task(ThreadId(2))]
+    );
+    assert_eq!(press(&mut core, "Open the task"), [Open::Task(ThreadId(2))]);
+    assert_eq!(
+        press(&mut core, "Clouds deck, Done, Here are your slides"),
+        [Open::Task(ThreadId(4))]
+    );
+    assert_eq!(
+        press(&mut core, "Trip to Lisbon, Needs you, Which dates work?"),
+        [],
+        "a Needs you card opens its reply in place"
+    );
+}
+
+/// Task 4's head, Done, beside a field whose edit drops the task to Earlier.
+struct Headed;
+
+impl Component for Headed {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        let state = TasksState::new();
+        state.cards.set(Cards {
+            open: Opened::Task {
+                id: ThreadId(4),
+                title: "Clouds deck".into(),
+                group: Some(Group::Done),
+            },
+            ..shown()
+        });
+        view().size_full().child(task_header(state, |_| {})).child(
+            text_input().label("later").on_change(move |_: &str| {
+                let mut earlier = state.cards.get_untracked();
+                earlier.open = Opened::Task {
+                    id: ThreadId(4),
+                    title: "Clouds deck".into(),
+                    group: Some(Group::Earlier),
+                };
+                state.cards.set(earlier);
+            }),
+        )
+    }
+}
+
+#[test]
+fn an_open_task_that_drops_to_earlier_shows_the_overviews_mark_for_it() {
+    let mut core = Core::new(
+        TextEngine::default(),
+        Extent::new(Points(520.0), Points(600.0)),
+    );
+    core.set_tokens(palette::tokens().expect("the product theme"));
+    core.set_tree_order_tracking(true);
+    core.mount_root(&Root::new::<Headed>(|| ()));
+    let mut items = core.commit().expect("the head mounted").items;
+    let said = texts(&items);
+    assert!(said.contains(&"\u{2713}".to_owned()) && said.contains(&"Done".to_owned()));
+    let later = items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::ViewProps { id, props }
+                if props.accessibility.label.as_deref() == Some("later") =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .expect("the later field");
+    let edit = EventPayload::Text {
+        text: "on".into(),
+        count: 1,
+    };
+    core.component_event(later, EventKind::ChangeText, &edit);
+    items.extend(core.commit().expect("the head redrawn").items);
+    let said = texts(&items);
+    assert!(said.contains(&"Earlier".to_owned()));
+    assert!(
+        !said.contains(&"\u{2713}".to_owned()),
+        "Earlier has no mark"
+    );
+}
+
+#[test]
+fn the_tab_is_empty_only_with_no_task_and_no_search_so_a_no_match_keeps_search() {
+    assert!(none_yet(&ready(Vec::new(), 0)));
+    let searched = Cards {
+        searched: Some("zebra".into()),
+        ..ready(Vec::new(), 0)
+    };
+    assert!(!none_yet(&searched), "a no-match keeps Search");
+    assert!(!none_yet(&ready(Vec::new(), 2)), "sleeping tasks to show");
+    let loading = Cards {
+        list: List::Loading,
+        ..ready(Vec::new(), 0)
+    };
+    assert!(
+        !none_yet(&loading),
+        "nothing is known before the first page"
+    );
+    assert!(!none_yet(&shown()));
+}
+
+#[test]
+fn next_is_the_first_task_that_needs_you_other_than_the_open_one() {
+    let needs_you = |open| Cards {
+        open,
+        ..ready(
+            vec![
+                (
+                    Group::NeedsYou,
+                    vec![card(2, "Trip", None), card(5, "Fix", None)],
+                ),
+                (Group::Done, vec![card(4, "Deck", None)]),
+            ],
+            0,
+        )
+    };
+    let next = |cards: &Cards| cards.next().map(|card| card.id);
+    assert_eq!(next(&needs_you(Opened::Overview)), Some(ThreadId(2)));
+    let open = |id| Opened::Task {
+        id: ThreadId(id),
+        title: String::new(),
+        group: None,
+    };
+    assert_eq!(next(&needs_you(open(2))), Some(ThreadId(5)));
+    assert_eq!(next(&needs_you(open(4))), Some(ThreadId(2)));
+    let alone = Cards {
+        open: open(2),
+        ..ready(vec![(Group::NeedsYou, vec![card(2, "Trip", None)])], 0)
+    };
+    assert_eq!(next(&alone), None);
 }

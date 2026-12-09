@@ -2,17 +2,26 @@
 //! control on the right, and a divider below.
 
 use nsh_base::theme;
-use nsh_core::element::{IntoElement, ParentElement, Styled, View, px, view};
+use nsh_core::element::{
+    Element, ElementRef, IntoElement, ParentElement, Styled, View, element_ref, px, view,
+};
 
-use super::text::body;
+use super::text::{body, heading};
+use super::theme::Size;
 
-/// A row named `label`, with `notes` (its description, status and errors) under the label.
-pub(crate) fn row(label: String, notes: impl IntoElement, control: impl IntoElement) -> View {
+/// A row named `label`, with `notes` (its description, status and errors) under the label. The
+/// control is made with the notes' ref, for screen readers to read them after its name.
+pub(crate) fn row<C: IntoElement>(
+    label: String,
+    notes: impl IntoElement,
+    control: impl FnOnce(ElementRef) -> C,
+) -> View {
+    let described = element_ref();
     view()
         .flex_row()
         .items_center()
         .gap(px(16.0))
-        .py(px(12.0))
+        .py(px(10.0))
         .border_b_1()
         .border_color(|| theme().border)
         .child(
@@ -21,7 +30,7 @@ pub(crate) fn row(label: String, notes: impl IntoElement, control: impl IntoElem
                 .min_w(px(0.0))
                 .gap(px(2.0))
                 .child(body(label))
-                .child(notes),
+                .child(view().element_ref(&described).child(notes)),
         )
         .child(
             view()
@@ -29,6 +38,11 @@ pub(crate) fn row(label: String, notes: impl IntoElement, control: impl IntoElem
                 .flex_row()
                 .items_center()
                 .gap(px(8.0))
-                .child(control),
+                .child(control(described)),
         )
+}
+
+/// A Settings section's heading, as Paper sizes it.
+pub(crate) fn title(content: String) -> impl IntoElement {
+    heading(content, Size::TextHeading, Size::LeadingHeading)
 }

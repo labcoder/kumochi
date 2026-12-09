@@ -175,6 +175,20 @@ its first words and its history can stay unshortened.
 Anthropic. Removing the key or replacing it stops a reply that is still using it. Tasks and
 their history stay.
 
+## Clear Kumo's chat
+
+**Clear Kumo's chat**, under Settings → Privacy → Your data, deletes every message in Kumo's
+chat from this computer. Tasks stay, and so does anything you've typed but not sent. It asks
+first, with Cancel selected. What you already sent to a model stays with that service. If Kumo is
+still busy, nothing is cleared and the row says to try again once that work has finished.
+
+## Delete everything
+
+**Delete everything** removes this profile's chats, tasks, saved connections, settings and logs
+from this computer. Kumochi restarts into a window that shows the deletion. You can't use the
+profile until deletion finishes. Closing that window, Alt+F4 included, quits Kumochi; the
+deletion continues the next time you open Kumochi.
+
 ## If a profile is too old to erase
 
 A profile made by an older version of Kumochi can't use Delete everything. Every copy of that

@@ -8,7 +8,7 @@ pub mod error;
 pub(crate) mod fence;
 pub(in crate::connections) mod framer;
 pub mod sse;
-#[cfg(all(windows, any(debug_assertions, feature = "gate-draw-replay")))]
+#[cfg(draw_replay)]
 pub(crate) mod text_observation;
 pub mod wire;
 

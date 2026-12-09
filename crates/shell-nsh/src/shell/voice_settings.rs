@@ -189,7 +189,7 @@ impl fmt::Debug for Devices {
 }
 
 impl Shell {
-    pub(super) fn voice_admitted(&self, admission: Admission) -> bool {
+    pub(super) fn settings_admitted(&self, admission: Admission) -> bool {
         !self.quit
             && !self.inert()
             && self.prefs.view_generation() == Some(admission.generation)
@@ -232,6 +232,12 @@ impl Shell {
 
     pub(super) fn sample_view(&self) -> SampleView {
         self.sample.view
+    }
+
+    /// A voice sample playing, as a started one would be.
+    #[cfg(test)]
+    pub(super) fn sample_plays(&mut self) {
+        self.sample.view.active = true;
     }
 
     pub(super) fn sample_available(&self) -> bool {
@@ -358,7 +364,7 @@ impl Shell {
     pub(super) fn settle_microphone(&mut self) {
         if !self.microphone_busy()
             && let Some(admission) = self.devices.refresh.take()
-            && self.voice_admitted(admission)
+            && self.settings_admitted(admission)
         {
             self.microphone_pressed(admission, MicPress::Refresh);
         }
@@ -424,7 +430,7 @@ impl Shell {
         let Some(check) = self.devices.pending.take() else {
             return;
         };
-        if !self.voice_admitted(check.admission) {
+        if !self.settings_admitted(check.admission) {
             return;
         }
         let Some(session) = self
@@ -478,7 +484,7 @@ impl Shell {
     pub(super) fn microphone_privacy_result(&mut self, ticket: u64, result: PrivacyLaunch) {
         if let Some((_, admission)) = self.devices.launching.filter(|(id, _)| *id == ticket) {
             self.devices.launching = None;
-            if self.voice_admitted(admission) {
+            if self.settings_admitted(admission) {
                 self.devices.failed = matches!(result, PrivacyLaunch::Unavailable);
             }
         }

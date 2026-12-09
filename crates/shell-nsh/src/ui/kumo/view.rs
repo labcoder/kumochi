@@ -4,10 +4,11 @@
 use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
 use std::sync::Weak;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::AppearanceSettings;
 use kumochi_shell_core::presence::frame_rate::Focus;
+use kumochi_shell_core::presence::geometry::peek::Action;
 use kumochi_shell_core::presence::kumo::Wake;
 use nsh_base::theme;
 use nsh_core::color::Rgba;
@@ -22,6 +23,7 @@ use nsh_core::time::now;
 
 use super::{Input, Place, Preset, Shown, Stage, Words};
 use crate::platform::shell::{DockGeometry, PeekCopy, Told};
+use crate::platform::{Os, Timers};
 use crate::ui::card;
 use crate::ui::motion::Reveal;
 use crate::ui::theme::Tone;
@@ -91,7 +93,7 @@ pub(crate) fn on_peek(
     reveal: Reveal,
     copy: Signal<PeekCopy>,
     appearance: Signal<AppearanceSettings>,
-    publish: fn(Weak<u64>),
+    publish: fn(Weak<Action>),
 ) -> [AnyElement; 2] {
     let place = computed(move || {
         let geometry = geometry.get()?;
@@ -183,7 +185,7 @@ fn mounted(
     (program, appearance): (Option<Shader>, Signal<AppearanceSettings>),
     reveal: Reveal,
     copy: Signal<PeekCopy>,
-    publish: fn(Weak<u64>),
+    publish: fn(Weak<Action>),
 ) -> [AnyElement; 2] {
     let start = now();
     let compiles = program.is_some();
@@ -229,12 +231,7 @@ fn mounted(
         spawn(async move {
             loop {
                 let now = match wake {
-                    Wake::Frame => loop {
-                        let at = next_frame().await;
-                        if stage.borrow_mut().admits(input, at, refresh) {
-                            break at;
-                        }
-                    },
+                    Wake::Frame => admitted(&stage, input, refresh).await,
                     Wake::At(at) => {
                         timer_until(at).await;
                         let now = now();
@@ -260,9 +257,7 @@ fn mounted(
             cloud
                 .uniform("w", move || {
                     let placed = place.get().unwrap_or_default();
-                    let mut pose = words.get();
-                    pose.pose[0] *= 1.0 + placed.squash;
-                    pose.pose[1] *= 1.0 - placed.squash;
+                    let pose = words.get();
                     let numbers = pose.packed().into_iter().chain(placed.packed());
                     let palette = PALETTE.map(|tone| color(tint(tone)).into());
                     UniformValue::List(numbers.map(UniformValue::from).chain(palette).collect())
@@ -377,6 +372,23 @@ fn plain_fill(tint: AdaptiveColor, tone: Tone, words: &Words) -> AdaptiveColor {
         });
         Rgba { r, g, b, ..shade }.to_hsla()
     })
+}
+
+/// The next display frame `stage` steps on, asked for only when its cap would draw one.
+async fn admitted(stage: &RefCell<Stage>, input: Input, refresh: Option<Duration>) -> Instant {
+    loop {
+        // shortcut: a rate change waits out the ask under way, at most one capped interval;
+        // cancel the wait on a change if that ever shows.
+        let ask = stage.borrow().request_at(input).filter(|&ask| ask > now());
+        if let Some(ask) = ask {
+            let _fine = Os::fine();
+            timer_until(ask).await;
+        }
+        let at = next_frame().await;
+        if stage.borrow_mut().admits(input, at, refresh) {
+            return at;
+        }
+    }
 }
 
 /// The refresh interval of the display the dock is on, or the primary one's, if either tells.

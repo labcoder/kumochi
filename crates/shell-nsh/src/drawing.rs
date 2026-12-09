@@ -14,7 +14,7 @@ use std::task::{Context, Poll};
 use async_channel::{RecvError, Sender, TryRecvError};
 use atomic_waker::AtomicWaker;
 use concurrent_queue::{ConcurrentQueue, PopError, PushError};
-use kumochi_protocol::constants::GATE_IDENTITY;
+use kumochi_protocol::constants::StartMode;
 use kumochi_protocol::geometry::WindowRef;
 use kumochi_protocol::message::{
     ControlToBrain, DataToShell, Look, MAX_VISIBLE_SCENES, MaxFrameRate, SceneDescriptorV1,
@@ -71,11 +71,12 @@ pub(crate) struct Watchdog {
 // both before drawings are switched on (OSC-1359).
 const SCALE_WAIT: Duration = Duration::from_secs(2);
 
-/// Whether a build draws: its platform wires the drawing stage, and it is a `GATE` build.
-// shortcut: Gate builds only, so the stage can be timed before every build draws; the switch
-// drops `GATE` (OSC-956).
-fn draws<const GATE: bool>(report: Roles) -> bool {
-    GATE && report.get(Role::Drawing) == Capability::Available
+/// Whether a build draws: its platform wires the drawing stage, and the shell's drawing admission
+/// ([`crate::launch::draw_admission`]) admitted the launch to `Draw`.
+// shortcut: admitted builds only (Windows' Gate builds, Mac first light given `--draw-timing`), so
+// the stage can be timed before every build draws; the switch drops the admission (OSC-956).
+fn draws(mode: StartMode, report: Roles) -> bool {
+    mode == StartMode::Draw && report.get(Role::Drawing) == Capability::Available
 }
 
 /// The stage thread's route to the pump: a lock-free queue as deep as [`SINK_EVENTS`], which the
@@ -227,6 +228,8 @@ pub(crate) struct Drawings {
     mismatch: Option<Instant>,
     /// What the root must do: a sealed session's end.
     acts: Vec<Act>,
+    /// What each stop sent the brain came to, for the pump's speaker.
+    told: Vec<(Session, Sent)>,
     /// The capture lease the host is opened and counted under, as the capture owner last set it.
     lease: Option<Lease>,
     /// The capture asks whose exclude and restore are out, keyed by the renderer's request.
@@ -285,6 +288,7 @@ impl Drawings {
             host_scale: None,
             mismatch: None,
             acts: Vec::new(),
+            told: Vec::new(),
             lease: None,
             covers: Covers::default(),
             bound: Vec::new(),
@@ -303,17 +307,18 @@ impl Drawings {
         self.warmed
     }
 
-    /// The drawing owner and its stage route when a build with `report` draws ([`draws`]), its
-    /// preparations' completions posted to `natives`; none when it doesn't.
+    /// The drawing owner and its stage route when a build admitted to `mode` with `report` draws
+    /// ([`draws`]), its preparations' completions posted to `natives`; none when it doesn't.
     ///
     /// # Errors
     /// The OS refused a preparation thread, so drawings are refused.
     pub(crate) fn started(
+        mode: StartMode,
         report: Roles,
         system_dark: fn() -> bool,
         natives: &Sender<NativeEvent>,
     ) -> Option<io::Result<(Self, Events)>> {
-        if !draws::<GATE_IDENTITY>(report) {
+        if !draws(mode, report) {
             return None;
         }
         let natives = natives.clone();
@@ -409,6 +414,11 @@ impl Drawings {
     /// What the root must do, in order.
     pub(crate) fn take_acts(&mut self) -> std::vec::Drain<'_, Act> {
         self.acts.drain(..)
+    }
+
+    /// What the stops sent since the last take came to, in order.
+    pub(crate) fn take_told(&mut self) -> std::vec::Drain<'_, (Session, Sent)> {
+        self.told.drain(..)
     }
 
     pub(crate) fn watchdog(&self) -> Option<Watchdog> {
@@ -874,7 +884,7 @@ impl Port for Driver<'_> {
     }
 
     /// A control the brain must read; one refused on an open session seals it here and ends it
-    /// once, off the engine thread. No speaker plays here, so a run's stop is only told.
+    /// once, off the engine thread. The pump's speaker follows what the stop came to.
     fn send_stop(&mut self, message: ControlToBrain) -> bool {
         let Some(session) = self.session.clone() else {
             return false;
@@ -886,8 +896,9 @@ impl Port for Driver<'_> {
         );
         if let Sent::Seal(_) = sent {
             session.close();
-            self.end(session);
+            self.end(session.clone());
         }
+        self.drawings.told.push((session, sent));
         sent.told()
     }
 

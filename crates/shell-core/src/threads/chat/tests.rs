@@ -1041,13 +1041,54 @@ fn a_reopened_turn_folds_its_notes_calls_and_steps_into_one_row() {
                 outcome: Some(CallOutcome::Error)
             },
             Entry::Note(note.into()),
-            Entry::Steps(2),
             Entry::Call {
                 call: 1,
                 tool: Tool::Draw,
                 outcome: Some(CallOutcome::Done)
             },
         ]
+    );
+    assert!(row.tally.lists());
+}
+
+#[test]
+fn a_row_of_drawing_steps_alone_says_them_once_and_has_nothing_to_open() {
+    let mut threads = open();
+    let (id, _) = request(&mut threads);
+    let run = RunId(9);
+    let stored = vec![
+        of_run(run, 6, PageEventKind::AssistantText),
+        of_run(run, 5, PageEventKind::SceneStep),
+        of_run(run, 4, PageEventKind::SceneStep),
+        of_run(run, 3, PageEventKind::SceneStep),
+        of_run(run, 2, PageEventKind::AssistantText),
+        event(1, 4),
+    ];
+    page(&mut threads, id, stored, None);
+    let mut chat = ChatRows::default();
+    update(&mut chat, &threads);
+    let row = WorkRow {
+        run,
+        tally: Tally {
+            steps: 3,
+            ..Tally::default()
+        },
+        now: None,
+        opens: false,
+        events: Some((EventId(3), EventId(5))),
+    };
+    assert_eq!(
+        chat.rows()[2..],
+        [
+            (RowKey::Event(EventId(2)), Row::Kumo(Answer::Stored)),
+            (RowKey::Event(EventId(5)), Row::Work(row)),
+            (RowKey::Event(EventId(6)), Row::Kumo(Answer::Stored)),
+        ]
+    );
+    assert!(!row.tally.lists());
+    assert_eq!(
+        stored_work(&threads, run, (EventId(3), EventId(5))).entries(),
+        []
     );
 }
 

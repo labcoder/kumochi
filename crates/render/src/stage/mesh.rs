@@ -25,6 +25,11 @@ use crate::limits::{
 // shortcut: a halo's geometry isn't in the scene's charge, so a drawing near the mesh's caps can fail its build; charge it before this ships (OSC-1492).
 const HALO: f32 = 2.0;
 
+/// A hold's line, as the shell's sampler and the brain paint it: its white edge at its width,
+/// then its pink core at the core's share of it. The stage names no shell-core, so a test pins
+/// these to its `voice::line`.
+pub(crate) const HOLD_LINE: [(u32, f32); 2] = [(0x00FF_FFFF, 1.0), (0x00FF_1493, 0.6)];
+
 /// One mesh vertex in primitive space. A consumer interpolates `along`, `reveal` and `weight`
 /// across a triangle and reads `skip` flat from the triangle's first index.
 #[derive(Clone, Copy, PartialEq)]
@@ -230,6 +235,29 @@ impl Mesh {
         self.building = None;
     }
 
+    /// Whether a build is open, its next batch still to come.
+    pub(crate) fn building(&self) -> bool {
+        self.building.is_some()
+    }
+
+    /// Builds a hold's line over `points` at `width` in place of whatever this mesh held, for
+    /// the line's own slot: no geometry is finished, so none uploads.
+    ///
+    /// # Errors
+    /// [`Failure::Build`] past [`ROUND_POINTS`] or [`ROUND_WIDTH`], or past the mesh's caps.
+    pub(crate) fn hold_line(&mut self, points: &[[f32; 2]], width: f32) -> Result<(), Failure> {
+        self.begin(GeometryId(u64::MAX));
+        self.cancel();
+        let line = Polyline {
+            points,
+            closed: false,
+        };
+        HOLD_LINE.iter().try_for_each(|&(rgb, share)| {
+            let piece = stroke(Color { rgb, opacity: 1.0 }, Layer::Ink);
+            self.line(line, width * share, Ends::Round, piece)
+        })
+    }
+
     /// Every vertex, in primitive space.
     pub fn vertices(&self) -> &[Vertex] {
         &self.vertices
@@ -328,9 +356,6 @@ impl Mesh {
                 halo,
             } => {
                 let points = input.points(points).ok_or(Failure::Build)?;
-                if round && (points.len() > ROUND_POINTS || !(0.0..=ROUND_WIDTH).contains(&width)) {
-                    return Err(Failure::Build);
-                }
                 let line = Polyline { points, closed };
                 let ends = if round { Ends::Round } else { Ends::Scene };
                 if let Some(halo) = halo.filter(|_| ends == Ends::Scene) {
@@ -355,6 +380,10 @@ impl Mesh {
     }
 
     /// Strokes `line` with `piece`, its length set from the line's.
+    ///
+    /// # Errors
+    /// [`Failure::Build`] for round ends past [`ROUND_POINTS`] or [`ROUND_WIDTH`], or past the
+    /// mesh's caps.
     fn line(
         &mut self,
         line: Polyline<'_>,
@@ -364,6 +393,9 @@ impl Mesh {
     ) -> Result<(), Failure> {
         let points = line.points;
         let round = ends == Ends::Round;
+        if round && (points.len() > ROUND_POINTS || !(0.0..=ROUND_WIDTH).contains(&width)) {
+            return Err(Failure::Build);
+        }
         let (join, cap) = if round {
             (LineJoin::Round, LineCap::Round)
         } else {

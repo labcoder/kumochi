@@ -14,7 +14,9 @@ use kumochi_shell_core::presence::dock::Shown;
 use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::presence::role::Role;
 use kumochi_shell_core::presenter::fixture::{commit_frame, header, rect};
+use kumochi_shell_core::speaker::Command;
 
+use super::hold::tests as hold_tests;
 use super::*;
 use crate::platform::backstop::Limit;
 use crate::ui::theme::Backdrop;
@@ -118,6 +120,46 @@ fn pumped(link: Option<LinkHandle>, events: Vec<LinkEvent>) -> Vec<&'static str>
         );
     }
     acts
+}
+
+#[test]
+fn a_replay_shell_sends_its_model_on_each_open_connection_and_no_other_shell_does() {
+    let choice = ModelChoice {
+        model: kumochi_protocol::message::ModelSlug::new("draw-replay").expect("slug"),
+        effort: kumochi_protocol::message::Effort::Low,
+        connection: kumochi_protocol::message::ConnectionKind::ChatGpt,
+    };
+    let sent = [ControlToBrain::Settings(SettingsOp::SetDefaultModel(
+        choice.clone(),
+    ))];
+    let closed = session(1);
+    closed.close();
+    let (link, heard) = recording();
+    let mut shell = Shell::new(link);
+    shell.replay = Some(choice);
+    applied(
+        &mut shell,
+        [
+            LinkEvent::State(LinkState::Connecting),
+            LinkEvent::Connected(closed),
+        ],
+    );
+    assert_eq!(controls(&heard), [], "nothing before the pair is up");
+    applied(&mut shell, [LinkEvent::Connected(session(2))]);
+    assert_eq!(controls(&heard), sent, "once, on the open connection");
+    applied(
+        &mut shell,
+        [
+            LinkEvent::State(LinkState::Reconnecting),
+            LinkEvent::Connected(session(3)),
+        ],
+    );
+    assert_eq!(controls(&heard), sent, "again on the next one");
+    let (link, heard) = recording();
+    let mut shell = Shell::new(link);
+    assert_eq!(shell.replay, None, "this backend starts no replay brain");
+    applied(&mut shell, [LinkEvent::Connected(session(1))]);
+    assert_eq!(controls(&heard), []);
 }
 
 // The plan's row "killed and not coming back".
@@ -410,7 +452,7 @@ fn a_quit_with_no_link_quits_at_once() {
     ));
 }
 
-const WIRED: Report = Report::wired(&[Role::Surfaces, Role::Keys]);
+pub(super) const WIRED: Report = Report::wired(&[Role::Surfaces, Role::Keys, Role::Escape]);
 
 fn answered(post: &Post) -> NativeEvent {
     NativeEvent::Receipt(post.request.answer(Outcome::Done))
@@ -642,8 +684,13 @@ pub(super) fn placed(link: LinkHandle, now: Instant) -> (Shell, SurfaceId) {
 }
 
 /// `shell` bound and its dock placed.
-pub(super) fn place(mut shell: Shell, now: Instant) -> (Shell, SurfaceId) {
-    let bind = shell.start(WIRED, now).expect("wired");
+pub(super) fn place(shell: Shell, now: Instant) -> (Shell, SurfaceId) {
+    place_with(shell, WIRED, now)
+}
+
+/// `shell` bound under `report` and its dock placed.
+pub(super) fn place_with(mut shell: Shell, report: Report, now: Instant) -> (Shell, SurfaceId) {
+    let bind = shell.start(report, now).expect("wired");
     assert!(shell.native(answered(&bind), now).is_none(), "bound");
     let place = shell.settings(Position::Center, now).expect("asked");
     assert!(shell.native(answered(&place), now).is_none(), "placed");
@@ -708,6 +755,8 @@ pub(super) fn owed(shell: &mut Shell) -> Vec<String> {
             Owed::Next(Next::ReadKey(_)) => "read key".to_owned(),
             Owed::Next(Next::WriteKey(_)) => "write key".to_owned(),
             Owed::Next(Next::Microphone(_)) => "microphone settings".to_owned(),
+            Owed::Next(Next::Listen(_)) => "listen".to_owned(),
+            Owed::Next(Next::Join(_)) => "join".to_owned(),
         })
         .collect()
 }
@@ -1425,7 +1474,9 @@ fn a_preview_cannot_confirm_a_saved_place_and_a_stale_release_cannot_write() {
         ..visual
     };
     shell.placing.refreshed(Shown::Uncertain);
-    keyed(&mut shell, 1, KeyEffect::Recognized(GestureId(9)));
+    let held = hold_tests::listening(&mut shell, GestureId(9), now);
+    owed(&mut shell);
+    controls(&heard);
     shell.native(NativeEvent::DockPlaced(Some(preview)), now);
     assert_eq!(shell.placing.shown(), Shown::Uncertain);
     assert_eq!(owed(&mut shell), ["placed", "peek Some(Rest)"]);
@@ -1457,12 +1508,13 @@ fn a_preview_cannot_confirm_a_saved_place_and_a_stale_release_cannot_write() {
         ["placed", "peek Some(Open)"],
         "the hold survived the drag"
     );
-    keyed(&mut shell, 1, KeyEffect::Ended(GestureId(9)));
+    hold_tests::cancel(&mut shell, held, now);
     assert_eq!(
         owed(&mut shell),
         ["peek Some(Rest)"],
         "the pre-drag hover did not survive"
     );
+    controls(&heard);
     assert!(
         shell.native(drop_at(DockPosition::Center), now).is_none(),
         "same anchor needs no replay move"
@@ -1966,6 +2018,63 @@ fn escape_stops_a_streaming_answer_before_it_dismisses_the_panel() {
     assert_eq!(controls(&stops), []);
 }
 
+/// Esc's stop of a speaking run stops its speech as well, once the brain took the stop.
+/// Mutation: leave the speaker stop unqueued when the brain takes the run's stop.
+#[test]
+fn escape_stops_a_speaking_run_at_the_speaker_once_the_brain_took_its_stop() {
+    let (link, stops) = recording();
+    let (mut shell, _) = placed(link, Instant::now());
+    shell.apply(LinkEvent::Connected(session(1)));
+    shell.apply(settings_at(1, DockPosition::Center));
+    let (commands, _tail) = shell.link.output().scripted(1);
+    open(&mut shell);
+    active(&mut shell, 1);
+    shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RunId(5),
+        thread: ThreadId(1),
+        phase: Phase::Answering,
+        error: None,
+        origin: None,
+    });
+    assert!(commands.try_recv().is_err(), "nothing stops before the Esc");
+    typed(&mut shell, [TypingEvent::Escape(1)]);
+    assert!(matches!(
+        controls(&stops).as_slice(),
+        [ControlToBrain::Stop { run: RunId(5), .. }]
+    ));
+    assert_eq!(commands.try_recv(), Ok(Command::Stop(RunId(5))));
+}
+
+/// Esc's stop of a speaking run that the brain's queue refuses stops that run's playback, then
+/// seals and ends the pair. Mutation: leave the playback when a refused stop seals the pair.
+#[cfg(all(windows, debug_assertions))]
+#[test]
+fn a_refused_stop_stops_the_run_s_playback_before_the_pair_ends() {
+    let (link, stops) = recording();
+    let (mut shell, _) = placed(link, Instant::now());
+    let pair = session(1);
+    pair.playing_for_tests(RunId(5));
+    shell.apply(LinkEvent::Connected(pair.clone()));
+    shell.apply(settings_at(1, DockPosition::Center));
+    open(&mut shell);
+    active(&mut shell, 1);
+    shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RunId(5),
+        thread: ThreadId(1),
+        phase: Phase::Answering,
+        error: None,
+        origin: None,
+    });
+    assert_eq!(pair.playback_stop_requested(RunId(5)), Some(false));
+    drop(stops);
+    let owed = typed(&mut shell, [TypingEvent::Escape(1)]);
+    assert_eq!(pair.playback_stop_requested(RunId(5)), Some(true));
+    assert!(!pair.open(), "the refused stop sealed the pair");
+    assert_eq!(owed, ["end"], "and ends it");
+}
+
 #[test]
 fn a_deactivation_before_the_activation_keeps_the_panel() {
     let (mut shell, _) = placed(LinkHandle::detached(), Instant::now());
@@ -2192,7 +2301,11 @@ fn fullscreen_at_placement_keeps_the_bar_hidden_and_a_live_peek_closes() {
 #[test]
 fn passive_input_keeps_the_peek_but_only_an_explicit_request_opens_typing() {
     let now = Instant::now();
-    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    let (link, _heard) = recording();
+    let (mut shell, _) = placed(link, now);
+    shell.apply(LinkEvent::Connected(session(1)));
+    shell.apply(settings_at(1, DockPosition::Center));
+    owed(&mut shell);
     let placed = DockGeometry::new(
         Position::TopCenter,
         [0, 0, 800, 600],
@@ -2205,20 +2318,15 @@ fn passive_input_keeps_the_peek_but_only_an_explicit_request_opens_typing() {
     assert!(owed(&mut shell).is_empty(), "no card at rest");
     shell.native(NativeEvent::Pointer(PeekEvent::HoverEntered), now);
     assert_eq!(owed(&mut shell), ["peek Some(Open)"]);
-    keyed(&mut shell, 1, KeyEffect::Recognized(GestureId(7)));
+    let held = hold_tests::listening(&mut shell, GestureId(7), now);
+    owed(&mut shell);
     shell.native(NativeEvent::Pointer(PeekEvent::HoverLeft), now);
     shell.native(NativeEvent::Tick, now + Duration::from_secs(1));
     assert!(
         owed(&mut shell).is_empty(),
-        "a hold keeps the peek after hover expires"
+        "a listening hold keeps the peek after hover expires"
     );
-    shell.native(
-        NativeEvent::Keys {
-            stamp: 1,
-            effect: KeyEffect::Ended(GestureId(7)),
-        },
-        now + Duration::from_secs(1),
-    );
+    hold_tests::cancel(&mut shell, held, now + Duration::from_secs(1));
     assert_eq!(owed(&mut shell), ["peek Some(Rest)"]);
     let later = now + Duration::from_secs(2);
     shell.native(NativeEvent::Pointer(PeekEvent::HoverEntered), later);
@@ -2560,7 +2668,7 @@ fn a_chat_failure_changes_kumos_state_without_opening_a_surface() {
                 ..
             },
             then: None
-        })), Owed::Next(Next::PeekCopy(lines))] if lines.destructive && lines.retry.is_none()
+        })), Owed::Next(Next::PeekCopy(lines))] if lines.destructive && lines.action.is_none()
     ));
     shell.owed.clear();
     shell.apply(failed(1));

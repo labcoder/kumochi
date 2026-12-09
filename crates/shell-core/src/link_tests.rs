@@ -957,6 +957,7 @@ fn bare_link() -> Link {
         shared: Arc::new(Shared::default()),
         relaunch: super::Relaunch::Ordinary,
         at_ready: None,
+        mode: kumochi_protocol::constants::StartMode::Normal,
     }
 }
 
@@ -3427,6 +3428,105 @@ fn authenticated_queued_hold_cancels_or_transfers_only_the_released_gesture() {
         pipe.playback.recv_timeout(PATIENCE),
         Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
     ));
+}
+
+/// A reset revokes the tracked input while the writer holds its frame, so the
+/// frame never crosses, though the pump's cancel comes later: a data reply behind it proves the
+/// pipe passed it. Mutations: drop the writer's final check; revoke nothing.
+#[cfg(debug_assertions)]
+#[test]
+fn a_reset_s_revoked_queued_pcm_never_crosses_before_its_cancel() {
+    use kumochi_protocol::message::{GestureId, HoldStatus, MicPcm};
+
+    let _device = serialize_playback();
+    let (id, hello, probe, brain) = kumochi_brain::ipc::offline_hold_peer();
+    let pipe = authenticated_primed(id, hello);
+    let events = patient(pipe.events);
+    let session = connected(next(&events));
+    let generation = session.generation();
+    let packet = |gesture| {
+        DataToBrain::MicPcm(MicPcm {
+            gesture,
+            rate: 16_000,
+            seq: 0,
+            last: true,
+            samples: vec![173, -19],
+        })
+    };
+    let handle = &pipe.handle;
+    let gesture = GestureId(17);
+    probe.release_ack();
+    probe.release_run();
+    probe.allow_data_credit();
+    let until = Instant::now() + PATIENCE;
+    while !handle.admits_voice(generation) {
+        assert!(Instant::now() < until && session.open());
+        thread::sleep(Duration::from_millis(2));
+    }
+    handle.track_input(gesture);
+    let _armed = handle.microphone_gate().arm(gesture).expect("armed");
+    assert!(handle.send_control(
+        &session,
+        ControlToBrain::VoiceHoldRecognized {
+            gesture,
+            thread: None,
+            selection: 1,
+        }
+    ));
+    let expect_status = |status| loop {
+        if let LinkEvent::VoiceHold {
+            gesture: key,
+            status: seen,
+            ..
+        } = next(&events)
+        {
+            assert_eq!((key, seen), (gesture, status));
+            break;
+        }
+    };
+    expect_status(HoldStatus::Admitted);
+    let writer = &handle.shared.hold_pcm_writer;
+    writer.store(1, std::sync::atomic::Ordering::Release);
+    assert!(handle.send_data(&session, packet(gesture)));
+    let until = Instant::now() + PATIENCE;
+    while writer.load(std::sync::atomic::Ordering::Acquire) != 2 {
+        assert!(Instant::now() < until && session.open());
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(handle.revoke_tracked_input(), Some(gesture));
+    writer.store(0, std::sync::atomic::Ordering::Release);
+    assert!(handle.send_data(
+        &session,
+        DataToBrain::PageRequest {
+            request: 37,
+            page: PageOf::Threads {
+                search: None,
+                after: None
+            },
+        }
+    ));
+    loop {
+        if let LinkEvent::Data { message, bytes, .. } = next(&events) {
+            session.grant(bytes);
+            if matches!(message, DataToShell::ThreadList { request: 37, .. }) {
+                break;
+            }
+        }
+    }
+    assert_eq!(probe.received_mic(), 0, "its frame never crossed");
+    assert!(handle.send_control(&session, ControlToBrain::GestureCancel { gesture }));
+    expect_status(HoldStatus::Cancelled);
+    assert!(handle.voice_stop_pending());
+    assert!(handle.send_control(&session, ControlToBrain::VoiceHoldStopped { gesture }));
+    let until = Instant::now() + PATIENCE;
+    while handle.voice_stop_pending() {
+        assert!(Instant::now() < until && session.open());
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(probe.received_mic(), 0);
+    handle.end(&session);
+    assert!(pipe.link.join().unwrap());
+    assert!(brain.join().unwrap());
 }
 
 #[cfg(debug_assertions)]

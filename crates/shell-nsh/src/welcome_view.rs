@@ -72,8 +72,9 @@ pub(super) fn welcome(
     };
     let connect = tell.clone();
     let voice = tell.clone();
+    let escape_tell = tell.clone();
     let finish_later = move || tell(Press::FinishLater { window });
-    let escape = finish_later.clone();
+    let escape = move || escape_tell(Press::WelcomeEscape { window });
     let field_escape = escape.clone();
     let dropdown_open = signal(false);
     let notice = computed(move || screen.with(|s| s.welcome.notice)).get();
@@ -318,7 +319,7 @@ fn language(strings: &Strings, notice: Option<Notice>, open: Signal<bool>) -> im
         .children(lines)
         .child(body(label.clone()))
         .child(
-            dropdown(label, vec![english], || Some(0), || false, |_| {}).on_open_change(
+            dropdown(label, vec![english], None, || Some(0), || false, |_| {}).on_open_change(
                 move |event: &SelectEvent| {
                     if let SelectEvent::OpenChange(shown, _) = event {
                         open.set(*shown);

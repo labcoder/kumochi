@@ -32,14 +32,15 @@ pub const FRAME_BUFFERS: usize = 3;
 /// for the capture cover's exclude and restore.
 pub const CONTROL_SLOTS: usize = 7;
 /// Events the host shell's route must hold at once ([`crate::EventSink`]): an answer to each
-/// frame buffer and each control slot, an `Ended`, a `Stopped` and a `Warmed`.
-pub const SINK_EVENTS: usize = FRAME_BUFFERS + CONTROL_SLOTS + 3;
+/// frame buffer and each control slot, an `Ended`, a `Stopped`, a `Warmed` and a `Visibility`,
+/// of which the stage holds at most one unsettled however often its host flips.
+pub const SINK_EVENTS: usize = FRAME_BUFFERS + CONTROL_SLOTS + 4;
 /// Geometries uploaded at once: one per picture of a frame, and one more uploading in place of
 /// a picture's while that one still draws. Each slot's range tables hold a geometry at the caps.
 pub const UPLOADED: usize = PICTURES + 1;
 
-/// The bytes each renderer's device may charge [proposal; RB-4c fixes it]: 64 MiB for geometry
-/// and the record buffer, and one surface at 24 bytes a pixel on the largest display accepted,
+/// The bytes each renderer's device may charge [proposal; RB-4c fixes it]: 64 MiB for geometry,
+/// the record buffer and the hold line's slot (3,162,176 bytes), and one surface at 24 bytes a pixel on the largest display accepted,
 /// 7680 by 4320.
 pub const GPU_BUDGET: u64 = 64 * 1024 * 1024 + 24 * 7680 * 4320;
 /// How long an open may go unanswered before its host is uncertain [proposal, unmeasured]: a
@@ -48,6 +49,39 @@ pub const OPEN_DEADLINE: Duration = Duration::from_secs(3);
 /// How long a retire may go unanswered before its host is uncertain [proposal, unmeasured]: the
 /// same release and a second more.
 pub const RETIRE_DEADLINE: Duration = Duration::from_secs(3);
+/// Reads a surface release or a device drop makes for rest to be proved, each after a sleep of
+/// at least 1 ms.
+pub const RELEASE_POLLS: u32 = 2_000;
+/// The least a release that never proves rest waits: [`RELEASE_POLLS`] sleeps of at least 1 ms,
+/// so 2 s, and more on a busy machine.
+pub const RELEASE_WAIT: Duration = Duration::from_millis(1).saturating_mul(RELEASE_POLLS);
+/// How long the Mac's stage thread gives main to answer one op on its host [proposal,
+/// unmeasured].
+pub const MAIN_OP_DEADLINE: Duration = Duration::from_millis(150);
+/// Main ops a retire's teardown waits for at most, each for [`MAIN_OP_DEADLINE`]: the hide its
+/// blank also is, a destroy after that hide fails, and the last destroy.
+pub const TEARDOWN_MAIN_OPS: u32 = 3;
+/// Main ops an open waits for at most, each for [`MAIN_OP_DEADLINE`]: the open, the place, the
+/// show, the stack read, and the destroy after a refused stack.
+pub const OPEN_MAIN_OPS: u32 = 5;
+/// What an open or a retire keeps beside its waits, for the stage thread's own work.
+pub const STAGE_SLACK: Duration = Duration::from_millis(250);
+const _: () = assert!(
+    RELEASE_WAIT.as_millis()
+        + MAIN_OP_DEADLINE
+            .saturating_mul(TEARDOWN_MAIN_OPS)
+            .as_millis()
+        + STAGE_SLACK.as_millis()
+        <= RETIRE_DEADLINE.as_millis(),
+    "a teardown's release, its main ops and its slack fit a retire"
+);
+const _: () = assert!(
+    RELEASE_WAIT.as_millis()
+        + MAIN_OP_DEADLINE.saturating_mul(OPEN_MAIN_OPS).as_millis()
+        + STAGE_SLACK.as_millis()
+        <= OPEN_DEADLINE.as_millis(),
+    "a release an open waits behind, its main ops and its slack fit an open"
+);
 /// How long a frame may go unanswered from its submit [proposal, unmeasured]: the stage
 /// thread's image wait takes up to 1 s that nothing reports, and the draw follows it. RB-4c sets
 /// it from the cold at-limit build.
@@ -140,6 +174,13 @@ const _: () = assert!(
     2 * ROUND_VERTICES <= MESH_VERTICES && 2 * ROUND_INDICES <= MESH_INDICES,
     "a hold's line, its edge and core, fits an empty mesh"
 );
+/// The hold line's slot on the GPU, made at open: its edge and core, two open round lines of
+/// one piece each.
+pub const LINE_VERTICES: usize = 2 * ROUND_VERTICES;
+/// Indices in the hold line's slot.
+pub const LINE_INDICES: usize = 2 * ROUND_INDICES;
+/// Pieces in the hold line's slot.
+pub const LINE_PIECES: usize = 2;
 /// Mesh pieces: one per drawn primitive, a second for a rect with both a fill and a border,
 /// whose border charges at least five outline points, and a second for a closed line of two
 /// kept points, whose return leg is its own piece; every line charges at least one segment.
@@ -198,8 +239,9 @@ pub const DASH: [f32; 2] = display::DASH;
 
 /// Everything the renderer holds on the CPU outside the presenter's per-scene charge: its
 /// reserved buffers, the stage's two lists for its one host, the label sheet, page and copy, the
-/// uploaded geometries' range tables and lyon's allowance.
+/// uploaded geometries' range tables, the painter's hold line and lyon's allowance.
 pub const FIXED_BYTES: usize = FRAME_BUFFERS * FrameBuf::BYTES
+    + ROUND_POINTS * size_of::<[f32; 2]>()
     + Show::BYTES
     + BuildInput::BYTES
     + Mesh::BYTES

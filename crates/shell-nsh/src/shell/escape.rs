@@ -1,13 +1,16 @@
-//! Esc's one decision, owned by the pump. The typing panel and the pop-out are its sources, and
-//! shell-core's order says what a press does: stop what moves, then clear a drawing, then dismiss
-//! the panel. The stop and the clear reach the presenter before the brain is told.
+//! Esc's one decision, owned by the pump. The typing panel, the pop-out and Welcome are its
+//! sources, and shell-core's order says what a press does: stop what moves, then clear a drawing,
+//! then dismiss the panel. The stop and the clear reach the presenter before the brain is told.
 
 use std::time::Instant;
 
 use kumochi_shell_core::escape::{self, Activity, AfterClear, Escape, Panel, SpeechEscapeOwner};
 use kumochi_shell_core::presenter::owner::{self, Port};
+use kumochi_shell_core::settings::Field;
 
 use super::{EscapeAsk, Next, Owed, Scenes, Shell, TypingEvent};
+
+const NAMES: [Field; 2] = [Field::Assistant, Field::User];
 
 impl Shell {
     /// One Esc press from the typing panel (`Panel::Open`) or the pop-out, which Esc never closes
@@ -21,13 +24,28 @@ impl Shell {
         if self.close_question() || self.stop_sample() {
             return false;
         }
+        // An unsaved name in either Settings host is the host's edit, which Esc's order cancels
+        // before it dismisses anything; one already saving can't be cancelled, so it isn't one.
+        let panel = if NAMES
+            .into_iter()
+            .any(|field| self.prefs.editing(field) && !self.prefs.field(field).saving)
+        {
+            Panel::SettingsEdit
+        } else {
+            panel
+        };
         match self.escape_decision(panel, Instant::now()) {
             Escape::Stop => {
                 self.stop_moving();
             }
             Escape::Clear => self.clear_drawings(),
             Escape::Dismiss => return true,
-            Escape::CancelPull | Escape::CancelEdit | Escape::Ignore => {}
+            Escape::CancelEdit => {
+                for field in NAMES {
+                    self.prefs.cancel(field);
+                }
+            }
+            Escape::CancelPull | Escape::Ignore => {}
         }
         false
     }
@@ -36,7 +54,10 @@ impl Shell {
     /// pop-out's, which never dismisses.
     pub(super) fn key_escape(&mut self, owner: SpeechEscapeOwner, now: Instant) {
         match self.panel().filter(|_| owner == SpeechEscapeOwner::Panel) {
-            Some(panel) => self.typed(TypingEvent::Escape(panel.opening.id()), now),
+            Some(panel) => {
+                let placed = self.typed(TypingEvent::Escape(panel.opening.id()), now);
+                debug_assert!(placed.is_none(), "an Escape never places the dock");
+            }
             None => {
                 self.escape(Panel::Closed);
             }
@@ -46,13 +67,10 @@ impl Shell {
     /// Asks for plain Esc while a drawing is shown, as D1 holds it: what the presenter shows, or
     /// the runs' drawing while the typing panel is open.
     pub(super) fn escape_settle(&mut self) {
-        let Scenes::Drawn(drawings) = &self.scenes else {
+        let Some(wanted) = self.escape_wanted() else {
             return;
         };
-        let shown = !self.keys.failed
-            && (drawings.presenter().drawn()
-                || (self.chat.runs().drawing() && self.panel().is_some()));
-        let ask = if shown {
+        let ask = if wanted && !self.keys.escape_failed {
             EscapeAsk::Hold
         } else {
             EscapeAsk::Release
@@ -61,6 +79,30 @@ impl Shell {
             self.keys.escape = ask;
             self.owed.push(Owed::Next(Next::Escape(ask)));
         }
+    }
+
+    /// Whether a drawing wants plain Esc, held or not; none while drawings are refused.
+    fn escape_wanted(&self) -> Option<bool> {
+        let Scenes::Drawn(drawings) = &self.scenes else {
+            return None;
+        };
+        Some(drawings.presenter().drawn() || (self.chat.runs().drawing() && self.panel().is_some()))
+    }
+
+    /// The peek's Esc control while the plain Esc a drawing wants isn't held, because the keys
+    /// couldn't take it or Windows refused it: what a press of it does, `Stop` or `Clear`, as
+    /// [`Self::escape`] decides it for the key.
+    /// None while an open question or a playing voice sample would take the press first.
+    pub(super) fn escape_control(&self, now: Instant) -> Option<Escape> {
+        if !(self.keys.refused || self.keys.escape_failed)
+            || self.escape_wanted() != Some(true)
+            || self.asking()
+            || self.sample_view().active
+        {
+            return None;
+        }
+        Some(self.escape_decision(Panel::Closed, now))
+            .filter(|decision| matches!(decision, Escape::Stop | Escape::Clear))
     }
 
     pub(in crate::platform::shell) fn escape_decision(&self, panel: Panel, now: Instant) -> Escape {
