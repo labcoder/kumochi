@@ -179,7 +179,7 @@ impl Coordinator {
             {
                 self.provider_delta::<false>(run, &call, &delta, effects)?;
             }
-            #[cfg(all(windows, any(debug_assertions, feature = "gate-draw-replay")))]
+            #[cfg(draw_replay)]
             TurnEvent::ReplayDrawDelta { call, delta } => {
                 self.provider_delta::<true>(run, &call, &delta, effects)?;
             }

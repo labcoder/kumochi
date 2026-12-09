@@ -431,7 +431,7 @@ pub(super) fn carry(run: &mut Run, out: Vec<Speech>, effects: &mut Vec<Effect>) 
             } => segment_hint(run, *segment, effects),
             Speech::Speak { segment, .. } => narration(run, "sentence", Some(*segment)),
             Speech::Revoke { .. } => stop_hints(run, effects),
-            #[cfg(all(windows, any(debug_assertions, feature = "gate-draw-replay")))]
+            #[cfg(draw_replay)]
             Speech::Pcm(pcm) => {
                 if let (Some(samples), Some(receipt)) = (
                     pcm.last,

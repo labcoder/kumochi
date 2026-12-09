@@ -18,6 +18,12 @@ fn read_sample(now: u64) -> Option<u64> {
     (now != 0).then_some(now)
 }
 
+/// Now on the same clock, for the drawing replay's receipt stamps.
+#[cfg(draw_replay)]
+pub(crate) fn qpc_now() -> Option<u64> {
+    counter()
+}
+
 /// Stamp the budget in continuous nanoseconds. Parity with Windows is at admission,
 /// not in the stamp's units: zero or elapsed budgets refuse, and an unrepresentable stamp is absent.
 pub(crate) fn qpc_at(budget: Duration) -> Option<u64> {

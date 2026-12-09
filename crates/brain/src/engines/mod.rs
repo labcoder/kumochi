@@ -371,7 +371,7 @@ pub enum TurnEvent {
         delta: String,
     },
     /// Argument bytes emitted only by the fixed draw timing replay.
-    #[cfg(all(windows, any(debug_assertions, feature = "gate-draw-replay")))]
+    #[cfg(draw_replay)]
     ReplayDrawDelta {
         /// The replay's call.
         call: CallId,
@@ -421,7 +421,7 @@ impl fmt::Debug for TurnEvent {
                 .field("call", call)
                 .field("delta_bytes", &delta.len())
                 .finish(),
-            #[cfg(all(windows, any(debug_assertions, feature = "gate-draw-replay")))]
+            #[cfg(draw_replay)]
             Self::ReplayDrawDelta { delta, .. } => f
                 .debug_struct("ReplayDrawDelta")
                 .field("delta_bytes", &delta.len())

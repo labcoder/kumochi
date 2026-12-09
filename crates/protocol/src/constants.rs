@@ -217,6 +217,10 @@ pub const SESSION_LABEL: &str = "Kumochi session";
 /// The sole argument for a brain the shell starts under its own lifetime.
 pub const PARENT_BOUND: &str = "--parent-bound";
 
+/// The argument after [`PARENT_BOUND`] that starts the offline drawing replay; only a macOS
+/// `first-light` debug brain accepts it.
+pub const DRAW_REPLAY_ARG: &str = "--draw-replay";
+
 /// The one byte a parent-bound brain writes on its control leg once its instance item is
 /// published, before the handshake: the shell reads the item only after it.
 pub const SESSION_READY: u8 = b'R';
