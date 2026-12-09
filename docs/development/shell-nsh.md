@@ -832,9 +832,13 @@ flowchart LR
   it, and hands each `Completion` to the pump as `NativeEvent::Prepared`. Without the family (off
   Windows) every label fails at once with the measure's failure. A job is enqueued without waiting;
   the threads end once the spawn drops. `text_profiles` is the link's per-attempt snapshot when the
-  shell draws: the shared corpus sampled with `Measure` in `FAMILY` on its own thread, waited for until
-  the attempt's deadline or 250 ms, whichever is first, never joined, one probe out at a time, kept
-  once it has one, and always the family. So the profile, the preparation and the label raster
+  shell draws: the shared corpus sampled with `Measure` in `FAMILY` on its own thread, never joined,
+  one probe out at a time and one started per attempt, kept once it has one, and always the family.
+  The sample itself never waits; it says the probe is out until the attempt's deadline or 250 ms,
+  whichever is first. The link asks again every 5 ms while it is, before opening any pipe, and
+  stops on the answer, that deadline, Quit or the UI dropping the link. After Quit the attempt
+  goes on with the snapshot it has, under Quit's own connect rule; after the drop it connects
+  nothing. The handshake takes the snapshot as a value. So the profile, the preparation and the label raster
   use one text engine and one family.
 - **Not wired yet.** Narration, the plain escape, line repaints, activity and run changes do
   nothing: this shell asks for plain narration and has no run state to update. Outside a Gate

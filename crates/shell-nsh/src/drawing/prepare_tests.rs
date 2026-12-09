@@ -22,6 +22,19 @@ const PROFILE: TextMetricsV1 = TextMetricsV1 {
     range_maxima: [1024, 1536, 2048],
 };
 
+/// Asks `text` for the attempt ending `by` until no probe is out, as the link does, for at most
+/// `WAIT`.
+fn settled(text: &mut impl FnMut(Instant) -> DrawingText, by: Instant) -> DrawingText {
+    let end = Instant::now() + WAIT;
+    loop {
+        let snapshot = text(by);
+        if !snapshot.probing || Instant::now() >= end {
+            return snapshot;
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
 /// Polls `flag` until it is set, for at most `WAIT`; whether it was.
 fn until(flag: &AtomicBool) -> bool {
     let end = Instant::now() + WAIT;
@@ -185,28 +198,80 @@ fn a_held_probe_leaves_the_attempt_with_the_family_and_answers_a_later_one() {
         (
             first.profile,
             first.font_family.as_deref(),
+            first.probing,
             waited < Duration::from_secs(1),
             while_held,
             later,
             probes.load(Ordering::SeqCst),
         ),
-        (None, Some("Test Family"), true, None, Some(PROFILE), 1)
+        (
+            None,
+            Some("Test Family"),
+            true,
+            true,
+            None,
+            Some(PROFILE),
+            1
+        )
     );
 }
 
 #[test]
-fn a_missing_profile_is_probed_again_and_a_kept_one_needs_no_probe() {
+fn a_held_probe_is_reported_out_until_the_attempts_deadline_and_not_after() {
+    // Timing is under test: the probe is out until the 50 ms deadline and not after it.
+    let release = Arc::new(AtomicBool::new(false));
+    let held = Arc::clone(&release);
+    let mut text = profiles("Test Family", move |_, _| until(&held).then_some(PROFILE));
+    let attempt = Instant::now() + Duration::from_millis(50);
+    let at_first = text(attempt).probing;
+    thread::sleep(attempt.saturating_duration_since(Instant::now()));
+    let after = text(attempt);
+    release.store(true, Ordering::SeqCst);
+    assert_eq!(
+        (at_first, after.probing, after.profile),
+        (true, false, None)
+    );
+}
+
+#[test]
+fn a_held_probe_is_reported_out_for_the_budget_at_most_on_a_long_attempt() {
+    // Timing is under test: a 10 s attempt still stops waiting at the 250 ms budget.
+    let release = Arc::new(AtomicBool::new(false));
+    let held = Arc::clone(&release);
+    let mut text = profiles("Test Family", move |_, _| until(&held).then_some(PROFILE));
+    let attempt = Instant::now() + WAIT;
+    let at_first = text(attempt).probing;
+    thread::sleep(PROBE_BUDGET + Duration::from_millis(20));
+    let after = text(attempt);
+    release.store(true, Ordering::SeqCst);
+    assert_eq!(
+        (at_first, after.probing, after.profile),
+        (true, false, None)
+    );
+}
+
+#[test]
+fn a_missing_profile_is_probed_again_on_the_next_attempt_only_and_a_kept_one_needs_no_probe() {
     let probes = Arc::new(AtomicUsize::new(0));
     let count = Arc::clone(&probes);
     let mut text = profiles("Test Family", move |_, _| {
         (count.fetch_add(1, Ordering::SeqCst) > 0).then_some(PROFILE)
     });
-    let missing = text(Instant::now() + WAIT).profile;
-    let found = text(Instant::now() + WAIT).profile;
+    let attempt = Instant::now() + WAIT;
+    let missing = settled(&mut text, attempt).profile;
+    let same_attempt = text(attempt);
+    let found = settled(&mut text, Instant::now() + WAIT).profile;
     let kept = text(Instant::now()).profile;
     assert_eq!(
-        (missing, found, kept, probes.load(Ordering::SeqCst)),
-        (None, Some(PROFILE), Some(PROFILE), 2)
+        (
+            missing,
+            same_attempt.profile,
+            same_attempt.probing,
+            found,
+            kept,
+            probes.load(Ordering::SeqCst)
+        ),
+        (None, None, false, Some(PROFILE), Some(PROFILE), 2)
     );
 }
 
@@ -225,9 +290,10 @@ fn a_spent_deadline_starts_no_probe_and_still_names_the_family() {
         (
             spent.profile,
             spent.font_family.as_deref(),
+            spent.probing,
             probes.load(Ordering::SeqCst)
         ),
-        (None, Some("Test Family"), 0)
+        (None, Some("Test Family"), false, 0)
     );
 }
 
