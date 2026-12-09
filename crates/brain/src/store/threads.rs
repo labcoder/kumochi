@@ -124,12 +124,19 @@ impl Store {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let row: Option<(i64, Option<String>, Option<String>, Option<String>)> = tx
+        let row = tx
             .query_row(
                 "SELECT model_choice_rev, connection, model, effort FROM threads
                  WHERE id = ?1 AND state = 'live'",
                 params![thread],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                    ))
+                },
             )
             .optional()?;
         let Some((revision, connection, model, effort)) = row else {
