@@ -1520,7 +1520,59 @@ projection hands the chat a snapshot and moves its version. That snapshot only g
 filing decision must read Connections' `github()` at press time. A row is computed again only
 when the chat's version moves, not on every live-text publish. A press is checked again
 against the admitted host, the current visit and `action_allowed` before `Reviews::send` sends
-`Discard` or `CheckAgain`. Review to file and its consent dialog aren't on NativeShell yet.
+`Discard` or `CheckAgain`.
+
+**Review to file and File issue.** The chat model's `Issues` holds the app's one review route
+and at most one confirmation, `Pending<Ticket>`, bound to the visit and the surface (Kumo's chat
+or a task) that showed the card as well as everything `Opening` records. A `Ticket` is the File
+issue question's identity and is never reused. Every filing decision builds its `Facts` from the
+open pair, Connections' own `github()` and the history of the confirmation's surface, never
+from the row's snapshot.
+
+- *Review to file…* (`IssueReview`) settles first, then `Opening::new` checks the card again and
+  `Reviews::begin` sends `Rearm{draft, version, hash}`; the row shows "Saving a fresh review…" and
+  Cancel (`IssueCancelReview`).
+- The brain's `IssueReview{request, card}` reaches `issue_review_data`: `deliver`,
+  `review_reply`, `accepts` and `Threads::issue_review`, then `offer(Ticket)`. Anything else
+  retires the confirmation and cancels the review.
+- The conversation shows `question()` while `Chat::issue_question` finds an offer that still
+  stands for that visit and surface: the literal title, details with the body, and the
+  consequence line, Cancel focused first and File issue styled Destructive.
+- *File issue* (`IssueFile(t)`) takes the confirmation only if its dialog is `t` and the visit is
+  its own, checks the binding, and calls `consent(true, ..)` then `Reviews::confirm`, which sends
+  the one `Consent{draft, hash, approval, File}`. A second press, a press before the offer or one
+  from a closed question finds nothing; a failed check cancels the review instead.
+- Esc goes to `EscapeTaker::Consent`, right after a pending hold, while the question shows; it and
+  the question's own Esc and Cancel (`IssueCancel(t)`) call `issue_cancel`, which sends
+  `CancelReview{draft, review}` by the original rearm id. Esc never reaches the panel's dismissal
+  then.
+- `issues_settle` runs at the start of each chat settle, before a hidden host drops the chat's
+  visit, and cancels the confirmation when its host stops admitting chat, its visit or surface
+  changes, or `stale` finds its card, scope, pair or GitHub origin moved on.
+- A pair change (`Connected` or `State`) retires the route with no pair to send on, which retires
+  the confirmation; the history caches, GitHub's new origin and `matches`' generation and issue
+  session are each a further guard, and the brain's offers die with the old pair.
+- Row guidance waits until GitHub's view for the pair has arrived, then says to connect, sign in
+  again or refresh, with Open Connections.
+
+```mermaid
+sequenceDiagram
+  participant V as chat row / question (nsh)
+  participant S as Shell issues (Pending, Reviews)
+  participant B as brain (offers + store)
+  V->>S: IssueReview(draft) [admits_chat, visit]
+  S->>B: Issue{Rearm{draft, version, hash}} (route r)
+  B-->>S: DataToShell::IssueReview{r, card(A)}
+  S->>S: deliver, review_reply, accepts, offer(Ticket t)
+  alt File issue (t, bound visit and surface, card unchanged)
+    V->>S: IssueFile(t) -> Pending::consent -> Confirmed -> Reviews::confirm
+    S->>B: Issue{Consent{draft, hash, A, File}}
+  else Esc / Cancel / hide / switch / card changed
+    S->>B: Issue{CancelReview{draft, r}}
+  else reconnect
+    S->>S: route retired, nothing sent
+  end
+```
 
 ### The message box
 

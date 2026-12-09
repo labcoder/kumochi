@@ -1,15 +1,17 @@
 //! Saved issue cards in Kumo's conversation: what each row shows and offers, and what it sends.
 
 use kumochi_protocol::message::{
-    ActionState, ContentHash, DataToBrain, DraftId, EventId, FailReason, GitHubLogin, IssueBody,
-    IssueCard, IssueCardsStatus, IssueOp, IssueRefused, IssueTitle, IssueUnavailableKind, IssueUrl,
-    LookupResult, PageEvent, PageEventKind, PageOf, RepoName, StateVersion,
+    ActionState, ApprovalRev, ContentHash, DataToBrain, Decision, DraftId, EventId, FailReason,
+    GitHubLogin, GitHubView, IssueBody, IssueCard, IssueCardsStatus, IssueOp, IssueRefused,
+    IssueTitle, IssueUnavailableKind, IssueUrl, LookupResult, PageEvent, PageEventKind, PageOf,
+    RepoName, StateVersion,
 };
 use kumochi_shell_core::strings::{Strings, Text};
+use kumochi_shell_core::tasks::Open;
 
 use super::*;
-use crate::platform::shell::chat::issues::IssueRow;
-use crate::platform::shell::chat::{Host, Input, Visit};
+use crate::platform::shell::chat::issues::{IssueRow, Ticket};
+use crate::platform::shell::chat::{Host, Input, TasksInput, Visit};
 
 const DRAFT: DraftId = DraftId(7);
 const EVENT: EventId = EventId(4);
@@ -53,6 +55,25 @@ struct Shown {
 /// Kumo's conversation showing draft 7's event before its card is read, titled in full or with
 /// `cut_title`; returns the card read's request id.
 fn listed(cut_title: Option<&str>) -> (Shown, u32) {
+    listed_page(vec![PageEvent {
+        id: EVENT,
+        created_ms: 0,
+        run: None,
+        kind: PageEventKind::Issue { draft: DRAFT },
+        text: cut_title.unwrap_or("Crash on resume").into(),
+        cut: cut_title.is_some(),
+    }])
+}
+
+/// Kumo's conversation showing `events`; returns their cards' read request id.
+fn listed_page(events: Vec<PageEvent>) -> (Shown, u32) {
+    let drafts = events
+        .iter()
+        .filter_map(|event| match event.kind {
+            PageEventKind::Issue { draft } => Some(draft),
+            _ => None,
+        })
+        .collect();
     let (mut link, sent) = LinkHandle::recording();
     let heard = link.record_controls();
     let (mut shell, _) = placed(link, Instant::now());
@@ -83,14 +104,7 @@ fn listed(cut_title: Option<&str>) -> (Shown, u32) {
     let _ = shell.apply(data(DataToShell::Page {
         request: page,
         thread: ThreadId(1),
-        events: vec![PageEvent {
-            id: EVENT,
-            created_ms: 0,
-            run: None,
-            kind: PageEventKind::Issue { draft: DRAFT },
-            text: cut_title.unwrap_or("Crash on resume").into(),
-            cut: cut_title.is_some(),
-        }],
+        events,
         next: None,
     }));
     shell.chat_settle(Instant::now());
@@ -99,9 +113,9 @@ fn listed(cut_title: Option<&str>) -> (Shown, u32) {
         reads(&sent),
         [DataToBrain::IssueCardsRequest {
             request: cards,
-            drafts: Bounded::new(vec![DRAFT]).expect("one card"),
+            drafts: Bounded::new(drafts).expect("a page's cards"),
         }],
-        "the pump reads the displayed card"
+        "the pump reads the displayed cards"
     );
     (
         Shown {
@@ -116,10 +130,14 @@ fn listed(cut_title: Option<&str>) -> (Shown, u32) {
 
 /// Kumo's conversation showing draft 7's card in `state`, with what was sent so far drained.
 fn shown(state: ActionState) -> Shown {
+    shown_card(card(state))
+}
+
+fn shown_card(card: IssueCard) -> Shown {
     let (mut s, cards) = listed(None);
     let _ = s.shell.apply(data(DataToShell::IssueCardRead {
         request: cards,
-        card: card(state),
+        card,
     }));
     let _ = s.shell.apply(data(DataToShell::IssueCardsDone {
         request: cards,
@@ -148,7 +166,15 @@ fn issue(request: u64, op: IssueOp) -> ControlToBrain {
 
 #[test]
 fn no_connection_keeps_the_draft_with_a_connect_hint() {
-    let Shown { shell, heard, .. } = shown(ActionState::Draft);
+    let Shown {
+        mut shell, heard, ..
+    } = shown(ActionState::Draft);
+    told(
+        &mut shell,
+        1,
+        GitHubView::SignedOut { cleanup: None },
+        &heard,
+    );
     let row = row(&shell);
     let strings = Strings::english();
     assert_eq!(row.text.status, "Draft");
@@ -160,6 +186,7 @@ fn no_connection_keeps_the_draft_with_a_connect_hint() {
     );
     assert!(row.dismiss);
     assert!(!row.check_again);
+    assert_eq!(row.review, None, "nothing can file it");
     assert_eq!(controls(&heard), [], "showing the card sends nothing");
 }
 
@@ -390,4 +417,322 @@ fn a_shown_card_carries_no_title_or_body_into_debug() {
             .windows(MARKER.len())
             .any(|window| window == MARKER.as_bytes())
     );
+}
+
+/// The brain's word on GitHub for pair `generation`, as Connections settles it.
+fn told(shell: &mut Shell, generation: u64, view: GitHubView, heard: &Receiver<ControlToBrain>) {
+    let _ = shell.apply(LinkEvent::GitHub {
+        generation,
+        view,
+        received_at: Instant::now(),
+    });
+    shell.connections_settle(Instant::now());
+    assert_eq!(controls(heard), [], "GitHub's view sends nothing");
+}
+
+fn octo() -> GitHubLogin {
+    GitHubLogin::new("octo").expect("fixture login")
+}
+
+fn listing() -> GitHubView {
+    GitHubView::Connected {
+        login: octo(),
+        repos: Bounded::new(vec![RepoName::new("o/r").expect("fixture repository")])
+            .expect("one repository"),
+        truncated: false,
+        default: None,
+    }
+}
+
+const SAVED: ApprovalRev = ApprovalRev(1);
+const HASH: ContentHash = ContentHash([3; 32]);
+
+fn consent(request: u64, approval: ApprovalRev) -> ControlToBrain {
+    issue(
+        request,
+        IssueOp::Consent {
+            draft: DRAFT,
+            hash: HASH,
+            approval,
+            decision: Decision::File,
+        },
+    )
+}
+
+fn cancel_review(request: u64, review: u64) -> ControlToBrain {
+    issue(
+        request,
+        IssueOp::CancelReview {
+            draft: DRAFT,
+            review,
+        },
+    )
+}
+
+/// Draft 7 with the saved approval, its account's listing connected: Review to file is offered.
+fn fileable() -> Shown {
+    let mut s = shown_card(IssueCard {
+        approval: Some(SAVED),
+        ..card(ActionState::Draft)
+    });
+    told(&mut s.shell, 1, listing(), &s.heard);
+    assert_eq!(row(&s.shell).review, Some(false));
+    s
+}
+
+/// Review to file pressed on the shown card: it rearms the card as shown.
+fn review(s: &mut Shown, request: u64, version: u64) {
+    press(&mut s.shell, &s.visit, Input::IssueReview(DRAFT));
+    assert_eq!(
+        controls(&s.heard),
+        [issue(
+            request,
+            IssueOp::Rearm {
+                draft: DRAFT,
+                version: StateVersion(version),
+                hash: HASH,
+            }
+        )]
+    );
+}
+
+/// The brain's fresh review of `request`, at `version` with `approval`; returns the question.
+fn reviewed(s: &mut Shown, request: u64, version: u64, approval: ApprovalRev) -> Ticket {
+    let _ = s.shell.apply(data(DataToShell::IssueReview {
+        request,
+        card: IssueCard {
+            approval: Some(approval),
+            version: StateVersion(version),
+            ..card(ActionState::Draft)
+        },
+    }));
+    question(s).expect("the reviewed card is asked about").0
+}
+
+fn question(s: &Shown) -> Option<(Ticket, String, String)> {
+    s.shell
+        .chat
+        .issue_question(&s.visit, &Strings::english())
+        .map(|q| (q.ticket, q.title, q.details))
+}
+
+const OFFERED: ApprovalRev = ApprovalRev(2);
+
+/// The File issue question open on draft 7, reviewed by request 1 at version 7.
+fn offered() -> (Shown, Ticket) {
+    let mut s = fileable();
+    review(&mut s, 1, 6);
+    let ticket = reviewed(&mut s, 1, 7, OFFERED);
+    drop(owed(&mut s.shell));
+    (s, ticket)
+}
+
+#[test]
+fn file_issue_sends_one_consent_with_the_offered_approval() {
+    let (mut s, ticket) = offered();
+    let (_, title, details) = question(&s).expect("the question shows");
+    assert_eq!(title, "Issue: Crash on resume");
+    assert!(details.contains(MARKER), "the exact body is shown");
+    press(&mut s.shell, &s.visit, Input::IssueFile(ticket));
+    assert_eq!(controls(&s.heard), [consent(2, OFFERED)]);
+    assert!(question(&s).is_none(), "the question closes");
+    press(&mut s.shell, &s.visit, Input::IssueFile(ticket));
+    assert_eq!(controls(&s.heard), [], "a second press finds nothing");
+}
+
+/// A type-bypass regression: only the offered question's own press can file.
+#[test]
+fn a_file_press_before_the_offer_files_nothing() {
+    let mut s = fileable();
+    review(&mut s, 1, 6);
+    press(&mut s.shell, &s.visit, Input::IssueFile(Ticket(1)));
+    assert_eq!(controls(&s.heard), [], "no question was offered");
+    let ticket = reviewed(&mut s, 1, 7, OFFERED);
+    assert_eq!(ticket, Ticket(1));
+    press(&mut s.shell, &s.visit, Input::IssueFile(ticket));
+    assert_eq!(controls(&s.heard), [consent(2, OFFERED)]);
+}
+
+#[test]
+fn a_press_from_a_closed_dialog_cannot_confirm_its_successor() {
+    let (mut s, first) = offered();
+    assert_eq!(
+        typed(&mut s.shell, [TypingEvent::Escape(1)]),
+        Vec::<String>::new()
+    );
+    assert_eq!(controls(&s.heard), [cancel_review(2, 1)]);
+    review(&mut s, 3, 7);
+    let second = reviewed(&mut s, 3, 8, ApprovalRev(3));
+    assert_ne!(first, second);
+    press(&mut s.shell, &s.visit, Input::IssueFile(first));
+    assert_eq!(
+        controls(&s.heard),
+        [],
+        "the closed question confirms nothing"
+    );
+    press(&mut s.shell, &s.visit, Input::IssueFile(second));
+    assert_eq!(controls(&s.heard), [consent(4, ApprovalRev(3))]);
+}
+
+#[test]
+fn a_card_that_changes_under_the_dialog_files_nothing() {
+    let (mut s, ticket) = offered();
+    let _ = s.shell.apply(LinkEvent::ActionState {
+        generation: 1,
+        request: None,
+        draft: DRAFT,
+        version: StateVersion(8),
+        state: ActionState::Draft,
+        approval: Some(ApprovalRev(9)),
+    });
+    press(&mut s.shell, &s.visit, Input::IssueFile(ticket));
+    s.shell.chat_settle(Instant::now());
+    assert_eq!(controls(&s.heard), [cancel_review(2, 1)]);
+    assert!(question(&s).is_none());
+}
+
+#[test]
+fn hiding_the_panel_cancels_the_review_and_files_nothing() {
+    let (mut s, ticket) = offered();
+    let _ = s.shell.native(
+        NativeEvent::Typing(TypingEvent::Deactivated(
+            1,
+            kumochi_shell_core::presence::wanted::Front::Other,
+        )),
+        Instant::now(),
+    );
+    s.shell.chat_settle(Instant::now());
+    assert_eq!(controls(&s.heard), [cancel_review(2, 1)]);
+    press(&mut s.shell, &s.visit, Input::IssueFile(ticket));
+    assert_eq!(controls(&s.heard), []);
+}
+
+#[test]
+fn escape_cancels_the_consent_without_dismissing_the_panel() {
+    let (mut s, ticket) = offered();
+    assert_eq!(
+        typed(&mut s.shell, [TypingEvent::Escape(1)]),
+        Vec::<String>::new(),
+        "the panel stays"
+    );
+    assert_eq!(controls(&s.heard), [cancel_review(2, 1)]);
+    press(&mut s.shell, &s.visit, Input::IssueFile(ticket));
+    assert_eq!(controls(&s.heard), []);
+}
+
+/// Any one guard suffices: the route retires with the pair, the caches clear, and the pending
+/// confirmation's pair, issue session and GitHub origin no longer match. The brain's offers die
+/// with the old pair too.
+#[test]
+fn reconnect_leaves_no_route_able_to_file() {
+    let (mut s, ticket) = offered();
+    let _ = s.shell.apply(LinkEvent::Connected(session(2)));
+    let _ = s.shell.apply(LinkEvent::GitHub {
+        generation: 2,
+        view: listing(),
+        received_at: Instant::now(),
+    });
+    press(&mut s.shell, &s.visit, Input::IssueFile(ticket));
+    assert_eq!(controls(&s.heard), [], "nothing on either pair");
+}
+
+#[test]
+fn switching_to_a_task_cancels_the_review() {
+    let (mut s, ticket) = offered();
+    let tasks = Visit::new(Host::Panel(1));
+    for input in [
+        TasksInput::Enter(String::new()),
+        TasksInput::Open(Open::New),
+    ] {
+        let _ = s
+            .shell
+            .native(NativeEvent::Tasks(tasks.clone(), input), Instant::now());
+    }
+    s.shell.chat_settle(Instant::now());
+    assert_eq!(controls(&s.heard), [cancel_review(2, 1)]);
+    press(&mut s.shell, &s.visit, Input::IssueFile(ticket));
+    assert_eq!(controls(&s.heard), []);
+}
+
+#[test]
+fn cancel_while_the_review_is_saved_ends_it() {
+    let mut s = fileable();
+    review(&mut s, 1, 6);
+    assert!(row(&s.shell).cancel_review);
+    press(&mut s.shell, &s.visit, Input::IssueCancelReview(DRAFT));
+    assert_eq!(controls(&s.heard), [cancel_review(2, 1)]);
+    let _ = s.shell.apply(data(DataToShell::IssueReview {
+        request: 1,
+        card: IssueCard {
+            approval: Some(OFFERED),
+            version: StateVersion(7),
+            ..card(ActionState::Draft)
+        },
+    }));
+    assert!(question(&s).is_none(), "a late review opens nothing");
+    assert_eq!(controls(&s.heard), []);
+}
+
+#[test]
+fn github_not_yet_reported_shows_no_guidance() {
+    let Shown { shell, .. } = shown(ActionState::Draft);
+    let row = row(&shell);
+    assert_eq!((row.guidance, row.review), (None, None));
+}
+
+#[test]
+fn a_saved_sign_in_github_wont_use_offers_connections() {
+    for view in [
+        GitHubView::NeedsSignIn { login: octo() },
+        GitHubView::NotVerified { login: octo() },
+        GitHubView::NotInstalled { login: octo() },
+    ] {
+        let Shown {
+            mut shell, heard, ..
+        } = shown(ActionState::Draft);
+        told(&mut shell, 1, view, &heard);
+        assert_eq!(
+            row(&shell).guidance,
+            Some((Strings::english().get(Text::IssueSignInGitHub), true))
+        );
+    }
+}
+
+#[test]
+fn an_open_question_carries_no_title_or_body_into_debug() {
+    let (s, _) = offered();
+    let printed = format!("{:?}", s.shell);
+    assert!(!printed.contains(MARKER));
+    assert!(!printed.contains("Crash on resume"));
+}
+
+#[test]
+fn review_to_file_rearms_the_pressed_card_of_two() {
+    let other = DraftId(9);
+    let event = |id, draft| PageEvent {
+        id: EventId(id),
+        created_ms: 0,
+        run: None,
+        kind: PageEventKind::Issue { draft },
+        text: "Saved".into(),
+        cut: false,
+    };
+    let (mut s, cards) = listed_page(vec![event(4, DRAFT), event(5, other)]);
+    for (draft, version, hash) in [(DRAFT, 6, HASH), (other, 3, ContentHash([9; 32]))] {
+        let _ = s.shell.apply(data(DataToShell::IssueCardRead {
+            request: cards,
+            card: IssueCard {
+                draft,
+                hash,
+                version: StateVersion(version),
+                ..card(ActionState::Draft)
+            },
+        }));
+    }
+    let _ = s.shell.apply(data(DataToShell::IssueCardsDone {
+        request: cards,
+        status: IssueCardsStatus::Complete,
+    }));
+    told(&mut s.shell, 1, listing(), &s.heard);
+    review(&mut s, 1, 6);
 }

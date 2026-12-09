@@ -388,8 +388,8 @@ fn cause(cause: HistoryFailureCause) -> (Text, Option<Text>) {
     }
 }
 
-/// A saved issue's card: its state, title, details and notes, Check again and Dismiss, and what
-/// would let it be filed. The card is plain text; nothing in it is read as Markdown.
+/// A saved issue's card: its state, title, details and notes, Review to file… (or Cancel while
+/// its review is saved), Check again and Dismiss, and what would let it be filed. The card is plain text; nothing in it is read as Markdown.
 fn issue(list: List, event: EventId, draft: DraftId) -> View {
     let c = list.conversation;
     let strings = c.strings.get();
@@ -415,7 +415,9 @@ fn issue(list: List, event: EventId, draft: DraftId) -> View {
             }
         }
     };
-    let (check, dismiss) = (
+    let (review, cancel, check, dismiss) = (
+        strings.get(Text::IssueConsentOpen),
+        strings.get(Text::IssueConsentCancel),
         strings.get(Text::IssueCheckAgain),
         strings.get(Text::IssueDismiss),
     );
@@ -434,6 +436,22 @@ fn issue(list: List, event: EventId, draft: DraftId) -> View {
                 .flex_row()
                 .items_center()
                 .gap(|| px(length(Size::GapCard, 6.0)))
+                .child(when(
+                    move || shown.with(|row| row.review.is_some()),
+                    move || {
+                        compact(review.clone(), Kind::Primary, move || {
+                            !list.active.get() || shown.with(|row| row.review == Some(true))
+                        })
+                        .on_press(press(Input::IssueReview(draft)))
+                    },
+                ))
+                .child(when(
+                    move || shown.with(|row| row.cancel_review),
+                    move || {
+                        compact(cancel.clone(), Kind::Secondary, move || !list.active.get())
+                            .on_press(press(Input::IssueCancelReview(draft)))
+                    },
+                ))
                 .child(when(
                     move || shown.with(|row| row.check_again),
                     move || {

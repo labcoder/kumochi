@@ -293,6 +293,7 @@ texts! {
     IssueReplacement => "issue-replacement",
     IssueListRepositories => "issue-list-repositories",
     IssueConnectGitHub => "issue-connect-github",
+    IssueSignInGitHub => "issue-sign-in-github",
     IssuePending => "issue-pending",
     IssueQueueFailed => "issue-queue-failed",
     IssueActionUnavailable => "issue-action-unavailable",
