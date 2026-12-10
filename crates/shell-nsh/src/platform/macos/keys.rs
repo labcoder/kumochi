@@ -17,6 +17,7 @@ use kumochi_shell_core::platform::delivery::{Deliver, EventTime};
 use kumochi_shell_core::platform::macos::escape::{self, MacEscape};
 use kumochi_shell_core::platform::macos::keys::{self as tap, KeysRefused, MacKeys};
 use kumochi_shell_core::presence::role::{Capability, Role};
+use kumochi_shell_core::voice::gates::CutView;
 use nsh_platform_macos::objc2::MainThreadMarker;
 
 use super::Mac;
@@ -70,21 +71,28 @@ thread_local! {
 type Lost = Box<dyn Fn(KeysRefused)>;
 
 /// Keeps the link and the route to the pump, and hears the keys if `REPORT` wires them.
-pub(super) fn watch(link: LinkHandle, route: Sender<NativeEvent>) {
-    watch_with(link, route, Mac::REPORT.get(Role::Keys), |deliver, lost| {
-        let mtm = MainThreadMarker::new().ok_or(KeysRefused::Tap)?;
-        MacKeys::arm(mtm, deliver, lost)
-    });
+pub(super) fn watch(link: LinkHandle, route: Sender<NativeEvent>, cuts: CutView) {
+    watch_with(
+        link,
+        route,
+        cuts,
+        Mac::REPORT.get(Role::Keys),
+        |deliver, lost| {
+            let mtm = MainThreadMarker::new().ok_or(KeysRefused::Tap)?;
+            MacKeys::arm(mtm, deliver, lost)
+        },
+    );
 }
 
 /// `watch`, with the keys' capability as `REPORT` gives it and what makes the tap.
 fn watch_with(
     link: LinkHandle,
     route: Sender<NativeEvent>,
+    cuts: CutView,
     keys: Capability,
     make: impl FnOnce(Deliver, Lost) -> Result<MacKeys, KeysRefused>,
 ) {
-    let hold = Rc::new(Hold::new(link, route, drop_keys));
+    let hold = Rc::new(Hold::new(link, route, cuts, drop_keys));
     let keys = (keys == Capability::Available)
         .then(|| arm(&hold, Chord, make))
         .flatten();

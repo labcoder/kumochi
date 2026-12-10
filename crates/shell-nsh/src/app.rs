@@ -24,6 +24,7 @@ use kumochi_shell_core::presence::exclusion::machine::Slot;
 use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::presence::surface::{Failure, Outcome};
 use kumochi_shell_core::presence::wanted::PeekEvent;
+use kumochi_shell_core::voice::gates::CutView;
 use kumochi_shell_core::voice::level::VoiceLevel;
 use nsh_core::access::{Capabilities, OpenUrlGrant, WindowsGrant};
 use nsh_core::desktop::{
@@ -282,7 +283,8 @@ impl Component for EmptyApp {
             }
         });
         let (link, events) = shell::started(drawing.is_some().then(text_profiles));
-        let cleanups = watch_platform(link.clone(), natives.clone());
+        let cuts = CutView::default();
+        let cleanups = watch_platform(link.clone(), natives.clone(), cuts.clone());
         let shortcut = global::<ShortcutSection>();
         let geometry = signal(None);
         let preset = KUMO.get().copied();
@@ -375,6 +377,7 @@ impl Component for EmptyApp {
         spawn(shell::serve(
             link,
             chat,
+            cuts,
             events,
             heard,
             drawing,
@@ -598,7 +601,11 @@ fn show_app(
     });
 }
 
-fn watch_platform(link: Option<LinkHandle>, route: Sender<NativeEvent>) -> Receiver<()> {
+fn watch_platform(
+    link: Option<LinkHandle>,
+    route: Sender<NativeEvent>,
+    cuts: CutView,
+) -> Receiver<()> {
     if link.is_none() {
         drop(blocking(|| tracing::error!("can't start the link")));
     }
@@ -616,7 +623,7 @@ fn watch_platform(link: Option<LinkHandle>, route: Sender<NativeEvent>) -> Recei
         let backdrop = Os::backdrop_start(route.clone());
         Os::fullscreen_start();
         if let Some(link) = link {
-            <Os as Keys>::watch(link, route);
+            <Os as Keys>::watch(link, route, cuts);
         }
         backdrop
     });

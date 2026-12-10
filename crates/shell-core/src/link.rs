@@ -1228,6 +1228,10 @@ impl LinkHandle {
         if self.worker.is_none() {
             return false;
         }
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(pair) = self.shared.output.pair_for_tests(session.generation) {
+            return pair.ready;
+        }
         self.audio_session() == AudioSession::Legacy
             || session.open()
                 && self.shared.outbox.try_lock().is_ok_and(|outbox| {
@@ -1252,6 +1256,10 @@ impl LinkHandle {
     pub fn can_start_voice_gesture(&self, generation: u64) -> bool {
         if self.worker.is_none() || self.is_quitting() {
             return false;
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(pair) = self.shared.output.pair_for_tests(generation) {
+            return pair.ready;
         }
         if self.audio_session() == AudioSession::Legacy {
             return generation != 0
@@ -1307,6 +1315,10 @@ impl LinkHandle {
         run: RunId,
         hold: bool,
     ) -> Result<output::TurnBlock, output::Denied> {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(pair) = self.shared.output.pair_for_tests(generation) {
+            return Ok(pair.block);
+        }
         if self.worker.is_none()
             || self.is_quitting()
             || self.audio_session() == AudioSession::Legacy
@@ -2095,6 +2107,18 @@ impl Session {
                 epoch: generation,
             },
         }
+    }
+
+    /// Presents `run`'s speech, with evidence for an hour, or none.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn present_for_tests(&self, run: Option<RunId>) {
+        let (changed, _woken) = async_channel::bounded(1);
+        let speech = run.map(|run| {
+            let speech =
+                crate::speaker::queued::Speech::presented_for(changed, Duration::from_secs(3600));
+            Arc::new((run, speech))
+        });
+        self.io.speaking.store(speech);
     }
 
     /// The credit granted and not yet sent.
