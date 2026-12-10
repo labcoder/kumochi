@@ -15,7 +15,7 @@ use crate::platform::connect_test::{
     LinkError, connect_with, handshake_pair, read_shell_tuning, welcome,
 };
 use crate::platform::{Connection, HANDSHAKE_TIMEOUT, PipeClient, RETRY_DELAY};
-use crate::runs::{Refused, Runs, Shown};
+use crate::runs::{Refused, Runs, ScreenTarget, Shown};
 use crate::threads::Threads;
 use kumochi_protocol::message::{
     EventId, PageEvent, PageEventKind, PageOf, ThreadCursor, ThreadKind, ThreadRow,
@@ -3063,7 +3063,7 @@ fn explicit_cancel_keeps_queued_hold_cancelled_until_stop_is_acknowledged() {
     let mut runs = ready_runs(&session);
     link.handle.track_input(gesture);
     let recognized = runs
-        .begin_screen_hold(gesture, 0, false, None, None)
+        .begin_screen_hold(gesture, 0, ScreenTarget::Unsettled, None)
         .unwrap();
     assert!(link.handle.send_control(&session, recognized.clone()));
     assert_eq!(link.next_control(), recognized);

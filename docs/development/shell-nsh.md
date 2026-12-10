@@ -879,7 +879,9 @@ flowchart LR
   they deliver (`HoldKey`'s `pointer`, a `ReleasePointer` whose `Debug` prints no numbers); an end
   only the fence sees has none. `Begin` shows the screen only under the offer its key-down
   saw, still current: `current_offer` is the brain's `ScreenHolds::On` for exactly the default
-  model, with the show-screen choice on, while this shell draws and has a display, its watch and
+  model, by route and slug, with the show-screen choice on and the target on that default by the
+  chat's committed answer (`Runs::screen_target`, never the thread list's row; an unread chat is
+  voice only, [ipc](ipc.md#screen-holds)), while this shell draws and has a display, its watch and
   keys, and an input counter. So the Mac stays voice only.
 - **Not wired yet.** Narration, the plain escape, activity and run changes do nothing: this shell asks for plain narration and has no run state to update. Outside a Gate
   build the shell starts neither the drawing owner nor `text_profiles`, so it measures nothing,
@@ -1384,8 +1386,8 @@ it.
 The thread's newest message, when its page says it failed in a way that allows it, offers a
 repeat on its delivery line: Try again for one that was never sent, whatever its hold held (a
 repeat carries no screenshot), and Ask again for one that may have been read (a broken-off
-answer, or no recorded delivery). Not delivered offers none: its cause's move mends it. The
-button's name is its label and the message's words. A press goes to the pump as
+answer, an unproven delivery, or no recorded delivery). Not delivered offers none: its cause's
+move mends it. The button's name is its label and the message's words. A press goes to the pump as
 `chat::Input::Repeat`, which asks `Runs` and decides it as a send is decided: it waits for its
 pair's `TextReady`, and one that would stop another task's run asks the box's question first,
 whose Send and stop it sends the repeat and whose Not now spends the press. While it goes the
@@ -1407,9 +1409,10 @@ Under the list, right above the box, a card says why Kumo can't answer now
 - **Plan used up** ("Your ChatGPT plan is used up for now", Manage usage · Pick another model)
   while the page, read at its newest end with no live answer, ends on a turn stored with
   `ChatGptUsageLimit`: a later turn or a model change takes it away, and a reload shows it again.
-  It reads only the stored cause: a usage-limit 429 that arrives before the turn's upload
-  finishes is stored with no cause, so that turn reads "Something went wrong" and shows no card,
-  after a reload too.
+  It reads only the stored cause. A usage-limit refusal that nothing ties to delivery, such as a
+  429 that arrives before the turn's upload finishes, is stored as `Unproven`: the turn reads
+  "Something went wrong. Kumo may already have started on this." with the plan's sentence under
+  it, offers Ask again, and shows the card, after a reload too.
 
 Open Connections opens Settings › Connections through the same callback as a cause's move. Pick
 another model sends `chat::Input::PickModel`, which opens the box's own picker as its chip does,
@@ -2434,8 +2437,9 @@ applies each call's steps at once.
   while that gesture's keys still hold it, so a newer hold keeps its own.
 - **Gates.** Key-down warms a gate. The dispatcher runs after the event that poked it, or at the
   gates' deadline through the pump's `Wake`; every `Tick` pokes it.
-- **Voice only.** A recognition carries no pointer and a release offers no screen, so a hold
-  never shows the screen or draws its line. The panels stay through a hold, as before the owner.
+- **The screen.** A hold shows the screen and draws its line only under the offer its key-down
+  saw (`current_offer`, under the hold's line below); any other hold is voice only. The panels
+  stay through a hold, as before the owner.
 - **No hold over speech.** Speech plays through the queued speaker, which names no spoken run
   (`OutputOwner::spoken` reads only live output), and takes no capture inhibit while its run
   still owes its output. So a key-down over queued speech gets no inhibit and its hold is

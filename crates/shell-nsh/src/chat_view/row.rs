@@ -732,7 +732,7 @@ fn delivery(fact: Delivery) -> Option<Text> {
         Delivery::Failed(Some(DeliveryProof::NotSent)) => Some(Text::ChatNotSent),
         Delivery::Failed(Some(DeliveryProof::NotAccepted)) => Some(Text::ChatNotDelivered),
         Delivery::Failed(Some(DeliveryProof::PartialAnswer)) => Some(Text::ChatBrokeOff),
-        Delivery::Failed(None) => Some(Text::ChatUnknownDelivery),
+        Delivery::Failed(Some(DeliveryProof::Unproven) | None) => Some(Text::ChatUnknownDelivery),
     }
 }
 
@@ -835,6 +835,10 @@ mod tests {
             (
                 Delivery::Failed(Some(DeliveryProof::PartialAnswer)),
                 Some("The answer broke off."),
+            ),
+            (
+                Delivery::Failed(Some(DeliveryProof::Unproven)),
+                Some("Something went wrong. Mochi may already have started on this."),
             ),
             (
                 Delivery::Failed(None),
