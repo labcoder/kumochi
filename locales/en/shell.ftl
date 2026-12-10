@@ -681,6 +681,7 @@ erase-scope-logs = { $app }’s diagnostic logs
 erase-outside = This won’t delete anything already sent to a provider, issues filed on GitHub, or exports and other files saved outside this profile. It won’t close your provider accounts or revoke your API keys.
 erase-models-choice = Also remove downloaded voice models
 erase-models-help = Leave unchecked to keep fully installed voice models.
+erase-models-retry-help = Leave unchecked to try again with the choice you made before.
 erase-warning = This can’t be undone. Deletion can continue offline. You won’t be able to use this profile again until deletion finishes. { $app } will restart. If it doesn’t reopen, open it again.
 erase-cancel = Cancel
 erase-offline = Connect to the background process to delete this profile.

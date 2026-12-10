@@ -262,7 +262,10 @@ pub(crate) fn maintenance(state: Maintenance, link: LinkState, retry: Option<u64
         }
     };
     let models_choice = try_again.is_some()
-        && matches!(state, Maintenance::Incomplete { remaining, .. } if remaining.contains(Category::Models));
+        && matches!(
+            state,
+            Maintenance::Incomplete { remaining, .. } if remaining.contains(Category::Models)
+        );
     Status {
         lines,
         try_again,
@@ -635,7 +638,7 @@ fn maintenance_page(
                 move || remove_models.get(),
                 move |checked| remove_models.set(checked),
                 strings.get(Text::EraseModelsChoice),
-                strings.get(Text::EraseModelsHelp),
+                strings.get(Text::EraseModelsRetryHelp),
             )
         }))
         .child(below)
@@ -804,8 +807,8 @@ mod tests {
         );
     }
 
-    /// The models checkbox shows beside Try again only while the models are left, the one way out
-    /// of an erase that keeps them over settings that can't be read.
+    /// The models checkbox shows beside Try again only while the models are left, so an erase that
+    /// keeps them over settings that can't be read can remove them instead.
     #[test]
     fn the_models_choice_shows_beside_try_again_while_the_models_are_left() {
         for (remaining, retry, shown) in [

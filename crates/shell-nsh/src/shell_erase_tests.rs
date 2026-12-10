@@ -582,7 +582,6 @@ fn left(category: Category) -> Remaining {
     remaining
 }
 
-/// The Try again the maintenance page shows.
 /// Try again on `offer`, keeping the recorded models choice.
 fn kept_choice(offer: u64) -> Press {
     Press::TryAgain {
@@ -591,6 +590,7 @@ fn kept_choice(offer: u64) -> Press {
     }
 }
 
+/// The Try again the maintenance page shows.
 fn offer(shell: &Shell) -> u64 {
     match shell.screen.status {
         EraseStatus::Maintenance(Maintenance::Incomplete {

@@ -612,6 +612,7 @@ texts! {
     EraseOutside => "erase-outside",
     EraseModelsChoice => "erase-models-choice",
     EraseModelsHelp => "erase-models-help",
+    EraseModelsRetryHelp => "erase-models-retry-help",
     EraseWarning => "erase-warning",
     EraseCancel => "erase-cancel",
     EraseOffline => "erase-offline",
