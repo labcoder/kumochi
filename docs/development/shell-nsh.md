@@ -2540,7 +2540,8 @@ applies each call's steps at once.
   the claim is busy, and stops the microphone when the claim is refused. Then the root forwards
   the packets (shell-core's `forward`) on nsh's background runtime and awaits the receipt: the
   gate hears it first, the brain hears `VoiceHoldStopped` from a blocking task, and the owner
-  gets the receipt. A failed receipt revokes the hold's input and waits out the forwarder
+  gets the receipt. A pump or root dropped first still retires the generation through
+  `MicOwner`'s drop. A failed receipt revokes the hold's input and waits out the forwarder
   first. A refused `VoiceHoldStopped` closes its session there, and the pump ends the pair off
   the engine (`Act::End`).
 - **Edge fence.** The keys revoke a hold's input before the pump hears its end, so the link's
