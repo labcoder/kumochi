@@ -3,8 +3,8 @@
 //! scenes.
 
 use kumochi_protocol::message::{
-    ClearChatOutcome, ControlToShell, DataToShell, Deleted, Phase, RunId, SceneId, ThreadId,
-    WorkingTask,
+    CaptureFailure, CaptureFor, ClearChatOutcome, ControlToShell, DataToShell, Deleted, Phase,
+    RunId, SceneId, ThreadId, WorkingTask,
 };
 
 use super::{
@@ -710,4 +710,38 @@ fn a_fenced_erase_refuses_every_turn_until_it_lets_go() {
     assert_eq!(core.handle(turn(Some(MAIN))), Ok(refused(Some(MAIN))));
     core.release_erase();
     assert_eq!(next_run(&mut core), RunId(10));
+}
+
+/// A turn that asked for the screen is counted, then answered once: its refusal and its capture's
+/// failure, and nothing else, even beside a working run. Mutations: drop the capture's answer;
+/// skip the count.
+#[test]
+fn a_screen_turn_is_counted_and_answered_once_with_its_capture() {
+    let mut core = fresh();
+    core.handle(turn(None)).expect("a plain turn");
+    assert_eq!(
+        core.handle(Input::ScreenTurn {
+            turn: 2,
+            thread: Some(U),
+        }),
+        Ok(vec![
+            Effect::Control(ControlToShell::TurnRefused {
+                turn: 2,
+                thread: Some(U),
+            }),
+            Effect::Control(ControlToShell::CaptureFailed {
+                capture_for: CaptureFor::Turn(2),
+                reason: CaptureFailure::Cancelled,
+            }),
+        ])
+    );
+    assert_eq!(core.turns_read, 2);
+    core.turns_read = u32::MAX;
+    assert_eq!(
+        core.handle(Input::ScreenTurn {
+            turn: 3,
+            thread: None,
+        }),
+        Ok(vec![Effect::Broken("more turns than a connection counts")])
+    );
 }

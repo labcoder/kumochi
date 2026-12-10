@@ -6,8 +6,8 @@
 use std::collections::BTreeSet;
 
 use kumochi_protocol::message::{
-    ClearChatOutcome, Content, ControlToShell, DataToShell, Deleted, EventId, MAX_PENDING_DELETES,
-    RepeatHow, RunId, RunOrigin, SceneId, ThreadId, WorkingTask,
+    CaptureFailure, CaptureFor, ClearChatOutcome, Content, ControlToShell, DataToShell, Deleted,
+    EventId, MAX_PENDING_DELETES, RepeatHow, RunId, RunOrigin, SceneId, ThreadId, WorkingTask,
 };
 
 use super::{Coordinator, Effect, Ending, Input, Notify, Stale, StoreOp};
@@ -139,6 +139,28 @@ impl Coordinator {
             let refused = ControlToShell::TurnRefused { turn, thread };
             effects.push(Effect::Control(refused));
         }
+    }
+
+    /// A typed turn that asked for the screen, counted, then refused before anything is captured.
+    /// Its capture is answered too, which ends the shell's exclusion lease.
+    pub(super) fn screen_turn(
+        &mut self,
+        turn: u32,
+        thread: Option<ThreadId>,
+        effects: &mut Vec<Effect>,
+    ) {
+        if !self.count(effects) {
+            return;
+        }
+        let failed = ControlToShell::CaptureFailed {
+            capture_for: CaptureFor::Turn(turn),
+            reason: CaptureFailure::Cancelled,
+        };
+        effects.push(Effect::Control(ControlToShell::TurnRefused {
+            turn,
+            thread,
+        }));
+        effects.push(Effect::Control(failed));
     }
 
     /// A stored message sent again, admitted as a typed turn is, but never over its own thread's

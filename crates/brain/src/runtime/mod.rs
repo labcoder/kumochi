@@ -20,6 +20,8 @@ mod issues;
 mod local;
 mod recovery;
 mod screen_gate;
+#[cfg(test)]
+mod screen_turn_tests;
 mod settings;
 mod store_thread;
 mod terminal;
@@ -44,7 +46,7 @@ use kumochi_protocol::message::DataToBrain::{Hello, QueuedHello, TextMetrics};
 use kumochi_protocol::message::{
     AudioSession, ClearChatOutcome, ConnectionKind, ControlToBrain, ControlToShell, DATA_WINDOW,
     DataToBrain, DataToShell, Deleted, MAX_PENDING_TURNS, MAX_VISIBLE_SCENES, RunId,
-    SceneDescriptor, SceneId, SegmentStart, SpeechPcm, ThreadId, Transcript,
+    SceneDescriptor, SceneId, ScreenChoice, SegmentStart, SpeechPcm, ThreadId, Transcript,
 };
 use kumochi_protocol::tap::{Direction, Tapped as _};
 use kumochi_scene::display::TextMetricsV1;
@@ -2381,16 +2383,26 @@ async fn read_data<const WATCH_FATAL: bool>(
             )) if !Registration::admits(registration) => {
                 return Ended::Broken("turn before queued audio registration");
             }
-            Ok(Some(
-                DataToBrain::AskAbout { .. }
-                | DataToBrain::Repeat { .. }
-                | DataToBrain::TextSubmit {
-                    screen: kumochi_protocol::message::ScreenChoice::Include { .. },
-                    ..
-                },
-            )) if registration.is_some() => return Ended::Broken("non-Plain queued turn"),
+            Ok(Some(DataToBrain::AskAbout { .. } | DataToBrain::Repeat { .. }))
+                if registration.is_some() =>
+            {
+                return Ended::Broken("non-Plain queued turn");
+            }
             Ok(Some(DataToBrain::TextSubmit {
-                turn, thread, text, ..
+                turn,
+                screen: ScreenChoice::Include { .. } | ScreenChoice::Screen(_),
+                thread,
+                ..
+            })) => {
+                if let Some(ended) = take(turns, Input::ScreenTurn { turn, thread }) {
+                    return ended;
+                }
+            }
+            Ok(Some(DataToBrain::TextSubmit {
+                turn,
+                screen: ScreenChoice::None,
+                thread,
+                text,
             })) => {
                 if let Some(ended) = take(turns, Input::Turn { turn, thread, text }) {
                     return ended;

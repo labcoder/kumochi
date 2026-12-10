@@ -238,6 +238,9 @@ pub(super) fn control_input(message: ControlToBrain) -> Result<Option<Input>, En
             tracing::debug!(op = message.op(), "hold control ignored");
             None
         }
+        // shortcut: every screen turn is refused before capture, so there is nothing to cancel
+        // until typed screen admission records this (OSC-1105).
+        ControlToBrain::CancelPictured { .. } => None,
         ControlToBrain::AudioOutput { rate, .. } if check_rate(rate).is_err() => {
             return Err(Ended::Broken("an output rate out of bounds"));
         }
