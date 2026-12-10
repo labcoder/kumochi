@@ -64,6 +64,15 @@ fn chat_open() -> Opened {
     opened
 }
 
+/// Kumo's chip before the brain answers its choice by id.
+fn kumo_checking() -> ChipShown {
+    ChipShown {
+        model: ModelShown::Checking,
+        read_only: true,
+        picker: None,
+    }
+}
+
 fn controls_of(heard: &Receiver<ControlToBrain>) -> Vec<ControlToBrain> {
     std::iter::from_fn(|| heard.try_recv().ok()).collect()
 }
@@ -216,7 +225,7 @@ fn an_open_chat_shows_an_online_box_with_nothing_working() {
             working: false,
             stops: false,
             asking: None,
-            chip: ChipShown::default(),
+            chip: kumo_checking(),
         })
     );
 }
@@ -512,7 +521,7 @@ fn another_tasks_run_keeps_send_so_a_send_can_ask() {
             working: false,
             stops: true,
             asking: None,
-            chip: ChipShown::default(),
+            chip: kumo_checking(),
         }),
         "the box still shows Send, and Esc would stop the task"
     );
@@ -775,12 +784,14 @@ fn the_box_ends_in_the_talk_keys_until_it_holds_words_and_in_stop_while_it_works
 
 mod picker {
     use kumochi_protocol::message::{
+        ChoiceRead, ChoiceRev,
         ConnectionKind::{self, ChatGpt, ClaudeCode},
-        DataToShell,
+        ControlToShell, DataToShell,
         Effort::{self, High, Low, Medium},
-        EffortSet, ModelChoice, ModelInfo, ModelName, ModelSlug, SettingsOp,
+        EffortSet, ModelChoice, ModelInfo, ModelName, ModelSlug, SavedChoice, SettingsOp, ThreadOp,
     };
-    use kumochi_shell_core::picker::{Click, Key};
+    use kumochi_shell_core::picker::{Click, DefaultEntry, Key};
+    use kumochi_shell_core::runs::MODEL_WRITE_TIME;
 
     use super::*;
     use crate::platform::shell::chat::pick::{ModelRow, PickInput};
@@ -826,9 +837,8 @@ mod picker {
         }
     }
 
-    /// Kumo's chat open with `default` saved and both catalogs held.
-    fn offered(default: ModelChoice) -> Opened {
-        let mut opened = chat_open();
+    /// Pair 1's settings with `default` saved.
+    fn defaulting(default: ModelChoice) -> LinkEvent {
         let LinkEvent::Settings {
             generation,
             mut view,
@@ -838,11 +848,22 @@ mod picker {
             unreachable!("settings_at gives settings");
         };
         view.default_model = Some(default);
-        let _ = opened.shell.apply(LinkEvent::Settings {
+        LinkEvent::Settings {
             generation,
             view,
             answer,
-        });
+        }
+    }
+
+    /// Kumo's chat open with `default` saved, both catalogs held, and Kumo read as following it.
+    fn offered(default: ModelChoice) -> Opened {
+        offered_to(default, SavedChoice::Inherit)
+    }
+
+    /// Kumo's chat open with `default` saved, both catalogs held, and Kumo's choice read as `kumo`.
+    fn offered_to(default: ModelChoice, kumo: SavedChoice) -> Opened {
+        let mut opened = chat_open();
+        let _ = opened.shell.apply(defaulting(default));
         let _ = opened.shell.apply(catalog(
             ChatGpt,
             &[
@@ -853,6 +874,7 @@ mod picker {
         let _ = opened
             .shell
             .apply(catalog(ClaudeCode, &[("opus", "Opus", &[Medium, High])]));
+        opened.shell.read_answered(1, found(kumo, 0));
         opened
     }
 
@@ -1044,6 +1066,447 @@ mod picker {
             })
         );
     }
+
+    const KUMO: ThreadId = ThreadId(1);
+    const OWN: ThreadId = ThreadId(9);
+
+    fn found(choice: SavedChoice, revision: u64) -> ChoiceRead {
+        ChoiceRead::Found {
+            choice,
+            revision: ChoiceRev(revision),
+        }
+    }
+
+    fn set(request: u32, thread: ThreadId, choice: Option<ModelChoice>) -> [ControlToBrain; 1] {
+        [ControlToBrain::ThreadOp(ThreadOp::SetModel {
+            request,
+            thread,
+            choice,
+        })]
+    }
+
+    /// The brain's answer to write `request` on pair 1.
+    fn written(request: u32, thread: ThreadId, result: ChoiceRead) -> LinkEvent {
+        LinkEvent::ModelChoice {
+            generation: 1,
+            reply: ControlToShell::ThreadModelSet {
+                request,
+                thread,
+                result,
+            },
+        }
+    }
+
+    fn model(name: &str, effort: Effort) -> ModelShown {
+        ModelShown::Model {
+            name: name.into(),
+            effort: Some(effort),
+        }
+    }
+
+    /// Use the default while the chat follows the default, the keys on it.
+    const FOLLOWING: DefaultEntry = DefaultEntry {
+        ticked: true,
+        highlighted: true,
+    };
+    /// Use the default while the chat holds its own choice.
+    const OFFERED: DefaultEntry = DefaultEntry {
+        ticked: false,
+        highlighted: false,
+    };
+
+    /// Task 9 open in the box with `own` read as its choice (read 2); the default is Luna · High.
+    fn task_on(own: SavedChoice) -> Opened {
+        let mut opened = offered(choice("gpt-a", High, ChatGpt));
+        assert!(opened.shell.chat.runs_mut().select_thread(Some(OWN)));
+        opened.shell.read_answered(2, found(own, 1));
+        drop(opened.step());
+        drop(controls_of(&opened.controls));
+        opened
+    }
+
+    /// C1. Mutation: show the popover's pick on the chip while its write is unanswered.
+    #[test]
+    fn a_tasks_pick_shows_checking_then_only_what_the_brain_answered() {
+        let mut opened = task_on(SavedChoice::Inherit);
+        opened.ask(Input::Pick(PickInput::Open));
+        let chip = opened.step().0.expect("open").chip;
+        assert_eq!((&chip.model, chip.read_only), (&model("Luna", High), false));
+        let picker = chip.picker.expect("open");
+        assert_eq!(picker.default, Some((FOLLOWING, model("Luna", High))));
+        assert_eq!(
+            picker.groups[0],
+            (ChatGpt, vec![row(0, "Luna"), row(1, "Terra")]),
+            "no model is ticked while it follows the default"
+        );
+
+        opened.ask(Input::Pick(PickInput::Model(1, Click::Single)));
+        assert_eq!(
+            controls_of(&opened.controls),
+            set(3, OWN, Some(choice("gpt-b", High, ChatGpt)))
+        );
+        let chip = opened.step().0.expect("checking").chip;
+        assert_eq!((chip.model, chip.read_only), (ModelShown::Checking, true));
+
+        let terra_low = choice("gpt-b", Low, ChatGpt);
+        let _ = opened
+            .shell
+            .apply(written(3, OWN, found(SavedChoice::Chosen(terra_low), 2)));
+        let chip = opened.step().0.expect("answered").chip;
+        assert_eq!(
+            (chip.model, chip.read_only),
+            (model("Terra", Low), false),
+            "the brain's level, not the picked one"
+        );
+        assert_eq!(
+            chip.picker
+                .map(|p| (p.groups[0].1.clone(), p.level, p.default)),
+            Some((
+                vec![row(0, "Luna"), picked(1, "Terra")],
+                Some(Low),
+                Some((OFFERED, model("Luna", High)))
+            )),
+            "the open popover follows it"
+        );
+    }
+
+    /// C2. Mutation: send today's default as the task's choice instead of a Clear.
+    #[test]
+    fn use_the_default_clears_the_tasks_choice_and_the_chip_then_follows_the_default() {
+        let mut opened = task_on(SavedChoice::Chosen(choice("opus", High, ClaudeCode)));
+        opened.ask(Input::Pick(PickInput::Open));
+        let chip = opened.step().0.expect("open").chip;
+        assert_eq!(chip.model, model("Opus", High));
+        assert_eq!(
+            chip.picker.and_then(|p| p.default),
+            Some((OFFERED, model("Luna", High)))
+        );
+        opened.ask(Input::Pick(PickInput::UseDefault));
+        assert_eq!(controls_of(&opened.controls), set(3, OWN, None));
+        let chip = opened.step().0.expect("checking").chip;
+        assert_eq!((chip.model, chip.picker), (ModelShown::Checking, None));
+
+        let _ = opened
+            .shell
+            .apply(written(3, OWN, found(SavedChoice::Inherit, 2)));
+        assert_eq!(
+            opened.step().0.map(|c| c.chip.model),
+            Some(model("Luna", High))
+        );
+        let _ = opened
+            .shell
+            .apply(defaulting(choice("gpt-b", Low, ChatGpt)));
+        assert_eq!(
+            opened.step().0.map(|c| c.chip.model),
+            Some(model("Terra", Low)),
+            "the default moved, and the task with it"
+        );
+        assert_eq!(controls_of(&opened.controls), []);
+    }
+
+    /// C3. Mutation: leave a chat's open popover on its refused pick (drop `chip_settle`'s
+    /// reopen).
+    #[test]
+    fn a_refused_write_rereads_and_the_chip_and_popover_return_to_the_saved_choice() {
+        let opus = choice("opus", High, ClaudeCode);
+        let mut opened = task_on(SavedChoice::Chosen(opus.clone()));
+        opened.ask(Input::Pick(PickInput::Open));
+        drop(opened.step());
+        opened.ask(Input::Pick(PickInput::Model(1, Click::Single)));
+        assert_eq!(
+            controls_of(&opened.controls),
+            set(3, OWN, Some(choice("gpt-b", High, ChatGpt)))
+        );
+        assert_eq!(
+            opened.step().0.map(|c| c.chip.model),
+            Some(ModelShown::Checking)
+        );
+        let _ = opened.shell.apply(written(3, OWN, ChoiceRead::Failed));
+        assert_eq!(opened.step().0, None, "still checking");
+        assert_eq!(
+            controls_of(&opened.controls),
+            [ControlToBrain::ReadModel {
+                request: 4,
+                thread: OWN
+            }]
+        );
+        opened
+            .shell
+            .read_answered(4, found(SavedChoice::Chosen(opus), 1));
+        let chip = opened.step().0.expect("settled").chip;
+        assert_eq!(chip.model, model("Opus", High));
+        assert_eq!(
+            chip.picker.map(|p| (p.groups, p.level)),
+            Some((
+                vec![
+                    (ChatGpt, vec![row(0, "Luna"), row(1, "Terra")]),
+                    (ClaudeCode, vec![picked(2, "Opus")]),
+                ],
+                Some(High)
+            )),
+            "the popover is back on the saved choice"
+        );
+    }
+
+    /// C4. Mutation: post no wake at an unanswered write's deadline.
+    #[test]
+    fn an_unanswered_write_rereads_at_its_deadline_and_a_late_answer_changes_nothing() {
+        let mut opened = task_on(SavedChoice::Inherit);
+        opened.ask(Input::Pick(PickInput::Open));
+        drop(opened.step());
+        let before = Instant::now();
+        opened.ask(Input::Pick(PickInput::Model(1, Click::Double)));
+        let after = Instant::now();
+        let terra = choice("gpt-b", High, ChatGpt);
+        assert_eq!(
+            controls_of(&opened.controls),
+            set(3, OWN, Some(terra.clone()))
+        );
+        opened.shell.chat_settle(after);
+        let due = opened
+            .shell
+            .owed
+            .drain(..)
+            .find_map(|owed| match owed {
+                Owed::Next(Next::Wake(at))
+                    if before + MODEL_WRITE_TIME <= at && at <= after + MODEL_WRITE_TIME =>
+                {
+                    Some(at)
+                }
+                _ => None,
+            })
+            .expect("a wake at the write's deadline");
+        opened.shell.chat_settle(due);
+        assert_eq!(
+            controls_of(&opened.controls),
+            [ControlToBrain::ReadModel {
+                request: 4,
+                thread: OWN
+            }]
+        );
+        let _ = opened
+            .shell
+            .apply(written(3, OWN, found(SavedChoice::Chosen(terra), 2)));
+        assert_eq!(opened.step().0, None, "still checking");
+        opened
+            .shell
+            .read_answered(4, found(SavedChoice::Inherit, 1));
+        assert_eq!(
+            opened.step().0.map(|c| c.chip.model),
+            Some(model("Luna", High))
+        );
+    }
+
+    /// C5. Mutations: route Kumo's chat to the default whatever it holds; route it to its own
+    /// choice whatever it holds.
+    #[test]
+    fn kumos_chip_edits_the_default_unless_kumo_already_holds_its_own_choice() {
+        let mut opened = offered(choice("gpt-a", High, ChatGpt));
+        opened.ask(Input::Pick(PickInput::Open));
+        assert_eq!(
+            opened
+                .step()
+                .0
+                .and_then(|c| c.chip.picker)
+                .map(|p| p.default),
+            Some(None)
+        );
+        opened.ask(Input::Pick(PickInput::Model(1, Click::Double)));
+        assert_eq!(
+            controls_of(&opened.controls),
+            sets(choice("gpt-b", High, ChatGpt))
+        );
+
+        let opus = choice("opus", High, ClaudeCode);
+        let mut opened = offered_to(choice("gpt-a", High, ChatGpt), SavedChoice::Chosen(opus));
+        assert_eq!(
+            opened.step().0.map(|c| c.chip.model),
+            Some(model("Opus", High)),
+            "an earlier build's choice for Kumo"
+        );
+        opened.ask(Input::Pick(PickInput::Open));
+        assert_eq!(
+            opened
+                .step()
+                .0
+                .and_then(|c| c.chip.picker)
+                .map(|p| p.default),
+            Some(Some((OFFERED, model("Luna", High))))
+        );
+        opened.ask(Input::Pick(PickInput::Model(1, Click::Double)));
+        let terra = choice("gpt-b", High, ChatGpt);
+        assert_eq!(
+            controls_of(&opened.controls),
+            set(2, KUMO, Some(terra.clone()))
+        );
+        let _ = opened
+            .shell
+            .apply(written(2, KUMO, found(SavedChoice::Chosen(terra), 1)));
+        opened.ask(Input::Pick(PickInput::Open));
+        opened.ask(Input::Pick(PickInput::UseDefault));
+        assert_eq!(controls_of(&opened.controls), set(3, KUMO, None));
+        let _ = opened
+            .shell
+            .apply(written(3, KUMO, found(SavedChoice::Inherit, 2)));
+        opened.ask(Input::Pick(PickInput::Open));
+        let chip = opened.step().0.expect("open").chip;
+        assert_eq!(
+            (chip.model, chip.picker.map(|p| p.default)),
+            (model("Luna", High), Some(None)),
+            "Kumo follows the default again"
+        );
+    }
+
+    /// C6. Mutation: give a New chat's chip nothing to edit (`NoThread` read as Unsettled).
+    #[test]
+    fn a_new_chats_pick_writes_the_default_and_no_chat() {
+        let mut opened = offered(choice("gpt-a", High, ChatGpt));
+        assert!(opened.shell.chat.runs_mut().select_thread(None));
+        drop(opened.step());
+        drop(controls_of(&opened.controls));
+        opened.ask(Input::Pick(PickInput::Open));
+        let chip = opened.step().0.expect("open").chip;
+        assert_eq!(
+            (chip.model, chip.read_only, chip.picker.map(|p| p.default)),
+            (model("Luna", High), false, Some(None))
+        );
+        opened.ask(Input::Pick(PickInput::Model(1, Click::Double)));
+        assert_eq!(
+            controls_of(&opened.controls),
+            sets(choice("gpt-b", High, ChatGpt))
+        );
+    }
+
+    /// C7. Mutation: let a chip that takes no write now take presses.
+    #[test]
+    fn a_checking_chip_opens_nothing_and_its_open_popover_drops_presses() {
+        let mut opened = offered(choice("gpt-a", High, ChatGpt));
+        assert_eq!(
+            opened.step().0.map(|c| c.chip.model),
+            Some(model("Luna", High))
+        );
+        assert!(opened.shell.chat.runs_mut().select_thread(Some(OWN)));
+        let chip = opened.step().0.expect("checking").chip;
+        assert_eq!((chip.model, chip.read_only), (ModelShown::Checking, true));
+        assert_eq!(
+            controls_of(&opened.controls),
+            [ControlToBrain::ReadModel {
+                request: 2,
+                thread: OWN
+            }]
+        );
+        opened.ask(Input::Pick(PickInput::Open));
+        assert_eq!(opened.step().0, None, "no popover");
+
+        opened
+            .shell
+            .read_answered(2, found(SavedChoice::Inherit, 1));
+        opened.ask(Input::Pick(PickInput::Open));
+        drop(opened.step());
+        opened.ask(Input::Pick(PickInput::Model(1, Click::Single)));
+        assert_eq!(
+            controls_of(&opened.controls),
+            set(3, OWN, Some(choice("gpt-b", High, ChatGpt)))
+        );
+        drop(opened.step());
+        opened.ask(Input::Pick(PickInput::Level(Low)));
+        opened.ask(Input::Pick(PickInput::Key(Key::Down)));
+        assert_eq!(controls_of(&opened.controls), []);
+        assert_eq!(opened.step().0, None, "the popover stays as it was");
+        opened.ask(Input::Pick(PickInput::Key(Key::Escape)));
+        assert_eq!(
+            opened.step().0.map(|c| (c.chip.model, c.chip.picker)),
+            Some((ModelShown::Checking, None)),
+            "Esc still closes it"
+        );
+        assert_eq!(controls_of(&opened.controls), []);
+    }
+
+    /// The brain refuses every write to a chat on a local model, and to every chat while the
+    /// default is local or unread (no default here). Mutations: let a chat's chip write whatever
+    /// the default; read no default as writable; let a chat on a local model write.
+    #[test]
+    fn a_chat_the_brain_takes_no_write_for_shows_a_read_only_chip() {
+        let local = ConnectionKind::LocalChat;
+        let here = choice("here", Low, local);
+        let opus = choice("opus", High, ClaudeCode);
+        let here_shown = ModelShown::Model {
+            name: "Here".into(),
+            effort: None,
+        };
+        for (default, own, shown) in [
+            (defaulting(here.clone()), &opus, model("Opus", High)),
+            (
+                settings_at(1, DockPosition::Center),
+                &opus,
+                model("Opus", High),
+            ),
+            (
+                defaulting(choice("gpt-a", High, ChatGpt)),
+                &here,
+                here_shown,
+            ),
+        ] {
+            let mut opened = task_on(SavedChoice::Chosen(own.clone()));
+            let _ = opened.shell.apply(catalog(local, &[("here", "Here", &[])]));
+            let _ = opened.shell.apply(default);
+            let chip = opened.step().0.expect("read-only").chip;
+            assert_eq!((&chip.model, chip.read_only), (&shown, true), "{shown:?}");
+            opened.ask(Input::Pick(PickInput::Open));
+            assert_eq!(opened.step().0, None, "no popover: {shown:?}");
+            assert_eq!(controls_of(&opened.controls), []);
+        }
+    }
+
+    /// Mutation: keep a chat's popover through any Checking, not only its own chat's.
+    #[test]
+    fn the_popover_closes_when_the_box_moves_to_another_chat() {
+        for other in [KUMO, ThreadId(7)] {
+            let mut opened = task_on(SavedChoice::Inherit);
+            opened.ask(Input::Pick(PickInput::Open));
+            assert!(opened.step().0.is_some_and(|c| c.chip.picker.is_some()));
+            assert!(opened.shell.chat.runs_mut().select_thread(Some(other)));
+            assert_eq!(
+                opened.step().0.map(|c| (c.chip.model, c.chip.picker)),
+                Some((ModelShown::Checking, None)),
+                "{other:?}"
+            );
+        }
+    }
+
+    /// C9. Mutations: keep the popover whatever its chip edits now; show a chat that is gone as
+    /// Checking.
+    #[test]
+    fn the_popover_closes_when_its_chat_is_gone_or_a_new_chat_becomes_a_task() {
+        let mut opened = task_on(SavedChoice::Inherit);
+        opened.ask(Input::Pick(PickInput::Open));
+        drop(opened.step());
+        opened.ask(Input::Pick(PickInput::Model(1, Click::Single)));
+        drop(controls_of(&opened.controls));
+        let _ = opened.shell.apply(written(3, OWN, ChoiceRead::Missing));
+        let chip = opened.step().0.expect("gone").chip;
+        assert_eq!(
+            (chip.model, chip.read_only, chip.picker),
+            (model("Luna", High), true, None),
+            "deleted elsewhere: read-only, never Checking"
+        );
+
+        let mut opened = offered(choice("gpt-a", High, ChatGpt));
+        assert!(opened.shell.chat.runs_mut().select_thread(None));
+        opened.ask(Input::Pick(PickInput::Open));
+        assert!(opened.step().0.is_some_and(|c| c.chip.picker.is_some()));
+        opened.ask(Input::Send("hello".into()));
+        let _ = opened.shell.apply(LinkEvent::RunState {
+            generation: 1,
+            run: RunId(2),
+            thread: OWN,
+            phase: Phase::Thinking,
+            error: None,
+            origin: Some(RunOrigin::Typed { turn: 1 }),
+        });
+        let chip = opened.step().0.expect("promoted").chip;
+        assert_eq!((chip.model, chip.picker), (ModelShown::Checking, None));
+    }
 }
 
 /// The question is up while Kumo speaks an ended run's tail, run 7, on pair 1.
@@ -1121,6 +1584,68 @@ fn readies(told: &[Told]) -> Vec<&str> {
             _ => None,
         })
         .collect()
+}
+
+/// The pump wakes owed so far.
+fn wakes_owed(chat: &Opened) -> usize {
+    (chat.shell.owed.iter())
+        .filter(|owed| matches!(owed, Owed::Next(Next::Wake(_))))
+        .count()
+}
+
+/// A send the pair keeps out with no speech to cut and no drain on its pair has nothing to wait
+/// on: it is refused busy at once the ordinary way, its words in the box, nothing stopped and no
+/// deadline woken for. Mutation: let the drain's drop of a send with no run carry a notice, which
+/// refuses it a second time.
+#[test]
+fn a_send_kept_out_with_no_speech_or_drain_is_refused_busy_at_once() {
+    let t0 = Instant::now();
+    let mut chat = chat_open();
+    pair_reads(&chat, TurnBlock::Other, None);
+    chat.ask_at(Input::Send("nothing to cut".into()), t0);
+    assert_eq!(
+        wakes_owed(&chat),
+        0,
+        "no drain is waited on, so no wake is owed"
+    );
+    assert_eq!(
+        answers(&chat.step().1),
+        [("nothing to cut", Submission::Refused(Text::TurnBusy))]
+    );
+    assert_eq!(speaker_stops(&chat.shell), []);
+    assert_eq!(chat.turns(), []);
+    tick(&mut chat.shell, t0 + WAIT);
+    assert_eq!(
+        answers(&chat.step().1),
+        [],
+        "nothing is refused again later"
+    );
+}
+
+/// A second Enter once the speech is gone but the pair still keeps turns out joins the drain
+/// already on its pair: the first send's place is given up quietly, nothing is stopped twice, and
+/// the box is told to send only the second, once. Mutation: a send with no run starts no wait
+/// beside an existing drain.
+#[test]
+fn a_send_with_no_speech_joins_the_drain_already_on_its_pair() {
+    let t0 = Instant::now();
+    let mut chat = speaking_box(t0);
+    chat.ask_at(Input::Send("first".into()), t0);
+    assert_eq!(speaker_stops(&chat.shell), [(RunId(7), true)]);
+    drop(chat.step());
+    speak(&chat.shell, None);
+    pair_reads(&chat, TurnBlock::Other, None);
+    chat.ask_at(Input::Send("second".into()), t0 + RECHECK);
+    assert_eq!(
+        answers(&chat.step().1),
+        [],
+        "neither send is refused: the second waits on the drain"
+    );
+    assert_eq!(speaker_stops(&chat.shell), [], "stopped once");
+    pair_reads(&chat, TurnBlock::Open, None);
+    tick(&mut chat.shell, t0 + RECHECK * 2);
+    assert_eq!(readies(&chat.step().1), ["second"]);
+    assert_eq!(chat.turns(), []);
 }
 
 /// A send over queued speech stops exactly that run's tail once and waits, unsent and still in
@@ -1205,6 +1730,24 @@ fn a_send_its_box_left_stops_nothing() {
     tick(&mut chat.shell, t0 + RECHECK * 2);
     assert_eq!(speaker_stops(&chat.shell), []);
     assert_eq!(chat.step().1.len(), 0);
+}
+
+/// A send whose pair holds another run's speech by the time it is read is refused as not sent,
+/// not as busy: its words stay in the box and the drain ends. Mutation: map the drain's failure
+/// notice back to the busy one.
+#[test]
+fn a_send_whose_speech_was_succeeded_is_refused_not_sent() {
+    let t0 = Instant::now();
+    let mut chat = speaking_box(t0);
+    chat.ask_at(Input::Send("over speech".into()), t0);
+    drop(chat.step());
+    pair_reads(&chat, TurnBlock::Speech, Some(ActiveRun::Ended(RunId(8))));
+    tick(&mut chat.shell, t0 + RECHECK);
+    assert_eq!(
+        answers(&chat.step().1),
+        [("over speech", Submission::Refused(Text::TurnNotSent))]
+    );
+    assert_eq!(chat.turns(), []);
 }
 
 /// A task that starts working while the send waits refuses it with that notice, its words kept.

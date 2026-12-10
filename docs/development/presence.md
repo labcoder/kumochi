@@ -744,7 +744,8 @@ held-word recovery only for its own gesture, leaving a newer hold's copy recover
 `presenter/owner.rs` in shell-core holds the shell's sequencing of the presenter, with no GPUI
 import: the order a paint is acknowledged in (`ack_paint`: a failure's effects first, then each
 `StepShown` while the paint counts, then the first paint's start) and the scene watchdog's arming
-(`watchdog`, and `watchdog_fired`, which does nothing once the deadline or the session has changed).
+(`watchdog`, and `watchdog_fired` or `watchdog_fired_at` at the timer's own time, which do nothing
+once the deadline or the session has changed).
 It also dispatches the presenter's effects in order (`scene_effects_at`: a broken stream or a
 refused control ends the connection, and a consumption that ends the session stops the dispatch),
 applies a worker's completion after the effects already ready (`completed`), routes a stop

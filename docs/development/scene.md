@@ -2497,8 +2497,9 @@ word on the screenshot can still come. Every report but the release can come twi
 changes nothing the second time; the release is made once, immediately before its
 `ScreenRelease` is written. A lost session forgets the watched hold. NativeShell makes the same
 reports at the same moments from `drawing/marks.rs` and its pump
-([shell-nsh.md](shell-nsh.md#screen-marks)), except `run_ended`, `screen_off` and `marks_skipped`,
-which come with OSC-954's next change.
+([shell-nsh.md](shell-nsh.md#screen-marks)), except `screen_off` at the box's uncheck: it comes
+only when the brain says the setting is off. A display placed again after the first is a
+`screen_changed` there, not only a `set_display`.
 
 | Call | From | When |
 |---|---|---|

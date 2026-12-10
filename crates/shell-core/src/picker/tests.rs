@@ -1,10 +1,10 @@
 use kumochi_protocol::message::{
     ConnectionKind::{self, ChatGpt, ClaudeCode},
     Effort::{self, High, Low, Max, Medium, XHigh},
-    EffortSet, ModelChoice, ModelInfo, ModelName, ModelSlug,
+    EffortSet, ModelChoice, ModelInfo, ModelName, ModelSlug, SavedChoice,
 };
 
-use super::{Chip, Click, Key, Outcome, Picker, changed_line, chip};
+use super::{Chip, Click, DefaultEntry, Key, Outcome, Pick, Picker, changed_line, chip};
 use crate::settings::Settings;
 use crate::strings::Strings;
 
@@ -55,7 +55,7 @@ fn slugs(picker: &Picker, settings: &Settings) -> Vec<String> {
 /// Writes `choice` and keeps the popover open.
 fn stays(choice: ModelChoice) -> Outcome {
     Outcome {
-        send: Some(choice),
+        send: Some(Pick::Model(choice)),
         close: false,
     }
 }
@@ -63,7 +63,7 @@ fn stays(choice: ModelChoice) -> Outcome {
 /// Writes `choice` and closes.
 fn closes(choice: ModelChoice) -> Outcome {
     Outcome {
-        send: Some(choice),
+        send: Some(Pick::Model(choice)),
         close: true,
     }
 }
@@ -365,6 +365,116 @@ fn an_empty_catalog_offers_nothing_to_press() {
     }
     assert_eq!(picker.press_model(&settings, 0, Click::Double), NOTHING);
     assert_eq!(picker.press_level(&settings, Low), NOTHING);
+}
+
+/// C8. Mutations: show Use the default in the default's own picker; keep local models in a
+/// chat's; let a search hide the entry.
+#[test]
+fn a_chats_picker_reaches_use_the_default_above_the_list_and_offers_no_local_model() {
+    let mut settings = offered();
+    settings.set_models(ConnectionKind::LocalChat, vec![info("here", "Here", &[])]);
+    let own = choice("gpt-b", High, ChatGpt);
+    let entry = |ticked, highlighted| {
+        Some(DefaultEntry {
+            ticked,
+            highlighted,
+        })
+    };
+
+    let mut global = Picker::open(&settings, Some(own.clone()));
+    assert_eq!(global.default_entry(), None);
+    assert_eq!(
+        slugs(&global, &settings),
+        ["gpt-a", "gpt-b", "opus", "plain", "here"]
+    );
+    for _ in 0..2 {
+        assert_eq!(global.key(&settings, Key::Up), NOTHING);
+    }
+    assert_eq!(
+        global.highlight(&settings),
+        Some(0),
+        "nothing above the list"
+    );
+
+    let mut picker = Picker::for_chat(&settings, &SavedChoice::Chosen(own), None);
+    assert_eq!(
+        slugs(&picker, &settings),
+        ["gpt-a", "gpt-b", "opus", "plain"]
+    );
+    assert_eq!(
+        (picker.highlight(&settings), picker.default_entry()),
+        (Some(1), entry(false, false))
+    );
+    for _ in 0..2 {
+        assert_eq!(picker.key(&settings, Key::Up), NOTHING);
+    }
+    assert_eq!(
+        (picker.highlight(&settings), picker.default_entry()),
+        (None, entry(false, true))
+    );
+    assert_eq!(picker.key(&settings, Key::Down), NOTHING);
+    assert_eq!(picker.highlight(&settings), Some(0));
+    picker.search(&settings, "no such model");
+    assert_eq!(picker.key(&settings, Key::Up), NOTHING);
+    assert_eq!(
+        picker.default_entry(),
+        entry(false, true),
+        "the search keeps it"
+    );
+    assert_eq!(
+        picker.key(&settings, Key::Enter),
+        Outcome {
+            send: Some(Pick::Default),
+            close: true
+        }
+    );
+    assert_eq!(
+        (picker.default_entry(), picker.picked()),
+        (entry(true, true), None)
+    );
+}
+
+/// Mutation: compare a pick with the default the chat follows, as if it were its own choice.
+#[test]
+fn a_chat_on_the_default_opens_on_the_entry_and_picking_the_defaults_model_sets_it() {
+    let settings = offered();
+    let luna = choice("gpt-a", High, ChatGpt);
+    let mut picker = Picker::for_chat(&settings, &SavedChoice::Inherit, Some(luna.clone()));
+    assert_eq!(
+        picker.default_entry(),
+        Some(DefaultEntry {
+            ticked: true,
+            highlighted: true
+        })
+    );
+    assert_eq!((picker.highlight(&settings), picker.picked()), (None, None));
+    assert_eq!(
+        picker.levels(&settings),
+        [Low, Medium, High],
+        "the default's"
+    );
+    assert_eq!(
+        picker.key(&settings, Key::Enter),
+        Outcome {
+            send: None,
+            close: true
+        },
+        "it follows the default already"
+    );
+
+    let mut picker = Picker::for_chat(&settings, &SavedChoice::Inherit, Some(luna.clone()));
+    assert_eq!(picker.key(&settings, Key::Down), NOTHING);
+    assert_eq!(picker.key(&settings, Key::Enter), closes(luna.clone()));
+    assert_eq!(
+        (picker.default_entry(), picker.picked()),
+        (
+            Some(DefaultEntry {
+                ticked: false,
+                highlighted: false
+            }),
+            Some(&luna)
+        )
+    );
 }
 
 #[test]
