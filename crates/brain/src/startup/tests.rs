@@ -541,11 +541,11 @@ fn counted_erase(
     left: Option<Category>,
 ) -> (
     Arc<std::sync::atomic::AtomicUsize>,
-    impl Fn(&Arc<SessionLock>) -> Result<u32, Remaining> + Clone + Send + 'static,
+    impl Fn(&Arc<SessionLock>, bool) -> Result<u32, Remaining> + Clone + Send + 'static,
 ) {
     let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counted = Arc::clone(&runs);
-    let erase = move |_: &Arc<SessionLock>| {
+    let erase = move |_: &Arc<SessionLock>, _| {
         counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let Some(category) = left else {
             return Ok(3);

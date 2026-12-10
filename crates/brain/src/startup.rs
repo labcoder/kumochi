@@ -230,13 +230,14 @@ impl Lifecycle {
 
     /// Serves a start that owes an erase until it's complete or the shell quits: the `Complete` it
     /// reached, or none. It runs before logging and before anything else of the profile opens.
-    /// `erase` erases the profile, `store` publishes the capability and `delete` retracts it.
+    /// `erase` erases the profile, removing the models when Try again asks, `store` publishes the
+    /// capability and `delete` retracts it.
     /// Whichever way maintenance ends, it asks `delete` to retract the capability it published; the
     /// ordinary start publishes anew.
     async fn maintain(
         &mut self,
         profile: &Arc<SessionLock>,
-        erase: impl Fn(&Arc<SessionLock>) -> Result<u32, Remaining> + Clone + Send + 'static,
+        erase: impl Fn(&Arc<SessionLock>, bool) -> Result<u32, Remaining> + Clone + Send + 'static,
         store: impl FnOnce(u32, &Capability) -> Result<(), credential::CredentialError>,
         delete: impl FnOnce(u32) -> Result<(), credential::CredentialError>,
     ) -> Result<Option<EraseState>, BrainError> {
@@ -250,15 +251,18 @@ impl Lifecycle {
     async fn serve_erase(
         &mut self,
         profile: &Arc<SessionLock>,
-        erase_profile: impl Fn(&Arc<SessionLock>) -> Result<u32, Remaining> + Clone + Send + 'static,
+        erase_profile: impl Fn(&Arc<SessionLock>, bool) -> Result<u32, Remaining>
+        + Clone
+        + Send
+        + 'static,
         store: impl FnOnce(u32, &Capability) -> Result<(), credential::CredentialError>,
     ) -> Result<Option<EraseState>, BrainError> {
         let remote_confirmed = erase::remote_confirmed(profile.data_dir());
         let lock = Arc::clone(profile);
-        let erase = move || {
+        let erase = move |remove_models| {
             let lock = Arc::clone(&lock);
             let erase_profile = erase_profile.clone();
-            tokio::task::spawn_blocking(move || match erase_profile(&lock) {
+            tokio::task::spawn_blocking(move || match erase_profile(&lock, remove_models) {
                 Ok(others) => EraseState::Complete {
                     remote_confirmed,
                     others,
@@ -266,7 +270,7 @@ impl Lifecycle {
                 Err(remaining) => EraseState::Incomplete { remaining },
             })
         };
-        let first = ipc::attempt(erase()).await;
+        let first = ipc::attempt(erase(false)).await;
         if matches!(first, EraseState::Complete { .. }) {
             return Ok(Some(first));
         }
@@ -495,8 +499,13 @@ enum Checkpoint {
     Helpers,
 }
 
-/// Erases the profile `lock` holds, with the platform's credential store, folders and container.
-fn erase_profile(lock: &Arc<SessionLock>) -> Result<u32, Remaining> {
+/// Erases the profile `lock` holds, with the platform's credential store, folders and container,
+/// removing the models when `remove_models`.
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "the wire carries the models choice as one bit"
+)]
+fn erase_profile(lock: &Arc<SessionLock>, remove_models: bool) -> Result<u32, Remaining> {
     let credentials = platform::credential::admitted_store();
     match (erase_roots(lock.data_dir()), credentials) {
         (Ok(profile), Ok(credentials)) => {
@@ -504,6 +513,7 @@ fn erase_profile(lock: &Arc<SessionLock>) -> Result<u32, Remaining> {
             erase::run(
                 lock,
                 &profile,
+                remove_models,
                 credentials,
                 stage,
                 CREDENTIAL_SERVICE,

@@ -7,7 +7,7 @@
 //! value or the parser's diagnostics: both can hold names.
 
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::platform::{SettingsRead, SettingsWrite};
 use crate::store::choice::StoredChoice;
@@ -286,6 +286,11 @@ impl Config {
                 tracing::warn!("onboarding is owed, but could not be recorded");
             }
         }
+    }
+
+    /// The folder the settings file is in; none without a home.
+    pub(crate) fn dir(&self) -> Option<&Path> {
+        self.path.as_deref().and_then(Path::parent)
     }
 
     /// The settings now.

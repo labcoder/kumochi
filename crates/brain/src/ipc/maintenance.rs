@@ -1,7 +1,8 @@
 //! A start that owes an erase (OSC-917) and whose first attempt left something serves nothing but
 //! the erase's status. It answers the ordinary handshake, then sends `ProfileErase` as the erase
 //! stands, accepting only `Quitting` and `EraseProfile` as Try again, once per incomplete erase
-//! and only on a connection that was sent it. A connection hears the answer to its own request; any
+//! and only on a connection that was sent it. A Try again that removes the models changes an
+//! erase that keeps them, so settings that can't be read never hold it owed. A connection hears the answer to its own request; any
 //! other is told the state as it stands. The erase's own result decides how maintenance ends: a
 //! complete one ends it whether or not a shell heard, and the brain then reports it to its first
 //! ordinary connection. The same pipes go on to serve the ordinary start.
@@ -70,18 +71,24 @@ impl Owed {
     }
 
     /// Answers a Try again on `connection`, which was `told` an Incomplete: only the current one,
-    /// with no retry under way, starts its retry; anything else is Busy.
+    /// with no retry under way, starts its retry with the request's models choice; anything else
+    /// is Busy.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the wire carries the models choice as one bit"
+    )]
     fn try_again(
         &mut self,
         connection: u64,
         request: u32,
         told: Option<u64>,
-        erase: impl FnOnce() -> JoinHandle<EraseState>,
+        remove_models: bool,
+        erase: impl FnOnce(bool) -> JoinHandle<EraseState>,
     ) -> EraseState {
         if self.running.is_some() || told.is_none() || told != self.told() {
             return EraseState::Busy;
         }
-        self.running = Some((erase(), connection, request));
+        self.running = Some((erase(remove_models), connection, request));
         self.state = EraseState::Erasing;
         self.state
     }
@@ -89,7 +96,7 @@ impl Owed {
 
 impl Pipes {
     /// Serves the status of an erase whose first attempt left `incomplete` to each shell that
-    /// connects, running `erase` for a Try again, until it's complete. `reserve` reserves the
+    /// connects, running `erase` for a Try again with its models choice, until it's complete. `reserve` reserves the
     /// issue session each Welcome carries.
     ///
     /// # Errors
@@ -99,7 +106,7 @@ impl Pipes {
         identity: &Identity,
         mut reserve: impl FnMut() -> IssueSession,
         incomplete: EraseState,
-        mut erase: impl FnMut() -> JoinHandle<EraseState>,
+        mut erase: impl FnMut(bool) -> JoinHandle<EraseState>,
     ) -> Result<Maintained, IpcError> {
         // Nothing is recorded: a pipe tap would write to disk before the erase completes.
         let mut tap = Tap::default();
@@ -153,7 +160,7 @@ impl Pipes {
         identity: &Identity,
         tap: &mut Tap,
         reserve: &mut impl FnMut() -> IssueSession,
-        erase: &mut impl FnMut() -> JoinHandle<EraseState>,
+        erase: &mut impl FnMut(bool) -> JoinHandle<EraseState>,
         owed: &mut Owed,
         connection: u64,
     ) -> Result<Option<Maintained>, SessionError> {
@@ -194,8 +201,12 @@ impl Pipes {
             };
             match frame {
                 Ok(Some(ControlToBrain::Quitting)) => return Ok(Some(Maintained::Quit)),
-                Ok(Some(ControlToBrain::EraseProfile { request, .. })) => {
-                    let state = owed.try_again(connection, request, told, &mut *erase);
+                Ok(Some(ControlToBrain::EraseProfile {
+                    request,
+                    remove_models,
+                })) => {
+                    let state =
+                        owed.try_again(connection, request, told, remove_models, &mut *erase);
                     status(&mut control_out, tap, Some(request), state).await?;
                 }
                 // Nothing else is served while the erase is owed.
@@ -224,7 +235,7 @@ async fn status(
 mod tests {
     use super::*;
 
-    fn incomplete() -> JoinHandle<EraseState> {
+    fn incomplete(_: bool) -> JoinHandle<EraseState> {
         tokio::spawn(async {
             let mut remaining = Remaining::default();
             remaining.add(Category::Logs);
@@ -234,21 +245,24 @@ mod tests {
 
     #[tokio::test]
     async fn try_again_answers_only_the_incomplete_its_connection_was_sent() {
-        let first = attempt(incomplete()).await;
+        let first = attempt(incomplete(false)).await;
         let mut owed = Owed {
             running: None,
             state: first,
             finished: 0,
         };
         assert_eq!(
-            owed.try_again(1, 1, None, incomplete),
+            owed.try_again(1, 1, None, false, incomplete),
             EraseState::Busy,
             "a connection never sent the Incomplete"
         );
         let told = owed.told();
-        assert_eq!(owed.try_again(1, 2, told, incomplete), EraseState::Erasing);
         assert_eq!(
-            owed.try_again(1, 3, told, incomplete),
+            owed.try_again(1, 2, told, false, incomplete),
+            EraseState::Erasing
+        );
+        assert_eq!(
+            owed.try_again(1, 3, told, false, incomplete),
             EraseState::Busy,
             "the retry runs"
         );
@@ -259,12 +273,42 @@ mod tests {
         );
         assert!(matches!(owed.state, EraseState::Incomplete { .. }));
         assert_eq!(
-            owed.try_again(2, 4, told, incomplete),
+            owed.try_again(2, 4, told, false, incomplete),
             EraseState::Busy,
             "an Incomplete it wasn't sent"
         );
         let told = owed.told();
-        assert_eq!(owed.try_again(2, 5, told, incomplete), EraseState::Erasing);
+        assert_eq!(
+            owed.try_again(2, 5, told, false, incomplete),
+            EraseState::Erasing
+        );
         assert_eq!(owed.finish(2).await, Some(5), "its own request is answered");
+    }
+
+    /// A Try again's models choice reaches the erase it starts: one recorded as keeping the models
+    /// over settings that can't be read finishes only when the request removes them.
+    #[tokio::test]
+    async fn try_again_runs_the_erase_with_its_models_choice() {
+        let mut owed = Owed {
+            running: None,
+            state: attempt(incomplete(false)).await,
+            finished: 0,
+        };
+        let told = owed.told();
+        let erase = |remove_models| {
+            if remove_models {
+                tokio::spawn(async {
+                    EraseState::Complete {
+                        remote_confirmed: false,
+                        others: 0,
+                    }
+                })
+            } else {
+                incomplete(remove_models)
+            }
+        };
+        assert_eq!(owed.try_again(1, 1, told, true, erase), EraseState::Erasing);
+        assert_eq!(owed.finish(1).await, Some(1));
+        assert!(owed.complete());
     }
 }

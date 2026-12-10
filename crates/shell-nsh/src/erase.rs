@@ -140,9 +140,10 @@ pub(crate) enum Press {
     WelcomeEscape {
         window: u64,
     },
-    /// Try again on the retry offer the page showed.
+    /// Try again on the retry offer the page showed, with its models checkbox.
     TryAgain {
         offer: u64,
+        remove_models: bool,
     },
     /// The close button of the app window shown for `window`.
     Close {
@@ -207,6 +208,9 @@ pub(crate) struct Status {
     pub(crate) lines: Vec<Line>,
     /// Try again, under its offer's id.
     pub(crate) try_again: Option<u64>,
+    /// The models checkbox beside Try again, while the models are left: an erase that keeps them
+    /// can't finish while the settings that list them can't be read.
+    pub(crate) models_choice: bool,
     /// The link's Retry, under its offer's id.
     pub(crate) retry: Option<u64>,
 }
@@ -220,6 +224,7 @@ pub(crate) fn maintenance(state: Maintenance, link: LinkState, retry: Option<u64
             return Status {
                 lines: vec![Line::Status(Text::EraseOpening)],
                 try_again: None,
+                models_choice: false,
                 retry: None,
             };
         }
@@ -231,6 +236,7 @@ pub(crate) fn maintenance(state: Maintenance, link: LinkState, retry: Option<u64
                     Line::Status(link_text(link))
                 }],
                 try_again: None,
+                models_choice: false,
                 retry: retry.filter(|_| failed),
             };
         }
@@ -255,9 +261,12 @@ pub(crate) fn maintenance(state: Maintenance, link: LinkState, retry: Option<u64
             (lines, retry)
         }
     };
+    let models_choice = try_again.is_some()
+        && matches!(state, Maintenance::Incomplete { remaining, .. } if remaining.contains(Category::Models));
     Status {
         lines,
         try_again,
+        models_choice,
         retry: None,
     }
 }
@@ -569,12 +578,19 @@ fn maintenance_page(
     let under = lines
         .next()
         .map_or_else(|| view().into_element(), status_line);
+    // Unchecked whenever the page is built, as the confirmation's is at every opening.
+    let remove_models = signal(false);
     let control = match page.try_again {
         Some(offer) => action(
             strings.get(Text::EraseTryAgain),
             Kind::Destructive,
             || false,
-            move || tell(Press::TryAgain { offer }),
+            move || {
+                tell(Press::TryAgain {
+                    offer,
+                    remove_models: remove_models.get_untracked(),
+                });
+            },
         )
         .into_element(),
         None => delete_button(|| true, || {}),
@@ -614,6 +630,14 @@ fn maintenance_page(
                     Some(control),
                 )),
         )
+        .children(page.models_choice.then(|| {
+            choice(
+                move || remove_models.get(),
+                move |checked| remove_models.set(checked),
+                strings.get(Text::EraseModelsChoice),
+                strings.get(Text::EraseModelsHelp),
+            )
+        }))
         .child(below)
         .child(view().flex_row().children(page.retry.map(|id| {
             action(
@@ -737,6 +761,7 @@ mod tests {
                     Line::Body(Text::EraseOwed),
                 ],
                 try_again: Some(4),
+                models_choice: true,
                 retry: None,
             }
         );
@@ -779,6 +804,24 @@ mod tests {
         );
     }
 
+    /// The models checkbox shows beside Try again only while the models are left, the one way out
+    /// of an erase that keeps them over settings that can't be read.
+    #[test]
+    fn the_models_choice_shows_beside_try_again_while_the_models_are_left() {
+        for (remaining, retry, shown) in [
+            (left(&[Category::Models, Category::Settings]), Some(4), true),
+            (left(&[Category::Models, Category::Settings]), None, false),
+            (left(&[Category::Settings]), Some(4), false),
+        ] {
+            let page = maintenance(
+                Maintenance::Incomplete { remaining, retry },
+                LinkState::Connected,
+                None,
+            );
+            assert_eq!(page.models_choice, shown, "{remaining:?} {retry:?}");
+        }
+    }
+
     /// What went wrong reads as the row's problem line; a reconnect or a connection still coming
     /// keeps the link's own words.
     #[test]
@@ -817,6 +860,7 @@ mod tests {
             Status {
                 lines: vec![Line::Status(Text::EraseOpening)],
                 try_again: None,
+                models_choice: false,
                 retry: None,
             }
         );
@@ -826,6 +870,7 @@ mod tests {
                 Status {
                     lines: vec![Line::Problem(Text::Failed)],
                     try_again: None,
+                    models_choice: false,
                     retry: Some(3),
                 }
             );
@@ -835,6 +880,7 @@ mod tests {
             Status {
                 lines: vec![Line::Status(Text::Reconnecting)],
                 try_again: None,
+                models_choice: false,
                 retry: None,
             }
         );

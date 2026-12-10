@@ -270,6 +270,38 @@ async fn a_store_refusal_lets_the_fence_go_and_uses_up_the_connections_request()
     brain.quit(deadline).await;
 }
 
+/// Keeping the models needs the settings that list them. While those don't parse, a request to
+/// keep them is Failed with nothing recorded and the settings untouched, and the next
+/// connection's request to remove them is recorded.
+#[cfg(windows)]
+#[tokio::test]
+async fn keeping_models_over_unreadable_settings_fails_and_removing_them_is_recorded() {
+    const UNREADABLE: &[u8] = b"[voice\ninstalled = ";
+    let scratch = Scratch::trusted("erase-keep-unreadable");
+    let local = scratch.dir().to_owned();
+    let config = local.join(kumochi_protocol::constants::CONFIG_FILE);
+    std::fs::write(&config, UNREADABLE).expect("settings that don't parse");
+    let mut brain = erasable(&scratch);
+
+    let (answers, ended) = serve(&mut brain, &local, vec![(erase(1, Models::Keep), None)]).await;
+    assert_eq!(answers, [(answered(1, EraseState::Failed), None)]);
+    assert_eq!(ended, Ended::Lost);
+    assert_eq!(
+        std::fs::read(&config).expect("the settings stay"),
+        UNREADABLE
+    );
+
+    let (answers, ended) = serve(&mut brain, &local, vec![(erase(1, Models::Remove), None)]).await;
+    assert_eq!(
+        answers,
+        [(answered(1, EraseState::Restarting), Some(Models::Remove))]
+    );
+    let Ended::Quit { deadline } = ended else {
+        panic!("serving ended as {ended:?}, not through Quit");
+    };
+    brain.quit(deadline).await;
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn an_unadopted_key_paste_keeps_an_erase_busy() {
