@@ -518,10 +518,7 @@ impl Shell {
                 generation,
                 document,
             } => self.open_document(host, generation, document),
-            SettingsPress::ConfirmErase {
-                opening,
-                remove_models,
-            } => self.confirm_erase(opening, remove_models),
+            SettingsPress::ConfirmErase { opening, models } => self.confirm_erase(opening, models),
         }
         None
     }

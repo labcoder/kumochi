@@ -19,6 +19,7 @@ use super::{
     HANDSHAKE_TIMEOUT, Identity, IpcError, NO_SHELL_TIMEOUT, PipeLegs, Pipes, SessionError,
     check_client, framed, greet, read, send,
 };
+use crate::erase::Models;
 use crate::tap::Tap;
 
 /// How a maintenance start ended.
@@ -73,22 +74,18 @@ impl Owed {
     /// Answers a Try again on `connection`, which was `told` an Incomplete: only the current one,
     /// with no retry under way, starts its retry with the request's models choice; anything else
     /// is Busy.
-    #[expect(
-        clippy::fn_params_excessive_bools,
-        reason = "the wire carries the models choice as one bit"
-    )]
     fn try_again(
         &mut self,
         connection: u64,
         request: u32,
         told: Option<u64>,
-        remove_models: bool,
-        erase: impl FnOnce(bool) -> JoinHandle<EraseState>,
+        models: Models,
+        erase: impl FnOnce(Models) -> JoinHandle<EraseState>,
     ) -> EraseState {
         if self.running.is_some() || told.is_none() || told != self.told() {
             return EraseState::Busy;
         }
-        self.running = Some((erase(remove_models), connection, request));
+        self.running = Some((erase(models), connection, request));
         self.state = EraseState::Erasing;
         self.state
     }
@@ -100,7 +97,7 @@ impl Owed {
         connection: u64,
         told: Option<u64>,
         frame: &ControlToBrain,
-        erase: impl FnOnce(bool) -> JoinHandle<EraseState>,
+        erase: impl FnOnce(Models) -> JoinHandle<EraseState>,
     ) -> Option<(u32, EraseState)> {
         let &ControlToBrain::EraseProfile {
             request,
@@ -111,7 +108,7 @@ impl Owed {
         };
         Some((
             request,
-            self.try_again(connection, request, told, remove_models, erase),
+            self.try_again(connection, request, told, remove_models.into(), erase),
         ))
     }
 }
@@ -128,7 +125,7 @@ impl Pipes {
         identity: &Identity,
         mut reserve: impl FnMut() -> IssueSession,
         incomplete: EraseState,
-        mut erase: impl FnMut(bool) -> JoinHandle<EraseState>,
+        mut erase: impl FnMut(Models) -> JoinHandle<EraseState>,
     ) -> Result<Maintained, IpcError> {
         // Nothing is recorded: a pipe tap would write to disk before the erase completes.
         let mut tap = Tap::default();
@@ -182,7 +179,7 @@ impl Pipes {
         identity: &Identity,
         tap: &mut Tap,
         reserve: &mut impl FnMut() -> IssueSession,
-        erase: &mut impl FnMut(bool) -> JoinHandle<EraseState>,
+        erase: &mut impl FnMut(Models) -> JoinHandle<EraseState>,
         owed: &mut Owed,
         connection: u64,
     ) -> Result<Option<Maintained>, SessionError> {
@@ -271,17 +268,17 @@ mod tests {
             finished: 0,
         };
         assert_eq!(
-            owed.try_again(1, 1, None, false, |_| incomplete()),
+            owed.try_again(1, 1, None, Models::Keep, |_| incomplete()),
             EraseState::Busy,
             "a connection never sent the Incomplete"
         );
         let told = owed.told();
         assert_eq!(
-            owed.try_again(1, 2, told, false, |_| incomplete()),
+            owed.try_again(1, 2, told, Models::Keep, |_| incomplete()),
             EraseState::Erasing
         );
         assert_eq!(
-            owed.try_again(1, 3, told, false, |_| incomplete()),
+            owed.try_again(1, 3, told, Models::Keep, |_| incomplete()),
             EraseState::Busy,
             "the retry runs"
         );
@@ -292,13 +289,13 @@ mod tests {
         );
         assert!(matches!(owed.state, EraseState::Incomplete { .. }));
         assert_eq!(
-            owed.try_again(2, 4, told, false, |_| incomplete()),
+            owed.try_again(2, 4, told, Models::Keep, |_| incomplete()),
             EraseState::Busy,
             "an Incomplete it wasn't sent"
         );
         let told = owed.told();
         assert_eq!(
-            owed.try_again(2, 5, told, false, |_| incomplete()),
+            owed.try_again(2, 5, told, Models::Keep, |_| incomplete()),
             EraseState::Erasing
         );
         assert_eq!(owed.finish(2).await, Some(5), "its own request is answered");
@@ -314,8 +311,8 @@ mod tests {
             finished: 0,
         };
         let told = owed.told();
-        let erase = |remove_models| {
-            if remove_models {
+        let erase = |models| {
+            if models == Models::Remove {
                 tokio::spawn(async {
                     EraseState::Complete {
                         remote_confirmed: false,

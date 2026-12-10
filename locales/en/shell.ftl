@@ -703,6 +703,7 @@ erase-requesting = Requesting deletion…
 erase-close = Close
 erase-busy = This profile is in use. Nothing was deleted. When the current work has finished, reopen { $app } to request deletion again.
 erase-failed = Couldn’t start deleting this profile. Nothing was deleted.
+erase-settings-unreadable = { $app } couldn’t read this profile’s settings, so it can’t tell which voice models to keep. Nothing was deleted. Reopen { $app }, then delete again with “{ erase-models-choice }” ticked.
 erase-too-old = This profile was made by an older version of { $app } and can't be erased, so nothing was deleted. Start a fresh profile instead.
 erase-old-help = Starting fresh leaves the old profile and its saved sign-ins in place. Deleting the new profile can stop on those sign-ins too.
 erase-old-guide = How to start a fresh profile (opens in browser)

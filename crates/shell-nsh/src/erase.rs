@@ -7,7 +7,7 @@ use std::{fmt, sync::Arc};
 use kumochi_protocol::message::Category;
 use kumochi_shell_core::link::LinkState;
 use kumochi_shell_core::onboarding::Welcome;
-use kumochi_shell_core::runs::{EraseStatus, Maintenance, NotSent, Refusal};
+use kumochi_shell_core::runs::{EraseStatus, Maintenance, Models, NotSent, Refusal};
 use kumochi_shell_core::settings::AppearanceFields;
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::{checkbox, theme};
@@ -144,7 +144,7 @@ pub(crate) enum Press {
     /// Try again on the retry offer the page showed, with its models checkbox.
     TryAgain {
         offer: u64,
-        remove_models: bool,
+        models: Models,
     },
     /// The close button of the app window shown for `window`.
     Close {
@@ -181,6 +181,9 @@ pub(crate) fn row(status: EraseStatus, link: LinkState) -> Row {
         EraseStatus::Refused(Refusal::Failed) => (None, None, vec![Text::EraseFailed]),
         EraseStatus::Refused(Refusal::TooOld) => {
             (None, None, vec![Text::EraseTooOld, Text::EraseOldHelp])
+        }
+        EraseStatus::Refused(Refusal::SettingsUnreadable) => {
+            (None, None, vec![Text::EraseSettingsUnreadable])
         }
         EraseStatus::Maintenance(_) => (None, None, vec![]),
     };
@@ -388,7 +391,7 @@ struct Pending {
 pub(super) fn consent(
     screen: Signal<Screen>,
     visible: impl Fn() -> bool + Copy + 'static,
-    confirm: impl Fn(u64, bool) + Clone + 'static,
+    confirm: impl Fn(u64, Models) + Clone + 'static,
 ) -> (impl Fn() + Copy + 'static, impl IntoElement) {
     let consent = signal(None::<Pending>);
     effect(move || {
@@ -421,7 +424,7 @@ pub(super) fn consent(
 fn confirmation(
     screen: Signal<Screen>,
     consent: Signal<Option<Pending>>,
-    confirm: impl Fn(u64, bool) + 'static,
+    confirm: impl Fn(u64, Models) + 'static,
 ) -> impl IntoElement {
     let strings = Strings::english();
     let (assistant, offered) = screen.with(|screen| (screen.assistant.clone(), screen.offered));
@@ -462,7 +465,7 @@ fn confirmation(
             // Taken before anything re-renders, so a second press finds nothing to confirm.
             if let Some(pending) = consent.get() {
                 consent.set(None);
-                confirm(pending.opening, pending.remove_models);
+                confirm(pending.opening, pending.remove_models.into());
             }
         },
     )
@@ -592,7 +595,7 @@ fn maintenance_page(
             move || {
                 tell(Press::TryAgain {
                     offer,
-                    remove_models: remove_models.get_untracked(),
+                    models: remove_models.get_untracked().into(),
                 });
             },
         )
@@ -699,6 +702,11 @@ mod tests {
                 EraseStatus::Refused(Refusal::TooOld),
                 None,
                 vec![Text::EraseTooOld, Text::EraseOldHelp],
+            ),
+            (
+                EraseStatus::Refused(Refusal::SettingsUnreadable),
+                None,
+                vec![Text::EraseSettingsUnreadable],
             ),
         ] {
             assert_eq!(

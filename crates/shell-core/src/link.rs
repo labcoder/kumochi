@@ -782,7 +782,7 @@ struct Shared {
     /// A maintenance start's connection, or zero: it takes only `Quitting` and `EraseProfile`.
     erase_fence: AtomicU64,
     /// The erase a connection sent and its brain hasn't settled: that connection takes only
-    /// `Quitting` until the answer to that request is Busy, Failed or `TooOld`.
+    /// `Quitting` until the answer to that request is Busy, Failed, `TooOld` or `SettingsUnreadable`.
     erase_owed: erase::OwedErase,
     /// An erase ended an ordinary link: the shell exits with `SHELL_EXIT_RESTART`.
     restart: AtomicBool,
@@ -3296,7 +3296,10 @@ fn watch(
                 }
                 if let Some(request) = request
                     && match state {
-                        EraseState::Busy | EraseState::Failed | EraseState::TooOld => true,
+                        EraseState::Busy
+                        | EraseState::Failed
+                        | EraseState::TooOld
+                        | EraseState::SettingsUnreadable => true,
                         EraseState::Incomplete { .. } => maintenance,
                         EraseState::Erasing
                         | EraseState::Restarting

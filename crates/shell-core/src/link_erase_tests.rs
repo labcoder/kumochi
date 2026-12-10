@@ -12,7 +12,7 @@ use super::fixture::{PATIENCE, attended, attended_queued, connected, next, pair,
 use super::{LinkEvent, LinkHandle, LinkState, Refusal, Relaunch, start_scripted_with};
 use crate::key_paste::KeyPaste;
 use crate::platform::{Connection, HANDSHAKE_TIMEOUT, PipeClient};
-use crate::runs::{EraseUpdate, Runs};
+use crate::runs::{EraseUpdate, Models, Runs};
 
 fn erase(request: u32) -> ControlToBrain {
     ControlToBrain::EraseProfile {
@@ -66,7 +66,7 @@ fn an_unanswered_erase_fences_every_write_and_a_restart_is_no_lost_brain() {
     runs.connected(generation);
     runs.settings(ThreadId(1));
     runs.profile_opened(generation);
-    runs.confirm_erase(false, &KeyPaste::default(), |message| {
+    runs.confirm_erase(Models::Keep, &KeyPaste::default(), |message| {
         link.handle.send_control(&session, message)
     })
     .unwrap();
@@ -147,6 +147,34 @@ fn only_the_answer_to_the_owed_request_lets_the_erase_go() {
     assert_eq!(
         erased(next(&events)),
         (generation, Some(1), EraseState::Failed)
+    );
+    assert!(link.handle.send_control(&session, ControlToBrain::Pong));
+    assert_eq!(read(&link.control), ControlToBrain::Pong);
+
+    drop(link.control);
+    drop(link.data);
+    link.link.join().expect("joined");
+}
+
+/// A refusal for unreadable settings settles the erase like any other: the connection takes
+/// ordinary frames again.
+#[test]
+fn unreadable_settings_let_the_owed_erase_go() {
+    let link = attended("erase-settings-unreadable");
+    let events = patient(link.events);
+    let session = connected(next(&events));
+    let generation = session.generation();
+    assert!(link.handle.send_control(&session, erase(1)));
+    assert_eq!(read(&link.control), erase(1));
+    assert!(
+        !link.handle.send_control(&session, ControlToBrain::Pong),
+        "the erase is owed until it is answered"
+    );
+
+    report(&link.control, Some(1), EraseState::SettingsUnreadable);
+    assert_eq!(
+        erased(next(&events)),
+        (generation, Some(1), EraseState::SettingsUnreadable)
     );
     assert!(link.handle.send_control(&session, ControlToBrain::Pong));
     assert_eq!(read(&link.control), ControlToBrain::Pong);

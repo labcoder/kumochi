@@ -237,7 +237,10 @@ impl Lifecycle {
     async fn maintain(
         &mut self,
         profile: &Arc<SessionLock>,
-        erase: impl Fn(&Arc<SessionLock>, bool) -> Result<u32, Remaining> + Clone + Send + 'static,
+        erase: impl Fn(&Arc<SessionLock>, erase::Models) -> Result<u32, Remaining>
+        + Clone
+        + Send
+        + 'static,
         store: impl FnOnce(u32, &Capability) -> Result<(), credential::CredentialError>,
         delete: impl FnOnce(u32) -> Result<(), credential::CredentialError>,
     ) -> Result<Option<EraseState>, BrainError> {
@@ -251,7 +254,7 @@ impl Lifecycle {
     async fn serve_erase(
         &mut self,
         profile: &Arc<SessionLock>,
-        erase_profile: impl Fn(&Arc<SessionLock>, bool) -> Result<u32, Remaining>
+        erase_profile: impl Fn(&Arc<SessionLock>, erase::Models) -> Result<u32, Remaining>
         + Clone
         + Send
         + 'static,
@@ -259,7 +262,7 @@ impl Lifecycle {
     ) -> Result<Option<EraseState>, BrainError> {
         let mut erase = attempts(profile, erase_profile);
         // The first attempt keeps the recorded choice; only a Try again may change it.
-        let first = ipc::attempt(erase(false)).await;
+        let first = ipc::attempt(erase(erase::Models::Keep)).await;
         if matches!(first, EraseState::Complete { .. }) {
             return Ok(Some(first));
         }
@@ -493,14 +496,17 @@ enum Checkpoint {
 /// recorded them.
 fn attempts(
     profile: &Arc<SessionLock>,
-    erase_profile: impl Fn(&Arc<SessionLock>, bool) -> Result<u32, Remaining> + Clone + Send + 'static,
-) -> impl FnMut(bool) -> tokio::task::JoinHandle<EraseState> {
+    erase_profile: impl Fn(&Arc<SessionLock>, erase::Models) -> Result<u32, Remaining>
+    + Clone
+    + Send
+    + 'static,
+) -> impl FnMut(erase::Models) -> tokio::task::JoinHandle<EraseState> {
     let remote_confirmed = erase::remote_confirmed(profile.data_dir());
     let lock = Arc::clone(profile);
-    move |remove_models| {
+    move |models| {
         let lock = Arc::clone(&lock);
         let erase_profile = erase_profile.clone();
-        tokio::task::spawn_blocking(move || match erase_profile(&lock, remove_models) {
+        tokio::task::spawn_blocking(move || match erase_profile(&lock, models) {
             Ok(others) => EraseState::Complete {
                 remote_confirmed,
                 others,
@@ -511,12 +517,8 @@ fn attempts(
 }
 
 /// Erases the profile `lock` holds, with the platform's credential store, folders and container,
-/// removing the models when `remove_models`.
-#[expect(
-    clippy::fn_params_excessive_bools,
-    reason = "the wire carries the models choice as one bit"
-)]
-fn erase_profile(lock: &Arc<SessionLock>, remove_models: bool) -> Result<u32, Remaining> {
+/// removing the models when `models` is `Remove`.
+fn erase_profile(lock: &Arc<SessionLock>, models: erase::Models) -> Result<u32, Remaining> {
     let credentials = platform::credential::admitted_store();
     match (erase_roots(lock.data_dir()), credentials) {
         (Ok(profile), Ok(credentials)) => {
@@ -524,7 +526,7 @@ fn erase_profile(lock: &Arc<SessionLock>, remove_models: bool) -> Result<u32, Re
             erase::run(
                 lock,
                 &profile,
-                remove_models,
+                models,
                 credentials,
                 stage,
                 CREDENTIAL_SERVICE,

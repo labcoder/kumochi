@@ -79,10 +79,10 @@ impl Brain {
     /// The shell asked to delete everything: Failed where the credential store can't list what an
     /// erase must find or the folders aren't the ones a start erases, then the open vault's
     /// refusal: Failed with none open and `TooOld` for v5, whose credentials may be a copied
-    /// profile's too (OSC-1345, OSC-1352), then Failed when the models are to be kept while the
-    /// settings that list them can't be read, Busy while network work, credential-issuing work or a
-    /// key paste is under way, otherwise fenced and sent to the store. Each connection gets one
-    /// request, so a refused one isn't retried on it.
+    /// profile's too (OSC-1345, OSC-1352), then `SettingsUnreadable` when the models are to be kept
+    /// while the settings that list them can't be read, Busy while network work, credential-issuing
+    /// work or a key paste is under way, otherwise fenced and sent to the store. Each connection
+    /// gets one request, so a refused one isn't retried on it.
     pub(super) fn erase_profile(&mut self, request: u32, models: Models) -> Vec<Effect> {
         if self.erase.asked.replace(self.epoch) == Some(self.epoch) {
             return answer(request, EraseState::Busy);
@@ -103,7 +103,7 @@ impl Brain {
         if models == Models::Keep
             && !crate::erase::can_keep_models(self.profile.data_dir(), &roots.roaming)
         {
-            return answer(request, EraseState::Failed);
+            return answer(request, EraseState::SettingsUnreadable);
         }
         let key = EraseKey {
             epoch: self.epoch,

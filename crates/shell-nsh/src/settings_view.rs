@@ -4,6 +4,7 @@ use std::time::Instant;
 
 use kumochi_protocol::message::{Backdrop, KumoRate, Look};
 use kumochi_shell_core::presence::navigation::Section;
+use kumochi_shell_core::runs::Models;
 use kumochi_shell_core::settings::{AppearanceChange, AppearanceFields};
 use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::voice::level::VoiceLevel;
@@ -123,7 +124,7 @@ pub(super) fn content(
     sidebar: (impl IntoReactive<nsh_core::element::Length>, SectionRefs),
     select: impl Fn(Section) + Clone + 'static,
     preference: impl Fn(u64, PreferencePress) + Clone + 'static,
-    erase: impl Fn(u64, bool) + Clone + 'static,
+    erase: impl Fn(u64, Models) + Clone + 'static,
     (visible, connect): (
         impl Fn() -> bool + Copy + 'static,
         impl Fn(Input) + Clone + 'static,

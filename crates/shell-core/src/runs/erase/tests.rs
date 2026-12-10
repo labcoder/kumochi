@@ -6,7 +6,9 @@ use kumochi_protocol::message::{
 };
 use zeroize::Zeroizing;
 
-use super::{EraseStatus, EraseUpdate, Maintenance, NotSent, Notice, Refusal, Refused, Runs};
+use super::{
+    EraseStatus, EraseUpdate, Maintenance, Models, NotSent, Notice, Refusal, Refused, Runs,
+};
 use crate::drawing::Chunk;
 use crate::key_paste::{KeyPaste, KeyWriteJob};
 use crate::runs::Target;
@@ -36,13 +38,9 @@ fn status(runs: &Runs) -> EraseStatus {
 }
 
 /// What a confirmation sends now.
-#[expect(
-    clippy::fn_params_excessive_bools,
-    reason = "the wire's one models bit"
-)]
-fn sent(runs: &mut Runs, remove_models: bool) -> Vec<ControlToBrain> {
+fn sent(runs: &mut Runs, models: Models) -> Vec<ControlToBrain> {
     let mut sent = Vec::new();
-    let _sent = runs.confirm_erase(remove_models, &KeyPaste::default(), |message| {
+    let _sent = runs.confirm_erase(models, &KeyPaste::default(), |message| {
         sent.push(message);
         true
     });
@@ -63,7 +61,7 @@ fn retried(runs: &mut Runs) -> Vec<ControlToBrain> {
 
 fn retried_on(runs: &mut Runs, offer: u64) -> Vec<ControlToBrain> {
     let mut sent = Vec::new();
-    let _sent = runs.try_again(offer, false, |message| {
+    let _sent = runs.try_again(offer, Models::Keep, |message| {
         sent.push(message);
         true
     });
@@ -138,7 +136,7 @@ fn a_key_write_holding_its_permit_refuses_the_erase_with_nothing_sent() {
     paste.disconnected();
     assert_eq!(runs.erase_status(&paste), EraseStatus::InUse);
     assert_eq!(
-        runs.confirm_erase(true, &paste, |_| panic!(
+        runs.confirm_erase(Models::Remove, &paste, |_| panic!(
             "nothing is sent while a key is written"
         )),
         Err(Refused::Busy)
@@ -151,7 +149,7 @@ fn a_key_write_holding_its_permit_refuses_the_erase_with_nothing_sent() {
         "the refusal is told, and admission stays open for fresh consent"
     );
     assert_eq!(
-        runs.confirm_erase(true, &paste, |message| {
+        runs.confirm_erase(Models::Remove, &paste, |message| {
             assert_eq!(message, erase(1));
             true
         }),
@@ -165,16 +163,16 @@ fn one_erase_per_connection_fences_writes_until_its_answer() {
     let paste = KeyPaste::default();
     let mut runs = ready(3);
     assert_eq!(
-        runs.confirm_erase(false, &paste, |_| false),
+        runs.confirm_erase(Models::Keep, &paste, |_| false),
         Err(Refused::Offline)
     );
     assert_eq!(status(&runs), EraseStatus::NotSent(NotSent::Unsent));
     assert_eq!(runs.check_draft("not sent yet"), Ok(()));
-    assert_eq!(sent(&mut runs, true), [erase(1)]);
+    assert_eq!(sent(&mut runs, Models::Remove), [erase(1)]);
     assert_eq!(status(&runs), EraseStatus::Requesting);
     assert_eq!(runs.check_draft("fenced"), Err(Refused::Busy));
     assert_eq!(
-        runs.confirm_erase(true, &paste, |_| panic!("one at a time")),
+        runs.confirm_erase(Models::Remove, &paste, |_| panic!("one at a time")),
         Err(Refused::Busy)
     );
     for (generation, request, state) in [
@@ -196,7 +194,9 @@ fn one_erase_per_connection_fences_writes_until_its_answer() {
     assert_eq!(status(&runs), EraseStatus::Refused(Refusal::Busy));
     assert_eq!(runs.check_draft("open again"), Ok(()));
     assert_eq!(
-        runs.confirm_erase(true, &paste, |_| panic!("spent on this connection")),
+        runs.confirm_erase(Models::Remove, &paste, |_| panic!(
+            "spent on this connection"
+        )),
         Err(Refused::Busy)
     );
 
@@ -209,16 +209,16 @@ fn one_erase_per_connection_fences_writes_until_its_answer() {
         "Connected alone opens no profile"
     );
     assert_eq!(
-        runs.confirm_erase(true, &paste, |_| panic!("not open yet")),
+        runs.confirm_erase(Models::Remove, &paste, |_| panic!("not open yet")),
         Err(Refused::Busy)
     );
     runs.settings(MAIN);
     runs.profile_opened(4);
     assert_eq!(status(&runs), EraseStatus::Available);
-    assert_eq!(sent(&mut runs, true), [erase(1)]);
+    assert_eq!(sent(&mut runs, Models::Remove), [erase(1)]);
     runs.profile_opened(4);
     assert_eq!(
-        sent(&mut runs, true),
+        sent(&mut runs, Models::Remove),
         [],
         "a later snapshot on the connection opens nothing again"
     );
@@ -235,7 +235,8 @@ fn one_erase_per_connection_fences_writes_until_its_answer() {
 fn a_too_old_answer_ends_the_request_and_spends_the_connection() {
     let paste = KeyPaste::default();
     let mut runs = ready(3);
-    runs.confirm_erase(true, &paste, |_| true).unwrap();
+    runs.confirm_erase(Models::Remove, &paste, |_| true)
+        .unwrap();
     assert_eq!(
         runs.profile_erased(3, None, EraseState::TooOld, false),
         None
@@ -248,7 +249,9 @@ fn a_too_old_answer_ends_the_request_and_spends_the_connection() {
     assert_eq!(status(&runs), EraseStatus::Refused(Refusal::TooOld));
     assert_eq!(runs.check_draft("open again"), Ok(()));
     assert_eq!(
-        runs.confirm_erase(true, &paste, |_| panic!("spent on this connection")),
+        runs.confirm_erase(Models::Remove, &paste, |_| panic!(
+            "spent on this connection"
+        )),
         Err(Refused::Busy)
     );
 }
@@ -257,7 +260,7 @@ fn a_too_old_answer_ends_the_request_and_spends_the_connection() {
 fn failed_is_a_refusal_of_its_own() {
     let mut runs = ready(3);
     assert_eq!(
-        sent(&mut runs, false),
+        sent(&mut runs, Models::Keep),
         [ControlToBrain::EraseProfile {
             request: 1,
             remove_models: false
@@ -270,12 +273,39 @@ fn failed_is_a_refusal_of_its_own() {
     assert_eq!(status(&runs), EraseStatus::Refused(Refusal::Failed));
 }
 
+/// Unreadable settings are a refusal of their own: the shell can tell the user what to change on
+/// the next connection.
+#[test]
+fn unreadable_settings_are_a_refusal_of_their_own() {
+    let mut runs = ready(3);
+    assert_eq!(
+        sent(&mut runs, Models::Keep),
+        [ControlToBrain::EraseProfile {
+            request: 1,
+            remove_models: false
+        }]
+    );
+    assert_eq!(
+        runs.profile_erased(3, Some(1), EraseState::SettingsUnreadable, false),
+        Some(EraseUpdate::SettingsUnreadable)
+    );
+    assert_eq!(
+        status(&runs),
+        EraseStatus::Refused(Refusal::SettingsUnreadable)
+    );
+    assert_eq!(
+        sent(&mut runs, Models::Remove),
+        [],
+        "another erase needs another connection"
+    );
+}
+
 /// Only maintenance's own Incomplete offers Try again: an ordinary answer or a late report is
 /// not one, and consent never stands in for a retry.
 #[test]
 fn an_ordinary_incomplete_offers_nothing() {
     let mut runs = ready(3);
-    assert_eq!(sent(&mut runs, true), [erase(1)]);
+    assert_eq!(sent(&mut runs, Models::Remove), [erase(1)]);
     let history = left(Category::History);
     for (request, state) in [
         (Some(1), EraseState::Incomplete { remaining: history }),
@@ -294,7 +324,7 @@ fn an_ordinary_incomplete_offers_nothing() {
     }
     assert_eq!(status(&runs), EraseStatus::Requesting, "still owed");
     assert_eq!(runs.erase_notice(), None);
-    assert_eq!(sent(&mut runs, true), []);
+    assert_eq!(sent(&mut runs, Models::Remove), []);
     assert_eq!(retried(&mut runs), []);
 
     let mut quiet = ready(5);
@@ -332,7 +362,7 @@ fn try_again_carries_the_choice_to_remove_the_models() {
         panic!("an Incomplete offers Try again");
     };
     let mut sent = Vec::new();
-    let pressed = runs.try_again(offer, true, |message| {
+    let pressed = runs.try_again(offer, Models::Remove, |message| {
         sent.push(message);
         true
     });
@@ -352,7 +382,11 @@ fn a_maintenance_start_retries_after_incomplete_until_complete() {
         EraseStatus::Maintenance(Maintenance::Erasing)
     );
     assert_eq!(retried(&mut runs), [], "under way");
-    assert_eq!(sent(&mut runs, true), [], "maintenance takes no consent");
+    assert_eq!(
+        sent(&mut runs, Models::Remove),
+        [],
+        "maintenance takes no consent"
+    );
     runs.profile_opened(4);
     assert_eq!(
         status(&runs),
@@ -494,7 +528,10 @@ fn an_unasked_frame_never_answers_a_pending_retry() {
 fn a_refused_retry_keeps_maintenance_without_an_offer() {
     let logs = left(Category::Logs);
     let mut runs = maintenance(4, EraseState::Incomplete { remaining: logs });
-    assert_eq!(runs.try_again(1, false, |_| false), Err(Refused::Offline));
+    assert_eq!(
+        runs.try_again(1, Models::Keep, |_| false),
+        Err(Refused::Offline)
+    );
     assert_eq!(
         status(&runs),
         EraseStatus::Maintenance(Maintenance::Incomplete {
@@ -531,7 +568,11 @@ fn maintenance_outlives_its_connection_until_an_ordinary_profile_opens() {
         status(&runs),
         EraseStatus::Maintenance(Maintenance::Starting)
     );
-    assert_eq!(sent(&mut runs, true), [], "nothing opened the profile");
+    assert_eq!(
+        sent(&mut runs, Models::Remove),
+        [],
+        "nothing opened the profile"
+    );
     runs.profile_opened(4);
     assert_eq!(
         status(&runs),
@@ -590,7 +631,7 @@ fn an_ordinary_complete_is_a_notice_until_welcome_is_left() {
     assert!(runs.erase_notice().is_some(), "kept until Welcome is left");
     runs.left_welcome();
     assert_eq!(runs.erase_notice(), None);
-    runs.confirm_erase(true, &paste, |message| {
+    runs.confirm_erase(Models::Remove, &paste, |message| {
         assert_eq!(message, erase(1));
         true
     })

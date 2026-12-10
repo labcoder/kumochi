@@ -9,7 +9,7 @@ use kumochi_shell_core::presence::navigation::{
     Focus, Intent, Navigation, Section, SettingsTarget,
 };
 use kumochi_shell_core::presence::wanted::Tab;
-use kumochi_shell_core::runs::Target;
+use kumochi_shell_core::runs::{Models, Target};
 use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::tasks::{self, Open};
 use nsh_core::element::desktop::WindowRef;
@@ -806,12 +806,12 @@ fn preference(generation: u64, press: settings_view::PreferencePress) -> ViewPre
 fn confirm_erase(
     accepts: impl Fn() -> bool + Copy + 'static,
     press: impl Fn(ViewPress) + Clone + 'static,
-) -> impl Fn(u64, bool) + Clone + 'static {
-    move |opening, remove_models| {
+) -> impl Fn(u64, Models) + Clone + 'static {
+    move |opening, models| {
         if accepts() {
             press(ViewPress::Settings(SettingsPress::ConfirmErase {
                 opening,
-                remove_models,
+                models,
             }));
         }
     }

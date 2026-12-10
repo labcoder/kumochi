@@ -15,7 +15,7 @@ use kumochi_shell_core::link::LinkHandle;
 use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::presence::navigation::{Navigation, Section};
 use kumochi_shell_core::presence::wanted::Front;
-use kumochi_shell_core::runs::{EraseStatus, NotSent};
+use kumochi_shell_core::runs::{EraseStatus, Models, NotSent};
 use nsh_core::clipboard::{ClipboardBackend, MemoryClipboard};
 use nsh_core::element::{
     Component, Environment, IntoElement, NoEvent, ParentElement, Root, Scope, element_ref, px,
@@ -746,7 +746,7 @@ fn a_key_write_in_flight_holds_delete_everything() {
 
     assert_eq!(shell.erase_status(), EraseStatus::InUse);
     let opening = shell.opening.expect("the open profile's opening");
-    shell.confirm_erase(opening, true);
+    shell.confirm_erase(opening, Models::Remove);
     assert_eq!(
         sent(&controls),
         [],
@@ -766,7 +766,7 @@ fn a_key_write_in_flight_holds_delete_everything() {
         "the refusal is told, and admission stays open for fresh consent"
     );
     let opening = shell.opening.expect("a new opening after the press");
-    shell.confirm_erase(opening, true);
+    shell.confirm_erase(opening, Models::Remove);
     assert_eq!(
         sent(&controls),
         [ControlToBrain::EraseProfile {

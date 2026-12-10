@@ -7,7 +7,7 @@ use std::time::Instant;
 use kumochi_shell_core::escape::Panel as EscapePanel;
 use kumochi_shell_core::link::LinkEvent;
 use kumochi_shell_core::onboarding::{Leave, NameAdvance, Welcome};
-use kumochi_shell_core::runs::EraseStatus;
+use kumochi_shell_core::runs::{EraseStatus, Models};
 use kumochi_shell_core::settings::{AppearanceChange, Field, Save, VoiceHost};
 
 use super::{Act, Next, Offer, Owed, Shell};
@@ -186,11 +186,8 @@ impl Shell {
                     self.finish_later(window);
                 }
             }
-            Press::TryAgain {
-                offer,
-                remove_models,
-            } => {
-                let _refused = chat.runs_mut().try_again(offer, remove_models, send);
+            Press::TryAgain { offer, models } => {
+                let _refused = chat.runs_mut().try_again(offer, models, send);
             }
             // Closing the maintenance page, or a page nothing shows, ends the shell on the bounded
             // quit, and the erase stays owed for the next shell.
@@ -222,8 +219,7 @@ impl Shell {
     /// One send per opening, from the admitted Settings host whose dialog it was, and only where
     /// the platform erases; the next consent needs a new opening. The host stays up and its row
     /// reads the request; only maintenance withdraws it.
-    #[expect(clippy::fn_params_excessive_bools, reason = "the checkbox's one bit")]
-    pub(super) fn confirm_erase(&mut self, opening: u64, remove_models: bool) {
+    pub(super) fn confirm_erase(&mut self, opening: u64, models: Models) {
         if self.quit || !self.delete_everything || self.opening != Some(opening) {
             return;
         }
@@ -242,7 +238,7 @@ impl Shell {
         // A refusal is the status the row reads next, never a log line.
         let _refused = chat
             .runs_mut()
-            .confirm_erase(remove_models, connections.key_paste(), send);
+            .confirm_erase(models, connections.key_paste(), send);
         self.issue_opening();
     }
 

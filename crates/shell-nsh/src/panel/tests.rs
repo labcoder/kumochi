@@ -4,6 +4,7 @@ use std::task::{Context, Poll, Waker};
 use kumochi_protocol::message::KumoRate;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::navigation::{Intent, Section, SettingsTarget};
+use kumochi_shell_core::runs::Models;
 use kumochi_shell_core::settings::AppearanceChange;
 #[cfg(windows)]
 use nsh_core::element::JsEvent;
@@ -621,7 +622,7 @@ impl<const OFFLINE: bool, const GENERAL: bool> Component for BareSettings<OFFLIN
 }
 
 thread_local! {
-    static CONFIRMED: std::cell::RefCell<Vec<(u64, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static CONFIRMED: std::cell::RefCell<Vec<(u64, Models)>> = const { std::cell::RefCell::new(Vec::new()) };
     static PRIVACY_PRESSES: std::cell::RefCell<Vec<(u64, PrivacyPress)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
@@ -670,8 +671,8 @@ impl<const OFFLINE: bool> Component for OfferedPrivacy<OFFLINE> {
                     PRIVACY_PRESSES.with(|all| all.borrow_mut().push((generation, press)));
                 }
             },
-            |opening, remove_models| {
-                CONFIRMED.with(|c| c.borrow_mut().push((opening, remove_models)));
+            |opening, models| {
+                CONFIRMED.with(|c| c.borrow_mut().push((opening, models)));
             },
             (|| true, |_| {}),
         )
@@ -747,7 +748,10 @@ fn the_final_delete_press_hands_on_the_checkbox_as_it_stood() {
         .expect("the dialog's final button");
     press(&mut core, confirm);
     let _closed = core.commit();
-    assert_eq!(CONFIRMED.with(|c| c.borrow().clone()), [(7, true)]);
+    assert_eq!(
+        CONFIRMED.with(|c| c.borrow().clone()),
+        [(7, Models::Remove)]
+    );
 }
 
 #[test]
