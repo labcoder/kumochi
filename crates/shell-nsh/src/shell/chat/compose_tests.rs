@@ -7,8 +7,10 @@ use kumochi_protocol::message::{
     PageOf, Phase, RepeatHow, RunId, RunOrigin, ScreenChoice, ThreadId, WorkingTask,
 };
 use kumochi_render::{Report as StageReport, fixture as stage};
+use kumochi_shell_core::link::output::{ActiveRun, PairForTests, TurnBlock};
 use kumochi_shell_core::presence::typing::Submission;
 use kumochi_shell_core::strings::Text;
+use kumochi_shell_core::voice::barge::{RECHECK, WAIT};
 
 use super::escape::{press, speak, speaker_stops, tick};
 use super::*;
@@ -84,10 +86,11 @@ const TASK: WorkingTask = WorkingTask {
 
 impl Opened {
     fn ask(&mut self, input: Input) {
-        let next = self.shell.native(
-            NativeEvent::Compose(self.visit.clone(), input),
-            Instant::now(),
-        );
+        self.ask_at(input, Instant::now());
+    }
+
+    fn ask_at(&mut self, input: Input, now: Instant) {
+        let next = (self.shell).native(NativeEvent::Compose(self.visit.clone(), input), now);
         assert!(next.is_none());
     }
 
@@ -1084,4 +1087,180 @@ fn a_press_on_a_closed_pairs_speech_does_nothing() {
     assert!(chat.shell.asking(), "the question stays");
     assert_eq!(speaker_stops(&chat.shell), []);
     assert_eq!(controls_of(&chat.controls), []);
+}
+
+/// Run 7's speech on pair 1 keeps a turn out as `active` says the queue holds it: only that
+/// speech while `block` is `Speech`, nothing once it is `Open`, and the pair takes turns then.
+fn pair_reads(chat: &Opened, block: TurnBlock, active: Option<ActiveRun>) {
+    let pair = PairForTests {
+        session: 1,
+        block,
+        active,
+        ready: matches!(block, TurnBlock::Open),
+        turns: matches!(block, TurnBlock::Open),
+    };
+    (chat.shell.link.output()).speech_for_tests(|speech| speech.pair = Some(pair));
+    let presented = matches!(block, TurnBlock::Speech).then_some(RunId(7));
+    let session = chat.shell.session.as_ref().expect("connected");
+    session.present_for_tests(presented);
+}
+
+/// The box's open chat while run 7's tail speaks on pair 1, its run already ended.
+fn speaking_box(t0: Instant) -> Opened {
+    let chat = chat_open();
+    speak(&chat.shell, Some((7, t0 + NEVER)));
+    pair_reads(&chat, TurnBlock::Speech, Some(ActiveRun::Ended(RunId(7))));
+    chat
+}
+
+/// What the box was told to send again.
+fn readies(told: &[Told]) -> Vec<&str> {
+    told.iter()
+        .filter_map(|told| match told {
+            Told::Ready(words) => Some(words.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A send over queued speech stops exactly that run's tail once and waits, unsent and still in
+/// its box; once the pair takes turns the box is told to send it again. On today's main it goes
+/// out over the speech, or is refused busy on a real queued pair. Mutations: no typed cut; no
+/// stop; never wake the drain.
+#[test]
+fn a_send_over_queued_speech_stops_that_run_and_goes_back_to_its_box_once_the_pair_takes_it() {
+    let t0 = Instant::now();
+    let mut chat = speaking_box(t0);
+    chat.ask_at(Input::Send("over speech".into()), t0);
+    assert_eq!(chat.step().1.len(), 0, "the words wait in the box");
+    assert_eq!(chat.turns(), []);
+    assert_eq!(speaker_stops(&chat.shell), [(RunId(7), true)]);
+    tick(&mut chat.shell, t0 + RECHECK);
+    assert_eq!(chat.step().1.len(), 0, "its speech still keeps it out");
+    pair_reads(&chat, TurnBlock::Open, None);
+    tick(&mut chat.shell, t0 + RECHECK * 2);
+    assert_eq!(readies(&chat.step().1), ["over speech"]);
+    assert_eq!(chat.turns(), [], "the box sends it, as it still holds it");
+    assert_eq!(speaker_stops(&chat.shell), [], "stopped once");
+}
+
+/// Speech that never lets the send in refuses it busy at exactly its deadline, its words kept.
+/// Mutations: never wake the pump for the drain's deadline; no refusal at the deadline.
+#[test]
+fn a_send_kept_out_is_refused_busy_at_its_deadline() {
+    let t0 = Instant::now();
+    let mut chat = speaking_box(t0);
+    chat.ask_at(Input::Send("over speech".into()), t0);
+    tick(&mut chat.shell, t0 + Duration::from_millis(2_999));
+    let mut wakes = chat.shell.owed.iter().filter_map(|owed| match owed {
+        Owed::Next(Next::Wake(at)) => Some(*at),
+        _ => None,
+    });
+    assert_eq!(
+        wakes.next_back(),
+        Some(t0 + WAIT),
+        "the pump wakes at the deadline"
+    );
+    assert_eq!(answers(&chat.step().1), []);
+    tick(&mut chat.shell, t0 + WAIT);
+    assert_eq!(
+        answers(&chat.step().1),
+        [("over speech", Submission::Refused(Text::TurnBusy))]
+    );
+}
+
+/// A send the pair takes while another waits gives that one's place up: the waiting words are
+/// never sent again. Mutation: keep the waiting send past an accepted one.
+#[test]
+fn an_accepted_send_gives_the_waiting_one_s_place_up() {
+    let t0 = Instant::now();
+    let mut chat = speaking_box(t0);
+    chat.ask_at(Input::Send("first".into()), t0);
+    let session = chat.shell.session.as_ref().expect("connected");
+    session.present_for_tests(None);
+    chat.ask_at(Input::Send("second".into()), t0);
+    assert_eq!(answers(&chat.step().1), [("second", Submission::Sent)]);
+    assert_eq!(chat.turns().len(), 1);
+    pair_reads(&chat, TurnBlock::Open, None);
+    tick(&mut chat.shell, t0 + RECHECK);
+    assert_eq!(readies(&chat.step().1), Vec::<&str>::new());
+}
+
+/// A send whose box left the chat before its stop could go out gives way at the next wake, so
+/// that stop is never sent for it. Mutation: read a waiting send as its box's whatever it shows.
+/// (The stop a wake decides goes out in that wake's turn.)
+#[test]
+fn a_send_its_box_left_stops_nothing() {
+    let t0 = Instant::now();
+    let mut chat = chat_open();
+    speak(&chat.shell, Some((7, t0 + NEVER)));
+    // Run 7's state hasn't reached the chat, so its stop waits.
+    pair_reads(&chat, TurnBlock::Speech, Some(ActiveRun::Live(RunId(7))));
+    chat.ask_at(Input::Send("over speech".into()), t0);
+    assert_eq!(speaker_stops(&chat.shell), []);
+    let leave = NativeEvent::Chat(chat.visit.clone(), chat::Input::Leave);
+    assert!(chat.shell.native(leave, t0).is_none());
+    tick(&mut chat.shell, t0 + RECHECK);
+    pair_reads(&chat, TurnBlock::Speech, Some(ActiveRun::Ended(RunId(7))));
+    tick(&mut chat.shell, t0 + RECHECK * 2);
+    assert_eq!(speaker_stops(&chat.shell), []);
+    assert_eq!(chat.step().1.len(), 0);
+}
+
+/// A task that starts working while the send waits refuses it with that notice, its words kept.
+/// Mutation: skip the task check in the wake's read.
+#[test]
+fn a_task_working_meanwhile_refuses_the_waiting_send() {
+    let t0 = Instant::now();
+    let mut chat = speaking_box(t0);
+    chat.ask_at(Input::Send("over speech".into()), t0);
+    drop(chat.step());
+    let _ = (chat.shell).apply(run_state(TASK.thread.0, TASK.run.0, Phase::Thinking));
+    tick(&mut chat.shell, t0 + RECHECK);
+    assert_eq!(
+        answers(&chat.step().1),
+        [("over speech", Submission::Refused(Text::AnotherTaskWorking))]
+    );
+}
+
+/// A waiting send goes on when its pair takes turns, not when it would take only a hold.
+/// Mutation: read either kind's readiness for a waiting send.
+#[test]
+fn a_waiting_send_goes_on_only_once_its_pair_takes_turns() {
+    let t0 = Instant::now();
+    let mut chat = speaking_box(t0);
+    chat.ask_at(Input::Send("over speech".into()), t0);
+    pair_reads(&chat, TurnBlock::Open, None);
+    let holds_only = PairForTests {
+        session: 1,
+        block: TurnBlock::Open,
+        active: None,
+        ready: true,
+        turns: false,
+    };
+    (chat.shell.link.output()).speech_for_tests(|speech| speech.pair = Some(holds_only));
+    tick(&mut chat.shell, t0 + RECHECK);
+    assert_eq!(readies(&chat.step().1), Vec::<&str>::new());
+    pair_reads(&chat, TurnBlock::Open, None);
+    tick(&mut chat.shell, t0 + RECHECK * 2);
+    assert_eq!(readies(&chat.step().1), ["over speech"]);
+}
+
+/// A stop a wake decides, once the run's state lets it, goes out in that wake's turn. Mutation:
+/// leave it for the stops' next turn.
+#[test]
+fn a_stop_a_wake_decides_goes_out_in_that_turn() {
+    let t0 = Instant::now();
+    let mut chat = chat_open();
+    speak(&chat.shell, Some((7, t0 + NEVER)));
+    pair_reads(&chat, TurnBlock::Speech, Some(ActiveRun::Live(RunId(7))));
+    chat.ask_at(Input::Send("over speech".into()), t0);
+    assert_eq!(
+        speaker_stops(&chat.shell),
+        [],
+        "run 7's state hasn't reached the chat"
+    );
+    pair_reads(&chat, TurnBlock::Speech, Some(ActiveRun::Ended(RunId(7))));
+    tick(&mut chat.shell, t0 + RECHECK);
+    assert_eq!(speaker_stops(&chat.shell), [(RunId(7), true)]);
 }
