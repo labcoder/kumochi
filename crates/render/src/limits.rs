@@ -254,6 +254,10 @@ pub const DASH: [f32; 2] = display::DASH;
 /// How far a halo reaches past the ink on each side, in primitive units; a dashed ink's halo
 /// runs this far past each dash end too.
 pub const HALO: f32 = 2.0;
+const _: () = assert!(
+    DASH[0] + 2.0 * HALO >= DASH[0] + DASH[1],
+    "a dashed halo's window (ON + 2 * GROW) must cover the whole gap, or the halo under a dashed line breaks"
+);
 
 /// Everything the renderer holds on the CPU outside the presenter's per-scene charge: its
 /// reserved buffers, the stage's two lists for its one host, the label sheet, page and copy, the
