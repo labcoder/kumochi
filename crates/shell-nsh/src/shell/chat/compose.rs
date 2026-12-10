@@ -355,6 +355,7 @@ impl Shell {
         let refusal = match notice {
             Some(Text::HoldCancelled) | None => return,
             Some(Text::AnotherTaskWorking) => Text::AnotherTaskWorking,
+            Some(Text::HoldFailed) => Text::TurnNotSent,
             Some(_) => Text::TurnBusy,
         };
         if self.typed_current(&send) {
