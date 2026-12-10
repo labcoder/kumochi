@@ -22,17 +22,16 @@ pub(super) fn from_finish(key: BuildKey, run: &Run, finish: &Finish) -> Failure 
             HistoryFailureCause::ChatGptSignIn,
             Some(DeliveryProof::NotSent),
         ),
-        EngineFailure::Stream(Responses::Provider(error))
-            if belongs_to_attempt(error.status, error.origin) =>
-        {
+        EngineFailure::Stream(Responses::Provider(error)) => {
+            let attempt = belongs_to_attempt(error.status, error.origin);
             let cause = match (error.code, error.status) {
                 (Some(Code::UsageLimit), _) => HistoryFailureCause::ChatGptUsageLimit,
-                (Some(Code::InvalidUser), _) | (None | Some(Code::Other), 401) => {
+                (Some(Code::InvalidUser), _) | (None | Some(Code::Other), 401) if attempt => {
                     HistoryFailureCause::ChatGptSignIn
                 }
                 _ => return Failure::Engine,
             };
-            (cause, http_rejection(error.status))
+            (cause, http_rejection(error.status).filter(|_| attempt))
         }
         EngineFailure::Anthropic(Anthropic::Provider(error))
             if belongs_to_attempt(error.status(), error.origin) =>
@@ -78,10 +77,16 @@ pub(super) fn from_evidence(
 ) -> Failure {
     let delivery = if run.progress.wrote_reply || run.unstored.has_reply() {
         DeliveryProof::PartialAnswer
-    } else if let Some(proof) = first {
+    } else if let Some(proof) = first.or(unproven(cause)) {
         proof
     } else {
         return Failure::Engine;
     };
     Failure::Connection(HistoryFailure { cause, delivery })
+}
+
+/// The delivery a cause keeps when nothing proves it: a usage limit is the account's state,
+/// whatever became of the request, so it's saved as `Unproven`; any other cause stays generic.
+fn unproven(cause: HistoryFailureCause) -> Option<DeliveryProof> {
+    (cause == HistoryFailureCause::ChatGptUsageLimit).then_some(DeliveryProof::Unproven)
 }

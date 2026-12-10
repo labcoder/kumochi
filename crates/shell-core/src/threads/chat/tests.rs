@@ -860,6 +860,7 @@ fn only_the_newest_message_offers_the_repeat_its_delivery_allows() {
         screen: None,
     };
     let changed = Some(HeldScreen::NotIncluded(ScreenClass::Changed));
+    let unproven = failed(DeliveryProof::Unproven, None);
     let not_sent = [
         None,
         changed,
@@ -885,6 +886,7 @@ fn only_the_newest_message_offers_the_repeat_its_delivery_allows() {
             Repeat::AskAgain,
             false,
         ),
+        (unproven, Repeat::AskAgain, false),
         (PageEventKind::FailedUser, Repeat::AskAgain, false),
         (
             PageEventKind::FailedHeldTurn {
