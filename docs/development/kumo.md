@@ -466,7 +466,8 @@ flowchart LR
   shaded frame (release Gate build on the reference machine, five trials, 9 December 2026). A
   peek opened by the pointer has no earlier intent, since entering the bar opens it at once, so
   the plain Kumo shows under its cloud for that long while the 150 ms reveal runs, until the
-  shader view reports its first frame (`on_ready`). The device then stays for the window's life.
+  shader view reports its first frame (`on_ready`). Once no view has held or taken the device
+  across two of the surface's 60-second checks, it is released, so the next peek opens it again.
 - **Mounted tests.** `ui/kumo/mounted_tests.rs` mounts the peek on NativeShell's `Core` with
   no window and no GPU, on a clock that moves a display frame at a time. It shows one new layer
   for the renderer a step while Kumo moves, nothing mounted beside the peek once it settles, the
@@ -521,8 +522,6 @@ Known limits:
 - The 72 to 88 ms stall above was the pin's Windows backend opening the GPU device on the UI
   thread. It now opens it with `Renderer::open`, off that thread, so a peek that opens before
   the device waits for it without blocking.
-- Once opened, the shader device stays until the window closes, so a shell that has shown its
-  peek keeps it at rest; the pin has no release.
 - The mounted test holds a warmed Working step of NativeShell's core to at most 65 requests for
   memory and a settled Quiet step to zero. It counts the frame, the view's packing and tasks, and
   the commit on the thread that steps the core. What the platform does with a commit, including

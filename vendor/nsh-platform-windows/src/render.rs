@@ -5566,7 +5566,7 @@ pub(crate) mod tests {
         let Ok(gfx) = gfx::get() else {
             return;
         };
-        let (text, layout, measured) = make_text_fixture("ClearType HiDPI phase check", 14.0);
+        let (text, layout, measured) = make_text_fixture("Greyscale HiDPI phase check", 14.0);
         let white = Color::rgba(255, 255, 255, 255);
 
         for scale in [1.0f32, 1.25, 1.5, 2.0] {
@@ -5726,7 +5726,7 @@ pub(crate) mod tests {
         );
         pane.state_mut().style.background_color = Color::TRANSPARENT;
 
-        let (text, layout, measured) = make_text_fixture("Split backdrop ClearType", 14.0);
+        let (text, layout, measured) = make_text_fixture("Split backdrop greyscale", 14.0);
         let tv = view(
             Some(&pane),
             8,
@@ -5765,7 +5765,7 @@ pub(crate) mod tests {
             None,
         )
         .unwrap();
-        // Must decline premultiplied caching to avoid ClearType -> grayscale degradation.
+        // Text with no uniform opaque ground behind it is drawn directly, never cached.
         assert_eq!(motion_cache_bytes_for_test(), 0);
 
         let direct = opaque_target(&gfx, size);

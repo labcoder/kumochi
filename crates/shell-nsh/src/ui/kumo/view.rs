@@ -131,7 +131,8 @@ pub(crate) fn on_peek(
             })
             .clone()
     };
-    // The surface opens its GPU device off the UI thread when a shader first mounts. The chord's
+    // The surface opens its GPU device off the UI thread when a shader mounts and it holds none
+    // (it releases one that nothing has used for one to two minutes). The chord's
     // key-down comes about 300 ms before the hold or the double tap that opens the peek, so a
     // transparent point mounted then opens the device and builds the pipeline before the cloud
     // mounts; at rest, or for a chord before this mount, nothing mounts.
