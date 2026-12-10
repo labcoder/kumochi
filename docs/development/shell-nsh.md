@@ -1862,8 +1862,9 @@ wait: `Wait` becomes a `TurnBusy` refusal. A reply that would stop another task'
 box's question under its field (`typing::replace_question`, the same row and words): the pump
 keeps the one-use `TaskReplacement`, the card's task stays the target, and `Cards::asking` shows
 the question on that card, whose Not now takes the focus, and which gives it back to the field on
-closing only if it was there. Not now (`TasksInput::NotNow`) closes
-it, stopping and sending nothing, and the words stay in the field; the field closing on the
+closing only if it was there. Not now (`TasksInput::NotNow`) closes it, stopping and sending
+nothing, and the words stay in the field; so does an edit to the words while it shows, since it
+asked about them as they were; the field closing on the
 question, when its card collapses or another card's opens, answers Not now too, and another card's
 reply closes a question no field shows before it goes. Send and stop it
 (`TasksInput::Replace`) spends it once with the field's words as they read then, which must match
@@ -2005,6 +2006,9 @@ task a hold started isn't owed to `apply`, so leaving it before it is named retu
 
 Typing to Kumo or a task while another task works asks first: the box's question ("<task> is
 working. Sending this stops it.", Not now / Send and stop it) spends one `TaskReplacement`.
+Editing the words while it shows tells the pump (`compose::Input::Edited`), which closes a send's
+question as Not now does, with the words kept, since it asked about them as they were; a repeat's
+and a Carry on's question stay, since they ask about a stopped conversation, not the box.
 A hold asks nothing, since it can't show a question: the hold owner's `Facts.warns` says the
 host shows the warning, so `voice::owner` keeps the working task in the ticket and begins it
 with `begin_warned_screen_hold` (`TaskHoldRecognized`). The peek's second line then reads

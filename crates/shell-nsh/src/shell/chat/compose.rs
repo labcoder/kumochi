@@ -28,6 +28,9 @@ pub(crate) enum Input {
     Replace(String),
     /// "Not now": the question closes and the words stay.
     NotNow,
+    /// The box's words changed: a send's question asked about the old words, so it closes as Not
+    /// now does; a repeat's and a Carry on's ask about a stopped conversation, so they stay.
+    Edited,
     /// Stop, or Esc while Kumo works.
     Stop,
     /// The model chip and its picker.
@@ -43,6 +46,7 @@ impl fmt::Debug for Input {
                 .field("len", &words.len())
                 .finish(),
             Self::NotNow => f.write_str("NotNow"),
+            Self::Edited => f.write_str("Edited"),
             Self::Stop => f.write_str("Stop"),
             Self::Pick(input) => f.debug_tuple("Pick").field(input).finish(),
         }
@@ -238,6 +242,12 @@ impl Shell {
             Input::Replace(words) => self.replace(&visit, words),
             Input::NotNow => {
                 self.chat.0.borrow_mut().close_question();
+            }
+            Input::Edited => {
+                let mut m = self.chat.0.borrow_mut();
+                if matches!(m.compose.asking, Some((_, Question::Send(_)))) {
+                    m.close_question();
+                }
             }
             Input::Stop => {
                 self.stop_moving();
