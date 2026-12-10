@@ -442,10 +442,10 @@ Settings is drawn as Paper lays it out, from five more:
 The sections are listed in Paper's order: General, Appearance, Connections, Models, Voice,
 Shortcut, Privacy, About. Models (`settings_view::models`) has one row per job, each a button
 that opens the message box's picker ([the model chip](#the-message-box)) below it. Chat is the
-global default, so a pick there and in Kumo's chat, while it follows the default, write the same
-value. The settings picker is
-its own `Picker`, kept beside the admission that opened it (`Shell::settings_picker`), and is
-dropped once that settings host is no longer admitted. One picker is open at a time: opening
+global default, so a pick there, in a New chat and in Kumo's chat while it follows the default
+write the same value. The settings picker is its own `Picker`, kept beside the admission that
+opened it (`Shell::settings_picker`), and is dropped once that settings host is no longer
+admitted. One picker is open at a time: opening
 either closes the other, so neither ticks a model the other replaced. Drawing's row waits on
 its setting (OSC-1539). About (`settings_view::about`) shows Kumo's plain face at rest (the idle and happy
 moves wait on the GPU Kumo, OSC-925), the name, the version from Cargo, and links: Help and Source
@@ -1749,12 +1749,12 @@ sequenceDiagram
     without a line, as a refused default save does.
   - `ReadOnly`, disabled too: a chat the brain answered `Missing` (deleted elsewhere) shows the
     default, and while the default is local, or none because the brain couldn't read its settings,
-    the brain refuses every chat's write, so a chat's chip shows its choice but can't be pressed.
-    A chat's picker never lists local models.
+    the brain refuses every chat's write, so a chat's chip shows its choice but can't be pressed;
+    so does a chat whose own choice is a local model. A chat's picker never lists local models.
 
   The open picker keeps the target it opened on (`Compose::picker`). `chip_settle` closes it once
-  the chip edits something else, such as a New chat promoted to a task or a chat gone, and keeps it
-  while the same chat is Checking, where it drops every input but a close.
+  the chip edits something else, such as another chat, a New chat promoted to a task or a chat
+  gone, and keeps it while the same chat is Checking, where it drops every input but a close or Esc.
   The pump keeps each `DataToShell::Models` catalog in its `Settings` (credited as any frame).
   Pressing the chip opens an nsh-base popover above it at one fixed height: a search, the models
   under their connections' headings in a list that alone scrolls, and the picked model's levels.

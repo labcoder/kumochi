@@ -59,7 +59,7 @@ pub(crate) struct ChipShown {
 /// Which chip a press came from: each keeps its own open picker.
 #[derive(Clone, Copy)]
 pub(in super::super) enum PickAt {
-    /// Kumo's chat's message box.
+    /// The message box, which edits what its chat follows (`ChipTarget`).
     Chat,
     /// Settings › Models › Chat, from the host and view the press was admitted on.
     Settings(Admission),
@@ -233,7 +233,8 @@ impl Shell {
 
     /// Carries out `input` on the picker `at` keeps, writing what it picks to what its chip
     /// edits. A chip that takes no write now, Checking or read-only, or that edits another chat
-    /// than its popover opened on, drops every input but a close; `chip_settle` decides the rest.
+    /// than its popover opened on, drops every input but a close or Esc; `chip_settle` decides the
+    /// rest.
     pub(in super::super) fn pick(&mut self, at: PickAt, input: PickInput) {
         let target = match at {
             PickAt::Chat => self.chip_target(),
@@ -249,7 +250,7 @@ impl Shell {
         let writable = matches!(target, ChipTarget::Global | ChipTarget::Chat(_))
             && held.as_ref().is_none_or(|(bound, _)| *bound == target);
         let outcome = match (input, held.as_mut()) {
-            (PickInput::Close, _) => {
+            (PickInput::Close | PickInput::Key(Key::Escape), _) => {
                 held = None;
                 None
             }

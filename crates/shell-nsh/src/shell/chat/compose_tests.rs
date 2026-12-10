@@ -1410,21 +1410,65 @@ mod picker {
         opened.ask(Input::Pick(PickInput::Key(Key::Down)));
         assert_eq!(controls_of(&opened.controls), []);
         assert_eq!(opened.step().0, None, "the popover stays as it was");
+        opened.ask(Input::Pick(PickInput::Key(Key::Escape)));
+        assert_eq!(
+            opened.step().0.map(|c| (c.chip.model, c.chip.picker)),
+            Some((ModelShown::Checking, None)),
+            "Esc still closes it"
+        );
+        assert_eq!(controls_of(&opened.controls), []);
     }
 
-    /// The brain refuses every chat's write while the default is local. Mutation: let a chat's
-    /// chip take writes whatever the default.
+    /// The brain refuses every write to a chat on a local model, and to every chat while the
+    /// default is local or unread (no default here). Mutations: let a chat's chip write whatever
+    /// the default; read no default as writable; let a chat on a local model write.
     #[test]
-    fn a_local_default_leaves_a_tasks_chip_read_only() {
-        let mut opened = task_on(SavedChoice::Chosen(choice("opus", High, ClaudeCode)));
+    fn a_chat_the_brain_takes_no_write_for_shows_a_read_only_chip() {
         let local = ConnectionKind::LocalChat;
-        let _ = opened.shell.apply(catalog(local, &[("here", "Here", &[])]));
-        let _ = opened.shell.apply(defaulting(choice("here", Low, local)));
-        let chip = opened.step().0.expect("read-only").chip;
-        assert_eq!((chip.model, chip.read_only), (model("Opus", High), true));
-        opened.ask(Input::Pick(PickInput::Open));
-        assert_eq!(opened.step().0, None, "no popover");
-        assert_eq!(controls_of(&opened.controls), []);
+        let here = choice("here", Low, local);
+        let opus = choice("opus", High, ClaudeCode);
+        let here_shown = ModelShown::Model {
+            name: "Here".into(),
+            effort: None,
+        };
+        for (default, own, shown) in [
+            (defaulting(here.clone()), &opus, model("Opus", High)),
+            (
+                settings_at(1, DockPosition::Center),
+                &opus,
+                model("Opus", High),
+            ),
+            (
+                defaulting(choice("gpt-a", High, ChatGpt)),
+                &here,
+                here_shown,
+            ),
+        ] {
+            let mut opened = task_on(SavedChoice::Chosen(own.clone()));
+            let _ = opened.shell.apply(catalog(local, &[("here", "Here", &[])]));
+            let _ = opened.shell.apply(default);
+            let chip = opened.step().0.expect("read-only").chip;
+            assert_eq!((&chip.model, chip.read_only), (&shown, true), "{shown:?}");
+            opened.ask(Input::Pick(PickInput::Open));
+            assert_eq!(opened.step().0, None, "no popover: {shown:?}");
+            assert_eq!(controls_of(&opened.controls), []);
+        }
+    }
+
+    /// Mutation: keep a chat's popover through any Checking, not only its own chat's.
+    #[test]
+    fn the_popover_closes_when_the_box_moves_to_another_chat() {
+        for other in [KUMO, ThreadId(7)] {
+            let mut opened = task_on(SavedChoice::Inherit);
+            opened.ask(Input::Pick(PickInput::Open));
+            assert!(opened.step().0.is_some_and(|c| c.chip.picker.is_some()));
+            assert!(opened.shell.chat.runs_mut().select_thread(Some(other)));
+            assert_eq!(
+                opened.step().0.map(|c| (c.chip.model, c.chip.picker)),
+                Some((ModelShown::Checking, None)),
+                "{other:?}"
+            );
+        }
     }
 
     /// C9. Mutations: keep the popover whatever its chip edits now; show a chat that is gone as

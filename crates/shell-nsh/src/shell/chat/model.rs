@@ -4,7 +4,9 @@
 
 use std::time::Instant;
 
-use kumochi_protocol::message::{ConnectionKind, ControlToBrain, SavedChoice, ThreadId};
+use kumochi_protocol::message::{
+    ConnectionKind, ControlToBrain, ModelChoice, SavedChoice, ThreadId,
+};
 use kumochi_shell_core::link::LinkEvent;
 use kumochi_shell_core::picker::{Pick, Picker};
 use kumochi_shell_core::runs::{Choice, Target};
@@ -30,13 +32,11 @@ impl Shell {
     /// gets a choice of its own from here.
     pub(super) fn chip_target(&self) -> ChipTarget {
         let m = self.chat.0.borrow();
-        // shortcut: the brain refuses every chat's write while its saved default is local or its
-        // settings couldn't be read; the shell sees the first by its connection and the second
-        // only as no default. Revisit when LOCAL_CHAT ships a route a chat may be set to.
-        let writable = self
-            .prefs
-            .default_model_choice()
-            .is_some_and(|default| default.connection != ConnectionKind::LocalChat);
+        // shortcut: the brain refuses every write to a chat on a local model, and to every chat
+        // while its saved default is local or its settings couldn't be read; the shell sees the
+        // last only as no default. Revisit when LOCAL_CHAT ships a route a chat may be set to.
+        let remote = |choice: &ModelChoice| choice.connection != ConnectionKind::LocalChat;
+        let writable = self.prefs.default_model_choice().is_some_and(remote);
         match (m.runs.model_choice(), m.runs.thread()) {
             (Choice::NoThread, _) => ChipTarget::Global,
             (
@@ -47,7 +47,11 @@ impl Shell {
                 _,
             ) if m.runs.target() == Target::Kumo => ChipTarget::Global,
             (Choice::Unknown, _) => ChipTarget::Unsettled,
-            (Choice::Found { .. }, Some(thread)) if writable => ChipTarget::Chat(thread),
+            (Choice::Found { choice, .. }, Some(thread))
+                if writable && !matches!(&choice, SavedChoice::Chosen(own) if !remote(own)) =>
+            {
+                ChipTarget::Chat(thread)
+            }
             (Choice::Found { .. } | Choice::Missing, _) => ChipTarget::ReadOnly,
         }
     }
@@ -89,26 +93,35 @@ impl Shell {
     /// the same chat is Checking it stays as it was. Gives the chip's target.
     pub(super) fn chip_settle(&mut self) -> ChipTarget {
         let target = self.chip_target();
-        let fresh = matches!(target, ChipTarget::Chat(_)).then(|| self.open_picker(target));
-        let mut m = self.chat.0.borrow_mut();
-        let thread = m.runs.thread();
-        let Some((bound, picker)) = &mut m.compose.picker else {
-            return target;
+        let (bound, thread) = {
+            let m = self.chat.0.borrow();
+            (
+                m.compose.picker.as_ref().map(|(bound, _)| *bound),
+                m.runs.thread(),
+            )
         };
-        let ticked = |picker: &Picker| picker.default_entry().map(|entry| entry.ticked);
-        if *bound == target {
-            if let Some(mut fresh) = fresh
-                && (fresh.picked(), ticked(&fresh)) != (picker.picked(), ticked(picker))
-            {
-                if !picker.query().is_empty() {
-                    fresh.search(&self.prefs, picker.query());
+        match bound {
+            Some(ChipTarget::Chat(_)) if bound == Some(target) => {
+                let mut fresh = self.open_picker(target);
+                let ticked = |picker: &Picker| picker.default_entry().map(|entry| entry.ticked);
+                let mut m = self.chat.0.borrow_mut();
+                if let Some((_, picker)) = &mut m.compose.picker
+                    && (fresh.picked(), ticked(&fresh)) != (picker.picked(), ticked(picker))
+                {
+                    if !picker.query().is_empty() {
+                        fresh.search(&self.prefs, picker.query());
+                    }
+                    *picker = fresh;
                 }
-                *picker = fresh;
             }
-        } else if target != ChipTarget::Unsettled
-            || !matches!(*bound, ChipTarget::Chat(id) if Some(id) == thread)
-        {
-            m.compose.picker = None;
+            Some(bound)
+                if bound != target
+                    && (target != ChipTarget::Unsettled
+                        || !matches!(bound, ChipTarget::Chat(id) if Some(id) == thread)) =>
+            {
+                self.chat.0.borrow_mut().compose.picker = None;
+            }
+            _ => {}
         }
         target
     }
