@@ -258,6 +258,33 @@ fn a_ready_pair_replays_only_the_words_the_box_still_holds() {
     state.told(Told::Ready("hello".into()));
     assert_eq!(state.replay.get_untracked(), Some("hello".into()));
 }
+/// Words edited and put back before the quiet are the words the box holds when the pair is
+/// ready, so they replay once; any other words, even by a space or a letter's case, replay
+/// nothing. Mutation: replay whatever the box holds.
+#[test]
+fn words_edited_and_put_back_before_the_quiet_replay_once_and_changed_words_replay_nothing() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let state = ViewState::new();
+    state.draft.set("over speech".into());
+    for edited in ["over speech now", "", "Over speech", "over speech "] {
+        state.draft.set(edited.into());
+        state.told(Told::Ready("over speech".into()));
+        assert_eq!(
+            state.replay.get_untracked(),
+            None,
+            "{edited:?} isn't the sent words"
+        );
+    }
+    state.draft.set("over speech".into());
+    state.told(Told::Ready("over speech".into()));
+    assert_eq!(
+        state.replay.get_untracked(),
+        Some("over speech".into()),
+        "put back, it is the sent words again"
+    );
+}
+
 #[test]
 fn the_conversation_waits_for_the_page_of_what_the_box_addresses() {
     let (kumo, task) = (ThreadId(1), ThreadId(4));

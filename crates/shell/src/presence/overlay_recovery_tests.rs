@@ -720,7 +720,16 @@ fn episode(outer: &mut gpui_kit::TestAppContext, case: Case) {
         .finish()
         .expect("all producers closed before matching Finish");
     let ui = ui.finish().expect("normal UI scope return");
-    assert!(!ui.lost && !ui.overflow && !dropper.lost && !dropper.overflow);
+    assert!(
+        !ui.lost && !ui.overflow && !dropper.lost && !dropper.overflow,
+        "recorder: ui lost={} overflow={} ({} of {}), dropper lost={} overflow={}",
+        ui.lost,
+        ui.overflow,
+        ui.requests.len(),
+        crate::allocation::scopes::CAPACITY,
+        dropper.lost,
+        dropper.overflow
+    );
     assert_eq!((seen.entered, seen.returned, seen.controls), (1, 1, 1));
     assert!(
         seen.draws[..usize::from(seen.len)]
@@ -969,7 +978,8 @@ fn the_recovery_episodes_pass_in_fresh_processes() {
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(
             output.status.success() && stdout.contains("test result: ok. 1 passed;"),
-            "{episode} passes alone in its own process"
+            "{episode} passes alone in its own process\n{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
         );
     }
 }

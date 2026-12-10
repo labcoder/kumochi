@@ -224,17 +224,14 @@ pub(crate) fn run<S: CredentialStore>(
     // Holding Claude Code's own lock, opened or made without following a link, keeps any lane
     // and any other brain out while its folder goes. An empty lock file holds no data: it stays,
     // like the profile's lock, and is never reported. One with something in it is Claude's data.
-    let claude_lock = platform::hold_or_create_plain(&local.join(CLAUDE_CODE_LOCK));
-    let claude = claude_lock
-        .as_ref()
-        .is_ok_and(|lock| lock.try_lock().is_ok());
+    let claude_lock = ClaudeLock::take(&local.join(CLAUDE_CODE_LOCK));
+    let claude = claude_lock.is_some();
     let rules = Rules {
         proved,
         claude,
-        empty_claude_lock: claude
-            && claude_lock
-                .as_ref()
-                .is_ok_and(|lock| lock.metadata().is_ok_and(|metadata| metadata.len() == 0)),
+        empty_claude_lock: claude_lock
+            .as_ref()
+            .is_some_and(|lock| lock.0.metadata().is_ok_and(|metadata| metadata.len() == 0)),
         kept: kept.as_deref(),
     };
     let pass = settle(Instant::now() + SETTLE, || {
@@ -519,6 +516,30 @@ fn held_shell_lock(path: &Path, name: &str) -> bool {
             .is_ok_and(|metadata| metadata.file_type().is_file() && metadata.len() == 0)
         && File::open(path)
             .is_ok_and(|file| matches!(file.try_lock(), Err(TryLockError::WouldBlock)))
+}
+
+/// Claude Code's lock, held for this erase. Dropping unlocks it, so a handle another process
+/// inherited can't keep it held after the erase.
+struct ClaudeLock(File);
+
+impl ClaudeLock {
+    /// The lock file opened or made without following a link, locked without waiting.
+    fn take(path: &Path) -> Option<Self> {
+        let file = platform::hold_or_create_plain(path).ok()?;
+        file.try_lock().ok()?;
+        Some(Self(file))
+    }
+}
+
+impl Drop for ClaudeLock {
+    fn drop(&mut self) {
+        if let Err(error) = self.0.unlock() {
+            tracing::warn!(
+                kind = ?error.kind(),
+                "unlocking Claude Code's lock failed; its close releases it"
+            );
+        }
+    }
 }
 
 /// Only a definite "not found" counts as gone.

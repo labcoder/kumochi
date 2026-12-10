@@ -28,7 +28,7 @@ const HEIGHT: f32 = 320.0;
 pub(crate) fn chip_text(model: &ModelShown) -> String {
     let strings = Strings::english();
     match model {
-        ModelShown::Unknown => strings.get(Text::ModelChoose),
+        ModelShown::Unknown | ModelShown::Checking => strings.get(Text::ModelChoose),
         ModelShown::Model { name, effort: None } => name.clone(),
         ModelShown::Model {
             name,
@@ -38,8 +38,16 @@ pub(crate) fn chip_text(model: &ModelShown) -> String {
     }
 }
 
+/// What the chip says to assistive technology: its words, or that it's still Checking.
+fn chip_label(model: &ModelShown) -> String {
+    match model {
+        ModelShown::Checking => Strings::english().get(Text::ModelChecking),
+        model => chip_text(model),
+    }
+}
+
 /// The chip, in the message box's second row or on Settings › Models; pressing it opens the
-/// picker at `placement`.
+/// picker at `placement`. It can't be pressed while read-only.
 pub(crate) fn model_chip(
     chip: Memo<ChipShown>,
     admitted: impl Fn() -> bool + Copy + 'static,
@@ -66,10 +74,10 @@ pub(crate) fn model_chip(
             compact(
                 move || SharedString::from(chip.with(|c| chip_text(&c.model))),
                 Kind::Quiet,
-                move || !admitted(),
+                move || !admitted() || chip.with(|c| c.read_only),
             )
             .accessibility_label(move || {
-                Some(SharedString::from(chip.with(|c| chip_text(&c.model))))
+                Some(SharedString::from(chip.with(|c| chip_label(&c.model))))
             }),
         )
         .child(content(chip, search_field, pick));
@@ -156,28 +164,34 @@ fn model_list(
     chip: Memo<ChipShown>,
     pick: impl Fn(PickInput) + Clone + 'static,
 ) -> impl IntoElement {
-    scroll()
-        .flex_1()
-        .min_h(px(0.0))
-        .child(view().flex_col().child(each(
-            move || shown(chip, |p| p.groups.clone()),
-            |(connection, _)| *connection,
-            move |group, _| {
-                let pick = pick.clone();
-                let connection = group.with_untracked(|(connection, _)| *connection);
-                view()
-                    .flex_col()
-                    .pb(px(4.0))
-                    .child(caption(
-                        Strings::english().get(connection_title(connection)),
-                    ))
-                    .child(each(
-                        move || group.with(|(_, rows)| rows.clone()),
-                        |row| (row.place, row.name.clone()),
-                        move |row, _| model_row(chip, row.get_untracked(), pick.clone()),
-                    ))
-            },
-        )))
+    let entry = pick.clone();
+    scroll().flex_1().min_h(px(0.0)).child(
+        view()
+            .flex_col()
+            .child(when(
+                move || shown(chip, |p| p.default.is_some()),
+                move || default_row(chip, entry.clone()),
+            ))
+            .child(each(
+                move || shown(chip, |p| p.groups.clone()),
+                |(connection, _)| *connection,
+                move |group, _| {
+                    let pick = pick.clone();
+                    let connection = group.with_untracked(|(connection, _)| *connection);
+                    view()
+                        .flex_col()
+                        .pb(px(4.0))
+                        .child(caption(
+                            Strings::english().get(connection_title(connection)),
+                        ))
+                        .child(each(
+                            move || group.with(|(_, rows)| rows.clone()),
+                            |row| (row.place, row.name.clone()),
+                            move |row, _| model_row(chip, row.get_untracked(), pick.clone()),
+                        ))
+                },
+            )),
+    )
 }
 
 /// The picked model's levels, under Thinking; they never follow the pointer or the keys' place.
@@ -240,6 +254,34 @@ fn model_row(
                 },
             ));
         })
+}
+
+/// A chat's Use the default, above the models: ticked while the chat follows the default, with
+/// the default's model and level under it.
+fn default_row(chip: Memo<ChipShown>, pick: impl Fn(PickInput) + 'static) -> impl IntoElement {
+    let entry = move || shown(chip, |p| p.default.clone());
+    let highlighted = move || entry().is_some_and(|(entry, _)| entry.highlighted);
+    let me = element_ref();
+    effect(move || {
+        if highlighted() {
+            me.reveal(RevealOptions::default().vertical(ScrollAlignment::Nearest));
+        }
+    });
+    view()
+        .flex_col()
+        .pb(px(4.0))
+        .child(
+            choice_row(
+                Strings::english().get(Text::ModelUseDefault),
+                move || entry().is_some_and(|(entry, _)| entry.ticked),
+                highlighted,
+            )
+            .element_ref(&me)
+            .on_press(move || pick(PickInput::UseDefault)),
+        )
+        .child(view().px(px(8.0)).child(caption(move || {
+            SharedString::from(entry().map_or_default(|(_, line)| chip_text(&line)))
+        })))
 }
 
 /// A level of the picked model: ticked when it's the picked level.
