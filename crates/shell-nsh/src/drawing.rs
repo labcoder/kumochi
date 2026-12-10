@@ -45,10 +45,11 @@ use kumochi_shell_core::settings::Settings;
 use kumochi_shell_core::voice::line::{EDGE, Sampler, shrink};
 
 use crate::platform::capture::Reply;
-use crate::platform::shell::{Act, DockGeometry, NativeEvent};
+use crate::platform::shell::{Act, DockGeometry, NativeEvent, WatchAsk};
 use crate::platform::{Os, Watch};
 
 mod cover;
+mod marks;
 mod prepare;
 
 pub(crate) use cover::Bound;
@@ -240,8 +241,7 @@ pub(crate) struct Drawings {
     covers: Covers,
     /// What the host's drawing slot owes the capture owner, oldest first.
     bound: Vec<Bound>,
-    /// Nothing is left to wait for before a first frame: the stage has reported its warm, or it has
-    /// stopped.
+    /// The stage has reported a warm, or it has stopped: what the draw-timing question waits for.
     warmed: bool,
     /// What picks the palette of drawings begun next.
     look: PaletteLook,
@@ -256,6 +256,10 @@ pub(crate) struct Drawings {
     /// Where the pointer is, and the primary display the host covers.
     pub(crate) cursor: fn() -> Option<PhysicalPoint>,
     pub(crate) primary: fn() -> Option<(PhysicalRect, f32)>,
+    /// The presenter's screen sources, as asks for the UI thread.
+    relay: marks::Relay,
+    /// The hold whose release the screen watch was last told of.
+    watched: Option<marks::Watched>,
 }
 
 /// What picks the palette of drawings begun next.
@@ -270,15 +274,15 @@ enum PaletteLook {
 impl Drawings {
     /// `painter` posts to the route the pump reads; `spawn`'s completions come back to it too;
     /// `system_dark` reads the system's scheme, which Match system takes.
-    /// The painter's stage makes its device now, off this thread, and holds it for the session,
-    /// so no first ink waits for it.
+    /// The painter's stage stays cold until [`Drawings::wake`].
     pub(crate) fn new(
-        presenter: Presenter,
-        mut painter: Painter,
+        mut presenter: Presenter,
+        painter: Painter,
         spawn: Spawn,
         system_dark: fn() -> bool,
     ) -> Self {
-        painter.warm();
+        let relay = marks::Relay::default();
+        presenter.watch_sources(Box::new(relay.clone()));
         let mut drawings = Self {
             presenter,
             frames: FrameLoop::default(),
@@ -311,15 +315,24 @@ impl Drawings {
             points: Vec::with_capacity(ROUND_POINTS),
             cursor: Os::cursor,
             primary: Os::primary_display,
+            relay,
+            watched: None,
         };
         drawings.retheme();
         drawings
     }
 
-    /// Whether a first frame would wait for no warm: the stage has done it, made the device or left
-    /// it to the first open, or has stopped.
+    /// Whether the stage has reported a warm, making the device or leaving it to the first open,
+    /// or has stopped.
     pub(crate) fn warmed(&self) -> bool {
         self.warmed
+    }
+
+    /// A hold or a run started: the stage makes its device and label raster now, off this thread,
+    /// behind the speech or the model's first step, and holds them until render's `WARM_IDLE`
+    /// passes with nothing drawn.
+    pub(crate) fn wake(&mut self) {
+        self.painter.warm();
     }
 
     /// The drawing owner and its stage route when a build admitted to `mode` with `report` draws
@@ -431,6 +444,11 @@ impl Drawings {
         self.acts.drain(..)
     }
 
+    /// What the presenter asked of the screen sources since last taken, for the UI thread.
+    pub(crate) fn take_watch_asks(&mut self) -> Vec<WatchAsk> {
+        self.relay.take_asks()
+    }
+
     /// What the stops sent since the last take came to, in order.
     pub(crate) fn take_told(&mut self) -> std::vec::Drain<'_, (Session, Sent)> {
         self.told.drain(..)
@@ -471,14 +489,13 @@ impl Drawings {
     }
 
     /// Starts a screen hold's line at `origin` on the primary display, which the host covers;
-    /// none when that display can't be read. The stage warms and ticks for it.
+    /// none when that display can't be read. The stage ticks for it; the hold's start woke it.
     pub(crate) fn start_line(&mut self, gesture: GestureId, origin: PhysicalPoint) {
         let Some((display, scale)) = (self.primary)() else {
             return;
         };
         let recorder = PathRecorder::new(origin, scale, display);
         self.line = Some(Sampler::new(gesture, recorder));
-        self.painter.warm();
         self.painter.want_tick();
     }
 
@@ -603,6 +620,8 @@ impl Driver<'_> {
     /// The link left the connection: its session and drawings go at once, with a cut.
     pub(crate) fn ended(&mut self) {
         owner::forget_scene_connection(self);
+        // The watch went with the session, so no hold is watched.
+        self.drawings.watched = None;
         owner::draw_changed(self);
     }
 
@@ -650,7 +669,8 @@ impl Driver<'_> {
     /// that is past refuses the drawings, again each wait while the scales still disagree.
     pub(crate) fn due(&mut self, now: Instant) {
         if let Some(watchdog) = self.drawings.watchdog.filter(|w| w.deadline <= now) {
-            let Ok(()) = owner::watchdog_fired(self, watchdog.deadline, watchdog.generation);
+            let Ok(()) =
+                owner::watchdog_fired_at(self, watchdog.deadline, watchdog.generation, now);
         }
         if let Some(due) = self.drawings.painter.next_due().filter(|due| *due <= now) {
             self.drawings.asked = Some(due);

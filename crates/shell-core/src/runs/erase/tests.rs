@@ -63,7 +63,7 @@ fn retried(runs: &mut Runs) -> Vec<ControlToBrain> {
 
 fn retried_on(runs: &mut Runs, offer: u64) -> Vec<ControlToBrain> {
     let mut sent = Vec::new();
-    let _sent = runs.try_again(offer, |message| {
+    let _sent = runs.try_again(offer, false, |message| {
         sent.push(message);
         true
     });
@@ -315,6 +315,35 @@ fn an_ordinary_incomplete_offers_nothing() {
     assert_eq!(retried(&mut quiet), []);
 }
 
+/// Try again carries the user's models choice, so an erase recorded as keeping the models, which
+/// settings that can't be read would hold owed, can remove them instead.
+#[test]
+fn try_again_carries_the_choice_to_remove_the_models() {
+    let mut runs = maintenance(
+        4,
+        EraseState::Incomplete {
+            remaining: left(Category::Models),
+        },
+    );
+    let EraseStatus::Maintenance(Maintenance::Incomplete {
+        retry: Some(offer), ..
+    }) = status(&runs)
+    else {
+        panic!("an Incomplete offers Try again");
+    };
+    let mut sent = Vec::new();
+    let pressed = runs.try_again(offer, true, |message| {
+        sent.push(message);
+        true
+    });
+    assert_eq!(pressed, Ok(()));
+    assert_eq!(sent, [erase(1)]);
+    assert_eq!(
+        status(&runs),
+        EraseStatus::Maintenance(Maintenance::Retrying)
+    );
+}
+
 #[test]
 fn a_maintenance_start_retries_after_incomplete_until_complete() {
     let mut runs = maintenance(4, EraseState::Erasing);
@@ -465,7 +494,7 @@ fn an_unasked_frame_never_answers_a_pending_retry() {
 fn a_refused_retry_keeps_maintenance_without_an_offer() {
     let logs = left(Category::Logs);
     let mut runs = maintenance(4, EraseState::Incomplete { remaining: logs });
-    assert_eq!(runs.try_again(1, |_| false), Err(Refused::Offline));
+    assert_eq!(runs.try_again(1, false, |_| false), Err(Refused::Offline));
     assert_eq!(
         status(&runs),
         EraseStatus::Maintenance(Maintenance::Incomplete {

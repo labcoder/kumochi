@@ -427,10 +427,13 @@ flowchart LR
   resting Kumo (Offline, Quiet, a settled notice, Ready between blinks) draws nothing.
 - **Voice levels.** `voice_level` gives the stage the heard level while Listening and the spoken
   level while Speaking. The spoken one is the link speaker's (`OutputOwner::spoken_level`), which
-  the peek's Kumo takes once at mount. The heard one is the pending hold's: the pump hands the root
-  `Next::Heard` with a clone of `Hold::level` once as a hold becomes pending, and a fresh silent
-  level once no hold is pending, so a hold that ended leaves the light at 0 even before its
-  forwarder clears its own level. Each mounted view copies the root's level into its stage when
+  the peek's Kumo takes once at mount. The heard one is the gate owner's: the pump hands the root
+  `Next::Heard` with a clone of `Hold::level` once as a hold becomes pending, or of Welcome's
+  microphone check's level as it opens, and a fresh silent level once neither holds the gate, so
+  one that ended leaves the light at 0 even before its own level clears. Welcome's Voice page
+  mounts its own 64-point Kumo (`listening_face`) on the same stage and cloud as the peek, with
+  its own shader compile: Ready, or Listening while the check listens; reduced motion holds the
+  still Listening pose. Each mounted view copies the root's level into its stage when
   it changes, and a frame reads it with one atomic load.
 - **Panel.** The same overlay carries Kumo from the peek's 64-point perch to the
   40-point header pose. Its three puffs stay between the bar and the panel.
@@ -451,14 +454,22 @@ flowchart LR
   body stays opaque inside the antialiased edge. Both paths mix cool grey into the body using
   the pose's grey word, then scale body and eye RGB by brightness instead of fading the group.
   The shader takes its grey coefficients from the same values as the plain view.
-- **Warm-up.** 500 ms after the placed dock's first frame, the program draws one transparent
-  point for a second: the one time a closed peek holds a shader view. A hidden window's shader
-  draws nothing, so it waits for the placement. It is best effort: it takes the GPU device's
-  opening and the pipeline's build off the first peek, and a peek opened sooner pays them
-  itself.
+- **Warm-up on the chord.** A closed peek holds no shader view, so a shell at rest opens no
+  shader device. The shortcut's key-down (`HoldKey::Warm`, told to the root as
+  `Next::ChordDown`, never by an erasing shell or on the welcome, which refuse the chord's hold
+  and typing panel) mounts one transparent one-point shader for a second; a peek mounted after a
+  chord acts only on later ones. That key-down comes
+  about 300 ms before a hold's recognition or a double tap opens the peek, and the point opens
+  the device on the pin's `nsh-shader-device` thread and builds Kumo's pipeline on
+  `nsh-shader-pipelines`, off the UI thread: 176 to 185 ms from the first ask to the first
+  shaded frame (release Gate build on the reference machine, five trials, 9 December 2026). A
+  peek opened by the pointer has no earlier intent, since entering the bar opens it at once, so
+  its cloud draws nothing for that long while the 150 ms reveal runs. The device then stays for
+  the window's life.
 - **Mounted tests.** `ui/kumo/mounted_tests.rs` mounts the peek on NativeShell's `Core` with
   no window and no GPU, on a clock that moves a display frame at a time. It shows one new layer
-  for the renderer a step while Kumo moves, the warm-up's point from 500 ms for one second, a
+  for the renderer a step while Kumo moves, nothing mounted beside the peek once it settles, the
+  chord's warm-up point for one second, a
   still Done turning Ready on its timer, no frame and no timer left once Kumo settles or the
   peek closes, the placement's words at the offsets in the uploaded buffer, and a listening
   Kumo's light following the level the root holds. The test build's
@@ -508,11 +519,11 @@ Known limits:
 - The pin doesn't tell a view when the renderer refuses a compiled program's pipeline. Kumo
   would then be blank beside its word; the plain views cover only a program that doesn't compile
   and a machine that reports no shaders.
-- The pin's Windows backend opens the GPU device on the UI thread when a window's first shader
-  view mounts, which blocks that thread once, for 72 to 88 ms as measured above. The warm-up
-  puts that moment after the dock's first frame instead of at the first peek; it doesn't remove
-  it. The pin has an opening that doesn't block (`Renderer::open`); its Windows backend doesn't
-  use it yet.
+- The 72 to 88 ms stall above was the pin's Windows backend opening the GPU device on the UI
+  thread. It now opens it with `Renderer::open`, off that thread, so a peek that opens before
+  the device waits for it without blocking.
+- Once opened, the shader device stays until the window closes, so a shell that has shown its
+  peek keeps it at rest; the pin has no release.
 - The mounted test holds a warmed Working step of NativeShell's core to at most 65 requests for
   memory and a settled Quiet step to zero. It counts the frame, the view's packing and tasks, and
   the commit on the thread that steps the core. What the platform does with a commit, including

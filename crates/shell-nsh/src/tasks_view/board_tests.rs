@@ -1,0 +1,483 @@
+//! The Tasks tab laid out wide, as the window shows it from 720 points, against the panel's list
+//! at 520: the columns under their tiles, Sleeping as a fourth, and the sidebar a task open brings.
+
+use std::cell::RefCell;
+
+use kumochi_protocol::message::{TaskCounts, ThreadId};
+use kumochi_shell_core::tasks::wide;
+use nsh_core::element::{Component, NoEvent, Root, Scope};
+use nsh_core::{
+    Core, EllipsizeMode, EventKind, EventPayload, MountItem, Points, PressEvent, Size as Extent,
+};
+
+use super::tests::{frame_of, parent_of, pressable, text_with, texts};
+use super::*;
+use crate::platform::TextEngine;
+use crate::ui::theme as palette;
+
+const SHOWN_MS: i64 = 1_800_000_000_000;
+const MINUTE: i64 = 60_000;
+const DAY: i64 = 24 * 60;
+
+#[derive(Clone, Copy)]
+enum Part {
+    Overview,
+    Sidebar,
+    Head,
+}
+
+thread_local! {
+    static MOUNT: RefCell<Option<(Cards, f32, Part)>> = const { RefCell::new(None) };
+    static SENT: RefCell<Vec<TasksInput>> = const { RefCell::new(Vec::new()) };
+}
+
+/// `MOUNT`'s part of the tab, laid out for its width, telling `SENT` what it sends.
+struct Tab;
+
+impl Component for Tab {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        let (cards, width, part) = MOUNT.take().expect("what to mount");
+        let state = TasksState::new();
+        state.cards.set(cards);
+        let laid = move || wide(width);
+        let send = |input| SENT.with_borrow_mut(|all| all.push(input));
+        match part {
+            Part::Overview => content(state, laid, send).into_element(),
+            Part::Sidebar => sidebar(state, laid, send).into_element(),
+            Part::Head => task_header(state, laid, send).into_element(),
+        }
+    }
+}
+
+fn mounted(cards: Cards, width: f32, part: Part) -> (Core<TextEngine>, Vec<MountItem>) {
+    MOUNT.set(Some((cards, width, part)));
+    SENT.take();
+    let mut core = Core::new(
+        TextEngine::default(),
+        Extent::new(Points(width), Points(1600.0)),
+    );
+    core.set_tokens(palette::tokens().expect("the product theme"));
+    core.set_tree_order_tracking(true);
+    core.mount_root(&Root::new::<Tab>(|| ()));
+    let items = core.commit().expect("the tab mounted").items;
+    (core, items)
+}
+
+fn said(items: &[MountItem]) -> Vec<String> {
+    texts(items)
+        .into_iter()
+        .filter(|text| !text.is_empty())
+        .collect()
+}
+
+fn press(core: &mut Core<TextEngine>, items: &[MountItem], label: &str) -> Vec<TasksInput> {
+    let node = pressable(core, items, label);
+    assert!(core.component_event(
+        node,
+        EventKind::Press,
+        &EventPayload::Press(PressEvent::default())
+    ));
+    SENT.take()
+}
+
+fn card(id: u64, title: &str, line: Option<&str>, minutes: i64) -> Card {
+    Card {
+        id: ThreadId(id),
+        title: title.into(),
+        line: line.map(|words| CardLine::Said(words.into())),
+        moved_ms: SHOWN_MS - minutes * MINUTE,
+        pending: Pending::None,
+    }
+}
+
+/// The board's tasks: two that need you, one working, one done, one earlier and two asleep.
+fn board_cards() -> Cards {
+    Cards {
+        groups: vec![
+            (
+                Group::NeedsYou,
+                vec![
+                    card(2, "Trip to Lisbon", Some("Which dates work?"), 5),
+                    card(6, "Fix login bug", Some("Try again?"), 60),
+                ],
+            ),
+            (
+                Group::Working,
+                vec![Card {
+                    line: Some(CardLine::Phase(Phase::Answering)),
+                    ..card(3, "Pricing notes", None, 12)
+                }],
+            ),
+            (
+                Group::Done,
+                vec![card(4, "Clouds deck", Some("Here are your slides"), 20)],
+            ),
+            (
+                Group::Earlier,
+                vec![card(5, "Blog outline", Some("Here's the outline"), DAY)],
+            ),
+        ],
+        counts: Some(TaskCounts {
+            needs_you: 2,
+            sleeping: 2,
+        }),
+        list: List::Ready,
+        hidden: 2,
+        shown_ms: SHOWN_MS,
+        ..Cards::default()
+    }
+}
+
+/// The board with Sleeping shown: its two tasks join as the last group.
+fn sleeping_shown() -> Cards {
+    let mut cards = board_cards();
+    cards.groups.push((
+        Group::Sleeping,
+        vec![
+            card(7, "Old budget sheet", Some("Here's the sheet"), 12 * DAY),
+            card(8, "Gift ideas", None, 21 * DAY),
+        ],
+    ));
+    Cards {
+        sleeping: Sleeping::Shown,
+        hidden: 0,
+        ..cards
+    }
+}
+
+#[test]
+fn at_920_the_overview_is_three_columns_under_their_tiles_and_at_520_the_panels_list() {
+    let (_, items) = mounted(board_cards(), 920.0, Part::Overview);
+    assert_eq!(
+        said(&items),
+        [
+            "Tasks",
+            "New task",
+            "2",
+            "Needs you",
+            "1",
+            "Working",
+            "\u{2713}",
+            "2",
+            "Done",
+            "Needs you",
+            "2",
+            "Trip to Lisbon",
+            "Which dates work?",
+            "5 min",
+            "Open",
+            "Fix login bug",
+            "Try again?",
+            "1 h",
+            "Open",
+            "Working",
+            "1",
+            "Pricing notes",
+            "Answering",
+            "Open",
+            "One task works at a time.",
+            "\u{2713}",
+            "Done",
+            "1",
+            "Clouds deck",
+            "Here are your slides",
+            "20 min",
+            "Open",
+            "Earlier",
+            "1",
+            "Blog outline",
+            "Here's the outline",
+            "Yesterday",
+            "Open",
+            "Show sleeping · 2",
+        ]
+    );
+    assert!(
+        items
+            .iter()
+            .any(|item| matches!(item, MountItem::ViewProps { props, .. }
+            if props.accessibility.label.as_deref() == Some("2, Needs you"))),
+        "a tile is one element, its count then its state"
+    );
+    let (_, items) = mounted(board_cards(), 520.0, Part::Overview);
+    assert_eq!(
+        said(&items),
+        [
+            "New task",
+            "Needs you",
+            "2",
+            "Trip to Lisbon",
+            "5 min",
+            "Which dates work?",
+            "Fix login bug",
+            "1 h",
+            "Try again?",
+            "Working",
+            "1",
+            "Pricing notes",
+            "Answering",
+            "One task works at a time.",
+            "\u{2713}",
+            "Done",
+            "1",
+            "\u{2713}",
+            "Clouds deck",
+            "20 min",
+            "Here are your slides",
+            "Earlier",
+            "1",
+            "Blog outline",
+            "Yesterday",
+            "Show sleeping · 2",
+        ]
+    );
+}
+
+/// The lines a text mounted as `words` may take, and how a cut one ends.
+fn lines_of(items: &[MountItem], words: &str) -> (u32, EllipsizeMode) {
+    items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::Text { text, .. } if text.text == words => {
+                Some((text.max_lines, text.ellipsize))
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no text reads {words:?}"))
+}
+
+/// Mutations: leave the Done summary on the title's row, or let it wrap.
+#[test]
+fn at_520_a_done_summary_sits_under_its_title_cut_to_one_line() {
+    let long =
+        "Here are your slides, with the notes, the speaker script and a last pass over the numbers";
+    let cards = Cards {
+        groups: vec![(Group::Done, vec![card(4, "Clouds deck", Some(long), 20)])],
+        ..board_cards()
+    };
+    let (_, items) = mounted(cards, 520.0, Part::Overview);
+    assert_eq!(
+        said(&items),
+        [
+            "New task",
+            "\u{2713}",
+            "Done",
+            "1",
+            "\u{2713}",
+            "Clouds deck",
+            "20 min",
+            long,
+            "Show sleeping · 2",
+        ],
+        "its time stays on the title's row and the summary follows under it"
+    );
+    assert_eq!(lines_of(&items, long), (1, EllipsizeMode::Tail));
+    let (_, items) = mounted(board_cards(), 520.0, Part::Overview);
+    assert_eq!(
+        lines_of(&items, "Which dates work?").0,
+        0,
+        "a question that needs you still wraps"
+    );
+}
+
+#[test]
+fn an_empty_column_keeps_its_header_with_0_and_its_tile() {
+    let done = Cards {
+        groups: vec![(
+            Group::Done,
+            vec![card(4, "Clouds deck", Some("Here are your slides"), 20)],
+        )],
+        hidden: 0,
+        ..board_cards()
+    };
+    let (_, items) = mounted(done, 920.0, Part::Overview);
+    assert_eq!(
+        said(&items),
+        [
+            "Tasks",
+            "New task",
+            "0",
+            "Needs you",
+            "0",
+            "Working",
+            "\u{2713}",
+            "1",
+            "Done",
+            "Needs you",
+            "0",
+            "Working",
+            "0",
+            "\u{2713}",
+            "Done",
+            "1",
+            "Clouds deck",
+            "Here are your slides",
+            "20 min",
+            "Open",
+        ],
+        "no Earlier group under Done while it holds nothing, and no one-at-a-time line"
+    );
+}
+
+#[test]
+fn sleeping_shown_is_a_fourth_column_with_hide_and_the_foot_hides_it_too() {
+    let (mut core, items) = mounted(sleeping_shown(), 920.0, Part::Overview);
+    let all = said(&items);
+    assert_eq!(
+        all[2..12],
+        [
+            "2",
+            "Needs you",
+            "1",
+            "Working",
+            "\u{2713}",
+            "2",
+            "Done",
+            "\u{263E}",
+            "2",
+            "Sleeping"
+        ],
+        "Sleeping's tile comes last"
+    );
+    assert!(
+        all.ends_with(&[
+            "\u{263E}".to_owned(),
+            "Sleeping".into(),
+            "2".into(),
+            "Hide".into(),
+            "Old budget sheet".into(),
+            "Here's the sheet".into(),
+            "1 week".into(),
+            "Open".into(),
+            "Gift ideas".into(),
+            "3 weeks".into(),
+            "Open".into(),
+            "Hide sleeping".into(),
+        ]),
+        "{all:?}"
+    );
+    assert_eq!(
+        press(&mut core, &items, "Hide sleeping"),
+        [TasksInput::Sleeping(Sleeping::Hidden)]
+    );
+    let (_, items) = mounted(sleeping_shown(), 520.0, Part::Overview);
+    let all = said(&items);
+    assert!(
+        all.contains(&"Hide".to_owned()) && !all.contains(&"Hide sleeping".to_owned()),
+        "the panel's Sleeping group carries Hide alone: {all:?}"
+    );
+}
+
+#[test]
+fn a_column_card_opens_its_task_even_one_that_needs_you() {
+    let (mut core, items) = mounted(board_cards(), 920.0, Part::Overview);
+    assert_eq!(
+        press(
+            &mut core,
+            &items,
+            "Trip to Lisbon, Needs you, Which dates work?"
+        ),
+        [TasksInput::Open(Open::Task(ThreadId(2)))]
+    );
+    assert_eq!(
+        press(&mut core, &items, "Pricing notes, Working, Answering"),
+        [TasksInput::Open(Open::Task(ThreadId(3)))]
+    );
+}
+
+fn trip_open() -> Cards {
+    Cards {
+        open: Opened::Task {
+            id: ThreadId(2),
+            title: "Trip to Lisbon".into(),
+            group: Some(Group::NeedsYou),
+            stopped: None,
+        },
+        ..board_cards()
+    }
+}
+
+#[test]
+fn the_sidebar_at_920_lists_each_group_under_overview_and_opens_what_is_pressed() {
+    let (mut core, items) = mounted(trip_open(), 920.0, Part::Sidebar);
+    assert_eq!(
+        said(&items),
+        [
+            "\u{2039}",
+            "Overview",
+            "Needs you",
+            "Trip to Lisbon",
+            "5 min",
+            "Fix login bug",
+            "1 h",
+            "Working",
+            "Pricing notes",
+            "Answering",
+            "Done",
+            "\u{2713}",
+            "Clouds deck",
+            "20 min",
+            "Earlier",
+            "Blog outline",
+            "Yesterday",
+        ]
+    );
+    let selected: Vec<_> = items
+        .iter()
+        .filter_map(|item| match item {
+            MountItem::ViewProps { props, .. } if props.accessibility.state.selected => {
+                props.accessibility.label.as_deref().map(str::to_owned)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(selected, ["Trip to Lisbon, Needs you, 5 min"]);
+    assert_eq!(
+        press(&mut core, &items, "Fix login bug, Needs you, 1 h"),
+        [TasksInput::Open(Open::Task(ThreadId(6)))]
+    );
+    assert_eq!(
+        press(&mut core, &items, "Overview"),
+        [TasksInput::Open(Open::Overview)]
+    );
+    let (_, items) = mounted(trip_open(), 520.0, Part::Sidebar);
+    assert_eq!(said(&items), Vec::<String>::new(), "no sidebar at 520");
+}
+
+/// With no stopped line under it the head's block still leaves room under its state line, so the
+/// hairline along the conversation's top doesn't meet it. Mutation: drop the block's bottom padding.
+#[test]
+fn a_task_head_leaves_room_under_its_state_line() {
+    let (_, items) = mounted(trip_open(), 920.0, Part::Head);
+    let state = parent_of(&items, text_with(&items, "Needs you"));
+    let block = frame_of(&items, parent_of(&items, state));
+    let state = frame_of(&items, state);
+    assert_eq!(
+        block.size.height.0 - (state.origin.y.0 + state.size.height.0),
+        8.0
+    );
+}
+
+#[test]
+fn a_task_open_at_920_leaves_all_tasks_and_next_to_the_sidebar() {
+    let head = |width| said(&mounted(trip_open(), width, Part::Head).1);
+    let narrow = head(520.0);
+    assert!(
+        narrow.contains(&"All tasks".to_owned())
+            && narrow.contains(&"Next: Fix login bug \u{203a}".to_owned()),
+        "{narrow:?}"
+    );
+    let wide = head(920.0);
+    assert!(
+        !wide.contains(&"All tasks".to_owned()) && wide.contains(&"Trip to Lisbon".to_owned()),
+        "{wide:?}"
+    );
+    assert!(
+        !wide.iter().any(|text| text.starts_with("Next")),
+        "{wide:?}"
+    );
+}

@@ -4,8 +4,8 @@
 use std::time::Instant;
 
 use kumochi_protocol::message::{
-    ConnectionKind::ChatGpt, ControlToBrain, DataToShell, Effort::Low, EffortSet, ModelChoice,
-    ModelInfo, ModelName, ModelSlug, SettingsOp,
+    ChoiceRead, ChoiceRev, ConnectionKind::ChatGpt, ControlToBrain, DataToShell, Effort::Low,
+    EffortSet, ModelChoice, ModelInfo, ModelName, ModelSlug, SavedChoice, SettingsOp,
 };
 use kumochi_shell_core::link::LinkEvent;
 use kumochi_shell_core::picker::Click;
@@ -121,6 +121,13 @@ fn opening_the_chat_picker_closes_the_settings_one() {
     press(&mut shell, 1, PickInput::Open, now);
     assert!(shell.screen.models.picker.is_some());
 
+    shell.read_answered(
+        1,
+        ChoiceRead::Found {
+            choice: SavedChoice::Inherit,
+            revision: ChoiceRev(0),
+        },
+    );
     shell.pick(PickAt::Chat, PickInput::Open);
     shell.erase_screen();
     assert_eq!(shell.screen.models.picker, None);

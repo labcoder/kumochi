@@ -1401,7 +1401,7 @@ there is no second queue of recognized words waiting for capacity.
 
 While a queued pair speaks a reply, its hold and turn checks refuse new input until that reply's
 quiet receipt is in. A left Ctrl+Alt hold, or a submitted question, cuts the reply the way Esc
-does instead (`presence/voice/barge_in.rs`). Before anything can wait on a lock, each reads the
+does instead. Before anything can wait on a lock, each reads the
 run the pair's speaker worker presents (`Session::speaking`: the run's speech evidence, published
 when the run binds and cleared when the pair closes, so a terminal tail is still named): the
 composer at the Enter, and the raw callback at the chord's key-down, through the accepted pair's
@@ -1462,6 +1462,27 @@ waits); its draft stays in the composer until then. Any edit to the composer
 sent by the quiet; a fresh Enter waits on the same stop and deadline. A reset, a choice, target
 or pair change, a closed draft or the deadline end the input too: a hold's unstarted generation
 is discarded and a draft is left as it was.
+
+shell-core's `voice/barge.rs` owns this rule for every shell. `Barge` holds the one drain (its run,
+deadline, whether its blockers were read and whether its stop went out) and the one waiting input,
+a recognized hold or the host's question. `Gates` keeps the input counters and what the raw callback reads:
+the run being drained and the presentation, as one `CutView` snapshot its owner publishes whole, so
+keys on another thread than the gates (NativeShell's) read them without waiting. Key-down's read and recognition's re-read are
+`barge::enter`. A cut chord's `session()` closure must still return `Some` at `HoldStarted`: the
+re-read refuses the chord only for another pair or an `Other` read about its own run, never because
+the ordinary readiness is still false over the speech it cut. On each wake the host gathers one
+`PairRead` (the pair still current, the input's ordinary refusal, the `hold_block` or `text_block`
+read, the queue's active run, `interrupt` over the drain's `press`, and readiness). `decide` turns
+it into one decision in the order above, from a `now` the host passes. `resume` applies it: it
+clears the drain and, for a hold that goes on, sends the held-back `KeyDown` and takes its inhibit.
+What only the host can do comes back as steps: the notice, the stop of exactly that run (a stale
+or refused one comes back through `stop_failed`), going on through the ordinary recognition or
+send, and dropping the input with its notice. `wake` is the next wake the host owes, the 25 ms
+recheck or the 3 s deadline when that is sooner. Keys up, Esc and cancel go to `drop_hold`, and an
+edit or accepted send goes to `drop_typed`. The GPUI shell keeps its own frozen copy
+(`presence/voice/barge_in.rs`) until it is removed (OSC-874). NativeShell's host is its pump
+(shell-nsh.md, "The hold owner"), its question a `CutSend` whose words go back to the box that
+sent them once the pair takes turns.
 
 ```mermaid
 sequenceDiagram
@@ -1541,6 +1562,39 @@ flowchart LR
   core -->|"step"| shell
   shell --> apply["microphone, gates, link,<br/>runs, dock, marks"]
 ```
+
+### Welcome's microphone check
+
+Welcome's Voice step checks the microphone with shell-core's `voice::check::MicCheck`: one
+session on the link's `CollectionGate`, heard and never sent. `open` arms the gesture after the
+gate's latest and claims its start, and the host starts the same `MicOwner` a hold starts. A
+hold or an earlier check that hasn't retired refuses it with "The microphone is busy", and a
+hold the keys recognize during a check is refused at arming, so the two never share the
+microphone. `hear` stores each chunk's level in the check's `VoiceLevel`, zeroizes the chunk,
+says once when a chunk reaches `HEARD` (0.25, about -40 dBFS RMS, a guess until someone listens
+on real microphones), and clears the level however it ends. It is the hold's per-chunk level
+(`VoiceLevel::hear`) plus the zeroize `forward` gives a refused chunk.
+
+Nothing reaches the brain or the output owner: no key-down, admission, PCM, stop message or
+capture claim. So the check takes no capture inhibit: nothing it hears is kept or sent. Every exit is `end`, which cancels its generation
+and never releases it, so the worker discards; Esc and Quit cancel through the gate as they
+cancel a hold, and the 60-second hold limit and the start deadline bound a check the same way.
+The host gives the owner's receipt to `MicCheck::receipt` for its notice. It needn't guard the
+wait: a dropped `MicOwner` or a cancelled `receipt()` still retires the generation once the
+worker joins (see microphone.md), so a window close, a lost link or a dropped task strands no
+gate. The join receipt retires the generation and maps a failure to the hold's notices: a cancel, lost
+session or deadline ends quietly, a closed or missing microphone shows
+`hold-microphone-unavailable`, an unconfirmed stop `hold-unavailable`, the rest `hold-failed`.
+`MicCheck`'s Debug prints its phase only.
+
+In NativeShell the pump (`shell/check.rs`) holds the check, its `MicOwner` until the running
+receipt is decided, and the `CheckView` the Voice rows show. **Check microphone** appears only
+while the Voice rows report a microphone available, so the Mac shows none until capture lands. A
+press stops the sample and opens the check; Play ends it. The root (`check_source.rs`) watches
+the running receipt, then runs `hear` off the engine and tells the pump `Heard` once and the
+receipt. A check whose start deadline passed before it listened shows
+`hold-microphone-unavailable`; the 60-second end stays quiet. Every way off the step
+(`left_welcome_voice`) and `Shell::end` call `check_end`.
 
 ### The capture inhibit
 

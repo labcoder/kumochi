@@ -33,9 +33,16 @@ start claim and retires it without a device receipt. It cannot retire a generati
 already claimed by `start`; that path always needs physical completion. This keeps
 a refused hold from permanently occupying the shared gate.
 
+The gate has a second owner: Welcome's microphone check (voice.md). `arm_next()` arms the gesture
+after `latest()` for an owner that tells no one its number, and refuses with `Stale` while a
+hold or an earlier check hasn't retired, the same rule `arm` keeps. The keys' fence numbers its
+next gesture past both its own last one and `latest()`, so a hold after a check arms. The brain
+only refuses a gesture that isn't newer than its last, so the check's unsent numbers leave a gap
+it never sees.
+
 `MicOwner::start(Generation, Arc<AtomicBool>) -> Result<MicOwner, MicError>` consumes
 the generation's one start attempt and spawns the device worker. Only call it after
-Brain admission. No native audio work runs on the calling/UI thread. The owner
+Brain admission, or from Welcome's check, which forwards nothing. No native audio work runs on the calling/UI thread. The owner
 exposes bounded `running: Receiver<Running>` and `pcm: Receiver<MicPcm>` channels.
 Forward audio on a separate nonblocking/cancellable link worker, not the UI thread.
 `Generation::reserve() -> Result<Reserved, MicError>` claims that one start on its own,
@@ -66,9 +73,12 @@ publishing completion. Each completion/error is consumed once. A successful rece
 gesture and either `Released { packets }` or `Discarded(MicError)`. Only after native
 stop, interface destruction and thread join may the matching generation retire.
 A failed stop/buffer release or worker panic returns `Unconfirmed`, leaves the gate
-unavailable, and forbids another arm. Dropping an owner requests cancel but cannot
-replace a join receipt. Drop also drains and scrubs reachable queued PCM. The caller retains
-the owner through cleanup; the nonblocking polling/explicit-release helpers are test-only.
+unavailable, and forbids another arm. No holder can strand the gate: dropping an owner cancels,
+then takes a receipt that already arrived or, by closing its completion channel first, leaves
+the join to the reaper, which retires the generation itself after a confirmed join. A
+`receipt()` wait cancelled before the receipt arrives consumes nothing, so the next wait or the
+drop still takes it. Drop also drains and scrubs reachable queued PCM. The nonblocking
+polling/explicit-release helpers are test-only.
 
 Normal release freezes collection immediately, stops the device, finalizes the
 already-packetized samples and reports only the successfully queued packet count.

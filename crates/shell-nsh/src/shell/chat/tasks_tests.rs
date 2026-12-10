@@ -654,24 +654,207 @@ fn a_reply_the_pair_cant_take_is_answered_before_its_task_is_selected() {
     );
 }
 
-#[test]
-fn a_reply_while_another_task_works_says_one_task_works_at_a_time() {
-    let (mut shell, visit, sent) = answerable();
+/// The card whose reply asks the one-task question, with what it asks.
+type Question = Option<(ThreadId, compose::Asking)>;
+
+/// What the pump told card replies after `input`, and the question the overview, if posted again,
+/// shows.
+fn card_told(
+    shell: &mut Shell,
+    visit: &Visit,
+    input: TasksInput,
+) -> (Vec<(ThreadId, Submission)>, Option<Question>) {
+    let _ = shell.native(NativeEvent::Tasks(visit.clone(), input), Instant::now());
+    shell.chat_settle(Instant::now());
+    let mut asking = None;
+    let told = shell
+        .owed
+        .drain(..)
+        .filter_map(|owed| match owed {
+            Owed::Next(Next::Answered(thread, Told::Answered { submission, .. })) => {
+                Some((thread, submission))
+            }
+            Owed::Next(Next::Tasks(cards)) => {
+                asking = Some(cards.asking);
+                None
+            }
+            _ => None,
+        })
+        .collect();
+    (told, asking)
+}
+
+/// Task 3's and task 5's cards while task 4's run 4 works.
+fn answerable_over_task_4() -> (Shell, Visit, Receiver<DataToBrain>) {
+    let (mut shell, visit, sent) = tasks_shown();
+    let now = wall_ms();
+    listed(
+        &mut shell,
+        1,
+        vec![
+            task(3, TaskState::NeedsYou, now - 20),
+            task(4, TaskState::Done, now - 30),
+            task(5, TaskState::NeedsYou, now - 40),
+        ],
+    );
+    drop(cards_posted(&mut shell, Instant::now()));
     let _ = shell.apply(LinkEvent::RunState {
         generation: 1,
-        run: RunId(2),
+        run: RunId(4),
         thread: ThreadId(4),
         phase: Phase::Thinking,
         error: None,
         origin: None,
     });
     shell.chat_settle(Instant::now());
+    shell.owed.clear();
+    (shell, visit, sent)
+}
+
+fn reply_to_3(words: &str) -> TasksInput {
+    TasksInput::Answer {
+        thread: ThreadId(3),
+        words: words.into(),
+    }
+}
+
+/// While another task works, a card's reply asks the box's question, naming that task, and keeps
+/// its own task the target meanwhile; Not now sends nothing and gives input back to Kumo.
+/// Mutations: refuse the reply as before, or release the target while the question is open.
+#[test]
+fn a_reply_while_another_task_works_asks_first_and_not_now_sends_nothing() {
+    let (mut shell, visit, sent) = answerable_over_task_4();
+    let asking = compose::Asking {
+        task: Some("task 4".into()),
+    };
     assert_eq!(
-        answer(&mut shell, &visit, 3, "21 to 25"),
-        [(ThreadId(3), Submission::Refused(Text::TasksOneAtATime))]
+        card_told(&mut shell, &visit, reply_to_3("21 to 25")),
+        (vec![], Some(Some((ThreadId(3), asking))))
+    );
+    assert_eq!(target(&shell), Target::Task(ThreadId(3)));
+    assert_eq!(
+        card_told(&mut shell, &visit, TasksInput::NotNow(ThreadId(3))),
+        (vec![], Some(None))
     );
     assert_eq!(typed(&sent), []);
     assert_eq!(target(&shell), Target::Kumo);
+}
+
+/// A card's question that outlived its field closes as another card replies, whose reply then asks
+/// for itself, and only that card's field closing answers it. Mutation: keep the old question and
+/// drop the other card's reply.
+#[test]
+fn another_cards_reply_closes_a_question_its_field_left() {
+    let (mut shell, visit, sent) = answerable_over_task_4();
+    let asking = || compose::Asking {
+        task: Some("task 4".into()),
+    };
+    drop(card_told(&mut shell, &visit, reply_to_3("21 to 25")));
+    let reply_to_5 = TasksInput::Answer {
+        thread: ThreadId(5),
+        words: "yes".into(),
+    };
+    assert_eq!(
+        card_told(&mut shell, &visit, reply_to_5),
+        (vec![], Some(Some((ThreadId(5), asking()))))
+    );
+    assert_eq!(target(&shell), Target::Task(ThreadId(5)));
+    assert_eq!(
+        card_told(&mut shell, &visit, TasksInput::NotNow(ThreadId(3))),
+        (vec![], None),
+        "card 3's closing leaves card 5's question"
+    );
+    assert_eq!(
+        card_told(&mut shell, &visit, TasksInput::NotNow(ThreadId(5))),
+        (vec![], Some(None))
+    );
+    assert_eq!(typed(&sent), []);
+    assert_eq!(target(&shell), Target::Kumo);
+}
+
+/// Send and stop it spends the card's question once: the reply as it reads now replaces the
+/// working task and answers the card, and a second press sends nothing. Mutation: tell the card
+/// Sent whatever the replacement answered.
+#[test]
+fn a_cards_send_and_stop_it_replaces_the_working_task_once() {
+    let (mut shell, visit, sent) = answerable_over_task_4();
+    drop(card_told(&mut shell, &visit, reply_to_3("21 to 25")));
+    let replace = || TasksInput::Replace {
+        thread: ThreadId(3),
+        words: "21 to 26".into(),
+    };
+    assert_eq!(
+        card_told(&mut shell, &visit, replace()),
+        (
+            vec![(ThreadId(3), Submission::Refused(Text::TurnBusy))],
+            Some(None)
+        ),
+        "consent was given to other words"
+    );
+    drop(card_told(&mut shell, &visit, reply_to_3("21 to 26")));
+    assert_eq!(
+        card_told(&mut shell, &visit, replace()),
+        (vec![(ThreadId(3), Submission::Sent)], Some(None))
+    );
+    assert_eq!(card_told(&mut shell, &visit, replace()), (vec![], None));
+    assert_eq!(
+        reads(&sent)
+            .into_iter()
+            .filter(|frame| matches!(
+                frame,
+                DataToBrain::ReplaceTask { .. } | DataToBrain::TextSubmit { .. }
+            ))
+            .collect::<Vec<_>>(),
+        [DataToBrain::ReplaceTask {
+            turn: 1,
+            target: Some(ThreadId(3)),
+            working: kumochi_protocol::message::WorkingTask {
+                thread: ThreadId(4),
+                run: RunId(4),
+            },
+            text: "21 to 26".into(),
+        }]
+    );
+    assert_eq!(target(&shell), Target::Task(ThreadId(3)));
+}
+
+/// A card's question closes once the task it would stop no longer works, input returns to Kumo,
+/// and the reply then goes as any other. Mutation: keep a question that no longer stands.
+#[test]
+fn a_cards_question_closes_once_the_working_task_ends() {
+    let (mut shell, visit, sent) = answerable_over_task_4();
+    let asking = compose::Asking {
+        task: Some("task 4".into()),
+    };
+    assert_eq!(
+        card_told(&mut shell, &visit, reply_to_3("21 to 25")),
+        (vec![], Some(Some((ThreadId(3), asking))))
+    );
+    let _ = shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RunId(4),
+        thread: ThreadId(4),
+        phase: Phase::Interrupted,
+        error: None,
+        origin: None,
+    });
+    assert_eq!(
+        cards_posted(&mut shell, Instant::now())
+            .last()
+            .map(|cards| cards.asking.clone()),
+        Some(None)
+    );
+    assert_eq!(target(&shell), Target::Kumo);
+    let replace = TasksInput::Replace {
+        thread: ThreadId(3),
+        words: "21 to 25".into(),
+    };
+    assert_eq!(card_told(&mut shell, &visit, replace), (vec![], None));
+    assert_eq!(typed(&sent), []);
+    assert_eq!(
+        answer(&mut shell, &visit, 3, "21 to 25"),
+        [(ThreadId(3), Submission::Sent)]
+    );
 }
 
 #[test]
@@ -1448,7 +1631,7 @@ fn the_hold_warning_goes_once_the_task_it_names_ends() {
         runs.begin_warned_screen_hold(
             kumochi_protocol::message::GestureId(1),
             0,
-            None,
+            kumochi_shell_core::runs::ScreenTarget::Unsettled,
             None,
             working,
         )

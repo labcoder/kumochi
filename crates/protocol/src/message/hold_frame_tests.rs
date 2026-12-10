@@ -116,6 +116,52 @@ fn a_repeat_and_its_page_kind_and_refusal_append_their_tags() {
 }
 
 #[test]
+fn an_unproven_delivery_appends_tag_three_and_an_older_reader_refuses_it() {
+    use super::{DeliveryProof, HistoryFailure, HistoryFailureCause, PageEventKind};
+
+    /// `DeliveryProof` as builds before `Unproven` decode it.
+    #[derive(Debug, serde::Deserialize)]
+    enum OlderProof {
+        NotSent,
+        NotAccepted,
+        PartialAnswer,
+    }
+
+    for (proof, tag) in [
+        (DeliveryProof::NotSent, 0),
+        (DeliveryProof::NotAccepted, 1),
+        (DeliveryProof::PartialAnswer, 2),
+        (DeliveryProof::Unproven, 3),
+    ] {
+        assert_eq!(postcard::to_allocvec(&proof).unwrap(), [tag]);
+    }
+    let failed = PageEventKind::ConnectionFailed {
+        failure: HistoryFailure {
+            cause: HistoryFailureCause::ChatGptUsageLimit,
+            delivery: DeliveryProof::Unproven,
+        },
+        screen: None,
+    };
+    let bytes = [9, 1, 3, 0];
+    assert_eq!(postcard::to_allocvec(&failed).unwrap(), bytes);
+    assert_eq!(
+        postcard::from_bytes::<PageEventKind>(&bytes).unwrap(),
+        failed
+    );
+    for (tag, older) in [0u8, 1, 2]
+        .into_iter()
+        .zip(["NotSent", "NotAccepted", "PartialAnswer"])
+    {
+        let read = postcard::from_bytes::<OlderProof>(&[tag]).unwrap();
+        assert_eq!(format!("{read:?}"), older);
+    }
+    assert!(matches!(
+        postcard::from_bytes::<OlderProof>(&[3]),
+        Err(postcard::Error::SerdeDeCustom)
+    ));
+}
+
+#[test]
 fn done_ack_and_attention_append_their_wire_tags() {
     let op = ControlToBrain::ThreadOp(super::ThreadOp::AcknowledgeDone {
         thread: ThreadId(2),
@@ -797,6 +843,119 @@ fn a_thread_events_change_appends_data_tag_24_and_an_unknown_tag_is_refused() {
         frame::decode::<super::DataToShell>(&[24, 7]).expect("decodes"),
         super::DataToShell::EventsChanged {
             thread: ThreadId(7)
+        }
+    );
+}
+
+fn typed_release(t_qpc: u64, pointer: [i32; 2], notice: u64) -> super::TypedRelease {
+    super::TypedRelease {
+        lease: LeaseGeneration(3),
+        t_qpc,
+        excluded_qpc: t_qpc + 1,
+        pointer: ReleasePointer(PhysicalPoint(pointer)),
+        notice: super::NoticeRevision(std::num::NonZeroU64::new(notice).expect("nonzero")),
+    }
+}
+
+/// A typed send's covered screen appends `ScreenChoice` tag 2 behind `Include`'s 1, a zero offer
+/// revision or any cut-short submit is malformed, and one with every screen and turn field at its
+/// largest and empty text fits the data cap. Mutation: a tag other than 2.
+#[test]
+fn a_typed_screen_appends_choice_tag_two_and_refuses_a_zero_notice() {
+    let submit = |screen| DataToBrain::TextSubmit {
+        turn: 1,
+        screen,
+        thread: None,
+        text: Content::from("x"),
+    };
+    let include = ScreenChoice::Include {
+        lease: LeaseGeneration(2),
+    };
+    let screen = ScreenChoice::Screen(Box::new(typed_release(5, [7, 8], 1)));
+    for (screen, bytes) in [
+        (include, &[1, 1, 1, 2, 0, 1, b'x'][..]),
+        (screen, &[1, 1, 2, 3, 5, 6, 14, 16, 1, 0, 1, b'x']),
+    ] {
+        assert_eq!(
+            postcard::to_allocvec(&submit(screen.clone())).unwrap(),
+            bytes
+        );
+        assert_eq!(frame::decode::<DataToBrain>(bytes).unwrap(), submit(screen));
+    }
+    assert!(matches!(
+        frame::decode::<DataToBrain>(&[1, 1, 2, 3, 5, 6, 14, 16, 0, 0, 1, b'x']),
+        Err(frame::FrameError::Malformed(_))
+    ));
+    let largest = DataToBrain::TextSubmit {
+        turn: u32::MAX,
+        screen: ScreenChoice::Screen(Box::new(super::TypedRelease {
+            lease: LEASE,
+            t_qpc: u64::MAX,
+            excluded_qpc: u64::MAX,
+            pointer: ReleasePointer(PhysicalPoint([i32::MIN, i32::MAX])),
+            notice: super::NoticeRevision(std::num::NonZeroU64::MAX),
+        })),
+        thread: Some(ThreadId(u64::MAX)),
+        text: Content::default(),
+    };
+    round_trip_within_cap(&largest, Pipe::Data);
+    let bytes = postcard::to_allocvec(&largest).unwrap();
+    for end in 0..bytes.len() {
+        assert!(matches!(
+            frame::decode::<DataToBrain>(&bytes[..end]),
+            Err(frame::FrameError::Malformed(_))
+        ));
+    }
+}
+
+/// A typed screen's `Debug` names its lease and nothing of the send's time, pointer or offer.
+/// Mutation: derive `Debug`.
+#[test]
+fn a_typed_screen_s_debug_prints_only_its_lease() {
+    let submit = DataToBrain::TextSubmit {
+        turn: 1,
+        screen: ScreenChoice::Screen(Box::new(typed_release(
+            918_273_645,
+            [1_357_911, 2_468_101],
+            97_531,
+        ))),
+        thread: None,
+        text: Content::default(),
+    };
+    let shown = format!("{submit:?}");
+    assert!(
+        shown.contains("TypedRelease { lease: LeaseGeneration(3), .. }"),
+        "{shown}"
+    );
+    for digits in ["918273645", "918273646", "1357911", "2468101", "97531"] {
+        assert!(!shown.contains(digits), "{digits} in {shown}");
+        let bytes = format!("{:?}", digits.as_bytes());
+        assert!(
+            !shown.contains(&bytes[1..bytes.len() - 1]),
+            "{bytes} in {shown}"
+        );
+    }
+}
+
+/// Stopping pictured turns appends control tag 44, and the tap keeps its fields. Mutations: a tag
+/// other than 44; leave it off the content-free list.
+#[test]
+fn cancel_pictured_appends_control_tag_forty_four_and_is_tapped_in_full() {
+    let cancel = ControlToBrain::CancelPictured { through: 7 };
+    assert_eq!(postcard::to_allocvec(&cancel).unwrap(), [44, 7]);
+    round_trip(
+        &ControlToBrain::CancelPictured { through: u32::MAX },
+        Pipe::Control,
+        6,
+    );
+    assert_eq!(
+        Record::of(Pipe::Control, Direction::ToBrain, &cancel, 2).expect("records"),
+        Record {
+            pipe: Pipe::Control,
+            direction: Direction::ToBrain,
+            op: "CancelPictured".to_owned(),
+            len: 2,
+            payload: Some(vec![44, 7]),
         }
     );
 }

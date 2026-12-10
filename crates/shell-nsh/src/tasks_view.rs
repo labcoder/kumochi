@@ -9,15 +9,17 @@ use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::tasks::{Ago, Group, List, Open, Pending, Sleeping, ago};
 use nsh_base::{button, theme};
 use nsh_core::element::{
-    Accessible, AdaptiveColor, Element, FontWeight, IntoElement, IntoReactive, ParentElement,
-    ReadSignal, SharedString, Signal, StyleRefinement, Styled, each, element_ref, px,
-    request_animation_frame, scroll, signal, text, view, when,
+    Accessible, AdaptiveColor, Element, ElementRef, FontWeight, IntoElement, IntoReactive,
+    ParentElement, ReadSignal, SharedString, Signal, StyleRefinement, Styled, cleanup, computed,
+    each, effect, element_ref, px, request_animation_frame, scroll, signal, stored, text, view,
+    when,
 };
 use nsh_core::{LiveRegion, SubmitBehavior};
 
 use crate::platform::shell::chat::TasksInput;
 use crate::platform::shell::chat::compose::Told;
 use crate::platform::shell::chat::tasks::{Card, CardLine, Cards, Opened};
+use crate::platform::typing_view::replace_question;
 use crate::ui::button::{Kind, action, action_button, compact};
 use crate::ui::control::{Pressable, clear};
 use crate::ui::text::{body, heading, muted};
@@ -122,44 +124,72 @@ impl TasksState {
     }
 }
 
-// shortcut: only Browse's first page shows, until scrolling reads more with the window's columns
-// (OSC-946), so "Show
-// sleeping" counts the sleeping tasks on that page, not the brain's count across every page.
+// shortcut: only Browse's first page shows, so "Show sleeping" counts the sleeping tasks on that
+// page, not the brain's count across every page; see the follow-up for paging and per-state counts.
+// The wide overview lays the same groups out in columns (`board`) while `wide` holds.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the overview's head, its list or columns, and its foot, mounted together"
+)]
 pub(crate) fn content(
     state: TasksState,
+    wide: impl Fn() -> bool + Copy + 'static,
     send: impl Fn(TasksInput) + Clone + 'static,
 ) -> impl IntoElement {
     let strings = Rc::new(Strings::english());
     let TasksState { cards, search, .. } = state;
     let (searched, hide, show, unhide) = (send.clone(), send.clone(), send.clone(), send.clone());
-    let (start, begin) = (send.clone(), send);
+    let (start, begin, laid) = (send.clone(), send.clone(), send);
     let empty = move || cards.with(none_yet);
     let hidden_when_empty = move |s: StyleRefinement| if empty() { s.hidden() } else { s };
     let hidden = move || cards.with(|c| c.hidden);
-    // Shown, and no Sleeping group carries Hide: the foot does.
+    // Shown, and no Sleeping group carries Hide, so the foot does; wide, the foot always does.
     let unhidable = move || {
         cards.with(|c| {
             c.sleeping == Sleeping::Shown
                 && c.searched.is_none()
-                && !c.groups.iter().any(|(group, _)| *group == Group::Sleeping)
+                && (wide() || !c.groups.iter().any(|(group, _)| *group == Group::Sleeping))
         })
     };
-    let (named, footed) = (Rc::clone(&strings), Rc::clone(&strings));
+    let (named, footed, boarded) = (
+        Rc::clone(&strings),
+        Rc::clone(&strings),
+        Rc::clone(&strings),
+    );
     let (first, second) = status_lines(cards, Rc::clone(&strings));
+    let titled = strings.get(Text::Threads);
+    let inset = move |wide_by: f32| {
+        move || {
+            px(if wide() {
+                wide_by
+            } else {
+                length(Size::PadPanel, 16.0)
+            })
+        }
+    };
     view()
         .size_full()
         .flex_col()
         .gap(px(16.0))
-        .p(|| px(length(Size::PadPanel, 16.0)))
+        .px(inset(28.0))
+        .py(inset(20.0))
         .child(
             view()
                 .flex_row()
                 .items_center()
                 .gap(px(8.0))
                 .style_with(hidden_when_empty)
+                .child(when(wide, move || {
+                    view().flex_1().child(heading(
+                        titled.clone(),
+                        Size::TextTitle,
+                        Size::LeadingTitle,
+                    ))
+                }))
                 .child(
                     text_input()
                         .flex_1()
+                        .style_with(move |s| if wide() { s.max_w(px(240.0)) } else { s })
                         .label(strings.get(Text::SearchThreads))
                         .placeholder(strings.get(Text::TasksSearch))
                         .value(search)
@@ -190,9 +220,21 @@ pub(crate) fn content(
                         .child(first)
                         .child(second)
                         .child(each(
-                            move || cards.with(|c| c.groups.clone()),
+                            move || {
+                                if wide() {
+                                    Vec::new()
+                                } else {
+                                    cards.with(|c| c.groups.clone())
+                                }
+                            },
                             |(group, _)| *group,
-                            move |item, _| group_view(item, (state, hide.clone()), &named),
+                            move |item, _| {
+                                group_view(item, (state, hide.clone()), &named, Face::List)
+                            },
+                        ))
+                        .child(when(
+                            move || wide() && cards.with(|c| !c.groups.is_empty()),
+                            move || board::board(state, laid.clone(), &boarded),
                         ))
                         .child(when(
                             move || hidden() > 0,
@@ -222,9 +264,15 @@ pub(crate) fn content(
 }
 
 /// A task open's head: All tasks, and Next to the following task that needs you, over the task's
-/// name with Rename and Delete…, and its state. A new task shows All tasks alone.
+/// name with Rename and Delete…, and its state. A new task shows All tasks alone. Wide, the
+/// sidebar does what All tasks and Next do, so their bar goes.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the bar, the name row and the state, mounted together"
+)]
 pub(crate) fn task_header(
     state: TasksState,
+    wide: impl Fn() -> bool + Copy + 'static,
     send: impl Fn(TasksInput) + Clone + 'static,
 ) -> impl IntoElement {
     let strings = Rc::new(Strings::english());
@@ -239,56 +287,66 @@ pub(crate) fn task_header(
             Opened::Overview | Opened::New => None,
         })
     };
-    let pad = || px(length(Size::PadPanel, 16.0));
-    let named = Rc::clone(&strings);
+    let pad = move || {
+        px(if wide() {
+            28.0
+        } else {
+            length(Size::PadPanel, 16.0)
+        })
+    };
+    let (named, all) = (Rc::clone(&strings), strings.get(Text::TasksAll));
     view()
         .flex_col()
         .flex_shrink_0()
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap(px(8.0))
-                .h(px(48.0))
-                .px(pad)
-                .border_b_1()
-                .border_color(|| theme().border)
-                .child(muted("\u{2039}").accessibility_elements_hidden(true))
-                .child(action(
-                    strings.get(Text::TasksAll),
-                    Kind::Link,
-                    || false,
-                    move || back(TasksInput::Open(Open::Overview)),
-                ))
-                .child(view().flex_1())
-                .child(when(
-                    move || next().is_some(),
-                    move || {
-                        let (named, send) = (Rc::clone(&named), send.clone());
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(mark(Group::NeedsYou))
-                            .child(
-                                action_button(
-                                    move || {
-                                        next().map_or_default(|(_, title)| {
-                                            named.with_task(Text::TasksNext, &title)
-                                        })
-                                    },
-                                    Kind::Link,
-                                    || false,
+        .child(when(
+            move || !wide(),
+            move || {
+                let (back, named, send) = (back.clone(), Rc::clone(&named), send.clone());
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .h(px(48.0))
+                    .px(pad)
+                    .border_b_1()
+                    .border_color(|| theme().border)
+                    .child(muted("\u{2039}").accessibility_elements_hidden(true))
+                    .child(action(
+                        all.clone(),
+                        Kind::Link,
+                        || false,
+                        move || back(TasksInput::Open(Open::Overview)),
+                    ))
+                    .child(view().flex_1())
+                    .child(when(
+                        move || next().is_some(),
+                        move || {
+                            let (named, send) = (Rc::clone(&named), send.clone());
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(mark(Group::NeedsYou))
+                                .child(
+                                    action_button(
+                                        move || {
+                                            next().map_or_default(|(_, title)| {
+                                                named.with_task(Text::TasksNext, &title)
+                                            })
+                                        },
+                                        Kind::Link,
+                                        || false,
+                                    )
+                                    .on_press(move || {
+                                        if let Some((id, _)) = next() {
+                                            send(TasksInput::Open(Open::Task(id)));
+                                        }
+                                    }),
                                 )
-                                .on_press(move || {
-                                    if let Some((id, _)) = next() {
-                                        send(TasksInput::Open(Open::Task(id)));
-                                    }
-                                }),
-                            )
-                    },
-                )),
-        )
+                        },
+                    ))
+            },
+        ))
         .child(when(
             move || open().is_some_and(|(_, title, _)| !title.is_empty()),
             move || {
@@ -299,6 +357,7 @@ pub(crate) fn task_header(
                     .gap(px(4.0))
                     .px(pad)
                     .pt(px(16.0))
+                    .pb(px(8.0))
                     .child(edits::name_row(
                         state,
                         move || open().map(|(id, title, _)| (id, title)),
@@ -437,10 +496,19 @@ fn status(cards: &Cards, strings: &Strings) -> (String, String) {
     }
 }
 
+/// How a group's cards look: the panel's list, or a wide overview's column.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Face {
+    List,
+    Column,
+}
+
+/// A group's header and its cards, in `face`.
 fn group_view<S: Fn(TasksInput) + Clone + 'static>(
     item: ReadSignal<(Group, Vec<Card>)>,
     (state, send): (TasksState, S),
     strings: &Rc<Strings>,
+    face: Face,
 ) -> impl IntoElement + use<S> {
     let hide = send.clone();
     let hide_label = strings.get(Text::TasksHideSleeping);
@@ -452,7 +520,10 @@ fn group_view<S: Fn(TasksInput) + Clone + 'static>(
                 .cards
                 .with(|c| c.sleeping == Sleeping::Shown && c.searched.is_none())
     };
-    let name = strings.get(group_name(group));
+    let (name, one) = (
+        strings.get(group_name(group)),
+        strings.get(Text::TasksOneAtATime),
+    );
     view()
         .flex_col()
         .gap(px(8.0))
@@ -483,15 +554,26 @@ fn group_view<S: Fn(TasksInput) + Clone + 'static>(
             |card| card.id,
             {
                 let strings = Rc::clone(strings);
-                move |card, _| card_view(group, card, Rc::clone(&strings), (state, send.clone()))
+                move |card, _| {
+                    let (strings, send) = (Rc::clone(&strings), (state, send.clone()));
+                    if face == Face::Column {
+                        board::column_card(group, card, &strings, send).into_element()
+                    } else {
+                        card_view(group, card, strings, send).into_element()
+                    }
+                }
             },
         )))
-        .children((group == Group::Working).then(|| caption(strings.get(Text::TasksOneAtATime))))
+        .child(when(
+            move || group == Group::Working && item.with(|(_, cards)| !cards.is_empty()),
+            move || caption(one.clone()),
+        ))
 }
 
-/// A card: its mark, title and, on the right, a working task's phase, a done task's last line, or
-/// when it last moved; a task that needs you shows its last line under its title, and pressing it
-/// opens its reply field. Pressing any other card opens its task.
+/// A card: its mark, title and, on the right, a working task's phase or when it last moved; a task
+/// that needs you or one that is done shows its last line under its title, a done one cut to a line
+/// with an ellipsis so the title never gives way to it. Pressing a Needs you card opens its reply
+/// field; pressing any other card opens its task.
 fn card_view(
     group: Group,
     card: ReadSignal<Card>,
@@ -506,24 +588,21 @@ fn card_view(
     let aside = move || {
         let shown_ms = state.cards.with(|c| c.shown_ms);
         card.with(|card| {
-            let line = card.line.as_ref().map(|line| match line {
-                CardLine::Phase(Phase::Thinking) => strings.get(Text::TasksThinking),
-                CardLine::Phase(_) => strings.get(Text::TasksAnswering),
-                CardLine::Said(said) => said.clone(),
-            });
+            let line = Some(line_of(card, &strings)).filter(|line| !line.is_empty());
             match group {
-                Group::Working | Group::Done => line,
-                Group::NeedsYou | Group::Earlier | Group::Sleeping => None,
+                Group::Working => line,
+                Group::NeedsYou | Group::Done | Group::Earlier | Group::Sleeping => None,
             }
             .unwrap_or_else(|| time(&strings, card.moved_ms, shown_ms))
         })
     };
-    let question = move || {
+    let last_line = move || {
         card.with(|card| match &card.line {
             Some(CardLine::Said(said)) => said.clone(),
             _ => String::new(),
         })
     };
+    let under = group == Group::NeedsYou || group == Group::Done;
     let aside = Rc::new(aside);
     let said = Rc::clone(&aside);
     let lines = view()
@@ -543,16 +622,24 @@ fn card_view(
                 .child(caption(move || aside())),
         )
         .child(when(
-            move || group == Group::NeedsYou && !question().is_empty(),
-            move || muted(question).pl(px(24.0)),
+            move || under && !last_line().is_empty(),
+            move || {
+                let line = muted(last_line).pl(px(24.0));
+                if group == Group::Done {
+                    line.truncate()
+                } else {
+                    line
+                }
+            },
         ));
     let head = button()
         .accessibility_label(move || {
             let title = card.with(|card| card.title.clone());
             let line = if let Some(text) = edits::pending_text(pending()) {
                 named.get(text)
-            } else if group == Group::NeedsYou {
-                question()
+            } else if group == Group::NeedsYou || (group == Group::Done && !last_line().is_empty())
+            {
+                last_line()
             } else {
                 said()
             };
@@ -590,19 +677,26 @@ fn card_view(
 }
 
 /// A Needs you card's reply field, focused as it opens: Enter or Send sends its words to the task,
-/// and the line under it says why a reply wasn't sent.
+/// and the line under it says why a reply wasn't sent. One that would stop another task's run asks
+/// the box's question first, whose Not now takes the focus and whose answer leaves the words.
 fn reply(
     state: TasksState,
     card: ReadSignal<Card>,
     strings: Rc<Strings>,
     send: impl Fn(TasksInput) + Clone + 'static,
 ) -> impl IntoElement {
-    let TasksState { reply, notice, .. } = state;
+    let TasksState {
+        reply,
+        notice,
+        cards,
+        ..
+    } = state;
     let (thread, hint) =
         card.with_untracked(|card| (card.id, strings.with_task(Text::TasksReply, &card.title)));
     let answer = move |words: String| TasksInput::Answer { thread, words };
-    let sendable = move || reply.with(|words| !words.trim().is_empty());
-    let (submitted, opened) = (send.clone(), send.clone());
+    let sendable =
+        move || reply.with(|words| !words.trim().is_empty()) && cards.with(|c| c.asking.is_none());
+    let (submitted, opened, asked) = (send.clone(), send.clone(), send.clone());
     let open_label = strings.get(Text::TasksOpenTask);
     let field = element_ref();
     drop(request_animation_frame(move |_| field.focus()));
@@ -654,6 +748,7 @@ fn reply(
                     }),
                 ),
         )
+        .child(question(cards, thread, reply, field, asked))
         .child(view().flex_row().child(action(
             open_label,
             Kind::Link,
@@ -665,6 +760,66 @@ fn reply(
                 .accessibility_live_region(|| LiveRegion::Polite)
                 .text_color(|| theme().destructive),
         )
+}
+
+/// The box's one-task question under `thread`'s reply, open while that reply would stop another
+/// task's run: Not now takes the focus as it opens, and the reply field gets it back as it closes.
+/// The field closing on it answers Not now, so the pump never keeps a question no card shows.
+fn question(
+    cards: Signal<Cards>,
+    thread: ThreadId,
+    reply: Signal<String>,
+    field: ElementRef,
+    send: impl Fn(TasksInput) + Clone + 'static,
+) -> impl IntoElement {
+    let asked =
+        computed(move || cards.with(|c| c.asking.as_ref().is_some_and(|(on, _)| *on == thread)));
+    let not_now = element_ref();
+    let was = stored(false);
+    effect(move || {
+        let open = asked.get();
+        if was.replace(open) != open {
+            drop(request_animation_frame(move |_| {
+                if open {
+                    not_now.focus();
+                } else {
+                    field.focus();
+                }
+            }));
+        }
+    });
+    when(asked, move || {
+        let (declined, confirmed, closed) = (send.clone(), send.clone(), send.clone());
+        cleanup(move || closed(TasksInput::NotNow(thread)));
+        replace_question(
+            move || {
+                cards.with(|c| {
+                    c.asking
+                        .as_ref()
+                        .and_then(|(_, asking)| asking.task.clone())
+                })
+            },
+            || false,
+            not_now,
+            move || declined(TasksInput::NotNow(thread)),
+            move || {
+                confirmed(TasksInput::Replace {
+                    thread,
+                    words: reply.get_untracked(),
+                });
+            },
+        )
+    })
+}
+
+/// A card's line: a working task's phase, or the first line of its last message; empty for none.
+fn line_of(card: &Card, strings: &Strings) -> String {
+    match &card.line {
+        Some(CardLine::Phase(Phase::Thinking)) => strings.get(Text::TasksThinking),
+        Some(CardLine::Phase(_)) => strings.get(Text::TasksAnswering),
+        Some(CardLine::Said(said)) => said.clone(),
+        None => String::new(),
+    }
 }
 
 fn caption(content: impl IntoReactive<SharedString>) -> nsh_core::element::Text {
@@ -745,6 +900,10 @@ fn dot(group: Group, size: f32) -> impl IntoElement {
         .bg(move || ink(group))
 }
 
+#[path = "tasks_view/board.rs"]
+mod board;
+pub(crate) use board::sidebar;
+
 #[path = "tasks_view/stopped.rs"]
 mod stopped;
 pub(crate) use stopped::stopped_line;
@@ -753,6 +912,9 @@ pub(crate) use stopped::stopped_line;
 mod edits;
 pub(crate) use edits::delete_question;
 
+#[cfg(test)]
+#[path = "tasks_view/board_tests.rs"]
+mod board_tests;
 #[cfg(test)]
 #[path = "tasks_view/edits_tests.rs"]
 mod edits_tests;

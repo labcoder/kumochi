@@ -1,0 +1,234 @@
+//! The pump hosts shell-core's barge-in drain (voice.md "Input that cuts speech"): a hold the
+//! dock's keys recognized over queued speech, or a send over it, stops exactly that run, waits
+//! until the pair takes it, then goes on: a hold through the hold owner's ordinary recognition, a
+//! send through its box. The pump gathers each wake's reads in one pass and applies the drain's
+//! steps; the drain itself is shell-core's.
+
+use std::time::Instant;
+
+use kumochi_protocol::geometry::PhysicalPoint;
+use kumochi_protocol::message::{GestureId, RunId};
+use kumochi_shell_core::link::output::TurnBlock;
+use kumochi_shell_core::platform::microphone::{Generation, Mode};
+use kumochi_shell_core::strings::Text;
+use kumochi_shell_core::voice::Stamp;
+use kumochi_shell_core::voice::barge::{BargeStep, HeldHold, Input, PairRead, Steps};
+use kumochi_shell_core::voice::owner::{self, Ctx, Facts};
+
+use super::super::chat::compose::CutSend;
+use super::super::escape::Stopped;
+use super::Shell;
+
+impl Shell {
+    /// A hold recognized over `run`'s speech, with whether its blockers were read: one gone stale
+    /// by the pump's turn ends silently, and any other waits on that run's drain, whose first
+    /// read, in the pump's settle this turn, refuses it as an ordinary hold would be before
+    /// anything stops.
+    pub(super) fn hold_cut(
+        &mut self,
+        gesture: GestureId,
+        token: Generation,
+        (run, classified): (RunId, bool),
+        stamp: Stamp,
+        (qpc, pointer): (u64, Option<PhysicalPoint>),
+        now: Instant,
+    ) {
+        let fresh = self.hold.gates.stamp_input();
+        // Tracked from recognition, so Esc's raw revoke ends this hold and no other.
+        self.link.track_input_on(gesture, stamp.session);
+        let held = HeldHold {
+            gesture,
+            token,
+            stamp,
+            qpc,
+            pointer,
+            offer: self.hold.gates.offer_now(),
+        };
+        if self.link.is_quitting() || !self.hold_owned(&held, now) {
+            return self.drop_held(&held, None, now);
+        }
+        self.hold.state.lost = None;
+        let (cut, input) = (Some((run, classified)), Input::Hold(held));
+        let steps = (self.hold.barge).cut(&self.hold.gates, now, stamp.session, cut, fresh, input);
+        self.apply_barge(steps, now);
+    }
+
+    /// A send that waits on `run`'s drain, with whether its blockers were read, or on this pair's
+    /// drain when `run` is None; false when it can't wait. Its first read is the pump's settle,
+    /// in this turn.
+    pub(in crate::platform::shell) fn typed_wait(
+        &mut self,
+        send: CutSend,
+        run: Option<(RunId, bool)>,
+        now: Instant,
+    ) -> bool {
+        let (pair, fresh) = (send.pair(), self.hold.gates.enter());
+        let input = Input::Typed(send);
+        let steps = (self.hold.barge).cut(&self.hold.gates, now, pair, run, fresh, input);
+        let waits = self.hold.barge.typed_waits();
+        self.apply_barge(steps, now);
+        waits
+    }
+
+    /// An accepted send gives the waiting one's place up, unsent.
+    pub(in crate::platform::shell) fn typed_gave_way(&mut self, now: Instant) {
+        let steps = self.hold.barge.drop_typed(&self.hold.gates);
+        self.apply_barge(steps, now);
+    }
+
+    /// One wake for the drain, read in one pass right before it decides.
+    pub(super) fn hold_resume(&mut self, now: Instant) {
+        let Some(press) = self.hold.barge.press() else {
+            return;
+        };
+        let session = (self.session.clone())
+            .filter(|session| session.open() && session.generation() == press.session);
+        let (held, typed) = (self.hold.barge.held(), self.hold.barge.typed());
+        let refusal = match (held, typed) {
+            (Some(held), _) if !self.hold_owned(held, now) => Some(Some(Text::HoldCancelled)),
+            (Some(_), _) => self.hold_refusal().map(Some),
+            (None, Some(typed)) if !self.typed_current(typed) => Some(Some(Text::HoldCancelled)),
+            (None, Some(_)) => self.chat.runs().task_replacement_notice().map(Some),
+            (None, None) => None,
+        };
+        let link = &self.link;
+        let block = match (&session, held) {
+            (_, Some(_)) => link.hold_block(press.session, press.run),
+            (Some(session), None) => link.text_block(session, press.run),
+            (None, None) => Ok(TurnBlock::Other),
+        };
+        let active = link.output().active_run(press.session);
+        let moving = self.moving(now);
+        let interrupt = press.interrupt(&self.chat.runs(), moving, active.ok().flatten());
+        let voice = || link.can_start_voice_gesture(press.session);
+        let ready = (session.as_ref()).is_some_and(|session| match (held, typed) {
+            (Some(_), _) => voice(),
+            (None, Some(_)) => link.try_admits_text(session),
+            (None, None) => voice() || link.try_admits_text(session),
+        });
+        let read = PairRead {
+            current: session.is_some()
+                && self.hold.gates.draining(press.session) == Some(press.run),
+            refusal,
+            block,
+            active,
+            interrupt,
+            ready,
+        };
+        // The keys sent a cut chord no warm, so its gate follows the setting as it goes on.
+        (self.hold.gates).follow(self.prefs.hold_to_talk_notice().is_none());
+        let steps = {
+            let mut runs = self.chat.runs_mut();
+            let cx = Ctx {
+                link: &self.link,
+                session: self.session.as_ref(),
+                runs: &mut runs,
+            };
+            self.hold.barge.resume(&cx, &self.hold.gates, &read, now)
+        };
+        self.apply_barge(steps, now);
+    }
+
+    /// Whether `held` is still the hold its chord went down for, and unstarted.
+    fn hold_owned(&self, held: &HeldHold, now: Instant) -> bool {
+        let runs = self.chat.runs();
+        let target = (runs.thread(), runs.revision());
+        let session = self.session.as_ref();
+        self.link.input_is(held.gesture)
+            && held
+                .stamp
+                .current(target, self.link.choice_revision(), session)
+            && session.is_some_and(|session| {
+                held.token.mode(&session.alive(), now) == Ok(Mode::Preparing)
+            })
+    }
+
+    /// What an ordinary hold would be refused for now beside its pair: hold-to-talk off or its
+    /// model unavailable, a task it would replace, or a screen change or voice stop still owed.
+    fn hold_refusal(&self) -> Option<Text> {
+        (self.prefs.hold_to_talk_notice())
+            .or_else(|| self.chat.runs().task_replacement_notice())
+            .or_else(|| {
+                (self.prefs.show_screen_pending() || self.link.voice_stop_pending())
+                    .then_some(Text::TurnBusy)
+            })
+    }
+
+    /// Applies the drain's steps in order; a stop that came back stale or refused ends it first.
+    pub(in crate::platform::shell) fn apply_barge(&mut self, steps: Steps<CutSend>, now: Instant) {
+        for step in steps {
+            match step {
+                BargeStep::Notice(text) => {
+                    let step = self.owner(|mut owner, _| owner.notice(text));
+                    self.apply_hold([step], now);
+                }
+                BargeStep::Stop(press, stop) => {
+                    let stopped = self.stop_speech_as(press, stop, now);
+                    if matches!(stopped, Stopped::Stale | Stopped::Refused) {
+                        let failed = self.hold.barge.stop_failed(&self.hold.gates);
+                        self.apply_barge(failed, now);
+                    }
+                    // Offered in this turn, not the next: a wake's read follows the stops' turn.
+                    self.drain_stops(now);
+                }
+                // The drain sent its `KeyDown` and took its inhibit: the owner hears the
+                // recognition the keys held back, once.
+                BargeStep::GoOn(Input::Hold(held)) => {
+                    let facts = Facts {
+                        hold_to_talk: self.prefs.hold_to_talk_notice(),
+                        view: self.prefs.view().is_some(),
+                        show_pending: self.prefs.show_screen_pending(),
+                        warns: true,
+                    };
+                    let HeldHold {
+                        gesture,
+                        token,
+                        stamp,
+                        qpc,
+                        pointer,
+                        ..
+                    } = held;
+                    let steps = self.owner(|mut owner, cx| {
+                        owner.recognized(cx, facts, gesture, Ok(token), stamp, qpc, pointer)
+                    });
+                    self.apply_hold(steps, now);
+                }
+                BargeStep::Drop(Input::Hold(held), notice) => self.drop_held(&held, notice, now),
+                BargeStep::GoOn(Input::Typed(send)) => self.typed_ready(send),
+                BargeStep::Drop(Input::Typed(send), notice) => self.typed_dropped(send, notice),
+            }
+        }
+    }
+
+    /// A hold that won't go on: its generation is discarded and its input cleared, and its
+    /// notice shows while no other hold owns the status; with none, its Esc goes back.
+    fn drop_held(&mut self, held: &HeldHold, notice: Option<Text>, now: Instant) {
+        owner::unused(&self.hold.gates, &self.link, &held.token, None);
+        self.link.clear_input(held.gesture);
+        if self.hold.state.pending.is_some() {
+            return;
+        }
+        match notice {
+            Some(text) => {
+                let step = self.owner(|mut owner, _| owner.notice(text));
+                self.apply_hold([step], now);
+            }
+            None if self.hold.barge.gesture().is_none() => self.release_talk(),
+            None => {}
+        }
+    }
+
+    /// Quitting: a waiting hold's generation goes, with no notice.
+    pub(super) fn barge_quit(&mut self) {
+        for step in self.hold.barge.drop_hold(&self.hold.gates, None) {
+            if let BargeStep::Drop(Input::Hold(held), _) = step {
+                owner::unused(&self.hold.gates, &self.link, &held.token, None);
+                self.link.clear_input(held.gesture);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "barge_tests.rs"]
+mod tests;

@@ -24,7 +24,7 @@ use kumochi_shell_core::presence::exclusion::machine::Slot;
 use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::presence::surface::{Failure, Outcome};
 use kumochi_shell_core::presence::wanted::PeekEvent;
-use kumochi_shell_core::voice::level::VoiceLevel;
+use kumochi_shell_core::voice::gates::CutView;
 use nsh_core::access::{Capabilities, OpenUrlGrant, WindowsGrant};
 use nsh_core::desktop::{
     QuitMode, WindowAttributes, WindowFrameStyle, WindowKind, WindowLevel, WindowPointerEvents,
@@ -36,8 +36,8 @@ use nsh_core::element::desktop::{
 };
 use nsh_core::element::{
     AnyElement, Component, Element, ElementRef, IntoElement, Memo, NoEvent, Owner, Props, Root,
-    Scope, Signal, SignalEquals, blocking, computed, dark, effect, element_ref, global, native,
-    open_path, px, run_on_main_thread, signal, signal_with, spawn, timer, timer_until,
+    Scope, Signal, blocking, computed, dark, effect, element_ref, global, native, open_path, px,
+    run_on_main_thread, signal, spawn, timer, timer_until,
 };
 
 use crate::drawing::{Drawings, text_profiles};
@@ -55,7 +55,9 @@ use crate::platform::shortcut::{self, Section as ShortcutSection};
 use crate::platform::{
     Aids as _, DOCK_MARKER, Dock, Host as _, Keys, Log as _, Os, Scheme as _, Surfaces, Watch as _,
 };
-use crate::platform::{clipboard, dock_view, hold_source, panel, popout, surface_view};
+use crate::platform::{
+    check_source, clipboard, dock_view, hold_source, panel, popout, surface_view,
+};
 use crate::ui::kumo::{Preset, view::displayed_facts};
 use crate::ui::theme;
 
@@ -282,7 +284,8 @@ impl Component for EmptyApp {
             }
         });
         let (link, events) = shell::started(drawing.is_some().then(text_profiles));
-        let cleanups = watch_platform(link.clone(), natives.clone());
+        let cuts = CutView::default();
+        let cleanups = watch_platform(link.clone(), natives.clone(), cuts.clone());
         let shortcut = global::<ShortcutSection>();
         let geometry = signal(None);
         let preset = KUMO.get().copied();
@@ -299,7 +302,8 @@ impl Component for EmptyApp {
             appearance.drawable,
         );
         let kumo = signal(shell::Told::UNLINKED);
-        let hold_level = signal_with(VoiceLevel::default(), SignalEquals::Never);
+        let hold_level = settings.heard;
+        let chords = signal(0_u64);
         let facts = displayed_facts(kumo, reveal, preset);
         let mood = bar_status(facts, preset, natives.clone());
         shown_palette(natives.clone());
@@ -375,6 +379,7 @@ impl Component for EmptyApp {
         spawn(shell::serve(
             link,
             chat,
+            cuts,
             events,
             heard,
             drawing,
@@ -394,6 +399,7 @@ impl Component for EmptyApp {
                 }
                 Next::Kumo(facts) => kumo.set(facts),
                 Next::Heard(level) => hold_level.set(level),
+                Next::ChordDown => chords.update(|count| *count += 1),
                 Next::Screen(next) => show(next),
                 Next::Connections(next) => {
                     if settings
@@ -432,6 +438,7 @@ impl Component for EmptyApp {
                 }
                 Next::Listen(listen) => root.run(|| hold_source::listen(*listen, &poster)),
                 Next::Join(join) => root.run(|| hold_source::join(*join, &poster)),
+                Next::Check(ask) => root.run(|| check_source::run(ask, &poster)),
                 Next::Drawable(most) => appearance.drawable.set(most),
                 Next::Appearance(saved) => appearance.apply(saved, preset.and_then(|p| p.look)),
                 Next::Announce(said) => drop(speech.try_send((said, Instant::now() + ANSWER))),
@@ -483,6 +490,7 @@ impl Component for EmptyApp {
                     reveal,
                     (backdrop, appearance.saved),
                     (hold_level, spoken.clone()),
+                    chords,
                 )
             })
     }
@@ -598,7 +606,11 @@ fn show_app(
     });
 }
 
-fn watch_platform(link: Option<LinkHandle>, route: Sender<NativeEvent>) -> Receiver<()> {
+fn watch_platform(
+    link: Option<LinkHandle>,
+    route: Sender<NativeEvent>,
+    cuts: CutView,
+) -> Receiver<()> {
     if link.is_none() {
         drop(blocking(|| tracing::error!("can't start the link")));
     }
@@ -616,7 +628,7 @@ fn watch_platform(link: Option<LinkHandle>, route: Sender<NativeEvent>) -> Recei
         let backdrop = Os::backdrop_start(route.clone());
         Os::fullscreen_start();
         if let Some(link) = link {
-            <Os as Keys>::watch(link, route);
+            <Os as Keys>::watch(link, route, cuts);
         }
         backdrop
     });

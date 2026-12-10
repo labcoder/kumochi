@@ -6,7 +6,8 @@ use kumochi_protocol::message::{
 };
 
 use super::{
-    Ago, Card, Group, Line, List, Open, Pending, Sleeping, ago, apply, overview, reconcile,
+    Ago, Card, Column, Group, Line, List, Open, Pending, Sleeping, ago, apply, columns, overview,
+    reconcile, wide,
 };
 use crate::link::LinkEvent;
 use crate::presence::kumo::task::Attention;
@@ -432,4 +433,65 @@ fn a_cards_time_counts_whole_units_and_a_time_ahead_is_now() {
     assert_eq!(at(7 * 24 * 60), Ago::Weeks(1));
     assert_eq!(at(22 * 24 * 60), Ago::Weeks(3));
     assert_eq!(ago(i64::MIN, i64::MAX), Ago::Weeks(u32::MAX), "no overflow");
+}
+
+#[test]
+fn the_window_lays_out_wide_from_720_so_920_is_wide_and_520_is_the_panels_list() {
+    assert!(wide(920.0));
+    assert!(wide(720.0), "the boundary is wide");
+    assert!(!wide(719.99));
+    assert!(!wide(520.0), "the window's minimum is the panel's width");
+    assert!(!wide(0.0), "a window not yet laid out");
+}
+
+#[test]
+fn the_three_columns_always_stand_and_sleeping_joins_last_only_while_carried() {
+    let three = [Column::NeedsYou, Column::Working, Column::Done];
+    assert_eq!(columns([]), three, "no group still keeps the three");
+    assert_eq!(columns([Group::Done, Group::Earlier]), three);
+    assert_eq!(
+        columns([Group::NeedsYou, Group::Sleeping]),
+        [
+            Column::NeedsYou,
+            Column::Working,
+            Column::Done,
+            Column::Sleeping
+        ]
+    );
+    assert_eq!(Column::NeedsYou.groups(), [Group::NeedsYou]);
+    assert_eq!(Column::Working.groups(), [Group::Working]);
+    assert_eq!(
+        Column::Done.groups(),
+        [Group::Done, Group::Earlier],
+        "Earlier sits under Done"
+    );
+    assert_eq!(Column::Sleeping.groups(), [Group::Sleeping]);
+}
+
+/// Mutations: count only a column's first group, or count a group in two columns.
+#[test]
+fn a_column_counts_the_cards_it_shows_so_the_tiles_add_up_to_the_visible_tasks() {
+    let held = [
+        (Group::NeedsYou, 2),
+        (Group::Working, 1),
+        (Group::Done, 1),
+        (Group::Earlier, 1),
+        (Group::Sleeping, 2),
+    ];
+    let counts = |groups: &[(Group, usize)]| {
+        columns(groups.iter().map(|(group, _)| *group))
+            .iter()
+            .map(|column| column.count(groups.iter().copied()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(counts(&held), [2, 1, 2, 2], "Done holds Earlier's card too");
+    assert_eq!(counts(&held).iter().sum::<usize>(), 7, "every task, once");
+    assert_eq!(
+        counts(&held[..4]),
+        [2, 1, 2],
+        "Sleeping hidden: its tasks are not in the tiles"
+    );
+    assert_eq!(counts(&[(Group::Earlier, 1)]), [0, 0, 1]);
+    assert_eq!(counts(&[]), [0, 0, 0], "no cards, every tile 0");
+    assert_eq!(Column::Working.count([(Group::Done, 3)]), 0);
 }

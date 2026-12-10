@@ -646,6 +646,9 @@ fn changes_hold_consent(op: &SettingsOp) -> bool {
 }
 
 impl Session {
+    // shortcut: a SetModel revokes held input and bumps `choice_revision`, which stands in for
+    // the chat's committed `ChoiceRev` because this shell is its only writer; a second writer
+    // (a brain tool, another shell) must add that revision to `voice::Offer`.
     fn revokes_input(&self, message: &ControlToBrain) -> bool {
         matches!(
             message,
@@ -1206,6 +1209,14 @@ impl LinkHandle {
         if self.worker.is_none() {
             return false;
         }
+        // A scripted pair that some other block keeps turns out of; speech is `text_block`'s read.
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(pair) = session
+            .and_then(|session| self.shared.output.pair_for_tests(session.generation))
+            .filter(|pair| matches!(pair.block, output::TurnBlock::Other))
+        {
+            return pair.turns;
+        }
         self.audio_session() == AudioSession::Legacy
             || session.is_some_and(|session| {
                 self.shared
@@ -1224,6 +1235,10 @@ impl LinkHandle {
     pub fn try_admits_text(&self, session: &Session) -> bool {
         if self.worker.is_none() {
             return false;
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(pair) = self.shared.output.pair_for_tests(session.generation) {
+            return pair.turns;
         }
         self.audio_session() == AudioSession::Legacy
             || session.open()
@@ -1249,6 +1264,10 @@ impl LinkHandle {
     pub fn can_start_voice_gesture(&self, generation: u64) -> bool {
         if self.worker.is_none() || self.is_quitting() {
             return false;
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(pair) = self.shared.output.pair_for_tests(generation) {
+            return pair.ready;
         }
         if self.audio_session() == AudioSession::Legacy {
             return generation != 0
@@ -1304,6 +1323,10 @@ impl LinkHandle {
         run: RunId,
         hold: bool,
     ) -> Result<output::TurnBlock, output::Denied> {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(pair) = self.shared.output.pair_for_tests(generation) {
+            return Ok(pair.block);
+        }
         if self.worker.is_none()
             || self.is_quitting()
             || self.audio_session() == AudioSession::Legacy
@@ -1797,6 +1820,40 @@ impl LinkHandle {
             .unwrap_or(false)
     }
 
+    /// Queues a read-only control message for `session` without waiting: false when the outbox is
+    /// contended, the pair is closed or fenced, or its queue is full. Reads only; a message that
+    /// revokes input or changes the erase debt goes through `send_control`.
+    pub fn try_send_read(&self, session: &Session, message: ControlToBrain) -> bool {
+        if self.worker.is_none()
+            || !session.open()
+            || self.shared.erase_fenced(session.generation)
+            || session.revokes_input(&message)
+        {
+            return false;
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(recording) = &self.control_recording {
+            return self.shared.queue_control(
+                session,
+                recording,
+                &mut QueuedInput::default(),
+                message,
+            );
+        }
+        let Ok(mut outbox) = self.shared.outbox.try_lock() else {
+            return false;
+        };
+        let Some(outbox) = outbox.as_mut().filter(|outbox| {
+            outbox.generation == session.generation
+                && !outbox.pipe.is_aborted()
+                && session.alive.load(Ordering::Acquire)
+        }) else {
+            return false;
+        };
+        self.shared
+            .queue_control(session, &outbox.control, &mut outbox.queued_input, message)
+    }
+
     /// Whether the ordinary queued output can admit a Settings audition without cutting other work.
     ///
     /// # Errors
@@ -2058,6 +2115,18 @@ impl Session {
                 epoch: generation,
             },
         }
+    }
+
+    /// Presents `run`'s speech, with evidence for an hour, or none.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn present_for_tests(&self, run: Option<RunId>) {
+        let (changed, _woken) = async_channel::bounded(1);
+        let speech = run.map(|run| {
+            let speech =
+                crate::speaker::queued::Speech::presented_for(changed, Duration::from_secs(3600));
+            Arc::new((run, speech))
+        });
+        self.io.speaking.store(speech);
     }
 
     /// The credit granted and not yet sent.

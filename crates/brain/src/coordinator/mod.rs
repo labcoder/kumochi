@@ -176,6 +176,13 @@ pub enum Input {
         /// What the user typed.
         text: Content,
     },
+    /// A typed turn that asked for the screen: refused in order, with its capture answered.
+    ScreenTurn {
+        /// The submit's connection-local number.
+        turn: u32,
+        /// The thread to continue, or `None` for a new one.
+        thread: Option<ThreadId>,
+    },
     /// Typed input authorized to replace one exact working task.
     ReplaceTask {
         /// The submit's connection-local number.
@@ -1294,6 +1301,7 @@ impl Coordinator {
             Input::Turn { turn, thread, text } => {
                 self.typed(turn, thread, None, text, &mut effects);
             }
+            Input::ScreenTurn { turn, thread } => self.screen_turn(turn, thread, &mut effects),
             Input::ReplaceTask {
                 turn,
                 target,

@@ -7,6 +7,7 @@ use nsh_core::{Core, EventKind, EventPayload, MountItem, Points, Size as Extent}
 
 use super::*;
 use crate::platform::TextEngine;
+use crate::platform::shell::chat::compose::Asking;
 use crate::platform::shell::chat::tasks::{Stopped, StoppedBy};
 use crate::ui::theme as palette;
 
@@ -94,7 +95,7 @@ impl Component for Overview {
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
         let state = TasksState::new();
         state.cards.set(shown());
-        content(state, |_| {})
+        content(state, || false, |_| {})
     }
 }
 
@@ -182,6 +183,7 @@ fn the_overview_shows_each_group_with_its_count_then_show_sleeping_at_the_foot()
             "2",
             "\u{2713}",
             "Clouds deck",
+            "Now",
             "Here are your slides",
             "\u{2713}",
             "Blog outline",
@@ -208,13 +210,14 @@ impl Component for Given {
         state
             .cards
             .set(GIVEN.take().expect("cards for the overview"));
-        view().size_full().child(content(state, |_| {})).child(
-            text_input().label("clock").on_change(move |_: &str| {
+        view()
+            .size_full()
+            .child(content(state, || false, |_| {}))
+            .child(text_input().label("clock").on_change(move |_: &str| {
                 let mut later = state.cards.get_untracked();
                 later.shown_ms += 2 * 60 * 60 * 1000;
                 state.cards.set(later);
-            }),
-        )
+            }))
     }
 }
 
@@ -479,11 +482,15 @@ impl Component for Replying {
         let state = TasksState::new();
         state.cards.set(shown());
         state.toggle(ThreadId(2));
-        content(state, |input| {
-            if let TasksInput::Answer { thread, words } = input {
-                REPLIED.with_borrow_mut(|all| all.push(format!("{}: {words}", thread.0)));
-            }
-        })
+        content(
+            state,
+            || false,
+            |input| {
+                if let TasksInput::Answer { thread, words } = input {
+                    REPLIED.with_borrow_mut(|all| all.push(format!("{}: {words}", thread.0)));
+                }
+            },
+        )
     }
 }
 
@@ -535,6 +542,65 @@ fn an_open_reply_field_is_named_for_its_task_and_sends_its_words_there() {
 }
 
 thread_local! {
+    static CLOSED: RefCell<Vec<TasksInput>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Task 2's reply open on the one-task question, telling `CLOSED` what it sends.
+struct Questioned;
+
+impl Component for Questioned {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        let state = TasksState::new();
+        state.cards.set(Cards {
+            asking: Some((
+                ThreadId(2),
+                Asking {
+                    task: Some("Pricing notes".into()),
+                },
+            )),
+            ..shown()
+        });
+        state.toggle(ThreadId(2));
+        content(
+            state,
+            || false,
+            |input| {
+                CLOSED.with_borrow_mut(|all| all.push(input));
+            },
+        )
+    }
+}
+
+/// A card collapsed on its question answers Not now for it, so the pump keeps no question that no
+/// card shows. Mutation: drop the question's cleanup.
+#[test]
+fn a_card_collapsed_on_its_question_answers_not_now() {
+    let mut core = Core::new(
+        TextEngine::default(),
+        Extent::new(Points(520.0), Points(1600.0)),
+    );
+    core.set_tokens(palette::tokens().expect("the product theme"));
+    core.mount_root(&Root::new::<Questioned>(|| ()));
+    let items = core.commit().expect("the overview mounted").items;
+    pressable(&core, &items, "Not now");
+    let card = pressable(
+        &core,
+        &items,
+        "Trip to Lisbon, Needs you, Which dates work?",
+    );
+    assert!(core.component_event(
+        card,
+        EventKind::Press,
+        &EventPayload::Press(nsh_core::PressEvent::default())
+    ));
+    drop(core.commit());
+    assert_eq!(CLOSED.take(), [TasksInput::NotNow(ThreadId(2))]);
+}
+
+thread_local! {
     static OPENED: RefCell<Vec<Open>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -565,8 +631,8 @@ impl Component for Opening {
         overview.toggle(ThreadId(2));
         view()
             .size_full()
-            .child(task_header(head, send))
-            .child(content(overview, send))
+            .child(task_header(head, || false, send))
+            .child(content(overview, || false, send))
     }
 }
 
@@ -655,8 +721,10 @@ impl Component for Headed {
             },
             ..shown()
         });
-        view().size_full().child(task_header(state, |_| {})).child(
-            text_input().label("later").on_change(move |_: &str| {
+        view()
+            .size_full()
+            .child(task_header(state, || false, |_| {}))
+            .child(text_input().label("later").on_change(move |_: &str| {
                 let mut earlier = state.cards.get_untracked();
                 earlier.open = Opened::Task {
                     id: ThreadId(4),
@@ -665,8 +733,7 @@ impl Component for Headed {
                     stopped: None,
                 };
                 state.cards.set(earlier);
-            }),
-        )
+            }))
     }
 }
 
@@ -802,20 +869,70 @@ impl Component for StoppedOpen {
     }
 }
 
+fn stopped_open() -> (Core<TextEngine>, Vec<MountItem>) {
+    let mut core = Core::new(
+        TextEngine::default(),
+        Extent::new(Points(520.0), Points(600.0)),
+    );
+    core.set_tokens(palette::tokens().expect("the product theme"));
+    core.mount_root(&Root::new::<StoppedOpen>(|| ()));
+    let items = core.commit().expect("the line mounted").items;
+    (core, items)
+}
+
+/// The frame `node` was laid out in, relative to its parent.
+pub(super) fn frame_of(items: &[MountItem], node: nsh_core::NodeId) -> nsh_core::Bounds<Points> {
+    items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::Frame { id, frame } if *id == node => Some(*frame),
+            _ => None,
+        })
+        .expect("the node was laid out")
+}
+
+/// The node `node` was inserted into.
+pub(super) fn parent_of(items: &[MountItem], node: nsh_core::NodeId) -> nsh_core::NodeId {
+    items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Insert { parent, child, .. } if *child == node => Some(*parent),
+            _ => None,
+        })
+        .expect("the node's parent")
+}
+
+/// The first text that starts with `words`.
+pub(super) fn text_with(items: &[MountItem], words: &str) -> nsh_core::NodeId {
+    items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Text { id, text, .. } if text.text.starts_with(words) => Some(*id),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no text starts {words:?}"))
+}
+
+/// The bar's own height holds Carry on and leaves room under it, so the hairline the list draws
+/// along its top meets the bar's foot, not the button's. Mutation: drop the bar's bottom padding.
+#[test]
+fn the_stopped_bar_holds_carry_on_with_room_under_it() {
+    let (core, items) = stopped_open();
+    let carry = frame_of(&items, pressable(&core, &items, "Carry on"));
+    let bar = frame_of(&items, parent_of(&items, text_with(&items, "Stopped when")));
+    assert_eq!(
+        bar.size.height.0 - (carry.origin.y.0 + carry.size.height.0),
+        8.0,
+        "eight points under the button inside the bar"
+    );
+}
+
 /// The stopped line says what stopped the task, politely, and Carry on goes once per projection,
 /// handing the focus to the box. Mutations: drop the `used` check, its reset, or the focus.
 #[test]
 fn a_stopped_task_says_what_stopped_it_and_carries_on_once_into_the_box() {
-    let (mut core, items) = {
-        let mut core = Core::new(
-            TextEngine::default(),
-            Extent::new(Points(520.0), Points(600.0)),
-        );
-        core.set_tokens(palette::tokens().expect("the product theme"));
-        core.mount_root(&Root::new::<StoppedOpen>(|| ()));
-        let items = core.commit().expect("the line mounted").items;
-        (core, items)
-    };
+    let (mut core, items) = stopped_open();
     let line = items
         .iter()
         .find_map(|item| match item {

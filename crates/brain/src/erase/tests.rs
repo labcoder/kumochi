@@ -5,7 +5,7 @@ use std::fs::{self, File, OpenOptions};
 use std::os::windows::fs::OpenOptionsExt as _;
 use std::panic::{self, AssertUnwindSafe};
 
-use kumochi_protocol::constants::{CLAUDE_CODE_DELETING, SHELL_LOCK};
+use kumochi_protocol::constants::{CLAUDE_CODE_DELETING, CLAUDE_CODE_SIGN_IN, SHELL_LOCK};
 
 use super::*;
 use crate::connections::authority;
@@ -81,6 +81,7 @@ fn erase(fixture: &Fixture) -> Remaining {
     run(
         &fixture.lock,
         &fixture.profile,
+        false,
         fixture.store.clone(),
         PasteStage::Shared,
         SERVICE,
@@ -263,6 +264,7 @@ fn a_crash_after_the_proof_finishes_without_judging_other_names() {
         run(
             &fixture.lock,
             &fixture.profile,
+            false,
             fixture.store.clone(),
             PasteStage::Shared,
             SERVICE,
@@ -306,6 +308,7 @@ fn an_empty_proof_from_a_stop_before_its_length_proves_nothing() {
         run(
             &fixture.lock,
             &fixture.profile,
+            false,
             fixture.store.clone(),
             PasteStage::Shared,
             SERVICE,
@@ -338,6 +341,7 @@ fn a_proof_keeps_its_count_when_the_erase_resumes() {
         run(
             &fixture.lock,
             &fixture.profile,
+            false,
             fixture.store.clone(),
             PasteStage::Shared,
             SERVICE,
@@ -397,6 +401,7 @@ fn a_complete_erase_counts_another_profiles_credential_and_leaves_it() {
         run(
             &fixture.lock,
             &fixture.profile,
+            false,
             fixture.store.clone(),
             PasteStage::Shared,
             SERVICE,
@@ -439,6 +444,7 @@ fn a_container_that_stays_keeps_the_erase_owed() {
     let remaining = run(
         &fixture.lock,
         &fixture.profile,
+        false,
         fixture.store.clone(),
         PasteStage::Shared,
         SERVICE,
@@ -628,6 +634,143 @@ fn a_roaming_folder_inside_the_local_one_is_refused_before_anything_goes() {
     assert_eq!(credentials(&fixture.store), 1);
 }
 
+const UNREADABLE: &[u8] = b"[voice\ninstalled = ";
+
+/// What the live request checks before it records keeping the models: with no models folder
+/// there's nothing to keep, whatever the settings hold; with one, settings that don't parse can't
+/// say what to keep, and settings that list a whole part keep exactly it.
+#[test]
+fn models_can_be_kept_only_while_the_settings_say_which() {
+    let fixture = profile_in_use("erase-can-keep");
+    let (local, roaming) = (&fixture.local, &fixture.profile.roaming);
+    let config = roaming.join(CONFIG_FILE);
+    fs::write(&config, UNREADABLE).expect("settings");
+    assert_eq!(
+        kept_parts(local, roaming),
+        Some(Vec::new()),
+        "no models folder"
+    );
+    assert!(can_keep_models(local, roaming));
+
+    let part = VoicePart::SpokenReplies;
+    whole_part(&local.join(MODELS_DIR), part);
+    assert!(
+        !can_keep_models(local, roaming),
+        "settings that don't parse"
+    );
+
+    let listed = format!("[voice]\ninstalled = [\"{}\"]\n", part.dir());
+    fs::write(&config, listed).expect("settings that list the part");
+    assert_eq!(kept_parts(local, roaming), Some(vec![part]));
+    assert!(can_keep_models(local, roaming));
+}
+
+/// With no models folder, an erase recorded as keeping the models finishes over settings that
+/// don't parse: there's nothing to keep, so they're never read.
+#[test]
+fn keeping_no_models_finishes_over_unreadable_settings() {
+    let fixture = profile_in_use("erase-keep-nothing-unreadable");
+    fs::write(fixture.profile.roaming.join(CONFIG_FILE), UNREADABLE).expect("settings");
+    mark(&fixture.local, Models::Keep).expect("owed");
+
+    assert_eq!(erase(&fixture), Remaining::default());
+    assert_eq!(names(&fixture.local), [CLAUDE_CODE_LOCK, SESSION_LOCK]);
+    assert_eq!(names(&fixture.profile.roaming), Vec::<String>::new());
+    assert_eq!(owed(&fixture.local), Ok(None));
+}
+
+/// An erase already recorded as keeping the models, over settings that don't parse, leaves the
+/// models and the settings untouched and stays owed; a Try again that removes the models changes
+/// the record and finishes.
+#[test]
+fn a_recorded_keep_over_unreadable_settings_finishes_once_try_again_removes_the_models() {
+    let fixture = profile_in_use("erase-unreadable-keep");
+    whole_part(&fixture.local.join(MODELS_DIR), VoicePart::SpokenReplies);
+    let config = fixture.profile.roaming.join(CONFIG_FILE);
+    fs::write(&config, UNREADABLE).expect("settings");
+    mark(&fixture.local, Models::Keep).expect("owed");
+
+    assert_eq!(
+        erase(&fixture),
+        only(&[Category::Settings, Category::Models])
+    );
+    assert_eq!(fs::read(&config).expect("the settings stay"), UNREADABLE);
+    assert!(fixture.local.join(MODELS_DIR).exists(), "the models stay");
+    assert_eq!(
+        owed(&fixture.local),
+        Ok(Some(Owed {
+            models: Models::Keep,
+            proved: Some(0)
+        })),
+        "still owed, with the credentials' proof"
+    );
+
+    let retried = run(
+        &fixture.lock,
+        &fixture.profile,
+        true,
+        fixture.store.clone(),
+        PasteStage::Shared,
+        SERVICE,
+        || Ok(()),
+    );
+
+    assert_eq!(retried, Ok(0));
+    assert_eq!(names(&fixture.local), [CLAUDE_CODE_LOCK, SESSION_LOCK]);
+    assert_eq!(names(&fixture.profile.roaming), Vec::<String>::new());
+    assert_eq!(owed(&fixture.local), Ok(None));
+}
+
+/// Choosing removal renames one marker: a proof keeps its count, its pending marker goes, and a
+/// recorded removal is never turned back into keeping.
+#[test]
+fn choosing_removal_leaves_one_choice_with_the_proof_s_count() {
+    let fixture = profile_in_use("erase-choose-removal");
+    mark(&fixture.local, Models::Keep).expect("owed");
+    platform::mark_len(&fixture.local.join(KEEP_PROVED), 3).expect("a proof that found two");
+
+    choose_removal(&fixture.local).expect("chosen");
+    choose_removal(&fixture.local).expect("already chosen");
+
+    assert_eq!(
+        owed(&fixture.local),
+        Ok(Some(Owed {
+            models: Models::Remove,
+            proved: Some(2)
+        }))
+    );
+    let markers: Vec<String> = names(&fixture.local)
+        .into_iter()
+        .filter(|name| name.starts_with("erase-"))
+        .collect();
+    assert_eq!(markers, [REMOVE_PROVED]);
+}
+
+/// The sign-outs' confirmation outlives an attempt that left something, so an erase that takes
+/// two starts still reports them confirmed, and goes with the markers once the erase is complete.
+#[test]
+fn the_remote_confirmation_outlives_an_incomplete_attempt() {
+    let fixture = profile_in_use("erase-remote-confirmed");
+    mark(&fixture.local, Models::Remove).expect("owed");
+    confirm_remote(&fixture.local).expect("confirmed");
+    let held = OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(fixture.local.join(STORE_FILE))
+        .expect("a reader that shares nothing");
+
+    assert!(erase(&fixture).contains(Category::History));
+    assert!(
+        remote_confirmed(&fixture.local),
+        "the next start reports them confirmed"
+    );
+
+    drop(held);
+    assert_eq!(erase(&fixture), Remaining::default());
+    assert!(!remote_confirmed(&fixture.local));
+    assert_eq!(names(&fixture.local), [CLAUDE_CODE_LOCK, SESSION_LOCK]);
+}
+
 #[test]
 fn a_marker_for_both_choices_is_refused_not_ignored() {
     let fixture = profile_in_use("erase-both");
@@ -650,6 +793,26 @@ fn claude_codes_lock_file_stays_released_and_unreported() {
 
     assert_eq!(names(&fixture.local), [CLAUDE_CODE_LOCK, SESSION_LOCK]);
     drop(SessionLock::try_acquire(&lock).expect("released"));
+}
+
+#[test]
+fn claude_codes_lock_is_released_while_a_duplicate_handle_lives() {
+    let fixture = profile_in_use("erase-claude-lock-dup");
+    let path = fixture.local.join(CLAUDE_CODE_LOCK);
+    let held = ClaudeLock::take(&path).expect("taken");
+    let inherited = held
+        .0
+        .try_clone()
+        .expect("a handle another process could inherit");
+    assert!(
+        ClaudeLock::take(&path).is_none(),
+        "held while the lock lives"
+    );
+
+    drop(held);
+
+    drop(ClaudeLock::take(&path).expect("released although the duplicate is open"));
+    drop(inherited);
 }
 
 #[test]
@@ -678,6 +841,23 @@ fn a_claude_lock_with_something_in_it_is_claudes_data() {
 
     assert_eq!(erase(&fixture), only(&[Category::ClaudeSignIn]));
     assert_eq!(fs::read(&lock).expect("still there"), b"x");
+}
+
+/// The record that the profile asked for a Claude Code sign-in goes only with Claude Code's data.
+#[test]
+fn claude_codes_sign_in_marker_is_claudes_data() {
+    let fixture = profile_in_use("erase-claude-sign-in-marker");
+    let marker = fixture.local.join(CLAUDE_CODE_SIGN_IN);
+    fs::write(&marker, b"").expect("the marker");
+    let lane =
+        SessionLock::try_acquire(&fixture.local.join(CLAUDE_CODE_LOCK)).expect("a live lane");
+    mark(&fixture.local, Models::Remove).expect("owed");
+
+    assert_eq!(erase(&fixture), only(&[Category::ClaudeSignIn]));
+    assert!(marker.exists(), "kept with Claude Code's sign-in");
+    drop(lane);
+    assert_eq!(erase(&fixture), Remaining::default());
+    assert!(!marker.exists());
 }
 
 #[test]

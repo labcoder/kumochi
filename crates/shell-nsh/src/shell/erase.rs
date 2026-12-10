@@ -4,7 +4,6 @@
 use std::time::Instant;
 
 use kumochi_shell_core::escape::Panel as EscapePanel;
-use kumochi_shell_core::key_paste::KeyPaste;
 use kumochi_shell_core::link::LinkEvent;
 use kumochi_shell_core::onboarding::{Leave, NameAdvance, Welcome};
 use kumochi_shell_core::runs::EraseStatus;
@@ -101,7 +100,7 @@ impl Shell {
     }
 
     pub(super) fn erase_status(&self) -> EraseStatus {
-        self.chat.runs().erase_status(&KeyPaste::default())
+        self.chat.runs().erase_status(self.connections.key_paste())
     }
 
     /// While an erase is asked or owed, nothing else of the profile answers: no typing panel,
@@ -202,8 +201,11 @@ impl Shell {
                     self.finish_later(window);
                 }
             }
-            Press::TryAgain { offer } => {
-                let _refused = chat.runs_mut().try_again(offer, send);
+            Press::TryAgain {
+                offer,
+                remove_models,
+            } => {
+                let _refused = chat.runs_mut().try_again(offer, remove_models, send);
             }
             // Closing the maintenance page, or a page nothing shows, ends the shell on the bounded
             // quit, and the erase stays owed for the next shell.
@@ -244,6 +246,7 @@ impl Shell {
             chat,
             link,
             session,
+            connections,
             ..
         } = self;
         let send = |message| {
@@ -254,7 +257,7 @@ impl Shell {
         // A refusal is the status the row reads next, never a log line.
         let _refused = chat
             .runs_mut()
-            .confirm_erase(remove_models, &KeyPaste::default(), send);
+            .confirm_erase(remove_models, connections.key_paste(), send);
         self.issue_opening();
     }
 
@@ -372,6 +375,7 @@ impl Shell {
             }),
             microphone.clone(),
             self.sample_view(),
+            self.check_view(),
         )
     }
 
@@ -400,11 +404,20 @@ impl Shell {
                 return;
             }
             VoicePress::PlaySample => {
+                self.check_end();
                 self.play_sample();
                 return;
             }
             VoicePress::StopSample => {
                 self.stop_sample();
+                return;
+            }
+            VoicePress::CheckMicrophone => {
+                self.check_pressed();
+                return;
+            }
+            VoicePress::StopCheck => {
+                self.check_end();
                 return;
             }
             _ => {}

@@ -56,9 +56,16 @@ fn drained(shell: &mut Shell) -> Drained {
     drained
 }
 
-/// A connected shell with hold-to-talk on and speech input ready, under `settings`.
+/// [`ready_on`] a fresh connection.
 fn ready(now: Instant, settings: LinkEvent) -> (Shell, async_channel::Receiver<ControlToBrain>) {
-    let (mut shell, heard) = connected(now);
+    ready_on(connected(now), settings)
+}
+
+/// A connected shell with hold-to-talk on and speech input ready, under `settings`.
+pub(super) fn ready_on(
+    (mut shell, heard): (Shell, async_channel::Receiver<ControlToBrain>),
+    settings: LinkEvent,
+) -> (Shell, async_channel::Receiver<ControlToBrain>) {
     // Session 1's output, as a connection opens it with talk-back off: none.
     shell.link.output().begin_quiet(1);
     shell.apply(LinkEvent::Voice {
@@ -102,6 +109,7 @@ pub(in crate::platform::shell) fn recognize(
         generation,
         qpc: 2,
         checked: None,
+        cut: None,
         pointer,
     };
     key(shell, recognized, now);
@@ -266,6 +274,7 @@ fn a_refused_hold_gives_its_talk_escape_back_once_and_stays_refused() {
         generation: Ok(generation),
         qpc: 2,
         checked: None,
+        cut: None,
         pointer: None,
     };
     shell.native(
@@ -662,6 +671,38 @@ fn a_refused_hold_stop_ends_its_pair_off_the_engine() {
     assert_eq!(ended.count(), 1);
 }
 
+/// A chord's key-down tells the root once, so Kumo's shader warms ahead of the peek it may open.
+/// Mutation: drop the key-down's `ChordDown`.
+#[test]
+fn a_chord_s_key_down_tells_the_root_once() {
+    let now = Instant::now();
+    let (mut shell, _heard) = ready(now, settings_at(1, DockPosition::Center));
+    warm(&mut shell, G1, now);
+    let told = (shell.owed.iter())
+        .filter(|owed| matches!(owed, Owed::Next(Next::ChordDown)))
+        .count();
+    assert_eq!(told, 1);
+}
+
+/// On the welcome, which refuses the chord's hold and typing panel, its key-down tells the root
+/// nothing. Mutation: tell the root on every key-down.
+#[test]
+fn a_chord_s_key_down_on_the_welcome_tells_the_root_nothing() {
+    let now = Instant::now();
+    let mut welcome = settings_at(1, DockPosition::Center);
+    let LinkEvent::Settings { view, .. } = &mut welcome else {
+        unreachable!("the fixture sends settings")
+    };
+    view.onboarded = false;
+    let (mut shell, _heard) = ready(now, welcome);
+    assert!(matches!(shell.page, Page::Welcome(_)));
+    warm(&mut shell, G1, now);
+    let told = (shell.owed.iter())
+        .filter(|owed| matches!(owed, Owed::Next(Next::ChordDown)))
+        .count();
+    assert_eq!(told, 0);
+}
+
 /// A hold begins while an earlier failure lingers: the failure no longer leads the peek.
 /// Mutation: don't clear the failure when a hold begins.
 #[test]
@@ -727,6 +768,7 @@ fn no_debug_output_carries_a_hold_s_pointer() {
         generation,
         qpc: 2,
         checked: None,
+        cut: None,
         pointer,
     };
     let end = HoldKey::End {

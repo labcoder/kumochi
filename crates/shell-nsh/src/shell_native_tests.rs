@@ -88,6 +88,7 @@ fn next_name(next: &Next) -> &'static str {
         Next::SettleBar(_) => "settled bar",
         Next::Kumo(_) => "kumo",
         Next::Heard(_) => "heard",
+        Next::ChordDown => "chord down",
         Next::PeekCopy(_) => "peek copy",
         Next::Announce(_) => "announce",
         Next::Drawable(_) => "drawable",
@@ -110,6 +111,7 @@ fn next_name(next: &Next) -> &'static str {
         Next::Document(_) => "open a document",
         Next::Listen(_) => "listen",
         Next::Join(_) => "join",
+        Next::Check(_) => "check",
     }
 }
 
@@ -150,6 +152,7 @@ fn a_native_flood_cannot_starve_the_link_or_its_quit() {
         let mut running = pin!(serve(
             Some(LinkHandle::detached()),
             chat::Chat::default(),
+            CutView::default(),
             links,
             natives,
             None::<NoDrawing>,
@@ -219,6 +222,7 @@ fn a_backlog_past_the_bound_lets_the_engine_in_and_resumes_in_order() {
     let mut running = pin!(serve(
         Some(LinkHandle::detached()),
         chat::Chat::default(),
+        CutView::default(),
         links,
         natives,
         None::<NoDrawing>,
@@ -273,6 +277,7 @@ fn a_backlog_under_the_bound_waits_without_a_wake() {
     let mut running = pin!(serve(
         Some(LinkHandle::detached()),
         chat::Chat::default(),
+        CutView::default(),
         links,
         natives,
         None::<NoDrawing>,
@@ -314,6 +319,7 @@ fn the_native_route_ending_only_stops_its_reads() {
         let mut running = pin!(serve(
             Some(LinkHandle::detached()),
             chat::Chat::default(),
+            CutView::default(),
             links,
             natives,
             None::<NoDrawing>,
@@ -788,6 +794,7 @@ fn the_pump_logs_a_bound_windows_destruction_once() {
         let mut running = pin!(serve(
             Some(LinkHandle::detached()),
             chat::Chat::default(),
+            CutView::default(),
             links,
             natives,
             None::<NoDrawing>,

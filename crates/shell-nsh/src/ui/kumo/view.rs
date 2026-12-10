@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use kumochi_protocol::message::AppearanceSettings;
 use kumochi_shell_core::presence::frame_rate::Focus;
 use kumochi_shell_core::presence::geometry::peek::Action;
-use kumochi_shell_core::presence::kumo::Wake;
+use kumochi_shell_core::presence::kumo::{Facts, Mood, Wake};
 use kumochi_shell_core::voice::level::VoiceLevel;
 use nsh_base::theme;
 use nsh_core::color::Rgba;
@@ -54,17 +54,16 @@ pub(crate) fn displayed_facts(
     })
 }
 
+/// How long the warm-up's point stays after a chord's key-down: past the 300 ms recognition and
+/// the 180 ms a device and pipeline take (docs/development/kumo.md).
+const WARM_FOR: Duration = Duration::from_secs(1);
+
 fn shader_source() -> String {
     let [r, g, b] = COOL_GREY;
     format!(
         "const GREY_WEIGHT: f32 = {GREY_WEIGHT};\nconst GREY: vec3f = vec3f({r}, {g}, {b});\n{SOURCE}"
     )
 }
-
-/// The warm-up (docs/development/kumo.md): this long after the placed dock's first frame, the
-/// program draws one transparent point for this long, so the first peek seldom waits for the GPU.
-const WARM_AFTER: Duration = Duration::from_millis(500);
-const WARM_FOR: Duration = Duration::from_secs(1);
 
 /// The shader's palette from the theme, in the order `kumo.wgsl` indexes it after the placement:
 /// top, mid, low, ink and shadow.
@@ -85,9 +84,9 @@ const SILHOUETTE: [[f32; 4]; 4] = [
     [0.5625, 0.333, 0.354, 0.354],
 ];
 
-/// Kumo on the open peek, mounted and gone with it, and the warm-up before the first one. `facts`
-/// are the same ones the bar reads; `heard` is the pending hold's level and `spoken` the link
-/// speaker's.
+/// Kumo on the open peek, mounted and gone with it, and the warm-up after each of the shortcut's
+/// `chords`, which counts its key-downs. `facts` are the same ones the bar reads; `heard` is the
+/// pending hold's level and `spoken` the link speaker's.
 #[expect(
     clippy::too_many_arguments,
     reason = "the peek's Kumo reads each root-owned signal and level it shows"
@@ -101,6 +100,7 @@ pub(crate) fn on_peek(
     appearance: Signal<AppearanceSettings>,
     publish: fn(Weak<Action>),
     (heard, spoken): (Signal<VoiceLevel>, VoiceLevel),
+    chords: Signal<u64>,
 ) -> [AnyElement; 2] {
     let place = computed(move || {
         let geometry = geometry.get()?;
@@ -131,30 +131,26 @@ pub(crate) fn on_peek(
             })
             .clone()
     };
-    // shortcut: the pin's Windows backend opens the GPU device with the blocking `Renderer::new`
-    // on the UI thread, so the first shader to mount stalls it once; the warm-up moves that stall
-    // off the first peek and can't remove it. Drop the warm-up once the backend opens the device
-    // with the pin's async `Renderer::open`.
-    // A hidden window's shader draws nothing, so the warm-up waits for the dock's placement and a
-    // frame of it. A dock that is placed again warms again.
-    let placed = computed(move || geometry.with(Option::is_some));
+    // The surface opens its GPU device off the UI thread when a shader first mounts. The chord's
+    // key-down comes about 300 ms before the hold or the double tap that opens the peek, so a
+    // transparent point mounted then opens the device and builds the pipeline before the cloud
+    // mounts; at rest, or for a chord before this mount, nothing mounts.
     let warming = signal(false);
+    let seen = chords.get_untracked();
     effect(move || {
-        warming.set(false);
-        if placed.get() {
-            spawn(async move {
-                next_frame().await;
-                timer(WARM_AFTER).await;
-                warming.set(true);
-                timer(WARM_FOR).await;
-                warming.set(false);
-            });
+        if chords.get() <= seen {
+            return;
         }
+        warming.set(true);
+        spawn(async move {
+            timer(WARM_FOR).await;
+            warming.set(false);
+        });
     });
     let warm = program.clone();
     [
         when(
-            move || warming.get() && shaders_available(),
+            move || warming.get() && geometry.with(Option::is_some) && shaders_available(),
             move || {
                 warm().map_or_else(
                     || view().into_element(),
@@ -217,6 +213,40 @@ fn mounted(
         }
         input
     };
+    let (words, mood) = staged(read, start, appearance, (heard, spoken));
+    let drawn = computed(move || read().shader);
+    let cloud = cloud(program, place, words, drawn);
+    let lines = computed(move || match preset {
+        Some(_) => PeekCopy::preset(mood.get()),
+        None => copy.get(),
+    });
+    let card = computed(move || place.get().map(|p| p.card));
+    let cloud = view()
+        .absolute()
+        .accessibility_elements_hidden(true)
+        .opacity(move || reveal.visible())
+        .style_with(move |style| {
+            let Some(place) = place.get() else {
+                return style.hidden();
+            };
+            let [left, top, width, height] = place.frame;
+            style.left(px(left)).top(px(top)).w(px(width)).h(px(height))
+        })
+        .child(cloud);
+    [
+        cloud.into_element(),
+        card::lines(card, lines, reveal, publish).into_element(),
+    ]
+}
+
+/// A mount's stage: the presenter stepped as `read` changes and when the wake it asked for comes,
+/// following `heard` while it listens and `spoken` while it speaks; the words and mood it shows.
+fn staged(
+    read: impl Fn() -> Input + Copy + 'static,
+    start: Instant,
+    appearance: Signal<AppearanceSettings>,
+    (heard, spoken): (Signal<VoiceLevel>, VoiceLevel),
+) -> (Signal<Words>, Signal<Mood>) {
     let first = untracked(read);
     let stage = Rc::new(RefCell::new(Stage::new(
         first.told.at(start),
@@ -245,8 +275,8 @@ fn mounted(
         let (input, refresh) = (read(), refresh());
         let mut wake = show(stage.borrow_mut().step(input, now()));
         let stage = Rc::clone(&stage);
-        // This run's task ends at the effect's next run and when the peek closes, so at most one
-        // wake is ever pending and a closed peek leaves none.
+        // This run's task ends at the effect's next run and when the mount goes, so at most one
+        // wake is ever pending and a gone mount leaves none.
         spawn(async move {
             loop {
                 let now = match wake {
@@ -263,8 +293,17 @@ fn mounted(
             }
         });
     });
-    let drawn = computed(move || read().shader);
-    let cloud = when(
+    (words, mood)
+}
+
+/// The cloud where shaders draw and `drawn` holds, else the plain Kumo.
+fn cloud(
+    program: Option<Shader>,
+    place: Memo<Option<Place>>,
+    words: Signal<Words>,
+    drawn: Memo<bool>,
+) -> impl IntoElement {
+    when(
         move || drawn.get(),
         move || {
             let Some(program) = program.clone() else {
@@ -284,28 +323,7 @@ fn mounted(
                 .into_element()
         },
     )
-    .otherwise(move || plain(place, words));
-    let lines = computed(move || match preset {
-        Some(_) => PeekCopy::preset(mood.get()),
-        None => copy.get(),
-    });
-    let card = computed(move || place.get().map(|p| p.card));
-    let cloud = view()
-        .absolute()
-        .accessibility_elements_hidden(true)
-        .opacity(move || reveal.visible())
-        .style_with(move |style| {
-            let Some(place) = place.get() else {
-                return style.hidden();
-            };
-            let [left, top, width, height] = place.frame;
-            style.left(px(left)).top(px(top)).w(px(width)).h(px(height))
-        })
-        .child(cloud);
-    [
-        cloud.into_element(),
-        card::lines(card, lines, reveal, publish).into_element(),
-    ]
+    .otherwise(move || plain(place, words))
 }
 
 /// Kumo from plain views, for a machine whose shaders don't draw: the silhouette in one tone and
@@ -318,7 +336,62 @@ fn plain(place: Memo<Option<Place>>, words: Signal<Words>) -> View {
 }
 
 pub(crate) fn welcome_face() -> View {
-    quiet_face(64.0)
+    quiet_face(WELCOME)
+}
+
+/// Kumo's size on Welcome, in points.
+const WELCOME: f32 = 64.0;
+
+/// Welcome's Kumo on the Voice step: listening while the microphone check does, its light
+/// following `heard` once per frame the cap admits; under reduced motion, the still Listening pose.
+pub(crate) fn listening_face(
+    listening: impl Fn() -> bool + Copy + 'static,
+    heard: Signal<VoiceLevel>,
+    appearance: Signal<AppearanceSettings>,
+) -> View {
+    let place = computed(|| Some(quiet_place(WELCOME)));
+    // Its own compile, beside the peek's: the cost of a second pipeline, measured at the desk.
+    let program = Shader::compile(&shader_source()).ok();
+    let compiles = program.is_some();
+    let read = move || {
+        welcome_input(
+            listening(),
+            reduce_motion(),
+            compiles && shaders_available(),
+        )
+    };
+    let (words, _) = staged(read, now(), appearance, (heard, VoiceLevel::default()));
+    let drawn = computed(move || read().shader);
+    view().items_center().child(
+        view()
+            .size(px(WELCOME))
+            .accessibility_elements_hidden(true)
+            .child(cloud(program, place, words, drawn)),
+    )
+}
+
+/// What Welcome's Kumo reads: ready, or listening while the check does.
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "the check listening, reduced motion and whether shaders draw"
+)]
+pub(crate) fn welcome_input(listening: bool, reduced: bool, shader: bool) -> Input {
+    let facts = Facts {
+        listening,
+        ..Facts::READY
+    };
+    Input::new(None, Told::only(facts), reduced, shader)
+}
+
+/// A still Kumo `size` points square, its floor's centre and unit as Welcome and About draw it.
+fn quiet_place(size: f32) -> Place {
+    let k = [size * 0.5, size * (49.0 / 64.0), size * (28.0 / 64.0), 0.0];
+    Place {
+        frame: [0.0, 0.0, size, size],
+        k,
+        reach: k[1] / k[2],
+        ..Place::default()
+    }
 }
 
 pub(crate) fn about_face() -> View {
@@ -330,12 +403,7 @@ pub(crate) fn header_face() -> View {
 }
 
 fn quiet_face(size: f32) -> View {
-    let place = computed(move || {
-        Some(Place {
-            k: [size * 0.5, size * (49.0 / 64.0), size * (28.0 / 64.0), 0.0],
-            ..Place::default()
-        })
-    });
+    let place = computed(move || Some(quiet_place(size)));
     let words = signal(super::words(&super::FrameState::IDLE));
     view()
         .items_center()

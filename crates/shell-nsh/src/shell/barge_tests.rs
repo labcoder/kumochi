@@ -1,0 +1,317 @@
+//! A hold over queued speech, from the dock's keys to the pump: the keys read the pump's cut
+//! view at key-down and send no warm, and the pump stops exactly that run's speech, then lets
+//! the hold go on once the pair takes it, or ends it.
+
+use std::time::{Duration, Instant};
+
+use async_channel::Receiver;
+use kumochi_protocol::message::{ControlToBrain, DockPosition, GestureId, Incarnation, RunId};
+use kumochi_shell_core::input::{Edge, Event, TalkHeld};
+use kumochi_shell_core::link::output::{ActiveRun, PairForTests, TurnBlock};
+use kumochi_shell_core::link::{LinkEvent, LinkHandle, Session};
+use kumochi_shell_core::strings::Text;
+use kumochi_shell_core::voice::Stamp;
+use kumochi_shell_core::voice::barge::{RECHECK, WAIT};
+use kumochi_shell_core::voice::gates::CutView;
+
+use super::super::tests::ready_on;
+use crate::platform::keys::Hold;
+use crate::platform::keys::tests::{Fake, STAMP, chord, deliver, told};
+use crate::platform::shell::capture_tests::connected_on;
+use crate::platform::shell::tests::settings_at;
+use crate::platform::shell::{HoldKey, NativeEvent, Next, Owed, Shell};
+
+const R7: RunId = RunId(7);
+const G1: GestureId = GestureId(1);
+const KEYS: Fake = Fake { refuse: false };
+
+/// Pair 1 presenting run 7's speech, whose run already ended, so its tail is the speaker's to
+/// stop; the dock's keys on the same link, reading the pump's cut view.
+struct Speaking {
+    shell: Shell,
+    controls: Receiver<ControlToBrain>,
+    keys: Hold<Fake>,
+    told: Receiver<NativeEvent>,
+    t0: Instant,
+}
+
+impl Speaking {
+    fn new() -> Self {
+        let t0 = Instant::now();
+        let (link, cuts) = (LinkHandle::recording().0, CutView::default());
+        let connected = connected_on(t0, link.clone(), cuts.clone());
+        let (shell, controls) = ready_on(connected, settings_at(1, DockPosition::Center));
+        let (route, told) = async_channel::unbounded();
+        let speaking = Self {
+            shell,
+            controls,
+            keys: Hold::new(link, route, cuts, || {}),
+            told,
+            t0,
+        };
+        speaking.present(Some(R7));
+        speaking.pair(TurnBlock::Speech);
+        let lease = Some((1, R7, t0));
+        (speaking.shell.link.output()).speech_for_tests(|speech| speech.lease = lease);
+        speaking
+    }
+
+    fn present(&self, run: Option<RunId>) {
+        let session = self.shell.session.as_ref().expect("connected");
+        session.present_for_tests(run);
+    }
+
+    /// What keeps a hold out of pair 1 now: its speech, with run 7 still queued, or none, and the
+    /// pair takes it.
+    fn pair(&self, block: TurnBlock) {
+        let pair = PairForTests {
+            session: 1,
+            block,
+            active: matches!(block, TurnBlock::Speech).then_some(ActiveRun::Ended(R7)),
+            ready: matches!(block, TurnBlock::Open),
+            turns: matches!(block, TurnBlock::Open),
+        };
+        (self.shell.link.output()).speech_for_tests(|speech| speech.pair = Some(pair));
+    }
+
+    /// The talk chord goes down and is recognized at its deadline; the pump hears what the keys
+    /// told, there. Returns that deadline and what the keys told of the hold.
+    fn hold(&mut self) -> (Instant, Vec<String>) {
+        let due = chord(&self.keys, &KEYS, Edge::Down, self.t0).expect("a deadline");
+        deliver(&self.keys, &KEYS, Event::Deadline, due);
+        (due, self.pump(due))
+    }
+
+    /// The keys' events reach the pump at `now`, as their names.
+    fn pump(&mut self, now: Instant) -> Vec<String> {
+        let mut names = Vec::new();
+        for event in told(&self.told) {
+            if let NativeEvent::Hold { key, .. } = &event {
+                names.push(match key {
+                    HoldKey::Warm { .. } => "warm".to_owned(),
+                    HoldKey::Recognized {
+                        generation, cut, ..
+                    } => format!("recognized {cut:?} armed {}", generation.is_ok()),
+                    HoldKey::End { cancelled, .. } => format!("end cancelled {cancelled}"),
+                    HoldKey::Disengaged => "disengaged".to_owned(),
+                });
+            }
+            self.shell.native(event, now);
+        }
+        names
+    }
+
+    fn tick(&mut self, now: Instant) {
+        self.shell.native(NativeEvent::Tick, now);
+    }
+
+    /// The speaker stops of run 7's tail, each true for a local one.
+    fn stops(&self) -> Vec<(RunId, bool)> {
+        (self.shell.link.output()).speech_for_tests(|speech| speech.stops.clone())
+    }
+
+    fn key_downs(&self) -> Vec<(GestureId, u64)> {
+        std::iter::from_fn(|| self.controls.try_recv().ok())
+            .filter_map(|sent| match sent {
+                ControlToBrain::KeyDown { gesture, t_qpc } => Some((gesture, t_qpc)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn wakes(&mut self) -> Vec<Instant> {
+        (self.shell.owed.drain(..))
+            .filter_map(|owed| match owed {
+                Owed::Next(Next::Wake(at)) => Some(at),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+/// The failing-on-main case: a hold over queued speech took no warm and was refused. Now the
+/// keys hold its warm back and tell the run they saw, the pump stops exactly that run's tail
+/// once, waits while it speaks, and the hold goes on, its `KeyDown` sent, once the pair takes it.
+/// Mutations: warm a cut chord; read no cut at the deadline; stop nothing; skip the resume.
+#[test]
+fn a_hold_over_queued_speech_stops_that_run_and_goes_on_once_the_pair_takes_it() {
+    let mut speaking = Speaking::new();
+    let (due, told) = speaking.hold();
+    assert_eq!(told, ["recognized Some((RunId(7), true)) armed true"]);
+    assert_eq!(speaking.stops(), [(R7, true)]);
+    assert_eq!(speaking.key_downs(), []);
+    assert_eq!(speaking.wakes(), [due + RECHECK]);
+    assert_eq!(speaking.shell.hold.state.status, Some(Text::HoldPreparing));
+    speaking.tick(due + RECHECK);
+    assert_eq!(speaking.key_downs(), [], "its speech still keeps it out");
+    speaking.present(None);
+    speaking.pair(TurnBlock::Open);
+    speaking.tick(due + RECHECK * 2);
+    assert_eq!(speaking.key_downs(), [(G1, STAMP)]);
+    assert_eq!(speaking.stops(), [(R7, true)], "stopped once");
+    assert_eq!(speaking.shell.hold.state.status, Some(Text::HoldPreparing));
+}
+
+/// Esc while the hold waits ends that hold alone, and its Esc goes back; nothing more is
+/// stopped and it never goes on. Mutation: leave a waiting hold to the owner at its end, for the
+/// next wake's read to drop.
+#[test]
+fn esc_while_waiting_ends_only_the_hold() {
+    let mut speaking = Speaking::new();
+    let (due, _) = speaking.hold();
+    deliver(&speaking.keys, &KEYS, Event::Escape, due);
+    assert_eq!(speaking.pump(due), ["end cancelled true"]);
+    assert_eq!(
+        speaking.shell.hold.state.status,
+        Some(Text::HoldCancelled),
+        "at its end"
+    );
+    speaking.present(None);
+    speaking.pair(TurnBlock::Open);
+    speaking.tick(due + RECHECK);
+    assert_eq!(speaking.key_downs(), []);
+    assert_eq!(speaking.stops(), [(R7, true)]);
+    assert_eq!(speaking.shell.hold.state.status, Some(Text::HoldCancelled));
+}
+
+/// Keys up before the quiet: the hold never goes on, so no microphone is asked for. Mutation:
+/// drop the hold on `End` without ending its drain.
+#[test]
+fn letting_go_before_the_quiet_gives_no_microphone() {
+    let mut speaking = Speaking::new();
+    let (due, _) = speaking.hold();
+    chord(&speaking.keys, &KEYS, Edge::Up, due);
+    assert_eq!(speaking.pump(due), ["end cancelled false"]);
+    assert_eq!(
+        speaking.shell.hold.state.status,
+        Some(Text::HoldCancelled),
+        "at its end"
+    );
+    speaking.present(None);
+    speaking.pair(TurnBlock::Open);
+    speaking.tick(due + RECHECK);
+    assert_eq!(speaking.key_downs(), []);
+    assert!(
+        speaking.shell.hold.barge.press().is_none(),
+        "its drain ended"
+    );
+}
+
+/// Speech that never lets the hold in ends it busy at exactly its deadline, not a tick before.
+/// Mutation: never wake the pump for the drain's deadline.
+#[test]
+fn a_hold_kept_out_ends_busy_at_its_deadline() {
+    let mut speaking = Speaking::new();
+    let (due, _) = speaking.hold();
+    let before = due + Duration::from_millis(2_999);
+    speaking.tick(before);
+    assert_eq!(speaking.shell.hold.state.status, Some(Text::HoldPreparing));
+    assert_eq!(speaking.wakes().last(), Some(&(due + WAIT)));
+    speaking.tick(due + WAIT);
+    assert_eq!(speaking.shell.hold.state.status, Some(Text::TurnBusy));
+    assert_eq!(speaking.key_downs(), []);
+}
+
+/// A key-down on pair 1 never cuts speech the view publishes for pair 2, though pair 1 would
+/// call any run's speech its blocker: the chord is an ordinary hold the pair takes, warmed.
+/// Mutation: read the view without the keys' pair.
+#[test]
+fn the_keys_cut_only_speech_on_their_own_pair() {
+    let mut speaking = Speaking::new();
+    let other = Session::detached(2, Incarnation(1));
+    other.present_for_tests(Some(RunId(8)));
+    speaking.present(None);
+    let pair = PairForTests {
+        session: 1,
+        block: TurnBlock::Speech,
+        active: None,
+        ready: true,
+        turns: true,
+    };
+    (speaking.shell.link.output()).speech_for_tests(|speech| speech.pair = Some(pair));
+    speaking
+        .shell
+        .hold
+        .gates
+        .present(Some(other.presentation()));
+    let (_, told) = speaking.hold();
+    assert_eq!(told, ["warm", "recognized None armed true"]);
+    assert_eq!(speaking.stops(), []);
+}
+
+/// A hold the ordinary hold would be refused, here with hold-to-talk turned off before it was
+/// recognized, ends with that notice before anything stops, and its run drains no wait.
+/// Mutation: skip the refusal in the wake's read.
+#[test]
+fn a_refused_cut_hold_stops_nothing() {
+    let mut speaking = Speaking::new();
+    let mut off = settings_at(1, DockPosition::Center);
+    if let LinkEvent::Settings { view, .. } = &mut off {
+        view.hold_to_talk = false;
+    }
+    speaking.shell.apply(off);
+    let (due, told) = speaking.hold();
+    assert_eq!(told, ["recognized Some((RunId(7), true)) armed true"]);
+    assert_eq!(speaking.stops(), []);
+    assert_eq!(speaking.key_downs(), []);
+    assert_eq!(speaking.shell.hold.gates.draining(1), None);
+    assert_eq!(speaking.shell.hold.state.status, Some(Text::HoldDisabled));
+    speaking.tick(due + RECHECK);
+    assert_eq!(speaking.stops(), []);
+}
+
+/// A hold whose generation went before the pump heard of it ends silently: nothing stops, no
+/// notice shows and its Esc goes back. Mutation: hand a stale hold to the drain, whose read
+/// ends it cancelled.
+#[test]
+fn a_cut_hold_stale_by_the_pump_s_turn_ends_silently() {
+    let mut speaking = Speaking::new();
+    let due = chord(&speaking.keys, &KEYS, Edge::Down, speaking.t0).expect("a deadline");
+    deliver(&speaking.keys, &KEYS, Event::Deadline, due);
+    speaking.shell.link.microphone_gate().cancel(G1);
+    speaking.shell.owed.clear();
+    assert_eq!(
+        speaking.pump(due),
+        ["recognized Some((RunId(7), true)) armed true"]
+    );
+    assert_eq!(speaking.stops(), []);
+    assert_eq!(speaking.shell.hold.state.status, None);
+    assert!(
+        speaking.shell.hold.barge.press().is_none(),
+        "no drain began"
+    );
+    let escapes = (speaking.shell.owed.iter())
+        .filter(|owed| matches!(owed, Owed::Next(Next::TalkEscape(G1))))
+        .count();
+    assert_eq!(escapes, 1);
+}
+
+/// The pump ends the waiting hold at its `End` itself, not by what the keys revoked or
+/// discarded first: an `End` alone, its input still tracked and its generation unstarted, ends
+/// it, and the quiet never lets it on. Mutation: leave a waiting hold to the owner at its end.
+#[test]
+fn a_waiting_hold_s_end_ends_it_whatever_the_keys_did_first() {
+    let mut speaking = Speaking::new();
+    let (due, _) = speaking.hold();
+    let end = HoldKey::End {
+        gesture: G1,
+        cancelled: false,
+        qpc: STAMP,
+        pointer: None,
+        held: TalkHeld::default(),
+        continuous: true,
+    };
+    let stamp = Stamp {
+        target: (None, 0),
+        session: 1,
+        choice: speaking.shell.link.choice_revision(),
+    };
+    speaking
+        .shell
+        .native(NativeEvent::Hold { stamp, key: end }, due);
+    assert_eq!(speaking.shell.hold.state.status, Some(Text::HoldCancelled));
+    speaking.present(None);
+    speaking.pair(TurnBlock::Open);
+    speaking.tick(due + RECHECK);
+    assert_eq!(speaking.key_downs(), []);
+}

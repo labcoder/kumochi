@@ -315,6 +315,15 @@ impl CollectionGate {
         self.arm_at(gesture, Instant::now())
     }
 
+    /// Arms the gesture after the latest one, for an owner that tells no one its number.
+    pub fn arm_next(&self) -> Result<Generation, MicError> {
+        let next = u32::try_from(self.latest())
+            .ok()
+            .and_then(|id| id.checked_add(1))
+            .ok_or(MicError::Stale)?;
+        self.arm(GestureId(next))
+    }
+
     fn arm_at(&self, gesture: GestureId, at: Instant) -> Result<Generation, MicError> {
         let old = self.0.load(Ordering::Acquire);
         if gesture.0 == 0 || u64::from(gesture.0) <= old >> 3 || old & 7 != 0 && old & 7 != RETIRED
@@ -618,7 +627,8 @@ pub struct StopReceipt {
     pub finalization: Finalization,
 }
 
-/// One source worker. Dropping requests cancellation but is not a join receipt.
+/// One source worker. Dropping it cancels, and its generation still retires once the worker
+/// joins with a confirmed end, whether or not anyone awaited the receipt.
 pub struct MicOwner {
     generation: Generation,
     session: Arc<AtomicBool>,
@@ -659,7 +669,8 @@ impl fmt::Debug for MicOwner {
 }
 
 impl MicOwner {
-    /// Caller must have Brain admission and must forward PCM on a separate worker.
+    /// Caller must have Brain admission or be the shell-local check, which forwards nothing, and
+    /// must drain PCM on a separate worker.
     /// No device is touched on this calling thread.
     #[expect(
         clippy::needless_pass_by_value,
@@ -799,8 +810,12 @@ impl MicOwner {
                     watch.cancel();
                     Ok(Finalization::Discarded(MicError::Unavailable))
                 };
-                if completed.try_send(result).is_err() {
+                // The owner dropped unread: a confirmed join retires here, as its receipt would.
+                if let Err(unread) = completed.try_send(result) {
                     watch.cancel();
+                    if unread.into_inner().is_ok() {
+                        transition(&watch.gate, watch.gesture, RETIRED);
+                    }
                 }
             })
             .map_err(|_| {
@@ -883,16 +898,17 @@ impl MicOwner {
         }
     }
 
+    /// A wait cancelled before the receipt arrives leaves it for the next wait or the drop.
     pub async fn receipt(&mut self) -> Result<StopReceipt, MicError> {
         if self.reported {
             return Err(MicError::Stale);
         }
-        self.reported = true;
         let result = self
             .completion
             .recv()
             .await
             .unwrap_or(Err(MicError::Unconfirmed));
+        self.reported = true;
         self.joined(&Ok(result))
     }
 
@@ -928,6 +944,11 @@ impl MicOwner {
 impl Drop for MicOwner {
     fn drop(&mut self) {
         self.stop(StopReason::Cancel);
+        // Closed first, an unread receipt is either here or refused to the reaper, which retires.
+        self.completion.close();
+        if let Ok(result) = self.completion.try_recv() {
+            let _retired = self.joined(&Ok(result));
+        }
         while let Ok(mut packet) = self.pcm.try_recv() {
             packet.samples.zeroize();
         }

@@ -272,16 +272,25 @@ only for the current connection and clears it when the link changes.
 the thread's own when it has one. So the shell sends `ScreenHoldRecognized` only when three
 things hold at recognition, and a hold's line and the conversation's screen note
 ([presence](presence.md#the-line-and-hit-testing)) read the same check
-(`Presence::screen_notice`), so neither names a model the image won't reach:
+(`Runs::screen_notice` for `Runs::screen_target`), so neither names a model the image won't
+reach:
 
-1. the stored state is `On { model }`;
-2. the target is a new thread, or a thread whose stored choice is none or the default model at
-   any effort. A thread whose row wasn't read on this connection is only a candidate: the brain
-   proves its recipient before any capture ([notice revision](#notice-revision)), and a row read
-   as pinned to another model makes the hold voice-only;
-3. `model` is the display name of the shell's own newest default, queued before saved. Between
-   a default change the shell sent and the brain's next `ScreenHolds`, the stored `On` still
-   names the old model and counts as not ready.
+1. the stored state is `On { connection, slug, model }`;
+2. the target runs on the default (`ScreenTarget::Default`) by the brain's committed answer about
+   its choice, read by id (`Runs::model_choice`): a New chat, a chat that inherits, or one whose
+   saved choice is the default's route and slug at any effort, Kumo's main chat included. A chat
+   on another model, or with a saved choice this build can't run, is `OwnModel`. A chat with no
+   answer on this connection, an unanswered write, a missing chat or no default yet is
+   `Unsettled`: the notice is `NotReady` and names no model. Either way the hold is voice only,
+   and the thread list's rows are never read for it;
+3. the `On`'s connection and slug are the shell's own newest default, queued before saved; the
+   notice names the brain's `model`, and display names are never compared. Between a default
+   change the shell sent and the brain's next `ScreenHolds`, the stored `On` still names the old
+   model and counts as not ready.
+
+The frozen GPUI shell builds its target from the thread list's row instead
+(`ScreenTarget::from_list_row`), so a row not read on this connection counts as the default
+there; the brain proves the recipient before any capture ([notice revision](#notice-revision)).
 
 The positive conversation note describes the offer at that point in the conversation,
 not the next hold. It can stay after the default model changes or screen sharing is turned
@@ -307,8 +316,9 @@ was seen under. The user's show-screen setting is the choice; `notice` binds a g
 offer that choice was under, not to anything drawn. The shell publishes its current offer for the
 native callback whenever a link event, a target change or the show-screen box changes it: the
 stored `On`'s revision, only while it names exactly the default model's route and slug, the box
-is on, and the target is new or a thread not read on this connection as pinned elsewhere. A row
-read on an earlier connection is no proof either way. Turning the box off ends the published
+is on, and the target runs on that default by its committed answer (`ScreenTarget::Default`;
+[screen holds](#screen-holds)). No answer on this connection, a row read on an earlier one or the
+thread list's row is no proof either way. Turning the box off ends the published
 offer at once, before the save is sent, so a save that can't be queued or is refused never gives
 a press seen under the old offer the screen. The offer is bound to the
 connection, the choice revision and the target, and a local epoch counts every change, so an
@@ -318,7 +328,9 @@ connection, choice and target. Recognition sends it only while it is still the p
 else the hold is voice-only; release sends it only while it still is, else the hold goes on
 without the picture. A later offer never upgrades a gesture seen under none.
 
-A thread whose row wasn't read is a conditional candidate, not shell proof of the recipient or its
+A target with no committed answer on this connection is `Unsettled`, so NativeShell publishes no
+offer for it. Only the frozen GPUI shell offers a conditional candidate, for a thread whose row it
+didn't read (`ScreenTarget::from_list_row`): not shell proof of the recipient or its
 capability. The brain arms a screen hold only for the revision it last sent while that offer
 still says what it would send now (route, slug and sign-in), and keeps that revision. A release
 starts a capture only when its `notice` is the revision the hold was armed under, that offer
@@ -826,6 +838,16 @@ far anyway, because the handshake refuses a different build id first, and data t
 builds isn't promised ([CONTRIBUTING](../../CONTRIBUTING.md)). The pipe tap names `Repeat` but
 records no fields, and it never records pages, so no recording format changes.
 
+`DeliveryProof::Unproven` (tag 3) is appended for a saved failure whose cause is known but whose
+delivery nothing proves: any usage limit nothing ties to delivery, such as one refused before the
+upload finished, one inside the stream before any answer text, or one read after the upload of a
+request other than the turn's first ([runs](runs.md#availability)). History pages carry it in
+`ConnectionFailed`. **Old readers:** no existing tag moves. An older build decoding it hits an
+unknown variant index, which postcard refuses, so the page frame fails to decode and that side's
+data reader ends the connection, as for the tags above; the handshake refuses a different build
+first. The pipe tap never records pages, so no recording format changes. The store's
+`runs.reason` gains the value `unproven` ([store](store.md)).
+
 ## Thread ops
 
 The ordered store writer publishes one standing task mark, with Needs you ahead of
@@ -896,9 +918,12 @@ database row or a pending shell turn.
   thread, and takes a found choice only at a revision at least the newest it saw. It writes only over
   a current found answer; a write that fails, isn't sent or goes unanswered for `MODEL_WRITE_TIME` leaves
   the choice unknown until a read sent after it answers. A failed read is asked again after
-  `MODEL_READ_RETRY`. GPUI forwards both answers to `Runs`; nothing sends a read or a write
-  yet, because no view shows the choice. The view that does will send `Runs::model_read` at the
-  end of each link batch.
+  `MODEL_READ_RETRY`, and a read unanswered for `MODEL_READ_TIME` is asked again, its late answer
+  dropped. `Runs::model_due` names the next of those instants. NativeShell's pump sends
+  `Runs::model_read` on every settle and wakes itself at `model_due`
+  ([shell-nsh](shell-nsh.md#the-link-and-the-pump)); nothing writes a choice yet. GPUI forwards both
+  answers to `Runs` and sends no read. A hold's screen target follows that answer
+  ([screen holds](#screen-holds)).
 - **The main thread's name isn't a title.** Generic `Rename` of the main thread is gone: the
   brain refuses it with no write, and logs that it did, never the title. The shell renames Kumo
   with `SettingsOp::SetAssistantName`, under the 24-character name rule. `SettingsView` carries
@@ -1135,8 +1160,10 @@ refresh) goes out only with a permit from one gate, taken where the work is queu
 what it issued is saved; the erase is `Busy` while any permit is out, and once it fences the gate
 none is handed out. It answers `Failed` only when the erase is definitely not recorded: this
 platform's credential store can't name every entry, the profile's folders aren't the ones a start
-erases (the same check maintenance makes), no vault is open, or the marker's write failed and no
-marker is read back. It answers `TooOld` when the open vault is v5, whose credentials every copy
+erases (the same check maintenance makes), no vault is open, the models are to be kept while the
+settings that list them can't be read (checked after the vault, so a v5 profile still hears
+`TooOld`; the erase couldn't tell what to keep while that lasts, and a request on the next
+connection can remove them instead), or the marker's write failed and no marker is read back. It answers `TooOld` when the open vault is v5, whose credentials every copy
 of the folder shares (`accounts.md`); like the other refusals before the fence, it records and
 changes nothing. `TooOld` is the last `EraseState` tag; Hello's exact-build check means no older
 shell ever reads it. A `Failed` lets the fence go and the shell carries on. `Restarting` follows a marker made
@@ -1173,8 +1200,10 @@ the ordinary handshake, then `ProfileErase { request: None, state }` as the eras
 nothing else. It hears the shell's frames and the erase together, so `Quitting` and the pipe's end
 are heard while a retry runs. It accepts `EraseProfile` as Try again only on a connection that was
 sent the current `Incomplete { remaining }`, once, answered `Erasing` with that request; any other
-is answered `Busy`. The retry's result goes to the connection that asked with its request, and a
-shell that reconnects is told the state as it stands, a finished retry's included, with no request.
+is answered `Busy`. Its `remove_models` turns an erase that keeps the models into one that removes
+them before the retry runs, so settings that can't be read needn't hold the erase owed; false
+keeps the recorded choice, and a removal is never turned back. The retry's result goes to the
+connection that asked with its request, and a shell that reconnects is told the state as it stands, a finished retry's included, with no request.
 Each status write is bounded by the handshake timeout. The erase's result decides: on
 `Complete { remote_confirmed, others }` maintenance ends whether or not a shell heard it, its capability is
 deleted, and the same pipes serve the ordinary start, which publishes a new one. Nothing is logged
@@ -1215,7 +1244,7 @@ restarts the shell. A `Complete` is only a notice.
 `Runs` (`runs/erase.rs`) holds the shell's side and gives every view one `EraseStatus`.
 
 - **Consent.** The one confirmation opens only when an ordinary settings snapshot arrives on the current connection (`profile_opened`), never on `Connected`.
-- **Try again.** `confirm_erase` sends the confirmation, and `try_again` sends only the retry offered by the current maintenance connection's latest `Incomplete`, under that offer's ID. Neither can stand in for the other: a retry pressed for one maintenance connection can't erase an ordinary profile that opened since, and a second press made for an older `Incomplete` spends nothing.
+- **Try again.** `confirm_erase` sends the confirmation, and `try_again` sends only the retry offered by the current maintenance connection's latest `Incomplete`, under that offer's ID, with the page's models choice. Neither can stand in for the other: a retry pressed for one maintenance connection can't erase an ordinary profile that opened since, and a second press made for an older `Incomplete` spends nothing.
 - **Correlation.** An answer counts only for the request the connection owes. While one is owed, an unasked frame changes nothing.
 - **Classification.** The link marks each `LinkEvent::ProfileErase` with whether its connection is maintenance's, read after the first frame's fence. Only such an event offers a retry. An ordinary request-bearing `Incomplete`, `Erasing` or `Complete` changes nothing.
 - **Losing the connection.** Maintenance outlives a lost connection: the page stays, without its offer or list, until an ordinary snapshot opens the profile.
@@ -1320,6 +1349,7 @@ or above the primary display. `WindowRef(u64)` is an opaque HWND on Windows or C
 | Shell to brain | `GestureCancel` | `gesture` |
 | Shell to brain | `FocusHint` | `gesture`, `hint`: `Region(PhysicalRect)` or `Window(WindowRef)` |
 | Shell to brain | `ExclusionLapsed` | `lease` |
+| Shell to brain | `CancelPictured` | `through`: the highest typed turn stopped before its run was named |
 | Brain to shell | `CaptureDone` | `capture_for`: `Gesture(GestureId)` or `Turn(u32)` |
 | Brain to shell | `CaptureFailed` | `capture_for`, `reason`: `ExclusionUnavailable`, `Cancelled` or `Unavailable` |
 
@@ -1332,7 +1362,15 @@ shell's performance-counter reading when the key moved, for latency checks only.
 
 Each `TextSubmit` now carries `turn: u32`, counted from one per connection, and
 `screen: ScreenChoice`. The shell advances the count only after a successful enqueue and
-currently always sends `None`; `Include { lease }` is reserved for B3a's setting. The brain
+currently always sends `None`. No shell sends `Include { lease }`. The appended
+`Screen(Box<TypedRelease>)` carries a typed send's covered screen: its `lease`, the send's
+`t_qpc`, `excluded_qpc`, the `pointer` and the offer `notice` the check was ticked under. Its
+`Debug` prints only the lease. Until typed screen admission (OSC-1105), the brain refuses both
+screen choices on every pair, in order with the plain turns around them: the turn is counted and
+answered by `TurnRefused` and then `CaptureFailed { Turn(turn), Cancelled }`, which ends the
+shell's lease, and nothing is captured. `CancelPictured { through }`, a content-free control the
+tap records in full, says no screen may be captured or sent for a `Screen` turn at or below
+`through`; the brain ignores it while it refuses every screen turn. The brain
 preserves FIFO admission and copies that submit's `turn` into `TurnRefused` or the admitted
 run's first `RunState.origin: Some(RunOrigin::Typed { turn })`. Later states have `origin: None`.
 `RunOrigin::Hold { gesture }` and `Phase::Listening` are reserved for hold admission. The shell

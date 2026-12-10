@@ -87,6 +87,14 @@ fn listed_page(events: Vec<PageEvent>) -> (Shown, u32) {
         Instant::now(),
     );
     shell.chat_settle(Instant::now());
+    assert_eq!(
+        controls(&heard),
+        [ControlToBrain::ReadModel {
+            request: 1,
+            thread: ThreadId(1)
+        }],
+        "Kumo's model choice is read"
+    );
     let page = reads(&sent)
         .into_iter()
         .find_map(|read| match read {

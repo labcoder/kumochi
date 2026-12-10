@@ -2495,14 +2495,18 @@ own for it: `voice.watched`, the hold whose release the watch was last told of, 
 once named. It is apart from `voice.pending`, which is gone by `Answering` while the brain's
 word on the screenshot can still come. Every report but the release can come twice and
 changes nothing the second time; the release is made once, immediately before its
-`ScreenRelease` is written. A lost session forgets the watched hold.
+`ScreenRelease` is written. A lost session forgets the watched hold. NativeShell makes the same
+reports at the same moments from `drawing/marks.rs` and its pump
+([shell-nsh.md](shell-nsh.md#screen-marks)), except `screen_off` at the box's uncheck: it comes
+only when the brain says the setting is off. A display placed again after the first is a
+`screen_changed` there, not only a `set_display`.
 
 | Call | From | When |
 |---|---|---|
 | `screen_changed` | `recognize_voice` (`voice.rs`); `escape` (`escape.rs`) | Every recognized hold, once the brain was told of it; every press of Esc, before anything else that press does. When the marks it takes are a running answer's, the same press stops that answer too, after it cancels a pull or ends a selection. The hotkey's press (`native_escape`) goes through `escape` whenever marks are up, so a hold that is still pending when its first mark shows loses its marks at the press that cancels it |
 | `set_display` | `show_display`, at each release and from `display_changed` (`stage.rs`) | The primary display's origin, size and DPI in physical pixels, as a hold's line reads them |
 | `screen_released` | `cover` (`voice.rs`) | Only when sources are installed and the release still owns its input and lease. Before that hold's `ScreenRelease` is written, with `Runs::newest_run` and the physical talk modifiers still down at key-up (`gesture.rs`) |
-| `screen_dropped` | `screen_release_failed`; `HoldScreen` in `link.rs`; the hold owner's `end`; `run_state` | The `ScreenRelease` couldn't be written; the brain's outcome is anything but `Screen`; the hold ended with no run; a state of the hold's run arrives fenced off by Esc or a delete |
+| `screen_dropped` | `screen_release_failed`; `HoldScreen` and `CaptureFailed` in `link.rs`; the hold owner's `end`; `run_state` | The `ScreenRelease` couldn't be written; the brain's outcome is anything but `Screen`, or the hold's capture failed; the hold ended with no run; a state of the hold's run arrives fenced off by Esc or a delete |
 | `screen_run` | `run_state` (`link.rs`) | The first `RunState` whose origin is the watched hold |
 | `run_ended` | After `run_state` and after `RunEnd` | Once, when `Runs::take_ended` gives the run whose terminal state and `RunEnd` are both in |
 | `screen_off` | `save_show_screen(false)`; `ScreenHolds::Off(TurnedOff)` | The box is unchecked, saved or not; the brain says the setting is off |

@@ -200,6 +200,7 @@ texts! {
     ChatOpenFailed => "chat-open-failed",
     ChatPicture => "chat-picture",
     TurnBusy => "turn-busy",
+    TurnNotSent => "turn-not-sent",
     AnotherTaskWorking => "another-task-working",
     TurnOffline => "turn-offline",
     TurnTooLong => "turn-too-long",
@@ -259,6 +260,8 @@ texts! {
     TasksAll => "tasks-all",
     TasksNext => "tasks-next",
     TasksOpenTask => "tasks-open-task",
+    TasksOpen => "tasks-open",
+    TasksOverview => "tasks-overview",
     TasksDelete => "tasks-delete",
     TasksNewAsk => "tasks-new-ask",
     TasksNewLine => "tasks-new-line",
@@ -398,6 +401,8 @@ texts! {
     ModelSearch => "model-search",
     ModelChoose => "model-choose",
     ModelPickAnother => "model-pick-another",
+    ModelUseDefault => "model-use-default",
+    ModelChecking => "model-checking",
     ModelThinking => "model-thinking",
     ModelLocal => "model-local",
     ModelChanged => "model-changed",
@@ -610,6 +615,7 @@ texts! {
     EraseOutside => "erase-outside",
     EraseModelsChoice => "erase-models-choice",
     EraseModelsHelp => "erase-models-help",
+    EraseModelsRetryHelp => "erase-models-retry-help",
     EraseWarning => "erase-warning",
     EraseCancel => "erase-cancel",
     EraseOffline => "erase-offline",
@@ -670,6 +676,10 @@ texts! {
     OnboardingShortcut => "onboarding-shortcut-title",
     OnboardingVoice => "onboarding-voice",
     OnboardingVoiceHelp => "onboarding-voice-help",
+    OnboardingVoiceCheck => "onboarding-voice-check",
+    OnboardingVoiceCheckStop => "onboarding-voice-check-stop",
+    OnboardingVoiceHeard => "onboarding-voice-heard",
+    OnboardingVoiceCheckBusy => "onboarding-voice-check-busy",
     OnboardingReady => "onboarding-ready",
     OnboardingReadyHelp => "onboarding-ready-help",
     OnboardingProgress => "onboarding-progress",
@@ -1151,6 +1161,14 @@ impl Strings {
             },
             Some(&args),
         )
+    }
+
+    /// A wide overview's count tile, as a screen reader says it: its count, then its state.
+    pub fn task_tile(&self, state: Text, count: u32) -> String {
+        let mut args = FluentArgs::new();
+        args.set("state", self.get(state));
+        args.set("count", count);
+        self.format("tasks-tile", Some(&args))
     }
 
     /// Kumo's state word with the task it addresses, as the header shows it.

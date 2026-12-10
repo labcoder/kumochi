@@ -14,7 +14,8 @@ use async_channel::{Receiver, RecvError, Sender, TryRecvError};
 use kumochi_protocol::geometry::ReleasePointer;
 use kumochi_protocol::message::{
     AppearanceSettings, CaptureFor, ControlToBrain, DataToShell, DockPosition, GestureId,
-    LeaseGeneration, ModelChoice, SettingsOp, SettingsView,
+    HeldScreen, LeaseGeneration, ModelChoice, Phase, ScreenHolds, ScreenOff, SettingsOp,
+    SettingsView,
 };
 use kumochi_render::Event as StageEvent;
 use kumochi_scene::text::Bounded;
@@ -50,6 +51,7 @@ use kumochi_shell_core::settings::{AppearanceChange, Save, Settings, Update};
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::threads::chat::Connected;
 use kumochi_shell_core::voice::Stamp;
+use kumochi_shell_core::voice::gates::CutView;
 use kumochi_shell_core::voice::level::VoiceLevel;
 
 use super::backstop::{Backstop, Order};
@@ -127,6 +129,9 @@ pub(crate) use announce::Announcement;
 mod about;
 #[path = "shell/chat.rs"]
 pub(crate) mod chat;
+#[path = "shell/check.rs"]
+mod check;
+pub(crate) use check::{CheckEvent, CheckView};
 #[path = "shell/connections.rs"]
 pub(crate) mod connections;
 #[path = "shell/erase.rs"]
@@ -246,6 +251,8 @@ pub(crate) enum NativeEvent {
     KeysLost,
     /// What the root heard of the admitted hold's microphone.
     Mic(MicEvent),
+    /// What the root heard of Welcome's microphone check.
+    Check(CheckEvent),
     Shortcut(ShortcutEvent),
     /// The UI thread's answer to one of the capture exclusion's asks.
     Exclusion(Answer),
@@ -308,6 +315,7 @@ impl fmt::Debug for NativeEvent {
             Self::PlainEscape(_) => "PlainEscape",
             Self::KeysLost => "KeysLost",
             Self::Mic(_) => "Mic",
+            Self::Check(_) => "Check",
             Self::Shortcut(_) => "Shortcut",
             Self::Exclusion(_) => "Exclusion",
             Self::Display(_) => "Display",
@@ -355,6 +363,9 @@ pub(crate) enum HoldKey {
         checked: Option<ShortcutLease>,
         /// Where the pointer was, which a screen hold's line starts from.
         pointer: Option<ReleasePointer>,
+        /// The run whose speech the chord's key-down saw and cuts, and whether its blockers were
+        /// read; none for an ordinary hold.
+        cut: Option<(kumochi_protocol::message::RunId, bool)>,
     },
     End {
         gesture: GestureId,
@@ -519,8 +530,28 @@ struct ReleaseWatch {
     lease: LeaseGeneration,
     input: CaptureFor,
     display: Changed,
-    changed: Changed,
+    unchanged: Unchanged,
     phase: WatchPhase,
+}
+
+/// What says the screen hasn't changed since a release, chosen once per release.
+#[derive(Debug)]
+enum Unchanged {
+    /// shortcut: a refusing shell has no presenter, so its release watch starts and stops the
+    /// sources on a bit of its own; this arm goes when drawings are on in every build (OSC-956).
+    Own(Changed),
+    /// The presenter owns the sources and the watch; the release watch only reads it.
+    Presenter,
+}
+
+impl Unchanged {
+    /// The release watch is over: a bit of the shell's own says so, and the presenter's watch
+    /// outlives it.
+    fn lapse(&self) {
+        if let Self::Own(changed) = self {
+            changed.set();
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -608,6 +639,8 @@ pub(crate) enum Next {
     /// The pending hold's level, which Kumo follows while it listens, or a silent one once no hold
     /// is pending.
     Heard(VoiceLevel),
+    /// The shortcut's chord went down: a hold or a double tap may open the peek next.
+    ChordDown,
     /// Have a screen reader say this, from the dock's window.
     Announce(Announcement),
     /// The richest backdrop the system can draw changed.
@@ -630,6 +663,8 @@ pub(crate) enum Next {
     Listen(Box<Listen>),
     /// Forward the microphone's packets and await its receipt.
     Join(Box<Join>),
+    /// Watch Welcome's microphone check.
+    Check(crate::platform::check_source::CheckAsk),
     /// The current brain's confirmed appearance choices.
     Appearance(AppearanceSettings),
 }
@@ -719,6 +754,7 @@ pub(crate) struct Shell {
     voice: announce::PeekVoice,
     devices: voice_settings::Devices,
     sample: voice_settings::Sample,
+    check: check::CheckOwner,
     /// The link's state as its events last told it.
     linked: LinkState,
     /// Kumo's facts as the root last heard them.
@@ -778,10 +814,10 @@ pub(crate) struct Shell {
 impl Shell {
     #[cfg(test)]
     pub(crate) fn new(link: LinkHandle) -> Self {
-        Self::with_chat(link, chat::Chat::default())
+        Self::with_chat(link, chat::Chat::default(), CutView::default())
     }
 
-    fn with_chat(link: LinkHandle, chat: chat::Chat) -> Self {
+    fn with_chat(link: LinkHandle, chat: chat::Chat, cuts: CutView) -> Self {
         Self {
             link,
             session: None,
@@ -804,6 +840,7 @@ impl Shell {
             voice: announce::PeekVoice::default(),
             devices: voice_settings::Devices::default(),
             sample: voice_settings::Sample::default(),
+            check: check::CheckOwner::default(),
             linked: Told::UNLINKED.facts.link,
             kumo: Told::UNLINKED,
             heard: None,
@@ -813,7 +850,7 @@ impl Shell {
             keys: KeysRole::default(),
             plain_escape: EscapeRole::default(),
             speech: escape::Speech::default(),
-            hold: hold::HoldOwner::default(),
+            hold: hold::HoldOwner::sharing(cuts),
             capture: Capture::default(),
             watch: None,
             display: None,
@@ -859,6 +896,9 @@ impl Shell {
             prefs: &self.prefs,
             drawings,
         });
+        for ask in drawings.take_watch_asks() {
+            self.owed.push(Owed::Next(Next::Watch(ask)));
+        }
         for act in drawings.take_acts() {
             if matches!(act, Act::End(..)) {
                 self.attention.disconnected();
@@ -882,6 +922,13 @@ impl Shell {
             reason = "the method's path fixes the driver's lifetime before the borrow names it"
         )]
         self.drive(|driver| driver.ended());
+    }
+
+    /// A hold or a run started: the drawing stage, if this shell draws, makes its device now.
+    fn wake_stage(&mut self) {
+        if let Scenes::Drawn(drawings) = &mut self.scenes {
+            drawings.wake();
+        }
     }
 
     /// One of the drawing stage's events; its warm, or its stop, may be what the replay's question
@@ -984,7 +1031,7 @@ impl Shell {
                 None
             }
             NativeEvent::Compose(visit, input) => {
-                self.compose(visit, input);
+                self.compose(visit, input, now);
                 None
             }
             NativeEvent::Erase(press) => {
@@ -1188,6 +1235,10 @@ impl Shell {
                 self.hold_mic(event, now);
                 None
             }
+            NativeEvent::Check(event) => {
+                self.check_heard(event);
+                None
+            }
             NativeEvent::KeysLost => {
                 self.keys.failed = true;
                 self.plain_escape.failed |= self.plain_escape.source == EscapeSource::Keys;
@@ -1201,7 +1252,19 @@ impl Shell {
             }
             NativeEvent::Display(display) => {
                 self.capture.revoke();
-                self.display = Some(display);
+                // A display placed again changed the screen under any marks, whatever it reads now.
+                if self.display.replace(display).is_some() {
+                    #[expect(
+                        clippy::redundant_closure_for_method_calls,
+                        reason = "the method's path fixes the driver's lifetime before the borrow names it"
+                    )]
+                    self.drive(|driver| driver.marks_changed());
+                }
+                #[expect(
+                    clippy::redundant_closure_for_method_calls,
+                    reason = "the method's path fixes the driver's lifetime before the borrow names it"
+                )]
+                self.drive(|driver| driver.marks_display());
                 None
             }
             NativeEvent::WatchStarted { lease, started } => {
@@ -1222,7 +1285,14 @@ impl Shell {
                 }
                 None
             }
-            NativeEvent::ScreenWoke => None,
+            NativeEvent::ScreenWoke => {
+                #[expect(
+                    clippy::redundant_closure_for_method_calls,
+                    reason = "the method's path fixes the driver's lifetime before the borrow names it"
+                )]
+                self.drive(|driver| driver.source_woke());
+                None
+            }
             NativeEvent::Drawable(drawable) => {
                 // From the first accepted quit the dock draws nothing new; its watch can still be heard.
                 let quit = self.quit || self.link.is_quitting() || self.quitting.is_some();
@@ -1288,6 +1358,15 @@ impl Shell {
         post
     }
 
+    /// The peek's line while the answer on screen lost its marks to a changed screen.
+    fn marks_line(&self) -> Option<Text> {
+        let Scenes::Drawn(drawings) = &self.scenes else {
+            return None;
+        };
+        let shown = self.chat.runs().shown().map(|shown| shown.run);
+        drawings.marks_skipped(shown).then_some(Text::MarksSkipped)
+    }
+
     /// Tells the root Kumo's facts when what it holds changes. A completion's hop or a reply's
     /// Done window ends with no event, so its facts go with what follows them and when: the view's
     /// presenter wakes for that deadline, and the pump arms nothing for Kumo. A speech lease's end
@@ -1339,11 +1418,14 @@ impl Shell {
             self.kumo = told;
             self.owed.push(Owed::Next(Next::Kumo(told)));
         }
-        // One clone of a hold's level as it begins, and a silent level once it ends, however.
-        let pending = self.hold.state.pending.as_ref();
-        if pending.map(|hold| hold.token().gesture()) != self.heard {
-            self.heard = pending.map(|hold| hold.token().gesture());
-            let level = pending.map_or_else(VoiceLevel::default, |hold| hold.level().clone());
+        // One clone of the gate owner's level as it begins, a hold's or Welcome's check's, and a
+        // silent level once it ends, however.
+        let owner = (self.hold.state.pending.as_ref())
+            .map(|hold| (hold.token().gesture(), hold.level()))
+            .or_else(|| self.check.heard());
+        if owner.map(|(gesture, _)| gesture) != self.heard {
+            self.heard = owner.map(|(gesture, _)| gesture);
+            let level = owner.map_or_else(VoiceLevel::default, |(_, level)| level.clone());
             self.owed.push(Owed::Next(Next::Heard(level)));
         }
         let stops = self.chat.hold_stops();
@@ -1357,6 +1439,7 @@ impl Shell {
             self.offer,
             self.hold.failed(now).map(|(_, text)| text),
         )
+        .marks(self.marks_line())
         .escape(self.escape_control(now), self.escape_held())
         .stops(stops.as_deref());
         let event = match (key.status_word(), view.facts.run) {
@@ -1632,7 +1715,10 @@ impl Shell {
             lease,
             input,
             display: display.clone(),
-            changed: Changed::default(),
+            unchanged: match self.scenes {
+                Scenes::Drawn(_) => Unchanged::Presenter,
+                Scenes::Refused(_) => Unchanged::Own(Changed::default()),
+            },
             phase: WatchPhase::Covering(held, None),
         });
         self.excluding(now);
@@ -1640,17 +1726,30 @@ impl Shell {
     }
 
     fn watch_current(&self, watch: &ReleaseWatch, now: Instant) -> bool {
+        self.watch_holds(watch)
+            && self.session.as_ref().is_some_and(|s| {
+                self.capture
+                    .live(s.generation(), watch.input, watch.lease, now)
+            })
+    }
+
+    /// Whether nothing but the capture's own end can end `watch`: nothing changed, failed or
+    /// closed.
+    fn watch_holds(&self, watch: &ReleaseWatch) -> bool {
         !self.quit
             && !self.watch_failed
             && !self.keys.failed
             && !watch.display.is_set()
-            && !watch.changed.is_set()
-            && self.session.as_ref().is_some_and(|s| {
-                s.open()
-                    && self
-                        .capture
-                        .live(s.generation(), watch.input, watch.lease, now)
-            })
+            && match (&watch.unchanged, &self.scenes) {
+                (Unchanged::Own(changed), _) => !changed.is_set(),
+                // Before its release starts the watch there is nothing to read.
+                _ if matches!(watch.phase, WatchPhase::Covering(..)) => true,
+                (Unchanged::Presenter, Scenes::Drawn(drawings)) => {
+                    drawings.presenter().screen_unchanged()
+                }
+                (Unchanged::Presenter, Scenes::Refused(_)) => false,
+            }
+            && self.session.as_ref().is_some_and(Session::open)
     }
 
     fn ready_to_release(&self, lease: LeaseGeneration, now: Instant) -> bool {
@@ -1686,12 +1785,24 @@ impl Shell {
                     },
                     None => None,
                 };
-                let start = WatchAsk::Start {
-                    lease: watch.lease,
-                    held,
-                    changed: watch.changed.clone(),
-                };
-                self.owed.push(Owed::Next(Next::Watch(start)));
+                match &watch.unchanged {
+                    Unchanged::Own(changed) => {
+                        let start = WatchAsk::Start {
+                            lease: watch.lease,
+                            held,
+                            changed: changed.clone(),
+                        };
+                        self.owed.push(Owed::Next(Next::Watch(start)));
+                    }
+                    Unchanged::Presenter => {
+                        let gesture = ticket.as_ref().map(hold::HoldWatch::gesture);
+                        let after = self.chat.runs().newest_run();
+                        self.drive(|driver| {
+                            driver.marks_display();
+                            driver.marks_released(gesture, watch.lease, after, held, now);
+                        });
+                    }
+                }
                 watch.phase = WatchPhase::Starting(ticket);
             }
             self.watch = Some(watch);
@@ -1709,9 +1820,15 @@ impl Shell {
             WatchPhase::Starting(Some(ticket)) => self.hold_watched(ticket, false, now),
             _ => {}
         }
-        if started {
-            watch.changed.set();
-            self.owed.push(Owed::Next(Next::Watch(WatchAsk::Stop)));
+        match &watch.unchanged {
+            Unchanged::Own(changed) if started => {
+                changed.set();
+                self.owed.push(Owed::Next(Next::Watch(WatchAsk::Stop)));
+            }
+            // The presenter's watch outlives the capture, for the marks. A change its sources saw, a
+            // failed release, capture or picture, lost keys (`MarksDropped`) and a quit (the presenter's
+            // shutdown) each end it.
+            Unchanged::Own(_) | Unchanged::Presenter => {}
         }
         if self.capture.stand() == Stand::Granted {
             self.capture.revoke();
@@ -1853,7 +1970,11 @@ impl Shell {
                 self.hold_lost();
                 self.hold_cancel();
             }
-            LinkEvent::Connected(_) => self.hold_cancel(),
+            LinkEvent::Connected(ref session) => self.hold_connected(session),
+            LinkEvent::RunState {
+                phase: Phase::Thinking | Phase::Answering,
+                ..
+            } => self.wake_stage(),
             LinkEvent::Settings {
                 generation,
                 answer: true,
@@ -1869,6 +1990,13 @@ impl Shell {
                 .is_some_and(|session| session.generation() == generation) =>
             {
                 self.chat.runs_mut().set_screen_holds(state.clone());
+                if matches!(state, ScreenHolds::Off(ScreenOff::TurnedOff)) {
+                    #[expect(
+                        clippy::redundant_closure_for_method_calls,
+                        reason = "the method's path fixes the driver's lifetime before the borrow names it"
+                    )]
+                    self.drive(|driver| driver.marks_off());
+                }
             }
             // Credited with every other frame below; only the catalog is kept here.
             LinkEvent::Data {
@@ -1905,10 +2033,15 @@ impl Shell {
         );
         if let Some(applied) = self.chat_heard(&event)
             && let LinkEvent::RunState {
-                run, thread, phase, ..
+                run,
+                thread,
+                phase,
+                origin,
+                ..
             } = event
         {
             self.hold_run(run, thread, phase, &applied);
+            self.drive(|driver| driver.marks_run(run, origin, applied.visible));
         }
         self.compose_heard(&event);
         self.ask_fixture();
@@ -2070,6 +2203,32 @@ impl Shell {
                 );
                 None
             }
+            // A refused capture, or an answer without the screen's picture, has nothing to mark.
+            LinkEvent::CaptureFailed {
+                generation,
+                capture_for: CaptureFor::Gesture(gesture),
+                ..
+            } if self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.generation() == generation) =>
+            {
+                self.drive(|driver| driver.marks_dropped(gesture));
+                None
+            }
+            LinkEvent::HoldScreen {
+                generation,
+                gesture,
+                outcome,
+            } if outcome != HeldScreen::Screen
+                && self
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| session.generation() == generation) =>
+            {
+                self.drive(|driver| driver.marks_dropped(gesture));
+                None
+            }
             LinkEvent::VoicePreview {
                 generation,
                 request,
@@ -2109,12 +2268,13 @@ impl Shell {
             | LinkEvent::HoldScreen { .. }
             | LinkEvent::VoicePreview { .. }
             | LinkEvent::VoicePreviewReady { .. }
-            | LinkEvent::ModelChoice { .. }
             | LinkEvent::KeyStage { .. }
             | LinkEvent::GitHubError { .. }
             | LinkEvent::HistoryCleanupPending { .. }
             // `erase_heard` took it.
             | LinkEvent::ProfileErase { .. }
+            // `chat_heard` took it.
+            | LinkEvent::ModelChoice { .. }
             // `edits_heard` took it.
             | LinkEvent::ThreadDeleted { .. } => None,
             // A debug brain's fixture-engine notice comes unasked on connect and owes no reply.
@@ -2122,6 +2282,10 @@ impl Shell {
             LinkEvent::FixtureEngineActive { .. } => None,
         };
         let now = Instant::now();
+        let ended = self.chat.runs_mut().take_ended();
+        if let Some(run) = ended {
+            self.drive(|driver| driver.marks_ended(run, now));
+        }
         self.publish_shortcut();
         self.excluding(now);
         self.hold_settle(now);
@@ -2160,6 +2324,7 @@ impl Shell {
     fn end(&mut self, act: Act) -> Option<Act> {
         self.voice.quit();
         self.hold_quit();
+        self.check_end();
         self.offer = Offer::None;
         self.attention.disconnected();
         self.prefs.shortcut.disconnected();
@@ -2219,6 +2384,7 @@ pub(crate) async fn pump(
     serve(
         link,
         chat::Chat::default(),
+        CutView::default(),
         events,
         natives,
         None::<NoDrawing>,
@@ -2257,7 +2423,8 @@ pub(crate) type NoDrawing = Drawing<fn(Instant) -> Pending<()>>;
 /// its other tasks. When the link's channel ends the binding retires and the pump asks for quit,
 /// whatever the native route holds; the native route's end only stops its reads. `link` is
 /// `None` when it never started. With `drawing`, the shell draws scenes and its stage route
-/// is the pump's third; without it, every scene is refused.
+/// is the pump's third; without it, every scene is refused. `cuts` is what the dock keys read of
+/// the pump's hold gates from the UI thread.
 #[expect(
     clippy::too_many_arguments,
     reason = "the root hands over each route the pump drains"
@@ -2265,6 +2432,7 @@ pub(crate) type NoDrawing = Drawing<fn(Instant) -> Pending<()>>;
 pub(crate) async fn serve<F: Future<Output = ()>>(
     link: Option<LinkHandle>,
     chat: chat::Chat,
+    cuts: CutView,
     links: Receiver<LinkEvent>,
     natives: Receiver<NativeEvent>,
     drawing: Option<Drawing<impl Fn(Instant) -> F>>,
@@ -2276,7 +2444,7 @@ pub(crate) async fn serve<F: Future<Output = ()>>(
         act(Act::Quit);
         return;
     };
-    let mut shell = Shell::with_chat(link, chat);
+    let mut shell = Shell::with_chat(link, chat, cuts);
     let Some(Drawing {
         drawings,
         stage,
@@ -2392,7 +2560,7 @@ pub(crate) async fn run<F: Future<Output = ()>>(
         post(hide);
     }
     if let Some(watch) = shell.watch.take() {
-        watch.changed.set();
+        watch.unchanged.lapse();
         post(Next::Watch(WatchAsk::Stop));
     }
     if let Some(next) = shell.retire() {
