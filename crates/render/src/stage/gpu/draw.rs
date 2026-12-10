@@ -5,7 +5,7 @@
 use std::fmt;
 
 use super::{Built, FORMAT, Gpu, GpuFailure, SAMPLES, Target, bytes, channels, label, scoped};
-use crate::limits::{DASH, STAGE_RECORDS};
+use crate::limits::{DASH, HALO, STAGE_RECORDS};
 use crate::stage::{FrameBuf, Picture, Record};
 
 /// Words per encoded record: four rows of four.
@@ -359,6 +359,7 @@ pub(super) fn pipeline(
     let constants = [
         ("ON", f64::from(DASH[0])),
         ("PERIOD", f64::from(DASH[0] + DASH[1])),
+        ("GROW", f64::from(HALO)),
     ];
     let options = || wgpu::PipelineCompilationOptions {
         constants: &constants,

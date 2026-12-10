@@ -251,6 +251,9 @@ pub const STROKE_CAP: LineCap = StrokeOptions::DEFAULT_LINE_CAP;
 pub const MITER_LIMIT: f32 = StrokeOptions::DEFAULT_MITER_LIMIT;
 /// Dash and gap lengths along a stroke's source, as main's painter's.
 pub const DASH: [f32; 2] = display::DASH;
+/// How far a halo reaches past the ink on each side, in primitive units; a dashed ink's halo
+/// runs this far past each dash end too.
+pub const HALO: f32 = 2.0;
 
 /// Everything the renderer holds on the CPU outside the presenter's per-scene charge: its
 /// reserved buffers, the stage's two lists for its one host, the label sheet, page and copy, the
