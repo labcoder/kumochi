@@ -25,7 +25,6 @@ use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::presence::surface::{Failure, Outcome};
 use kumochi_shell_core::presence::wanted::PeekEvent;
 use kumochi_shell_core::voice::gates::CutView;
-use kumochi_shell_core::voice::level::VoiceLevel;
 use nsh_core::access::{Capabilities, OpenUrlGrant, WindowsGrant};
 use nsh_core::desktop::{
     QuitMode, WindowAttributes, WindowFrameStyle, WindowKind, WindowLevel, WindowPointerEvents,
@@ -37,8 +36,8 @@ use nsh_core::element::desktop::{
 };
 use nsh_core::element::{
     AnyElement, Component, Element, ElementRef, IntoElement, Memo, NoEvent, Owner, Props, Root,
-    Scope, Signal, SignalEquals, blocking, computed, dark, effect, element_ref, global, native,
-    open_path, px, run_on_main_thread, signal, signal_with, spawn, timer, timer_until,
+    Scope, Signal, blocking, computed, dark, effect, element_ref, global, native, open_path, px,
+    run_on_main_thread, signal, spawn, timer, timer_until,
 };
 
 use crate::drawing::{Drawings, text_profiles};
@@ -303,7 +302,7 @@ impl Component for EmptyApp {
             appearance.drawable,
         );
         let kumo = signal(shell::Told::UNLINKED);
-        let hold_level = signal_with(VoiceLevel::default(), SignalEquals::Never);
+        let hold_level = settings.heard;
         let chords = signal(0_u64);
         let facts = displayed_facts(kumo, reveal, preset);
         let mood = bar_status(facts, preset, natives.clone());

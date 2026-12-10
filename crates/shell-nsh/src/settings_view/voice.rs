@@ -106,6 +106,10 @@ pub(crate) struct VoiceDisplay {
 }
 
 impl VoiceDisplay {
+    pub(crate) fn check(&self) -> CheckView {
+        self.check
+    }
+
     pub(crate) fn new(
         value: VoiceSection<'_>,
         microphone: MicrophoneView,

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use kumochi_protocol::message::AppearanceSettings;
 use kumochi_shell_core::presence::frame_rate::Focus;
 use kumochi_shell_core::presence::geometry::peek::Action;
-use kumochi_shell_core::presence::kumo::Wake;
+use kumochi_shell_core::presence::kumo::{Facts, Mood, Wake};
 use kumochi_shell_core::voice::level::VoiceLevel;
 use nsh_base::theme;
 use nsh_core::color::Rgba;
@@ -213,6 +213,40 @@ fn mounted(
         }
         input
     };
+    let (words, mood) = staged(read, start, appearance, (heard, spoken));
+    let drawn = computed(move || read().shader);
+    let cloud = cloud(program, place, words, drawn);
+    let lines = computed(move || match preset {
+        Some(_) => PeekCopy::preset(mood.get()),
+        None => copy.get(),
+    });
+    let card = computed(move || place.get().map(|p| p.card));
+    let cloud = view()
+        .absolute()
+        .accessibility_elements_hidden(true)
+        .opacity(move || reveal.visible())
+        .style_with(move |style| {
+            let Some(place) = place.get() else {
+                return style.hidden();
+            };
+            let [left, top, width, height] = place.frame;
+            style.left(px(left)).top(px(top)).w(px(width)).h(px(height))
+        })
+        .child(cloud);
+    [
+        cloud.into_element(),
+        card::lines(card, lines, reveal, publish).into_element(),
+    ]
+}
+
+/// A mount's stage: the presenter stepped as `read` changes and when the wake it asked for comes,
+/// following `heard` while it listens and `spoken` while it speaks; the words and mood it shows.
+fn staged(
+    read: impl Fn() -> Input + Copy + 'static,
+    start: Instant,
+    appearance: Signal<AppearanceSettings>,
+    (heard, spoken): (Signal<VoiceLevel>, VoiceLevel),
+) -> (Signal<Words>, Signal<Mood>) {
     let first = untracked(read);
     let stage = Rc::new(RefCell::new(Stage::new(
         first.told.at(start),
@@ -241,8 +275,8 @@ fn mounted(
         let (input, refresh) = (read(), refresh());
         let mut wake = show(stage.borrow_mut().step(input, now()));
         let stage = Rc::clone(&stage);
-        // This run's task ends at the effect's next run and when the peek closes, so at most one
-        // wake is ever pending and a closed peek leaves none.
+        // This run's task ends at the effect's next run and when the mount goes, so at most one
+        // wake is ever pending and a gone mount leaves none.
         spawn(async move {
             loop {
                 let now = match wake {
@@ -259,8 +293,17 @@ fn mounted(
             }
         });
     });
-    let drawn = computed(move || read().shader);
-    let cloud = when(
+    (words, mood)
+}
+
+/// The cloud where shaders draw and `drawn` holds, else the plain Kumo.
+fn cloud(
+    program: Option<Shader>,
+    place: Memo<Option<Place>>,
+    words: Signal<Words>,
+    drawn: Memo<bool>,
+) -> impl IntoElement {
+    when(
         move || drawn.get(),
         move || {
             let Some(program) = program.clone() else {
@@ -280,28 +323,7 @@ fn mounted(
                 .into_element()
         },
     )
-    .otherwise(move || plain(place, words));
-    let lines = computed(move || match preset {
-        Some(_) => PeekCopy::preset(mood.get()),
-        None => copy.get(),
-    });
-    let card = computed(move || place.get().map(|p| p.card));
-    let cloud = view()
-        .absolute()
-        .accessibility_elements_hidden(true)
-        .opacity(move || reveal.visible())
-        .style_with(move |style| {
-            let Some(place) = place.get() else {
-                return style.hidden();
-            };
-            let [left, top, width, height] = place.frame;
-            style.left(px(left)).top(px(top)).w(px(width)).h(px(height))
-        })
-        .child(cloud);
-    [
-        cloud.into_element(),
-        card::lines(card, lines, reveal, publish).into_element(),
-    ]
+    .otherwise(move || plain(place, words))
 }
 
 /// Kumo from plain views, for a machine whose shaders don't draw: the silhouette in one tone and
@@ -314,7 +336,62 @@ fn plain(place: Memo<Option<Place>>, words: Signal<Words>) -> View {
 }
 
 pub(crate) fn welcome_face() -> View {
-    quiet_face(64.0)
+    quiet_face(WELCOME)
+}
+
+/// Kumo's size on Welcome, in points.
+const WELCOME: f32 = 64.0;
+
+/// Welcome's Kumo on the Voice step: listening while the microphone check does, its light
+/// following `heard` once per frame the cap admits; under reduced motion, the still Listening pose.
+pub(crate) fn listening_face(
+    listening: impl Fn() -> bool + Copy + 'static,
+    heard: Signal<VoiceLevel>,
+    appearance: Signal<AppearanceSettings>,
+) -> View {
+    let place = computed(|| Some(quiet_place(WELCOME)));
+    // Its own compile, beside the peek's: the cost of a second pipeline, measured at the desk.
+    let program = Shader::compile(&shader_source()).ok();
+    let compiles = program.is_some();
+    let read = move || {
+        welcome_input(
+            listening(),
+            reduce_motion(),
+            compiles && shaders_available(),
+        )
+    };
+    let (words, _) = staged(read, now(), appearance, (heard, VoiceLevel::default()));
+    let drawn = computed(move || read().shader);
+    view().items_center().child(
+        view()
+            .size(px(WELCOME))
+            .accessibility_elements_hidden(true)
+            .child(cloud(program, place, words, drawn)),
+    )
+}
+
+/// What Welcome's Kumo reads: ready, or listening while the check does.
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "the check listening, reduced motion and whether shaders draw"
+)]
+pub(crate) fn welcome_input(listening: bool, reduced: bool, shader: bool) -> Input {
+    let facts = Facts {
+        listening,
+        ..Facts::READY
+    };
+    Input::new(None, Told::only(facts), reduced, shader)
+}
+
+/// A still Kumo `size` points square, its floor's centre and unit as Welcome and About draw it.
+fn quiet_place(size: f32) -> Place {
+    let k = [size * 0.5, size * (49.0 / 64.0), size * (28.0 / 64.0), 0.0];
+    Place {
+        frame: [0.0, 0.0, size, size],
+        k,
+        reach: k[1] / k[2],
+        ..Place::default()
+    }
 }
 
 pub(crate) fn about_face() -> View {
@@ -326,12 +403,7 @@ pub(crate) fn header_face() -> View {
 }
 
 fn quiet_face(size: f32) -> View {
-    let place = computed(move || {
-        Some(Place {
-            k: [size * 0.5, size * (49.0 / 64.0), size * (28.0 / 64.0), 0.0],
-            ..Place::default()
-        })
-    });
+    let place = computed(move || Some(quiet_place(size)));
     let words = signal(super::words(&super::FrameState::IDLE));
     view()
         .items_center()

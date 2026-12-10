@@ -20,7 +20,7 @@ model and Cancel voice setup remain. The shell refuses Install, Retry and Remove
 every way off Voice (`Shell::show`) stops the sample, ends Welcome's microphone check and retires
 the device observation or privacy launch that page started; a later visit can't inherit it. The
 check ([voice.md](voice.md#welcomes-microphone-check)) opens only on a press of **Check
-microphone**.
+microphone**, and Kumo above the Voice page listens with it, its light following the level.
 
 `OnboardingStep::Voice` is appended at wire position 7 and ordered between Connect and Shortcut by
 `progress()`, so a profile saved at Voice reopens on Voice; one saved at Shortcut or Ready before
