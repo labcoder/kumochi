@@ -22,6 +22,7 @@ use crate::platform::shell::chat::tasks::{Card, CardLine, Cards, Opened};
 use crate::platform::typing_view::replace_question;
 use crate::ui::button::{Kind, action, action_button, compact};
 use crate::ui::control::{Pressable, clear};
+use crate::ui::focus::keep_focus;
 use crate::ui::text::{body, heading, muted};
 use crate::ui::theme::{Size, Tone, length, text_input};
 
@@ -40,6 +41,8 @@ pub(crate) struct TasksState {
     pub(crate) notice: Signal<Option<Text>>,
     /// The task whose Delete… question shows; each host asks its own.
     pub(crate) asking: Signal<Option<ThreadId>>,
+    /// The Tasks tab, which takes the focus when the control that held it goes away.
+    pub(crate) home: ElementRef,
     /// The open task whose name is being edited, with why the last words weren't sent.
     pub(crate) renaming: Signal<Option<(ThreadId, Option<Text>)>>,
     /// The words typed for it.
@@ -56,15 +59,18 @@ impl TasksState {
             replying: signal(None),
             notice: signal(None),
             asking: signal(None),
+            home: element_ref(),
             renaming: signal(None),
             name: signal(String::new()),
         }
     }
 
-    /// This host's copy, with its own Delete… question, so only the window that asked shows it.
-    pub(crate) fn for_host(self) -> Self {
+    /// This host's copy, with its own Delete… question, so only the window that asked shows it,
+    /// and its own Tasks tab.
+    pub(crate) fn for_host(self, home: ElementRef) -> Self {
         Self {
             asking: signal(None),
+            home,
             ..self
         }
     }
@@ -137,7 +143,17 @@ pub(crate) fn content(
     send: impl Fn(TasksInput) + Clone + 'static,
 ) -> impl IntoElement {
     let strings = Rc::new(Strings::english());
-    let TasksState { cards, search, .. } = state;
+    let TasksState {
+        cards,
+        search,
+        home,
+        ..
+    } = state;
+    // Crossing the width swaps the list for the board; the focus in the one that goes moves to the tab.
+    let (listed, on_board) = (element_ref(), element_ref());
+    let boarding = move || wide() && cards.with(|c| !c.groups.is_empty());
+    keep_focus(listed, move || !wide(), move || home.focus());
+    keep_focus(on_board, boarding, move || home.focus());
     let (searched, hide, show, unhide) = (send.clone(), send.clone(), send.clone(), send.clone());
     let (start, begin, laid) = (send.clone(), send.clone(), send);
     let empty = move || cards.with(none_yet);
@@ -219,23 +235,29 @@ pub(crate) fn content(
                         .pb(px(12.0))
                         .child(first)
                         .child(second)
-                        .child(each(
-                            move || {
-                                if wide() {
-                                    Vec::new()
-                                } else {
-                                    cards.with(|c| c.groups.clone())
-                                }
-                            },
-                            |(group, _)| *group,
-                            move |item, _| {
-                                group_view(item, (state, hide.clone()), &named, Face::List)
-                            },
-                        ))
-                        .child(when(
-                            move || wide() && cards.with(|c| !c.groups.is_empty()),
-                            move || board::board(state, laid.clone(), &boarded),
-                        ))
+                        .child(
+                            view()
+                                .flex_col()
+                                .gap(px(20.0))
+                                .element_ref(&listed)
+                                .style_with(move |s| if wide() { s.hidden() } else { s })
+                                .child(each(
+                                    move || {
+                                        if wide() {
+                                            Vec::new()
+                                        } else {
+                                            cards.with(|c| c.groups.clone())
+                                        }
+                                    },
+                                    |(group, _)| *group,
+                                    move |item, _| {
+                                        group_view(item, (state, hide.clone()), &named, Face::List)
+                                    },
+                                )),
+                        )
+                        .child(when(boarding, move || {
+                            board::board(state, laid.clone(), &boarded, on_board)
+                        }))
                         .child(when(
                             move || hidden() > 0,
                             move || {
@@ -295,6 +317,10 @@ pub(crate) fn task_header(
         })
     };
     let (named, all) = (Rc::clone(&strings), strings.get(Text::TasksAll));
+    // Widening takes the bar's All tasks and Next away; the focus in it moves to the tab.
+    let bar = element_ref();
+    let home = state.home;
+    keep_focus(bar, move || !wide(), move || home.focus());
     view()
         .flex_col()
         .flex_shrink_0()
@@ -306,6 +332,7 @@ pub(crate) fn task_header(
                     .flex_row()
                     .items_center()
                     .gap(px(8.0))
+                    .element_ref(&bar)
                     .h(px(48.0))
                     .px(pad)
                     .border_b_1()
@@ -583,6 +610,10 @@ fn card_view(
     let id = card.with_untracked(|card| card.id);
     let pending = move || card.with(|card| card.pending);
     let open = move || group == Group::NeedsYou && state.answering.get() == Some(id);
+    // A reply that closes (sent, or the card leaving) takes the focus in it away; it goes to the tab.
+    let part = element_ref();
+    let home = state.home;
+    keep_focus(part, open, move || home.focus());
     let (replied, named) = (Rc::clone(&strings), Rc::clone(&strings));
     let opens = send.clone();
     let aside = move || {
@@ -672,7 +703,7 @@ fn card_view(
         .child(head)
         .child(edits::pending_line(state, id, pending))
         .child(when(open, move || {
-            reply(state, card, Rc::clone(&replied), send.clone())
+            reply(state, card, Rc::clone(&replied), send.clone(), part)
         }))
 }
 
@@ -684,6 +715,7 @@ fn reply(
     card: ReadSignal<Card>,
     strings: Rc<Strings>,
     send: impl Fn(TasksInput) + Clone + 'static,
+    part: ElementRef,
 ) -> impl IntoElement {
     let TasksState {
         reply,
@@ -701,6 +733,7 @@ fn reply(
     let field = element_ref();
     drop(request_animation_frame(move |_| field.focus()));
     view()
+        .element_ref(&part)
         .flex_col()
         .gap(px(4.0))
         .pt(px(8.0))
@@ -778,16 +811,13 @@ fn question(
     let was = stored(false);
     effect(move || {
         let open = asked.get();
-        if was.replace(open) != open {
-            drop(request_animation_frame(move |_| {
-                if open {
-                    not_now.focus();
-                } else {
-                    field.focus();
-                }
-            }));
+        if was.replace(open) != open && open {
+            drop(request_animation_frame(move |_| not_now.focus()));
         }
     });
+    // Closing with the focus in the question gives it back to the field; elsewhere it stays.
+    let row = element_ref();
+    keep_focus(row, move || asked.get(), move || field.focus());
     when(asked, move || {
         let (declined, confirmed, closed) = (send.clone(), send.clone(), send.clone());
         cleanup(move || closed(TasksInput::NotNow(thread)));
@@ -809,6 +839,7 @@ fn question(
                 });
             },
         )
+        .element_ref(&row)
     })
 }
 
@@ -918,6 +949,9 @@ mod board_tests;
 #[cfg(test)]
 #[path = "tasks_view/edits_tests.rs"]
 mod edits_tests;
+#[cfg(test)]
+#[path = "tasks_view/focus_tests.rs"]
+mod focus_tests;
 #[cfg(test)]
 #[path = "tasks_view/tests.rs"]
 mod tests;

@@ -1657,7 +1657,8 @@ sequenceDiagram
   visit is current and `Runs::replacement_stands` holds: a finished task, another selection, a new
   run of the task or a dropped pair closes it with nothing stopped. Leaving the Chat tab, closing
   the panel or popping out ends the visit, so it closes then too. Not now takes the focus as it
-  opens; the field takes it back as it closes.
+  opens; the field takes it back as it closes, only if the focus was in the question (a user in
+  another control keeps it).
 - **Custody.** The pump answers each send with the words it was sent with.
   `typing::settle` clears the box only for an accepted send of exactly what it still holds, so a
   refusal, or an edit made meanwhile, keeps every word. A replacement the brain refuses before
@@ -1858,7 +1859,8 @@ own decision (`typing::decide`), so a reply is refused or goes for the same reas
 wait: `Wait` becomes a `TurnBusy` refusal. A reply that would stop another task's run asks the
 box's question under its field (`typing::replace_question`, the same row and words): the pump
 keeps the one-use `TaskReplacement`, the card's task stays the target, and `Cards::asking` shows
-the question on that card, whose Not now takes the focus. Not now (`TasksInput::NotNow`) closes
+the question on that card, whose Not now takes the focus, and which gives it back to the field on
+closing only if it was there. Not now (`TasksInput::NotNow`) closes
 it, stopping and sending nothing, and the words stay in the field; the field closing on the
 question, when its card collapses or another card's opens, answers Not now too, and another card's
 reply closes a question no field shows before it goes. Send and stop it
@@ -2084,6 +2086,16 @@ Nothing new crosses the pipe: the pump drives the brain's existing `DeleteThread
   and the header's note are polite live regions, and the card's accessible name carries them.
 - **Focus.** The confirm takes away the control that asked (the header, or Try again), so the
   focus moves to the Tasks tab on the next frame.
+- **Focus when a part goes.** `ui::focus::keep_focus` is the one place that hands the focus on
+  when a part is removed with it inside, and only then: a Needs you card's reply (sent, or its
+  card leaving), the list or the board, the sidebar and the head's All tasks bar as the window
+  crosses 720 points (to the Tasks tab, `TasksState::home`), and the one-task question (to its
+  field). It keeps whether the focus is in the part with the part's `on_focus_in` and
+  `on_focus_out`, which the core fires on Windows for views and fields, since the platform
+  reports a focused view's focus and clears it when the view is removed. It reads that as the
+  condition turns false, before the commit that removes the part (the part's own focus-out comes
+  after), and moves the focus a frame later. A focus anywhere else, such as Search or the message
+  box, never moves.
 - **Rename in place.** Rename swaps the name for a field, focused with its words selected, with
   Save and Cancel. Enter or Save posts `TasksInput::Rename`; the pump checks it with
   `Threads::prepare_rename` (the brain's own `ThreadTitle` rule: not blank, at most 80 characters,

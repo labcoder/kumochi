@@ -7,8 +7,8 @@ use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::tasks::{self, Column, Group, Open, Pending};
 use nsh_base::{button, theme};
 use nsh_core::element::{
-    AccessibilityRole, Accessible, FontWeight, IntoElement, ParentElement, ReadSignal, Signal,
-    Styled, each, px, scroll, text, view, when,
+    AccessibilityRole, Accessible, Element, ElementRef, FontWeight, IntoElement, ParentElement,
+    ReadSignal, Signal, Styled, each, element_ref, px, scroll, text, view, when,
 };
 
 use super::{Face, TasksState, caption, edits, group_name, group_view, ink, line_of, mark, time};
@@ -16,6 +16,7 @@ use crate::platform::shell::chat::TasksInput;
 use crate::platform::shell::chat::tasks::{Card, Cards};
 use crate::ui::button::{Kind, action};
 use crate::ui::control::{Pressable, clear};
+use crate::ui::focus::keep_focus;
 use crate::ui::text::{body, muted};
 use crate::ui::theme::{Size, length};
 
@@ -33,6 +34,7 @@ pub(super) fn board<S: Fn(TasksInput) + Clone + 'static>(
     state: TasksState,
     send: S,
     strings: &Rc<Strings>,
+    part: ElementRef,
 ) -> impl IntoElement + use<S> {
     let cards = state.cards;
     let shown =
@@ -40,6 +42,7 @@ pub(super) fn board<S: Fn(TasksInput) + Clone + 'static>(
     let (tiled, strings) = (Rc::clone(strings), Rc::clone(strings));
     view()
         .flex_col()
+        .element_ref(&part)
         .gap(px(24.0))
         .child(view().flex_row().gap(px(8.0)).child(each(
             shown,
@@ -225,12 +228,17 @@ pub(crate) fn sidebar(
     wide: impl Fn() -> bool + Copy + 'static,
     send: impl Fn(TasksInput) + Clone + 'static,
 ) -> impl IntoElement {
+    // Narrowing takes the sidebar away; the focus in it moves to the tab.
+    let part = element_ref();
+    let home = state.home;
+    keep_focus(part, wide, move || home.focus());
     when(wide, move || {
         let strings = Rc::new(Strings::english());
         let (back, send) = (send.clone(), send.clone());
         let cards = state.cards;
         let overview = strings.get(Text::TasksOverview);
         view()
+            .element_ref(&part)
             .w(|| px(length(Size::SidebarTasks, 220.0)))
             .flex_shrink_0()
             .h_full()

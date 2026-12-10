@@ -663,7 +663,9 @@ impl Mount {
             chat.as_ref().map(|m| m.fresh),
         );
         let wide = move || wide.get();
-        let tasks = state.tasks.for_host();
+        let tasks = state.tasks.for_host(
+            typing_view::tab_ref(targets.tabs, Tab::Tasks).expect("the header has a Tasks tab"),
+        );
         let stays = Owner::current();
         let carry = overview.clone();
         let settings_panel = settings.map(|settings| {

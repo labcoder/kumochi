@@ -84,7 +84,7 @@ fn mount(cards: Cards) -> (Core<TextEngine>, Vec<MountItem>) {
     (core, items)
 }
 
-fn press(core: &mut Core<TextEngine>, node: NodeId) -> bool {
+pub(super) fn press(core: &mut Core<TextEngine>, node: NodeId) -> bool {
     core.component_event(
         node,
         EventKind::Press,
@@ -137,7 +137,7 @@ fn press_on(core: &mut Core<TextEngine>, items: &[MountItem], label: &str) -> bo
 }
 
 /// The next commit's items, after any frame it asked for ran.
-fn settled(core: &mut Core<TextEngine>, items: &mut Vec<MountItem>) -> Vec<MountItem> {
+pub(super) fn settled(core: &mut Core<TextEngine>, items: &mut Vec<MountItem>) -> Vec<MountItem> {
     let mut batch = core.commit().map_or_else(Vec::new, |batch| batch.items);
     core.run_component_tasks();
     core.run_frame(nsh_core::time::now());
@@ -147,7 +147,7 @@ fn settled(core: &mut Core<TextEngine>, items: &mut Vec<MountItem>) -> Vec<Mount
     batch
 }
 
-fn focused(batch: &[MountItem]) -> Vec<NodeId> {
+pub(super) fn focused(batch: &[MountItem]) -> Vec<NodeId> {
     batch
         .iter()
         .filter_map(|item| match item {
@@ -160,7 +160,7 @@ fn focused(batch: &[MountItem]) -> Vec<NodeId> {
         .collect()
 }
 
-fn field(items: &[MountItem], label: &str) -> NodeId {
+pub(super) fn field(items: &[MountItem], label: &str) -> NodeId {
     items
         .iter()
         .rev()
