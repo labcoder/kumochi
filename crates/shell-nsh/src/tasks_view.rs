@@ -357,6 +357,7 @@ pub(crate) fn task_header(
                     .gap(px(4.0))
                     .px(pad)
                     .pt(px(16.0))
+                    .pb(px(8.0))
                     .child(edits::name_row(
                         state,
                         move || open().map(|(id, title, _)| (id, title)),
@@ -569,9 +570,10 @@ fn group_view<S: Fn(TasksInput) + Clone + 'static>(
         ))
 }
 
-/// A card: its mark, title and, on the right, a working task's phase, a done task's last line, or
-/// when it last moved; a task that needs you shows its last line under its title, and pressing it
-/// opens its reply field. Pressing any other card opens its task.
+/// A card: its mark, title and, on the right, a working task's phase or when it last moved; a task
+/// that needs you or one that is done shows its last line under its title, a done one cut to a line
+/// with an ellipsis so the title never gives way to it. Pressing a Needs you card opens its reply
+/// field; pressing any other card opens its task.
 fn card_view(
     group: Group,
     card: ReadSignal<Card>,
@@ -588,18 +590,19 @@ fn card_view(
         card.with(|card| {
             let line = Some(line_of(card, &strings)).filter(|line| !line.is_empty());
             match group {
-                Group::Working | Group::Done => line,
-                Group::NeedsYou | Group::Earlier | Group::Sleeping => None,
+                Group::Working => line,
+                Group::NeedsYou | Group::Done | Group::Earlier | Group::Sleeping => None,
             }
             .unwrap_or_else(|| time(&strings, card.moved_ms, shown_ms))
         })
     };
-    let question = move || {
+    let last_line = move || {
         card.with(|card| match &card.line {
             Some(CardLine::Said(said)) => said.clone(),
             _ => String::new(),
         })
     };
+    let under = group == Group::NeedsYou || group == Group::Done;
     let aside = Rc::new(aside);
     let said = Rc::clone(&aside);
     let lines = view()
@@ -619,16 +622,24 @@ fn card_view(
                 .child(caption(move || aside())),
         )
         .child(when(
-            move || group == Group::NeedsYou && !question().is_empty(),
-            move || muted(question).pl(px(24.0)),
+            move || under && !last_line().is_empty(),
+            move || {
+                let line = muted(last_line).pl(px(24.0));
+                if group == Group::Done {
+                    line.truncate()
+                } else {
+                    line
+                }
+            },
         ));
     let head = button()
         .accessibility_label(move || {
             let title = card.with(|card| card.title.clone());
             let line = if let Some(text) = edits::pending_text(pending()) {
                 named.get(text)
-            } else if group == Group::NeedsYou {
-                question()
+            } else if group == Group::NeedsYou || (group == Group::Done && !last_line().is_empty())
+            {
+                last_line()
             } else {
                 said()
             };

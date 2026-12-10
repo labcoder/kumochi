@@ -114,5 +114,7 @@ close Settings to reach Retry. Retry and Quit are also in the dock's native menu
 If the dock says **Check settings**, open Settings for the full explanation. A successful retry
 of the field that failed clears that notice. If the settings file can't be read, preserve it
 and restore a compatible copy before restarting. Do not delete `config.toml` from an
-existing profile. Debug builds use
+existing profile. While it can't be read, **Delete everything** can't keep downloaded voice
+models, because that file lists them: check **Also remove downloaded voice models**, on the
+confirmation or beside **Try again** if a deletion is already under way. Debug builds use
 `%APPDATA%\Kumochi Dev`, separate from an installed copy.

@@ -59,11 +59,16 @@ pub(super) fn board<S: Fn(TasksInput) + Clone + 'static>(
         )))
 }
 
-/// A column's count: its first group's cards on this page, the number its header shows too.
+/// A column's count: the cards it shows on this page, Earlier's under Done's, so the tiles add up
+/// to the visible tasks.
 // shortcut: this page only, not every task; see the follow-up for paging and per-state counts.
 fn tile(column: Column, cards: Signal<Cards>, strings: &Rc<Strings>) -> impl IntoElement + use<> {
     let group = column.groups()[0];
-    let count = move || cards.with(|c| u32::try_from(held(c, group).len()).unwrap_or(u32::MAX));
+    let count = move || {
+        let shown =
+            cards.with(|c| column.count(c.groups.iter().map(|(group, held)| (*group, held.len()))));
+        u32::try_from(shown).unwrap_or(u32::MAX)
+    };
     let (named, strings) = (Rc::clone(strings), Rc::clone(strings));
     view()
         .flex_1()

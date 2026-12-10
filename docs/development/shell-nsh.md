@@ -847,9 +847,10 @@ flowchart LR
   thread makes the device and label raster while the person speaks or the model answers, so a
   first ink doesn't wait the 260 to 300 ms a device takes. The typing panel's field taking the
   focus (`TypingEvent::Activated`) wakes it too, so a typed send in the panel finds the device
-  warm before Enter in practice. A send with no focus event before it still races `Thinking`:
-  one from the Chat window, whose field tells the shell nothing of its focus, such as a paste
-  and Enter there. The stage holds them for render's
+  warm before Enter in practice. The Chat window's admitted `WindowReport::Shown` wakes it as
+  well: its field tells the shell nothing of its focus, so showing is the earliest signal, and a
+  send there finds the device warm unless it follows the show within the device's 260 to 300 ms
+  (a paste and Enter at once). The stage holds them for render's
   `WARM_IDLE`, 120 seconds past the last wake or the last host, whichever is later, then lets
   them go as a stage with no warm does; a wake in that time moves the end and makes a device the stage lost. 120 seconds is
   the brain's default run wall clock, so a run that woke the stage seldom draws its first step
@@ -1112,9 +1113,10 @@ Kumo's facts as `Next::Kumo`, once per change: the link's state, a task at work,
 hop with what follows it, the standing notice, and the main chat reply's
 [expression](reply-mood.md) from `Runs`, with its Done window's end as what follows it. A
 completion's hop hides the expression, so at most one of those ends is ahead; the presenter wakes
-at it ([kumo.md](kumo.md#expressions)). Beside them, `Next::Heard` hands the root the pending
-hold's `VoiceLevel` once as the hold begins, and a fresh silent one once no hold is pending, so an
-ended hold leaves Listening's light at 0 even before its forwarder clears the hold's own level.
+at it ([kumo.md](kumo.md#expressions)). Beside them, `Next::Heard` hands the root the gate
+owner's `VoiceLevel`, the pending hold's or else Welcome's microphone check's, once as it begins,
+and a fresh silent one once neither holds the gate, so an ended hold or check leaves Listening's
+light at 0 even before its own level clears.
 Kumo is Speaking while the output presents a reply on the
 open pair: each turn reads the output's speech lease (`Shell::read_speech`) by the GPUI shell's
 rule. A busy output keeps only a lease still live for this pair, and the pump's own wake tries
@@ -1803,7 +1805,10 @@ shortcut: no + menu yet, since + has nothing to offer before "Include my screen"
 The Tasks tab opens on the overview: a search field, then one group per state in the order
 `shell-core::tasks::overview` sets (Needs you, Working, Done, Earlier, then Sleeping). Each group has its
 header with its mark and card count; each card has its mark, title, its line and a time
-(`tasks::ago`). Working holds one card at most, with "One task works at a time." under it.
+(`tasks::ago`). A Needs you or Done card shows its line under its title, a Done one cut to a single
+line with an ellipsis, so a long summary never takes the title's room; Working's phase and the
+time sit on the title's row. Working holds one card at most, with "One task works at a time."
+under it.
 Sleeping is hidden until "Show sleeping · n", where n counts the sleeping tasks this page holds
 (`Overview::hidden`), not the brain's count across every page. Hide beside Sleeping's header puts
 it away, or "Hide sleeping" at the foot while the page holds none; a sleeping search hit shows
@@ -1904,8 +1909,10 @@ groups out in columns, under the same search and New task with a "Tasks" heading
 at the 520-point minimum, the window shows the panel's list. `tasks::columns` gives the columns
 left to right: Needs you, Working and Done always, so a card never moves sideways as another column
 empties, and Sleeping last while the overview carries its group. `Column::groups` stacks Earlier
-under Done. Above the columns, a tile per column shows the count of its first group on this page,
-the number its header shows; the brain's `TaskCounts` has no Working or Done count. A column
+under Done. Above the columns, a tile per column shows the count of the cards the column shows on
+this page (`Column::count`: Done's and Earlier's together), so the tiles add up to the visible
+tasks. A column's header still counts its own group, so Done's tile reads Earlier's count more than
+Done's header, which is intended; the brain's `TaskCounts` has no Working or Done count. A column
 card shows its title, its line and its time, and the whole card opens its task, a Needs you one too:
 there is no answer in place in columns. While Sleeping is shown, Hide sits on its column and "Hide
 sleeping" at the foot.
@@ -2000,7 +2007,9 @@ sets `warns: false` and keeps refusing such a hold.
 `Runs` records the run a replacement stopped and where its words went (`stopped_by`) once the
 brain names the replacing run: a typed turn's first state, or a warned hold's adopted run. A
 replacement the brain refused records nothing, and the record goes with the pair. A task open
-whose latest run was stopped shows a polite line under its head, from Browse's row:
+whose latest run was stopped shows a polite line under its head. The head's block and that line
+each keep 8 points under their last row, so the hairline along the conversation's top meets the
+bar's foot, not its button. The line comes from Browse's row:
 "Stopped when you sent to <task>.", "Stopped when you asked in chat." or, for a stop this
 connection didn't make, "Stopped before it finished.", with **Carry on**. Carry on posts
 `TasksInput::CarryOn`; the pump pins it with `Runs::offer_carry_on` and sends "Carry on." as a new
@@ -2705,7 +2714,10 @@ Kumochi window shows between the asking shell's exit and the fresh shell's first
 brain settles and the next start runs the first attempt before it publishes. A complete first
 attempt opens on Welcome's first step; anything else opens this window. A failure reads as the
 row's problem line, in the destructive color: `Incomplete` puts Try again in Delete…'s place and
-lists what's left under it, `Busy` offers nothing, and a link failure offers Retry below.
+lists what's left under it, `Busy` offers nothing, and a link failure offers Retry below. While
+the voice models are listed, the models checkbox shows under the row with help of its own,
+unchecked whenever the page is built, and Try again sends it: an erase that keeps the models can't
+finish while the settings that list them can't be read, and checking it lets it finish.
 While a retry runs the row reads "Deleting…" with Delete… disabled.
 
 ```mermaid

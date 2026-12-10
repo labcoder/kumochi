@@ -201,8 +201,11 @@ impl Shell {
                     self.finish_later(window);
                 }
             }
-            Press::TryAgain { offer } => {
-                let _refused = chat.runs_mut().try_again(offer, send);
+            Press::TryAgain {
+                offer,
+                remove_models,
+            } => {
+                let _refused = chat.runs_mut().try_again(offer, remove_models, send);
             }
             // Closing the maintenance page, or a page nothing shows, ends the shell on the bounded
             // quit, and the erase stays owed for the next shell.
@@ -372,6 +375,7 @@ impl Shell {
             }),
             microphone.clone(),
             self.sample_view(),
+            self.check_view(),
         )
     }
 
@@ -400,11 +404,20 @@ impl Shell {
                 return;
             }
             VoicePress::PlaySample => {
+                self.check_end();
                 self.play_sample();
                 return;
             }
             VoicePress::StopSample => {
                 self.stop_sample();
+                return;
+            }
+            VoicePress::CheckMicrophone => {
+                self.check_pressed();
+                return;
+            }
+            VoicePress::StopCheck => {
+                self.check_end();
                 return;
             }
             _ => {}

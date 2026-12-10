@@ -35,6 +35,8 @@ fn local_date(utc: time::UtcDateTime) -> Option<time::Date> {
 
 #[path = "../chat_view.rs"]
 pub(crate) mod chat_view;
+#[path = "../check_source.rs"]
+mod check_source;
 #[cfg(all(test, windows))]
 #[expect(
     unsafe_code,

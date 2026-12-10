@@ -427,10 +427,13 @@ flowchart LR
   resting Kumo (Offline, Quiet, a settled notice, Ready between blinks) draws nothing.
 - **Voice levels.** `voice_level` gives the stage the heard level while Listening and the spoken
   level while Speaking. The spoken one is the link speaker's (`OutputOwner::spoken_level`), which
-  the peek's Kumo takes once at mount. The heard one is the pending hold's: the pump hands the root
-  `Next::Heard` with a clone of `Hold::level` once as a hold becomes pending, and a fresh silent
-  level once no hold is pending, so a hold that ended leaves the light at 0 even before its
-  forwarder clears its own level. Each mounted view copies the root's level into its stage when
+  the peek's Kumo takes once at mount. The heard one is the gate owner's: the pump hands the root
+  `Next::Heard` with a clone of `Hold::level` once as a hold becomes pending, or of Welcome's
+  microphone check's level as it opens, and a fresh silent level once neither holds the gate, so
+  one that ended leaves the light at 0 even before its own level clears. Welcome's Voice page
+  mounts its own 64-point Kumo (`listening_face`) on the same stage and cloud as the peek, with
+  its own shader compile: Ready, or Listening while the check listens; reduced motion holds the
+  still Listening pose. Each mounted view copies the root's level into its stage when
   it changes, and a frame reads it with one atomic load.
 - **Panel.** The same overlay carries Kumo from the peek's 64-point perch to the
   40-point header pose. Its three puffs stay between the bar and the panel.

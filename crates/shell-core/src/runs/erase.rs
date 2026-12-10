@@ -259,13 +259,19 @@ impl Runs {
     }
 
     /// Try again: the one retry offer `offer`, while it is this maintenance connection's current
-    /// one. The press spends it, sent or not; the brain keeps the models choice it recorded.
+    /// one. The press spends it, sent or not. `remove_models` changes an erase recorded as keeping
+    /// the models to one that removes them; false keeps the recorded choice.
     ///
     /// # Errors
     /// Busy unless that offer stands; Offline with no connection or when the link won't send it.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the wire carries the models choice as one bit"
+    )]
     pub fn try_again(
         &mut self,
         offer: u64,
+        remove_models: bool,
         send: impl FnOnce(ControlToBrain) -> bool,
     ) -> Result<(), Refused> {
         if self.connection.is_none() {
@@ -276,7 +282,7 @@ impl Runs {
             return Err(Refused::Busy);
         }
         erase.connection.offer = Offer::None;
-        erase.send(false, send)?;
+        erase.send(remove_models, send)?;
         erase.maintenance = Some(Maintenance::Retrying);
         Ok(())
     }
