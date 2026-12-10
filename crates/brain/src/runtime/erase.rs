@@ -25,8 +25,9 @@ pub(super) struct Live {
     ending: Option<Ending>,
     /// The connection whose one request was used, refused or not.
     pub(super) asked: Option<u64>,
-    /// The profile's folders are the ones a maintenance start erases, so a recorded erase can end.
-    pub(super) roots_fit: bool,
+    /// The folders a maintenance start erases, when the profile's are those, so a recorded erase
+    /// can end; the live check reads the same settings folder the start does.
+    pub(super) roots: Option<crate::erase::Profile>,
     /// The `Complete` this process's maintenance start reached, owed to its first connection.
     receipt: Option<EraseState>,
 }
@@ -34,7 +35,7 @@ pub(super) struct Live {
 impl Live {
     pub(super) fn new(local: &Path) -> Self {
         Self {
-            roots_fit: crate::startup::erase_roots(local).is_ok(),
+            roots: crate::startup::erase_roots(local).ok(),
             ..Self::default()
         }
     }
@@ -76,10 +77,10 @@ fn chatgpt_signed_out(view: &AccountView) -> Option<bool> {
 
 impl Brain {
     /// The shell asked to delete everything: Failed where the credential store can't list what an
-    /// erase must find, the folders aren't the ones a start erases or the models are to be kept
-    /// while the settings that list them can't be read, then the open vault's
+    /// erase must find or the folders aren't the ones a start erases, then the open vault's
     /// refusal: Failed with none open and `TooOld` for v5, whose credentials may be a copied
-    /// profile's too (OSC-1345, OSC-1352), Busy while network work, credential-issuing work or a
+    /// profile's too (OSC-1345, OSC-1352), then Failed when the models are to be kept while the
+    /// settings that list them can't be read, Busy while network work, credential-issuing work or a
     /// key paste is under way, otherwise fenced and sent to the store. Each connection gets one
     /// request, so a refused one isn't retried on it.
     pub(super) fn erase_profile(&mut self, request: u32, models: Models) -> Vec<Effect> {
@@ -87,19 +88,22 @@ impl Brain {
             return answer(request, EraseState::Busy);
         }
         // The platform first: without custody a fresh vault is v5, yet nothing is erasable there.
-        if !crate::platform::credential::LISTS_NAMES || !self.erase.roots_fit {
+        let Some(roots) = self
+            .erase
+            .roots
+            .as_ref()
+            .filter(|_| crate::platform::credential::LISTS_NAMES)
+        else {
             return answer(request, EraseState::Failed);
+        };
+        if let Some(refused) = self.account.opened().erase_refusal() {
+            return answer(request, refused);
         }
         // An erase that couldn't finish is never recorded; one that removes the models can be.
         if models == Models::Keep
-            && !self.config.dir().is_some_and(|roaming| {
-                crate::erase::can_keep_models(self.profile.data_dir(), roaming)
-            })
+            && !crate::erase::can_keep_models(self.profile.data_dir(), &roots.roaming)
         {
             return answer(request, EraseState::Failed);
-        }
-        if let Some(refused) = self.account.opened().erase_refusal() {
-            return answer(request, refused);
         }
         let key = EraseKey {
             epoch: self.epoch,

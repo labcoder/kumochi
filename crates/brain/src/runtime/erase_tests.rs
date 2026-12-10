@@ -56,11 +56,19 @@ fn refused() -> Vec<Effect> {
     })]
 }
 
+/// The folders a start would erase, with the scratch folder holding the settings too.
+fn roots(scratch: &Scratch) -> crate::erase::Profile {
+    crate::erase::Profile {
+        roaming: scratch.dir().to_owned(),
+        claude: scratch.dir().to_owned(),
+    }
+}
+
 /// A brain whose profile's folders are taken as the ones a start erases, with a custody-bound
 /// authority.
 fn erasable(scratch: &Scratch) -> Brain {
     let mut brain = patient_brain(scratch, "");
-    brain.erase.roots_fit = true;
+    brain.erase.roots = Some(roots(scratch));
     brain.account.assume_custody();
     brain
 }
@@ -270,8 +278,8 @@ async fn a_store_refusal_lets_the_fence_go_and_uses_up_the_connections_request()
     brain.quit(deadline).await;
 }
 
-/// Keeping the models needs the settings that list them. While those don't parse, a request to
-/// keep them is Failed with nothing recorded and the settings untouched, and the next
+/// Keeping downloaded models needs the settings that list them. While those don't parse, a
+/// request to keep them is Failed with nothing recorded and the settings untouched, and the next
 /// connection's request to remove them is recorded.
 #[cfg(windows)]
 #[tokio::test]
@@ -280,7 +288,8 @@ async fn keeping_models_over_unreadable_settings_fails_and_removing_them_is_reco
     let scratch = Scratch::trusted("erase-keep-unreadable");
     let local = scratch.dir().to_owned();
     let config = local.join(kumochi_protocol::constants::CONFIG_FILE);
-    std::fs::create_dir_all(&local).expect("the profile folder");
+    std::fs::create_dir_all(local.join(kumochi_protocol::voice::MODELS_DIR))
+        .expect("downloaded models");
     std::fs::write(&config, UNREADABLE).expect("settings that don't parse");
     let mut brain = erasable(&scratch);
 
@@ -322,7 +331,7 @@ async fn an_unadopted_key_paste_keeps_an_erase_busy() {
         },
     );
     assert_eq!(
-        brain.erase_profile(4, Models::Remove),
+        brain.erase_profile(4, Models::Keep),
         busy,
         "a plan being made"
     );
@@ -339,7 +348,7 @@ async fn an_unadopted_key_paste_keeps_an_erase_busy() {
             result: Ok((0, plan)),
         });
     assert_eq!(
-        brain.erase_profile(4, Models::Remove),
+        brain.erase_profile(4, Models::Keep),
         busy,
         "a plan waiting for the shell's write"
     );
@@ -349,10 +358,10 @@ async fn an_unadopted_key_paste_keeps_an_erase_busy() {
     let key = EraseKey {
         epoch: brain.epoch,
         request: 4,
-        models: Models::Remove,
+        models: Models::Keep,
     };
     assert_eq!(
-        brain.erase_profile(4, Models::Remove),
+        brain.erase_profile(4, Models::Keep),
         [Effect::Store(StoreOp::EraseAdmits { key })]
     );
     brain.account.jobs = original;
@@ -368,7 +377,7 @@ async fn credential_issuing_work_out_keeps_an_erase_busy() {
     let mut brain = erasable(&scratch);
     let permit = brain.account.gate().permit().expect("unfenced");
     assert_eq!(
-        brain.erase_profile(4, Models::Remove),
+        brain.erase_profile(4, Models::Keep),
         [Effect::Control(answered(4, EraseState::Busy))]
     );
     assert_eq!(brain.coordinator.erasing(), None);
@@ -377,10 +386,10 @@ async fn credential_issuing_work_out_keeps_an_erase_busy() {
     let key = EraseKey {
         epoch: brain.epoch,
         request: 4,
-        models: Models::Remove,
+        models: Models::Keep,
     };
     assert_eq!(
-        brain.erase_profile(4, Models::Remove),
+        brain.erase_profile(4, Models::Keep),
         [Effect::Store(StoreOp::EraseAdmits { key })]
     );
     assert!(brain.account.gate().permit().is_none());
@@ -414,7 +423,7 @@ async fn an_offline_chatgpt_revoke_still_exits_and_leaves_the_sign_out_unconfirm
     let offline: super::super::account::HttpFactory = Arc::new(|| Err(HttpError::Configuration));
     let accounts = super::accounts::seeded_on(&scratch, &store, offline, 4_000_000_000);
     let mut brain = crate::test_support::brain_with(&scratch, "", accounts);
-    brain.erase.roots_fit = true;
+    brain.erase.roots = Some(roots(&scratch));
     brain.account.assume_custody();
     assert!(matches!(brain.account.view(), AccountView::SignedIn { .. }));
     accept(&mut brain).await;
@@ -437,7 +446,7 @@ async fn a_signed_in_v5_profile_is_too_old_before_anything_is_signed_out_or_dele
     let offline: super::super::account::HttpFactory = Arc::new(|| Err(HttpError::Configuration));
     let accounts = super::accounts::seeded_on(&scratch, &store, offline, 4_000_000_000);
     let mut brain = crate::test_support::brain_with(&scratch, "", accounts);
-    brain.erase.roots_fit = true;
+    brain.erase.roots = Some(roots(&scratch));
     assert_eq!(
         brain.account.opened(),
         Opened::V5,
@@ -457,6 +466,34 @@ async fn a_signed_in_v5_profile_is_too_old_before_anything_is_signed_out_or_dele
     brain.close().await;
 }
 
+/// The vault's refusal comes before the settings are read: a v5 profile whose settings can't say
+/// which models to keep still hears `TooOld`, not a Failed that removing the models won't fix.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_v5_profile_is_too_old_before_its_settings_are_read() {
+    let scratch = Scratch::trusted("erase-v5-unreadable");
+    let local = scratch.dir().to_owned();
+    let store = FakeStore::default();
+    let offline: super::super::account::HttpFactory = Arc::new(|| Err(HttpError::Configuration));
+    let accounts = super::accounts::seeded_on(&scratch, &store, offline, 4_000_000_000);
+    std::fs::create_dir_all(local.join(kumochi_protocol::voice::MODELS_DIR))
+        .expect("downloaded models");
+    std::fs::write(
+        local.join(kumochi_protocol::constants::CONFIG_FILE),
+        b"[voice\ninstalled = ",
+    )
+    .expect("settings that don't parse");
+    let mut brain = crate::test_support::brain_with(&scratch, "", accounts);
+    brain.erase.roots = Some(roots(&scratch));
+    assert_eq!(brain.account.opened(), Opened::V5);
+
+    assert_eq!(
+        brain.erase_profile(1, Models::Keep),
+        [Effect::Control(answered(1, EraseState::TooOld))]
+    );
+    brain.close().await;
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn a_request_outside_the_folders_a_start_erases_fails_and_fences_nothing() {
@@ -465,7 +502,7 @@ async fn a_request_outside_the_folders_a_start_erases_fails_and_fences_nothing()
     let mut brain = patient_brain(&scratch, "");
     brain.account.assume_custody();
     assert!(
-        !brain.erase.roots_fit,
+        brain.erase.roots.is_none(),
         "Claude Code's base is never a scratch folder"
     );
     assert_eq!(

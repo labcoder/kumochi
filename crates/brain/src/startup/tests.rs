@@ -536,21 +536,24 @@ fn an_owed_erase_keeps_the_profile_closed() {
     );
 }
 
-/// What the fake erase reports, and how many attempts ran.
-#[expect(
-    clippy::type_complexity,
-    reason = "the erase's closure type, spelled once where it's built"
-)]
+/// Each attempt's models choice, in order.
+type Attempts = Arc<std::sync::Mutex<Vec<bool>>>;
+
+fn attempted(runs: &Attempts) -> Vec<bool> {
+    runs.lock().expect("the attempts").clone()
+}
+
+/// What the fake erase reports, and the models choice of every attempt that ran.
 fn counted_erase(
     left: Option<Category>,
 ) -> (
-    Arc<std::sync::atomic::AtomicUsize>,
+    Attempts,
     impl Fn(&Arc<SessionLock>, bool) -> Result<u32, Remaining> + Clone + Send + 'static,
 ) {
-    let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let runs = Attempts::default();
     let counted = Arc::clone(&runs);
-    let erase = move |_: &Arc<SessionLock>, _| {
-        counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let erase = move |_: &Arc<SessionLock>, remove_models| {
+        counted.lock().expect("the attempts").push(remove_models);
         let Some(category) = left else {
             return Ok(3);
         };
@@ -565,7 +568,22 @@ fn maintained_profile(scratch: &Scratch) -> Arc<SessionLock> {
     Arc::new(SessionLock::try_acquire(&scratch.dir().join(SESSION_LOCK)).expect("profile lock"))
 }
 
-const ATTEMPTS: std::sync::atomic::Ordering = std::sync::atomic::Ordering::SeqCst;
+/// Each attempt runs the erase with its own models choice: Try again's reaches it.
+#[tokio::test]
+async fn each_attempt_runs_the_erase_with_its_models_choice() {
+    let scratch = Scratch::trusted("startup-attempt-choice");
+    let profile = maintained_profile(&scratch);
+    let (runs, erase) = counted_erase(None);
+    let mut erase = attempts(&profile, erase);
+    assert_eq!(
+        ipc::attempt(erase(true)).await,
+        EraseState::Complete {
+            remote_confirmed: false,
+            others: 3
+        }
+    );
+    assert_eq!(attempted(&runs), [true]);
+}
 
 /// A first attempt that leaves nothing goes straight on: no capability is ever published.
 #[tokio::test(start_paused = true)]
@@ -592,7 +610,11 @@ async fn a_complete_first_attempt_publishes_no_capability() {
         ),
         "{maintained:?}"
     );
-    assert_eq!(runs.load(ATTEMPTS), 1);
+    assert_eq!(
+        attempted(&runs),
+        [false],
+        "the first attempt keeps the recorded choice"
+    );
     assert!(!lifecycle.published);
 }
 
@@ -615,7 +637,7 @@ async fn maintenance_publishes_after_its_first_attempt_and_retracts_it_when_it_e
             |session, _| {
                 published.set(Some((
                     session,
-                    runs.load(ATTEMPTS),
+                    attempted(&runs).len(),
                     tokio::time::Instant::now(),
                 )));
                 Ok(())
@@ -643,7 +665,7 @@ async fn maintenance_publishes_after_its_first_attempt_and_retracts_it_when_it_e
         "a slow shell gets the whole no-shell wait to ask for Try again"
     );
     assert!(!lifecycle.published);
-    assert_eq!(runs.load(ATTEMPTS), 1, "no shell asked for Try again");
+    assert_eq!(attempted(&runs), [false], "no shell asked for Try again");
 }
 
 /// A full Credential Manager refuses the capability, not the erase: the first attempt has run,
@@ -661,7 +683,7 @@ async fn a_full_credential_store_refuses_only_after_the_first_attempt() {
             erase,
             |_, _| {
                 const ERROR_NOT_ENOUGH_MEMORY: u32 = 8;
-                refused_after.set(Some(runs.load(ATTEMPTS)));
+                refused_after.set(Some(attempted(&runs).len()));
                 Err(
                     keyring::Error::PlatformFailure(Box::new(keyring::windows::Error(
                         ERROR_NOT_ENOUGH_MEMORY,
@@ -681,6 +703,6 @@ async fn a_full_credential_store_refuses_only_after_the_first_attempt() {
         Some(1),
         "the refusal came after the first attempt"
     );
-    assert_eq!(runs.load(ATTEMPTS), 1);
+    assert_eq!(attempted(&runs), [false]);
     assert!(!lifecycle.published);
 }

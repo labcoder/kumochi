@@ -257,19 +257,8 @@ impl Lifecycle {
         + 'static,
         store: impl FnOnce(u32, &Capability) -> Result<(), credential::CredentialError>,
     ) -> Result<Option<EraseState>, BrainError> {
-        let remote_confirmed = erase::remote_confirmed(profile.data_dir());
-        let lock = Arc::clone(profile);
-        let erase = move |remove_models| {
-            let lock = Arc::clone(&lock);
-            let erase_profile = erase_profile.clone();
-            tokio::task::spawn_blocking(move || match erase_profile(&lock, remove_models) {
-                Ok(others) => EraseState::Complete {
-                    remote_confirmed,
-                    others,
-                },
-                Err(remaining) => EraseState::Incomplete { remaining },
-            })
-        };
+        let mut erase = attempts(profile, erase_profile);
+        // The first attempt keeps the recorded choice; only a Try again may change it.
         let first = ipc::attempt(erase(false)).await;
         if matches!(first, EraseState::Complete { .. }) {
             return Ok(Some(first));
@@ -497,6 +486,28 @@ enum Checkpoint {
     Accounts,
     Brain,
     Helpers,
+}
+
+/// Each erase attempt maintenance runs, off the runtime, with Try again's models choice: its
+/// result as the shell is told it, with the remote sign-outs confirmed as the accepting brain
+/// recorded them.
+fn attempts(
+    profile: &Arc<SessionLock>,
+    erase_profile: impl Fn(&Arc<SessionLock>, bool) -> Result<u32, Remaining> + Clone + Send + 'static,
+) -> impl FnMut(bool) -> tokio::task::JoinHandle<EraseState> {
+    let remote_confirmed = erase::remote_confirmed(profile.data_dir());
+    let lock = Arc::clone(profile);
+    move |remove_models| {
+        let lock = Arc::clone(&lock);
+        let erase_profile = erase_profile.clone();
+        tokio::task::spawn_blocking(move || match erase_profile(&lock, remove_models) {
+            Ok(others) => EraseState::Complete {
+                remote_confirmed,
+                others,
+            },
+            Err(remaining) => EraseState::Incomplete { remaining },
+        })
+    }
 }
 
 /// Erases the profile `lock` holds, with the platform's credential store, folders and container,

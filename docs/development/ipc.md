@@ -1160,10 +1160,10 @@ refresh) goes out only with a permit from one gate, taken where the work is queu
 what it issued is saved; the erase is `Busy` while any permit is out, and once it fences the gate
 none is handed out. It answers `Failed` only when the erase is definitely not recorded: this
 platform's credential store can't name every entry, the profile's folders aren't the ones a start
-erases (the same check maintenance makes), the models are to be kept while the settings that list
-them can't be read (an erase that couldn't tell what to keep would never finish, so the user's
-next request can remove them instead), no vault is open, or the marker's write failed and no
-marker is read back. It answers `TooOld` when the open vault is v5, whose credentials every copy
+erases (the same check maintenance makes), no vault is open, the models are to be kept while the
+settings that list them can't be read (checked after the vault, so a v5 profile still hears
+`TooOld`; the erase couldn't tell what to keep while that lasts, and a request on the next
+connection can remove them instead), or the marker's write failed and no marker is read back. It answers `TooOld` when the open vault is v5, whose credentials every copy
 of the folder shares (`accounts.md`); like the other refusals before the fence, it records and
 changes nothing. `TooOld` is the last `EraseState` tag; Hello's exact-build check means no older
 shell ever reads it. A `Failed` lets the fence go and the shell carries on. `Restarting` follows a marker made
@@ -1201,9 +1201,9 @@ nothing else. It hears the shell's frames and the erase together, so `Quitting` 
 are heard while a retry runs. It accepts `EraseProfile` as Try again only on a connection that was
 sent the current `Incomplete { remaining }`, once, answered `Erasing` with that request; any other
 is answered `Busy`. Its `remove_models` turns an erase that keeps the models into one that removes
-them before the retry runs, the one way out when the settings can't be read; false keeps the
-recorded choice, and a removal is never turned back. The retry's result goes to the connection that asked with its request, and a
-shell that reconnects is told the state as it stands, a finished retry's included, with no request.
+them before the retry runs, so settings that can't be read needn't hold the erase owed; false
+keeps the recorded choice, and a removal is never turned back. The retry's result goes to the
+connection that asked with its request, and a shell that reconnects is told the state as it stands, a finished retry's included, with no request.
 Each status write is bounded by the handshake timeout. The erase's result decides: on
 `Complete { remote_confirmed, others }` maintenance ends whether or not a shell heard it, its capability is
 deleted, and the same pipes serve the ordinary start, which publishes a new one. Nothing is logged

@@ -636,17 +636,42 @@ fn a_roaming_folder_inside_the_local_one_is_refused_before_anything_goes() {
 
 const UNREADABLE: &[u8] = b"[voice\ninstalled = ";
 
-/// Settings that don't parse can't say which models to keep: the live request to keep them is
-/// refused through this check, the user's request to remove them is recorded instead, and the
-/// next start's erase finishes with the settings gone.
+/// What the live request checks before it records keeping the models: with no models folder
+/// there's nothing to keep, whatever the settings hold; with one, settings that don't parse can't
+/// say what to keep, and settings that list a whole part keep exactly it.
 #[test]
-fn unreadable_settings_refuse_keeping_the_models_and_removing_them_finishes() {
-    let fixture = profile_in_use("erase-unreadable-remove");
-    whole_part(&fixture.local.join(MODELS_DIR), VoicePart::SpokenReplies);
-    fs::write(fixture.profile.roaming.join(CONFIG_FILE), UNREADABLE).expect("settings");
-    assert!(!can_keep_models(&fixture.local, &fixture.profile.roaming));
+fn models_can_be_kept_only_while_the_settings_say_which() {
+    let fixture = profile_in_use("erase-can-keep");
+    let (local, roaming) = (&fixture.local, &fixture.profile.roaming);
+    let config = roaming.join(CONFIG_FILE);
+    fs::write(&config, UNREADABLE).expect("settings");
+    assert_eq!(
+        kept_parts(local, roaming),
+        Some(Vec::new()),
+        "no models folder"
+    );
+    assert!(can_keep_models(local, roaming));
 
-    mark(&fixture.local, Models::Remove).expect("owed");
+    let part = VoicePart::SpokenReplies;
+    whole_part(&local.join(MODELS_DIR), part);
+    assert!(
+        !can_keep_models(local, roaming),
+        "settings that don't parse"
+    );
+
+    let listed = format!("[voice]\ninstalled = [\"{}\"]\n", part.dir());
+    fs::write(&config, listed).expect("settings that list the part");
+    assert_eq!(kept_parts(local, roaming), Some(vec![part]));
+    assert!(can_keep_models(local, roaming));
+}
+
+/// With no models folder, an erase recorded as keeping the models finishes over settings that
+/// don't parse: there's nothing to keep, so they're never read.
+#[test]
+fn keeping_no_models_finishes_over_unreadable_settings() {
+    let fixture = profile_in_use("erase-keep-nothing-unreadable");
+    fs::write(fixture.profile.roaming.join(CONFIG_FILE), UNREADABLE).expect("settings");
+    mark(&fixture.local, Models::Keep).expect("owed");
 
     assert_eq!(erase(&fixture), Remaining::default());
     assert_eq!(names(&fixture.local), [CLAUDE_CODE_LOCK, SESSION_LOCK]);
@@ -671,7 +696,14 @@ fn a_recorded_keep_over_unreadable_settings_finishes_once_try_again_removes_the_
     );
     assert_eq!(fs::read(&config).expect("the settings stay"), UNREADABLE);
     assert!(fixture.local.join(MODELS_DIR).exists(), "the models stay");
-    assert!(owed(&fixture.local).is_ok_and(|owed| owed.is_some_and(|o| o.models == Models::Keep)));
+    assert_eq!(
+        owed(&fixture.local),
+        Ok(Some(Owed {
+            models: Models::Keep,
+            proved: Some(0)
+        })),
+        "still owed, with the credentials' proof"
+    );
 
     let retried = run(
         &fixture.lock,

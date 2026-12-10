@@ -291,6 +291,10 @@ fn choose_removal(local: &Path) -> Result<(), Untrusted> {
         if let Some(pending) = platform::marker(&local.join(KEEP_PENDING))? {
             platform::unmark(pending)?;
         }
+        // Its name must be gone too, or the rename would leave both choices owed.
+        if platform::marker(&local.join(KEEP_PENDING))?.is_some() {
+            return Err(Untrusted::Io);
+        }
         (KEEP_PROVED, REMOVE_PROVED)
     } else {
         (KEEP_PENDING, REMOVE_PENDING)
@@ -315,15 +319,20 @@ fn settle(deadline: Instant, mut sweep: impl FnMut() -> Pass) -> Pass {
 
 /// Whether an erase of `local` could keep the models with the settings in `roaming` as they
 /// stand: not while the settings or a part can't be read, since what's kept couldn't be told and
-/// the erase would never finish.
+/// the erase couldn't finish until they could.
 pub(crate) fn can_keep_models(local: &Path, roaming: &Path) -> bool {
     kept_parts(local, roaming).is_some()
 }
 
 /// The speech parts to keep: those the settings list as installed, which were verified when they
 /// were, and whose files are all still there. Nothing unlisted is adopted. None when the
-/// settings or a part can't be read.
+/// settings or a part can't be read; with no models folder there's nothing to keep, so the
+/// settings aren't read.
 fn kept_parts(local: &Path, roaming: &Path) -> Option<Vec<VoicePart>> {
+    let models = local.join(MODELS_DIR);
+    if absent(&models) {
+        return Some(Vec::new());
+    }
     let _held = match platform::hold_chain(roaming) {
         Err(Untrusted::Missing) => return Some(Vec::new()),
         held => held.ok()?,
@@ -339,7 +348,6 @@ fn kept_parts(local: &Path, roaming: &Path) -> Option<Vec<VoicePart>> {
         return Some(Vec::new());
     };
     let config = Config::parse(&text, ThreadId(0))?;
-    let models = local.join(MODELS_DIR);
     let mut kept = Vec::new();
     for part in config.installed() {
         if crate::runtime::voice::whole(&models, part).ok()? {

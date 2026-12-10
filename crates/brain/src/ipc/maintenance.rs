@@ -1,9 +1,9 @@
 //! A start that owes an erase (OSC-917) and whose first attempt left something serves nothing but
 //! the erase's status. It answers the ordinary handshake, then sends `ProfileErase` as the erase
 //! stands, accepting only `Quitting` and `EraseProfile` as Try again, once per incomplete erase
-//! and only on a connection that was sent it. A Try again that removes the models changes an
-//! erase that keeps them, so settings that can't be read never hold it owed. A connection hears the answer to its own request; any
-//! other is told the state as it stands. The erase's own result decides how maintenance ends: a
+//! and only on a connection that was sent it. A Try again may ask to remove models the erase
+//! was recorded to keep. A connection hears the answer to its own request; any other is told
+//! the state as it stands. The erase's own result decides how maintenance ends: a
 //! complete one ends it whether or not a shell heard, and the brain then reports it to its first
 //! ordinary connection. The same pipes go on to serve the ordinary start.
 
@@ -92,12 +92,34 @@ impl Owed {
         self.state = EraseState::Erasing;
         self.state
     }
+
+    /// What `frame` on `connection` is answered: a Try again's request and state, with its models
+    /// choice; nothing else is served while the erase is owed.
+    fn answer(
+        &mut self,
+        connection: u64,
+        told: Option<u64>,
+        frame: &ControlToBrain,
+        erase: impl FnOnce(bool) -> JoinHandle<EraseState>,
+    ) -> Option<(u32, EraseState)> {
+        let &ControlToBrain::EraseProfile {
+            request,
+            remove_models,
+        } = frame
+        else {
+            return None;
+        };
+        Some((
+            request,
+            self.try_again(connection, request, told, remove_models, erase),
+        ))
+    }
 }
 
 impl Pipes {
     /// Serves the status of an erase whose first attempt left `incomplete` to each shell that
-    /// connects, running `erase` for a Try again with its models choice, until it's complete. `reserve` reserves the
-    /// issue session each Welcome carries.
+    /// connects, running `erase` for a Try again with its models choice, until it's complete.
+    /// `reserve` reserves the issue session each Welcome carries.
     ///
     /// # Errors
     /// Fails only when a pipe can no longer accept clients.
@@ -201,16 +223,13 @@ impl Pipes {
             };
             match frame {
                 Ok(Some(ControlToBrain::Quitting)) => return Ok(Some(Maintained::Quit)),
-                Ok(Some(ControlToBrain::EraseProfile {
-                    request,
-                    remove_models,
-                })) => {
-                    let state =
-                        owed.try_again(connection, request, told, remove_models, &mut *erase);
-                    status(&mut control_out, tap, Some(request), state).await?;
+                Ok(Some(frame)) => {
+                    if let Some((request, state)) =
+                        owed.answer(connection, told, &frame, &mut *erase)
+                    {
+                        status(&mut control_out, tap, Some(request), state).await?;
+                    }
                 }
-                // Nothing else is served while the erase is owed.
-                Ok(Some(_)) => {}
                 Ok(None) | Err(_) => return Ok(None),
             }
         }
@@ -285,10 +304,10 @@ mod tests {
         assert_eq!(owed.finish(2).await, Some(5), "its own request is answered");
     }
 
-    /// A Try again's models choice reaches the erase it starts: one recorded as keeping the models
-    /// over settings that can't be read finishes only when the request removes them.
+    /// A Try again frame's models choice reaches the erase it starts, and any other frame starts
+    /// nothing: here only an erase that removes the models can finish.
     #[tokio::test]
-    async fn try_again_runs_the_erase_with_its_models_choice() {
+    async fn try_again_runs_the_erase_with_its_frame_s_models_choice() {
         let mut owed = Owed {
             running: None,
             state: attempt(incomplete()).await,
@@ -307,7 +326,18 @@ mod tests {
                 incomplete()
             }
         };
-        assert_eq!(owed.try_again(1, 1, told, true, erase), EraseState::Erasing);
+        assert_eq!(
+            owed.answer(1, told, &ControlToBrain::Quitting, |_| incomplete()),
+            None
+        );
+        let frame = ControlToBrain::EraseProfile {
+            request: 1,
+            remove_models: true,
+        };
+        assert_eq!(
+            owed.answer(1, told, &frame, erase),
+            Some((1, EraseState::Erasing))
+        );
         assert_eq!(owed.finish(1).await, Some(1));
         assert!(owed.complete());
     }
