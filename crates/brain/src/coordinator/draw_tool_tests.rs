@@ -1404,15 +1404,18 @@ fn an_inline_begin_is_refused_before_scene_writes_on_model_and_mcp_routes() {
     }
 }
 
-/// The run's hold sent a picture of the screen on a `ChatGPT` model.
+/// A granted send of the run already carried a picture of the screen to a `ChatGPT` model.
 fn sent_picture(core: &mut Coordinator) {
     let current = core.current.as_mut().expect("run");
     current.pictured = true;
-    current.screen = Some(crate::context::Screen::Picture(
-        crate::context::Jpeg::new(vec![0xFF, 0xD8, 0xFF, 0xD9]).expect("a JPEG"),
-        None,
-        crate::context::Geometry::FIXTURE,
-    ));
+    current.sent_screen(
+        "gpt-fixture",
+        crate::context::Screen::Picture(
+            crate::context::Jpeg::new(vec![0xFF, 0xD8, 0xFF, 0xD9]).expect("a JPEG"),
+            None,
+            crate::context::Geometry::FIXTURE,
+        ),
+    );
     current.snapshot.as_mut().expect("snapshot").choice =
         Some(kumochi_protocol::message::ModelChoice {
             model: kumochi_protocol::message::ModelSlug::new("gpt-fixture").expect("slug"),
@@ -1583,7 +1586,7 @@ fn a_run_that_took_up_a_screen_picture_stores_its_items_without_boxes_whatever_w
         }
         if case == "another display" {
             let current = core.current.as_mut().expect("run");
-            let Some(crate::context::Screen::Picture(_, _, geometry)) = &mut current.screen else {
+            let Some(crate::context::Screen::Picture(_, _, geometry)) = current.screen_mut() else {
                 panic!("the picture");
             };
             *geometry = other;

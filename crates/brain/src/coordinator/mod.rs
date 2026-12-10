@@ -62,6 +62,7 @@ pub(crate) use availability::{Arrived, model_unavailable};
 pub use availability::{Availability, Ready, RefusedKey};
 pub use cards::{CardRead, Cards};
 pub use delete::{ClearMainKey, EraseKey};
+pub(crate) use hold::PictureOrigin;
 pub use hold::{HoldKey, HoldRead, HoldSnapshot};
 pub use inline::{CompactBuilt, CompactContext};
 pub(crate) use job::JobAsk;
@@ -819,8 +820,8 @@ struct Run {
     /// Resolved once before the first send; the raw snapshot still fences held input.
     effective_effort: Option<kumochi_protocol::message::Effort>,
     hold: Option<HoldSnapshot>,
-    /// The hold's screen, which every request of the run carries.
-    screen: Option<crate::context::Screen>,
+    /// The run's picture, or why it has none, which every request of the run carries.
+    screen: Option<hold::RunScreen>,
     /// The run took up a screen hold's picture, so while marks are on every round stores its
     /// native items without boxes, even after the picture is withdrawn or can't be drawn on.
     pictured: bool,
@@ -829,10 +830,6 @@ struct Run {
     /// The latest send whose picture grant closed, and why it first closed: what that send ends
     /// with if its lease stopped it.
     grant_closed: Option<(BuildKey, kumochi_protocol::message::UserError)>,
-    /// The hold's gesture while its screen is still to be told to the shell, which happens once:
-    /// an image once a granted send carrying it may have written it, anything else at the run's
-    /// first request. A granted send holds it until it settles.
-    untold: Option<kumochi_protocol::message::GestureId>,
     /// The round's current build; the engine starts once it's admitted.
     build: Option<admission::Build>,
     /// The sign-in each kind had ready when the run's turn arrived; a kind's entry goes when that
@@ -1701,7 +1698,7 @@ impl Coordinator {
         thread: Option<ThreadId>,
         words: Words,
         mut hold: Option<HoldSnapshot>,
-        screen: Option<crate::context::Screen>,
+        screen: Option<hold::RunScreen>,
         effects: &mut Vec<Effect>,
     ) -> RunId {
         self.cancel_job(effects);
@@ -1733,10 +1730,6 @@ impl Coordinator {
         if let Some(hold) = &hold {
             control = control.observe(std::sync::Arc::clone(&hold.cancel));
         }
-        let untold = screen
-            .as_ref()
-            .and(hold.as_ref())
-            .map(|hold| hold.key.gesture);
         let arrived = hold
             .as_ref()
             .map_or_else(|| self.arrived_now(), |hold| hold.arrived);
@@ -1747,7 +1740,7 @@ impl Coordinator {
                 title,
                 run,
                 text,
-                screen: screen.as_ref().map(crate::context::Screen::held),
+                screen: screen.as_ref().map(|screen| screen.screen.held()),
                 local_default: self.local_default,
                 local,
                 replaced,
@@ -1781,9 +1774,10 @@ impl Coordinator {
             held: VecDeque::new(),
             snapshot: hold.as_ref().map(|hold| hold.defaults.clone()),
             effective_effort: None,
-            untold,
             hold,
-            pictured: matches!(screen, Some(crate::context::Screen::Picture(..))),
+            pictured: screen
+                .as_ref()
+                .is_some_and(|screen| matches!(screen.screen, crate::context::Screen::Picture(..))),
             screen_lost: None,
             grant_closed: None,
             screen,
