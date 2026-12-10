@@ -49,7 +49,8 @@ pub(crate) struct Screen {
     pub(crate) link: LinkState,
     /// The link's Retry the maintenance page offers, under its offer's id.
     pub(crate) retry: Option<u64>,
-    /// This build may send a confirmation. While it can't, the final button stays disabled.
+    /// This platform's brain erases, so a confirmation may be sent. While it can't, the final
+    /// button stays disabled.
     pub(crate) offered: bool,
     /// The opening a confirmation made now is for: the pump issues one when an ordinary profile
     /// opens and at each Settings host's visit, and a new connection or a spent press ends it.

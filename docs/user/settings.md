@@ -47,7 +47,9 @@ to install the voice and see its setup status.
 If Settings asks you to finish or stop current work first, the saved choice hasn't changed.
 Try again once that work is done.
 
-**Privacy** has one checkbox, named for your assistant: **Kumo can see what you see**. While
+**Privacy** has one checkbox, named for your assistant: **Kumo can see what you see**, and a
+**Your data** group with **Clear Kumo's chat** and **Delete everything**
+([Accounts](accounts.md#delete-everything)). While
 it's on, a hold to talk also sends the model you're using one screenshot of the screen your
 pointer is on, taken when you let go. The screenshot goes to the model service you connected and
 nowhere else, and Kumochi keeps no copy once the answer is done. With Claude Code it goes through

@@ -2647,7 +2647,7 @@ and refused pages (`erase.rs`, id `app`), with a 520 by 480 minimum. Settings li
 panel and the pop-out, which share Privacy's "Your data" group.
 The same host opens the narrower [Welcome window](onboarding.md#nativeshell-welcome)
 with a fresh identity after the first accepted ordinary settings snapshot if the profile owes
-onboarding. Erase remains disabled.
+onboarding.
 
 ```mermaid
 stateDiagram-v2
@@ -2703,11 +2703,16 @@ folder yet. "Your data" holds Clear Kumo's chat, then Delete everything.
 - Opening, the checkbox, Cancel, Escape and closing the window send nothing.
 - The row then reads the status: requesting, the brain's refusal, a local refusal, offline or in use. In use is the key row's live paste (`Connections::key_paste`): while a pasted key's write holds its permit, Delete… is disabled and a final press sends nothing, so the erase can't run under a key write that outlives a disconnect. It never reads "deleted". On the brain's `Restarting` it reads Paper's "Deleting…", the asking shell's last frame before it exits.
 
-**Off until activation.** `shell/erase.rs`'s `OFFERED` is false. While it is false, `Shell` takes no
-confirmation at all, and the dialog's final button shows disabled. The row and dialog still show,
-so they can be reviewed. `erase_is_off_in_the_shipped_shell` fails if it flips, and activation
-changes both on purpose. Maintenance's Try again isn't gated: it exists only after an erase was
-recorded.
+**One switch, per platform.** `Host::DELETE_EVERYTHING` (`platform/mod.rs`) says whether a backend's
+brain erases its system's own sign-ins and files. It is true on Windows since the native complete
+erase passed (OSC-917), and false on the Mac and on unsupported systems. `Shell` takes it as the
+value `delete_everything`, and shows it as `Screen::offered`. Where it is false the dialog's final
+button shows disabled and `Shell::confirm_erase` sends nothing, while the row and dialog still
+show. The Mac backend flips the constant with the Mac brain's erase of the Keychain and Kumochi's
+folders, and nothing else does. The shell tests never read the constant: the shared rig sets
+`delete_everything`, so they run the same on every OS. `a_platform_that_erases_sends_the_confirmation`
+and `a_platform_that_cannot_erase_disables_the_final_button_and_sends_nothing` cover the two
+values. Maintenance's Try again isn't gated: it exists only after an erase was recorded.
 
 **Maintenance.** The first maintenance status opens the window on the maintenance page, even on a
 launch that never showed Settings. Escape does nothing there; the close press, Alt+F4 included,
