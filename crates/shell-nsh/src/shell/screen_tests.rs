@@ -12,8 +12,8 @@ use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect, ReleasePointer};
 use kumochi_protocol::message::{
     CaptureFailure, ConnectionKind, ControlToBrain, DataToBrain, DataToShell, DockPosition, Effort,
     GestureId, HoldStatus, Incarnation, ModelChoice, ModelInfo, ModelName, ModelSlug,
-    NoticeRevision, PageOf, PartState, Phase, RunId, RunOrigin, SceneHeader, SceneId, ScreenHolds,
-    ScreenOff, ThreadId, ThreadKind, ThreadOp, ThreadRow, VoiceView,
+    NoticeRevision, PageOf, PartState, Phase, RunId, RunOrigin, SceneHeader, SceneId, ScreenClass,
+    ScreenHolds, ScreenOff, ThreadId, ThreadKind, ThreadOp, ThreadRow, VoiceView,
 };
 use kumochi_render::fixture::{self, Asked};
 use kumochi_render::{HostId, Report as StageReport};
@@ -1193,7 +1193,12 @@ fn a_failure_after_the_watch_listened_ends_it() {
         gesture: G1,
         outcome: HeldScreen::Attached,
     };
-    for event in [failed, without] {
+    let lapsed = LinkEvent::HoldScreen {
+        generation: 1,
+        gesture: G1,
+        outcome: HeldScreen::NotIncluded(ScreenClass::Changed),
+    };
+    for event in [failed, without, lapsed] {
         let (mut shell, _heard, _, _) = marks_released(now);
         shell.apply(event);
         shell.exclusion_turn(now);

@@ -1223,6 +1223,9 @@ impl Shell {
                 None
             }
             NativeEvent::Display(display) => {
+                // shortcut: a display change after the hold's picture that keeps the primary's origin,
+                // size and DPI doesn't clear its marks; OSC-954's next change treats a later `Display` as
+                // a screen change.
                 self.capture.revoke();
                 self.display = Some(display);
                 #[expect(
@@ -1777,8 +1780,9 @@ impl Shell {
                 changed.set();
                 self.owed.push(Owed::Next(Next::Watch(WatchAsk::Stop)));
             }
-            // The presenter's watch outlives the capture, for the marks: a change already reached
-            // it, and a failed release, capture or picture drops it.
+            // The presenter's watch outlives the capture, for the marks. A change its sources saw, a
+            // failed release, capture or picture, lost keys (`MarksDropped`) and a quit (the presenter's
+            // shutdown) each end it.
             Unchanged::Own(_) | Unchanged::Presenter => {}
         }
         if self.capture.stand() == Stand::Granted {
@@ -2148,15 +2152,23 @@ impl Shell {
                 generation,
                 capture_for: CaptureFor::Gesture(gesture),
                 ..
-            }
-            | LinkEvent::HoldScreen {
-                generation,
-                gesture,
-                outcome: HeldScreen::Attached | HeldScreen::NotIncluded(_) | HeldScreen::Withdrawn,
             } if self
                 .session
                 .as_ref()
                 .is_some_and(|session| session.generation() == generation) =>
+            {
+                self.drive(|driver| driver.marks_dropped(gesture));
+                None
+            }
+            LinkEvent::HoldScreen {
+                generation,
+                gesture,
+                outcome,
+            } if outcome != HeldScreen::Screen
+                && self
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| session.generation() == generation) =>
             {
                 self.drive(|driver| driver.marks_dropped(gesture));
                 None

@@ -2278,7 +2278,7 @@ sources depends on the build:
 | What the release watch reads | its own bit | `Presenter::screen_unchanged`, which never takes the bit |
 | Capture ends after its release, nothing changed | sets its bit and asks `Stop` | nothing: the presenter keeps listening for the marks |
 | The release isn't sent, its capture fails or the answer goes without the picture | sets its bit and asks `Stop` | `marks_dropped`: the presenter's watch ends and stops its sources |
-| Any other exit | sets its bit and asks `Stop` | nothing: a change that ended it already reached the presenter's watch |
+| Any other exit | sets its bit and asks `Stop` | nothing here: a change its sources saw, lost keys (`MarksDropped`) or a quit (the presenter's shutdown) ends the presenter's watch; a display change that keeps the primary's origin, size and DPI doesn't (below) |
 | Marks | none: the refuser refuses screen scenes | shown under the presenter's watch |
 
 `ReleaseWatch` picks its arm, `Unchanged::Own` or `Unchanged::Presenter`, once per release; the
@@ -2303,8 +2303,8 @@ watch was told of. The pump tells the presenter:
   show on the primary display only);
 - `source_woke` on `ScreenWoke`.
 
-A lost session forgets the watched hold. A drop or a run's name redraws nothing; the pump's settle
-after the event sets the next deadline. Each step's marks appear as it commits; they aren't timed
+A lost session forgets the watched hold. A drop or a run's name redraws nothing, and the pump's
+settle only schedules the watchdog already armed. Each step's marks appear as it commits; they aren't timed
 to the spoken sentence.
 
 ## The dock's keys
@@ -2662,7 +2662,10 @@ machine stretches them.
   another app, the wheel, Alt+Tab, Win+L, the next hold, Esc), the marks by eye over a light and a
   dark desktop and at 100% and 150% display scale, and the next hold's picture holding no marks
   are native rows. The marks' 60-second limit, the setting and the "Marks skipped" line come with
-  OSC-954's next change.
+  OSC-954's next change. Its `run_ended` must re-arm the watchdog, as GPUI's `marks_limit` does.
+- A display change after a hold's picture that keeps the primary display's origin, size and DPI sets
+  no bit, so its marks stay (GPUI does the same; a `shortcut:` at `NativeEvent::Display`). OSC-954's
+  next change treats a `Display` after the first as a screen change.
 - The typing panel is unproved in the app: its first show, activation, focus and the foreground's
   return are native rows. The tests drive the pump's panel state, and the UI thread's once-per-opening
   activation, opening checks and dock-turn waits through a scripted activation on hidden windows of
