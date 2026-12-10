@@ -14,7 +14,7 @@ impl Shell {
         let mut m = self.chat.0.borrow_mut();
         if let Some(session) = self.session.as_ref().filter(|s| s.open())
             && let Some(read) = m.runs.model_read(now)
-            && !self.link.send_control(session, read.clone())
+            && !self.link.try_send_read(session, read.clone())
         {
             m.runs.model_unsent(&read);
         }
