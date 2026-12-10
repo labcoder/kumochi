@@ -378,6 +378,19 @@ fn told(heard: &Receiver<ControlToBrain>) -> Vec<ControlToBrain> {
         .collect()
 }
 
+/// A hold's start wakes the drawing stage, cold through its key-down; with no pointer it starts no
+/// line, so the start alone wakes it. Mutation: drop the wake at a hold's start.
+#[test]
+fn a_hold_s_start_wakes_the_drawing_stage_and_its_key_down_does_not() {
+    let now = Instant::now();
+    let (mut shell, stage, _heard) = screen_ready(now);
+    warm(&mut shell, G1, now);
+    let down = stage.warm();
+    recognize(&mut shell, G1, None, now);
+    assert!(shell.hold.state.pending.is_some(), "the hold began");
+    assert_eq!((down, stage.warm()), (false, true), "woken at its start");
+}
+
 /// P1 and P2. The release is covered first: the windows' excludes land, the microphone's receipt
 /// joins while the drawing's is still out, and nothing goes. Its receipt then grants the cover
 /// and the watch starts: one screen release, stamped after the last exclude, then one key-up.
@@ -1292,7 +1305,7 @@ fn a_stale_wake_from_the_previous_release_changes_nothing() {
     let (mut shell, _heard, old) = marks_shown(now);
     let held = TalkHeld::default();
     shell.drive(|driver| {
-        driver.marks_released(Some(GestureId(2)), LeaseGeneration(9), RunId(2), held);
+        driver.marks_released(Some(GestureId(2)), LeaseGeneration(9), RunId(2), held, now);
     });
     old.set();
     shell.native(NativeEvent::ScreenWoke, now);
@@ -1427,5 +1440,251 @@ fn a_press_of_esc_takes_the_marks() {
     let now = Instant::now();
     let (mut shell, _heard, _) = marks_shown(now);
     assert!(!shell.escape(Panel::Closed));
+    assert_eq!(presenter(&shell).marks_shown(), None);
+}
+
+/// The drawing's armed deadline.
+fn watchdog(shell: &Shell) -> Option<Instant> {
+    let Scenes::Drawn(drawings) = &shell.scenes else {
+        unreachable!("the shell draws");
+    };
+    drawings.watchdog().map(|watchdog| watchdog.deadline)
+}
+
+/// An answer's marks stay until 60 seconds after its run ended and go at that deadline, through
+/// the drawing's timer. Mutations: the limit read with `>`; the run's end arms no watchdog.
+#[test]
+fn an_ended_run_s_marks_go_sixty_seconds_later_not_a_tick_before() {
+    let now = Instant::now();
+    let (mut shell, _heard, _) = marks_shown(now);
+    shell.drive(|driver| driver.marks_ended(RunId(2), now));
+    let limit = now + Duration::from_secs(60);
+    assert_eq!(watchdog(&shell), Some(limit));
+    shell.due(now + Duration::from_millis(59_999));
+    assert_eq!(presenter(&shell).marks_shown(), Some(RunId(2)));
+    shell.due(limit);
+    assert_eq!(presenter(&shell).marks_shown(), None);
+}
+
+/// The pump tells the watch of a run's end once its terminal state and `RunEnd` are both in.
+/// Mutation: the pump never takes the ended run.
+#[test]
+fn a_run_s_terminal_state_and_end_arm_its_marks_limit() {
+    let now = Instant::now();
+    let (mut shell, _heard, _) = marks_shown(now);
+    let before = Instant::now();
+    shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RunId(2),
+        thread: ThreadId(1),
+        phase: Phase::Done,
+        error: None,
+        origin: None,
+    });
+    assert_eq!(
+        watchdog(&shell),
+        None,
+        "the run hasn't ended on the data pipe"
+    );
+    shell.apply(LinkEvent::Data {
+        generation: 1,
+        message: DataToShell::RunEnd { run: RunId(2) },
+        bytes: 0,
+    });
+    let after = Instant::now();
+    let armed = watchdog(&shell).expect("the limit is armed");
+    let kept = Duration::from_secs(60);
+    assert!(
+        before + kept <= armed && armed <= after + kept,
+        "60 s from the end"
+    );
+}
+
+/// A new hold released 59 seconds after the last answer ended cancels that answer's limit: the
+/// watchdog waits for the new release's 30 seconds instead. Mutation: a release keeps a shown
+/// watch.
+#[test]
+fn a_new_release_cancels_the_last_answer_s_limit() {
+    let now = Instant::now();
+    let (mut shell, _heard, _) = marks_shown(now);
+    shell.drive(|driver| driver.marks_ended(RunId(2), now));
+    let held = TalkHeld::default();
+    let released = now + Duration::from_secs(59);
+    shell.drive(|driver| {
+        driver.marks_released(
+            Some(GestureId(2)),
+            LeaseGeneration(9),
+            RunId(2),
+            held,
+            released,
+        );
+    });
+    assert_eq!(watchdog(&shell), Some(now + Duration::from_secs(89)));
+    assert_eq!(presenter(&shell).marks_shown(), None);
+}
+
+/// The brain saying screen holds are off clears the marks, and a later scene of the same answer
+/// is skipped; a model that can't see leaves them up. Mutations: the pump ignores the setting
+/// going off; it clears on any `Off`.
+#[test]
+fn screen_holds_turned_off_clear_the_marks_and_skip_later_ones() {
+    let now = Instant::now();
+    let (mut shell, heard, _) = marks_shown(now);
+    shell.apply(LinkEvent::ScreenHolds {
+        generation: 1,
+        state: ScreenHolds::Off(ScreenOff::ModelCantSee),
+    });
+    assert_eq!(presenter(&shell).marks_shown(), Some(RunId(2)));
+    shell.apply(LinkEvent::ScreenHolds {
+        generation: 1,
+        state: ScreenHolds::Off(ScreenOff::TurnedOff),
+    });
+    assert_eq!(presenter(&shell).marks_shown(), None);
+    mark(&mut shell, 11, 2, PRIMARY);
+    assert_eq!(skipped(&heard), [SceneId(11)]);
+}
+
+/// The answer of run 2, still answering, whose marks were skipped because the screen changed.
+fn answer_skipped(now: Instant) -> Shell {
+    let (mut shell, heard, _, bit) = marks_released(now);
+    bit.set();
+    shell.native(NativeEvent::ScreenWoke, now);
+    run_state(&mut shell, 2, Some(RunOrigin::Hold { gesture: G1 }));
+    shell.apply(LinkEvent::Data {
+        generation: 1,
+        message: DataToShell::AssistantText {
+            run: RunId(2),
+            delta: "Here.".into(),
+        },
+        bytes: 0,
+    });
+    mark(&mut shell, 10, 2, PRIMARY);
+    assert_eq!(skipped(&heard), [SceneId(10)]);
+    shell
+}
+
+fn run_ended(shell: &mut Shell, phase: Phase) {
+    shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RunId(2),
+        thread: ThreadId(1),
+        phase,
+        error: None,
+        origin: None,
+    });
+    shell.apply(LinkEvent::Data {
+        generation: 1,
+        message: DataToShell::RunEnd { run: RunId(2) },
+        bytes: 0,
+    });
+}
+
+/// The peek's last posted second line, its action and whether it reads as a failure.
+fn peek_second(
+    shell: &mut Shell,
+) -> Option<(
+    String,
+    Option<kumochi_shell_core::presence::geometry::peek::Action>,
+    bool,
+)> {
+    (shell.owed.drain(..))
+        .filter_map(|owed| match owed {
+            Owed::Next(Next::PeekCopy(copy)) => Some((copy.second, copy.action, copy.destructive)),
+            _ => None,
+        })
+        .next_back()
+}
+
+/// Plain Esc held, so the peek offers no Stop or Clear of its own.
+fn esc_held(shell: &mut Shell) {
+    shell.plain_escape.refused = false;
+    shell.plain_escape.failed = false;
+}
+
+const SKIPPED: &str = "Marks skipped: your screen changed";
+
+/// The answer on screen whose marks were skipped says so on the peek's second line. Mutation:
+/// the peek never reads the skip.
+#[test]
+fn a_skipped_answer_says_so_on_the_peek() {
+    let mut shell = answer_skipped(Instant::now());
+    esc_held(&mut shell);
+    run_ended(&mut shell, Phase::Done);
+    assert_eq!(peek_second(&mut shell), Some((SKIPPED.into(), None, false)));
+}
+
+/// Talk keys down while a task runs on another thread warn that it is running, not that the
+/// answer on screen lost its marks. Mutation: `marks` drops its task-running guard.
+#[test]
+fn a_hold_s_task_running_warning_outranks_the_skipped_line() {
+    let now = Instant::now();
+    let mut shell = answer_skipped(now);
+    esc_held(&mut shell);
+    run_ended(&mut shell, Phase::Done);
+    shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RunId(7),
+        thread: ThreadId(2),
+        phase: Phase::Thinking,
+        error: None,
+        origin: None,
+    });
+    assert_eq!(peek_second(&mut shell), Some((SKIPPED.into(), None, false)));
+    let stamp = shell.keys.stamp;
+    let recognized = KeyEffect::Recognized(GestureId(9));
+    shell.native(
+        NativeEvent::Keys {
+            stamp,
+            effect: recognized,
+        },
+        now,
+    );
+    assert_eq!(
+        peek_second(&mut shell),
+        Some(("Task still running".into(), None, false))
+    );
+}
+
+/// A failed answer keeps its failure's line, not the skipped marks'. Mutation: `marks` drops its
+/// failure guard.
+#[test]
+fn a_failure_keeps_its_line_over_the_skipped_answer_s() {
+    let now = Instant::now();
+    let mut shell = answer_skipped(now);
+    esc_held(&mut shell);
+    run_ended(&mut shell, Phase::Failed);
+    assert_eq!(peek_second(&mut shell), Some((String::new(), None, true)));
+}
+
+/// Esc's control, while plain Esc isn't held, keeps the second line over the skipped answer's.
+/// Mutation: the pump applies `marks` after `escape`.
+#[test]
+fn esc_s_control_keeps_its_line_over_the_skipped_answer_s() {
+    let mut shell = answer_skipped(Instant::now());
+    shell.plain_escape.refused = true;
+    run_ended(&mut shell, Phase::Done);
+    let Some((
+        second,
+        Some(kumochi_shell_core::presence::geometry::peek::Action::Escape(control)),
+        false,
+    )) = peek_second(&mut shell)
+    else {
+        panic!("an Esc control on the peek");
+    };
+    let word = match control {
+        Escape::Stop => "Stop",
+        Escape::Clear => "Clear",
+        other => panic!("not a peek control: {other:?}"),
+    };
+    assert_eq!(second, word);
+}
+
+/// A display placed again after the first clears the marks, though it reads as before.
+/// Mutation: a later placement isn't a change.
+#[test]
+fn a_later_display_placement_clears_the_marks() {
+    let now = Instant::now();
+    let (mut shell, _heard, _) = marks_shown(now);
+    shell.native(NativeEvent::Display(Changed::default()), now);
     assert_eq!(presenter(&shell).marks_shown(), None);
 }

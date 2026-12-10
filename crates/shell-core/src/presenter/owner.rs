@@ -133,11 +133,21 @@ pub fn watchdog_fired<P: Port>(
     deadline: Instant,
     generation: Option<u64>,
 ) -> Result<(), P::Error> {
+    watchdog_fired_at(p, deadline, generation, Instant::now())
+}
+
+/// [`watchdog_fired`] as the timer that fired reads `now`.
+pub fn watchdog_fired_at<P: Port>(
+    p: &mut P,
+    deadline: Instant,
+    generation: Option<u64>,
+    now: Instant,
+) -> Result<(), P::Error> {
     if p.armed() != Some(deadline) || p.generation() != generation {
         return Ok(());
     }
     p.arm(None);
-    let effects = p.presenter().tick(Instant::now());
+    let effects = p.presenter().tick(now);
     scene_effects(p, effects);
     p.runs_changed()
 }

@@ -2,7 +2,7 @@ use std::{cell::Cell, marker::PhantomData, rc::Rc};
 
 use super::{RECORD, RECORD_LOST, Record, Request, TAG};
 
-pub(crate) const CAPACITY: usize = 16_384;
+pub(crate) const CAPACITY: usize = 32_768;
 
 thread_local! {
     static OWNER: Cell<Option<usize>> = const { Cell::new(None) };

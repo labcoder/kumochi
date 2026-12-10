@@ -7,10 +7,10 @@ use std::time::Instant;
 
 use kumochi_protocol::message::{Content, EventId, RepeatHow, ThreadId, WorkingTask};
 use kumochi_shell_core::escape::{self, MovingStop};
+use kumochi_shell_core::link::output::TurnBlock;
 use kumochi_shell_core::link::{LinkEvent, Session};
 use kumochi_shell_core::picker::Picker;
-use kumochi_shell_core::presence::kumo::task::working_title;
-use kumochi_shell_core::presence::typing::{self, Decision, Submission};
+use kumochi_shell_core::presence::typing::{self, Admission, Decision, Submission};
 use kumochi_shell_core::presenter::owner::{self, Port};
 use kumochi_shell_core::runs::{CarryOn, Refused, RepeatDecision, Target, TaskReplacement};
 use kumochi_shell_core::strings::{Strings, Text};
@@ -83,6 +83,21 @@ impl fmt::Debug for Told {
                 .finish(),
             Self::Ready(sent) => f.debug_struct("Ready").field("len", &sent.len()).finish(),
         }
+    }
+}
+
+/// A send waiting while its pair's stopped speech drains, from `visit`'s box on `pair`. The box
+/// keeps its words, and sends them again only while it still holds exactly them. No `Debug`: it
+/// carries the words.
+pub(crate) struct CutSend {
+    visit: Visit,
+    pair: u64,
+    words: String,
+}
+
+impl CutSend {
+    pub(crate) fn pair(&self) -> u64 {
+        self.pair
     }
 }
 
@@ -205,14 +220,14 @@ impl Shell {
         self.session.clone().filter(Session::open)
     }
 
-    pub(crate) fn compose(&mut self, visit: Visit, input: Input) {
+    pub(crate) fn compose(&mut self, visit: Visit, input: Input, now: Instant) {
         if !self.admits_chat(visit.host()) || self.chat.0.borrow().visit.as_ref() != Some(&visit) {
             return;
         }
         match input {
             Input::Send(words) => {
                 if self.chat.0.borrow().compose.asking.is_none() {
-                    self.send(visit, words);
+                    self.send(visit, words, now);
                 }
             }
             Input::Replace(words) => self.replace(&visit, words),
@@ -226,8 +241,11 @@ impl Shell {
         }
     }
 
-    fn send(&mut self, visit: Visit, words: String) {
+    fn send(&mut self, visit: Visit, words: String, now: Instant) {
         let session = self.open_session();
+        if self.typed_cut(&visit, session.as_ref(), &words, now) {
+            return;
+        }
         let admission = typing::admit(&self.link, session.as_ref());
         let mut m = self.chat.0.borrow_mut();
         let to = m.runs.target();
@@ -237,6 +255,7 @@ impl Shell {
         } else {
             typing::decide(&m.runs, admission, &words)
         };
+        let accepted = matches!(decision, Decision::Now);
         let submission = match decision {
             Decision::Now => typing::submit(&mut m.runs, &self.link, session.as_ref(), &words),
             Decision::Refused(text) => Submission::Refused(text),
@@ -258,6 +277,95 @@ impl Shell {
             submission,
             to,
         });
+        drop(m);
+        // An accepted send is the newest explicit input, even if it then failed.
+        if accepted {
+            self.typed_gave_way(now);
+        }
+    }
+
+    /// An Enter over this pair's queued speech, or while its stopped speech drains: words only
+    /// the pair keeps out wait on that drain, unsent and still in the box. False sends or refuses
+    /// them the ordinary way.
+    fn typed_cut(
+        &mut self,
+        visit: &Visit,
+        session: Option<&Session>,
+        words: &str,
+        now: Instant,
+    ) -> bool {
+        let Some(session) = session else {
+            return false;
+        };
+        {
+            let m = self.chat.0.borrow();
+            if m.overview.answering.is_some()
+                || !matches!(
+                    typing::decide(&m.runs, Admission::Proceed, words),
+                    Decision::Now
+                )
+            {
+                return false;
+            }
+        }
+        // The worker's own presentation, read before anything else can wait on a lock.
+        let speaking = session.speaking();
+        let run = match speaking.map(|run| (run, self.link.text_block(session, run))) {
+            Some((run, Ok(TurnBlock::Speech))) => Some((run, true)),
+            Some((run, Err(_))) => Some((run, false)),
+            _ if matches!(
+                typing::admit(&self.link, Some(session)),
+                Admission::Refused(_)
+            ) =>
+            {
+                None
+            }
+            _ => return false,
+        };
+        let send = CutSend {
+            visit: visit.clone(),
+            pair: session.generation(),
+            words: words.to_owned(),
+        };
+        self.typed_wait(send, run, now)
+    }
+
+    /// Whether `send` still is its box's: that visit shows the chat, on its pair.
+    pub(in crate::platform::shell) fn typed_current(&self, send: &CutSend) -> bool {
+        !self.link.is_quitting()
+            && self.admits_chat(send.visit.host())
+            && self.chat.0.borrow().visit.as_ref() == Some(&send.visit)
+            && (self.open_session()).is_some_and(|session| session.generation() == send.pair)
+    }
+
+    /// The pair takes the waiting send: its box sends it again while it holds exactly it.
+    pub(in crate::platform::shell) fn typed_ready(&mut self, send: CutSend) {
+        if self.typed_current(&send) {
+            let told = Told::Ready(send.words);
+            self.chat.0.borrow_mut().compose.told.push(told);
+        }
+    }
+
+    /// A send that won't go on stays in its box, refused only when the pair never took it.
+    pub(in crate::platform::shell) fn typed_dropped(
+        &mut self,
+        send: CutSend,
+        notice: Option<Text>,
+    ) {
+        let refusal = match notice {
+            Some(Text::HoldCancelled) | None => return,
+            Some(Text::AnotherTaskWorking) => Text::AnotherTaskWorking,
+            Some(_) => Text::TurnBusy,
+        };
+        if self.typed_current(&send) {
+            let mut m = self.chat.0.borrow_mut();
+            let to = m.runs.target();
+            m.compose.told.push(Told::Answered {
+                sent: send.words,
+                submission: Submission::Refused(refusal),
+                to,
+            });
+        }
     }
 
     fn replace(&mut self, visit: &Visit, words: String) {
@@ -422,9 +530,11 @@ impl Shell {
         if self.replay_owed.is_some() {
             return;
         }
-        if let Scenes::Drawn(drawings) = &self.scenes
+        // The question stands in for a hold, whose start wakes the stage before anything is asked.
+        if let Scenes::Drawn(drawings) = &mut self.scenes
             && !drawings.warmed()
         {
+            drawings.wake();
             return;
         }
         let Some(session) = self.open_session() else {
@@ -598,15 +708,8 @@ impl Shell {
             // Another task's run asks before it stops, so Send stays for it.
             working: online && m.runs.working() && m.runs.hold_warning().is_none(),
             stops,
-            asking: m.compose.asking.as_ref().map(|(_, question)| {
-                let working = question.working();
-                Asking {
-                    task: m
-                        .threads
-                        .row(working.thread)
-                        .and_then(|row| working_title(working, row))
-                        .map(str::to_owned),
-                }
+            asking: m.compose.asking.as_ref().map(|(_, question)| Asking {
+                task: m.working_name(question.working()).map(str::to_owned),
             }),
             chip: pick::chat_chip(
                 &self.prefs,

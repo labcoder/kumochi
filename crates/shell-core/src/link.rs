@@ -1230,7 +1230,7 @@ impl LinkHandle {
         }
         #[cfg(any(test, feature = "test-support"))]
         if let Some(pair) = self.shared.output.pair_for_tests(session.generation) {
-            return pair.ready;
+            return pair.turns;
         }
         self.audio_session() == AudioSession::Legacy
             || session.open()
