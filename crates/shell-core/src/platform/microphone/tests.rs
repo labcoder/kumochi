@@ -1316,3 +1316,106 @@ fn revocation_does_not_reclassify_discarded_packets_as_before_listening() {
     assert_eq!(boundary.kept_packets, 0);
     assert_eq!(boundary.kept_frames, 0);
 }
+
+/// An owner whose worker blocks until `end` tells it how it ended.
+fn ending(
+    gate: &CollectionGate,
+) -> (
+    MicOwner,
+    std::sync::mpsc::Sender<Result<Finalization, MicError>>,
+) {
+    let (end, ends) = std::sync::mpsc::channel();
+    let owner = MicOwner::start_with(
+        gate.arm_next().unwrap(),
+        Arc::new(AtomicBool::new(true)),
+        move |_, _, _, _| ends.recv_timeout(Duration::from_secs(2)).unwrap(),
+    )
+    .unwrap();
+    (owner, end)
+}
+
+/// Waits until `gate` is the last handle on its fence: every worker and reaper of it has ended.
+fn reaped(gate: &CollectionGate) {
+    let by = Instant::now() + Duration::from_secs(2);
+    while Arc::strong_count(&gate.0) > 1 {
+        assert!(Instant::now() < by, "the reaper must end");
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// An owner dropped while its worker runs retires its generation once the worker joins, not
+/// before, and only when that join was confirmed. Mutations: the reaper of a dropped owner
+/// retires nothing, or retires whatever the worker said.
+#[test]
+fn a_dropped_owner_retires_its_generation_after_a_confirmed_join() {
+    for (end, retires) in [
+        (Ok(Finalization::Discarded(MicError::Cancelled)), true),
+        (Err(MicError::Unconfirmed), false),
+    ] {
+        let gate = CollectionGate::default();
+        let (owner, ends) = ending(&gate);
+        drop(owner);
+        assert_eq!(
+            gate.arm(GestureId(2)).unwrap_err(),
+            MicError::Stale,
+            "{end:?}: the worker still runs"
+        );
+        ends.send(end).unwrap();
+        reaped(&gate);
+        let next = gate.arm(GestureId(2)).map(|next| next.gesture());
+        let expected = if retires {
+            Ok(GestureId(2))
+        } else {
+            Err(MicError::Stale)
+        };
+        assert_eq!(next, expected, "{end:?}");
+    }
+}
+
+/// An owner dropped with its receipt already sent and unread retires as it drops. Mutation: the
+/// drop leaves that receipt unread.
+#[test]
+fn an_owner_dropped_with_its_receipt_unread_retires_at_once() {
+    let gate = CollectionGate::default();
+    let (owner, ends) = ending(&gate);
+    ends.send(Ok(Finalization::Discarded(MicError::Cancelled)))
+        .unwrap();
+    let by = Instant::now() + Duration::from_secs(2);
+    while owner.completion.is_empty() {
+        assert!(Instant::now() < by, "the reaper must send its receipt");
+        thread::sleep(Duration::from_millis(1));
+    }
+    drop(owner);
+    assert_eq!(
+        gate.arm(GestureId(2)).map(|next| next.gesture()),
+        Ok(GestureId(2))
+    );
+}
+
+/// A receipt wait cancelled before the worker ends loses nothing: the next wait reports it and
+/// retires the generation. Mutation: the wait marks the receipt reported before it arrives.
+#[test]
+fn a_cancelled_receipt_wait_leaves_the_receipt_for_the_next() {
+    use std::future::Future as _;
+    use std::task::{Context, Poll, Waker};
+
+    let gate = CollectionGate::default();
+    let (mut owner, ends) = ending(&gate);
+    assert_eq!(
+        std::pin::pin!(owner.receipt()).poll(&mut Context::from_waker(Waker::noop())),
+        Poll::Pending
+    );
+    ends.send(Ok(Finalization::Discarded(MicError::Cancelled)))
+        .unwrap();
+    assert_eq!(
+        receipt(&mut owner),
+        Ok(StopReceipt {
+            gesture: GestureId(1),
+            finalization: Finalization::Discarded(MicError::Cancelled)
+        })
+    );
+    assert_eq!(
+        gate.arm(GestureId(2)).map(|next| next.gesture()),
+        Ok(GestureId(2))
+    );
+}

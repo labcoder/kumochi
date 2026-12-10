@@ -21,7 +21,7 @@ use super::super::hold::Start;
 use super::super::tests::settings_at;
 use super::super::{HoldKey, NativeEvent, Next, Owed, Page, Shell};
 use super::{CheckEvent, CheckView};
-use crate::platform::check_source::{CheckAsk, CheckMic};
+use crate::platform::check_source::CheckAsk;
 use crate::platform::erase::Press;
 use crate::platform::settings_view::VoicePress;
 use crate::platform::welcome_view::WelcomeInput;
@@ -101,7 +101,7 @@ fn running(shell: &mut Shell, now: Instant) -> GestureId {
 }
 
 /// A check pressed open and listening, and its microphone as the root would join it.
-fn listening(shell: &mut Shell, now: Instant) -> (GestureId, CheckMic) {
+fn listening(shell: &mut Shell, now: Instant) -> (GestureId, MicOwner) {
     shell.check.start = Some(scripted());
     press(shell, VoicePress::CheckMicrophone, now);
     let gesture = running(shell, now);
@@ -114,11 +114,17 @@ fn listening(shell: &mut Shell, now: Instant) -> (GestureId, CheckMic) {
 }
 
 /// The root's join: the receipt, told to the pump, and what it said.
-fn joined(shell: &mut Shell, gesture: GestureId, mic: CheckMic, now: Instant) -> Finalization {
-    let (_pcm, receipt) = mic.join().expect("the microphone");
-    let receipt = receipt
-        .recv_blocking()
-        .expect("the receipt thread tells it");
+fn joined(shell: &mut Shell, gesture: GestureId, mut mic: MicOwner, now: Instant) -> Finalization {
+    let by = Instant::now() + Duration::from_secs(5);
+    let mut wait = std::pin::pin!(mic.receipt());
+    let receipt = loop {
+        let cx = &mut std::task::Context::from_waker(std::task::Waker::noop());
+        if let std::task::Poll::Ready(receipt) = wait.as_mut().poll(cx) {
+            break receipt;
+        }
+        assert!(Instant::now() < by, "the check's receipt never came");
+        std::thread::sleep(Duration::from_millis(1));
+    };
     shell.native(
         NativeEvent::Check(CheckEvent::Receipt(gesture, receipt)),
         now,
@@ -231,8 +237,7 @@ fn leaving_the_voice_step_ends_the_check() {
 }
 
 /// However the check's owner goes, before its running receipt was decided or after, without a
-/// join, its generation retires and a following hold arms. Mutation: `CheckMic`'s drop doesn't
-/// await the receipt.
+/// join, its generation retires and a following hold arms.
 #[test]
 fn a_dropped_check_still_retires_its_gate() {
     for row in ["the pump with its microphone", "the root's join"] {

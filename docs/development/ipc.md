@@ -1349,6 +1349,7 @@ or above the primary display. `WindowRef(u64)` is an opaque HWND on Windows or C
 | Shell to brain | `GestureCancel` | `gesture` |
 | Shell to brain | `FocusHint` | `gesture`, `hint`: `Region(PhysicalRect)` or `Window(WindowRef)` |
 | Shell to brain | `ExclusionLapsed` | `lease` |
+| Shell to brain | `CancelPictured` | `through`: the highest typed turn stopped before its run was named |
 | Brain to shell | `CaptureDone` | `capture_for`: `Gesture(GestureId)` or `Turn(u32)` |
 | Brain to shell | `CaptureFailed` | `capture_for`, `reason`: `ExclusionUnavailable`, `Cancelled` or `Unavailable` |
 
@@ -1361,7 +1362,15 @@ shell's performance-counter reading when the key moved, for latency checks only.
 
 Each `TextSubmit` now carries `turn: u32`, counted from one per connection, and
 `screen: ScreenChoice`. The shell advances the count only after a successful enqueue and
-currently always sends `None`; `Include { lease }` is reserved for B3a's setting. The brain
+currently always sends `None`. No shell sends `Include { lease }`. The appended
+`Screen(Box<TypedRelease>)` carries a typed send's covered screen: its `lease`, the send's
+`t_qpc`, `excluded_qpc`, the `pointer` and the offer `notice` the check was ticked under. Its
+`Debug` prints only the lease. Until typed screen admission (OSC-1105), the brain refuses both
+screen choices on every pair, in order with the plain turns around them: the turn is counted and
+answered by `TurnRefused` and then `CaptureFailed { Turn(turn), Cancelled }`, which ends the
+shell's lease, and nothing is captured. `CancelPictured { through }`, a content-free control the
+tap records in full, says no screen may be captured or sent for a `Screen` turn at or below
+`through`; the brain ignores it while it refuses every screen turn. The brain
 preserves FIFO admission and copies that submit's `turn` into `TurnRefused` or the admitted
 run's first `RunState.origin: Some(RunOrigin::Typed { turn })`. Later states have `origin: None`.
 `RunOrigin::Hold { gesture }` and `Phase::Listening` are reserved for hold admission. The shell
