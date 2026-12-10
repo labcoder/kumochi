@@ -89,6 +89,7 @@ pub(super) fn row(list: List, assistant: &str, key: RowKey, row: Row) -> impl In
             let body = words(c, key);
             centered(caption(move || body.with(|(line, _)| line.clone())))
         }
+        (RowKey::Notice(Notice::TaskStopped, Some(event)), _) => stopped(list, event),
         (RowKey::Notice(kind, _), _) => {
             let fallback = SharedString::from(strings.get(match kind {
                 Notice::Screen => Text::ChatScreen,
@@ -386,6 +387,45 @@ fn cause(cause: HistoryFailureCause) -> (Text, Option<Text>) {
             Some(Text::AccountSignInAgain),
         ),
     }
+}
+
+/// Kumo's note that the user's turn stopped a task, and while the task still waits on that stop,
+/// "It's waiting in Tasks." and Carry on.
+fn stopped(list: List, event: EventId) -> View {
+    let c = list.conversation;
+    let strings = c.strings.get();
+    let shown = computed(move || c.stopped(event));
+    let (waiting, carry_on) = (
+        strings.get(Text::ChatTaskStoppedWaiting),
+        strings.get(Text::TaskCarryOn),
+    );
+    let visit = list.visit.get();
+    centered(caption(move || {
+        SharedString::from(shown.with(|row| row.line.clone()))
+    }))
+    .gap(|| px(length(Size::GapCard, 6.0)))
+    .child(when(
+        move || shown.with(|row| row.waiting),
+        move || {
+            view()
+                .flex_row()
+                .items_center()
+                .gap(|| px(length(Size::GapCard, 6.0)))
+                .child(caption(waiting.clone()))
+                .child(
+                    compact(carry_on.clone(), Kind::Link, move || !list.active.get())
+                        .accessibility_label(move || {
+                            Some(SharedString::from(shown.with(|row| row.label.clone())))
+                        })
+                        .on_press(move || {
+                            if list.accepts(visit) {
+                                list.send(Input::CarryOn(event));
+                                list.field.focus();
+                            }
+                        }),
+                )
+        },
+    ))
 }
 
 /// A saved issue's card: its state, title, details and notes, Review to file… (or Cancel while

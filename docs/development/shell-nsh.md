@@ -1947,8 +1947,9 @@ each Tasks visit's Enter and Leave (a hidden panel leaves) and on each `Open`. I
 `runs.target()` first, because `select_thread` and `back_to_kumo` each cancel a hold and forget held
 texts. `tasks::reconcile` then runs in every `tasks_settle` while the tab shows, so a link event
 that moved the target (a new task named on its first `RunState`, a refusal back to New) moves the
-intent with it, and Browse's `select` runs only when the open thread changes. Neither runs while a
-card's reply holds the target; its release applies the intent.
+intent with it, and Browse's `select` runs only when the open thread changes. Neither runs while
+the target is lent (`Model::lent`: a card's reply, or Carry on from Kumo's chat); its release
+applies the intent.
 
 ```mermaid
 stateDiagram-v2
@@ -2021,6 +2022,35 @@ turn in that task, or, while another task works, opens the box's question with t
 gives nothing back to the box: `Runs::carry_on` forgets the sent words. The button is spent once
 per projection and hands the focus to the box. The peek's warning goes as soon as the task it
 names stops working (`Chat::hold_stops` checks `hold_warning`).
+
+#### Kumo's line when its turn stopped a task
+
+When the user's turn in Kumo's chat stops a working task, the brain stores a `task_stopped` note
+there ([ipc.md](ipc.md)), which shell-core maps to `Notice::TaskStopped`. Its row reads
+"<task> stopped so I could answer." and, only while the task still waits on that stop, "It's
+waiting in Tasks." with **Carry on** (`Chat::stopped_row`, drawn by `chat_view/row.rs`).
+- **The name** is the task's title now, from the rows that name a task in the chat
+  (`Model::task_rows`: Kumo's own list, then Browse's), so a rename shows the new name. With no
+  row (before the list lands, past the list's first page, or once the task is deleted, which
+  `thread_deleted` drops from both lists) it reads "A task stopped so I could answer." with no
+  button. The box's question names the working task from the same rows (`working_name`), so it
+  is named in Kumo's chat too while a note keeps the list read.
+- **Waiting** needs Kumo's current row of the task (`Threads::current_row`: read on this pair by
+  a list read sent after the task's last run state) whose latest run is the note's run,
+  interrupted. A run state moves only its own thread's row, so Kumo's own answer leaves the line
+  as it is, and a row a run state may have moved never offers Carry on.
+- **Reads.** Kumo's chat (`View::Chat`) reads the thread list only while its loaded history holds
+  a `task_stopped` note: one first page when the note loads, then one more after each run state
+  or `ThreadsChanged`, one at a time, since a read in flight earns at most one more. With no note
+  it reads none. Only the first page is read, so a task past it reads unnamed.
+- **Carry on** is named "Carry on <task>" for a screen reader when the task is named. Its press
+  hands the focus to the box and posts `chat::Input::CarryOn(event)`. The pump lends input's
+  target to the task (`Model::lent`, the lend a Needs you card's reply uses), then pins and sends
+  "Carry on." as the open task's Carry on does, asking first while another task works. A hold
+  while it is lent goes to the task, as for a card's reply, but the conversation stays Kumo's:
+  `on_task` shows Browse's task only while input is its own, so a task left open in Tasks doesn't
+  take over. The lend ends in `tasks_settle` once no turn to the task is owed and no question
+  about it is open, and input follows the tab again. A press once the task moved on sends nothing.
 
 #### Rename and delete
 

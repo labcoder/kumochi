@@ -1,5 +1,7 @@
 use super::*;
-use kumochi_protocol::message::{PageEventKind, RunId, ThreadKind};
+use kumochi_protocol::message::{
+    PageEventKind, RunId, TaskFact, TaskRun, TaskRunOutcome, TaskState, ThreadKind,
+};
 
 mod clear;
 #[cfg(windows)]
@@ -102,6 +104,105 @@ fn a_pumped_history_reads_its_list_page_and_displayed_issue_cards() {
             },
         }],
         "Kumo's chat reads no list"
+    );
+}
+
+/// Kumo's chat reads the list only while its loaded history holds a stopped task's note, and a
+/// listed row is current only until a run state or a change asks for the list again, even for
+/// the first row, whose latest run may have moved.
+#[test]
+fn kumos_chat_lists_only_while_a_stopped_tasks_note_is_loaded() {
+    let (_, mut chat) = Threads::bounded_pair();
+    chat.connected();
+    chat.show_for(Some(ThreadId(1)));
+    let [DataToBrain::PageRequest { request, .. }] = chat.pump_requests()[..] else {
+        panic!("Kumo's chat reads its page and no list");
+    };
+    let stopped = PageEvent {
+        id: EventId(2),
+        created_ms: 0,
+        run: None,
+        kind: PageEventKind::TaskStopped {
+            thread: ThreadId(7),
+            run: RunId(4),
+        },
+        text: String::new(),
+        cut: false,
+    };
+    chat.apply(DataToShell::Page {
+        request,
+        thread: ThreadId(1),
+        events: vec![stopped],
+        next: None,
+    });
+    let list = chat.pump_requests();
+    assert_eq!(
+        list,
+        [DataToBrain::PageRequest {
+            request: request + 1,
+            page: PageOf::Threads {
+                search: None,
+                after: None,
+            },
+        }]
+    );
+    let task = ThreadRow {
+        task: Some(TaskFact {
+            latest_run: Some(TaskRun {
+                id: RunId(4),
+                outcome: TaskRunOutcome::Interrupted,
+            }),
+            last_activity_ms: 7,
+            state: TaskState::NeedsYou,
+        }),
+        ..row(7)
+    };
+    chat.apply(DataToShell::ThreadList {
+        request: request + 1,
+        threads: vec![task.clone()],
+        next: None,
+    });
+    assert_eq!(chat.current_row(ThreadId(7)), Some(&task));
+    assert_eq!(chat.pump_requests(), []);
+    let list = |request| {
+        [DataToBrain::PageRequest {
+            request,
+            page: PageOf::Threads {
+                search: None,
+                after: None,
+            },
+        }]
+    };
+    chat.run_state(ThreadId(9));
+    assert_eq!(
+        chat.current_row(ThreadId(7)),
+        Some(&task),
+        "another thread's run moves only its own row"
+    );
+    assert_eq!(chat.pump_requests(), list(request + 2));
+    chat.run_state(ThreadId(7));
+    assert_eq!(chat.current_row(ThreadId(7)), None, "its run moved");
+    let landed = |chat: &mut Threads, request| {
+        chat.apply(DataToShell::ThreadList {
+            request,
+            threads: vec![task.clone()],
+            next: None,
+        });
+    };
+    landed(&mut chat, request + 2);
+    assert_eq!(
+        chat.current_row(ThreadId(7)),
+        None,
+        "a read sent before its run moved leaves it stale"
+    );
+    assert_eq!(chat.pump_requests(), list(request + 3));
+    landed(&mut chat, request + 3);
+    assert_eq!(chat.current_row(ThreadId(7)), Some(&task));
+    chat.run_state(ThreadId(7));
+    assert_eq!(
+        chat.pump_requests(),
+        list(request + 4),
+        "even the first row is read again"
     );
 }
 

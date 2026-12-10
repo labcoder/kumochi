@@ -798,8 +798,8 @@ appended, the control bootstrap is unchanged, and pages aren't a recorded tap pa
 older than the tag fails to decode a page holding it rather than guessing its fields; the shell and
 brain ship together, so only a mismatched pair can meet one. A brain with OSC-1541's page-kind
 filter skips a stored `task_stopped` row, as it skips any kind a newer brain wrote; a brain older
-than that filter fails the page, as with `model_changed` above. NativeShell doesn't draw the note
-yet.
+than that filter fails the page, as with `model_changed` above. NativeShell draws it as Kumo's line
+([shell-nsh.md](shell-nsh.md)).
 
 ### Reply speech hints
 

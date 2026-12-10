@@ -1608,6 +1608,37 @@ fn a_model_change_is_its_own_notice_between_messages() {
     );
 }
 
+/// Kumo's note that the user's turn stopped a task is its own notice, keyed by its event, between
+/// that turn and Kumo's answer.
+#[test]
+fn a_stopped_tasks_note_is_its_own_notice_between_the_turn_and_the_answer() {
+    let mut threads = open();
+    let mut chat = ChatRows::default();
+    let (id, _) = request(&mut threads);
+    let stopped = PageEvent {
+        kind: PageEventKind::TaskStopped {
+            thread: ThreadId(7),
+            run: RunId(4),
+        },
+        text: String::new(),
+        ..event(2, 0)
+    };
+    let mut answer = event(3, 1);
+    answer.kind = PageEventKind::AssistantText;
+    page(&mut threads, id, vec![answer, stopped, event(1, 1)], None);
+    update(&mut chat, &threads);
+    assert_eq!(
+        keys(&chat),
+        [
+            RowKey::Day(Day(1)),
+            RowKey::Event(EventId(1)),
+            RowKey::Notice(Notice::TaskStopped, Some(EventId(2))),
+            RowKey::Event(EventId(3)),
+        ]
+    );
+    assert_eq!(chat.rows()[2].1, Row::Notice);
+}
+
 #[test]
 fn an_issue_event_projects_its_own_draft() {
     let mut threads = open();

@@ -2927,3 +2927,71 @@ fn a_failed_bubble_dims_its_fill_and_keeps_its_words() {
     };
     assert_eq!(colour("Failed words"), colour("Sent words"));
 }
+
+/// Kumo's note that the user's turn stopped a task reads unnamed until Kumo's list names the task,
+/// then its two sentences while the task waits, with Carry on named for the task, whose press
+/// sends that note's Carry on.
+#[test]
+fn a_stopped_tasks_note_reads_its_words_and_carry_on_sends_its_event() {
+    use kumochi_protocol::message::{TaskFact, TaskRun, TaskRunOutcome, TaskState};
+
+    let stopped = PageEventKind::TaskStopped {
+        thread: ThreadId(5),
+        run: RunId(4),
+    };
+    let mut m = stored(&[(PageEventKind::User, MINE), (stopped, "")]);
+    assert!(m.words().contains(&"A task stopped so I could answer."));
+    assert!(!m.words().contains(&"It's waiting in Tasks."));
+    assert_eq!(m.control("Carry on"), None);
+    m.chat.fixture_update(|threads, _| {
+        threads.changed();
+        let request = threads
+            .requests()
+            .into_iter()
+            .find_map(|read| match read {
+                DataToBrain::PageRequest {
+                    request,
+                    page: PageOf::Threads { .. },
+                } => Some(request),
+                _ => None,
+            })
+            .expect("a note reads Kumo's list");
+        let task = ThreadRow {
+            id: ThreadId(5),
+            title: "Pricing notes".into(),
+            updated_ms: 5,
+            kind: ThreadKind::Thread,
+            choice: None,
+            task: Some(TaskFact {
+                latest_run: Some(TaskRun {
+                    id: RunId(4),
+                    outcome: TaskRunOutcome::Interrupted,
+                }),
+                last_activity_ms: 5,
+                state: TaskState::NeedsYou,
+            }),
+            last_line: String::new(),
+        };
+        threads.receive(
+            DataToShell::ThreadList {
+                request,
+                threads: vec![task],
+                next: None,
+            },
+            1,
+        );
+    });
+    m.change(Change::Publish);
+    let words = m.words();
+    assert!(words.contains(&"Pricing notes stopped so I could answer."));
+    assert!(words.contains(&"It's waiting in Tasks."));
+    let button = m
+        .control("Carry on Pricing notes")
+        .expect("named for its task");
+    m.press_node(button);
+    assert!(matches!(
+        m.inputs.try_recv(),
+        Ok(Input::CarryOn(EventId(2)))
+    ));
+    assert!(m.inputs.is_empty());
+}

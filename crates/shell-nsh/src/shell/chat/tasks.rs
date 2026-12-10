@@ -213,9 +213,8 @@ pub(super) struct Pump {
     told: Cards,
     /// When a typed search is read, and its words; the list stays until then.
     pub(super) search_at: Option<(Instant, String)>,
-    /// The Needs you card whose reply keeps its task the target until the brain answers it.
-    pub(super) answering: Option<ThreadId>,
-    /// That reply's one-use question while another task works, as the box asks it.
+    /// A card reply's one-use question while another task works, as the card asks it; the reply
+    /// lends input's target to the card's task meanwhile.
     asked: Option<(Visit, TaskReplacement)>,
     /// The Tasks tab's intent; input's target is Runs' alone.
     pub(super) open: Open,
@@ -267,8 +266,8 @@ impl Shell {
             if !stands && m.overview.asked.take().is_some() {
                 m.overview.dirty = true;
             }
-            if m.overview.answering.is_some() && !stands && !m.runs.turn_owed() {
-                m.overview.answering = None;
+            if m.lent.is_some() && !stands && !m.asks_carry_on() && !m.runs.turn_owed() {
+                m.lent = None;
                 let tab = if m.tasks.is_some() {
                     Tab::Tasks
                 } else {
@@ -278,7 +277,7 @@ impl Shell {
             }
             let m = &mut *m;
             // A link event can move the target: a new task named, a reply refused back to New.
-            if m.tasks.is_some() && m.overview.answering.is_none() {
+            if m.tasks.is_some() && m.lent.is_none() {
                 let before = (m.overview.open, m.browse.open);
                 m.overview.open = tasks::reconcile(&m.runs, &mut m.browse);
                 if matches!(
@@ -388,7 +387,7 @@ impl super::Model {
 
     /// The card whose reply asks the one-task question, with the working task it would stop.
     fn asking(&self) -> Option<(ThreadId, Asking)> {
-        let ((_, offer), thread) = self.overview.asked.as_ref().zip(self.overview.answering)?;
+        let ((_, offer), thread) = self.overview.asked.as_ref().zip(self.lent)?;
         let task = self.working_name(offer.working()).map(str::to_owned);
         Some((thread, Asking { task }))
     }
@@ -396,7 +395,7 @@ impl super::Model {
     /// Closes the reply's question unanswered: nothing was sent, so input follows the tab again.
     fn not_now(&mut self) {
         self.overview.asked = None;
-        self.overview.answering = None;
+        self.lent = None;
         self.intend(Tab::Tasks);
     }
 }
@@ -473,9 +472,8 @@ impl Shell {
 }
 
 impl Shell {
-    /// Sends a Needs you card's reply to its task without opening it. The task stays the target
-    /// until the brain names the turn's run or refuses it, so the turn keeps its thread and a hold
-    /// meanwhile goes to the task; [`Shell::tasks_settle`] then returns input to Kumo.
+    /// Sends a Needs you card's reply to its task without opening it, lending input's target to
+    /// the task until the brain answers it.
     pub(super) fn answer_in_place(&mut self, visit: &Visit, thread: ThreadId, words: String) {
         let session = self.open_session();
         let admission = typing::admit(&self.link, session.as_ref());
@@ -486,20 +484,20 @@ impl Shell {
                 return;
             }
             if m.overview.asked.is_some() {
-                if m.overview.answering == Some(thread) {
+                if m.lent == Some(thread) {
                     return;
                 }
                 // Another card's question outlived its field: it closes before this reply goes.
                 m.not_now();
             }
-            if m.overview.answering.is_some() {
+            if m.lent.is_some() {
                 Submission::Refused(Text::TurnBusy)
             } else if let Some(early) = answered_early(admission, &words) {
                 early
             } else if !m.runs.select_thread(Some(thread)) {
                 Submission::Refused(Text::TurnBusy)
             } else {
-                m.overview.answering = Some(thread);
+                m.lent = Some(thread);
                 match typing::decide(&m.runs, admission, &words) {
                     Decision::Now => {
                         typing::submit(&mut m.runs, &self.link, session.as_ref(), &words)
@@ -531,7 +529,7 @@ impl Shell {
     /// its words, and input returns to Kumo. Another card's question stays.
     pub(super) fn answer_not_now(&mut self, visit: &Visit, thread: ThreadId) {
         let mut m = self.chat.0.borrow_mut();
-        if m.overview.answering == Some(thread)
+        if m.lent == Some(thread)
             && m.overview
                 .asked
                 .as_ref()
@@ -547,7 +545,7 @@ impl Shell {
         let audio = self.link.audio_session();
         let result = {
             let mut m = self.chat.0.borrow_mut();
-            if m.overview.answering != Some(thread) {
+            if m.lent != Some(thread) {
                 return;
             }
             let Some((_, offer)) = m.overview.asked.take_if(|(asked, _)| asked == visit) else {
