@@ -2,7 +2,7 @@
 //! "Repeats"): which recorded failures allow it, and the turn that repeats one.
 
 use kumochi_protocol::message::{
-    DeliveryProof, EventId, HistoryFailure, RepeatHow, RunId, ThreadId,
+    DeliveryProof, EventId, HistoryFailure, RepeatHow, RunId, ThreadId, WorkingTask,
 };
 use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
 
