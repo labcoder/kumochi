@@ -136,10 +136,6 @@ pub struct PairRead {
     /// The pair is open, the drain's generation, and still draining the run.
     pub current: bool,
     /// The waiting input's ordinary eligibility: None while it stands, `Some(notice)` drops it.
-    #[expect(
-        clippy::option_option,
-        reason = "a refusal may carry no notice: an edited question gives way silently"
-    )]
     pub refusal: Option<Option<Text>>,
     /// `hold_block` for a hold, `text_block` for a question, about the drain's run.
     pub block: Result<TurnBlock, Denied>,
@@ -419,18 +415,28 @@ impl<Q> Barge<Q> {
 
     /// The gesture of the hold waiting on stopped speech: Esc ends that hold and nothing else.
     pub fn gesture(&self) -> Option<GestureId> {
+        self.held().map(|hold| hold.gesture)
+    }
+
+    /// The hold waiting on stopped speech, for the host's eligibility read.
+    pub fn held(&self) -> Option<&HeldHold> {
         match self.waiting.as_ref().and_then(|w| w.next.as_ref()) {
-            Some(Input::Hold(hold)) => Some(hold.gesture),
+            Some(Input::Hold(hold)) => Some(hold),
             _ => None,
         }
     }
 
     /// Whether a question waits on speech it cut.
     pub fn typed_waits(&self) -> bool {
-        matches!(
-            self.waiting.as_ref().and_then(|w| w.next.as_ref()),
-            Some(Input::Typed(_))
-        )
+        self.typed().is_some()
+    }
+
+    /// The question waiting on speech it cut, for the host's eligibility read.
+    pub fn typed(&self) -> Option<&Q> {
+        match self.waiting.as_ref().and_then(|w| w.next.as_ref()) {
+            Some(Input::Typed(typed)) => Some(typed),
+            _ => None,
+        }
     }
 
     /// The next wake the drain needs: the recheck, or its deadline when sooner.

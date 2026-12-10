@@ -14,6 +14,7 @@ pub(super) fn encode(failure: HistoryFailure) -> String {
         DeliveryProof::NotSent => "not_sent",
         DeliveryProof::NotAccepted => "not_accepted",
         DeliveryProof::PartialAnswer => "partial_answer",
+        DeliveryProof::Unproven => "unproven",
     };
     format!("connection/{cause}/{delivery}")
 }
@@ -36,6 +37,7 @@ pub(super) fn decode(reason: &[u8]) -> Option<HistoryFailure> {
             "not_sent" => DeliveryProof::NotSent,
             "not_accepted" => DeliveryProof::NotAccepted,
             "partial_answer" => DeliveryProof::PartialAnswer,
+            "unproven" => DeliveryProof::Unproven,
             _ => return None,
         },
     })
@@ -69,6 +71,7 @@ mod tests {
                 (DeliveryProof::NotSent, "not_sent"),
                 (DeliveryProof::NotAccepted, "not_accepted"),
                 (DeliveryProof::PartialAnswer, "partial_answer"),
+                (DeliveryProof::Unproven, "unproven"),
             ] {
                 let failure = HistoryFailure { cause, delivery };
                 let reason = encode(failure);

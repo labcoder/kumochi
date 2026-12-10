@@ -10,8 +10,8 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::{
-    CaptureFor, ControlToBrain, GestureId, HoldStatus, LeaseGeneration, ModelChoice, ModelName,
-    Phase, RunId, ScreenHolds, ThreadId,
+    CaptureFor, ControlToBrain, GestureId, HoldStatus, LeaseGeneration, Phase, RunId, ScreenHolds,
+    ThreadId,
 };
 use kumochi_shell_core::input::TalkHeld;
 use kumochi_shell_core::link::Session;
@@ -21,9 +21,10 @@ use kumochi_shell_core::platform::microphone::{
 };
 use kumochi_shell_core::presence::exclusion::machine::Error;
 use kumochi_shell_core::presence::wanted::{Ending, FAILED_LINGER, PeekEvent};
-use kumochi_shell_core::runs::{Applied, ScreenNotice};
+use kumochi_shell_core::runs::{Applied, ScreenNotice, ScreenTarget};
 use kumochi_shell_core::strings::Text;
-use kumochi_shell_core::voice::gates::{After, Gates, RECHECK};
+use kumochi_shell_core::voice::barge::Barge;
+use kumochi_shell_core::voice::gates::{After, CutView, Gates, RECHECK};
 use kumochi_shell_core::voice::level::VoiceLevel;
 use kumochi_shell_core::voice::line::Sampler;
 use kumochi_shell_core::voice::owner::{self, Ctx, Facts, Owner, Step, Steps};
@@ -31,6 +32,7 @@ use kumochi_shell_core::voice::release::{Cover, Live, Screen, Watch};
 use kumochi_shell_core::voice::source::{Forward, SourceEvent};
 use kumochi_shell_core::voice::{Collection, FailureReason, FailureStage, Offer, Stamp, State};
 
+use super::chat::compose::CutSend;
 use super::{
     Act, Admission, Capture, HoldKey, KeysRole, Next, Owed, Page, Scenes, Shell, SurfaceEvent,
     WatchPhase,
@@ -54,6 +56,9 @@ pub(super) struct HoldOwner {
     pub(super) stops: SpeakerStops<Session>,
     /// When a busy speaker is offered its stop again.
     stop_retry: Option<Instant>,
+    /// The drain of speech a hold cut, and the wake it last owed the pump.
+    barge: Barge<CutSend>,
+    barge_woken: Option<Instant>,
     /// A test's microphone, started in place of the device's.
     #[cfg(test)]
     pub(super) start: Option<Start>,
@@ -130,6 +135,14 @@ impl fmt::Debug for HoldOwner {
 }
 
 impl HoldOwner {
+    /// An owner whose gates publish their cut reads to `cuts`, which the dock's keys hold.
+    pub(super) fn sharing(cuts: CutView) -> Self {
+        Self {
+            gates: Gates::sharing(cuts),
+            ..Self::default()
+        }
+    }
+
     /// What follows a stop sent the brain on `session`: one it took stops that run's speaker
     /// next; one refused on an open pair stops that run's queued playback now, before the pair
     /// ends.
@@ -221,16 +234,15 @@ impl Shell {
     }
 
     /// Runs `call` on the owner with a screen release's rechecks for `gesture` under the keys
-    /// `stamp`, and the screen's inputs: whether the target runs on its own model, and the
-    /// default model's name.
+    /// `stamp`, and what the target runs on for the screen.
     fn owner_live<T>(
         &mut self,
         gesture: GestureId,
         stamp: Option<u64>,
         now: Instant,
-        call: impl FnOnce(Owner<'_>, Ctx<'_>, &NshLive<'_>, (bool, Option<&ModelName>)) -> T,
+        call: impl FnOnce(Owner<'_>, Ctx<'_>, &NshLive<'_>, ScreenTarget<'_>) -> T,
     ) -> T {
-        let own_model = self.own_model();
+        let target = self.chat.runs().screen_target(&self.prefs);
         let live = NshLive {
             capture: &self.capture,
             keys: &self.keys,
@@ -249,33 +261,12 @@ impl Shell {
             session: self.session.as_ref(),
             runs: &mut runs,
         };
-        call(
-            owner,
-            cx,
-            &live,
-            (own_model, self.prefs.default_model_name()),
-        )
-    }
-
-    /// Reads the target thread's pinned model, as this connection last read its row; none for a
-    /// new target or a row not read here.
-    fn pin<T>(&self, read: impl FnOnce(Option<&ModelChoice>) -> T) -> T {
-        let thread = self.chat.runs().thread();
-        self.chat.read(|threads, _, _| {
-            let row = thread.and_then(|thread| threads.fresh_row(thread));
-            read(row.and_then(|row| row.choice.as_ref()))
-        })
-    }
-
-    /// Whether the target thread runs on its own model: a row not read on this connection counts
-    /// as on the default model, so a hold on it is only a candidate the brain proves.
-    fn own_model(&self) -> bool {
-        self.pin(|pin| self.prefs.own_model(pin))
+        call(owner, cx, &live, target)
     }
 
     /// The offer a first input may be seen under now: the brain's `On` for exactly the default
-    /// model while the show-screen choice is on, for a target that is new or not read on this
-    /// connection as pinned elsewhere, and only while this shell can cover, watch and stamp a
+    /// model, by route and slug, while the show-screen choice is on and the chat's committed
+    /// answer says the target runs on it, and only while this shell can cover, watch and stamp a
     /// release: drawings, a display, the watch and keys, and the input counter.
     pub(super) fn current_offer(&self) -> Option<Offer> {
         let ready = matches!(self.scenes, Scenes::Drawn(_))
@@ -287,34 +278,23 @@ impl Shell {
             .session
             .as_ref()
             .filter(|session| ready && session.open())?;
-        let default = self.prefs.default_model_choice()?;
-        let own_model = self.own_model();
         let runs = self.chat.runs();
-        let Some(ScreenHolds::On {
-            connection,
-            slug,
-            revision,
-            ..
-        }) = runs.screen_holds()
-        else {
+        let Some(ScreenHolds::On { revision, .. }) = runs.screen_holds() else {
             return None;
         };
-        // `On` is for the default model's name and a target not pinned to another model.
-        let notice = runs.screen_notice(own_model, self.prefs.default_model_name());
-        (self.prefs.show_screen_choice() == Some(true)
-            && default.connection == *connection
-            && default.model == *slug
-            && matches!(notice, ScreenNotice::On(_)))
-        .then(|| Offer {
-            session: session.generation(),
-            choice: self.link.choice_revision(),
-            target: (runs.thread(), runs.revision()),
-            revision: *revision,
-            epoch: 0,
-        })
+        let notice = runs.screen_notice(runs.screen_target(&self.prefs));
+        (self.prefs.show_screen_choice() == Some(true) && matches!(notice, ScreenNotice::On(_)))
+            .then(|| Offer {
+                session: session.generation(),
+                choice: self.link.choice_revision(),
+                target: (runs.thread(), runs.revision()),
+                revision: *revision,
+                epoch: 0,
+            })
     }
 
     /// A step of the dock's held talk chord.
+    #[expect(clippy::too_many_lines, reason = "one arm per hold key step")]
     pub(super) fn hold_key(&mut self, stamp: Stamp, key: HoldKey, now: Instant) {
         let stamp = Stamp {
             target: {
@@ -327,8 +307,6 @@ impl Shell {
             HoldKey::Warm { gesture, qpc } => {
                 let off = self.prefs.hold_to_talk_notice();
                 self.hold.gates.follow(off.is_none());
-                // shortcut: a key-down over queued speech gets no inhibit, so its hold is refused
-                // rather than cutting the speech; share GPUI's barge-in cut (OSC-1495).
                 let gates = &self.hold.gates;
                 gates.warm(self.link.output(), gesture, stamp.session, stamp.choice);
                 self.owner(|mut owner, cx| owner.key_down(&cx, off, gesture, stamp, qpc));
@@ -340,6 +318,7 @@ impl Shell {
                 qpc,
                 checked,
                 pointer,
+                cut,
             } => {
                 if generation.is_ok() {
                     self.hold.escape = Some(gesture);
@@ -358,6 +337,13 @@ impl Shell {
                     self.release_talk();
                     return;
                 }
+                let generation = match (cut, generation) {
+                    (Some(cut), Ok(token)) => {
+                        let at = (qpc, pointer.map(|at| at.0));
+                        return self.hold_cut(gesture, token, cut, stamp, at, now);
+                    }
+                    (_, generation) => generation,
+                };
                 self.hold.state.lost = None;
                 let facts = Facts {
                     hold_to_talk: self.prefs.hold_to_talk_notice(),
@@ -381,6 +367,11 @@ impl Shell {
                 // Its keys gave the Esc back as they went up.
                 if self.hold.escape == Some(gesture) {
                     self.hold.escape = None;
+                }
+                // Keys up or Esc end a hold waiting on speech it cut, and only that one.
+                if self.hold.barge.gesture() == Some(gesture) {
+                    let steps = self.hold.barge.drop_hold(&self.hold.gates, Some(gesture));
+                    return self.apply_barge(steps, now);
                 }
                 let (show, offer, keys) = (
                     self.prefs.show_screen_choice(),
@@ -447,6 +438,8 @@ impl Shell {
 
     /// Any cancel: the pending hold ends, or a standing notice clears.
     pub(super) fn hold_cancel(&mut self) {
+        let dropped = self.hold.barge.drop_hold(&self.hold.gates, None);
+        self.apply_barge(dropped, Instant::now());
         let (steps, queued) = self.owner(|mut owner, mut cx| owner.cancel(&mut cx));
         self.apply_hold(steps, Instant::now());
         self.owner(|_, mut cx| owner::drain(&mut cx, queued.as_ref()));
@@ -456,12 +449,22 @@ impl Shell {
     pub(super) fn hold_lost(&mut self) {
         // shortcut: no HoldWords or HoldStored reach this owner yet, so a lost brain's unstored
         // words aren't kept to go back; route them and restore (OSC-1504).
+        self.hold.gates.present(None);
+        let dropped = self.hold.barge.drop_hold(&self.hold.gates, None);
+        self.apply_barge(dropped, Instant::now());
         let steps = self.owner(|mut owner, cx| owner.lose(&cx, |_| false));
         self.apply_hold(steps, Instant::now());
     }
 
+    /// A pair connected: the keys read its presentation for speech a hold may cut.
+    pub(super) fn hold_connected(&mut self, session: &Session) {
+        self.hold.gates.present(Some(session.presentation()));
+        self.hold_cancel();
+    }
+
     /// Quitting: hold-to-talk stops and a pending hold goes, with no step applied.
     pub(super) fn hold_quit(&mut self) {
+        self.barge_quit();
         let _turn_ended = self.owner(|mut owner, mut cx| owner.quit(&mut cx, || {}));
         self.release_talk();
     }
@@ -470,6 +473,7 @@ impl Shell {
     /// wake for the next.
     pub(super) fn hold_settle(&mut self, now: Instant) {
         self.drain_stops(now);
+        self.hold_resume(now);
         self.hold_collect(now);
         let queue = self.hold.gates.pokes();
         let poked = std::iter::from_fn(|| queue.try_recv().ok()).count() > 0;
@@ -493,6 +497,17 @@ impl Shell {
             if let Some(at) = wake {
                 self.owed.push(Owed::Next(Next::Wake(at)));
             }
+        }
+        // shortcut: a drain is read again every 25 ms (`barge::RECHECK`) and at its deadline,
+        // since the quiet receipt, `RunEnd` and the narration handoff don't all reach the pump as
+        // events; wake it from those once they do.
+        if let Some(at) = self.hold.barge.wake(now)
+            && (self.hold.barge_woken)
+                .filter(|owed| *owed > now)
+                .is_none_or(|owed| at < owed)
+        {
+            self.hold.barge_woken = Some(at);
+            self.owed.push(Owed::Next(Next::Wake(at)));
         }
     }
 
@@ -778,11 +793,20 @@ impl Shell {
     /// The screen notice may have changed, once per applied link batch: the offer is published,
     /// and a hold showing the screen under a notice that isn't `On` stops its line.
     pub(super) fn hold_screen_changed(&mut self) {
-        let (offer, own_model) = (self.current_offer(), self.own_model());
-        let default = self.prefs.default_model_name().cloned();
-        let steps = self.owner(|mut owner, mut cx| {
-            owner.screen_changed(&mut cx, offer, (own_model, default.as_ref()))
-        });
+        let offer = self.current_offer();
+        let target = self.chat.runs().screen_target(&self.prefs);
+        let mut runs = self.chat.runs_mut();
+        let mut owner = Owner {
+            state: &mut self.hold.state,
+            gates: &self.hold.gates,
+        };
+        let mut cx = Ctx {
+            link: &self.link,
+            session: self.session.as_ref(),
+            runs: &mut runs,
+        };
+        let steps = owner.screen_changed(&mut cx, offer, target);
+        drop(runs);
         self.apply_hold(steps, Instant::now());
     }
 
@@ -928,7 +952,7 @@ impl Shell {
                         .filter(|seen| Some(*seen) == current);
                     let (gesture, keys) = (ticket.gesture, Some(self.keys.stamp));
                     let steps = self.owner_live(gesture, keys, now, |mut owner, cx, _, inputs| {
-                        owner.begin(cx, ticket, offer, inputs.0, inputs.1)
+                        owner.begin(cx, ticket, offer, inputs)
                     });
                     self.apply_hold(steps, now);
                 }
@@ -971,11 +995,18 @@ impl Shell {
         }
         // The keys took the Esc before the owner heard of the hold, so it goes back once the
         // owner holds none for that gesture, whatever the step that let it go.
-        if self.hold.escape.is_some() && self.hold.escape != self.hold.state.escape_owner() {
+        // A hold waiting on speech it cut keeps it: the owner hears of that hold once it goes on.
+        if self.hold.escape.is_some()
+            && self.hold.escape != self.hold.state.escape_owner()
+            && self.hold.escape != self.hold.barge.gesture()
+        {
             self.release_talk();
         }
     }
 }
+
+#[path = "barge.rs"]
+mod barge;
 
 #[cfg(test)]
 #[path = "hold_tests.rs"]

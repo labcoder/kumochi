@@ -1465,8 +1465,9 @@ is discarded and a draft is left as it was.
 
 shell-core's `voice/barge.rs` owns this rule for every shell. `Barge` holds the one drain (its run,
 deadline, whether its blockers were read and whether its stop went out) and the one waiting input,
-a recognized hold or the host's question. `Gates` keeps what the raw callback reads: the run being
-drained, the presentation and the input counters. Key-down's read and recognition's re-read are
+a recognized hold or the host's question. `Gates` keeps the input counters and what the raw callback reads:
+the run being drained and the presentation, as one `CutView` snapshot its owner publishes whole, so
+keys on another thread than the gates (NativeShell's) read them without waiting. Key-down's read and recognition's re-read are
 `barge::enter`. A cut chord's `session()` closure must still return `Some` at `HoldStarted`: the
 re-read refuses the chord only for another pair or an `Other` read about its own run, never because
 the ordinary readiness is still false over the speech it cut. On each wake the host gathers one
@@ -1479,8 +1480,9 @@ or refused one comes back through `stop_failed`), going on through the ordinary 
 send, and dropping the input with its notice. `wake` is the next wake the host owes, the 25 ms
 recheck or the 3 s deadline when that is sooner. Keys up, Esc and cancel go to `drop_hold`, and an
 edit or accepted send goes to `drop_typed`. The GPUI shell keeps its own frozen copy
-(`presence/voice/barge_in.rs`) until it is removed (OSC-874). NativeShell's host is the next
-change.
+(`presence/voice/barge_in.rs`) until it is removed (OSC-874). NativeShell's host is its pump
+(shell-nsh.md, "The hold owner"), its question a `CutSend` whose words go back to the box that
+sent them once the pair takes turns.
 
 ```mermaid
 sequenceDiagram

@@ -56,6 +56,32 @@ fn first_responses_http_rejections_keep_the_wire_cause_and_are_not_not_sent() {
 }
 
 #[test]
+fn a_usage_limit_with_no_delivery_proof_keeps_its_cause_as_unproven() {
+    // Before the upload finished, and inside the stream with no answer text.
+    for status in [429, 200] {
+        let mut core = started();
+        grant(&mut core);
+        let refusal = ProviderError::answered(status, USAGE_LIMIT);
+        assert_eq!(refusal.origin, RejectionOrigin::Unproven);
+        let effects = finish(
+            &mut core,
+            EngineFailure::Stream(Responses::Provider(refusal)),
+        );
+        assert!(
+            effects.contains(&end_run(
+                None,
+                None,
+                saved(
+                    HistoryFailureCause::ChatGptUsageLimit,
+                    DeliveryProof::Unproven
+                )
+            )),
+            "{status}"
+        );
+    }
+}
+
+#[test]
 fn a_provider_error_after_answer_text_keeps_the_partial_answer() {
     let mut core = started();
     grant(&mut core);
@@ -84,10 +110,6 @@ fn ambiguous_delivery_after_a_grant_never_becomes_not_sent() {
         EngineFailure::Stream(Responses::Provider(ProviderError::answered(
             401,
             INVALID_USER,
-        ))),
-        EngineFailure::Stream(Responses::Provider(ProviderError::answered(
-            200,
-            USAGE_LIMIT,
         ))),
         EngineFailure::ClaudeSignedOut {
             notice: ErrorKey::ClaudeCodeSignedOut.into(),

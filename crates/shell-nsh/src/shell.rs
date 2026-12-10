@@ -50,6 +50,7 @@ use kumochi_shell_core::settings::{AppearanceChange, Save, Settings, Update};
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::threads::chat::Connected;
 use kumochi_shell_core::voice::Stamp;
+use kumochi_shell_core::voice::gates::CutView;
 use kumochi_shell_core::voice::level::VoiceLevel;
 
 use super::backstop::{Backstop, Order};
@@ -355,6 +356,9 @@ pub(crate) enum HoldKey {
         checked: Option<ShortcutLease>,
         /// Where the pointer was, which a screen hold's line starts from.
         pointer: Option<ReleasePointer>,
+        /// The run whose speech the chord's key-down saw and cuts, and whether its blockers were
+        /// read; none for an ordinary hold.
+        cut: Option<(kumochi_protocol::message::RunId, bool)>,
     },
     End {
         gesture: GestureId,
@@ -798,10 +802,10 @@ pub(crate) struct Shell {
 impl Shell {
     #[cfg(test)]
     pub(crate) fn new(link: LinkHandle) -> Self {
-        Self::with_chat(link, chat::Chat::default())
+        Self::with_chat(link, chat::Chat::default(), CutView::default())
     }
 
-    fn with_chat(link: LinkHandle, chat: chat::Chat) -> Self {
+    fn with_chat(link: LinkHandle, chat: chat::Chat, cuts: CutView) -> Self {
         Self {
             link,
             session: None,
@@ -833,7 +837,7 @@ impl Shell {
             keys: KeysRole::default(),
             plain_escape: EscapeRole::default(),
             speech: escape::Speech::default(),
-            hold: hold::HoldOwner::default(),
+            hold: hold::HoldOwner::sharing(cuts),
             capture: Capture::default(),
             watch: None,
             display: None,
@@ -1007,7 +1011,7 @@ impl Shell {
                 None
             }
             NativeEvent::Compose(visit, input) => {
-                self.compose(visit, input);
+                self.compose(visit, input, now);
                 None
             }
             NativeEvent::Erase(press) => {
@@ -1939,7 +1943,7 @@ impl Shell {
                 self.hold_lost();
                 self.hold_cancel();
             }
-            LinkEvent::Connected(_) => self.hold_cancel(),
+            LinkEvent::Connected(ref session) => self.hold_connected(session),
             LinkEvent::Settings {
                 generation,
                 answer: true,
@@ -2348,6 +2352,7 @@ pub(crate) async fn pump(
     serve(
         link,
         chat::Chat::default(),
+        CutView::default(),
         events,
         natives,
         None::<NoDrawing>,
@@ -2386,7 +2391,8 @@ pub(crate) type NoDrawing = Drawing<fn(Instant) -> Pending<()>>;
 /// its other tasks. When the link's channel ends the binding retires and the pump asks for quit,
 /// whatever the native route holds; the native route's end only stops its reads. `link` is
 /// `None` when it never started. With `drawing`, the shell draws scenes and its stage route
-/// is the pump's third; without it, every scene is refused.
+/// is the pump's third; without it, every scene is refused. `cuts` is what the dock keys read of
+/// the pump's hold gates from the UI thread.
 #[expect(
     clippy::too_many_arguments,
     reason = "the root hands over each route the pump drains"
@@ -2394,6 +2400,7 @@ pub(crate) type NoDrawing = Drawing<fn(Instant) -> Pending<()>>;
 pub(crate) async fn serve<F: Future<Output = ()>>(
     link: Option<LinkHandle>,
     chat: chat::Chat,
+    cuts: CutView,
     links: Receiver<LinkEvent>,
     natives: Receiver<NativeEvent>,
     drawing: Option<Drawing<impl Fn(Instant) -> F>>,
@@ -2405,7 +2412,7 @@ pub(crate) async fn serve<F: Future<Output = ()>>(
         act(Act::Quit);
         return;
     };
-    let mut shell = Shell::with_chat(link, chat);
+    let mut shell = Shell::with_chat(link, chat, cuts);
     let Some(Drawing {
         drawings,
         stage,
