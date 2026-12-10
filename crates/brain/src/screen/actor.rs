@@ -26,19 +26,68 @@ const _: () = assert!(
     "a sealed reply, the JPEG plus well under 4 KiB, must fit the reply cap"
 );
 
-/// A hold: its shell connection's epoch, then the gesture within it. The order is the brain's
-/// own, so one high-water fence retires every earlier hold.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+/// A capture's input: its shell connection's epoch, then the hold's gesture or the typed turn
+/// within it. Owners order only within their kind, the brain's own order, so a fence of one kind
+/// retires every earlier owner of that kind and none of the other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Owner {
     pub(super) epoch: u64,
-    pub(super) gesture: u64,
+    pub(super) input: OwnerInput,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum OwnerInput {
+    Hold(u64),
+    Typed(u64),
+}
+
+impl Owner {
+    /// Whether `self` is `other` or an earlier owner of its kind.
+    fn at_or_before(self, other: Self) -> bool {
+        match (self.input, other.input) {
+            (OwnerInput::Hold(at), OwnerInput::Hold(other_at))
+            | (OwnerInput::Typed(at), OwnerInput::Typed(other_at)) => {
+                (self.epoch, at) <= (other.epoch, other_at)
+            }
+            _ => false,
+        }
+    }
+}
+
+/// The newest retired owner of each kind: it and every earlier owner of its kind are retired.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Fence {
+    hold: Option<Owner>,
+    typed: Option<Owner>,
+}
+
+impl Fence {
+    /// Retires `owner` and every earlier owner of its kind.
+    pub(crate) fn raise(&mut self, owner: Owner) {
+        let fence = match owner.input {
+            OwnerInput::Hold(_) => &mut self.hold,
+            OwnerInput::Typed(_) => &mut self.typed,
+        };
+        if fence.is_none_or(|fence| fence.at_or_before(owner)) {
+            *fence = Some(owner);
+        }
+    }
+
+    /// Whether `owner` is retired.
+    pub(crate) fn retires(&self, owner: Owner) -> bool {
+        let fence = match owner.input {
+            OwnerInput::Hold(_) => self.hold,
+            OwnerInput::Typed(_) => self.typed,
+        };
+        fence.is_some_and(|fence| owner.at_or_before(fence))
+    }
 }
 
 impl From<crate::coordinator::HoldKey> for Owner {
     fn from(key: crate::coordinator::HoldKey) -> Self {
         Self {
             epoch: key.epoch,
-            gesture: u64::from(key.gesture.0),
+            input: OwnerInput::Hold(u64::from(key.gesture.0)),
         }
     }
 }
@@ -198,7 +247,7 @@ fn run(
     mut screen: Screen,
     now: &dyn Fn() -> Instant,
 ) -> Result<(), frame::FrameError> {
-    let mut fence: Option<Owner> = None;
+    let mut fence = Fence::default();
     let mut current = None;
     let mut expires: Option<Deadline> = None;
     let mut capturing: Option<Capture> = None;
@@ -259,7 +308,7 @@ fn run(
                         }
                         let admitted = screen.admit(&ticket, received, now);
                         current = Some(key);
-                        let retired = fence.is_some_and(|fence| key.owner <= fence);
+                        let retired = fence.retires(key.owner);
                         let result =
                             if retired || key.capture != ticket.capture() || capturing.is_some() {
                                 Err(Failure::Refused(Refusal::Stale))
@@ -332,14 +381,14 @@ fn run(
                         let (owner, capture) = match control {
                             Request::Drop(key) => (key.owner, Some(key.capture)),
                             Request::Retire(owner) => {
-                                fence = fence.max(Some(owner));
+                                fence.raise(owner);
                                 (owner, None)
                             }
                             _ => unreachable!(),
                         };
                         let matches = current.is_some_and(|held: Key| match capture {
                             Some(capture) => held.owner == owner && held.capture == capture,
-                            None => held.owner <= owner,
+                            None => held.owner.at_or_before(owner),
                         });
                         if capture.is_some() && !matches {
                             send(id, Reply::Refused(Refusal::Stale))?;

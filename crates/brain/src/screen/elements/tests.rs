@@ -7,13 +7,13 @@ use crate::supervise::{read_request, write_message};
 
 mod continuation;
 
-use crate::screen::actor::{Key, Owner, Reply};
+use crate::screen::actor::{Key, Owner, OwnerInput, Reply};
 
 /// The hold a walk's reply answers.
 const KEY: Key = Key {
     owner: Owner {
         epoch: 1,
-        gesture: 1,
+        input: OwnerInput::Hold(1),
     },
     capture: CaptureId(1),
 };

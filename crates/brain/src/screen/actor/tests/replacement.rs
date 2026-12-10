@@ -282,7 +282,7 @@ fn expired_same_owner_replacement_disposes_before_second_capture() {
 #[test]
 fn replacement_by_a_later_gesture_disposes_before_handoff_and_old_release() {
     let owner = Owner {
-        gesture: 8,
+        input: OwnerInput::Hold(8),
         ..key(2).owner
     };
     let rig = Replacement::held(owner, Duration::ZERO);
@@ -294,7 +294,7 @@ fn replacement_by_a_later_gesture_disposes_before_handoff_and_old_release() {
 fn replacement_by_a_later_epoch_disposes_before_handoff_and_old_release() {
     let owner = Owner {
         epoch: 2,
-        gesture: 1,
+        input: OwnerInput::Hold(1),
     };
     let rig = Replacement::held(owner, Duration::ZERO);
     rig.disposed_before_handoff();
