@@ -10,7 +10,6 @@ use kumochi_shell_core::escape::{self, MovingStop};
 use kumochi_shell_core::link::output::TurnBlock;
 use kumochi_shell_core::link::{LinkEvent, Session};
 use kumochi_shell_core::picker::Picker;
-use kumochi_shell_core::presence::kumo::task::working_title;
 use kumochi_shell_core::presence::typing::{self, Admission, Decision, Submission};
 use kumochi_shell_core::presenter::owner::{self, Port};
 use kumochi_shell_core::runs::{CarryOn, Refused, RepeatDecision, Target, TaskReplacement};
@@ -531,9 +530,11 @@ impl Shell {
         if self.replay_owed.is_some() {
             return;
         }
-        if let Scenes::Drawn(drawings) = &self.scenes
+        // The question stands in for a hold, whose start wakes the stage before anything is asked.
+        if let Scenes::Drawn(drawings) = &mut self.scenes
             && !drawings.warmed()
         {
+            drawings.wake();
             return;
         }
         let Some(session) = self.open_session() else {
@@ -706,15 +707,8 @@ impl Shell {
             // Another task's run asks before it stops, so Send stays for it.
             working: online && m.runs.working() && m.runs.hold_warning().is_none(),
             stops,
-            asking: m.compose.asking.as_ref().map(|(_, question)| {
-                let working = question.working();
-                Asking {
-                    task: m
-                        .threads
-                        .row(working.thread)
-                        .and_then(|row| working_title(working, row))
-                        .map(str::to_owned),
-                }
+            asking: m.compose.asking.as_ref().map(|(_, question)| Asking {
+                task: m.working_name(question.working()).map(str::to_owned),
             }),
             chip: pick::chip_shown(&self.prefs, m.compose.picker.as_ref()),
         };

@@ -423,6 +423,11 @@ impl Connections {
         })
     }
 
+    /// The key row's paste, for readers outside Connections: a write in flight holds the erase.
+    pub fn key_paste(&self) -> &KeyPaste {
+        &self.key
+    }
+
     /// Whether every engine's state has arrived and none is set up, being checked or failing:
     /// nothing is connected that could answer.
     pub fn no_engine(&self, now: Instant) -> bool {

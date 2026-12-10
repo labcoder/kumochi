@@ -63,7 +63,7 @@ pub(super) struct Watched {
 
 impl Driver<'_> {
     /// The release of `gesture`'s hold under `lease` is about to start its watch; `after` is the
-    /// newest run named so far and `held` the talk keys still down. The presenter starts the
+    /// newest run named so far and `held` the talk keys still down at `now`. The presenter starts the
     /// sources through the relay.
     pub(crate) fn marks_released(
         &mut self,
@@ -71,12 +71,10 @@ impl Driver<'_> {
         lease: LeaseGeneration,
         after: RunId,
         held: TalkHeld,
+        now: Instant,
     ) {
         self.drawings.relay.0.borrow_mut().lease = Some(lease);
-        let effects = self
-            .drawings
-            .presenter
-            .screen_released(after, held, Instant::now());
+        let effects = self.drawings.presenter.screen_released(after, held, now);
         self.drawings.watched = gesture.map(|gesture| Watched { gesture, run: None });
         owner::scene_effects(self, effects);
     }
@@ -134,10 +132,34 @@ impl Driver<'_> {
         owner::scene_effects(self, effects);
     }
 
+    /// `run`'s terminal state and `RunEnd` are both in: its shown marks go 60 seconds from `now`,
+    /// and the watchdog is armed for that limit.
+    pub(crate) fn marks_ended(&mut self, run: RunId, now: Instant) {
+        self.drawings.presenter.run_ended(run, now);
+        let moving = self.drawings.presenter.animating(now);
+        owner::watchdog(self, now, moving);
+    }
+
+    /// Screen holds were switched off: marks that are up go, and none shows for a hold already
+    /// released.
+    pub(crate) fn marks_off(&mut self) {
+        let effects = self.drawings.presenter.screen_off(Instant::now());
+        owner::scene_effects(self, effects);
+    }
+
     /// A source set the presenter's bit and woke the pump, which has it read.
     pub(crate) fn source_woke(&mut self) {
         let effects = self.drawings.presenter.source_woke(Instant::now());
         owner::scene_effects(self, effects);
+    }
+}
+
+impl super::Drawings {
+    /// Whether the marks of `shown`, the answer on screen, were skipped because the screen changed.
+    pub(crate) fn marks_skipped(&self, shown: Option<RunId>) -> bool {
+        self.presenter
+            .marks_skipped()
+            .is_some_and(|run| shown == Some(run))
     }
 }
 
