@@ -147,6 +147,9 @@ pub struct Item {
     /// it reads over any desktop. An item that paints its own backing has none.
     pub halo: bool,
 }
+// Every prepared object holds one, so a field that grows it grows the scene's retained bytes.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<Item>() == 72, "a prepared item is 72 bytes");
 /// Prepared object replacements for one step.
 #[derive(Default, Clone, PartialEq)]
 pub struct DisplayList {

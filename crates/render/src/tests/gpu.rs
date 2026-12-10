@@ -691,6 +691,54 @@ fn a_halo_goes_two_units_out_under_all_its_object_s_ink_and_a_colour_track_only_
 }
 
 #[test]
+fn a_dashed_halo_runs_two_units_past_each_dash_end_into_the_gaps() {
+    let mut gpu = shared();
+    let mut mesh = Mesh::new();
+    // Dashes of 6 with gaps of 4: ink over x 0..6 and 10..16, and the gap 6..10 between them.
+    let dashed = Prim::Line {
+        points: vec![Vec2::new(0.0, 6.0), Vec2::new(20.0, 6.0)].into(),
+        closed: false,
+        color: paint(0x33_66_99, 1.0),
+        width: 2.0,
+        dashed: true,
+    };
+    let sources = vec![(handle(0), 1.0, Arc::from(vec![dashed]), true)];
+    let cache = RenderCache::of(15, Some(paint(0xFF_FF_FF, 1.0)), sources);
+    build(&mut BuildInput::new(), &mut mesh, &cache).expect("it builds");
+    let built = gpu.upload(&mesh, None).expect("it uploads");
+    let target = gpu.target(20, 12).expect("a target");
+    let buf = frame(&[(built.geometry(), &[posed(0, 0, 1, [0.0, 0.0])])]);
+    gpu.draw(&target, &buf, None, &[&built], ORIGIN)
+        .expect("it draws");
+    let pixels = gpu.read(&target);
+    let at = |x, y| pixel(&pixels, 20, [x, y]);
+    let ink = [0x33, 0x66, 0x99, 255];
+    assert_eq!(at(3, 5), ink, "the dash is inked");
+    assert_eq!(at(11, 6), ink, "so is the next one");
+    for x in 6..10 {
+        assert_eq!(
+            at(x, 5),
+            [255; 4],
+            "the gap at {x} is under the halo of the dash ends around it"
+        );
+    }
+    assert_eq!(
+        at(8, 3),
+        [255; 4],
+        "the gap's halo is as wide as the dash's"
+    );
+    assert_eq!(
+        at(3, 3),
+        [255; 4],
+        "the dash's halo reaches 2 units to its side"
+    );
+    assert_eq!(at(8, 2), CLEAR, "and no further than that");
+    assert_eq!(at(8, 9), CLEAR, "on either side");
+    gpu.release_target(target).expect("its own target");
+    gpu.release_built(built).expect("its own geometry");
+}
+
+#[test]
 fn a_full_or_empty_reveal_applies_to_revealed_pieces_only() {
     let mut gpu = shared();
     let mut mesh = Mesh::new();

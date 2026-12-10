@@ -4,6 +4,7 @@
 
 override ON: f32;
 override PERIOD: f32;
+override GROW: f32;
 
 const DASHED: u32 = 1u;
 const REVEALED: u32 = 2u;
@@ -86,8 +87,10 @@ fn fragment(s: Sample) -> @location(0) vec4<f32> {
         }
     }
     if dashed {
-        let at = distance + r.dash.x;
-        if at - PERIOD * floor(at / PERIOD) >= ON {
+        // A halo's dash runs GROW past each end of its ink's, so every dash end is haloed.
+        let grow = select(0.0, GROW, (piece.flags & HALO) != 0u);
+        let at = distance + r.dash.x + grow;
+        if at - PERIOD * floor(at / PERIOD) >= ON + 2.0 * grow {
             discard;
         }
     }
