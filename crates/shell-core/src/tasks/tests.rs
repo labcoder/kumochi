@@ -6,7 +6,8 @@ use kumochi_protocol::message::{
 };
 
 use super::{
-    Ago, Card, Group, Line, List, Open, Pending, Sleeping, ago, apply, overview, reconcile,
+    Ago, Card, Column, Group, Line, List, Open, Pending, Sleeping, ago, apply, columns, overview,
+    reconcile, wide,
 };
 use crate::link::LinkEvent;
 use crate::presence::kumo::task::Attention;
@@ -432,4 +433,37 @@ fn a_cards_time_counts_whole_units_and_a_time_ahead_is_now() {
     assert_eq!(at(7 * 24 * 60), Ago::Weeks(1));
     assert_eq!(at(22 * 24 * 60), Ago::Weeks(3));
     assert_eq!(ago(i64::MIN, i64::MAX), Ago::Weeks(u32::MAX), "no overflow");
+}
+
+#[test]
+fn the_window_lays_out_wide_from_720_so_920_is_wide_and_520_is_the_panels_list() {
+    assert!(wide(920.0));
+    assert!(wide(720.0), "the boundary is wide");
+    assert!(!wide(719.99));
+    assert!(!wide(520.0), "the window's minimum is the panel's width");
+    assert!(!wide(0.0), "a window not yet laid out");
+}
+
+#[test]
+fn the_three_columns_always_stand_and_sleeping_joins_last_only_while_carried() {
+    let three = [Column::NeedsYou, Column::Working, Column::Done];
+    assert_eq!(columns([]), three, "no group still keeps the three");
+    assert_eq!(columns([Group::Done, Group::Earlier]), three);
+    assert_eq!(
+        columns([Group::NeedsYou, Group::Sleeping]),
+        [
+            Column::NeedsYou,
+            Column::Working,
+            Column::Done,
+            Column::Sleeping
+        ]
+    );
+    assert_eq!(Column::NeedsYou.groups(), [Group::NeedsYou]);
+    assert_eq!(Column::Working.groups(), [Group::Working]);
+    assert_eq!(
+        Column::Done.groups(),
+        [Group::Done, Group::Earlier],
+        "Earlier sits under Done"
+    );
+    assert_eq!(Column::Sleeping.groups(), [Group::Sleeping]);
 }

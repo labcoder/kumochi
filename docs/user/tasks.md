@@ -17,6 +17,11 @@ goes to it until you choose **All tasks** or another tab. **Next** goes to the f
 that needs you. **New task** starts a separate conversation, saved and named from its first
 message. Each one keeps its own unsent words, so words you typed to Kumo stay with Kumo.
 
+In a window at least 720 points wide, Tasks shows Needs you, Working and Done side by side, with
+Earlier under Done and each column's count on top; **Show sleeping** adds Sleeping as a fourth
+column. Pressing any card there opens its task, which brings in a sidebar listing every task by
+state, with **Overview** on top to go back. A narrower window shows Tasks as the panel does.
+
 To continue the task you're reading, choose **Switch to this task**. Double-tap left Ctrl +
 left Alt to type; the typing panel names the task you're in. **Back to Kumo** returns input to
 the assistant's conversation and shows its history. **New task** opens
