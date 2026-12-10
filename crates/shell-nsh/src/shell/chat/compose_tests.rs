@@ -1123,6 +1123,68 @@ fn readies(told: &[Told]) -> Vec<&str> {
         .collect()
 }
 
+/// The pump wakes owed so far.
+fn wakes_owed(chat: &Opened) -> usize {
+    (chat.shell.owed.iter())
+        .filter(|owed| matches!(owed, Owed::Next(Next::Wake(_))))
+        .count()
+}
+
+/// A send the pair keeps out with no speech to cut and no drain on its pair has nothing to wait
+/// on: it is refused busy at once the ordinary way, its words in the box, nothing stopped and no
+/// deadline woken for. Mutation: let the drain's drop of a send with no run carry a notice, which
+/// refuses it a second time.
+#[test]
+fn a_send_kept_out_with_no_speech_or_drain_is_refused_busy_at_once() {
+    let t0 = Instant::now();
+    let mut chat = chat_open();
+    pair_reads(&chat, TurnBlock::Other, None);
+    chat.ask_at(Input::Send("nothing to cut".into()), t0);
+    assert_eq!(
+        wakes_owed(&chat),
+        0,
+        "no drain is waited on, so no wake is owed"
+    );
+    assert_eq!(
+        answers(&chat.step().1),
+        [("nothing to cut", Submission::Refused(Text::TurnBusy))]
+    );
+    assert_eq!(speaker_stops(&chat.shell), []);
+    assert_eq!(chat.turns(), []);
+    tick(&mut chat.shell, t0 + WAIT);
+    assert_eq!(
+        answers(&chat.step().1),
+        [],
+        "nothing is refused again later"
+    );
+}
+
+/// A second Enter once the speech is gone but the pair still keeps turns out joins the drain
+/// already on its pair: the first send's place is given up quietly, nothing is stopped twice, and
+/// the box is told to send only the second, once. Mutation: a send with no run starts no wait
+/// beside an existing drain.
+#[test]
+fn a_send_with_no_speech_joins_the_drain_already_on_its_pair() {
+    let t0 = Instant::now();
+    let mut chat = speaking_box(t0);
+    chat.ask_at(Input::Send("first".into()), t0);
+    assert_eq!(speaker_stops(&chat.shell), [(RunId(7), true)]);
+    drop(chat.step());
+    speak(&chat.shell, None);
+    pair_reads(&chat, TurnBlock::Other, None);
+    chat.ask_at(Input::Send("second".into()), t0 + RECHECK);
+    assert_eq!(
+        answers(&chat.step().1),
+        [],
+        "neither send is refused: the second waits on the drain"
+    );
+    assert_eq!(speaker_stops(&chat.shell), [], "stopped once");
+    pair_reads(&chat, TurnBlock::Open, None);
+    tick(&mut chat.shell, t0 + RECHECK * 2);
+    assert_eq!(readies(&chat.step().1), ["second"]);
+    assert_eq!(chat.turns(), []);
+}
+
 /// A send over queued speech stops exactly that run's tail once and waits, unsent and still in
 /// its box; once the pair takes turns the box is told to send it again. On today's main it goes
 /// out over the speech, or is refused busy on a real queued pair. Mutations: no typed cut; no

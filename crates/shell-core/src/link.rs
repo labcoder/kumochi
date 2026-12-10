@@ -1209,6 +1209,14 @@ impl LinkHandle {
         if self.worker.is_none() {
             return false;
         }
+        // A scripted pair that some other block keeps turns out of; speech is `text_block`'s read.
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(pair) = session
+            .and_then(|session| self.shared.output.pair_for_tests(session.generation))
+            .filter(|pair| matches!(pair.block, output::TurnBlock::Other))
+        {
+            return pair.turns;
+        }
         self.audio_session() == AudioSession::Legacy
             || session.is_some_and(|session| {
                 self.shared
