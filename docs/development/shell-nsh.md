@@ -2959,9 +2959,12 @@ The Windows backend's patch keeps the process's multithreaded apartment alive
 (`CoIncrementMTAUsage`) once `richedit::lib` loads `msftedit.dll`. msftedit keeps COM objects
 such as the spell checker for the whole process; without that hold, when the last apartment
 ends COM unloads their DLLs while msftedit still uses them. The backend's three SVG image
-tests run only with the `svg` feature, which Kumochi's build leaves off. CI doesn't run the
-vendored tests: `cargo test -p nsh-platform-windows --lib` does, with NativeShell's
-`examples/gallery` fonts and animations copied to `examples/gallery` at the repository root.
+tests run only with the `svg` feature, which Kumochi's build leaves off. Text on Windows is
+greyscale-antialiased on every target since 0.9 (ClearType level 0), so the patch makes the
+motion-cache text tests assert no colour fringes; upstream's versions skip that check on every
+host. CI doesn't run the vendored tests: `cargo test -p nsh-platform-windows --lib` does, with
+NativeShell's `examples/gallery` fonts and animations copied to `examples/gallery` at the
+repository root.
 
 The shared scroll owner distinguishes actual reader movement, including the continuation
 of a wheel, drag or key animation, from scroll commands and layout clamps. On Windows a
