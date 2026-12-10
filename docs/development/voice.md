@@ -1579,7 +1579,7 @@ Nothing reaches the brain or the output owner: no key-down, admission, PCM, stop
 capture claim. So the check takes no capture inhibit: nothing it hears is kept or sent. Every exit is `end`, which cancels its generation
 and never releases it, so the worker discards; Esc and Quit cancel through the gate as they
 cancel a hold, and the 60-second hold limit and the start deadline bound a check the same way.
-The join receipt retires the generation and maps a failure to the hold's notices: a cancel, lost
+The host must await the owner's receipt on every exit, including a window close and a lost link, and give it to `MicCheck::receipt`: dropping the owner cancels but never retires, and a gate left cancelled refuses every later hold or check until a new link. The join receipt retires the generation and maps a failure to the hold's notices: a cancel, lost
 session or deadline ends quietly, a closed or missing microphone shows
 `hold-microphone-unavailable`, an unconfirmed stop `hold-unavailable`, the rest `hold-failed`.
 `MicCheck`'s Debug prints its phase only.
