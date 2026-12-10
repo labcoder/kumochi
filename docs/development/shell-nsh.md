@@ -846,9 +846,10 @@ flowchart LR
   thread makes the device and label raster while the person speaks or the model answers, so a
   first ink doesn't wait the 260 to 300 ms a device takes. The typing panel's field taking the
   focus (`TypingEvent::Activated`) wakes it too, so a typed send in the panel finds the device
-  warm before Enter in practice. A send with no focus event before it still races `Thinking`:
-  one from the Chat window, whose field tells the shell nothing of its focus, such as a paste
-  and Enter there. The stage holds them for render's
+  warm before Enter in practice. The Chat window's admitted `WindowReport::Shown` wakes it as
+  well: its field tells the shell nothing of its focus, so showing is the earliest signal, and a
+  send there finds the device warm unless it follows the show within the device's 260 to 300 ms
+  (a paste and Enter at once). The stage holds them for render's
   `WARM_IDLE`, 120 seconds past the last wake or the last host, whichever is later, then lets
   them go as a stage with no warm does; a wake in that time moves the end and makes a device the stage lost. 120 seconds is
   the brain's default run wall clock, so a run that woke the stage seldom draws its first step

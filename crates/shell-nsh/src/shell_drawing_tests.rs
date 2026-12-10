@@ -1595,6 +1595,24 @@ fn a_drawing_shell_wakes_its_stage_when_a_run_starts_and_not_before() {
     }
 }
 
+/// A drawing shell's stage wakes when the Chat window it asked for is shown, not as it is asked
+/// for. Mutation: drop the wake at the admitted `Shown` report.
+#[test]
+fn a_drawing_shell_wakes_its_stage_when_the_chat_window_is_shown() {
+    let jobs = Jobs::default();
+    let (mut shell, _heard, stage) = escapable(&jobs);
+    let now = Instant::now();
+    shell.surface(SurfaceEvent::OpenWindow(Tab::Chat), now);
+    let generation = shell.popout().expect("window requested").generation;
+    let asked = stage.warm();
+    shell.window_event(WindowEvent::Report(generation, WindowReport::Shown), now);
+    assert_eq!(
+        (asked, stage.warm()),
+        (false, true),
+        "cold until the window is shown"
+    );
+}
+
 /// A drawing shell's stage wakes once the typing panel's field takes the focus, not as the panel
 /// opens or shows. Mutation: drop the wake at the panel's activation.
 #[test]
