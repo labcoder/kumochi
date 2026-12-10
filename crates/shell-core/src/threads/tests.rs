@@ -164,17 +164,45 @@ fn kumos_chat_lists_only_while_a_stopped_tasks_note_is_loaded() {
     });
     assert_eq!(chat.current_row(ThreadId(7)), Some(&task));
     assert_eq!(chat.pump_requests(), []);
-    chat.run_state(ThreadId(7));
-    assert_eq!(chat.current_row(ThreadId(7)), None, "its run moved");
-    assert_eq!(
-        chat.pump_requests(),
+    let list = |request| {
         [DataToBrain::PageRequest {
-            request: request + 2,
+            request,
             page: PageOf::Threads {
                 search: None,
                 after: None,
             },
         }]
+    };
+    chat.run_state(ThreadId(9));
+    assert_eq!(
+        chat.current_row(ThreadId(7)),
+        Some(&task),
+        "another thread's run moves only its own row"
+    );
+    assert_eq!(chat.pump_requests(), list(request + 2));
+    chat.run_state(ThreadId(7));
+    assert_eq!(chat.current_row(ThreadId(7)), None, "its run moved");
+    let landed = |chat: &mut Threads, request| {
+        chat.apply(DataToShell::ThreadList {
+            request,
+            threads: vec![task.clone()],
+            next: None,
+        });
+    };
+    landed(&mut chat, request + 2);
+    assert_eq!(
+        chat.current_row(ThreadId(7)),
+        None,
+        "a read sent before its run moved leaves it stale"
+    );
+    assert_eq!(chat.pump_requests(), list(request + 3));
+    landed(&mut chat, request + 3);
+    assert_eq!(chat.current_row(ThreadId(7)), Some(&task));
+    chat.run_state(ThreadId(7));
+    assert_eq!(
+        chat.pump_requests(),
+        list(request + 4),
+        "even the first row is read again"
     );
 }
 
