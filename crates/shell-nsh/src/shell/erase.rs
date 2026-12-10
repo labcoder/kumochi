@@ -223,6 +223,7 @@ impl Shell {
     /// One send per opening, from the admitted Settings host whose dialog it was, and only where
     /// the platform erases; the next consent needs a new opening. The host stays up and its row
     /// reads the request; only maintenance withdraws it.
+    #[expect(clippy::fn_params_excessive_bools, reason = "the checkbox's one bit")]
     pub(super) fn confirm_erase(&mut self, opening: u64, remove_models: bool) {
         self.confirm_erase_on(Os::DELETE_EVERYTHING, opening, remove_models);
     }
