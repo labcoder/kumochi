@@ -942,7 +942,23 @@ fn insert_turn(
         Some(text),
         None,
         now,
-    )
+    )?;
+    note_stopped_task(conn, thread, run, now)
+}
+
+/// Kumo's note that a turn in its thread stopped a working task, written with the turn. The
+/// coordinator gives the replacing run the next id and stores the replaced run's end before its
+/// begin, so a previous run that ended `replaced` in a task is the one this run stopped.
+fn note_stopped_task(conn: &Connection, thread: i64, run: i64, now: i64) -> Result<(), StoreError> {
+    conn.execute(
+        "INSERT INTO events (thread, run, kind, body, created_ms)
+         SELECT ?1, NULL, 'task_stopped', json_object('thread', s.thread, 'run', s.id), ?3
+         FROM runs s JOIN threads t ON t.id = s.thread AND t.kind = 'thread'
+         WHERE s.id = ?2 - 1 AND s.state = 'interrupted' AND s.reason = 'replaced'
+         AND EXISTS (SELECT 1 FROM threads m WHERE m.id = ?1 AND m.kind = 'main')",
+        params![thread, run, now],
+    )?;
+    Ok(())
 }
 
 fn insert_event(
