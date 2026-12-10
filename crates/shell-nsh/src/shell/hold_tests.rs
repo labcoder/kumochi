@@ -56,9 +56,16 @@ fn drained(shell: &mut Shell) -> Drained {
     drained
 }
 
-/// A connected shell with hold-to-talk on and speech input ready, under `settings`.
+/// [`ready_on`] a fresh connection.
 fn ready(now: Instant, settings: LinkEvent) -> (Shell, async_channel::Receiver<ControlToBrain>) {
-    let (mut shell, heard) = connected(now);
+    ready_on(connected(now), settings)
+}
+
+/// A connected shell with hold-to-talk on and speech input ready, under `settings`.
+pub(super) fn ready_on(
+    (mut shell, heard): (Shell, async_channel::Receiver<ControlToBrain>),
+    settings: LinkEvent,
+) -> (Shell, async_channel::Receiver<ControlToBrain>) {
     // Session 1's output, as a connection opens it with talk-back off: none.
     shell.link.output().begin_quiet(1);
     shell.apply(LinkEvent::Voice {
@@ -102,6 +109,7 @@ pub(in crate::platform::shell) fn recognize(
         generation,
         qpc: 2,
         checked: None,
+        cut: None,
         pointer,
     };
     key(shell, recognized, now);
@@ -266,6 +274,7 @@ fn a_refused_hold_gives_its_talk_escape_back_once_and_stays_refused() {
         generation: Ok(generation),
         qpc: 2,
         checked: None,
+        cut: None,
         pointer: None,
     };
     shell.native(
@@ -727,6 +736,7 @@ fn no_debug_output_carries_a_hold_s_pointer() {
         generation,
         qpc: 2,
         checked: None,
+        cut: None,
         pointer,
     };
     let end = HoldKey::End {

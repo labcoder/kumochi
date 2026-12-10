@@ -18,6 +18,7 @@ use kumochi_shell_core::{
     },
     link::LinkHandle,
     platform::{keys::dispatch::Keys, presence::focus},
+    voice::gates::CutView,
 };
 use nsh_core::{NodeId, element::run_on_main_thread};
 use nsh_platform_windows::element_bounds;
@@ -76,8 +77,8 @@ impl crate::platform::Keys for super::Windows {
     /// Plain Esc is the dock keys' own hotkey.
     const PLAIN_ESCAPE: crate::platform::EscapeSource = crate::platform::EscapeSource::Keys;
 
-    fn watch(link: LinkHandle, route: Sender<NativeEvent>) {
-        super::keys::watch(link, route);
+    fn watch(link: LinkHandle, route: Sender<NativeEvent>, cuts: CutView) {
+        super::keys::watch(link, route, cuts);
     }
 
     fn wire(route: Sender<NativeEvent>) {

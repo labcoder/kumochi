@@ -17,6 +17,8 @@ use kumochi_shell_core::input::{Effect, Event, Gesture, TalkHeld};
 use kumochi_shell_core::link::LinkHandle;
 use kumochi_shell_core::platform::delivery::EventTime;
 use kumochi_shell_core::voice::Stamp;
+use kumochi_shell_core::voice::barge::{self, Entered};
+use kumochi_shell_core::voice::gates::CutView;
 
 use crate::platform::shell::{HoldKey, KeyEffect, NativeEvent};
 use crate::platform::shortcut::Lease;
@@ -74,13 +76,19 @@ pub(crate) struct Hold<K: ChordKeys> {
     lost: Cell<bool>,
     /// What the system's keys let go of beside the hold when it is lost.
     on_lost: Box<dyn Fn()>,
+    /// The pump's presented and drained runs, which a key-down may cut.
+    cuts: CutView,
+    /// What the chord's key-down read, kept through its recognition.
+    entered: Cell<Option<Entered>>,
 }
 
 impl<K: ChordKeys> Hold<K> {
-    /// Keeps the link and the route to the pump, and runs `on_lost` once, as the hold is lost.
+    /// Keeps the link, the route to the pump and the pump's cut reads, and runs `on_lost` once,
+    /// as the hold is lost.
     pub(crate) fn new(
         link: LinkHandle,
         route: Sender<NativeEvent>,
+        cuts: CutView,
         on_lost: impl Fn() + 'static,
     ) -> Self {
         Self {
@@ -95,6 +103,8 @@ impl<K: ChordKeys> Hold<K> {
             stamp: Cell::new(0),
             lost: Cell::new(false),
             on_lost: Box::new(on_lost),
+            cuts,
+            entered: Cell::new(None),
         }
     }
 
@@ -140,33 +150,51 @@ impl<K: ChordKeys> Hold<K> {
         presses.record(event, &at);
         let mut state = self.gesture.get();
         let session = self.link.link_generation();
+        let stamped = |choice| Stamp {
+            target: (None, 0),
+            session,
+            choice,
+        };
+        // Key-down reads the run the pump's pair presents, else the one it drains, and asks the
+        // pair once about that run; recognition re-reads that same run under this link's pair.
         let delivery = self.fence.borrow_mut().reduce_with_keyboard_read(
             &mut state,
             event,
             at.instant,
             at.queued_press.filter(|_| !at.repeated_modifier),
             || {
-                (self.link.can_start_voice_gesture(session)
-                    && presses.ready(|press| self.link.voice_ready_before(press)))
-                .then_some(session)
+                let link = &self.link;
+                let presented = self.cuts.cut(session);
+                let entry = barge::enter(
+                    self.entered.get(),
+                    stamped(link.choice_revision()),
+                    None,
+                    presented,
+                    |run| link.hold_block(session, run),
+                    || link.can_start_voice_gesture(session),
+                )
+                .filter(|_| presses.ready(|press| link.voice_ready_before(press)));
+                self.entered.set(entry);
+                entry.map(|_| session)
             },
             || at.recovery_time().ok(),
         );
         presses.release(event);
         self.presses.set(presses);
         self.gesture.set(state);
+        let cut = match self.entered.get() {
+            Some(Entered::Cut(cut)) => Some((cut.run, cut.classified)),
+            _ => None,
+        };
         let hold = |key| {
-            let choice = self.link.choice_revision();
-            let at = Stamp {
-                target: (None, 0),
-                session,
-                choice,
-            };
+            let at = stamped(self.link.choice_revision());
             self.send(NativeEvent::Hold { stamp: at, key });
         };
         self.fence_input(event, &delivery.intents, hold, K::input_stamp());
         for intent in delivery.intents.into_iter().flatten() {
             let effect = match intent {
+                // A chord that cuts speech takes no inhibit until that speech is quiet.
+                Intent::Warm(_) if cut.is_some() => continue,
                 Intent::Warm(gesture) => {
                     self.warm.set(true);
                     hold(HoldKey::Warm {
@@ -200,6 +228,7 @@ impl<K: ChordKeys> Hold<K> {
                         qpc: K::input_stamp(),
                         checked: permit,
                         pointer: K::pointer(),
+                        cut,
                     });
                     let Some(effect) = effect else { continue };
                     effect
@@ -219,6 +248,10 @@ impl<K: ChordKeys> Hold<K> {
                 Intent::Unavailable => continue,
             };
             self.send(NativeEvent::Keys { stamp, effect });
+        }
+        // What a key-down read is that chord's alone: the next chord reads the pair afresh.
+        if !state.held() {
+            self.entered.set(None);
         }
         if !state.engaged() && self.warm.replace(false) {
             hold(HoldKey::Disengaged);
@@ -314,7 +347,7 @@ impl<K: ChordKeys> Hold<K> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
     use std::time::{Duration, Instant};
@@ -326,20 +359,21 @@ mod tests {
     use kumochi_shell_core::input::{Edge, Event, Key};
     use kumochi_shell_core::link::LinkHandle;
     use kumochi_shell_core::platform::delivery::EventTime;
+    use kumochi_shell_core::voice::gates::CutView;
 
     use super::{ChordKeys, Delivered, Hold, Legacy};
     use crate::platform::shell::{HoldKey, KeyEffect, NativeEvent};
 
     const POINTER: Option<ReleasePointer> = Some(ReleasePointer(PhysicalPoint([3, 4])));
-    const STAMP: u64 = 77;
+    pub(crate) const STAMP: u64 = 77;
 
     thread_local! {
         static SUSPENDED: Cell<bool> = const { Cell::new(false) };
     }
 
     /// Keys whose talk Esc is refused or taken as asked.
-    struct Fake {
-        refuse: bool,
+    pub(crate) struct Fake {
+        pub(crate) refuse: bool,
     }
 
     impl ChordKeys for Fake {
@@ -373,26 +407,31 @@ mod tests {
 
     fn wired(link: LinkHandle) -> (Hold<Fake>, Receiver<NativeEvent>) {
         let (route, told) = async_channel::unbounded();
-        (Hold::new(link, route, || {}), told)
+        (Hold::new(link, route, CutView::default(), || {}), told)
     }
 
     fn ready() -> LinkHandle {
         LinkHandle::recording().0
     }
 
-    fn deliver(hold: &Hold<Fake>, keys: &Fake, event: Event, at: Instant) -> Delivered {
+    pub(crate) fn deliver(hold: &Hold<Fake>, keys: &Fake, event: Event, at: Instant) -> Delivered {
         let at = EventTime::new(at)
             .with_queued_press(2)
             .with_keyboard_read(Ok);
         hold.deliver(1, keys, event, at)
     }
 
-    fn chord(hold: &Hold<Fake>, keys: &Fake, edge: Edge, at: Instant) -> Option<Instant> {
+    pub(crate) fn chord(
+        hold: &Hold<Fake>,
+        keys: &Fake,
+        edge: Edge,
+        at: Instant,
+    ) -> Option<Instant> {
         [Key::LeftControl, Key::LeftAlt]
             .map(|key| deliver(hold, keys, Event::Key { key, edge }, at).deadline)[1]
     }
 
-    fn told(told: &Receiver<NativeEvent>) -> Vec<NativeEvent> {
+    pub(crate) fn told(told: &Receiver<NativeEvent>) -> Vec<NativeEvent> {
         std::iter::from_fn(|| told.try_recv().ok()).collect()
     }
 
@@ -517,7 +556,9 @@ mod tests {
         let lost = Rc::new(Cell::new(0));
         let counted = Rc::clone(&lost);
         let (route, heard) = async_channel::unbounded();
-        let hold = Hold::<Fake>::new(ready(), route, move || counted.set(counted.get() + 1));
+        let hold = Hold::<Fake>::new(ready(), route, CutView::default(), move || {
+            counted.set(counted.get() + 1);
+        });
         assert!(heard.close());
         chord(&hold, &Fake { refuse: false }, Edge::Down, Instant::now());
         assert_eq!(lost.get(), 1, "the chord's failed send lost it");
