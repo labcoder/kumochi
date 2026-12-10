@@ -89,8 +89,8 @@ again whatever its hold held (a repeat carries no screenshot), a broken-off answ
 delivery or a failure with no recorded delivery is asked again, and NotAccepted offers nothing.
 A `Repeated` original keeps its stored line, offers nothing and sets `asked_below`. The caller
 supplies only what a press is doing (`MineFacts::asking`, from `Runs::asking`), and
-`ChatRows::offered` answers the decision's re-check. This module does not admit a repeat or infer a run outcome from a saved
-assistant segment.
+`ChatRows::offered` answers the decision's re-check. This module does not admit a repeat or
+infer a run outcome from a saved assistant segment.
 
 ## Keeping the place
 
