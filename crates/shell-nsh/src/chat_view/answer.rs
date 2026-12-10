@@ -450,7 +450,7 @@ mod tests {
 
     #[test]
     fn a_single_line_break_stays_a_break_outside_code() {
-        use nsh_base::text_view::{Block, Inline};
+        use nsh_base::text_view::{Block, ColumnAlign, Inline};
 
         assert_eq!(
             read("one\ntwo\n*three\nfour*").blocks,
@@ -471,6 +471,15 @@ mod tests {
                 Inline::Break,
                 Inline::text("b")
             ])]
+        );
+        assert_eq!(
+            read("Getting\nstarted\n-------").blocks,
+            vec![Block::Heading {
+                level: 2,
+                content: vec![Inline::text("Getting started")],
+                anchor: Some("getting-started".into()),
+                align: ColumnAlign::None,
+            }]
         );
         assert_eq!(
             read("`one\ntwo`").blocks,
