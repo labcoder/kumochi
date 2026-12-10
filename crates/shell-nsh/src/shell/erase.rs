@@ -308,9 +308,7 @@ impl Shell {
         let old = &self.screen;
         if old.page == self.page
             && old.status == status
-            && old.link == self.linked
-            && old.retry == retry
-            && old.offered == self.delete_everything
+            && (old.link, old.retry, old.offered) == (self.linked, retry, self.delete_everything)
             && old.opening == self.opening
             && old.window == self.window
             && old.assistant == assistant

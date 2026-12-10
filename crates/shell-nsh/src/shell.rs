@@ -799,6 +799,7 @@ pub(crate) struct Shell {
     connections: connections::Mounted,
     /// Whether this shell takes a confirmation: the platform's [`Host::DELETE_EVERYTHING`], which
     /// the tests set themselves.
+    #[expect(clippy::struct_excessive_bools, reason = "the platform's capability, set once")]
     delete_everything: bool,
     /// The opening a confirmation is taken for now, and the last one issued.
     opening: Option<u64>,
