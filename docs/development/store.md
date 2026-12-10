@@ -585,8 +585,8 @@ backups and the pagefile.
 - it's the live thread's newest user event;
 - its run failed in a way that allows that repeat, judged from the failure its page shows (a
   NotSent contradicted by a sent picture is dropped first). `NotSent` allows `try_again`, and
-  `PartialAnswer`, `Unproven` or no recorded failure allows `ask_again`. `NotAccepted`, a done run and a
-  stopped run allow neither.
+  `PartialAnswer`, `Unproven` or no recorded failure allows `ask_again`. `NotAccepted`, a done
+  run and a stopped run allow neither.
 
 The repeat's own user event is newer than the original, so the newest-turn rule also makes a
 repeat single-use; the `runs_repeats` unique index keeps that true in the file itself.

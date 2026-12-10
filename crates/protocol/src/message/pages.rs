@@ -207,7 +207,7 @@ pub enum DeliveryProof {
     NotAccepted,
     /// An answer was received but broke off.
     PartialAnswer,
-    /// Nothing proves whether the request arrived; only the cause is known.
+    /// Nothing proves what became of the request; only the cause is known.
     Unproven,
 }
 

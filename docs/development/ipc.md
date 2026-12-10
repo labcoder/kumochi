@@ -827,8 +827,9 @@ builds isn't promised ([CONTRIBUTING](../../CONTRIBUTING.md)). The pipe tap name
 records no fields, and it never records pages, so no recording format changes.
 
 `DeliveryProof::Unproven` (tag 3) is appended for a saved failure whose cause is known but whose
-delivery nothing proves: a usage limit refused before the upload finished, or inside the stream
-before any answer text ([runs](runs.md#availability)). History pages carry it in
+delivery nothing proves: any usage limit nothing ties to delivery, such as one refused before the
+upload finished, one inside the stream before any answer text, or one read after the upload of a
+request other than the turn's first ([runs](runs.md#availability)). History pages carry it in
 `ConnectionFailed`. **Old readers:** no existing tag moves. An older build decoding it hits an
 unknown variant index, which postcard refuses, so the page frame fails to decode and that side's
 data reader ends the connection, as for the tags above; the handshake refuses a different build

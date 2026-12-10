@@ -1376,8 +1376,8 @@ it.
 The thread's newest message, when its page says it failed in a way that allows it, offers a
 repeat on its delivery line: Try again for one that was never sent, whatever its hold held (a
 repeat carries no screenshot), and Ask again for one that may have been read (a broken-off
-answer, an unproven delivery, or no recorded delivery). Not delivered offers none: its cause's move mends it. The
-button's name is its label and the message's words. A press goes to the pump as
+answer, an unproven delivery, or no recorded delivery). Not delivered offers none: its cause's
+move mends it. The button's name is its label and the message's words. A press goes to the pump as
 `chat::Input::Repeat`, which asks `Runs` and decides it as a send is decided: it waits for its
 pair's `TextReady`, and one that would stop another task's run asks the box's question first,
 whose Send and stop it sends the repeat and whose Not now spends the press. While it goes the
