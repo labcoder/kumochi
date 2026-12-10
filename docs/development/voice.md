@@ -1579,10 +1579,22 @@ Nothing reaches the brain or the output owner: no key-down, admission, PCM, stop
 capture claim. So the check takes no capture inhibit: nothing it hears is kept or sent. Every exit is `end`, which cancels its generation
 and never releases it, so the worker discards; Esc and Quit cancel through the gate as they
 cancel a hold, and the 60-second hold limit and the start deadline bound a check the same way.
-The host must await the owner's receipt on every exit, including a window close and a lost link, and give it to `MicCheck::receipt`: dropping the owner cancels but never retires, and a gate left cancelled refuses every later hold or check until a new link. The join receipt retires the generation and maps a failure to the hold's notices: a cancel, lost
+The host must await the owner's receipt on every exit, including a window close and a lost link, and give it to `MicCheck::receipt`: dropping the owner cancels but never retires, and a gate left cancelled refuses every later hold or check until a new link.
+NativeShell makes that wait structural: its `CheckMic` owns the `MicOwner` from start to receipt,
+and its only ways out, `join` and its drop (which cancels first), hand the owner to a thread that
+awaits `receipt()`. No task cancel, pump drop or dropped ask can skip it. The join receipt retires the generation and maps a failure to the hold's notices: a cancel, lost
 session or deadline ends quietly, a closed or missing microphone shows
 `hold-microphone-unavailable`, an unconfirmed stop `hold-unavailable`, the rest `hold-failed`.
 `MicCheck`'s Debug prints its phase only.
+
+In NativeShell the pump (`shell/check.rs`) holds the check, its `CheckMic` until the running
+receipt is decided, and the `CheckView` the Voice rows show. **Check microphone** appears only
+while the Voice rows report a microphone available, so the Mac shows none until capture lands. A
+press stops the sample and opens the check; Play ends it. The root (`check_source.rs`) watches
+the running receipt, then runs `hear` off the engine and tells the pump `Heard` once and the
+receipt. A check whose start deadline passed before it listened shows
+`hold-microphone-unavailable`; the 60-second end stays quiet. Every way off the step
+(`left_welcome_voice`) and `Shell::end` call `check_end`.
 
 ### The capture inhibit
 

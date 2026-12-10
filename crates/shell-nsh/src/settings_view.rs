@@ -6,6 +6,7 @@ use kumochi_protocol::message::{Backdrop, KumoRate, Look};
 use kumochi_shell_core::presence::navigation::Section;
 use kumochi_shell_core::settings::{AppearanceChange, AppearanceFields};
 use kumochi_shell_core::strings::{Strings, Text};
+use kumochi_shell_core::voice::level::VoiceLevel;
 use nsh_base::{radio_group, tabs};
 use nsh_core::LiveRegion;
 use nsh_core::element::{
@@ -67,6 +68,8 @@ pub(crate) struct Settings {
     pub(crate) shortcut: fn() -> AnyElement,
     pub(crate) connections: Signal<Projection>,
     pub(crate) copy_failed: Signal<Option<Instant>>,
+    /// What the gate's owner hears: the pending hold's level, or Welcome's microphone check's.
+    pub(crate) heard: Signal<VoiceLevel>,
 }
 
 impl Settings {
@@ -78,6 +81,10 @@ impl Settings {
             shortcut,
             connections: signal(Projection::default()),
             copy_failed: signal(None),
+            heard: nsh_core::element::signal_with(
+                VoiceLevel::default(),
+                nsh_core::element::SignalEquals::Never,
+            ),
         }
     }
 }

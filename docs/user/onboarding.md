@@ -8,7 +8,9 @@ sign in with ChatGPT or Claude Code, or continue without one; a sign-in you star
 running when you continue; **Finish later** cancels it only while the page is still **Connect**.
 **Voice** lets you choose how
 you talk with Kumo: **Use voice**, the microphone, **Speak answers aloud**, a sample (once
-spoken replies are installed) and when to free memory. Leaving the page stops the sample. Voice
+spoken replies are installed) and when to free memory. Press **Check microphone** to see Kumo's
+light follow your voice; nothing is recorded or sent, and leaving the page, **Stop** or playing
+the sample ends it. Leaving the page stops the sample. Voice
 models are installed or removed in [Settings](settings.md), not here. **Shortcut** lets you set
 or try the shortcut and explains screen use in this build. On **Ready**, choose **Finish**.
 

@@ -93,7 +93,7 @@ pub(super) fn welcome(
             }
         })
         .child(progress_dots(step, &strings))
-        .children((step != Welcome::Language).then(crate::ui::kumo::view::welcome_face))
+        .children((step != Welcome::Language).then(|| face(step, settings)))
         .child(title(step, screen, Rc::clone(&strings)))
         .child(
             scroll().flex_1().min_h(px(0.0)).child(match step {
@@ -158,6 +158,17 @@ pub(super) fn welcome(
             finish_later,
             &strings,
         ))
+}
+
+/// Kumo above the step: on Voice, listening while the microphone check does.
+fn face(step: Welcome, settings: Settings) -> nsh_core::element::View {
+    use crate::ui::kumo::view::{listening_face, welcome_face};
+    if step != Welcome::Voice {
+        return welcome_face();
+    }
+    let screen = settings.screen;
+    let listening = move || screen.with(|s| s.voice.as_ref().is_some_and(|v| v.check().listening));
+    listening_face(listening, settings.heard, settings.appearance.saved)
 }
 
 fn voice_page(

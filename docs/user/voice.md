@@ -79,7 +79,8 @@ without saving the words or calling a model; it is not queued for a later retry.
 The dock/status panel shows preparing, listening, stopping, transcribing and thinking.
 While it listens, Kumo's light follows how loudly you speak, so you can see the microphone
 hearing you. While Kumo reads an answer aloud, its light follows its own voice the same way.
-With reduced motion on, Kumo stays still.
+With reduced motion on, Kumo stays still. Welcome's **Check microphone** shows the same light
+before your first hold, and records and sends nothing.
 The answer opens in the existing chat panel without taking focus from your app. Empty speech
 creates no message. Recognized words become ordinary deletable chat history; raw audio is not
 saved.
