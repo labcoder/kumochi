@@ -932,10 +932,10 @@ impl Threads {
             pending.stale = true;
             return;
         }
-        // Kumo's chat lists only for its stopped tasks' notes, which read each row's latest run, so
-        // even the first row is read again.
+        // A stopped task's note reads its row's latest run, so then even the first row is read again.
         if self.list_needed.is_none()
-            && (self.view == View::Chat || self.rows.first().is_none_or(|row| row.id != thread))
+            && ((self.view == View::Chat && self.names_stopped_tasks())
+                || self.rows.first().is_none_or(|row| row.id != thread))
         {
             self.list_needed = Some(Read::Repair);
         }
