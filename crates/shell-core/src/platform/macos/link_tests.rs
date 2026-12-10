@@ -11,7 +11,6 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use async_channel::TryRecvError;
 use kumochi_protocol::constants::{BRAIN_EXIT_BUSY, SESSION_READY};
 use kumochi_protocol::message::{AudioSession, ControlToBrain};
 use kumochi_session::Channel;
@@ -32,8 +31,10 @@ use crate::platform::connect::{Failed, LinkError, connect_pair_with};
 /// The owner's grace before a kill, and its wait after one.
 const WAIT: Duration = Duration::from_millis(300);
 const BOUND: Duration = Duration::from_secs(10);
-/// How long a brain waits to see the shell shut its ends down before it goes on regardless.
-const SHUTDOWN_SEEN: Duration = Duration::from_secs(5);
+/// A wait on an event that must come ends here and fails the test instead of hanging it. It is
+/// no deadline to race: every wait it guards returns on its event, and nothing slow enough to
+/// reach this is a load.
+const HANG_GUARD: Duration = Duration::from_secs(120);
 
 #[derive(Default)]
 struct Script {
@@ -254,12 +255,10 @@ fn held_after_commit(child: &Child) -> mpsc::Sender<()> {
     release
 }
 
-/// Waits until the shell's end of `control` is shut down, for no longer than [`SHUTDOWN_SEEN`].
+/// Waits until the shell's end of `control` is shut down, for no longer than [`HANG_GUARD`].
 /// Only EOF counts: a byte or a timeout fails the brain, which the test then shows.
 fn shut_down_seen(control: &UnixStream) {
-    control
-        .set_read_timeout(Some(SHUTDOWN_SEEN))
-        .expect("bounded");
+    control.set_read_timeout(Some(HANG_GUARD)).expect("bounded");
     let mut byte = [0];
     let read = (&*control).read(&mut byte).map_err(|error| error.kind());
     assert_eq!(read, Ok(0), "the shell shut its end down");
@@ -370,23 +369,41 @@ fn link_with(
     (handle, states)
 }
 
+/// Closes `states` after [`HANG_GUARD`], so a wait on it that never gets its event ends.
+fn hang_guard(states: &async_channel::Receiver<LinkEvent>) {
+    let states = states.clone();
+    thread::spawn(move || {
+        thread::sleep(HANG_GUARD);
+        states.close();
+    });
+}
+
+/// Blocks until an event `wanted` arrives.
 fn until(states: &async_channel::Receiver<LinkEvent>, wanted: impl Fn(&LinkEvent) -> bool) {
-    let by = Instant::now() + BOUND;
+    hang_guard(states);
     loop {
-        match states.try_recv() {
+        match states.recv_blocking() {
             Ok(event) if wanted(&event) => return,
             Ok(_) => {}
-            Err(TryRecvError::Empty) if Instant::now() < by => {
-                thread::sleep(Duration::from_millis(5));
-            }
-            Err(error) => panic!("the event didn't come in time: {error:?}"),
+            Err(error) => panic!("the event never came: {error:?}"),
         }
     }
 }
 
+/// Blocks until the link thread has returned, which closes `states` once it holds no sender.
+fn link_ended(states: &async_channel::Receiver<LinkEvent>, link: &LinkHandle) {
+    hang_guard(states);
+    while states.recv_blocking().is_ok() {}
+    assert_ne!(
+        link.quit_end(),
+        QuitEnding::Pending,
+        "the link thread returned"
+    );
+}
+
 /// Waits for the link thread to return.
 fn worker_ended(link: &LinkHandle) {
-    let by = Instant::now() + BOUND;
+    let by = Instant::now() + HANG_GUARD;
     while link.quit_end() == QuitEnding::Pending {
         assert!(Instant::now() < by, "the link thread returned in time");
         thread::sleep(Duration::from_millis(5));
@@ -1155,7 +1172,7 @@ fn a_failed_item_read_lets_a_child_that_exits_on_eof_exit_unkilled() {
 fn a_link_that_doesnt_relaunch_ends_on_a_refused_first_touch_with_its_kind() {
     let child = Child::default();
     // The child exits only on EOF, so no kill may come first.
-    child.script().grace = Some(BOUND);
+    child.script().grace = Some(HANG_GUARD);
     let attempts = Arc::new(AtomicUsize::new(0));
     let (events, states) = async_channel::unbounded();
     let link = {
@@ -1187,7 +1204,7 @@ fn a_link_that_doesnt_relaunch_ends_on_a_refused_first_touch_with_its_kind() {
         )
     };
     until(&states, failed);
-    worker_ended(&link);
+    link_ended(&states, &link);
     assert_eq!(
         link.refusal(),
         Some(LinkRefusal::FirstTouch(FirstTouchError::Busy))
