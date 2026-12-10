@@ -345,6 +345,54 @@ fn a_repeat_that_would_stop_a_task_asks_first_and_send_and_stop_it_sends_the_eve
     );
 }
 
+/// A send's question asked about the box's words, so an edit closes it and stops nothing; a
+/// repeat's and a Carry on's ask about a stopped conversation, so typing leaves them open and a
+/// repeat still goes on Send and stop it. Mutation: close any question on `Edited`.
+#[test]
+fn editing_the_box_closes_a_sends_question_and_leaves_a_repeat_or_carry_on_open() {
+    let mut chat = chat_open();
+    chat.asked("my words");
+    chat.ask(Input::Edited);
+    let (composer, told) = chat.step();
+    assert_eq!(composer.map(|c| c.asking), Some(None));
+    assert!(told.is_empty());
+    assert_eq!(chat.turns(), []);
+    chat.ask(Input::Replace("my words".into()));
+    assert_eq!(chat.turns(), [], "an answer after the edit is spent");
+
+    let mut chat = chat_open();
+    chat.stored(PageEventKind::FailedUser);
+    let _ = chat
+        .shell
+        .apply(run_state(TASK.thread.0, TASK.run.0, Phase::Thinking));
+    chat.repeat();
+    chat.step();
+    chat.ask(Input::Edited);
+    chat.ask(Input::Replace(String::new()));
+    chat.step();
+    assert_eq!(
+        chat.repeats().len(),
+        1,
+        "a repeat's question stays and its press goes"
+    );
+
+    let mut chat = chat_open();
+    chat.noted();
+    let _ = chat
+        .shell
+        .apply(run_state(TASK.thread.0, TASK.run.0, Phase::Thinking));
+    assert!(chat.listed(&[stopped_row("Pricing notes", STOPPED.1)]));
+    chat.carry_on();
+    chat.ask(Input::Edited);
+    chat.ask(Input::Replace(String::new()));
+    chat.step();
+    assert_eq!(
+        chat.turns().len(),
+        1,
+        "a Carry on's question stays and its answer goes"
+    );
+}
+
 #[test]
 fn not_now_closes_the_question_and_stops_nothing() {
     let mut chat = chat_open();

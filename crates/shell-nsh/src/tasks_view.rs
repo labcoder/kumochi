@@ -717,7 +717,8 @@ fn reply(
     let answer = move |words: String| TasksInput::Answer { thread, words };
     let sendable =
         move || reply.with(|words| !words.trim().is_empty()) && cards.with(|c| c.asking.is_none());
-    let (submitted, opened, asked) = (send.clone(), send.clone(), send.clone());
+    let (submitted, opened, asked, edited) =
+        (send.clone(), send.clone(), send.clone(), send.clone());
     let open_label = strings.get(Text::TasksOpenTask);
     let field = element_ref();
     drop(request_animation_frame(move |_| field.focus()));
@@ -747,6 +748,12 @@ fn reply(
                         .on_change(move |words: &str| {
                             reply.set(words.to_owned());
                             notice.set(None);
+                            // The question asked about the words as they were, so an edit takes it back.
+                            if cards.with_untracked(|c| {
+                                c.asking.as_ref().is_some_and(|(on, _)| *on == thread)
+                            }) {
+                                edited(TasksInput::NotNow(thread));
+                            }
                         })
                         .on_submit(move |words: &str| {
                             if sendable() {

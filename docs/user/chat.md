@@ -117,4 +117,4 @@ the question instead and stops nothing.
 
 If a task is working when you send, Kumo asks first: "Pricing notes is working. Sending this
 stops it." **Not now** keeps your words in the box; **Send and stop it** sends them and stops
-that task. If the task finishes while you decide, the question goes away and nothing is stopped.
+that task. Changing your words closes the question the same way as Not now. If the task finishes while you decide, the question goes away and nothing is stopped.
