@@ -13,6 +13,7 @@ use kumochi_shell_core::presence::typing::Submission;
 use kumochi_shell_core::runs::Target;
 use kumochi_shell_core::strings::Strings;
 use kumochi_shell_core::strings::Text;
+use kumochi_shell_core::tasks::Open;
 use kumochi_shell_core::voice::barge::{RECHECK, WAIT};
 
 use super::escape::{press, speak, speaker_stops, tick};
@@ -2022,4 +2023,56 @@ fn a_row_a_run_state_moved_never_offers_carry_on() {
     assert!(told.is_empty(), "nothing is lent, so nothing is refused");
     assert_eq!(chat.turns(), []);
     assert_eq!(chat.target(), Target::Kumo);
+}
+
+/// Kumo's own answer moves only Kumo's row, so the note keeps its second sentence and Carry on
+/// while the list is read again.
+#[test]
+fn kumos_own_answer_keeps_the_note_waiting() {
+    let mut chat = chat_open();
+    chat.noted();
+    assert!(chat.listed(&[stopped_row("Pricing notes", STOPPED.1)]));
+    let _ = chat.shell.apply(run_state(1, 9, Phase::Thinking));
+    chat.step();
+    assert_eq!(
+        chat.note(),
+        ("Pricing notes stopped so I could answer.".into(), true)
+    );
+}
+
+/// A task left open in Tasks doesn't take over Kumo's chat when the note's Carry on lends it the
+/// target: Kumo's conversation stays shown while the question is open and while the turn is owed.
+#[test]
+fn a_task_left_open_in_tasks_keeps_kumos_conversation_while_lent() {
+    let mut chat = chat_open();
+    let tasks = Visit::new(Host::Panel(1));
+    for input in [
+        chat::TasksInput::Enter(String::new()),
+        chat::TasksInput::Open(Open::Task(STOPPED.0)),
+        chat::TasksInput::Leave,
+    ] {
+        let _ = chat
+            .shell
+            .native(NativeEvent::Tasks(tasks.clone(), input), Instant::now());
+        chat.step();
+    }
+    chat.noted();
+    let _ = chat
+        .shell
+        .apply(run_state(TASK.thread.0, TASK.run.0, Phase::Thinking));
+    assert!(chat.listed(&[stopped_row("Pricing notes", STOPPED.1)]));
+    let shown = |chat: &Opened| chat.shell.chat.read(|threads, _, _| threads.open);
+    let (composer, _) = chat.carry_on();
+    assert!(composer.and_then(|c| c.asking).is_some());
+    assert_eq!(chat.target(), Target::Task(STOPPED.0));
+    assert_eq!(
+        shown(&chat),
+        Some(ThreadId(1)),
+        "while the question is open"
+    );
+    chat.ask(Input::Replace(String::new()));
+    chat.step();
+    assert_eq!(chat.turns().len(), 1);
+    assert_eq!(chat.target(), Target::Task(STOPPED.0));
+    assert_eq!(shown(&chat), Some(ThreadId(1)), "while the turn is owed");
 }

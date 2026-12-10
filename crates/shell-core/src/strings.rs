@@ -222,6 +222,7 @@ texts! {
     ChatTaskStopped => "chat-task-stopped",
     ChatTaskStoppedUnnamed => "chat-task-stopped-unnamed",
     ChatTaskStoppedWaiting => "chat-task-stopped-waiting",
+    ChatTaskStoppedCarryOn => "chat-task-stopped-carry-on",
 
     // Tasks
     Threads => "threads-title",

@@ -413,13 +413,16 @@ fn stopped(list: List, event: EventId) -> View {
                 .gap(|| px(length(Size::GapCard, 6.0)))
                 .child(caption(waiting.clone()))
                 .child(
-                    compact(carry_on.clone(), Kind::Link, move || !list.active.get()).on_press(
-                        move || {
+                    compact(carry_on.clone(), Kind::Link, move || !list.active.get())
+                        .accessibility_label(move || {
+                            Some(SharedString::from(shown.with(|row| row.label.clone())))
+                        })
+                        .on_press(move || {
                             if list.accepts(visit) {
                                 list.send(Input::CarryOn(event));
+                                list.field.focus();
                             }
-                        },
-                    ),
+                        }),
                 )
         },
     ))

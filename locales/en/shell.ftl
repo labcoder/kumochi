@@ -220,6 +220,8 @@ chat-task-stopped = { $task } stopped so I could answer.
 chat-task-stopped-unnamed = A task stopped so I could answer.
 # Only while the task's latest run is still the one that turn stopped.
 chat-task-stopped-waiting = It's waiting in Tasks.
+# Carry on's name for a screen reader when the task is named.
+chat-task-stopped-carry-on = Carry on { $task }
 
 # Tasks
 

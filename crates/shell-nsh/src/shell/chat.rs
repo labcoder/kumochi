@@ -218,6 +218,8 @@ struct Model {
 pub(crate) struct StoppedRow {
     /// The task's title now, or the unnamed line once no row lists it.
     pub(crate) line: String,
+    /// Carry on's name, with the task's title when a row names it.
+    pub(crate) label: String,
     /// The task still waits on that stop, so "It's waiting in Tasks." and Carry on show.
     pub(crate) waiting: bool,
 }
@@ -285,12 +287,13 @@ impl Model {
         })
     }
 
-    /// Whether the conversation shows Browse: a new task, or the task Browse has open.
+    /// Whether the conversation shows Browse: a new task, or the task Browse has open while input
+    /// is its own, not lent to it.
     fn on_task(&self) -> bool {
         match self.runs.target() {
             Target::Kumo => false,
             Target::New => true,
-            Target::Task(thread) => self.browse.open == Some(thread),
+            Target::Task(thread) => self.lent.is_none() && self.browse.open == Some(thread),
         }
     }
 
@@ -431,11 +434,19 @@ impl Chat {
             return StoppedRow::default();
         };
         let title = m.task_rows(task).next().map(|row| row.title.as_str());
+        let (line, label) = match title.filter(|title| !title.is_empty()) {
+            Some(title) => (
+                strings.with_task(Text::ChatTaskStopped, title),
+                strings.with_task(Text::ChatTaskStoppedCarryOn, title),
+            ),
+            None => (
+                strings.get(Text::ChatTaskStoppedUnnamed),
+                strings.get(Text::TaskCarryOn),
+            ),
+        };
         StoppedRow {
-            line: match title.filter(|title| !title.is_empty()) {
-                Some(title) => strings.with_task(Text::ChatTaskStopped, title),
-                None => strings.get(Text::ChatTaskStoppedUnnamed),
-            },
+            line,
+            label,
             waiting: m.waiting(task, run),
         }
     }
