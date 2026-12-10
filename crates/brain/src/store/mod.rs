@@ -61,7 +61,9 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kumochi_protocol::constants;
-use kumochi_protocol::message::{Deleted, HeldScreen, HistoryFailure, RunId, ThreadId};
+use kumochi_protocol::message::{
+    Deleted, HeldScreen, HistoryFailure, RunId, ThreadId, WorkingTask,
+};
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _, params};
 
 pub use drawing::DrawingRecovery;
@@ -564,6 +566,24 @@ impl Store {
         text: &str,
         screen: Option<HeldScreen>,
     ) -> Result<(), StoreError> {
+        self.begin_turn_replacing(thread, title, run, text, screen, None)
+    }
+
+    /// [`Store::begin_held_turn`] for a turn whose run replaced `replaced`, the run the
+    /// coordinator ended for it: when that was a task's run and the turn is in Kumo's chat, Kumo's
+    /// note that the task stopped goes in with the turn.
+    ///
+    /// # Errors
+    /// As [`Store::begin_turn`].
+    pub fn begin_turn_replacing(
+        &mut self,
+        thread: ThreadId,
+        title: Option<&str>,
+        run: RunId,
+        text: &str,
+        screen: Option<HeldScreen>,
+        replaced: Option<WorkingTask>,
+    ) -> Result<(), StoreError> {
         let (thread, run) = (
             sql_id(thread.0, StoreError::NoThread)?,
             sql_id(run.0, StoreError::NoRun)?,
@@ -581,7 +601,7 @@ impl Store {
                 return Err(StoreError::StaleId);
             }
         }
-        insert_turn(&tx, thread, run, text, screen, now)?;
+        insert_turn(&tx, (thread, run, replaced), text, screen, now)?;
         tx.commit()?;
         Ok(())
     }
@@ -913,11 +933,11 @@ fn touch(conn: &Connection, thread: i64, now: i64) -> Result<bool, StoreError> {
     )? == 1)
 }
 
-/// A turn's run, with what a hold carried into it, and its user text, in a live thread.
+/// A turn's run, with what a hold carried into it, and its user text, in a live thread, then
+/// Kumo's note when the run it replaced was a task's.
 fn insert_turn(
     conn: &Connection,
-    thread: i64,
-    run: i64,
+    (thread, run, replaced): (i64, i64, Option<WorkingTask>),
     text: &str,
     screen: Option<HeldScreen>,
     now: i64,
@@ -942,7 +962,33 @@ fn insert_turn(
         Some(text),
         None,
         now,
-    )
+    )?;
+    note_stopped_task(conn, thread, replaced, now)
+}
+
+/// Kumo's note that a turn in its thread stopped a working task: written only for the exact run
+/// the coordinator named as replaced, when it is stored ended `replaced` in a task. Run ids can be
+/// issued again after a restart, so nothing is inferred from them.
+fn note_stopped_task(
+    conn: &Connection,
+    thread: i64,
+    replaced: Option<WorkingTask>,
+    now: i64,
+) -> Result<(), StoreError> {
+    let Some((Ok(task), Ok(stopped))) =
+        replaced.map(|r| (i64::try_from(r.thread.0), i64::try_from(r.run.0)))
+    else {
+        return Ok(());
+    };
+    conn.execute(
+        "INSERT INTO events (thread, run, kind, body, created_ms)
+         SELECT ?1, NULL, 'task_stopped', json_object('thread', s.thread, 'run', s.id), ?4
+         FROM runs s JOIN threads t ON t.id = s.thread AND t.kind = 'thread'
+         WHERE s.id = ?3 AND s.thread = ?2 AND s.state = 'interrupted' AND s.reason = 'replaced'
+         AND EXISTS (SELECT 1 FROM threads m WHERE m.id = ?1 AND m.kind = 'main')",
+        params![thread, task, stopped, now],
+    )?;
+    Ok(())
 }
 
 fn insert_event(

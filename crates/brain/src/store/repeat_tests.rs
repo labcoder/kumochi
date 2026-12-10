@@ -62,7 +62,7 @@ fn ended(
 fn repeat(store: &mut Store, thread: ThreadId, event: EventId, how: RepeatHow) -> Begun {
     let (_, run) = next(store);
     store
-        .begin_repeat(thread, run, event, how, None)
+        .begin_repeat(thread, run, event, how, None, None)
         .expect("store")
 }
 

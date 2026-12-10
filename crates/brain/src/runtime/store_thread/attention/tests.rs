@@ -160,6 +160,7 @@ fn attention_follows_committed_run_boundaries_and_disappears_at_delete() {
             screen: None,
             local_default: DefaultIntent::Other,
             local: None,
+            replaced: None,
         },
         end(RunEnd::Interrupted(Interruption::Stop)),
         StoreOp::Delete { thread },

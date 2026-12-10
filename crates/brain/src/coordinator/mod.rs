@@ -1705,10 +1705,15 @@ impl Coordinator {
         effects: &mut Vec<Effect>,
     ) -> RunId {
         self.cancel_job(effects);
-        if let Some(current) = self.detach() {
-            let replaced = RunEnd::Interrupted(Interruption::Replaced);
-            self.end(current, replaced, None, Notify::Shell, effects);
-        }
+        let replaced = self.detach().map(|current| {
+            let replaced = WorkingTask {
+                thread: current.thread,
+                run: current.id,
+            };
+            let end = RunEnd::Interrupted(Interruption::Replaced);
+            self.end(current, end, None, Notify::Shell, effects);
+            replaced
+        });
         self.last_run = RunId(self.last_run.0 + 1);
         let run = self.last_run;
         let (thread, title) = if let Some(thread) = thread {
@@ -1745,6 +1750,7 @@ impl Coordinator {
                 screen: screen.as_ref().map(crate::context::Screen::held),
                 local_default: self.local_default,
                 local,
+                replaced,
             },
             Words::Repeat(event, how) => StoreOp::BeginRepeat {
                 thread,
@@ -1752,6 +1758,7 @@ impl Coordinator {
                 repeats: (event, how),
                 local_default: self.local_default,
                 local,
+                replaced,
             },
         };
         let finding = (hold.is_none() && *self.claude_code() == Availability::Finding)

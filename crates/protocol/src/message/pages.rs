@@ -280,6 +280,15 @@ pub enum PageEventKind {
         /// What was chosen.
         choice: Option<super::ModelChoice>,
     },
+    /// Kumo's note, after the user's turn in Kumo's chat, that the turn's run stopped a working
+    /// task. It names the task and its stopped run by id only: no title, which a reader looks up.
+    /// Appended.
+    TaskStopped {
+        /// The stopped task.
+        thread: ThreadId,
+        /// Its run that the turn replaced.
+        run: RunId,
+    },
 }
 
 /// How a failed user turn may be sent again, from the delivery its run recorded.
@@ -481,6 +490,50 @@ mod tests {
             postcard::to_allocvec(&PageEventKind::ModelChanged { choice: None }).expect("cleared"),
             [13, 0]
         );
+    }
+
+    #[test]
+    fn a_stopped_tasks_note_appends_its_tag_and_round_trips_in_a_page() {
+        use crate::frame::{self, Pipe};
+
+        let stopped = PageEventKind::TaskStopped {
+            thread: ThreadId(300),
+            run: RunId(7),
+        };
+        assert_eq!(
+            postcard::to_allocvec(&stopped).expect("note"),
+            [14, 0xac, 0x02, 7]
+        );
+        let page = DataToShell::Page {
+            request: 1,
+            thread: ThreadId(1),
+            events: vec![PageEvent {
+                id: EventId(2),
+                created_ms: 3,
+                run: None,
+                kind: stopped,
+                text: String::new(),
+                cut: false,
+            }],
+            next: None,
+        };
+        let encoded = frame::encode(&page, Pipe::Data).expect("page");
+        assert_eq!(
+            frame::read::<DataToShell>(&mut encoded.as_slice(), Pipe::Data).expect("decoded page"),
+            Some(page)
+        );
+    }
+
+    /// A reader fails a kind whose tag it doesn't know instead of guessing at its fields, as a
+    /// shell older than a kind's tag does with that tag.
+    #[test]
+    fn a_kind_tag_the_reader_doesnt_know_fails_its_decode() {
+        for bytes in [&[15][..], &[15, 0xac, 0x02, 7]] {
+            assert_eq!(
+                postcard::from_bytes::<PageEventKind>(bytes),
+                Err(postcard::Error::SerdeDeCustom)
+            );
+        }
     }
 
     #[test]
