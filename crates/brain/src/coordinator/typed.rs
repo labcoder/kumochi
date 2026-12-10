@@ -56,6 +56,35 @@ impl fmt::Debug for TypedSnapshot {
     }
 }
 
+/// A typed screen turn whose picture sealed: its read, its words, the picture and the recipient
+/// the read pinned. `Debug` prints neither the words nor the picture, only what it holds.
+#[derive(Clone)]
+pub struct TypedPicture {
+    pub(crate) snapshot: TypedSnapshot,
+    pub(crate) text: Content,
+    pub(crate) screen: Screen,
+    pub(crate) recipient: PictureRecipient,
+}
+
+impl fmt::Debug for TypedPicture {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TypedPicture")
+            .field("snapshot", &self.snapshot)
+            .field("screen", &self.screen.held())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Equal reads, words, recipients and kinds of picture; the image bytes aren't compared.
+impl PartialEq for TypedPicture {
+    fn eq(&self, other: &Self) -> bool {
+        self.snapshot == other.snapshot
+            && self.text == other.text
+            && self.recipient == other.recipient
+            && self.screen.held() == other.screen.held()
+    }
+}
+
 /// A typed screen turn's read, ordered after previously accepted store writes.
 #[derive(Clone, Debug)]
 pub struct TypedRead {
@@ -72,10 +101,6 @@ impl Eq for TypedRead {}
 
 impl RunScreen {
     /// A typed turn's picture, for the recipient its read pinned.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "C2 hands a typed turn its picture")
-    )]
     pub(super) fn typed(key: TypedKey, screen: Screen, recipient: PictureRecipient) -> Self {
         Self {
             screen,
@@ -101,6 +126,9 @@ impl Coordinator {
             return None;
         }
         defaults.connection = arrived.replay(defaults.choice.as_ref());
+        defaults.origin = thread.map_or(crate::context::Origin::Kumo, |thread| {
+            super::admission::origin(thread, self.main_thread)
+        });
         Some(StoreOp::ReadTyped(TypedRead {
             control: Control::new(Instant::now() + READ_TIME),
             snapshot: TypedSnapshot {

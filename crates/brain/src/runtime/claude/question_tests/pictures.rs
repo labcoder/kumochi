@@ -84,6 +84,7 @@ async fn start_screen_picture(brain: &mut Brain) -> (LeaseId, Vec<Effect>) {
                 local_default: crate::config::DefaultIntent::Other,
                 local: None,
                 replaced: None,
+                generation: None,
             })
     );
     let stored = timeout(WAIT, brain.inputs.recv())
@@ -558,6 +559,7 @@ async fn a_bound_find_keeps_the_round_until_its_picture_settles_unsent() {
                 local_default: crate::config::DefaultIntent::Other,
                 local: None,
                 replaced: None,
+                generation: None,
             })
     );
     let stored = timeout(WAIT, brain.inputs.recv())

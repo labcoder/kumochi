@@ -508,14 +508,25 @@ impl Coordinator {
         let current = self.current(key.run)?;
         let pictured = pictured && current.screen_lost.is_none();
         if !pictured {
+            // A typed turn was sent for its picture, so one lost before any send could write it
+            // fails the run rather than going without it.
+            if current.unsent_typed_picture() {
+                let reason = kumochi_protocol::message::ErrorKey::ScreenUnavailable.into();
+                return self.fail_with(key.run, Failure::Engine, reason, effects);
+            }
             current.picture_lost(effects);
         }
         // shortcut: the screen's developer line isn't counted in BOUND, so a request built within
         // about 60 bytes of it is refused at send (failing safe); count it if that's ever hit.
-        if current
-            .screen()
-            .is_some_and(|screen| request.add_screen(screen, pictured).is_err())
-        {
+        if current.screen.as_ref().is_some_and(|screen| {
+            let attached = match screen.origin {
+                super::PictureOrigin::Hold(_) => crate::context::Attached::Hold,
+                super::PictureOrigin::Typed(_) => crate::context::Attached::Typed,
+            };
+            request
+                .add_screen_from(&screen.screen, pictured, attached)
+                .is_err()
+        }) {
             let reason = if !pictured && current.exposed() {
                 current.picture_stopped()
             } else {

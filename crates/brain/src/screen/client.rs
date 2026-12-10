@@ -308,9 +308,9 @@ impl HoldClient {
 #[cfg(test)]
 pub(crate) async fn release_next(
     rig: &mut crate::supervise::fixture::Rig<Holds>,
-    key: crate::coordinator::HoldKey,
+    key: impl Into<Owner>,
 ) {
-    let owner = Owner::from(key);
+    let owner = key.into();
     let (id, request) = rig.next().await;
     assert!(matches!(request, Request::Retire(asked) if asked == owner));
     rig.reply(id, &Reply::Released(owner, None)).await;

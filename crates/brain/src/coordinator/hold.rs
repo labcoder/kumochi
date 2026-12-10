@@ -30,14 +30,38 @@ pub struct TypedKey {
     pub(crate) turn: u32,
 }
 
+/// What a screen capture is for: a hold's gesture or a typed turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaptureKey {
+    /// A screen hold's.
+    Hold(HoldKey),
+    /// A typed screen turn's.
+    Typed(TypedKey),
+}
+
+impl CaptureKey {
+    pub(crate) fn epoch(self) -> u64 {
+        match self {
+            Self::Hold(key) => key.epoch,
+            Self::Typed(key) => key.epoch,
+        }
+    }
+
+    /// The input the shell's exclusion lease covers.
+    pub(crate) fn capture_for(self) -> kumochi_protocol::message::CaptureFor {
+        match self {
+            Self::Hold(key) => kumochi_protocol::message::CaptureFor::Gesture(key.gesture),
+            Self::Typed(key) => kumochi_protocol::message::CaptureFor::Turn(key.turn),
+        }
+    }
+}
+
 /// Where a run's picture came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PictureOrigin {
+    /// A screen hold's, attached automatically.
     Hold(HoldKey),
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "C1 admits a typed turn's screen")
-    )]
+    /// A typed turn's, which the user chose to include.
     Typed(TypedKey),
 }
 
@@ -187,6 +211,15 @@ impl super::Run {
             origin: screen.origin,
             outcome,
             thread: self.thread,
+        })
+    }
+
+    /// Whether the run holds a typed turn's picture that no send could have written yet.
+    pub(super) fn unsent_typed_picture(&self) -> bool {
+        self.screen.as_ref().is_some_and(|screen| {
+            matches!(screen.origin, PictureOrigin::Typed(_))
+                && !screen.told
+                && matches!(screen.screen, Screen::Picture(..))
         })
     }
 
@@ -380,8 +413,11 @@ impl Coordinator {
             },
             snapshot.thread,
             super::Words::Typed(text),
-            Some(snapshot),
-            screen,
+            super::Start {
+                hold: Some(snapshot),
+                screen,
+                typed: None,
+            },
             &mut effects,
         );
         // shortcut: resent text can't be told from a fresh turn, so the shell offers no Retry for
@@ -391,6 +427,21 @@ impl Coordinator {
         self.retry_with(&mut effects);
         self.arm_retry(&mut effects);
         Ok(effects)
+    }
+
+    /// The current run when it carries the picture of a typed turn of connection `epoch` at or
+    /// below `through`, which the user stopped before they knew its run.
+    pub(crate) fn typed_picture_run(
+        &self,
+        epoch: u64,
+        through: u32,
+    ) -> Option<kumochi_protocol::message::RunId> {
+        let run = self.current.as_ref()?;
+        matches!(
+            run.screen.as_ref()?.origin,
+            PictureOrigin::Typed(key) if key.epoch == epoch && key.turn <= through
+        )
+        .then_some(run.id)
     }
 
     /// The current run's screen, for tests outside the coordinator.
@@ -414,8 +465,10 @@ impl Coordinator {
             RunOrigin::Typed { turn },
             thread,
             super::Words::Typed("words".into()),
-            None,
-            Some(screen),
+            super::Start {
+                screen: Some(screen),
+                ..super::Start::default()
+            },
             &mut effects,
         );
         effects
@@ -433,9 +486,14 @@ impl Coordinator {
     /// Whether `hold` can still answer: its kind's sign-in from when it began is still ready, and
     /// that kind's catalog lists its choice. A `ChatGPT` hold also replays under that sign-in.
     fn answers(&self, hold: &HoldSnapshot) -> bool {
-        let choice = hold.defaults.choice.as_ref();
-        self.route_for(hold.arrived, choice).is_ok_and(|route| {
-            (route.kind != ConnectionKind::ChatGpt || route.tag == hold.defaults.connection)
+        self.answers_on(hold.arrived, &hold.defaults)
+    }
+
+    /// Whether a read that took `arrived` and `defaults` still answers on its sign-in now.
+    pub(super) fn answers_on(&self, arrived: Arrived, defaults: &RunSnapshot) -> bool {
+        let choice = defaults.choice.as_ref();
+        self.route_for(arrived, choice).is_ok_and(|route| {
+            (route.kind != ConnectionKind::ChatGpt || route.tag == defaults.connection)
                 && self.refusal(route).is_none()
                 && self.unlisted(route.kind, choice).is_none()
         })

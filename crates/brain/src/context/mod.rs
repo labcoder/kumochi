@@ -489,10 +489,25 @@ impl ModelRequest {
         screen: &Screen,
         pictured: bool,
     ) -> Result<(), ImageRefused> {
+        self.add_screen_from(screen, pictured, Attached::Hold)
+    }
+
+    /// [`Self::add_screen`] for a picture `attached` by a screen hold or with a typed message,
+    /// whose line says which.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the coordinator's answer that the run's route may carry its picture now"
+    )]
+    pub(crate) fn add_screen_from(
+        &mut self,
+        screen: &Screen,
+        pictured: bool,
+        attached: Attached,
+    ) -> Result<(), ImageRefused> {
         let line = match screen {
             Screen::Picture(_, _, geometry) => {
                 let [width, height] = geometry.picture;
-                screen_picture_line(width, height)
+                screen_picture_line(width, height, attached)
             }
             Screen::PictureNotIncluded(ScreenClass::TooLarge) => {
                 localized_line("screen-picture-too-large", None)
@@ -681,13 +696,26 @@ impl fmt::Debug for Screen {
     }
 }
 
-/// The developer line that travels with an automatically attached screenshot.
-pub(crate) fn screen_picture_line(width: u32, height: u32) -> Option<String> {
+/// Who attached a run's screenshot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Attached {
+    /// A screen hold, automatically.
+    Hold,
+    /// The user, with a typed message.
+    Typed,
+}
+
+/// The developer line that travels with a screenshot, saying who `attached` it.
+pub(crate) fn screen_picture_line(width: u32, height: u32, attached: Attached) -> Option<String> {
     let mut args = fluent_bundle::FluentArgs::new();
     args.set("width", width);
     args.set("height", height);
     args.set("app", kumochi_protocol::constants::DISPLAY_NAME);
-    localized_line("screen-picture", Some(&args))
+    let id = match attached {
+        Attached::Hold => "screen-picture",
+        Attached::Typed => "screen-picture-typed",
+    };
+    localized_line(id, Some(&args))
 }
 
 /// A fixed line from `locales/en/brain.ftl`; `None` only if the bundled messages are

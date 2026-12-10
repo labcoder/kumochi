@@ -557,7 +557,10 @@ pub(super) fn line(text: &str) -> crate::context::InputItem {
 }
 
 fn picture_line() -> crate::context::InputItem {
-    line(&crate::context::screen_picture_line(1280, 720).expect("bundled picture line"))
+    line(
+        &crate::context::screen_picture_line(1280, 720, crate::context::Attached::Hold)
+            .expect("bundled picture line"),
+    )
 }
 pub(super) const CANT_SEE: &str = "The screen was not included: this model can't be sent images.";
 

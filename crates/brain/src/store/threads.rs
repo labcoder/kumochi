@@ -203,6 +203,22 @@ impl Store {
         Ok(saved.as_deref().and_then(facts::stored))
     }
 
+    /// `thread`'s generation, which clearing or deleting it moves; `None` unless it's live.
+    ///
+    /// # Errors
+    /// Fails when SQLite fails.
+    pub(crate) fn generation(&self, thread: ThreadId) -> Result<Option<Generation>, StoreError> {
+        let thread = sql_id(thread.0, StoreError::NoThread)?;
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT deletion_generation FROM threads WHERE id = ?1 AND state = 'live'",
+                params![thread],
+                |row| Ok(Generation(row.get(0)?)),
+            )
+            .optional()?)
+    }
+
     /// Stores a local task's turn bound to the local server `tag` names, in one transaction:
     /// a task with no binding takes `tag` only while it has no runs or events beyond model-change
     /// lines, and a bound one only under the same tag. Answers false, with nothing written, for

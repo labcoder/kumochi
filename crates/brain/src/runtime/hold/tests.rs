@@ -2116,7 +2116,7 @@ async fn only_a_waiting_parts_own_worker_finishes_it() {
     let scratch = Scratch::new("hold-screen-events");
     let mut brain = test_support::brain(&scratch, "");
     let event = |generation, outcome| ScreenEvent {
-        key: KEY,
+        key: CaptureKey::Hold(KEY),
         generation: Some(Generation(generation)),
         deadline: screen_deadline(),
         outcome,
@@ -2173,7 +2173,7 @@ async fn a_frame_held_after_its_part_closed_is_retired_on_the_worker_that_holds_
         ScreenPart::Closed(crate::context::ScreenClass::NotReady),
     );
     brain.holds.screen_event(ScreenEvent {
-        key: KEY,
+        key: CaptureKey::Hold(KEY),
         generation: Some(crate::screen::Generation(1)),
         deadline: screen_deadline(),
         outcome: Outcome::Held,
@@ -2483,7 +2483,7 @@ async fn a_system_that_cant_capture_ends_the_hold_not_ready_and_holds_stay_unsup
     assert!(matches!(gates(&mut output)[..], [ScreenHolds::On { .. }]));
     screen_hold(&mut brain, KEY, unanswered());
     let unsupported = || ScreenEvent {
-        key: KEY,
+        key: CaptureKey::Hold(KEY),
         generation: None,
         deadline: screen_deadline(),
         outcome: screen::ending(Closed::Refused(Refusal::Unsupported)),
@@ -2530,7 +2530,7 @@ async fn each_part_logs_one_line_with_the_cause_that_closed_it() {
     let scratch = Scratch::new("hold-screen-one-line");
     let mut brain = test_support::brain(&scratch, "");
     let event = |generation, outcome| ScreenEvent {
-        key: KEY,
+        key: CaptureKey::Hold(KEY),
         generation,
         deadline: screen_deadline(),
         outcome,
@@ -2701,7 +2701,7 @@ async fn a_queued_picture_is_accepted_only_while_its_stamp_is_live() {
             crate::screen::release_next(&mut rig, KEY).await;
             LEFT.set(Some(MAX_TTL));
             brain.holds.screen_event(ScreenEvent {
-                key: KEY,
+                key: CaptureKey::Hold(KEY),
                 generation: Some(crate::screen::Generation(0)),
                 deadline,
                 outcome: Outcome::Sealed(crate::screen::ScreenContext::fixture(JPEG)),
@@ -2733,7 +2733,7 @@ async fn an_expired_held_reply_releases_the_lease_as_failed_and_retires_its_work
     let mut tap = Tap::from_env();
     let mut link = Link::new(&out, &queue, &ready, &mut tap);
     let event = ScreenEvent {
-        key: KEY,
+        key: CaptureKey::Hold(KEY),
         generation: Some(Generation(0)),
         deadline: screen_deadline(),
         outcome: Outcome::Held,
@@ -2825,7 +2825,7 @@ async fn a_capture_fault_ends_the_hold_not_ready_and_leaves_screen_holds_on() {
     gates(&mut output);
     screen_hold(&mut brain, KEY, unanswered());
     let event = ScreenEvent {
-        key: KEY,
+        key: CaptureKey::Hold(KEY),
         generation: None,
         deadline: screen_deadline(),
         outcome: screen::ending(Closed::Fault(0x8000_4001_u32.cast_signed())),
@@ -3076,7 +3076,7 @@ async fn the_end_of_a_capture_releases_the_lease_on_its_own_connection() {
     };
     let event = |key, generation, outcome| {
         Event::Screen(ScreenEvent {
-            key,
+            key: CaptureKey::Hold(key),
             generation,
             deadline: screen_deadline(),
             outcome,

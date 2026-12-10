@@ -150,7 +150,7 @@ fn capturing(generation: Option<Generation>, until: Instant) -> ScreenPart {
 
 fn answer(generation: Option<Generation>, outcome: Outcome) -> Event {
     Event::Screen(ScreenEvent {
-        key: KEY,
+        key: CaptureKey::Hold(KEY),
         generation,
         deadline: screen_deadline(),
         outcome,
@@ -916,7 +916,7 @@ fn eligible(
 }
 
 /// The `ChatGPT` sign-in `tag`, as the coordinator hears it.
-fn signed_in(tag: u64) -> crate::coordinator::Input {
+pub(super) fn signed_in(tag: u64) -> crate::coordinator::Input {
     crate::coordinator::Input::Engines(
         kumochi_protocol::message::ConnectionKind::ChatGpt,
         Availability::Ready(crate::coordinator::Ready {
