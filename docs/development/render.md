@@ -107,7 +107,9 @@ triangle, and reads `skip` flat from the triangle's first index:
 - **Halos.** A view's part carries its layout's halo paint once, and a line or border shape
   carries a bit for whether it takes it. Such a line or border is built twice over the same
   points: the stroke 2 units wider on each side, or the band grown 2 units each way, as a piece
-  of `Layer::Halo` with the line's dash and reveal. All of an object's halos come first, ranged
+  of `Layer::Halo` with the line's dash and reveal. A dashed halo's dash window reaches 2 units
+  past each end of its ink's (the shader's `GROW`, from `limits::HALO`), so every dash end is
+  haloed, and at today's 6-on, 4-off dash the halo under a dashed line is unbroken. All of an object's halos come first, ranged
   with its first primitive, so no halo covers its own object's earlier ink: an arrow's head, a
   shape's fill. A colour track fades a halo
   piece but never recolours it. Round lines take none. The scene charges a haloed line's
