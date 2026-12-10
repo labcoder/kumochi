@@ -132,7 +132,7 @@ fn a_recognition_that_replaces_a_pending_hold_fits_its_steps_in_order() {
     ) else {
         panic!("an admitted hold begins");
     };
-    let steps = owner.begin(cx, ticket, None, false, None);
+    let steps = owner.begin(cx, ticket, None, crate::runs::ScreenTarget::Unsettled);
     assert!(matches!(
         steps.into_iter().collect::<Vec<_>>().as_slice(),
         [
@@ -231,7 +231,7 @@ fn only_a_warning_host_starts_the_hold_that_stops_the_working_task() {
         ) else {
             panic!("an admitted hold begins");
         };
-        let _steps = owner.begin(cx, ticket, None, false, None);
+        let _steps = owner.begin(cx, ticket, None, crate::runs::ScreenTarget::Unsettled);
         assert_eq!(runs.hold_replacement(), Some(working));
         let sent: Vec<_> = std::iter::from_fn(|| controls.try_recv().ok()).collect();
         assert!(sent.contains(&ControlToBrain::TaskHoldRecognized {

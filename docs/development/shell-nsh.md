@@ -879,7 +879,9 @@ flowchart LR
   they deliver (`HoldKey`'s `pointer`, a `ReleasePointer` whose `Debug` prints no numbers); an end
   only the fence sees has none. `Begin` shows the screen only under the offer its key-down
   saw, still current: `current_offer` is the brain's `ScreenHolds::On` for exactly the default
-  model, with the show-screen choice on, while this shell draws and has a display, its watch and
+  model, by route and slug, with the show-screen choice on and the target on that default by the
+  chat's committed answer (`Runs::screen_target`, never the thread list's row; an unread chat is
+  voice only, [ipc](ipc.md#screen-holds)), while this shell draws and has a display, its watch and
   keys, and an input counter. So the Mac stays voice only.
 - **Not wired yet.** Narration, the plain escape, activity and run changes do nothing: this shell asks for plain narration and has no run state to update. Outside a Gate
   build the shell starts neither the drawing owner nor `text_profiles`, so it measures nothing,
@@ -2427,8 +2429,9 @@ applies each call's steps at once.
   while that gesture's keys still hold it, so a newer hold keeps its own.
 - **Gates.** Key-down warms a gate. The dispatcher runs after the event that poked it, or at the
   gates' deadline through the pump's `Wake`; every `Tick` pokes it.
-- **Voice only.** A recognition carries no pointer and a release offers no screen, so a hold
-  never shows the screen or draws its line. The panels stay through a hold, as before the owner.
+- **The screen.** A hold shows the screen and draws its line only under the offer its key-down
+  saw (`current_offer`, under the hold's line below); any other hold is voice only. The panels
+  stay through a hold, as before the owner.
 - **Hold over speech.** A key-down over queued speech cuts it, as shell-core's `voice::barge`
   rules (voice.md, "Input that cuts speech"); `shell/barge.rs` hosts it. The keys run on the UI
   thread and the pump, which owns the gates, on the engine thread, so the keys can't read `Gates`
@@ -2440,13 +2443,14 @@ applies each call's steps at once.
   every read names the keys' own pair (the link's generation) and each field is filtered by its
   pair; the pump's `go_on` checks the stamp's pair again. A cut chord sends no `Warm`, and its
   `Recognized` carries the run its key-down saw. The pump takes the input's freshness there,
-  refuses it as an ordinary hold would be before anything stops, then gives the drain one
-  `PairRead`, gathered in one pass, at once and at every wake while `wake` names one. The stop
-  is that run's alone (`stop_speech_as`); a stale or refused one ends the drain. The hold goes on
-  through the owner's ordinary recognition, after the drain sent its `KeyDown` and took its
-  inhibit. Keys up or Esc end the waiting hold alone with `HoldCancelled`; a cancel, a lost link
-  or quit end it too. The owner never hears of a hold that doesn't go on, so it holds no screen
-  lease or marks.
+  ends it silently if it went stale meanwhile (quitting, or its stamp or generation no longer
+  current), and gives the drain one `PairRead`, gathered in one pass, at once and at every wake
+  while `wake` names one; the first refuses it as an ordinary hold would be before anything
+  stops. The stop is that run's alone (`stop_speech_as`); a stale or refused one ends the drain.
+  The hold goes on through the owner's ordinary recognition, after the drain sent its `KeyDown`
+  and took its inhibit. Keys up or Esc end the waiting hold alone with `HoldCancelled`; a cancel,
+  a lost link or quit end it too. The owner never hears of a hold that doesn't go on, so it holds
+  no screen lease or marks.
 - **Speaker stops.** A run's stop the brain took, from Esc or Stop, queues that run's
   speaker `Stop` (`SpeakerStops`), offered on the pump's next turn and again after
   `STOP_RETRY` while the output owner is busy; one never taken ends its pair. A run's stop the

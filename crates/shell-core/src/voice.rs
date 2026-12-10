@@ -57,6 +57,8 @@ impl Stamp {
 /// The screen offer a hold's first input is seen under: the brain's revision, bound to the
 /// connection, choice revision and target it was published for. `epoch` counts every change the
 /// shell published, so an offer that went and came back is another one.
+// shortcut: no committed `ChoiceRev`: `choice` moves with this shell's every SetModel, its only
+// writer; add the revision when a second writer of a chat's choice appears.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Offer {
     pub session: u64,

@@ -6,7 +6,7 @@ use std::time::Instant;
 use kumochi_protocol::geometry::PhysicalPoint;
 use kumochi_protocol::message::{
     AudioSession, Content, ControlToBrain, GestureId, HoldFailure, HoldStatus, LeaseGeneration,
-    ModelName, Phase, RunId, ThreadId, WorkingTask,
+    Phase, RunId, ThreadId, WorkingTask,
 };
 
 use super::gates::Gates;
@@ -18,7 +18,7 @@ use crate::link::{InputCancel, LinkHandle, Session};
 use crate::platform::microphone::{Generation, MicError, Mode};
 use crate::presence::teardown::{cancel_tracked_input, drain_hold_cancel};
 use crate::presence::wanted::Ending;
-use crate::runs::{Applied, Runs, ScreenNotice};
+use crate::runs::{Applied, Runs, ScreenNotice, ScreenTarget};
 use crate::strings::Text;
 
 /// The most steps one call returns: a replaced hold's end and the next refusal or ticket.
@@ -332,18 +332,13 @@ impl Owner<'_> {
         steps.push(self.notice(Text::HoldFailed));
     }
 
-    /// After every refusal, tells the brain with the screen inputs read for [`Step::Begin`].
-    #[expect(
-        clippy::fn_params_excessive_bools,
-        reason = "the settings model's answer about the target thread, carried unchanged"
-    )]
+    /// After every refusal, tells the brain with the screen target read for [`Step::Begin`].
     pub fn begin(
         &mut self,
         mut cx: Ctx<'_>,
         ticket: Ticket,
         offer: Option<Offer>,
-        own_model: bool,
-        default: Option<&ModelName>,
+        target: ScreenTarget<'_>,
     ) -> Steps {
         let mut steps = Steps::default();
         let Ticket {
@@ -359,16 +354,10 @@ impl Owner<'_> {
         } = ticket;
         let revision = offer.map(|o| o.revision);
         let request = match working {
-            Some(working) => cx.runs.begin_warned_screen_hold(
-                gesture,
-                qpc,
-                default.filter(|_| !own_model),
-                revision,
-                working,
-            ),
-            None => cx
+            Some(working) => cx
                 .runs
-                .begin_screen_hold(gesture, qpc, own_model, default, revision),
+                .begin_warned_screen_hold(gesture, qpc, target, revision, working),
+            None => cx.runs.begin_screen_hold(gesture, qpc, target, revision),
         };
         let recognition = Recognition::new(&session, &request);
         cx.link.watch_revoke(gesture, stamp.session);
@@ -592,19 +581,16 @@ impl Owner<'_> {
         &mut self,
         cx: &mut Ctx<'_>,
         offer: Option<Offer>,
-        (own_model, default): (bool, Option<&ModelName>),
+        target: ScreenTarget<'_>,
     ) -> Steps {
         let mut steps = Steps::default();
         self.gates.publish(offer);
-        if matches!(
-            cx.runs.screen_notice(own_model, default),
-            ScreenNotice::On(_)
-        ) {
+        if matches!(cx.runs.screen_notice(target), ScreenNotice::On(_)) {
             return steps;
         }
         if let Some(gesture) = self.state.take_screen() {
             steps.push(Step::StopLine);
-            cx.runs.releases_screen(gesture, own_model, default);
+            cx.runs.releases_screen(gesture, target);
         }
         steps
     }

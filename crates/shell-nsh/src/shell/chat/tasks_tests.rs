@@ -1448,7 +1448,7 @@ fn the_hold_warning_goes_once_the_task_it_names_ends() {
         runs.begin_warned_screen_hold(
             kumochi_protocol::message::GestureId(1),
             0,
-            None,
+            kumochi_shell_core::runs::ScreenTarget::Unsettled,
             None,
             working,
         )
