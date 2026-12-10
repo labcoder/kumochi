@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use kumochi_shell_core::strings::{Strings, Text};
-use nsh_base::text_view::{Document, Image, Inline, MarkdownPlugin, ParseContext, Parser, mdast};
+use nsh_base::text_view::{Document, Image, Parser};
 use nsh_base::{
     MarkdownOptions, TextViewClasses, TextViewCodeAction, TextViewCodeActionEvent,
     TextViewImageContext, TextViewLinkPressEvent, TextViewLinks, TextViewMenuItem, TextViewPart,
@@ -111,42 +111,13 @@ impl Notes {
     }
 }
 
-/// Keeps an answer's single line breaks, as its plain text showed them while it streamed;
+/// A single line break stays a line break, as the plain text showed it while it streamed;
 /// standard Markdown would join the lines of a paragraph with spaces.
-struct LineBreaks;
-
-impl MarkdownPlugin for LineBreaks {
-    fn name(&self) -> &'static str {
-        "line-breaks"
-    }
-
-    fn inline(&self, node: &mdast::Node, _: &mut ParseContext<'_>) -> Option<Inline> {
-        let mdast::Node::Text(text) = node else {
-            return None;
-        };
-        if !text.value.contains('\n') {
-            return None;
-        }
-        let mut content = Vec::new();
-        for (i, line) in text.value.split('\n').enumerate() {
-            if i > 0 {
-                content.push(Inline::Break);
-            }
-            if !line.is_empty() {
-                content.push(Inline::text(line));
-            }
-        }
-        Some(Inline::TextStyle {
-            content,
-            color: None,
-        })
-    }
-}
-
 fn options() -> MarkdownOptions {
     MarkdownOptions {
         html: false,
         math: false,
+        preserve_line_breaks: true,
         ..MarkdownOptions::default()
     }
 }
@@ -154,10 +125,7 @@ fn options() -> MarkdownOptions {
 /// The answer's Markdown read once, for the view that shows it and the name a reader hears
 /// (its `plain_text`, without the marks).
 pub(super) fn read(markdown: &str) -> Document {
-    Parser::new()
-        .options(options())
-        .plugin(LineBreaks)
-        .markdown(markdown)
+    Parser::new().options(options()).markdown(markdown)
 }
 
 /// A settled row's answer, read again only when its body changes.
@@ -478,6 +446,43 @@ mod tests {
         assert_eq!(strings.picture(""), "Picture");
         assert_eq!(strings.picture(" "), "Picture");
         assert_eq!(strings.picture("a cat"), "Picture: a cat");
+    }
+
+    #[test]
+    fn a_single_line_break_stays_a_break_outside_code() {
+        use nsh_base::text_view::{Block, Inline};
+
+        assert_eq!(
+            read("one\ntwo\n*three\nfour*").blocks,
+            vec![Block::paragraph(vec![
+                Inline::text("one"),
+                Inline::Break,
+                Inline::text("two"),
+                Inline::Break,
+                Inline::Emphasis {
+                    content: vec![Inline::text("three"), Inline::Break, Inline::text("four")],
+                },
+            ])]
+        );
+        assert_eq!(
+            read("a\r\nb").blocks,
+            vec![Block::paragraph(vec![
+                Inline::text("a"),
+                Inline::Break,
+                Inline::text("b")
+            ])]
+        );
+        assert_eq!(
+            read("`one\ntwo`").blocks,
+            vec![Block::paragraph(vec![Inline::Code {
+                code: "one\ntwo".into()
+            }])]
+        );
+        let [Block::CodeBlock(code)] = &read("```\none\ntwo\n```").blocks[..] else {
+            panic!("one code block");
+        };
+        assert_eq!((code.code.as_str(), code.content.len()), ("one\ntwo", 0));
+        assert_eq!(read("").blocks, vec![]);
     }
 
     #[test]
