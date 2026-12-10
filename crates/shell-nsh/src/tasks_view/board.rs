@@ -16,7 +16,7 @@ use crate::platform::shell::chat::TasksInput;
 use crate::platform::shell::chat::tasks::{Card, Cards};
 use crate::ui::button::{Kind, action};
 use crate::ui::control::{Pressable, clear};
-use crate::ui::focus::keep_focus;
+use crate::ui::focus::{self, keep_focus};
 use crate::ui::text::{body, muted};
 use crate::ui::theme::{Size, length};
 
@@ -230,8 +230,7 @@ pub(crate) fn sidebar(
 ) -> impl IntoElement {
     // Narrowing takes the sidebar away; the focus in it moves to the tab.
     let part = element_ref();
-    let home = state.home;
-    keep_focus(part, wide, move || home.focus());
+    keep_focus(part, wide, focus::home());
     when(wide, move || {
         let strings = Rc::new(Strings::english());
         let (back, send) = (send.clone(), send.clone());

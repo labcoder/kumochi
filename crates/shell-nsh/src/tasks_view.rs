@@ -22,7 +22,7 @@ use crate::platform::shell::chat::tasks::{Card, CardLine, Cards, Opened};
 use crate::platform::typing_view::replace_question;
 use crate::ui::button::{Kind, action, action_button, compact};
 use crate::ui::control::{Pressable, clear};
-use crate::ui::focus::keep_focus;
+use crate::ui::focus::{self, keep_focus};
 use crate::ui::text::{body, heading, muted};
 use crate::ui::theme::{Size, Tone, length, text_input};
 
@@ -41,8 +41,6 @@ pub(crate) struct TasksState {
     pub(crate) notice: Signal<Option<Text>>,
     /// The task whose Delete… question shows; each host asks its own.
     pub(crate) asking: Signal<Option<ThreadId>>,
-    /// The Tasks tab, which takes the focus when the control that held it goes away.
-    pub(crate) home: ElementRef,
     /// The open task whose name is being edited, with why the last words weren't sent.
     pub(crate) renaming: Signal<Option<(ThreadId, Option<Text>)>>,
     /// The words typed for it.
@@ -59,18 +57,15 @@ impl TasksState {
             replying: signal(None),
             notice: signal(None),
             asking: signal(None),
-            home: element_ref(),
             renaming: signal(None),
             name: signal(String::new()),
         }
     }
 
-    /// This host's copy, with its own Delete… question, so only the window that asked shows it,
-    /// and its own Tasks tab.
-    pub(crate) fn for_host(self, home: ElementRef) -> Self {
+    /// This host's copy, with its own Delete… question, so only the window that asked shows it.
+    pub(crate) fn for_host(self) -> Self {
         Self {
             asking: signal(None),
-            home,
             ..self
         }
     }
@@ -143,17 +138,13 @@ pub(crate) fn content(
     send: impl Fn(TasksInput) + Clone + 'static,
 ) -> impl IntoElement {
     let strings = Rc::new(Strings::english());
-    let TasksState {
-        cards,
-        search,
-        home,
-        ..
-    } = state;
+    let TasksState { cards, search, .. } = state;
+    let home = focus::home();
     // Crossing the width swaps the list for the board; the focus in the one that goes moves to the tab.
     let (listed, on_board) = (element_ref(), element_ref());
     let boarding = move || wide() && cards.with(|c| !c.groups.is_empty());
-    keep_focus(listed, move || !wide(), move || home.focus());
-    keep_focus(on_board, boarding, move || home.focus());
+    keep_focus(listed, move || !wide(), home.clone());
+    keep_focus(on_board, boarding, home);
     let (searched, hide, show, unhide) = (send.clone(), send.clone(), send.clone(), send.clone());
     let (start, begin, laid) = (send.clone(), send.clone(), send);
     let empty = move || cards.with(none_yet);
@@ -319,8 +310,7 @@ pub(crate) fn task_header(
     let (named, all) = (Rc::clone(&strings), strings.get(Text::TasksAll));
     // Widening takes the bar's All tasks and Next away; the focus in it moves to the tab.
     let bar = element_ref();
-    let home = state.home;
-    keep_focus(bar, move || !wide(), move || home.focus());
+    keep_focus(bar, move || !wide(), focus::home());
     view()
         .flex_col()
         .flex_shrink_0()
@@ -612,8 +602,7 @@ fn card_view(
     let open = move || group == Group::NeedsYou && state.answering.get() == Some(id);
     // A reply that closes (sent, or the card leaving) takes the focus in it away; it goes to the tab.
     let part = element_ref();
-    let home = state.home;
-    keep_focus(part, open, move || home.focus());
+    keep_focus(part, open, focus::home());
     let (replied, named) = (Rc::clone(&strings), Rc::clone(&strings));
     let opens = send.clone();
     let aside = move || {

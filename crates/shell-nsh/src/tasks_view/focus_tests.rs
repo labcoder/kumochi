@@ -6,7 +6,7 @@ use std::cell::Cell;
 use kumochi_protocol::message::ThreadId;
 use kumochi_shell_core::presence::typing::Submission;
 use kumochi_shell_core::runs::Target;
-use nsh_core::element::{Component, NoEvent, Root, Scope};
+use nsh_core::element::{Component, NoEvent, Root, Scope, provide_context};
 use nsh_core::tailwind::state::FOCUSED;
 use nsh_core::{Core, MountItem, NodeId, Points, Size as Extent};
 
@@ -15,6 +15,7 @@ use super::tests::{pressable, shown};
 use super::*;
 use crate::platform::TextEngine;
 use crate::platform::shell::chat::compose::Asking;
+use crate::ui::focus::Home;
 use crate::ui::theme as palette;
 
 thread_local! {
@@ -122,15 +123,13 @@ impl Component for Crossing {
             },
             ..shown()
         });
+        let tab = element_ref();
+        provide_context(Home(tab));
         let wide = signal(WIDE.get());
         let laid = move || wide.get();
         view()
             .size_full()
-            .child(
-                button()
-                    .accessibility_label("Tasks tab")
-                    .element_ref(&state.home),
-            )
+            .child(button().accessibility_label("Tasks tab").element_ref(&tab))
             .child(
                 button()
                     .accessibility_label("Cross")
@@ -182,13 +181,11 @@ impl Component for Replying {
         state.cards.set(shown());
         state.toggle(ThreadId(2));
         state.reply.set("21 to 25".into());
+        let tab = element_ref();
+        provide_context(Home(tab));
         view()
             .size_full()
-            .child(
-                button()
-                    .accessibility_label("Tasks tab")
-                    .element_ref(&state.home),
-            )
+            .child(button().accessibility_label("Tasks tab").element_ref(&tab))
             .child(button().accessibility_label("Answer").on_press(move || {
                 state.answered(
                     ThreadId(2),
