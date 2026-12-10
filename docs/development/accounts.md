@@ -97,7 +97,7 @@ handles that effect, runs the read in the blocking pool and sends the result bac
 `KeyClipboard`. The brain's plan owes a `WriteKey`, which the app runs the same way and answers
 with `KeyWritten`. `KeyPaste` stays the one state machine, the pump expires the paste when it
 settles at the deadline, and every carrier of the key prints only its name. `clippy.toml` disallows
-NativeShell's `clipboard_string`: it reads the whole pasteboard unbounded, with no change-count or
+NativeShell's `clipboard_text`: it reads the whole pasteboard unbounded, with no change-count or
 item check, so it must never carry a key. The row shows the GPUI row's disclosure, billing,
 replace and per-failure notes, and its saved line. On Windows the app samples the clipboard
 sequence when it handles the press's `ReadKey`, on the UI thread, rather than inside the click

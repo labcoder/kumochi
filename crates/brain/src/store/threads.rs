@@ -228,7 +228,7 @@ impl Store {
         if !bind_local(&tx, thread, tag)? {
             return Ok(false);
         }
-        insert_turn(&tx, thread, run, text, None, now_ms())?;
+        insert_turn(&tx, (thread, run, None), text, None, now_ms())?;
         tx.commit()?;
         Ok(true)
     }

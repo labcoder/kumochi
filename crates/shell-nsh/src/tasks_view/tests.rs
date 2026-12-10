@@ -322,7 +322,10 @@ fn hide_shows_only_for_the_choice_and_stays_reachable_while_it_holds() {
     );
     assert_eq!(hide(sleeping(Sleeping::Shown, asleep())), [true, false]);
     assert_eq!(
-        hide(sleeping(Sleeping::Shown, Vec::new())),
+        hide(sleeping(
+            Sleeping::Shown,
+            vec![(Group::Earlier, vec![card(7, "Blog outline", None)])]
+        )),
         [false, true],
         "no sleeping task on this page carries Hide, so the foot does"
     );

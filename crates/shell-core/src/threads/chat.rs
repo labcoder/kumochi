@@ -727,10 +727,12 @@ fn project_event(
                 Row::Notice,
             ));
         }
+        // shortcut: a stopped task's note has no row yet; the next change draws it with Carry on.
         PageEventKind::Note
         | PageEventKind::ToolCall { .. }
         | PageEventKind::SceneStep
-        | PageEventKind::NoVisual { .. } => return None,
+        | PageEventKind::NoVisual { .. }
+        | PageEventKind::TaskStopped { .. } => return None,
     };
     let screenshot_left = matches!(
         event.kind,

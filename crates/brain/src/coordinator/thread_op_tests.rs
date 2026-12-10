@@ -183,6 +183,10 @@ fn deleting_the_main_thread_answers_not_hidden_before_anything_else() {
                 screen: None,
                 local_default: crate::config::DefaultIntent::Other,
                 local: None,
+                replaced: Some(kumochi_protocol::message::WorkingTask {
+                    thread: MAIN,
+                    run: R,
+                }),
             }),
             state(RunId(11), MAIN, Phase::Thinking),
             Effect::ArmDeadline {

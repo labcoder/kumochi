@@ -791,6 +791,16 @@ task that went back to the default. Carrying a `ModelChoice` makes `PageEventKin
 payload. A brain older than this reads a stored `model_changed` row as an unknown kind and fails
 that page (OSC-1541 makes later kinds skippable).
 
+Kumo's note that its turn stopped a working task is a history page's
+`TaskStopped { thread, run }` (tag 14): the task and the run the turn replaced, by id, with no
+title or text. It follows the user's turn in Kumo's chat and has no run of its own. The tag is
+appended, the control bootstrap is unchanged, and pages aren't a recorded tap payload. A shell
+older than the tag fails to decode a page holding it rather than guessing its fields; the shell and
+brain ship together, so only a mismatched pair can meet one. A brain with OSC-1541's page-kind
+filter skips a stored `task_stopped` row, as it skips any kind a newer brain wrote; a brain older
+than that filter fails the page, as with `model_changed` above. NativeShell doesn't draw the note
+yet.
+
 ### Reply speech hints
 
 On queued output, `ReplySpeech { run, spoken: true }` precedes the first text of a spoken

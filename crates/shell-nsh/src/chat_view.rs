@@ -15,8 +15,8 @@ use nsh_base::theme;
 use nsh_core::element::{
     AccessibilityRole, Accessible, ComponentBuilder, Element, ElementRef, Interactive, IntoElement,
     ListLayout, Memo, ParentElement, ReaderScrollEvent, Scrollable, SharedString, Signal, Stored,
-    Styled, Viewability, ViewableItems, computed, dynamic, effect, element_ref, px,
-    request_animation_frame, signal, spawn, stored, timer, view, virtual_list, when,
+    Styled, Viewability, ViewableItems, computed, dynamic, effect, element_ref, list, px,
+    request_animation_frame, signal, spawn, stored, timer, view, when,
 };
 use nsh_core::geometry::{Bounds, Points, Size, percentage};
 use nsh_core::{
@@ -593,7 +593,7 @@ impl List {
         dynamic(move || {
             let visit = self.visit.get();
             let first_visible = signal(false);
-            let list = virtual_list(
+            let list = list(
                 move || c.page.with(|p| p.rows.len()),
                 move |at| {
                     let cell = computed(move || self.cell_of(at.index()));

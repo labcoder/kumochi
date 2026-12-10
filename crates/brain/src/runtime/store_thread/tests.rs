@@ -352,6 +352,7 @@ async fn a_repeat_is_stored_once_and_then_refused() {
         repeats: (event, RepeatHow::TryAgain),
         local_default: crate::config::DefaultIntent::Other,
         local: None,
+        replaced: None,
     };
     assert!(thread.send(op(RunId(2))));
     assert_eq!(
@@ -367,6 +368,96 @@ async fn a_repeat_is_stored_once_and_then_refused() {
         }
     );
     thread.close().await.expect("closed");
+}
+
+/// The store's thread hands the run a turn or a repeat in Kumo's chat replaced on to the store,
+/// so the turn writes Kumo's one note that it stopped that task.
+#[tokio::test]
+async fn a_turn_or_repeat_that_replaced_a_tasks_run_notes_it_in_kumos_chat() {
+    use kumochi_protocol::message::{
+        DeliveryProof, HistoryFailure, HistoryFailureCause, RepeatHow, WorkingTask,
+    };
+
+    for repeat in [false, true] {
+        let scratch = Scratch::new(if repeat {
+            "stopped-by-repeat"
+        } else {
+            "stopped-by-turn"
+        });
+        let mut store = Store::open(&scratch.db()).expect("store");
+        store.recover().expect("recovered");
+        let main = store.main_thread().expect("main");
+        store
+            .begin_turn(main, None, RunId(1), "words")
+            .expect("turn");
+        let failure = HistoryFailure {
+            cause: HistoryFailureCause::AnthropicCredit,
+            delivery: DeliveryProof::NotSent,
+        };
+        store
+            .end_run_with_connection_failure(main, RunId(1), &[], failure)
+            .expect("failed");
+        let (events, _) = store.pages().events_page(main, None, 1).expect("page");
+        let event = events[0].id;
+        let task = ThreadId(store.high_water().expect("ids").0.0 + 1);
+        store
+            .begin_turn(task, Some("task"), RunId(2), "work")
+            .expect("task turn");
+        store
+            .end_run(
+                task,
+                RunId(2),
+                &[],
+                RunEnd::Interrupted(crate::store::Interruption::Replaced),
+            )
+            .expect("replaced");
+        let (acks, mut replies) = mpsc::unbounded_channel();
+        let custody = crate::test_support::custody(&store);
+        let thread = StoreThread::spawn(store, custody, acks, Schedule::default()).expect("thread");
+        let replaced = Some(WorkingTask {
+            thread: task,
+            run: RunId(2),
+        });
+        let (run, local_default) = (RunId(3), crate::config::DefaultIntent::Other);
+        assert!(thread.send(if repeat {
+            StoreOp::BeginRepeat {
+                thread: main,
+                run,
+                repeats: (event, RepeatHow::TryAgain),
+                local_default,
+                local: None,
+                replaced,
+            }
+        } else {
+            StoreOp::BeginTurn {
+                thread: main,
+                title: None,
+                run,
+                text: "next".into(),
+                screen: None,
+                local_default,
+                local: None,
+                replaced,
+            }
+        }));
+        assert_eq!(reply(&mut replies).await, Input::TurnStored { run });
+        thread.close().await.expect("closed");
+        let conn = Connection::open(scratch.db()).expect("raw open");
+        let mut notes = conn
+            .prepare("SELECT thread, body FROM events WHERE kind = 'task_stopped'")
+            .expect("query");
+        let notes: Vec<(i64, String)> = notes
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .expect("rows")
+            .collect::<Result<_, _>>()
+            .expect("notes");
+        let expected = format!(r#"{{"thread":{},"run":2}}"#, task.0);
+        assert_eq!(
+            notes,
+            [(i64::try_from(main.0).expect("id"), expected)],
+            "repeat: {repeat}"
+        );
+    }
 }
 
 /// No build serves a local server yet: a turn whose route is local, by the thread's own choice or
@@ -414,6 +505,7 @@ async fn a_turn_for_the_local_server_is_never_stored() {
         screen: None,
         local_default,
         local: None,
+        replaced: None,
     };
     let off = || Some(kumochi_protocol::message::ErrorKey::LocalOff.into());
     let unknown = || Some(kumochi_protocol::message::ErrorKey::ConfigUnreadable.into());
@@ -880,6 +972,7 @@ async fn an_op_fails_while_the_store_cant_reopen_and_the_next_is_stored_once_it_
         screen: None,
         local_default: crate::config::DefaultIntent::Other,
         local: None,
+        replaced: None,
     };
     assert!(thread.send(turn(RunId(3), "refused words")));
     assert_eq!(
@@ -1097,6 +1190,7 @@ fn every_operation_gets_one_reply_in_order() {
             screen: None,
             local_default: crate::config::DefaultIntent::Other,
             local: None,
+            replaced: None,
         },
         StoreOp::CommitStep {
             thread: ThreadId(2),
@@ -1202,6 +1296,7 @@ fn a_round_the_reader_would_refuse_fails_its_run_and_the_thread_goes_on() {
             screen: None,
             local_default: crate::config::DefaultIntent::Other,
             local: None,
+            replaced: None,
         },
         round(RunId(1), item, over),
         end(RunId(1), RunEnd::Failed(crate::store::Failure::Store)),
@@ -1213,6 +1308,7 @@ fn a_round_the_reader_would_refuse_fails_its_run_and_the_thread_goes_on() {
             screen: None,
             local_default: crate::config::DefaultIntent::Other,
             local: None,
+            replaced: None,
         },
         round(RunId(2), &growing, ok()),
         end(RunId(2), RunEnd::Failed(crate::store::Failure::Store)),
@@ -1224,6 +1320,7 @@ fn a_round_the_reader_would_refuse_fails_its_run_and_the_thread_goes_on() {
             screen: None,
             local_default: crate::config::DefaultIntent::Other,
             local: None,
+            replaced: None,
         },
         round(RunId(3), item, ok()),
         end(RunId(3), RunEnd::Done),
@@ -1298,6 +1395,7 @@ fn a_heard_point_is_stored_and_answers_nothing() {
             screen: None,
             local_default: crate::config::DefaultIntent::Other,
             local: None,
+            replaced: None,
         },
         StoreOp::EndRun {
             screen: None,
@@ -1316,6 +1414,7 @@ fn a_heard_point_is_stored_and_answers_nothing() {
             screen: None,
             local_default: crate::config::DefaultIntent::Other,
             local: None,
+            replaced: None,
         },
         StoreOp::EndRun {
             screen: None,
@@ -1387,6 +1486,7 @@ fn a_held_turns_screen_is_stored_with_its_turn() {
         screen: Some(HeldScreen::NotIncluded(ScreenClass::TooLarge)),
         local_default: crate::config::DefaultIntent::Other,
         local: None,
+        replaced: None,
     }));
     store.close().blocking_recv().expect("closed");
     let mut got = Vec::new();
@@ -1740,6 +1840,7 @@ fn measure_delete_during_a_purge() {
                 screen: None,
                 local_default: crate::config::DefaultIntent::Other,
                 local: None,
+                replaced: None,
             }));
             let released = Instant::now();
             releasing.send(()).expect("the copy waits");
@@ -1804,6 +1905,7 @@ fn a_withdrawn_screen_is_stored_after_its_turn() {
         screen: Some(HeldScreen::Attached),
         local_default: crate::config::DefaultIntent::Other,
         local: None,
+        replaced: None,
     }));
     assert!(store.send(StoreOp::WithdrawScreen { run }));
     store.close().blocking_recv().expect("closed");
@@ -1840,6 +1942,7 @@ fn an_unsent_screen_is_cleared_after_its_turn() {
         screen: Some(HeldScreen::Screen),
         local_default: crate::config::DefaultIntent::Other,
         local: None,
+        replaced: None,
     }));
     let other = RunId(2);
     assert!(store.send(StoreOp::BeginTurn {
@@ -1850,6 +1953,7 @@ fn an_unsent_screen_is_cleared_after_its_turn() {
         screen: Some(HeldScreen::Attached),
         local_default: crate::config::DefaultIntent::Other,
         local: None,
+        replaced: None,
     }));
     assert!(store.send(StoreOp::RepairScreen {
         run,
@@ -1979,6 +2083,7 @@ fn a_job_key_picture_authorization_is_refused_without_touching_the_store() {
             screen: Some(HeldScreen::Screen),
             local_default: crate::config::DefaultIntent::Other,
             local: None,
+            replaced: None,
         }));
     }
     let job = LeaseId {
@@ -2163,6 +2268,7 @@ async fn a_local_turn_is_stored_only_bound_to_its_server() {
         screen,
         local_default: crate::config::DefaultIntent::Other,
         local,
+        replaced: None,
     };
     for (op, run, refused) in [
         (turn(RunId(1), "storedfirst", Some(7), None), RunId(1), None),
