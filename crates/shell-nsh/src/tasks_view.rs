@@ -10,8 +10,9 @@ use kumochi_shell_core::tasks::{Ago, Group, List, Open, Pending, Sleeping, ago};
 use nsh_base::{button, theme};
 use nsh_core::element::{
     Accessible, AdaptiveColor, Element, ElementRef, FontWeight, IntoElement, IntoReactive,
-    ParentElement, ReadSignal, SharedString, Signal, StyleRefinement, Styled, computed, each,
-    effect, element_ref, px, request_animation_frame, scroll, signal, stored, text, view, when,
+    ParentElement, ReadSignal, SharedString, Signal, StyleRefinement, Styled, cleanup, computed,
+    each, effect, element_ref, px, request_animation_frame, scroll, signal, stored, text, view,
+    when,
 };
 use nsh_core::{LiveRegion, SubmitBehavior};
 
@@ -682,7 +683,8 @@ fn reply(
     let (thread, hint) =
         card.with_untracked(|card| (card.id, strings.with_task(Text::TasksReply, &card.title)));
     let answer = move |words: String| TasksInput::Answer { thread, words };
-    let sendable = move || reply.with(|words| !words.trim().is_empty());
+    let sendable =
+        move || reply.with(|words| !words.trim().is_empty()) && cards.with(|c| c.asking.is_none());
     let (submitted, opened, asked) = (send.clone(), send.clone(), send.clone());
     let open_label = strings.get(Text::TasksOpenTask);
     let field = element_ref();
@@ -751,6 +753,7 @@ fn reply(
 
 /// The box's one-task question under `thread`'s reply, open while that reply would stop another
 /// task's run: Not now takes the focus as it opens, and the reply field gets it back as it closes.
+/// The field closing on it answers Not now, so the pump never keeps a question no card shows.
 fn question(
     cards: Signal<Cards>,
     thread: ThreadId,
@@ -775,7 +778,8 @@ fn question(
         }
     });
     when(asked, move || {
-        let (declined, confirmed) = (send.clone(), send.clone());
+        let (declined, confirmed, closed) = (send.clone(), send.clone(), send.clone());
+        cleanup(move || closed(TasksInput::NotNow(thread)));
         replace_question(
             move || {
                 cards.with(|c| {
@@ -786,7 +790,7 @@ fn question(
             },
             || false,
             not_now,
-            move || declined(TasksInput::NotNow),
+            move || declined(TasksInput::NotNow(thread)),
             move || {
                 confirmed(TasksInput::Replace {
                     thread,

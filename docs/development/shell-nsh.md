@@ -1802,13 +1802,15 @@ wait: `Wait` becomes a `TurnBusy` refusal. A reply that would stop another task'
 box's question under its field (`typing::replace_question`, the same row and words): the pump
 keeps the one-use `TaskReplacement`, the card's task stays the target, and `Cards::asking` shows
 the question on that card, whose Not now takes the focus. Not now (`TasksInput::NotNow`) closes
-it, stopping and sending nothing, and the words stay in the field. Send and stop it
+it, stopping and sending nothing, and the words stay in the field; the field closing on the
+question, when its card collapses or another card's opens, answers Not now too, and another card's
+reply closes a question no field shows before it goes. Send and stop it
 (`TasksInput::Replace`) spends it once with the field's words as they read then, which must match
 the words it asked for; a second press finds no question and sends nothing. The question closes,
 also stopping nothing, once it no longer stands (`Runs::replacement_stands`: the pair, target or
 working run changed) or the visit is gone, and the target is then released as for a refusal.
-While it shows, another reply on the card does nothing. Blank words and a pair that doesn't admit a turn are answered before the task is selected, so
-they move nothing.
+While it shows, the card's Enter and Send do nothing. Blank words and a pair that doesn't admit a
+turn are answered before the task is selected, so they move nothing.
 `Runs` keeps one target, so the reply selects the card's task, and the task stays the target until
 the brain answers that turn: one `select_thread` there and one `back_to_kumo` back, since each
 forgets held texts.

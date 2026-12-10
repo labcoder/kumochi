@@ -11,7 +11,6 @@ use kumochi_protocol::message::{
     ThreadRow,
 };
 use kumochi_shell_core::link::{LinkEvent, Session};
-use kumochi_shell_core::presence::kumo::task::working_title;
 use kumochi_shell_core::presence::typing::{self, Admission, Decision, Submission};
 use kumochi_shell_core::presence::wanted::Tab;
 use kumochi_shell_core::runs::{Target, TaskReplacement};
@@ -390,13 +389,15 @@ impl super::Model {
     /// The card whose reply asks the one-task question, with the working task it would stop.
     fn asking(&self) -> Option<(ThreadId, Asking)> {
         let ((_, offer), thread) = self.overview.asked.as_ref().zip(self.overview.answering)?;
-        let working = offer.working();
-        let row = self.browse.row(working.thread);
-        let task = row.or_else(|| self.threads.row(working.thread));
-        let task = task
-            .and_then(|row| working_title(working, row))
-            .map(str::to_owned);
+        let task = self.working_name(offer.working()).map(str::to_owned);
         Some((thread, Asking { task }))
+    }
+
+    /// Closes the reply's question unanswered: nothing was sent, so input follows the tab again.
+    fn not_now(&mut self) {
+        self.overview.asked = None;
+        self.overview.answering = None;
+        self.intend(Tab::Tasks);
     }
 }
 
@@ -481,11 +482,15 @@ impl Shell {
         let submission = {
             let mut m = self.chat.0.borrow_mut();
             let m = &mut *m;
-            if m.tasks.as_ref() != Some(visit)
-                || !m.overview.told.needs_you(thread)
-                || m.overview.asked.is_some()
-            {
+            if m.tasks.as_ref() != Some(visit) || !m.overview.told.needs_you(thread) {
                 return;
+            }
+            if m.overview.asked.is_some() {
+                if m.overview.answering == Some(thread) {
+                    return;
+                }
+                // Another card's question outlived its field: it closes before this reply goes.
+                m.not_now();
             }
             if m.overview.answering.is_some() {
                 Submission::Refused(Text::TurnBusy)
@@ -522,15 +527,17 @@ impl Shell {
 }
 
 impl Shell {
-    /// A card's Not now: its question closes, the reply keeps its words, and input returns to Kumo.
-    pub(super) fn answer_not_now(&mut self, visit: &Visit) {
+    /// A card's Not now, or its field closing on the question: the question closes, the reply keeps
+    /// its words, and input returns to Kumo. Another card's question stays.
+    pub(super) fn answer_not_now(&mut self, visit: &Visit, thread: ThreadId) {
         let mut m = self.chat.0.borrow_mut();
-        if m.overview
-            .asked
-            .take_if(|(asked, _)| asked == visit)
-            .is_some()
+        if m.overview.answering == Some(thread)
+            && m.overview
+                .asked
+                .as_ref()
+                .is_some_and(|(asked, _)| asked == visit)
         {
-            m.overview.dirty = true;
+            m.not_now();
         }
     }
 

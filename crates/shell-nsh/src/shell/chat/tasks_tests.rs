@@ -684,9 +684,20 @@ fn card_told(
     (told, asking)
 }
 
-/// Task 3's card while task 4's run 4 works.
+/// Task 3's and task 5's cards while task 4's run 4 works.
 fn answerable_over_task_4() -> (Shell, Visit, Receiver<DataToBrain>) {
-    let (mut shell, visit, sent) = answerable();
+    let (mut shell, visit, sent) = tasks_shown();
+    let now = wall_ms();
+    listed(
+        &mut shell,
+        1,
+        vec![
+            task(3, TaskState::NeedsYou, now - 20),
+            task(4, TaskState::Done, now - 30),
+            task(5, TaskState::NeedsYou, now - 40),
+        ],
+    );
+    drop(cards_posted(&mut shell, Instant::now()));
     let _ = shell.apply(LinkEvent::RunState {
         generation: 1,
         run: RunId(4),
@@ -722,7 +733,39 @@ fn a_reply_while_another_task_works_asks_first_and_not_now_sends_nothing() {
     );
     assert_eq!(target(&shell), Target::Task(ThreadId(3)));
     assert_eq!(
-        card_told(&mut shell, &visit, TasksInput::NotNow),
+        card_told(&mut shell, &visit, TasksInput::NotNow(ThreadId(3))),
+        (vec![], Some(None))
+    );
+    assert_eq!(typed(&sent), []);
+    assert_eq!(target(&shell), Target::Kumo);
+}
+
+/// A card's question that outlived its field closes as another card replies, whose reply then asks
+/// for itself, and only that card's field closing answers it. Mutation: keep the old question and
+/// drop the other card's reply.
+#[test]
+fn another_cards_reply_closes_a_question_its_field_left() {
+    let (mut shell, visit, sent) = answerable_over_task_4();
+    let asking = || compose::Asking {
+        task: Some("task 4".into()),
+    };
+    drop(card_told(&mut shell, &visit, reply_to_3("21 to 25")));
+    let reply_to_5 = TasksInput::Answer {
+        thread: ThreadId(5),
+        words: "yes".into(),
+    };
+    assert_eq!(
+        card_told(&mut shell, &visit, reply_to_5),
+        (vec![], Some(Some((ThreadId(5), asking()))))
+    );
+    assert_eq!(target(&shell), Target::Task(ThreadId(5)));
+    assert_eq!(
+        card_told(&mut shell, &visit, TasksInput::NotNow(ThreadId(3))),
+        (vec![], None),
+        "card 3's closing leaves card 5's question"
+    );
+    assert_eq!(
+        card_told(&mut shell, &visit, TasksInput::NotNow(ThreadId(5))),
         (vec![], Some(None))
     );
     assert_eq!(typed(&sent), []);
@@ -780,7 +823,13 @@ fn a_cards_send_and_stop_it_replaces_the_working_task_once() {
 #[test]
 fn a_cards_question_closes_once_the_working_task_ends() {
     let (mut shell, visit, sent) = answerable_over_task_4();
-    drop(card_told(&mut shell, &visit, reply_to_3("21 to 25")));
+    let asking = compose::Asking {
+        task: Some("task 4".into()),
+    };
+    assert_eq!(
+        card_told(&mut shell, &visit, reply_to_3("21 to 25")),
+        (vec![], Some(Some((ThreadId(3), asking))))
+    );
     let _ = shell.apply(LinkEvent::RunState {
         generation: 1,
         run: RunId(4),
