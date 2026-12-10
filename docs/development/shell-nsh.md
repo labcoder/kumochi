@@ -1805,7 +1805,10 @@ shortcut: no + menu yet, since + has nothing to offer before "Include my screen"
 The Tasks tab opens on the overview: a search field, then one group per state in the order
 `shell-core::tasks::overview` sets (Needs you, Working, Done, Earlier, then Sleeping). Each group has its
 header with its mark and card count; each card has its mark, title, its line and a time
-(`tasks::ago`). Working holds one card at most, with "One task works at a time." under it.
+(`tasks::ago`). A Needs you or Done card shows its line under its title, a Done one cut to a single
+line with an ellipsis, so a long summary never takes the title's room; Working's phase and the
+time sit on the title's row. Working holds one card at most, with "One task works at a time."
+under it.
 Sleeping is hidden until "Show sleeping · n", where n counts the sleeping tasks this page holds
 (`Overview::hidden`), not the brain's count across every page. Hide beside Sleeping's header puts
 it away, or "Hide sleeping" at the foot while the page holds none; a sleeping search hit shows
@@ -1906,8 +1909,10 @@ groups out in columns, under the same search and New task with a "Tasks" heading
 at the 520-point minimum, the window shows the panel's list. `tasks::columns` gives the columns
 left to right: Needs you, Working and Done always, so a card never moves sideways as another column
 empties, and Sleeping last while the overview carries its group. `Column::groups` stacks Earlier
-under Done. Above the columns, a tile per column shows the count of its first group on this page,
-the number its header shows; the brain's `TaskCounts` has no Working or Done count. A column
+under Done. Above the columns, a tile per column shows the count of the cards the column shows on
+this page (`Column::count`: Done's and Earlier's together), so the tiles add up to the visible
+tasks. A column's header still counts its own group, so Done's tile reads Earlier's count more than
+Done's header, which is intended; the brain's `TaskCounts` has no Working or Done count. A column
 card shows its title, its line and its time, and the whole card opens its task, a Needs you one too:
 there is no answer in place in columns. While Sleeping is shown, Hide sits on its column and "Hide
 sleeping" at the foot.
@@ -2002,7 +2007,9 @@ sets `warns: false` and keeps refusing such a hold.
 `Runs` records the run a replacement stopped and where its words went (`stopped_by`) once the
 brain names the replacing run: a typed turn's first state, or a warned hold's adopted run. A
 replacement the brain refused records nothing, and the record goes with the pair. A task open
-whose latest run was stopped shows a polite line under its head, from Browse's row:
+whose latest run was stopped shows a polite line under its head. The head's block and that line
+each keep 8 points under their last row, so the hairline along the conversation's top meets the
+bar's foot, not its button. The line comes from Browse's row:
 "Stopped when you sent to <task>.", "Stopped when you asked in chat." or, for a stop this
 connection didn't make, "Stopped before it finished.", with **Carry on**. Carry on posts
 `TasksInput::CarryOn`; the pump pins it with `Runs::offer_carry_on` and sends "Carry on." as a new
