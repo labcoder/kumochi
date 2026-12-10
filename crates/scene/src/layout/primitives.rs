@@ -492,7 +492,7 @@ impl Build<'_> {
                 crate::record::HighlightStyle::Spotlight => {
                     output = self.spotlight(
                         bounds,
-                        crate::display::Paint::from(self.theme.halo).faded(0.5),
+                        crate::display::Paint::from(self.theme.scrim).faded(0.5),
                     );
                     output.push(Prim::Rect {
                         rect: bounds,
