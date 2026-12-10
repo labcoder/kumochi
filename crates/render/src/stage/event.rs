@@ -261,9 +261,12 @@ pub enum Report {
         /// The host.
         host: HostId,
     },
-    /// The stage has made the device and the label raster the owner's warm asked for, once:
-    /// a first frame from here waits for neither. A device it couldn't make is left to the next
-    /// open, as after a loss.
+    /// A cold stage has made the device and the label raster the owner's warm asked for: a first
+    /// frame from here waits for neither while the warm lasts. A device it couldn't make is left
+    /// to the next open, as after a loss. A stage goes cold only [`WARM_IDLE`] after its last warm,
+    /// so one is out at a time.
+    ///
+    /// [`WARM_IDLE`]: crate::limits::WARM_IDLE
     Warmed,
 }
 
@@ -466,7 +469,7 @@ pub(crate) enum Control {
 }
 
 /// The stage thread's end of the owner's two queues, frames and control requests, the owner's
-/// standing wish for a warm stage, the held host's visibility, and the id of the renderer that
+/// wish for a warm stage, which the stage takes, the held host's visibility, and the id of the renderer that
 /// sends on them, which every event it makes carries. The wish is a flag, not a request, so it
 /// takes no control slot.
 #[derive(Debug)]
@@ -545,6 +548,11 @@ impl Inbox {
     /// Whether the owner wants the stage warm.
     pub(crate) fn warm(&self) -> bool {
         self.warm.load(Ordering::Acquire)
+    }
+
+    /// Whether the owner asked for a warm since the last take.
+    pub(crate) fn take_warm(&self) -> bool {
+        self.warm.swap(false, Ordering::AcqRel)
     }
 
     /// The owner's end of the warm wish.
