@@ -19,9 +19,11 @@ use kumochi_protocol::message::{
 pub const MODEL_WRITE_TIME: Duration = Duration::from_secs(5);
 
 /// How long after a failed read the shell asks again for the same chat [guess].
-// shortcut: the retry goes with the first link batch after the pause, not on its own timer;
-// a view that shows the choice arms one.
 pub const MODEL_READ_RETRY: Duration = Duration::from_secs(1);
+
+/// How long a read may go unanswered before the shell asks again; the brain answers every read
+/// within its two-second deadline, so only a lost answer reaches this [guess].
+pub const MODEL_READ_TIME: Duration = Duration::from_secs(5);
 
 /// What the shell knows of the current chat's model choice.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,8 +58,8 @@ pub(super) struct Tracker {
     /// The last request number issued on this connection; none are issued past `u32::MAX`.
     issued: u32,
     key: Option<Key>,
-    /// The read in flight, and the key it was asked under.
-    read: Option<(u32, Key)>,
+    /// The read in flight, the key it was asked under, and when the shell stops waiting.
+    read: Option<(u32, Key, Instant)>,
     /// The write in flight, the key it was asked under, and when the shell stops waiting.
     write: Option<(u32, Key, Instant)>,
     /// A read is owed for the current key.
@@ -127,13 +129,26 @@ impl Tracker {
             return None;
         }
         let request = self.issue()?;
-        self.read = Some((request, key));
+        self.read = Some((request, key, now + MODEL_READ_TIME));
         self.wanted = false;
         self.retry_at = None;
         Some(ControlToBrain::ReadModel {
             request,
             thread: key.thread,
         })
+    }
+
+    /// When the owner must call again if nothing else comes: a failed read's retry, or a read's
+    /// or a write's deadline.
+    pub(super) fn due(&self) -> Option<Instant> {
+        [
+            self.retry_at,
+            self.read.map(|(.., at)| at),
+            self.write.map(|(.., at)| at),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     /// A Set, or a Clear with `None`, only over a current answer that names a live thread.
@@ -163,7 +178,7 @@ impl Tracker {
     pub(super) fn unsent(&mut self, message: &ControlToBrain) {
         match message {
             ControlToBrain::ReadModel { request, .. }
-                if self.read.is_some_and(|(id, _)| id == *request) =>
+                if self.read.is_some_and(|(id, ..)| id == *request) =>
             {
                 self.read = None;
                 self.wanted = true;
@@ -184,6 +199,10 @@ impl Tracker {
     }
 
     fn expire(&mut self, now: Instant) {
+        if self.read.is_some_and(|(.., at)| at <= now) {
+            self.read = None;
+            self.wanted = true;
+        }
         if let Some((request, _, at)) = self.write
             && at <= now
         {
@@ -214,8 +233,8 @@ impl Tracker {
                 .map(|(_, key, _)| key)
         } else {
             self.read
-                .filter(|(id, _)| *id == request)
-                .map(|(_, key)| key)
+                .filter(|(id, ..)| *id == request)
+                .map(|(_, key, _)| key)
         };
         let Some(asked) = asked else {
             return;
