@@ -287,8 +287,7 @@ pub(super) fn control_input(message: ControlToBrain) -> Result<Option<Input>, En
         | ControlToBrain::AccountOp(_)
         | ControlToBrain::Connection(_)
         | ControlToBrain::Warm { .. }
-        // shortcut: every screen turn is refused before capture, so nothing is left to cancel
-        // until typed screen admission records this (OSC-1105).
+        // The typed screen owner records it first.
         | ControlToBrain::CancelPictured { .. } => None,
     })
 }

@@ -274,6 +274,8 @@ pub enum StoreOp {
     ReadCall(crate::dispatch::ReadCall),
     /// Capture a hold's target choice and live deletion identity on the stamped reader.
     ReadHold(super::HoldRead),
+    /// Pin a typed screen turn's thread to its choice on the stamped reader.
+    ReadTyped(super::TypedRead),
     /// Read an inline compaction's request on the page reader, in one read transaction.
     CompactContext(super::CompactContext),
     /// The turn, its run, and the thread when `title` names a new one.
@@ -510,6 +512,7 @@ impl StoreOp {
             | Self::ReadJob(_)
             | Self::ReadCall(_)
             | Self::ReadHold(_)
+            | Self::ReadTyped(_)
             | Self::CompactContext(_)
             | Self::ClearScenes { .. }
             | Self::KeepScene { .. }
@@ -541,6 +544,10 @@ impl StoreOp {
     pub fn failed(&self) -> Option<Input> {
         Some(match self {
             Self::ReadHold(read) => Input::HoldPrepared {
+                key: read.snapshot.key,
+                result: Err(()),
+            },
+            Self::ReadTyped(read) => Input::TypedPrepared {
                 key: read.snapshot.key,
                 result: Err(()),
             },

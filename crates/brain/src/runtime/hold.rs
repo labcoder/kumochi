@@ -6,6 +6,7 @@ mod reconnect_tests;
 mod screen;
 #[cfg(test)]
 pub(super) mod tests;
+mod typed;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -45,8 +46,8 @@ enum Refusal {
     ReadOrCancellation,
 }
 
-/// Why a screen hold's part didn't start.
-#[derive(Debug)]
+/// Why a screen hold's part, or a typed turn's screen, didn't start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NoScreen {
     Gate(ScreenOff),
     /// Recognized, or for a screen hold released, longer ago than `LATEST_START`.
@@ -63,11 +64,25 @@ enum NoScreen {
     ExcludedLate,
     /// A hold not under the offer last sent, or under one that no longer holds.
     Unoffered,
+    /// Typed screen turns aren't admitted yet.
+    Dormant,
+    /// A typed turn with no words.
+    Blank,
+    /// A typed turn naming a lease a send already named.
+    Stale,
+    /// A typed turn naming a lease that lapsed before it came.
+    Lapsed,
+    /// A typed turn the user stopped before the brain named its run.
+    Cancelled,
+    /// A typed turn whose thread answers on another model than the offer's, or on none.
+    OtherModel,
+    /// A typed turn whose thread or sign-in couldn't be read.
+    NotRead,
 }
 
 impl NoScreen {
     /// What an armed part closes as when its release starts nothing.
-    fn part(&self) -> ScreenPart {
+    fn part(self) -> ScreenPart {
         match self {
             Self::Gate(ScreenOff::TurnedOff) => ScreenPart::Discarded,
             Self::Gate(ScreenOff::ModelCantSee) => ScreenPart::Closed(ScreenClass::ModelCantSee),
@@ -154,6 +169,7 @@ pub(super) struct Holds {
     /// Where each hold's screen task sends its answers.
     screen_events: mpsc::Sender<ScreenEvent>,
     screen_answers: mpsc::Receiver<ScreenEvent>,
+    typed: typed::Typed,
 }
 
 struct Hold {
@@ -240,6 +256,7 @@ impl Default for Holds {
             screen_time_left: |_| Some(crate::screen::MAX_TTL),
             screen_events,
             screen_answers,
+            typed: typed::Typed::default(),
         }
     }
 }
@@ -312,6 +329,12 @@ impl Holds {
         self.high = 0;
         self.screen_sent = None;
         self.notice = None;
+        self.typed.opened();
+    }
+
+    /// Whether a typed screen turn waits for its read, so later turns wait behind it.
+    pub(super) fn typed_waiting(&self) -> bool {
+        self.typed.waiting()
     }
 
     /// None when the shell process could not be checked, so the receipt stays unacknowledged
@@ -595,6 +618,8 @@ impl Brain {
                 }
             }
             ControlToBrain::ExclusionLapsed { lease } if self.holds.lease_lapsed(*lease) => {}
+            ControlToBrain::ExclusionLapsed { lease } => self.holds.typed.lapsed(*lease),
+            ControlToBrain::CancelPictured { through } => self.holds.typed.cancelled(*through),
             ControlToBrain::Settings(op)
                 if link.registration.is_some() && super::settings::changes_hold_consent(op) =>
             {

@@ -41,6 +41,7 @@ pub(crate) use tests::routes::pictured_claude_run;
 pub(crate) use tests::routes::{built_for, pictured_run};
 mod thread_op;
 mod tools;
+mod typed;
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -63,7 +64,7 @@ pub use availability::{Availability, Ready, RefusedKey};
 pub use cards::{CardRead, Cards};
 pub use delete::{ClearMainKey, EraseKey};
 pub(crate) use hold::PictureOrigin;
-pub use hold::{HoldKey, HoldRead, HoldSnapshot};
+pub use hold::{HoldKey, HoldRead, HoldSnapshot, TypedKey};
 pub use inline::{CompactBuilt, CompactContext};
 pub(crate) use job::JobAsk;
 pub use job::{JobBuilt, JobKey, JobKind, JobOutput, ReadJob};
@@ -73,6 +74,7 @@ pub use model_choice::ModelRead;
 pub use speech::{DRAIN_STALL, QUIET_TIMEOUT, Synthesized};
 pub use store_op::{ReplyText, StoreOp, SummaryText};
 pub use tools::{MAX_CALLS, MAX_ROUNDS, RoundItems};
+pub use typed::{TypedRead, TypedSnapshot, TypedTurn};
 mod page;
 pub use page::PageKey;
 
@@ -176,6 +178,16 @@ pub enum Input {
         thread: Option<ThreadId>,
         /// What the user typed.
         text: Content,
+    },
+    /// A typed turn that asked for the screen with a covered release; intercepted by the
+    /// runtime's typed screen owner.
+    TypedScreen(TypedTurn),
+    /// A typed screen turn's read; intercepted by the runtime's typed screen owner.
+    TypedPrepared {
+        /// The turn.
+        key: TypedKey,
+        /// What its thread answers on, or a content-free read failure.
+        result: Result<TypedSnapshot, ()>,
     },
     /// A typed turn that asked for the screen: refused in order, with its capture answered.
     ScreenTurn {
@@ -1248,6 +1260,8 @@ impl Coordinator {
         let mut effects = Vec::new();
         match input {
             Input::HoldPrepared { .. }
+            | Input::TypedScreen(_)
+            | Input::TypedPrepared { .. }
             | Input::IssueWritten { .. }
             | Input::ClearMainChat { .. }
             | Input::EraseProfile { .. }

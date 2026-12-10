@@ -551,6 +551,7 @@ impl StoreThread {
                 | StoreOp::ReadModel(_)
                 | StoreOp::ReadCall(_)
                 | StoreOp::ReadHold(_)
+                | StoreOp::ReadTyped(_)
                 | StoreOp::ReadCards { .. }
                 | StoreOp::BuildContext(_)
                 | StoreOp::ReadJob(_)
@@ -662,6 +663,7 @@ fn serve_op(
         | StoreOp::ReadModel(_)
         | StoreOp::ReadCall(_)
         | StoreOp::ReadHold(_)
+        | StoreOp::ReadTyped(_)
         | StoreOp::ReadCards { .. }
         | StoreOp::BuildContext(_)
         | StoreOp::ReadJob(_)

@@ -47,6 +47,18 @@ fn plain(turn: u32) -> Input {
     }
 }
 
+fn typed(turn: u32) -> Input {
+    let ScreenChoice::Screen(release) = screen() else {
+        unreachable!()
+    };
+    Input::TypedScreen(crate::coordinator::TypedTurn {
+        turn,
+        thread: Some(T),
+        text: "words".into(),
+        release,
+    })
+}
+
 fn refused(turn: u32) -> Input {
     Input::ScreenTurn {
         turn,
@@ -115,10 +127,7 @@ async fn screen_turns_are_refused_in_order_between_plain_turns() {
         ];
         assert_eq!(
             read(frames, 0, registration).await,
-            (
-                Ended::Lost,
-                vec![plain(1), refused(2), refused(3), plain(4)]
-            ),
+            (Ended::Lost, vec![plain(1), refused(2), typed(3), plain(4)]),
             "registration: {}",
             registration.is_some()
         );
@@ -131,7 +140,7 @@ async fn screen_turns_are_refused_in_order_between_plain_turns() {
 async fn a_screen_turn_fills_the_last_pending_place_and_one_more_ends_the_pair() {
     assert_eq!(
         read(vec![submit(1, screen())], MAX_PENDING_TURNS - 1, None).await,
-        (Ended::Lost, vec![refused(1)])
+        (Ended::Lost, vec![typed(1)])
     );
     assert_eq!(
         read(vec![submit(1, screen())], MAX_PENDING_TURNS, None).await,

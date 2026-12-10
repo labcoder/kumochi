@@ -212,6 +212,7 @@ pub(super) fn spawn_reader(
                 let control = match &op {
                     StoreOp::ReadCall(call) => &call.control,
                     StoreOp::ReadHold(read) => &read.control,
+                    StoreOp::ReadTyped(read) => &read.control,
                     StoreOp::BuildContext(read) => &read.control,
                     StoreOp::CompactContext(read) => &read.control,
                     StoreOp::ReadJob(read) => &read.control,
@@ -237,6 +238,10 @@ pub(super) fn spawn_reader(
                             #[cfg(test)]
                             || wait_at(gate, hooks.observed.as_ref()),
                         ),
+                    },
+                    StoreOp::ReadTyped(read) => Input::TypedPrepared {
+                        key: read.snapshot.key,
+                        result: context::read_typed(open.then_some(&*side), read),
                     },
                     StoreOp::ReadCall(call) => Input::ReadFinished(context::read_call(
                         admitted.map(|()| &*side),
