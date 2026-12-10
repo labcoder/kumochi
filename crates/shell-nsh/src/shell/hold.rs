@@ -10,8 +10,8 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::{
-    CaptureFor, ControlToBrain, GestureId, HoldStatus, LeaseGeneration, ModelChoice, ModelName,
-    Phase, RunId, ScreenHolds, ThreadId,
+    CaptureFor, ControlToBrain, GestureId, HoldStatus, LeaseGeneration, Phase, RunId, ScreenHolds,
+    ThreadId,
 };
 use kumochi_shell_core::input::TalkHeld;
 use kumochi_shell_core::link::Session;
@@ -21,7 +21,7 @@ use kumochi_shell_core::platform::microphone::{
 };
 use kumochi_shell_core::presence::exclusion::machine::Error;
 use kumochi_shell_core::presence::wanted::{Ending, FAILED_LINGER, PeekEvent};
-use kumochi_shell_core::runs::{Applied, ScreenNotice};
+use kumochi_shell_core::runs::{Applied, ScreenNotice, ScreenTarget};
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::voice::gates::{After, Gates, RECHECK};
 use kumochi_shell_core::voice::level::VoiceLevel;
@@ -221,16 +221,15 @@ impl Shell {
     }
 
     /// Runs `call` on the owner with a screen release's rechecks for `gesture` under the keys
-    /// `stamp`, and the screen's inputs: whether the target runs on its own model, and the
-    /// default model's name.
+    /// `stamp`, and what the target runs on for the screen.
     fn owner_live<T>(
         &mut self,
         gesture: GestureId,
         stamp: Option<u64>,
         now: Instant,
-        call: impl FnOnce(Owner<'_>, Ctx<'_>, &NshLive<'_>, (bool, Option<&ModelName>)) -> T,
+        call: impl FnOnce(Owner<'_>, Ctx<'_>, &NshLive<'_>, ScreenTarget<'_>) -> T,
     ) -> T {
-        let own_model = self.own_model();
+        let target = self.chat.runs().screen_target(&self.prefs);
         let live = NshLive {
             capture: &self.capture,
             keys: &self.keys,
@@ -249,33 +248,12 @@ impl Shell {
             session: self.session.as_ref(),
             runs: &mut runs,
         };
-        call(
-            owner,
-            cx,
-            &live,
-            (own_model, self.prefs.default_model_name()),
-        )
-    }
-
-    /// Reads the target thread's pinned model, as this connection last read its row; none for a
-    /// new target or a row not read here.
-    fn pin<T>(&self, read: impl FnOnce(Option<&ModelChoice>) -> T) -> T {
-        let thread = self.chat.runs().thread();
-        self.chat.read(|threads, _, _| {
-            let row = thread.and_then(|thread| threads.fresh_row(thread));
-            read(row.and_then(|row| row.choice.as_ref()))
-        })
-    }
-
-    /// Whether the target thread runs on its own model: a row not read on this connection counts
-    /// as on the default model, so a hold on it is only a candidate the brain proves.
-    fn own_model(&self) -> bool {
-        self.pin(|pin| self.prefs.own_model(pin))
+        call(owner, cx, &live, target)
     }
 
     /// The offer a first input may be seen under now: the brain's `On` for exactly the default
-    /// model while the show-screen choice is on, for a target that is new or not read on this
-    /// connection as pinned elsewhere, and only while this shell can cover, watch and stamp a
+    /// model, by route and slug, while the show-screen choice is on and the chat's committed
+    /// answer says the target runs on it, and only while this shell can cover, watch and stamp a
     /// release: drawings, a display, the watch and keys, and the input counter.
     pub(super) fn current_offer(&self) -> Option<Offer> {
         let ready = matches!(self.scenes, Scenes::Drawn(_))
@@ -287,31 +265,19 @@ impl Shell {
             .session
             .as_ref()
             .filter(|session| ready && session.open())?;
-        let default = self.prefs.default_model_choice()?;
-        let own_model = self.own_model();
         let runs = self.chat.runs();
-        let Some(ScreenHolds::On {
-            connection,
-            slug,
-            revision,
-            ..
-        }) = runs.screen_holds()
-        else {
+        let Some(ScreenHolds::On { revision, .. }) = runs.screen_holds() else {
             return None;
         };
-        // `On` is for the default model's name and a target not pinned to another model.
-        let notice = runs.screen_notice(own_model, self.prefs.default_model_name());
-        (self.prefs.show_screen_choice() == Some(true)
-            && default.connection == *connection
-            && default.model == *slug
-            && matches!(notice, ScreenNotice::On(_)))
-        .then(|| Offer {
-            session: session.generation(),
-            choice: self.link.choice_revision(),
-            target: (runs.thread(), runs.revision()),
-            revision: *revision,
-            epoch: 0,
-        })
+        let notice = runs.screen_notice(runs.screen_target(&self.prefs));
+        (self.prefs.show_screen_choice() == Some(true) && matches!(notice, ScreenNotice::On(_)))
+            .then(|| Offer {
+                session: session.generation(),
+                choice: self.link.choice_revision(),
+                target: (runs.thread(), runs.revision()),
+                revision: *revision,
+                epoch: 0,
+            })
     }
 
     /// A step of the dock's held talk chord.
@@ -778,11 +744,20 @@ impl Shell {
     /// The screen notice may have changed, once per applied link batch: the offer is published,
     /// and a hold showing the screen under a notice that isn't `On` stops its line.
     pub(super) fn hold_screen_changed(&mut self) {
-        let (offer, own_model) = (self.current_offer(), self.own_model());
-        let default = self.prefs.default_model_name().cloned();
-        let steps = self.owner(|mut owner, mut cx| {
-            owner.screen_changed(&mut cx, offer, (own_model, default.as_ref()))
-        });
+        let offer = self.current_offer();
+        let target = self.chat.runs().screen_target(&self.prefs);
+        let mut runs = self.chat.runs_mut();
+        let mut owner = Owner {
+            state: &mut self.hold.state,
+            gates: &self.hold.gates,
+        };
+        let mut cx = Ctx {
+            link: &self.link,
+            session: self.session.as_ref(),
+            runs: &mut runs,
+        };
+        let steps = owner.screen_changed(&mut cx, offer, target);
+        drop(runs);
         self.apply_hold(steps, Instant::now());
     }
 
@@ -928,7 +903,7 @@ impl Shell {
                         .filter(|seen| Some(*seen) == current);
                     let (gesture, keys) = (ticket.gesture, Some(self.keys.stamp));
                     let steps = self.owner_live(gesture, keys, now, |mut owner, cx, _, inputs| {
-                        owner.begin(cx, ticket, offer, inputs.0, inputs.1)
+                        owner.begin(cx, ticket, offer, inputs)
                     });
                     self.apply_hold(steps, now);
                 }

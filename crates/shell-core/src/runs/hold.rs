@@ -1,10 +1,12 @@
 use kumochi_protocol::geometry::{PhysicalPoint, PointerPath, ReleasePointer};
 use kumochi_protocol::message::{
-    ControlToBrain, GestureId, HeldScreen, LeaseGeneration, ModelName, NoticeRevision, Phase,
-    RunId, RunOrigin, ScreenClass, ScreenHolds, ScreenOff, ThreadId, WorkingTask,
+    ControlToBrain, GestureId, HeldScreen, LeaseGeneration, ModelChoice, ModelName, NoticeRevision,
+    Phase, RunId, RunOrigin, SavedChoice, ScreenClass, ScreenHolds, ScreenOff, ThreadId,
+    WorkingTask,
 };
 
-use super::{Refused, RunDisposition, Runs, Target};
+use super::{Choice, Refused, RunDisposition, Runs, Target};
+use crate::settings::Settings;
 use crate::strings::Text;
 
 /// What this run state did to the hold owned by `Runs`.
@@ -52,6 +54,39 @@ pub enum ScreenNotice<'a> {
     OwnModel,
 }
 
+/// What the current target runs on, as far as a hold's screen is concerned. Hosts read it from
+/// [`Runs::screen_target`], the chat's committed answer, never from the thread list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScreenTarget<'a> {
+    /// The newest default model, by route and slug, and its catalog name for `ModelCantSee`.
+    Default {
+        choice: &'a ModelChoice,
+        name: Option<&'a ModelName>,
+    },
+    /// The chat's committed choice is another model, or a saved choice this build can't run.
+    OwnModel,
+    /// No committed answer for this target on this pair, a write unanswered, a missing chat, or
+    /// no default yet: a hold is voice only and the notice names no model.
+    Unsettled,
+}
+
+impl<'a> ScreenTarget<'a> {
+    /// The frozen GPUI shell's target, from the thread list's row: `row` is the row's choice,
+    /// none for a new target or a row not read on this connection, which counts as the default.
+    // shortcut: the list row isn't the committed answer, so GPUI can name the default for a
+    // target on another model; the brain refuses that capture (#484). Goes with GPUI (OSC-874).
+    pub fn from_list_row(settings: &'a Settings, row: Option<&ModelChoice>) -> Self {
+        match settings.default_model_choice() {
+            _ if settings.own_model(row) => Self::OwnModel,
+            Some(choice) => Self::Default {
+                choice,
+                name: settings.default_model_name(),
+            },
+            None => Self::Unsettled,
+        }
+    }
+}
+
 impl ScreenNotice<'_> {
     /// What a hold's line says when this notice refuses its release; none while it is `On`,
     /// and none where this system can't capture.
@@ -97,32 +132,54 @@ impl Runs {
         self.screen_holds.as_ref()
     }
 
-    /// The notice for a hold on the current target. `own_model` says the target thread runs on
-    /// a model other than the default; `default` is the newest default model's name in the
-    /// shell's own catalog. A stored `On` naming any other model is out of date, because the
-    /// default just changed, and reads as not ready.
-    #[expect(
-        clippy::fn_params_excessive_bools,
-        reason = "the settings model's answer about the target thread, carried unchanged"
-    )]
-    pub fn screen_notice<'a>(
-        &'a self,
-        own_model: bool,
-        default: Option<&'a ModelName>,
-    ) -> ScreenNotice<'a> {
-        match &self.screen_holds {
-            Some(ScreenHolds::Off(ScreenOff::Unsupported)) => ScreenNotice::Hidden,
-            Some(ScreenHolds::Off(ScreenOff::TurnedOff)) => ScreenNotice::TurnedOff,
-            _ if own_model => ScreenNotice::OwnModel,
-            Some(ScreenHolds::On { model, .. }) if Some(model) == default => {
+    /// What the target runs on for a hold's screen, from the brain's committed answer about the
+    /// target's choice and the newest default in `settings`. The same model at another effort is
+    /// the same recipient.
+    pub fn screen_target<'a>(&self, settings: &'a Settings) -> ScreenTarget<'a> {
+        let Some(choice) = settings.default_model_choice() else {
+            return ScreenTarget::Unsettled;
+        };
+        match self.model_choice() {
+            Choice::Found {
+                choice: SavedChoice::Chosen(own),
+                ..
+            } if settings.own_model(Some(&own)) => ScreenTarget::OwnModel,
+            Choice::Found {
+                choice: SavedChoice::Unavailable,
+                ..
+            } => ScreenTarget::OwnModel,
+            Choice::NoThread | Choice::Found { .. } => ScreenTarget::Default {
+                choice,
+                name: settings.default_model_name(),
+            },
+            Choice::Unknown | Choice::Missing => ScreenTarget::Unsettled,
+        }
+    }
+
+    /// The notice for a hold on `target`. It is `On` only while the brain's `On` is for the
+    /// target's default model by route and slug, and names the brain's model; a stored `On` for
+    /// any other is out of date, because the default just changed, and reads as not ready.
+    pub fn screen_notice<'a>(&'a self, target: ScreenTarget<'a>) -> ScreenNotice<'a> {
+        match (&self.screen_holds, target) {
+            (Some(ScreenHolds::Off(ScreenOff::Unsupported)), _) => ScreenNotice::Hidden,
+            (Some(ScreenHolds::Off(ScreenOff::TurnedOff)), _) => ScreenNotice::TurnedOff,
+            (_, ScreenTarget::OwnModel) => ScreenNotice::OwnModel,
+            (
+                Some(ScreenHolds::On {
+                    model,
+                    connection,
+                    slug,
+                    ..
+                }),
+                ScreenTarget::Default { choice, .. },
+            ) if choice.connection == *connection && choice.model == *slug => {
                 ScreenNotice::On(model)
             }
-            Some(ScreenHolds::Off(ScreenOff::ModelCantSee)) => {
-                default.map_or(ScreenNotice::NotReady, ScreenNotice::ModelCantSee)
-            }
-            Some(ScreenHolds::On { .. } | ScreenHolds::Off(ScreenOff::NotReady)) | None => {
-                ScreenNotice::NotReady
-            }
+            (
+                Some(ScreenHolds::Off(ScreenOff::ModelCantSee)),
+                ScreenTarget::Default { name, .. },
+            ) => name.map_or(ScreenNotice::NotReady, ScreenNotice::ModelCantSee),
+            (_, ScreenTarget::Unsettled | ScreenTarget::Default { .. }) => ScreenNotice::NotReady,
         }
     }
 
@@ -222,27 +279,21 @@ impl Runs {
 
     /// Starts a hold that shows the model the screen once it's released, while the standing
     /// notice is `On`; else a voice-only one. The notice is [`Self::screen_notice`]'s, read here
-    /// from the same two answers, and `offer` is the one its first input was seen under: without
-    /// one it's voice only. Nothing of the screen is taken now, and the hold has no line of its
-    /// own yet.
-    #[expect(
-        clippy::fn_params_excessive_bools,
-        reason = "the settings model's answer about the target thread, carried unchanged"
-    )]
+    /// for `target`, and `offer` is the one its first input was seen under: without one it's
+    /// voice only. Nothing of the screen is taken now, and the hold has no line of its own yet.
     pub fn begin_screen_hold(
         &mut self,
         gesture: GestureId,
         t_qpc: u64,
-        own_model: bool,
-        default: Option<&ModelName>,
+        target: ScreenTarget<'_>,
         offer: Option<NoticeRevision>,
     ) -> Result<ControlToBrain, Refused> {
-        self.begin_hold(gesture, t_qpc, default.filter(|_| !own_model), offer, None)
+        self.begin_hold(gesture, t_qpc, target, offer, None)
     }
 
     /// Starts a hold after the host warned about the exact working task. A changed warning or
-    /// target that no longer replaces that task cannot authorize speech input. Supply the
-    /// inherited default only for a target that uses it; other targets are voice-only.
+    /// target that no longer replaces that task cannot authorize speech input. It shows the
+    /// screen by the rule of [`Self::begin_screen_hold`].
     ///
     /// # Errors
     /// Returns the reason a hold couldn't be started, including `Busy` for a stale warning.
@@ -250,26 +301,22 @@ impl Runs {
         &mut self,
         gesture: GestureId,
         t_qpc: u64,
-        inherited_default: Option<&ModelName>,
+        target: ScreenTarget<'_>,
         offer: Option<NoticeRevision>,
         working: WorkingTask,
     ) -> Result<ControlToBrain, Refused> {
-        self.begin_hold(gesture, t_qpc, inherited_default, offer, Some(working))
+        self.begin_hold(gesture, t_qpc, target, offer, Some(working))
     }
 
     fn begin_hold(
         &mut self,
         gesture: GestureId,
         t_qpc: u64,
-        inherited_default: Option<&ModelName>,
+        target: ScreenTarget<'_>,
         offer: Option<NoticeRevision>,
         working: Option<WorkingTask>,
     ) -> Result<ControlToBrain, Refused> {
-        let on = offer.is_some()
-            && matches!(
-                self.screen_notice(false, inherited_default),
-                ScreenNotice::On(_)
-            );
+        let on = offer.is_some() && matches!(self.screen_notice(target), ScreenNotice::On(_));
         let hold = self.admit_hold(gesture, working)?;
         hold.at_release = on;
         hold.release_due = on;
@@ -312,17 +359,8 @@ impl Runs {
     /// then, and the hold's line says why the notice refused it. A cancelled hold is no longer
     /// current, and a release before the hold is listening cancels it. The shell asks before it
     /// takes the lease.
-    #[expect(
-        clippy::fn_params_excessive_bools,
-        reason = "the settings model's answer about the target thread, carried unchanged"
-    )]
-    pub fn releases_screen(
-        &mut self,
-        gesture: GestureId,
-        own_model: bool,
-        default: Option<&ModelName>,
-    ) -> bool {
-        let notice = self.screen_notice(own_model, default);
+    pub fn releases_screen(&mut self, gesture: GestureId, target: ScreenTarget<'_>) -> bool {
+        let notice = self.screen_notice(target);
         let (on, refusal) = (matches!(notice, ScreenNotice::On(_)), notice.refusal());
         let Some(hold) = self.hold.as_mut().filter(|hold| hold.gesture == gesture) else {
             return false;
@@ -336,18 +374,13 @@ impl Runs {
 
     /// Builds the one `ScreenRelease` of `gesture`'s hold, by the rule of
     /// [`Self::releases_screen`], which it asks again. None leaves the lease unused.
-    #[expect(
-        clippy::fn_params_excessive_bools,
-        reason = "the settings model's answer about the target thread, carried unchanged"
-    )]
     pub fn screen_release(
         &mut self,
         gesture: GestureId,
-        own_model: bool,
-        default: Option<&ModelName>,
+        target: ScreenTarget<'_>,
         release: HoldRelease,
     ) -> Option<ControlToBrain> {
-        if !self.releases_screen(gesture, own_model, default) {
+        if !self.releases_screen(gesture, target) {
             return None;
         }
         let notice = self.hold.as_mut().and_then(|hold| {

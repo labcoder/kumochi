@@ -879,7 +879,9 @@ flowchart LR
   they deliver (`HoldKey`'s `pointer`, a `ReleasePointer` whose `Debug` prints no numbers); an end
   only the fence sees has none. `Begin` shows the screen only under the offer its key-down
   saw, still current: `current_offer` is the brain's `ScreenHolds::On` for exactly the default
-  model, with the show-screen choice on, while this shell draws and has a display, its watch and
+  model, by route and slug, with the show-screen choice on and the target on that default by the
+  chat's committed answer (`Runs::screen_target`, never the thread list's row; an unread chat is
+  voice only, [ipc](ipc.md#screen-holds)), while this shell draws and has a display, its watch and
   keys, and an input counter. So the Mac stays voice only.
 - **Not wired yet.** Narration, the plain escape, activity and run changes do nothing: this shell asks for plain narration and has no run state to update. Outside a Gate
   build the shell starts neither the drawing owner nor `text_profiles`, so it measures nothing,
@@ -2352,8 +2354,9 @@ applies each call's steps at once.
   while that gesture's keys still hold it, so a newer hold keeps its own.
 - **Gates.** Key-down warms a gate. The dispatcher runs after the event that poked it, or at the
   gates' deadline through the pump's `Wake`; every `Tick` pokes it.
-- **Voice only.** A recognition carries no pointer and a release offers no screen, so a hold
-  never shows the screen or draws its line. The panels stay through a hold, as before the owner.
+- **The screen.** A hold shows the screen and draws its line only under the offer its key-down
+  saw (`current_offer`, under the hold's line below); any other hold is voice only. The panels
+  stay through a hold, as before the owner.
 - **No hold over speech.** Speech plays through the queued speaker, which names no spoken run
   (`OutputOwner::spoken` reads only live output), and takes no capture inhibit while its run
   still owes its output. So a key-down over queued speech gets no inhibit and its hold is

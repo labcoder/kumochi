@@ -813,8 +813,9 @@ display behavior is unchanged. Disconnect
 clears connection-local cancellation but retains the lifetime gesture high-water.
 
 A hold that shows the screen when it's released begins with `begin_screen_hold`, under the same
-admission. It reads the standing notice itself, from the two answers `screen_notice` takes:
-while the notice is `On` it sends `ScreenHoldRecognized`, which carries no lease and no pointer,
+admission. It reads the standing notice itself, for the `ScreenTarget` its caller reads from
+`screen_target`: the chat's committed answer about its model and the newest default
+([ipc](ipc.md#screen-holds)). While the notice is `On` it sends `ScreenHoldRecognized`, which carries no lease and no pointer,
 and otherwise the hold is a voice hold. `screen_release` builds that hold's one `ScreenRelease`
 from what the shell took at release, and only while the hold is still the current one and the
 notice, read again, is still `On`. A voice hold, another gesture, a second

@@ -272,16 +272,25 @@ only for the current connection and clears it when the link changes.
 the thread's own when it has one. So the shell sends `ScreenHoldRecognized` only when three
 things hold at recognition, and a hold's line and the conversation's screen note
 ([presence](presence.md#the-line-and-hit-testing)) read the same check
-(`Presence::screen_notice`), so neither names a model the image won't reach:
+(`Runs::screen_notice` for `Runs::screen_target`), so neither names a model the image won't
+reach:
 
-1. the stored state is `On { model }`;
-2. the target is a new thread, or a thread whose stored choice is none or the default model at
-   any effort. A thread whose row wasn't read on this connection is only a candidate: the brain
-   proves its recipient before any capture ([notice revision](#notice-revision)), and a row read
-   as pinned to another model makes the hold voice-only;
-3. `model` is the display name of the shell's own newest default, queued before saved. Between
-   a default change the shell sent and the brain's next `ScreenHolds`, the stored `On` still
-   names the old model and counts as not ready.
+1. the stored state is `On { connection, slug, model }`;
+2. the target runs on the default (`ScreenTarget::Default`) by the brain's committed answer about
+   its choice, read by id (`Runs::model_choice`): a New chat, a chat that inherits, or one whose
+   saved choice is the default's route and slug at any effort, Kumo's main chat included. A chat
+   on another model, or with a saved choice this build can't run, is `OwnModel`. A chat with no
+   answer on this connection, an unanswered write, a missing chat or no default yet is
+   `Unsettled`: the notice is `NotReady` and names no model. Either way the hold is voice only,
+   and the thread list's rows are never read for it;
+3. the `On`'s connection and slug are the shell's own newest default, queued before saved; the
+   notice names the brain's `model`, and display names are never compared. Between a default
+   change the shell sent and the brain's next `ScreenHolds`, the stored `On` still names the old
+   model and counts as not ready.
+
+The frozen GPUI shell builds its target from the thread list's row instead
+(`ScreenTarget::from_list_row`), so a row not read on this connection counts as the default
+there; the brain proves the recipient before any capture ([notice revision](#notice-revision)).
 
 The positive conversation note describes the offer at that point in the conversation,
 not the next hold. It can stay after the default model changes or screen sharing is turned
@@ -900,7 +909,8 @@ database row or a pending shell turn.
   dropped. `Runs::model_due` names the next of those instants. NativeShell's pump sends
   `Runs::model_read` on every settle and wakes itself at `model_due`
   ([shell-nsh](shell-nsh.md#the-link-and-the-pump)); nothing writes a choice yet. GPUI forwards both
-  answers to `Runs` and sends no read.
+  answers to `Runs` and sends no read. A hold's screen target follows that answer
+  ([screen holds](#screen-holds)).
 - **The main thread's name isn't a title.** Generic `Rename` of the main thread is gone: the
   brain refuses it with no write, and logs that it did, never the title. The shell renames Kumo
   with `SettingsOp::SetAssistantName`, under the 24-character name rule. `SettingsView` carries
