@@ -155,14 +155,14 @@ fn each_entry_point_gets_exactly_its_arguments() {
 }
 
 /// The exact environment a launch gets, with `profile`, `appdata` and `local` as its user's
-/// folders.
-fn environment<'a>(profile: &'a str, appdata: &'a str, local: &'a str) -> Vec<(&'a str, &'a str)> {
-    vec![
+/// folders. The Anthropic folder is joined the way the launch joins it, so its separator is the
+/// platform's.
+fn environment(profile: &str, appdata: &str, local: &str) -> Vec<(String, String)> {
+    let anthropic = PathBuf::from(r"C:\k\claude-code\appdata").join("Anthropic");
+    let anthropic = anthropic.to_str().expect("ascii");
+    let env = vec![
         ("CLAUDE_CONFIG_DIR", r"C:\k\claude-code\config"),
-        (
-            "ANTHROPIC_CONFIG_DIR",
-            r"C:\k\claude-code\appdata\Anthropic",
-        ),
+        ("ANTHROPIC_CONFIG_DIR", anthropic),
         ("USERPROFILE", profile),
         ("HOME", r"C:\k\claude-code\profile"),
         ("APPDATA", appdata),
@@ -183,7 +183,10 @@ fn environment<'a>(profile: &'a str, appdata: &'a str, local: &'a str) -> Vec<(&
         ("SystemRoot", r"C:\Windows"),
         ("SystemDrive", "C:"),
         ("PATH", r"C:\Windows\System32;C:\Windows"),
-    ]
+    ];
+    env.into_iter()
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        .collect()
 }
 
 fn env_of(entry: &EntryPoint<'_>) -> Vec<(String, String)> {
@@ -199,19 +202,13 @@ fn env_of(entry: &EntryPoint<'_>) -> Vec<(String, String)> {
         .collect()
 }
 
-fn owned(env: Vec<(&str, &str)>) -> Vec<(String, String)> {
-    env.into_iter()
-        .map(|(name, value)| (name.to_owned(), value.to_owned()))
-        .collect()
-}
-
 #[test]
 fn every_entry_point_but_sign_in_gets_only_kumochis_folders() {
-    let expected = owned(environment(
+    let expected = environment(
         r"C:\k\claude-code\profile",
         r"C:\k\claude-code\appdata",
         r"C:\k\claude-code\local",
-    ));
+    );
     let tools = BTreeSet::new();
     let mcp = PathBuf::from("mcp.json");
     for entry in [
@@ -237,11 +234,11 @@ fn sign_in_gets_the_users_own_folders_and_kumochis_config() {
     };
     assert_eq!(
         env_of(&EntryPoint::Login { user: &user }),
-        owned(environment(
+        environment(
             r"C:\Users\someone",
             r"C:\Users\someone\AppData\Roaming",
             r"D:\Local",
-        ))
+        )
     );
 }
 
