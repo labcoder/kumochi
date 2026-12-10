@@ -29,7 +29,6 @@ use nsh_core::{
     Points, PressEvent, ROOT_ID, Size,
 };
 
-use super::super::erase::Consent;
 use super::super::tests::settings_at;
 use super::{
     ActionKind, Host, Input, Instant, LinkEvent, Next, Owed, Projection, ReadKey, Session, Shell,
@@ -707,7 +706,6 @@ fn settle_expires_a_paste_at_its_deadline() {
 fn a_key_write_in_flight_holds_delete_everything() {
     let now = Instant::now();
     let (mut shell, controls) = with_panel(now);
-    shell.consent = Consent::On;
     shell.connections.model.admit_key_paste();
     shell.apply(settings_at(1, DockPosition::Center));
     shell.apply(key_row(KeyView::Missing));

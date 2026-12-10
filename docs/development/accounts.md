@@ -1371,8 +1371,7 @@ Only a v6 authority is eligible for profile erase. Existing v5 rows have no cust
 profile can't prove that all records under its authority are its own. The credential
 worker publishes which vault it opened (`Opened`: none, v5 or v6), and Delete everything refuses
 before it signs anything out or records the erase: `TooOld` on a v5 profile, for which the shell
-has text saying an older version made it, it can't be erased and to start a fresh profile (shown
-once Delete everything has a surface), and
+has text saying an older version made it, it can't be erased and to start a fresh profile, and
 `Failed` while no vault is open, so custody is unknown. There's no migration: a v5 profile stays
 unerasable (OSC-1352). A v5 authority's erase pass changes no row and deletes no name: it stays
 `Remains`, and Connections remain until `credentials.db` is gone. A v6 copy's references are quarantined

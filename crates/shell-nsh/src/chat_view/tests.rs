@@ -20,19 +20,20 @@ use kumochi_shell_core::threads::{
     chat::{Answer, Reading},
 };
 use nsh_core::clipboard::{ClipboardBackend, MemoryClipboard};
+use nsh_core::color::{black, transparent_black};
 use nsh_core::element::{
     Accessible, Component, Element, ElementRef, Environment, IntoElement, JsEvent, NoEvent,
     ParentElement, ReaderScrollEvent, Root, Scope, Styled, effect, element_ref, signal, spawn,
     view, when,
 };
-use nsh_core::geometry::point;
+use nsh_core::geometry::{deg, point, px};
 use nsh_core::keymap::Keystroke;
 use nsh_core::platform::Os;
 use nsh_core::tailwind::state;
 use nsh_core::{
-    AccessibilityRole, AttributedText, Command, Core, EventKind, EventPayload, KeyEvent,
-    ListScrollPosition, MountItem, NodeId, PayloadValue, PointerEvents, Points, PressEvent, Size,
-    ViewProps,
+    AccessibilityRole, AttributedText, Command, Core, EventKind, EventPayload, Gradient,
+    GradientKind, KeyEvent, ListScrollPosition, MountItem, NodeId, PayloadValue, PointerEvents,
+    Points, PressEvent, Size, ViewProps,
 };
 use nsh_platform_windows::DWriteTextEngine;
 
@@ -241,6 +242,8 @@ struct Mounted {
     text: HashMap<NodeId, Arc<AttributedText>>,
     /// Each view's opacity and background colour, as last mounted.
     styles: HashMap<NodeId, (f32, u32)>,
+    /// Each view's mask gradients, as last mounted.
+    masks: HashMap<NodeId, Vec<Gradient>>,
     content_sizes: HashMap<NodeId, Size<Points>>,
     saw_latest: bool,
     applied: HashMap<NodeId, u32>,
@@ -311,6 +314,7 @@ impl Mounted {
             parents: HashMap::new(),
             text: HashMap::new(),
             styles: HashMap::new(),
+            masks: HashMap::new(),
             content_sizes: HashMap::new(),
             saw_latest: false,
             applied: HashMap::new(),
@@ -357,6 +361,13 @@ impl Mounted {
                     MountItem::ViewStyle { id, style } => {
                         self.styles
                             .insert(id, (style.opacity, style.background_color.0));
+                        self.masks.insert(
+                            id,
+                            style
+                                .effects
+                                .as_ref()
+                                .map_or_else(Vec::new, |e| e.mask_images.clone()),
+                        );
                     }
                     MountItem::Text { id, text, .. } => {
                         self.saw_latest |=
@@ -386,6 +397,7 @@ impl Mounted {
                     }
                     MountItem::Delete { id } => {
                         self.props.remove(&id);
+                        self.masks.remove(&id);
                         self.text.remove(&id);
                         self.content_sizes.remove(&id);
                         self.applied.remove(&id);
@@ -1387,6 +1399,48 @@ fn the_lists_single_tab_stop_moves_the_selected_message_with_arrows() {
     assert!(
         m.focus_stops().contains(&older_button),
         "Older enters the focus order at the leading edge"
+    );
+}
+
+/// The list's box fades rows out over its top padding, transparent at its top edge and opaque from
+/// where the first row rests, so a row scrolled under the top fades instead of being cut. Chat and
+/// the Tasks detail mount this one list. Mutations: drop the mask; end the fade at 0 or 40 pt.
+#[test]
+fn rows_fade_out_over_the_lists_top_padding() {
+    let mut m = Mounted::new(1);
+    m.key("Home");
+    let list = m.list();
+    let masked: Vec<NodeId> = m
+        .masks
+        .iter()
+        .filter(|(_, masks)| !masks.is_empty())
+        .map(|(&id, _)| id)
+        .collect();
+    assert_eq!(masked, [m.parents[&list]], "the list's box alone is masked");
+    assert_eq!(
+        m.masks[&masked[0]],
+        [Gradient {
+            kind: GradientKind::Linear { angle: deg(180.0) },
+            stops: vec![
+                (transparent_black(), px(0.0)).into(),
+                (black(), px(20.0)).into()
+            ],
+            repeating: false,
+        }]
+    );
+    let top = m.core.measure(masked[0]).expect("mounted box").page.y.0;
+    let first = m
+        .parents
+        .iter()
+        .filter(|&(_, &parent)| parent == list)
+        .filter_map(|(&cell, _)| m.core.measure(cell))
+        .map(|cell| cell.page.y.0)
+        .min_by(f32::total_cmp)
+        .expect("a mounted row");
+    assert_eq!(
+        first - top,
+        20.0,
+        "the first row rests where the fade turns opaque"
     );
 }
 
@@ -2872,4 +2926,72 @@ fn a_failed_bubble_dims_its_fill_and_keeps_its_words() {
             .color
     };
     assert_eq!(colour("Failed words"), colour("Sent words"));
+}
+
+/// Kumo's note that the user's turn stopped a task reads unnamed until Kumo's list names the task,
+/// then its two sentences while the task waits, with Carry on named for the task, whose press
+/// sends that note's Carry on.
+#[test]
+fn a_stopped_tasks_note_reads_its_words_and_carry_on_sends_its_event() {
+    use kumochi_protocol::message::{TaskFact, TaskRun, TaskRunOutcome, TaskState};
+
+    let stopped = PageEventKind::TaskStopped {
+        thread: ThreadId(5),
+        run: RunId(4),
+    };
+    let mut m = stored(&[(PageEventKind::User, MINE), (stopped, "")]);
+    assert!(m.words().contains(&"A task stopped so I could answer."));
+    assert!(!m.words().contains(&"It's waiting in Tasks."));
+    assert_eq!(m.control("Carry on"), None);
+    m.chat.fixture_update(|threads, _| {
+        threads.changed();
+        let request = threads
+            .requests()
+            .into_iter()
+            .find_map(|read| match read {
+                DataToBrain::PageRequest {
+                    request,
+                    page: PageOf::Threads { .. },
+                } => Some(request),
+                _ => None,
+            })
+            .expect("a note reads Kumo's list");
+        let task = ThreadRow {
+            id: ThreadId(5),
+            title: "Pricing notes".into(),
+            updated_ms: 5,
+            kind: ThreadKind::Thread,
+            choice: None,
+            task: Some(TaskFact {
+                latest_run: Some(TaskRun {
+                    id: RunId(4),
+                    outcome: TaskRunOutcome::Interrupted,
+                }),
+                last_activity_ms: 5,
+                state: TaskState::NeedsYou,
+            }),
+            last_line: String::new(),
+        };
+        threads.receive(
+            DataToShell::ThreadList {
+                request,
+                threads: vec![task],
+                next: None,
+            },
+            1,
+        );
+    });
+    m.change(Change::Publish);
+    let words = m.words();
+    assert!(words.contains(&"Pricing notes stopped so I could answer."));
+    assert!(words.contains(&"It's waiting in Tasks."));
+    let button = m
+        .control("Carry on Pricing notes")
+        .expect("named for its task");
+    m.press_node(button);
+    assert!(matches!(
+        m.inputs.try_recv(),
+        Ok(Input::CarryOn(EventId(2)))
+    ));
+    assert!(m.inputs.is_empty());
 }

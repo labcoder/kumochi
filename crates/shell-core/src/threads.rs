@@ -186,6 +186,8 @@ struct Pending {
     read: Read,
     /// A `RunState` arrived while this list read was in flight, so its reply may predate it.
     stale: bool,
+    /// The run states heard when this read was sent.
+    heard: u64,
     after: Option<ThreadCursor>,
     proves: Option<RunId>,
 }
@@ -261,6 +263,10 @@ pub struct Threads {
     cached: HashMap<ThreadId, ThreadRow>,
     /// Threads whose row was read on this connection.
     fresh: HashSet<ThreadId>,
+    /// Threads a run state moved since a list read showed them, with the run states heard by then.
+    moved: HashMap<ThreadId, u64>,
+    /// The run states heard so far.
+    run_states: u64,
     pages: HashMap<ThreadId, Option<ThreadCursor>>,
     reread: VecDeque<Option<ThreadCursor>>,
     /// Renamed tasks whose new title no page has shown yet: the cursor of the page each was on,
@@ -533,6 +539,15 @@ impl Threads {
         self.settings = Some(settings);
     }
 
+    /// `thread`'s row while it is current: read on this connection by a list read sent after its
+    /// last run state, so its latest run is as the brain last told.
+    pub fn current_row(&self, thread: ThreadId) -> Option<&ThreadRow> {
+        if self.moved.contains_key(&thread) {
+            return None;
+        }
+        self.fresh_row(thread)
+    }
+
     /// `thread`'s row as read on this connection; none if it wasn't read since connecting.
     pub fn fresh_row(&self, thread: ThreadId) -> Option<&ThreadRow> {
         self.fresh
@@ -694,6 +709,7 @@ impl Threads {
         }
         drop(reads);
         self.fresh.clear();
+        self.moved.clear();
         #[cfg(debug_assertions)]
         {
             self.fixture_engine = false;
@@ -907,6 +923,8 @@ impl Threads {
     }
 
     pub fn run_state(&mut self, thread: ThreadId) {
+        self.run_states += 1;
+        self.moved.insert(thread, self.run_states);
         self.main_history_may_have_changed(thread);
         // shortcut: Stop and failure are told before their outcome is written, so this read can
         // miss it until the next RunState; refresh on the store's ack if that shows.
@@ -923,7 +941,11 @@ impl Threads {
             pending.stale = true;
             return;
         }
-        if self.list_needed.is_none() && self.rows.first().is_none_or(|row| row.id != thread) {
+        // A stopped task's note reads its row's latest run, so then even the first row is read again.
+        if self.list_needed.is_none()
+            && ((self.view == View::Chat && self.names_stopped_tasks())
+                || self.rows.first().is_none_or(|row| row.id != thread))
+        {
             self.list_needed = Some(Read::Repair);
         }
     }
@@ -1001,15 +1023,25 @@ impl Threads {
 
     /// A pump's reads: Browse's list, then the open thread's page, then its displayed issue cards.
     pub(crate) fn pump_requests(&mut self) -> Vec<DataToBrain> {
-        let list = (self.view == View::Browse && self.connected && self.shown)
-            .then(|| self.list_request())
-            .flatten();
+        let lists = (self.view == View::Browse || self.names_stopped_tasks())
+            && self.connected
+            && self.shown;
+        let list = lists.then(|| self.list_request()).flatten();
         let mut requests: Vec<_> = list
             .into_iter()
             .chain(self.main_history_request())
             .collect();
         requests.extend(self.card_requests());
         requests
+    }
+
+    /// Kumo's loaded history holds a stopped task's note, which names that task from the list.
+    // shortcut: only Kumo's first list page is read, so a task past it reads unnamed with no Carry
+    // on; read the note's task by id if that shows.
+    fn names_stopped_tasks(&self) -> bool {
+        self.events
+            .iter()
+            .any(|event| matches!(event.kind, PageEventKind::TaskStopped { .. }))
     }
 
     fn list_request(&mut self) -> Option<DataToBrain> {
@@ -1044,6 +1076,7 @@ impl Threads {
             revision: self.list_revision,
             read,
             stale: false,
+            heard: self.run_states,
             after,
             proves: None,
         });
@@ -1083,6 +1116,7 @@ impl Threads {
             revision: self.event_revision,
             read,
             stale: false,
+            heard: self.run_states,
             after: None,
             proves: if matches!(
                 read,
@@ -1404,6 +1438,13 @@ impl Threads {
             }
             self.cached.insert(row.id, row.clone());
             self.fresh.insert(row.id);
+            if self
+                .moved
+                .get(&row.id)
+                .is_some_and(|&moved| moved <= pending.heard)
+            {
+                self.moved.remove(&row.id);
+            }
             self.pages.insert(row.id, pending.after);
         }
         match pending.read {

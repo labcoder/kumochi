@@ -716,6 +716,10 @@ impl std::fmt::Debug for Scenes {
 
 /// The link and the shell's windows as this shell follows them, owned by the root's pump alone.
 #[derive(Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is its own fact, and `delete_everything` is the platform's capability"
+)]
 pub(crate) struct Shell {
     link: LinkHandle,
     /// The open connection; every grant and refusal goes through it.
@@ -797,8 +801,9 @@ pub(crate) struct Shell {
     /// What the root was last told the app window shows.
     screen: Screen,
     connections: connections::Mounted,
-    /// Whether this build takes a confirmation: [`erase::OFFERED`].
-    consent: erase::Consent,
+    /// Whether this shell takes a confirmation: the platform's [`Host::DELETE_EVERYTHING`], which
+    /// the tests set themselves.
+    delete_everything: bool,
     /// The opening a confirmation is taken for now, and the last one issued.
     opening: Option<u64>,
     openings: u64,
@@ -866,7 +871,7 @@ impl Shell {
             settings_picker: None,
             screen: Screen::default(),
             connections: connections::Mounted::default(),
-            consent: erase::Consent::SHIPPED,
+            delete_everything: Os::DELETE_EVERYTHING,
             opening: None,
             openings: 0,
             window: 0,

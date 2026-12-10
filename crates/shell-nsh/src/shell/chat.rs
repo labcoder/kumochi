@@ -7,12 +7,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use kumochi_protocol::message::{
-    ConnectionKind, DataToShell, DraftId, ModelInfo, Phase, RunId, SettingsView, ThreadId,
-    WorkingTask,
+    ConnectionKind, DataToShell, DraftId, EventId, ModelInfo, PageEventKind, Phase, RunId,
+    SettingsView, TaskRun, TaskRunOutcome, ThreadId, ThreadRow, WorkingTask,
 };
 use kumochi_shell_core::link::{LinkEvent, PageSend, Session, policy};
 use kumochi_shell_core::presence::wanted::{Generation, Tab};
 use kumochi_shell_core::runs::{Applied, Runs, Shown, Target};
+use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::tasks::{self as task_intent, Open, Sleeping};
 use kumochi_shell_core::threads::chat::{
     Answer, AnswerHandoff, Card, CardFacts, ChatRows, Connected, Day, LiveAnswer, Mapping,
@@ -82,6 +83,8 @@ pub(crate) enum Input {
         kumochi_protocol::message::EventId,
         kumochi_protocol::message::RepeatHow,
     ),
+    /// Carry on, on Kumo's note that the user's turn stopped a task.
+    CarryOn(EventId),
     /// A saved issue's Dismiss.
     IssueDismiss(DraftId),
     /// A saved issue's Check again, for an outcome it couldn't confirm.
@@ -203,18 +206,70 @@ struct Model {
     /// Nothing connected could answer.
     connected: Connected,
     issues: issues::Issues,
+    /// The task a card's reply or Kumo's chat's Carry on lends input's target to, until the brain
+    /// names the turn's run or refuses it, so the turn keeps its thread and a hold meanwhile goes
+    /// to the task; [`Shell::tasks_settle`] then returns input to the tab's intent.
+    lent: Option<ThreadId>,
+}
+
+/// Kumo's note that the user's turn stopped a task, as it reads now. It holds the task's title,
+/// so it has no Debug.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(crate) struct StoppedRow {
+    /// The task's title now, or the unnamed line once no row lists it.
+    pub(crate) line: String,
+    /// Carry on's name, with the task's title when a row names it.
+    pub(crate) label: String,
+    /// The task still waits on that stop, so "It's waiting in Tasks." and Carry on show.
+    pub(crate) waiting: bool,
 }
 
 impl Model {
+    /// The rows that name `thread`: Kumo's own list, then Browse's.
+    fn task_rows(&self, thread: ThreadId) -> impl Iterator<Item = &ThreadRow> {
+        [self.threads.row(thread), self.browse.row(thread)]
+            .into_iter()
+            .flatten()
+    }
+
     /// The working task's title while a listed row names its exact run; none when unnamed.
     fn working_name(&self, working: WorkingTask) -> Option<&str> {
-        [
-            self.threads.row(working.thread),
-            self.browse.row(working.thread),
-        ]
-        .into_iter()
-        .flatten()
-        .find_map(|row| kumochi_shell_core::presence::kumo::task::working_title(working, row))
+        self.task_rows(working.thread)
+            .find_map(|row| kumochi_shell_core::presence::kumo::task::working_title(working, row))
+    }
+
+    /// The task and run Kumo's note `event` says the user's turn stopped.
+    fn stopped_task(&self, event: EventId) -> Option<(ThreadId, RunId)> {
+        self.threads
+            .events
+            .iter()
+            .find(|e| e.id == event)
+            .and_then(|e| match e.kind {
+                PageEventKind::TaskStopped { thread, run } => Some((thread, run)),
+                _ => None,
+            })
+    }
+
+    /// Whether `task` still waits on the stop of `run`: Kumo's current row of it, never one a run
+    /// state or a change may have moved, still has that run as its latest, interrupted.
+    fn waiting(&self, task: ThreadId, run: RunId) -> bool {
+        self.threads
+            .current_row(task)
+            .and_then(|row| row.task?.latest_run)
+            == Some(TaskRun {
+                id: run,
+                outcome: TaskRunOutcome::Interrupted,
+            })
+    }
+
+    /// The row a Carry on of `thread` is checked against: Kumo's current row while Kumo's chat
+    /// lent the target to it, and Browse's for the open task.
+    fn carry_on_row(&self, thread: ThreadId) -> Option<&ThreadRow> {
+        if self.lent == Some(thread) {
+            self.threads.current_row(thread)
+        } else {
+            self.browse.row(thread)
+        }
     }
 
     fn refresh(&mut self) {
@@ -232,12 +287,13 @@ impl Model {
         })
     }
 
-    /// Whether the conversation shows Browse: a new task, or the task Browse has open.
+    /// Whether the conversation shows Browse: a new task, or the task Browse has open while input
+    /// is its own, not lent to it.
     fn on_task(&self) -> bool {
         match self.runs.target() {
             Target::Kumo => false,
             Target::New => true,
-            Target::Task(thread) => self.browse.open == Some(thread),
+            Target::Task(thread) => self.lent.is_none() && self.browse.open == Some(thread),
         }
     }
 
@@ -263,7 +319,7 @@ impl Model {
     // shortcut: a new task a hold started isn't owed to `apply`, so leaving it before it is
     // named shows an empty New on return; count the hold there if that is seen.
     fn intend(&mut self, tab: Tab) {
-        if self.overview.answering.is_some() {
+        if self.lent.is_some() {
             return;
         }
         self.overview.open =
@@ -366,7 +422,33 @@ impl Chat {
             models: Vec::new(),
             connected: Connected::Something,
             issues: issues::Issues::default(),
+            lent: None,
         })))
+    }
+
+    /// Kumo's note `event` that the user's turn stopped a task: named while a row lists the
+    /// task, and waiting while Kumo's current row still has the stopped run as its latest.
+    pub(crate) fn stopped_row(&self, event: EventId, strings: &Strings) -> StoppedRow {
+        let m = self.0.borrow();
+        let Some((task, run)) = m.stopped_task(event) else {
+            return StoppedRow::default();
+        };
+        let title = m.task_rows(task).next().map(|row| row.title.as_str());
+        let (line, label) = match title.filter(|title| !title.is_empty()) {
+            Some(title) => (
+                strings.with_task(Text::ChatTaskStopped, title),
+                strings.with_task(Text::ChatTaskStoppedCarryOn, title),
+            ),
+            None => (
+                strings.get(Text::ChatTaskStoppedUnnamed),
+                strings.get(Text::TaskCarryOn),
+            ),
+        };
+        StoppedRow {
+            line,
+            label,
+            waiting: m.waiting(task, run),
+        }
     }
 
     /// The catalogs changed: model-change lines name what they now offer.
@@ -534,6 +616,7 @@ impl Chat {
             Input::Latest => m.conversation().latest_chat(),
             Input::Retry => m.conversation().retry_chat_history(),
             Input::Repeat(..)
+            | Input::CarryOn(_)
             | Input::PickModel
             | Input::IssueDismiss(_)
             | Input::IssueCheckAgain(_)
@@ -746,6 +829,8 @@ impl Shell {
         }
         if let Input::Repeat(event, how) = input {
             self.repeat(visit, event, how);
+        } else if let Input::CarryOn(event) = input {
+            self.carry_on_from_chat(&visit, event);
         } else if let Input::PickModel = input {
             if self.chat.card() == Some(Card::PlanUsedUp { pick: true }) {
                 let pick = compose::Input::Pick(pick::PickInput::Open);

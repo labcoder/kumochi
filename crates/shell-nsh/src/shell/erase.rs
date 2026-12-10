@@ -1,5 +1,6 @@
 //! Delete everything in the pump: shell-core's `Runs` keeps the erase's status, this decides the
-//! app window's page from it, and one switch keeps a confirmation from ever going out.
+//! app window's page from it, and the platform's `DELETE_EVERYTHING` keeps a confirmation from
+//! going out where the brain can't erase yet.
 
 use std::time::Instant;
 
@@ -14,22 +15,6 @@ use crate::platform::erase::{Page, Press, Screen};
 use crate::platform::settings_view::{GeneralDisplay, PrivacyDisplay, VoiceDisplay, VoicePress};
 use crate::platform::welcome_view::Detail;
 use crate::ui::theme::Backdrop;
-
-/// Delete everything stays off until the native complete-erase run passes (OSC-917): while this
-/// is false no build sends a confirmation, though the row and its dialog show. Activation changes
-/// this and `erase_is_off_in_the_shipped_shell` together, on purpose.
-pub(super) const OFFERED: bool = false;
-
-/// Whether this shell takes a confirmation at all.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Consent {
-    Off,
-    On,
-}
-
-impl Consent {
-    pub(super) const SHIPPED: Self = if OFFERED { Self::On } else { Self::Off };
-}
 
 impl Shell {
     /// Tells `Runs` what the link said of the erase, ahead of the event's own handling. A new
@@ -234,12 +219,12 @@ impl Shell {
         }
     }
 
-    /// One send per opening, from the admitted Settings host whose dialog it was, and only one this
-    /// build may make; the next consent needs a new opening. The host stays up and its row reads
-    /// the request; only maintenance withdraws it.
+    /// One send per opening, from the admitted Settings host whose dialog it was, and only where
+    /// the platform erases; the next consent needs a new opening. The host stays up and its row
+    /// reads the request; only maintenance withdraws it.
     #[expect(clippy::fn_params_excessive_bools, reason = "the checkbox's one bit")]
     pub(super) fn confirm_erase(&mut self, opening: u64, remove_models: bool) {
-        if self.quit || self.consent != Consent::On || self.opening != Some(opening) {
+        if self.quit || !self.delete_everything || self.opening != Some(opening) {
             return;
         }
         let Self {
@@ -323,8 +308,7 @@ impl Shell {
         let old = &self.screen;
         if old.page == self.page
             && old.status == status
-            && old.link == self.linked
-            && old.retry == retry
+            && (old.link, old.retry, old.offered) == (self.linked, retry, self.delete_everything)
             && old.opening == self.opening
             && old.window == self.window
             && old.assistant == assistant
@@ -346,7 +330,7 @@ impl Shell {
             status,
             link: self.linked,
             retry,
-            offered: self.consent == Consent::On,
+            offered: self.delete_everything,
             opening: self.opening,
             window: self.window,
             assistant: assistant.to_owned(),

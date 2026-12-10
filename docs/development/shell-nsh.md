@@ -1523,10 +1523,11 @@ level. Code blocks and tables may use the whole width and only then scroll sidew
 On the solid ground it stands 1.83:1 off Dusk's and 1.44:1 off Day's, and at least 1.38:1 on a
 blurred one over any desktop; its words read at 4.5:1 or better on every one. A table draws only hairlines under its rows,
 with no outer frame, column rules or tinted header, at the body's 20-point pitch, its first column
-on the text's edge. The list's top inset is 20 points. While a row is scrolled under the header,
-a hairline marks the list's top edge, so rows meet an edge instead of being cut. It isn't a fade,
-because the Windows backend draws no gradient mask, and a tint over the rows would stack on the
-glass.
+on the text's edge. The list's top inset is 20 points. A `maskImage` on the list's box fades rows
+out over that inset, transparent at the top edge and opaque from where the first row rests, so a
+row scrolled under the header fades instead of being cut and the fade covers no row at rest. It
+stays on rather than following the scroll, so text renders the same before and after the first
+scroll. Chat and the Tasks detail share it. A tint over the rows would stack on the glass.
 A note under the answer says Copied, Couldn't copy, Couldn't open the link or why a link stayed
 shut, for three seconds. Its text stays mounted in a polite live region and only changes, since
 the Windows backend announces a changed text, not a new one. Pictures and Copy code are their own
@@ -1946,8 +1947,9 @@ each Tasks visit's Enter and Leave (a hidden panel leaves) and on each `Open`. I
 `runs.target()` first, because `select_thread` and `back_to_kumo` each cancel a hold and forget held
 texts. `tasks::reconcile` then runs in every `tasks_settle` while the tab shows, so a link event
 that moved the target (a new task named on its first `RunState`, a refusal back to New) moves the
-intent with it, and Browse's `select` runs only when the open thread changes. Neither runs while a
-card's reply holds the target; its release applies the intent.
+intent with it, and Browse's `select` runs only when the open thread changes. Neither runs while
+the target is lent (`Model::lent`: a card's reply, or Carry on from Kumo's chat); its release
+applies the intent.
 
 ```mermaid
 stateDiagram-v2
@@ -2010,7 +2012,7 @@ sets `warns: false` and keeps refusing such a hold.
 brain names the replacing run: a typed turn's first state, or a warned hold's adopted run. A
 replacement the brain refused records nothing, and the record goes with the pair. A task open
 whose latest run was stopped shows a polite line under its head. The head's block and that line
-each keep 8 points under their last row, so the hairline along the conversation's top meets the
+each keep 8 points under their last row, so the fade along the conversation's top meets the
 bar's foot, not its button. The line comes from Browse's row:
 "Stopped when you sent to <task>.", "Stopped when you asked in chat." or, for a stop this
 connection didn't make, "Stopped before it finished.", with **Carry on**. Carry on posts
@@ -2020,6 +2022,35 @@ turn in that task, or, while another task works, opens the box's question with t
 gives nothing back to the box: `Runs::carry_on` forgets the sent words. The button is spent once
 per projection and hands the focus to the box. The peek's warning goes as soon as the task it
 names stops working (`Chat::hold_stops` checks `hold_warning`).
+
+#### Kumo's line when its turn stopped a task
+
+When the user's turn in Kumo's chat stops a working task, the brain stores a `task_stopped` note
+there ([ipc.md](ipc.md)), which shell-core maps to `Notice::TaskStopped`. Its row reads
+"<task> stopped so I could answer." and, only while the task still waits on that stop, "It's
+waiting in Tasks." with **Carry on** (`Chat::stopped_row`, drawn by `chat_view/row.rs`).
+- **The name** is the task's title now, from the rows that name a task in the chat
+  (`Model::task_rows`: Kumo's own list, then Browse's), so a rename shows the new name. With no
+  row (before the list lands, past the list's first page, or once the task is deleted, which
+  `thread_deleted` drops from both lists) it reads "A task stopped so I could answer." with no
+  button. The box's question names the working task from the same rows (`working_name`), so it
+  is named in Kumo's chat too while a note keeps the list read.
+- **Waiting** needs Kumo's current row of the task (`Threads::current_row`: read on this pair by
+  a list read sent after the task's last run state) whose latest run is the note's run,
+  interrupted. A run state moves only its own thread's row, so Kumo's own answer leaves the line
+  as it is, and a row a run state may have moved never offers Carry on.
+- **Reads.** Kumo's chat (`View::Chat`) reads the thread list only while its loaded history holds
+  a `task_stopped` note: one first page when the note loads, then one more after each run state
+  or `ThreadsChanged`, one at a time, since a read in flight earns at most one more. With no note
+  it reads none. Only the first page is read, so a task past it reads unnamed.
+- **Carry on** is named "Carry on <task>" for a screen reader when the task is named. Its press
+  hands the focus to the box and posts `chat::Input::CarryOn(event)`. The pump lends input's
+  target to the task (`Model::lent`, the lend a Needs you card's reply uses), then pins and sends
+  "Carry on." as the open task's Carry on does, asking first while another task works. A hold
+  while it is lent goes to the task, as for a card's reply, but the conversation stays Kumo's:
+  `on_task` shows Browse's task only while input is its own, so a task left open in Tasks doesn't
+  take over. The lend ends in `tasks_settle` once no turn to the task is owed and no question
+  about it is open, and input follows the tab again. A press once the task moved on sends nothing.
 
 #### Rename and delete
 
@@ -2646,7 +2677,7 @@ and refused pages (`erase.rs`, id `app`), with a 520 by 480 minimum. Settings li
 panel and the pop-out, which share Privacy's "Your data" group.
 The same host opens the narrower [Welcome window](onboarding.md#nativeshell-welcome)
 with a fresh identity after the first accepted ordinary settings snapshot if the profile owes
-onboarding. Erase remains disabled.
+onboarding.
 
 ```mermaid
 stateDiagram-v2
@@ -2702,11 +2733,16 @@ folder yet. "Your data" holds Clear Kumo's chat, then Delete everything.
 - Opening, the checkbox, Cancel, Escape and closing the window send nothing.
 - The row then reads the status: requesting, the brain's refusal, a local refusal, offline or in use. In use is the key row's live paste (`Connections::key_paste`): while a pasted key's write holds its permit, Delete… is disabled and a final press sends nothing, so the erase can't run under a key write that outlives a disconnect. It never reads "deleted". On the brain's `Restarting` it reads Paper's "Deleting…", the asking shell's last frame before it exits.
 
-**Off until activation.** `shell/erase.rs`'s `OFFERED` is false. While it is false, `Shell` takes no
-confirmation at all, and the dialog's final button shows disabled. The row and dialog still show,
-so they can be reviewed. `erase_is_off_in_the_shipped_shell` fails if it flips, and activation
-changes both on purpose. Maintenance's Try again isn't gated: it exists only after an erase was
-recorded.
+**One switch, per platform.** `Host::DELETE_EVERYTHING` (`platform/mod.rs`) says whether a backend's
+brain erases its system's own sign-ins and files. It is true on Windows since the native complete
+erase passed (OSC-917), and false on the Mac and on unsupported systems. `Shell` takes it as the
+value `delete_everything`, and shows it as `Screen::offered`. Where it is false the dialog's final
+button shows disabled and `Shell::confirm_erase` sends nothing, while the row and dialog still
+show. The Mac backend flips the constant with the Mac brain's erase of the Keychain and Kumochi's
+folders, and nothing else does. The shell tests never read the constant: the shared rig sets
+`delete_everything`, so they run the same on every OS. `a_platform_that_erases_sends_the_confirmation`
+and `a_platform_that_cannot_erase_disables_the_final_button_and_sends_nothing` cover the two
+values. Maintenance's Try again isn't gated: it exists only after an erase was recorded.
 
 **Maintenance.** The first maintenance status opens the window on the maintenance page, even on a
 launch that never showed Settings. Escape does nothing there; the close press, Alt+F4 included,

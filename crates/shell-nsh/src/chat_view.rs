@@ -11,14 +11,14 @@ use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::threads::chat::{
     AnswerHandoff, Card, Day, Mapping, Notice, Reading, Row, RowKey, Tail,
 };
-use nsh_base::theme;
+use nsh_core::color::{black, transparent_black};
 use nsh_core::element::{
     AccessibilityRole, Accessible, ComponentBuilder, Element, ElementRef, Interactive, IntoElement,
     ListLayout, Memo, ParentElement, ReaderScrollEvent, Scrollable, SharedString, Signal, Stored,
     Styled, Viewability, ViewableItems, computed, dynamic, effect, element_ref, list, px,
     request_animation_frame, signal, spawn, stored, timer, view, when,
 };
-use nsh_core::geometry::{Bounds, Points, Size, percentage};
+use nsh_core::geometry::{Bounds, Points, Size, deg, percentage};
 use nsh_core::{
     KeyCapture, KeyEvent,
     keymap::{Key, Keystroke, Modifiers},
@@ -26,7 +26,7 @@ use nsh_core::{
 use time::{Date, UtcDateTime, macros::format_description};
 
 use super::shell::chat::{
-    Chat, Input, Visit,
+    Chat, Input, StoppedRow, Visit,
     issues::{IssueQuestion, IssueRow},
 };
 use crate::ui::button::{Kind, compact, floating};
@@ -322,6 +322,13 @@ impl Conversation {
         self.version.get();
         self.chat
             .with(|chat| self.strings.with(|s| chat.issue_question(visit, s)))
+    }
+
+    /// Kumo's note that a task stopped, read again only when the chat's version moves.
+    fn stopped(self, event: EventId) -> StoppedRow {
+        self.version.get();
+        self.chat
+            .with(|chat| self.strings.with(|s| chat.stopped_row(event, s)))
     }
 
     /// A saved issue's row, read again only when the chat's version moves.
@@ -677,10 +684,11 @@ impl List {
             } else {
                 list
             };
-            view()
-                .size_full()
-                .child(list)
-                .child(scrolled_edge(move || !first_visible.get()))
+            // Rows scrolled under the top fade out over its inset; at rest the fade covers no row.
+            view().size_full().child(list).mask_linear(
+                deg(180.0),
+                [(transparent_black(), px(0.0)), (black(), px(LIST_TOP))],
+            )
         })
     }
     fn observe_cursor(self) {
@@ -705,21 +713,6 @@ impl List {
             });
         });
     }
-}
-
-/// A hairline along the list's top while rows are scrolled under it, so they meet an edge instead of
-/// being cut. A fade would need a mask (Windows draws none); a tint over the rows stacks on glass.
-fn scrolled_edge(shown: impl Fn() -> bool + 'static) -> impl IntoElement {
-    view()
-        .absolute()
-        .top(px(0.0))
-        .left(px(0.0))
-        .right(px(0.0))
-        .h(px(1.0))
-        .pointer_events(nsh_core::PointerEvents::None)
-        .accessibility_elements_hidden(true)
-        .bg(|| theme().border)
-        .opacity(move || if shown() { 1.0_f32 } else { 0.0 })
 }
 
 pub(crate) fn content(

@@ -157,6 +157,11 @@ pub(crate) trait Host {
     /// The roles the pump may ask of this backend, one `Capability` per `Role`.
     const REPORT: Report;
 
+    /// Whether Settings' Delete everything may send its confirmation: the brain this backend starts
+    /// must erase this system's own sign-ins and files, so each backend says so once its brain does.
+    /// While false the final button stays disabled and a confirmation is never sent.
+    const DELETE_EVERYTHING: bool;
+
     /// What `start` admitted, which `main` holds for the process's life.
     type Held;
 

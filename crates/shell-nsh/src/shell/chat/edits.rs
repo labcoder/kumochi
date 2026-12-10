@@ -124,6 +124,10 @@ impl Shell {
                     m.browse.deleted(thread);
                 }
             }
+            // Kumo's list names the task in its stopped notes; a deleted task's title goes too.
+            if outcome != Deleted::NotHidden {
+                m.threads.deleted(thread);
+            }
             m.overview.dirty = true;
             m.refresh();
         }

@@ -213,6 +213,11 @@ impl super::Model {
         }
         closed.is_some()
     }
+
+    /// The box asks before a Carry on stops a working task, so a lent target stays meanwhile.
+    pub(super) fn asks_carry_on(&self) -> bool {
+        matches!(self.compose.asking, Some((_, Question::CarryOn(..))))
+    }
 }
 
 impl Shell {
@@ -249,8 +254,8 @@ impl Shell {
         let admission = typing::admit(&self.link, session.as_ref());
         let mut m = self.chat.0.borrow_mut();
         let to = m.runs.target();
-        // A card's reply holds the target on its task until the brain answers it.
-        let decision = if m.overview.answering.is_some() {
+        // A lent target stays on its task until the brain answers the turn sent there.
+        let decision = if m.lent.is_some() {
             Decision::Refused(Text::TurnBusy)
         } else {
             typing::decide(&m.runs, admission, &words)
@@ -299,7 +304,7 @@ impl Shell {
         };
         {
             let m = self.chat.0.borrow();
-            if m.overview.answering.is_some()
+            if m.lent.is_some()
                 || !matches!(
                     typing::decide(&m.runs, Admission::Proceed, words),
                     Decision::Now
@@ -411,16 +416,45 @@ impl Shell {
         let Some(visit) = visit.filter(|visit| self.admits_chat(visit.host())) else {
             return;
         };
-        let mut m = self.chat.0.borrow_mut();
-        let Target::Task(thread) = m.runs.target() else {
+        let Target::Task(thread) = self.chat.0.borrow().runs.target() else {
             return;
         };
+        self.carry_on_in(visit, thread);
+    }
+
+    /// Kumo's chat's Carry on, on its note `event` that the user's turn stopped a task: input's
+    /// target is lent to the task, as a card's reply lends it, so a hold meanwhile goes to the
+    /// task too. A press once the task moved on sends nothing.
+    pub(in crate::platform::shell) fn carry_on_from_chat(&mut self, visit: &Visit, event: EventId) {
+        if !self.admits_chat(visit.host()) {
+            return;
+        }
+        let thread = {
+            let mut m = self.chat.0.borrow_mut();
+            // A lent target is the task's, so a second press while it is lent does nothing.
+            if m.visit.as_ref() != Some(visit) || m.runs.target() != Target::Kumo {
+                return;
+            }
+            let Some((thread, run)) = m.stopped_task(event) else {
+                return;
+            };
+            if !m.waiting(thread, run) || !m.runs.select_thread(Some(thread)) {
+                return;
+            }
+            m.lent = Some(thread);
+            m.refresh();
+            thread
+        };
+        self.carry_on_in(visit.clone(), thread);
+    }
+
+    fn carry_on_in(&mut self, visit: Visit, thread: ThreadId) {
+        let mut m = self.chat.0.borrow_mut();
         // Runs refuses a latest run that wasn't stopped.
-        let latest = m.browse.row(thread).and_then(|row| row.task?.latest_run);
+        let latest = m.carry_on_row(thread).and_then(|row| row.task?.latest_run);
         let words = Strings::english().get(Text::TaskCarryOnWords);
         let offered = m
-            .browse
-            .row(thread)
+            .carry_on_row(thread)
             .zip(latest)
             .map_or(Err(Refused::Busy), |(row, latest)| {
                 m.runs.offer_carry_on(row, latest.id)
@@ -463,10 +497,11 @@ impl Shell {
         let words = Strings::english().get(Text::TaskCarryOnWords);
         let mut m = self.chat.0.borrow_mut();
         let m = &mut *m;
-        let result = match m.browse.row(thread) {
+        let row = m.carry_on_row(thread).cloned();
+        let result = match row {
             Some(row) => m
                 .runs
-                .carry_on(row, action, &words, consent, audio, |turn| {
+                .carry_on(&row, action, &words, consent, audio, |turn| {
                     session
                         .as_ref()
                         .is_some_and(|session| self.link.send_data(session, turn))

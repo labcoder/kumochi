@@ -1,4 +1,4 @@
-//! Delete everything in the pump: the switch that keeps it off, one confirmation per opening,
+//! Delete everything in the pump: the switch that offers it, one confirmation per opening,
 //! the maintenance window that holds the profile, and the restart that ends the shell once.
 
 use std::time::{Duration, Instant};
@@ -16,7 +16,6 @@ use kumochi_shell_core::presence::wanted::{Front, PeekEvent};
 use kumochi_shell_core::runs::{EraseStatus, Maintenance, Notice};
 use kumochi_shell_core::settings::{AppearanceChange, Update};
 
-use super::erase::Consent;
 use super::tests::settings_at;
 use super::{
     Act, Begun, DockGeometry, NativeEvent, Next, Owed, Pick, Quit, SettingsPress, Shell, TypingAsk,
@@ -600,29 +599,53 @@ fn offer(shell: &Shell) -> u64 {
     }
 }
 
-/// The shipped shell sends no confirmation, whatever is pressed: activation changes this test
-/// on purpose, with `erase::OFFERED`.
+/// On a platform whose brain erases, Privacy's row is available, the final button is enabled and
+/// its press sends one confirmation with the checkbox as it stood.
 #[test]
-fn erase_is_off_in_the_shipped_shell() {
+fn a_platform_that_erases_sends_the_confirmation() {
     let (mut shell, heard, panel) = with_panel(Instant::now());
+    assert!(shell.screen.offered, "the final button shows enabled");
+    assert_eq!(shell.screen.status, EraseStatus::Available);
+    sent(&heard);
+    let opening = shell
+        .screen
+        .opening
+        .expect("an open profile shows an opening");
+    in_panel(
+        &mut shell,
+        panel,
+        SettingsPress::ConfirmErase {
+            opening,
+            remove_models: true,
+        },
+    );
+    assert_eq!(sent(&heard), [erase(1, true)]);
+    assert_eq!(shell.screen.status, EraseStatus::Requesting);
+}
+
+/// Where the platform's brain doesn't erase, the final button shows disabled and a press sends
+/// nothing and spends nothing: the opening still takes the press once the platform does.
+#[test]
+fn a_platform_that_cannot_erase_disables_the_final_button_and_sends_nothing() {
+    let (mut shell, heard, panel) = with_panel(Instant::now());
+    shell.delete_everything = false;
+    shell.erase_screen();
     assert!(!shell.screen.offered, "the final button shows disabled");
     sent(&heard);
-    for remove_models in [true, false, true] {
-        let opening = shell
-            .screen
-            .opening
-            .expect("an open profile shows an opening");
-        in_panel(
-            &mut shell,
-            panel,
-            SettingsPress::ConfirmErase {
-                opening,
-                remove_models,
-            },
-        );
-    }
-    assert_eq!(sent(&heard), []);
+    let opening = shell
+        .screen
+        .opening
+        .expect("an open profile shows an opening");
+    let press = SettingsPress::ConfirmErase {
+        opening,
+        remove_models: true,
+    };
+    in_panel(&mut shell, panel, press.clone());
+    assert_eq!(sent(&heard), [], "the platform doesn't erase");
     assert_eq!(shell.screen.status, EraseStatus::Available);
+    shell.delete_everything = true;
+    in_panel(&mut shell, panel, press);
+    assert_eq!(sent(&heard), [erase(1, true)]);
 }
 
 /// The pump issues an opening when the profile opens and takes one press for it: a press for
@@ -632,7 +655,7 @@ fn erase_is_off_in_the_shipped_shell() {
 fn one_confirmation_per_opening_with_its_choice() {
     let (link, heard) = recording();
     let mut shell = Shell::new(link);
-    shell.consent = Consent::On;
+    shell.delete_everything = true;
     connect(&mut shell, 1);
     assert_eq!(
         shell.opening, None,
@@ -731,7 +754,6 @@ fn restarting_tells_the_window_before_it_ends() {
 /// A shell with its dock placed and showing at rest and its profile open.
 pub(super) fn placed_with_a_profile(now: Instant) -> (Shell, Receiver<ControlToBrain>) {
     let (mut shell, heard) = super::capture_tests::connected(now);
-    shell.consent = Consent::On;
     shell.apply(settings_at(1, DockPosition::Center));
     let geometry = DockGeometry::new(
         Position::Center,
@@ -957,7 +979,6 @@ fn the_popout_confirms_where_delete_was_pressed() {
 
     let now = Instant::now();
     let (mut shell, heard) = super::capture_tests::connected(now);
-    shell.consent = Consent::On;
     shell.apply(settings_at(1, DockPosition::Center));
     shell.surface(Event::OpenWindow(Tab::Settings), now);
     let window = shell.popout().expect("window opening").generation;
