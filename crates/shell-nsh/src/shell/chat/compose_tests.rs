@@ -1269,6 +1269,24 @@ fn a_send_its_box_left_stops_nothing() {
     assert_eq!(chat.step().1.len(), 0);
 }
 
+/// A send whose pair holds another run's speech by the time it is read is refused as not sent,
+/// not as busy: its words stay in the box and the drain ends. Mutation: map the drain's failure
+/// notice back to the busy one.
+#[test]
+fn a_send_whose_speech_was_succeeded_is_refused_not_sent() {
+    let t0 = Instant::now();
+    let mut chat = speaking_box(t0);
+    chat.ask_at(Input::Send("over speech".into()), t0);
+    drop(chat.step());
+    pair_reads(&chat, TurnBlock::Speech, Some(ActiveRun::Ended(RunId(8))));
+    tick(&mut chat.shell, t0 + RECHECK);
+    assert_eq!(
+        answers(&chat.step().1),
+        [("over speech", Submission::Refused(Text::TurnNotSent))]
+    );
+    assert_eq!(chat.turns(), []);
+}
+
 /// A task that starts working while the send waits refuses it with that notice, its words kept.
 /// Mutation: skip the task check in the wake's read.
 #[test]

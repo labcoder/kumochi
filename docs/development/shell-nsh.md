@@ -1646,8 +1646,11 @@ sequenceDiagram
   "Hold over speech"): it waits on that run's drain as a `CutSend` (its visit, pair and words,
   with no `Debug`), and once the pair takes turns the pump hands its words back (`Told::Ready`)
   as above. It gives way unsent when its visit or pair goes or an accepted send overtakes it, and
-  is refused, its words kept, when a task starts working (`AnotherTaskWorking`) or at the drain's
-  deadline (`TurnBusy`). The pump never hears edits, so an edit doesn't end the wait; the box
+  is refused, its words kept, when a task starts working (`AnotherTaskWorking`), at the drain's
+  deadline (`TurnBusy`), or when the drain fails for any other reason, which the drain reports as
+  `HoldFailed` (a successor run's speech, a blocker that isn't speech, speech not proven, the
+  queue no longer holding the run, a stop that came back stale or refused): `TurnNotSent`, "Not
+  sent. Try again.", since none of them says why. The pump never hears edits, so an edit doesn't end the wait; the box
   simply doesn't send changed words.
 - **Notice.** One line above the box: the refusal `typing::notice` picks, else, offline, why Send
   can't be pressed. Editing clears a refusal. Send's accessible name carries the reason too.

@@ -200,6 +200,7 @@ texts! {
     ChatOpenFailed => "chat-open-failed",
     ChatPicture => "chat-picture",
     TurnBusy => "turn-busy",
+    TurnNotSent => "turn-not-sent",
     AnotherTaskWorking => "another-task-working",
     TurnOffline => "turn-offline",
     TurnTooLong => "turn-too-long",

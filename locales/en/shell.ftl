@@ -190,6 +190,7 @@ work-done = done
 work-error = ended in an error
 work-call-stopped = stopped
 turn-busy = Still answering earlier messages. Try again in a moment.
+turn-not-sent = Not sent. Try again.
 another-task-working = Another task is working. Wait for it to finish or stop it first.
 turn-offline = Not sent: the background process isn't connected.
 turn-too-long = That message is too long to send.
