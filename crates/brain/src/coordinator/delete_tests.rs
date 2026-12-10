@@ -745,3 +745,25 @@ fn a_screen_turn_is_counted_and_answered_once_with_its_capture() {
         Ok(vec![Effect::Broken("more turns than a connection counts")])
     );
 }
+
+/// Screen turns retire the delete fences they pass, as plain turns do, so the shell's next delete
+/// still fits. Mutation: a screen turn skips its classification.
+#[test]
+fn screen_turns_retire_the_delete_fences_they_pass() {
+    let mut core = fresh();
+    for thread in 2..=5 {
+        core.handle(delete(ThreadId(thread), 1)).expect("accepted");
+        core.handle(answer(ThreadId(thread), Deleted::Removed, None))
+            .expect("answered");
+    }
+    core.handle(Input::ScreenTurn {
+        turn: 1,
+        thread: None,
+    })
+    .expect("refused");
+    core.handle(delete(ThreadId(6), 2)).expect("accepted");
+    assert_eq!(
+        core.handle(answer(ThreadId(6), Deleted::Removed, None)),
+        Ok(vec![told(ThreadId(6), Deleted::Removed, None)])
+    );
+}

@@ -173,3 +173,25 @@ async fn a_malformed_or_truncated_screen_submit_is_never_taken() {
         assert_eq!(read(frames, 0, None).await, (Ended::Lost, vec![plain(1)]));
     }
 }
+
+/// A screen submit on a queued pair before its audio registration ends the pair as any turn
+/// would, and is never taken. Mutation: the screen arm before the registration check.
+#[tokio::test]
+async fn a_screen_turn_before_queued_registration_ends_the_pair() {
+    assert_eq!(
+        read(vec![submit(1, screen())], 0, Some(Registration::Awaiting)).await,
+        (
+            Ended::Broken("turn before queued audio registration"),
+            vec![]
+        )
+    );
+}
+
+/// Stopping pictured turns is taken and ignored while every screen turn is refused: it neither
+/// ends the pair nor reaches the coordinator. Mutation: it ends the pair.
+#[test]
+fn cancel_pictured_is_ignored() {
+    use kumochi_protocol::message::ControlToBrain;
+    let cancel = ControlToBrain::CancelPictured { through: 7 };
+    assert_eq!(super::controls::control_input(cancel), Ok(None));
+}

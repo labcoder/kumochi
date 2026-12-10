@@ -152,6 +152,8 @@ impl Coordinator {
         if !self.count(effects) {
             return;
         }
+        // Classified only so the delete fences this turn passed retire; it's refused either way.
+        self.admits(thread);
         let failed = ControlToShell::CaptureFailed {
             capture_for: CaptureFor::Turn(turn),
             reason: CaptureFailure::Cancelled,

@@ -858,8 +858,8 @@ fn typed_release(t_qpc: u64, pointer: [i32; 2], notice: u64) -> super::TypedRele
 }
 
 /// A typed send's covered screen appends `ScreenChoice` tag 2 behind `Include`'s 1, a zero offer
-/// revision or any cut-short submit is malformed, and the largest fits the data cap. Mutations: a
-/// tag other than 2; an optional notice.
+/// revision or any cut-short submit is malformed, and one with every screen and turn field at its
+/// largest and empty text fits the data cap. Mutation: a tag other than 2.
 #[test]
 fn a_typed_screen_appends_choice_tag_two_and_refuses_a_zero_notice() {
     let submit = |screen| DataToBrain::TextSubmit {
@@ -929,6 +929,11 @@ fn a_typed_screen_s_debug_prints_only_its_lease() {
     );
     for digits in ["918273645", "918273646", "1357911", "2468101", "97531"] {
         assert!(!shown.contains(digits), "{digits} in {shown}");
+        let bytes = format!("{:?}", digits.as_bytes());
+        assert!(
+            !shown.contains(&bytes[1..bytes.len() - 1]),
+            "{bytes} in {shown}"
+        );
     }
 }
 
