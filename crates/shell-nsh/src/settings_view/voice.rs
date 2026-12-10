@@ -1056,6 +1056,77 @@ mod tests {
         );
     }
 
+    /// Welcome's check row over the unplugged screen while the check listens, having heard or not,
+    /// with an assistant's name.
+    struct CheckRow<const HEARD: bool>;
+
+    impl<const HEARD: bool> Component for CheckRow<HEARD> {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            let mut screen = unplugged();
+            screen.assistant = "Juniper".to_owned();
+            if let Some(voice) = screen.voice.as_mut() {
+                Arc::make_mut(voice).check = CheckView {
+                    listening: true,
+                    heard: HEARD,
+                    notice: None,
+                };
+            }
+            microphone_check(signal(screen), |_| {})
+        }
+    }
+
+    /// The texts the check row shows, with motion reduced or not.
+    fn check_texts<const HEARD: bool, const REDUCED: bool>() -> Vec<String> {
+        let mut core = Core::new(ApproxTextEngine, Size::new(Points(584.0), Points(656.0)));
+        core.set_tokens(tokens::tokens().expect("the theme reads"));
+        core.set_environment(nsh_core::element::Environment {
+            reduce_motion: REDUCED,
+            ..nsh_core::element::Environment::default()
+        });
+        core.mount_root(&Root::new::<CheckRow<HEARD>>(|| ()));
+        let items = core.commit().map_or_default(|batch| batch.items);
+        items
+            .iter()
+            .filter_map(|item| match item {
+                MountItem::Text { text, .. } => Some(text.text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// "{assistant} hears you" shows once the check heard, whether or not motion is reduced, since
+    /// reduced motion stills Kumo's light. Mutation: the row never says it heard.
+    #[test]
+    fn the_check_row_says_it_hears_you_in_either_motion() {
+        let rows = [
+            (
+                false,
+                check_texts::<false, false>(),
+                check_texts::<true, false>(),
+            ),
+            (
+                true,
+                check_texts::<false, true>(),
+                check_texts::<true, true>(),
+            ),
+        ];
+        for (reduce_motion, quiet, heard) in rows {
+            let stop = local(Text::OnboardingVoiceCheckStop);
+            assert!(quiet.contains(&stop), "reduced {reduce_motion}: {quiet:?}");
+            assert!(
+                !quiet.iter().any(|text| text.contains("hears you")),
+                "reduced {reduce_motion}: {quiet:?}"
+            );
+            assert!(
+                heard.contains(&"Juniper hears you".to_owned()),
+                "reduced {reduce_motion}: {heard:?}"
+            );
+        }
+    }
+
     #[test]
     fn the_saved_microphone_sits_after_the_system_default() {
         let devices = ["usb".to_owned(), "headset".to_owned()];

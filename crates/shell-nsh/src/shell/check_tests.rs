@@ -13,6 +13,7 @@ use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::platform::microphone::{
     Finalization, Generation, MicError, MicOwner, Mode, Running,
 };
+use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::voice::Stamp;
 
 use super::super::capture_tests::connected;
@@ -341,4 +342,107 @@ fn a_chord_during_the_check_leaves_it_listening() {
         joined(&mut shell, gesture, mic, now),
         Finalization::Discarded(MicError::Cancelled)
     );
+}
+
+/// A worker that ends at a deadline: before it runs, as a start that timed out, or once it
+/// collects, as the 60-second limit.
+fn deadline<const LISTENS: bool>() -> Start {
+    Box::new(|reserved, alive| {
+        MicOwner::start_reserved_with_for_tests(
+            reserved,
+            alive,
+            move |token, session, running, _| {
+                if !LISTENS {
+                    return Ok(Finalization::Discarded(MicError::Deadline));
+                }
+                token.running_for_tests()?;
+                let receipt = Running::for_tests(token.gesture(), 8_000);
+                running.try_send(receipt).map_err(|_| MicError::Stale)?;
+                let by = Instant::now() + Duration::from_secs(5);
+                while token.mode(session, Instant::now()) == Ok(Mode::Preparing) {
+                    assert!(Instant::now() < by, "the fake worker was never accepted");
+                    std::thread::park_timeout(Duration::from_millis(1));
+                }
+                Ok(Finalization::Discarded(MicError::Deadline))
+            },
+        )
+    })
+}
+
+/// A check whose start timed out before it listened says the microphone is unavailable; one the
+/// 60-second limit ends after it listened ends quietly. Mutations: no notice for the timed-out
+/// start; take every deadline for one that never listened.
+#[test]
+fn a_start_that_timed_out_says_so_and_the_hold_limit_ends_quietly() {
+    let rows: [(bool, Start, Option<Text>); 2] = [
+        (
+            false,
+            deadline::<false>(),
+            Some(Text::HoldMicrophoneUnavailable),
+        ),
+        (true, deadline::<true>(), None),
+    ];
+    for (listens, start, notice) in rows {
+        let now = Instant::now();
+        let mut shell = welcome_voice(now);
+        shell.check.start = Some(start);
+        press(&mut shell, VoicePress::CheckMicrophone, now);
+        let gesture = running(&mut shell, now);
+        assert_eq!(shell.check_view().listening, listens);
+        let mic = shell.owed.drain(..).find_map(|owed| match owed {
+            Owed::Next(Next::Check(CheckAsk::Join(joined, mic, _))) if joined == gesture => {
+                Some(mic)
+            }
+            _ => None,
+        });
+        let mic = mic.expect("its microphone goes to the root");
+        assert_eq!(
+            joined(&mut shell, gesture, mic, now),
+            Finalization::Discarded(MicError::Deadline)
+        );
+        assert_eq!(
+            shell.check_view(),
+            CheckView {
+                notice,
+                ..CheckView::default()
+            },
+            "listened {listens}"
+        );
+    }
+}
+
+/// The check says it heard once its own `Heard` comes, not another check's. Mutation: `Heard`
+/// sets nothing.
+#[test]
+fn the_check_hears_only_its_own_heard() {
+    let now = Instant::now();
+    let mut shell = welcome_voice(now);
+    let (gesture, _mic) = listening(&mut shell, now);
+    let other = GestureId(gesture.0 + 1);
+    shell.native(NativeEvent::Check(CheckEvent::Heard(other)), now);
+    assert!(!shell.check_view().heard);
+    shell.native(NativeEvent::Check(CheckEvent::Heard(gesture)), now);
+    assert!(shell.check_view().heard);
+}
+
+/// Nothing that carries the check prints its level: the root's ask, the pump's owner and the view.
+/// Mutations: the ask's Debug, then the owner's, prints the level.
+#[test]
+fn no_check_carrier_prints_its_level() {
+    let now = Instant::now();
+    let mut shell = welcome_voice(now);
+    let (gesture, mic) = listening(&mut shell, now);
+    let level = shell.check.check.level().clone();
+    level.hear_for_tests(&[3_000; 64]);
+    let heard = level.read();
+    let marker = heard.to_string();
+    assert!(marker.len() > 6 && heard > 0.5, "{marker}");
+    let ask = Next::Check(CheckAsk::Join(gesture, mic, level));
+    let shown = format!("{ask:?} {:?} {:?}", shell.check, shell.check_view());
+    assert!(!shown.contains(&marker[..6]), "{shown}");
+    assert!(
+        !shown.contains(&format!("{:?}", heard.to_le_bytes())),
+        "{shown}"
+    );
+    assert!(!shown.contains(&heard.to_bits().to_string()), "{shown}");
 }
