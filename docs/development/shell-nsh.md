@@ -1858,7 +1858,8 @@ left to right: Needs you, Working and Done always, so a card never moves sideway
 empties, and Sleeping last while the overview carries its group. `Column::groups` stacks Earlier
 under Done. Above the columns, a tile per column shows the count of the cards the column shows on
 this page (`Column::count`: Done's and Earlier's together), so the tiles add up to the visible
-tasks; the brain's `TaskCounts` has no Working or Done count. A column
+tasks. A column's header still counts its own group, so Done's tile reads Earlier's count more than
+Done's header, which is intended; the brain's `TaskCounts` has no Working or Done count. A column
 card shows its title, its line and its time, and the whole card opens its task, a Needs you one too:
 there is no answer in place in columns. While Sleeping is shown, Hide sits on its column and "Hide
 sleeping" at the foot.

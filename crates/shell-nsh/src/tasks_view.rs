@@ -594,7 +594,7 @@ fn card_view(
             .unwrap_or_else(|| time(&strings, card.moved_ms, shown_ms))
         })
     };
-    let question = move || {
+    let last_line = move || {
         card.with(|card| match &card.line {
             Some(CardLine::Said(said)) => said.clone(),
             _ => String::new(),
@@ -620,9 +620,9 @@ fn card_view(
                 .child(caption(move || aside())),
         )
         .child(when(
-            move || under && !question().is_empty(),
+            move || under && !last_line().is_empty(),
             move || {
-                let line = muted(question).pl(px(24.0));
+                let line = muted(last_line).pl(px(24.0));
                 if group == Group::Done {
                     line.truncate()
                 } else {
@@ -635,8 +635,9 @@ fn card_view(
             let title = card.with(|card| card.title.clone());
             let line = if let Some(text) = edits::pending_text(pending()) {
                 named.get(text)
-            } else if group == Group::NeedsYou || (group == Group::Done && !question().is_empty()) {
-                question()
+            } else if group == Group::NeedsYou || (group == Group::Done && !last_line().is_empty())
+            {
+                last_line()
             } else {
                 said()
             };
