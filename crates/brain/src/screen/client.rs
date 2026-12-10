@@ -8,7 +8,7 @@ use kumochi_protocol::geometry::{PhysicalPoint, PointerPath};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::Instant;
 
-use super::actor::{Key, Owner, Reply, Request};
+use super::actor::{Fence, Key, Owner, Reply, Request};
 use super::context::ScreenContext;
 use super::wire::{CaptureId, MAX_REPLY_BYTES, Refusal, TicketWire};
 use crate::platform::Job;
@@ -100,8 +100,8 @@ pub struct HoldClient {
 #[derive(Debug, Default)]
 struct Admission {
     last_capture: u64,
-    /// Keeps retired holds from reaching replacement workers, which start with no fence.
-    hold_fence: Option<Owner>,
+    /// Keeps retired owners from reaching replacement workers, which start with no fence.
+    fence: Fence,
 }
 
 impl HoldClient {
@@ -193,7 +193,7 @@ impl HoldClient {
                 .admission
                 .lock()
                 .map_err(|_| Closed::Lost(WorkerLost::Lost))?;
-            if admission.hold_fence.is_some_and(|fence| owner <= fence) {
+            if admission.fence.retires(owner) {
                 return Err(Closed::Refused(Refusal::Stale));
             }
             admission.last_capture = admission
@@ -244,8 +244,9 @@ impl HoldClient {
         }
     }
 
-    /// Retires `owner` and every earlier hold, here and in the worker, and waits until their
-    /// frames are released. `holder` is the worker that captured for `owner`, when one answered.
+    /// Retires `owner` and every earlier owner of its kind, here and in the worker, and waits until
+    /// their frames are released. `holder` is the worker that captured for `owner`, when one
+    /// answered.
     /// A worker that answers anything but the release, or can't be reached, may still hold a
     /// frame, so it's ended instead and its exit is the release.
     ///
@@ -259,7 +260,7 @@ impl HoldClient {
     ) -> Result<(), Unreleased> {
         {
             let mut admission = self.admission.lock().map_err(|_| Unreleased)?;
-            admission.hold_fence = admission.hold_fence.max(Some(owner));
+            admission.fence.raise(owner);
         }
         let mut exits = self.inner.exits();
         let worker = match self.inner.request(Request::Retire(owner), until).await {

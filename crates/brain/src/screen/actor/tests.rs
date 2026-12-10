@@ -35,7 +35,7 @@ fn key(id: u64) -> Key {
     Key {
         owner: Owner {
             epoch: 1,
-            gesture: 7,
+            input: OwnerInput::Hold(7),
         },
         capture: CaptureId(id),
     }
@@ -591,7 +591,7 @@ fn wrong_owner_and_capture_cannot_release_the_live_frame() {
     rig.send(1, &context(1));
     rig.acquired(1);
     let mut foreign = key(1);
-    foreign.owner.gesture = 8;
+    foreign.owner.input = OwnerInput::Hold(8);
     for (id, wrong) in [(2, foreign), (3, key(2))] {
         rig.send(id, &Request::Drop(wrong));
         assert_eq!(rig.reply(), (id, Reply::Refused(Refusal::Stale)));
@@ -687,7 +687,7 @@ fn retirement_without_a_capture_fences_old_owners_and_a_failed_attempt_stays_spe
     let rig = Rig::start(None, None, None);
     let fence = Owner {
         epoch: 2,
-        gesture: 1,
+        input: OwnerInput::Hold(1),
     };
     rig.send(1, &Request::Retire(fence));
     assert_eq!(rig.reply(), (1, Reply::Released(fence, None)));
@@ -696,7 +696,7 @@ fn retirement_without_a_capture_fences_old_owners_and_a_failed_attempt_stays_spe
     rig.send(3, &context_for(3, fence));
     assert_eq!(rig.reply(), (3, Reply::Refused(Refusal::Stale)));
     let newer = Owner {
-        gesture: 2,
+        input: OwnerInput::Hold(2),
         ..fence
     };
     rig.send(4, &context_for(3, newer));
@@ -713,6 +713,38 @@ fn retirement_without_a_capture_fences_old_owners_and_a_failed_attempt_stays_spe
     let (_, reply) = rig.reply();
     assert!(matches!(reply, Reply::Acquired(actual, _) if actual == fresh));
     assert_eq!(rig.reply(), (5, Reply::Complete(fresh)));
+    rig.finish();
+}
+
+/// A retired typed turn fences only typed owners: an earlier hold still captures, its frame
+/// outlives the typed retire and seals, and an earlier typed owner is still refused. Mutations:
+/// one fence across kinds; a retire that releases another kind's frame.
+#[test]
+fn a_retired_typed_owner_neither_stales_nor_releases_a_hold() {
+    let rig = Rig::start(None, None, None);
+    let typed = Owner {
+        epoch: 2,
+        input: OwnerInput::Typed(9),
+    };
+    rig.send(1, &Request::Retire(typed));
+    assert_eq!(rig.reply(), (1, Reply::Released(typed, None)));
+    rig.send(2, &context(2));
+    rig.acquired(2);
+    rig.send(3, &Request::Retire(typed));
+    assert_eq!(rig.reply(), (3, Reply::Released(typed, None)));
+    rig.send(4, &Request::Seal(key(2)));
+    let (id, reply) = rig.reply();
+    assert!(
+        matches!(reply, Reply::Sealed(sealed, _) if sealed == key(2)),
+        "{reply:?}"
+    );
+    assert_eq!(id, 4);
+    let earlier = Owner {
+        input: OwnerInput::Typed(8),
+        ..typed
+    };
+    rig.send(5, &context_for(5, earlier));
+    assert_eq!(rig.reply(), (5, Reply::Refused(Refusal::Stale)));
     rig.finish();
 }
 

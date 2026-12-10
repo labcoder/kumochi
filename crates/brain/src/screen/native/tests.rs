@@ -4,7 +4,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use super::*;
-use crate::screen::actor::{Key, Owner};
+use crate::screen::actor::{Key, Owner, OwnerInput};
 use crate::screen::wire::{CaptureId, Refusal};
 use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
 
@@ -64,7 +64,7 @@ fn job() -> Job {
         key: Key {
             owner: Owner {
                 epoch: 4,
-                gesture: 2,
+                input: OwnerInput::Hold(2),
             },
             capture: CaptureId(7),
         },

@@ -4,6 +4,7 @@ use std::time::Duration;
 use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
 
 use super::*;
+use crate::screen::actor::OwnerInput;
 use crate::screen::encode::{CaptureTransform, Encoded};
 use crate::screen::mask::Completeness;
 use crate::screen::wire::FrameMeta;
@@ -15,7 +16,10 @@ const RECT: PhysicalRect = PhysicalRect {
 };
 
 fn owner(gesture: u64) -> Owner {
-    Owner { epoch: 1, gesture }
+    Owner {
+        epoch: 1,
+        input: OwnerInput::Hold(gesture),
+    }
 }
 
 fn until() -> Instant {
@@ -162,6 +166,45 @@ async fn hold_capture_ids_stop_at_exhaustion_without_wrapping_the_ticket() {
         Some(Closed::Lost(WorkerLost::Lost))
     );
     rig.expect_idle(std::time::Duration::from_millis(50)).await;
+}
+
+/// A retired typed turn keeps only typed owners from the worker: an earlier hold still reaches
+/// it. Mutation: one fence across kinds.
+#[tokio::test]
+async fn a_retired_typed_owner_never_stales_a_hold() {
+    let mut rig = fixture::start::<Holds>();
+    let client = client(&rig);
+    let typed = Owner {
+        epoch: 2,
+        input: OwnerInput::Typed(9),
+    };
+    let retiring = tokio::spawn({
+        let client = Arc::clone(&client);
+        async move { client.retire(typed, None, until()).await }
+    });
+    let (id, request) = rig.next().await;
+    assert!(matches!(request, Request::Retire(retired) if retired == typed));
+    rig.reply(id, &Reply::Released(typed, None)).await;
+    assert_eq!(retiring.await.expect("joins"), Ok(()));
+    let _hold = tokio::spawn({
+        let client = Arc::clone(&client);
+        async move {
+            client
+                .display(
+                    owner(7),
+                    PhysicalPoint([1, 1]),
+                    1,
+                    kumochi_protocol::geometry::PointerPath(Vec::new()),
+                    CaptureDeadline::after(Duration::from_secs(5)),
+                )
+                .await
+        }
+    });
+    let (_, request) = rig.next().await;
+    assert!(
+        matches!(request, Request::Display { key, .. } if key.owner == owner(7)),
+        "{request:?}"
+    );
 }
 
 #[tokio::test]

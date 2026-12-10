@@ -59,7 +59,7 @@ default) of streamed replies for one deadline.
 Each request carries its caller's absolute deadline, including queue time; a hold's screen work
 stays within the 1.5 s screen budget (`MAX_TTL`) [guess], and fixtures pass their own.
 The client assigns the hold's capture id and ticket number from one checked counter under the
-enqueue lock. Retirement fences that hold and earlier holds. An answer from a later worker
+enqueue lock. Retirement fences that owner and earlier owners of its kind. An answer from a later worker
 proves the original holder exited; if no worker answers, fallback names the known holder.
 A loss fails all pending operations and requests worker termination. The supervisor then waits
 off the async thread, up to 2 s [guess], for the process to exit, and broadcasts
@@ -451,9 +451,12 @@ is scrubbed/freed rather than published, and a late element tree is taken and di
 acknowledgement waits for both native jobs to finish; stuck or retiring native work cannot
 acknowledge. At most 16 controls may wait for disposal, matching the inbox cap; the seventeenth
 gets a fixed Busy refusal. Repeated release is idempotent and retains no release history.
-Each request is owned by a hold: its shell connection's epoch, then its gesture, ordered in that
-order. The worker keeps one high-water retirement fence and refuses any request at or below it, so
-a hold with no thread yet still has an identity, and one Retire covers every earlier hold.
+Each request is owned by an input: its shell connection's epoch, then a hold's gesture or a typed
+turn's number, ordered in that order within each kind only. The worker keeps one high-water
+retirement fence per kind and refuses any request at or below its kind's fence, so a hold with no
+thread yet still has an identity, one Retire covers every earlier owner of its kind, and a retired
+typed turn never stales a hold, nor the reverse. Only tests build typed owners until typed
+screen turns capture (OSC-1105).
 
 The current allocation is zeroized before growing, releasing or dropping a RawFrame. The tests
 observe synthetic bytes immediately after scrubbing and before freeing; a plain-fill replacement
@@ -644,8 +647,8 @@ hold pays this way.
 - **`seal(held)`** answers only when that same generation replies, for that same key. Anything else is `Lost`: a replacement holds nothing. A `Sealed` for another key is
   dropped, which zeroes it.
 - **Fences across respawn.** The worker's retirement fence ends with its process, so the client
-  keeps its own: `retire(owner)` raises it first, and a `display` for a hold at or below it is
-  refused `Stale` without being sent.
+  keeps its own, one per kind: `retire(owner)` raises its kind's first, and a `display` for an
+  owner at or below its kind's fence is refused `Stale` without being sent.
 - **Release waits and termination.** `retire(owner, holder, until)` returns once the worker answers
   `Released` for that owner, from the holder or a later generation, or any answer from a later
   generation, since a later worker means the holder's exit was seen. A worker that answers anything else may still hold a frame, and so
