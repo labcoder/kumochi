@@ -91,6 +91,7 @@ impl Tapped for ControlToBrain {
             Self::ClearMainChat { .. } => "ClearMainChat",
             Self::EraseProfile { .. } => "EraseProfile",
             Self::VoicePreview { .. } => "VoicePreview",
+            Self::CancelPictured { .. } => "CancelPictured",
         }
     }
 
@@ -133,6 +134,7 @@ impl Tapped for ControlToBrain {
                     request: _,
                     thread: _
                 }
+                | Self::CancelPictured { through: _ }
         )
     }
 }

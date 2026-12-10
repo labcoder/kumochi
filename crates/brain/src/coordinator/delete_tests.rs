@@ -3,8 +3,8 @@
 //! scenes.
 
 use kumochi_protocol::message::{
-    ClearChatOutcome, ControlToShell, DataToShell, Deleted, Phase, RunId, SceneId, ThreadId,
-    WorkingTask,
+    CaptureFailure, CaptureFor, ClearChatOutcome, ControlToShell, DataToShell, Deleted, Phase,
+    RunId, SceneId, ThreadId, WorkingTask,
 };
 
 use super::{
@@ -710,4 +710,60 @@ fn a_fenced_erase_refuses_every_turn_until_it_lets_go() {
     assert_eq!(core.handle(turn(Some(MAIN))), Ok(refused(Some(MAIN))));
     core.release_erase();
     assert_eq!(next_run(&mut core), RunId(10));
+}
+
+/// A turn that asked for the screen is counted, then answered once: its refusal and its capture's
+/// failure, and nothing else, even beside a working run. Mutations: drop the capture's answer;
+/// skip the count.
+#[test]
+fn a_screen_turn_is_counted_and_answered_once_with_its_capture() {
+    let mut core = fresh();
+    core.handle(turn(None)).expect("a plain turn");
+    assert_eq!(
+        core.handle(Input::ScreenTurn {
+            turn: 2,
+            thread: Some(U),
+        }),
+        Ok(vec![
+            Effect::Control(ControlToShell::TurnRefused {
+                turn: 2,
+                thread: Some(U),
+            }),
+            Effect::Control(ControlToShell::CaptureFailed {
+                capture_for: CaptureFor::Turn(2),
+                reason: CaptureFailure::Cancelled,
+            }),
+        ])
+    );
+    assert_eq!(core.turns_read, 2);
+    core.turns_read = u32::MAX;
+    assert_eq!(
+        core.handle(Input::ScreenTurn {
+            turn: 3,
+            thread: None,
+        }),
+        Ok(vec![Effect::Broken("more turns than a connection counts")])
+    );
+}
+
+/// Screen turns retire the delete fences they pass, as plain turns do, so the shell's next delete
+/// still fits. Mutation: a screen turn skips its classification.
+#[test]
+fn screen_turns_retire_the_delete_fences_they_pass() {
+    let mut core = fresh();
+    for thread in 2..=5 {
+        core.handle(delete(ThreadId(thread), 1)).expect("accepted");
+        core.handle(answer(ThreadId(thread), Deleted::Removed, None))
+            .expect("answered");
+    }
+    core.handle(Input::ScreenTurn {
+        turn: 1,
+        thread: None,
+    })
+    .expect("refused");
+    core.handle(delete(ThreadId(6), 2)).expect("accepted");
+    assert_eq!(
+        core.handle(answer(ThreadId(6), Deleted::Removed, None)),
+        Ok(vec![told(ThreadId(6), Deleted::Removed, None)])
+    );
 }

@@ -196,16 +196,44 @@ pub enum RunOrigin {
     },
 }
 
-/// Whether a typed submit requests screen context.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Whether a typed submit requests screen context. The brain refuses both screen choices in order,
+/// each answered by [`ControlToShell::TurnRefused`] and [`ControlToShell::CaptureFailed`], until
+/// it admits typed screen turns.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ScreenChoice {
     /// Text only.
     None,
-    /// Include the screen under this exclusion lease.
+    /// Include the screen under this exclusion lease. No shell sends it.
     Include {
         /// The exclusion lease protecting capture.
         lease: LeaseGeneration,
     },
+    /// Include the display under the pointer, covered as [`TypedRelease`] says. Appended.
+    Screen(Box<TypedRelease>),
+}
+
+/// A typed send's covered screen, as a hold's [`ControlToBrain::ScreenRelease`] gives one.
+/// `Debug` prints only the lease.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TypedRelease {
+    /// The exclusion lease protecting capture.
+    pub lease: LeaseGeneration,
+    /// When the user sent, in QPC ticks.
+    pub t_qpc: u64,
+    /// When the lease's last window was excluded from capture, in QPC ticks.
+    pub excluded_qpc: u64,
+    /// The pointer at send, which picks the display.
+    pub pointer: ReleasePointer,
+    /// The offer revision the screen check was ticked under.
+    pub notice: NoticeRevision,
+}
+
+impl std::fmt::Debug for TypedRelease {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TypedRelease")
+            .field("lease", &self.lease)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The shell's first frame on each pipe.
@@ -633,6 +661,12 @@ pub enum ControlToBrain {
         request: u32,
         /// Whether to start or stop playback.
         action: VoicePreviewAction,
+    },
+    /// The user stopped typed turns before the brain named their runs: no screen is captured or
+    /// sent for a [`ScreenChoice::Screen`] turn numbered at or below `through`. Appended.
+    CancelPictured {
+        /// The highest stopped turn on this connection.
+        through: u32,
     },
 }
 
