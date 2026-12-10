@@ -1490,9 +1490,9 @@ path: the pin's view rebuilds its whole last block every frame, so streaming thr
 lay out the growing block again on each frame. The live answer turns into rich text in the same
 row once it settles (the handoff keeps the key); live formatting waits on an append path in the
 pin (OSC-1402). Plain paragraphs keep the body's 14/20 type and a blank line's spacing (inline code
-gets a shorter leading, so its monospace face can't make its line taller), and a
-`MarkdownPlugin` keeps single line breaks (standard Markdown joins them with spaces), so the
-switch only adds what formatting adds. A row reads its Markdown once (`answer::read`), when its
+gets a shorter leading, so its monospace face can't make its line taller), and the
+pin's `preserve_line_breaks` option keeps single line breaks (standard Markdown joins them with
+spaces), so the switch only adds what formatting adds. A row reads its Markdown once (`answer::read`), when its
 body changes. The view draws a copy of that document (the pin's `document` prop takes it by
 value) and the row's accessible name is its plain text, without the Markdown's marks, so a long
 answer isn't parsed a second time on the UI thread for its name (OSC-1434). Each list cell is drawn from a memo of its own row's inputs, so a publish that
