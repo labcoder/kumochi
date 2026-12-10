@@ -669,7 +669,8 @@ impl Driver<'_> {
     /// that is past refuses the drawings, again each wait while the scales still disagree.
     pub(crate) fn due(&mut self, now: Instant) {
         if let Some(watchdog) = self.drawings.watchdog.filter(|w| w.deadline <= now) {
-            let Ok(()) = owner::watchdog_fired(self, watchdog.deadline, watchdog.generation);
+            let Ok(()) =
+                owner::watchdog_fired_at(self, watchdog.deadline, watchdog.generation, now);
         }
         if let Some(due) = self.drawings.painter.next_due().filter(|due| *due <= now) {
             self.drawings.asked = Some(due);
