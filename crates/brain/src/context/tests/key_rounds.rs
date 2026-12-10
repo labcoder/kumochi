@@ -1105,7 +1105,11 @@ fn a_pictured_key_turns_compaction_rewrite_and_title_carry_no_picture() {
         .expect("built");
     built
         .request
-        .add_screen(&Screen::Picture(jpeg, None, Geometry::FIXTURE), true)
+        .add_screen(
+            &Screen::Picture(jpeg, None, Geometry::FIXTURE),
+            true,
+            crate::context::Attached::Hold,
+        )
         .expect("pictured");
     let (sent, _) =
         crate::engines::anthropic::encode::body_under(&built.request, ConnectionTag(TAG), on)

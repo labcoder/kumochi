@@ -2661,7 +2661,8 @@ fn a_screen_picture_tells_the_model_what_it_is_and_where_the_line_lies() {
     assert_eq!(
         pointed.add_screen(
             &Screen::Picture(jpeg.clone(), Some(ink), Geometry::FIXTURE),
-            true
+            true,
+            crate::context::Attached::Hold,
         ),
         Ok(())
     );
@@ -2715,7 +2716,11 @@ fn a_screen_picture_tells_the_model_what_it_is_and_where_the_line_lies() {
     ] {
         let mut closed = request();
         assert_eq!(
-            closed.add_screen(&Screen::PictureNotIncluded(class), false),
+            closed.add_screen(
+                &Screen::PictureNotIncluded(class),
+                false,
+                crate::context::Attached::Hold
+            ),
             Ok(())
         );
         assert_eq!(
@@ -2752,7 +2757,7 @@ fn a_screenshot_arrives_before_its_purpose_on_each_route() {
             tools: Vec::new(),
         };
         request
-            .add_screen(&screen, true)
+            .add_screen(&screen, true, crate::context::Attached::Hold)
             .expect("screenshot and purpose");
         let (wire, image_kind, purpose_at, label) = match connection {
             ConnectionKind::ChatGpt => {

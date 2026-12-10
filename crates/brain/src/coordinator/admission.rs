@@ -524,7 +524,7 @@ impl Coordinator {
                 super::PictureOrigin::Typed(_) => crate::context::Attached::Typed,
             };
             request
-                .add_screen_from(&screen.screen, pictured, attached)
+                .add_screen(&screen.screen, pictured, attached)
                 .is_err()
         }) {
             let reason = if !pictured && current.exposed() {

@@ -136,7 +136,11 @@ fn prepare() -> Option<Vec<Trial>> {
             picture: SIZE,
         };
         after
-            .add_screen(&Screen::Picture(jpeg.clone(), ink, geometry), true)
+            .add_screen(
+                &Screen::Picture(jpeg.clone(), ink, geometry),
+                true,
+                crate::context::Attached::Hold,
+            )
             .ok()?;
         before.attach(jpeg).ok()?;
         let mut line = |text| {

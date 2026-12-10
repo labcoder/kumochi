@@ -476,29 +476,15 @@ impl ModelRequest {
         Ok(())
     }
 
-    /// Adds a hold's screen after the newest user message: the image and the line saying what it
-    /// is, then for a screen hold's path the line saying where it was painted, or the line saying
-    /// why it isn't there. An image goes only when `pictured`
+    /// Adds a run's screen after the newest user message: the image and the line saying what it
+    /// is and who `attached` it, then for a screen hold's path the line saying where it was painted,
+    /// or the line saying why it isn't there. An image goes only when `pictured`
     /// ([`Self::insert_image`]).
     #[expect(
         clippy::fn_params_excessive_bools,
         reason = "the coordinator's answer that the run's route may carry its picture now"
     )]
     pub(crate) fn add_screen(
-        &mut self,
-        screen: &Screen,
-        pictured: bool,
-    ) -> Result<(), ImageRefused> {
-        self.add_screen_from(screen, pictured, Attached::Hold)
-    }
-
-    /// [`Self::add_screen`] for a picture `attached` by a screen hold or with a typed message,
-    /// whose line says which.
-    #[expect(
-        clippy::fn_params_excessive_bools,
-        reason = "the coordinator's answer that the run's route may carry its picture now"
-    )]
-    pub(crate) fn add_screen_from(
         &mut self,
         screen: &Screen,
         pictured: bool,
