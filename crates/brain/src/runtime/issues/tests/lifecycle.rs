@@ -542,7 +542,7 @@ async fn an_erase_is_busy_while_an_issue_is_filing() {
         )
         .unwrap();
     assert_eq!(
-        brain.erase_profile(5, crate::erase::Models::Keep),
+        brain.erase_profile(5, crate::erase::Models::Remove),
         [crate::coordinator::Effect::Control(
             kumochi_protocol::message::ControlToShell::ProfileErase {
                 request: Some(5),

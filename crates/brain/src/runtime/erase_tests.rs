@@ -280,6 +280,7 @@ async fn keeping_models_over_unreadable_settings_fails_and_removing_them_is_reco
     let scratch = Scratch::trusted("erase-keep-unreadable");
     let local = scratch.dir().to_owned();
     let config = local.join(kumochi_protocol::constants::CONFIG_FILE);
+    std::fs::create_dir_all(&local).expect("the profile folder");
     std::fs::write(&config, UNREADABLE).expect("settings that don't parse");
     let mut brain = erasable(&scratch);
 
@@ -321,7 +322,7 @@ async fn an_unadopted_key_paste_keeps_an_erase_busy() {
         },
     );
     assert_eq!(
-        brain.erase_profile(4, Models::Keep),
+        brain.erase_profile(4, Models::Remove),
         busy,
         "a plan being made"
     );
@@ -338,7 +339,7 @@ async fn an_unadopted_key_paste_keeps_an_erase_busy() {
             result: Ok((0, plan)),
         });
     assert_eq!(
-        brain.erase_profile(4, Models::Keep),
+        brain.erase_profile(4, Models::Remove),
         busy,
         "a plan waiting for the shell's write"
     );
@@ -348,10 +349,10 @@ async fn an_unadopted_key_paste_keeps_an_erase_busy() {
     let key = EraseKey {
         epoch: brain.epoch,
         request: 4,
-        models: Models::Keep,
+        models: Models::Remove,
     };
     assert_eq!(
-        brain.erase_profile(4, Models::Keep),
+        brain.erase_profile(4, Models::Remove),
         [Effect::Store(StoreOp::EraseAdmits { key })]
     );
     brain.account.jobs = original;
@@ -367,7 +368,7 @@ async fn credential_issuing_work_out_keeps_an_erase_busy() {
     let mut brain = erasable(&scratch);
     let permit = brain.account.gate().permit().expect("unfenced");
     assert_eq!(
-        brain.erase_profile(4, Models::Keep),
+        brain.erase_profile(4, Models::Remove),
         [Effect::Control(answered(4, EraseState::Busy))]
     );
     assert_eq!(brain.coordinator.erasing(), None);
@@ -376,10 +377,10 @@ async fn credential_issuing_work_out_keeps_an_erase_busy() {
     let key = EraseKey {
         epoch: brain.epoch,
         request: 4,
-        models: Models::Keep,
+        models: Models::Remove,
     };
     assert_eq!(
-        brain.erase_profile(4, Models::Keep),
+        brain.erase_profile(4, Models::Remove),
         [Effect::Store(StoreOp::EraseAdmits { key })]
     );
     assert!(brain.account.gate().permit().is_none());
