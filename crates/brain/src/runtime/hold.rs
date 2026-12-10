@@ -169,7 +169,8 @@ pub(super) struct Holds {
     /// Where each hold's screen task sends its answers.
     screen_events: mpsc::Sender<ScreenEvent>,
     screen_answers: mpsc::Receiver<ScreenEvent>,
-    typed: typed::Typed,
+    /// Boxed: inline, it pushes the brain's futures past clippy's `large_futures` bound.
+    typed: Box<typed::Typed>,
 }
 
 struct Hold {
@@ -256,7 +257,7 @@ impl Default for Holds {
             screen_time_left: |_| Some(crate::screen::MAX_TTL),
             screen_events,
             screen_answers,
-            typed: typed::Typed::default(),
+            typed: Box::default(),
         }
     }
 }

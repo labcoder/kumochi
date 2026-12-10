@@ -107,8 +107,8 @@ impl Desk {
     }
 }
 
-fn refused(turn: u32) -> Option<Input> {
-    Some(Input::ScreenTurn { turn, thread: None })
+fn refused(turn: u32) -> Input {
+    Input::ScreenTurn { turn, thread: None }
 }
 
 /// The default model, which the offer names.
@@ -138,7 +138,10 @@ async fn a_typed_screen_turn_is_refused_at_once_while_dormant() {
     let scratch = Scratch::new("typed-screen-dormant");
     let mut desk = Desk::new(&scratch);
     desk.brain.holds.typed.on = false;
-    assert_eq!(desk.turn(desk.typed(1, "words", 3, FRESH)), refused(1));
+    assert_eq!(
+        desk.turn(desk.typed(1, "words", 3, FRESH)),
+        Some(refused(1))
+    );
     assert_eq!(desk.last(), Some(Err(NoScreen::Dormant)));
     assert!(!desk.brain.holds.typed_waiting());
     desk.brain.close().await;
@@ -149,7 +152,7 @@ async fn a_typed_screen_turn_is_refused_at_once_while_dormant() {
 async fn a_typed_screen_turn_without_words_is_refused_before_its_read() {
     let scratch = Scratch::new("typed-screen-blank");
     let mut desk = Desk::new(&scratch);
-    assert_eq!(desk.turn(desk.typed(1, " \n ", 3, FRESH)), refused(1));
+    assert_eq!(desk.turn(desk.typed(1, " \n ", 3, FRESH)), Some(refused(1)));
     assert_eq!(desk.last(), Some(Err(NoScreen::Blank)));
     assert!(!desk.brain.holds.typed_waiting());
     desk.brain.close().await;
@@ -163,12 +166,18 @@ async fn a_typed_screen_turn_naming_a_seen_lease_is_refused() {
     let mut desk = Desk::new(&scratch);
     assert_eq!(desk.turn(desk.typed(1, "words", 3, FRESH)), None);
     assert!(desk.brain.holds.typed_waiting());
-    assert_eq!(desk.read(1, Some(sol())), refused(1));
+    assert_eq!(desk.read(1, Some(sol())), Some(refused(1)));
     assert!(!desk.brain.holds.typed_waiting());
-    assert_eq!(desk.turn(desk.typed(2, "words", 3, FRESH)), refused(2));
+    assert_eq!(
+        desk.turn(desk.typed(2, "words", 3, FRESH)),
+        Some(refused(2))
+    );
     assert_eq!(desk.last(), Some(Err(NoScreen::Stale)));
     desk.brain.holds.typed.seen(LeaseGeneration(9));
-    assert_eq!(desk.turn(desk.typed(3, "words", 9, FRESH)), refused(3));
+    assert_eq!(
+        desk.turn(desk.typed(3, "words", 9, FRESH)),
+        Some(refused(3))
+    );
     assert_eq!(desk.last(), Some(Err(NoScreen::Stale)));
     desk.brain.close().await;
 }
@@ -182,7 +191,10 @@ async fn a_typed_screen_turn_whose_lease_lapsed_first_is_refused() {
     desk.control(&ControlToBrain::ExclusionLapsed {
         lease: LeaseGeneration(5),
     });
-    assert_eq!(desk.turn(desk.typed(1, "words", 5, FRESH)), refused(1));
+    assert_eq!(
+        desk.turn(desk.typed(1, "words", 5, FRESH)),
+        Some(refused(1))
+    );
     assert_eq!(desk.last(), Some(Err(NoScreen::Lapsed)));
     assert_eq!(desk.turn(desk.typed(2, "words", 6, FRESH)), None);
     desk.brain.close().await;
@@ -196,11 +208,14 @@ async fn a_typed_screen_turn_stopped_before_its_run_is_refused() {
     let scratch = Scratch::new("typed-screen-cancelled");
     let mut desk = Desk::new(&scratch);
     desk.control(&ControlToBrain::CancelPictured { through: 7 });
-    assert_eq!(desk.turn(desk.typed(7, "words", 3, FRESH)), refused(7));
+    assert_eq!(
+        desk.turn(desk.typed(7, "words", 3, FRESH)),
+        Some(refused(7))
+    );
     assert_eq!(desk.last(), Some(Err(NoScreen::Cancelled)));
     assert_eq!(desk.turn(desk.typed(8, "words", 4, FRESH)), None);
     desk.control(&ControlToBrain::CancelPictured { through: 8 });
-    assert_eq!(desk.read(8, Some(sol())), refused(8));
+    assert_eq!(desk.read(8, Some(sol())), Some(refused(8)));
     assert_eq!(desk.last(), Some(Err(NoScreen::Cancelled)));
     desk.brain.close().await;
 }
@@ -222,7 +237,7 @@ async fn a_typed_screen_turn_pins_only_the_offered_model() {
             None,
             "{turn}"
         );
-        assert_eq!(desk.read(turn, choice), refused(turn), "{turn}");
+        assert_eq!(desk.read(turn, choice), Some(refused(turn)), "{turn}");
         assert_eq!(desk.last(), Some(verdict), "{turn}");
     }
     desk.brain.close().await;
@@ -243,7 +258,7 @@ async fn a_typed_screen_turn_takes_stamps_up_to_latest_start() {
             None,
             "{turn}"
         );
-        assert_eq!(desk.read(turn, Some(sol())), refused(turn), "{turn}");
+        assert_eq!(desk.read(turn, Some(sol())), Some(refused(turn)), "{turn}");
         assert_eq!(desk.last(), Some(verdict), "{turn}");
     }
     desk.brain.close().await;
@@ -262,7 +277,7 @@ async fn later_turns_wait_behind_a_typed_turns_read() {
     assert_eq!(desk.brain.typed_turn(typed, &mut link).unwrap(), None);
     assert!(!desk.brain.admits_turn(&link));
     drop(link);
-    assert_eq!(desk.read(1, Some(sol())), refused(1));
+    assert_eq!(desk.read(1, Some(sol())), Some(refused(1)));
     let mut link = Link::new(&desk.out, &desk.queue, &desk.ready, &mut desk.tap);
     link.recovery = Some(crate::runtime::Recovery::new(&[], 1024));
     assert!(desk.brain.admits_turn(&link));
