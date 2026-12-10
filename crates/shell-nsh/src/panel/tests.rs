@@ -8,7 +8,7 @@ use kumochi_shell_core::settings::AppearanceChange;
 #[cfg(windows)]
 use nsh_core::element::JsEvent;
 use nsh_core::element::{Component, Environment, NoEvent, Root, Runtime, Scope};
-use nsh_core::keymap::{KeyMatch, Keystroke};
+use nsh_core::keymap::{KeyFocus, KeyMatch, Keystroke, Modifiers};
 use nsh_core::platform::Os;
 use nsh_core::{
     AccessibilityRole, Command, Core, EventKind, EventPayload, MountItem, NodeId, PayloadValue,
@@ -943,12 +943,18 @@ fn the_rate_dropdown_shows_saving_and_keeps_the_confirmed_choice_until_the_reply
     assert!(core.component_event(trigger, EventKind::Focus, &EventPayload::None));
     items.extend(core.commit().expect("the trigger takes the focus").items);
     // Typeahead on the focused, closed trigger picks without opening the list.
-    let u = Keystroke::parse("u", Os::Windows).expect("a key");
     let binding = items
         .iter()
         .rev()
         .find_map(|item| match item {
-            MountItem::Keymap(map) => match map.find(u, false, false) {
+            MountItem::Keymap(map) => match map.find_typed(
+                ROOT_ID,
+                "u",
+                Modifiers::default(),
+                KeyFocus::default(),
+                false,
+                false,
+            ) {
                 KeyMatch::Fire(id) => Some(id),
                 _ => None,
             },
@@ -958,7 +964,10 @@ fn the_rate_dropdown_shows_saving_and_keeps_the_confirmed_choice_until_the_reply
     assert!(core.component_event(
         ROOT_ID,
         EventKind::KeyCommand,
-        &EventPayload::Value(PayloadValue::Number(f64::from(binding)))
+        &EventPayload::Map(vec![
+            ("id", PayloadValue::Number(f64::from(binding))),
+            ("text", PayloadValue::Str("u".into())),
+        ])
     ));
     items.extend(core.commit().expect("render the pending rate save").items);
     assert_eq!(

@@ -20,7 +20,7 @@ use nsh_core::element::{
     Component, Environment, IntoElement, NoEvent, ParentElement, Root, Scope, element_ref, px,
     signal, spawn, view,
 };
-use nsh_core::keymap::{KeyMatch, Keystroke};
+use nsh_core::keymap::{KeyFocus, KeyMatch, Modifiers};
 use nsh_core::platform::Os;
 use nsh_core::time::{Clock, ClockGuard};
 use nsh_core::{
@@ -1027,12 +1027,18 @@ fn connections_mount_saves_the_repository_picked_in_its_dropdown() {
             .component_event(trigger, EventKind::Focus, &EventPayload::None)
     );
     items.extend(app.flush());
-    let b = Keystroke::parse("b", Os::Windows).expect("a key");
     let binding = items
         .iter()
         .rev()
         .find_map(|item| match item {
-            MountItem::Keymap(map) => match map.find(b, false, false) {
+            MountItem::Keymap(map) => match map.find_typed(
+                ROOT_ID,
+                "b",
+                Modifiers::default(),
+                KeyFocus::default(),
+                false,
+                false,
+            ) {
                 KeyMatch::Fire(id) => Some(id),
                 _ => None,
             },
@@ -1042,7 +1048,10 @@ fn connections_mount_saves_the_repository_picked_in_its_dropdown() {
     assert!(app.core.component_event(
         ROOT_ID,
         EventKind::KeyCommand,
-        &EventPayload::Value(PayloadValue::Number(f64::from(binding)))
+        &EventPayload::Map(vec![
+            ("id", PayloadValue::Number(f64::from(binding))),
+            ("text", PayloadValue::Str("b".into())),
+        ])
     ));
     let mut saving = app.flush();
     saving.extend(app.flush());
