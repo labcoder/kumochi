@@ -25,7 +25,7 @@ pub struct HoldKey {
 
 /// A typed turn, unique within its shell connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct TypedKey {
+pub struct TypedKey {
     pub(crate) epoch: u64,
     pub(crate) turn: u32,
 }
@@ -75,13 +75,13 @@ impl super::Run {
     /// Puts `screen` on the run as typed turn 1's picture, which a granted send already carried
     /// to `model` on the run's route.
     pub(super) fn sent_screen(&mut self, model: &str, screen: Screen) {
-        self.screen = Some(RunScreen {
-            screen,
-            origin: PictureOrigin::Typed(TypedKey { epoch: 0, turn: 1 }),
+        let recipient = crate::context::PictureRecipient {
             route: self.route.expect("the run has a route"),
-            model: Some(ModelSlug::new(model).expect("a slug")),
-            told: true,
-        });
+            model: ModelSlug::new(model).expect("a slug"),
+        };
+        let mut screen = RunScreen::typed(TypedKey { epoch: 0, turn: 1 }, screen, recipient);
+        screen.told = true;
+        self.screen = Some(screen);
     }
 
     /// Replaces the run's picture with `screen`, keeping where it came from and its recipient.
@@ -409,13 +409,7 @@ impl Coordinator {
         recipient: crate::context::PictureRecipient,
     ) -> Vec<Effect> {
         let mut effects = Vec::new();
-        let screen = RunScreen {
-            screen,
-            origin: PictureOrigin::Typed(TypedKey { epoch: 0, turn }),
-            route: recipient.route,
-            model: Some(recipient.model),
-            told: false,
-        };
+        let screen = RunScreen::typed(TypedKey { epoch: 0, turn }, screen, recipient);
         self.start_turn(
             RunOrigin::Typed { turn },
             thread,

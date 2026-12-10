@@ -1598,6 +1598,18 @@ impl Brain {
                 }
                 continue;
             }
+            let input = match input {
+                Input::TypedScreen(typed) => match self.typed_turn(typed, &mut link) {
+                    Ok(Some(input)) => input,
+                    Ok(None) => continue,
+                    Err(Full) => return Ended::Lost,
+                },
+                Input::TypedPrepared { key, result } => match self.typed_prepared(key, result) {
+                    Some(input) => input,
+                    None => continue,
+                },
+                input => input,
+            };
             let Some(input) = self.admit_page(input, &mut link) else {
                 continue;
             };
@@ -1698,6 +1710,7 @@ impl Brain {
             && link.recovery.is_some()
             && link.queue.borrow().bytes() < DATA_CAP
             && self.room_for_turns()
+            && !self.holds.typed_waiting()
     }
 
     fn advance_scene_barrier(
@@ -2382,11 +2395,27 @@ async fn read_data<const WATCH_FATAL: bool>(
             }
             Ok(Some(DataToBrain::TextSubmit {
                 turn,
-                screen: ScreenChoice::Include { .. } | ScreenChoice::Screen(_),
+                screen: ScreenChoice::Include { .. },
                 thread,
                 ..
             })) => {
                 if let Some(ended) = take(turns, Input::ScreenTurn { turn, thread }) {
+                    return ended;
+                }
+            }
+            Ok(Some(DataToBrain::TextSubmit {
+                turn,
+                screen: ScreenChoice::Screen(release),
+                thread,
+                text,
+            })) => {
+                let typed = crate::coordinator::TypedTurn {
+                    turn,
+                    thread,
+                    text,
+                    release,
+                };
+                if let Some(ended) = take(turns, Input::TypedScreen(typed)) {
                     return ended;
                 }
             }

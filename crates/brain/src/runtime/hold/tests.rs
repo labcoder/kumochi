@@ -9,6 +9,7 @@ use crate::test_support::{self, Scratch};
 use kumochi_protocol::message::GestureId;
 
 pub(in crate::runtime) mod screen_hold;
+mod typed_screen;
 
 pub(in crate::runtime) const KEY: HoldKey = HoldKey {
     epoch: 0,

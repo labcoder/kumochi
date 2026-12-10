@@ -13,8 +13,8 @@ use crate::coordinator::{
 use crate::recall::control::READ_TIME;
 use crate::store::choice::StoredChoice;
 use crate::store::context::Snapshot;
-use crate::store::{Side, StoreError};
-use kumochi_protocol::message::ConnectionKind;
+use crate::store::{Generation, Side, StoreError};
+use kumochi_protocol::message::{ConnectionKind, ThreadId};
 use std::time::Instant;
 
 fn is_local(snapshot: &crate::context::RunSnapshot) -> bool {
@@ -63,17 +63,20 @@ pub(super) fn read_model(
     crate::coordinator::Input::ModelRead { read, result }
 }
 
-pub(super) fn read_hold(
+/// Pins `defaults` to `thread`'s stored choice, else keeps the default, with the sign-in its kind
+/// had on `arrived`, in one read transaction with `control`'s deadline: `thread`'s generation,
+/// which a missing thread fails, or a content-free failure.
+fn read_pin(
     side: Option<&Side>,
-    job: crate::coordinator::HoldRead,
+    control: &crate::recall::control::Control,
+    thread: Option<ThreadId>,
+    defaults: &mut crate::context::RunSnapshot,
+    arrived: crate::coordinator::Arrived,
     #[cfg(test)] hold: impl FnOnce(),
-) -> Result<crate::coordinator::HoldSnapshot, ()> {
-    let crate::coordinator::HoldRead {
-        control,
-        mut snapshot,
-    } = job;
-    let result = side.map_or(Err(closed(&control)), |side| {
-        side.read_until(&control, |conn, control| {
+) -> Result<Option<Generation>, ()> {
+    let mut generation = None;
+    let result = side.map_or(Err(closed(control)), |side| {
+        side.read_until(control, |conn, control| {
             control
                 .until(Instant::now() + READ_TIME)
                 .with_handler(conn, |conn, scope| {
@@ -82,19 +85,16 @@ pub(super) fn read_hold(
                             let read = Snapshot::begin(conn)?;
                             #[cfg(test)]
                             hold();
-                            let stored = match snapshot.thread {
+                            let stored = match thread {
                                 Some(thread) => {
-                                    snapshot.generation =
+                                    generation =
                                         Some(read.generation(thread)?.ok_or(StoreError::NoThread)?);
                                     read.stored_choice(thread)?
                                 }
                                 None => StoredChoice::Absent,
                             };
-                            // A hold's run takes this snapshot whole, so its first build reads no choice.
-                            snapshot.defaults.choice =
-                                stored.execution(snapshot.defaults.choice.take())?;
-                            snapshot.defaults.connection =
-                                snapshot.arrived.replay(snapshot.defaults.choice.as_ref());
+                            defaults.choice = stored.execution(defaults.choice.take())?;
+                            defaults.connection = arrived.replay(defaults.choice.as_ref());
                             read.end()?;
                             Ok(())
                         })
@@ -105,6 +105,49 @@ pub(super) fn read_hold(
     });
     result.map_err(|_| ())?;
     control.check().map_err(|_| ())?;
+    Ok(generation)
+}
+
+/// A typed screen turn's read: its thread pinned as a hold's is.
+pub(super) fn read_typed(
+    side: Option<&Side>,
+    job: crate::coordinator::TypedRead,
+) -> Result<crate::coordinator::TypedSnapshot, ()> {
+    let crate::coordinator::TypedRead {
+        control,
+        mut snapshot,
+    } = job;
+    snapshot.generation = read_pin(
+        side,
+        &control,
+        snapshot.thread,
+        &mut snapshot.defaults,
+        snapshot.arrived,
+        #[cfg(test)]
+        || {},
+    )?;
+    Ok(snapshot)
+}
+
+/// A hold's read. Its run takes this snapshot whole, so its first build reads no choice.
+pub(super) fn read_hold(
+    side: Option<&Side>,
+    job: crate::coordinator::HoldRead,
+    #[cfg(test)] hold: impl FnOnce(),
+) -> Result<crate::coordinator::HoldSnapshot, ()> {
+    let crate::coordinator::HoldRead {
+        control,
+        mut snapshot,
+    } = job;
+    snapshot.generation = read_pin(
+        side,
+        &control,
+        snapshot.thread,
+        &mut snapshot.defaults,
+        snapshot.arrived,
+        #[cfg(test)]
+        hold,
+    )?;
     Ok(snapshot)
 }
 

@@ -1440,3 +1440,53 @@ async fn measure_first_step_latency() {
         );
     }
 }
+
+/// While typed screen turns are dormant, a pictured submit is refused in its place and its
+/// capture answered at once, not left to the shell's lease. Mutation: the loop drops a typed
+/// screen turn.
+#[tokio::test]
+async fn a_dormant_typed_screen_turn_is_answered_at_once() {
+    use kumochi_protocol::geometry::{PhysicalPoint, ReleasePointer};
+    use kumochi_protocol::message::{
+        CaptureFailure, CaptureFor, LeaseGeneration, NoticeRevision, ScreenChoice, TypedRelease,
+    };
+    let scratch = Scratch::new("typed-screen-dormant");
+    let mut brain = test_support::brain(&scratch, "0 text a");
+    let ((control, data), mut shell) = duplex();
+    let mut tap = Tap::from_env();
+    let client = async {
+        assert_eq!(shell.scenes().await, []);
+        let message = DataToBrain::TextSubmit {
+            turn: 1,
+            screen: ScreenChoice::Screen(Box::new(TypedRelease {
+                lease: LeaseGeneration(3),
+                t_qpc: 5,
+                excluded_qpc: 6,
+                pointer: ReleasePointer(PhysicalPoint([7, 8])),
+                notice: NoticeRevision::FIRST,
+            })),
+            thread: None,
+            text: "look".into(),
+        };
+        let frame = frame::encode(&message, Pipe::Data).expect("encodes");
+        shell.data_out.write_all(&frame).await.expect("sent");
+        assert_eq!(
+            shell.control().await,
+            Some(ControlToShell::TurnRefused {
+                turn: 1,
+                thread: None
+            })
+        );
+        assert_eq!(
+            shell.control().await,
+            Some(ControlToShell::CaptureFailed {
+                capture_for: CaptureFor::Turn(1),
+                reason: CaptureFailure::Cancelled,
+            })
+        );
+        drop(shell);
+    };
+    let (ended, ()) = tokio::join!(brain.serve(control, data, &mut tap), client);
+    assert_eq!(ended, Ended::Lost);
+    brain.close().await;
+}

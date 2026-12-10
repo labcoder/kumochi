@@ -380,6 +380,7 @@ impl crate::runtime::Brain {
         else {
             return Ok(());
         };
+        self.holds.typed.seen(*lease);
         if self.holds.pending.as_ref().is_some_and(|hold| {
             hold.key == key && matches!(hold.screen, ScreenPart::Capturing { .. })
         }) {
@@ -445,6 +446,21 @@ impl crate::runtime::Brain {
         }
         // Read before the age, so the ticket can only end sooner than the check allows.
         let deadline = CaptureDeadline::after(MAX_TTL);
+        self.stamps(t_qpc, excluded)?;
+        let aim = Aim {
+            point,
+            excluded,
+            ink,
+        };
+        if !self.holds.start(key, aim, lease, deadline) {
+            return Err(NoScreen::NotStarted);
+        }
+        Ok(())
+    }
+
+    /// Whether a shell's stamps allow a capture now: `t_qpc` no older than `LATEST_START`, and
+    /// `excluded` no earlier than it and not later than now.
+    pub(super) fn stamps(&self, t_qpc: u64, excluded: u64) -> Result<(), NoScreen> {
         if (self.holds.stamp_age)(t_qpc).is_none_or(|age| age > LATEST_START) {
             return Err(NoScreen::TooLate);
         }
@@ -454,14 +470,6 @@ impl crate::runtime::Brain {
         // A stamp later than now would hold the worker to its deadline for a frame it can't take.
         if (self.holds.stamp_age)(excluded).is_none() {
             return Err(NoScreen::ExcludedLate);
-        }
-        let aim = Aim {
-            point,
-            excluded,
-            ink,
-        };
-        if !self.holds.start(key, aim, lease, deadline) {
-            return Err(NoScreen::NotStarted);
         }
         Ok(())
     }

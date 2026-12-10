@@ -1385,7 +1385,13 @@ screen choices on every pair, in order with the plain turns around them: the tur
 answered by `TurnRefused` and then `CaptureFailed { Turn(turn), Cancelled }`, which ends the
 shell's lease, and nothing is captured. `CancelPictured { through }`, a content-free control the
 tap records in full, says no screen may be captured or sent for a `Screen` turn at or below
-`through`; the brain ignores it while it refuses every screen turn. The brain
+`through`; the brain records it per connection. Behind a brain switch that is off until the
+owner accepts typed screen, a `Screen` turn is checked first, in a hold release's order: its
+words, a lease above the connection's newest (a hold's release counts) that didn't lapse before
+the turn came, no stop covering it, the offer it was ticked under and the gate. Then its
+thread's choice is read as a hold's is and must be the offered model on its kind's sign-in, then
+the stamps. Later turns wait for that read. Until capture lands, even an admitted turn is refused
+as above. The brain
 preserves FIFO admission and copies that submit's `turn` into `TurnRefused` or the admitted
 run's first `RunState.origin: Some(RunOrigin::Typed { turn })`. Later states have `origin: None`.
 `RunOrigin::Hold { gesture }` and `Phase::Listening` are reserved for hold admission. The shell
