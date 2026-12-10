@@ -536,6 +536,53 @@ fn connection_failure_survives_reopen_on_its_user_event_only() {
 }
 
 #[test]
+fn an_unproven_usage_limit_survives_reopen_with_its_cause() {
+    use kumochi_protocol::message::{DeliveryProof, HistoryFailure, HistoryFailureCause};
+
+    let scratch = Scratch::new("unproven-connection-history");
+    let mut store = Store::open(&scratch.db()).unwrap();
+    store.recover().unwrap();
+    let thread = add(&mut store, "usage limit", "older");
+    let failure = HistoryFailure {
+        cause: HistoryFailureCause::ChatGptUsageLimit,
+        delivery: DeliveryProof::Unproven,
+    };
+    store
+        .begin_held_turn(thread, None, RunId(2), "limited", None)
+        .unwrap();
+    store
+        .end_run_with_connection_failure(thread, RunId(2), &[], failure)
+        .unwrap();
+    drop(store);
+
+    let mut store = Store::open(&scratch.db()).unwrap();
+    assert_eq!(store.recover().unwrap().crashed_runs, 0);
+    let reason: String = store
+        .conn
+        .query_row("SELECT reason FROM runs WHERE id = 2", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(reason, "connection/chatgpt_usage_limit/unproven");
+    let (rows, next) = store.pages().events_page(thread, None, 10).unwrap();
+    assert_eq!(next, None);
+    assert_eq!(
+        rows.iter()
+            .map(|row| (row.run, row.kind.clone(), row.text.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            (
+                Some(RunId(2)),
+                PageEventKind::ConnectionFailed {
+                    failure,
+                    screen: None
+                },
+                "limited"
+            ),
+            (Some(RunId(1)), PageEventKind::User, "older"),
+        ]
+    );
+}
+
+#[test]
 fn old_unknown_and_unproven_reasons_stay_generic() {
     use crate::store::Failure;
     use kumochi_protocol::message::HeldScreen;

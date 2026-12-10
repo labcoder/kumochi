@@ -50,6 +50,19 @@ fn the_plan_card_shows_only_while_the_newest_turn_failed_on_the_plan_limit() {
             ],
             None,
         ),
+        (
+            vec![with(
+                2,
+                PageEventKind::ConnectionFailed {
+                    failure: HistoryFailure {
+                        cause: ChatGptUsageLimit,
+                        delivery: DeliveryProof::Unproven,
+                    },
+                    screen: None,
+                },
+            )],
+            Some(Card::PlanUsedUp { pick: true }),
+        ),
         (vec![failed(2, AnthropicCredit)], None),
         (vec![with(2, PageEventKind::FailedUser)], None),
         (Vec::new(), None),

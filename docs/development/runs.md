@@ -496,8 +496,10 @@ after every op and wake; while it's being found that's `Finding`, which reads as
   can prove the user-turn request never went out; a final HTTP rejection after its first upload proves it
   wasn't accepted. An early response without a completed upload, a stream error without text,
   an expired check, or a refusal belonging to a different
-  attempt makes no delivery claim. The existing terminal outcome carries these facts to the store
-  with the run's last events, without changing notices or starting a retry.
+  attempt makes no delivery claim. A usage limit is the account's state whatever became of the
+  request, so with no proof it's saved as `Unproven`: the cause, and no delivery claim. The
+  existing terminal outcome carries these facts to the store with the run's last events, without
+  changing notices or starting a retry.
 - **A typed turn while Claude Code is being found waits** (OSC-753). A turn that arrives while
   Claude Code reports `Finding` records that. Until its first build the newest Claude Code
   report wins: `Finding` keeps it (forgetting a sign-in found before), Ready records that

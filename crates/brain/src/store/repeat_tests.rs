@@ -89,7 +89,7 @@ fn a_failed_turn_is_repeated_once_as_its_delivery_allows_with_its_words() {
     use Begun::{Stored, Unrepeatable};
     use RepeatHow::{AskAgain, TryAgain};
     let stopped = || RunEnd::Interrupted(Interruption::Stop);
-    let cases: [Case; 6] = [
+    let cases: [Case; 7] = [
         (|| failure(DeliveryProof::NotSent), [Stored, Unrepeatable]),
         (
             || failure(DeliveryProof::NotAccepted),
@@ -99,6 +99,7 @@ fn a_failed_turn_is_repeated_once_as_its_delivery_allows_with_its_words() {
             || failure(DeliveryProof::PartialAnswer),
             [Unrepeatable, Stored],
         ),
+        (|| failure(DeliveryProof::Unproven), [Unrepeatable, Stored]),
         (|| RunEnd::Failed(Failure::Engine), [Unrepeatable, Stored]),
         (|| RunEnd::Done, [Unrepeatable, Unrepeatable]),
         (stopped, [Unrepeatable, Unrepeatable]),
