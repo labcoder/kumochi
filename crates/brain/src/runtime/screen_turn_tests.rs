@@ -1,4 +1,5 @@
-//! The data reader refuses typed screen turns in order, on queued and plain pairs alike.
+//! The data reader takes screen turns in order, on queued and plain pairs alike: it refuses an
+//! `Include`, and hands a typed screen turn on for its checks.
 
 use std::cell::{Cell, RefCell};
 use std::time::Duration;
@@ -110,9 +111,10 @@ async fn read(
     (ended, inputs.split_off(held))
 }
 
-/// Both screen choices are refused in their place between plain turns, on a queued pair too,
-/// where an `Include` used to end the pair. Mutations: route `Screen` to `Input::Turn`; end a
-/// queued pair on `Include` again.
+/// Both screen choices keep their place between plain turns, on a queued pair too, where an
+/// `Include` used to end the pair: an `Include` refused, a `Screen` handed on as a typed screen
+/// turn. Mutations: route `Screen` to `Input::Turn` or `Input::ScreenTurn`; end a queued pair on
+/// `Include` again.
 #[tokio::test]
 async fn screen_turns_are_refused_in_order_between_plain_turns() {
     for registration in [None, Some(Registration::Applied(OutputGeneration(1)))] {

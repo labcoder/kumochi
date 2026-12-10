@@ -200,6 +200,37 @@ async fn a_typed_screen_turn_whose_lease_lapsed_first_is_refused() {
     desk.brain.close().await;
 }
 
+/// The turn's own lease lapsing while its read is out ends it after the read, though its send
+/// already named that lease. Mutation: record only lapses above the named leases.
+#[tokio::test]
+async fn a_lapse_of_the_turns_own_lease_while_its_read_is_out_refuses_it() {
+    let scratch = Scratch::new("typed-screen-lapsed-reading");
+    let mut desk = Desk::new(&scratch);
+    assert_eq!(desk.turn(desk.typed(1, "words", 5, FRESH)), None);
+    desk.control(&ControlToBrain::ExclusionLapsed {
+        lease: LeaseGeneration(5),
+    });
+    assert_eq!(desk.read(1, Some(sol())), Some(refused(1)));
+    assert_eq!(desk.last(), Some(Err(NoScreen::Lapsed)));
+    desk.brain.close().await;
+}
+
+/// A typed screen turn's carrier prints neither its words nor its pointer.
+#[tokio::test]
+async fn a_typed_screen_input_shows_no_words_or_pointer() {
+    let scratch = Scratch::new("typed-screen-debug");
+    let desk = Desk::new(&scratch);
+    let marker = "SENTINEL-typed-1105";
+    let mut typed = desk.typed(1, marker, 3, FRESH);
+    typed.release.pointer = ReleasePointer(PhysicalPoint([31_337, 27_182]));
+    let shown = format!("{:?}", Input::TypedScreen(typed));
+    crate::test_support::assert_no_preview(&shown, marker);
+    for coordinate in ["31337", "27182"] {
+        assert!(!shown.contains(coordinate), "{shown}");
+    }
+    desk.brain.close().await;
+}
+
 /// A turn the user stopped before the brain named its run is refused before its read, and one
 /// stopped while its read is out is refused after it; the next turn still reads. Mutation: drop
 /// the stop's check.

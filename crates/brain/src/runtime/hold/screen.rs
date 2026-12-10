@@ -458,6 +458,22 @@ impl crate::runtime::Brain {
         Ok(())
     }
 
+    /// Whether a shell's stamps allow a capture now: `t_qpc` no older than `LATEST_START`, and
+    /// `excluded` no earlier than it and not later than now.
+    pub(super) fn stamps(&self, t_qpc: u64, excluded: u64) -> Result<(), NoScreen> {
+        if (self.holds.stamp_age)(t_qpc).is_none_or(|age| age > LATEST_START) {
+            return Err(NoScreen::TooLate);
+        }
+        if excluded < t_qpc {
+            return Err(NoScreen::ExcludedEarly);
+        }
+        // A stamp later than now would hold the worker to its deadline for a frame it can't take.
+        if (self.holds.stamp_age)(excluded).is_none() {
+            return Err(NoScreen::ExcludedLate);
+        }
+        Ok(())
+    }
+
     /// Whether a screen hold on `choice` may show the model the screen now, or why not.
     pub(super) fn display_gate(&self, choice: Option<&ModelChoice>) -> ScreenHolds {
         self.picture_gate(

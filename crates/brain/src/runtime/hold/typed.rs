@@ -5,7 +5,6 @@
 use kumochi_protocol::message::{LeaseGeneration, ScreenHolds};
 
 use super::NoScreen;
-use super::screen::LATEST_START;
 use crate::context::PictureRecipient;
 use crate::coordinator::{Input, TypedKey, TypedSnapshot, TypedTurn};
 use crate::runtime::{Brain, Effect, Full, Link, Origin};
@@ -48,9 +47,14 @@ impl Typed {
         self.high = self.high.max(Some(lease.0));
     }
 
-    /// The shell's `lease` ended; one no send has named yet may never capture.
+    /// The shell's `lease` ended; one no send has named yet, or the one a turn's read waits on,
+    /// may never capture.
     pub(super) fn lapsed(&mut self, lease: LeaseGeneration) {
-        if self.high < Some(lease.0) {
+        let reading = self
+            .pending
+            .as_ref()
+            .is_some_and(|(_, typed)| typed.release.lease == lease);
+        if reading || self.high < Some(lease.0) {
             self.lapsed = self.lapsed.max(Some(lease.0));
         }
     }
@@ -230,21 +234,5 @@ impl Brain {
             turn: typed.turn,
             thread: typed.thread,
         }
-    }
-
-    /// Whether a shell's stamps allow a capture now: `t_qpc` no older than `LATEST_START`, and
-    /// `excluded` no earlier than it and not later than now.
-    pub(super) fn stamps(&self, t_qpc: u64, excluded: u64) -> Result<(), NoScreen> {
-        if (self.holds.stamp_age)(t_qpc).is_none_or(|age| age > LATEST_START) {
-            return Err(NoScreen::TooLate);
-        }
-        if excluded < t_qpc {
-            return Err(NoScreen::ExcludedEarly);
-        }
-        // A stamp later than now would hold the worker to its deadline for a frame it can't take.
-        if (self.holds.stamp_age)(excluded).is_none() {
-            return Err(NoScreen::ExcludedLate);
-        }
-        Ok(())
     }
 }
