@@ -299,6 +299,19 @@ impl<'a> Key<'a> {
         }
     }
 
+    /// A screen `line`, such as marks skipped for the answer on screen, takes the glance's place
+    /// on the second line, though never a failure's.
+    pub(super) fn marks(self, line: Option<Text>) -> Self {
+        if line.is_none() || self.destructive {
+            return self;
+        }
+        Self {
+            second: line,
+            model: Cow::Borrowed(""),
+            ..self
+        }
+    }
+
     /// A hold that would stop `task` says so on the second line, in place of what it shows.
     pub(super) fn stops(self, task: Option<&'a str>) -> Self {
         match task {

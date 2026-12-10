@@ -1152,7 +1152,7 @@ fn a_stale_wake_from_the_previous_release_changes_nothing() {
     let (mut shell, _heard, old) = marks_shown(now);
     let held = TalkHeld::default();
     shell.drive(|driver| {
-        driver.marks_released(Some(GestureId(2)), LeaseGeneration(9), RunId(2), held);
+        driver.marks_released(Some(GestureId(2)), LeaseGeneration(9), RunId(2), held, now);
     });
     old.set();
     shell.native(NativeEvent::ScreenWoke, now);
@@ -1287,5 +1287,157 @@ fn a_press_of_esc_takes_the_marks() {
     let now = Instant::now();
     let (mut shell, _heard, _) = marks_shown(now);
     assert!(!shell.escape(Panel::Closed));
+    assert_eq!(presenter(&shell).marks_shown(), None);
+}
+
+/// The drawing's armed deadline.
+fn watchdog(shell: &Shell) -> Option<Instant> {
+    let Scenes::Drawn(drawings) = &shell.scenes else {
+        unreachable!("the shell draws");
+    };
+    drawings.watchdog().map(|watchdog| watchdog.deadline)
+}
+
+/// An answer's marks stay until 60 seconds after its run ended and go at that deadline, through
+/// the drawing's timer. Mutations: the limit read with `>`; the run's end arms no watchdog.
+#[test]
+fn an_ended_run_s_marks_go_sixty_seconds_later_not_a_tick_before() {
+    let now = Instant::now();
+    let (mut shell, _heard, _) = marks_shown(now);
+    shell.drive(|driver| driver.marks_ended(RunId(2), now));
+    let limit = now + Duration::from_secs(60);
+    assert_eq!(watchdog(&shell), Some(limit));
+    shell.due(now + Duration::from_millis(59_999));
+    assert_eq!(presenter(&shell).marks_shown(), Some(RunId(2)));
+    shell.due(limit);
+    assert_eq!(presenter(&shell).marks_shown(), None);
+}
+
+/// The pump tells the watch of a run's end once its terminal state and `RunEnd` are both in.
+/// Mutation: the pump never takes the ended run.
+#[test]
+fn a_run_s_terminal_state_and_end_arm_its_marks_limit() {
+    let now = Instant::now();
+    let (mut shell, _heard, _) = marks_shown(now);
+    let before = Instant::now();
+    shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RunId(2),
+        thread: ThreadId(1),
+        phase: Phase::Done,
+        error: None,
+        origin: None,
+    });
+    assert_eq!(
+        watchdog(&shell),
+        None,
+        "the run hasn't ended on the data pipe"
+    );
+    shell.apply(LinkEvent::Data {
+        generation: 1,
+        message: DataToShell::RunEnd { run: RunId(2) },
+        bytes: 0,
+    });
+    let after = Instant::now();
+    let armed = watchdog(&shell).expect("the limit is armed");
+    let kept = Duration::from_secs(60);
+    assert!(
+        before + kept <= armed && armed <= after + kept,
+        "60 s from the end"
+    );
+}
+
+/// A new hold released 59 seconds after the last answer ended cancels that answer's limit: the
+/// watchdog waits for the new release's 30 seconds instead. Mutation: a release keeps a shown
+/// watch.
+#[test]
+fn a_new_release_cancels_the_last_answer_s_limit() {
+    let now = Instant::now();
+    let (mut shell, _heard, _) = marks_shown(now);
+    shell.drive(|driver| driver.marks_ended(RunId(2), now));
+    let held = TalkHeld::default();
+    let released = now + Duration::from_secs(59);
+    shell.drive(|driver| {
+        driver.marks_released(
+            Some(GestureId(2)),
+            LeaseGeneration(9),
+            RunId(2),
+            held,
+            released,
+        );
+    });
+    assert_eq!(watchdog(&shell), Some(now + Duration::from_secs(89)));
+    assert_eq!(presenter(&shell).marks_shown(), None);
+}
+
+/// The brain saying screen holds are off clears the marks, and a later scene of the same answer
+/// is skipped. Mutation: the pump ignores the setting going off.
+#[test]
+fn screen_holds_turned_off_clear_the_marks_and_skip_later_ones() {
+    let now = Instant::now();
+    let (mut shell, heard, _) = marks_shown(now);
+    shell.apply(LinkEvent::ScreenHolds {
+        generation: 1,
+        state: ScreenHolds::Off(ScreenOff::TurnedOff),
+    });
+    assert_eq!(presenter(&shell).marks_shown(), None);
+    mark(&mut shell, 11, 2, PRIMARY);
+    assert_eq!(skipped(&heard), [SceneId(11)]);
+}
+
+/// The answer on screen whose marks were skipped says so on the peek's second line. Mutation:
+/// the peek never reads the skip.
+#[test]
+fn a_skipped_answer_says_so_on_the_peek() {
+    let now = Instant::now();
+    let (mut shell, heard, _, bit) = marks_released(now);
+    // Plain Esc is held, so the peek offers no Stop of its own.
+    shell.plain_escape.refused = false;
+    shell.plain_escape.failed = false;
+    bit.set();
+    shell.native(NativeEvent::ScreenWoke, now);
+    run_state(&mut shell, 2, Some(RunOrigin::Hold { gesture: G1 }));
+    shell.apply(LinkEvent::Data {
+        generation: 1,
+        message: DataToShell::AssistantText {
+            run: RunId(2),
+            delta: "Here.".into(),
+        },
+        bytes: 0,
+    });
+    mark(&mut shell, 10, 2, PRIMARY);
+    assert_eq!(skipped(&heard), [SceneId(10)]);
+    shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RunId(2),
+        thread: ThreadId(1),
+        phase: Phase::Done,
+        error: None,
+        origin: None,
+    });
+    shell.apply(LinkEvent::Data {
+        generation: 1,
+        message: DataToShell::RunEnd { run: RunId(2) },
+        bytes: 0,
+    });
+    let second = (shell.owed.drain(..))
+        .filter_map(|owed| match owed {
+            Owed::Next(Next::PeekCopy(copy)) => Some(copy.second),
+            _ => None,
+        })
+        .next_back();
+    assert_eq!(
+        second.as_deref(),
+        Some("Marks skipped: your screen changed")
+    );
+}
+
+/// A display placed again after the first clears the marks, though it reads as before.
+/// Mutation: a later placement isn't a change.
+#[test]
+fn a_later_display_placement_clears_the_marks() {
+    let now = Instant::now();
+    let (mut shell, _heard, _) = marks_shown(now);
+    shell.native(NativeEvent::Display(Changed::default()), now);
     assert_eq!(presenter(&shell).marks_shown(), None);
 }

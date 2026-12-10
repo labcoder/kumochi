@@ -14,7 +14,7 @@ use async_channel::{Receiver, RecvError, Sender, TryRecvError};
 use kumochi_protocol::geometry::ReleasePointer;
 use kumochi_protocol::message::{
     AppearanceSettings, CaptureFor, ControlToBrain, DataToShell, DockPosition, GestureId,
-    HeldScreen, LeaseGeneration, ModelChoice, SettingsOp, SettingsView,
+    HeldScreen, LeaseGeneration, ModelChoice, ScreenHolds, ScreenOff, SettingsOp, SettingsView,
 };
 use kumochi_render::Event as StageEvent;
 use kumochi_scene::text::Bounded;
@@ -1223,11 +1223,15 @@ impl Shell {
                 None
             }
             NativeEvent::Display(display) => {
-                // shortcut: a display change after the hold's picture that keeps the primary's origin,
-                // size and DPI doesn't clear its marks; OSC-954's next change treats a later `Display` as
-                // a screen change.
                 self.capture.revoke();
-                self.display = Some(display);
+                // A display placed again changed the screen under any marks, whatever it reads now.
+                if self.display.replace(display).is_some() {
+                    #[expect(
+                        clippy::redundant_closure_for_method_calls,
+                        reason = "the method's path fixes the driver's lifetime before the borrow names it"
+                    )]
+                    self.drive(|driver| driver.marks_changed());
+                }
                 #[expect(
                     clippy::redundant_closure_for_method_calls,
                     reason = "the method's path fixes the driver's lifetime before the borrow names it"
@@ -1326,6 +1330,15 @@ impl Shell {
         post
     }
 
+    /// The peek's line while the answer on screen lost its marks to a changed screen.
+    fn marks_line(&self) -> Option<Text> {
+        let Scenes::Drawn(drawings) = &self.scenes else {
+            return None;
+        };
+        let shown = self.chat.runs().shown().map(|shown| shown.run);
+        drawings.marks_skipped(shown).then_some(Text::MarksSkipped)
+    }
+
     /// Tells the root Kumo's facts when what it holds changes. A completion's hop or a reply's
     /// Done window ends with no event, so its facts go with what follows them and when: the view's
     /// presenter wakes for that deadline, and the pump arms nothing for Kumo. A speech lease's end
@@ -1395,6 +1408,7 @@ impl Shell {
             self.offer,
             self.hold.failed(now).map(|(_, text)| text),
         )
+        .marks(self.marks_line())
         .escape(self.escape_control(now), self.escape_held())
         .stops(stops.as_deref());
         let event = match (key.status_word(), view.facts.run) {
@@ -1754,7 +1768,7 @@ impl Shell {
                         let after = self.chat.runs().newest_run();
                         self.drive(|driver| {
                             driver.marks_display();
-                            driver.marks_released(gesture, watch.lease, after, held);
+                            driver.marks_released(gesture, watch.lease, after, held, now);
                         });
                     }
                 }
@@ -1941,6 +1955,13 @@ impl Shell {
                 .is_some_and(|session| session.generation() == generation) =>
             {
                 self.chat.runs_mut().set_screen_holds(state.clone());
+                if matches!(state, ScreenHolds::Off(ScreenOff::TurnedOff)) {
+                    #[expect(
+                        clippy::redundant_closure_for_method_calls,
+                        reason = "the method's path fixes the driver's lifetime before the borrow names it"
+                    )]
+                    self.drive(|driver| driver.marks_off());
+                }
             }
             // Credited with every other frame below; only the catalog is kept here.
             LinkEvent::Data {
@@ -2226,6 +2247,10 @@ impl Shell {
             LinkEvent::FixtureEngineActive { .. } => None,
         };
         let now = Instant::now();
+        let ended = self.chat.runs_mut().take_ended();
+        if let Some(run) = ended {
+            self.drive(|driver| driver.marks_ended(run, now));
+        }
         self.publish_shortcut();
         self.excluding(now);
         self.hold_settle(now);
