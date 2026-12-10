@@ -54,9 +54,14 @@ fn refused(turn: u32) -> Input {
     }
 }
 
-/// Reads `frames` on a queued or plain pair behind `held` turns the core hasn't taken, then the
-/// stream's end: how reading ended, and the turns it took after the held ones.
-async fn read(frames: Vec<Vec<u8>>, held: usize, queued: bool) -> (Ended, Vec<Input>) {
+/// Reads `frames` on a queued pair, given its registration, or a plain one, behind `held` turns
+/// the core hasn't taken, then the stream's end: how reading ended, and the turns it took after
+/// the held ones.
+async fn read(
+    frames: Vec<Vec<u8>>,
+    held: usize,
+    registration: Option<Registration>,
+) -> (Ended, Vec<Input>) {
     let (turns, mut taken) = mpsc::channel(MAX_PENDING_TURNS);
     for _ in 0..held {
         turns.try_send(plain(0)).expect("room for the held turns");
@@ -64,7 +69,7 @@ async fn read(frames: Vec<Vec<u8>>, held: usize, queued: bool) -> (Ended, Vec<In
     let (pages, _pages) = mpsc::channel(1);
     let queue = RefCell::new(DataQueue::new(64));
     let ready = Notify::new();
-    let registration = Cell::new(Registration::Applied(OutputGeneration(1)));
+    let registration = registration.map(Cell::new);
     let (mut reader, mut writer) = tokio::io::duplex(64 * 1024);
     let read = read_data::<false>(
         &mut reader,
@@ -74,7 +79,7 @@ async fn read(frames: Vec<Vec<u8>>, held: usize, queued: bool) -> (Ended, Vec<In
         &ready,
         0,
         None,
-        queued.then_some(&registration),
+        registration.as_ref(),
         None,
     );
     let write = async move {
@@ -98,7 +103,7 @@ async fn read(frames: Vec<Vec<u8>>, held: usize, queued: bool) -> (Ended, Vec<In
 /// queued pair on `Include` again.
 #[tokio::test]
 async fn screen_turns_are_refused_in_order_between_plain_turns() {
-    for queued in [false, true] {
+    for registration in [None, Some(Registration::Applied(OutputGeneration(1)))] {
         let include = ScreenChoice::Include {
             lease: LeaseGeneration(2),
         };
@@ -109,12 +114,13 @@ async fn screen_turns_are_refused_in_order_between_plain_turns() {
             submit(4, ScreenChoice::None),
         ];
         assert_eq!(
-            read(frames, 0, queued).await,
+            read(frames, 0, registration).await,
             (
                 Ended::Lost,
                 vec![plain(1), refused(2), refused(3), plain(4)]
             ),
-            "queued: {queued}"
+            "registration: {}",
+            registration.is_some()
         );
     }
 }
@@ -124,11 +130,11 @@ async fn screen_turns_are_refused_in_order_between_plain_turns() {
 #[tokio::test]
 async fn a_screen_turn_fills_the_last_pending_place_and_one_more_ends_the_pair() {
     assert_eq!(
-        read(vec![submit(1, screen())], MAX_PENDING_TURNS - 1, false).await,
+        read(vec![submit(1, screen())], MAX_PENDING_TURNS - 1, None).await,
         (Ended::Lost, vec![refused(1)])
     );
     assert_eq!(
-        read(vec![submit(1, screen())], MAX_PENDING_TURNS, false).await,
+        read(vec![submit(1, screen())], MAX_PENDING_TURNS, None).await,
         (Ended::Broken("turns sent faster than taken"), vec![])
     );
 }
@@ -164,6 +170,6 @@ async fn a_malformed_or_truncated_screen_submit_is_never_taken() {
         ],
         vec![submit(1, ScreenChoice::None), cut],
     ] {
-        assert_eq!(read(frames, 0, false).await, (Ended::Lost, vec![plain(1)]));
+        assert_eq!(read(frames, 0, None).await, (Ended::Lost, vec![plain(1)]));
     }
 }
