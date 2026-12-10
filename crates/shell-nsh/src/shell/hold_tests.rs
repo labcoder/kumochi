@@ -662,6 +662,19 @@ fn a_refused_hold_stop_ends_its_pair_off_the_engine() {
     assert_eq!(ended.count(), 1);
 }
 
+/// A chord's key-down tells the root once, so Kumo's shader warms ahead of the peek it may open.
+/// Mutation: drop the key-down's `ChordDown`.
+#[test]
+fn a_chord_s_key_down_tells_the_root_once() {
+    let now = Instant::now();
+    let (mut shell, _heard) = ready(now, settings_at(1, DockPosition::Center));
+    warm(&mut shell, G1, now);
+    let told = (shell.owed.iter())
+        .filter(|owed| matches!(owed, Owed::Next(Next::ChordDown)))
+        .count();
+    assert_eq!(told, 1);
+}
+
 /// A hold begins while an earlier failure lingers: the failure no longer leads the peek.
 /// Mutation: don't clear the failure when a hold begins.
 #[test]

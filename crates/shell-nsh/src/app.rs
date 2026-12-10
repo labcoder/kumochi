@@ -300,6 +300,7 @@ impl Component for EmptyApp {
         );
         let kumo = signal(shell::Told::UNLINKED);
         let hold_level = signal_with(VoiceLevel::default(), SignalEquals::Never);
+        let chords = signal(0_u64);
         let facts = displayed_facts(kumo, reveal, preset);
         let mood = bar_status(facts, preset, natives.clone());
         shown_palette(natives.clone());
@@ -394,6 +395,7 @@ impl Component for EmptyApp {
                 }
                 Next::Kumo(facts) => kumo.set(facts),
                 Next::Heard(level) => hold_level.set(level),
+                Next::ChordDown => chords.update(|count| *count += 1),
                 Next::Screen(next) => show(next),
                 Next::Connections(next) => {
                     if settings
@@ -483,6 +485,7 @@ impl Component for EmptyApp {
                     reveal,
                     (backdrop, appearance.saved),
                     (hold_level, spoken.clone()),
+                    chords,
                 )
             })
     }

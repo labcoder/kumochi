@@ -81,6 +81,7 @@ pub(super) fn content(
     reveal: motion::Reveal,
     (backdrop, appearance): (Memo<Backdrop>, Signal<AppearanceSettings>),
     voices: (Signal<VoiceLevel>, VoiceLevel),
+    chords: Signal<u64>,
 ) -> View {
     let pill = view()
         .size_full()
@@ -148,7 +149,7 @@ pub(super) fn content(
             pill,
             card::contact(geometry, reveal),
         ])
-        .child(kumo::view::on_peek(
+        .children(kumo::view::on_peek(
             facts,
             geometry,
             preset,
@@ -157,6 +158,7 @@ pub(super) fn content(
             appearance,
             <Os as Dock>::peek_action,
             voices,
+            chords,
         ))
 }
 

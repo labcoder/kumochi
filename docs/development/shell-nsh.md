@@ -1114,7 +1114,7 @@ leaves "Speaking" and the peek's own Stop control.
 Before the first `Connected` the root holds
 `Told::UNLINKED`, which shows Offline. The view mounts with the open peek and goes with it, so a
 closed peek keeps no pose animator or shader view, and the window's shader device opens at the
-first peek ([kumo.md](kumo.md)). A Gate preset starts its clock once on the first confirmed placement of its
+shortcut's key-down or the first peek ([kumo.md](kumo.md)). A Gate preset starts its clock once on the first confirmed placement of its
 requested form: the resting pill or the open peek, not the panel. The bar, tray, and peek
 read that same epoch after reflow or reopening. The root tracks the mood independently:
 a completion schedules one wake to restore the standing notice in the light, tooltip and card.

@@ -332,6 +332,7 @@ impl Shell {
                 let gates = &self.hold.gates;
                 gates.warm(self.link.output(), gesture, stamp.session, stamp.choice);
                 self.owner(|mut owner, cx| owner.key_down(&cx, off, gesture, stamp, qpc));
+                self.owed.push(Owed::Next(Next::ChordDown));
                 return;
             }
             HoldKey::Recognized {

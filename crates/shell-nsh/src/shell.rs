@@ -608,6 +608,8 @@ pub(crate) enum Next {
     /// The pending hold's level, which Kumo follows while it listens, or a silent one once no hold
     /// is pending.
     Heard(VoiceLevel),
+    /// The shortcut's chord went down: a hold or a double tap may open the peek next.
+    ChordDown,
     /// Have a screen reader say this, from the dock's window.
     Announce(Announcement),
     /// The richest backdrop the system can draw changed.

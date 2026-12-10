@@ -37,6 +37,8 @@ thread_local! {
     /// The levels the root holds for the hold, each from so many ms on; one at 0 is set before the
     /// peek mounts.
     static HEARD: Cell<Vec<(u64, VoiceLevel)>> = const { Cell::new(Vec::new()) };
+    /// When the shortcut's chord goes down, each so many ms after the mount.
+    static CHORDS: Cell<Vec<u64>> = const { Cell::new(Vec::new()) };
     static PRESET: Cell<Option<Preset>> = const { Cell::new(None) };
     static BAR_FACTS: Cell<Told> = const { Cell::new(Told::UNLINKED) };
     static REFRESH_HZ: Cell<Option<f32>> = const { Cell::new(None) };
@@ -149,8 +151,15 @@ impl Component for Peek {
                 copy.set(PeekCopy::default());
             });
         }
+        let chords = signal(0_u64);
+        for after in CHORDS.take() {
+            spawn(async move {
+                timer(Duration::from_millis(after)).await;
+                chords.update(|count| *count += 1);
+            });
+        }
         let ground = card::ground(reveal, computed(|| Backdrop::Solid));
-        view().child(ground).child(on_peek(
+        view().child(ground).children(on_peek(
             facts,
             geometry,
             preset,
@@ -161,6 +170,7 @@ impl Component for Peek {
                 drop(OFFER.replace(offer));
             },
             (heard, VoiceLevel::default()),
+            chords,
         ))
     }
 }
@@ -572,6 +582,29 @@ fn a_settled_kumo_mounts_nothing_more_and_has_no_clock() {
         .collect();
     assert_eq!(drawn, []);
     assert!(!peek.core.wants_frame());
+    assert_eq!(peek.core.next_task_timer(), None);
+}
+
+/// The chord's key-down mounts the warm-up's transparent point for a second, ahead of the peek it
+/// may open. Mutation: drop the chord's warm-up.
+#[test]
+fn a_chord_s_key_down_draws_the_warm_up_point_for_one_second() {
+    CHORDS.set(vec![200]);
+    let (mut peek, _) = mount("quiet", &[]);
+    let drawn: Vec<(usize, Vec<bool>)> = (0..120)
+        .filter_map(|step| {
+            let items = peek.step();
+            let layers = layers(&items).iter().map(Option::is_some).collect();
+            (!items.is_empty()).then_some((step, layers))
+        })
+        .collect();
+    // The chord's timer starts on the first step, a frame in, and step n's refresh is n + 1
+    // frames in; a timer due before a refresh fires on its step.
+    let on = |ms: u64| {
+        let frames = Duration::from_millis(ms).as_nanos() / FRAME.as_nanos();
+        usize::try_from(frames).expect("small") + 1
+    };
+    assert_eq!(drawn, [(on(200), vec![true]), (on(1200), vec![])]);
     assert_eq!(peek.core.next_task_timer(), None);
 }
 

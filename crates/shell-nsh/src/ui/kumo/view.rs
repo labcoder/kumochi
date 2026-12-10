@@ -17,7 +17,7 @@ use nsh_core::element::desktop::{displays, window_state};
 use nsh_core::element::{
     Accessible, AdaptiveColor, AnyElement, IntoElement, Memo, ParentElement, Signal, Styled, View,
     blocking, color, computed, effect, next_frame, px, reduce_motion, shader, shaders_available,
-    signal, spawn, timer_until, untracked, view, when,
+    signal, spawn, timer, timer_until, untracked, view, when,
 };
 use nsh_core::shader::{Shader, UniformValue};
 use nsh_core::time::now;
@@ -54,6 +54,10 @@ pub(crate) fn displayed_facts(
     })
 }
 
+/// How long the warm-up's point stays after a chord's key-down: past the 300 ms recognition and
+/// the 180 ms a device and pipeline take (docs/development/kumo.md).
+const WARM_FOR: Duration = Duration::from_secs(1);
+
 fn shader_source() -> String {
     let [r, g, b] = COOL_GREY;
     format!(
@@ -80,8 +84,9 @@ const SILHOUETTE: [[f32; 4]; 4] = [
     [0.5625, 0.333, 0.354, 0.354],
 ];
 
-/// Kumo on the open peek, mounted and gone with it. `facts` are the same ones the bar reads; `heard` is the pending hold's level and `spoken` the link
-/// speaker's.
+/// Kumo on the open peek, mounted and gone with it, and the warm-up after each of the shortcut's
+/// `chords`, which counts its key-downs. `facts` are the same ones the bar reads; `heard` is the
+/// pending hold's level and `spoken` the link speaker's.
 #[expect(
     clippy::too_many_arguments,
     reason = "the peek's Kumo reads each root-owned signal and level it shows"
@@ -95,7 +100,8 @@ pub(crate) fn on_peek(
     appearance: Signal<AppearanceSettings>,
     publish: fn(Weak<Action>),
     (heard, spoken): (Signal<VoiceLevel>, VoiceLevel),
-) -> AnyElement {
+    chords: Signal<u64>,
+) -> [AnyElement; 2] {
     let place = computed(move || {
         let geometry = geometry.get()?;
         if geometry.preview.is_some()
@@ -110,7 +116,7 @@ pub(crate) fn on_peek(
         let (travel, header) = reveal.travel();
         super::place(geometry, width, travel, header)
     });
-    // Compiled once, by the first peek.
+    // Compiled once, by the warm-up or the first peek, whichever comes first.
     let compiled = Rc::new(OnceCell::new());
     let program = move || {
         compiled
@@ -125,24 +131,53 @@ pub(crate) fn on_peek(
             })
             .clone()
     };
-    // The surface opens its GPU device off the UI thread the first time a shader mounts, so a
-    // closed peek holds none and the first peek opens it.
-    when(
-        move || place.with(Option::is_some),
-        move || {
-            mounted(
-                facts,
-                place,
-                preset,
-                (program(), appearance),
-                reveal,
-                copy,
-                publish,
-                (heard, spoken.clone()),
-            )
-        },
-    )
-    .into_element()
+    // The surface opens its GPU device off the UI thread when a shader first mounts. The chord's
+    // key-down comes about 300 ms before the hold or the double tap that opens the peek, so a
+    // transparent point mounted then opens the device and builds the pipeline before the cloud
+    // mounts; at rest nothing mounts.
+    let warming = signal(false);
+    effect(move || {
+        if chords.get() == 0 {
+            return;
+        }
+        warming.set(true);
+        spawn(async move {
+            timer(WARM_FOR).await;
+            warming.set(false);
+        });
+    });
+    let warm = program.clone();
+    [
+        when(
+            move || warming.get() && geometry.with(Option::is_some) && shaders_available(),
+            move || {
+                warm().map_or_else(
+                    || view().into_element(),
+                    |program| {
+                        let point = shader().source(program).absolute();
+                        point.w(px(1.0)).h(px(1.0)).into_element()
+                    },
+                )
+            },
+        )
+        .into_element(),
+        when(
+            move || place.with(Option::is_some),
+            move || {
+                mounted(
+                    facts,
+                    place,
+                    preset,
+                    (program(), appearance),
+                    reveal,
+                    copy,
+                    publish,
+                    (heard, spoken.clone()),
+                )
+            },
+        )
+        .into_element(),
+    ]
 }
 
 /// The open peek's Kumo: the stage and its clock, the cloud's box and the word.
