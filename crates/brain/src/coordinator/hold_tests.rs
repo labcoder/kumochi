@@ -1374,7 +1374,7 @@ fn a_turn_still_queued_behind_an_older_run_is_stored_withdrawn() {
             screen: Some(HeldScreen::Withdrawn),
             local_default: crate::config::DefaultIntent::Other,
             local: None,
-            replaced: None,
+            replaced: Some(kumochi_protocol::message::WorkingTask { thread: T, run: R }),
         })),
         "{effects:?}"
     );
@@ -1405,7 +1405,7 @@ fn a_turn_still_queued_when_its_run_ends_is_stored_with_no_picture() {
             screen: None,
             local_default: crate::config::DefaultIntent::Other,
             local: None,
-            replaced: None,
+            replaced: Some(kumochi_protocol::message::WorkingTask { thread: T, run: R }),
         })),
         "{effects:?}"
     );
