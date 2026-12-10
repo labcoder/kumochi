@@ -730,8 +730,8 @@ fn a_reply_while_another_task_works_asks_first_and_not_now_sends_nothing() {
 }
 
 /// Send and stop it spends the card's question once: the reply as it reads now replaces the
-/// working task and answers the card, and a second press sends nothing. Mutation: keep the
-/// question once it is spent.
+/// working task and answers the card, and a second press sends nothing. Mutation: tell the card
+/// Sent whatever the replacement answered.
 #[test]
 fn a_cards_send_and_stop_it_replaces_the_working_task_once() {
     let (mut shell, visit, sent) = answerable_over_task_4();
