@@ -73,9 +73,12 @@ publishing completion. Each completion/error is consumed once. A successful rece
 gesture and either `Released { packets }` or `Discarded(MicError)`. Only after native
 stop, interface destruction and thread join may the matching generation retire.
 A failed stop/buffer release or worker panic returns `Unconfirmed`, leaves the gate
-unavailable, and forbids another arm. Dropping an owner requests cancel but cannot
-replace a join receipt. Drop also drains and scrubs reachable queued PCM. The caller retains
-the owner through cleanup; the nonblocking polling/explicit-release helpers are test-only.
+unavailable, and forbids another arm. No holder can strand the gate: dropping an owner cancels,
+then takes a receipt that already arrived or, by closing its completion channel first, leaves
+the join to the reaper, which retires the generation itself after a confirmed join. A
+`receipt()` wait cancelled before the receipt arrives consumes nothing, so the next wait or the
+drop still takes it. Drop also drains and scrubs reachable queued PCM. The nonblocking
+polling/explicit-release helpers are test-only.
 
 Normal release freezes collection immediately, stops the device, finalizes the
 already-packetized samples and reports only the successfully queued packet count.
