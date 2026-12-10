@@ -5,6 +5,7 @@ pub(crate) mod button;
 pub(crate) mod card;
 pub(crate) mod control;
 pub(crate) mod dropdown;
+pub(crate) mod focus;
 pub(crate) mod keycap;
 pub(crate) mod kumo;
 #[expect(

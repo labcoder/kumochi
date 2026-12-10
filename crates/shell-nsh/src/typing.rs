@@ -8,6 +8,7 @@ use crate::platform::shell::chat::compose::{self, Composer, Trailing};
 use crate::ui::{
     button::{Kind, action_button, compact},
     control::{Pressable, clear},
+    focus::keep_focus,
     keycap::keycap,
     motion::{ComposerFrame, LIGHT_MS},
     picker,
@@ -266,8 +267,15 @@ pub(crate) fn header_height() -> nsh_core::Points {
     px(theme().number(Size::Header.token()).unwrap_or(60.0))
 }
 
+pub(crate) fn tab_ref(refs: [ElementRef; 3], tab: Tab) -> Option<ElementRef> {
+    TABS.into_iter()
+        .zip(refs)
+        .find(|((t, _), _)| *t == tab)
+        .map(|(_, control)| control)
+}
+
 pub(crate) fn focus_tab(refs: [ElementRef; 3], tab: Tab) {
-    if let Some((_, control)) = TABS.into_iter().zip(refs).find(|((t, _), _)| *t == tab) {
+    if let Some(control) = tab_ref(refs, tab) {
         control.focus();
     }
 }
@@ -595,16 +603,21 @@ fn question(
     let was = stored(false);
     effect(move || {
         let open = asking.get();
-        if was.replace(open) != open {
-            drop(request_animation_frame(move |_| {
-                if open {
-                    not_now.focus();
-                } else if admitted.get_untracked() {
-                    field.focus();
-                }
-            }));
+        if was.replace(open) != open && open {
+            drop(request_animation_frame(move |_| not_now.focus()));
         }
     });
+    // Closing with the focus in the question gives it back to the field; elsewhere it stays.
+    let row = element_ref();
+    keep_focus(
+        row,
+        move || asking.get(),
+        move || {
+            if admitted.get_untracked() {
+                field.focus();
+            }
+        },
+    );
     when(asking, move || {
         let (declined, confirmed) = (compose.clone(), compose.clone());
         replace_question(
@@ -614,6 +627,7 @@ fn question(
             move || declined(compose::Input::NotNow),
             move || confirmed(compose::Input::Replace(draft.get_untracked())),
         )
+        .element_ref(&row)
         .mx(inset)
         .mb(px(8.0))
     })
@@ -1358,6 +1372,131 @@ mod tests {
             assert!(
                 said.iter().any(|s| s == expected),
                 "{expected:?} in {said:?}"
+            );
+        }
+    }
+
+    /// The box asking its question, beside a control outside it, and "Withdraw" closing the
+    /// question (the working task ended).
+    struct Withdrawn;
+
+    impl Component for Withdrawn {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            use nsh_base::button;
+
+            let composer = signal(compose::Composer {
+                online: true,
+                asking: Some(Asking {
+                    task: Some("Pricing notes".into()),
+                }),
+                ..compose::Composer::default()
+            });
+            let state = BoxState {
+                composer,
+                ..BoxState::fixture(signal("hello".into()), signal(true))
+            };
+            view()
+                .size_full()
+                .child(
+                    button()
+                        .accessibility_label("Withdraw")
+                        .on_press(move || composer.update(|c| c.asking = None)),
+                )
+                .child(button().accessibility_label("Elsewhere"))
+                .child(field(
+                    element_ref(),
+                    state,
+                    || false,
+                    (),
+                    BoxEvents {
+                        changed: |_: &str| {},
+                        focused: || {},
+                        dismiss: || {},
+                        compose: |_| {},
+                    },
+                ))
+        }
+    }
+
+    /// A closing question gives the focus back to the editor only when the focus was in it.
+    /// Mutation: close with an unconditional `field.focus()`, as before.
+    #[test]
+    fn a_question_that_closes_returns_the_focus_to_the_editor_only_from_inside_it() {
+        use nsh_core::tailwind::state::FOCUSED;
+        use nsh_core::{Command, EventKind, EventPayload};
+
+        for (held, to_editor) in [("Not now", true), ("Elsewhere", false)] {
+            let mut core = Core::new(
+                TextEngine::default(),
+                Extent::new(Points(520.0), Points(600.0)),
+            );
+            core.set_tokens(palette::tokens().expect("the product theme"));
+            core.mount_root(&Root::new::<Withdrawn>(|| ()));
+            let mut items = core.commit().expect("the box mounted").items;
+            let button = |core: &Core<TextEngine>, items: &[MountItem], label: &str| {
+                let is_button = |node: &nsh_core::NodeId| {
+                    items.iter().any(|item| {
+                        matches!(item, MountItem::ViewProps { id, props } if id == node
+                            && props.accessibility.role == nsh_core::AccessibilityRole::Button)
+                    })
+                };
+                let named = items.iter().find_map(|item| match item {
+                    MountItem::ViewProps { id, props }
+                        if props.accessibility.label.as_deref() == Some(label) && is_button(id) =>
+                    {
+                        Some(*id)
+                    }
+                    _ => None,
+                });
+                named
+                    .or_else(|| {
+                        let text = items.iter().find_map(|item| match item {
+                            MountItem::Text { id, text, .. } if text.text == label => Some(*id),
+                            _ => None,
+                        })?;
+                        let mut path = Vec::new();
+                        core.key_path(text, &mut path);
+                        path.into_iter().find(|node| is_button(node))
+                    })
+                    .unwrap_or_else(|| panic!("no button reads {label:?}"))
+            };
+            let editor = items
+                .iter()
+                .find_map(|item| match item {
+                    MountItem::Input { id, .. } => Some(*id),
+                    _ => None,
+                })
+                .expect("one editor");
+            core.set_states(button(&core, &items, held), FOCUSED);
+            drop(core.commit());
+            assert!(core.component_event(
+                button(&core, &items, "Withdraw"),
+                EventKind::Press,
+                &EventPayload::Press(nsh_core::PressEvent::default())
+            ));
+            let mut batch = core.commit().map_or_else(Vec::new, |batch| batch.items);
+            core.run_component_tasks();
+            core.run_frame(nsh_core::time::now());
+            core.run_component_tasks();
+            batch.extend(core.commit().map_or_else(Vec::new, |batch| batch.items));
+            items.extend(batch.iter().cloned());
+            let focused: Vec<_> = batch
+                .iter()
+                .filter_map(|item| match item {
+                    MountItem::Command {
+                        id,
+                        command: Command::Focus,
+                    } if *id == editor => Some(*id),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                focused,
+                if to_editor { vec![editor] } else { Vec::new() },
+                "{held}"
             );
         }
     }

@@ -15,8 +15,8 @@ use kumochi_shell_core::tasks::{self, Open};
 use nsh_core::element::desktop::WindowRef;
 use nsh_core::element::{
     Accessible, ElementRef, Interactive, IntoElement, Memo, Owner, ParentElement, Signal, Stored,
-    Styled, View, cleanup, computed, effect, element_ref, on_key, px, request_animation_frame,
-    signal, stored, view, when,
+    Styled, View, cleanup, computed, effect, element_ref, on_key, provide_context, px,
+    request_animation_frame, signal, stored, view, when,
 };
 
 use super::tasks_view::{self, TasksState};
@@ -27,6 +27,7 @@ use crate::platform::shell::chat::compose::{Composer, Told};
 use crate::platform::shell::chat::tasks::{Cards, Opened};
 use crate::platform::shell::{NativeEvent, SettingsPress, chat, connections};
 use crate::ui::button::{Kind, compact};
+use crate::ui::focus;
 use kumochi_shell_core::presence::typing;
 
 #[derive(Clone, Copy)]
@@ -664,6 +665,9 @@ impl Mount {
         );
         let wide = move || wide.get();
         let tasks = state.tasks.for_host();
+        provide_context(focus::Home(
+            typing_view::tab_ref(targets.tabs, Tab::Tasks).expect("the header has a Tasks tab"),
+        ));
         let stays = Owner::current();
         let carry = overview.clone();
         let settings_panel = settings.map(|settings| {
