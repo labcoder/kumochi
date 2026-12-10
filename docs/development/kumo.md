@@ -406,9 +406,11 @@ flowchart LR
   looks.
 - **One uniform.** Every word goes to the program in one uniform, `w`, an array of 18: the
   pose's eight in `Words::packed`'s order, the placement's five in `Place::packed`'s and the
-  palette's five. When one bound uniform changes, NativeShell applies every bound uniform of the
-  view again, each on a copy of them all. With one binding instead of eleven, a warmed Working
-  step in the headless test went from 202 to 65 requests for memory at this pin.
+  palette's five. Each bound uniform is a binding the core resolves again when it changes. Since
+  0.9 (nsh #4372) a changed uniform replaces its own entry and copies none of the others, but
+  each binding still costs requests, so one binding is cheaper than eleven: before 0.9 a warmed
+  Working step in the headless test went from 202 to 65 requests for memory with it, and at 0.9
+  it measures 61.
 - **Placement.** `place` stands Kumo on the dock's square for it (`Shapes::kumo`,
   [presence.md](presence.md#dock-shapes)): as wide as the square, on its middle, with its floor
   6 points under the square's foot, in the card, and three still puffs from its crown,
@@ -524,8 +526,8 @@ Known limits:
   the device waits for it without blocking.
 - The mounted test holds a warmed Working step of NativeShell's core to at most 63 requests for
   memory (it measures 61) and a settled Quiet step to zero. It counts the frame, the view's
-  packing and tasks, and the commit on the thread that steps the core. What the platform does with a commit, including
-  the renderer's copy of the uniforms, is outside this count.
+  packing and tasks, and the commit on the thread that steps the core. What the platform does
+  with a commit, including the renderer's copy of the uniforms, is outside this count.
   So are the steps before the cloud's first shaded frame (about 180 ms on a cold device), when the
   plain Kumo underlay restyles on every moving step; that cost is not measured.
 - Round 3's lean, Working's sweep, its variable halo and its moving puffs have no channel in the
