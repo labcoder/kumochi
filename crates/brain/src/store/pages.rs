@@ -46,6 +46,7 @@ const PAGE_KINDS: &[(&str, ReadKind)] = &[
     ("scene_step", scene_step_kind),
     ("task_deleted", |_| Ok(PageEventKind::TaskDeleted)),
     ("model_changed", model_changed_kind),
+    ("task_stopped", task_stopped_kind),
     ("draft", issue_kind),
     ("action", issue_kind),
 ];
@@ -611,6 +612,7 @@ impl Pages<'_> {
                  END,
                  CASE
                    WHEN e.kind IN ('draft', 'action') THEN substr(CAST(e.body AS BLOB), 1, 33)
+                   WHEN e.kind = 'task_stopped' THEN substr(CAST(e.body AS BLOB), 1, 65)
                    WHEN e.kind = 'tool_call' AND octet_length(e.body) <= 96 THEN CAST(e.body AS BLOB)
                    WHEN e.kind = 'model_changed' THEN CASE WHEN e.body IS NULL THEN NULL
                        WHEN octet_length(e.body) <= 160 THEN CAST(e.body AS BLOB) ELSE X'' END
@@ -686,6 +688,35 @@ fn scene_step_kind(row: &Row<'_>) -> rusqlite::Result<PageEventKind> {
 fn model_changed_kind(row: &Row<'_>) -> rusqlite::Result<PageEventKind> {
     Ok(PageEventKind::ModelChanged {
         choice: changed_choice(row.get_ref(5)?.as_bytes_or_null()?)?,
+    })
+}
+
+fn task_stopped_kind(row: &Row<'_>) -> rusqlite::Result<PageEventKind> {
+    stopped_task(row.get_ref(5)?.as_bytes_or_null()?)
+}
+
+/// A stopped task's note: its thread and run, each a positive SQLite id, in at most 64 bytes.
+fn stopped_task(body: Option<&[u8]>) -> rusqlite::Result<PageEventKind> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Stopped {
+        thread: u64,
+        run: u64,
+    }
+    let body = body
+        .filter(|body| body.len() <= 64)
+        .ok_or(rusqlite::Error::InvalidQuery)?;
+    let Stopped { thread, run } =
+        serde_json::from_slice(body).map_err(|_| rusqlite::Error::InvalidQuery)?;
+    if [thread, run]
+        .iter()
+        .any(|&id| id == 0 || i64::try_from(id).is_err())
+    {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
+    Ok(PageEventKind::TaskStopped {
+        thread: ThreadId(thread),
+        run: RunId(run),
     })
 }
 

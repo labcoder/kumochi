@@ -1,5 +1,5 @@
 diff --git a/Cargo.toml b/Cargo.toml
-index 4d8baa4..20839d7 100644
+index 605cf1b..5aacf3e 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -1,3 +1,4 @@
@@ -20,26 +20,26 @@ index 4d8baa4..20839d7 100644
  
  [dependencies.nsh-core]
 +git = "https://github.com/longbridge/nsh"
-+rev = "9a8afffa70042b74600217e0862ae7e364635e61"
- version = "0.8.0"
++rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0"
+ version = "0.9.0"
  
  [dependencies.nsh-gpu]
 +git = "https://github.com/longbridge/nsh"
-+rev = "9a8afffa70042b74600217e0862ae7e364635e61"
- version = "0.8.0"
++rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0"
+ version = "0.9.0"
  optional = true
  
  [dependencies.nsh-js]
 +git = "https://github.com/longbridge/nsh"
-+rev = "9a8afffa70042b74600217e0862ae7e364635e61"
- version = "0.8.0"
++rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0"
+ version = "0.9.0"
  optional = true
  default-features = false
  
  [dependencies.nsh-package]
 +git = "https://github.com/longbridge/nsh"
-+rev = "9a8afffa70042b74600217e0862ae7e364635e61"
- version = "0.8.0"
++rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0"
+ version = "0.9.0"
  optional = true
  
 @@ -144,6 +154,8 @@ default-features = false
@@ -47,48 +47,46 @@ index 4d8baa4..20839d7 100644
  
  [dev-dependencies.nsh-base]
 +git = "https://github.com/longbridge/nsh"
-+rev = "9a8afffa70042b74600217e0862ae7e364635e61"
- version = "0.8.0"
++rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0"
+ version = "0.9.0"
  features = [
      "editor",
-@@ -155,18 +167,26 @@ features = [
+@@ -155,11 +167,15 @@ features = [
  default-features = false
  
  [dev-dependencies.nsh-bundler]
 +git = "https://github.com/longbridge/nsh"
-+rev = "9a8afffa70042b74600217e0862ae7e364635e61"
- version = "0.8.0"
++rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0"
+ version = "0.9.0"
  features = ["bundle"]
  default-features = false
  
  [dev-dependencies.nsh-core]
 +git = "https://github.com/longbridge/nsh"
-+rev = "9a8afffa70042b74600217e0862ae7e364635e61"
- version = "0.8.0"
++rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0"
+ version = "0.9.0"
  features = ["shader"]
  
- [dev-dependencies.nsh-i18n]
-+git = "https://github.com/longbridge/nsh"
-+rev = "9a8afffa70042b74600217e0862ae7e364635e61"
- version = "0.8.0"
+@@ -167,6 +183,8 @@ features = ["shader"]
+ version = "0.9.0"
  
  [dev-dependencies.nsh-js]
 +git = "https://github.com/longbridge/nsh"
-+rev = "9a8afffa70042b74600217e0862ae7e364635e61"
- version = "0.8.0"
++rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0"
+ version = "0.9.0"
  features = ["websocket"]
  default-features = false
-@@ -196,6 +216,8 @@ version = "2"
+@@ -196,6 +214,8 @@ version = "2"
  default-features = false
  
  [target.'cfg(not(target_arch = "wasm32"))'.dependencies.nsh-updater]
 +git = "https://github.com/longbridge/nsh"
-+rev = "9a8afffa70042b74600217e0862ae7e364635e61"
- version = "0.8.0"
++rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0"
+ version = "0.9.0"
  optional = true
  
 diff --git a/src/frames.rs b/src/frames.rs
-index 3fb313a..e79b861 100644
+index bcbde23..dbd4d58 100644
 --- a/src/frames.rs
 +++ b/src/frames.rs
 @@ -1,3 +1,4 @@
@@ -96,7 +94,7 @@ index 3fb313a..e79b861 100644
  //! Where a view's GPU frames go and how the backend gets them: rendered into
  //! a texture and read back into a [`Frame`] the backend draws, or, on Apple
  //! platforms and Windows, rendered into surfaces the backend shows as they
-@@ -165,6 +166,8 @@ pub(crate) enum Destination {
+@@ -239,6 +240,8 @@ pub(crate) fn window_config(
  /// A view's frames: where they are rendered and the last one collected.
  #[derive(Default)]
  pub(crate) struct FrameTarget {
@@ -105,7 +103,7 @@ index 3fb313a..e79b861 100644
      target: Option<Target>,
      serial: u64,
      frame: Frame,
-@@ -227,6 +230,10 @@ impl FrameTarget {
+@@ -419,6 +422,10 @@ impl FrameTarget {
                      self.previous = Some(old);
                  }
                  self.surfaces = Some(crate::shader_surfaces::Surfaces::new(width, height));
@@ -116,6 +114,62 @@ index 3fb313a..e79b861 100644
              }
              match self.surfaces.as_mut().expect("surfaces").free(device) {
                  Ok(Some(_)) => return Some(crate::shader_surfaces::FORMAT),
+diff --git a/src/lib.rs b/src/lib.rs
+index 43bac73..48f1b6b 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: ordered native reader scroll samples (docs/development/shell-nsh.md).
+ //! The engine thread of one surface.
+ //!
+ //! The engine owns a [`nsh_core::Core`] on a dedicated thread and runs one
+@@ -1664,6 +1665,7 @@ const MAX_FLUSH_ROUNDS: usize = 64;
+ enum Message {
+     Event(NodeId, EventKind, EventPayload),
+     Scroll(NodeId, Point<Points>, u32),
++    ReaderScrolled(NodeId, u32, Box<nsh_core::element::ReaderScrollEvent>),
+     KeyScrolled(NodeId, nsh_core::scroll::KeyMove),
+     Kept(Vec<NodeId>),
+     ContentCulling(bool),
+@@ -1904,6 +1906,18 @@ impl EngineControl {
+         let _ = self.tx.send(Message::Scroll(id, offset, applied));
+     }
+ 
++    /// Installs the native scroll offset and delivers its opt-in reader sample as one FIFO item.
++    pub fn reader_scrolled(
++        &self,
++        id: NodeId,
++        applied: u32,
++        sample: nsh_core::element::ReaderScrollEvent,
++    ) {
++        let _ = self
++            .tx
++            .send(Message::ReaderScrolled(id, applied, Box::new(sample)));
++    }
++
+     /// Reports that a scroll key moved scroll view `id` by `key_move`. Sent
+     /// after the platform started its own key scroll, for every key move
+     /// and not End alone: the core takes a list on to its real end from
+@@ -4982,6 +4996,7 @@ fn ui_environment(env: &Environment, window: Size<Points>) -> nsh_core::element:
+         font_scale: env.font_scale,
+         reduce_motion: env.reduce_motion,
+         screen_reader: env.screen_reader,
++        focus_cues: env.focus_cues,
+         reads_active_descendants: env.reads_active_descendants,
+         rtl: env.rtl,
+         pixel_ratio: env.pixel_ratio,
+@@ -5301,6 +5316,11 @@ fn handle<M: TextEngine>(script: Option<&Script>, state: &mut State<M>, message:
+                 log::info!(target: "nsh::perf", "event js: {}µs", start.elapsed().as_micros());
+             }
+         }
++        Message::ReaderScrolled(id, applied, sample) => {
++            state.events_handled += 1;
++            state.dispatch_mouse_moves(script);
++            state.core.reader_scrolled(id, applied, *sample);
++        }
+         Message::Scroll(id, offset, applied) => {
+             state.core.set_scroll_offset(id, offset, applied);
+             let (x, y) = (offset.x.0, offset.y.0);
 diff --git a/src/shader/dx12.rs b/src/shader/dx12.rs
 new file mode 100644
 index 0000000..daf3cac
@@ -416,7 +470,7 @@ index 0000000..daf3cac
 +    copied
 +}
 diff --git a/src/shader.rs b/src/shader.rs
-index 69c3e80..4242d9b 100644
+index f78dae3..6bc6062 100644
 --- a/src/shader.rs
 +++ b/src/shader.rs
 @@ -1,3 +1,4 @@
@@ -442,7 +496,7 @@ index 69c3e80..4242d9b 100644
      device: wgpu::Device,
      queue: wgpu::Queue,
      format: PixelFormat,
-@@ -195,6 +200,12 @@ impl Renderer {
+@@ -235,6 +240,12 @@ impl Renderer {
          let mut last = None;
          let order = backend_order();
          for (i, &backends) in order.iter().enumerate() {
@@ -455,7 +509,7 @@ index 69c3e80..4242d9b 100644
              let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
                  backends,
                  // None, in debug builds as in release ones (wgpu's `WGPU_*`
-@@ -225,21 +236,11 @@ impl Renderer {
+@@ -265,21 +276,11 @@ impl Renderer {
                  );
                  continue;
              }
@@ -479,12 +533,12 @@ index 69c3e80..4242d9b 100644
 -            })) {
 +            match Self::request_device(&adapter) {
                  Ok((device, queue)) => {
-                     opened = Some((adapter, device, queue));
+                     opened = Some((instance, adapter, device, queue));
                      break;
-@@ -254,16 +255,54 @@ impl Renderer {
+@@ -294,16 +295,63 @@ impl Renderer {
              }
          }
-         let Some((adapter, device, queue)) = opened else {
+         let Some((_instance, adapter, device, queue)) = opened else {
 +            #[cfg(windows)]
 +            if !dx12::initial_allowed() {
 +                return None;
@@ -495,6 +549,9 @@ index 69c3e80..4242d9b 100644
              return None;
          };
 +        log::debug!("shaders: {:?}", adapter.get_info());
++        #[cfg(target_os = "android")]
++        let renderer = Self::from_device(format, device, queue, _instance, adapter);
++        #[cfg(not(target_os = "android"))]
 +        let renderer = Self::from_device(format, device, queue);
 +        #[cfg(windows)]
 +        if !renderer.initial_shader_allowed()
@@ -526,7 +583,13 @@ index 69c3e80..4242d9b 100644
 +        )
 +    }
 +
-+    fn from_device(format: PixelFormat, device: wgpu::Device, queue: wgpu::Queue) -> Renderer {
++    fn from_device(
++        format: PixelFormat,
++        device: wgpu::Device,
++        queue: wgpu::Queue,
++        #[cfg(target_os = "android")] instance: wgpu::Instance,
++        #[cfg(target_os = "android")] adapter: wgpu::Adapter,
++    ) -> Renderer {
 +        #[cfg(windows)]
 +        let dx12 = dx12::watch(&device);
          // What validation missed is a warning, never a panic of the app.
@@ -537,7 +600,7 @@ index 69c3e80..4242d9b 100644
          let entry = |binding| wgpu::BindGroupLayoutEntry {
              binding,
              // The vertex stage reads `nsh.size` and `nsh.overflow`.
-@@ -323,7 +362,9 @@ impl Renderer {
+@@ -363,7 +411,9 @@ impl Renderer {
                  immediate_size: 0,
              })
          });
@@ -548,16 +611,20 @@ index 69c3e80..4242d9b 100644
              device,
              queue,
              format,
-@@ -335,7 +376,7 @@ impl Renderer {
-             worker: OnceLock::new(),
+@@ -376,10 +426,10 @@ impl Renderer {
              #[cfg(target_vendor = "apple")]
              submitter: OnceLock::new(),
+             #[cfg(target_os = "android")]
+-            instance: _instance,
++            instance,
+             #[cfg(target_os = "android")]
+             adapter,
 -        })
 +        }
      }
  
      /// Opens a GPU device as [`Self::new`] does, on a thread of its own,
-@@ -344,12 +385,19 @@ impl Renderer {
+@@ -388,12 +438,19 @@ impl Renderer {
      /// wait for. A backend sends the renderer back to its main thread;
      /// `done(None)` as [`Self::new`]'s `None` (also where no thread starts).
      pub fn open(format: PixelFormat, done: impl FnOnce(Option<Renderer>) + Send + 'static) {
@@ -578,7 +645,7 @@ index 69c3e80..4242d9b 100644
                  if let Some(done) = call.lock().unwrap_or_else(PoisonError::into_inner).take() {
                      done(renderer);
                  }
-@@ -832,6 +880,19 @@ pub struct ShaderView {
+@@ -897,6 +954,19 @@ pub struct ShaderView {
  }
  
  impl ShaderView {
@@ -598,9 +665,9 @@ index 69c3e80..4242d9b 100644
      /// Shows `layer` (`None`: nothing). The animated slots keep the values
      /// written into them while the program stays.
      pub fn set_layer(&mut self, layer: Option<Arc<ShaderLayer>>) {
-@@ -1152,6 +1213,10 @@ impl ShaderView {
-     /// transition ended shows the frames still on their way this way.
-     pub fn collect_frame(&mut self, renderer: &Renderer) -> bool {
+@@ -1353,6 +1423,10 @@ impl ShaderView {
+             return self.frames.clear_frame();
+         }
          let _ = renderer.device.poll(wgpu::PollType::Poll);
 +        #[cfg(windows)]
 +        if renderer.dx12_lost() {
@@ -609,10 +676,10 @@ index 69c3e80..4242d9b 100644
          self.frames.collect()
      }
  
-@@ -1159,6 +1224,15 @@ impl ShaderView {
-     /// `true` when [`Self::frame`] is new. `now` is the frame clock's time.
-     pub fn render(&mut self, renderer: &Renderer, now: Instant) -> bool {
-         let mut collected = self.collect_frame(renderer);
+@@ -1385,6 +1459,15 @@ impl ShaderView {
+             return self.frames.clear_frame();
+         }
+         let collected = self.collect_frame(renderer);
 +        #[cfg(windows)]
 +        if let Some(dx12) = &renderer.dx12 {
 +            if dx12.lost.load(Ordering::Acquire) {
@@ -622,20 +689,20 @@ index 69c3e80..4242d9b 100644
 +                .core_loss
 +                .get_or_insert_with(|| dx12.lost.clone());
 +        }
-         let Some(layer) = self.layer.clone() else {
-             return collected;
-         };
-@@ -1266,8 +1340,7 @@ impl ShaderView {
-             writes,
-         );
-         self.dirty = false;
+         if !self.active() {
+             self.dirty = false;
+             self.compiling = false;
+@@ -1485,8 +1568,7 @@ impl ShaderView {
+             self.drawn_revision = revision;
+             self.first_frame = Some(revision);
+         }
 -        let _ = renderer.device.poll(wgpu::PollType::Poll);
 -        self.frames.collect() || collected
 +        self.collect_frame(renderer) || collected
      }
  
-     /// The frame's size in pixels: the box and the overflow around it.
-@@ -2116,6 +2189,185 @@ mod tests {
+     /// The source revision whose first frame [`Self::render`] drew since the
+@@ -2842,6 +2924,185 @@ mod tests {
          Some(renderer)
      }
  
@@ -822,7 +889,7 @@ index 69c3e80..4242d9b 100644
      #[test]
      fn frames_on_shared_textures_have_the_pixels_read_back_ones_have() {
 diff --git a/src/shader_off.rs b/src/shader_off.rs
-index a434205..18690ff 100644
+index 595d8c7..47f892f 100644
 --- a/src/shader_off.rs
 +++ b/src/shader_off.rs
 @@ -1,3 +1,4 @@
@@ -864,7 +931,7 @@ index a434205..18690ff 100644
      /// `None`: this build has no renderer.
      pub fn new(_format: PixelFormat) -> Option<Renderer> {
          static WARNED: std::sync::Once = std::sync::Once::new();
-@@ -84,6 +112,10 @@ pub struct ShaderView {
+@@ -96,6 +124,10 @@ pub struct ShaderView {
  }
  
  impl ShaderView {
@@ -1077,62 +1144,8 @@ index 0083843..34c64bf 100644
          self.shown.map(|i| &self.slots[i].texture)
      }
  
-diff --git a/src/lib.rs b/src/lib.rs
---- a/src/lib.rs
-+++ b/src/lib.rs
-@@ -1,3 +1,4 @@
-+// Modified for Kumochi: ordered native reader scroll samples (docs/development/shell-nsh.md).
- //! The engine thread of one surface.
- //!
- //! The engine owns a [`nsh_core::Core`] on a dedicated thread and runs one
-@@ -1582,6 +1583,7 @@ const MAX_FLUSH_ROUNDS: usize = 64;
- enum Message {
-     Event(NodeId, EventKind, EventPayload),
-     Scroll(NodeId, Point<Points>, u32),
-+    ReaderScrolled(NodeId, u32, Box<nsh_core::element::ReaderScrollEvent>),
-     KeyScrolled(NodeId, nsh_core::scroll::KeyMove),
-     Kept(Vec<NodeId>),
-     ContentCulling(bool),
-@@ -1726,6 +1728,18 @@ impl EngineControl {
-         let _ = self.tx.send(Message::Scroll(id, offset, applied));
-     }
- 
-+    /// Installs the native scroll offset and delivers its opt-in reader sample as one FIFO item.
-+    pub fn reader_scrolled(
-+        &self,
-+        id: NodeId,
-+        applied: u32,
-+        sample: nsh_core::element::ReaderScrollEvent,
-+    ) {
-+        let _ = self
-+            .tx
-+            .send(Message::ReaderScrolled(id, applied, Box::new(sample)));
-+    }
-+
-     /// Reports that a scroll key moved scroll view `id` by `key_move`. Sent
-     /// after the platform started its own key scroll, for every key move
-     /// and not End alone: the core takes a list on to its real end from
-@@ -4281,6 +4295,7 @@ fn ui_environment(env: &Environment, window: Size<Points>) -> nsh_core::element:
-         font_scale: env.font_scale,
-         reduce_motion: env.reduce_motion,
-         screen_reader: env.screen_reader,
-+        focus_cues: env.focus_cues,
-         reads_active_descendants: env.reads_active_descendants,
-         rtl: env.rtl,
-         pixel_ratio: env.pixel_ratio,
-@@ -4574,6 +4589,11 @@ fn handle<M: TextEngine>(script: Option<&Script>, state: &mut State<M>, message:
-                 log::info!(target: "nsh::perf", "event js: {}µs", start.elapsed().as_micros());
-             }
-         }
-+        Message::ReaderScrolled(id, applied, sample) => {
-+            state.events_handled += 1;
-+            state.dispatch_mouse_moves(script);
-+            state.core.reader_scrolled(id, applied, *sample);
-+        }
-         Message::Scroll(id, offset, applied) => {
-             state.core.set_scroll_offset(id, offset, applied);
-             let (x, y) = (offset.x.0, offset.y.0);
 diff --git a/tests/engine/rust_scrolling.rs b/tests/engine/rust_scrolling.rs
+index 1ab888c..46e9d98 100644
 --- a/tests/engine/rust_scrolling.rs
 +++ b/tests/engine/rust_scrolling.rs
 @@ -1,3 +1,4 @@
@@ -1140,7 +1153,7 @@ diff --git a/tests/engine/rust_scrolling.rs b/tests/engine/rust_scrolling.rs
  //! How a Rust component's scroll views and lists scroll on the engine:
  //! their behavior props reach the platform (and follow what they read),
  //! a list's sticky rows, keyboard dismissal, scroll and pull values go
-@@ -10,13 +11,17 @@
+@@ -10,7 +11,7 @@ use crossbeam_channel::Receiver;
  use nsh_core::{
      ApproxTextEngine, EventKind, EventPayload, KeyboardDismissMode, MountBatch, MountItem, NodeId,
      ScrollBehavior, SnapAlignment,
@@ -1149,17 +1162,18 @@ diff --git a/tests/engine/rust_scrolling.rs b/tests/engine/rust_scrolling.rs
      geometry::point,
      prelude::*,
  };
- use nsh_engine::{Engine, EngineConfig};
-
+@@ -18,6 +19,10 @@ use nsh_engine::{Engine, EngineConfig};
+ 
  use crate::ChannelSink;
-+
+ 
 +thread_local! {
 +    static READER_FLAGS: std::cell::Cell<Option<(bool, bool)>> = const { std::cell::Cell::new(None) };
 +}
-
++
  /// Snapping cards, a zooming view and a list with a sticky first row,
  /// and a button locking the first two.
-@@ -26,6 +31,8 @@
+ #[component]
+@@ -26,6 +31,8 @@ fn Scrolling() -> impl IntoElement {
      let offset = animated_value(0.0);
      let pulled = animated_value(0.0);
      let log = signal(String::from("idle"));
@@ -1168,7 +1182,7 @@ diff --git a/tests/engine/rust_scrolling.rs b/tests/engine/rust_scrolling.rs
      view()
          .flex_1()
          .child(
-@@ -54,6 +61,19 @@
+@@ -54,6 +61,19 @@ fn Scrolling() -> impl IntoElement {
                  || 50_usize,
                  |at| text(format!("row {}", at.index())).h(px(40.0)),
              )
@@ -1188,15 +1202,15 @@ diff --git a/tests/engine/rust_scrolling.rs b/tests/engine/rust_scrolling.rs
              .estimated_item_size(px(40.0))
              .h(px(300.0))
              .sticky_header_indices([0])
-@@ -65,6 +85,7 @@
+@@ -65,6 +85,7 @@ fn Scrolling() -> impl IntoElement {
          )
          .child(text("Lock").on_press(move |_: &()| unlocked.set(false)))
          .child(text(move || log.get()))
 +        .child(text(move || format!("legacy: {}", legacy.get())))
  }
-
+ 
  /// What the platform was sent about scrolling, by node.
-@@ -209,3 +230,92 @@
+@@ -209,3 +230,92 @@ fn rust_scroll_views_and_lists_send_how_they_scroll() {
      seen.drain(&rx);
      assert!(seen.shows("refreshing"), "{:?}", seen.texts);
  }

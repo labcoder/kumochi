@@ -132,6 +132,16 @@ impl Prepared {
         })
     }
 
+    #[cfg(test)]
+    pub(super) fn has_dwrite(&self) -> bool {
+        self.native.get().is_some_and(NativePrepared::has_dwrite)
+    }
+
+    #[cfg(test)]
+    pub(super) fn lines_capacity(&self) -> usize {
+        self.native.get().map_or(0, NativePrepared::lines_capacity)
+    }
+
     fn at_width(
         &self,
         engine: &DWriteTextEngine,
@@ -164,9 +174,20 @@ impl Prepared {
         size
     }
 
-    pub(super) fn layout(&self, engine: &DWriteTextEngine, width: Points) -> WinLayout {
+    pub(super) fn layout(
+        &self,
+        engine: &DWriteTextEngine,
+        width: Points,
+        policy: ReleasePolicy,
+    ) -> WinLayout {
         let (native, prefix) = self.at_width(engine, Some(width));
-        let mut suffix = engine.layout_native(native, width);
+        // An append chain reads the native line metrics after layout (`promote`).
+        let policy = if self.append.is_some() {
+            ReleasePolicy::Keep
+        } else {
+            policy
+        };
+        let mut suffix = engine.layout_native(native, width, policy);
         if let Some(prefix) = prefix {
             prefix.shift(native, &mut suffix);
         }
@@ -325,7 +346,7 @@ impl Append {
         if self.next.borrow().is_some() {
             return;
         }
-        let lines = native.lines.borrow();
+        let lines = native.transient.lines.borrow();
         // Avoid typesetting stable segments more frequently than every four lines, and
         // leave two lines of lookahead to keep the unfinished word and its wrap in the tail.
         if lines.len() < self.wait.max(6) || lines.len() != suffix.lines.len() {
@@ -368,7 +389,7 @@ impl Append {
                         None,
                     );
                     let size = engine.measure_native(&native_prefix, Some(width), px(0.0));
-                    let checked = native_prefix.lines.borrow();
+                    let checked = native_prefix.transient.lines.borrow();
                     let count = i + 1;
                     if checked.len() == count + usize::from(hard)
                         && checked[..count].iter().zip(&lines[..count]).all(|(a, b)| {

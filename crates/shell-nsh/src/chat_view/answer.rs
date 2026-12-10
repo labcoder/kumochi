@@ -16,7 +16,7 @@ use nsh_core::canvas::{LineCap, LineJoin};
 use nsh_core::element::{
     Accessible, AdaptiveColor, ClipboardWrite, InContext, IntoElement, Memo, Painter,
     ParentElement, SharedString, Signal, Styled, canvas, color, computed, open_url,
-    provide_context, px, relative, set_clipboard, set_timeout, signal, spawn, text, view,
+    provide_context, px, relative, set_clipboard_text, set_timeout, signal, spawn, text, view,
 };
 use nsh_core::geometry::{Length, bounds, point, size};
 
@@ -339,7 +339,7 @@ fn open(url: &str, notes: Notes) {
 }
 
 pub(super) fn copy(words: String, notes: Notes) {
-    let written = set_clipboard(words);
+    let written = set_clipboard_text(words);
     drop(spawn(async move {
         notes.show(match written.await {
             ClipboardWrite::Failed => Note::CopyFailed,

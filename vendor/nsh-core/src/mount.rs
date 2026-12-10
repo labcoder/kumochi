@@ -460,6 +460,9 @@ pub struct ScreenConfig {
     pub header_background_on_scroll: bool,
     /// The system tab bar leaves while this page is on top.
     pub hides_bottom_bar_when_pushed: bool,
+    /// The opaque background in the window's color under the page's content
+    /// (the desktops; on by default).
+    pub content_background: bool,
     /// Color of the back button and bar buttons.
     pub tint_color: Option<Color>,
     /// Header background.
@@ -481,6 +484,10 @@ pub struct ScreenConfig {
     pub prevent_back: bool,
     /// Push / pop transition.
     pub animation: ScreenAnimation,
+    /// The view the page zooms from and back into (`ios={{ zoomTransition
+    /// }}`, iOS 18+): the shared element of that key showing outside the
+    /// page, as the core found it when it sent the options.
+    pub zoom_source: Option<NodeId>,
     /// Leading header item view.
     pub left: Option<NodeId>,
     /// Trailing header item view.
@@ -526,6 +533,7 @@ impl Default for ScreenConfig {
             title_align: HeaderTitleAlign::Left,
             header_background_on_scroll: false,
             hides_bottom_bar_when_pushed: false,
+            content_background: true,
             tint_color: None,
             background_color: None,
             title_color: None,
@@ -534,6 +542,7 @@ impl Default for ScreenConfig {
             gesture_enabled: true,
             prevent_back: false,
             animation: ScreenAnimation::Default,
+            zoom_source: None,
             left: None,
             right: None,
             right_system_item: None,
@@ -686,6 +695,8 @@ pub struct InputConfig {
     pub auto_fill: crate::ops::AutoFill,
     /// The text runs right to left.
     pub rtl: bool,
+    /// Active BCP 47 locale for platform glyph selection (such as CJK Han unification variants).
+    pub locale: Option<crate::platform::Locale>,
     /// No caret is drawn (`caret={false}`).
     pub caret_hidden: bool,
     /// `inputAccessoryViewID` as set.
@@ -757,6 +768,7 @@ impl Default for InputConfig {
             caret_color: None,
             auto_fill: crate::ops::AutoFill::Default,
             rtl: false,
+            locale: None,
             caret_hidden: false,
             accessory_id: None,
             accessory: None,

@@ -9,5 +9,5 @@ path = "wgpu::Device::destroy"
 reason = "drop the device: destroying one faults the software adapter while others work"
 
 [[disallowed-methods]]
-path = "nsh_core::element::ambient::clipboard_string"
+path = "nsh_core::element::ambient::clipboard_text"
 reason = "it reads the whole pasteboard unbounded, with no change-count or item check, so it must never carry a key"

@@ -293,6 +293,8 @@ pub enum StoreOp {
         /// The local server's `ConnectionTag` when the turn arrived, which a local task must be
         /// bound to; `None` while none was ready.
         local: Option<u64>,
+        /// The run this turn's run replaced, and its thread, as the coordinator ended it.
+        replaced: Option<kumochi_protocol::message::WorkingTask>,
     },
     /// A turn repeating `repeats`' stored words, and its run, in an existing thread.
     BeginRepeat {
@@ -306,6 +308,8 @@ pub enum StoreOp {
         local_default: crate::config::DefaultIntent,
         /// As [`StoreOp::BeginTurn`]'s.
         local: Option<u64>,
+        /// As [`StoreOp::BeginTurn`]'s.
+        replaced: Option<kumochi_protocol::message::WorkingTask>,
     },
     /// The text streamed since the last write, then one step.
     CommitStep {

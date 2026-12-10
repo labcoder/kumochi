@@ -8,7 +8,7 @@ use kumochi_shell_core::settings::AppearanceChange;
 #[cfg(windows)]
 use nsh_core::element::JsEvent;
 use nsh_core::element::{Component, Environment, NoEvent, Root, Runtime, Scope};
-use nsh_core::keymap::{KeyMatch, Keystroke};
+use nsh_core::keymap::{KeyFocus, KeyMatch, Keystroke, Modifiers};
 use nsh_core::platform::Os;
 use nsh_core::{
     AccessibilityRole, Command, Core, EventKind, EventPayload, MountItem, NodeId, PayloadValue,
@@ -943,12 +943,18 @@ fn the_rate_dropdown_shows_saving_and_keeps_the_confirmed_choice_until_the_reply
     assert!(core.component_event(trigger, EventKind::Focus, &EventPayload::None));
     items.extend(core.commit().expect("the trigger takes the focus").items);
     // Typeahead on the focused, closed trigger picks without opening the list.
-    let u = Keystroke::parse("u", Os::Windows).expect("a key");
     let binding = items
         .iter()
         .rev()
         .find_map(|item| match item {
-            MountItem::Keymap(map) => match map.find(u, false, false) {
+            MountItem::Keymap(map) => match map.find_typed(
+                ROOT_ID,
+                "u",
+                Modifiers::default(),
+                KeyFocus::default(),
+                false,
+                false,
+            ) {
                 KeyMatch::Fire(id) => Some(id),
                 _ => None,
             },
@@ -958,7 +964,10 @@ fn the_rate_dropdown_shows_saving_and_keeps_the_confirmed_choice_until_the_reply
     assert!(core.component_event(
         ROOT_ID,
         EventKind::KeyCommand,
-        &EventPayload::Value(PayloadValue::Number(f64::from(binding)))
+        &EventPayload::Map(vec![
+            ("id", PayloadValue::Number(f64::from(binding))),
+            ("text", PayloadValue::Str("u".into())),
+        ])
     ));
     items.extend(core.commit().expect("render the pending rate save").items);
     assert_eq!(
@@ -1062,6 +1071,10 @@ fn activate_tab(core: &mut Core<TextEngine>, id: NodeId) {
 }
 
 #[test]
+#[expect(
+    clippy::large_stack_arrays,
+    reason = "two mounted cores, each over 8 KiB since NativeShell 0.9"
+)]
 fn the_panel_and_bare_settings_offer_the_shortcut_controls() {
     let (mut panel, mut panel_items) = mount_panel::<true>();
     activate_tab(&mut panel, tab_node(&panel_items, "Settings"));
@@ -1246,6 +1259,10 @@ fn only_the_active_body_is_exposed_to_a_screen_reader() {
 }
 
 #[test]
+#[expect(
+    clippy::large_stack_arrays,
+    reason = "two mounted cores, each over 8 KiB since NativeShell 0.9"
+)]
 fn a_sidebar_press_moves_the_single_focus_stop_off_the_former_section() {
     let (mut panel, mut items) = mount_panel::<true>();
     activate_tab(&mut panel, tab_node(&items, "Settings"));
@@ -2117,6 +2134,10 @@ impl<const INSTALLED: bool> Component for VoicePanel<INSTALLED> {
 }
 
 #[test]
+#[expect(
+    clippy::large_stack_arrays,
+    reason = "two mounted cores, each over 8 KiB since NativeShell 0.9"
+)]
 fn the_voice_page_fits_the_panel_without_scrolling() {
     use kumochi_shell_core::strings::{Strings, Text};
     for (models, (_core, items)) in [
