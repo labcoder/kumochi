@@ -14,7 +14,8 @@ use async_channel::{Receiver, RecvError, Sender, TryRecvError};
 use kumochi_protocol::geometry::ReleasePointer;
 use kumochi_protocol::message::{
     AppearanceSettings, CaptureFor, ControlToBrain, DataToShell, DockPosition, GestureId,
-    HeldScreen, LeaseGeneration, ModelChoice, ScreenHolds, ScreenOff, SettingsOp, SettingsView,
+    HeldScreen, LeaseGeneration, ModelChoice, Phase, ScreenHolds, ScreenOff, SettingsOp,
+    SettingsView,
 };
 use kumochi_render::Event as StageEvent;
 use kumochi_scene::text::Bounded;
@@ -632,6 +633,8 @@ pub(crate) enum Next {
     /// The pending hold's level, which Kumo follows while it listens, or a silent one once no hold
     /// is pending.
     Heard(VoiceLevel),
+    /// The shortcut's chord went down: a hold or a double tap may open the peek next.
+    ChordDown,
     /// Have a screen reader say this, from the dock's window.
     Announce(Announcement),
     /// The richest backdrop the system can draw changed.
@@ -909,6 +912,13 @@ impl Shell {
             reason = "the method's path fixes the driver's lifetime before the borrow names it"
         )]
         self.drive(|driver| driver.ended());
+    }
+
+    /// A hold or a run started: the drawing stage, if this shell draws, makes its device now.
+    fn wake_stage(&mut self) {
+        if let Scenes::Drawn(drawings) = &mut self.scenes {
+            drawings.wake();
+        }
     }
 
     /// One of the drawing stage's events; its warm, or its stop, may be what the replay's question
@@ -1944,6 +1954,10 @@ impl Shell {
                 self.hold_cancel();
             }
             LinkEvent::Connected(ref session) => self.hold_connected(session),
+            LinkEvent::RunState {
+                phase: Phase::Thinking | Phase::Answering,
+                ..
+            } => self.wake_stage(),
             LinkEvent::Settings {
                 generation,
                 answer: true,

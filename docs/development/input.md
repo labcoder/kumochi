@@ -850,9 +850,9 @@ session that has just started, which includes any wait for a drawing device. It 
 beside the timing of record, not a bar.
 
 `--nsh` times NativeShell's shell, staged as `kumochi.exe`. It has no observer: a Gate
-build's `--draw-timing` asks the same question once its pair admits turns and its drawing
-stage reports `Warmed`, so step 0 times the shell held for its session, through the
-same submission a typed send makes, the shell quits on its own after 30 seconds, and the
+build's `--draw-timing` asks the same question once its pair admits turns and the drawing
+stage it woke, as a hold's start would, reports `Warmed`, so step 0 times a stage that is warm
+by then, through the same submission a typed send makes, the shell quits on its own after 30 seconds, and the
 brain's receipt alone gives the report. A NativeShell trial isn't narrated. The narration-time
 field is zero with the current presenter; authored entrances and delays still count.
 The report estimates narration overlap only if a narrated predecessor reserves time
