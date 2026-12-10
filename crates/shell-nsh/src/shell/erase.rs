@@ -201,8 +201,11 @@ impl Shell {
                     self.finish_later(window);
                 }
             }
-            Press::TryAgain { offer } => {
-                let _refused = chat.runs_mut().try_again(offer, send);
+            Press::TryAgain {
+                offer,
+                remove_models,
+            } => {
+                let _refused = chat.runs_mut().try_again(offer, remove_models, send);
             }
             // Closing the maintenance page, or a page nothing shows, ends the shell on the bounded
             // quit, and the erase stays owed for the next shell.

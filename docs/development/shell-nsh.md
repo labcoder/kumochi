@@ -2714,7 +2714,10 @@ Kumochi window shows between the asking shell's exit and the fresh shell's first
 brain settles and the next start runs the first attempt before it publishes. A complete first
 attempt opens on Welcome's first step; anything else opens this window. A failure reads as the
 row's problem line, in the destructive color: `Incomplete` puts Try again in Delete…'s place and
-lists what's left under it, `Busy` offers nothing, and a link failure offers Retry below.
+lists what's left under it, `Busy` offers nothing, and a link failure offers Retry below. While
+the voice models are listed, the models checkbox shows under the row with help of its own,
+unchecked whenever the page is built, and Try again sends it: an erase that keeps the models can't
+finish while the settings that list them can't be read, and checking it lets it finish.
 While a retry runs the row reads "Deleting…" with Delete… disabled.
 
 ```mermaid

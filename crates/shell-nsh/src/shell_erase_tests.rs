@@ -582,6 +582,14 @@ fn left(category: Category) -> Remaining {
     remaining
 }
 
+/// Try again on `offer`, keeping the recorded models choice.
+fn kept_choice(offer: u64) -> Press {
+    Press::TryAgain {
+        offer,
+        remove_models: false,
+    }
+}
+
 /// The Try again the maintenance page shows.
 fn offer(shell: &Shell) -> u64 {
     match shell.screen.status {
@@ -1861,6 +1869,32 @@ fn the_frame_rate_choice_reaches_the_same_queue_and_waits_for_its_saved_answer()
     );
 }
 
+/// The page's models checkbox goes with its Try again, so an erase that keeps the models over
+/// settings that can't be read can remove them and finish.
+#[test]
+fn try_again_sends_the_page_s_models_choice() {
+    let (link, heard) = recording();
+    let mut shell = Shell::new(link);
+    connect(&mut shell, 1);
+    shell.apply(erased(
+        1,
+        None,
+        EraseState::Incomplete {
+            remaining: left(Category::Models),
+        },
+    ));
+    shell.erase_screen();
+    let offer = offer(&shell);
+    press(
+        &mut shell,
+        Press::TryAgain {
+            offer,
+            remove_models: true,
+        },
+    );
+    assert_eq!(sent(&heard), [erase(1, true)]);
+}
+
 /// A maintenance start holds the profile: one Try again per Incomplete, the link's own Retry
 /// when it fails, and the profile opens only from an ordinary snapshot after the handover.
 #[test]
@@ -1885,8 +1919,8 @@ fn maintenance_holds_the_profile_until_the_new_one_opens() {
         "a maintenance connection's settings place no dock"
     );
     let first = offer(&shell);
-    press(&mut shell, Press::TryAgain { offer: first });
-    press(&mut shell, Press::TryAgain { offer: first });
+    press(&mut shell, kept_choice(first));
+    press(&mut shell, kept_choice(first));
     assert_eq!(
         sent(&heard),
         [erase(1, false)],
@@ -1943,7 +1977,7 @@ fn maintenance_holds_the_profile_until_the_new_one_opens() {
     );
     assert_eq!(shell.screen.page, Page::Maintenance);
     open(&mut shell, 3);
-    press(&mut shell, Press::TryAgain { offer: first });
+    press(&mut shell, kept_choice(first));
     assert_eq!(sent(&heard), [], "a stale Try again erases nothing");
     assert_eq!(
         shell.screen.page,
