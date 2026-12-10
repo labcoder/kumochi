@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use kumochi_protocol::message::{
-    ConnectionKind, Content, ControlToShell, GestureId, HeldScreen, HoldFailure, RunOrigin,
-    ScreenClass, ThreadId, WorkingTask,
+    ConnectionKind, Content, ControlToShell, GestureId, HeldScreen, HoldFailure, ModelChoice,
+    ModelSlug, RunOrigin, ScreenClass, ThreadId, WorkingTask,
 };
 
 use super::availability::Arrived;
@@ -21,6 +21,77 @@ use crate::store::{Generation, UnsentScreen};
 pub struct HoldKey {
     pub(crate) epoch: u64,
     pub(crate) gesture: GestureId,
+}
+
+/// A typed turn, unique within its shell connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TypedKey {
+    pub(crate) epoch: u64,
+    pub(crate) turn: u32,
+}
+
+/// Where a run's picture came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PictureOrigin {
+    Hold(HoldKey),
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "C1 admits a typed turn's screen")
+    )]
+    Typed(TypedKey),
+}
+
+/// A run's picture with where it came from and the one recipient it may go to, frozen at
+/// admission, so no picture exists without either.
+#[derive(Debug)]
+pub(super) struct RunScreen {
+    pub(super) screen: Screen,
+    pub(super) origin: PictureOrigin,
+    /// The route it may go on, which names the account.
+    pub(super) route: crate::context::Route,
+    /// The model it may go to. Only a trusted fixture route admits a hold with none, and a
+    /// request with no model never carries a picture.
+    pub(super) model: Option<ModelSlug>,
+    /// The shell was told what the turn carried, which happens once: an image once a granted send
+    /// carrying it may have written it, anything else at the run's first request. A granted send
+    /// holds it told until it settles.
+    pub(super) told: bool,
+}
+
+impl RunScreen {
+    /// Whether a request on `route` for `choice` goes to the recipient frozen with the picture,
+    /// the account included. A hold's always does: its route and model come from what it froze.
+    pub(super) fn goes_to(
+        &self,
+        route: crate::context::Route,
+        choice: Option<&ModelChoice>,
+    ) -> bool {
+        self.route == route && choice.map(|choice| &choice.model) == self.model.as_ref()
+    }
+}
+
+#[cfg(test)]
+impl super::Run {
+    /// Puts `screen` on the run as typed turn 1's picture, which a granted send already carried
+    /// to `model` on the run's route.
+    pub(super) fn sent_screen(&mut self, model: &str, screen: Screen) {
+        self.screen = Some(RunScreen {
+            screen,
+            origin: PictureOrigin::Typed(TypedKey { epoch: 0, turn: 1 }),
+            route: self.route.expect("the run has a route"),
+            model: Some(ModelSlug::new(model).expect("a slug")),
+            told: true,
+        });
+    }
+
+    /// Replaces the run's picture with `screen`, keeping where it came from and its recipient.
+    pub(super) fn put_screen(&mut self, screen: Screen) {
+        self.screen.as_mut().expect("the run has a picture").screen = screen;
+    }
+
+    pub(super) fn screen_mut(&mut self) -> Option<&mut Screen> {
+        self.screen.as_mut().map(|screen| &mut screen.screen)
+    }
 }
 
 /// One recognition-time read, ordered after previously accepted store writes.
@@ -92,7 +163,7 @@ impl super::Run {
     /// At the run's first request: tells the shell once what its hold's screen carried, unless it
     /// carried an image, which waits for the grant since none of it leaves before that.
     pub(super) fn tell_screen_unless_image(&mut self, effects: &mut Vec<Effect>) {
-        let image = self.screen.as_ref().map(crate::context::Screen::held);
+        let image = self.screen().map(crate::context::Screen::held);
         if !matches!(
             image,
             Some(
@@ -106,15 +177,14 @@ impl super::Run {
 
     /// The picture still to be told, if this run has a held picture to authorize for a send.
     pub(super) fn carried(&self) -> Option<super::lease::Carried> {
-        let hold = self.hold.as_ref()?.key;
-        let outcome = self.screen.as_ref()?.held();
-        self.untold?;
+        let screen = self.screen.as_ref().filter(|screen| !screen.told)?;
+        let outcome = screen.screen.held();
         if !matches!(outcome, HeldScreen::Attached | HeldScreen::Screen) {
             return None;
         }
         Some(super::lease::Carried {
             run: self.id,
-            hold,
+            origin: screen.origin,
             outcome,
             thread: self.thread,
         })
@@ -123,7 +193,9 @@ impl super::Run {
     /// Whether a send of the run may have written its picture: a grant took the held image and no
     /// settlement has proved that send unsent.
     pub(super) fn exposed(&self) -> bool {
-        self.untold.is_none() && matches!(self.screen, Some(Screen::Picture(..)))
+        self.screen
+            .as_ref()
+            .is_some_and(|screen| screen.told && matches!(screen.screen, Screen::Picture(..)))
     }
 
     /// Why the run ends when its picture may no longer go after a send may have written it.
@@ -144,14 +216,13 @@ impl super::Run {
     /// `ModelCantSee` lines, never `Withdrawn`, which says the user turned sharing off. Once one
     /// may have, the picture stays, so the run's next build fails closed.
     pub(super) fn picture_lost(&mut self, effects: &mut Vec<Effect>) {
-        if self.untold.is_none() {
+        let Some(screen) = self.screen.as_mut().filter(|screen| !screen.told) else {
+            return;
+        };
+        if !matches!(screen.screen, Screen::Picture(..)) {
             return;
         }
-        let screen = match self.screen {
-            Some(Screen::Picture(..)) => Screen::PictureNotIncluded(ScreenClass::ModelCantSee),
-            _ => return,
-        };
-        self.screen = Some(screen);
+        screen.screen = Screen::PictureNotIncluded(ScreenClass::ModelCantSee);
         self.progress.unsent_screen = Some(UnsentScreen::ModelCantSee);
         match &mut self.begin {
             Some(StoreOp::BeginTurn { screen, .. }) => {
@@ -162,15 +233,24 @@ impl super::Run {
         self.tell_screen(effects);
     }
 
-    /// Tells the shell what its hold's screen carried, once.
+    /// Tells the shell what its hold's screen carried, once. A typed turn's picture is only
+    /// marked told: its stored row is what the user sees.
     pub(super) fn tell_screen(&mut self, effects: &mut Vec<Effect>) {
-        let (Some(gesture), Some(screen)) = (self.untold.take(), &self.screen) else {
+        let Some(screen) = self.screen.as_mut().filter(|screen| !screen.told) else {
             return;
         };
-        effects.push(Effect::Control(ControlToShell::HoldScreen {
-            gesture,
-            outcome: screen.held(),
-        }));
+        screen.told = true;
+        if let PictureOrigin::Hold(hold) = screen.origin {
+            effects.push(Effect::Control(ControlToShell::HoldScreen {
+                gesture: hold.gesture,
+                outcome: screen.screen.held(),
+            }));
+        }
+    }
+
+    /// The run's picture, or why it has none.
+    pub(super) fn screen(&self) -> Option<&Screen> {
+        self.screen.as_ref().map(|screen| &screen.screen)
     }
 }
 
@@ -182,11 +262,15 @@ impl Coordinator {
     /// carried, unless that send wrote none of it.
     pub(super) fn pictures_off(&mut self, effects: &mut Vec<Effect>) {
         for run in self.ending.iter_mut().chain(self.current.as_mut()) {
-            if !matches!(run.screen, Some(crate::context::Screen::Picture(..))) {
+            let Some(screen) = run
+                .screen
+                .as_mut()
+                .filter(|screen| matches!(screen.screen, Screen::Picture(..)))
+            else {
                 continue;
-            }
-            run.screen = Some(crate::context::Screen::Withdrawn);
-            if run.untold.take().is_none() {
+            };
+            screen.screen = Screen::Withdrawn;
+            if std::mem::replace(&mut screen.told, true) {
                 continue;
             }
             run.progress.unsent_screen = Some(UnsentScreen::Withdrawn);
@@ -200,7 +284,7 @@ impl Coordinator {
         self.revoke_pictures();
         // A Claude Code launch resends its written digest on every native turn, so it ends too.
         if let Some(run) = self.current.as_ref().filter(|run| {
-            (matches!(run.screen, Some(crate::context::Screen::Withdrawn))
+            (matches!(run.screen(), Some(Screen::Withdrawn))
                 && (run.key_granted || self.code_picture_grants(run.id).next().is_some()))
                 || self.code_digest_grant(run.id)
         }) {
@@ -268,6 +352,27 @@ impl Coordinator {
             snapshot.cancel.store(true, Ordering::SeqCst);
             return Err(());
         }
+        let screen = if let Some(screen) = screen {
+            let Ok(route) = self.route_for(snapshot.arrived, snapshot.defaults.choice.as_ref())
+            else {
+                // An admitted hold answers, so its route resolves.
+                snapshot.cancel.store(true, Ordering::SeqCst);
+                return Err(());
+            };
+            Some(RunScreen {
+                screen,
+                origin: PictureOrigin::Hold(snapshot.key),
+                route,
+                model: snapshot
+                    .defaults
+                    .choice
+                    .as_ref()
+                    .map(|choice| choice.model.clone()),
+                told: false,
+            })
+        } else {
+            None
+        };
         let mut effects = Vec::new();
         self.start_turn(
             RunOrigin::Hold {
@@ -291,7 +396,35 @@ impl Coordinator {
     /// The current run's screen, for tests outside the coordinator.
     #[cfg(test)]
     pub(crate) fn current_screen(&self) -> Option<&crate::context::Screen> {
-        self.current.as_ref().and_then(|run| run.screen.as_ref())
+        self.current.as_ref().and_then(super::Run::screen)
+    }
+
+    /// Starts typed turn `turn` carrying `screen` for `recipient`, as a typed screen turn will.
+    #[cfg(test)]
+    pub(super) fn submit_typed_picture(
+        &mut self,
+        turn: u32,
+        thread: Option<ThreadId>,
+        screen: Screen,
+        recipient: crate::context::PictureRecipient,
+    ) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        let screen = RunScreen {
+            screen,
+            origin: PictureOrigin::Typed(TypedKey { epoch: 0, turn }),
+            route: recipient.route,
+            model: Some(recipient.model),
+            told: false,
+        };
+        self.start_turn(
+            RunOrigin::Typed { turn },
+            thread,
+            super::Words::Typed("words".into()),
+            None,
+            Some(screen),
+            &mut effects,
+        );
+        effects
     }
 
     pub(crate) fn admits_hold(&self, snapshot: &HoldSnapshot) -> bool {
