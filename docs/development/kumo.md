@@ -527,6 +527,8 @@ Known limits:
   memory and a settled Quiet step to zero. It counts the frame, the view's packing and tasks, and
   the commit on the thread that steps the core. What the platform does with a commit, including
   the renderer's copy of the uniforms, is outside this count.
+  So are the steps before the cloud's first shaded frame (about 180 ms on a cold device), when the
+  plain Kumo underlay restyles on every moving step; that cost is not measured.
 - Round 3's lean, Working's sweep, its variable halo and its moving puffs have no channel in the
   presenter, so the shader doesn't draw them; they wait for the presenter, not a second table.
 
