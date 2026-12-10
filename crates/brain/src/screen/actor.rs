@@ -38,7 +38,6 @@ pub(crate) struct Owner {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum OwnerInput {
     Hold(u64),
-    #[cfg_attr(not(test), expect(dead_code, reason = "C2b captures typed turns"))]
     Typed(u64),
 }
 
