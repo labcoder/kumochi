@@ -370,6 +370,96 @@ async fn a_repeat_is_stored_once_and_then_refused() {
     thread.close().await.expect("closed");
 }
 
+/// The store's thread hands the run a turn or a repeat in Kumo's chat replaced on to the store,
+/// so the turn writes Kumo's one note that it stopped that task.
+#[tokio::test]
+async fn a_turn_or_repeat_that_replaced_a_tasks_run_notes_it_in_kumos_chat() {
+    use kumochi_protocol::message::{
+        DeliveryProof, HistoryFailure, HistoryFailureCause, RepeatHow, WorkingTask,
+    };
+
+    for repeat in [false, true] {
+        let scratch = Scratch::new(if repeat {
+            "stopped-by-repeat"
+        } else {
+            "stopped-by-turn"
+        });
+        let mut store = Store::open(&scratch.db()).expect("store");
+        store.recover().expect("recovered");
+        let main = store.main_thread().expect("main");
+        store
+            .begin_turn(main, None, RunId(1), "words")
+            .expect("turn");
+        let failure = HistoryFailure {
+            cause: HistoryFailureCause::AnthropicCredit,
+            delivery: DeliveryProof::NotSent,
+        };
+        store
+            .end_run_with_connection_failure(main, RunId(1), &[], failure)
+            .expect("failed");
+        let (events, _) = store.pages().events_page(main, None, 1).expect("page");
+        let event = events[0].id;
+        let task = ThreadId(store.high_water().expect("ids").0.0 + 1);
+        store
+            .begin_turn(task, Some("task"), RunId(2), "work")
+            .expect("task turn");
+        store
+            .end_run(
+                task,
+                RunId(2),
+                &[],
+                RunEnd::Interrupted(crate::store::Interruption::Replaced),
+            )
+            .expect("replaced");
+        let (acks, mut replies) = mpsc::unbounded_channel();
+        let custody = crate::test_support::custody(&store);
+        let thread = StoreThread::spawn(store, custody, acks, Schedule::default()).expect("thread");
+        let replaced = Some(WorkingTask {
+            thread: task,
+            run: RunId(2),
+        });
+        let (run, local_default) = (RunId(3), crate::config::DefaultIntent::Other);
+        assert!(thread.send(if repeat {
+            StoreOp::BeginRepeat {
+                thread: main,
+                run,
+                repeats: (event, RepeatHow::TryAgain),
+                local_default,
+                local: None,
+                replaced,
+            }
+        } else {
+            StoreOp::BeginTurn {
+                thread: main,
+                title: None,
+                run,
+                text: "next".into(),
+                screen: None,
+                local_default,
+                local: None,
+                replaced,
+            }
+        }));
+        assert_eq!(reply(&mut replies).await, Input::TurnStored { run });
+        thread.close().await.expect("closed");
+        let conn = Connection::open(scratch.db()).expect("raw open");
+        let mut notes = conn
+            .prepare("SELECT thread, body FROM events WHERE kind = 'task_stopped'")
+            .expect("query");
+        let notes: Vec<(i64, String)> = notes
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .expect("rows")
+            .collect::<Result<_, _>>()
+            .expect("notes");
+        let expected = format!(r#"{{"thread":{},"run":2}}"#, task.0);
+        assert_eq!(
+            notes,
+            [(i64::try_from(main.0).expect("id"), expected)],
+            "repeat: {repeat}"
+        );
+    }
+}
+
 /// No build serves a local server yet: a turn whose route is local, by the thread's own choice or
 /// by the default for a thread with none, keeps no text, title or thread. A cloud thread's turn
 /// under a local default is stored.
