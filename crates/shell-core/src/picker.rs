@@ -8,7 +8,7 @@
 use std::fmt;
 
 use kumochi_protocol::message::{
-    ConnectionKind, Effort, ModelChoice, ModelInfo, ModelName, effective_effort,
+    ConnectionKind, Effort, ModelChoice, ModelInfo, ModelName, SavedChoice, effective_effort,
 };
 
 use crate::settings::Settings;
@@ -118,11 +118,28 @@ pub enum Click {
     Double,
 }
 
+/// What a pick writes: a model and level, or, in a chat's picker, a return to the default.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Pick {
+    Model(ModelChoice),
+    /// The chat drops its own choice and follows the default again.
+    Default,
+}
+
+/// A chat picker's first entry, Use the default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DefaultEntry {
+    /// The chat follows the default.
+    pub ticked: bool,
+    /// The keys are on it.
+    pub highlighted: bool,
+}
+
 /// What a press or a key asks of the host.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Outcome {
-    /// The choice to write, when it changed.
-    pub send: Option<ModelChoice>,
+    /// What to write, when it changed.
+    pub send: Option<Pick>,
     /// The popover closes.
     pub close: bool,
 }
@@ -137,6 +154,10 @@ pub struct Picker {
     highlight: Option<usize>,
     /// The level the keys are on, once Right or Tab moved them to the levels.
     level: Option<Effort>,
+    /// A chat's picker: whether the chat follows the default. None in the default's own picker.
+    inherits: Option<bool>,
+    /// The keys are on Use the default.
+    on_default: bool,
 }
 
 impl fmt::Debug for Picker {
@@ -146,6 +167,8 @@ impl fmt::Debug for Picker {
             .field("picked", &self.picked)
             .field("highlight", &self.highlight)
             .field("level", &self.level)
+            .field("inherits", &self.inherits)
+            .field("on_default", &self.on_default)
             .finish()
     }
 }
@@ -154,11 +177,33 @@ impl Picker {
     /// Opens on `current`, highlighted in the list when a catalog offers it.
     #[must_use]
     pub fn open(settings: &Settings, current: Option<ModelChoice>) -> Self {
+        Self::opened(settings, current, None)
+    }
+
+    /// Opens a chat's picker on its saved choice, or on `default` while it follows it, with Use
+    /// the default first. It offers no local model: the brain sets no chat to one.
+    #[must_use]
+    pub fn for_chat(
+        settings: &Settings,
+        saved: &SavedChoice,
+        default: Option<ModelChoice>,
+    ) -> Self {
+        let (current, inherits) = match saved {
+            SavedChoice::Inherit => (default, true),
+            SavedChoice::Chosen(own) => (Some(own.clone()), false),
+            SavedChoice::Unavailable => (None, false),
+        };
+        Self::opened(settings, current, Some(inherits))
+    }
+
+    fn opened(settings: &Settings, current: Option<ModelChoice>, inherits: Option<bool>) -> Self {
         let mut picker = Self {
             query: String::new(),
             picked: current,
             highlight: None,
             level: None,
+            inherits,
+            on_default: inherits == Some(true),
         };
         picker.highlight = picker
             .rows(settings)
@@ -178,6 +223,9 @@ impl Picker {
         let query = self.query.trim().to_lowercase();
         settings
             .model_choices()
+            .filter(|(connection, _)| {
+                self.inherits.is_none() || *connection != ConnectionKind::LocalChat
+            })
             .filter(|(_, model)| {
                 query.is_empty()
                     || model.display_name.as_str().to_lowercase().contains(&query)
@@ -204,17 +252,29 @@ impl Picker {
         &self.query
     }
 
-    /// What the popover has picked; the chip shows the same once the host sent it.
+    /// What the popover has picked, none while a chat follows the default; the chip shows the
+    /// same once the host sent it.
     #[must_use]
     pub fn picked(&self) -> Option<&ModelChoice> {
-        self.picked.as_ref()
+        self.picked.as_ref().filter(|_| self.inherits != Some(true))
     }
 
-    /// The highlighted row, none once a catalog change left it past the end.
+    /// Use the default, in a chat's picker only.
+    #[must_use]
+    pub fn default_entry(&self) -> Option<DefaultEntry> {
+        self.inherits.map(|ticked| DefaultEntry {
+            ticked,
+            highlighted: self.on_default,
+        })
+    }
+
+    /// The highlighted row, none while the keys are on Use the default or once a catalog change
+    /// left it past the end.
     #[must_use]
     pub fn highlight(&self, settings: &Settings) -> Option<usize> {
         let count = self.rows(settings).len();
-        self.highlight.filter(|place| *place < count)
+        self.highlight
+            .filter(|place| *place < count && !self.on_default)
     }
 
     /// The level the keys are on: none while they're in the list, or once the picked model no
@@ -231,6 +291,21 @@ impl Picker {
         query.clone_into(&mut self.query);
         self.highlight = (!self.rows(settings).is_empty()).then_some(0);
         self.level = None;
+        self.on_default = false;
+    }
+
+    /// Picks Use the default and closes; nothing to write while the chat follows it already.
+    pub fn press_default(&mut self) -> Outcome {
+        let Some(inherits) = self.inherits else {
+            return Outcome::default();
+        };
+        self.inherits = Some(true);
+        self.on_default = true;
+        self.level = None;
+        Outcome {
+            send: (!inherits).then_some(Pick::Default),
+            close: true,
+        }
     }
 
     /// Picks the model at `place` among the rows, keeping the level when it lists it and else the
@@ -275,15 +350,26 @@ impl Picker {
         }
     }
 
-    /// Up and Down move in the list or the levels; Right or Tab picks the highlighted model and
-    /// moves to its levels, Left or Tab back; Enter picks and closes; Esc closes, keeping what's
-    /// picked.
+    /// Up and Down move in the list or the levels, Use the default above the list; Right or Tab
+    /// picks the highlighted model and moves to its levels, Left or Tab back; Enter picks and
+    /// closes; Esc closes, keeping what's picked.
     pub fn key(&mut self, settings: &Settings, key: Key) -> Outcome {
         if key == Key::Escape {
             return Outcome {
                 send: None,
                 close: true,
             };
+        }
+        if self.on_default {
+            match key {
+                Key::Down => {
+                    self.on_default = false;
+                    self.highlight = (!self.rows(settings).is_empty()).then_some(0);
+                }
+                Key::Enter => return self.press_default(),
+                _ => {}
+            }
+            return Outcome::default();
         }
         if let Some(level) = self.level_highlight(settings) {
             let levels = self.levels(settings);
@@ -303,6 +389,7 @@ impl Picker {
         self.level = None;
         let count = self.rows(settings).len();
         match (key, self.highlight(settings)) {
+            (Key::Up, Some(0) | None) if self.inherits.is_some() => self.on_default = true,
             (Key::Up, Some(place)) => self.highlight = Some(place.saturating_sub(1)),
             (Key::Down, Some(place)) => self.highlight = Some((place + 1).min(count - 1)),
             (Key::Up | Key::Down, None) if count > 0 => self.highlight = Some(0),
@@ -323,10 +410,12 @@ impl Picker {
         Outcome::default()
     }
 
-    /// Picks `choice`, giving it back to write when it changed.
-    fn pick(&mut self, choice: ModelChoice) -> Option<ModelChoice> {
-        let send = (self.picked.as_ref() != Some(&choice)).then(|| choice.clone());
+    /// Picks `choice`, giving it back to write when it changed or the chat followed the default.
+    fn pick(&mut self, choice: ModelChoice) -> Option<Pick> {
+        let send = (self.picked() != Some(&choice)).then(|| Pick::Model(choice.clone()));
         self.picked = Some(choice);
+        self.on_default = false;
+        self.inherits = self.inherits.map(|_| false);
         send
     }
 }

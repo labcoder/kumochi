@@ -400,6 +400,8 @@ texts! {
     ModelSearch => "model-search",
     ModelChoose => "model-choose",
     ModelPickAnother => "model-pick-another",
+    ModelUseDefault => "model-use-default",
+    ModelChecking => "model-checking",
     ModelThinking => "model-thinking",
     ModelLocal => "model-local",
     ModelChanged => "model-changed",

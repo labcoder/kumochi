@@ -1324,11 +1324,13 @@ mod tests {
             ),
             (ModelShown::PickAnother, "Pick another"),
             (ModelShown::Unknown, "Choose a model"),
+            (ModelShown::Checking, "Checking this chat's model"),
         ] {
             let (_, _, said) = sending(compose::Composer {
                 online: true,
                 chip: ChipShown {
                     model,
+                    read_only: false,
                     picker: None,
                 },
                 ..compose::Composer::default()
