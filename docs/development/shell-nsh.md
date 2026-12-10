@@ -2702,14 +2702,14 @@ folder yet. "Your data" holds Clear Kumo's chat, then Delete everything.
 
 **One switch, per platform.** `Host::DELETE_EVERYTHING` (`platform/mod.rs`) says whether a backend's
 brain erases its system's own sign-ins and files. It is true on Windows since the native complete
-erase passed (OSC-917), and false on the Mac and on unsupported systems. Where it is false the
-dialog's final button shows disabled and `Shell::confirm_erase` sends nothing, while the row and
-dialog still show. The Mac backend flips it with the Mac brain's erase of the Keychain and
-Kumochi's folders, and nothing else does. `the_shipped_shell_offers_delete_everything` fails on
-Windows if it goes false, and `a_platform_that_cannot_erase_sends_no_confirmation` covers the false
-case through `Shell::confirm_erase_on`. These erase tests assume a platform that erases, so they
-fail on the Mac until its value flips. Maintenance's Try again isn't gated: it exists only after
-an erase was recorded.
+erase passed (OSC-917), and false on the Mac and on unsupported systems. `Shell` takes it as the
+value `delete_everything`, and shows it as `Screen::offered`. Where it is false the dialog's final
+button shows disabled and `Shell::confirm_erase` sends nothing, while the row and dialog still
+show. The Mac backend flips the constant with the Mac brain's erase of the Keychain and Kumochi's
+folders, and nothing else does. The shell tests never read the constant: the shared rig sets
+`delete_everything`, so they run the same on every OS. `a_platform_that_erases_sends_the_confirmation`
+and `a_platform_that_cannot_erase_disables_the_final_button_and_sends_nothing` cover the two
+values. Maintenance's Try again isn't gated: it exists only after an erase was recorded.
 
 **Maintenance.** The first maintenance status opens the window on the maintenance page, even on a
 launch that never showed Settings. Escape does nothing there; the close press, Alt+F4 included,

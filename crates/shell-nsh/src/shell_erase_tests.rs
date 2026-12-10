@@ -599,11 +599,12 @@ fn offer(shell: &Shell) -> u64 {
     }
 }
 
-/// The shipped shell offers Delete everything: Privacy's row is available, and the final button's
-/// press sends one confirmation with the checkbox as it stood.
+/// On a platform whose brain erases, Privacy's row is available, the final button is enabled and
+/// its press sends one confirmation with the checkbox as it stood.
 #[test]
-fn the_shipped_shell_offers_delete_everything() {
+fn a_platform_that_erases_sends_the_confirmation() {
     let (mut shell, heard, panel) = with_panel(Instant::now());
+    assert!(shell.screen.offered, "the final button shows enabled");
     assert_eq!(shell.screen.status, EraseStatus::Available);
     sent(&heard);
     let opening = shell
@@ -622,20 +623,28 @@ fn the_shipped_shell_offers_delete_everything() {
     assert_eq!(shell.screen.status, EraseStatus::Requesting);
 }
 
-/// Where the platform doesn't erase, a press sends nothing and spends nothing: the opening still
-/// takes the press once the platform does.
+/// Where the platform's brain doesn't erase, the final button shows disabled and a press sends
+/// nothing and spends nothing: the opening still takes the press once the platform does.
 #[test]
-fn a_platform_that_cannot_erase_sends_no_confirmation() {
-    let (link, heard) = recording();
-    let mut shell = Shell::new(link);
-    connect(&mut shell, 1);
-    shell.apply(settings_at(1, DockPosition::Center));
+fn a_platform_that_cannot_erase_disables_the_final_button_and_sends_nothing() {
+    let (mut shell, heard, panel) = with_panel(Instant::now());
+    shell.delete_everything = false;
+    shell.erase_screen();
+    assert!(!shell.screen.offered, "the final button shows disabled");
     sent(&heard);
-    let opening = shell.opening.expect("the open profile's opening");
-    shell.confirm_erase_on(false, opening, true);
+    let opening = shell
+        .screen
+        .opening
+        .expect("an open profile shows an opening");
+    let press = SettingsPress::ConfirmErase {
+        opening,
+        remove_models: true,
+    };
+    in_panel(&mut shell, panel, press.clone());
     assert_eq!(sent(&heard), [], "the platform doesn't erase");
-    assert_eq!(shell.erase_status(), EraseStatus::Available);
-    shell.confirm_erase_on(true, opening, true);
+    assert_eq!(shell.screen.status, EraseStatus::Available);
+    shell.delete_everything = true;
+    in_panel(&mut shell, panel, press);
     assert_eq!(sent(&heard), [erase(1, true)]);
 }
 
@@ -646,6 +655,7 @@ fn a_platform_that_cannot_erase_sends_no_confirmation() {
 fn one_confirmation_per_opening_with_its_choice() {
     let (link, heard) = recording();
     let mut shell = Shell::new(link);
+    shell.delete_everything = true;
     connect(&mut shell, 1);
     assert_eq!(
         shell.opening, None,

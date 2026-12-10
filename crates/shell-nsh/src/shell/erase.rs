@@ -14,7 +14,6 @@ use super::{Act, Next, Offer, Owed, Shell};
 use crate::platform::erase::{Page, Press, Screen};
 use crate::platform::settings_view::{GeneralDisplay, PrivacyDisplay, VoiceDisplay, VoicePress};
 use crate::platform::welcome_view::Detail;
-use crate::platform::{Host as _, Os};
 use crate::ui::theme::Backdrop;
 
 impl Shell {
@@ -225,16 +224,7 @@ impl Shell {
     /// reads the request; only maintenance withdraws it.
     #[expect(clippy::fn_params_excessive_bools, reason = "the checkbox's one bit")]
     pub(super) fn confirm_erase(&mut self, opening: u64, remove_models: bool) {
-        self.confirm_erase_on(Os::DELETE_EVERYTHING, opening, remove_models);
-    }
-
-    /// [`Self::confirm_erase`] with the platform's answer given, so the off case is testable.
-    #[expect(
-        clippy::fn_params_excessive_bools,
-        reason = "the platform's bit and the checkbox's"
-    )]
-    pub(super) fn confirm_erase_on(&mut self, offered: bool, opening: u64, remove_models: bool) {
-        if self.quit || !offered || self.opening != Some(opening) {
+        if self.quit || !self.delete_everything || self.opening != Some(opening) {
             return;
         }
         let Self {
@@ -320,6 +310,7 @@ impl Shell {
             && old.status == status
             && old.link == self.linked
             && old.retry == retry
+            && old.offered == self.delete_everything
             && old.opening == self.opening
             && old.window == self.window
             && old.assistant == assistant
@@ -341,6 +332,7 @@ impl Shell {
             status,
             link: self.linked,
             retry,
+            offered: self.delete_everything,
             opening: self.opening,
             window: self.window,
             assistant: assistant.to_owned(),
