@@ -19,6 +19,7 @@ use kumochi_shell_core::link::{LinkEvent, LinkHandle, LinkStart};
 use kumochi_shell_core::platform::macos::Admitted;
 use kumochi_shell_core::platform::macos::desktop::{DisplayWatch, KeyWatch};
 use kumochi_shell_core::presence::role::{Report, Role};
+use kumochi_shell_core::voice::gates::CutView;
 use nsh_core::NodeId;
 use nsh_core::desktop::QuitRequestOptions;
 use nsh_core::element::Root;
@@ -52,8 +53,8 @@ impl Dormant for Mac {}
 impl Keys for Mac {
     const PLAIN_ESCAPE: EscapeSource = EscapeSource::Own;
 
-    fn watch(link: LinkHandle, route: Sender<NativeEvent>) {
-        keys::watch(link, route);
+    fn watch(link: LinkHandle, route: Sender<NativeEvent>, cuts: CutView) {
+        keys::watch(link, route, cuts);
     }
 
     /// Nothing listens for shortcuts, so nothing is wired.
