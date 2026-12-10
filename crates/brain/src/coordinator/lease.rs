@@ -400,7 +400,7 @@ impl Coordinator {
                     let choice = run.hold.as_ref()?.defaults.choice.as_ref()?;
                     Some((choice.connection, &choice.model))
                 },
-                |screen| Some((screen.recipient.route.kind, &screen.recipient.model)),
+                |screen| Some((screen.route.kind, screen.model.as_ref()?)),
             )
         }) else {
             return;

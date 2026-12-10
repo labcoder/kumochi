@@ -1780,15 +1780,20 @@ fn a_picture_is_told_only_to_the_hold_it_came_from() {
 }
 
 /// A picture goes only to the recipient frozen with it, the account included: the same model on
-/// another `ChatGPT` sign-in is another recipient, so the run fails before any request starts.
+/// another `ChatGPT` sign-in, or another model on the same one, is another recipient, so the run
+/// fails before any request starts.
 #[test]
 fn a_picture_goes_only_to_the_account_frozen_with_it() {
     use crate::context::{PictureRecipient, Route};
-    for (tag, sends) in [(0, true), (1, false)] {
+    for (tag, model, sends) in [
+        (0, "captured", true),
+        (1, "captured", false),
+        (0, "other", false),
+    ] {
         let mut core = ready_for("captured");
         let recipient = PictureRecipient {
             route: Route::chatgpt(tag),
-            model: ModelSlug::new("captured").unwrap(),
+            model: ModelSlug::new(model).unwrap(),
         };
         core.submit_typed_picture(3, Some(T), image(), recipient);
         core.handle(Input::TurnStored { run: R }).unwrap();
@@ -1797,8 +1802,46 @@ fn a_picture_goes_only_to_the_account_frozen_with_it() {
             .iter()
             .filter(|effect| matches!(effect, Effect::StartEngine { .. }))
             .count();
-        assert_eq!(engines, usize::from(sends), "{tag}");
-        assert_eq!(screen_unavailable(&effects), !sends, "{tag}");
-        assert_eq!(core.current_run(), sends.then_some(R), "{tag}");
+        assert_eq!(engines, usize::from(sends), "{tag} {model}");
+        assert_eq!(screen_unavailable(&effects), !sends, "{tag} {model}");
+        assert_eq!(core.current_run(), sends.then_some(R), "{tag} {model}");
     }
+}
+
+/// A typed picture whose frozen model stops taking pictures is lost for good: when the catalog
+/// takes it again, the run's first request still goes without it, as the model can't see it.
+#[test]
+fn a_typed_picture_lost_to_its_recipient_stays_lost() {
+    use crate::context::{InputItem, PictureRecipient, Role, Route};
+    let mut core = ready_for("captured");
+    let recipient = PictureRecipient {
+        route: Route::chatgpt(0),
+        model: ModelSlug::new("captured").unwrap(),
+    };
+    core.submit_typed_picture(3, Some(T), image(), recipient);
+    core.handle(Input::TurnStored { run: R }).unwrap();
+    let Input::Engines(kind, Availability::Ready(mut blind)) =
+        held_catalog("captured", Effort::Low)
+    else {
+        unreachable!()
+    };
+    blind.images.clear();
+    core.handle(Input::Engines(kind, Availability::Ready(blind)))
+        .unwrap();
+    core.handle(held_catalog("captured", Effort::Low)).unwrap();
+    let effects = core.handle(typed_build(&core)).unwrap();
+    assert_eq!(
+        started(&effects),
+        [vec![
+            InputItem::Message {
+                role: Role::User,
+                text: "words".to_owned(),
+            },
+            InputItem::Message {
+                role: Role::Developer,
+                text: "The screen was not included: this model can't be sent images.".to_owned(),
+            },
+        ]]
+    );
+    assert!(effects.contains(&Effect::Store(StoreOp::CantSeeScreen { run: R })));
 }

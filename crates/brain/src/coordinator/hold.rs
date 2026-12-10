@@ -7,12 +7,12 @@ use std::time::Instant;
 
 use kumochi_protocol::message::{
     ConnectionKind, Content, ControlToShell, GestureId, HeldScreen, HoldFailure, ModelChoice,
-    RunOrigin, ScreenClass, ThreadId, WorkingTask,
+    ModelSlug, RunOrigin, ScreenClass, ThreadId, WorkingTask,
 };
 
 use super::availability::Arrived;
 use super::{Coordinator, Effect, Input, StoreOp, admission};
-use crate::context::{Origin, PictureRecipient, RunSnapshot, Screen};
+use crate::context::{Origin, RunSnapshot, Screen};
 use crate::recall::control::{Control, READ_TIME};
 use crate::store::{Generation, UnsentScreen};
 
@@ -47,7 +47,11 @@ pub(crate) enum PictureOrigin {
 pub(super) struct RunScreen {
     pub(super) screen: Screen,
     pub(super) origin: PictureOrigin,
-    pub(super) recipient: PictureRecipient,
+    /// The route it may go on, which names the account.
+    pub(super) route: crate::context::Route,
+    /// The model it may go to. Only a trusted fixture route admits a hold with none, and a
+    /// request with no model never carries a picture.
+    pub(super) model: Option<ModelSlug>,
     /// The shell was told what the turn carried, which happens once: an image once a granted send
     /// carrying it may have written it, anything else at the run's first request. A granted send
     /// holds it told until it settles.
@@ -62,8 +66,7 @@ impl RunScreen {
         route: crate::context::Route,
         choice: Option<&ModelChoice>,
     ) -> bool {
-        self.recipient.route == route
-            && choice.is_some_and(|choice| choice.model == self.recipient.model)
+        self.route == route && choice.map(|choice| &choice.model) == self.model.as_ref()
     }
 }
 
@@ -72,14 +75,11 @@ impl super::Run {
     /// Puts `screen` on the run as typed turn 1's picture, which a granted send already carried
     /// to `model` on the run's route.
     pub(super) fn sent_screen(&mut self, model: &str, screen: Screen) {
-        let recipient = PictureRecipient {
-            route: self.route.expect("the run has a route"),
-            model: kumochi_protocol::message::ModelSlug::new(model).expect("a slug"),
-        };
         self.screen = Some(RunScreen {
             screen,
             origin: PictureOrigin::Typed(TypedKey { epoch: 0, turn: 1 }),
-            recipient,
+            route: self.route.expect("the run has a route"),
+            model: Some(ModelSlug::new(model).expect("a slug")),
             told: true,
         });
     }
@@ -345,21 +345,34 @@ impl Coordinator {
         text: Content,
         screen: Option<crate::context::Screen>,
     ) -> Result<Vec<Effect>, ()> {
-        let recipient = self.recipient(&snapshot);
         if text.trim().is_empty()
             || !self.admits_hold(&snapshot)
             || self.replacement_for(snapshot.thread) != snapshot.working
-            || (screen.is_some() && recipient.is_none())
         {
             snapshot.cancel.store(true, Ordering::SeqCst);
             return Err(());
         }
-        let screen = screen.zip(recipient).map(|(screen, recipient)| RunScreen {
-            screen,
-            origin: PictureOrigin::Hold(snapshot.key),
-            recipient,
-            told: false,
-        });
+        let screen = if let Some(screen) = screen {
+            let Ok(route) = self.route_for(snapshot.arrived, snapshot.defaults.choice.as_ref())
+            else {
+                // An admitted hold answers, so its route resolves.
+                snapshot.cancel.store(true, Ordering::SeqCst);
+                return Err(());
+            };
+            Some(RunScreen {
+                screen,
+                origin: PictureOrigin::Hold(snapshot.key),
+                route,
+                model: snapshot
+                    .defaults
+                    .choice
+                    .as_ref()
+                    .map(|choice| choice.model.clone()),
+                told: false,
+            })
+        } else {
+            None
+        };
         let mut effects = Vec::new();
         self.start_turn(
             RunOrigin::Hold {
@@ -393,13 +406,14 @@ impl Coordinator {
         turn: u32,
         thread: Option<ThreadId>,
         screen: Screen,
-        recipient: PictureRecipient,
+        recipient: crate::context::PictureRecipient,
     ) -> Vec<Effect> {
         let mut effects = Vec::new();
         let screen = RunScreen {
             screen,
             origin: PictureOrigin::Typed(TypedKey { epoch: 0, turn }),
-            recipient,
+            route: recipient.route,
+            model: Some(recipient.model),
             told: false,
         };
         self.start_turn(
@@ -411,17 +425,6 @@ impl Coordinator {
             &mut effects,
         );
         effects
-    }
-
-    /// The one recipient `hold`'s picture may go to: its choice's model on the sign-in its kind
-    /// had when it began. `None` only for a hold that can't answer.
-    fn recipient(&self, hold: &HoldSnapshot) -> Option<PictureRecipient> {
-        let choice = hold.defaults.choice.as_ref()?;
-        let route = self.route_for(hold.arrived, Some(choice)).ok()?;
-        Some(PictureRecipient {
-            route,
-            model: choice.model.clone(),
-        })
     }
 
     pub(crate) fn admits_hold(&self, snapshot: &HoldSnapshot) -> bool {

@@ -1404,7 +1404,7 @@ fn an_inline_begin_is_refused_before_scene_writes_on_model_and_mcp_routes() {
     }
 }
 
-/// The run's hold sent a picture of the screen on a `ChatGPT` model.
+/// A granted send of the run already carried a picture of the screen to a `ChatGPT` model.
 fn sent_picture(core: &mut Coordinator) {
     let current = core.current.as_mut().expect("run");
     current.pictured = true;
