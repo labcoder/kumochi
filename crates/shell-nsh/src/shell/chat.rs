@@ -111,6 +111,13 @@ pub(crate) enum TasksInput {
         thread: ThreadId,
         words: String,
     },
+    /// "Not now" to a card's reply that would stop a working task.
+    NotNow,
+    /// "Send and stop it", with the card's reply as it reads now.
+    Replace {
+        thread: ThreadId,
+        words: String,
+    },
     /// A card, a reply's Open the task, All tasks, Next or New task.
     Open(Open),
     /// The answer to a task's Delete… question.
@@ -133,6 +140,12 @@ impl fmt::Debug for TasksInput {
             Self::Sleeping(sleeping) => f.debug_tuple("Sleeping").field(sleeping).finish(),
             Self::Answer { thread, words } => f
                 .debug_struct("Answer")
+                .field("thread", thread)
+                .field("len", &words.len())
+                .finish(),
+            Self::NotNow => f.write_str("NotNow"),
+            Self::Replace { thread, words } => f
+                .debug_struct("Replace")
                 .field("thread", thread)
                 .field("len", &words.len())
                 .finish(),
@@ -737,6 +750,8 @@ impl Shell {
         }
         match input {
             TasksInput::Answer { thread, words } => self.answer_in_place(&visit, thread, words),
+            TasksInput::NotNow => self.answer_not_now(&visit),
+            TasksInput::Replace { thread, words } => self.answer_replacing(&visit, thread, words),
             TasksInput::Delete(thread) => self.task_delete(&visit, thread, now),
             TasksInput::Rename { thread, title } => self.task_rename(&visit, thread, &title),
             TasksInput::CarryOn => {

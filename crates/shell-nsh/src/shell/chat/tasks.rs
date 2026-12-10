@@ -11,15 +11,16 @@ use kumochi_protocol::message::{
     ThreadRow,
 };
 use kumochi_shell_core::link::{LinkEvent, Session};
+use kumochi_shell_core::presence::kumo::task::working_title;
 use kumochi_shell_core::presence::typing::{self, Admission, Decision, Submission};
 use kumochi_shell_core::presence::wanted::Tab;
-use kumochi_shell_core::runs::Target;
+use kumochi_shell_core::runs::{Target, TaskReplacement};
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::tasks::{self, Group, Line, List, Open, Overview, Pending, Sleeping};
 
 use super::super::{Next, Owed, Shell};
 use super::Visit;
-use super::compose::Told;
+use super::compose::{Asking, Told};
 
 /// How long typing rests before a search is read.
 pub(crate) const SEARCH_DELAY: Duration = Duration::from_millis(150);
@@ -49,6 +50,8 @@ pub(crate) struct Cards {
     pub(crate) deletes_full: bool,
     /// The assistant's name, for the Delete… question's note.
     pub(crate) assistant: String,
+    /// The Needs you card whose reply asks first because another task works, and that task.
+    pub(crate) asking: Option<(ThreadId, Asking)>,
 }
 
 impl Default for Cards {
@@ -66,6 +69,7 @@ impl Default for Cards {
             named: false,
             deletes_full: false,
             assistant: DEFAULT_ASSISTANT_NAME.to_owned(),
+            asking: None,
         }
     }
 }
@@ -86,6 +90,7 @@ impl fmt::Debug for Cards {
             .field("named", &self.named)
             .field("deletes_full", &self.deletes_full)
             .field("assistant_len", &self.assistant.len())
+            .field("asking", &self.asking)
             .finish()
     }
 }
@@ -211,6 +216,8 @@ pub(super) struct Pump {
     pub(super) search_at: Option<(Instant, String)>,
     /// The Needs you card whose reply keeps its task the target until the brain answers it.
     pub(super) answering: Option<ThreadId>,
+    /// That reply's one-use question while another task works, as the box asks it.
+    asked: Option<(Visit, TaskReplacement)>,
     /// The Tasks tab's intent; input's target is Runs' alone.
     pub(super) open: Open,
     /// The intent was applied on the Tasks tab, so an open Done task is acknowledged.
@@ -255,7 +262,13 @@ impl Shell {
             // shortcut: a brain that refuses its run after naming it restores nothing, since the
             // target is Kumo's by then, so the reply's words are lost; keep them with the card if
             // replies restore.
-            if m.overview.answering.is_some() && !m.runs.turn_owed() {
+            let stands = m.overview.asked.as_ref().is_some_and(|(visit, offer)| {
+                m.tasks.as_ref() == Some(visit) && m.runs.replacement_stands(offer)
+            });
+            if !stands && m.overview.asked.take().is_some() {
+                m.overview.dirty = true;
+            }
+            if m.overview.answering.is_some() && !stands && !m.runs.turn_owed() {
                 m.overview.answering = None;
                 let tab = if m.tasks.is_some() {
                     Tab::Tasks
@@ -332,6 +345,21 @@ impl Shell {
             },
             named: m.overview.named,
             deletes_full: !m.runs.can_delete(),
+            asking: m.overview.asked.as_ref().zip(m.overview.answering).map(
+                |((_, offer), thread)| {
+                    let working = offer.working();
+                    let row = m.browse.row(working.thread);
+                    let task = row.or_else(|| m.threads.row(working.thread));
+                    (
+                        thread,
+                        Asking {
+                            task: task
+                                .and_then(|row| working_title(working, row))
+                                .map(str::to_owned),
+                        },
+                    )
+                },
+            ),
             assistant: m.threads.settings.as_ref().map_or_else(
                 || DEFAULT_ASSISTANT_NAME.to_owned(),
                 |settings| settings.assistant_name.as_str().to_owned(),
@@ -454,7 +482,11 @@ impl Shell {
         let admission = typing::admit(&self.link, session.as_ref());
         let submission = {
             let mut m = self.chat.0.borrow_mut();
-            if m.tasks.as_ref() != Some(visit) || !m.overview.told.needs_you(thread) {
+            let m = &mut *m;
+            if m.tasks.as_ref() != Some(visit)
+                || !m.overview.told.needs_you(thread)
+                || m.overview.asked.is_some()
+            {
                 return;
             }
             if m.overview.answering.is_some() {
@@ -470,9 +502,11 @@ impl Shell {
                         typing::submit(&mut m.runs, &self.link, session.as_ref(), &words)
                     }
                     Decision::Refused(text) => Submission::Refused(text),
-                    // shortcut: a reply while another task works says so rather than asking to
-                    // stop it; see the follow-up for card replies.
-                    Decision::Ask(_) => Submission::Refused(Text::TasksOneAtATime),
+                    Decision::Ask(offer) => {
+                        m.overview.asked = Some((visit.clone(), offer));
+                        m.overview.dirty = true;
+                        return;
+                    }
                     Decision::Wait => Submission::Refused(Text::TurnBusy),
                     Decision::Ignore => Submission::Blank,
                 }
@@ -483,6 +517,50 @@ impl Shell {
             Told::Answered {
                 sent: words,
                 submission,
+                to: Target::Task(thread),
+            },
+        )));
+    }
+}
+
+impl Shell {
+    /// A card's Not now: its question closes, the reply keeps its words, and input returns to Kumo.
+    pub(super) fn answer_not_now(&mut self, visit: &Visit) {
+        let mut m = self.chat.0.borrow_mut();
+        if m.overview
+            .asked
+            .take_if(|(asked, _)| asked == visit)
+            .is_some()
+        {
+            m.overview.dirty = true;
+        }
+    }
+
+    /// A card's Send and stop it: spends its question once, with the reply's words now.
+    pub(super) fn answer_replacing(&mut self, visit: &Visit, thread: ThreadId, words: String) {
+        let session = self.open_session();
+        let audio = self.link.audio_session();
+        let result = {
+            let mut m = self.chat.0.borrow_mut();
+            if m.overview.answering != Some(thread) {
+                return;
+            }
+            let Some((_, offer)) = m.overview.asked.take_if(|(asked, _)| asked == visit) else {
+                return;
+            };
+            m.overview.dirty = true;
+            m.runs
+                .confirm_task_replacement(offer, &words, audio, |turn| {
+                    session
+                        .as_ref()
+                        .is_some_and(|session| self.link.send_data(session, turn))
+                })
+        };
+        self.owed.push(Owed::Next(Next::Answered(
+            thread,
+            Told::Answered {
+                sent: words,
+                submission: result.into(),
                 to: Target::Task(thread),
             },
         )));

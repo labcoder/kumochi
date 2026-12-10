@@ -10,14 +10,15 @@ use kumochi_shell_core::tasks::{Ago, Group, List, Open, Pending, Sleeping, ago};
 use nsh_base::{button, theme};
 use nsh_core::element::{
     Accessible, AdaptiveColor, Element, FontWeight, IntoElement, IntoReactive, ParentElement,
-    ReadSignal, SharedString, Signal, StyleRefinement, Styled, each, element_ref, px,
-    request_animation_frame, scroll, signal, text, view, when,
+    ReadSignal, SharedString, Signal, StyleRefinement, Styled, computed, each, effect, element_ref,
+    px, request_animation_frame, scroll, signal, stored, text, view, when,
 };
 use nsh_core::{LiveRegion, SubmitBehavior};
 
 use crate::platform::shell::chat::TasksInput;
 use crate::platform::shell::chat::compose::Told;
 use crate::platform::shell::chat::tasks::{Card, CardLine, Cards, Opened};
+use crate::platform::typing_view::replace_question;
 use crate::ui::button::{Kind, action, action_button, compact};
 use crate::ui::control::{Pressable, clear};
 use crate::ui::text::{body, heading, muted};
@@ -664,22 +665,45 @@ fn card_view(
 }
 
 /// A Needs you card's reply field, focused as it opens: Enter or Send sends its words to the task,
-/// and the line under it says why a reply wasn't sent.
+/// and the line under it says why a reply wasn't sent. One that would stop another task's run asks
+/// the box's question first, whose Not now takes the focus and whose answer leaves the words.
 fn reply(
     state: TasksState,
     card: ReadSignal<Card>,
     strings: Rc<Strings>,
     send: impl Fn(TasksInput) + Clone + 'static,
 ) -> impl IntoElement {
-    let TasksState { reply, notice, .. } = state;
+    let TasksState {
+        reply,
+        notice,
+        cards,
+        ..
+    } = state;
     let (thread, hint) =
         card.with_untracked(|card| (card.id, strings.with_task(Text::TasksReply, &card.title)));
     let answer = move |words: String| TasksInput::Answer { thread, words };
     let sendable = move || reply.with(|words| !words.trim().is_empty());
-    let (submitted, opened) = (send.clone(), send.clone());
+    let (submitted, opened, declined, confirmed) =
+        (send.clone(), send.clone(), send.clone(), send.clone());
     let open_label = strings.get(Text::TasksOpenTask);
     let field = element_ref();
     drop(request_animation_frame(move |_| field.focus()));
+    let asked =
+        computed(move || cards.with(|c| c.asking.as_ref().is_some_and(|(on, _)| *on == thread)));
+    let not_now = element_ref();
+    let was = stored(false);
+    effect(move || {
+        let open = asked.get();
+        if was.replace(open) != open {
+            drop(request_animation_frame(move |_| {
+                if open {
+                    not_now.focus();
+                } else {
+                    field.focus();
+                }
+            }));
+        }
+    });
     view()
         .flex_col()
         .gap(px(4.0))
@@ -728,6 +752,27 @@ fn reply(
                     }),
                 ),
         )
+        .child(when(asked, move || {
+            let (declined, confirmed) = (declined.clone(), confirmed.clone());
+            replace_question(
+                move || {
+                    cards.with(|c| {
+                        c.asking
+                            .as_ref()
+                            .and_then(|(_, asking)| asking.task.clone())
+                    })
+                },
+                || false,
+                not_now,
+                move || declined(TasksInput::NotNow),
+                move || {
+                    confirmed(TasksInput::Replace {
+                        thread,
+                        words: reply.get_untracked(),
+                    });
+                },
+            )
+        }))
         .child(view().flex_row().child(action(
             open_label,
             Kind::Link,

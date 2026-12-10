@@ -4,7 +4,7 @@
 
 use std::rc::Rc;
 
-use crate::platform::shell::chat::compose::{self, Asking, Composer, Trailing};
+use crate::platform::shell::chat::compose::{self, Composer, Trailing};
 use crate::ui::{
     button::{Kind, action_button, compact},
     control::{Pressable, clear},
@@ -606,47 +606,61 @@ fn question(
         }
     });
     when(asking, move || {
-        let strings = Strings::english();
         let (declined, confirmed) = (compose.clone(), compose.clone());
-        view()
-            .flex_row()
-            .items_center()
-            .gap(px(8.0))
-            .mx(inset)
-            .mb(px(8.0))
-            .child(
-                text(move || {
-                    composer.with(|c| match &c.asking {
-                        Some(Asking { task: Some(task) }) => {
-                            strings.with_task(Text::TaskReplaceAsk, task)
-                        }
-                        _ => strings.get(Text::TaskReplaceAskUnnamed),
-                    })
-                })
-                .accessibility_live_region(|| LiveRegion::Assertive)
-                .flex_1()
-                .text_size(|| px(theme().number(Size::TextBody.token()).unwrap_or(14.0)))
-                .line_height(|| px(theme().number(Size::LeadingBody.token()).unwrap_or(20.0)))
-                .text_color(|| theme().foreground),
-            )
-            .child(
-                action_button(
-                    Strings::english().get(Text::TaskReplaceNotNow),
-                    Kind::Secondary,
-                    move || !admitted.get(),
-                )
-                .element_ref(&not_now)
-                .on_press(move || declined(compose::Input::NotNow)),
-            )
-            .child(
-                action_button(
-                    Strings::english().get(Text::TaskReplaceConfirm),
-                    Kind::Primary,
-                    move || !admitted.get(),
-                )
-                .on_press(move || confirmed(compose::Input::Replace(draft.get_untracked()))),
-            )
+        replace_question(
+            move || composer.with(|c| c.asking.as_ref().and_then(|asking| asking.task.clone())),
+            move || !admitted.get(),
+            not_now,
+            move || declined(compose::Input::NotNow),
+            move || confirmed(compose::Input::Replace(draft.get_untracked())),
+        )
+        .mx(inset)
+        .mb(px(8.0))
     })
+}
+
+/// The one-task question's row: what sending stops, Not now and Send and stop it. The message box
+/// and a Needs you card's reply ask it alike; `task` is the working task's title when known.
+pub(crate) fn replace_question(
+    task: impl Fn() -> Option<String> + 'static,
+    disabled: impl Fn() -> bool + Clone + 'static,
+    not_now: ElementRef,
+    declined: impl Fn() + 'static,
+    confirmed: impl Fn() + 'static,
+) -> View {
+    let strings = Strings::english();
+    view()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .child(
+            text(move || match task() {
+                Some(task) => strings.with_task(Text::TaskReplaceAsk, &task),
+                None => strings.get(Text::TaskReplaceAskUnnamed),
+            })
+            .accessibility_live_region(|| LiveRegion::Assertive)
+            .flex_1()
+            .text_size(|| px(theme().number(Size::TextBody.token()).unwrap_or(14.0)))
+            .line_height(|| px(theme().number(Size::LeadingBody.token()).unwrap_or(20.0)))
+            .text_color(|| theme().foreground),
+        )
+        .child(
+            action_button(
+                Strings::english().get(Text::TaskReplaceNotNow),
+                Kind::Secondary,
+                disabled.clone(),
+            )
+            .element_ref(&not_now)
+            .on_press(move || declined()),
+        )
+        .child(
+            action_button(
+                Strings::english().get(Text::TaskReplaceConfirm),
+                Kind::Primary,
+                disabled,
+            )
+            .on_press(move || confirmed()),
+        )
 }
 
 #[cfg(test)]
@@ -656,6 +670,7 @@ mod tests {
     use nsh_core::{Core, MountItem, Points, Size as Extent};
 
     use super::*;
+    use crate::platform::shell::chat::compose::Asking;
     use crate::ui::theme::{self as palette, Look};
 
     struct Composer;
