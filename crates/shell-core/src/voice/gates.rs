@@ -3,8 +3,10 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use arc_swap::ArcSwap;
 use async_channel::{Receiver, Sender};
 use kumochi_protocol::message::{GestureId, RunId};
 
@@ -128,7 +130,7 @@ pub struct Gates {
     /// The count of explicit inputs that may cut speech, and the count at the newest accepted
     /// Enter: the fresher of a hold and a question wins.
     inputs: Rc<Cell<(u64, u64)>>,
-    cutting: Rc<Cutting>,
+    cutting: CutView,
     poke: Sender<()>,
     pokes: Receiver<()>,
 }
@@ -148,13 +150,47 @@ impl Drop for HoldBack {
     }
 }
 
-/// What the raw chord and an input that cuts speech share (`barge_in.rs`).
-#[derive(Default)]
+/// What the raw chord reads of an input that cuts speech, from any thread and without waiting:
+/// the accepted pair's presentation and the run its drain waits on, as one snapshot. Only the
+/// gates' owner writes it, after applying the link event or drain that changed it; each read
+/// names its pair, so a reader a connection ahead of or behind the owner reads nothing.
+#[derive(Clone, Default)]
+pub struct CutView(Arc<ArcSwap<Cutting>>);
+
+#[derive(Clone, Default)]
 struct Cutting {
-    /// The pair and run whose stopped speech an input waits on.
-    draining: Cell<Option<(u64, RunId)>>,
-    /// The accepted pair's presentation, which the raw chord reads at key-down.
-    presentation: RefCell<Option<Presentation>>,
+    presentation: Option<Presentation>,
+    draining: Option<(u64, RunId)>,
+}
+
+impl Cutting {
+    fn presenting(&self, session: u64) -> Option<RunId> {
+        (self.presentation.as_ref()).and_then(|presentation| presentation.speaking(session))
+    }
+
+    fn draining(&self, session: u64) -> Option<RunId> {
+        (self.draining)
+            .filter(|(pair, _)| *pair == session)
+            .map(|(_, run)| run)
+    }
+}
+
+impl CutView {
+    /// The run a key-down on `session` would cut, from one snapshot: the one its pair presents,
+    /// else the one its drain waits on.
+    pub fn cut(&self, session: u64) -> Option<RunId> {
+        let cutting = self.0.load();
+        cutting
+            .presenting(session)
+            .or_else(|| cutting.draining(session))
+    }
+
+    /// The owner's change, published whole.
+    fn update(&self, change: impl FnOnce(&mut Cutting)) {
+        let mut next = Cutting::clone(&self.0.load());
+        change(&mut next);
+        self.0.store(Arc::new(next));
+    }
 }
 
 impl Default for Gates {
@@ -166,9 +202,19 @@ impl Default for Gates {
             offer: Rc::default(),
             held_back: Rc::default(),
             inputs: Rc::default(),
-            cutting: Rc::default(),
+            cutting: CutView::default(),
             poke,
             pokes,
+        }
+    }
+}
+
+impl Gates {
+    /// Gates whose cut reads are `view`, which the raw chord holds on its own thread.
+    pub fn sharing(view: CutView) -> Self {
+        Self {
+            cutting: view,
+            ..Self::default()
         }
     }
 }
@@ -253,28 +299,21 @@ impl Gates {
 
     /// The run whose stopped speech `session`'s waiting input waits on.
     pub fn draining(&self, session: u64) -> Option<RunId> {
-        self.cutting
-            .draining
-            .get()
-            .filter(|(pair, _)| *pair == session)
-            .map(|(_, run)| run)
+        self.cutting.0.load().draining(session)
     }
 
     pub fn drain(&self, draining: Option<(u64, RunId)>) {
-        self.cutting.draining.set(draining);
+        self.cutting.update(|cutting| cutting.draining = draining);
     }
 
     pub fn present(&self, presentation: Option<Presentation>) {
-        *self.cutting.presentation.borrow_mut() = presentation;
+        self.cutting
+            .update(|cutting| cutting.presentation = presentation);
     }
 
     /// The run whose audio pair `session` presents now, from its worker's own evidence.
     pub fn presenting(&self, session: u64) -> Option<RunId> {
-        self.cutting
-            .presentation
-            .borrow()
-            .as_ref()
-            .and_then(|presentation| presentation.speaking(session))
+        self.cutting.0.load().presenting(session)
     }
 
     /// The dispatcher's wakes: every poke asks it to step each gate once.

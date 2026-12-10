@@ -5,7 +5,9 @@ use std::time::Instant;
 
 use kumochi_protocol::message::{RepoName, UserCode};
 use kumochi_shell_core::connections::{Action, ActionKind, Connections, RepoChoices, Row, Surface};
-use kumochi_shell_core::key_paste::{Attempt, ClipboardAttempt, KeyWriteJob, KeyWriteResult};
+use kumochi_shell_core::key_paste::{
+    Attempt, ClipboardAttempt, KeyPaste, KeyWriteJob, KeyWriteResult,
+};
 use kumochi_shell_core::link::{LinkEvent, Session};
 use kumochi_shell_core::onboarding::{Leave, Welcome};
 use kumochi_shell_core::platform::clipboard::KeyClipboardResult;
@@ -322,6 +324,11 @@ impl Mounted {
     /// Connections' own GitHub, which a filing decision reads at press time.
     pub(super) fn github(&self) -> &kumochi_shell_core::github_connections::GitHubConnections {
         self.model.github()
+    }
+
+    /// The key row's live paste, which the erase reads for a write holding its permit.
+    pub(super) fn key_paste(&self) -> &KeyPaste {
+        self.model.key_paste()
     }
 
     fn set_session(&mut self, session: Option<u64>) {

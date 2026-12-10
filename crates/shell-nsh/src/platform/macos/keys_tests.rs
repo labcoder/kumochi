@@ -14,6 +14,7 @@ use kumochi_shell_core::link::LinkHandle;
 use kumochi_shell_core::platform::delivery::{Deliver, EventTime};
 use kumochi_shell_core::platform::macos::keys::{KeysRefused, MacKeys};
 use kumochi_shell_core::presence::role::{Capability, Role};
+use kumochi_shell_core::voice::gates::CutView;
 
 use super::{DOCK, Mac, arm, talk_pressed, watch_with};
 use crate::platform::Host;
@@ -55,7 +56,7 @@ impl ChordKeys for Fake {
 /// A hold on `link` with `fake`'s keys armed, the tap's delivery, and what the pump hears.
 fn armed(link: LinkHandle, fake: Fake) -> (Rc<Hold<Fake>>, Deliver, Receiver<NativeEvent>) {
     let (route, told) = async_channel::unbounded();
-    let hold = Rc::new(Hold::new(link, route, || {}));
+    let hold = Rc::new(Hold::new(link, route, CutView::default(), || {}));
     let deliver = arm(&hold, fake, |deliver, _| Ok(deliver)).expect("armed");
     (hold, deliver, told)
 }
@@ -144,7 +145,7 @@ fn not_granted_tells_keys_lost_and_arms_nothing() {
     let (route, heard) = async_channel::unbounded();
     let lost = Rc::new(Cell::new(0));
     let counted = Rc::clone(&lost);
-    let hold = Rc::new(Hold::new(ready(), route, move || {
+    let hold = Rc::new(Hold::new(ready(), route, CutView::default(), move || {
         counted.set(counted.get() + 1);
     }));
     let armed = arm(&hold, trusted(), |_, _| {
@@ -164,7 +165,7 @@ fn with_report_lacking_keys_watch_arms_nothing() {
     let watch = |keys| {
         let made = Rc::clone(&made);
         let (route, _heard) = async_channel::unbounded();
-        watch_with(ready(), route, keys, move |_, _| {
+        watch_with(ready(), route, CutView::default(), keys, move |_, _| {
             made.set(made.get() + 1);
             Err(KeysRefused::Tap)
         });
@@ -209,6 +210,7 @@ fn a_talk_escape_press_ends_the_hold_and_a_loss_drops_the_keys() {
     watch_with(
         link.clone(),
         route,
+        CutView::default(),
         Capability::Available,
         |deliver, lost| Ok(MacKeys::portless(deliver, lost)),
     );

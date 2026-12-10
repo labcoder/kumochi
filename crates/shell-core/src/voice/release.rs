@@ -4,14 +4,14 @@
 //! its line says why (voice.md).
 
 use kumochi_protocol::geometry::{PhysicalPoint, PointerPath};
-use kumochi_protocol::message::{ControlToBrain, GestureId, LeaseGeneration, ModelName};
+use kumochi_protocol::message::{ControlToBrain, GestureId, LeaseGeneration};
 
 use super::line::Sampler;
 use super::owner::{Ctx, Owner, Step, Steps};
 use super::{FailureReason, FailureStage, Offer, Release, Stamp, VoiceOnly};
 use crate::link::Session;
 use crate::presence::exclusion::machine::Error;
-use crate::runs::HoldRelease;
+use crate::runs::{HoldRelease, ScreenTarget};
 use crate::strings::Text;
 
 /// What a release rechecks, read fresh from the host at each check.
@@ -23,8 +23,8 @@ pub trait Live {
 
 /// What a release reads of the host's settings, sampled before the call.
 pub struct Screen<'a> {
-    /// Whether the target thread runs on its own model, and the default model's name.
-    pub inputs: (bool, Option<&'a ModelName>),
+    /// What the target runs on for the screen.
+    pub inputs: ScreenTarget<'a>,
     pub show: Option<bool>,
     /// The offer the host would publish now; it is published only if the release asks.
     pub offer: Option<Offer>,
@@ -114,8 +114,7 @@ impl Owner<'_> {
             cx.runs.hold_screen_refused(gesture);
             return None;
         }
-        let (own_model, default) = screen.inputs;
-        if !cx.runs.releases_screen(gesture, own_model, default) {
+        if !cx.runs.releases_screen(gesture, screen.inputs) {
             return None;
         }
         let gates = self.gates;
@@ -146,7 +145,7 @@ impl Owner<'_> {
         ticket: Cover,
         sampler: Option<Sampler>,
         cover: Option<(Result<LeaseGeneration, Error>, impl FnOnce() -> i64)>,
-        (own_model, default): (bool, Option<&ModelName>),
+        target: ScreenTarget<'_>,
     ) -> (Steps, Option<Watch>) {
         let mut steps = Steps::default();
         let Cover {
@@ -203,7 +202,7 @@ impl Owner<'_> {
             t_qpc: qpc,
             excluded_qpc,
         };
-        let Some(message) = cx.runs.screen_release(gesture, own_model, default, release) else {
+        let Some(message) = cx.runs.screen_release(gesture, target, release) else {
             steps.push(release_failed(gesture, lease));
             self.settled(gesture, &mut steps);
             return (steps, None);

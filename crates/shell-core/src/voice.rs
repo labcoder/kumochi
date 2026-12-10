@@ -20,18 +20,8 @@ use crate::platform::microphone::{Finalization, Generation, MicError, Mode};
 use crate::runs::{Applied, HoldState, Refused as RunRefused, RunTail};
 use crate::strings::Text;
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "NativeShell's pump hosts the drain once its keys read the cut"
-    )
-)]
-#[expect(
-    unreachable_pub,
-    reason = "public for NativeShell's host, which makes the module public"
-)]
-mod barge;
+pub mod barge;
+pub mod check;
 mod failure;
 pub mod gates;
 pub mod level;
@@ -68,6 +58,8 @@ impl Stamp {
 /// The screen offer a hold's first input is seen under: the brain's revision, bound to the
 /// connection, choice revision and target it was published for. `epoch` counts every change the
 /// shell published, so an offer that went and came back is another one.
+// shortcut: no committed `ChoiceRev`: `choice` moves with this shell's every SetModel, its only
+// writer; add the revision when a second writer of a chat's choice appears.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Offer {
     pub session: u64,

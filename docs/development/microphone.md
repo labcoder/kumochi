@@ -33,9 +33,16 @@ start claim and retires it without a device receipt. It cannot retire a generati
 already claimed by `start`; that path always needs physical completion. This keeps
 a refused hold from permanently occupying the shared gate.
 
+The gate has a second owner: Welcome's microphone check (voice.md). `arm_next()` arms the gesture
+after `latest()` for an owner that tells no one its number, and refuses with `Stale` while a
+hold or an earlier check hasn't retired, the same rule `arm` keeps. The keys' fence numbers its
+next gesture past both its own last one and `latest()`, so a hold after a check arms. The brain
+only refuses a gesture that isn't newer than its last, so the check's unsent numbers leave a gap
+it never sees.
+
 `MicOwner::start(Generation, Arc<AtomicBool>) -> Result<MicOwner, MicError>` consumes
 the generation's one start attempt and spawns the device worker. Only call it after
-Brain admission. No native audio work runs on the calling/UI thread. The owner
+Brain admission, or from Welcome's check, which forwards nothing. No native audio work runs on the calling/UI thread. The owner
 exposes bounded `running: Receiver<Running>` and `pcm: Receiver<MicPcm>` channels.
 Forward audio on a separate nonblocking/cancellable link worker, not the UI thread.
 `Generation::reserve() -> Result<Reserved, MicError>` claims that one start on its own,

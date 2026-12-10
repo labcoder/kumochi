@@ -772,3 +772,42 @@ fn only_a_listening_kumo_follows_what_it_hears() {
         assert_eq!(silent, loud, "{state:?}");
     }
 }
+
+/// Welcome's face follows the check's level on the frames the cap admits, a store between two
+/// frames showing at the next one; under reduced motion it holds the still Listening pose at every
+/// level and asks for no frame. Mutation: the welcome input ignores reduced motion.
+#[test]
+fn the_welcome_face_follows_the_level_only_with_full_motion() {
+    let refresh = Some(Duration::from_secs_f64(1.0 / 144.0));
+    let now = Instant::now();
+    for reduced in [false, true] {
+        let input = super::view::welcome_input(true, reduced, true);
+        let facts = input.told.at(now);
+        let [mut quiet, mut loud] = [0, 1].map(|_| listening_stage(facts, now, &QUIET));
+        let [still, first] = [quiet.step(input, now), loud.step(input, now)];
+        assert_eq!(still, first, "reduced {reduced}");
+        assert_eq!(first.state, Mood::Listening);
+        // A store between frames.
+        loud.heard.hear_for_tests(&SHOUT);
+        if reduced {
+            assert_eq!(first.wake, Wake::None, "no frames");
+            let later = now + Duration::from_secs(1);
+            assert_eq!(loud.step(input, later), quiet.step(input, later));
+            assert_eq!(loud.step(input, later).words, first.words, "the still pose");
+            continue;
+        }
+        assert_eq!(first.wake, Wake::Frame);
+        // One second of a 144 Hz display's frames, 48 of them admitted at the Balanced cap.
+        let shown: Vec<_> = (1..=144_u32)
+            .filter_map(|frame| {
+                let at = now + Duration::from_secs_f64(f64::from(frame) / 144.0);
+                loud.admits(input, at, refresh).then(|| {
+                    assert!(quiet.admits(input, at, refresh));
+                    (quiet.step(input, at).words, loud.step(input, at).words)
+                })
+            })
+            .collect();
+        assert_eq!(shown.len(), 48);
+        assert!(shown.iter().all(|(quiet, loud)| quiet != loud), "{shown:?}");
+    }
+}

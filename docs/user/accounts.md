@@ -212,6 +212,11 @@ from this computer. Kumochi restarts into a window that shows the deletion. You 
 profile until deletion finishes. Closing that window, Alt+F4 included, quits Kumochi; the
 deletion continues the next time you open Kumochi.
 
+Downloaded voice models can be kept only while the settings file can be read, since it lists
+them. If it can't, a request to keep them changes nothing; reopen Kumochi and choose **Also remove
+downloaded voice models**. If a deletion can't finish because of that, check the same option
+beside **Try again**.
+
 ## If a profile is too old to erase
 
 A profile made by an older version of Kumochi can't use Delete everything. Every copy of that

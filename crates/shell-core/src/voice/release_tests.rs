@@ -58,7 +58,13 @@ fn covered(
         pointer: PhysicalPoint([10, 10]),
         qpc: 5,
     };
-    let (steps, watch) = owner.covered(&mut cx, ticket, None, cover, (false, None));
+    let (steps, watch) = owner.covered(
+        &mut cx,
+        ticket,
+        None,
+        cover,
+        crate::runs::ScreenTarget::Unsettled,
+    );
     (steps.into_iter().collect(), watch.is_some())
 }
 
@@ -150,7 +156,13 @@ fn words_wait_for(refused: Answered) {
         pointer: PhysicalPoint([10, 10]),
         qpc: 5,
     };
-    let (steps, watch) = owner.covered(&mut cx, ticket, None, refused, (false, None));
+    let (steps, watch) = owner.covered(
+        &mut cx,
+        ticket,
+        None,
+        refused,
+        crate::runs::ScreenTarget::Unsettled,
+    );
     assert!(watch.is_none());
     let steps: Vec<Step> = steps.into_iter().collect();
     assert!(matches!(steps.as_slice(), [Step::Stopping(GestureId(1))]));

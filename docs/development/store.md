@@ -302,8 +302,12 @@ exact committed run and returns nothing if that run is no longer the latest awak
 
 A page marks a user event as failed only if that event's own run is stored as failed.
 The existing run-end transaction can save a closed connection cause and delivery proof
-in `runs.reason` along with the last events. It distinguishes a request that never left
-the app, an explicit rejection before any answer or effect, and an answer that broke off.
+in `runs.reason` along with the last events, as `connection/{cause}/{delivery}`. It
+distinguishes a request that never left the app, an explicit rejection before any answer or
+effect, an answer that broke off, and, for a usage limit only, a cause with no delivery proof
+(`unproven`). Reasons written before `unproven` read unchanged. An older build decodes a reason it
+doesn't know as no recorded cause, so it reads an `unproven` turn as a generic failure that offers
+Ask again.
 History projects the typed values only onto that run's user event, keeping its held-screen
 metadata and any partial assistant reply. Older, unknown, and unproven outcomes, including
 crashes, stay generic; neither the generic mark nor the screen metadata proves delivery
@@ -581,8 +585,8 @@ backups and the pagefile.
 - it's the live thread's newest user event;
 - its run failed in a way that allows that repeat, judged from the failure its page shows (a
   NotSent contradicted by a sent picture is dropped first). `NotSent` allows `try_again`, and
-  `PartialAnswer` or no recorded failure allows `ask_again`. `NotAccepted`, a done run and a
-  stopped run allow neither.
+  `PartialAnswer`, `Unproven` or no recorded failure allows `ask_again`. `NotAccepted`, a done
+  run and a stopped run allow neither.
 
 The repeat's own user event is newer than the original, so the newest-turn rule also makes a
 repeat single-use; the `runs_repeats` unique index keeps that true in the file itself.
@@ -667,7 +671,7 @@ flowchart TD
     P --> D[Delete every other entry in the local and roaming folders]
     C -- remains --> D
     D --> E{A pass found nothing to delete?}
-    E -- yes, nothing left --> F[Remove .pending, then .proved] --> S
+    E -- yes, nothing left --> F[Remove .confirmed, .pending, then .proved] --> S
     E -- no --> G[Markers stay: Remaining reported, retried at the next start]
 ```
 
@@ -687,7 +691,16 @@ deleted by the start that runs the erase.
 When models are kept, the old `config.toml` is first replaced with one holding only
 `[voice] installed` for parts it lists that pass `whole()`, so a crash later still knows what to
 keep. If the settings or a part can't be read, or the settings have a second name, nothing about
-the models is believed: the models and the settings stay, reported, and the erase stays owed.
+the models is believed: the models and the settings stay, reported, and the erase stays owed. So
+the live brain refuses a request to keep the models while that is so (`erase::can_keep_models`),
+and maintenance's Try again can remove them instead: it renames the one keep marker to its remove
+name, the proof with its count when there is one, so a stop at any point leaves exactly one
+choice owed. The settings file is never kept or read again after that; removing is never turned
+back into keeping.
+
+`erase-remote.confirmed`, made by the brain that accepted the erase once every remote sign-out
+confirmed, outlives an incomplete attempt, so an erase that takes several starts still reports
+them confirmed. It goes first once the erase is complete, so it never vouches for a later one.
 The settings, the authority and SQLite's side files must be plain files with one name before
 they're read or opened, and stay open while they are, so no one can put another file at that name
 in between: the settings are read through the handle that checked them, and the authority's files

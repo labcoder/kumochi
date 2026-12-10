@@ -128,6 +128,15 @@ impl Speech {
         }
     }
 
+    /// Speech whose evidence holds for `held` from now.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn presented_for(changed: async_channel::Sender<()>, held: Duration) -> Self {
+        let speech = Self::new(changed, VoiceLevel::default());
+        let nanos = u64::try_from(held.as_nanos()).unwrap_or(u64::MAX);
+        speech.until.store(nanos, Ordering::Release);
+        speech
+    }
+
     /// Holds to a grace past the frame's absolute presentation time.
     fn hold(&self, presented: Instant) {
         let now = Instant::now();

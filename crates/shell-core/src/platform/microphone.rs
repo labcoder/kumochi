@@ -315,6 +315,15 @@ impl CollectionGate {
         self.arm_at(gesture, Instant::now())
     }
 
+    /// Arms the gesture after the latest one, for an owner that tells no one its number.
+    pub fn arm_next(&self) -> Result<Generation, MicError> {
+        let next = u32::try_from(self.latest())
+            .ok()
+            .and_then(|id| id.checked_add(1))
+            .ok_or(MicError::Stale)?;
+        self.arm(GestureId(next))
+    }
+
     fn arm_at(&self, gesture: GestureId, at: Instant) -> Result<Generation, MicError> {
         let old = self.0.load(Ordering::Acquire);
         if gesture.0 == 0 || u64::from(gesture.0) <= old >> 3 || old & 7 != 0 && old & 7 != RETIRED
@@ -659,7 +668,8 @@ impl fmt::Debug for MicOwner {
 }
 
 impl MicOwner {
-    /// Caller must have Brain admission and must forward PCM on a separate worker.
+    /// Caller must have Brain admission or be the shell-local check, which forwards nothing, and
+    /// must drain PCM on a separate worker.
     /// No device is touched on this calling thread.
     #[expect(
         clippy::needless_pass_by_value,

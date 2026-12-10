@@ -131,7 +131,8 @@ impl Fence {
         for (at, effect) in reduced.iter().enumerate() {
             intents[at] = match effect {
                 Some(Effect::Listening) => {
-                    self.current = self.last.checked_add(1).map(|id| {
+                    let past = u32::try_from(self.gate.latest()).unwrap_or(u32::MAX);
+                    self.current = self.last.max(past).checked_add(1).map(|id| {
                         self.last = id;
                         GestureId(id)
                     });
@@ -383,6 +384,35 @@ mod tests {
         };
         assert_eq!(*gesture, GestureId(1));
         generation.clone().unwrap()
+    }
+
+    #[test]
+    fn the_fence_numbers_past_a_check() {
+        let gate = CollectionGate::default();
+        gate.arm(GestureId(7)).unwrap().discard_unstarted().unwrap();
+        let mut fence = Fence::new(gate);
+        let mut state = Gesture::default();
+        let at = Instant::now();
+        key(&mut fence, &mut state, Key::LeftControl, Edge::Down, at);
+        let pressed = key(&mut fence, &mut state, Key::LeftAlt, Edge::Down, at);
+        assert!(matches!(
+            pressed.intents,
+            [Some(Intent::Warm(GestureId(8))), None, None]
+        ));
+        let delivery = fence.reduce(
+            &mut state,
+            Event::Deadline,
+            at + Duration::from_millis(300),
+            &Cell::new(false),
+        );
+        let Some(Intent::Recognized {
+            gesture: GestureId(8),
+            generation: Ok(generation),
+        }) = &delivery.intents[0]
+        else {
+            panic!("the hold after the check arms: {:?}", delivery.intents)
+        };
+        assert_eq!(generation.gesture(), GestureId(8));
     }
 
     #[test]

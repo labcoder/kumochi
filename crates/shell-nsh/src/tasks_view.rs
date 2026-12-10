@@ -9,15 +9,17 @@ use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::tasks::{Ago, Group, List, Open, Pending, Sleeping, ago};
 use nsh_base::{button, theme};
 use nsh_core::element::{
-    Accessible, AdaptiveColor, Element, FontWeight, IntoElement, IntoReactive, ParentElement,
-    ReadSignal, SharedString, Signal, StyleRefinement, Styled, each, element_ref, px,
-    request_animation_frame, scroll, signal, text, view, when,
+    Accessible, AdaptiveColor, Element, ElementRef, FontWeight, IntoElement, IntoReactive,
+    ParentElement, ReadSignal, SharedString, Signal, StyleRefinement, Styled, cleanup, computed,
+    each, effect, element_ref, px, request_animation_frame, scroll, signal, stored, text, view,
+    when,
 };
 use nsh_core::{LiveRegion, SubmitBehavior};
 
 use crate::platform::shell::chat::TasksInput;
 use crate::platform::shell::chat::compose::Told;
 use crate::platform::shell::chat::tasks::{Card, CardLine, Cards, Opened};
+use crate::platform::typing_view::replace_question;
 use crate::ui::button::{Kind, action, action_button, compact};
 use crate::ui::control::{Pressable, clear};
 use crate::ui::text::{body, heading, muted};
@@ -355,6 +357,7 @@ pub(crate) fn task_header(
                     .gap(px(4.0))
                     .px(pad)
                     .pt(px(16.0))
+                    .pb(px(8.0))
                     .child(edits::name_row(
                         state,
                         move || open().map(|(id, title, _)| (id, title)),
@@ -567,9 +570,10 @@ fn group_view<S: Fn(TasksInput) + Clone + 'static>(
         ))
 }
 
-/// A card: its mark, title and, on the right, a working task's phase, a done task's last line, or
-/// when it last moved; a task that needs you shows its last line under its title, and pressing it
-/// opens its reply field. Pressing any other card opens its task.
+/// A card: its mark, title and, on the right, a working task's phase or when it last moved; a task
+/// that needs you or one that is done shows its last line under its title, a done one cut to a line
+/// with an ellipsis so the title never gives way to it. Pressing a Needs you card opens its reply
+/// field; pressing any other card opens its task.
 fn card_view(
     group: Group,
     card: ReadSignal<Card>,
@@ -586,18 +590,19 @@ fn card_view(
         card.with(|card| {
             let line = Some(line_of(card, &strings)).filter(|line| !line.is_empty());
             match group {
-                Group::Working | Group::Done => line,
-                Group::NeedsYou | Group::Earlier | Group::Sleeping => None,
+                Group::Working => line,
+                Group::NeedsYou | Group::Done | Group::Earlier | Group::Sleeping => None,
             }
             .unwrap_or_else(|| time(&strings, card.moved_ms, shown_ms))
         })
     };
-    let question = move || {
+    let last_line = move || {
         card.with(|card| match &card.line {
             Some(CardLine::Said(said)) => said.clone(),
             _ => String::new(),
         })
     };
+    let under = group == Group::NeedsYou || group == Group::Done;
     let aside = Rc::new(aside);
     let said = Rc::clone(&aside);
     let lines = view()
@@ -617,16 +622,24 @@ fn card_view(
                 .child(caption(move || aside())),
         )
         .child(when(
-            move || group == Group::NeedsYou && !question().is_empty(),
-            move || muted(question).pl(px(24.0)),
+            move || under && !last_line().is_empty(),
+            move || {
+                let line = muted(last_line).pl(px(24.0));
+                if group == Group::Done {
+                    line.truncate()
+                } else {
+                    line
+                }
+            },
         ));
     let head = button()
         .accessibility_label(move || {
             let title = card.with(|card| card.title.clone());
             let line = if let Some(text) = edits::pending_text(pending()) {
                 named.get(text)
-            } else if group == Group::NeedsYou {
-                question()
+            } else if group == Group::NeedsYou || (group == Group::Done && !last_line().is_empty())
+            {
+                last_line()
             } else {
                 said()
             };
@@ -664,19 +677,26 @@ fn card_view(
 }
 
 /// A Needs you card's reply field, focused as it opens: Enter or Send sends its words to the task,
-/// and the line under it says why a reply wasn't sent.
+/// and the line under it says why a reply wasn't sent. One that would stop another task's run asks
+/// the box's question first, whose Not now takes the focus and whose answer leaves the words.
 fn reply(
     state: TasksState,
     card: ReadSignal<Card>,
     strings: Rc<Strings>,
     send: impl Fn(TasksInput) + Clone + 'static,
 ) -> impl IntoElement {
-    let TasksState { reply, notice, .. } = state;
+    let TasksState {
+        reply,
+        notice,
+        cards,
+        ..
+    } = state;
     let (thread, hint) =
         card.with_untracked(|card| (card.id, strings.with_task(Text::TasksReply, &card.title)));
     let answer = move |words: String| TasksInput::Answer { thread, words };
-    let sendable = move || reply.with(|words| !words.trim().is_empty());
-    let (submitted, opened) = (send.clone(), send.clone());
+    let sendable =
+        move || reply.with(|words| !words.trim().is_empty()) && cards.with(|c| c.asking.is_none());
+    let (submitted, opened, asked) = (send.clone(), send.clone(), send.clone());
     let open_label = strings.get(Text::TasksOpenTask);
     let field = element_ref();
     drop(request_animation_frame(move |_| field.focus()));
@@ -728,6 +748,7 @@ fn reply(
                     }),
                 ),
         )
+        .child(question(cards, thread, reply, field, asked))
         .child(view().flex_row().child(action(
             open_label,
             Kind::Link,
@@ -739,6 +760,56 @@ fn reply(
                 .accessibility_live_region(|| LiveRegion::Polite)
                 .text_color(|| theme().destructive),
         )
+}
+
+/// The box's one-task question under `thread`'s reply, open while that reply would stop another
+/// task's run: Not now takes the focus as it opens, and the reply field gets it back as it closes.
+/// The field closing on it answers Not now, so the pump never keeps a question no card shows.
+fn question(
+    cards: Signal<Cards>,
+    thread: ThreadId,
+    reply: Signal<String>,
+    field: ElementRef,
+    send: impl Fn(TasksInput) + Clone + 'static,
+) -> impl IntoElement {
+    let asked =
+        computed(move || cards.with(|c| c.asking.as_ref().is_some_and(|(on, _)| *on == thread)));
+    let not_now = element_ref();
+    let was = stored(false);
+    effect(move || {
+        let open = asked.get();
+        if was.replace(open) != open {
+            drop(request_animation_frame(move |_| {
+                if open {
+                    not_now.focus();
+                } else {
+                    field.focus();
+                }
+            }));
+        }
+    });
+    when(asked, move || {
+        let (declined, confirmed, closed) = (send.clone(), send.clone(), send.clone());
+        cleanup(move || closed(TasksInput::NotNow(thread)));
+        replace_question(
+            move || {
+                cards.with(|c| {
+                    c.asking
+                        .as_ref()
+                        .and_then(|(_, asking)| asking.task.clone())
+                })
+            },
+            || false,
+            not_now,
+            move || declined(TasksInput::NotNow(thread)),
+            move || {
+                confirmed(TasksInput::Replace {
+                    thread,
+                    words: reply.get_untracked(),
+                });
+            },
+        )
+    })
 }
 
 /// A card's line: a working task's phase, or the first line of its last message; empty for none.

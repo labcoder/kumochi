@@ -35,7 +35,8 @@ const KEEP_PROVED: &str = "erase-keep-models.proved";
 const REMOVE_PROVED: &str = "erase-remove-models.proved";
 const MARKERS: [&str; 4] = [KEEP_PENDING, REMOVE_PENDING, KEEP_PROVED, REMOVE_PROVED];
 /// Made by the brain that accepted the erase once every remote sign-out confirmed; absent after a
-/// crash or a timeout, so the next start reports them unconfirmed. It goes with everything else.
+/// crash or a timeout, so the next start reports them unconfirmed. It outlives an incomplete
+/// attempt and goes first once the erase is complete, so it never vouches for a later erase.
 const REMOTE_CONFIRMED: &str = "erase-remote.confirmed";
 /// How long a file another process still holds may take to lose its name [guess]. It bounds
 /// when another pass starts, not one slow call.
@@ -158,15 +159,22 @@ pub(crate) fn remote_confirmed(local: &Path) -> bool {
 
 /// Erases the profile `lock` holds, which must owe an erase, and removes its markers once
 /// nothing is left. It blocks; it runs at start, before logging, the store or the vault open.
-/// `forget_container` deletes the voice worker's container, which is outside these folders.
+/// `remove_models` is Try again's choice to remove models an owed erase keeps; false keeps the
+/// recorded choice. `forget_container` deletes the voice worker's container, which is outside
+/// these folders.
 ///
 /// # Errors
 /// What's still on this computer. A complete erase answers how many generation names other
 /// profiles wrote its proof found in the credential store, never touched; the proof's length,
 /// one more than that count, keeps it for a resume, which never asks the store again.
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "the wire carries the models choice as one bit"
+)]
 pub(crate) fn run<S: CredentialStore>(
     lock: &Arc<SessionLock>,
     profile: &Profile,
+    remove_models: bool,
     credentials: S,
     stage: PasteStage,
     service: &str,
@@ -178,12 +186,12 @@ pub(crate) fn run<S: CredentialStore>(
     let Ok(_held) = platform::hold_chain(local) else {
         return Err(refused);
     };
+    if !profile.fits(local) || (remove_models && choose_removal(local).is_err()) {
+        return Err(refused);
+    }
     let Ok(Some(owed)) = owed(local) else {
         return Err(refused);
     };
-    if !profile.fits(local) {
-        return Err(refused);
-    }
     let mut remaining = Remaining::default();
     // Written over the old settings before anything goes, so a retry after a crash still knows
     // what to keep. None: what's kept can't be told, so the models and their settings stay.
@@ -224,17 +232,14 @@ pub(crate) fn run<S: CredentialStore>(
     // Holding Claude Code's own lock, opened or made without following a link, keeps any lane
     // and any other brain out while its folder goes. An empty lock file holds no data: it stays,
     // like the profile's lock, and is never reported. One with something in it is Claude's data.
-    let claude_lock = platform::hold_or_create_plain(&local.join(CLAUDE_CODE_LOCK));
-    let claude = claude_lock
-        .as_ref()
-        .is_ok_and(|lock| lock.try_lock().is_ok());
+    let claude_lock = ClaudeLock::take(&local.join(CLAUDE_CODE_LOCK));
+    let claude = claude_lock.is_some();
     let rules = Rules {
         proved,
         claude,
-        empty_claude_lock: claude
-            && claude_lock
-                .as_ref()
-                .is_ok_and(|lock| lock.metadata().is_ok_and(|metadata| metadata.len() == 0)),
+        empty_claude_lock: claude_lock
+            .as_ref()
+            .is_some_and(|lock| lock.0.metadata().is_ok_and(|metadata| metadata.len() == 0)),
         kept: kept.as_deref(),
     };
     let pass = settle(Instant::now() + SETTLE, || {
@@ -253,18 +258,45 @@ pub(crate) fn run<S: CredentialStore>(
         remaining.add(Category::Other);
     }
     if remaining.is_empty() {
-        let unmarked = [owed.models.pending(), owed.models.proved()]
-            .into_iter()
-            .all(|name| match platform::marker(&local.join(name)) {
-                Ok(Some(marker)) => platform::unmark(marker).is_ok(),
-                Ok(None) => true,
-                Err(_) => false,
-            });
+        let unmarked = [
+            REMOTE_CONFIRMED,
+            owed.models.pending(),
+            owed.models.proved(),
+        ]
+        .into_iter()
+        .all(|name| match platform::marker(&local.join(name)) {
+            Ok(Some(marker)) => platform::unmark(marker).is_ok(),
+            Ok(None) => true,
+            Err(_) => false,
+        });
         if !unmarked {
             remaining.add(Category::Other);
         }
     }
     others.filter(|_| remaining.is_empty()).ok_or(remaining)
+}
+
+/// Changes an owed erase that keeps the models to one that removes them. One marker is renamed,
+/// so a stop at any point leaves exactly one choice owed; a proof keeps its count. Removing is
+/// never changed back: the models may already be gone.
+fn choose_removal(local: &Path) -> Result<(), Untrusted> {
+    if owed(local)?.is_none_or(|owed| owed.models == Models::Remove) {
+        return Ok(());
+    }
+    let (from, to) = if platform::marker(&local.join(KEEP_PROVED))?.is_some() {
+        // A proof standing alone is how a crash between the two leaves them.
+        if let Some(pending) = platform::marker(&local.join(KEEP_PENDING))? {
+            platform::unmark(pending)?;
+        }
+        // Its name must be gone too, or the rename would leave both choices owed.
+        if platform::marker(&local.join(KEEP_PENDING))?.is_some() {
+            return Err(Untrusted::Io);
+        }
+        (KEEP_PROVED, REMOVE_PROVED)
+    } else {
+        (KEEP_PENDING, REMOVE_PENDING)
+    };
+    std::fs::rename(local.join(from), local.join(to)).map_err(|_| Untrusted::Io)
 }
 
 /// Sweeps until a pass finds nothing to delete, starting no pass once `deadline` has passed,
@@ -282,10 +314,22 @@ fn settle(deadline: Instant, mut sweep: impl FnMut() -> Pass) -> Pass {
     }
 }
 
+/// Whether an erase of `local` could keep the models with the settings in `roaming` as they
+/// stand: not while the settings or a part can't be read, since what's kept couldn't be told and
+/// the erase couldn't finish until they could.
+pub(crate) fn can_keep_models(local: &Path, roaming: &Path) -> bool {
+    kept_parts(local, roaming).is_some()
+}
+
 /// The speech parts to keep: those the settings list as installed, which were verified when they
 /// were, and whose files are all still there. Nothing unlisted is adopted. None when the
-/// settings or a part can't be read.
+/// settings or a part can't be read; with no models folder there's nothing to keep, so the
+/// settings aren't read.
 fn kept_parts(local: &Path, roaming: &Path) -> Option<Vec<VoicePart>> {
+    let models = local.join(MODELS_DIR);
+    if absent(&models) {
+        return Some(Vec::new());
+    }
     let _held = match platform::hold_chain(roaming) {
         Err(Untrusted::Missing) => return Some(Vec::new()),
         held => held.ok()?,
@@ -301,7 +345,6 @@ fn kept_parts(local: &Path, roaming: &Path) -> Option<Vec<VoicePart>> {
         return Some(Vec::new());
     };
     let config = Config::parse(&text, ThreadId(0))?;
-    let models = local.join(MODELS_DIR);
     let mut kept = Vec::new();
     for part in config.installed() {
         if crate::runtime::voice::whole(&models, part).ok()? {
@@ -360,6 +403,7 @@ fn sweep_local(local: &Path, rules: &Rules<'_>, pass: &mut Pass) {
         let path = local.join(&name);
         if is(&name, SESSION_LOCK)
             || MARKERS.iter().any(|marker| is(&name, marker))
+            || is(&name, REMOTE_CONFIRMED)
             || (rules.empty_claude_lock && is(&name, CLAUDE_CODE_LOCK))
             || held_shell_lock(&path, &name)
         {
@@ -519,6 +563,30 @@ fn held_shell_lock(path: &Path, name: &str) -> bool {
             .is_ok_and(|metadata| metadata.file_type().is_file() && metadata.len() == 0)
         && File::open(path)
             .is_ok_and(|file| matches!(file.try_lock(), Err(TryLockError::WouldBlock)))
+}
+
+/// Claude Code's lock, held for this erase. Dropping unlocks it, so a handle another process
+/// inherited can't keep it held after the erase.
+struct ClaudeLock(File);
+
+impl ClaudeLock {
+    /// The lock file opened or made without following a link, locked without waiting.
+    fn take(path: &Path) -> Option<Self> {
+        let file = platform::hold_or_create_plain(path).ok()?;
+        file.try_lock().ok()?;
+        Some(Self(file))
+    }
+}
+
+impl Drop for ClaudeLock {
+    fn drop(&mut self) {
+        if let Err(error) = self.0.unlock() {
+            tracing::warn!(
+                kind = ?error.kind(),
+                "unlocking Claude Code's lock failed; its close releases it"
+            );
+        }
+    }
 }
 
 /// Only a definite "not found" counts as gone.

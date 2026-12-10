@@ -6,9 +6,11 @@ use std::cell::RefCell;
 use kumochi_protocol::message::{TaskCounts, ThreadId};
 use kumochi_shell_core::tasks::wide;
 use nsh_core::element::{Component, NoEvent, Root, Scope};
-use nsh_core::{Core, EventKind, EventPayload, MountItem, Points, PressEvent, Size as Extent};
+use nsh_core::{
+    Core, EllipsizeMode, EventKind, EventPayload, MountItem, Points, PressEvent, Size as Extent,
+};
 
-use super::tests::{pressable, texts};
+use super::tests::{frame_of, parent_of, pressable, text_with, texts};
 use super::*;
 use crate::platform::TextEngine;
 use crate::ui::theme as palette;
@@ -159,7 +161,7 @@ fn at_920_the_overview_is_three_columns_under_their_tiles_and_at_520_the_panels_
             "1",
             "Working",
             "\u{2713}",
-            "1",
+            "2",
             "Done",
             "Needs you",
             "2",
@@ -223,6 +225,7 @@ fn at_920_the_overview_is_three_columns_under_their_tiles_and_at_520_the_panels_
             "1",
             "\u{2713}",
             "Clouds deck",
+            "20 min",
             "Here are your slides",
             "Earlier",
             "1",
@@ -230,6 +233,54 @@ fn at_920_the_overview_is_three_columns_under_their_tiles_and_at_520_the_panels_
             "Yesterday",
             "Show sleeping · 2",
         ]
+    );
+}
+
+/// The lines a text mounted as `words` may take, and how a cut one ends.
+fn lines_of(items: &[MountItem], words: &str) -> (u32, EllipsizeMode) {
+    items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::Text { text, .. } if text.text == words => {
+                Some((text.max_lines, text.ellipsize))
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no text reads {words:?}"))
+}
+
+/// Mutations: leave the Done summary on the title's row, or let it wrap.
+#[test]
+fn at_520_a_done_summary_sits_under_its_title_cut_to_one_line() {
+    let long =
+        "Here are your slides, with the notes, the speaker script and a last pass over the numbers";
+    let cards = Cards {
+        groups: vec![(Group::Done, vec![card(4, "Clouds deck", Some(long), 20)])],
+        ..board_cards()
+    };
+    let (_, items) = mounted(cards, 520.0, Part::Overview);
+    assert_eq!(
+        said(&items),
+        [
+            "New task",
+            "\u{2713}",
+            "Done",
+            "1",
+            "\u{2713}",
+            "Clouds deck",
+            "20 min",
+            long,
+            "Show sleeping · 2",
+        ],
+        "its time stays on the title's row and the summary follows under it"
+    );
+    assert_eq!(lines_of(&items, long), (1, EllipsizeMode::Tail));
+    let (_, items) = mounted(board_cards(), 520.0, Part::Overview);
+    assert_eq!(
+        lines_of(&items, "Which dates work?").0,
+        0,
+        "a question that needs you still wraps"
     );
 }
 
@@ -284,7 +335,7 @@ fn sleeping_shown_is_a_fourth_column_with_hide_and_the_foot_hides_it_too() {
             "1",
             "Working",
             "\u{2713}",
-            "1",
+            "2",
             "Done",
             "\u{263E}",
             "2",
@@ -395,6 +446,20 @@ fn the_sidebar_at_920_lists_each_group_under_overview_and_opens_what_is_pressed(
     );
     let (_, items) = mounted(trip_open(), 520.0, Part::Sidebar);
     assert_eq!(said(&items), Vec::<String>::new(), "no sidebar at 520");
+}
+
+/// With no stopped line under it the head's block still leaves room under its state line, so the
+/// hairline along the conversation's top doesn't meet it. Mutation: drop the block's bottom padding.
+#[test]
+fn a_task_head_leaves_room_under_its_state_line() {
+    let (_, items) = mounted(trip_open(), 920.0, Part::Head);
+    let state = parent_of(&items, text_with(&items, "Needs you"));
+    let block = frame_of(&items, parent_of(&items, state));
+    let state = frame_of(&items, state);
+    assert_eq!(
+        block.size.height.0 - (state.origin.y.0 + state.size.height.0),
+        8.0
+    );
 }
 
 #[test]

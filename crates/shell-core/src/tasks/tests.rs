@@ -467,3 +467,31 @@ fn the_three_columns_always_stand_and_sleeping_joins_last_only_while_carried() {
     );
     assert_eq!(Column::Sleeping.groups(), [Group::Sleeping]);
 }
+
+/// Mutations: count only a column's first group, or count a group in two columns.
+#[test]
+fn a_column_counts_the_cards_it_shows_so_the_tiles_add_up_to_the_visible_tasks() {
+    let held = [
+        (Group::NeedsYou, 2),
+        (Group::Working, 1),
+        (Group::Done, 1),
+        (Group::Earlier, 1),
+        (Group::Sleeping, 2),
+    ];
+    let counts = |groups: &[(Group, usize)]| {
+        columns(groups.iter().map(|(group, _)| *group))
+            .iter()
+            .map(|column| column.count(groups.iter().copied()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(counts(&held), [2, 1, 2, 2], "Done holds Earlier's card too");
+    assert_eq!(counts(&held).iter().sum::<usize>(), 7, "every task, once");
+    assert_eq!(
+        counts(&held[..4]),
+        [2, 1, 2],
+        "Sleeping hidden: its tasks are not in the tiles"
+    );
+    assert_eq!(counts(&[(Group::Earlier, 1)]), [0, 0, 1]);
+    assert_eq!(counts(&[]), [0, 0, 0], "no cards, every tile 0");
+    assert_eq!(Column::Working.count([(Group::Done, 3)]), 0);
+}

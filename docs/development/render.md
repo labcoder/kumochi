@@ -434,7 +434,7 @@ retains the device instead ("A device lost mid-frame").
   too, and so does a made label raster (a refused one stays refused): an open reserves the
   mesh at its cap again before it makes the window, and the next build with labels makes the
   raster. A stage the owner holds warm keeps the healthy device, the mesh and the raster
-  instead; a lost or stranded device goes all the same. A refused open whose configure handed work keeps its device only until
+  instead, until the warm's idle has passed (**Warm**, below); a lost or stranded device goes all the same. A refused open whose configure handed work keeps its device only until
   the idle read that proves its rest, which reaps it too. A singleton device (below) opens
   only once nothing in the process holds the removed one; until then an open answers
   `Device`, and each later open tries again.
@@ -659,11 +659,15 @@ nothing settles.
 - **Warm.** Making the device is most of a first open: about 300 ms on the reference machine,
   against well under 20 ms for the window, its surface and its show (`open_device` and `open_host`
   below). So `warm()` asks the stage to make the device and the label raster before any open and
-  hold them for the renderer's life, past the last host; the warm also starts the thread, so a
-  replacement is warmed only after the old thread's `Shutdown::is_finished`, as it is opened. The wish
-  is a flag the stage reads at the top of each turn, not a control, so it takes no control slot;
-  once it has made the device and the raster, or left one it couldn't make to the next open, the
-  stage reports `Warmed`, once, so an owner can hold work that shouldn't wait on them until then. A device the warm can't make, or one lost
+  hold them until `WARM_IDLE` (120 s) has passed with no host, counted from the last warm or the
+  last host, whichever is later; the turn wakes for that end, and the stage then lets them go as
+  it does with no warm. A warm on a warm stage moves the end and makes a device the stage lacks, one lost
+  or never made, without reporting again. The warm also starts the
+  thread, so a replacement is warmed only after the old thread's `Shutdown::is_finished`, as it
+  is opened. The wish is a flag the stage takes at the top of each turn, not a control, so it
+  takes no control slot; once a warm from cold has made the device and the raster, or left one
+  it couldn't make to the next open, the stage reports `Warmed`, so an owner can hold work that
+  shouldn't wait on them until then. A device the warm can't make, or one lost
   later, is left to the next open, which makes a new one or reports why.
 - **Closed.** `closed()` says the queues are gone for good, so a none from `open` isn't read as
   waiting for a retire: after a failed start, a settled `Stopped`, a send that found a queue
