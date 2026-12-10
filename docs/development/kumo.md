@@ -446,8 +446,9 @@ flowchart LR
   instant it presents, starting what follows at the hop's end. The pump arms no wake for Kumo. The bar and tray keep the same deadline while
   the peek is closed; the word never passes through Ready on its way to a standing notice.
 - **Without the shader.** Reduced motion shows each state's still pose, and only Done's end
-  wakes it. When `shaders_available()` is false, or the program doesn't compile (the shell logs
-  `Kumo's shader didn't compile; drawing the plain Kumo`), Kumo is plain views: the silhouette in
+  wakes it. When `shaders_available()` is false, the program doesn't compile (the shell logs
+  `Kumo's shader didn't compile; drawing the plain Kumo`), or the device refuses its pipeline
+  (`on_error`, for the rest of that mount), Kumo is plain views: the silhouette in
   one tone, the pose's eyes and the word, still, with the same one deadline. Availability is read
   after the mount too, since Windows learns it has no GPU when its first shader mounts.
 - **Dimmed states.** Offline and Quiet dim the body and eyes, not their coverage. The shader's
@@ -464,11 +465,12 @@ flowchart LR
   `nsh-shader-pipelines`, off the UI thread: 176 to 185 ms from the first ask to the first
   shaded frame (release Gate build on the reference machine, five trials, 9 December 2026). A
   peek opened by the pointer has no earlier intent, since entering the bar opens it at once, so
-  its cloud draws nothing for that long while the 150 ms reveal runs. The device then stays for
-  the window's life.
+  the plain Kumo shows under its cloud for that long while the 150 ms reveal runs, until the
+  shader view reports its first frame (`on_ready`). The device then stays for the window's life.
 - **Mounted tests.** `ui/kumo/mounted_tests.rs` mounts the peek on NativeShell's `Core` with
   no window and no GPU, on a clock that moves a display frame at a time. It shows one new layer
   for the renderer a step while Kumo moves, nothing mounted beside the peek once it settles, the
+  plain Kumo under the cloud until its first frame, a refused pipeline turning it plain, the
   chord's warm-up point for one second, a
   still Done turning Ready on its timer, no frame and no timer left once Kumo settles or the
   peek closes, the placement's words at the offsets in the uploaded buffer, and a listening
@@ -516,9 +518,6 @@ Known limits:
 
 - Nothing in this shell sets Thinking yet, so it is seen only through a preset. Live, Kumo shows
   every other state: the pending hold's status sets Listening, and the voice setting Quiet.
-- The pin doesn't tell a view when the renderer refuses a compiled program's pipeline. Kumo
-  would then be blank beside its word; the plain views cover only a program that doesn't compile
-  and a machine that reports no shaders.
 - The 72 to 88 ms stall above was the pin's Windows backend opening the GPU device on the UI
   thread. It now opens it with `Renderer::open`, off that thread, so a peek that opens before
   the device waits for it without blocking.
@@ -528,6 +527,8 @@ Known limits:
   memory and a settled Quiet step to zero. It counts the frame, the view's packing and tasks, and
   the commit on the thread that steps the core. What the platform does with a commit, including
   the renderer's copy of the uniforms, is outside this count.
+  So are the steps before the cloud's first shaded frame (about 180 ms on a cold device), when the
+  plain Kumo underlay restyles on every moving step; that cost is not measured.
 - Round 3's lean, Working's sweep, its variable halo and its moving puffs have no channel in the
   presenter, so the shader doesn't draw them; they wait for the presenter, not a second table.
 

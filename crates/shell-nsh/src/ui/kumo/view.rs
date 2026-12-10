@@ -15,9 +15,9 @@ use nsh_base::theme;
 use nsh_core::color::Rgba;
 use nsh_core::element::desktop::{displays, window_state};
 use nsh_core::element::{
-    Accessible, AdaptiveColor, AnyElement, IntoElement, Memo, ParentElement, Signal, Styled, View,
-    blocking, color, computed, effect, next_frame, px, reduce_motion, shader, shaders_available,
-    signal, spawn, timer, timer_until, untracked, view, when,
+    Accessible, AdaptiveColor, AnyElement, IntoElement, Memo, ParentElement, ShaderErrorEvent,
+    Signal, Styled, View, blocking, color, computed, effect, next_frame, px, reduce_motion, shader,
+    shaders_available, signal, spawn, timer, timer_until, untracked, view, when,
 };
 use nsh_core::shader::{Shader, UniformValue};
 use nsh_core::time::now;
@@ -198,6 +198,7 @@ fn mounted(
 ) -> [AnyElement; 2] {
     let start = now();
     let compiles = program.is_some();
+    let refused = signal(false);
     // A memo, so a place that moves and still holds the cloud doesn't step the presenter.
     let fits = computed(move || place.with(|place| place.is_some_and(Place::drawn)));
     // Read after the mount too: the platform learns it has no GPU when its first shader mounts.
@@ -206,7 +207,7 @@ fn mounted(
             preset,
             facts.get(),
             reduce_motion(),
-            compiles && shaders_available() && fits.get(),
+            compiles && !refused.get() && shaders_available() && fits.get(),
         );
         if reveal.panel_requested() {
             input.focus = Focus::Ambient;
@@ -215,7 +216,7 @@ fn mounted(
     };
     let (words, mood) = staged(read, start, appearance, (heard, spoken));
     let drawn = computed(move || read().shader);
-    let cloud = cloud(program, place, words, drawn);
+    let cloud = cloud(program, place, words, (drawn, refused));
     let lines = computed(move || match preset {
         Some(_) => PeekCopy::preset(mood.get()),
         None => copy.get(),
@@ -296,12 +297,13 @@ fn staged(
     (words, mood)
 }
 
-/// The cloud where shaders draw and `drawn` holds, else the plain Kumo.
+/// The cloud where shaders draw and `drawn` holds, else the plain Kumo. A pipeline the device
+/// refuses sets `refused`, which `drawn` reads.
 fn cloud(
     program: Option<Shader>,
     place: Memo<Option<Place>>,
     words: Signal<Words>,
-    drawn: Memo<bool>,
+    (drawn, refused): (Memo<bool>, Signal<bool>),
 ) -> impl IntoElement {
     when(
         move || drawn.get(),
@@ -309,17 +311,30 @@ fn cloud(
             let Some(program) = program.clone() else {
                 return view().into_element();
             };
+            // The plain Kumo stays under the cloud until its first shaded frame, which a device
+            // opening with the peek holds back for about 180 ms.
+            let ready = signal(false);
             // Every word goes as one uniform: when one bound uniform changes, the pin applies
             // each of them again, on its own copy of them all.
-            let cloud = shader().source(program).size_full();
-            cloud
+            let cloud = shader()
+                .source(program)
+                .size_full()
+                .on_error(move |_: &ShaderErrorEvent| refused.set(true))
+                .on_ready(move |(): &()| ready.set(true))
                 .uniform("w", move || {
                     let placed = place.get().unwrap_or_default();
                     let pose = words.get();
                     let numbers = pose.packed().into_iter().chain(placed.packed());
                     let palette = PALETTE.map(|tone| color(tint(tone)).into());
                     UniformValue::List(numbers.map(UniformValue::from).chain(palette).collect())
-                })
+                });
+            view()
+                .size_full()
+                .child(when(
+                    move || !ready.get(),
+                    move || plain(place, words).absolute(),
+                ))
+                .child(cloud)
                 .into_element()
         },
     )
@@ -353,11 +368,12 @@ pub(crate) fn listening_face(
     // Its own compile, beside the peek's: the cost of a second pipeline, measured at the desk.
     let program = Shader::compile(&shader_source()).ok();
     let compiles = program.is_some();
+    let refused = signal(false);
     let read = move || {
         welcome_input(
             listening(),
             reduce_motion(),
-            compiles && shaders_available(),
+            compiles && !refused.get() && shaders_available(),
         )
     };
     let (words, _) = staged(read, now(), appearance, (heard, VoiceLevel::default()));
@@ -366,7 +382,7 @@ pub(crate) fn listening_face(
         view()
             .size(px(WELCOME))
             .accessibility_elements_hidden(true)
-            .child(cloud(program, place, words, drawn)),
+            .child(cloud(program, place, words, (drawn, refused))),
     )
 }
 
