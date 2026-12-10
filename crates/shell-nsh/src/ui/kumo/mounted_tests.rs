@@ -37,6 +37,10 @@ thread_local! {
     /// The levels the root holds for the hold, each from so many ms on; one at 0 is set before the
     /// peek mounts.
     static HEARD: Cell<Vec<(u64, VoiceLevel)>> = const { Cell::new(Vec::new()) };
+    /// When the shortcut's chord goes down, each so many ms after the mount.
+    static CHORDS: Cell<Vec<u64>> = const { Cell::new(Vec::new()) };
+    /// How many chords went down before the mount.
+    static CHORDS_BEFORE: Cell<u64> = const { Cell::new(0) };
     static PRESET: Cell<Option<Preset>> = const { Cell::new(None) };
     static BAR_FACTS: Cell<Told> = const { Cell::new(Told::UNLINKED) };
     static REFRESH_HZ: Cell<Option<f32>> = const { Cell::new(None) };
@@ -149,6 +153,13 @@ impl Component for Peek {
                 copy.set(PeekCopy::default());
             });
         }
+        let chords = signal(CHORDS_BEFORE.take());
+        for after in CHORDS.take() {
+            spawn(async move {
+                timer(Duration::from_millis(after)).await;
+                chords.update(|count| *count += 1);
+            });
+        }
         let ground = card::ground(reveal, computed(|| Backdrop::Solid));
         view().child(ground).children(on_peek(
             facts,
@@ -161,6 +172,7 @@ impl Component for Peek {
                 drop(OFFER.replace(offer));
             },
             (heard, VoiceLevel::default()),
+            chords,
         ))
     }
 }
@@ -544,9 +556,10 @@ fn the_renderer_gets_the_placement_words_at_the_expected_offsets() {
     );
 }
 
+/// No warm-up mounts a shader beside the peek, so a settled Kumo mounts nothing after its first
+/// commit and keeps no clock. Mutation: put the warm-up's point back.
 #[test]
-fn the_warm_up_draws_its_point_after_half_a_second_for_one_second_and_a_settled_kumo_has_no_clock()
-{
+fn a_settled_kumo_mounts_nothing_more_and_has_no_clock() {
     let (mut peek, first) = mount("quiet", &[]);
     assert_eq!(
         texts(&first),
@@ -569,18 +582,49 @@ fn the_warm_up_draws_its_point_after_half_a_second_for_one_second_and_a_settled_
             (!items.is_empty()).then_some((step, layers))
         })
         .collect();
-    // The placed dock's first frame is the second step's. 500 ms on is 32 frames from the mount,
-    // and a second more is 92: the point comes on the step that reaches each.
-    assert_eq!(drawn, [(31, vec![true]), (91, vec![])]);
+    assert_eq!(drawn, []);
     assert!(!peek.core.wants_frame());
     assert_eq!(peek.core.next_task_timer(), None);
+}
+
+/// The chord's key-down mounts the warm-up's transparent point for a second, ahead of the peek it
+/// may open. Mutation: drop the chord's warm-up.
+#[test]
+fn a_chord_s_key_down_draws_the_warm_up_point_for_one_second() {
+    CHORDS.set(vec![200]);
+    let (mut peek, _) = mount("quiet", &[]);
+    let drawn: Vec<(usize, Vec<bool>)> = (0..120)
+        .filter_map(|step| {
+            let items = peek.step();
+            let layers = layers(&items).iter().map(Option::is_some).collect();
+            (!items.is_empty()).then_some((step, layers))
+        })
+        .collect();
+    // The chord's timer starts on the first step, a frame in, and step n's refresh is n + 1
+    // frames in; a timer due before a refresh fires on its step.
+    let on = |ms: u64| {
+        let frames = Duration::from_millis(ms).as_nanos() / FRAME.as_nanos();
+        usize::try_from(frames).expect("small") + 1
+    };
+    assert_eq!(drawn, [(on(200), vec![true]), (on(1200), vec![])]);
+    assert_eq!(peek.core.next_task_timer(), None);
+}
+
+/// A peek mounted after a chord went down draws no warm-up for it. Mutation: act on any count
+/// above zero.
+#[test]
+fn a_peek_mounted_after_a_chord_draws_no_warm_up_for_it() {
+    CHORDS_BEFORE.set(1);
+    let (mut peek, _) = mount("quiet", &[]);
+    let drawn = (0..120).filter(|_| !peek.step().is_empty()).count();
+    assert_eq!(drawn, 0);
 }
 
 #[test]
 fn a_closed_peek_leaves_no_frame_and_no_timer_behind() {
     let (mut peek, _) = mount("working", &[2000]);
     // The close's timer starts on the first step, so two seconds on is the 121st: moving until
-    // then, and past the warm-up.
+    // then.
     for _ in 0..120 {
         peek.step();
     }
@@ -726,14 +770,13 @@ fn a_still_done_turns_ready_at_its_deadline_and_a_peek_closed_before_it_drops_th
         announcements(&ready).is_empty(),
         "the mounted polite region owns updates"
     );
-    // The return fade ends before Done's deadline and takes its timer with it: the next one due
-    // is the warm-up's, later than Done's end, and nothing turns Ready.
+    // The return fade ends before Done's deadline and takes its timer with it: none is left, and
+    // nothing turns Ready.
     let (mut peek, _) = mount("done:still", &[1000]);
-    let ends = peek.at + Duration::from_millis(1500);
     for _ in 0..70 {
         peek.step();
     }
-    assert!(peek.core.next_task_timer().is_some_and(|due| due > ends));
+    assert_eq!(peek.core.next_task_timer(), None);
     for step in 70..95 {
         assert!(texts(&peek.step()).is_empty(), "step {step}");
     }
@@ -1098,7 +1141,7 @@ const BUDGET: u64 = 65;
 #[test]
 fn a_moving_step_stays_in_its_allocation_budget_and_a_settled_kumo_allocates_nothing() {
     let (mut peek, _) = mount("working", &[]);
-    // Past the warm-up and every first growth.
+    // Past every first growth.
     for _ in 0..120 {
         peek.step();
     }

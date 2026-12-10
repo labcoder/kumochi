@@ -7,6 +7,7 @@ use nsh_core::{Core, EventKind, EventPayload, MountItem, Points, Size as Extent}
 
 use super::*;
 use crate::platform::TextEngine;
+use crate::platform::shell::chat::compose::Asking;
 use crate::platform::shell::chat::tasks::{Stopped, StoppedBy};
 use crate::ui::theme as palette;
 
@@ -534,6 +535,65 @@ fn an_open_reply_field_is_named_for_its_task_and_sends_its_words_there() {
         ["2: 21 to 25"],
         "Enter on blank words sends nothing, as Send can't"
     );
+}
+
+thread_local! {
+    static CLOSED: RefCell<Vec<TasksInput>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Task 2's reply open on the one-task question, telling `CLOSED` what it sends.
+struct Questioned;
+
+impl Component for Questioned {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        let state = TasksState::new();
+        state.cards.set(Cards {
+            asking: Some((
+                ThreadId(2),
+                Asking {
+                    task: Some("Pricing notes".into()),
+                },
+            )),
+            ..shown()
+        });
+        state.toggle(ThreadId(2));
+        content(
+            state,
+            || false,
+            |input| {
+                CLOSED.with_borrow_mut(|all| all.push(input));
+            },
+        )
+    }
+}
+
+/// A card collapsed on its question answers Not now for it, so the pump keeps no question that no
+/// card shows. Mutation: drop the question's cleanup.
+#[test]
+fn a_card_collapsed_on_its_question_answers_not_now() {
+    let mut core = Core::new(
+        TextEngine::default(),
+        Extent::new(Points(520.0), Points(1600.0)),
+    );
+    core.set_tokens(palette::tokens().expect("the product theme"));
+    core.mount_root(&Root::new::<Questioned>(|| ()));
+    let items = core.commit().expect("the overview mounted").items;
+    pressable(&core, &items, "Not now");
+    let card = pressable(
+        &core,
+        &items,
+        "Trip to Lisbon, Needs you, Which dates work?",
+    );
+    assert!(core.component_event(
+        card,
+        EventKind::Press,
+        &EventPayload::Press(nsh_core::PressEvent::default())
+    ));
+    drop(core.commit());
+    assert_eq!(CLOSED.take(), [TasksInput::NotNow(ThreadId(2))]);
 }
 
 thread_local! {
