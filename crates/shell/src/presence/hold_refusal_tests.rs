@@ -210,7 +210,12 @@ fn refuse(faults: &[Refusal], cx: &mut TestAppContext) -> Left {
                 Refusal::InputFenceWhileSpeaking => owner.link.clear_input(gesture),
                 Refusal::BeginRefused => {
                     // The runs model's high-water mark passes this gesture; no hold stays.
-                    let earlier = owner.runs.begin_screen_hold(gesture, 0, false, None, None);
+                    let earlier = owner.runs.begin_screen_hold(
+                        gesture,
+                        0,
+                        crate::runs::ScreenTarget::Unsettled,
+                        None,
+                    );
                     assert!(earlier.is_ok(), "the earlier hold is admitted");
                     owner.runs.discard_unpublished_hold(gesture);
                 }

@@ -646,6 +646,9 @@ fn changes_hold_consent(op: &SettingsOp) -> bool {
 }
 
 impl Session {
+    // shortcut: a SetModel revokes held input and bumps `choice_revision`, which stands in for
+    // the chat's committed `ChoiceRev` because this shell is its only writer; a second writer
+    // (a brain tool, another shell) must add that revision to `voice::Offer`.
     fn revokes_input(&self, message: &ControlToBrain) -> bool {
         matches!(
             message,

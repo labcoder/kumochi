@@ -1299,7 +1299,7 @@ fn a_hold_first_named_after_its_run_was_stopped_is_refused_once() {
     let mut runs = answering(1);
     let (run, thread, gesture) = (RunId(2), ThreadId(1), GestureId(1));
     let origin = Some(RunOrigin::Hold { gesture });
-    runs.begin_screen_hold(gesture, 0, false, None, None)
+    runs.begin_screen_hold(gesture, 0, crate::runs::ScreenTarget::Unsettled, None)
         .unwrap();
     assert_eq!(
         runs.fence_run(run),
@@ -1323,7 +1323,7 @@ fn a_hold_first_named_after_its_run_was_stopped_is_refused_once() {
     assert!(!late.visible);
     assert_eq!(late.hold, None);
     assert_eq!(runs.take_hold_cancel(), None);
-    runs.begin_screen_hold(GestureId(2), 0, false, None, None)
+    runs.begin_screen_hold(GestureId(2), 0, crate::runs::ScreenTarget::Unsettled, None)
         .unwrap();
 }
 
@@ -1333,7 +1333,7 @@ fn a_stopped_hold_first_named_on_its_end_does_not_show_buffered_output() {
 
     let mut runs = answering(1);
     let (run, thread, gesture) = (RunId(2), ThreadId(1), GestureId(1));
-    runs.begin_screen_hold(gesture, 0, false, None, None)
+    runs.begin_screen_hold(gesture, 0, crate::runs::ScreenTarget::Unsettled, None)
         .unwrap();
     assert_eq!(runs.fence_run(run), Some(stop(2)));
     assert_eq!(data(&mut runs, text(1, "older reply")), BYTES);
