@@ -315,8 +315,8 @@ fn cloud(
             // The plain Kumo stays under the cloud until its first shaded frame, which a device
             // opening with the peek holds back for about 180 ms.
             let ready = signal(false);
-            // Every word goes as one uniform: when one bound uniform changes, the pin applies
-            // each of them again, on its own copy of them all.
+            // Every word goes as one uniform: each bound uniform is a binding the pin resolves
+            // again when it changes, so one costs fewer allocation requests than eleven.
             let cloud = shader()
                 .source(program)
                 .size_full()
