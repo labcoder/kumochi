@@ -197,7 +197,7 @@ pub enum HistoryFailureCause {
     ClaudeCodeSignedOut,
 }
 
-/// Facts about delivery that distinguish a saved failure from an ambiguous one.
+/// What is known about a saved failure's delivery.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DeliveryProof {
     /// The request never left the app.
@@ -207,6 +207,8 @@ pub enum DeliveryProof {
     NotAccepted,
     /// An answer was received but broke off.
     PartialAnswer,
+    /// Nothing proves what became of the request; only the cause is known.
+    Unproven,
 }
 
 /// What a stored event records.
