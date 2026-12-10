@@ -235,7 +235,7 @@ async fn status(
 mod tests {
     use super::*;
 
-    fn incomplete(_: bool) -> JoinHandle<EraseState> {
+    fn incomplete() -> JoinHandle<EraseState> {
         tokio::spawn(async {
             let mut remaining = Remaining::default();
             remaining.add(Category::Logs);
@@ -245,24 +245,24 @@ mod tests {
 
     #[tokio::test]
     async fn try_again_answers_only_the_incomplete_its_connection_was_sent() {
-        let first = attempt(incomplete(false)).await;
+        let first = attempt(incomplete()).await;
         let mut owed = Owed {
             running: None,
             state: first,
             finished: 0,
         };
         assert_eq!(
-            owed.try_again(1, 1, None, false, incomplete),
+            owed.try_again(1, 1, None, false, |_| incomplete()),
             EraseState::Busy,
             "a connection never sent the Incomplete"
         );
         let told = owed.told();
         assert_eq!(
-            owed.try_again(1, 2, told, false, incomplete),
+            owed.try_again(1, 2, told, false, |_| incomplete()),
             EraseState::Erasing
         );
         assert_eq!(
-            owed.try_again(1, 3, told, false, incomplete),
+            owed.try_again(1, 3, told, false, |_| incomplete()),
             EraseState::Busy,
             "the retry runs"
         );
@@ -273,13 +273,13 @@ mod tests {
         );
         assert!(matches!(owed.state, EraseState::Incomplete { .. }));
         assert_eq!(
-            owed.try_again(2, 4, told, false, incomplete),
+            owed.try_again(2, 4, told, false, |_| incomplete()),
             EraseState::Busy,
             "an Incomplete it wasn't sent"
         );
         let told = owed.told();
         assert_eq!(
-            owed.try_again(2, 5, told, false, incomplete),
+            owed.try_again(2, 5, told, false, |_| incomplete()),
             EraseState::Erasing
         );
         assert_eq!(owed.finish(2).await, Some(5), "its own request is answered");
@@ -291,7 +291,7 @@ mod tests {
     async fn try_again_runs_the_erase_with_its_models_choice() {
         let mut owed = Owed {
             running: None,
-            state: attempt(incomplete(false)).await,
+            state: attempt(incomplete()).await,
             finished: 0,
         };
         let told = owed.told();
@@ -304,7 +304,7 @@ mod tests {
                     }
                 })
             } else {
-                incomplete(remove_models)
+                incomplete()
             }
         };
         assert_eq!(owed.try_again(1, 1, told, true, erase), EraseState::Erasing);

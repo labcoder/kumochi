@@ -583,6 +583,14 @@ fn left(category: Category) -> Remaining {
 }
 
 /// The Try again the maintenance page shows.
+/// Try again on `offer`, keeping the recorded models choice.
+fn kept_choice(offer: u64) -> Press {
+    Press::TryAgain {
+        offer,
+        remove_models: false,
+    }
+}
+
 fn offer(shell: &Shell) -> u64 {
     match shell.screen.status {
         EraseStatus::Maintenance(Maintenance::Incomplete {
@@ -1911,20 +1919,8 @@ fn maintenance_holds_the_profile_until_the_new_one_opens() {
         "a maintenance connection's settings place no dock"
     );
     let first = offer(&shell);
-    press(
-        &mut shell,
-        Press::TryAgain {
-            offer: first,
-            remove_models: false,
-        },
-    );
-    press(
-        &mut shell,
-        Press::TryAgain {
-            offer: first,
-            remove_models: false,
-        },
-    );
+    press(&mut shell, kept_choice(first));
+    press(&mut shell, kept_choice(first));
     assert_eq!(
         sent(&heard),
         [erase(1, false)],
@@ -1981,13 +1977,7 @@ fn maintenance_holds_the_profile_until_the_new_one_opens() {
     );
     assert_eq!(shell.screen.page, Page::Maintenance);
     open(&mut shell, 3);
-    press(
-        &mut shell,
-        Press::TryAgain {
-            offer: first,
-            remove_models: false,
-        },
-    );
+    press(&mut shell, kept_choice(first));
     assert_eq!(sent(&heard), [], "a stale Try again erases nothing");
     assert_eq!(
         shell.screen.page,

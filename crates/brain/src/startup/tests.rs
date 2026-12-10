@@ -537,6 +537,10 @@ fn an_owed_erase_keeps_the_profile_closed() {
 }
 
 /// What the fake erase reports, and how many attempts ran.
+#[expect(
+    clippy::type_complexity,
+    reason = "the erase's closure type, spelled once where it's built"
+)]
 fn counted_erase(
     left: Option<Category>,
 ) -> (
