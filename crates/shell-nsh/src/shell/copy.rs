@@ -300,9 +300,9 @@ impl<'a> Key<'a> {
     }
 
     /// A screen `line`, such as marks skipped for the answer on screen, takes the glance's place
-    /// on the second line, though never a failure's.
+    /// on the second line, though never a failure's or a hold's warning that a task still runs.
     pub(super) fn marks(self, line: Option<Text>) -> Self {
-        if line.is_none() || self.destructive {
+        if line.is_none() || self.destructive || self.second == Some(Text::PeekTaskRunning) {
             return self;
         }
         Self {
