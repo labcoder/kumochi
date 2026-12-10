@@ -981,10 +981,18 @@ index 0016a9c..1b5dd9f 100644
                      ui.invoke(move || {
                          if let Some(ui) = session(key) {
 diff --git a/src/image.rs b/src/image.rs
-index 0227bf3..5a9af4d 100644
+index 0227bf3..bd08a6b 100644
 --- a/src/image.rs
 +++ b/src/image.rs
-@@ -2282,8 +2282,10 @@ mod tests {
+@@ -1972,6 +1972,7 @@ mod tests {
+ 
+     use super::*;
+ 
++    #[cfg(feature = "svg")]
+     #[test]
+     fn deferred_source_change_and_placeholder_epoch_races() {
+         use nsh_core::{
+@@ -2282,8 +2283,10 @@ mod tests {
          assert_eq!(small.cost(), (w * h * 4) as usize);
      }
  
@@ -995,7 +1003,7 @@ index 0227bf3..5a9af4d 100644
      #[test]
      fn svg_decodes_at_the_size_shown() {
          let picture = decoded(SVG_LOGO, 192).unwrap();
-@@ -2307,6 +2309,7 @@ mod tests {
+@@ -2307,6 +2310,7 @@ mod tests {
          assert!(decoded(b"<svg xmlns=\"http://www.w3.org/2000/svg\"><rect", 64).is_err());
      }
  
@@ -1003,7 +1011,7 @@ index 0227bf3..5a9af4d 100644
      #[test]
      fn svg_size_is_in_points() {
          let source = ImageSource {
-@@ -2325,6 +2328,7 @@ mod tests {
+@@ -2325,6 +2329,7 @@ mod tests {
          assert_eq!(natural(odd.natural, None), (10.5, 10.0));
      }
  
@@ -2890,7 +2898,7 @@ index 0d6d907..dd0f01a 100644
          let _ = CloseClipboard();
          ok
 diff --git a/src/text.rs b/src/text.rs
-index 6a2f9f8..9feba35 100644
+index 6a2f9f8..8433615 100644
 --- a/src/text.rs
 +++ b/src/text.rs
 @@ -97,6 +97,10 @@ use crate::{
@@ -3094,11 +3102,15 @@ index 6a2f9f8..9feba35 100644
          let t = &p.attributed;
          let format = &dw.format;
          let head = t.ellipsize == EllipsizeMode::Head;
-@@ -2402,23 +2429,23 @@ impl DWriteTextEngine {
+@@ -2402,23 +2429,28 @@ impl DWriteTextEngine {
          make(lo).map(|(cut, _)| cut)
      }
  
--    fn layout_inner(&self, p: &Prepared, size: Size<Points>, policy: ReleasePolicy) -> TextLayout {
++    #[cfg(test)]
+     fn layout_inner(&self, p: &Prepared, size: Size<Points>, policy: ReleasePolicy) -> TextLayout {
++        TextLayout(Arc::new(p.layout(self, size.width, policy)))
++    }
++
 +    fn layout_native(&self, p: &NativePrepared, width: Points, policy: ReleasePolicy) -> WinLayout {
          if !self.ensure_dwrite(p) {
 -            return TextLayout(Arc::new(WinLayout::default()));
@@ -3123,7 +3135,7 @@ index 6a2f9f8..9feba35 100644
                      .flatten()
              } else if Self::ends_paragraph(p, dw.ellipsis_width, shown) {
                  // DirectWrite (as Pango) only trims a line its paragraph goes
-@@ -2426,7 +2453,7 @@ impl DWriteTextEngine {
+@@ -2426,7 +2458,7 @@ impl DWriteTextEngine {
                  // of the line break.
                  let laid_end = metrics.iter().map(|l| l.length).sum::<u32>()
                      - metrics.last().map_or(0, |l| l.newlineLength);
@@ -3132,7 +3144,7 @@ index 6a2f9f8..9feba35 100644
              } else {
                  None
              };
-@@ -2453,8 +2480,13 @@ impl DWriteTextEngine {
+@@ -2453,8 +2485,13 @@ impl DWriteTextEngine {
              let drawn_orig = |laid: u32| drawn_map.get(laid as usize).copied().unwrap_or(laid);
              // Where each line's trailing whitespace and line break start, in
              // the drawn layout's text (a cut one has its own).
@@ -3148,7 +3160,7 @@ index 6a2f9f8..9feba35 100644
              let mut at = 0;
              let ends: Vec<(u32, u32)> = ends
                  .iter()
-@@ -2678,16 +2710,21 @@ impl DWriteTextEngine {
+@@ -2678,16 +2715,21 @@ impl DWriteTextEngine {
                  let mut right = f32::NEG_INFINITY;
                  let mut em = 0.0f32;
                  let mut cap_x = None;
@@ -3171,7 +3183,7 @@ index 6a2f9f8..9feba35 100644
                  }
                  for (i, o) in objects.iter().enumerate() {
                      if let Some((line, x)) = o
-@@ -2724,6 +2761,7 @@ impl DWriteTextEngine {
+@@ -2724,6 +2766,7 @@ impl DWriteTextEngine {
                          x_height: Points(x_height),
                      },
                      runs: first..out.runs.len(),
@@ -3179,7 +3191,7 @@ index 6a2f9f8..9feba35 100644
                  });
              }
              out
-@@ -2731,7 +2769,7 @@ impl DWriteTextEngine {
+@@ -2731,7 +2774,7 @@ impl DWriteTextEngine {
          match policy {
              ReleasePolicy::Keep => {}
              ReleasePolicy::Adaptive => {
@@ -3188,7 +3200,7 @@ index 6a2f9f8..9feba35 100644
                  let prev = p.last_layout_key.replace(Some(key));
                  if prev.is_some_and(|old| old != key) {
                      // Either the laid-out width or the container's measure
-@@ -2752,7 +2790,7 @@ impl DWriteTextEngine {
+@@ -2752,7 +2795,7 @@ impl DWriteTextEngine {
                  }
              }
          }
@@ -3197,7 +3209,7 @@ index 6a2f9f8..9feba35 100644
      }
  }
  
-@@ -2772,7 +2810,7 @@ impl DWriteTextEngine {
+@@ -2772,7 +2815,7 @@ impl DWriteTextEngine {
          t: &AttributedText,
          alignments: &nsh_core::AttachmentAlignments,
          indent: Option<Points>,
@@ -3206,7 +3218,7 @@ index 6a2f9f8..9feba35 100644
          let text: Vec<u16> = t.text.encode_utf16().collect();
          let rtl = t
              .writing_direction
-@@ -2822,7 +2860,7 @@ impl DWriteTextEngine {
+@@ -2822,7 +2865,7 @@ impl DWriteTextEngine {
              && (t.max_lines == 1 || t.no_wrap)
              && !paragraphs;
          self.sweep_hot_reflow();
@@ -3215,7 +3227,7 @@ index 6a2f9f8..9feba35 100644
              text,
              indented,
              rtl,
-@@ -2872,41 +2910,13 @@ impl DWriteTextEngine {
+@@ -2872,41 +2915,13 @@ impl DWriteTextEngine {
      }
  }
  
@@ -3263,7 +3275,7 @@ index 6a2f9f8..9feba35 100644
          let max_width = max_width.map(|m| m.0);
          p.pending_measure_width.set(max_width.map(width_bits));
          if !self.ensure_dwrite(p) {
-@@ -2918,7 +2928,7 @@ impl TextEngine for DWriteTextEngine {
+@@ -2918,7 +2933,7 @@ impl TextEngine for DWriteTextEngine {
          };
          let layout = &dw.layout;
          let shown = self.configure_layout(p, layout, max_width);
@@ -3272,7 +3284,7 @@ index 6a2f9f8..9feba35 100644
          let mut start = 0;
          let total = {
              let lines = p.transient.lines.borrow();
-@@ -2955,6 +2965,56 @@ impl TextEngine for DWriteTextEngine {
+@@ -2955,6 +2970,56 @@ impl TextEngine for DWriteTextEngine {
          // 0.25 pt per line, #4717).
          Size::new(Points(width.ceil()), Points(height))
      }
@@ -3329,7 +3341,7 @@ index 6a2f9f8..9feba35 100644
  
      fn first_baseline(&self, p: &Prepared, width: Points) -> Option<Points> {
          // Typeset at the size it measures `width` wide, as the text is laid
-@@ -2962,19 +3022,18 @@ impl TextEngine for DWriteTextEngine {
+@@ -2962,19 +3027,18 @@ impl TextEngine for DWriteTextEngine {
          // ascent`; the line, as a line of only a break or an attachment has
          // no runs). Keep DirectWrite state alive for the subsequent `layout`.
          let measured = self.measure(p, Some(width));
@@ -3353,7 +3365,7 @@ index 6a2f9f8..9feba35 100644
          })
      }
  
-@@ -3038,6 +3097,8 @@ pub(crate) struct DrawnText {
+@@ -3038,6 +3102,8 @@ pub(crate) struct DrawnText {
      pub(crate) content: Bounds<Points>,
      /// The selection of selectable text, kept across new content.
      selection: Option<Rc<Selection>>,
@@ -3362,7 +3374,7 @@ index 6a2f9f8..9feba35 100644
      /// The part of a selectable view's selection in this text (UTF-16,
      /// `start < end`), which [`crate::selectable_view`] sets.
      pub(crate) area_range: Cell<Option<(u32, u32)>>,
-@@ -3060,17 +3121,31 @@ pub(crate) fn set(
+@@ -3060,17 +3126,31 @@ pub(crate) fn set(
      content: Bounds<Points>,
  ) {
      let old = view.state_mut().text.take();
@@ -3402,7 +3414,7 @@ index 6a2f9f8..9feba35 100644
              }
              Some(s)
          }
-@@ -3086,6 +3161,7 @@ pub(crate) fn set(
+@@ -3086,6 +3166,7 @@ pub(crate) fn set(
          layout: layout.clone(),
          content,
          selection,
@@ -3410,7 +3422,7 @@ index 6a2f9f8..9feba35 100644
          area_range: Cell::new(area_range),
          shadow: RefCell::new(None),
      });
-@@ -3403,6 +3479,7 @@ impl Painter<'_> {
+@@ -3403,6 +3484,7 @@ impl Painter<'_> {
          ox: f32,
          oy: f32,
          over: Option<Color>,
@@ -3418,7 +3430,7 @@ index 6a2f9f8..9feba35 100644
      ) {
          let default = ResolvedTextStyle::default();
          let style = |index: u32| {
-@@ -3410,7 +3487,30 @@ impl Painter<'_> {
+@@ -3410,7 +3492,30 @@ impl Painter<'_> {
                  .get(span_at(&text.spans, index))
                  .map_or(&default, |s| &s.style)
          };
@@ -3450,7 +3462,7 @@ index 6a2f9f8..9feba35 100644
              let baseline = self.snap_y(oy + run.baseline);
              let rtl = run.rtl();
              let n = run.glyphs.len();
-@@ -3651,7 +3751,7 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
+@@ -3651,7 +3756,7 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
              });
          }
      }
@@ -3459,7 +3471,7 @@ index 6a2f9f8..9feba35 100644
          return;
      }
      let Some(res) = resources(cx.gfx) else { return };
-@@ -3665,6 +3765,7 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
+@@ -3665,6 +3770,7 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
          scale,
          px: 1.0 / scale,
      };
@@ -3467,7 +3479,7 @@ index 6a2f9f8..9feba35 100644
      if let Some(shadow) = drawn.text.shadow
          && !shadow.color.is_transparent()
      {
-@@ -3675,6 +3776,7 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
+@@ -3675,6 +3781,7 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
                  ox + shadow.offset_x.0,
                  oy + shadow.offset_y.0,
                  Some(shadow.color),
@@ -3475,7 +3487,7 @@ index 6a2f9f8..9feba35 100644
              );
          } else {
              draw_shadow(cx, &res, drawn, layout, shadow);
-@@ -3686,7 +3788,17 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
+@@ -3686,7 +3793,17 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
          .anim
          .color
          .or_else(|| state.live.as_ref()?.text_color());
@@ -3494,7 +3506,7 @@ index 6a2f9f8..9feba35 100644
  }
  
  /// Draws a blurred text shadow from a cached glyph recording through
-@@ -3729,6 +3841,7 @@ fn draw_shadow(
+@@ -3729,6 +3846,7 @@ fn draw_shadow(
                      drawn.content.origin.x.0,
                      drawn.content.origin.y.0,
                      Some(Color::BLACK),
@@ -3502,7 +3514,7 @@ index 6a2f9f8..9feba35 100644
                  );
                  let ended = res.recorder.EndDraw(None, None);
                  res.recorder.SetTarget(None);
-@@ -3845,6 +3958,31 @@ const SELECT_SLOP: f32 = 3.0;
+@@ -3845,6 +3963,31 @@ const SELECT_SLOP: f32 = 3.0;
  /// The same over a press target.
  const SELECT_SLOP_PRESS: f32 = 10.0;
  
@@ -3534,7 +3546,7 @@ index 6a2f9f8..9feba35 100644
  /// What a drag extends the selection by.
  #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
  enum Unit {
-@@ -3875,6 +4013,57 @@ pub(crate) struct Selection {
+@@ -3875,6 +4018,57 @@ pub(crate) struct Selection {
      over_press: Cell<bool>,
  }
  
@@ -3592,7 +3604,7 @@ index 6a2f9f8..9feba35 100644
  thread_local! {
      /// The view whose text has a selection, with its surface's key: one
      /// at a time, as on desktops.
-@@ -3900,7 +4089,7 @@ fn select(surface: u64, view: &NshView, range: Option<(u32, u32)>) {
+@@ -3900,7 +4094,7 @@ fn select(surface: u64, view: &NshView, range: Option<(u32, u32)>) {
      let Some(s) = view_selection(view) else {
          return;
      };
@@ -3601,7 +3613,7 @@ index 6a2f9f8..9feba35 100644
      if s.range.replace(range) == range {
          return;
      }
-@@ -3996,6 +4185,9 @@ pub(crate) fn pointer(
+@@ -3996,6 +4190,9 @@ pub(crate) fn pointer(
      event: &crate::view::ItemPointer,
  ) -> bool {
      use crate::input::PointerKind;
@@ -3611,7 +3623,7 @@ index 6a2f9f8..9feba35 100644
      let Some(s) = view_selection(view) else {
          return false;
      };
-@@ -4129,7 +4321,7 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
+@@ -4129,7 +4326,7 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
      use nsh_core::desktop::MenuRole;
  
      use crate::chrome::LocalItem;
@@ -3620,7 +3632,7 @@ index 6a2f9f8..9feba35 100644
      let (copy, all) = (view.clone(), view.clone());
      crate::chrome::popup_actions(
          surface,
-@@ -4138,9 +4330,12 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
+@@ -4138,9 +4335,12 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
                  role: Some(MenuRole::Copy),
                  label: String::new(),
                  enabled: selected,
@@ -3636,7 +3648,7 @@ index 6a2f9f8..9feba35 100644
                      }
                  }),
              },
-@@ -4149,6 +4344,9 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
+@@ -4149,6 +4349,9 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
                  label: String::new(),
                  enabled: true,
                  action: Rc::new(move |s| {
@@ -3646,7 +3658,7 @@ index 6a2f9f8..9feba35 100644
                      let len = all.state().text.as_ref().map_or(0, |t| t.text.len_utf16());
                      select(s.key(), &all, Some((0, len)));
                  }),
-@@ -4159,7 +4357,10 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
+@@ -4159,7 +4362,10 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
  
  /// The selected text of `view` as a copy gives it
  /// ([`nsh_core::AttributedText::copied_text`]).
@@ -3658,7 +3670,7 @@ index 6a2f9f8..9feba35 100644
      let (a, b) = view_selection(view)?.range.get()?;
      let state = view.state();
      Some(state.text.as_ref()?.text.copied_text(a..b)).filter(|t| !t.is_empty())
-@@ -4167,9 +4368,25 @@ fn selected_text(view: &NshView) -> Option<String> {
+@@ -4167,9 +4373,25 @@ fn selected_text(view: &NshView) -> Option<String> {
  
  /// True when a text of `surface` has a selection, which [`key`] copies.
  pub(crate) fn has_selection(surface: &crate::surface::Surface) -> bool {
@@ -3685,7 +3697,7 @@ index 6a2f9f8..9feba35 100644
      })
  }
  
-@@ -4178,6 +4395,17 @@ pub(crate) fn has_selection(surface: &crate::surface::Surface) -> bool {
+@@ -4178,6 +4400,17 @@ pub(crate) fn has_selection(surface: &crate::surface::Surface) -> bool {
  pub(crate) fn key(
      surface: &std::rc::Rc<crate::surface::Surface>,
      event: &crate::input::KeyEvent,
@@ -3703,7 +3715,7 @@ index 6a2f9f8..9feba35 100644
  ) -> bool {
      const VK_A: u16 = 0x41;
      const VK_C: u16 = 0x43;
-@@ -4186,18 +4414,14 @@ pub(crate) fn key(
+@@ -4186,18 +4419,14 @@ pub(crate) fn key(
      if !event.down {
          return false;
      }
@@ -3725,7 +3737,7 @@ index 6a2f9f8..9feba35 100644
              }
          }
          VK_A if ctrl => {
-@@ -4299,28 +4523,44 @@ fn unit_at(text: &str, index: u32, unit: Unit) -> (u32, u32) {
+@@ -4299,28 +4528,44 @@ fn unit_at(text: &str, index: u32, unit: Unit) -> (u32, u32) {
  }
  
  impl WinLayout {
@@ -3787,7 +3799,7 @@ index 6a2f9f8..9feba35 100644
          let (start, end) = (line.info.start, line.info.end);
          let objects = self
              .inline
-@@ -4333,21 +4573,20 @@ impl WinLayout {
+@@ -4333,21 +4578,20 @@ impl WinLayout {
                  rtl: false,
                  sign: false,
              });
@@ -3815,7 +3827,7 @@ index 6a2f9f8..9feba35 100644
              .find(|s| x >= s.x && x < s.x + s.width)
              .map(|s| s.index)
      }
-@@ -4357,20 +4596,20 @@ impl WinLayout {
+@@ -4357,20 +4601,20 @@ impl WinLayout {
      /// the last below it), at the cluster edge nearest x. A hit that ends
      /// a soft-wrapped line is its end, [`Affinity::Upstream`].
      fn hit_test(&self, x: f32, y: f32) -> TextPosition {
@@ -3846,7 +3858,7 @@ index 6a2f9f8..9feba35 100644
              for (edge, right) in [(s.x, false), (s.x + s.width, true)] {
                  let d = (x - edge).abs();
                  if best.is_none_or(|b| d < b.0) {
-@@ -4382,7 +4621,7 @@ impl WinLayout {
+@@ -4382,7 +4626,7 @@ impl WinLayout {
              None => line.info.start,
              Some((_, index, false)) => index,
              Some((_, index, true)) => self
@@ -3855,7 +3867,7 @@ index 6a2f9f8..9feba35 100644
                  .map(|s| s.index)
                  .filter(|&i| i > index)
                  .min()
-@@ -4390,11 +4629,8 @@ impl WinLayout {
+@@ -4390,11 +4634,8 @@ impl WinLayout {
          };
          // A hard break leaves a gap before the next line's start: only a
          // soft wrap has the offset on both lines.
@@ -3869,7 +3881,7 @@ index 6a2f9f8..9feba35 100644
          let affinity = if wrapped {
              Affinity::Upstream
          } else {
-@@ -4405,28 +4641,28 @@ impl WinLayout {
+@@ -4405,28 +4646,28 @@ impl WinLayout {
  
      /// The line a caret at `position` is on (the rule of
      /// [`TextPosition::line`], without copying the lines out).
@@ -3905,7 +3917,7 @@ index 6a2f9f8..9feba35 100644
              let right = trailing != s.rtl;
              let e = if right { s.x + s.width } else { s.x };
              edge = Some(edge.map_or(e, |p| if right { p.max(e) } else { p.min(e) }));
-@@ -4437,9 +4673,9 @@ impl WinLayout {
+@@ -4437,9 +4678,9 @@ impl WinLayout {
      /// The caret at `position` (content coordinates): zero wide, as high as
      /// its line. `None` when there are no lines.
      fn caret_rect(&self, position: TextPosition) -> Option<Bounds<Points>> {
@@ -3917,7 +3929,7 @@ index 6a2f9f8..9feba35 100644
              nsh_core::geometry::size(Points(0.0), line.info.height),
          ))
      }
-@@ -4452,8 +4688,7 @@ impl WinLayout {
+@@ -4452,8 +4693,7 @@ impl WinLayout {
          mut f: impl FnMut(f32, f32, f32, f32, f32, Color),
      ) {
          let mut pieces = Vec::new();
@@ -3927,7 +3939,7 @@ index 6a2f9f8..9feba35 100644
              let Some(baseline) = runs.first().map(|r| r.baseline) else {
                  continue;
              };
-@@ -4504,10 +4739,10 @@ impl WinLayout {
+@@ -4504,10 +4744,10 @@ impl WinLayout {
      /// trimming ellipsis is never selected.
      fn range_rects(&self, (a, b): (u32, u32), mut f: impl FnMut(f32, f32, f32, f32)) {
          let mut spans: Vec<(f32, f32)> = Vec::new();
@@ -3940,7 +3952,7 @@ index 6a2f9f8..9feba35 100644
                  if !s.sign && s.index >= a && s.index < b {
                      spans.push((s.x, s.x + s.width));
                  }
-@@ -4560,7 +4795,7 @@ fn font_family_names<'a>(font: &skrifa::FontRef<'a>) -> impl Iterator<Item = Str
+@@ -4560,7 +4800,7 @@ fn font_family_names<'a>(font: &skrifa::FontRef<'a>) -> impl Iterator<Item = Str
  }
  
  #[cfg(test)]
@@ -3949,7 +3961,7 @@ index 6a2f9f8..9feba35 100644
      use super::*;
  
      fn text(parts: &[(&str, ResolvedTextStyle)]) -> AttributedText {
-@@ -4777,7 +5012,7 @@ mod tests {
+@@ -4777,7 +5017,7 @@ mod tests {
              );
              for width in (40..400).step_by(7) {
                  let size = engine.measure(&prepared, Some(px(width as f32)));
@@ -3958,7 +3970,7 @@ index 6a2f9f8..9feba35 100644
                  let lines = engine.lines(&engine.layout(&prepared, size));
                  assert_eq!(lines.len(), measured_lines, "{:?} at {width}", t.text);
                  let bottom = lines.last().map_or(0.0, |l| (l.y + l.height).0);
-@@ -5372,8 +5607,14 @@ mod tests {
+@@ -5372,8 +5612,14 @@ mod tests {
          assert!(size.width.0 > 0.0);
      }
  
@@ -3973,16 +3985,16 @@ index 6a2f9f8..9feba35 100644
          let engine = engine();
          let data = include_bytes!("../../../examples/gallery/fonts/Pacifico-Regular.ttf");
          let style = ResolvedTextStyle {
-@@ -5537,6 +5778,8 @@ mod tests {
+@@ -5537,6 +5783,8 @@ mod tests {
              Arc::new(t)
          };
          let view = NshView::new(7, nsh_core::ViewKind::Text);
-+        view.set_invalidate(Rc::new(|_, _| {}));
++        view.set_invalidate(Rc::new(|_| {}));
 +        view.state_mut().frame = crate::geom::rect(0.0, 0.0, 100.0, 40.0);
          let show = |t: &Arc<AttributedText>| {
              let (size, layout) = layout_of(&engine, t, None);
              set(
-@@ -5565,6 +5808,247 @@ mod tests {
+@@ -5565,6 +5813,248 @@ mod tests {
          assert!(selected().is_none());
      }
  
@@ -4059,6 +4071,7 @@ index 6a2f9f8..9feba35 100644
 +            extended: false,
 +            sys: false,
 +            translated: false,
++            time: None,
 +        };
 +        let mut result = None;
 +        let handled = selection_key(surface, &copy, |s| result = Some(s.to_owned()));
@@ -4230,7 +4243,7 @@ index 6a2f9f8..9feba35 100644
      #[test]
      fn carets_and_highlights() {
          let engine = engine();
-@@ -5584,7 +6068,9 @@ mod tests {
+@@ -5584,7 +6074,9 @@ mod tests {
          let mid = at((size.width / 2.0).0, 2.0);
          assert!(mid > 3 && mid < 12, "{mid}");
          // Nearest glyph edge: just right of a glyph's start is before it.
@@ -4241,7 +4254,7 @@ index 6a2f9f8..9feba35 100644
          assert_eq!(at(g.x + g.width * 0.2, 2.0), g.index);
          assert_eq!(at(g.x + g.width * 0.8, 2.0), g.index + 1);
          assert_eq!(l.char_at(g.x + g.width * 0.5, 2.0), Some(g.index));
-@@ -5702,6 +6188,107 @@ mod tests {
+@@ -5702,6 +6194,107 @@ mod tests {
          assert_ne!(params.as_raw(), rebuilt.as_raw());
      }
  
@@ -4349,7 +4362,7 @@ index 6a2f9f8..9feba35 100644
      #[test]
      fn baseline_snap_aligns_device_rows_across_fractional_offsets() {
          let Ok(gfx) = crate::gfx::get() else {
-@@ -5825,7 +6412,7 @@ mod tests {
+@@ -5825,7 +6418,7 @@ mod tests {
                          scale,
                          px: 1.0 / scale,
                      };
@@ -4358,12 +4371,22 @@ index 6a2f9f8..9feba35 100644
                      gfx.dc.EndDraw(None, None).unwrap();
                      gfx.dc.SetTarget(None);
                      let read = gfx
+@@ -6188,6 +6781,9 @@ mod tests {
+ 
+             let make_text = |id| {
+                 let view = NshView::new(id, nsh_core::ViewKind::Text);
++                // Only shown text keeps a selection.
++                view.set_invalidate(Rc::new(|_| {}));
++                view.state_mut().frame = crate::geom::rect(0.0, 0.0, 100.0, 40.0);
+                 let mut t = text(&[("Hello selectable world", plain(15.0))]);
+                 t.selectable = Some(true);
+                 let t = Arc::new(t);
 diff --git a/src/text_append.rs b/src/text_append.rs
 new file mode 100644
-index 0000000..8d81d75
+index 0000000..52fdf7b
 --- /dev/null
 +++ b/src/text_append.rs
-@@ -0,0 +1,619 @@
+@@ -0,0 +1,629 @@
 +//! Per-owner retained layouts. DirectWrite still owns shaping and wrapping of the editable tail.
 +
 +use std::cell::{OnceCell, RefCell};
@@ -4496,6 +4519,16 @@ index 0000000..8d81d75
 +                .expect("lazy preparation has an append owner");
 +            engine.prepare_options(&append.text, &AttachmentAlignments::default(), None)
 +        })
++    }
++
++    #[cfg(test)]
++    pub(super) fn has_dwrite(&self) -> bool {
++        self.native.get().is_some_and(NativePrepared::has_dwrite)
++    }
++
++    #[cfg(test)]
++    pub(super) fn lines_capacity(&self) -> usize {
++        self.native.get().map_or(0, NativePrepared::lines_capacity)
 +    }
 +
 +    fn at_width(

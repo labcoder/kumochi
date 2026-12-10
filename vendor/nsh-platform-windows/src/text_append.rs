@@ -132,6 +132,16 @@ impl Prepared {
         })
     }
 
+    #[cfg(test)]
+    pub(super) fn has_dwrite(&self) -> bool {
+        self.native.get().is_some_and(NativePrepared::has_dwrite)
+    }
+
+    #[cfg(test)]
+    pub(super) fn lines_capacity(&self) -> usize {
+        self.native.get().map_or(0, NativePrepared::lines_capacity)
+    }
+
     fn at_width(
         &self,
         engine: &DWriteTextEngine,

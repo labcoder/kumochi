@@ -2429,6 +2429,11 @@ impl DWriteTextEngine {
         make(lo).map(|(cut, _)| cut)
     }
 
+    #[cfg(test)]
+    fn layout_inner(&self, p: &Prepared, size: Size<Points>, policy: ReleasePolicy) -> TextLayout {
+        TextLayout(Arc::new(p.layout(self, size.width, policy)))
+    }
+
     fn layout_native(&self, p: &NativePrepared, width: Points, policy: ReleasePolicy) -> WinLayout {
         if !self.ensure_dwrite(p) {
             return WinLayout::default();
@@ -5778,7 +5783,7 @@ pub(crate) mod tests {
             Arc::new(t)
         };
         let view = NshView::new(7, nsh_core::ViewKind::Text);
-        view.set_invalidate(Rc::new(|_, _| {}));
+        view.set_invalidate(Rc::new(|_| {}));
         view.state_mut().frame = crate::geom::rect(0.0, 0.0, 100.0, 40.0);
         let show = |t: &Arc<AttributedText>| {
             let (size, layout) = layout_of(&engine, t, None);
@@ -5881,6 +5886,7 @@ pub(crate) mod tests {
             extended: false,
             sys: false,
             translated: false,
+            time: None,
         };
         let mut result = None;
         let handled = selection_key(surface, &copy, |s| result = Some(s.to_owned()));
@@ -6775,6 +6781,9 @@ pub(crate) mod tests {
 
             let make_text = |id| {
                 let view = NshView::new(id, nsh_core::ViewKind::Text);
+                // Only shown text keeps a selection.
+                view.set_invalidate(Rc::new(|_| {}));
+                view.state_mut().frame = crate::geom::rect(0.0, 0.0, 100.0, 40.0);
                 let mut t = text(&[("Hello selectable world", plain(15.0))]);
                 t.selectable = Some(true);
                 let t = Arc::new(t);

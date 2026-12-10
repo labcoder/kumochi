@@ -1972,6 +1972,7 @@ mod tests {
 
     use super::*;
 
+    #[cfg(feature = "svg")]
     #[test]
     fn deferred_source_change_and_placeholder_epoch_races() {
         use nsh_core::{
