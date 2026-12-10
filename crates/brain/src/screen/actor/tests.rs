@@ -717,8 +717,9 @@ fn retirement_without_a_capture_fences_old_owners_and_a_failed_attempt_stays_spe
 }
 
 /// A retired typed turn fences only typed owners: an earlier hold still captures, its frame
-/// outlives the typed retire and seals, and an earlier typed owner is still refused. Mutations:
-/// one fence across kinds; a retire that releases another kind's frame.
+/// outlives the typed retire and seals, a hold's own retire still fences holds, and an earlier
+/// typed owner is still refused. Mutations: one fence across kinds; a retire that releases another
+/// kind's frame; one slot for both kinds' fences.
 #[test]
 fn a_retired_typed_owner_neither_stales_nor_releases_a_hold() {
     let rig = Rig::start(None, None, None);
@@ -739,12 +740,17 @@ fn a_retired_typed_owner_neither_stales_nor_releases_a_hold() {
         "{reply:?}"
     );
     assert_eq!(id, 4);
+    let hold = key(2).owner;
+    rig.send(5, &Request::Retire(hold));
+    assert_eq!(rig.reply(), (5, Reply::Released(hold, None)));
+    rig.send(6, &context_for(6, key(1).owner));
+    assert_eq!(rig.reply(), (6, Reply::Refused(Refusal::Stale)));
     let earlier = Owner {
         input: OwnerInput::Typed(8),
         ..typed
     };
-    rig.send(5, &context_for(5, earlier));
-    assert_eq!(rig.reply(), (5, Reply::Refused(Refusal::Stale)));
+    rig.send(7, &context_for(7, earlier));
+    assert_eq!(rig.reply(), (7, Reply::Refused(Refusal::Stale)));
     rig.finish();
 }
 
