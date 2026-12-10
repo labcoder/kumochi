@@ -4,7 +4,6 @@
 use std::time::Instant;
 
 use kumochi_shell_core::escape::Panel as EscapePanel;
-use kumochi_shell_core::key_paste::KeyPaste;
 use kumochi_shell_core::link::LinkEvent;
 use kumochi_shell_core::onboarding::{Leave, NameAdvance, Welcome};
 use kumochi_shell_core::runs::EraseStatus;
@@ -101,7 +100,7 @@ impl Shell {
     }
 
     pub(super) fn erase_status(&self) -> EraseStatus {
-        self.chat.runs().erase_status(&KeyPaste::default())
+        self.chat.runs().erase_status(self.connections.key_paste())
     }
 
     /// While an erase is asked or owed, nothing else of the profile answers: no typing panel,
@@ -247,6 +246,7 @@ impl Shell {
             chat,
             link,
             session,
+            connections,
             ..
         } = self;
         let send = |message| {
@@ -257,7 +257,7 @@ impl Shell {
         // A refusal is the status the row reads next, never a log line.
         let _refused = chat
             .runs_mut()
-            .confirm_erase(remove_models, &KeyPaste::default(), send);
+            .confirm_erase(remove_models, connections.key_paste(), send);
         self.issue_opening();
     }
 

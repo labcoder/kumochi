@@ -442,9 +442,10 @@ Settings is drawn as Paper lays it out, from five more:
 The sections are listed in Paper's order: General, Appearance, Connections, Models, Voice,
 Shortcut, Privacy, About. Models (`settings_view::models`) has one row per job, each a button
 that opens the message box's picker ([the model chip](#the-message-box)) below it. Chat is the
-global default, so a pick there and in Kumo's chat write the same value. The settings picker is
-its own `Picker`, kept beside the admission that opened it (`Shell::settings_picker`), and is
-dropped once that settings host is no longer admitted. One picker is open at a time: opening
+global default, so a pick there, in a New chat and in Kumo's chat while it follows the default
+write the same value. The settings picker is its own `Picker`, kept beside the admission that
+opened it (`Shell::settings_picker`), and is dropped once that settings host is no longer
+admitted. One picker is open at a time: opening
 either closes the other, so neither ticks a model the other replaced. Drawing's row waits on
 its setting (OSC-1539). About (`settings_view::about`) shows Kumo's plain face at rest (the idle and happy
 moves wait on the GPU Kumo, OSC-925), the name, the version from Cargo, and links: Help and Source
@@ -1662,8 +1663,11 @@ sequenceDiagram
   "Hold over speech"): it waits on that run's drain as a `CutSend` (its visit, pair and words,
   with no `Debug`), and once the pair takes turns the pump hands its words back (`Told::Ready`)
   as above. It gives way unsent when its visit or pair goes or an accepted send overtakes it, and
-  is refused, its words kept, when a task starts working (`AnotherTaskWorking`) or at the drain's
-  deadline (`TurnBusy`). The pump never hears edits, so an edit doesn't end the wait; the box
+  is refused, its words kept, when a task starts working (`AnotherTaskWorking`), at the drain's
+  deadline (`TurnBusy`), or when the drain fails for any other reason, which the drain reports as
+  `HoldFailed` (a successor run's speech, a blocker that isn't speech, speech not proven, the
+  queue no longer holding the run, a stop that came back stale or refused): `TurnNotSent`, "Not
+  sent. Try again.", since none of them says why. The pump never hears edits, so an edit doesn't end the wait; the box
   simply doesn't send changed words.
 - **Notice.** One line above the box: the refusal `typing::notice` picks, else, offline, why Send
   can't be pressed. Editing clears a refusal. Send's accessible name carries the reason too.
@@ -1750,11 +1754,33 @@ sequenceDiagram
 - **Projection.** The pump tells the box `Composer { online, working, stops, asking, chip }`
   only while a visit shows it, and again on each visit, so a box never shows what was true before
   it was hidden.
-- **The model chip** (`ui::picker`, `shell::chat::pick`). Row two starts with the chip: the
-  default model and its level as the catalogs name them (`picker::chip`), "Pick another" once no
-  catalog offers it. In Kumo's chat the chip is the global default, the value Settings › Models ›
-  Chat shows, so a pick sends `SetDefaultModel` through `Settings::send_model_choice`'s pending
-  slot; the chip shows the newest queued or saved choice, so a refused save puts the old one back.
+- **The model chip** (`ui::picker`, `shell::chat::pick`, `shell::chat::model`). Row two starts
+  with the chip: the model and level the open chat runs on as the catalogs name them
+  (`picker::chip`), "Pick another" once no catalog offers it or the chat's saved choice is
+  `Unavailable`. It shows only what the brain committed: the chat's by-id answer
+  (`Runs::model_choice`), or the default it follows. `Shell::chip_target` says what a pick edits:
+  - `Global`, in a New chat and in Kumo's while it follows the default: a pick sends
+    `SetDefaultModel` through `Settings::send_model_choice`'s pending slot, and the chip shows the
+    newest queued or saved default, so a refused save puts the old one back.
+  - `Chat(thread)`, in a task, and in Kumo's only while it holds a choice an earlier build left:
+    a pick sends `SetModel { thread, Some }`, and the picker's first entry, Use the default, sends
+    a real Clear (`SetModel { thread, None }`), never a copy of today's default. The entry's line
+    is the default's model and level, it's ticked while the chat follows the default, a search
+    never hides it, and Up from the first model reaches it. Nothing here gives Kumo's chat a
+    choice of its own.
+  - `Unsettled`, while the chat's read or a write is unanswered: the chip is disabled and drawn as
+    "Choose a model", with "Checking this chat's model" as its accessible text. After a write it
+    shows what the brain answered, never the pick. A refused write, or one unanswered after
+    `MODEL_WRITE_TIME`, rereads, and the chip and an open picker go back to the saved choice
+    without a line, as a refused default save does.
+  - `ReadOnly`, disabled too: a chat the brain answered `Missing` (deleted elsewhere) shows the
+    default, and while the default is local, or none because the brain couldn't read its settings,
+    the brain refuses every chat's write, so a chat's chip shows its choice but can't be pressed;
+    so does a chat whose own choice is a local model. A chat's picker never lists local models.
+
+  The open picker keeps the target it opened on (`Compose::picker`). `chip_settle` closes it once
+  the chip edits something else, such as another chat, a New chat promoted to a task or a chat
+  gone, and keeps it while the same chat is Checking, where it drops every input but a close or Esc.
   The pump keeps each `DataToShell::Models` catalog in its `Settings` (credited as any frame).
   Pressing the chip opens an nsh-base popover above it at one fixed height: a search, the models
   under their connections' headings in a list that alone scrolls, and the picked model's levels.
@@ -2352,7 +2378,7 @@ sources depends on the build:
 | What the release watch reads | its own bit | `Presenter::screen_unchanged`, which never takes the bit |
 | Capture ends after its release, nothing changed | sets its bit and asks `Stop` | nothing: the presenter keeps listening for the marks |
 | The release isn't sent, its capture fails or the answer goes without the picture | sets its bit and asks `Stop` | `marks_dropped`: the presenter's watch ends and stops its sources |
-| Any other exit | sets its bit and asks `Stop` | nothing here: a change its sources saw, lost keys (`MarksDropped`) or a quit (the presenter's shutdown) ends the presenter's watch; a display change that keeps the primary's origin, size and DPI doesn't (below) |
+| Any other exit | sets its bit and asks `Stop` | nothing here: a change its sources saw, lost keys (`MarksDropped`) or a quit (the presenter's shutdown) ends the presenter's watch |
 | Marks | none: the refuser refuses screen scenes | shown under the presenter's watch |
 
 `ReleaseWatch` picks its arm, `Unchanged::Own` or `Unchanged::Presenter`, once per release; the
@@ -2374,12 +2400,25 @@ watch was told of. The pump tells the presenter:
 - `marks_dropped` on the hold owner's `MarksDropped` and `ReleaseFailed`, and on the current
   pair's `CaptureFailed` of the hold and `HoldScreen` with anything but `Screen`;
 - `marks_display` on each `Display` placement, with the primary display as it reads then (marks
-  show on the primary display only);
+  show on the primary display only); a placement after the first is a changed screen too, so
+  `marks_changed` comes first, whatever the display reads now;
+- `marks_ended` after any link event that let `Runs::take_ended` give a run, whose terminal state
+  and `RunEnd` are both in: its shown marks go 60 seconds later, and the watchdog is armed for
+  that limit, as GPUI's `marks_limit` does. The pump's due timer ticks the presenter at the
+  timer's own `now` (`owner::watchdog_fired_at`), so the marks go at the limit and not a tick
+  before;
+- `marks_off` when the current pair's `ScreenHolds` says the setting was turned off: marks that
+  are up go, and none shows for a hold already released;
 - `source_woke` on `ScreenWoke`.
 
+While the answer on screen lost its marks to a changed screen (`Presenter::marks_skipped`), the
+peek's second line says "Marks skipped: your screen changed" in the glance's place, though never
+over a failure's line, Esc's Stop or Clear, or a hold's warning.
+
 A lost session forgets the watched hold. A drop or a run's name redraws nothing, and the pump's
-settle only schedules the watchdog already armed. Each step's marks appear as it commits; they aren't timed
-to the spoken sentence.
+settle only schedules the watchdog already armed. Each step's marks appear as it commits; they
+aren't timed to the spoken sentence. Unchecking the screen box doesn't clear marks itself: they go
+when the brain's `ScreenHolds` says the setting is off.
 
 ## The dock's keys
 
@@ -2649,7 +2688,7 @@ folder yet. "Your data" holds Clear Kumo's chat, then Delete everything.
 - The pump issues each opening (`Screen::opening`): one when the profile opens, one at each host visit (the panel's activation, the pop-out's shown report, a restore from minimized included), and a new one after every press. A new connection ends it, and the view closes a dialog made under an older one. So a press made before the profile opened, in an earlier visit, repeated, from a host that has closed, or carried across a reconnect sends nothing. Only a press for the current visit's opening, while the profile is open, reaches `Runs::confirm_erase` (`Shell::confirm_erase`).
 - After it the profile is inert, and the host that asked stays up: its row reads "Requesting deletion…" under its title, and its controls, Delete… included, are disabled. A refusal reads in that same row. If the user closed the host meanwhile, the erase goes on, and a refusal opens the app window's refused page (`Page::Refused`) once, until its Close or until the status moves on, as on a reconnect. A lost connection is not a refusal: its outcome shows only in the next Settings visit. Only a maintenance status withdraws the panel and the pop-out and opens the maintenance page.
 - Opening, the checkbox, Cancel, Escape and closing the window send nothing.
-- The row then reads the status: requesting, the brain's refusal, a local refusal, offline or in use. It never reads "deleted". On the brain's `Restarting` it reads Paper's "Deleting…", the asking shell's last frame before it exits.
+- The row then reads the status: requesting, the brain's refusal, a local refusal, offline or in use. In use is the key row's live paste (`Connections::key_paste`): while a pasted key's write holds its permit, Delete… is disabled and a final press sends nothing, so the erase can't run under a key write that outlives a disconnect. It never reads "deleted". On the brain's `Restarting` it reads Paper's "Deleting…", the asking shell's last frame before it exits.
 
 **Off until activation.** `shell/erase.rs`'s `OFFERED` is false. While it is false, `Shell` takes no
 confirmation at all, and the dialog's final button shows disabled. The row and dialog still show,
@@ -2755,11 +2794,8 @@ machine stretches them.
   a fake stage and the UI thread's answers written by hand. Each clear by hand (a click, a key in
   another app, the wheel, Alt+Tab, Win+L, the next hold, Esc), the marks by eye over a light and a
   dark desktop and at 100% and 150% display scale, and the next hold's picture holding no marks
-  are native rows. The marks' 60-second limit, the setting and the "Marks skipped" line come with
-  OSC-954's next change. Its `run_ended` must re-arm the watchdog, as GPUI's `marks_limit` does.
-- A display change after a hold's picture that keeps the primary display's origin, size and DPI sets
-  no bit, so its marks stay (GPUI does the same; a `shortcut:` at `NativeEvent::Display`). OSC-954's
-  next change treats a `Display` after the first as a screen change.
+  are native rows, as are the 60-second limit by stopwatch and the "Marks skipped" line on the
+  peek. The tests drive the limit through the pump's due timer with written times.
 - The typing panel is unproved in the app: its first show, activation, focus and the foreground's
   return are native rows. The tests drive the pump's panel state, and the UI thread's once-per-opening
   activation, opening checks and dock-turn waits through a scripted activation on hidden windows of

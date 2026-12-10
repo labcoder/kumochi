@@ -57,7 +57,7 @@ pub struct Forward {
 }
 
 /// Clears the hold's level however its forwarder ends, a drop included.
-struct Heard(VoiceLevel);
+pub(super) struct Heard(pub(super) VoiceLevel);
 
 impl Drop for Heard {
     fn drop(&mut self) {

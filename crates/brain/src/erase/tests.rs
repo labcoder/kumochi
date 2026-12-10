@@ -796,6 +796,26 @@ fn claude_codes_lock_file_stays_released_and_unreported() {
 }
 
 #[test]
+fn claude_codes_lock_is_released_while_a_duplicate_handle_lives() {
+    let fixture = profile_in_use("erase-claude-lock-dup");
+    let path = fixture.local.join(CLAUDE_CODE_LOCK);
+    let held = ClaudeLock::take(&path).expect("taken");
+    let inherited = held
+        .0
+        .try_clone()
+        .expect("a handle another process could inherit");
+    assert!(
+        ClaudeLock::take(&path).is_none(),
+        "held while the lock lives"
+    );
+
+    drop(held);
+
+    drop(ClaudeLock::take(&path).expect("released although the duplicate is open"));
+    drop(inherited);
+}
+
+#[test]
 fn no_pass_starts_once_the_settle_deadline_has_passed() {
     let deadline = Instant::now() + POLL * 3 / 2;
     let mut starts = Vec::new();
