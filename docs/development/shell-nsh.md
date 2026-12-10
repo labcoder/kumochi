@@ -2643,7 +2643,7 @@ and refused pages (`erase.rs`, id `app`), with a 520 by 480 minimum. Settings li
 panel and the pop-out, which share Privacy's "Your data" group.
 The same host opens the narrower [Welcome window](onboarding.md#nativeshell-welcome)
 with a fresh identity after the first accepted ordinary settings snapshot if the profile owes
-onboarding. Erase remains disabled.
+onboarding.
 
 ```mermaid
 stateDiagram-v2
@@ -2699,10 +2699,16 @@ folder yet. "Your data" holds Clear Kumo's chat, then Delete everything.
 - Opening, the checkbox, Cancel, Escape and closing the window send nothing.
 - The row then reads the status: requesting, the brain's refusal, a local refusal, offline or in use. In use is the key row's live paste (`Connections::key_paste`): while a pasted key's write holds its permit, Delete… is disabled and a final press sends nothing, so the erase can't run under a key write that outlives a disconnect. It never reads "deleted". On the brain's `Restarting` it reads Paper's "Deleting…", the asking shell's last frame before it exits.
 
-**One switch.** `shell/erase.rs`'s `OFFERED` is true since the native complete erase passed
-(OSC-917), and `the_shipped_shell_offers_delete_everything` pins it. False would make `Shell` take
-no confirmation at all and show the dialog's final button disabled, while the row and dialog still
-show. Maintenance's Try again isn't gated: it exists only after an erase was recorded.
+**One switch, per platform.** `Host::DELETE_EVERYTHING` (`platform/mod.rs`) says whether a backend's
+brain erases its system's own sign-ins and files. It is true on Windows since the native complete
+erase passed (OSC-917), and false on the Mac and on unsupported systems. Where it is false the
+dialog's final button shows disabled and `Shell::confirm_erase` sends nothing, while the row and
+dialog still show. The Mac backend flips it with the Mac brain's erase of the Keychain and
+Kumochi's folders, and nothing else does. `the_shipped_shell_offers_delete_everything` fails on
+Windows if it goes false, and `a_platform_that_cannot_erase_sends_no_confirmation` covers the false
+case through `Shell::confirm_erase_on`. These erase tests assume a platform that erases, so they
+fail on the Mac until its value flips. Maintenance's Try again isn't gated: it exists only after
+an erase was recorded.
 
 **Maintenance.** The first maintenance status opens the window on the maintenance page, even on a
 launch that never showed Settings. Escape does nothing there; the close press, Alt+F4 included,

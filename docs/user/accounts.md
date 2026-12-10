@@ -208,9 +208,23 @@ still busy, nothing is cleared and the row says to try again once that work has 
 ## Delete everything
 
 **Delete everything** removes this profile's chats, tasks, saved connections, settings and logs
-from this computer. Kumochi restarts into a window that shows the deletion. You can't use the
+from this computer. It's in Settings → Privacy → **Your data**: choose **Delete…**. The
+confirmation asks first, with Cancel selected. **Also remove downloaded voice models** starts
+unchecked, which keeps fully installed voice models. Kumochi then tries to sign out with the
+providers that support it and restarts into a window that shows the deletion. You can't use the
 profile until deletion finishes. Closing that window, Alt+F4 included, quits Kumochi; the
-deletion continues the next time you open Kumochi.
+deletion continues the next time you open Kumochi. If it can't finish, the window lists what's
+still to clear and offers **Try again**.
+
+When it's done, Welcome's first step opens with a receipt: "This profile's local data was
+deleted." If a provider's sign-out wasn't confirmed, the receipt says so, and you can check your
+sessions with that provider. If saved sign-ins that this profile didn't create were left in
+Credential Manager, it also says how many ([below](#if-delete-everything-leaves-connections-behind)).
+
+Delete everything doesn't remove what you already sent to a provider, issues filed on GitHub,
+files you saved outside Kumochi's folders, or your provider accounts and API keys. A Claude Code
+sign-in that some Claude Code versions keep in Credential Manager stays, and so do files Claude
+Code wrote in your own folders (see [Claude Code](#claude-code)).
 
 Downloaded voice models can be kept only while the settings file can be read, since it lists
 them. If it can't, a request to keep them changes nothing; reopen Kumochi and choose **Also remove
@@ -246,7 +260,8 @@ so it can't tell you whose it is either.
 
 If another Kumochi profile on this Windows account, for example a copy in another folder, still
 has connections you want to keep, leave the entries as they are: Delete everything still finishes
-and says how many it left, and nothing of the other profile's is lost.
+and says how many it left, and nothing of the other profile's is lost. That count covers only
+saved connections whose names start with `Kumochi/gen/`; the other names below are never counted.
 
 If you know the remaining sign-ins are yours, for example because this is the only Kumochi
 profile you've used on this Windows account, you can remove them yourself:
@@ -261,4 +276,4 @@ profile you've used on this Windows account, you can remove them yourself:
      `Kumochi/chatgpt/0/3`
    - `anthropic-key.Kumochi` or `anthropic-key-staged.Kumochi`
 4. Expand each one and choose **Remove**. Leave every other entry alone.
-5. Start Kumochi. The deletion already finished, so there's nothing to repeat.
+5. Start Kumochi. If its deletion was still waiting on these sign-ins, it finishes now.
