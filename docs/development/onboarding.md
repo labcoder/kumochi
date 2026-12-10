@@ -17,8 +17,10 @@ Settings Voice rows in Welcome mode: the choices, microphone and sample stay, bu
 Install, Retry or Remove is offered, so Welcome never starts a download or deletes a model; Load
 model and Cancel voice setup remain. The shell refuses Install, Retry and Remove from the Welcome host as well
 (`SettingsHost::offers`), whatever the page sends. Welcome keeps one window across its pages, so
-every way off Voice (`Shell::show`) stops the sample and retires the microphone check or privacy
-launch that page started; a later visit can't inherit it.
+every way off Voice (`Shell::show`) stops the sample, ends Welcome's microphone check and retires
+the device observation or privacy launch that page started; a later visit can't inherit it. The
+check ([voice.md](voice.md#welcomes-microphone-check)) opens only on a press of **Check
+microphone**.
 
 `OnboardingStep::Voice` is appended at wire position 7 and ordered between Connect and Shortcut by
 `progress()`, so a profile saved at Voice reopens on Voice; one saved at Shortcut or Ready before

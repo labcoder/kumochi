@@ -372,6 +372,7 @@ impl Shell {
             }),
             microphone.clone(),
             self.sample_view(),
+            self.check_view(),
         )
     }
 
@@ -400,11 +401,20 @@ impl Shell {
                 return;
             }
             VoicePress::PlaySample => {
+                self.check_end();
                 self.play_sample();
                 return;
             }
             VoicePress::StopSample => {
                 self.stop_sample();
+                return;
+            }
+            VoicePress::CheckMicrophone => {
+                self.check_pressed();
+                return;
+            }
+            VoicePress::StopCheck => {
+                self.check_end();
                 return;
             }
             _ => {}

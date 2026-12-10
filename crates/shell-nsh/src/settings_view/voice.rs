@@ -12,6 +12,7 @@ use nsh_core::element::{
 };
 
 use super::super::erase::Screen;
+use super::super::shell::CheckView;
 use super::super::shell::voice_settings::{
     MicrophoneView, Observation, SampleView, welcome_offers,
 };
@@ -29,10 +30,16 @@ pub(crate) enum VoicePress {
     Idle(SttUnload),
     Model(VoiceIntent),
     RefreshMicrophone,
-    Microphone { revision: u64, item: Option<usize> },
+    Microphone {
+        revision: u64,
+        item: Option<usize>,
+    },
     MicrophonePrivacy(u64),
     PlaySample,
     StopSample,
+    /// Welcome's microphone check.
+    CheckMicrophone,
+    StopCheck,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -95,6 +102,7 @@ pub(crate) struct VoiceDisplay {
     sample: SampleView,
     can_play: bool,
     idle: Preference<SttUnload>,
+    check: CheckView,
 }
 
 impl VoiceDisplay {
@@ -102,6 +110,7 @@ impl VoiceDisplay {
         value: VoiceSection<'_>,
         microphone: MicrophoneView,
         sample: SampleView,
+        check: CheckView,
     ) -> Self {
         Self {
             link_notice: value.link_notice,
@@ -114,6 +123,7 @@ impl VoiceDisplay {
             sample,
             can_play: value.can_play,
             idle: value.free_memory_when_idle.into(),
+            check,
         }
     }
 }
@@ -196,6 +206,7 @@ impl VoiceDisplay {
                 choice: Some(SttUnload::Kept),
                 ..Preference::default()
             },
+            check: CheckView::default(),
         }
     }
 }
@@ -211,6 +222,7 @@ pub(super) fn content(
     let hearing = press.clone();
     let talking = press.clone();
     let mic = press.clone();
+    let check = press.clone();
     let sample = press.clone();
     view()
         .children((mode == Mode::Settings).then(|| title(strings.get(Text::Voice))))
@@ -239,6 +251,7 @@ pub(super) fn content(
             mode,
         ))
         .child(microphone(screen, mic))
+        .children((mode == Mode::Welcome).then(|| microphone_check(screen, check)))
         .child(toggle(
             local(Text::SpeakAnswersAloud),
             view()
@@ -328,6 +341,60 @@ fn preview(
         local(Text::VoiceKumo),
         line(move || status().0.failed.then(|| local(Text::VoicePreviewFailed))),
         |_| view().flex_row().gap(px(8.0)).child(play).child(voice),
+    )
+}
+
+/// Welcome's microphone check, offered only while a microphone is available: a press opens it,
+/// and Kumo's light follows what it hears.
+fn microphone_check(
+    screen: Signal<Screen>,
+    press: impl Fn(VoicePress) + Clone + 'static,
+) -> impl IntoElement {
+    let read = move || {
+        screen.with(|s| {
+            let voice = s.voice.as_deref();
+            let available = voice
+                .is_some_and(|v| matches!(v.microphone.observed, Observation::Available { .. }));
+            (
+                voice.map_or_else(CheckView::default, |v| v.check),
+                available,
+            )
+        })
+    };
+    when(
+        move || read().1,
+        move || {
+            let press = press.clone();
+            let button = action_button(
+                move || {
+                    local(if read().0.listening {
+                        Text::OnboardingVoiceCheckStop
+                    } else {
+                        Text::OnboardingVoiceCheck
+                    })
+                },
+                Kind::Secondary,
+                || false,
+            )
+            .on_press(move || {
+                press(if read().0.listening {
+                    VoicePress::StopCheck
+                } else {
+                    VoicePress::CheckMicrophone
+                });
+            });
+            let said = line(move || {
+                let (check, _) = read();
+                check.notice.map(local).or_else(|| {
+                    check.heard.then(|| {
+                        screen.with(|s| {
+                            Strings::english().with_names(Text::OnboardingVoiceHeard, &s.assistant)
+                        })
+                    })
+                })
+            });
+            row(local(Text::OnboardingVoiceCheck), said, |_| button)
+        },
     )
 }
 
@@ -650,6 +717,7 @@ mod tests {
                 sample: SampleView::default(),
                 can_play: false,
                 idle: Preference::default(),
+                check: CheckView::default(),
             })),
             ..Screen::default()
         }

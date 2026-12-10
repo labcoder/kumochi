@@ -129,6 +129,9 @@ pub(crate) use announce::Announcement;
 mod about;
 #[path = "shell/chat.rs"]
 pub(crate) mod chat;
+#[path = "shell/check.rs"]
+mod check;
+pub(crate) use check::{CheckEvent, CheckView};
 #[path = "shell/connections.rs"]
 pub(crate) mod connections;
 #[path = "shell/erase.rs"]
@@ -248,6 +251,8 @@ pub(crate) enum NativeEvent {
     KeysLost,
     /// What the root heard of the admitted hold's microphone.
     Mic(MicEvent),
+    /// What the root heard of Welcome's microphone check.
+    Check(CheckEvent),
     Shortcut(ShortcutEvent),
     /// The UI thread's answer to one of the capture exclusion's asks.
     Exclusion(Answer),
@@ -310,6 +315,7 @@ impl fmt::Debug for NativeEvent {
             Self::PlainEscape(_) => "PlainEscape",
             Self::KeysLost => "KeysLost",
             Self::Mic(_) => "Mic",
+            Self::Check(_) => "Check",
             Self::Shortcut(_) => "Shortcut",
             Self::Exclusion(_) => "Exclusion",
             Self::Display(_) => "Display",
@@ -657,6 +663,8 @@ pub(crate) enum Next {
     Listen(Box<Listen>),
     /// Forward the microphone's packets and await its receipt.
     Join(Box<Join>),
+    /// Watch Welcome's microphone check.
+    Check(crate::platform::check_source::CheckAsk),
     /// The current brain's confirmed appearance choices.
     Appearance(AppearanceSettings),
 }
@@ -746,6 +754,7 @@ pub(crate) struct Shell {
     voice: announce::PeekVoice,
     devices: voice_settings::Devices,
     sample: voice_settings::Sample,
+    check: check::CheckOwner,
     /// The link's state as its events last told it.
     linked: LinkState,
     /// Kumo's facts as the root last heard them.
@@ -831,6 +840,7 @@ impl Shell {
             voice: announce::PeekVoice::default(),
             devices: voice_settings::Devices::default(),
             sample: voice_settings::Sample::default(),
+            check: check::CheckOwner::default(),
             linked: Told::UNLINKED.facts.link,
             kumo: Told::UNLINKED,
             heard: None,
@@ -1225,6 +1235,10 @@ impl Shell {
                 self.hold_mic(event, now);
                 None
             }
+            NativeEvent::Check(event) => {
+                self.check_heard(event);
+                None
+            }
             NativeEvent::KeysLost => {
                 self.keys.failed = true;
                 self.plain_escape.failed |= self.plain_escape.source == EscapeSource::Keys;
@@ -1404,11 +1418,14 @@ impl Shell {
             self.kumo = told;
             self.owed.push(Owed::Next(Next::Kumo(told)));
         }
-        // One clone of a hold's level as it begins, and a silent level once it ends, however.
-        let pending = self.hold.state.pending.as_ref();
-        if pending.map(|hold| hold.token().gesture()) != self.heard {
-            self.heard = pending.map(|hold| hold.token().gesture());
-            let level = pending.map_or_else(VoiceLevel::default, |hold| hold.level().clone());
+        // One clone of the gate owner's level as it begins, a hold's or Welcome's check's, and a
+        // silent level once it ends, however.
+        let owner = (self.hold.state.pending.as_ref())
+            .map(|hold| (hold.token().gesture(), hold.level()))
+            .or_else(|| self.check.heard());
+        if owner.map(|(gesture, _)| gesture) != self.heard {
+            self.heard = owner.map(|(gesture, _)| gesture);
+            let level = owner.map_or_else(VoiceLevel::default, |(_, level)| level.clone());
             self.owed.push(Owed::Next(Next::Heard(level)));
         }
         let stops = self.chat.hold_stops();
@@ -2307,6 +2324,7 @@ impl Shell {
     fn end(&mut self, act: Act) -> Option<Act> {
         self.voice.quit();
         self.hold_quit();
+        self.check_end();
         self.offer = Offer::None;
         self.attention.disconnected();
         self.prefs.shortcut.disconnected();

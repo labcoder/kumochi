@@ -111,6 +111,7 @@ fn next_name(next: &Next) -> &'static str {
         Next::Document(_) => "open a document",
         Next::Listen(_) => "listen",
         Next::Join(_) => "join",
+        Next::Check(_) => "check",
     }
 }
 

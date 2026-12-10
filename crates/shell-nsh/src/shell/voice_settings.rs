@@ -209,6 +209,7 @@ impl Shell {
     pub(super) fn left_welcome_voice(&mut self) {
         let welcome = |admission: &Admission| matches!(admission.host, SettingsHost::Welcome(_));
         self.stop_sample();
+        self.check_end();
         if self
             .devices
             .pending
