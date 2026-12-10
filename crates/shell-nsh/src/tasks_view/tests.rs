@@ -914,7 +914,7 @@ pub(super) fn text_with(items: &[MountItem], words: &str) -> nsh_core::NodeId {
         .unwrap_or_else(|| panic!("no text starts {words:?}"))
 }
 
-/// The bar's own height holds Carry on and leaves room under it, so the hairline the list draws
+/// The bar's own height holds Carry on and leaves room under it, so the fade the list draws
 /// along its top meets the bar's foot, not the button's. Mutation: drop the bar's bottom padding.
 #[test]
 fn the_stopped_bar_holds_carry_on_with_room_under_it() {
