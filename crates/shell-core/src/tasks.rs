@@ -88,6 +88,15 @@ impl Column {
             Self::Sleeping => &[Group::Sleeping],
         }
     }
+
+    /// The cards it shows: those of every group it stacks, out of `held`'s groups with their card
+    /// counts, so a tile reads what its column holds and the tiles add up to the visible tasks.
+    pub fn count(self, held: impl IntoIterator<Item = (Group, usize)>) -> usize {
+        held.into_iter()
+            .filter(|(group, _)| self.groups().contains(group))
+            .map(|(_, cards)| cards)
+            .sum()
+    }
 }
 
 /// The wide overview's columns: the three always, so a card never moves sideways as another

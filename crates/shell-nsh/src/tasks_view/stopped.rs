@@ -47,7 +47,7 @@ pub(crate) fn stopped_line(
                 .items_center()
                 .gap(px(8.0))
                 .px(|| px(length(Size::PadPanel, 16.0)))
-                .pt(px(8.0))
+                .pb(px(8.0))
                 .child(
                     body(move || stopped().map_or_default(|s| line(&words, &s)))
                         .flex_1()
