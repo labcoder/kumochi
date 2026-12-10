@@ -1,5 +1,5 @@
-//! A typed turn that asks for the screen: the read that pins its recipient, and the one way its
-//! picture goes onto a run.
+//! A typed turn that asks for the screen: the read that pins its recipient, and its picture
+//! frozen to that recipient.
 
 use std::fmt;
 use std::time::Instant;
@@ -34,7 +34,7 @@ impl fmt::Debug for TypedTurn {
 }
 
 /// What a typed screen turn's thread answers on, read as a hold's is: its choice, or the default,
-/// and the sign-in each kind had when the turn came in.
+/// and the sign-in each kind had when the read was asked.
 #[derive(Clone, PartialEq, Eq)]
 pub struct TypedSnapshot {
     pub(crate) key: TypedKey,
@@ -126,9 +126,6 @@ impl Coordinator {
             return None;
         }
         defaults.connection = arrived.replay(defaults.choice.as_ref());
-        defaults.origin = thread.map_or(crate::context::Origin::Kumo, |thread| {
-            super::admission::origin(thread, self.main_thread)
-        });
         Some(StoreOp::ReadTyped(TypedRead {
             control: Control::new(Instant::now() + READ_TIME),
             snapshot: TypedSnapshot {
@@ -142,7 +139,7 @@ impl Coordinator {
     }
 
     /// The one recipient a typed turn's picture may go to: its read choice's model on the
-    /// sign-in its kind had when the turn came in. `None` with no choice or no such sign-in.
+    /// sign-in its kind had when the read was asked. `None` with no choice or no such sign-in.
     pub(crate) fn typed_recipient(&self, snapshot: &TypedSnapshot) -> Option<PictureRecipient> {
         let choice = snapshot.defaults.choice.as_ref()?;
         let route = self.route_for(snapshot.arrived, Some(choice)).ok()?;

@@ -429,6 +429,28 @@ impl Coordinator {
         Ok(effects)
     }
 
+    /// Run `run`'s picture may no longer go, before any send could write it: a hold's goes on as
+    /// not included, and a typed turn's, sent for its picture, fails its run (D1). Whether the run
+    /// goes on.
+    #[must_use]
+    pub(super) fn picture_gone(
+        &mut self,
+        run: kumochi_protocol::message::RunId,
+        effects: &mut Vec<Effect>,
+    ) -> bool {
+        let Some(current) = self.current.as_mut().filter(|current| current.id == run) else {
+            return false;
+        };
+        if current.unsent_typed_picture() {
+            let reason = kumochi_protocol::message::ErrorKey::ScreenUnavailable.into();
+            self.fail_with(run, crate::store::Failure::Engine, reason, effects)
+                .expect("the run is current");
+            return false;
+        }
+        current.picture_lost(effects);
+        true
+    }
+
     /// The current run when it carries the picture of a typed turn of connection `epoch` at or
     /// below `through`, which the user stopped before they knew its run.
     pub(crate) fn typed_picture_run(

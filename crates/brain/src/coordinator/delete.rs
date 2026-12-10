@@ -191,7 +191,6 @@ impl Coordinator {
             || text.trim().is_empty()
             || thread.is_some() != snapshot.generation.is_some()
             || !self.answers_on(snapshot.arrived, &snapshot.defaults)
-            || self.typed_recipient(&snapshot).as_ref() != Some(&recipient)
         {
             effects.push(Effect::Control(ControlToShell::TurnRefused {
                 turn,

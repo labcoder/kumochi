@@ -382,9 +382,9 @@ impl Brain {
         }
     }
 
-    /// Hands a sealed picture to its turn after the checks again: a stop or lapse meanwhile, the
-    /// offer and gate, and the recipient and sign-in its read pinned. A refused picture is dropped,
-    /// which zeroes it.
+    /// Hands a sealed picture to its turn, for the recipient its read pinned, after the checks
+    /// again: a stop or lapse meanwhile, the offer and gate, and its sign-in. A refused picture is
+    /// dropped, which zeroes it.
     fn typed_handover(&mut self, capture: Capture, context: ScreenContext) -> Input {
         let Capture {
             typed,
@@ -393,7 +393,7 @@ impl Brain {
             ..
         } = capture;
         match self.typed_recipient(&typed, &snapshot) {
-            Ok(pinned) if pinned == recipient => {
+            Ok(_) => {
                 let (ink, geometry) = (context.ink(), context.geometry());
                 Input::TypedPicture(Box::new(TypedPicture {
                     snapshot,

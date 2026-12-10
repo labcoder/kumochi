@@ -1855,6 +1855,47 @@ fn a_typed_picture_lost_to_its_recipient_stays_lost() {
     assert!(core.current_screen().is_none());
 }
 
+/// A typed picture whose model stops taking pictures after its build was admitted, but before
+/// any send was granted, fails its run at the send rather than going without it (D1); a hold's
+/// would go on as not included. Mutation: strip the typed picture at the send.
+#[test]
+fn a_typed_picture_lost_at_its_send_fails_the_run() {
+    use crate::context::{PictureRecipient, Route};
+    let mut core = ready_for("captured");
+    let recipient = PictureRecipient {
+        route: Route::chatgpt(0),
+        model: ModelSlug::new("captured").unwrap(),
+    };
+    core.submit_typed_picture(3, Some(T), image(), recipient);
+    core.handle(Input::TurnStored { run: R }).unwrap();
+    let first = engine_key(&core, R);
+    assert_eq!(starts(&core.handle(typed_build(&core)).unwrap()), 1);
+    let Input::Engines(kind, Availability::Ready(mut blind)) =
+        held_catalog("captured", Effort::Low)
+    else {
+        unreachable!()
+    };
+    blind.images.clear();
+    core.handle(Input::Engines(kind, Availability::Ready(blind)))
+        .unwrap();
+    let effects = core
+        .handle(Input::SendReady {
+            key: SendKey::Build(first),
+            hold: None,
+        })
+        .unwrap();
+    assert!(screen_unavailable(&effects), "{effects:?}");
+    assert_eq!(starts(&effects), 0);
+    assert!(
+        !effects.iter().any(|effect| matches!(
+            effect,
+            Effect::Grant(_) | Effect::Store(StoreOp::CantSeeScreen { .. })
+        )),
+        "{effects:?}"
+    );
+    assert_eq!(core.current_run(), None);
+}
+
 /// Typed turn 3's sealed picture on `thread`, read on `captured` as the store would.
 fn typed_picture(core: &Coordinator, thread: Option<ThreadId>) -> super::super::TypedPicture {
     let key = super::super::TypedKey { epoch: 0, turn: 3 };
@@ -1953,24 +1994,6 @@ fn a_typed_picture_checked_again_at_its_turn_is_refused() {
             "{n}"
         );
         assert!(core.current_screen().is_none(), "{n}");
-    }
-}
-
-/// A typed turn's read answers as its thread does: a task's as that task. Mutation: leave the
-/// default's origin.
-#[test]
-fn a_typed_read_takes_its_threads_origin() {
-    let core = ready_for("captured");
-    for (thread, origin) in [
-        (None, crate::context::Origin::Kumo),
-        (Some(core.main_thread), crate::context::Origin::Kumo),
-        (Some(T), crate::context::Origin::Task(T)),
-    ] {
-        let key = super::super::TypedKey { epoch: 0, turn: 3 };
-        let Some(StoreOp::ReadTyped(read)) = core.prepare_typed(key, thread, defaults()) else {
-            panic!("no typed read");
-        };
-        assert_eq!(read.snapshot.defaults.origin, origin, "{thread:?}");
     }
 }
 
