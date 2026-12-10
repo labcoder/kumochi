@@ -618,8 +618,15 @@ impl Brain {
                 }
             }
             ControlToBrain::ExclusionLapsed { lease } if self.holds.lease_lapsed(*lease) => {}
-            ControlToBrain::ExclusionLapsed { lease } => self.holds.typed.lapsed(*lease),
-            ControlToBrain::CancelPictured { through } => self.holds.typed.cancelled(*through),
+            // Recorded for typed screen turns; neither is a hold's.
+            ControlToBrain::ExclusionLapsed { lease } => {
+                self.holds.typed.lapsed(*lease);
+                return Ok(false);
+            }
+            ControlToBrain::CancelPictured { through } => {
+                self.holds.typed.cancelled(*through);
+                return Ok(false);
+            }
             ControlToBrain::Settings(op)
                 if link.registration.is_some() && super::settings::changes_hold_consent(op) =>
             {

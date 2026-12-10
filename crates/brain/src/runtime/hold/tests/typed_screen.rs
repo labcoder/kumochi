@@ -84,7 +84,7 @@ impl Desk {
 
     fn control(&mut self, message: &ControlToBrain) {
         let mut link = Link::new(&self.out, &self.queue, &self.ready, &mut self.tap);
-        assert!(self.brain.hold_control(message, &mut link).unwrap());
+        assert!(!self.brain.hold_control(message, &mut link).unwrap());
     }
 
     /// Answers turn `turn`'s read with its thread on `choice`, as the store would.
