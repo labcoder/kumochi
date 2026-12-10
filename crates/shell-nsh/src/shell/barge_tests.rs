@@ -69,6 +69,7 @@ impl Speaking {
             block,
             active: matches!(block, TurnBlock::Speech).then_some(ActiveRun::Ended(R7)),
             ready: matches!(block, TurnBlock::Open),
+            turns: matches!(block, TurnBlock::Open),
         };
         (self.shell.link.output()).speech_for_tests(|speech| speech.pair = Some(pair));
     }
@@ -225,6 +226,7 @@ fn the_keys_cut_only_speech_on_their_own_pair() {
         block: TurnBlock::Speech,
         active: None,
         ready: true,
+        turns: true,
     };
     (speaking.shell.link.output()).speech_for_tests(|speech| speech.pair = Some(pair));
     speaking
