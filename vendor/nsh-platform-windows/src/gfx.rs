@@ -100,18 +100,21 @@ pub(crate) fn get() -> Result<std::rc::Rc<Gfx>> {
     Ok(g)
 }
 
-/// Releases transient Direct2D/Direct3D caches and trims driver-managed GPU
-/// memory when no window on this thread is visible and unminimized.
+/// Releases transient Direct2D/Direct3D caches and cached image GPU bitmaps,
+/// and trims driver-managed GPU memory when no window on this thread is visible
+/// and unminimized.
 pub(crate) fn trim() {
     if TRIMMED.with(|t| t.replace(true)) {
         return;
     }
+    crate::render::clear_motion_caches();
     crate::decor::clear_caches();
+    crate::image::clear_bitmaps();
     let gfx = GFX.with(|g| g.borrow().clone());
     let Some(gfx) = gfx else { return };
     // SAFETY: COM calls on the live single-threaded graphics devices; flushing
     // the immediate context drops deferred references to released swap chains
-    // before Direct2D/DXGI trim their internal pools.
+    // and bitmaps before Direct2D/DXGI trim their internal pools.
     unsafe {
         gfx.dc.SetTarget(None);
         if let Ok(ctx) = gfx.d3d.GetImmediateContext() {
@@ -123,17 +126,38 @@ pub(crate) fn trim() {
             dxgi3.Trim();
         }
     }
+    crate::app::release_process_memory();
+}
+
+fn clear_device_caches() {
+    crate::canvas::clear_thread_cache();
+    crate::decor::clear_thread_cache();
+    crate::render::clear_geometry_cache();
+    crate::render::clear_motion_caches();
+    crate::text::clear_thread_cache();
+    crate::image::clear_thread_cache();
+    crate::shader::clear_thread_cache();
 }
 
 /// The device was lost: drops it (the next [`get`] makes a new one) and
 /// invalidates device resources made so far.
 pub(crate) fn lost() {
     log::warn!("the graphics device was lost; recreating it");
-    crate::text::invalidate_rendering_params();
-    crate::decor::clear_caches();
-    GFX.with(|g| g.borrow_mut().take());
-    GENERATION.with(|g| g.set(g.get() + 1));
-    TRIMMED.with(|t| t.set(false));
+    clear_device_caches();
+    let _ = GFX.try_with(|g| g.borrow_mut().take());
+    let _ = GENERATION.try_with(|g| g.set(g.get() + 1));
+    let _ = TRIMMED.try_with(|t| t.set(false));
+}
+
+/// Drops this UI thread's cached Direct2D / Direct3D resources once its last
+/// surface closes, so main-thread callers never release COM devices inside
+/// `ExitProcess` TLS destructors or after `OleUninitialize`.
+pub(crate) fn release_thread_resources() {
+    clear_device_caches();
+    crate::native::clear_thread_cache();
+    let _ = GFX.try_with(|g| g.borrow_mut().take());
+    let _ = GENERATION.try_with(|g| g.set(g.get() + 1));
+    let _ = TRIMMED.try_with(|t| t.set(false));
 }
 
 /// Bumped whenever the device is replaced: device resources made in an
@@ -145,6 +169,11 @@ pub(crate) fn generation() -> u64 {
 #[cfg(test)]
 pub(crate) fn is_trimmed() -> bool {
     TRIMMED.with(Cell::get)
+}
+
+#[cfg(test)]
+pub(crate) fn is_cached() -> bool {
+    GFX.with(|g| g.borrow().is_some())
 }
 
 impl Gfx {
@@ -232,15 +261,16 @@ fn create_d3d(driver: D3D_DRIVER_TYPE) -> Result<ID3D11Device> {
 
 /// DirectWrite's shared factory (free-threaded: any thread may use it).
 pub(crate) fn dwrite() -> IDWriteFactory2 {
-    thread_local! {
-        static DWRITE: IDWriteFactory2 = {
-            // SAFETY: plain factory creation; the shared factory exists for
-            // the life of the process.
+    static DWRITE: std::sync::OnceLock<IDWriteFactory2> = std::sync::OnceLock::new();
+    DWRITE
+        .get_or_init(|| {
+            // SAFETY: plain factory creation; the shared factory is free-threaded
+            // and lives for the process, avoiding COM release inside thread-exit
+            // TLS destructors or after `OleUninitialize`.
             unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }
                 .expect("DirectWrite is part of every supported Windows")
-        };
-    }
-    DWRITE.with(Clone::clone)
+        })
+        .clone()
 }
 
 /// Bitmap properties of a target of the device context at `scale`.

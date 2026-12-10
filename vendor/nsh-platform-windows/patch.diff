@@ -1,5 +1,5 @@
 diff --git a/Cargo.toml b/Cargo.toml
-index ea8bd2a..db5c9df 100644
+index 7a12838..9693f9f 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -1,3 +1,4 @@
@@ -15,248 +15,42 @@ index ea8bd2a..db5c9df 100644
  crypto = [
      "js",
      "nsh-engine/crypto",
-@@ -122,23 +124,33 @@ features = [
+@@ -127,23 +129,33 @@ features = [
  default-features = false
  
  [target."cfg(windows)".dependencies.nsh-base]
 +git = "https://github.com/longbridge/nsh"
-+rev = "9a8afffa70042b74600217e0862ae7e364635e61"
- version = "0.8.0"
++rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0"
+ version = "0.9.0"
  default-features = false
  
  [target."cfg(windows)".dependencies.nsh-core]
 +git = "https://github.com/longbridge/nsh"
-+rev = "9a8afffa70042b74600217e0862ae7e364635e61"
- version = "0.8.0"
- features = ["animation"]
++rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0"
+ version = "0.9.0"
+ features = ["animation-gif"]
  
  [target."cfg(windows)".dependencies.nsh-dev]
 +git = "https://github.com/longbridge/nsh"
-+rev = "9a8afffa70042b74600217e0862ae7e364635e61"
- version = "0.8.0"
++rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0"
+ version = "0.9.0"
  features = ["client"]
  optional = true
  
  [target."cfg(windows)".dependencies.nsh-engine]
 +git = "https://github.com/longbridge/nsh"
-+rev = "9a8afffa70042b74600217e0862ae7e364635e61"
- version = "0.8.0"
++rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0"
+ version = "0.9.0"
  default-features = false
  
  [target."cfg(windows)".dependencies.nsh-testing]
 +git = "https://github.com/longbridge/nsh"
-+rev = "9a8afffa70042b74600217e0862ae7e364635e61"
- version = "0.8.0"
++rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0"
+ version = "0.9.0"
  features = ["agent"]
  optional = true
-diff --git a/src/access.rs b/src/access.rs
-index 86d04d4..5a27123 100644
---- a/src/access.rs
-+++ b/src/access.rs
-@@ -53,7 +53,7 @@ use std::{cell::RefCell, rc::Rc, sync::Arc};
- 
- use nsh_core::{
-     Accessibility, AccessibilityRole as Role, AttributedText, Checked, EventKind, EventMask,
--    LiveRegion, MountBatch, MountItem, NodeId, ViewKind, ViewStyle,
-+    LiveRegion, MountBatch, MountItem, NodeId, TextLink, ViewKind, ViewStyle,
- };
- use rustc_hash::FxHashMap;
- use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-@@ -439,6 +439,46 @@ pub(crate) fn exposed(view: &NshView) -> Result<Option<NshView>, ()> {
-     Ok(found)
- }
- 
-+/// The links of the text view `view` that are elements of their own
-+/// (hyperlinks, children of the text's element before the views inside
-+/// it), in text order: the spans that take presses, while the view is an
-+/// element itself (a text folded into a button reads as the button).
-+pub(crate) fn link_elements(view: &NshView) -> Vec<TextLink> {
-+    if !matches!(exposed(view), Ok(Some(e)) if e == *view) {
-+        return Vec::new();
-+    }
-+    let Some(s) = view.try_state() else {
-+        return Vec::new();
-+    };
-+    let Some(drawn) = &s.text else {
-+        return Vec::new();
-+    };
-+    let mut links: Vec<TextLink> = drawn
-+        .text
-+        .links
-+        .iter()
-+        .filter(|link| link.events.contains(EventKind::Press) && link.start < link.end)
-+        .copied()
-+        .collect();
-+    links.sort_by_key(|link| (link.start, std::cmp::Reverse(link.end)));
-+    links
-+}
-+
-+/// The name of link `link` of `text`: its characters, else where it goes.
-+pub(crate) fn link_name(text: &AttributedText, link: &TextLink) -> Option<String> {
-+    let (start, end) = (link.start as usize, link.end as usize);
-+    let name: String = char::decode_utf16(text.text.encode_utf16().skip(start).take(end - start))
-+        .filter_map(Result::ok)
-+        .filter(|&c| c != nsh_core::ATTACHMENT_CHAR)
-+        .collect();
-+    let name = name.trim();
-+    if !name.is_empty() {
-+        return Some(name.to_owned());
-+    }
-+    let index = text.links.iter().position(|l| l == link)?;
-+    text.link_href(index).map(str::to_owned)
-+}
-+
- /// The parent element of the exposed element `view`, `None` for the root.
- pub(crate) fn parent_element(view: &NshView) -> Option<NshView> {
-     let mut at = view.parent_view();
-@@ -672,27 +712,31 @@ pub(crate) fn batch_applied(surface: &Rc<Surface>) {
- /// Compares what `view` exposes with what it exposed last and raises the
- /// changes; true when the tree's structure changed.
- fn update(surface: &Rc<Surface>, view: &NshView) -> bool {
--    let (spec, old, text_changed, text) = {
-+    let (spec, old, text_changed, text, links_changed) = {
-         let mut s = view.state_mut();
-         let s = &mut *s;
-         let spec = spec_of(s);
-         let mut text_changed = false;
-+        let mut links_changed = false;
-         let mut text = None;
-         if let Some(drawn) = &s.text {
-             let old = s.access.text.replace(drawn.text.clone());
-             if let Some(old) = old
-                 && !Arc::ptr_eq(&old, &drawn.text)
--                && old.visible_text() != drawn.text.visible_text()
-             {
--                text_changed = true;
--                text = Some(drawn.text.visible_text().into_owned());
-+                // Its links are elements: one that came or went changes the tree.
-+                links_changed = old.links != drawn.text.links;
-+                if old.visible_text() != drawn.text.visible_text() {
-+                    text_changed = true;
-+                    text = Some(drawn.text.visible_text().into_owned());
-+                }
-             }
-         }
-         if s.access.spec.as_deref() == Some(&spec) && !text_changed {
--            return false;
-+            return links_changed;
-         }
-         let old = s.access.spec.replace(Box::new(spec.clone()));
--        (spec, old, text_changed, text)
-+        (spec, old, text_changed, text, links_changed)
-     };
-     let Some(old) = old else {
-         return false;
-@@ -700,7 +744,7 @@ fn update(surface: &Rc<Surface>, view: &NshView) -> bool {
-     let Ok(element) = exposed(view) else {
-         return old.part != spec.part;
-     };
--    let structure = old.part != spec.part;
-+    let structure = old.part != spec.part || links_changed;
-     match element {
-         Some(e) if e == *view => uia::changed(surface, view, &exposed_of(&old), &exposed_of(&spec)),
-         // Folded into an element: its name follows this one's text.
-@@ -838,6 +882,15 @@ pub(crate) fn focus_changed(surface: &Rc<Surface>, view: &NshView) {
-     }
- }
- 
-+/// The keyboard focus moved to link `node` of text view `view`
-+/// ([`crate::keyboard::focus_link`]): tells assistive technologies.
-+pub(crate) fn link_focus_changed(surface: &Rc<Surface>, view: &NshView, node: NodeId) {
-+    FOCUS.with_borrow_mut(|f| f.remove(&surface.key()));
-+    if clients_listening() && link_elements(view).iter().any(|link| link.node == node) {
-+        uia::link_focus_changed(surface, view, node);
-+    }
-+}
-+
- /// The element with the accessibility focus.
- pub(crate) fn focused(surface: &Surface) -> Option<NshView> {
-     if let Some(field) = crate::text_input::focused(surface) {
-@@ -1176,6 +1229,82 @@ mod tests {
-         assert_eq!(exposed(&lone), Err(()));
-     }
- 
-+    /// A text's links that take presses are hyperlinks of its own, in text
-+    /// order, named by their words or else where they go; a text a button
-+    /// folds reads as the button and has none.
-+    #[test]
-+    fn a_texts_pressable_links_are_its_hyperlinks_in_text_order() {
-+        let (_root, all) = tree();
-+        let linked = |id: NodeId, links: &[(u32, u32, NodeId, bool)]| {
-+            let mut t = AttributedText {
-+                text: "Go here or there\u{FFFC}".into(),
-+                ..Default::default()
-+            };
-+            for &(start, end, node, press) in links {
-+                let mut events = EventMask::default();
-+                events.set(EventKind::Press, press);
-+                t.links.push(TextLink {
-+                    start,
-+                    end,
-+                    node,
-+                    events,
-+                    focus_stop: press,
-+                });
-+            }
-+            t.link_hrefs
-+                .push(nsh_core::LinkHref::new(3, "https://example.com/icon"));
-+            let t = Arc::new(t);
-+            crate::text::set(
-+                &find(&all, id),
-+                &t,
-+                &nsh_core::TextLayout(Arc::new(())),
-+                Default::default(),
-+            );
-+            t
-+        };
-+        let links = [
-+            (11, 16, 41, true),
-+            (3, 7, 40, true),
-+            (0, 2, 42, false),
-+            (16, 17, 43, true),
-+        ];
-+        let t = linked(4, &links);
-+        let found = link_elements(&find(&all, 4));
-+        assert_eq!(
-+            found.iter().map(|l| l.node).collect::<Vec<_>>(),
-+            [40, 41, 43]
-+        );
-+        assert_eq!(
-+            found.iter().map(|l| link_name(&t, l)).collect::<Vec<_>>(),
-+            [
-+                Some("here".to_owned()),
-+                Some("there".to_owned()),
-+                Some("https://example.com/icon".to_owned())
-+            ]
-+        );
-+        // A view inside the text follows its links, and going back from it
-+        // reaches a link of that text.
-+        let title = find(&all, 4);
-+        let pic = view(24, ViewKind::Image, labelled("pic"));
-+        pic.insert_before(&title, None);
-+        let link = |node| uia::Kid::Link(title.clone(), node);
-+        let kids = uia::kids(&title, false);
-+        assert_eq!(
-+            kids,
-+            [link(40), link(41), link(43), uia::Kid::View(pic.clone())]
-+        );
-+        assert_eq!(
-+            uia::sibling(
-+                &kids,
-+                &uia::Kid::View(pic),
-+                windows::Win32::UI::Accessibility::NavigateDirection_PreviousSibling,
-+            ),
-+            Some(link(43))
-+        );
-+        linked(10, &links);
-+        assert_eq!(link_elements(&find(&all, 10)), []);
-+    }
-+
-     /// `visibility: hidden` takes the view and its subtree out of the tree,
-     /// as a browser does, and showing it again brings them back.
-     #[test]
 diff --git a/src/access/uia.rs b/src/access/uia.rs
-index 285629d..676fdea 100644
+index e3ad235..ff2380b 100644
 --- a/src/access/uia.rs
 +++ b/src/access/uia.rs
 @@ -16,9 +16,12 @@
@@ -273,8 +67,8 @@ index 285629d..676fdea 100644
 +};
  use windows::{
      Win32::{
-         Foundation::{HWND, LPARAM, LRESULT, POINT, VARIANT_FALSE, VARIANT_TRUE, WPARAM},
-@@ -210,6 +213,41 @@ fn runtime_id(id: NodeId) -> [i32; 2] {
+         Foundation::{
+@@ -275,6 +278,41 @@ fn runtime_id(id: NodeId) -> [i32; 2] {
      [UiaAppendRuntimeId as i32, id as i32]
  }
  
@@ -316,7 +110,7 @@ index 285629d..676fdea 100644
  // --- Geometry --------------------------------------------------------------
  
  /// Where `child` goes in `parent`'s coordinates.
-@@ -233,6 +271,13 @@ fn intersect(a: Area, b: Area) -> Area {
+@@ -298,6 +336,13 @@ fn intersect(a: Area, b: Area) -> Area {
  /// The view's bounds in root points, and whether any of it shows (inside
  /// the window and the views that clip it).
  fn placement(view: &NshView) -> Option<(Area, bool)> {
@@ -330,7 +124,7 @@ index 285629d..676fdea 100644
      let mut chain = vec![view.clone()];
      while let Some(p) = chain.last().and_then(NshView::parent_view) {
          chain.push(p);
-@@ -255,8 +300,13 @@ fn placement(view: &NshView) -> Option<(Area, bool)> {
+@@ -330,8 +375,13 @@ fn placement(view: &NshView) -> Option<(Area, bool)> {
      }
      let s = view.try_state()?;
      let bounds = m.bounds(0.0, 0.0, s.frame.size.width.0, s.frame.size.height.0)?;
@@ -346,7 +140,7 @@ index 285629d..676fdea 100644
  }
  
  /// The client area's origin on the screen (pixels).
-@@ -490,6 +540,18 @@ pub(super) fn notify(surface: &Rc<Surface>, view: Option<&NshView>, text: &str,
+@@ -581,6 +631,18 @@ pub(super) fn notify(surface: &Rc<Surface>, view: Option<&NshView>, text: &str,
      };
  }
  
@@ -365,10 +159,10 @@ index 285629d..676fdea 100644
  /// The focus moved to `view`.
  pub(super) fn focus_changed(surface: &Rc<Surface>, view: &NshView) {
      let p = simple(surface.key(), Some(view));
-@@ -629,6 +691,11 @@ impl IRawElementProviderFragmentRoot_Impl for Root_Impl {
-         let (px, py) = (p.x as f32 / scale, p.y as f32 / scale);
-         let found =
-             hit(&root, &Mat4::new(), px, py).and_then(|v| super::exposed(&v).ok().flatten());
+@@ -749,6 +811,11 @@ impl IRawElementProviderFragmentRoot_Impl for Root_Impl {
+             // What an open popup exposes is its tree's: over the window it
+             // is the popup that is asked.
+             .filter(|v| tree_of(&surface, v) == self.window);
 +        if let Some(view) = &found
 +            && let Some(node) = link_at(view, px, py)
 +        {
@@ -377,19 +171,19 @@ index 285629d..676fdea 100644
          Ok(match found {
              Some(v) => element(self.key, &v),
              None => self.this(),
-@@ -638,6 +705,11 @@ impl IRawElementProviderFragmentRoot_Impl for Root_Impl {
-     fn GetFocus(&self) -> Result<IRawElementProviderFragment> {
-         let (surface, _, _) = self.window()?;
-         // Each window keeps its own keyboard focus; a field's is shared.
+@@ -760,6 +827,11 @@ impl IRawElementProviderFragmentRoot_Impl for Root_Impl {
+         if let Some(prompt) = prompt_focus(self.key, self.window) {
+             return Ok(prompt);
+         }
 +        if let Some((view, link)) = crate::keyboard::focused_link(&surface, self.window)
 +            && super::link_elements(&view).contains(&link)
 +        {
 +            return Ok(Link::of(self.key, &view, link.node));
 +        }
-         let focused =
-             crate::keyboard::focused_in(&surface, self.window).or_else(|| super::focused(&surface));
-         match focused.filter(|v| window_of(&surface, v) == self.window) {
-@@ -829,9 +901,14 @@ impl IRawElementProviderSimple_Impl for Element_Impl {
+         // Each window keeps its own keyboard focus; a field's is shared. An
+         // open popup's views share their window's.
+         let keys =
+@@ -960,9 +1032,14 @@ impl IRawElementProviderSimple_Impl for Element_Impl {
                  control.focusable() || view.state().events.contains(nsh_core::EventKind::Press),
              ),
              UIA_HasKeyboardFocusPropertyId => {
@@ -406,7 +200,7 @@ index 285629d..676fdea 100644
              }
              UIA_IsOffscreenPropertyId => {
                  Var::bool(!placement(view).is_some_and(|(_, shown)| shown))
-@@ -903,67 +980,35 @@ impl IRawElementProviderFragment_Impl for Element_Impl {
+@@ -1037,78 +1114,48 @@ impl IRawElementProviderFragment_Impl for Element_Impl {
                      .into(),
                  });
              }
@@ -415,15 +209,31 @@ index 285629d..676fdea 100644
 +            NavigateDirection_FirstChild => kids(view, false).into_iter().next(),
 +            NavigateDirection_LastChild => kids(view, false).pop(),
              NavigateDirection_NextSibling | NavigateDirection_PreviousSibling => {
+                 let tree = tree_of(&t.surface, view);
                  let siblings = match super::parent_element(view) {
--                    Some(p) => super::element_children(&p, false),
-+                    Some(p) => kids(&p, false),
-                     None => match window(&t.surface, window_of(&t.surface, view)) {
--                        Some((root, _)) => super::element_children(&root, true),
-+                        Some((root, _)) => kids(&root, true),
-                         None => Vec::new(),
-                     },
+-                    Some(p) if tree_of(&t.surface, &p) == tree => {
+-                        super::element_children(&p, false)
+-                    }
+-                    _ => top_elements(&t.surface, tree),
++                    Some(p) if tree_of(&t.surface, &p) == tree => kids(&p, false),
++                    _ => top_elements(&t.surface, tree)
++                        .into_iter()
++                        .map(Kid::View)
++                        .collect(),
                  };
+                 let top =
+                     !super::parent_element(view).is_some_and(|p| tree_of(&t.surface, &p) == tree);
++                let me = Kid::View(view.clone());
+                 // The dev host's update prompt follows the last top
+                 // element.
+                 if top
+                     && direction == NavigateDirection_NextSibling
+-                    && siblings.last() == Some(view)
++                    && siblings.last() == Some(&me)
+                     && let Some(prompt) = prompt_fragment(self.key, tree)
+                 {
+                     return Ok(prompt);
+                 }
 -                siblings.iter().position(|v| v == view).and_then(|i| {
 -                    if direction == NavigateDirection_NextSibling {
 -                        siblings.get(i + 1).cloned()
@@ -431,7 +241,7 @@ index 285629d..676fdea 100644
 -                        i.checked_sub(1).and_then(|i| siblings.get(i).cloned())
 -                    }
 -                })
-+                sibling(&siblings, &Kid::View(view.clone()), direction)
++                sibling(&siblings, &me, direction)
              }
              _ => None,
          };
@@ -484,7 +294,7 @@ index 285629d..676fdea 100644
          })
      }
  
-@@ -1292,6 +1337,240 @@ fn control_type(c: Control) -> UIA_CONTROLTYPE_ID {
+@@ -1655,6 +1702,240 @@ fn control_type(c: Control) -> UIA_CONTROLTYPE_ID {
      }
  }
  
@@ -725,8 +535,214 @@ index 285629d..676fdea 100644
  #[cfg(test)]
  mod tests {
      use super::*;
+diff --git a/src/access.rs b/src/access.rs
+index af2d434..ae2d432 100644
+--- a/src/access.rs
++++ b/src/access.rs
+@@ -53,7 +53,7 @@ use std::{cell::RefCell, rc::Rc, sync::Arc};
+ 
+ use nsh_core::{
+     Accessibility, AccessibilityRole as Role, AttributedText, Checked, EventKind, EventMask,
+-    LiveRegion, MountBatch, MountItem, NodeId, ViewKind, ViewStyle,
++    LiveRegion, MountBatch, MountItem, NodeId, TextLink, ViewKind, ViewStyle,
+ };
+ use rustc_hash::FxHashMap;
+ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+@@ -441,6 +441,46 @@ pub(crate) fn exposed(view: &NshView) -> Result<Option<NshView>, ()> {
+     Ok(found)
+ }
+ 
++/// The links of the text view `view` that are elements of their own
++/// (hyperlinks, children of the text's element before the views inside
++/// it), in text order: the spans that take presses, while the view is an
++/// element itself (a text folded into a button reads as the button).
++pub(crate) fn link_elements(view: &NshView) -> Vec<TextLink> {
++    if !matches!(exposed(view), Ok(Some(e)) if e == *view) {
++        return Vec::new();
++    }
++    let Some(s) = view.try_state() else {
++        return Vec::new();
++    };
++    let Some(drawn) = &s.text else {
++        return Vec::new();
++    };
++    let mut links: Vec<TextLink> = drawn
++        .text
++        .links
++        .iter()
++        .filter(|link| link.events.contains(EventKind::Press) && link.start < link.end)
++        .copied()
++        .collect();
++    links.sort_by_key(|link| (link.start, std::cmp::Reverse(link.end)));
++    links
++}
++
++/// The name of link `link` of `text`: its characters, else where it goes.
++pub(crate) fn link_name(text: &AttributedText, link: &TextLink) -> Option<String> {
++    let (start, end) = (link.start as usize, link.end as usize);
++    let name: String = char::decode_utf16(text.text.encode_utf16().skip(start).take(end - start))
++        .filter_map(Result::ok)
++        .filter(|&c| c != nsh_core::ATTACHMENT_CHAR)
++        .collect();
++    let name = name.trim();
++    if !name.is_empty() {
++        return Some(name.to_owned());
++    }
++    let index = text.links.iter().position(|l| l == link)?;
++    text.link_href(index).map(str::to_owned)
++}
++
+ /// The parent element of the exposed element `view`, `None` for the root.
+ pub(crate) fn parent_element(view: &NshView) -> Option<NshView> {
+     let mut at = view.parent_view();
+@@ -675,27 +715,31 @@ pub(crate) fn batch_applied(surface: &Rc<Surface>) {
+ /// Compares what `view` exposes with what it exposed last and raises the
+ /// changes; true when the tree's structure changed.
+ fn update(surface: &Rc<Surface>, view: &NshView) -> bool {
+-    let (spec, old, text_changed, text) = {
++    let (spec, old, text_changed, text, links_changed) = {
+         let mut s = view.state_mut();
+         let s = &mut *s;
+         let spec = spec_of(s);
+         let mut text_changed = false;
++        let mut links_changed = false;
+         let mut text = None;
+         if let Some(drawn) = &s.text {
+             let old = s.access.text.replace(drawn.text.clone());
+             if let Some(old) = old
+                 && !Arc::ptr_eq(&old, &drawn.text)
+-                && old.visible_text() != drawn.text.visible_text()
+             {
+-                text_changed = true;
+-                text = Some(drawn.text.visible_text().into_owned());
++                // Its links are elements: one that came or went changes the tree.
++                links_changed = old.links != drawn.text.links;
++                if old.visible_text() != drawn.text.visible_text() {
++                    text_changed = true;
++                    text = Some(drawn.text.visible_text().into_owned());
++                }
+             }
+         }
+         if s.access.spec.as_deref() == Some(&spec) && !text_changed {
+-            return false;
++            return links_changed;
+         }
+         let old = s.access.spec.replace(Box::new(spec.clone()));
+-        (spec, old, text_changed, text)
++        (spec, old, text_changed, text, links_changed)
+     };
+     let Some(old) = old else {
+         return false;
+@@ -703,7 +747,7 @@ fn update(surface: &Rc<Surface>, view: &NshView) -> bool {
+     let Ok(element) = exposed(view) else {
+         return old.part != spec.part;
+     };
+-    let structure = old.part != spec.part;
++    let structure = old.part != spec.part || links_changed;
+     match element {
+         Some(e) if e == *view => uia::changed(surface, view, &exposed_of(&old), &exposed_of(&spec)),
+         // Folded into an element: its name follows this one's text.
+@@ -844,6 +888,15 @@ pub(crate) fn focus_changed(surface: &Rc<Surface>, view: &NshView) {
+     }
+ }
+ 
++/// The keyboard focus moved to link `node` of text view `view`
++/// ([`crate::keyboard::focus_link`]): tells assistive technologies.
++pub(crate) fn link_focus_changed(surface: &Rc<Surface>, view: &NshView, node: NodeId) {
++    FOCUS.with_borrow_mut(|f| f.remove(&surface.key()));
++    if clients_listening() && link_elements(view).iter().any(|link| link.node == node) {
++        uia::link_focus_changed(surface, view, node);
++    }
++}
++
+ /// The element with the accessibility focus.
+ pub(crate) fn focused(surface: &Surface) -> Option<NshView> {
+     if let Some(field) = crate::text_input::focused(surface) {
+@@ -1224,6 +1277,82 @@ mod tests {
+         assert_eq!(exposed(&lone), Err(()));
+     }
+ 
++    /// A text's links that take presses are hyperlinks of its own, in text
++    /// order, named by their words or else where they go; a text a button
++    /// folds reads as the button and has none.
++    #[test]
++    fn a_texts_pressable_links_are_its_hyperlinks_in_text_order() {
++        let (_root, all) = tree();
++        let linked = |id: NodeId, links: &[(u32, u32, NodeId, bool)]| {
++            let mut t = AttributedText {
++                text: "Go here or there\u{FFFC}".into(),
++                ..Default::default()
++            };
++            for &(start, end, node, press) in links {
++                let mut events = EventMask::default();
++                events.set(EventKind::Press, press);
++                t.links.push(TextLink {
++                    start,
++                    end,
++                    node,
++                    events,
++                    focus_stop: press,
++                });
++            }
++            t.link_hrefs
++                .push(nsh_core::LinkHref::new(3, "https://example.com/icon"));
++            let t = Arc::new(t);
++            crate::text::set(
++                &find(&all, id),
++                &t,
++                &nsh_core::TextLayout(Arc::new(())),
++                Default::default(),
++            );
++            t
++        };
++        let links = [
++            (11, 16, 41, true),
++            (3, 7, 40, true),
++            (0, 2, 42, false),
++            (16, 17, 43, true),
++        ];
++        let t = linked(4, &links);
++        let found = link_elements(&find(&all, 4));
++        assert_eq!(
++            found.iter().map(|l| l.node).collect::<Vec<_>>(),
++            [40, 41, 43]
++        );
++        assert_eq!(
++            found.iter().map(|l| link_name(&t, l)).collect::<Vec<_>>(),
++            [
++                Some("here".to_owned()),
++                Some("there".to_owned()),
++                Some("https://example.com/icon".to_owned())
++            ]
++        );
++        // A view inside the text follows its links, and going back from it
++        // reaches a link of that text.
++        let title = find(&all, 4);
++        let pic = view(24, ViewKind::Image, labelled("pic"));
++        pic.insert_before(&title, None);
++        let link = |node| uia::Kid::Link(title.clone(), node);
++        let kids = uia::kids(&title, false);
++        assert_eq!(
++            kids,
++            [link(40), link(41), link(43), uia::Kid::View(pic.clone())]
++        );
++        assert_eq!(
++            uia::sibling(
++                &kids,
++                &uia::Kid::View(pic),
++                windows::Win32::UI::Accessibility::NavigateDirection_PreviousSibling,
++            ),
++            Some(link(43))
++        );
++        linked(10, &links);
++        assert_eq!(link_elements(&find(&all, 10)), []);
++    }
++
+     /// `visibility: hidden` takes the view and its subtree out of the tree,
+     /// as a browser does, and showing it again brings them back.
+     #[test]
 diff --git a/src/app_window.rs b/src/app_window.rs
-index c4572d68e840..2b3048ff93b4 100644
+index dd30890..463792e 100644
 --- a/src/app_window.rs
 +++ b/src/app_window.rs
 @@ -1,3 +1,4 @@
@@ -734,11 +750,11 @@ index c4572d68e840..2b3048ff93b4 100644
  //! The app's own windows besides its main one (`<Window>`, `window()`,
  //! `Window.open`): each shows a dialog root (a `modal` node, anywhere in
  //! the tree) of the same engine in a top-level window of its own instead of
-@@ -128,6 +129,74 @@
-     state: Cell<Option<WindowState>>,
- }
- 
-+impl AppWindow {
+@@ -153,6 +154,73 @@ impl AppWindow {
+         };
+         self.show_state.set(next);
+     }
++
 +    fn new(
 +        view: &NshView,
 +        hwnd: HWND,
@@ -746,8 +762,9 @@ index c4572d68e840..2b3048ff93b4 100644
 +        modal: bool,
 +        composition: Option<Rc<Composition>>,
 +    ) -> Self {
++        let id = view.id();
 +        Self {
-+            id: view.id(),
++            id,
 +            hwnd,
 +            view: view.clone(),
 +            owner,
@@ -764,10 +781,10 @@ index c4572d68e840..2b3048ff93b4 100644
 +            invalid: Cell::new(false),
 +            painting: Cell::new(false),
 +            pending_release: Cell::new(false),
-+            damage: Default::default(),
++            damage: crate::surface::Damage::new_full(id),
 +            positioned: Cell::new(false),
 +            reported: Cell::new(None),
-+            opened: Cell::new(false),
++            show_state: Cell::new(ShowState::Waiting { focus: false }),
 +            closed: Cell::new(false),
 +            hidden: Cell::new(false),
 +            state: Cell::new(None),
@@ -785,7 +802,7 @@ index c4572d68e840..2b3048ff93b4 100644
 +    *root == surface.root
 +        || get(surface, root.id()).is_some_and(|w| {
 +            w.view == *root
-+                && w.opened.get()
++                && w.is_opened()
 +                && !w.closed.get()
 +                && !w.hidden.get()
 +                && w.state.get().is_some_and(|s| s.visible && !s.minimized)
@@ -795,30 +812,28 @@ index c4572d68e840..2b3048ff93b4 100644
 +#[cfg(test)]
 +pub(super) fn selection_fixture_window(surface: &Surface, id: NodeId) -> Rc<AppWindow> {
 +    let root = NshView::new(id, nsh_core::ViewKind::Modal);
-+    root.set_invalidate(Rc::new(|_, _| {}));
++    root.set_invalidate(Rc::new(|_| {}));
 +    let w = Rc::new(AppWindow::new(&root, HWND::default(), None, false, None));
-+    w.opened.set(true);
++    w.show_state.set(ShowState::Opened);
 +    w.state.set(Some(WindowState::new(
 +        Default::default(),
 +        Default::default(),
 +    )));
 +    surface.windows.borrow_mut().push(w.clone());
 +    w
-+}
-+
+ }
+ 
  /// The window showing dialog root `id`.
- fn get(surface: &Surface, id: NodeId) -> Option<Rc<AppWindow>> {
-     surface
-@@ -324,7 +393,7 @@
+@@ -393,7 +461,7 @@ pub(crate) fn command(
              WindowRequest::Close => closed(surface, id, WindowCloseCause::ClosePress),
              WindowRequest::Hide => {
                  // Asked before its first show: it opens hidden.
 -                window.hidden.set(true);
 +                window.mark_hidden(surface);
+                 window.set_deferred_focus(false);
                  release_owner(surface, &window);
                  // SAFETY: a plain call on the window, alive while listed.
-                 let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
-@@ -402,32 +471,13 @@
+@@ -482,32 +550,13 @@ fn open(surface: &Rc<Surface>, view: &NshView, open: &OpenWindow) {
      } else {
          None
      };
@@ -843,19 +858,19 @@ index c4572d68e840..2b3048ff93b4 100644
 -        invalid: Cell::new(false),
 -        painting: Cell::new(false),
 -        pending_release: Cell::new(false),
--        damage: Default::default(),
+-        damage: crate::surface::Damage::new_full(id),
 -        positioned: Cell::new(false),
 -        reported: Cell::new(None),
--        opened: Cell::new(false),
+-        show_state: Cell::new(ShowState::Waiting { focus: false }),
 -        closed: Cell::new(false),
 -        hidden: Cell::new(false),
 -        state: Cell::new(None),
 -    });
 +    ));
      let weak = Rc::downgrade(&window);
-     view.set_invalidate(Rc::new(move |view, rect| {
+     view.set_invalidate(Rc::new(move |target| {
          if let Some(window) = weak.upgrade() {
-@@ -856,6 +906,7 @@
+@@ -993,6 +1042,7 @@ fn paint(surface: &Rc<Surface>, window: &AppWindow) {
      if window.painting.get() {
          return;
      }
@@ -863,7 +878,7 @@ index c4572d68e840..2b3048ff93b4 100644
      window.invalid.set(false);
      let deferred = {
          window.painting.set(true);
-@@ -914,6 +965,7 @@
+@@ -1077,6 +1127,7 @@ pub(crate) fn closed(surface: &Surface, id: NodeId, cause: WindowCloseCause) {
      if window.closed.replace(true) {
          return;
      }
@@ -871,7 +886,7 @@ index c4572d68e840..2b3048ff93b4 100644
      release_children(surface, window.hwnd, true);
      release_owner(surface, &window);
      // SAFETY: a plain call on the window, alive while listed.
-@@ -1233,9 +1285,23 @@
+@@ -1408,11 +1459,25 @@ pub(crate) fn handle(
  /// While the window showing dialog root `id` handles input, the surface's
  /// input picks views in its root.
  pub(crate) fn enter(surface: &Surface, id: NodeId) -> Option<InputRoot<'_>> {
@@ -884,8 +899,8 @@ index c4572d68e840..2b3048ff93b4 100644
 +    };
 +    let outer = surface.input_root.replace(root);
      Some(InputRoot { surface, outer })
-+}
-+
+ }
+ 
 +pub(crate) fn enter_hwnd(surface: &Surface, hwnd: HWND) -> Option<InputRoot<'_>> {
 +    let id = if hwnd == surface.hwnd() {
 +        ROOT_ID
@@ -894,10 +909,12 @@ index c4572d68e840..2b3048ff93b4 100644
 +        (hwnd_of(surface, id) == Some(hwnd)).then_some(id)?
 +    };
 +    enter(surface, id)
- }
- 
++}
++
  /// Restores the surface's input root when dropped ([`enter`]).
-@@ -1292,6 +1358,7 @@
+ pub(crate) struct InputRoot<'a> {
+     surface: &'a Surface,
+@@ -1467,6 +1532,7 @@ pub(crate) fn close_all(surface: &Surface) {
  
  fn destroy(surface: &Surface, window: &AppWindow) {
      window.closed.set(true);
@@ -906,23 +923,10 @@ index c4572d68e840..2b3048ff93b4 100644
      // SAFETY: cancelling any pending timers on the window being destroyed.
      unsafe {
 diff --git a/src/chrome.rs b/src/chrome.rs
-index 7f27821ad42e..6956ccf94dc9 100644
+index 23028ed..b65640f 100644
 --- a/src/chrome.rs
 +++ b/src/chrome.rs
-@@ -452,7 +452,11 @@
-         DesktopCommand::PerformMenuRole(role) => {
-             // SAFETY: reads this thread's active window.
-             let active = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow() };
--            let hwnd = if active.0.is_null() { surface.hwnd() } else { active };
-+            let hwnd = if active.0.is_null() {
-+                surface.hwnd()
-+            } else {
-+                active
-+            };
-             choose(surface, hwnd, 0, Some(*role), None);
-         }
-         // Quits as above, then the runner starts the app again; an
-@@ -597,7 +601,7 @@
+@@ -694,7 +694,7 @@ fn popup_local(
          .collect();
      popup(
          surface,
@@ -931,7 +935,7 @@ index 7f27821ad42e..6956ccf94dc9 100644
          Popup {
              items: items.into(),
              at,
-@@ -2483,8 +2487,9 @@
+@@ -2639,8 +2639,9 @@ fn choose(
              if area.is_some_and(|area| crate::selectable_view::menu_role(surface, area, role)) => {}
          Some(role) if role.edits_text() => {
              // The focused field's own keys, in the window's own tree.
@@ -943,7 +947,7 @@ index 7f27821ad42e..6956ccf94dc9 100644
              let (vk, shift) = match role {
                  MenuRole::Undo => (0x5A, false),
                  MenuRole::Redo => (0x59, false),
-@@ -2612,7 +2617,11 @@
+@@ -2774,7 +2775,11 @@ pub(crate) fn show_popup(surface: &Rc<Surface>, hwnd: HWND) {
      }
      if let Some(entry) = entries.get(chosen.wrapping_sub(1)).copied() {
          match actions.get((entry.id as usize).wrapping_sub(1)) {
@@ -957,10 +961,10 @@ index 7f27821ad42e..6956ccf94dc9 100644
          }
      }
 diff --git a/src/dev.rs b/src/dev.rs
-index 49c101e1e3..f5b32d5990 100644
+index 0016a9c..1b5dd9f 100644
 --- a/src/dev.rs
 +++ b/src/dev.rs
-@@ -977,10 +977,13 @@ impl Hosted for ErrorOverlay {
+@@ -1405,10 +1405,13 @@ impl Hosted for ErrorOverlay {
                  let (x, y, w, h) = copy_rect(size);
                  if (x..=x + w).contains(&event.x) && (y..=y + h).contains(&event.y) {
                      let error = format!("{}\n\n{}", self.title, self.message);
@@ -977,10 +981,18 @@ index 49c101e1e3..f5b32d5990 100644
                      ui.invoke(move || {
                          if let Some(ui) = session(key) {
 diff --git a/src/image.rs b/src/image.rs
-index 4df32c312f..f245536952 100644
+index 0227bf3..bd08a6b 100644
 --- a/src/image.rs
 +++ b/src/image.rs
-@@ -1960,8 +1960,10 @@ mod tests {
+@@ -1972,6 +1972,7 @@ mod tests {
+ 
+     use super::*;
+ 
++    #[cfg(feature = "svg")]
+     #[test]
+     fn deferred_source_change_and_placeholder_epoch_races() {
+         use nsh_core::{
+@@ -2282,8 +2283,10 @@ mod tests {
          assert_eq!(small.cost(), (w * h * 4) as usize);
      }
  
@@ -991,7 +1003,7 @@ index 4df32c312f..f245536952 100644
      #[test]
      fn svg_decodes_at_the_size_shown() {
          let picture = decoded(SVG_LOGO, 192).unwrap();
-@@ -1985,6 +1987,7 @@ mod tests {
+@@ -2307,6 +2310,7 @@ mod tests {
          assert!(decoded(b"<svg xmlns=\"http://www.w3.org/2000/svg\"><rect", 64).is_err());
      }
  
@@ -999,7 +1011,7 @@ index 4df32c312f..f245536952 100644
      #[test]
      fn svg_size_is_in_points() {
          let source = ImageSource {
-@@ -2003,6 +2006,7 @@ mod tests {
+@@ -2325,6 +2329,7 @@ mod tests {
          assert_eq!(natural(odd.natural, None), (10.5, 10.0));
      }
  
@@ -1008,28 +1020,26 @@ index 4df32c312f..f245536952 100644
      fn svg_tints_through_alpha() {
          // `tintColor` is a color matrix over the premultiplied pixels: the
 diff --git a/src/input.rs b/src/input.rs
-index dfc1101..abbf469 100644
+index e57039c..3165168 100644
 --- a/src/input.rs
 +++ b/src/input.rs
-@@ -672,6 +672,7 @@ pub(crate) fn removed(surface: &Surface, view: &NshView) {
+@@ -689,6 +689,7 @@ pub(crate) fn removed(surface: &Rc<Surface>, view: &NshView) {
          input.link_hovered.borrow_mut().take();
      }
      crate::text_input::removed(surface, view);
 +    crate::text::retire_selection_within(surface.key(), view);
  }
  
- /// Whether `inner` is `outer` or inside it.
-@@ -722,7 +723,8 @@ pub(crate) fn events_changed(surface: &Rc<Surface>, view: &NshView) {
- }
+ /// Whether node `id` is `root` or a mounted descendant of `root`.
+@@ -1025,6 +1026,7 @@ pub(crate) fn events_changed(surface: &Rc<Surface>, view: &NshView) {
  
  /// The view's props changed.
--pub(crate) fn props_changed(_surface: &Rc<Surface>, _view: &NshView) {
-+pub(crate) fn props_changed(_surface: &Rc<Surface>, view: &NshView) {
+ pub(crate) fn props_changed(surface: &Rc<Surface>, view: &NshView) {
 +    crate::text::selection_props_changed(view);
      // `pointerEvents`, `hitSlop` and `delayLongPress` are
      // read from the state when a pointer goes down.
- }
-@@ -1445,36 +1447,63 @@ pub(crate) fn keyboard_context_menu_opened(surface: &Surface) -> bool {
+     let marks = {
+@@ -1782,36 +1784,63 @@ pub(crate) fn keyboard_context_menu_opened(surface: &Surface) -> bool {
  /// Tab and Shift + Tab move the keyboard focus between the stops, in tree
  /// order (GTK's focus chain does this on Linux), within the newest modal
  /// of the window the input is in: the text fields and the focusable custom
@@ -1107,19 +1117,18 @@ index dfc1101..abbf469 100644
  fn collect_stops(view: &NshView, out: &mut Vec<NshView>) {
      let skipped = |view: &NshView| {
          let s = view.state();
-@@ -1504,7 +1533,10 @@ fn collect_stops(view: &NshView, out: &mut Vec<NshView>) {
-         };
+@@ -1840,7 +1869,9 @@ fn collect_stops(view: &NshView, out: &mut Vec<NshView>) {
+         let field = view.state().kind == ViewKind::Input;
          // A field in a `display: none` view has no area, as a custom stop
          // there has none (`keyboard::has_area`).
--        !disabled && ((field && crate::keyboard::has_area(view)) || crate::keyboard::is_stop(view))
-+        !disabled
-+            && ((field && crate::keyboard::has_area(view))
-+                || crate::keyboard::is_stop(view)
-+                || !crate::keyboard::link_stops(view).is_empty())
+-        (field && crate::keyboard::has_area(view)) || crate::keyboard::is_stop(view)
++        (field && crate::keyboard::has_area(view))
++            || crate::keyboard::is_stop(view)
++            || !crate::keyboard::link_stops(view).is_empty()
      }));
  }
  
-@@ -2872,7 +2904,7 @@ fn scroll_wheel(surface: &Rc<Surface>, view: &NshView, dx: f32, dy: f32) {
+@@ -3270,7 +3301,7 @@ fn scroll_wheel(surface: &Rc<Surface>, view: &NshView, dx: f32, dy: f32) {
  }
  
  /// Whether `view` is still shown in its surface.
@@ -1129,19 +1138,19 @@ index dfc1101..abbf469 100644
          return false;
      }
 diff --git a/src/keyboard.rs b/src/keyboard.rs
-index c61205e..7c0922f 100644
+index ae0306f..8ee38f8 100644
 --- a/src/keyboard.rs
 +++ b/src/keyboard.rs
 @@ -46,7 +46,7 @@
  use std::cell::RefCell;
  
  use nsh_core::{
--    EventKind, EventPayload, NodeId, PointerEvents, ViewKind,
-+    EventKind, EventPayload, NodeId, PointerEvents, TextLink, ViewKind,
-     element::SharedString,
-     keymap::{Key, Keystroke},
+-    EventKind, EventPayload, NodeId, PointerEvents, ViewKind, element::SharedString,
++    EventKind, EventPayload, NodeId, PointerEvents, TextLink, ViewKind, element::SharedString,
+     keymap::Keystroke,
  };
-@@ -74,11 +74,15 @@ pub(crate) struct Keyboard {
+ use rustc_hash::FxHashMap;
+@@ -73,11 +73,15 @@ pub(crate) struct Keyboard {
      /// The focused custom view of each native window, by the window's root
      /// node ([`ROOT_ID`](nsh_core::ROOT_ID) for the main window).
      focus: RefCell<FxHashMap<NodeId, NshView>>,
@@ -1157,7 +1166,7 @@ index c61205e..7c0922f 100644
  }
  
  /// Whether Tab stops at `view`: it takes presses or is `focusable`, it has
-@@ -98,6 +102,35 @@ pub(crate) fn is_stop(view: &NshView) -> bool {
+@@ -97,6 +101,35 @@ pub(crate) fn is_stop(view: &NshView) -> bool {
      has_area(view) && targetable(view)
  }
  
@@ -1193,7 +1202,7 @@ index c61205e..7c0922f 100644
  /// Whether `view` has an area. `display: none` lays out each view it holds
  /// at no size and hides none of them, so without this Tab would stop at
  /// them and a focused one that hides would keep taking keys (as on macOS,
-@@ -127,21 +160,34 @@ pub(crate) fn seen(view: &NshView) -> bool {
+@@ -129,21 +162,34 @@ pub(crate) fn seen(view: &NshView) -> bool {
  /// field, that the batch hid (`display: none` around it lays it out at no
  /// size, or `visibility: hidden`), and its blur is reported, as on macOS
  /// (`release_hidden_focus`). Neither hides a window, so the keys would
@@ -1237,7 +1246,7 @@ index c61205e..7c0922f 100644
      for window in hidden {
          clear(surface, window);
      }
-@@ -288,11 +334,22 @@ pub(crate) fn key_target(surface: &Surface, window: NodeId) -> Option<NshView> {
+@@ -290,11 +336,22 @@ pub(crate) fn key_target(surface: &Surface, window: NodeId) -> Option<NshView> {
      }
  }
  
@@ -1264,7 +1273,7 @@ index c61205e..7c0922f 100644
          return false;
      }
      let Some(field) = crate::text_input::focused(surface) else {
-@@ -346,6 +403,7 @@ fn focus_view(surface: &std::rc::Rc<Surface>, view: &NshView, reveal: bool) {
+@@ -348,6 +405,7 @@ fn focus_view(surface: &std::rc::Rc<Surface>, view: &NshView, reveal: bool) {
          .borrow()
          .get(&window)
          .is_some_and(|held| held == view)
@@ -1272,7 +1281,7 @@ index c61205e..7c0922f 100644
      {
          return;
      }
-@@ -373,6 +431,63 @@ fn focus_view(surface: &std::rc::Rc<Surface>, view: &NshView, reveal: bool) {
+@@ -375,6 +433,63 @@ fn focus_view(surface: &std::rc::Rc<Surface>, view: &NshView, reveal: bool) {
      view.changed();
  }
  
@@ -1336,7 +1345,7 @@ index c61205e..7c0922f 100644
  /// Gives the window showing `view` the keyboard focus, so the next
  /// `WM_KEY*` message comes to it rather than to a child a page took it
  /// from.
-@@ -399,8 +514,7 @@ pub(crate) fn blur(surface: &Surface, view: &NshView) {
+@@ -401,8 +516,7 @@ pub(crate) fn blur(surface: &Surface, view: &NshView) {
          .get(&window)
          .is_some_and(|held| held == view);
      if holds {
@@ -1346,7 +1355,7 @@ index c61205e..7c0922f 100644
      }
  }
  
-@@ -420,9 +534,8 @@ pub(crate) fn blur_within(surface: &Surface, ancestor: &NshView) {
+@@ -422,9 +536,8 @@ pub(crate) fn blur_within(surface: &Surface, ancestor: &NshView) {
              .map(|(window, view)| (*window, view.clone()))
              .collect()
      };
@@ -1358,7 +1367,7 @@ index c61205e..7c0922f 100644
      }
  }
  
-@@ -434,11 +547,18 @@ pub(crate) fn forget(surface: &Surface, view: &NshView) {
+@@ -436,11 +549,18 @@ pub(crate) fn forget(surface: &Surface, view: &NshView) {
          .focus
          .borrow_mut()
          .retain(|_, focused| &*focused != view && !within(focused, view));
@@ -1377,7 +1386,7 @@ index c61205e..7c0922f 100644
  }
  
  /// Whether `view` is `ancestor` or inside it.
-@@ -461,11 +581,20 @@ fn blur_view(surface: &Surface, view: &NshView) {
+@@ -463,11 +583,20 @@ fn blur_view(surface: &Surface, view: &NshView) {
      view.changed();
  }
  
@@ -1401,7 +1410,7 @@ index c61205e..7c0922f 100644
      }
  }
  
-@@ -927,15 +1056,29 @@ pub(crate) fn press(surface: &std::rc::Rc<Surface>, event: &KeyEvent) -> bool {
+@@ -925,15 +1054,29 @@ pub(crate) fn press(surface: &std::rc::Rc<Surface>, event: &KeyEvent) -> bool {
      captured
  }
  
@@ -1436,7 +1445,7 @@ index c61205e..7c0922f 100644
  }
  
  /// Return or Space press the focused control
-@@ -960,13 +1103,15 @@ pub(crate) fn activate(surface: &std::rc::Rc<Surface>, event: &KeyEvent) -> bool
+@@ -958,13 +1101,15 @@ pub(crate) fn activate(surface: &std::rc::Rc<Surface>, event: &KeyEvent) -> bool
      if !event.down || !nsh_core::input::presses_focused_control(key, held) {
          return false;
      }
@@ -1455,7 +1464,7 @@ index c61205e..7c0922f 100644
      }
      true
  }
-@@ -1838,4 +1983,200 @@ mod tests {
+@@ -1885,4 +2030,200 @@ mod tests {
          apply(&surface, &[MountItem::Delete { id: 4 }]);
          assert!(focused_in(&surface, ROOT_ID).is_none());
      }
@@ -1657,10 +1666,10 @@ index c61205e..7c0922f 100644
 +    }
  }
 diff --git a/src/mount.rs b/src/mount.rs
-index 3760ef4a43aa..eca99126fe0b 100644
+index f733857..52d3733 100644
 --- a/src/mount.rs
 +++ b/src/mount.rs
-@@ -158,6 +158,7 @@
+@@ -179,6 +179,7 @@ impl Mounter {
                      .and_then(|b| self.views.get(b))
                      .filter(|b| b.parent_view().as_ref() == Some(parent));
                  child.insert_before(parent, before.as_ref());
@@ -1668,7 +1677,7 @@ index 3760ef4a43aa..eca99126fe0b 100644
                  crate::transition::inserted(surface, child, self.layout_animation.as_ref());
                  if parent.kind() == ViewKind::Stack {
                      crate::navigation::stack_changed(surface, parent, Some(child));
-@@ -215,6 +216,10 @@
+@@ -236,6 +237,10 @@ impl Mounter {
                      return;
                  }
                  let old = std::mem::replace(&mut view.state_mut().frame, *frame);
@@ -1676,10 +1685,10 @@ index 3760ef4a43aa..eca99126fe0b 100644
 +                    // `display: none` gives descendant texts an empty frame, not a hidden style.
 +                    crate::text::retire_selection_within(surface.key(), view);
 +                }
-                 view.moved();
-                 crate::transition::frame_changed(
-                     surface,
-@@ -238,6 +243,9 @@
+                 let same_size = old.size == frame.size;
+                 if same_size {
+                     view.moved_translation_only();
+@@ -264,6 +269,9 @@ impl Mounter {
              MountItem::ViewStyle { id, style } => {
                  let Some(view) = &self.get(*id) else { return };
                  let old = std::mem::replace(&mut view.state_mut().style, style.clone());
@@ -1690,15 +1699,10 @@ index 3760ef4a43aa..eca99126fe0b 100644
                  if old.cursor != style.cursor {
                      crate::input::cursor_changed(surface);
 diff --git a/src/navigation.rs b/src/navigation.rs
-index 83894a8..366a2b8 100644
+index 64f0e21..1d17e80 100644
 --- a/src/navigation.rs
 +++ b/src/navigation.rs
-@@ -1,3 +1,4 @@
-+// Modified for Kumochi: Windows shader recovery (docs/development/shell-nsh.md).
- //! Navigation stacks, screens, modals.
- //!
- //! A stack's screens are its child views; only the top one shows (and the
-@@ -168,6 +169,7 @@ fn set_concealed(surface: &Surface, view: &NshView, concealed: bool) {
+@@ -170,6 +170,7 @@ fn set_concealed(surface: &Surface, view: &NshView, concealed: bool) {
          return;
      }
      if concealed {
@@ -1706,7 +1710,7 @@ index 83894a8..366a2b8 100644
          drop_focus(surface, view);
      }
      view.state_mut().concealed = concealed;
-@@ -456,6 +458,9 @@ struct ModalNav {
+@@ -464,6 +465,9 @@ struct ModalNav {
      /// presented: it gets it back when the modal closes, if it is still a
      /// shown, enabled stop of that window.
      restore_focus: Option<NshView>,
@@ -1716,7 +1720,7 @@ index 83894a8..366a2b8 100644
      /// The root view of the window of the app's own it is presented in
      /// (`ModalConfig::window`); `None`: the main window's.
      host: Option<NshView>,
-@@ -1172,6 +1177,7 @@ impl Nav {
+@@ -1177,6 +1181,7 @@ impl Nav {
          let Some(view) = m.view.take() else { return };
          let restore = m.restore.take();
          let restore_focus = m.restore_focus.take();
@@ -1724,7 +1728,7 @@ index 83894a8..366a2b8 100644
          let host = m.host.take().unwrap_or_else(|| surface.root.clone());
          let own = modal_motion(m.config.animation, reduce_motion(surface));
          let shader = self.shader(surface, id);
-@@ -1207,11 +1213,10 @@ impl Nav {
+@@ -1212,11 +1217,10 @@ impl Nav {
          if !restored
              && let Some(focus) = restore_focus
              && focus.attached()
@@ -1737,17 +1741,7 @@ index 83894a8..366a2b8 100644
          }
          match image {
              Some(picture) => {
-@@ -1581,6 +1586,9 @@ pub(crate) fn device_lost(surface: &Rc<Surface>) {
- 
- /// `NavShader`: how page or dialog `id` comes and goes through a shader.
- pub(crate) fn nav_shader(surface: &Rc<Surface>, id: NodeId, shader: Option<nsh_core::NavShader>) {
-+    if shader.is_some() {
-+        surface.shader_renderer();
-+    }
-     let mut nav = surface.nav.borrow_mut();
-     // A new page or dialog may take a deleted one's id: its shader stays.
-     nav.deleted.retain(|&d| d != id);
-@@ -1624,9 +1632,11 @@ pub(crate) fn present(surface: &Rc<Surface>, view: &NshView) {
+@@ -1636,9 +1640,11 @@ pub(crate) fn present(surface: &Rc<Surface>, view: &NshView) {
      // window keeps its own focus throughout.
      let window = m.config.window;
      let focus = crate::keyboard::focused_in(surface, window);
@@ -1759,7 +1753,7 @@ index 83894a8..366a2b8 100644
      m.view = Some(view.clone());
      m.closed = false;
      m.reported = Reported::default();
-@@ -1692,10 +1702,10 @@ pub(crate) fn release(surface: &Rc<Surface>, view: &NshView) {
+@@ -1704,10 +1710,10 @@ pub(crate) fn release(surface: &Rc<Surface>, view: &NshView) {
      let id = view.id();
      nav.order.retain(|&m| m != id);
      nav.presenting.retain(|&m| m != id);
@@ -1774,7 +1768,7 @@ index 83894a8..366a2b8 100644
      drop(nav);
      view.unparent();
      set_fade(view, 1.0);
-@@ -1710,10 +1720,23 @@ pub(crate) fn release(surface: &Rc<Surface>, view: &NshView) {
+@@ -1722,10 +1728,23 @@ pub(crate) fn release(surface: &Rc<Surface>, view: &NshView) {
      // back when the modal leaves for its own window.
      if let Some(focus) = restore_focus
          && focus.attached()
@@ -1801,15 +1795,10 @@ index 83894a8..366a2b8 100644
  }
  
 diff --git a/src/render.rs b/src/render.rs
-index a38f04b..5519c13 100644
+index 81580bb..375c151 100644
 --- a/src/render.rs
 +++ b/src/render.rs
-@@ -1,3 +1,4 @@
-+// Modified for Kumochi: Windows shader recovery (docs/development/shell-nsh.md).
- //! Drawing a surface's view tree with Direct2D.
- //!
- //! [`frame`] draws the whole tree of a surface into its window's swap
-@@ -300,7 +301,7 @@ impl<'a> DrawCx<'a> {
+@@ -342,7 +342,7 @@ impl<'a> DrawCx<'a> {
  
      /// What the window and the clips pushed so far leave visible (DIPs of
      /// the window), in the window's pass.
@@ -1818,7 +1807,7 @@ index a38f04b..5519c13 100644
          let window = self.window?;
          let clip = self.clip_bounds();
          Some(D2D_RECT_F {
-@@ -2229,7 +2230,7 @@ pub(crate) fn snapshot(
+@@ -2854,7 +2854,7 @@ pub(crate) fn snapshot(
  }
  
  #[cfg(test)]
@@ -1827,7 +1816,7 @@ index a38f04b..5519c13 100644
      use nsh_core::{BoxShadow, Edges, Effects, NodeId, TransformKind};
  
      use super::*;
-@@ -2310,7 +2311,7 @@ mod tests {
+@@ -2935,7 +2935,7 @@ mod tests {
      }
  
      /// A target bitmap of `size` pixels and a way to read it back.
@@ -1836,7 +1825,7 @@ index a38f04b..5519c13 100644
          let props = D2D1_BITMAP_PROPERTIES1 {
              pixelFormat: D2D1_PIXEL_FORMAT {
                  format: DXGI_FORMAT_B8G8R8A8_UNORM,
-@@ -2329,7 +2330,7 @@ mod tests {
+@@ -2954,7 +2954,7 @@ mod tests {
          unsafe { gfx.dc.CreateBitmap(size, None, 0, &props) }.unwrap()
      }
  
@@ -1845,26 +1834,8 @@ index a38f04b..5519c13 100644
          let props = D2D1_BITMAP_PROPERTIES1 {
              pixelFormat: D2D1_PIXEL_FORMAT {
                  format: DXGI_FORMAT_B8G8R8A8_UNORM,
-@@ -3194,7 +3195,7 @@ mod tests {
-         let size = (280, 150);
-         let surface = Surface::new(Default::default());
-         // Without a GPU the shader reads nothing; the fixture cannot run.
--        if surface.shader_renderer().is_none() {
-+        if !surface.wait_for_shader() {
-             return;
-         }
-         surface.resized(size, 1.0);
-@@ -3240,7 +3241,7 @@ mod tests {
- 
-         // A deeper reader below an off-damage parent: both must be read.
-         let surface = Surface::new(Default::default());
--        if surface.shader_renderer().is_none() {
-+        if !surface.wait_for_shader() {
-             return;
-         }
-         surface.resized(size, 1.0);
 diff --git a/src/richedit.rs b/src/richedit.rs
-index f39ac5fcdb..476dd004c7 100644
+index 1edd4d9..fc28d64 100644
 --- a/src/richedit.rs
 +++ b/src/richedit.rs
 @@ -42,7 +42,10 @@ use windows::{
@@ -1914,7 +1885,7 @@ index f39ac5fcdb..476dd004c7 100644
      })
      .as_ref()
  }
-@@ -1899,6 +1913,46 @@ mod tests {
+@@ -2035,6 +2049,46 @@ mod tests {
          e.send(EM_REPLACESEL, 1, wide.as_ptr() as isize);
      }
  
@@ -1962,7 +1933,7 @@ index f39ac5fcdb..476dd004c7 100644
      /// drawn in the client rectangle (200, 100)–(600, 200) through a target
      /// of `scale` with the transform scaled by `k`.
 diff --git a/src/scroll.rs b/src/scroll.rs
-index a859178..113ac4e 100644
+index 42f1f1b..98fc787 100644
 --- a/src/scroll.rs
 +++ b/src/scroll.rs
 @@ -1,3 +1,4 @@
@@ -2019,7 +1990,7 @@ index a859178..113ac4e 100644
      fn pulled(&self, distance: Points) {
          let pulled = self
              .surface
-@@ -152,6 +195,75 @@ impl ScrollHost for Host<'_> {
+@@ -162,6 +205,75 @@ impl ScrollHost for Host<'_> {
      }
  }
  
@@ -2095,7 +2066,7 @@ index a859178..113ac4e 100644
  /// Whether `view` is a scroll view the user can scroll by `(dx, dy)`
  /// ([`ScrollState::can_scroll`]). Input uses it to pick which of nested
  /// scroll views a wheel moves.
-@@ -597,10 +709,18 @@ fn key_move(event: &KeyEvent) -> Option<(bool, KeyMove)> {
+@@ -614,10 +726,18 @@ fn key_move(event: &KeyEvent) -> Option<(bool, KeyMove)> {
  /// as iOS and Android do for the focused field: text inputs call it when
  /// they get the focus.
  pub(crate) fn reveal(surface: &Rc<Surface>, target: &NshView) {
@@ -2118,7 +2089,7 @@ index a859178..113ac4e 100644
          return;
      };
      // Content moved by the scroll views inside, which bounds measured now
-@@ -762,6 +882,90 @@ mod tests {
+@@ -779,6 +899,90 @@ mod tests {
          view
      }
  
@@ -2209,8 +2180,40 @@ index a859178..113ac4e 100644
      #[test]
      fn can_scroll_follows_edges_and_mirroring() {
          let view = scroll_view(300.0, 400.0, (300.0, 1000.0), false);
+diff --git a/src/shader/device.rs b/src/shader/device.rs
+new file mode 100644
+index 0000000..cc99593
+--- /dev/null
++++ b/src/shader/device.rs
+@@ -0,0 +1,26 @@
++// Modified for Kumochi: Windows shader recovery (docs/development/shell-nsh.md).
++//! A removed DX12 device's replacement reaches the views only after the plain fallback applied.
++
++pub(crate) fn after_fallback<T>(
++    proof: Option<T>,
++    applied: &crossbeam_channel::Receiver<()>,
++    timeout: std::time::Duration,
++) -> Option<T> {
++    proof.filter(|_| applied.recv_timeout(timeout).is_ok())
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn a_fast_proof_is_not_permission_to_skip_the_applied_fallback() {
++        let (done, applied) = crossbeam_channel::bounded(1);
++        let now = std::time::Duration::ZERO;
++        assert_eq!(after_fallback(Some(1), &applied, now), None);
++        done.send(()).unwrap();
++        assert_eq!(after_fallback(Some(2), &applied, now), Some(2));
++        drop(done);
++        assert_eq!(after_fallback(Some(3), &applied, now), None);
++    }
++}
 diff --git a/src/shader.rs b/src/shader.rs
-index 86499d3..426c9f5 100644
+index f0545e4..4d42d9e 100644
 --- a/src/shader.rs
 +++ b/src/shader.rs
 @@ -1,3 +1,4 @@
@@ -2227,14 +2230,14 @@ index 86499d3..426c9f5 100644
  use std::{
      cell::RefCell,
      hash::{Hash, Hasher},
-@@ -461,6 +464,56 @@ thread_local! {
-     static PENDING: RefCell<Vec<NshView>> = RefCell::default();
+@@ -463,6 +466,43 @@ pub(crate) fn clear_thread_cache() {
+     let _ = SIGNALS.try_with(|s| s.borrow_mut().clear());
  }
  
-+/// Disconnects every view from the removed generation, or attaches mounted layers (including
-+/// those mounted while the device was opening). A deletion can leave its view painting after
-+/// the mounter has forgotten its id, so detach by view identity and reattach only live nodes.
-+pub(crate) fn bind_renderer(surface: &Rc<Surface>, renderer: Option<Rc<Renderer>>) {
++/// Disconnects every view from the removed generation; the replacement reattaches live layers
++/// ([`renderer_opened`]). A deletion can leave its view painting after the mounter has
++/// forgotten its id, so detach by view identity.
++pub(crate) fn detach_renderer(surface: &Rc<Surface>) {
 +    UNSHARED.with(|q| {
 +        q.borrow_mut()
 +            .retain(|(s, _)| !s.ptr_eq(&Rc::downgrade(surface)))
@@ -2247,7 +2250,6 @@ index 86499d3..426c9f5 100644
 +        .collect();
 +    for view in views {
 +        let mut state = view.state_mut();
-+        let id = state.id;
 +        let Some(shader) = state.shader.as_mut() else {
 +            continue;
 +        };
@@ -2255,25 +2257,13 @@ index 86499d3..426c9f5 100644
 +            shader.tick_gen += 1;
 +            shader.ticking = false;
 +            shader.view.reset_renderer();
++            // As `set` asked; the reset forgot it.
++            shader.view.show_on_surfaces(true);
 +            *shader.opened.get_mut() = None;
 +            *shader.drawn.get_mut() = None;
 +            shader.start = None;
-+            shader.until = None;
 +            shader.given = [None; 4];
 +            shader.pictured = None;
-+        }
-+        if shader.view.layer().is_some()
-+            && renderer.is_some()
-+            && surface.view(id).as_ref() == Some(&view)
-+        {
-+            shader.renderer = renderer.clone();
-+            shader.view.show_on_surfaces(true);
-+            if shader.reads(ShaderInput::Backdrop) {
-+                let mut readers = surface.backdrop_readers.borrow_mut();
-+                if !readers.contains(&id) {
-+                    readers.push(id);
-+                }
-+            }
 +        }
 +        drop(state);
 +        tick(&view);
@@ -2284,7 +2274,7 @@ index 86499d3..426c9f5 100644
  fn is_screen(role: Option<ShaderRole>) -> bool {
      matches!(
          role,
-@@ -525,7 +578,12 @@ pub(crate) fn set(surface: &Rc<Surface>, view: &NshView, layer: Option<Arc<Shade
+@@ -527,7 +567,12 @@ pub(crate) fn set(surface: &Rc<Surface>, view: &NshView, layer: Option<Arc<Shade
              return;
          }
          let shader = state.shader.get_or_insert_with(Default::default);
@@ -2298,7 +2288,7 @@ index 86499d3..426c9f5 100644
          if layer.is_some() && shader.renderer.is_none() {
              shader.renderer = surface.shader_renderer();
              // A texture on another adapter fails to open and sends the view
-@@ -757,10 +815,14 @@ fn tick(view: &NshView) {
+@@ -834,10 +879,14 @@ fn tick(view: &NshView) {
          (surface, initial_deadline, tick_gen)
      };
      let id = view.id();
@@ -2313,201 +2303,8 @@ index 86499d3..426c9f5 100644
          let stale = view
              .state()
              .shader
-@@ -1515,6 +1577,26 @@ mod tests {
-         )
-     }
- 
-+    #[test]
-+    fn mounting_never_waits_for_the_device_and_only_live_layers_attach() {
-+        let surface = Surface::new(Default::default());
-+        let fill = mount(&surface, 2, ShaderRole::Fill);
-+        let removed = mount(&surface, 4, ShaderRole::Effect);
-+        assert!(fill.state().shader.as_ref().unwrap().renderer.is_none());
-+        apply(&surface, &[MountItem::Delete { id: 4 }]);
-+        let reused = mount(&surface, 4, ShaderRole::Fill);
-+        let available = surface.wait_for_shader();
-+        assert_eq!(
-+            fill.state().shader.as_ref().unwrap().renderer.is_some(),
-+            available
-+        );
-+        assert!(removed.state().shader.as_ref().unwrap().renderer.is_none());
-+        assert_eq!(
-+            reused.state().shader.as_ref().unwrap().renderer.is_some(),
-+            available
-+        );
-+    }
-+
-     #[test]
-     fn a_deleted_screen_effect_leaves_the_root() {
-         let surface = surface();
-@@ -1773,6 +1855,7 @@ mod tests {
-         .unwrap();
-         // Window stays hidden -> `!in_sight_on(&surface, &view)`.
-         let view = mount(&surface, 4, ShaderRole::Transition);
-+        surface.wait_for_shader();
-         let until = Instant::now() + Duration::from_millis(250);
-         {
-             let mut s = view.state_mut();
-@@ -1888,6 +1971,7 @@ mod tests {
-             ],
-         );
-         let view = surface.view(12).expect("shader view");
-+        surface.wait_for_shader();
-         let has_renderer = view
-             .state()
-             .shader
-diff --git a/src/shader/device.rs b/src/shader/device.rs
-new file mode 100644
-index 0000000..80bf611
---- /dev/null
-+++ b/src/shader/device.rs
-@@ -0,0 +1,145 @@
-+// Modified for Kumochi: Windows shader recovery (docs/development/shell-nsh.md).
-+//! A surface may open one replacement. While either open is pending no view gets a renderer.
-+
-+pub(crate) fn after_fallback<T>(
-+    proof: Option<T>,
-+    applied: &crossbeam_channel::Receiver<()>,
-+    timeout: std::time::Duration,
-+) -> Option<T> {
-+    proof.filter(|_| applied.recv_timeout(timeout).is_ok())
-+}
-+
-+#[derive(Default)]
-+pub(crate) enum Device<T> {
-+    #[default]
-+    Cold,
-+    Opening,
-+    Recovering,
-+    Ready(T),
-+    Unavailable,
-+}
-+
-+impl<T> Device<T> {
-+    pub(crate) fn refuse_initial(&mut self, allowed: bool) -> bool {
-+        if !allowed && matches!(self, Self::Cold) {
-+            *self = Self::Unavailable;
-+            return true;
-+        }
-+        false
-+    }
-+
-+    pub(crate) fn begin(&mut self) -> bool {
-+        if !matches!(self, Self::Cold) {
-+            return false;
-+        }
-+        *self = Self::Opening;
-+        true
-+    }
-+
-+    pub(crate) fn opened(&mut self, renderer: Option<T>, admissible: impl FnOnce(&T) -> bool) {
-+        if matches!(self, Self::Opening | Self::Recovering) {
-+            *self = renderer
-+                .filter(admissible)
-+                .map_or(Self::Unavailable, Self::Ready);
-+        }
-+    }
-+
-+    pub(crate) fn renderer(&self) -> Option<&T> {
-+        match self {
-+            Self::Ready(renderer) => Some(renderer),
-+            _ => None,
-+        }
-+    }
-+
-+    pub(crate) fn shaders_available(&self, platform: bool) -> bool {
-+        platform && !matches!(self, Self::Recovering | Self::Unavailable)
-+    }
-+
-+    pub(crate) fn lost(&mut self, replace: impl FnOnce(T) -> bool) {
-+        if let Self::Ready(old) = std::mem::replace(self, Self::Unavailable)
-+            && replace(old)
-+        {
-+            *self = Self::Recovering;
-+        }
-+    }
-+}
-+
-+#[cfg(test)]
-+mod tests {
-+    use super::*;
-+
-+    #[test]
-+    fn a_fresh_surface_starts_plain_after_admission_closes_but_a_live_device_stays_live() {
-+        let mut cold = Device::<u8>::default();
-+        assert!(cold.refuse_initial(false));
-+        assert!(!cold.shaders_available(true));
-+        assert!(!cold.begin());
-+        let mut live = Device::Ready(3);
-+        assert!(!live.refuse_initial(false));
-+        assert_eq!(live.renderer(), Some(&3));
-+    }
-+
-+    #[test]
-+    fn a_fast_proof_is_not_permission_to_skip_the_applied_fallback() {
-+        let (done, applied) = crossbeam_channel::bounded(1);
-+        let now = std::time::Duration::ZERO;
-+        assert_eq!(after_fallback(Some(1), &applied, now), None);
-+        done.send(()).unwrap();
-+        assert_eq!(after_fallback(Some(2), &applied, now), Some(2));
-+        drop(done);
-+        assert_eq!(after_fallback(Some(3), &applied, now), None);
-+    }
-+
-+    #[test]
-+    fn an_admitted_open_detaches_the_old_generation_and_refusal_is_terminal() {
-+        let mut owner = Device::default();
-+        assert!(owner.begin());
-+        assert!(
-+            owner.shaders_available(true),
-+            "initial open keeps the host's preference"
-+        );
-+        assert!(!owner.begin());
-+        owner.opened(Some(1), |_| true);
-+        assert_eq!(owner.renderer(), Some(&1));
-+        owner.lost(|old| old == 1);
-+        assert!(!owner.shaders_available(true));
-+        assert_eq!(owner.renderer(), None);
-+        assert!(!owner.begin());
-+        owner.opened(Some(2), |_| true);
-+        assert_eq!(owner.renderer(), Some(&2));
-+        assert!(owner.shaders_available(true));
-+        assert!(
-+            !owner.shaders_available(false),
-+            "proof cannot enable an unsupported platform"
-+        );
-+        owner.lost(|_| false);
-+        assert!(matches!(owner, Device::Unavailable));
-+        owner.opened(Some(3), |_| true);
-+        assert_eq!(owner.renderer(), None);
-+        assert!(!owner.begin());
-+    }
-+
-+    #[test]
-+    fn refusal_consumes_the_replacement_even_if_a_late_success_arrives() {
-+        let mut owner = Device::default();
-+        assert!(owner.begin());
-+        owner.opened(Some(1), |_| true);
-+        owner.lost(|_| true);
-+        owner.opened(None, |_| true);
-+        owner.opened(Some(2), |_| true);
-+        assert!(matches!(owner, Device::Unavailable));
-+        assert!(!owner.begin());
-+    }
-+
-+    #[test]
-+    fn loss_after_worker_proof_but_before_receipt_is_terminal() {
-+        let mut owner = Device::Recovering;
-+        let lost = std::cell::Cell::new(false);
-+        let proved = Some(&lost);
-+        lost.set(true);
-+        owner.opened(proved, |generation| !generation.get());
-+        assert!(matches!(owner, Device::Unavailable));
-+        owner.opened(Some(&lost), |_| true);
-+        assert!(!owner.shaders_available(true));
-+    }
-+}
 diff --git a/src/surface.rs b/src/surface.rs
+index ad903ef..3bbb9ee 100644
 --- a/src/surface.rs
 +++ b/src/surface.rs
 @@ -1,3 +1,4 @@
@@ -2515,24 +2312,7 @@ diff --git a/src/surface.rs b/src/surface.rs
  //! One surface: an engine thread and the views it mounts on the window's
  //! (main) thread.
  //!
-@@ -25,6 +26,7 @@
- use nsh_core::{
-     Bounds, Command, EventKind, EventPayload, MountBatch, MountItem, NodeId, Points, ROOT_ID, Size,
- };
-+use nsh_engine::shader::{PixelFormat, Renderer};
- use nsh_engine::{Engine, EngineConfig, EngineControl, Environment, MainThreadTask, MountSink};
- use rustc_hash::FxHashMap;
- use windows::Win32::Foundation::{HWND, RECT};
-@@ -32,13 +34,16 @@
- use crate::{
-     animation::UiAnimation,
-     mount::Mounter,
-+    shader::device::Device,
-     text::DWriteTextEngine,
--    view::{Hosted, NshView},
-+    view::{Hosted, NshView, WeakView},
- };
-
+@@ -42,6 +43,8 @@ use crate::{
  /// What the engine thread sends the main thread.
  enum Message {
      Batch(MountBatch),
@@ -2541,15 +2321,34 @@ diff --git a/src/surface.rs b/src/surface.rs
      Error(String),
      Frame,
      HotUpdateFailed,
-@@ -71,6 +76,7 @@
+@@ -61,9 +64,18 @@ enum ShaderDevice {
+         result: Receiver<Option<Renderer>>,
+         published: Arc<AtomicBool>,
+     },
++    /// A removed DX12 device's one replacement; shaders read as unavailable meanwhile.
++    Recovering {
++        result: Receiver<Option<Renderer>>,
++        published: Arc<AtomicBool>,
++    },
+     Open(Option<Rc<Renderer>>),
+ }
+ 
++fn shader_lost(renderer: &Renderer) -> bool {
++    cfg!(feature = "dx12-shader-recovery") && renderer.dx12_lost()
++}
++
+ /// How long the main thread waits for the layout at a new window size
+ /// (a frame at 60 Hz): see [`Surface::resized`].
+ const RESIZE_WAIT: std::time::Duration = std::time::Duration::from_millis(16);
+@@ -85,6 +97,7 @@ thread_local! {
  static NEXT_KEY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-
+ 
  /// Forwards batches from the engine thread to the main thread.
 +#[derive(Clone)]
  pub(crate) struct Sink {
      /// The window to wake (an `HWND` as an integer: window handles may be
      /// used from any thread, `PostMessage` is thread-safe).
-@@ -185,6 +191,7 @@
+@@ -199,6 +212,7 @@ pub(crate) struct Surface {
      /// ([`Surface::set_launch_links`]).
      launch_links: RefCell<Vec<String>>,
      rx: RefCell<Option<Receiver<Message>>>,
@@ -2557,30 +2356,16 @@ diff --git a/src/surface.rs b/src/surface.rs
      pending: RefCell<Arc<AtomicBool>>,
      /// The queue is being drained ([`Surface::drain`]).
      draining: Cell<bool>,
-@@ -256,9 +263,10 @@
-     epoch: std::time::Instant,
-     on_error: RefCell<Option<ErrorHandler>>,
-     on_hot_update_failed: RefCell<Option<Box<dyn Fn()>>>,
--    /// The GPU device shader views render with, opened when the first
--    /// shader is mounted (`None` inside: there is none).
--    shader_renderer: std::cell::OnceCell<Option<Rc<nsh_engine::shader::Renderer>>>,
-+    shader_renderer: RefCell<Device<Rc<Renderer>>>,
-+    shader_open: RefCell<Option<Receiver<Option<Renderer>>>>,
+@@ -290,6 +304,8 @@ pub(crate) struct Surface {
+     /// per-root queries prune dead readers without depending on `NodeId` reuse
+     /// ([`crate::shader::backdrop_areas_in`]).
+     pub(crate) backdrop_readers: RefCell<Vec<WeakView>>,
 +    /// Includes views deleted from the node map but still painted by a removal animation.
 +    pub(crate) shader_views: RefCell<Vec<WeakView>>,
-     /// The views whose shader reads what is behind them (`sample_backdrop`),
-     /// or did ([`crate::shader::backdrop_areas`] leaves those out).
-     pub(crate) backdrop_readers: RefCell<Vec<NodeId>>,
-@@ -319,6 +327,8 @@
-         let key = NEXT_KEY.fetch_add(1, Ordering::Relaxed);
-         let root = NshView::new(ROOT_ID, nsh_core::ViewKind::View);
-         let mounter = Mounter::new(root.clone());
-+        let mut shader_renderer = Device::Cold;
-+        shader_renderer.refuse_initial(Renderer::can_open_initial());
-         let surface = Rc::new(Surface {
-             key,
-             ui_thread: crate::window::UiThread::current(),
-@@ -336,6 +346,7 @@
+     /// Where `asset:/` image URIs resolve ([`crate::image::set_asset_base`]).
+     pub(crate) asset_base: RefCell<Option<crate::image::AssetBase>>,
+     /// The engine's sounds and players ([`crate::audio`]).
+@@ -367,6 +383,7 @@ impl Surface {
              recorded_events: RefCell::new(None),
              launch_links: RefCell::new(Vec::new()),
              rx: RefCell::new(None),
@@ -2588,67 +2373,91 @@ diff --git a/src/surface.rs b/src/surface.rs
              pending: RefCell::new(Arc::new(AtomicBool::new(false))),
              draining: Cell::new(false),
              drain_deferred: Cell::new(false),
-@@ -368,7 +379,9 @@
+@@ -403,8 +420,13 @@ impl Surface {
              epoch: std::time::Instant::now(),
              on_error: RefCell::new(None),
              on_hot_update_failed: RefCell::new(None),
--            shader_renderer: std::cell::OnceCell::new(),
-+            shader_renderer: RefCell::new(shader_renderer),
-+            shader_open: Default::default(),
+-            shader_device: RefCell::default(),
++            shader_device: RefCell::new(if Renderer::can_open_initial() {
++                ShaderDevice::Unopened
++            } else {
++                ShaderDevice::Open(None)
++            }),
+             shader_retry: Cell::new(false),
 +            shader_views: Default::default(),
              backdrop_readers: RefCell::default(),
              asset_base: RefCell::new(None),
              audio: Default::default(),
-@@ -407,24 +420,133 @@
-     /// The GPU device shader views render with ([`crate::shader`]), opened
-     /// the first time one asks; without one the app hears that shader views
-     /// draw nothing (`shadersAvailable()`).
--    pub(crate) fn shader_renderer(&self) -> Option<Rc<nsh_engine::shader::Renderer>> {
--        self.shader_renderer
--            .get_or_init(|| {
--                let renderer =
--                    nsh_engine::shader::Renderer::new(nsh_engine::shader::PixelFormat::Bgra);
--                if renderer.is_none() {
--                    self.control(EngineControl::shaders_unavailable);
-+    pub(crate) fn shader_renderer(&self) -> Option<Rc<Renderer>> {
+@@ -449,10 +471,11 @@ impl Surface {
+     /// shader's current layer is started when the device arrives; navigation
+     /// never replays a transition.
+     pub(crate) fn shader_renderer(&self) -> Option<Rc<Renderer>> {
 +        self.refuse_closed_factory();
-+        if self.shader_renderer.borrow_mut().begin() {
-+            Renderer::open(PixelFormat::Bgra, self.shader_reply());
-+        }
-+        self.shader_renderer.borrow().renderer().cloned()
-+    }
-+
+         let mut device = self.shader_device.borrow_mut();
+         match &*device {
+             ShaderDevice::Open(renderer) => return renderer.clone(),
+-            ShaderDevice::Opening { .. } => return None,
++            ShaderDevice::Opening { .. } | ShaderDevice::Recovering { .. } => return None,
+             ShaderDevice::Unopened => {}
+         }
+         let (tx, result) = crossbeam_channel::bounded(1);
+@@ -475,12 +498,23 @@ impl Surface {
+         None
+     }
+ 
 +    fn refuse_closed_factory(&self) {
-+        if self
-+            .shader_renderer
-+            .borrow_mut()
-+            .refuse_initial(Renderer::can_open_initial())
-+        {
++        let mut device = self.shader_device.borrow_mut();
++        if matches!(*device, ShaderDevice::Unopened) && !Renderer::can_open_initial() {
++            *device = ShaderDevice::Open(None);
++            drop(device);
 +            self.control(EngineControl::shaders_unavailable);
 +        }
 +    }
 +
-+    fn shader_reply(&self) -> impl FnOnce(Option<Renderer>) + Send + 'static {
-+        let (tx, rx) = crossbeam_channel::bounded(1);
-+        *self.shader_open.borrow_mut() = Some(rx);
-+        let hwnd = self.hwnd.clone();
-+        move |renderer| {
-+            if tx.send(renderer).is_ok() {
-+                crate::window::wake(hwnd.load(Ordering::Acquire));
+     fn collect_shader_renderer(&self) {
+         if self.stop_deferred.get() {
+             return;
+         }
+         let device = self.shader_device.borrow();
+-        let ShaderDevice::Opening { result, published } = &*device else {
++        let (ShaderDevice::Opening { result, published }
++        | ShaderDevice::Recovering { result, published }) = &*device
++        else {
+             return;
+         };
+         if !published.load(Ordering::Acquire) || self.shader_retry.get() {
+@@ -508,9 +542,18 @@ impl Surface {
+     }
+ 
+     fn install_shader_renderer(&self, renderer: Option<Renderer>, views: Vec<NshView>) {
+-        let renderer = renderer.map(Rc::new);
++        let recovering = matches!(
++            *self.shader_device.borrow(),
++            ShaderDevice::Recovering { .. }
++        );
++        let renderer = renderer
++            .filter(|r| !shader_lost(r) && (recovering || r.initial_shader_allowed()))
++            .map(Rc::new);
+         *self.shader_device.borrow_mut() = ShaderDevice::Open(renderer.clone());
+         if let Some(renderer) = renderer {
++            if recovering {
++                self.publish_environment();
 +            }
-+        }
-+    }
-+
+             for view in views {
+                 crate::shader::renderer_opened(self, &view, &renderer);
+             }
+@@ -527,6 +570,71 @@ impl Surface {
+         }
+     }
+ 
++    /// Starts the one replacement of a removed DX12 device.
 +    pub(crate) fn refresh_shader(self: &Rc<Self>) {
-+        let mut owner = self.shader_renderer.borrow_mut();
-+        let recovering = matches!(*owner, Device::Recovering);
-+        let lost = |r: &Rc<Renderer>| cfg!(feature = "dx12-shader-recovery") && r.dx12_lost();
-+        if !matches!(*owner, Device::Opening) && !recovering && !owner.renderer().is_some_and(lost)
++        if !matches!(&*self.shader_device.borrow(), ShaderDevice::Open(Some(r)) if shader_lost(r))
 +        {
 +            return;
 +        }
-+        // Resizing or navigation can pump messages with a view borrowed. Leave the result in
-+        // its channel until this frame/batch has finished.
++        // Resizing or navigation can pump messages with a view borrowed. Detach
++        // the views once this frame/batch has finished.
 +        if self.is_painting()
 +            || self.mounter.try_borrow_mut().is_err()
 +            || self.nav.try_borrow_mut().is_err()
@@ -2656,35 +2465,7 @@ diff --git a/src/surface.rs b/src/surface.rs
 +            self.wake();
 +            return;
 +        }
-+        if let Some(rx) = self.shader_open.take() {
-+            match rx.try_recv() {
-+                Ok(renderer) => owner.opened(renderer.map(Rc::new), |r| {
-+                    !lost(r) && (recovering || r.initial_shader_allowed())
-+                }),
-+                Err(crossbeam_channel::TryRecvError::Disconnected) => owner.opened(None, |_| false),
-+                Err(crossbeam_channel::TryRecvError::Empty) => {
-+                    *self.shader_open.borrow_mut() = Some(rx);
-+                    return;
-                 }
--                renderer.map(Rc::new)
--            })
--            .clone()
-+            }
-+        }
-+        if owner.renderer().is_some_and(lost) {
-+            drop(owner);
-+            self.lose_shader(|old, done| old.replace_dx12(done));
-+            return;
-+        }
-+        let next = owner.renderer().cloned();
-+        let unavailable = matches!(*owner, Device::Unavailable);
-+        drop(owner);
-+        if unavailable {
-+            self.control(EngineControl::shaders_unavailable);
-+        } else if recovering {
-+            self.publish_environment();
-+        }
-+        crate::shader::bind_renderer(self, next);
++        self.lose_shader(|old, done| old.replace_dx12(done));
 +    }
 +
 +    fn lose_shader(
@@ -2692,9 +2473,24 @@ diff --git a/src/surface.rs b/src/surface.rs
 +        replace: impl FnOnce(Rc<Renderer>, Box<dyn FnOnce(Option<Renderer>) + Send>) -> bool,
 +    ) {
 +        let (ack, applied) = crossbeam_channel::bounded(1);
-+        let reply = self.shader_reply();
-+        self.shader_renderer.borrow_mut().lost(|old| {
-+            replace(
++        let (tx, result) = crossbeam_channel::bounded(1);
++        let published = Arc::new(AtomicBool::new(false));
++        let reply = {
++            let published = published.clone();
++            let hwnd = self.hwnd.clone();
++            move |renderer| {
++                if tx.send(renderer).is_ok() {
++                    published.store(true, Ordering::Release);
++                    crate::window::wake_shader(hwnd.load(Ordering::Acquire));
++                }
++            }
++        };
++        let old = std::mem::replace(
++            &mut *self.shader_device.borrow_mut(),
++            ShaderDevice::Open(None),
++        );
++        if let ShaderDevice::Open(Some(old)) = old
++            && replace(
 +                old,
 +                Box::new(move |candidate| {
 +                    // A successful proof runs on the device worker. A failed thread start can
@@ -2706,45 +2502,38 @@ diff --git a/src/surface.rs b/src/surface.rs
 +                    ));
 +                }),
 +            )
-+        });
-+        if matches!(*self.shader_renderer.borrow(), Device::Unavailable) {
-+            self.shader_open.take();
-+            self.control(EngineControl::shaders_unavailable);
-+        } else {
++        {
++            *self.shader_device.borrow_mut() = ShaderDevice::Recovering { result, published };
 +            self.publish_environment();
 +            if let Some(sink) = self.mount_sink.borrow().clone() {
 +                self.control(|c| c.flush(move |_| sink.send(Message::FallbackApplied(ack))));
 +            }
++        } else {
++            self.control(EngineControl::shaders_unavailable);
 +        }
 +        crate::navigation::device_lost(self);
-+        crate::shader::bind_renderer(self, None);
-     }
-
++        crate::shader::detach_renderer(self);
++    }
++
      /// Settles [`Surface::shader_renderer`] as opened without a device, as
      /// on a machine with none (tests open no GPU device).
      #[cfg(test)]
-     pub(crate) fn without_shader_renderer(&self) {
--        let _ = self.shader_renderer.set(None);
-+        *self.shader_renderer.borrow_mut() = Device::Unavailable;
-+    }
-+
-+    #[cfg(test)]
-+    pub(crate) fn wait_for_shader(self: &Rc<Self>) -> bool {
-+        self.shader_renderer();
-+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-+        while self.shader_open.borrow().is_some() {
-+            assert!(
-+                std::time::Instant::now() < deadline,
-+                "shader device did not open"
-+            );
-+            self.refresh_shader();
-+            std::thread::sleep(std::time::Duration::from_millis(1));
-+        }
-+        self.shader_renderer.borrow().renderer().is_some()
-     }
-
-     /// The surface with `key`, if it is alive.
-@@ -512,6 +634,7 @@
+@@ -541,9 +649,11 @@ impl Surface {
+         let _ = self.shader_renderer();
+         let renderer = match &*self.shader_device.borrow() {
+             ShaderDevice::Open(renderer) => return renderer.is_some(),
+-            ShaderDevice::Opening { result, .. } => result
+-                .recv_timeout(std::time::Duration::from_secs(30))
+-                .expect("device open completed"),
++            ShaderDevice::Opening { result, .. } | ShaderDevice::Recovering { result, .. } => {
++                result
++                    .recv_timeout(std::time::Duration::from_secs(30))
++                    .expect("device open completed")
++            }
+             ShaderDevice::Unopened => panic!("device open did not start"),
+         };
+         let available = renderer.is_some();
+@@ -704,6 +814,7 @@ impl Surface {
      /// Starts `config`'s app, replacing what ran.
      pub(crate) fn start(self: &Rc<Self>, mut config: EngineConfig) {
          self.stop();
@@ -2752,7 +2541,7 @@ diff --git a/src/surface.rs b/src/surface.rs
          // The main window's state and the displays are known from the
          // first frame on (an embedded surface's window is the host's).
          let top_level = crate::window_state::top_level(self.hwnd());
-@@ -521,7 +644,7 @@
+@@ -713,7 +824,7 @@ impl Surface {
          let displays = top_level.then(crate::window_state::displays);
          let env = self.environment.get();
          config.viewport = env.window;
@@ -2761,7 +2550,7 @@ diff --git a/src/surface.rs b/src/surface.rs
          // A test session's app: the test's storage, network and trace.
          #[cfg(feature = "dev")]
          if let Some(model) = &*self.test_model.borrow() {
-@@ -534,6 +657,7 @@
+@@ -726,6 +837,7 @@ impl Surface {
              tx,
              pending: pending.clone(),
          };
@@ -2769,32 +2558,37 @@ diff --git a/src/surface.rs b/src/surface.rs
          *self.rx.borrow_mut() = Some(rx);
          *self.pending.borrow_mut() = pending;
          let family = crate::text::ui_family();
-@@ -543,6 +667,9 @@
+@@ -735,6 +847,9 @@ impl Surface {
          let tokens = self.host_tokens.borrow().clone();
          let launch = self.launch_links.take();
          let setup = |control: &EngineControl| {
-+            if matches!(*self.shader_renderer.borrow(), Device::Unavailable) {
++            if matches!(*self.shader_device.borrow(), ShaderDevice::Open(None)) {
 +                control.shaders_unavailable();
 +            }
              if tokens.is_some() {
                  control.set_tokens(tokens);
              }
-@@ -575,6 +702,11 @@
-
-     /// Stops the app and removes its views.
-     pub(crate) fn stop(&self) {
-+        if matches!(*self.shader_renderer.borrow(), Device::Recovering) {
-+            *self.shader_renderer.borrow_mut() = Device::Unavailable;
-+            self.shader_open.take();
-+        }
+@@ -784,9 +899,14 @@ impl Surface {
+             return;
+         }
+         self.stop_deferred.set(false);
+-        if matches!(*self.shader_device.borrow(), ShaderDevice::Opening { .. }) {
+-            *self.shader_device.borrow_mut() = ShaderDevice::Unopened;
++        let mut device = self.shader_device.borrow_mut();
++        match *device {
++            ShaderDevice::Opening { .. } => *device = ShaderDevice::Unopened,
++            ShaderDevice::Recovering { .. } => *device = ShaderDevice::Open(None),
++            _ => {}
+         }
++        drop(device);
 +        self.mount_sink.take();
          crate::quit_request::stopped(self);
          // Dropping the engine joins its thread.
          self.control.borrow_mut().take();
-@@ -627,6 +759,21 @@
+@@ -842,6 +962,21 @@ impl Surface {
          self.control(|c| c.dispatch_event(id, kind, payload));
      }
-
+ 
 +    /// Sends one ordered offset/receipt to the engine; ordinary scroll reports still drive onScroll.
 +    pub(crate) fn reader_scrolled(
 +        &self,
@@ -2813,7 +2607,7 @@ diff --git a/src/surface.rs b/src/surface.rs
      /// A queue as an engine's ([`Surface::start`]'s sink) for a test
      /// without one: what it is sent wakes the window and is drained there.
      #[cfg(test)]
-@@ -681,9 +828,20 @@
+@@ -896,11 +1031,25 @@ impl Surface {
          // The embedding app's settings over the system's.
          self.host_environment.get().apply(&mut environment);
          if self.environment.replace(environment) != environment {
@@ -2821,30 +2615,35 @@ diff --git a/src/surface.rs b/src/surface.rs
 +            self.publish_environment();
              crate::system::environment_applied(self);
          }
-+    }
-+
+     }
+ 
 +    fn engine_environment(&self) -> Environment {
 +        let mut env = self.environment.get();
-+        env.shaders = self.shader_renderer.borrow().shaders_available(env.shaders);
++        env.shaders &= !matches!(
++            *self.shader_device.borrow(),
++            ShaderDevice::Recovering { .. } | ShaderDevice::Open(None)
++        );
 +        env
 +    }
 +
 +    fn publish_environment(&self) {
 +        let env = self.engine_environment();
 +        self.control(|c| c.set_environment(env));
-     }
-
++    }
++
      /// Tells the engine the window size and scale the app sees
-@@ -709,7 +867,7 @@
+     /// (`windowSize()`, `pixelRatio()`, the size classes): its primary
+     /// window's, the first of its own windows still open
+@@ -924,7 +1073,7 @@ impl Surface {
          // (`set_environment` applies it again), which a live resize would
          // otherwise do on every step.
          self.environment.set(env);
 -        self.control(|c| c.set_environment(env));
 +        self.publish_environment();
      }
-
+ 
      /// The window's client area is `pixels` big at `scale` pixels per point.
-@@ -963,6 +1121,7 @@
+@@ -1193,6 +1342,7 @@ impl Surface {
                  self.0.set(false);
              }
          }
@@ -2852,7 +2651,7 @@ diff --git a/src/surface.rs b/src/surface.rs
          self.invalid.set(false);
          let deferred = {
              self.painting.set(true);
-@@ -1102,6 +1261,7 @@
+@@ -1339,6 +1489,7 @@ impl Surface {
              .as_ref()
              .map(|_| std::time::Instant::now());
          self.pending.borrow().store(false, Ordering::Release);
@@ -2860,7 +2659,7 @@ diff --git a/src/surface.rs b/src/surface.rs
          let messages: Vec<Message> = match &*self.rx.borrow() {
              Some(rx) => rx.try_iter().collect(),
              None => return,
-@@ -1130,6 +1290,9 @@
+@@ -1367,6 +1518,9 @@ impl Surface {
      /// Handles what the engine sent; true when it applied a batch.
      fn handle(self: &Rc<Self>, message: Message) -> bool {
          match message {
@@ -2870,7 +2669,7 @@ diff --git a/src/surface.rs b/src/surface.rs
              Message::Batch(batch) => {
                  self.apply(&batch);
                  return true;
-@@ -1440,6 +1603,7 @@
+@@ -1699,6 +1853,7 @@ impl Surface {
          if self.mounter.try_borrow_mut().is_err() {
              return;
          }
@@ -2878,10 +2677,29 @@ diff --git a/src/surface.rs b/src/surface.rs
          let started = self
              .fps
              .borrow()
-@@ -1997,6 +2161,79 @@
+@@ -2288,6 +2443,18 @@ mod tests {
+             *surface.shader_device.borrow(),
+             ShaderDevice::Unopened
+         ));
++
++        let surface = Surface::new(Environment::default());
++        let (replacement, result) = crossbeam_channel::bounded(1);
++        let published = Arc::new(AtomicBool::new(false));
++        *surface.shader_device.borrow_mut() = ShaderDevice::Recovering { result, published };
++        surface.stop();
++        assert!(replacement.send(None).is_err());
++        assert!(surface.shader_renderer().is_none());
++        assert!(
++            matches!(*surface.shader_device.borrow(), ShaderDevice::Open(None)),
++            "a stopped recovery never reopens"
++        );
+     }
+ 
+     #[test]
+@@ -2653,6 +2820,79 @@ mod tests {
          nsh_core::prelude::view()
      }
-
+ 
 +    #[cfg(feature = "dx12-shader-recovery")]
 +    #[nsh_core::prelude::component]
 +    fn ShaderBranch() -> impl nsh_core::prelude::IntoElement {
@@ -2903,7 +2721,7 @@ diff --git a/src/surface.rs b/src/surface.rs
 +            ..Default::default()
 +        });
 +        assert!(
-+            surface.wait_for_shader(),
++            surface.wait_for_shader_renderer(),
 +            "this test needs a live shader renderer"
 +        );
 +        surface.start(EngineConfig::new(nsh_engine::App::Rust(
@@ -2959,6 +2777,7 @@ diff --git a/src/surface.rs b/src/surface.rs
      /// engine running), a wake-up a handler there pumps waits on the drain
      /// alone, the mounter free, and is asked for again after it: the
 diff --git a/src/system.rs b/src/system.rs
+index 0d6d907..dd0f01a 100644
 --- a/src/system.rs
 +++ b/src/system.rs
 @@ -38,6 +38,8 @@
@@ -3017,7 +2836,7 @@ diff --git a/src/system.rs b/src/system.rs
              if !written {
                  log::debug!("windows: cannot set the clipboard");
              }
-@@ -2300,36 +2306,41 @@ pub(crate) fn set_clipboard_item(text: &str, html: Option<&str>) -> bool {
+@@ -2305,36 +2311,41 @@ pub(crate) fn set_clipboard_item(text: &str, html: Option<&str>) -> bool {
  }
  
  /// Puts `text` on the clipboard (Unicode text).
@@ -3079,10 +2898,10 @@ diff --git a/src/system.rs b/src/system.rs
          let _ = CloseClipboard();
          ok
 diff --git a/src/text.rs b/src/text.rs
-index 89ceede..7b1c765 100644
+index 6a2f9f8..8433615 100644
 --- a/src/text.rs
 +++ b/src/text.rs
-@@ -95,6 +95,10 @@ use crate::{
+@@ -97,6 +97,10 @@ use crate::{
      view::{NshView, ViewState},
  };
  
@@ -3093,7 +2912,7 @@ index 89ceede..7b1c765 100644
  /// The line pitch DirectWrite lays lines out on, and the baseline in each
  /// line: any constant works, since lines are stacked again from their
  /// spans; a fixed pitch makes `numberOfLines` lines exactly
-@@ -684,10 +688,20 @@ impl Run {
+@@ -686,10 +690,20 @@ impl Run {
  }
  
  /// One line of a final layout.
@@ -3115,7 +2934,7 @@ index 89ceede..7b1c765 100644
  }
  
  /// An attachment as placed in a final layout.
-@@ -699,6 +713,9 @@ struct Inline {
+@@ -701,6 +715,9 @@ struct Inline {
      width: f32,
  }
  
@@ -3125,7 +2944,7 @@ index 89ceede..7b1c765 100644
  /// A box on a line a caret sits next to: a glyph, or an attachment.
  struct Stop {
      /// Left edge (content coordinates).
-@@ -715,7 +732,9 @@ struct Stop {
+@@ -717,7 +734,9 @@ struct Stop {
  /// A final layout: plain data, drawn on the main thread.
  #[derive(Default)]
  pub(crate) struct WinLayout {
@@ -3136,7 +2955,31 @@ index 89ceede..7b1c765 100644
      lines: Vec<Line>,
      attachments: Vec<Option<(f32, f32)>>,
      /// The attachments placed, to hit test lines that hold them (the text
-@@ -1213,7 +1232,7 @@ fn line_metrics(layout: &IDWriteTextLayout, buf: &mut Vec<DWRITE_LINE_METRICS>)
+@@ -1263,6 +1282,7 @@ struct PreparedTransient {
+     dwrite: RefCell<Option<DWriteState>>,
+     /// Line metrics of the last configuration (a reused buffer).
+     lines: RefCell<Vec<DWRITE_LINE_METRICS>>,
++    configured_width: Cell<Option<f32>>,
+     /// Latest sequence token registered in [`HotReflowCache`], or `0` when
+     /// not tracked there.
+     hot_seq: Cell<u64>,
+@@ -1273,6 +1293,7 @@ impl PreparedTransient {
+         Rc::new(Self {
+             dwrite: RefCell::new(None),
+             lines: RefCell::new(Vec::new()),
++            configured_width: Cell::new(None),
+             hot_seq: Cell::new(0),
+         })
+     }
+@@ -1282,6 +1303,7 @@ impl PreparedTransient {
+         let mut lines = self.lines.borrow_mut();
+         lines.clear();
+         lines.shrink_to_fit();
++        self.configured_width.set(None);
+         self.hot_seq.set(0);
+     }
+ }
+@@ -1389,7 +1411,7 @@ fn width_bits(w: f32) -> u32 {
  }
  
  /// What [`DWriteTextEngine::prepare`] makes.
@@ -3145,15 +2988,8 @@ index 89ceede..7b1c765 100644
      text: Vec<u16>,
      /// The text a layout is made of: the block's own, with a leading margin
      /// in front of every non-empty paragraph when it has a `textIndent`.
-@@ -1241,13 +1260,14 @@ pub struct Prepared {
-     attributed: Option<Box<AttributedText>>,
-     /// Line metrics of the last configuration (a reused buffer).
-     lines: RefCell<Vec<DWRITE_LINE_METRICS>>,
-+    configured_width: Cell<Option<f32>>,
-     /// The base style's size (lines without runs).
+@@ -1428,7 +1450,7 @@ pub struct Prepared {
      base_size: f32,
-     /// The width of an ellipsis at the end of a paragraph (0: none).
-     ellipsis_width: f32,
  }
  
 -impl Prepared {
@@ -3161,14 +2997,33 @@ index 89ceede..7b1c765 100644
      /// The text its layout is made of.
      fn laid(&self) -> &[u16] {
          self.indented.laid(&self.text)
-@@ -1618,18 +1638,22 @@ impl DWriteTextEngine {
+@@ -1884,7 +1906,7 @@ impl DWriteTextEngine {
  
-     /// Sets `p`'s layout up for `width` (`None`: unbounded) and returns
-     /// how many of its lines show; their metrics are in `p.lines`.
--    fn configure(&self, p: &Prepared, width: Option<f32>) -> usize {
-+    fn configure(&self, p: &NativePrepared, width: Option<f32>) -> usize {
-         let Some(layout) = &p.layout else { return 0 };
-         let mut lines = p.lines.borrow_mut();
+     /// Builds `p`'s DirectWrite layout and format on demand if not currently
+     /// resident; false when DirectWrite cannot create them.
+-    fn ensure_dwrite(&self, p: &Prepared) -> bool {
++    fn ensure_dwrite(&self, p: &NativePrepared) -> bool {
+         if p.transient.dwrite.borrow().is_some() {
+             return true;
+         }
+@@ -1922,6 +1944,7 @@ impl DWriteTextEngine {
+         } else {
+             0.0
+         };
++        p.transient.configured_width.set(None);
+         *p.transient.dwrite.borrow_mut() = Some(DWriteState {
+             layout,
+             format,
+@@ -1936,20 +1959,24 @@ impl DWriteTextEngine {
+     /// how many of its lines show; their metrics are in `p.transient.lines`.
+     fn configure_layout(
+         &self,
+-        p: &Prepared,
++        p: &NativePrepared,
+         layout: &IDWriteTextLayout,
+         width: Option<f32>,
+     ) -> usize {
+         let mut lines = p.transient.lines.borrow_mut();
 -        // SAFETY: COM calls on the engine thread's layout.
 -        unsafe {
 -            let _ = layout.SetMaxWidth(width.map_or(UNBOUNDED_WIDTH, |w| w.max(0.0)));
@@ -3177,7 +3032,7 @@ index 89ceede..7b1c765 100644
 -                n => n as f32 * PITCH,
 -            });
 +        let width = width.map_or(UNBOUNDED_WIDTH, |w| w.max(0.0));
-+        if p.configured_width.get() != Some(width) {
++        if p.transient.configured_width.get() != Some(width) {
 +            // SAFETY: COM calls on the engine thread's layout.
 +            unsafe {
 +                let _ = layout.SetMaxWidth(width);
@@ -3187,22 +3042,31 @@ index 89ceede..7b1c765 100644
 +                });
 +            }
 +            line_metrics(layout, &mut lines);
-+            p.configured_width.set(Some(width));
++            p.transient.configured_width.set(Some(width));
          }
 -        line_metrics(layout, &mut lines);
          match p.max_lines {
              0 => lines.len(),
              n => lines.len().min(n as usize),
-@@ -1655,7 +1679,7 @@ impl DWriteTextEngine {
+@@ -1957,7 +1984,7 @@ impl DWriteTextEngine {
+     }
+ 
+     #[cfg(test)]
+-    fn configure(&self, p: &Prepared, width: Option<f32>) -> usize {
++    fn configure(&self, p: &NativePrepared, width: Option<f32>) -> usize {
+         if !self.ensure_dwrite(p) {
+             return 0;
+         }
+@@ -1987,7 +2014,7 @@ impl DWriteTextEngine {
      /// True when the last of `shown` configured lines of `p` ends a
      /// paragraph that lines after it continue: it gets an ellipsis of its
      /// own ([`DWriteTextEngine::paragraph_cut`]).
--    fn ends_paragraph(p: &Prepared, shown: usize) -> bool {
-+    fn ends_paragraph(p: &NativePrepared, shown: usize) -> bool {
-         let lines = p.lines.borrow();
-         p.ellipsis_width > 0.0
+-    fn ends_paragraph(p: &Prepared, ellipsis_width: f32, shown: usize) -> bool {
++    fn ends_paragraph(p: &NativePrepared, ellipsis_width: f32, shown: usize) -> bool {
+         let lines = p.transient.lines.borrow();
+         ellipsis_width > 0.0
              && lines.len() > shown
-@@ -1666,7 +1690,7 @@ impl DWriteTextEngine {
+@@ -1999,7 +2026,7 @@ impl DWriteTextEngine {
      /// The extents above and below the baseline of the line of `p` from
      /// `start` to `end` (UTF-16): those of the spans in it (spans that only
      /// hold attachments there aside) and of its attachments.
@@ -3211,34 +3075,141 @@ index 89ceede..7b1c765 100644
          let (mut ascent, mut descent) = p.strut.unwrap_or((f32::NEG_INFINITY, f32::NEG_INFINITY));
          let placeholders = |a: u32, b: u32| {
              p.attachments
-@@ -1712,7 +1736,7 @@ impl DWriteTextEngine {
+@@ -2045,7 +2072,7 @@ impl DWriteTextEngine {
  
      /// The width of the first `shown` lines of `p`'s configured layout,
      /// the last one `extra` wider.
--    fn lines_width(p: &Prepared, shown: usize, extra: f32) -> f32 {
-+    fn lines_width(p: &NativePrepared, shown: usize, extra: f32) -> f32 {
-         let Some(layout) = &p.layout else { return 0.0 };
-         let lines = p.lines.borrow();
+-    fn lines_width(p: &Prepared, layout: &IDWriteTextLayout, shown: usize, extra: f32) -> f32 {
++    fn lines_width(p: &NativePrepared, layout: &IDWriteTextLayout, shown: usize, extra: f32) -> f32 {
+         let lines = p.transient.lines.borrow();
          let mut buf = [DWRITE_HIT_TEST_METRICS::default(); 16];
-@@ -1885,7 +1909,7 @@ impl DWriteTextEngine {
- 
-     /// A layout of `p`'s text up to `end` (the end of the paragraph its
+         let mut width = 0.0f32;
+@@ -2219,7 +2246,7 @@ impl DWriteTextEngine {
      /// last shown line ends) with an ellipsis, `shown` lines high.
--    fn paragraph_cut(&self, p: &Prepared, end: u32, width: f32, shown: usize) -> Option<Cut> {
-+    fn paragraph_cut(&self, p: &NativePrepared, end: u32, width: f32, shown: usize) -> Option<Cut> {
-         let t = p.attributed.as_deref()?;
-         let format = p.format.as_ref()?;
-         // The piece the cut ends in, and where it ends in the layout's
-@@ -1952,7 +1976,7 @@ impl DWriteTextEngine {
+     fn paragraph_cut(
+         &self,
+-        p: &Prepared,
++        p: &NativePrepared,
+         dw: &DWriteState,
+         end: u32,
+         width: f32,
+@@ -2290,7 +2317,7 @@ impl DWriteTextEngine {
  
      /// A layout of `p`'s single line with its middle or head cut out for
      /// an ellipsis, as wide as fits in `width`; the pieces it is made of.
--    fn cut(&self, p: &Prepared, width: f32) -> Option<Cut> {
-+    fn cut(&self, p: &NativePrepared, width: f32) -> Option<Cut> {
-         let t = p.attributed.as_deref()?;
-         let format = p.format.as_ref()?;
+-    fn cut(&self, p: &Prepared, dw: &DWriteState, width: f32) -> Option<Cut> {
++    fn cut(&self, p: &NativePrepared, dw: &DWriteState, width: f32) -> Option<Cut> {
+         let t = &p.attributed;
+         let format = &dw.format;
          let head = t.ellipsize == EllipsizeMode::Head;
-@@ -2081,7 +2105,7 @@ impl DWriteTextEngine {
+@@ -2402,23 +2429,28 @@ impl DWriteTextEngine {
+         make(lo).map(|(cut, _)| cut)
+     }
+ 
++    #[cfg(test)]
+     fn layout_inner(&self, p: &Prepared, size: Size<Points>, policy: ReleasePolicy) -> TextLayout {
++        TextLayout(Arc::new(p.layout(self, size.width, policy)))
++    }
++
++    fn layout_native(&self, p: &NativePrepared, width: Points, policy: ReleasePolicy) -> WinLayout {
+         if !self.ensure_dwrite(p) {
+-            return TextLayout(Arc::new(WinLayout::default()));
++            return WinLayout::default();
+         }
+         let out = {
+             let dwrite = p.transient.dwrite.borrow();
+             let Some(dw) = dwrite.as_ref() else {
+-                return TextLayout(Arc::new(WinLayout::default()));
++                return WinLayout::default();
+             };
+             let layout = &dw.layout;
+-            let shown = self.configure_layout(p, layout, Some(size.width.0));
++            let shown = self.configure_layout(p, layout, Some(width.0));
+             let metrics: Vec<DWRITE_LINE_METRICS> = p.transient.lines.borrow()[..shown].to_vec();
+             let cut = if p.cut {
+                 metrics
+                     .first()
+                     .is_some_and(|l| l.isTrimmed.as_bool())
+-                    .then(|| self.cut(p, dw, size.width.0))
++                    .then(|| self.cut(p, dw, width.0))
+                     .flatten()
+             } else if Self::ends_paragraph(p, dw.ellipsis_width, shown) {
+                 // DirectWrite (as Pango) only trims a line its paragraph goes
+@@ -2426,7 +2458,7 @@ impl DWriteTextEngine {
+                 // of the line break.
+                 let laid_end = metrics.iter().map(|l| l.length).sum::<u32>()
+                     - metrics.last().map_or(0, |l| l.newlineLength);
+-                self.paragraph_cut(p, dw, p.orig(laid_end), size.width.0, shown)
++                self.paragraph_cut(p, dw, p.orig(laid_end), width.0, shown)
+             } else {
+                 None
+             };
+@@ -2453,8 +2485,13 @@ impl DWriteTextEngine {
+             let drawn_orig = |laid: u32| drawn_map.get(laid as usize).copied().unwrap_or(laid);
+             // Where each line's trailing whitespace and line break start, in
+             // the drawn layout's text (a cut one has its own).
+-            let mut ends = Vec::new();
+-            line_metrics(drawn, &mut ends);
++            let mut cut_metrics = Vec::new();
++            let ends = if cut.is_some() {
++                line_metrics(drawn, &mut cut_metrics);
++                cut_metrics.as_slice()
++            } else {
++                metrics.as_slice()
++            };
+             let mut at = 0;
+             let ends: Vec<(u32, u32)> = ends
+                 .iter()
+@@ -2678,16 +2715,21 @@ impl DWriteTextEngine {
+                 let mut right = f32::NEG_INFINITY;
+                 let mut em = 0.0f32;
+                 let mut cap_x = None;
++                let mut reach = (0.0f32, 0.0f32);
+                 while let Some((_, run, ink)) = runs.next_if(|(line, _, _)| *line == k) {
+                     if let Some((a, b)) = ink {
+                         left = left.min(a);
+                         right = right.max(b);
+                     }
++                    let lift = run.offsets.iter().map(|o| o.ascenderOffset);
++                    let (up, down) = run.font.extents;
++                    reach.0 = reach.0.max(up + lift.clone().fold(0.0, f32::max) - ascent);
++                    reach.1 = reach.1.max(down - lift.fold(0.0, f32::min) - descent);
+                     if run.font.size > em {
+                         em = run.font.size;
+                         cap_x = Some(run.font.cap_x);
+                     }
+-                    out.runs.push(run);
++                    out.runs.push(Arc::new(run));
+                 }
+                 for (i, o) in objects.iter().enumerate() {
+                     if let Some((line, x)) = o
+@@ -2724,6 +2766,7 @@ impl DWriteTextEngine {
+                         x_height: Points(x_height),
+                     },
+                     runs: first..out.runs.len(),
++                    reach,
+                 });
+             }
+             out
+@@ -2731,7 +2774,7 @@ impl DWriteTextEngine {
+         match policy {
+             ReleasePolicy::Keep => {}
+             ReleasePolicy::Adaptive => {
+-                let key = (width_bits(size.width.0), p.pending_measure_width.get());
++                let key = (width_bits(width.0), p.pending_measure_width.get());
+                 let prev = p.last_layout_key.replace(Some(key));
+                 if prev.is_some_and(|old| old != key) {
+                     // Either the laid-out width or the container's measure
+@@ -2752,7 +2795,7 @@ impl DWriteTextEngine {
+                 }
+             }
+         }
+-        TextLayout(Arc::new(out))
++        out
+     }
+ }
+ 
+@@ -2772,7 +2815,7 @@ impl DWriteTextEngine {
          t: &AttributedText,
          alignments: &nsh_core::AttachmentAlignments,
          indent: Option<Points>,
@@ -3247,28 +3218,26 @@ index 89ceede..7b1c765 100644
          let text: Vec<u16> = t.text.encode_utf16().collect();
          let rtl = t
              .writing_direction
-@@ -2159,7 +2183,7 @@ impl DWriteTextEngine {
-             Some(f) if ellipsis && paragraphs => self.ellipsis_width(f),
-             _ => 0.0,
-         };
+@@ -2822,7 +2865,7 @@ impl DWriteTextEngine {
+             && (t.max_lines == 1 || t.no_wrap)
+             && !paragraphs;
+         self.sweep_hot_reflow();
 -        Prepared {
 +        NativePrepared {
              text,
              indented,
-             layout,
-@@ -2202,48 +2226,26 @@ impl DWriteTextEngine {
-             cut,
-             attributed: (cut || ellipsis && paragraphs).then(|| Box::new(t.clone())),
-             lines: RefCell::default(),
-+            configured_width: Cell::new(None),
-             base_size: root_strut.font_size.0,
-             ellipsis_width,
-         }
+             rtl,
+@@ -2872,41 +2915,13 @@ impl DWriteTextEngine {
      }
  }
  
 -impl TextEngine for DWriteTextEngine {
 -    type Prepared = Prepared;
+-
+-    fn supports_input_font_features(&self) -> bool {
+-        // Native RichEdit inputs do not apply explicit OpenType features.
+-        false
+-    }
 -
 -    fn draws_colors_from_text(&self) -> bool {
 -        // Colors and decorations are read from the drawn text's spans.
@@ -3304,112 +3273,33 @@ index 89ceede..7b1c765 100644
 +        height: Points,
 +    ) -> Size<Points> {
          let max_width = max_width.map(|m| m.0);
-         let shown = self.configure(p, max_width);
-         let Some(layout) = &p.layout else {
-             return Size::new(px(0.0), px(0.0));
+         p.pending_measure_width.set(max_width.map(width_bits));
+         if !self.ensure_dwrite(p) {
+@@ -2918,7 +2933,7 @@ impl TextEngine for DWriteTextEngine {
          };
+         let layout = &dw.layout;
+         let shown = self.configure_layout(p, layout, max_width);
 -        let mut height = 0.0;
 +        let mut height = height.0;
          let mut start = 0;
          let total = {
-             let lines = p.lines.borrow();
-@@ -2276,28 +2278,17 @@ impl TextEngine for DWriteTextEngine {
-         Size::new(Points(width.ceil()), Points(height.ceil()))
+             let lines = p.transient.lines.borrow();
+@@ -2955,6 +2970,56 @@ impl TextEngine for DWriteTextEngine {
+         // 0.25 pt per line, #4717).
+         Size::new(Points(width.ceil()), Points(height))
      }
- 
--    fn first_baseline(&self, p: &Prepared, width: Points) -> Option<Points> {
--        // Typeset at the size it measures `width` wide, as the text is laid
--        // out: the baseline of its first line (a run's is the same `top +
--        // ascent`; the line, as a line of only a break or an attachment has
--        // no runs).
--        let layout = self.layout(p, self.measure(p, Some(width)));
--        let layout = layout.downcast::<WinLayout>()?;
--        let first = &layout.lines.first()?.info;
--        Some(first.y + first.ascender)
--    }
--
--    fn layout(&self, p: &Prepared, size: Size<Points>) -> TextLayout {
--        let shown = self.configure(p, Some(size.width.0));
-+    fn layout_native(&self, p: &NativePrepared, width: Points) -> WinLayout {
-+        let shown = self.configure(p, Some(width.0));
-         let Some(layout) = &p.layout else {
--            return TextLayout(Arc::new(WinLayout::default()));
-+            return WinLayout::default();
-         };
-         let metrics: Vec<DWRITE_LINE_METRICS> = p.lines.borrow()[..shown].to_vec();
-         let cut = if p.cut {
-             metrics
-                 .first()
-                 .is_some_and(|l| l.isTrimmed.as_bool())
--                .then(|| self.cut(p, size.width.0))
-+                .then(|| self.cut(p, width.0))
-                 .flatten()
-         } else if Self::ends_paragraph(p, shown) {
-             // DirectWrite (as Pango) only trims a line its paragraph goes
-@@ -2305,7 +2296,7 @@ impl TextEngine for DWriteTextEngine {
-             // of the line break.
-             let laid_end = metrics.iter().map(|l| l.length).sum::<u32>()
-                 - metrics.last().map_or(0, |l| l.newlineLength);
--            self.paragraph_cut(p, p.orig(laid_end), size.width.0, shown)
-+            self.paragraph_cut(p, p.orig(laid_end), width.0, shown)
-         } else {
-             None
-         };
-@@ -2332,8 +2323,13 @@ impl TextEngine for DWriteTextEngine {
-         let drawn_orig = |laid: u32| drawn_map.get(laid as usize).copied().unwrap_or(laid);
-         // Where each line's trailing whitespace and line break start, in
-         // the drawn layout's text (a cut one has its own).
--        let mut ends = Vec::new();
--        line_metrics(drawn, &mut ends);
-+        let mut cut_metrics = Vec::new();
-+        let ends = if cut.is_some() {
-+            line_metrics(drawn, &mut cut_metrics);
-+            cut_metrics.as_slice()
-+        } else {
-+            metrics.as_slice()
-+        };
-         let mut at = 0;
-         let ends: Vec<(u32, u32)> = ends
-             .iter()
-@@ -2461,16 +2457,21 @@ impl TextEngine for DWriteTextEngine {
-             let mut right = f32::NEG_INFINITY;
-             let mut em = 0.0f32;
-             let mut cap_x = None;
-+            let mut reach = (0.0f32, 0.0f32);
-             while let Some((_, run, ink)) = runs.next_if(|(line, _, _)| *line == k) {
-                 if let Some((a, b)) = ink {
-                     left = left.min(a);
-                     right = right.max(b);
-                 }
-+                let lift = run.offsets.iter().map(|o| o.ascenderOffset);
-+                let (up, down) = run.font.extents;
-+                reach.0 = reach.0.max(up + lift.clone().fold(0.0, f32::max) - ascent);
-+                reach.1 = reach.1.max(down - lift.fold(0.0, f32::min) - descent);
-                 if run.font.size > em {
-                     em = run.font.size;
-                     cap_x = Some(run.font.cap_x);
-                 }
--                out.runs.push(run);
-+                out.runs.push(Arc::new(run));
-             }
-             for (i, o) in objects.iter().enumerate() {
-                 if let Some((line, x)) = o
-@@ -2506,14 +2507,69 @@ impl TextEngine for DWriteTextEngine {
-                     x_height: Points(x_height),
-                 },
-                 runs: first..out.runs.len(),
-+                reach,
-             });
-         }
--        TextLayout(Arc::new(out))
-+        out
-+    }
 +}
 +
 +impl TextEngine for DWriteTextEngine {
 +    type Prepared = Prepared;
 +
++    fn supports_input_font_features(&self) -> bool {
++        // Native RichEdit inputs do not apply explicit OpenType features.
++        false
++    }
++
 +    fn draws_colors_from_text(&self) -> bool {
++        // Colors and decorations are read from the drawn text's spans.
 +        true
 +    }
 +
@@ -3448,15 +3338,24 @@ index 89ceede..7b1c765 100644
 +    fn measure(&self, p: &Prepared, max_width: Option<Points>) -> Size<Points> {
 +        p.measure(self, max_width)
 +    }
-+
-+    fn first_baseline(&self, p: &Prepared, width: Points) -> Option<Points> {
-+        let layout = self.layout(p, self.measure(p, Some(width)));
-+        let first = &layout.downcast::<WinLayout>()?.rows().next()?.0.info;
-+        Some(first.y + first.ascender)
-+    }
-+
-+    fn layout(&self, p: &Prepared, size: Size<Points>) -> TextLayout {
-+        TextLayout(Arc::new(p.layout(self, size.width)))
+ 
+     fn first_baseline(&self, p: &Prepared, width: Points) -> Option<Points> {
+         // Typeset at the size it measures `width` wide, as the text is laid
+@@ -2962,19 +3027,18 @@ impl TextEngine for DWriteTextEngine {
+         // ascent`; the line, as a line of only a break or an attachment has
+         // no runs). Keep DirectWrite state alive for the subsequent `layout`.
+         let measured = self.measure(p, Some(width));
+-        let layout = self.layout_inner(p, measured, ReleasePolicy::Keep);
+-        let layout = layout.downcast::<WinLayout>()?;
+-        let first = &layout.lines.first()?.info;
++        let layout = p.layout(self, measured.width, ReleasePolicy::Keep);
++        let first = &layout.rows().next()?.0.info;
+         Some(first.y + first.ascender)
+     }
+ 
+     fn layout(&self, p: &Prepared, size: Size<Points>) -> TextLayout {
+-        self.layout_inner(p, size, ReleasePolicy::Adaptive)
++        TextLayout(Arc::new(p.layout(self, size.width, ReleasePolicy::Adaptive)))
      }
  
      fn lines(&self, layout: &TextLayout) -> Vec<TextLine> {
@@ -3466,7 +3365,7 @@ index 89ceede..7b1c765 100644
          })
      }
  
-@@ -2577,6 +2633,8 @@ pub(crate) struct DrawnText {
+@@ -3038,6 +3102,8 @@ pub(crate) struct DrawnText {
      pub(crate) content: Bounds<Points>,
      /// The selection of selectable text, kept across new content.
      selection: Option<Rc<Selection>>,
@@ -3475,7 +3374,7 @@ index 89ceede..7b1c765 100644
      /// The part of a selectable view's selection in this text (UTF-16,
      /// `start < end`), which [`crate::selectable_view`] sets.
      pub(crate) area_range: Cell<Option<(u32, u32)>>,
-@@ -2599,17 +2657,31 @@ pub(crate) fn set(
+@@ -3060,17 +3126,31 @@ pub(crate) fn set(
      content: Bounds<Points>,
  ) {
      let old = view.state_mut().text.take();
@@ -3515,7 +3414,7 @@ index 89ceede..7b1c765 100644
              }
              Some(s)
          }
-@@ -2625,6 +2697,7 @@ pub(crate) fn set(
+@@ -3086,6 +3166,7 @@ pub(crate) fn set(
          layout: layout.clone(),
          content,
          selection,
@@ -3523,7 +3422,7 @@ index 89ceede..7b1c765 100644
          area_range: Cell::new(area_range),
          shadow: RefCell::new(None),
      });
-@@ -2933,6 +3006,7 @@ impl Painter<'_> {
+@@ -3403,6 +3484,7 @@ impl Painter<'_> {
          ox: f32,
          oy: f32,
          over: Option<Color>,
@@ -3531,7 +3430,7 @@ index 89ceede..7b1c765 100644
      ) {
          let default = ResolvedTextStyle::default();
          let style = |index: u32| {
-@@ -2940,7 +3014,30 @@ impl Painter<'_> {
+@@ -3410,7 +3492,30 @@ impl Painter<'_> {
                  .get(span_at(&text.spans, index))
                  .map_or(&default, |s| &s.style)
          };
@@ -3563,7 +3462,7 @@ index 89ceede..7b1c765 100644
              let baseline = self.snap_y(oy + run.baseline);
              let rtl = run.rtl();
              let n = run.glyphs.len();
-@@ -3181,7 +3278,7 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
+@@ -3651,7 +3756,7 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
              });
          }
      }
@@ -3572,7 +3471,7 @@ index 89ceede..7b1c765 100644
          return;
      }
      let Some(res) = resources(cx.gfx) else { return };
-@@ -3195,6 +3292,7 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
+@@ -3665,6 +3770,7 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
          scale,
          px: 1.0 / scale,
      };
@@ -3580,7 +3479,7 @@ index 89ceede..7b1c765 100644
      if let Some(shadow) = drawn.text.shadow
          && !shadow.color.is_transparent()
      {
-@@ -3205,6 +3303,7 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
+@@ -3675,6 +3781,7 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
                  ox + shadow.offset_x.0,
                  oy + shadow.offset_y.0,
                  Some(shadow.color),
@@ -3588,7 +3487,7 @@ index 89ceede..7b1c765 100644
              );
          } else {
              draw_shadow(cx, &res, drawn, layout, shadow);
-@@ -3216,7 +3315,17 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
+@@ -3686,7 +3793,17 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
          .anim
          .color
          .or_else(|| state.live.as_ref()?.text_color());
@@ -3607,7 +3506,7 @@ index 89ceede..7b1c765 100644
  }
  
  /// Draws a blurred text shadow from a cached glyph recording through
-@@ -3259,6 +3368,7 @@ fn draw_shadow(
+@@ -3729,6 +3846,7 @@ fn draw_shadow(
                      drawn.content.origin.x.0,
                      drawn.content.origin.y.0,
                      Some(Color::BLACK),
@@ -3615,7 +3514,7 @@ index 89ceede..7b1c765 100644
                  );
                  let ended = res.recorder.EndDraw(None, None);
                  res.recorder.SetTarget(None);
-@@ -3375,6 +3485,31 @@ const SELECT_SLOP: f32 = 3.0;
+@@ -3845,6 +3963,31 @@ const SELECT_SLOP: f32 = 3.0;
  /// The same over a press target.
  const SELECT_SLOP_PRESS: f32 = 10.0;
  
@@ -3647,7 +3546,7 @@ index 89ceede..7b1c765 100644
  /// What a drag extends the selection by.
  #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
  enum Unit {
-@@ -3405,6 +3540,57 @@ pub(crate) struct Selection {
+@@ -3875,6 +4018,57 @@ pub(crate) struct Selection {
      over_press: Cell<bool>,
  }
  
@@ -3705,7 +3604,7 @@ index 89ceede..7b1c765 100644
  thread_local! {
      /// The view whose text has a selection, with its surface's key: one
      /// at a time, as on desktops.
-@@ -3430,7 +3616,7 @@ fn select(surface: u64, view: &NshView, range: Option<(u32, u32)>) {
+@@ -3900,7 +4094,7 @@ fn select(surface: u64, view: &NshView, range: Option<(u32, u32)>) {
      let Some(s) = view_selection(view) else {
          return;
      };
@@ -3714,7 +3613,7 @@ index 89ceede..7b1c765 100644
      if s.range.replace(range) == range {
          return;
      }
-@@ -3504,6 +3690,9 @@ pub(crate) fn pointer(
+@@ -3996,6 +4190,9 @@ pub(crate) fn pointer(
      event: &crate::view::ItemPointer,
  ) -> bool {
      use crate::input::PointerKind;
@@ -3724,7 +3623,7 @@ index 89ceede..7b1c765 100644
      let Some(s) = view_selection(view) else {
          return false;
      };
-@@ -3627,7 +3816,7 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
+@@ -4129,7 +4326,7 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
      use nsh_core::desktop::MenuRole;
  
      use crate::chrome::LocalItem;
@@ -3733,7 +3632,7 @@ index 89ceede..7b1c765 100644
      let (copy, all) = (view.clone(), view.clone());
      crate::chrome::popup_actions(
          surface,
-@@ -3636,9 +3825,12 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
+@@ -4138,9 +4335,12 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
                  role: Some(MenuRole::Copy),
                  label: String::new(),
                  enabled: selected,
@@ -3749,7 +3648,7 @@ index 89ceede..7b1c765 100644
                      }
                  }),
              },
-@@ -3647,6 +3839,9 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
+@@ -4149,6 +4349,9 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
                  label: String::new(),
                  enabled: true,
                  action: Rc::new(move |s| {
@@ -3759,7 +3658,7 @@ index 89ceede..7b1c765 100644
                      let len = all.state().text.as_ref().map_or(0, |t| t.text.len_utf16());
                      select(s.key(), &all, Some((0, len)));
                  }),
-@@ -3657,7 +3852,10 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
+@@ -4159,7 +4362,10 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
  
  /// The selected text of `view` as a copy gives it
  /// ([`nsh_core::AttributedText::copied_text`]).
@@ -3771,7 +3670,7 @@ index 89ceede..7b1c765 100644
      let (a, b) = view_selection(view)?.range.get()?;
      let state = view.state();
      Some(state.text.as_ref()?.text.copied_text(a..b)).filter(|t| !t.is_empty())
-@@ -3665,9 +3863,25 @@ fn selected_text(view: &NshView) -> Option<String> {
+@@ -4167,9 +4373,25 @@ fn selected_text(view: &NshView) -> Option<String> {
  
  /// True when a text of `surface` has a selection, which [`key`] copies.
  pub(crate) fn has_selection(surface: &crate::surface::Surface) -> bool {
@@ -3798,7 +3697,7 @@ index 89ceede..7b1c765 100644
      })
  }
  
-@@ -3676,6 +3890,17 @@ pub(crate) fn has_selection(surface: &crate::surface::Surface) -> bool {
+@@ -4178,6 +4400,17 @@ pub(crate) fn has_selection(surface: &crate::surface::Surface) -> bool {
  pub(crate) fn key(
      surface: &std::rc::Rc<crate::surface::Surface>,
      event: &crate::input::KeyEvent,
@@ -3816,7 +3715,7 @@ index 89ceede..7b1c765 100644
  ) -> bool {
      const VK_A: u16 = 0x41;
      const VK_C: u16 = 0x43;
-@@ -3684,18 +3909,14 @@ pub(crate) fn key(
+@@ -4186,18 +4419,14 @@ pub(crate) fn key(
      if !event.down {
          return false;
      }
@@ -3838,7 +3737,7 @@ index 89ceede..7b1c765 100644
              }
          }
          VK_A if ctrl => {
-@@ -3797,28 +4018,44 @@ fn unit_at(text: &str, index: u32, unit: Unit) -> (u32, u32) {
+@@ -4299,28 +4528,44 @@ fn unit_at(text: &str, index: u32, unit: Unit) -> (u32, u32) {
  }
  
  impl WinLayout {
@@ -3900,7 +3799,7 @@ index 89ceede..7b1c765 100644
          let (start, end) = (line.info.start, line.info.end);
          let objects = self
              .inline
-@@ -3831,21 +4068,20 @@ impl WinLayout {
+@@ -4333,21 +4578,20 @@ impl WinLayout {
                  rtl: false,
                  sign: false,
              });
@@ -3928,7 +3827,7 @@ index 89ceede..7b1c765 100644
              .find(|s| x >= s.x && x < s.x + s.width)
              .map(|s| s.index)
      }
-@@ -3855,20 +4091,20 @@ impl WinLayout {
+@@ -4357,20 +4601,20 @@ impl WinLayout {
      /// the last below it), at the cluster edge nearest x. A hit that ends
      /// a soft-wrapped line is its end, [`Affinity::Upstream`].
      fn hit_test(&self, x: f32, y: f32) -> TextPosition {
@@ -3959,7 +3858,7 @@ index 89ceede..7b1c765 100644
              for (edge, right) in [(s.x, false), (s.x + s.width, true)] {
                  let d = (x - edge).abs();
                  if best.is_none_or(|b| d < b.0) {
-@@ -3880,7 +4116,7 @@ impl WinLayout {
+@@ -4382,7 +4626,7 @@ impl WinLayout {
              None => line.info.start,
              Some((_, index, false)) => index,
              Some((_, index, true)) => self
@@ -3968,7 +3867,7 @@ index 89ceede..7b1c765 100644
                  .map(|s| s.index)
                  .filter(|&i| i > index)
                  .min()
-@@ -3888,11 +4124,8 @@ impl WinLayout {
+@@ -4390,11 +4634,8 @@ impl WinLayout {
          };
          // A hard break leaves a gap before the next line's start: only a
          // soft wrap has the offset on both lines.
@@ -3982,7 +3881,7 @@ index 89ceede..7b1c765 100644
          let affinity = if wrapped {
              Affinity::Upstream
          } else {
-@@ -3903,28 +4136,28 @@ impl WinLayout {
+@@ -4405,28 +4646,28 @@ impl WinLayout {
  
      /// The line a caret at `position` is on (the rule of
      /// [`TextPosition::line`], without copying the lines out).
@@ -4018,7 +3917,7 @@ index 89ceede..7b1c765 100644
              let right = trailing != s.rtl;
              let e = if right { s.x + s.width } else { s.x };
              edge = Some(edge.map_or(e, |p| if right { p.max(e) } else { p.min(e) }));
-@@ -3935,9 +4168,9 @@ impl WinLayout {
+@@ -4437,9 +4678,9 @@ impl WinLayout {
      /// The caret at `position` (content coordinates): zero wide, as high as
      /// its line. `None` when there are no lines.
      fn caret_rect(&self, position: TextPosition) -> Option<Bounds<Points>> {
@@ -4030,7 +3929,7 @@ index 89ceede..7b1c765 100644
              nsh_core::geometry::size(Points(0.0), line.info.height),
          ))
      }
-@@ -3950,8 +4183,7 @@ impl WinLayout {
+@@ -4452,8 +4693,7 @@ impl WinLayout {
          mut f: impl FnMut(f32, f32, f32, f32, f32, Color),
      ) {
          let mut pieces = Vec::new();
@@ -4040,7 +3939,7 @@ index 89ceede..7b1c765 100644
              let Some(baseline) = runs.first().map(|r| r.baseline) else {
                  continue;
              };
-@@ -4002,10 +4234,10 @@ impl WinLayout {
+@@ -4504,10 +4744,10 @@ impl WinLayout {
      /// trimming ellipsis is never selected.
      fn range_rects(&self, (a, b): (u32, u32), mut f: impl FnMut(f32, f32, f32, f32)) {
          let mut spans: Vec<(f32, f32)> = Vec::new();
@@ -4053,7 +3952,7 @@ index 89ceede..7b1c765 100644
                  if !s.sign && s.index >= a && s.index < b {
                      spans.push((s.x, s.x + s.width));
                  }
-@@ -4058,7 +4290,7 @@ fn font_family_names<'a>(font: &skrifa::FontRef<'a>) -> impl Iterator<Item = Str
+@@ -4560,7 +4800,7 @@ fn font_family_names<'a>(font: &skrifa::FontRef<'a>) -> impl Iterator<Item = Str
  }
  
  #[cfg(test)]
@@ -4062,7 +3961,7 @@ index 89ceede..7b1c765 100644
      use super::*;
  
      fn text(parts: &[(&str, ResolvedTextStyle)]) -> AttributedText {
-@@ -4220,7 +4452,7 @@ mod tests {
+@@ -4777,7 +5017,7 @@ mod tests {
              );
              for width in (40..400).step_by(7) {
                  let size = engine.measure(&prepared, Some(px(width as f32)));
@@ -4071,7 +3970,7 @@ index 89ceede..7b1c765 100644
                  let lines = engine.lines(&engine.layout(&prepared, size));
                  assert_eq!(lines.len(), measured_lines, "{:?} at {width}", t.text);
                  let bottom = lines.last().map_or(0.0, |l| (l.y + l.height).0);
-@@ -4738,8 +4970,14 @@ mod tests {
+@@ -5372,8 +5612,14 @@ mod tests {
          assert!(size.width.0 > 0.0);
      }
  
@@ -4086,16 +3985,16 @@ index 89ceede..7b1c765 100644
          let engine = engine();
          let data = include_bytes!("../../../examples/gallery/fonts/Pacifico-Regular.ttf");
          let style = ResolvedTextStyle {
-@@ -4903,6 +5141,8 @@ mod tests {
+@@ -5537,6 +5783,8 @@ mod tests {
              Arc::new(t)
          };
          let view = NshView::new(7, nsh_core::ViewKind::Text);
-+        view.set_invalidate(Rc::new(|_, _| {}));
++        view.set_invalidate(Rc::new(|_| {}));
 +        view.state_mut().frame = crate::geom::rect(0.0, 0.0, 100.0, 40.0);
          let show = |t: &Arc<AttributedText>| {
              let (size, layout) = layout_of(&engine, t, None);
              set(
-@@ -4931,6 +5171,247 @@ mod tests {
+@@ -5565,6 +5813,248 @@ mod tests {
          assert!(selected().is_none());
      }
  
@@ -4172,6 +4071,7 @@ index 89ceede..7b1c765 100644
 +            extended: false,
 +            sys: false,
 +            translated: false,
++            time: None,
 +        };
 +        let mut result = None;
 +        let handled = selection_key(surface, &copy, |s| result = Some(s.to_owned()));
@@ -4343,7 +4243,7 @@ index 89ceede..7b1c765 100644
      #[test]
      fn carets_and_highlights() {
          let engine = engine();
-@@ -4950,7 +5431,9 @@ mod tests {
+@@ -5584,7 +6074,9 @@ mod tests {
          let mid = at((size.width / 2.0).0, 2.0);
          assert!(mid > 3 && mid < 12, "{mid}");
          // Nearest glyph edge: just right of a glyph's start is before it.
@@ -4354,7 +4254,7 @@ index 89ceede..7b1c765 100644
          assert_eq!(at(g.x + g.width * 0.2, 2.0), g.index);
          assert_eq!(at(g.x + g.width * 0.8, 2.0), g.index + 1);
          assert_eq!(l.char_at(g.x + g.width * 0.5, 2.0), Some(g.index));
-@@ -5068,6 +5551,107 @@ mod tests {
+@@ -5702,6 +6194,107 @@ mod tests {
          assert_ne!(params.as_raw(), rebuilt.as_raw());
      }
  
@@ -4462,7 +4362,7 @@ index 89ceede..7b1c765 100644
      #[test]
      fn baseline_snap_aligns_device_rows_across_fractional_offsets() {
          let Ok(gfx) = crate::gfx::get() else {
-@@ -5191,7 +5775,7 @@ mod tests {
+@@ -5825,7 +6418,7 @@ mod tests {
                          scale,
                          px: 1.0 / scale,
                      };
@@ -4471,12 +4371,22 @@ index 89ceede..7b1c765 100644
                      gfx.dc.EndDraw(None, None).unwrap();
                      gfx.dc.SetTarget(None);
                      let read = gfx
+@@ -6188,6 +6781,9 @@ mod tests {
+ 
+             let make_text = |id| {
+                 let view = NshView::new(id, nsh_core::ViewKind::Text);
++                // Only shown text keeps a selection.
++                view.set_invalidate(Rc::new(|_| {}));
++                view.state_mut().frame = crate::geom::rect(0.0, 0.0, 100.0, 40.0);
+                 let mut t = text(&[("Hello selectable world", plain(15.0))]);
+                 t.selectable = Some(true);
+                 let t = Arc::new(t);
 diff --git a/src/text_append.rs b/src/text_append.rs
 new file mode 100644
-index 0000000..8ec2a0b
+index 0000000..52fdf7b
 --- /dev/null
 +++ b/src/text_append.rs
-@@ -0,0 +1,608 @@
+@@ -0,0 +1,629 @@
 +//! Per-owner retained layouts. DirectWrite still owns shaping and wrapping of the editable tail.
 +
 +use std::cell::{OnceCell, RefCell};
@@ -4611,6 +4521,16 @@ index 0000000..8ec2a0b
 +        })
 +    }
 +
++    #[cfg(test)]
++    pub(super) fn has_dwrite(&self) -> bool {
++        self.native.get().is_some_and(NativePrepared::has_dwrite)
++    }
++
++    #[cfg(test)]
++    pub(super) fn lines_capacity(&self) -> usize {
++        self.native.get().map_or(0, NativePrepared::lines_capacity)
++    }
++
 +    fn at_width(
 +        &self,
 +        engine: &DWriteTextEngine,
@@ -4643,9 +4563,20 @@ index 0000000..8ec2a0b
 +        size
 +    }
 +
-+    pub(super) fn layout(&self, engine: &DWriteTextEngine, width: Points) -> WinLayout {
++    pub(super) fn layout(
++        &self,
++        engine: &DWriteTextEngine,
++        width: Points,
++        policy: ReleasePolicy,
++    ) -> WinLayout {
 +        let (native, prefix) = self.at_width(engine, Some(width));
-+        let mut suffix = engine.layout_native(native, width);
++        // An append chain reads the native line metrics after layout (`promote`).
++        let policy = if self.append.is_some() {
++            ReleasePolicy::Keep
++        } else {
++            policy
++        };
++        let mut suffix = engine.layout_native(native, width, policy);
 +        if let Some(prefix) = prefix {
 +            prefix.shift(native, &mut suffix);
 +        }
@@ -4804,7 +4735,7 @@ index 0000000..8ec2a0b
 +        if self.next.borrow().is_some() {
 +            return;
 +        }
-+        let lines = native.lines.borrow();
++        let lines = native.transient.lines.borrow();
 +        // Avoid typesetting stable segments more frequently than every four lines, and
 +        // leave two lines of lookahead to keep the unfinished word and its wrap in the tail.
 +        if lines.len() < self.wait.max(6) || lines.len() != suffix.lines.len() {
@@ -4847,7 +4778,7 @@ index 0000000..8ec2a0b
 +                        None,
 +                    );
 +                    let size = engine.measure_native(&native_prefix, Some(width), px(0.0));
-+                    let checked = native_prefix.lines.borrow();
++                    let checked = native_prefix.transient.lines.borrow();
 +                    let count = i + 1;
 +                    if checked.len() == count + usize::from(hard)
 +                        && checked[..count].iter().zip(&lines[..count]).all(|(a, b)| {
@@ -5086,10 +5017,10 @@ index 0000000..8ec2a0b
 +    }
 +}
 diff --git a/src/text_input.rs b/src/text_input.rs
-index a4734bb..34fae7f 100644
+index d0da5e7..5607197 100644
 --- a/src/text_input.rs
 +++ b/src/text_input.rs
-@@ -4375,6 +4375,9 @@ mod tests {
+@@ -4691,6 +4691,9 @@ mod tests {
      fn registered_font_resolves_and_renders_after_input_creation() {
          use nsh_core::TextEngine;
  
@@ -5099,7 +5030,7 @@ index a4734bb..34fae7f 100644
          let surface = Surface::new(Default::default());
          let (view, input, cfg) =
              make_input_with_family(&surface, 201, "PacifInp, Consolas, monospace", "gpMM");
-@@ -4923,6 +4926,10 @@ mod tests {
+@@ -5239,6 +5242,10 @@ mod tests {
  
      #[test]
      fn failed_composition_end_migration_preserves_pending_gdi_until_retry_succeeds() {
@@ -5111,10 +5042,10 @@ index a4734bb..34fae7f 100644
          surface.resized((400, 200), 1.0);
          let (view, input, cfg) = make_input_with_family(&surface, 502, "Segoe UI", "alpha beta");
 diff --git a/src/window.rs b/src/window.rs
-index 245fd192b95a..ed163555b56e 100644
+index 92c5669..2cea81d 100644
 --- a/src/window.rs
 +++ b/src/window.rs
-@@ -1241,6 +1241,19 @@
+@@ -1350,6 +1350,19 @@ unsafe extern "system" fn window_proc(
          }
      }
      let surface = data.surface.upgrade();
@@ -5134,7 +5065,7 @@ index 245fd192b95a..ed163555b56e 100644
      // A window of the app's own hides or goes: in a background app the
      // main window gets the keyboard if this one would have had it.
      if data.window.is_some()
-@@ -1340,9 +1353,7 @@
+@@ -1473,9 +1486,7 @@ fn handle(
      if matches!(msg, WM_NSH_KEYDOWN | WM_NSH_SYSKEYDOWN) {
          // A window of the app's own handles its input in its own root, as
          // the key arm below does.
@@ -5145,7 +5076,7 @@ index 245fd192b95a..ed163555b56e 100644
          let event = key_event(msg, wparam, lparam);
          let sys = event.sys;
          if crate::input::key(surface, event) {
-@@ -1389,9 +1400,9 @@
+@@ -1553,9 +1564,9 @@ fn handle(
      let _root = match data.window {
          Some(id) => match crate::app_window::handle(surface, id, hwnd, msg, wparam, lparam) {
              Some(result) => return result,
