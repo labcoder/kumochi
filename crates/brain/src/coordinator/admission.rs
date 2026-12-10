@@ -433,11 +433,18 @@ impl Coordinator {
             }
             Err(reason) => return self.fail_with(key.run, Failure::Engine, reason, effects),
         };
-        let refused = self.refusal(route).or_else(|| {
-            first
-                .then(|| self.unlisted(route.kind, choice.as_ref()))
-                .flatten()
-        });
+        let refused = self
+            .refusal(route)
+            .or_else(|| {
+                first
+                    .then(|| self.unlisted(route.kind, choice.as_ref()))
+                    .flatten()
+            })
+            .or_else(|| {
+                let screen = self.current.as_ref()?.screen.as_ref()?;
+                (!screen.goes_to(route, choice.as_ref()))
+                    .then(|| kumochi_protocol::message::ErrorKey::ScreenUnavailable.into())
+            });
         if let Some(reason) = refused {
             return self.fail_with(key.run, Failure::Engine, reason, effects);
         }
@@ -506,8 +513,7 @@ impl Coordinator {
         // shortcut: the screen's developer line isn't counted in BOUND, so a request built within
         // about 60 bytes of it is refused at send (failing safe); count it if that's ever hit.
         if current
-            .screen
-            .as_ref()
+            .screen()
             .is_some_and(|screen| request.add_screen(screen, pictured).is_err())
         {
             let reason = if !pictured && current.exposed() {
@@ -531,7 +537,8 @@ impl Coordinator {
         {
             return self.fail(key.run, Failure::Engine, effects);
         }
-        let image = pictured && matches!(current.screen, Some(crate::context::Screen::Picture(..)));
+        let image =
+            pictured && matches!(current.screen(), Some(crate::context::Screen::Picture(..)));
         let build = current.build.as_mut().expect("the build was just matched");
         build.offers_draw = offers_draw;
         build.pictured = image;

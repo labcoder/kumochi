@@ -17,12 +17,9 @@ use lyon::{
 
 use super::{BuildInput, Color, Cursor, Failure, GeometryId, Part, Record, Shape, index, push};
 use crate::limits::{
-    INPUT_OBJECTS, INPUT_PRIMS, MESH_INDICES, MESH_PIECES, MESH_VERTICES, MITER_LIMIT,
+    HALO, INPUT_OBJECTS, INPUT_PRIMS, MESH_INDICES, MESH_PIECES, MESH_VERTICES, MITER_LIMIT,
     ROUND_POINTS, ROUND_WIDTH, STROKE_CAP, STROKE_JOIN, TOLERANCE, rounded_point, tessellate_fill,
 };
-
-/// How far a halo reaches past the ink on each side, in primitive units.
-const HALO: f32 = 2.0;
 
 /// A hold's line, as the shell's sampler and the brain paint it: its white edge at its width,
 /// then its pink core at the core's share of it. The stage names no shell-core, so a test pins

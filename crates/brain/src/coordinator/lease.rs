@@ -18,7 +18,7 @@ use kumochi_protocol::message::{ConnectionKind, Deleted, HeldScreen, RunId, Thre
 use tokio::time::Instant;
 
 use super::availability::sign_in_needed;
-use super::{BuildKey, Coordinator, Effect, HoldKey, JobKey, Stale, StoreOp};
+use super::{BuildKey, Coordinator, Effect, JobKey, Stale, StoreOp};
 use crate::store::{Failure, UnsentScreen};
 
 /// How long a granted send may go without settling [guess].
@@ -152,11 +152,11 @@ pub(super) struct Lease {
     context: Option<ContextGate>,
 }
 
-/// The held picture a send would carry, without any of its data or recipient.
+/// The picture a send would carry, without any of its data or recipient.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Carried {
     pub(super) run: RunId,
-    pub(super) hold: HoldKey,
+    pub(super) origin: super::PictureOrigin,
     pub(super) outcome: HeldScreen,
     /// The held turn's thread, so a settlement that changes its row tells the shell even after
     /// the run has gone.
@@ -232,7 +232,7 @@ impl Coordinator {
                 .chain(&self.current)
                 .find(|run| run.id == key.run);
             let cause = match run {
-                Some(run) if matches!(run.screen, Some(crate::context::Screen::Withdrawn)) => {
+                Some(run) if matches!(run.screen(), Some(crate::context::Screen::Withdrawn)) => {
                     Some(kumochi_protocol::message::ErrorKey::ScreenUnavailable.into())
                 }
                 Some(run)
@@ -372,9 +372,10 @@ impl Coordinator {
         self.engine_reason(run.and_then(|run| run.route), finish)
     }
 
-    /// The current run's hold's picture is lost for good when its recipient no longer takes
-    /// pictures, or, with `kind`, answers on that kind: no later build carries it. A typed Key
-    /// run's carried digest latches the same loss for any later continuation.
+    /// The current run's picture is lost for good when its frozen recipient no longer takes
+    /// pictures, or, with `kind`, is on that kind: no later build carries it. A held run without
+    /// a picture latches on its choice the same way. A typed Key run's carried digest latches the
+    /// same loss for any later continuation.
     pub(crate) fn lose_pictures(&mut self, kind: Option<ConnectionKind>) {
         let revoke_key = self
             .current
@@ -392,20 +393,21 @@ impl Coordinator {
         {
             carried.revoked = true;
         }
-        let Some(choice) = self
-            .current
-            .as_ref()
-            .and_then(|run| run.hold.as_ref())
-            .and_then(|hold| hold.defaults.choice.as_ref())
-        else {
+        let Some((connection, model)) = self.current.as_ref().and_then(|run| {
+            run.screen.as_ref().map_or_else(
+                // A held run with no picture still latches: that fences its protected context.
+                || {
+                    let choice = run.hold.as_ref()?.defaults.choice.as_ref()?;
+                    Some((choice.connection, &choice.model))
+                },
+                |screen| Some((screen.route.kind, screen.model.as_ref()?)),
+            )
+        }) else {
             return;
         };
         let lost = kind.map_or_else(
-            || {
-                (!self.takes_pictures(choice.connection, &choice.model))
-                    .then_some(super::Lost::Fact)
-            },
-            |kind| (choice.connection == kind).then_some(super::Lost::Generation),
+            || (!self.takes_pictures(connection, model)).then_some(super::Lost::Fact),
+            |kind| (connection == kind).then_some(super::Lost::Generation),
         );
         if let Some(lost) = lost
             && let Some(run) = self.current.as_mut()
@@ -500,7 +502,7 @@ impl Coordinator {
             .map_or_else(|| Some(sign_in_needed()), |route| self.refusal(route))
             .or_else(|| {
                 // A request that started before the switch went off still holds its own copy.
-                matches!(run.screen, Some(crate::context::Screen::Withdrawn))
+                matches!(run.screen(), Some(crate::context::Screen::Withdrawn))
                     .then(|| kumochi_protocol::message::ErrorKey::ScreenUnavailable.into())
             })
             .or_else(|| {
@@ -668,8 +670,10 @@ impl Coordinator {
         if !inline {
             run.progress.first_grant.get_or_insert(key);
         }
-        if screen.is_some() {
-            run.untold = None;
+        if screen.is_some()
+            && let Some(screen) = run.screen.as_mut()
+        {
+            screen.told = true;
         }
         self.grant(SendKey::Build(key), sources, hold, screen, effects);
         if revocable && let Some(lease) = self.leases.last_mut() {
@@ -833,7 +837,7 @@ impl Coordinator {
             } else {
                 let picture_lost = self.current.as_ref().is_some_and(|run| {
                     run.screen_lost.is_some()
-                        || matches!(run.screen, Some(crate::context::Screen::Withdrawn))
+                        || matches!(run.screen(), Some(crate::context::Screen::Withdrawn))
                         || !self.run_pictured(run)
                 });
                 let pending = self.pending_deletes();
@@ -863,19 +867,16 @@ impl Coordinator {
     )]
     fn screen_settled(&mut self, carried: Carried, unsent: bool, effects: &mut Vec<Effect>) {
         if unsent
-            && let Some(run) = self.current.as_mut().filter(|run| {
-                run.id == carried.run
-                    && run
-                        .hold
-                        .as_ref()
-                        .is_some_and(|hold| hold.key == carried.hold)
-                    && run
-                        .screen
-                        .as_ref()
-                        .is_some_and(|screen| screen.held() == carried.outcome)
-            })
+            && let Some(screen) = self
+                .current
+                .as_mut()
+                .filter(|run| run.id == carried.run)
+                .and_then(|run| run.screen.as_mut())
+                .filter(|screen| {
+                    screen.origin == carried.origin && screen.screen.held() == carried.outcome
+                })
         {
-            run.untold = Some(carried.hold.gesture);
+            screen.told = false;
             effects.push(Effect::Store(StoreOp::RestoreScreen { run: carried.run }));
             return;
         }
@@ -883,7 +884,7 @@ impl Coordinator {
         if unsent {
             let withdrawn = self
                 .find(run)
-                .is_ok_and(|run| matches!(run.screen, Some(crate::context::Screen::Withdrawn)));
+                .is_ok_and(|run| matches!(run.screen(), Some(crate::context::Screen::Withdrawn)));
             let correction = if withdrawn {
                 UnsentScreen::Withdrawn
             } else {
@@ -894,15 +895,19 @@ impl Coordinator {
             }
             effects.push(Effect::Store(StoreOp::RepairScreen { run, correction }));
         } else {
-            effects.push(Effect::HoldScreen {
-                hold: carried.hold,
-                outcome: carried.outcome,
-            });
+            if let super::PictureOrigin::Hold(hold) = carried.origin {
+                effects.push(Effect::HoldScreen {
+                    hold,
+                    outcome: carried.outcome,
+                });
+            }
             effects.push(Effect::Store(StoreOp::SentScreen { run }));
         }
-        if !self.pending_deletes().contains(&carried.thread) {
+        if let super::PictureOrigin::Hold(hold) = carried.origin
+            && !self.pending_deletes().contains(&carried.thread)
+        {
             effects.push(Effect::EventsChanged {
-                hold: carried.hold,
+                hold,
                 thread: carried.thread,
             });
         }

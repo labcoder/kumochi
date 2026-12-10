@@ -1024,7 +1024,7 @@ checks. The structs themselves are plain geometry, not a validated input boundar
 (Dusk) and `Theme::light()` is Day's, with the same text size, so a palette never changes layout
 or a charge. The named hues are the palette's eight series colors, deepened in the light one;
 `White` and `Black` stay fixed, so white ink fades on Day's surfaces as black ink does on Dusk's,
-and the spotlight's scrim stays dark in both. A test keeps text colors at AA contrast (4.5:1)
+and the spotlight's scrim (`Theme::scrim`) stays dark in both. A test keeps text colors at AA contrast (4.5:1)
 and the line color at 3:1 on the backings drawings paint: a chart frame, a node, and a table row
 tinted with the ink's own hue, each over a black and a white desktop. Host foreground/accent
 overrides don't change the named hues.
