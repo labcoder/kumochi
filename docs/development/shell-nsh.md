@@ -2089,8 +2089,8 @@ Nothing new crosses the pipe: the pump drives the brain's existing `DeleteThread
 - **Focus when a part goes.** `ui::focus::keep_focus` is the one place that hands the focus on
   when a part is removed with it inside, and only then: a Needs you card's reply (sent, or its
   card leaving), the list or the board, the sidebar and the head's All tasks bar as the window
-  crosses 720 points (to the Tasks tab, `TasksState::home`), and the one-task question (to its
-  field). It keeps whether the focus is in the part with the part's `on_focus_in` and
+  crosses 720 points (to the Tasks tab, `focus::Home`, which each host provides where it mounts
+  its header), and the one-task question (to its field). It keeps whether the focus is in the part with the part's `on_focus_in` and
   `on_focus_out`, which the core fires on Windows for views and fields, since the platform
   reports a focused view's focus and clears it when the view is removed. It reads that as the
   condition turns false, before the commit that removes the part (the part's own focus-out comes
