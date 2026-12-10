@@ -9,9 +9,9 @@ use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::tasks::{Ago, Group, List, Open, Pending, Sleeping, ago};
 use nsh_base::{button, theme};
 use nsh_core::element::{
-    Accessible, AdaptiveColor, Element, FontWeight, IntoElement, IntoReactive, ParentElement,
-    ReadSignal, SharedString, Signal, StyleRefinement, Styled, computed, each, effect, element_ref,
-    px, request_animation_frame, scroll, signal, stored, text, view, when,
+    Accessible, AdaptiveColor, Element, ElementRef, FontWeight, IntoElement, IntoReactive,
+    ParentElement, ReadSignal, SharedString, Signal, StyleRefinement, Styled, computed, each,
+    effect, element_ref, px, request_animation_frame, scroll, signal, stored, text, view, when,
 };
 use nsh_core::{LiveRegion, SubmitBehavior};
 
@@ -683,27 +683,10 @@ fn reply(
         card.with_untracked(|card| (card.id, strings.with_task(Text::TasksReply, &card.title)));
     let answer = move |words: String| TasksInput::Answer { thread, words };
     let sendable = move || reply.with(|words| !words.trim().is_empty());
-    let (submitted, opened, declined, confirmed) =
-        (send.clone(), send.clone(), send.clone(), send.clone());
+    let (submitted, opened, asked) = (send.clone(), send.clone(), send.clone());
     let open_label = strings.get(Text::TasksOpenTask);
     let field = element_ref();
     drop(request_animation_frame(move |_| field.focus()));
-    let asked =
-        computed(move || cards.with(|c| c.asking.as_ref().is_some_and(|(on, _)| *on == thread)));
-    let not_now = element_ref();
-    let was = stored(false);
-    effect(move || {
-        let open = asked.get();
-        if was.replace(open) != open {
-            drop(request_animation_frame(move |_| {
-                if open {
-                    not_now.focus();
-                } else {
-                    field.focus();
-                }
-            }));
-        }
-    });
     view()
         .flex_col()
         .gap(px(4.0))
@@ -752,27 +735,7 @@ fn reply(
                     }),
                 ),
         )
-        .child(when(asked, move || {
-            let (declined, confirmed) = (declined.clone(), confirmed.clone());
-            replace_question(
-                move || {
-                    cards.with(|c| {
-                        c.asking
-                            .as_ref()
-                            .and_then(|(_, asking)| asking.task.clone())
-                    })
-                },
-                || false,
-                not_now,
-                move || declined(TasksInput::NotNow),
-                move || {
-                    confirmed(TasksInput::Replace {
-                        thread,
-                        words: reply.get_untracked(),
-                    });
-                },
-            )
-        }))
+        .child(question(cards, thread, reply, field, asked))
         .child(view().flex_row().child(action(
             open_label,
             Kind::Link,
@@ -784,6 +747,54 @@ fn reply(
                 .accessibility_live_region(|| LiveRegion::Polite)
                 .text_color(|| theme().destructive),
         )
+}
+
+/// The box's one-task question under `thread`'s reply, open while that reply would stop another
+/// task's run: Not now takes the focus as it opens, and the reply field gets it back as it closes.
+fn question(
+    cards: Signal<Cards>,
+    thread: ThreadId,
+    reply: Signal<String>,
+    field: ElementRef,
+    send: impl Fn(TasksInput) + Clone + 'static,
+) -> impl IntoElement {
+    let asked =
+        computed(move || cards.with(|c| c.asking.as_ref().is_some_and(|(on, _)| *on == thread)));
+    let not_now = element_ref();
+    let was = stored(false);
+    effect(move || {
+        let open = asked.get();
+        if was.replace(open) != open {
+            drop(request_animation_frame(move |_| {
+                if open {
+                    not_now.focus();
+                } else {
+                    field.focus();
+                }
+            }));
+        }
+    });
+    when(asked, move || {
+        let (declined, confirmed) = (send.clone(), send.clone());
+        replace_question(
+            move || {
+                cards.with(|c| {
+                    c.asking
+                        .as_ref()
+                        .and_then(|(_, asking)| asking.task.clone())
+                })
+            },
+            || false,
+            not_now,
+            move || declined(TasksInput::NotNow),
+            move || {
+                confirmed(TasksInput::Replace {
+                    thread,
+                    words: reply.get_untracked(),
+                });
+            },
+        )
+    })
 }
 
 /// A card's line: a working task's phase, or the first line of its last message; empty for none.

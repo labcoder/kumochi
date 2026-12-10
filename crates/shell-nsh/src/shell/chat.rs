@@ -566,6 +566,8 @@ impl Chat {
             }
             // The Shell answers these, since they send on the pair.
             TasksInput::Answer { .. }
+            | TasksInput::NotNow
+            | TasksInput::Replace { .. }
             | TasksInput::Delete(_)
             | TasksInput::Rename { .. }
             | TasksInput::CarryOn => {

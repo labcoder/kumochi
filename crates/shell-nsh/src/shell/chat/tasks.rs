@@ -345,21 +345,7 @@ impl Shell {
             },
             named: m.overview.named,
             deletes_full: !m.runs.can_delete(),
-            asking: m.overview.asked.as_ref().zip(m.overview.answering).map(
-                |((_, offer), thread)| {
-                    let working = offer.working();
-                    let row = m.browse.row(working.thread);
-                    let task = row.or_else(|| m.threads.row(working.thread));
-                    (
-                        thread,
-                        Asking {
-                            task: task
-                                .and_then(|row| working_title(working, row))
-                                .map(str::to_owned),
-                        },
-                    )
-                },
-            ),
+            asking: m.asking(),
             assistant: m.threads.settings.as_ref().map_or_else(
                 || DEFAULT_ASSISTANT_NAME.to_owned(),
                 |settings| settings.assistant_name.as_str().to_owned(),
@@ -399,6 +385,18 @@ impl super::Model {
             Some(Target::New) | None => StoppedBy::Unknown,
         };
         Some(Stopped { run, by })
+    }
+
+    /// The card whose reply asks the one-task question, with the working task it would stop.
+    fn asking(&self) -> Option<(ThreadId, Asking)> {
+        let ((_, offer), thread) = self.overview.asked.as_ref().zip(self.overview.answering)?;
+        let working = offer.working();
+        let row = self.browse.row(working.thread);
+        let task = row.or_else(|| self.threads.row(working.thread));
+        let task = task
+            .and_then(|row| working_title(working, row))
+            .map(str::to_owned);
+        Some((thread, Asking { task }))
     }
 }
 

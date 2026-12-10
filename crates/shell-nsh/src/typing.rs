@@ -651,7 +651,7 @@ pub(crate) fn replace_question(
                 disabled.clone(),
             )
             .element_ref(&not_now)
-            .on_press(move || declined()),
+            .on_press(declined),
         )
         .child(
             action_button(
@@ -659,7 +659,7 @@ pub(crate) fn replace_question(
                 Kind::Primary,
                 disabled,
             )
-            .on_press(move || confirmed()),
+            .on_press(confirmed),
         )
 }
 

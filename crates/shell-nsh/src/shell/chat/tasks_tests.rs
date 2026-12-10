@@ -654,16 +654,16 @@ fn a_reply_the_pair_cant_take_is_answered_before_its_task_is_selected() {
     );
 }
 
+/// The card whose reply asks the one-task question, with what it asks.
+type Question = Option<(ThreadId, compose::Asking)>;
+
 /// What the pump told card replies after `input`, and the question the overview, if posted again,
 /// shows.
 fn card_told(
     shell: &mut Shell,
     visit: &Visit,
     input: TasksInput,
-) -> (
-    Vec<(ThreadId, Submission)>,
-    Option<Option<(ThreadId, compose::Asking)>>,
-) {
+) -> (Vec<(ThreadId, Submission)>, Option<Question>) {
     let _ = shell.native(NativeEvent::Tasks(visit.clone(), input), Instant::now());
     shell.chat_settle(Instant::now());
     let mut asking = None;
