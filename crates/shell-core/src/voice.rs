@@ -21,6 +21,7 @@ use crate::runs::{Applied, HoldState, Refused as RunRefused, RunTail};
 use crate::strings::Text;
 
 pub mod barge;
+pub mod check;
 mod failure;
 pub mod gates;
 pub mod level;
