@@ -2443,6 +2443,18 @@ mod tests {
             *surface.shader_device.borrow(),
             ShaderDevice::Unopened
         ));
+
+        let surface = Surface::new(Environment::default());
+        let (replacement, result) = crossbeam_channel::bounded(1);
+        let published = Arc::new(AtomicBool::new(false));
+        *surface.shader_device.borrow_mut() = ShaderDevice::Recovering { result, published };
+        surface.stop();
+        assert!(replacement.send(None).is_err());
+        assert!(surface.shader_renderer().is_none());
+        assert!(
+            matches!(*surface.shader_device.borrow(), ShaderDevice::Open(None)),
+            "a stopped recovery never reopens"
+        );
     }
 
     #[test]
