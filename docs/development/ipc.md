@@ -316,8 +316,9 @@ was seen under. The user's show-screen setting is the choice; `notice` binds a g
 offer that choice was under, not to anything drawn. The shell publishes its current offer for the
 native callback whenever a link event, a target change or the show-screen box changes it: the
 stored `On`'s revision, only while it names exactly the default model's route and slug, the box
-is on, and the target is new or a thread not read on this connection as pinned elsewhere. A row
-read on an earlier connection is no proof either way. Turning the box off ends the published
+is on, and the target runs on that default by its committed answer (`ScreenTarget::Default`;
+[screen holds](#screen-holds)). No answer on this connection, a row read on an earlier one or the
+thread list's row is no proof either way. Turning the box off ends the published
 offer at once, before the save is sent, so a save that can't be queued or is refused never gives
 a press seen under the old offer the screen. The offer is bound to the
 connection, the choice revision and the target, and a local epoch counts every change, so an
@@ -327,7 +328,9 @@ connection, choice and target. Recognition sends it only while it is still the p
 else the hold is voice-only; release sends it only while it still is, else the hold goes on
 without the picture. A later offer never upgrades a gesture seen under none.
 
-A thread whose row wasn't read is a conditional candidate, not shell proof of the recipient or its
+A target with no committed answer on this connection is `Unsettled`, so NativeShell publishes no
+offer for it. Only the frozen GPUI shell offers a conditional candidate, for a thread whose row it
+didn't read (`ScreenTarget::from_list_row`): not shell proof of the recipient or its
 capability. The brain arms a screen hold only for the revision it last sent while that offer
 still says what it would send now (route, slug and sign-in), and keeps that revision. A release
 starts a capture only when its `notice` is the revision the hold was armed under, that offer

@@ -790,6 +790,15 @@ fn the_standing_notice_gives_way_in_order_and_names_only_the_newest_default() {
             ScreenNotice::OwnModel,
         ),
         (on(&luna, &LUNA), on_luna(&luna), ScreenNotice::On(&luna)),
+        // The same slug on another route is another model.
+        (
+            on(&luna, &LUNA),
+            ScreenTarget::Default {
+                choice: &KEYED,
+                name: Some(&luna),
+            },
+            ScreenNotice::NotReady,
+        ),
         (on(&sol, &SOL), on_luna(&luna), ScreenNotice::NotReady),
         (
             on(&luna, &LUNA),
@@ -1317,6 +1326,12 @@ static SOL: std::sync::LazyLock<ModelChoice> = std::sync::LazyLock::new(|| Model
     ..LUNA.clone()
 });
 
+/// Another route for [`LUNA`]'s slug.
+static KEYED: std::sync::LazyLock<ModelChoice> = std::sync::LazyLock::new(|| ModelChoice {
+    connection: kumochi_protocol::message::ConnectionKind::AnthropicKey,
+    ..LUNA.clone()
+});
+
 /// A target on the default [`LUNA`], named `name` in the shell's catalog.
 fn on_luna(name: &ModelName) -> ScreenTarget<'_> {
     ScreenTarget::Default {
@@ -1363,6 +1378,19 @@ fn an_on_for_another_slug_with_the_default_s_name_is_not_ready() {
             selection: 1,
         })
     );
+}
+
+/// An `On` for the default's route and slug is `On`, naming the brain's model, whether or not the
+/// shell's own catalog lists the default yet. Mutation: require the catalog name in `screen_notice`.
+#[test]
+fn an_on_for_the_default_s_route_and_slug_names_the_brain_s_model_without_a_catalog_name() {
+    let mut runs = ready();
+    let luna = shown_to_luna(&mut runs);
+    let target = ScreenTarget::Default {
+        choice: &LUNA,
+        name: None,
+    };
+    assert_eq!(runs.screen_notice(target), ScreenNotice::On(&luna));
 }
 
 /// S3. A target whose model isn't settled names no model: its notice is `NotReady`, and a screen

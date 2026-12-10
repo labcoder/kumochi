@@ -54,8 +54,9 @@ pub enum ScreenNotice<'a> {
     OwnModel,
 }
 
-/// What the current target runs on, as far as a hold's screen is concerned. Hosts read it from
-/// [`Runs::screen_target`], the chat's committed answer, never from the thread list.
+/// What the current target runs on, as far as a hold's screen is concerned. The nsh shell reads it
+/// from [`Runs::screen_target`], the chat's committed answer; only the frozen GPUI shell builds
+/// it from the thread list's row, through [`ScreenTarget::from_list_row`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScreenTarget<'a> {
     /// The newest default model, by route and slug, and its catalog name for `ModelCantSee`.
