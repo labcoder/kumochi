@@ -1821,9 +1821,19 @@ tray also read.
 Pressing a Needs you card opens a reply field on it; one card's field is open at a time. Enter or
 Send posts `TasksInput::Answer`, and `Shell::answer_in_place` sends it through the message box's
 own decision (`typing::decide`), so a reply is refused or goes for the same reasons. It doesn't
-wait or ask: `Wait` becomes a `TurnBusy` refusal, and `Ask` becomes "One task works at a time."
-Blank words and a pair that doesn't admit a turn are answered before the task is selected, so
-they move nothing.
+wait: `Wait` becomes a `TurnBusy` refusal. A reply that would stop another task's run asks the
+box's question under its field (`typing::replace_question`, the same row and words): the pump
+keeps the one-use `TaskReplacement`, the card's task stays the target, and `Cards::asking` shows
+the question on that card, whose Not now takes the focus. Not now (`TasksInput::NotNow`) closes
+it, stopping and sending nothing, and the words stay in the field; the field closing on the
+question, when its card collapses or another card's opens, answers Not now too, and another card's
+reply closes a question no field shows before it goes. Send and stop it
+(`TasksInput::Replace`) spends it once with the field's words as they read then, which must match
+the words it asked for; a second press finds no question and sends nothing. The question closes,
+also stopping nothing, once it no longer stands (`Runs::replacement_stands`: the pair, target or
+working run changed) or the visit is gone, and the target is then released as for a refusal.
+While it shows, the card's Enter and Send do nothing. Blank words and a pair that doesn't admit a
+turn are answered before the task is selected, so they move nothing.
 `Runs` keeps one target, so the reply selects the card's task, and the task stays the target until
 the brain answers that turn: one `select_thread` there and one `back_to_kumo` back, since each
 forgets held texts.
@@ -1848,8 +1858,8 @@ Release rules, in `tasks_settle`:
   pair dropped), the tab's intent is applied again (see A task open): the target returns to Kumo
   from the overview, or stays on the task if it was opened meanwhile. A move something else
   already made, such as a confirmed delete, stays, since `apply` compares the target first.
-- Until then a hold goes to the task, not Kumo; Kumo's box and a second reply are refused as busy
-  rather than sent to the task.
+- Until then, and while the card's question is open, a hold goes to the task, not Kumo; Kumo's
+  box and a second reply are refused as busy rather than sent to the task.
 - Only a card the pump last posted under Needs you, on the Tasks visit that shows it, answers.
 
 The view keeps the reply's words as the message box keeps its own (`typing::settle`): a refusal
@@ -1858,9 +1868,8 @@ Closing and reopening the same card keeps a refused reply's words; opening anoth
 A reply's words are lost if the brain refuses its run after naming it, since the target is Kumo's
 by then (a shortcut in `tasks_settle`).
 
-shortcut: a reply while another task works says "One task works at a time." instead of asking to
-stop it, until cards get the one-task question (OSC-945). The overview shows Browse's first page;
-card times refresh with each change or visit, not on a timer.
+shortcut: the overview shows Browse's first page; card times refresh with each change or visit,
+not on a timer.
 
 #### Tasks in a wide window
 
