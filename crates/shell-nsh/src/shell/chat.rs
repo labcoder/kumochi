@@ -748,7 +748,8 @@ impl Shell {
             self.repeat(visit, event, how);
         } else if let Input::PickModel = input {
             if self.chat.card() == Some(Card::PlanUsedUp { pick: true }) {
-                self.compose(visit, compose::Input::Pick(pick::PickInput::Open));
+                let pick = compose::Input::Pick(pick::PickInput::Open);
+                self.compose(visit, pick, Instant::now());
             }
         } else if matches!(input, Input::Leave) || self.admits_chat(visit.host()) {
             self.chat.input(visit, input);
