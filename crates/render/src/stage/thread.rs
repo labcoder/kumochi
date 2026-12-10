@@ -499,18 +499,19 @@ impl Stage {
 
     /// Makes the device and the label raster ahead of an open, about 300 ms of device the first
     /// frame would wait for (docs/development/render.md), and keeps them [`WARM_IDLE`] past `now`
-    /// or the last host; a warm stage only moves that end. A device that can't be made now, or is
-    /// lost later, is left to the next open, which makes a new one or reports why.
+    /// or the last host. Every warm makes a device the stage lacks, one lost or never made; only a
+    /// warm from cold makes the raster and reports. A device that can't be made now is left to the
+    /// next warm or open, which makes a new one or reports why.
     fn warm(&mut self, now: Instant) {
-        if self.warm.replace(now + WARM_IDLE).is_some() {
-            return;
-        }
+        let cold = self.warm.replace(now + WARM_IDLE).is_none();
         self.shed();
         if self.gpu.is_none() {
             self.gpu = (self.open)(GPU_BUDGET).ok();
         }
-        self.make_raster();
-        self.post(Report::Warmed);
+        if cold {
+            self.make_raster();
+            self.post(Report::Warmed);
+        }
     }
 
     /// Moves a warm stage's end while a host or a geometry holds the device. Once the end passes

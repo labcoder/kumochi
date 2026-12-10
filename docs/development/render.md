@@ -661,7 +661,8 @@ nothing settles.
   below). So `warm()` asks the stage to make the device and the label raster before any open and
   hold them until `WARM_IDLE` (120 s) has passed with no host, counted from the last warm or the
   last host, whichever is later; the turn wakes for that end, and the stage then lets them go as
-  it does with no warm. A warm on a warm stage only moves the end. The warm also starts the
+  it does with no warm. A warm on a warm stage moves the end and makes a device the stage lacks, one lost
+  or never made, without reporting again. The warm also starts the
   thread, so a replacement is warmed only after the old thread's `Shutdown::is_finished`, as it
   is opened. The wish is a flag the stage takes at the top of each turn, not a control, so it
   takes no control slot; once a warm from cold has made the device and the raster, or left one

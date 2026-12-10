@@ -134,10 +134,11 @@ pub(crate) fn on_peek(
     // The surface opens its GPU device off the UI thread when a shader first mounts. The chord's
     // key-down comes about 300 ms before the hold or the double tap that opens the peek, so a
     // transparent point mounted then opens the device and builds the pipeline before the cloud
-    // mounts; at rest nothing mounts.
+    // mounts; at rest, or for a chord before this mount, nothing mounts.
     let warming = signal(false);
+    let seen = chords.get_untracked();
     effect(move || {
-        if chords.get() == 0 {
+        if chords.get() <= seen {
             return;
         }
         warming.set(true);

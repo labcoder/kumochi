@@ -1566,13 +1566,12 @@ fn a_held_escape_newer_keys_or_a_playing_sample_take_the_control_away() {
 }
 
 /// A connected drawing shell's stage stays cold at rest and through a run's end, and a run's start
-/// wakes it. Mutations: warm the stage in `Drawings::new`; drop the wake at a run's start.
+/// wakes it, whether it starts thinking or answering. Mutations: warm the stage in
+/// `Drawings::new`; drop the wake at a run's start; drop `Answering` from it.
 #[test]
 fn a_drawing_shell_wakes_its_stage_when_a_run_starts_and_not_before() {
     use kumochi_protocol::message::{Phase, ThreadId};
 
-    let jobs = Jobs::default();
-    let (mut shell, _heard, stage) = escapable(&jobs);
     let run = |phase| LinkEvent::RunState {
         generation: 1,
         run: RUN,
@@ -1581,14 +1580,40 @@ fn a_drawing_shell_wakes_its_stage_when_a_run_starts_and_not_before() {
         error: None,
         origin: None,
     };
-    let rest = stage.warm();
-    let _ = shell.apply(run(Phase::Done));
-    let ended = stage.warm();
-    let _ = shell.apply(run(Phase::Thinking));
+    for phase in [Phase::Thinking, Phase::Answering] {
+        let jobs = Jobs::default();
+        let (mut shell, _heard, stage) = escapable(&jobs);
+        let rest = stage.warm();
+        let _ = shell.apply(run(Phase::Done));
+        let ended = stage.warm();
+        let _ = shell.apply(run(phase));
+        assert_eq!(
+            (rest, ended, stage.warm()),
+            (false, false, true),
+            "cold until a run starts {phase:?}"
+        );
+    }
+}
+
+/// A drawing shell's stage wakes once the typing panel's field takes the focus, not as the panel
+/// opens or shows. Mutation: drop the wake at the panel's activation.
+#[test]
+fn a_drawing_shell_wakes_its_stage_when_the_typing_panel_s_field_takes_the_focus() {
+    let jobs = Jobs::default();
+    let (mut shell, _heard, stage) = escapable(&jobs);
+    let now = Instant::now();
+    shell.native(NativeEvent::OpenTyping, now);
+    shell.native(NativeEvent::Typing(TypingEvent::Shown(1)), now);
+    let shown = stage.warm();
+    shell.native(NativeEvent::Typing(TypingEvent::Activated(1)), now);
     assert_eq!(
-        (rest, ended, stage.warm()),
-        (false, false, true),
-        "cold until a run starts"
+        (
+            shown,
+            shell.panel().is_some_and(|p| p.activated),
+            stage.warm()
+        ),
+        (false, true, true),
+        "cold until the field has the focus"
     );
 }
 

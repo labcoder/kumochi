@@ -221,6 +221,41 @@ fn a_warm_stage_drops_a_removed_device_and_the_next_open_makes_a_new_one() {
     );
 }
 
+/// A warm on a warm stage whose device was lost makes a new one and reports nothing. Mutation:
+/// make nothing on a warm stage.
+#[test]
+fn a_warm_on_a_warm_stage_that_lost_its_device_makes_a_new_one() {
+    super::gpu::surface::in_child_at(
+        concat!(
+            "tests::warm::",
+            "a_warm_on_a_warm_stage_that_lost_its_device_makes_a_new_one"
+        ),
+        || {
+            let mut rig = rig();
+            warm(&mut rig);
+            rig.stage
+                .device()
+                .expect("the warm holds a device")
+                .remove();
+            assert_eq!(
+                unasked(&mut rig),
+                Some(Woke::Device),
+                "the removal wakes it"
+            );
+            let lost = rig.stage.device().is_none();
+            drop(rig.reports());
+            rig.warm.store(true, Ordering::Release);
+            rig.turn();
+            assert_eq!(
+                (lost, rig.reports(), rig.stage.device().is_some()),
+                (true, vec![], true),
+                "the second warm makes a new device"
+            );
+            redraws(&mut rig);
+        },
+    );
+}
+
 #[test]
 fn a_warm_stage_lets_a_device_lost_mid_frame_go_to_be_retained() {
     super::gpu::surface::in_child_at(

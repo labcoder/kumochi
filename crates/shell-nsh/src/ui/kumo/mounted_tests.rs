@@ -39,6 +39,8 @@ thread_local! {
     static HEARD: Cell<Vec<(u64, VoiceLevel)>> = const { Cell::new(Vec::new()) };
     /// When the shortcut's chord goes down, each so many ms after the mount.
     static CHORDS: Cell<Vec<u64>> = const { Cell::new(Vec::new()) };
+    /// How many chords went down before the mount.
+    static CHORDS_BEFORE: Cell<u64> = const { Cell::new(0) };
     static PRESET: Cell<Option<Preset>> = const { Cell::new(None) };
     static BAR_FACTS: Cell<Told> = const { Cell::new(Told::UNLINKED) };
     static REFRESH_HZ: Cell<Option<f32>> = const { Cell::new(None) };
@@ -151,7 +153,7 @@ impl Component for Peek {
                 copy.set(PeekCopy::default());
             });
         }
-        let chords = signal(0_u64);
+        let chords = signal(CHORDS_BEFORE.take());
         for after in CHORDS.take() {
             spawn(async move {
                 timer(Duration::from_millis(after)).await;
@@ -606,6 +608,16 @@ fn a_chord_s_key_down_draws_the_warm_up_point_for_one_second() {
     };
     assert_eq!(drawn, [(on(200), vec![true]), (on(1200), vec![])]);
     assert_eq!(peek.core.next_task_timer(), None);
+}
+
+/// A peek mounted after a chord went down draws no warm-up for it. Mutation: act on any count
+/// above zero.
+#[test]
+fn a_peek_mounted_after_a_chord_draws_no_warm_up_for_it() {
+    CHORDS_BEFORE.set(1);
+    let (mut peek, _) = mount("quiet", &[]);
+    let drawn = (0..120).filter(|_| !peek.step().is_empty()).count();
+    assert_eq!(drawn, 0);
 }
 
 #[test]

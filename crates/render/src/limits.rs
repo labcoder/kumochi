@@ -45,7 +45,10 @@ pub const UPLOADED: usize = PICTURES + 1;
 pub const GPU_BUDGET: u64 = 64 * 1024 * 1024 + 24 * 7680 * 4320;
 /// How long a warm stage holds its device and label raster with no host, from the last warm or
 /// the last host, whichever is later: the brain's default run wall clock (120 s), so a run that
-/// woke the stage at its start can't draw its first step after the warm has gone. The shell
+/// woke the stage at its start seldom draws its first step after the warm has gone. One can: a
+/// typed Claude Code turn that waits for Claude Code to be found (`finding_wait_s`, 30 s by
+/// default) gets a fresh wall clock when that wait ends, and the wall clock may be tuned up to
+/// 240 s; such a run, silent until it draws, waits for the device at its first ink. The shell
 /// warms at each hold's and run's start, never at rest, so this is only what a burst of use
 /// leaves held behind it.
 pub const WARM_IDLE: Duration = Duration::from_secs(120);

@@ -453,7 +453,9 @@ flowchart LR
   The shader takes its grey coefficients from the same values as the plain view.
 - **Warm-up on the chord.** A closed peek holds no shader view, so a shell at rest opens no
   shader device. The shortcut's key-down (`HoldKey::Warm`, told to the root as
-  `Next::ChordDown`) mounts one transparent one-point shader for a second. That key-down comes
+  `Next::ChordDown`, never by an erasing shell or on the welcome, which refuse the chord's hold
+  and typing panel) mounts one transparent one-point shader for a second; a peek mounted after a
+  chord acts only on later ones. That key-down comes
   about 300 ms before a hold's recognition or a double tap opens the peek, and the point opens
   the device on the pin's `nsh-shader-device` thread and builds Kumo's pipeline on
   `nsh-shader-pipelines`, off the UI thread: 176 to 185 ms from the first ask to the first

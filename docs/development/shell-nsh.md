@@ -844,12 +844,18 @@ flowchart LR
   owner's `TurnBegan`) and a run's start or first stream (`RunState` `Thinking` or
   `Answering`) call `Drawings::wake`, which warms the stage (render's `Renderer::warm`): its
   thread makes the device and label raster while the person speaks or the model answers, so a
-  first ink doesn't wait the 260 to 300 ms a device takes. The stage holds them for render's
+  first ink doesn't wait the 260 to 300 ms a device takes. The typing panel's field taking the
+  focus (`TypingEvent::Activated`) wakes it too, so a typed send in the panel finds the device
+  warm before Enter in practice. A send with no focus event before it still races `Thinking`:
+  one from the Chat window, whose field tells the shell nothing of its focus, such as a paste
+  and Enter there. The stage holds them for render's
   `WARM_IDLE`, 120 seconds past the last wake or the last host, whichever is later, then lets
-  them go as a stage with no warm does; a wake in that time only moves the end. 120 seconds is
-  the brain's default run wall clock, so a run that woke the stage can't draw its first step
-  after the warm has gone; a run tuned longer than that, silent until it draws, waits for the
-  device at its first ink. Until 9 December 2026 `Drawings::new` held the device for the
+  them go as a stage with no warm does; a wake in that time moves the end and makes a device the stage lost. 120 seconds is
+  the brain's default run wall clock, so a run that woke the stage seldom draws its first step
+  after the warm has gone. One can: a typed Claude Code turn that waits for Claude Code to be
+  found (`finding_wait_s`, 30 s by default) gets a fresh wall clock when that wait ends, so it
+  may draw up to about 150 s after `Thinking`, and `wall_clock_s` may be tuned up to 240 s. Such a
+  run, silent until it draws, waits for the device at its first ink. Until 9 December 2026 `Drawings::new` held the device for the
   session. That cost the shell about 80 MiB of private bytes at rest (138 to 217 MiB) and 0.02
   points of one core (0.09% to 0.11%), from `bench idle` on the reference machine with the
   release shell before and after, four interleaved 60-second samples on 7 December 2026, and one
