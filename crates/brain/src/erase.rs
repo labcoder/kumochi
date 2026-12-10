@@ -45,9 +45,16 @@ const POLL: Duration = Duration::from_millis(100);
 
 /// Whether an owed erase keeps the downloaded speech models.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Models {
+pub enum Models {
     Keep,
     Remove,
+}
+
+/// The wire carries the choice as one bit: true removes the models.
+impl From<bool> for Models {
+    fn from(remove: bool) -> Self {
+        if remove { Self::Remove } else { Self::Keep }
+    }
 }
 
 impl Models {
@@ -159,22 +166,18 @@ pub(crate) fn remote_confirmed(local: &Path) -> bool {
 
 /// Erases the profile `lock` holds, which must owe an erase, and removes its markers once
 /// nothing is left. It blocks; it runs at start, before logging, the store or the vault open.
-/// `remove_models` is Try again's choice to remove models an owed erase keeps; false keeps the
-/// recorded choice. `forget_container` deletes the voice worker's container, which is outside
-/// these folders.
+/// `models` is Try again's choice: `Remove` turns an owed erase that keeps the models into one that
+/// removes them; `Keep` leaves the recorded choice. `forget_container` deletes the voice worker's
+/// container, which is outside these folders.
 ///
 /// # Errors
 /// What's still on this computer. A complete erase answers how many generation names other
 /// profiles wrote its proof found in the credential store, never touched; the proof's length,
 /// one more than that count, keeps it for a resume, which never asks the store again.
-#[expect(
-    clippy::fn_params_excessive_bools,
-    reason = "the wire carries the models choice as one bit"
-)]
 pub(crate) fn run<S: CredentialStore>(
     lock: &Arc<SessionLock>,
     profile: &Profile,
-    remove_models: bool,
+    models: Models,
     credentials: S,
     stage: PasteStage,
     service: &str,
@@ -186,7 +189,12 @@ pub(crate) fn run<S: CredentialStore>(
     let Ok(_held) = platform::hold_chain(local) else {
         return Err(refused);
     };
-    if !profile.fits(local) || (remove_models && choose_removal(local).is_err()) {
+    if !profile.fits(local) {
+        return Err(refused);
+    }
+    if models == Models::Remove && choose_removal(local).is_err() {
+        // The models are still left and owed as kept, so the shell goes on offering the choice.
+        refused.add(Category::Models);
         return Err(refused);
     }
     let Ok(Some(owed)) = owed(local) else {

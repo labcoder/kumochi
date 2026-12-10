@@ -227,8 +227,8 @@ sign-in that some Claude Code versions keep in Credential Manager stays, and so 
 Code wrote in your own folders (see [Claude Code](#claude-code)).
 
 Downloaded voice models can be kept only while the settings file can be read, since it lists
-them. If it can't, a request to keep them changes nothing; reopen Kumochi and choose **Also remove
-downloaded voice models**. If a deletion can't finish because of that, check the same option
+them. If it can't, a request to keep them changes nothing and Kumochi says so; reopen Kumochi and
+choose **Also remove downloaded voice models**. If a deletion can't finish because of that, check the same option
 beside **Try again**.
 
 ## If a profile is too old to erase

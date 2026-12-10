@@ -87,6 +87,23 @@ pub enum Refusal {
     Busy,
     Failed,
     TooOld,
+    /// The models were to be kept and the settings that list them can't be read: asking again on
+    /// a new connection with the models removed can erase.
+    SettingsUnreadable,
+}
+
+/// Whether a confirmed erase also removes the downloaded speech models.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Models {
+    Keep,
+    Remove,
+}
+
+/// The checkbox's one bit: true removes the models.
+impl From<bool> for Models {
+    fn from(remove: bool) -> Self {
+        if remove { Self::Remove } else { Self::Keep }
+    }
 }
 
 /// A maintenance start's state, as its connections told it.
@@ -137,6 +154,10 @@ pub enum EraseUpdate {
     /// Nothing was erased: an older build made this profile, so it can't be. Its words are
     /// [`crate::strings::Text::EraseTooOld`]. Another erase needs another connection.
     TooOld,
+    /// Nothing was erased: the models were to be kept and the settings that list them can't be
+    /// read. Its words are [`crate::strings::Text::EraseSettingsUnreadable`]. Another erase needs
+    /// another connection.
+    SettingsUnreadable,
 }
 
 impl From<EraseState> for EraseUpdate {
@@ -155,6 +176,7 @@ impl From<EraseState> for EraseUpdate {
                 others,
             },
             EraseState::TooOld => Self::TooOld,
+            EraseState::SettingsUnreadable => Self::SettingsUnreadable,
         }
     }
 }
@@ -179,20 +201,16 @@ impl Erase {
         }
     }
 
-    #[expect(
-        clippy::fn_params_excessive_bools,
-        reason = "the wire carries the models choice as one bit"
-    )]
     fn send(
         &mut self,
-        remove_models: bool,
+        models: Models,
         send: impl FnOnce(ControlToBrain) -> bool,
     ) -> Result<(), Refused> {
         let connection = &mut self.connection;
         let request = connection.request.checked_add(1).ok_or(Refused::Busy)?;
         if !send(ControlToBrain::EraseProfile {
             request,
-            remove_models,
+            remove_models: models == Models::Remove,
         }) {
             return Err(Refused::Offline);
         }
@@ -227,13 +245,9 @@ impl Runs {
     /// # Errors
     /// Busy while a pasted key's write holds its permit, or once this connection's confirmation
     /// is spent or was never opened; Offline with no connection or when the link won't send it.
-    #[expect(
-        clippy::fn_params_excessive_bools,
-        reason = "the wire carries the models choice as one bit"
-    )]
     pub fn confirm_erase(
         &mut self,
-        remove_models: bool,
+        models: Models,
         paste: &KeyPaste,
         send: impl FnOnce(ControlToBrain) -> bool,
     ) -> Result<(), Refused> {
@@ -247,7 +261,7 @@ impl Runs {
         let outcome = if paste.writing() {
             Err(Refused::Busy)
         } else {
-            erase.send(remove_models, send)
+            erase.send(models, send)
         };
         let connection = &mut erase.connection;
         match outcome {
@@ -259,19 +273,15 @@ impl Runs {
     }
 
     /// Try again: the one retry offer `offer`, while it is this maintenance connection's current
-    /// one. The press spends it, sent or not. `remove_models` changes an erase recorded as keeping
-    /// the models to one that removes them; false keeps the recorded choice.
+    /// one. The press spends it, sent or not. `Remove` changes an erase recorded as keeping the
+    /// models to one that removes them; `Keep` leaves the recorded choice.
     ///
     /// # Errors
     /// Busy unless that offer stands; Offline with no connection or when the link won't send it.
-    #[expect(
-        clippy::fn_params_excessive_bools,
-        reason = "the wire carries the models choice as one bit"
-    )]
     pub fn try_again(
         &mut self,
         offer: u64,
-        remove_models: bool,
+        models: Models,
         send: impl FnOnce(ControlToBrain) -> bool,
     ) -> Result<(), Refused> {
         if self.connection.is_none() {
@@ -282,7 +292,7 @@ impl Runs {
             return Err(Refused::Busy);
         }
         erase.connection.offer = Offer::None;
-        erase.send(remove_models, send)?;
+        erase.send(models, send)?;
         erase.maintenance = Some(Maintenance::Retrying);
         Ok(())
     }
@@ -330,7 +340,12 @@ impl Runs {
                     )
                 }
                 EraseState::Complete { .. } => (Maintenance::Opening, Offer::None),
-                EraseState::Busy | EraseState::Failed | EraseState::TooOld if request.is_some() => {
+                EraseState::Busy
+                | EraseState::Failed
+                | EraseState::TooOld
+                | EraseState::SettingsUnreadable
+                    if request.is_some() =>
+                {
                     (Maintenance::Busy, Offer::None)
                 }
                 _ => return None,
@@ -363,6 +378,7 @@ impl Runs {
             (Some(_), EraseState::Busy) => Refusal::Busy,
             (Some(_), EraseState::Failed) => Refusal::Failed,
             (Some(_), EraseState::TooOld) => Refusal::TooOld,
+            (Some(_), EraseState::SettingsUnreadable) => Refusal::SettingsUnreadable,
             _ => return None,
         };
         (connection.pending, connection.refused) = (None, Some(refusal));

@@ -441,8 +441,8 @@ pub enum Input {
     EraseProfile {
         /// The connection-local request.
         request: u32,
-        /// Also delete the downloaded speech models.
-        remove_models: bool,
+        /// Whether to also delete the downloaded speech models.
+        models: crate::erase::Models,
     },
     /// The store's check of an erase: whether no thread has an active run or a filing send, or
     /// `None` when it couldn't tell.

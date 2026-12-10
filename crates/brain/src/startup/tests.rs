@@ -537,9 +537,9 @@ fn an_owed_erase_keeps_the_profile_closed() {
 }
 
 /// Each attempt's models choice, in order.
-type Attempts = Arc<std::sync::Mutex<Vec<bool>>>;
+type Attempts = Arc<std::sync::Mutex<Vec<erase::Models>>>;
 
-fn attempted(runs: &Attempts) -> Vec<bool> {
+fn attempted(runs: &Attempts) -> Vec<erase::Models> {
     runs.lock().expect("the attempts").clone()
 }
 
@@ -548,12 +548,12 @@ fn counted_erase(
     left: Option<Category>,
 ) -> (
     Attempts,
-    impl Fn(&Arc<SessionLock>, bool) -> Result<u32, Remaining> + Clone + Send + 'static,
+    impl Fn(&Arc<SessionLock>, erase::Models) -> Result<u32, Remaining> + Clone + Send + 'static,
 ) {
     let runs = Attempts::default();
     let counted = Arc::clone(&runs);
-    let erase = move |_: &Arc<SessionLock>, remove_models| {
-        counted.lock().expect("the attempts").push(remove_models);
+    let erase = move |_: &Arc<SessionLock>, models| {
+        counted.lock().expect("the attempts").push(models);
         let Some(category) = left else {
             return Ok(3);
         };
@@ -576,13 +576,13 @@ async fn each_attempt_runs_the_erase_with_its_models_choice() {
     let (runs, erase) = counted_erase(None);
     let mut erase = attempts(&profile, erase);
     assert_eq!(
-        ipc::attempt(erase(true)).await,
+        ipc::attempt(erase(erase::Models::Remove)).await,
         EraseState::Complete {
             remote_confirmed: false,
             others: 3
         }
     );
-    assert_eq!(attempted(&runs), [true]);
+    assert_eq!(attempted(&runs), [erase::Models::Remove]);
 }
 
 /// A first attempt that leaves nothing goes straight on: no capability is ever published.
@@ -612,7 +612,7 @@ async fn a_complete_first_attempt_publishes_no_capability() {
     );
     assert_eq!(
         attempted(&runs),
-        [false],
+        [erase::Models::Keep],
         "the first attempt keeps the recorded choice"
     );
     assert!(!lifecycle.published);
@@ -665,7 +665,11 @@ async fn maintenance_publishes_after_its_first_attempt_and_retracts_it_when_it_e
         "a slow shell gets the whole no-shell wait to ask for Try again"
     );
     assert!(!lifecycle.published);
-    assert_eq!(attempted(&runs), [false], "no shell asked for Try again");
+    assert_eq!(
+        attempted(&runs),
+        [erase::Models::Keep],
+        "no shell asked for Try again"
+    );
 }
 
 /// A full Credential Manager refuses the capability, not the erase: the first attempt has run,
@@ -703,6 +707,6 @@ async fn a_full_credential_store_refuses_only_after_the_first_attempt() {
         Some(1),
         "the refusal came after the first attempt"
     );
-    assert_eq!(attempted(&runs), [false]);
+    assert_eq!(attempted(&runs), [erase::Models::Keep]);
     assert!(!lifecycle.published);
 }

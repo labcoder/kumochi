@@ -629,6 +629,7 @@ texts! {
     EraseRequesting => "erase-requesting",
     EraseBusy => "erase-busy",
     EraseFailed => "erase-failed",
+    EraseSettingsUnreadable => "erase-settings-unreadable",
     EraseOldHelp => "erase-old-help",
     EraseOldGuide => "erase-old-guide",
     EraseClose => "erase-close",
@@ -1432,6 +1433,17 @@ mod tests {
             strings.with_app(Text::ScreenAccessPending),
             format!(
                 "macOS asks only once each time {app} opens, so turn on {app} in Screen Recording settings instead. Screen capture stays off until you do. If access still doesn't show after you allow it, quit and reopen {app}."
+            )
+        );
+    }
+
+    #[test]
+    fn unreadable_settings_tell_what_to_tick_on_the_next_try() {
+        let app = kumochi_protocol::constants::DISPLAY_NAME;
+        assert_eq!(
+            Strings::english().with_app(Text::EraseSettingsUnreadable),
+            format!(
+                "{app} couldn’t read this profile’s settings, so it can’t tell which voice models to keep. Nothing was deleted. Reopen {app}, then delete again with “Also remove downloaded voice models” ticked."
             )
         );
     }

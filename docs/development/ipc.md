@@ -1145,8 +1145,8 @@ sequenceDiagram
     participant F as Fresh shell
     participant N as Next brain start
     S->>B: EraseProfile
-    alt Busy, Failed or TooOld
-        B->>S: ProfileErase Busy, Failed or TooOld
+    alt Busy, Failed, TooOld or SettingsUnreadable
+        B->>S: ProfileErase Busy, Failed, TooOld or SettingsUnreadable
         Note over S,B: nothing changes; the shell carries on
     else the marker may exist
         B->>B: fence, store check, marker
@@ -1170,13 +1170,15 @@ refresh) goes out only with a permit from one gate, taken where the work is queu
 what it issued is saved; the erase is `Busy` while any permit is out, and once it fences the gate
 none is handed out. It answers `Failed` only when the erase is definitely not recorded: this
 platform's credential store can't name every entry, the profile's folders aren't the ones a start
-erases (the same check maintenance makes), no vault is open, the models are to be kept while the
+erases (the same check maintenance makes), no vault is open, or the marker's write failed and no
+marker is read back. It answers `SettingsUnreadable` when the models are to be kept while the
 settings that list them can't be read (checked after the vault, so a v5 profile still hears
 `TooOld`; the erase couldn't tell what to keep while that lasts, and a request on the next
-connection can remove them instead), or the marker's write failed and no marker is read back. It answers `TooOld` when the open vault is v5, whose credentials every copy
-of the folder shares (`accounts.md`); like the other refusals before the fence, it records and
-changes nothing. `TooOld` is the last `EraseState` tag; Hello's exact-build check means no older
-shell ever reads it. A `Failed` lets the fence go and the shell carries on. `Restarting` follows a marker made
+connection can remove them instead), so the shell can say what to tick. It answers `TooOld` when
+the open vault is v5, whose credentials every copy of the folder shares (`accounts.md`); like the
+other refusals before the fence, both record and change nothing. `SettingsUnreadable` (tag 7)
+is the last `EraseState` tag, appended after `TooOld` (6); Hello's exact-build check means no
+older shell ever reads either. A `Failed` lets the fence go and the shell carries on. `Restarting` follows a marker made
 and flushed, or one whose write failed but may still exist; either way the next start decides.
 
 From the fence on, the brain refuses unapplied every control that reaches a provider or makes
@@ -1212,7 +1214,10 @@ are heard while a retry runs. It accepts `EraseProfile` as Try again only on a c
 sent the current `Incomplete { remaining }`, once, answered `Erasing` with that request; any other
 is answered `Busy`. Its `remove_models` turns an erase that keeps the models into one that removes
 them before the retry runs, so settings that can't be read needn't hold the erase owed; false
-keeps the recorded choice, and a removal is never turned back. The retry's result goes to the
+keeps the recorded choice, and a removal is never turned back. If that change can't be made, the
+attempt leaves everything and reports `Models` among what's left, so the shell keeps offering the
+checkbox. The brain converts the bit to its `erase::Models` once, where the frame is read; the
+shell's `runs::Models` does the same where it builds the frame. The retry's result goes to the
 connection that asked with its request, and a shell that reconnects is told the state as it stands, a finished retry's included, with no request.
 Each status write is bounded by the handshake timeout. The erase's result decides: on
 `Complete { remote_confirmed, others }` maintenance ends whether or not a shell heard it, its capability is
@@ -1234,7 +1239,7 @@ fails at once, so a typed turn shows it wasn't sent, and `Stop` or `ClearDrawing
 unsent after its local effect already happened.
 
 After `EraseProfile` on an ordinary connection, the link takes only `Quitting` there until the
-answer to that request is `Busy`, `Failed` or `TooOld`, which change nothing else. It owes the
+answer to that request is `Busy`, `Failed`, `TooOld` or `SettingsUnreadable`, which change nothing else. It owes the
 connection and the request together (`link/erase.rs`), so an answer without a request, or to any
 other request, lets nothing go, and it sends no second `EraseProfile` on a connection still
 owed one: the brain answers a second request `Busy` whatever became of the first. For every

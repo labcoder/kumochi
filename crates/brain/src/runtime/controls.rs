@@ -198,7 +198,7 @@ pub(super) fn control_input(message: ControlToBrain) -> Result<Option<Input>, En
             remove_models,
         } => Some(Input::EraseProfile {
             request,
-            remove_models,
+            models: remove_models.into(),
         }),
         ControlToBrain::ThreadOp(op) => Some(Input::ThreadOp(op)),
         ControlToBrain::ReadModel { request, thread } => Some(Input::ReadModel { request, thread }),

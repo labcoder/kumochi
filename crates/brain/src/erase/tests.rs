@@ -81,7 +81,7 @@ fn erase(fixture: &Fixture) -> Remaining {
     run(
         &fixture.lock,
         &fixture.profile,
-        false,
+        Models::Keep,
         fixture.store.clone(),
         PasteStage::Shared,
         SERVICE,
@@ -264,7 +264,7 @@ fn a_crash_after_the_proof_finishes_without_judging_other_names() {
         run(
             &fixture.lock,
             &fixture.profile,
-            false,
+            Models::Keep,
             fixture.store.clone(),
             PasteStage::Shared,
             SERVICE,
@@ -308,7 +308,7 @@ fn an_empty_proof_from_a_stop_before_its_length_proves_nothing() {
         run(
             &fixture.lock,
             &fixture.profile,
-            false,
+            Models::Keep,
             fixture.store.clone(),
             PasteStage::Shared,
             SERVICE,
@@ -341,7 +341,7 @@ fn a_proof_keeps_its_count_when_the_erase_resumes() {
         run(
             &fixture.lock,
             &fixture.profile,
-            false,
+            Models::Keep,
             fixture.store.clone(),
             PasteStage::Shared,
             SERVICE,
@@ -401,7 +401,7 @@ fn a_complete_erase_counts_another_profiles_credential_and_leaves_it() {
         run(
             &fixture.lock,
             &fixture.profile,
-            false,
+            Models::Keep,
             fixture.store.clone(),
             PasteStage::Shared,
             SERVICE,
@@ -444,7 +444,7 @@ fn a_container_that_stays_keeps_the_erase_owed() {
     let remaining = run(
         &fixture.lock,
         &fixture.profile,
-        false,
+        Models::Keep,
         fixture.store.clone(),
         PasteStage::Shared,
         SERVICE,
@@ -708,7 +708,7 @@ fn a_recorded_keep_over_unreadable_settings_finishes_once_try_again_removes_the_
     let retried = run(
         &fixture.lock,
         &fixture.profile,
-        true,
+        Models::Remove,
         fixture.store.clone(),
         PasteStage::Shared,
         SERVICE,
@@ -719,6 +719,46 @@ fn a_recorded_keep_over_unreadable_settings_finishes_once_try_again_removes_the_
     assert_eq!(names(&fixture.local), [CLAUDE_CODE_LOCK, SESSION_LOCK]);
     assert_eq!(names(&fixture.profile.roaming), Vec::<String>::new());
     assert_eq!(owed(&fixture.local), Ok(None));
+}
+
+/// A Try again that removes the models but can't change the record leaves the erase as it was,
+/// with the models still reported left, so the shell goes on offering the choice.
+#[test]
+fn a_failed_choice_of_removal_still_reports_the_models_left() {
+    let fixture = profile_in_use("erase-choice-failed");
+    whole_part(&fixture.local.join(MODELS_DIR), VoicePart::SpokenReplies);
+    fs::write(fixture.profile.roaming.join(CONFIG_FILE), UNREADABLE).expect("settings");
+    mark(&fixture.local, Models::Keep).expect("owed");
+    assert_eq!(
+        erase(&fixture),
+        only(&[Category::Settings, Category::Models])
+    );
+
+    let held = OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(fixture.local.join(KEEP_PROVED))
+        .expect("a marker that can't be renamed");
+    let retried = run(
+        &fixture.lock,
+        &fixture.profile,
+        Models::Remove,
+        fixture.store.clone(),
+        PasteStage::Shared,
+        SERVICE,
+        || Ok(()),
+    );
+    drop(held);
+
+    assert_eq!(retried, Err(only(&[Category::Other, Category::Models])));
+    assert_eq!(
+        owed(&fixture.local),
+        Ok(Some(Owed {
+            models: Models::Keep,
+            proved: Some(0)
+        })),
+        "still owed as kept"
+    );
 }
 
 /// Choosing removal renames one marker: a proof keeps its count, its pending marker goes, and a
