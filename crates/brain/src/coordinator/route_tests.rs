@@ -975,9 +975,12 @@ fn a_pictured_request_whose_picture_went_and_came_back_is_never_granted() {
 fn a_grant_judges_the_request_the_engine_holds_not_the_runs_screen() {
     use crate::coordinator::PictureRoutes;
     let (mut core, _) = pictured_run(KEY, PictureRoutes::new(true, false));
-    core.current.as_mut().expect("current").screen = Some(
-        crate::context::Screen::PictureNotIncluded(crate::context::ScreenClass::ModelCantSee),
-    );
+    core.current
+        .as_mut()
+        .expect("current")
+        .put_screen(crate::context::Screen::PictureNotIncluded(
+            crate::context::ScreenClass::ModelCantSee,
+        ));
     let effects = core
         .handle(Input::SendReady {
             key: SendKey::Build(key()),

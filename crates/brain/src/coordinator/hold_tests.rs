@@ -1718,3 +1718,83 @@ fn set_model_fails_the_gate(write: Option<kumochi_protocol::message::ModelChoice
     .unwrap();
     assert!(!gate.may_call(), "a failed write doesn't reopen the gate");
 }
+
+/// `ready_for`'s first build of a typed run: the thread's choice, read as the build began.
+fn typed_build(core: &Coordinator) -> Input {
+    let Input::ContextBuilt(mut done) = screened(engine_key(core, R), &[T]) else {
+        unreachable!()
+    };
+    done.snapshot = Some(RunSnapshot {
+        connection: ConnectionTag(0),
+        ..defaults()
+    });
+    Input::ContextBuilt(done)
+}
+
+/// Whether `effects` fail run `R` with `ScreenUnavailable`.
+fn screen_unavailable(effects: &[Effect]) -> bool {
+    effects.iter().any(|effect| {
+        matches!(
+            effect,
+            Effect::Control(ControlToShell::RunState { run: R, error: Some(error), .. })
+                if error.key() == kumochi_protocol::message::ErrorKey::ScreenUnavailable
+        )
+    })
+}
+
+/// A picture names where it came from: a hold's is told to that hold's gesture, once, and a typed
+/// turn's goes to its first request with no hold to tell.
+#[test]
+fn a_picture_is_told_only_to_the_hold_it_came_from() {
+    use kumochi_protocol::message::HeldScreen;
+
+    use crate::context::{PictureRecipient, Route, Screen, ScreenClass};
+    let closed = || Screen::PictureNotIncluded(ScreenClass::Changed);
+    let mut core = ready_for("captured");
+    core.submit_hold(prepared(&core, Some(T)), "words".into(), Some(closed()))
+        .unwrap();
+    let mut effects = core.handle(Input::TurnStored { run: R }).unwrap();
+    effects.extend(core.handle(screened(engine_key(&core, R), &[T])).unwrap());
+    let to_hold = Effect::Control(ControlToShell::HoldScreen {
+        gesture: GestureId(11),
+        outcome: HeldScreen::NotIncluded(ScreenClass::Changed),
+    });
+    assert_eq!(told(&effects), [&to_hold]);
+    assert_eq!(started(&effects).len(), 1);
+
+    let mut core = ready_for("captured");
+    let recipient = PictureRecipient {
+        route: Route::chatgpt(0),
+        model: ModelSlug::new("captured").unwrap(),
+    };
+    let mut effects = core.submit_typed_picture(3, Some(T), closed(), recipient);
+    effects.extend(core.handle(Input::TurnStored { run: R }).unwrap());
+    effects.extend(core.handle(typed_build(&core)).unwrap());
+    assert_eq!(told(&effects), Vec::<&Effect>::new());
+    assert_eq!(started(&effects).len(), 1);
+    assert_eq!(core.current_run(), Some(R));
+}
+
+/// A picture goes only to the recipient frozen with it, the account included: the same model on
+/// another `ChatGPT` sign-in is another recipient, so the run fails before any request starts.
+#[test]
+fn a_picture_goes_only_to_the_account_frozen_with_it() {
+    use crate::context::{PictureRecipient, Route};
+    for (tag, sends) in [(0, true), (1, false)] {
+        let mut core = ready_for("captured");
+        let recipient = PictureRecipient {
+            route: Route::chatgpt(tag),
+            model: ModelSlug::new("captured").unwrap(),
+        };
+        core.submit_typed_picture(3, Some(T), image(), recipient);
+        core.handle(Input::TurnStored { run: R }).unwrap();
+        let effects = core.handle(typed_build(&core)).unwrap();
+        let engines = effects
+            .iter()
+            .filter(|effect| matches!(effect, Effect::StartEngine { .. }))
+            .count();
+        assert_eq!(engines, usize::from(sends), "{tag}");
+        assert_eq!(screen_unavailable(&effects), !sends, "{tag}");
+        assert_eq!(core.current_run(), sends.then_some(R), "{tag}");
+    }
+}
