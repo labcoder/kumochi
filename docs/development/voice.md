@@ -1401,7 +1401,7 @@ there is no second queue of recognized words waiting for capacity.
 
 While a queued pair speaks a reply, its hold and turn checks refuse new input until that reply's
 quiet receipt is in. A left Ctrl+Alt hold, or a submitted question, cuts the reply the way Esc
-does instead (`presence/voice/barge_in.rs`). Before anything can wait on a lock, each reads the
+does instead. Before anything can wait on a lock, each reads the
 run the pair's speaker worker presents (`Session::speaking`: the run's speech evidence, published
 when the run binds and cleared when the pair closes, so a terminal tail is still named): the
 composer at the Enter, and the raw callback at the chord's key-down, through the accepted pair's
@@ -1462,6 +1462,25 @@ waits); its draft stays in the composer until then. Any edit to the composer
 sent by the quiet; a fresh Enter waits on the same stop and deadline. A reset, a choice, target
 or pair change, a closed draft or the deadline end the input too: a hold's unstarted generation
 is discarded and a draft is left as it was.
+
+shell-core's `voice/barge.rs` owns this rule for every shell. `Barge` holds the one drain (its run,
+deadline, whether its blockers were read and whether its stop went out) and the one waiting input,
+a recognized hold or the host's question. `Gates` keeps what the raw callback reads: the run being
+drained, the presentation and the input counters. Key-down's read and recognition's re-read are
+`barge::enter`. A cut chord's `session()` closure must still return `Some` at `HoldStarted`: the
+re-read refuses the chord only for another pair or an `Other` read about its own run, never because
+the ordinary readiness is still false over the speech it cut. On each wake the host gathers one
+`PairRead` (the pair still current, the input's ordinary refusal, the `hold_block` or `text_block`
+read, the queue's active run, `interrupt` over the drain's `press`, and readiness). `decide` turns
+it into one decision in the order above, from a `now` the host passes. `resume` applies it: it
+clears the drain and, for a hold that goes on, sends the held-back `KeyDown` and takes its inhibit.
+What only the host can do comes back as steps: the notice, the stop of exactly that run (a stale
+or refused one comes back through `stop_failed`), going on through the ordinary recognition or
+send, and dropping the input with its notice. `wake` is the next wake the host owes, the 25 ms
+recheck or the 3 s deadline when that is sooner. Keys up, Esc and cancel go to `drop_hold`, and an
+edit or accepted send goes to `drop_typed`. The GPUI shell keeps its own frozen copy
+(`presence/voice/barge_in.rs`) until it is removed (OSC-874). NativeShell's host is the next
+change.
 
 ```mermaid
 sequenceDiagram
