@@ -45,6 +45,9 @@ impl DormantDock for Unsupported {}
 impl DormantPanels for Unsupported {}
 
 impl Host for Unsupported {
+    /// No brain here erases anything.
+    const DELETE_EVERYTHING: bool = false;
+
     const REPORT: Report = Report::wired(&[]);
 
     /// Never made: `start` refuses first.

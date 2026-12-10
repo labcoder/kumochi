@@ -82,6 +82,9 @@ use crate::launch::{Launch, LaunchError};
 pub(crate) struct Windows;
 
 impl super::Host for Windows {
+    /// The brain erases Credential Manager's entries, Kumochi's folders and its Claude Code folder.
+    const DELETE_EVERYTHING: bool = true;
+
     /// The binding of its own windows, the dock's keys and plain Esc, which fail together, the
     /// pointer's screen watch and the renderer's drawing stage.
     const REPORT: Report = Report::wired(&[

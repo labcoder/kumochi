@@ -16,7 +16,6 @@ use kumochi_shell_core::presence::wanted::{Front, PeekEvent};
 use kumochi_shell_core::runs::{EraseStatus, Maintenance, Notice};
 use kumochi_shell_core::settings::{AppearanceChange, Update};
 
-use super::erase::Consent;
 use super::tests::settings_at;
 use super::{
     Act, Begun, DockGeometry, NativeEvent, Next, Owed, Pick, Quit, SettingsPress, Shell, TypingAsk,
@@ -600,12 +599,11 @@ fn offer(shell: &Shell) -> u64 {
     }
 }
 
-/// The shipped shell offers Delete everything: Privacy's row is available and the dialog's final
-/// button live, and its press sends one confirmation with the checkbox as it stood.
+/// The shipped shell offers Delete everything: Privacy's row is available, and the final button's
+/// press sends one confirmation with the checkbox as it stood.
 #[test]
 fn the_shipped_shell_offers_delete_everything() {
     let (mut shell, heard, panel) = with_panel(Instant::now());
-    assert!(shell.screen.offered, "the final button shows enabled");
     assert_eq!(shell.screen.status, EraseStatus::Available);
     sent(&heard);
     let opening = shell
@@ -624,6 +622,23 @@ fn the_shipped_shell_offers_delete_everything() {
     assert_eq!(shell.screen.status, EraseStatus::Requesting);
 }
 
+/// Where the platform doesn't erase, a press sends nothing and spends nothing: the opening still
+/// takes the press once the platform does.
+#[test]
+fn a_platform_that_cannot_erase_sends_no_confirmation() {
+    let (link, heard) = recording();
+    let mut shell = Shell::new(link);
+    connect(&mut shell, 1);
+    shell.apply(settings_at(1, DockPosition::Center));
+    sent(&heard);
+    let opening = shell.opening.expect("the open profile's opening");
+    shell.confirm_erase_on(false, opening, true);
+    assert_eq!(sent(&heard), [], "the platform doesn't erase");
+    assert_eq!(shell.erase_status(), EraseStatus::Available);
+    shell.confirm_erase_on(true, opening, true);
+    assert_eq!(sent(&heard), [erase(1, true)]);
+}
+
 /// The pump issues an opening when the profile opens and takes one press for it: a press for
 /// another opening, a repeat or a press from before a reconnect sends nothing, and only a press
 /// for the current opening does.
@@ -631,7 +646,6 @@ fn the_shipped_shell_offers_delete_everything() {
 fn one_confirmation_per_opening_with_its_choice() {
     let (link, heard) = recording();
     let mut shell = Shell::new(link);
-    shell.consent = Consent::On;
     connect(&mut shell, 1);
     assert_eq!(
         shell.opening, None,
@@ -730,7 +744,6 @@ fn restarting_tells_the_window_before_it_ends() {
 /// A shell with its dock placed and showing at rest and its profile open.
 pub(super) fn placed_with_a_profile(now: Instant) -> (Shell, Receiver<ControlToBrain>) {
     let (mut shell, heard) = super::capture_tests::connected(now);
-    shell.consent = Consent::On;
     shell.apply(settings_at(1, DockPosition::Center));
     let geometry = DockGeometry::new(
         Position::Center,
@@ -956,7 +969,6 @@ fn the_popout_confirms_where_delete_was_pressed() {
 
     let now = Instant::now();
     let (mut shell, heard) = super::capture_tests::connected(now);
-    shell.consent = Consent::On;
     shell.apply(settings_at(1, DockPosition::Center));
     shell.surface(Event::OpenWindow(Tab::Settings), now);
     let window = shell.popout().expect("window opening").generation;

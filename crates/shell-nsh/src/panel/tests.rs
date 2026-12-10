@@ -645,7 +645,6 @@ impl<const OFFLINE: bool> Component for OfferedPrivacy<OFFLINE> {
                 } else {
                     kumochi_shell_core::link::LinkState::Connected
                 },
-                offered: true,
                 opening: Some(7),
                 appearance_generation: (!OFFLINE).then_some(1),
                 assistant: "Kumo".to_owned(),

@@ -1,5 +1,6 @@
 //! Delete everything in the pump: shell-core's `Runs` keeps the erase's status, this decides the
-//! app window's page from it, and one switch keeps a confirmation from ever going out.
+//! app window's page from it, and the platform's `DELETE_EVERYTHING` keeps a confirmation from
+//! going out where the brain can't erase yet.
 
 use std::time::Instant;
 
@@ -13,23 +14,8 @@ use super::{Act, Next, Offer, Owed, Shell};
 use crate::platform::erase::{Page, Press, Screen};
 use crate::platform::settings_view::{GeneralDisplay, PrivacyDisplay, VoiceDisplay, VoicePress};
 use crate::platform::welcome_view::Detail;
+use crate::platform::{Host as _, Os};
 use crate::ui::theme::Backdrop;
-
-/// Delete everything is offered (OSC-917). False would keep every build from sending a
-/// confirmation while the row and its dialog still show; `the_shipped_shell_offers_delete_everything`
-/// pins it on.
-pub(super) const OFFERED: bool = true;
-
-/// Whether this shell takes a confirmation at all.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Consent {
-    Off,
-    On,
-}
-
-impl Consent {
-    pub(super) const SHIPPED: Self = if OFFERED { Self::On } else { Self::Off };
-}
 
 impl Shell {
     /// Tells `Runs` what the link said of the erase, ahead of the event's own handling. A new
@@ -234,12 +220,20 @@ impl Shell {
         }
     }
 
-    /// One send per opening, from the admitted Settings host whose dialog it was, and only one this
-    /// build may make; the next consent needs a new opening. The host stays up and its row reads
-    /// the request; only maintenance withdraws it.
-    #[expect(clippy::fn_params_excessive_bools, reason = "the checkbox's one bit")]
+    /// One send per opening, from the admitted Settings host whose dialog it was, and only where
+    /// the platform erases; the next consent needs a new opening. The host stays up and its row
+    /// reads the request; only maintenance withdraws it.
     pub(super) fn confirm_erase(&mut self, opening: u64, remove_models: bool) {
-        if self.quit || self.consent != Consent::On || self.opening != Some(opening) {
+        self.confirm_erase_on(Os::DELETE_EVERYTHING, opening, remove_models);
+    }
+
+    /// [`Self::confirm_erase`] with the platform's answer given, so the off case is testable.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the platform's bit and the checkbox's"
+    )]
+    pub(super) fn confirm_erase_on(&mut self, offered: bool, opening: u64, remove_models: bool) {
+        if self.quit || !offered || self.opening != Some(opening) {
             return;
         }
         let Self {
@@ -346,7 +340,6 @@ impl Shell {
             status,
             link: self.linked,
             retry,
-            offered: self.consent == Consent::On,
             opening: self.opening,
             window: self.window,
             assistant: assistant.to_owned(),

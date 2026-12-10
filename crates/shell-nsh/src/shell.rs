@@ -797,8 +797,6 @@ pub(crate) struct Shell {
     /// What the root was last told the app window shows.
     screen: Screen,
     connections: connections::Mounted,
-    /// Whether this build takes a confirmation: [`erase::OFFERED`].
-    consent: erase::Consent,
     /// The opening a confirmation is taken for now, and the last one issued.
     opening: Option<u64>,
     openings: u64,
@@ -866,7 +864,6 @@ impl Shell {
             settings_picker: None,
             screen: Screen::default(),
             connections: connections::Mounted::default(),
-            consent: erase::Consent::SHIPPED,
             opening: None,
             openings: 0,
             window: 0,

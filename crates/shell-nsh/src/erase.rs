@@ -24,6 +24,7 @@ use super::settings_view::{
 use super::welcome_view::{Detail, WelcomeInput, welcome};
 use crate::platform::shell::chat::pick::ChipShown;
 use crate::platform::shell::connections;
+use crate::platform::{Host as _, Os};
 use crate::ui::button::{Kind, action};
 use crate::ui::control::focus_ring;
 use crate::ui::question::question;
@@ -49,8 +50,6 @@ pub(crate) struct Screen {
     pub(crate) link: LinkState,
     /// The link's Retry the maintenance page offers, under its offer's id.
     pub(crate) retry: Option<u64>,
-    /// This build may send a confirmation. While it can't, the final button stays disabled.
-    pub(crate) offered: bool,
     /// The opening a confirmation made now is for: the pump issues one when an ordinary profile
     /// opens and at each Settings host's visit, and a new connection or a spent press ends it.
     pub(crate) opening: Option<u64>,
@@ -79,7 +78,6 @@ impl Default for Screen {
             status: EraseStatus::Offline,
             link: LinkState::Connecting,
             retry: None,
-            offered: false,
             opening: None,
             window: 0,
             assistant: String::new(),
@@ -105,7 +103,6 @@ impl fmt::Debug for Screen {
             .field("status", &self.status)
             .field("link", &self.link)
             .field("retry", &self.retry)
-            .field("offered", &self.offered)
             .field("opening", &self.opening)
             .field("window", &self.window)
             .field("assistant_len", &self.assistant.len())
@@ -423,7 +420,7 @@ fn confirmation(
     confirm: impl Fn(u64, bool) + 'static,
 ) -> impl IntoElement {
     let strings = Strings::english();
-    let (assistant, offered) = screen.with(|screen| (screen.assistant.clone(), screen.offered));
+    let assistant = screen.with(|screen| screen.assistant.clone());
     let close = move || consent.set(None);
     let scope = [
         strings.with_names(Text::EraseScopeHistory, &assistant),
@@ -455,7 +452,7 @@ fn confirmation(
             strings.get(Text::EraseCancel),
             strings.get(Text::EraseTitle),
         ),
-        move || !offered,
+        || !Os::DELETE_EVERYTHING,
         close,
         move || {
             // Taken before anything re-renders, so a second press finds nothing to confirm.

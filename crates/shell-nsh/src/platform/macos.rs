@@ -105,6 +105,9 @@ impl Scheme for Mac {
 }
 
 impl Host for Mac {
+    /// Off until the Mac brain's erase of the Keychain and Kumochi's folders exists; flip it with that.
+    const DELETE_EVERYTHING: bool = false;
+
     /// The dock's window, plain Esc and drawings, which only first light's Dev build reaches: `start`
     /// refuses any other. The pump fails the keys and the screen watch.
     const REPORT: Report = Report::wired(&[Role::Surfaces, Role::Escape, Role::Drawing]);
