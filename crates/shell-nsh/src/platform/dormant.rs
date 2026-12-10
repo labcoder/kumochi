@@ -14,6 +14,7 @@ use kumochi_shell_core::link::LinkHandle;
 use kumochi_shell_core::presence::exclusion::machine::Slot;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::surface::{Failure, Outcome, Receipt, Request};
+use kumochi_shell_core::voice::gates::CutView;
 use nsh_core::NodeId;
 use nsh_core::desktop::{WindowAttributes, WindowPointerEvents};
 use nsh_core::element::Owner;
@@ -172,7 +173,7 @@ impl<T: DormantKeys> Keys for T {
     const PLAIN_ESCAPE: EscapeSource = EscapeSource::Own;
 
     /// Nothing listens: Keys isn't in `REPORT`, so the pump has failed the keys.
-    fn watch(_link: LinkHandle, _route: Sender<NativeEvent>) {}
+    fn watch(_link: LinkHandle, _route: Sender<NativeEvent>, _cuts: CutView) {}
 
     /// Nothing listens, so nothing is wired.
     fn wire(_route: Sender<NativeEvent>) {}
