@@ -1133,7 +1133,8 @@ leaves "Speaking" and the peek's own Stop control.
 Before the first `Connected` the root holds
 `Told::UNLINKED`, which shows Offline. The view mounts with the open peek and goes with it, so a
 closed peek keeps no pose animator or shader view, and the window's shader device opens at the
-shortcut's key-down or the first peek ([kumo.md](kumo.md)). A Gate preset starts its clock once on the first confirmed placement of its
+shortcut's key-down or the first peek and closes once nothing has used it for one to two minutes
+([kumo.md](kumo.md)). A Gate preset starts its clock once on the first confirmed placement of its
 requested form: the resting pill or the open peek, not the panel. The bar, tray, and peek
 read that same epoch after reflow or reopening. The root tracks the mood independently:
 a completion schedules one wake to restore the standing notice in the light, tooltip and card.
@@ -2944,6 +2945,21 @@ network host, so keep them that way. It's used from the git source, not carried 
 The backend enables `dx12-shader-recovery` for Kumo. It implies `shader` and requires the
 removal-safe wgpu-core used by the drawing renderer (see [render.md](render.md#the-carried-wgpu-core)).
 An ordinary build with `shader` alone does not opt into automatic teardown and replacement.
+
+The Windows backend's patch also releases an idle shader device. Upstream keeps a surface's
+device from its first shader mount until the window closes, with a hot driver thread at rest.
+Once a device is open, a UI-thread timer checks it every 60 s (`SHADER_IDLE_MS`). When no view,
+transition or reader held it at two checks in a row and none took it in between, so it has been idle
+for at least a minute, the surface drops it on a thread of its own and goes back to unopened. The
+next shader mount opens a new one through the usual `Renderer::open`. A device that is opening,
+recovering or lost is never released, and neither is any device once the process has spent its
+DX12 recovery admission, so a replacement is never thrown away. A healthy device's drop proves its
+queue finished and runs no lost callback, so a release leaves the admission fresh.
+
+Known limit: the carried wgpu-core's `Queue::drop` runs the lost callback when it can't prove the
+queue finished. A device removed in the few milliseconds between the UI-thread check and the
+release thread's fence read therefore spends the process's one recovery with no renderer left to
+replace, and Kumo stays plain for the rest of the session.
 
 `nsh-core`, `nsh-engine` and `nsh-platform-windows` are carried under `vendor/`. Their published
 0.9.0 packages identify source revision `82eb033`, whose sources of these three packages are
