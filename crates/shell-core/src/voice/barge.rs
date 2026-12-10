@@ -428,10 +428,15 @@ impl<Q> Barge<Q> {
 
     /// Whether a question waits on speech it cut.
     pub fn typed_waits(&self) -> bool {
-        matches!(
-            self.waiting.as_ref().and_then(|w| w.next.as_ref()),
-            Some(Input::Typed(_))
-        )
+        self.typed().is_some()
+    }
+
+    /// The question waiting on speech it cut, for the host's eligibility read.
+    pub fn typed(&self) -> Option<&Q> {
+        match self.waiting.as_ref().and_then(|w| w.next.as_ref()) {
+            Some(Input::Typed(typed)) => Some(typed),
+            _ => None,
+        }
     }
 
     /// The next wake the drain needs: the recheck, or its deadline when sooner.

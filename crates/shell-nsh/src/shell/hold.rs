@@ -4,7 +4,6 @@
 //! after the event that poked it, or at their deadline through the pump's wake. A failure shows
 //! in the peek for its linger, its sentence as line one.
 
-use std::convert::Infallible;
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -33,6 +32,7 @@ use kumochi_shell_core::voice::release::{Cover, Live, Screen, Watch};
 use kumochi_shell_core::voice::source::{Forward, SourceEvent};
 use kumochi_shell_core::voice::{Collection, FailureReason, FailureStage, Offer, Stamp, State};
 
+use super::chat::compose::CutSend;
 use super::{
     Act, Admission, Capture, HoldKey, KeysRole, Next, Owed, Page, Scenes, Shell, SurfaceEvent,
     WatchPhase,
@@ -57,7 +57,7 @@ pub(super) struct HoldOwner {
     /// When a busy speaker is offered its stop again.
     stop_retry: Option<Instant>,
     /// The drain of speech a hold cut, and the wake it last owed the pump.
-    barge: Barge<Infallible>,
+    barge: Barge<CutSend>,
     barge_woken: Option<Instant>,
     /// A test's microphone, started in place of the device's.
     #[cfg(test)]
