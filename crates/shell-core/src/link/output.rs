@@ -66,7 +66,10 @@ pub struct PairForTests {
     pub session: u64,
     pub block: TurnBlock,
     pub active: Option<ActiveRun>,
+    /// Whether it takes a hold now.
     pub ready: bool,
+    /// Whether it takes a typed turn now.
+    pub turns: bool,
 }
 
 #[cfg(any(test, feature = "test-support"))]

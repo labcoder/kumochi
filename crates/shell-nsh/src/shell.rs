@@ -1011,7 +1011,7 @@ impl Shell {
                 None
             }
             NativeEvent::Compose(visit, input) => {
-                self.compose(visit, input);
+                self.compose(visit, input, now);
                 None
             }
             NativeEvent::Erase(press) => {
