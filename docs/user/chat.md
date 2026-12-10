@@ -79,14 +79,20 @@ With Talk-back on, each sentence or line of an answer appears as Kumo starts say
 voice is late, stops or can't speak, the whole answer shows at once and the rest streams as it
 arrives.
 
-The chip at the start of the box's second row shows Kumo's model and how hard it thinks, such as
-**Luna · High**. Press it to pick another: type to search, pick a model (the picker stays open
+The chip at the start of the box's second row shows the model of the chat you're in and how hard
+it thinks, such as **Luna · High**. Press it to pick another: type to search, pick a model (the picker stays open
 and keeps its thinking level if the model has it), then a level, which closes the picker; a
 double-click or Enter on a model picks it and closes. Esc closes and keeps what you picked. This is
 the same choice as Settings' **Model** (**Models › Chat** in NativeShell), and it applies from
 your next message; an answer already under way finishes on the model it started with. Each change
 leaves a line in the conversation, such as **Now on Luna · High**. If your accounts no longer
 offer the model, the chip says **Pick another**.
+
+In NativeShell, a task's chip is that task's model and level. Picking there changes only that
+task, from its next message, and **Use the default** at the top of the list makes it follow
+**Models › Chat** again. Kumo's chat follows **Models › Chat**. While Kumochi checks a chat's
+model the chip can't be pressed, and if a change can't be saved the chip goes back to the saved
+one.
 
 If nothing is connected that could answer, a card above the box says **I need a model to think
 with**, and **Open Connections** takes you there; the box stays, so you can write ahead. If your

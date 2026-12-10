@@ -17,6 +17,7 @@ use kumochi_shell_core::strings::{Strings, Text};
 
 use super::super::{Next, Owed, Scenes, Shell};
 use super::Visit;
+use super::model::ChipTarget;
 use super::pick::{self, ChipShown, PickInput};
 
 /// What the box asks of the pump.
@@ -177,8 +178,8 @@ pub(super) struct Compose {
     told: Vec<Told>,
     /// What the box was last told, while a visit shows it.
     shown: Option<Composer>,
-    /// The model picker, while it's open.
-    pub(super) picker: Option<Picker>,
+    /// The model picker while it's open, and what its chip edited when it opened.
+    pub(super) picker: Option<(ChipTarget, Picker)>,
 }
 
 impl Compose {
@@ -581,6 +582,7 @@ impl Shell {
             });
             (asking, held)
         };
+        let target = self.chip_settle();
         let mut m = self.chat.0.borrow_mut();
         if !asking {
             m.close_question();
@@ -606,7 +608,12 @@ impl Shell {
                         .map(str::to_owned),
                 }
             }),
-            chip: pick::chip_shown(&self.prefs, m.compose.picker.as_ref()),
+            chip: pick::chat_chip(
+                &self.prefs,
+                &m.runs.model_choice(),
+                target,
+                m.compose.picker.as_ref().map(|(_, picker)| picker),
+            ),
         };
         let told = std::mem::take(&mut m.compose.told);
         // Told again on each visit, so no box shows what was true before it was hidden.

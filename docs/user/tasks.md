@@ -29,6 +29,10 @@ the typing panel for a separate conversation, created only when you send its fir
 Closing the tasks panel doesn't erase anything or change where input goes. A switch affects
 future messages, never a message already sent.
 
+A task starts on Settings › Models › Chat and follows it until you pick another model or level
+on the chip in its message box (NativeShell); **Use the default** makes it follow again. A change
+applies from the task's next message.
+
 If you send again before a new task's first message is acknowledged, the second message stays
 in the typing box with a busy notice. Retry once the task is ready to continue it, or choose
 **New task** again to start a separate conversation.

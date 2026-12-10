@@ -442,7 +442,8 @@ Settings is drawn as Paper lays it out, from five more:
 The sections are listed in Paper's order: General, Appearance, Connections, Models, Voice,
 Shortcut, Privacy, About. Models (`settings_view::models`) has one row per job, each a button
 that opens the message box's picker ([the model chip](#the-message-box)) below it. Chat is the
-global default, so a pick there and in Kumo's chat write the same value. The settings picker is
+global default, so a pick there and in Kumo's chat, while it follows the default, write the same
+value. The settings picker is
 its own `Picker`, kept beside the admission that opened it (`Shell::settings_picker`), and is
 dropped once that settings host is no longer admitted. One picker is open at a time: opening
 either closes the other, so neither ticks a model the other replaced. Drawing's row waits on
@@ -1726,11 +1727,33 @@ sequenceDiagram
 - **Projection.** The pump tells the box `Composer { online, working, stops, asking, chip }`
   only while a visit shows it, and again on each visit, so a box never shows what was true before
   it was hidden.
-- **The model chip** (`ui::picker`, `shell::chat::pick`). Row two starts with the chip: the
-  default model and its level as the catalogs name them (`picker::chip`), "Pick another" once no
-  catalog offers it. In Kumo's chat the chip is the global default, the value Settings › Models ›
-  Chat shows, so a pick sends `SetDefaultModel` through `Settings::send_model_choice`'s pending
-  slot; the chip shows the newest queued or saved choice, so a refused save puts the old one back.
+- **The model chip** (`ui::picker`, `shell::chat::pick`, `shell::chat::model`). Row two starts
+  with the chip: the model and level the open chat runs on as the catalogs name them
+  (`picker::chip`), "Pick another" once no catalog offers it or the chat's saved choice is
+  `Unavailable`. It shows only what the brain committed: the chat's by-id answer
+  (`Runs::model_choice`), or the default it follows. `Shell::chip_target` says what a pick edits:
+  - `Global`, in a New chat and in Kumo's while it follows the default: a pick sends
+    `SetDefaultModel` through `Settings::send_model_choice`'s pending slot, and the chip shows the
+    newest queued or saved default, so a refused save puts the old one back.
+  - `Chat(thread)`, in a task, and in Kumo's only while it holds a choice an earlier build left:
+    a pick sends `SetModel { thread, Some }`, and the picker's first entry, Use the default, sends
+    a real Clear (`SetModel { thread, None }`), never a copy of today's default. The entry's line
+    is the default's model and level, it's ticked while the chat follows the default, a search
+    never hides it, and Up from the first model reaches it. Nothing here gives Kumo's chat a
+    choice of its own.
+  - `Unsettled`, while the chat's read or a write is unanswered: the chip is disabled and drawn as
+    "Choose a model", with "Checking this chat's model" as its accessible text. After a write it
+    shows what the brain answered, never the pick. A refused write, or one unanswered after
+    `MODEL_WRITE_TIME`, rereads, and the chip and an open picker go back to the saved choice
+    without a line, as a refused default save does.
+  - `ReadOnly`, disabled too: a chat the brain answered `Missing` (deleted elsewhere) shows the
+    default, and while the default is local, or none because the brain couldn't read its settings,
+    the brain refuses every chat's write, so a chat's chip shows its choice but can't be pressed.
+    A chat's picker never lists local models.
+
+  The open picker keeps the target it opened on (`Compose::picker`). `chip_settle` closes it once
+  the chip edits something else, such as a New chat promoted to a task or a chat gone, and keeps it
+  while the same chat is Checking, where it drops every input but a close.
   The pump keeps each `DataToShell::Models` catalog in its `Settings` (credited as any frame).
   Pressing the chip opens an nsh-base popover above it at one fixed height: a search, the models
   under their connections' headings in a list that alone scrolls, and the picked model's levels.
