@@ -60,6 +60,52 @@ pub enum Sleeping {
     Shown,
 }
 
+/// The window's content width, in points, from which Chat, Settings and Tasks lay out wide.
+pub const WIDE_FROM: f32 = 720.0;
+
+/// Whether a host `width` points wide lays out wide: Tasks' columns and sidebar, Chat's window
+/// margins and Settings' wide sidebar. The panel is 520, so never.
+pub fn wide(width: f32) -> bool {
+    width >= WIDE_FROM
+}
+
+/// A column of the wide overview, left to right.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Column {
+    NeedsYou,
+    Working,
+    Done,
+    Sleeping,
+}
+
+impl Column {
+    /// The groups it stacks, top to bottom: Done carries Earlier.
+    pub fn groups(self) -> &'static [Group] {
+        match self {
+            Self::NeedsYou => &[Group::NeedsYou],
+            Self::Working => &[Group::Working],
+            Self::Done => &[Group::Done, Group::Earlier],
+            Self::Sleeping => &[Group::Sleeping],
+        }
+    }
+}
+
+/// The wide overview's columns: the three always, so a card never moves sideways as another
+/// column empties, and Sleeping last while the overview carries its group.
+pub fn columns(groups: impl IntoIterator<Item = Group>) -> &'static [Column] {
+    const ALL: [Column; 4] = [
+        Column::NeedsYou,
+        Column::Working,
+        Column::Done,
+        Column::Sleeping,
+    ];
+    if groups.into_iter().any(|group| group == Group::Sleeping) {
+        &ALL
+    } else {
+        &ALL[..3]
+    }
+}
+
 /// What the list can show before, or instead of, its rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum List {

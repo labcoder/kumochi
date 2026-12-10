@@ -1797,6 +1797,40 @@ impl LinkHandle {
             .unwrap_or(false)
     }
 
+    /// Queues a read-only control message for `session` without waiting: false when the outbox is
+    /// contended, the pair is closed or fenced, or its queue is full. Reads only; a message that
+    /// revokes input or changes the erase debt goes through `send_control`.
+    pub fn try_send_read(&self, session: &Session, message: ControlToBrain) -> bool {
+        if self.worker.is_none()
+            || !session.open()
+            || self.shared.erase_fenced(session.generation)
+            || session.revokes_input(&message)
+        {
+            return false;
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(recording) = &self.control_recording {
+            return self.shared.queue_control(
+                session,
+                recording,
+                &mut QueuedInput::default(),
+                message,
+            );
+        }
+        let Ok(mut outbox) = self.shared.outbox.try_lock() else {
+            return false;
+        };
+        let Some(outbox) = outbox.as_mut().filter(|outbox| {
+            outbox.generation == session.generation
+                && !outbox.pipe.is_aborted()
+                && session.alive.load(Ordering::Acquire)
+        }) else {
+            return false;
+        };
+        self.shared
+            .queue_control(session, &outbox.control, &mut outbox.queued_input, message)
+    }
+
     /// Whether the ordinary queued output can admit a Settings audition without cutting other work.
     ///
     /// # Errors

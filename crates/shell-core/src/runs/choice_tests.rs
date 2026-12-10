@@ -2,14 +2,14 @@
 //! focus, promotion, Kumo's id arriving, a delete and a reconnect each ask again, and no answer
 //! asked under an older key, an earlier write or a lost one can win.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::{
     ChoiceRead, ChoiceRev, ConnectionKind, ControlToBrain, ControlToShell, Effort, Incarnation,
     ModelChoice, ModelSlug, Phase, RunId, RunOrigin, SavedChoice, ThreadId, ThreadOp,
 };
 
-use super::{Choice, MODEL_READ_RETRY, MODEL_WRITE_TIME, Runs};
+use super::{Choice, MODEL_READ_RETRY, MODEL_READ_TIME, MODEL_WRITE_TIME, Runs};
 
 const KUMO: ThreadId = ThreadId(1);
 const TASK: ThreadId = ThreadId(9);
@@ -476,4 +476,62 @@ fn a_write_answer_past_its_deadline_is_not_used() {
             revision: ChoiceRev(1)
         }
     );
+}
+
+/// R6: the pump's wake follows whichever deadline is next. Mutation: give only the retry.
+#[test]
+fn model_due_names_each_deadline_the_choice_waits_on() {
+    let now = Instant::now();
+    let mut runs = connected();
+    assert_eq!(runs.model_due(), None, "Kumo's read isn't asked yet");
+    assert_eq!(runs.model_read(now), Some(read(1, KUMO)));
+    assert_eq!(runs.model_due(), Some(now + MODEL_READ_TIME));
+    runs.apply_model(&answer(1, KUMO, found(SavedChoice::Inherit, 0)), now);
+    assert_eq!(runs.model_due(), None);
+    assert!(runs.set_model(None, now).is_some());
+    assert_eq!(runs.model_due(), Some(now + MODEL_WRITE_TIME));
+    runs.apply_model(&written(2, KUMO, ChoiceRead::Failed), now);
+    assert_eq!(runs.model_read(now), Some(read(3, KUMO)));
+    runs.apply_model(&answer(3, KUMO, ChoiceRead::Failed), now);
+    assert_eq!(runs.model_due(), Some(now + MODEL_READ_RETRY));
+}
+
+/// A read whose answer never comes is asked again at its deadline, not a moment before, and its
+/// late answer can't settle the chat. Mutation: never expire a read.
+#[test]
+fn an_unanswered_read_is_asked_again_at_its_deadline() {
+    let now = Instant::now();
+    let mut runs = connected();
+    runs.select_thread(Some(TASK));
+    assert_eq!(runs.model_read(now), Some(read(1, TASK)));
+    let at = now + MODEL_READ_TIME;
+    let early = at
+        .checked_sub(Duration::from_millis(1))
+        .expect("after the epoch");
+    assert_eq!(runs.model_read(early), None);
+    assert_eq!(runs.model_read(at), Some(read(2, TASK)));
+    runs.apply_model(&answer(1, TASK, found(SavedChoice::Inherit, 4)), at);
+    assert_eq!(runs.model_choice(), Choice::Unknown, "the late answer");
+    runs.apply_model(&answer(2, TASK, found(SavedChoice::Inherit, 5)), at);
+    assert_eq!(
+        runs.model_choice(),
+        Choice::Found {
+            choice: SavedChoice::Inherit,
+            revision: ChoiceRev(5)
+        }
+    );
+}
+
+/// A chat answered missing with no delete behind it stays missing, never unknown, and owes no
+/// read or wake. Mutations: treat a missing answer as a failed read; ask a missing chat again.
+#[test]
+fn a_missing_chat_without_a_delete_stays_missing_with_nothing_owed() {
+    let (mut runs, now) = settled(TASK, ChoiceRead::Missing);
+    assert_eq!(runs.model_choice(), Choice::Missing);
+    assert_eq!(runs.model_due(), None);
+    assert_eq!(
+        runs.model_read(now + MODEL_READ_RETRY + MODEL_READ_TIME),
+        None
+    );
+    assert_eq!(runs.model_choice(), Choice::Missing);
 }

@@ -14,7 +14,7 @@ use async_channel::{Receiver, RecvError, Sender, TryRecvError};
 use kumochi_protocol::geometry::ReleasePointer;
 use kumochi_protocol::message::{
     AppearanceSettings, CaptureFor, ControlToBrain, DataToShell, DockPosition, GestureId,
-    LeaseGeneration, ModelChoice, SettingsOp, SettingsView,
+    HeldScreen, LeaseGeneration, ModelChoice, SettingsOp, SettingsView,
 };
 use kumochi_render::Event as StageEvent;
 use kumochi_scene::text::Bounded;
@@ -519,8 +519,28 @@ struct ReleaseWatch {
     lease: LeaseGeneration,
     input: CaptureFor,
     display: Changed,
-    changed: Changed,
+    unchanged: Unchanged,
     phase: WatchPhase,
+}
+
+/// What says the screen hasn't changed since a release, chosen once per release.
+#[derive(Debug)]
+enum Unchanged {
+    /// shortcut: a refusing shell has no presenter, so its release watch starts and stops the
+    /// sources on a bit of its own; this arm goes when drawings are on in every build (OSC-956).
+    Own(Changed),
+    /// The presenter owns the sources and the watch; the release watch only reads it.
+    Presenter,
+}
+
+impl Unchanged {
+    /// The release watch is over: a bit of the shell's own says so, and the presenter's watch
+    /// outlives it.
+    fn lapse(&self) {
+        if let Self::Own(changed) = self {
+            changed.set();
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -859,6 +879,9 @@ impl Shell {
             prefs: &self.prefs,
             drawings,
         });
+        for ask in drawings.take_watch_asks() {
+            self.owed.push(Owed::Next(Next::Watch(ask)));
+        }
         for act in drawings.take_acts() {
             if matches!(act, Act::End(..)) {
                 self.attention.disconnected();
@@ -1200,8 +1223,16 @@ impl Shell {
                 None
             }
             NativeEvent::Display(display) => {
+                // shortcut: a display change after the hold's picture that keeps the primary's origin,
+                // size and DPI doesn't clear its marks; OSC-954's next change treats a later `Display` as
+                // a screen change.
                 self.capture.revoke();
                 self.display = Some(display);
+                #[expect(
+                    clippy::redundant_closure_for_method_calls,
+                    reason = "the method's path fixes the driver's lifetime before the borrow names it"
+                )]
+                self.drive(|driver| driver.marks_display());
                 None
             }
             NativeEvent::WatchStarted { lease, started } => {
@@ -1222,7 +1253,14 @@ impl Shell {
                 }
                 None
             }
-            NativeEvent::ScreenWoke => None,
+            NativeEvent::ScreenWoke => {
+                #[expect(
+                    clippy::redundant_closure_for_method_calls,
+                    reason = "the method's path fixes the driver's lifetime before the borrow names it"
+                )]
+                self.drive(|driver| driver.source_woke());
+                None
+            }
             NativeEvent::Drawable(drawable) => {
                 // From the first accepted quit the dock draws nothing new; its watch can still be heard.
                 let quit = self.quit || self.link.is_quitting() || self.quitting.is_some();
@@ -1632,7 +1670,10 @@ impl Shell {
             lease,
             input,
             display: display.clone(),
-            changed: Changed::default(),
+            unchanged: match self.scenes {
+                Scenes::Drawn(_) => Unchanged::Presenter,
+                Scenes::Refused(_) => Unchanged::Own(Changed::default()),
+            },
             phase: WatchPhase::Covering(held, None),
         });
         self.excluding(now);
@@ -1640,17 +1681,30 @@ impl Shell {
     }
 
     fn watch_current(&self, watch: &ReleaseWatch, now: Instant) -> bool {
+        self.watch_holds(watch)
+            && self.session.as_ref().is_some_and(|s| {
+                self.capture
+                    .live(s.generation(), watch.input, watch.lease, now)
+            })
+    }
+
+    /// Whether nothing but the capture's own end can end `watch`: nothing changed, failed or
+    /// closed.
+    fn watch_holds(&self, watch: &ReleaseWatch) -> bool {
         !self.quit
             && !self.watch_failed
             && !self.keys.failed
             && !watch.display.is_set()
-            && !watch.changed.is_set()
-            && self.session.as_ref().is_some_and(|s| {
-                s.open()
-                    && self
-                        .capture
-                        .live(s.generation(), watch.input, watch.lease, now)
-            })
+            && match (&watch.unchanged, &self.scenes) {
+                (Unchanged::Own(changed), _) => !changed.is_set(),
+                // Before its release starts the watch there is nothing to read.
+                _ if matches!(watch.phase, WatchPhase::Covering(..)) => true,
+                (Unchanged::Presenter, Scenes::Drawn(drawings)) => {
+                    drawings.presenter().screen_unchanged()
+                }
+                (Unchanged::Presenter, Scenes::Refused(_)) => false,
+            }
+            && self.session.as_ref().is_some_and(Session::open)
     }
 
     fn ready_to_release(&self, lease: LeaseGeneration, now: Instant) -> bool {
@@ -1686,12 +1740,24 @@ impl Shell {
                     },
                     None => None,
                 };
-                let start = WatchAsk::Start {
-                    lease: watch.lease,
-                    held,
-                    changed: watch.changed.clone(),
-                };
-                self.owed.push(Owed::Next(Next::Watch(start)));
+                match &watch.unchanged {
+                    Unchanged::Own(changed) => {
+                        let start = WatchAsk::Start {
+                            lease: watch.lease,
+                            held,
+                            changed: changed.clone(),
+                        };
+                        self.owed.push(Owed::Next(Next::Watch(start)));
+                    }
+                    Unchanged::Presenter => {
+                        let gesture = ticket.as_ref().map(hold::HoldWatch::gesture);
+                        let after = self.chat.runs().newest_run();
+                        self.drive(|driver| {
+                            driver.marks_display();
+                            driver.marks_released(gesture, watch.lease, after, held);
+                        });
+                    }
+                }
                 watch.phase = WatchPhase::Starting(ticket);
             }
             self.watch = Some(watch);
@@ -1709,9 +1775,15 @@ impl Shell {
             WatchPhase::Starting(Some(ticket)) => self.hold_watched(ticket, false, now),
             _ => {}
         }
-        if started {
-            watch.changed.set();
-            self.owed.push(Owed::Next(Next::Watch(WatchAsk::Stop)));
+        match &watch.unchanged {
+            Unchanged::Own(changed) if started => {
+                changed.set();
+                self.owed.push(Owed::Next(Next::Watch(WatchAsk::Stop)));
+            }
+            // The presenter's watch outlives the capture, for the marks. A change its sources saw, a
+            // failed release, capture or picture, lost keys (`MarksDropped`) and a quit (the presenter's
+            // shutdown) each end it.
+            Unchanged::Own(_) | Unchanged::Presenter => {}
         }
         if self.capture.stand() == Stand::Granted {
             self.capture.revoke();
@@ -1905,10 +1977,15 @@ impl Shell {
         );
         if let Some(applied) = self.chat_heard(&event)
             && let LinkEvent::RunState {
-                run, thread, phase, ..
+                run,
+                thread,
+                phase,
+                origin,
+                ..
             } = event
         {
             self.hold_run(run, thread, phase, &applied);
+            self.drive(|driver| driver.marks_run(run, origin, applied.visible));
         }
         self.compose_heard(&event);
         self.ask_fixture();
@@ -2070,6 +2147,32 @@ impl Shell {
                 );
                 None
             }
+            // A refused capture, or an answer without the screen's picture, has nothing to mark.
+            LinkEvent::CaptureFailed {
+                generation,
+                capture_for: CaptureFor::Gesture(gesture),
+                ..
+            } if self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.generation() == generation) =>
+            {
+                self.drive(|driver| driver.marks_dropped(gesture));
+                None
+            }
+            LinkEvent::HoldScreen {
+                generation,
+                gesture,
+                outcome,
+            } if outcome != HeldScreen::Screen
+                && self
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| session.generation() == generation) =>
+            {
+                self.drive(|driver| driver.marks_dropped(gesture));
+                None
+            }
             LinkEvent::VoicePreview {
                 generation,
                 request,
@@ -2109,12 +2212,13 @@ impl Shell {
             | LinkEvent::HoldScreen { .. }
             | LinkEvent::VoicePreview { .. }
             | LinkEvent::VoicePreviewReady { .. }
-            | LinkEvent::ModelChoice { .. }
             | LinkEvent::KeyStage { .. }
             | LinkEvent::GitHubError { .. }
             | LinkEvent::HistoryCleanupPending { .. }
             // `erase_heard` took it.
             | LinkEvent::ProfileErase { .. }
+            // `chat_heard` took it.
+            | LinkEvent::ModelChoice { .. }
             // `edits_heard` took it.
             | LinkEvent::ThreadDeleted { .. } => None,
             // A debug brain's fixture-engine notice comes unasked on connect and owes no reply.
@@ -2392,7 +2496,7 @@ pub(crate) async fn run<F: Future<Output = ()>>(
         post(hide);
     }
     if let Some(watch) = shell.watch.take() {
-        watch.changed.set();
+        watch.unchanged.lapse();
         post(Next::Watch(WatchAsk::Stop));
     }
     if let Some(next) = shell.retire() {
