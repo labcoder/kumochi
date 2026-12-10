@@ -6,7 +6,7 @@ The unshipped `kumochi-shell-nsh` links [NativeShell v0.9.0](https://github.com/
 under [Apache-2.0](https://github.com/longbridge/nsh/blob/v0.9.0/LICENSE-APACHE). Its layout dependency
 [Taffy 0.16.1](https://crates.io/crates/taffy/0.16.1) is available under MIT.
 `nsh-core`, `nsh-engine` and `nsh-platform-windows` 0.9.0 are vendored under `vendor/`, each with
-its Apache-2.0 licence and a `patch.diff` of Kumochi's changes (docs/development/shell-nsh.md).
+its Apache-2.0 license and a `patch.diff` of Kumochi's changes (docs/development/shell-nsh.md).
 shell-core adapts one more file (below), and the optional updater isn't linked.
 
 ## CLDR number spell-out data
