@@ -1822,9 +1822,19 @@ tray also read.
 Pressing a Needs you card opens a reply field on it; one card's field is open at a time. Enter or
 Send posts `TasksInput::Answer`, and `Shell::answer_in_place` sends it through the message box's
 own decision (`typing::decide`), so a reply is refused or goes for the same reasons. It doesn't
-wait or ask: `Wait` becomes a `TurnBusy` refusal, and `Ask` becomes "One task works at a time."
-Blank words and a pair that doesn't admit a turn are answered before the task is selected, so
-they move nothing.
+wait: `Wait` becomes a `TurnBusy` refusal. A reply that would stop another task's run asks the
+box's question under its field (`typing::replace_question`, the same row and words): the pump
+keeps the one-use `TaskReplacement`, the card's task stays the target, and `Cards::asking` shows
+the question on that card, whose Not now takes the focus. Not now (`TasksInput::NotNow`) closes
+it, stopping and sending nothing, and the words stay in the field; the field closing on the
+question, when its card collapses or another card's opens, answers Not now too, and another card's
+reply closes a question no field shows before it goes. Send and stop it
+(`TasksInput::Replace`) spends it once with the field's words as they read then, which must match
+the words it asked for; a second press finds no question and sends nothing. The question closes,
+also stopping nothing, once it no longer stands (`Runs::replacement_stands`: the pair, target or
+working run changed) or the visit is gone, and the target is then released as for a refusal.
+While it shows, the card's Enter and Send do nothing. Blank words and a pair that doesn't admit a
+turn are answered before the task is selected, so they move nothing.
 `Runs` keeps one target, so the reply selects the card's task, and the task stays the target until
 the brain answers that turn: one `select_thread` there and one `back_to_kumo` back, since each
 forgets held texts.
@@ -1849,8 +1859,8 @@ Release rules, in `tasks_settle`:
   pair dropped), the tab's intent is applied again (see A task open): the target returns to Kumo
   from the overview, or stays on the task if it was opened meanwhile. A move something else
   already made, such as a confirmed delete, stays, since `apply` compares the target first.
-- Until then a hold goes to the task, not Kumo; Kumo's box and a second reply are refused as busy
-  rather than sent to the task.
+- Until then, and while the card's question is open, a hold goes to the task, not Kumo; Kumo's
+  box and a second reply are refused as busy rather than sent to the task.
 - Only a card the pump last posted under Needs you, on the Tasks visit that shows it, answers.
 
 The view keeps the reply's words as the message box keeps its own (`typing::settle`): a refusal
@@ -1859,9 +1869,8 @@ Closing and reopening the same card keeps a refused reply's words; opening anoth
 A reply's words are lost if the brain refuses its run after naming it, since the target is Kumo's
 by then (a shortcut in `tasks_settle`).
 
-shortcut: a reply while another task works says "One task works at a time." instead of asking to
-stop it, until cards get the one-task question (OSC-945). The overview shows Browse's first page;
-card times refresh with each change or visit, not on a timer.
+shortcut: the overview shows Browse's first page; card times refresh with each change or visit,
+not on a timer.
 
 #### Tasks in a wide window
 
@@ -2344,7 +2353,7 @@ sources depends on the build:
 | What the release watch reads | its own bit | `Presenter::screen_unchanged`, which never takes the bit |
 | Capture ends after its release, nothing changed | sets its bit and asks `Stop` | nothing: the presenter keeps listening for the marks |
 | The release isn't sent, its capture fails or the answer goes without the picture | sets its bit and asks `Stop` | `marks_dropped`: the presenter's watch ends and stops its sources |
-| Any other exit | sets its bit and asks `Stop` | nothing here: a change its sources saw, lost keys (`MarksDropped`) or a quit (the presenter's shutdown) ends the presenter's watch; a display change that keeps the primary's origin, size and DPI doesn't (below) |
+| Any other exit | sets its bit and asks `Stop` | nothing here: a change its sources saw, lost keys (`MarksDropped`) or a quit (the presenter's shutdown) ends the presenter's watch |
 | Marks | none: the refuser refuses screen scenes | shown under the presenter's watch |
 
 `ReleaseWatch` picks its arm, `Unchanged::Own` or `Unchanged::Presenter`, once per release; the
@@ -2366,12 +2375,25 @@ watch was told of. The pump tells the presenter:
 - `marks_dropped` on the hold owner's `MarksDropped` and `ReleaseFailed`, and on the current
   pair's `CaptureFailed` of the hold and `HoldScreen` with anything but `Screen`;
 - `marks_display` on each `Display` placement, with the primary display as it reads then (marks
-  show on the primary display only);
+  show on the primary display only); a placement after the first is a changed screen too, so
+  `marks_changed` comes first, whatever the display reads now;
+- `marks_ended` after any link event that let `Runs::take_ended` give a run, whose terminal state
+  and `RunEnd` are both in: its shown marks go 60 seconds later, and the watchdog is armed for
+  that limit, as GPUI's `marks_limit` does. The pump's due timer ticks the presenter at the
+  timer's own `now` (`owner::watchdog_fired_at`), so the marks go at the limit and not a tick
+  before;
+- `marks_off` when the current pair's `ScreenHolds` says the setting was turned off: marks that
+  are up go, and none shows for a hold already released;
 - `source_woke` on `ScreenWoke`.
 
+While the answer on screen lost its marks to a changed screen (`Presenter::marks_skipped`), the
+peek's second line says "Marks skipped: your screen changed" in the glance's place, though never
+over a failure's line, Esc's Stop or Clear, or a hold's warning.
+
 A lost session forgets the watched hold. A drop or a run's name redraws nothing, and the pump's
-settle only schedules the watchdog already armed. Each step's marks appear as it commits; they aren't timed
-to the spoken sentence.
+settle only schedules the watchdog already armed. Each step's marks appear as it commits; they
+aren't timed to the spoken sentence. Unchecking the screen box doesn't clear marks itself: they go
+when the brain's `ScreenHolds` says the setting is off.
 
 ## The dock's keys
 
@@ -2641,7 +2663,7 @@ folder yet. "Your data" holds Clear Kumo's chat, then Delete everything.
 - The pump issues each opening (`Screen::opening`): one when the profile opens, one at each host visit (the panel's activation, the pop-out's shown report, a restore from minimized included), and a new one after every press. A new connection ends it, and the view closes a dialog made under an older one. So a press made before the profile opened, in an earlier visit, repeated, from a host that has closed, or carried across a reconnect sends nothing. Only a press for the current visit's opening, while the profile is open, reaches `Runs::confirm_erase` (`Shell::confirm_erase`).
 - After it the profile is inert, and the host that asked stays up: its row reads "Requesting deletion…" under its title, and its controls, Delete… included, are disabled. A refusal reads in that same row. If the user closed the host meanwhile, the erase goes on, and a refusal opens the app window's refused page (`Page::Refused`) once, until its Close or until the status moves on, as on a reconnect. A lost connection is not a refusal: its outcome shows only in the next Settings visit. Only a maintenance status withdraws the panel and the pop-out and opens the maintenance page.
 - Opening, the checkbox, Cancel, Escape and closing the window send nothing.
-- The row then reads the status: requesting, the brain's refusal, a local refusal, offline or in use. It never reads "deleted". On the brain's `Restarting` it reads Paper's "Deleting…", the asking shell's last frame before it exits.
+- The row then reads the status: requesting, the brain's refusal, a local refusal, offline or in use. In use is the key row's live paste (`Connections::key_paste`): while a pasted key's write holds its permit, Delete… is disabled and a final press sends nothing, so the erase can't run under a key write that outlives a disconnect. It never reads "deleted". On the brain's `Restarting` it reads Paper's "Deleting…", the asking shell's last frame before it exits.
 
 **Off until activation.** `shell/erase.rs`'s `OFFERED` is false. While it is false, `Shell` takes no
 confirmation at all, and the dialog's final button shows disabled. The row and dialog still show,
@@ -2744,11 +2766,8 @@ machine stretches them.
   a fake stage and the UI thread's answers written by hand. Each clear by hand (a click, a key in
   another app, the wheel, Alt+Tab, Win+L, the next hold, Esc), the marks by eye over a light and a
   dark desktop and at 100% and 150% display scale, and the next hold's picture holding no marks
-  are native rows. The marks' 60-second limit, the setting and the "Marks skipped" line come with
-  OSC-954's next change. Its `run_ended` must re-arm the watchdog, as GPUI's `marks_limit` does.
-- A display change after a hold's picture that keeps the primary display's origin, size and DPI sets
-  no bit, so its marks stay (GPUI does the same; a `shortcut:` at `NativeEvent::Display`). OSC-954's
-  next change treats a `Display` after the first as a screen change.
+  are native rows, as are the 60-second limit by stopwatch and the "Marks skipped" line on the
+  peek. The tests drive the limit through the pump's due timer with written times.
 - The typing panel is unproved in the app: its first show, activation, focus and the foreground's
   return are native rows. The tests drive the pump's panel state, and the UI thread's once-per-opening
   activation, opening checks and dock-turn waits through a scripted activation on hidden windows of

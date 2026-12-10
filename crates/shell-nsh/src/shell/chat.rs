@@ -8,6 +8,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use kumochi_protocol::message::{
     ConnectionKind, DataToShell, DraftId, ModelInfo, Phase, RunId, SettingsView, ThreadId,
+    WorkingTask,
 };
 use kumochi_shell_core::link::{LinkEvent, PageSend, Session, policy};
 use kumochi_shell_core::presence::wanted::{Generation, Tab};
@@ -111,6 +112,13 @@ pub(crate) enum TasksInput {
         thread: ThreadId,
         words: String,
     },
+    /// "Not now" to a card's reply that would stop a working task, also sent as its field closes.
+    NotNow(ThreadId),
+    /// "Send and stop it", with the card's reply as it reads now.
+    Replace {
+        thread: ThreadId,
+        words: String,
+    },
     /// A card, a reply's Open the task, All tasks, Next or New task.
     Open(Open),
     /// The answer to a task's Delete… question.
@@ -133,6 +141,12 @@ impl fmt::Debug for TasksInput {
             Self::Sleeping(sleeping) => f.debug_tuple("Sleeping").field(sleeping).finish(),
             Self::Answer { thread, words } => f
                 .debug_struct("Answer")
+                .field("thread", thread)
+                .field("len", &words.len())
+                .finish(),
+            Self::NotNow(thread) => f.debug_tuple("NotNow").field(thread).finish(),
+            Self::Replace { thread, words } => f
+                .debug_struct("Replace")
                 .field("thread", thread)
                 .field("len", &words.len())
                 .finish(),
@@ -192,6 +206,17 @@ struct Model {
 }
 
 impl Model {
+    /// The working task's title while a listed row names its exact run; none when unnamed.
+    fn working_name(&self, working: WorkingTask) -> Option<&str> {
+        [
+            self.threads.row(working.thread),
+            self.browse.row(working.thread),
+        ]
+        .into_iter()
+        .flatten()
+        .find_map(|row| kumochi_shell_core::presence::kumo::task::working_title(working, row))
+    }
+
     fn refresh(&mut self) {
         self.published = self.runs.shown().map(paced);
         self.version = self.version.wrapping_add(1);
@@ -453,10 +478,7 @@ impl Chat {
             .runs
             .hold_replacement()
             .filter(|working| m.runs.hold_warning() == Some(*working))?;
-        let row = m.threads.row(working.thread);
-        let title = row
-            .and_then(|row| kumochi_shell_core::presence::kumo::task::working_title(working, row));
-        Some(title.unwrap_or_default().to_owned())
+        Some(m.working_name(working).unwrap_or_default().to_owned())
     }
 
     pub(super) fn runs_mut(&self) -> RefMut<'_, Runs> {
@@ -553,6 +575,8 @@ impl Chat {
             }
             // The Shell answers these, since they send on the pair.
             TasksInput::Answer { .. }
+            | TasksInput::NotNow(_)
+            | TasksInput::Replace { .. }
             | TasksInput::Delete(_)
             | TasksInput::Rename { .. }
             | TasksInput::CarryOn => {
@@ -738,6 +762,8 @@ impl Shell {
         }
         match input {
             TasksInput::Answer { thread, words } => self.answer_in_place(&visit, thread, words),
+            TasksInput::NotNow(thread) => self.answer_not_now(&visit, thread),
+            TasksInput::Replace { thread, words } => self.answer_replacing(&visit, thread, words),
             TasksInput::Delete(thread) => self.task_delete(&visit, thread, now),
             TasksInput::Rename { thread, title } => self.task_rename(&visit, thread, &title),
             TasksInput::CarryOn => {

@@ -546,6 +546,7 @@ impl Inbox {
     }
 
     /// Whether the owner wants the stage warm.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn warm(&self) -> bool {
         self.warm.load(Ordering::Acquire)
     }
