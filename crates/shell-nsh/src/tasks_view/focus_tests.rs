@@ -141,9 +141,15 @@ impl Component for Crossing {
     }
 }
 
-/// What the window crossing 720 focused, from `wide` with the focus on `held`, and the tab's node.
-fn crossing_from(wide: bool, held: &str) -> (Vec<NodeId>, NodeId) {
-    WIDE.set(wide);
+#[derive(Clone, Copy)]
+enum Laid {
+    List,
+    Board,
+}
+
+/// What the window crossing 720 focused, from `laid` with the focus on `held`, and the tab's node.
+fn crossing_from(laid: Laid, held: &str) -> (Vec<NodeId>, NodeId) {
+    WIDE.set(matches!(laid, Laid::Board));
     let (mut core, mut items) = core_of::<Crossing>();
     focus_on(&mut core, &mut items, held);
     let moved = pressed(&mut core, &mut items, "Cross");
@@ -154,17 +160,17 @@ fn crossing_from(wide: bool, held: &str) -> (Vec<NodeId>, NodeId) {
 #[test]
 fn crossing_720_moves_the_focus_to_the_tab_only_from_the_part_that_went() {
     let card = "Clouds deck, Done, Here are your slides";
-    for (wide, held, part) in [
-        (false, card, "the list"),
-        (true, card, "the board"),
-        (false, "All tasks", "the head's bar"),
-        (true, "Overview", "the sidebar"),
+    for (laid, held, part) in [
+        (Laid::List, card, "the list"),
+        (Laid::Board, card, "the board"),
+        (Laid::List, "All tasks", "the head's bar"),
+        (Laid::Board, "Overview", "the sidebar"),
     ] {
-        let (moved, tab) = crossing_from(wide, held);
+        let (moved, tab) = crossing_from(laid, held);
         assert_eq!(moved, [tab], "{part}");
     }
-    for wide in [false, true] {
-        let (moved, _) = crossing_from(wide, "Search tasks");
+    for laid in [Laid::List, Laid::Board] {
+        let (moved, _) = crossing_from(laid, "Search tasks");
         assert!(moved.is_empty(), "the search field stays through the swap");
     }
 }
