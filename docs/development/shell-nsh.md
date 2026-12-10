@@ -1133,7 +1133,8 @@ leaves "Speaking" and the peek's own Stop control.
 Before the first `Connected` the root holds
 `Told::UNLINKED`, which shows Offline. The view mounts with the open peek and goes with it, so a
 closed peek keeps no pose animator or shader view, and the window's shader device opens at the
-shortcut's key-down or the first peek ([kumo.md](kumo.md)). A Gate preset starts its clock once on the first confirmed placement of its
+shortcut's key-down or the first peek and closes once nothing has used it for one to two minutes
+([kumo.md](kumo.md)). A Gate preset starts its clock once on the first confirmed placement of its
 requested form: the resting pill or the open peek, not the panel. The bar, tray, and peek
 read that same epoch after reflow or reopening. The root tracks the mood independently:
 a completion schedules one wake to restore the standing notice in the light, tooltip and card.
@@ -1489,9 +1490,9 @@ path: the pin's view rebuilds its whole last block every frame, so streaming thr
 lay out the growing block again on each frame. The live answer turns into rich text in the same
 row once it settles (the handoff keeps the key); live formatting waits on an append path in the
 pin (OSC-1402). Plain paragraphs keep the body's 14/20 type and a blank line's spacing (inline code
-gets a shorter leading, so its monospace face can't make its line taller), and a
-`MarkdownPlugin` keeps single line breaks (standard Markdown joins them with spaces), so the
-switch only adds what formatting adds. A row reads its Markdown once (`answer::read`), when its
+gets a shorter leading, so its monospace face can't make its line taller), and the
+pin's `preserve_line_breaks` option keeps single line breaks (standard Markdown joins them with
+spaces), so the switch only adds what formatting adds. A row reads its Markdown once (`answer::read`), when its
 body changes. The view draws a copy of that document (the pin's `document` prop takes it by
 value) and the row's accessible name is its plain text, without the Markdown's marks, so a long
 answer isn't parsed a second time on the UI thread for its name (OSC-1434). Each list cell is drawn from a memo of its own row's inputs, so a publish that
@@ -2731,6 +2732,7 @@ folder yet. "Your data" holds Clear Kumo's chat, then Delete everything.
 - The pump issues each opening (`Screen::opening`): one when the profile opens, one at each host visit (the panel's activation, the pop-out's shown report, a restore from minimized included), and a new one after every press. A new connection ends it, and the view closes a dialog made under an older one. So a press made before the profile opened, in an earlier visit, repeated, from a host that has closed, or carried across a reconnect sends nothing. Only a press for the current visit's opening, while the profile is open, reaches `Runs::confirm_erase` (`Shell::confirm_erase`).
 - After it the profile is inert, and the host that asked stays up: its row reads "Requesting deletion…" under its title, and its controls, Delete… included, are disabled. A refusal reads in that same row. If the user closed the host meanwhile, the erase goes on, and a refusal opens the app window's refused page (`Page::Refused`) once, until its Close or until the status moves on, as on a reconnect. A lost connection is not a refusal: its outcome shows only in the next Settings visit. Only a maintenance status withdraws the panel and the pop-out and opens the maintenance page.
 - Opening, the checkbox, Cancel, Escape and closing the window send nothing.
+- The brain's `SettingsUnreadable` refusal (models to keep, settings unreadable) reads as its own line, `erase-settings-unreadable`, which says to reopen Kumochi and tick the voice-models checkbox; the shell's `Models` type carries the checkbox from the dialog and from Try again to the frame.
 - The row then reads the status: requesting, the brain's refusal, a local refusal, offline or in use. In use is the key row's live paste (`Connections::key_paste`): while a pasted key's write holds its permit, Delete… is disabled and a final press sends nothing, so the erase can't run under a key write that outlives a disconnect. It never reads "deleted". On the brain's `Restarting` it reads Paper's "Deleting…", the asking shell's last frame before it exits.
 
 **One switch, per platform.** `Host::DELETE_EVERYTHING` (`platform/mod.rs`) says whether a backend's
@@ -2944,6 +2946,21 @@ network host, so keep them that way. It's used from the git source, not carried 
 The backend enables `dx12-shader-recovery` for Kumo. It implies `shader` and requires the
 removal-safe wgpu-core used by the drawing renderer (see [render.md](render.md#the-carried-wgpu-core)).
 An ordinary build with `shader` alone does not opt into automatic teardown and replacement.
+
+The Windows backend's patch also releases an idle shader device. Upstream keeps a surface's
+device from its first shader mount until the window closes, with a hot driver thread at rest.
+Once a device is open, a UI-thread timer checks it every 60 s (`SHADER_IDLE_MS`). When no view,
+transition or reader held it at two checks in a row and none took it in between, so it has been idle
+for at least a minute, the surface drops it on a thread of its own and goes back to unopened. The
+next shader mount opens a new one through the usual `Renderer::open`. A device that is opening,
+recovering or lost is never released, and neither is any device once the process has spent its
+DX12 recovery admission, so a replacement is never thrown away. A healthy device's drop proves its
+queue finished and runs no lost callback, so a release leaves the admission fresh.
+
+Known limit: the carried wgpu-core's `Queue::drop` runs the lost callback when it can't prove the
+queue finished. A device removed in the few milliseconds between the UI-thread check and the
+release thread's fence read therefore spends the process's one recovery with no renderer left to
+replace, and Kumo stays plain for the rest of the session.
 
 `nsh-core`, `nsh-engine` and `nsh-platform-windows` are carried under `vendor/`. Their published
 0.9.0 packages identify source revision `82eb033`, whose sources of these three packages are

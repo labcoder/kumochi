@@ -24,8 +24,8 @@ pub struct Theme {
     pub line: Rgb,
     /// Host accent.
     pub accent: Rgb,
-    /// Callout backdrop.
-    pub halo: Rgb,
+    /// The spotlight's scrim.
+    pub scrim: Rgb,
     /// Categorical colors in order, which the named hues share.
     pub series: [Rgb; 8],
     /// Default font size in logical pixels.
@@ -43,7 +43,7 @@ impl Default for Theme {
             surface_raised: rgb(0x002a_2735),
             line: rgb(0x008d_88a0),
             accent: rgb(0x007a_a2ff),
-            halo: rgb(0x000d_0c12),
+            scrim: rgb(0x000d_0c12),
             series: [
                 0x007a_a2ff,
                 0x005f_d39a,

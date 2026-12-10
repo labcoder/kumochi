@@ -1,4 +1,4 @@
-// Modified for Kumochi: Windows shader recovery and reader scroll samples (docs/development/shell-nsh.md).
+// Modified for Kumochi: Windows shader recovery, idle device release and reader scroll samples (docs/development/shell-nsh.md).
 //! One surface: an engine thread and the views it mounts on the window's
 //! (main) thread.
 //!
@@ -88,6 +88,10 @@ const LATE: f64 = 0.05;
 /// How long a test's app waits for the ticker's frame before one runs
 /// without it ([`Surface::keep_deadline`]): a frame at 60 Hz.
 const TEST_FRAME: f64 = 1.0 / 60.0;
+
+/// How often an open shader device is checked for holders: two checks in a
+/// row with none release it ([`Surface::check_shader_idle`]).
+const SHADER_IDLE_MS: u64 = 60_000;
 
 thread_local! {
     /// The surfaces of this thread, by key.
@@ -299,6 +303,9 @@ pub(crate) struct Surface {
     shader_device: RefCell<ShaderDevice>,
     /// A one-shot retry of a published open that found a busy view.
     shader_retry: Cell<bool>,
+    /// While an open device's idle check is armed: whether its last check
+    /// found no holder.
+    shader_idle: Cell<Option<bool>>,
     /// The views whose shader or backdrop filter reads what is behind them
     /// (`sample_backdrop` / `backdropFilter`), stored as weak view handles so
     /// per-root queries prune dead readers without depending on `NodeId` reuse
@@ -426,6 +433,7 @@ impl Surface {
                 ShaderDevice::Open(None)
             }),
             shader_retry: Cell::new(false),
+            shader_idle: Cell::new(None),
             shader_views: Default::default(),
             backdrop_readers: RefCell::default(),
             asset_base: RefCell::new(None),
@@ -474,7 +482,14 @@ impl Surface {
         self.refuse_closed_factory();
         let mut device = self.shader_device.borrow_mut();
         match &*device {
-            ShaderDevice::Open(renderer) => return renderer.clone(),
+            ShaderDevice::Open(renderer) => {
+                // A hand-out starts the idle count again, so a holder taken
+                // and dropped between two checks still counts as a use.
+                if renderer.is_some() && self.shader_idle.get() == Some(true) {
+                    self.shader_idle.set(Some(false));
+                }
+                return renderer.clone();
+            }
             ShaderDevice::Opening { .. } | ShaderDevice::Recovering { .. } => return None,
             ShaderDevice::Unopened => {}
         }
@@ -554,11 +569,65 @@ impl Surface {
             if recovering {
                 self.publish_environment();
             }
+            if self.shader_idle.replace(Some(false)).is_none() {
+                self.arm_shader_idle();
+            }
             for view in views {
                 crate::shader::renderer_opened(self, &view, &renderer);
             }
         } else {
             self.control(EngineControl::shaders_unavailable);
+        }
+    }
+
+    fn arm_shader_idle(&self) {
+        let key = self.key;
+        if !crate::input::after_ms(SHADER_IDLE_MS, move || {
+            if let Some(surface) = Surface::by_key(key) {
+                surface.check_shader_idle();
+            }
+        }) {
+            self.shader_idle.set(None);
+        }
+    }
+
+    /// Releases a healthy device that nothing but the surface held at two
+    /// checks in a row; the next shader mount opens one again. A lost device
+    /// is recovery's, and the process's one replacement is never released.
+    fn check_shader_idle(&self) {
+        let Ok(mut device) = self.shader_device.try_borrow_mut() else {
+            self.arm_shader_idle();
+            return;
+        };
+        let ShaderDevice::Open(Some(renderer)) = &*device else {
+            self.shader_idle.set(None);
+            return;
+        };
+        if shader_lost(renderer) || !Renderer::can_open_initial() {
+            self.shader_idle.set(None);
+            return;
+        }
+        let unheld = Rc::strong_count(renderer) == 1;
+        if !unheld || self.shader_idle.get() != Some(true) {
+            self.shader_idle.set(Some(unheld));
+            drop(device);
+            self.arm_shader_idle();
+            return;
+        }
+        let released = std::mem::take(&mut *device);
+        self.shader_idle.set(None);
+        drop(device);
+        if let ShaderDevice::Open(Some(renderer)) = released
+            && let Ok(renderer) = Rc::try_unwrap(renderer)
+        {
+            // wgpu waits for the queue's last submission as it drops. A failed
+            // spawn drops the device here instead, on the UI thread.
+            let spawned = std::thread::Builder::new()
+                .name("nsh-shader-release".into())
+                .spawn(move || drop(renderer));
+            if let Err(e) = spawned {
+                log::warn!("shaders: no thread to release a device on ({e})");
+            }
         }
     }
 
@@ -2348,6 +2417,66 @@ mod tests {
         }));
         assert!(surface.pending.borrow().load(Ordering::Acquire));
         assert!(!surface.wants_frames());
+    }
+
+    #[test]
+    fn a_device_nothing_holds_for_two_idle_checks_is_released_and_reopens_on_demand() {
+        let surface = Surface::new(Environment::default());
+        assert!(
+            surface.wait_for_shader_renderer(),
+            "this test needs a live shader renderer"
+        );
+        assert_eq!(
+            surface.shader_idle.get(),
+            Some(false),
+            "opening arms the check"
+        );
+        // Each check that keeps the device arms the next one.
+        let check = || {
+            let armed = crate::input::pending_timers();
+            surface.check_shader_idle();
+            assert_eq!(crate::input::pending_timers(), armed + 1, "the check re-arms");
+        };
+        let held = surface.shader_renderer().expect("the open device");
+        check();
+        check();
+        assert_eq!(surface.shader_idle.get(), Some(false));
+        drop(held);
+        check();
+        assert_eq!(surface.shader_idle.get(), Some(true));
+        drop(surface.shader_renderer().expect("still open after one idle check"));
+        check();
+        assert!(
+            matches!(*surface.shader_device.borrow(), ShaderDevice::Open(Some(_))),
+            "a holder taken and dropped between checks counts as a use"
+        );
+        assert_eq!(surface.shader_idle.get(), Some(true));
+        let held = surface.shader_renderer().expect("still open");
+        check();
+        assert_eq!(
+            surface.shader_idle.get(),
+            Some(false),
+            "a holder starts the count again"
+        );
+        drop(held);
+        check();
+        assert!(matches!(
+            *surface.shader_device.borrow(),
+            ShaderDevice::Open(Some(_))
+        ));
+        let armed = crate::input::pending_timers();
+        surface.check_shader_idle();
+        assert_eq!(crate::input::pending_timers(), armed, "a release ends the chain");
+        assert!(matches!(
+            *surface.shader_device.borrow(),
+            ShaderDevice::Unopened
+        ));
+        assert_eq!(surface.shader_idle.get(), None);
+        assert!(surface.shader_renderer().is_none());
+        assert!(matches!(
+            *surface.shader_device.borrow(),
+            ShaderDevice::Opening { .. }
+        ));
     }
 
     #[test]

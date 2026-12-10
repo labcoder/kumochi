@@ -13,7 +13,7 @@ use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::Visibility;
 use kumochi_shell_core::presence::wanted::{Front, PeekEvent};
-use kumochi_shell_core::runs::{EraseStatus, Maintenance, Notice};
+use kumochi_shell_core::runs::{EraseStatus, Maintenance, Models, Notice};
 use kumochi_shell_core::settings::{AppearanceChange, Update};
 
 use super::tests::settings_at;
@@ -560,9 +560,8 @@ fn pick(shell: &mut Shell, pick: Pick) {
 }
 
 /// The final button of a confirmation made under `opening`, as every Settings host hands it on.
-#[expect(clippy::fn_params_excessive_bools, reason = "the checkbox's one bit")]
-fn confirm(shell: &mut Shell, opening: u64, remove_models: bool) {
-    shell.confirm_erase(opening, remove_models);
+fn confirm(shell: &mut Shell, opening: u64, models: Models) {
+    shell.confirm_erase(opening, models);
     shell.erase_screen();
 }
 
@@ -585,7 +584,7 @@ fn left(category: Category) -> Remaining {
 fn kept_choice(offer: u64) -> Press {
     Press::TryAgain {
         offer,
-        remove_models: false,
+        models: Models::Keep,
     }
 }
 
@@ -616,7 +615,7 @@ fn a_platform_that_erases_sends_the_confirmation() {
         panel,
         SettingsPress::ConfirmErase {
             opening,
-            remove_models: true,
+            models: Models::Remove,
         },
     );
     assert_eq!(sent(&heard), [erase(1, true)]);
@@ -638,7 +637,7 @@ fn a_platform_that_cannot_erase_disables_the_final_button_and_sends_nothing() {
         .expect("an open profile shows an opening");
     let press = SettingsPress::ConfirmErase {
         opening,
-        remove_models: true,
+        models: Models::Remove,
     };
     in_panel(&mut shell, panel, press.clone());
     assert_eq!(sent(&heard), [], "the platform doesn't erase");
@@ -665,16 +664,16 @@ fn one_confirmation_per_opening_with_its_choice() {
     assert_eq!(shell.erase_status(), EraseStatus::Available);
     sent(&heard);
     let opening = shell.opening.expect("the open profile's opening");
-    confirm(&mut shell, opening + 1, true);
+    confirm(&mut shell, opening + 1, Models::Remove);
     assert_eq!(sent(&heard), [], "not the pump's opening");
-    confirm(&mut shell, opening, true);
+    confirm(&mut shell, opening, Models::Remove);
     assert_eq!(sent(&heard), [erase(1, true)]);
     assert_eq!(shell.erase_status(), EraseStatus::Requesting);
     assert!(shell.inert(), "nothing else of the profile answers now");
-    confirm(&mut shell, opening, false);
+    confirm(&mut shell, opening, Models::Keep);
     assert_eq!(sent(&heard), [], "that opening's press was spent");
     let current = shell.opening.expect("a fresh opening");
-    confirm(&mut shell, current, false);
+    confirm(&mut shell, current, Models::Keep);
     assert_eq!(sent(&heard), [], "one per connection");
 
     shell.apply(LinkEvent::State(LinkState::Reconnecting));
@@ -683,9 +682,9 @@ fn one_confirmation_per_opening_with_its_choice() {
     sent(&heard);
     let reopened = shell.opening.expect("the reopened profile's opening");
     assert_ne!(reopened, current);
-    confirm(&mut shell, current, false);
+    confirm(&mut shell, current, Models::Keep);
     assert_eq!(sent(&heard), [], "a press from before the reconnect");
-    confirm(&mut shell, reopened, false);
+    confirm(&mut shell, reopened, Models::Keep);
     assert_eq!(sent(&heard), [erase(1, false)], "the checkbox as it stood");
 }
 
@@ -788,7 +787,7 @@ fn only_the_active_panel_can_save_appearance_or_confirm_an_erase() {
         .expect("an open profile keeps an erase opening with no app window");
     let delete = |opening| SettingsPress::ConfirmErase {
         opening,
-        remove_models: true,
+        models: Models::Remove,
     };
     let appearance = SettingsPress::Appearance {
         generation: 1,
@@ -842,7 +841,7 @@ fn a_departed_panel_s_confirmation_erases_nothing() {
         1,
         SettingsPress::ConfirmErase {
             opening,
-            remove_models: false,
+            models: Models::Keep,
         },
     );
     shell.native(
@@ -865,7 +864,7 @@ fn a_departed_panel_s_confirmation_erases_nothing() {
             2,
             SettingsPress::ConfirmErase {
                 opening,
-                remove_models: false,
+                models: Models::Keep,
             },
         )),
         now,
@@ -878,7 +877,7 @@ fn a_departed_panel_s_confirmation_erases_nothing() {
             2,
             SettingsPress::ConfirmErase {
                 opening: visit,
-                remove_models: false,
+                models: Models::Keep,
             },
         )),
         now,
@@ -905,7 +904,7 @@ fn confirmed_in_panel(now: Instant) -> (Shell, Receiver<ControlToBrain>) {
     let opening = shell.opening.expect("the visit's opening");
     let confirm = SettingsPress::ConfirmErase {
         opening,
-        remove_models: false,
+        models: Models::Keep,
     };
     shell.native(NativeEvent::Typing(TypingEvent::Settings(1, confirm)), now);
     shell.erase_screen();
@@ -990,7 +989,7 @@ fn the_popout_confirms_where_delete_was_pressed() {
             window,
             SettingsPress::ConfirmErase {
                 opening,
-                remove_models: false,
+                models: Models::Keep,
             },
         )
     };
@@ -1164,7 +1163,7 @@ fn an_erase_request_quiets_the_profile_and_maintenance_withdraws_it() {
         assert!(shell.panel().is_some(), "the panel is asked or shown");
         shell.owed.clear();
         let opening = shell.opening.expect("an open profile has an opening");
-        confirm(&mut shell, opening, false);
+        confirm(&mut shell, opening, Models::Keep);
         let erases: Vec<_> = sent(&heard)
             .into_iter()
             .filter(|message| matches!(message, ControlToBrain::EraseProfile { .. }))
@@ -1189,7 +1188,7 @@ fn an_erase_request_quiets_the_profile_and_maintenance_withdraws_it() {
 
     let (mut shell, heard) = placed_with_a_profile(now);
     let opening = shell.opening.expect("an open profile has an opening");
-    confirm(&mut shell, opening, false);
+    confirm(&mut shell, opening, Models::Keep);
     assert_eq!(
         sent(&heard)
             .into_iter()
@@ -1910,7 +1909,7 @@ fn try_again_sends_the_page_s_models_choice() {
         &mut shell,
         Press::TryAgain {
             offer,
-            remove_models: true,
+            models: Models::Remove,
         },
     );
     assert_eq!(sent(&heard), [erase(1, true)]);

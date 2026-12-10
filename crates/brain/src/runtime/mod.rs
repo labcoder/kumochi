@@ -948,15 +948,7 @@ impl Brain {
                 self.settle_mcp();
                 return Some(effects);
             }
-            Input::EraseProfile {
-                request,
-                remove_models,
-            } => {
-                let models = if remove_models {
-                    crate::erase::Models::Remove
-                } else {
-                    crate::erase::Models::Keep
-                };
+            Input::EraseProfile { request, models } => {
                 return Some(self.erase_profile(request, models));
             }
             Input::EraseChecked { key, admitted } => return self.erase_checked(key, admitted),

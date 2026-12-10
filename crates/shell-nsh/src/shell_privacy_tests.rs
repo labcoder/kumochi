@@ -8,6 +8,7 @@ use kumochi_protocol::message::{
     UserError,
 };
 use kumochi_shell_core::link::{LinkEvent, Session};
+use kumochi_shell_core::runs::Models;
 use kumochi_shell_core::strings::Text;
 
 use super::erase_tests::sent;
@@ -223,7 +224,7 @@ fn clear_sends_nothing_while_an_erase_is_asked() {
     let opening = shell.opening.expect("the visit's opening");
     let erase = SettingsPress::ConfirmErase {
         opening,
-        remove_models: false,
+        models: Models::Keep,
     };
     shell.native(NativeEvent::Typing(TypingEvent::Settings(1, erase)), now);
     assert!(matches!(

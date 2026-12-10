@@ -571,6 +571,12 @@ pub(crate) fn after_ms(ms: u64, f: impl FnOnce() + 'static) -> bool {
     true
 }
 
+/// The thread timers still waiting to fire on this thread.
+#[cfg(test)]
+pub(crate) fn pending_timers() -> usize {
+    TIMERS.with(|t| t.borrow().len())
+}
+
 unsafe extern "system" fn on_timer(
     _hwnd: windows::Win32::Foundation::HWND,
     _msg: u32,

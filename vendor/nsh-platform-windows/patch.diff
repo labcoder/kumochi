@@ -1020,10 +1020,23 @@ index 0227bf3..bd08a6b 100644
      fn svg_tints_through_alpha() {
          // `tintColor` is a color matrix over the premultiplied pixels: the
 diff --git a/src/input.rs b/src/input.rs
-index e57039c..3165168 100644
+index e57039c..227e332 100644
 --- a/src/input.rs
 +++ b/src/input.rs
-@@ -689,6 +689,7 @@ pub(crate) fn removed(surface: &Rc<Surface>, view: &NshView) {
+@@ -571,6 +571,12 @@ pub(crate) fn after_ms(ms: u64, f: impl FnOnce() + 'static) -> bool {
+     true
+ }
+ 
++/// The thread timers still waiting to fire on this thread.
++#[cfg(test)]
++pub(crate) fn pending_timers() -> usize {
++    TIMERS.with(|t| t.borrow().len())
++}
++
+ unsafe extern "system" fn on_timer(
+     _hwnd: windows::Win32::Foundation::HWND,
+     _msg: u32,
+@@ -689,6 +695,7 @@ pub(crate) fn removed(surface: &Rc<Surface>, view: &NshView) {
          input.link_hovered.borrow_mut().take();
      }
      crate::text_input::removed(surface, view);
@@ -1031,7 +1044,7 @@ index e57039c..3165168 100644
  }
  
  /// Whether node `id` is `root` or a mounted descendant of `root`.
-@@ -1025,6 +1026,7 @@ pub(crate) fn events_changed(surface: &Rc<Surface>, view: &NshView) {
+@@ -1025,6 +1032,7 @@ pub(crate) fn events_changed(surface: &Rc<Surface>, view: &NshView) {
  
  /// The view's props changed.
  pub(crate) fn props_changed(surface: &Rc<Surface>, view: &NshView) {
@@ -1039,7 +1052,7 @@ index e57039c..3165168 100644
      // `pointerEvents`, `hitSlop` and `delayLongPress` are
      // read from the state when a pointer goes down.
      let marks = {
-@@ -1782,36 +1784,63 @@ pub(crate) fn keyboard_context_menu_opened(surface: &Surface) -> bool {
+@@ -1782,36 +1790,63 @@ pub(crate) fn keyboard_context_menu_opened(surface: &Surface) -> bool {
  /// Tab and Shift + Tab move the keyboard focus between the stops, in tree
  /// order (GTK's focus chain does this on Linux), within the newest modal
  /// of the window the input is in: the text fields and the focusable custom
@@ -1117,7 +1130,7 @@ index e57039c..3165168 100644
  fn collect_stops(view: &NshView, out: &mut Vec<NshView>) {
      let skipped = |view: &NshView| {
          let s = view.state();
-@@ -1840,7 +1869,9 @@ fn collect_stops(view: &NshView, out: &mut Vec<NshView>) {
+@@ -1840,7 +1875,9 @@ fn collect_stops(view: &NshView, out: &mut Vec<NshView>) {
          let field = view.state().kind == ViewKind::Input;
          // A field in a `display: none` view has no area, as a custom stop
          // there has none (`keyboard::has_area`).
@@ -1128,7 +1141,7 @@ index e57039c..3165168 100644
      }));
  }
  
-@@ -3270,7 +3301,7 @@ fn scroll_wheel(surface: &Rc<Surface>, view: &NshView, dx: f32, dy: f32) {
+@@ -3270,7 +3307,7 @@ fn scroll_wheel(surface: &Rc<Surface>, view: &NshView, dx: f32, dy: f32) {
  }
  
  /// Whether `view` is still shown in its surface.
@@ -1795,7 +1808,7 @@ index 64f0e21..1d17e80 100644
  }
  
 diff --git a/src/render.rs b/src/render.rs
-index 81580bb..a2b2c80 100644
+index 81580bb..08cf05f 100644
 --- a/src/render.rs
 +++ b/src/render.rs
 @@ -342,7 +342,7 @@ impl<'a> DrawCx<'a> {
@@ -1854,7 +1867,7 @@ index 81580bb..a2b2c80 100644
      #[test]
      fn translating_subtree_caches_and_skips_descendant_draws() {
          let Ok(gfx) = gfx::get() else {
-@@ -5575,11 +5562,10 @@ mod tests {
+@@ -5575,12 +5562,11 @@ mod tests {
      }
  
      #[test]
@@ -1864,9 +1877,11 @@ index 81580bb..a2b2c80 100644
              return;
          };
 -        let cleartype_enabled = cleartype_enabled_on_host();
-         let (text, layout, measured) = make_text_fixture("ClearType HiDPI phase check", 14.0);
+-        let (text, layout, measured) = make_text_fixture("ClearType HiDPI phase check", 14.0);
++        let (text, layout, measured) = make_text_fixture("Greyscale HiDPI phase check", 14.0);
          let white = Color::rgba(255, 255, 255, 255);
  
+         for scale in [1.0f32, 1.25, 1.5, 2.0] {
 @@ -5664,7 +5650,7 @@ mod tests {
                  let got = read_opaque(&gfx, &cached_bmp, size);
                  let want = read_opaque(&gfx, &uncached_bmp, size);
@@ -1901,6 +1916,24 @@ index 81580bb..a2b2c80 100644
          let Ok(gfx) = gfx::get() else {
              return;
          };
+@@ -5742,7 +5726,7 @@ mod tests {
+         );
+         pane.state_mut().style.background_color = Color::TRANSPARENT;
+ 
+-        let (text, layout, measured) = make_text_fixture("Split backdrop ClearType", 14.0);
++        let (text, layout, measured) = make_text_fixture("Split backdrop greyscale", 14.0);
+         let tv = view(
+             Some(&pane),
+             8,
+@@ -5781,7 +5765,7 @@ mod tests {
+             None,
+         )
+         .unwrap();
+-        // Must decline premultiplied caching to avoid ClearType -> grayscale degradation.
++        // Text with no uniform opaque ground behind it is drawn directly, never cached.
+         assert_eq!(motion_cache_bytes_for_test(), 0);
+ 
+         let direct = opaque_target(&gfx, size);
 @@ -5790,24 +5774,26 @@ mod tests {
          let want = read_opaque(&gfx, &direct, size);
          assert_eq!(got, want);
@@ -2413,11 +2446,11 @@ index f0545e4..4d42d9e 100644
              .state()
              .shader
 diff --git a/src/surface.rs b/src/surface.rs
-index ad903ef..3bbb9ee 100644
+index ad903ef..39f0c1d 100644
 --- a/src/surface.rs
 +++ b/src/surface.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: Windows shader recovery and reader scroll samples (docs/development/shell-nsh.md).
++// Modified for Kumochi: Windows shader recovery, idle device release and reader scroll samples (docs/development/shell-nsh.md).
  //! One surface: an engine thread and the views it mounts on the window's
  //! (main) thread.
  //!
@@ -2449,7 +2482,18 @@ index ad903ef..3bbb9ee 100644
  /// How long the main thread waits for the layout at a new window size
  /// (a frame at 60 Hz): see [`Surface::resized`].
  const RESIZE_WAIT: std::time::Duration = std::time::Duration::from_millis(16);
-@@ -85,6 +97,7 @@ thread_local! {
+@@ -77,6 +89,10 @@ const LATE: f64 = 0.05;
+ /// without it ([`Surface::keep_deadline`]): a frame at 60 Hz.
+ const TEST_FRAME: f64 = 1.0 / 60.0;
+ 
++/// How often an open shader device is checked for holders: two checks in a
++/// row with none release it ([`Surface::check_shader_idle`]).
++const SHADER_IDLE_MS: u64 = 60_000;
++
+ thread_local! {
+     /// The surfaces of this thread, by key.
+     static SURFACES: RefCell<FxHashMap<u64, Weak<Surface>>> = RefCell::default();
+@@ -85,6 +101,7 @@ thread_local! {
  static NEXT_KEY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
  
  /// Forwards batches from the engine thread to the main thread.
@@ -2457,7 +2501,7 @@ index ad903ef..3bbb9ee 100644
  pub(crate) struct Sink {
      /// The window to wake (an `HWND` as an integer: window handles may be
      /// used from any thread, `PostMessage` is thread-safe).
-@@ -199,6 +212,7 @@ pub(crate) struct Surface {
+@@ -199,6 +216,7 @@ pub(crate) struct Surface {
      /// ([`Surface::set_launch_links`]).
      launch_links: RefCell<Vec<String>>,
      rx: RefCell<Option<Receiver<Message>>>,
@@ -2465,7 +2509,15 @@ index ad903ef..3bbb9ee 100644
      pending: RefCell<Arc<AtomicBool>>,
      /// The queue is being drained ([`Surface::drain`]).
      draining: Cell<bool>,
-@@ -290,6 +304,8 @@ pub(crate) struct Surface {
+@@ -285,11 +303,16 @@ pub(crate) struct Surface {
+     shader_device: RefCell<ShaderDevice>,
+     /// A one-shot retry of a published open that found a busy view.
+     shader_retry: Cell<bool>,
++    /// While an open device's idle check is armed: whether its last check
++    /// found no holder.
++    shader_idle: Cell<Option<bool>>,
+     /// The views whose shader or backdrop filter reads what is behind them
+     /// (`sample_backdrop` / `backdropFilter`), stored as weak view handles so
      /// per-root queries prune dead readers without depending on `NodeId` reuse
      /// ([`crate::shader::backdrop_areas_in`]).
      pub(crate) backdrop_readers: RefCell<Vec<WeakView>>,
@@ -2474,7 +2526,7 @@ index ad903ef..3bbb9ee 100644
      /// Where `asset:/` image URIs resolve ([`crate::image::set_asset_base`]).
      pub(crate) asset_base: RefCell<Option<crate::image::AssetBase>>,
      /// The engine's sounds and players ([`crate::audio`]).
-@@ -367,6 +383,7 @@ impl Surface {
+@@ -367,6 +390,7 @@ impl Surface {
              recorded_events: RefCell::new(None),
              launch_links: RefCell::new(Vec::new()),
              rx: RefCell::new(None),
@@ -2482,7 +2534,7 @@ index ad903ef..3bbb9ee 100644
              pending: RefCell::new(Arc::new(AtomicBool::new(false))),
              draining: Cell::new(false),
              drain_deferred: Cell::new(false),
-@@ -403,8 +420,13 @@ impl Surface {
+@@ -403,8 +427,14 @@ impl Surface {
              epoch: std::time::Instant::now(),
              on_error: RefCell::new(None),
              on_hot_update_failed: RefCell::new(None),
@@ -2493,24 +2545,33 @@ index ad903ef..3bbb9ee 100644
 +                ShaderDevice::Open(None)
 +            }),
              shader_retry: Cell::new(false),
++            shader_idle: Cell::new(None),
 +            shader_views: Default::default(),
              backdrop_readers: RefCell::default(),
              asset_base: RefCell::new(None),
              audio: Default::default(),
-@@ -449,10 +471,11 @@ impl Surface {
+@@ -449,10 +479,18 @@ impl Surface {
      /// shader's current layer is started when the device arrives; navigation
      /// never replays a transition.
      pub(crate) fn shader_renderer(&self) -> Option<Rc<Renderer>> {
 +        self.refuse_closed_factory();
          let mut device = self.shader_device.borrow_mut();
          match &*device {
-             ShaderDevice::Open(renderer) => return renderer.clone(),
+-            ShaderDevice::Open(renderer) => return renderer.clone(),
 -            ShaderDevice::Opening { .. } => return None,
++            ShaderDevice::Open(renderer) => {
++                // A hand-out starts the idle count again, so a holder taken
++                // and dropped between two checks still counts as a use.
++                if renderer.is_some() && self.shader_idle.get() == Some(true) {
++                    self.shader_idle.set(Some(false));
++                }
++                return renderer.clone();
++            }
 +            ShaderDevice::Opening { .. } | ShaderDevice::Recovering { .. } => return None,
              ShaderDevice::Unopened => {}
          }
          let (tx, result) = crossbeam_channel::bounded(1);
-@@ -475,12 +498,23 @@ impl Surface {
+@@ -475,12 +513,23 @@ impl Surface {
          None
      }
  
@@ -2535,7 +2596,7 @@ index ad903ef..3bbb9ee 100644
              return;
          };
          if !published.load(Ordering::Acquire) || self.shader_retry.get() {
-@@ -508,9 +542,18 @@ impl Surface {
+@@ -508,9 +557,21 @@ impl Surface {
      }
  
      fn install_shader_renderer(&self, renderer: Option<Renderer>, views: Vec<NshView>) {
@@ -2552,10 +2613,71 @@ index ad903ef..3bbb9ee 100644
 +            if recovering {
 +                self.publish_environment();
 +            }
++            if self.shader_idle.replace(Some(false)).is_none() {
++                self.arm_shader_idle();
++            }
              for view in views {
                  crate::shader::renderer_opened(self, &view, &renderer);
              }
-@@ -527,6 +570,71 @@ impl Surface {
+@@ -519,6 +580,57 @@ impl Surface {
+         }
+     }
+ 
++    fn arm_shader_idle(&self) {
++        let key = self.key;
++        if !crate::input::after_ms(SHADER_IDLE_MS, move || {
++            if let Some(surface) = Surface::by_key(key) {
++                surface.check_shader_idle();
++            }
++        }) {
++            self.shader_idle.set(None);
++        }
++    }
++
++    /// Releases a healthy device that nothing but the surface held at two
++    /// checks in a row; the next shader mount opens one again. A lost device
++    /// is recovery's, and the process's one replacement is never released.
++    fn check_shader_idle(&self) {
++        let Ok(mut device) = self.shader_device.try_borrow_mut() else {
++            self.arm_shader_idle();
++            return;
++        };
++        let ShaderDevice::Open(Some(renderer)) = &*device else {
++            self.shader_idle.set(None);
++            return;
++        };
++        if shader_lost(renderer) || !Renderer::can_open_initial() {
++            self.shader_idle.set(None);
++            return;
++        }
++        let unheld = Rc::strong_count(renderer) == 1;
++        if !unheld || self.shader_idle.get() != Some(true) {
++            self.shader_idle.set(Some(unheld));
++            drop(device);
++            self.arm_shader_idle();
++            return;
++        }
++        let released = std::mem::take(&mut *device);
++        self.shader_idle.set(None);
++        drop(device);
++        if let ShaderDevice::Open(Some(renderer)) = released
++            && let Ok(renderer) = Rc::try_unwrap(renderer)
++        {
++            // wgpu waits for the queue's last submission as it drops. A failed
++            // spawn drops the device here instead, on the UI thread.
++            let spawned = std::thread::Builder::new()
++                .name("nsh-shader-release".into())
++                .spawn(move || drop(renderer));
++            if let Err(e) = spawned {
++                log::warn!("shaders: no thread to release a device on ({e})");
++            }
++        }
++    }
++
+     /// A worker wake never changes the engine's wake flag. A nested message
+     /// during a batch or resize drain leaves delivery to its outer drain.
+     pub(crate) fn shader_ready(&self) {
+@@ -527,6 +639,71 @@ impl Surface {
          }
      }
  
@@ -2627,7 +2749,7 @@ index ad903ef..3bbb9ee 100644
      /// Settles [`Surface::shader_renderer`] as opened without a device, as
      /// on a machine with none (tests open no GPU device).
      #[cfg(test)]
-@@ -541,9 +649,11 @@ impl Surface {
+@@ -541,9 +718,11 @@ impl Surface {
          let _ = self.shader_renderer();
          let renderer = match &*self.shader_device.borrow() {
              ShaderDevice::Open(renderer) => return renderer.is_some(),
@@ -2642,7 +2764,7 @@ index ad903ef..3bbb9ee 100644
              ShaderDevice::Unopened => panic!("device open did not start"),
          };
          let available = renderer.is_some();
-@@ -704,6 +814,7 @@ impl Surface {
+@@ -704,6 +883,7 @@ impl Surface {
      /// Starts `config`'s app, replacing what ran.
      pub(crate) fn start(self: &Rc<Self>, mut config: EngineConfig) {
          self.stop();
@@ -2650,7 +2772,7 @@ index ad903ef..3bbb9ee 100644
          // The main window's state and the displays are known from the
          // first frame on (an embedded surface's window is the host's).
          let top_level = crate::window_state::top_level(self.hwnd());
-@@ -713,7 +824,7 @@ impl Surface {
+@@ -713,7 +893,7 @@ impl Surface {
          let displays = top_level.then(crate::window_state::displays);
          let env = self.environment.get();
          config.viewport = env.window;
@@ -2659,7 +2781,7 @@ index ad903ef..3bbb9ee 100644
          // A test session's app: the test's storage, network and trace.
          #[cfg(feature = "dev")]
          if let Some(model) = &*self.test_model.borrow() {
-@@ -726,6 +837,7 @@ impl Surface {
+@@ -726,6 +906,7 @@ impl Surface {
              tx,
              pending: pending.clone(),
          };
@@ -2667,7 +2789,7 @@ index ad903ef..3bbb9ee 100644
          *self.rx.borrow_mut() = Some(rx);
          *self.pending.borrow_mut() = pending;
          let family = crate::text::ui_family();
-@@ -735,6 +847,9 @@ impl Surface {
+@@ -735,6 +916,9 @@ impl Surface {
          let tokens = self.host_tokens.borrow().clone();
          let launch = self.launch_links.take();
          let setup = |control: &EngineControl| {
@@ -2677,7 +2799,7 @@ index ad903ef..3bbb9ee 100644
              if tokens.is_some() {
                  control.set_tokens(tokens);
              }
-@@ -784,9 +899,14 @@ impl Surface {
+@@ -784,9 +968,14 @@ impl Surface {
              return;
          }
          self.stop_deferred.set(false);
@@ -2694,7 +2816,7 @@ index ad903ef..3bbb9ee 100644
          crate::quit_request::stopped(self);
          // Dropping the engine joins its thread.
          self.control.borrow_mut().take();
-@@ -842,6 +962,21 @@ impl Surface {
+@@ -842,6 +1031,21 @@ impl Surface {
          self.control(|c| c.dispatch_event(id, kind, payload));
      }
  
@@ -2716,7 +2838,7 @@ index ad903ef..3bbb9ee 100644
      /// A queue as an engine's ([`Surface::start`]'s sink) for a test
      /// without one: what it is sent wakes the window and is drained there.
      #[cfg(test)]
-@@ -896,11 +1031,25 @@ impl Surface {
+@@ -896,11 +1100,25 @@ impl Surface {
          // The embedding app's settings over the system's.
          self.host_environment.get().apply(&mut environment);
          if self.environment.replace(environment) != environment {
@@ -2743,7 +2865,7 @@ index ad903ef..3bbb9ee 100644
      /// Tells the engine the window size and scale the app sees
      /// (`windowSize()`, `pixelRatio()`, the size classes): its primary
      /// window's, the first of its own windows still open
-@@ -924,7 +1073,7 @@ impl Surface {
+@@ -924,7 +1142,7 @@ impl Surface {
          // (`set_environment` applies it again), which a live resize would
          // otherwise do on every step.
          self.environment.set(env);
@@ -2752,7 +2874,7 @@ index ad903ef..3bbb9ee 100644
      }
  
      /// The window's client area is `pixels` big at `scale` pixels per point.
-@@ -1193,6 +1342,7 @@ impl Surface {
+@@ -1193,6 +1411,7 @@ impl Surface {
                  self.0.set(false);
              }
          }
@@ -2760,7 +2882,7 @@ index ad903ef..3bbb9ee 100644
          self.invalid.set(false);
          let deferred = {
              self.painting.set(true);
-@@ -1339,6 +1489,7 @@ impl Surface {
+@@ -1339,6 +1558,7 @@ impl Surface {
              .as_ref()
              .map(|_| std::time::Instant::now());
          self.pending.borrow().store(false, Ordering::Release);
@@ -2768,7 +2890,7 @@ index ad903ef..3bbb9ee 100644
          let messages: Vec<Message> = match &*self.rx.borrow() {
              Some(rx) => rx.try_iter().collect(),
              None => return,
-@@ -1367,6 +1518,9 @@ impl Surface {
+@@ -1367,6 +1587,9 @@ impl Surface {
      /// Handles what the engine sent; true when it applied a batch.
      fn handle(self: &Rc<Self>, message: Message) -> bool {
          match message {
@@ -2778,7 +2900,7 @@ index ad903ef..3bbb9ee 100644
              Message::Batch(batch) => {
                  self.apply(&batch);
                  return true;
-@@ -1699,6 +1853,7 @@ impl Surface {
+@@ -1699,6 +1922,7 @@ impl Surface {
          if self.mounter.try_borrow_mut().is_err() {
              return;
          }
@@ -2786,7 +2908,74 @@ index ad903ef..3bbb9ee 100644
          let started = self
              .fps
              .borrow()
-@@ -2288,6 +2443,18 @@ mod tests {
+@@ -2195,6 +2419,66 @@ mod tests {
+         assert!(!surface.wants_frames());
+     }
+ 
++    #[test]
++    fn a_device_nothing_holds_for_two_idle_checks_is_released_and_reopens_on_demand() {
++        let surface = Surface::new(Environment::default());
++        assert!(
++            surface.wait_for_shader_renderer(),
++            "this test needs a live shader renderer"
++        );
++        assert_eq!(
++            surface.shader_idle.get(),
++            Some(false),
++            "opening arms the check"
++        );
++        // Each check that keeps the device arms the next one.
++        let check = || {
++            let armed = crate::input::pending_timers();
++            surface.check_shader_idle();
++            assert_eq!(crate::input::pending_timers(), armed + 1, "the check re-arms");
++        };
++        let held = surface.shader_renderer().expect("the open device");
++        check();
++        check();
++        assert_eq!(surface.shader_idle.get(), Some(false));
++        drop(held);
++        check();
++        assert_eq!(surface.shader_idle.get(), Some(true));
++        drop(surface.shader_renderer().expect("still open after one idle check"));
++        check();
++        assert!(
++            matches!(*surface.shader_device.borrow(), ShaderDevice::Open(Some(_))),
++            "a holder taken and dropped between checks counts as a use"
++        );
++        assert_eq!(surface.shader_idle.get(), Some(true));
++        let held = surface.shader_renderer().expect("still open");
++        check();
++        assert_eq!(
++            surface.shader_idle.get(),
++            Some(false),
++            "a holder starts the count again"
++        );
++        drop(held);
++        check();
++        assert!(matches!(
++            *surface.shader_device.borrow(),
++            ShaderDevice::Open(Some(_))
++        ));
++        let armed = crate::input::pending_timers();
++        surface.check_shader_idle();
++        assert_eq!(crate::input::pending_timers(), armed, "a release ends the chain");
++        assert!(matches!(
++            *surface.shader_device.borrow(),
++            ShaderDevice::Unopened
++        ));
++        assert_eq!(surface.shader_idle.get(), None);
++        assert!(surface.shader_renderer().is_none());
++        assert!(matches!(
++            *surface.shader_device.borrow(),
++            ShaderDevice::Opening { .. }
++        ));
++    }
++
+     #[test]
+     fn a_sent_shader_wake_returns_to_the_loop_before_installing() {
+         let surface = Surface::new(Environment::default());
+@@ -2288,6 +2572,18 @@ mod tests {
              *surface.shader_device.borrow(),
              ShaderDevice::Unopened
          ));
@@ -2805,7 +2994,7 @@ index ad903ef..3bbb9ee 100644
      }
  
      #[test]
-@@ -2653,6 +2820,79 @@ mod tests {
+@@ -2653,6 +2949,79 @@ mod tests {
          nsh_core::prelude::view()
      }
  

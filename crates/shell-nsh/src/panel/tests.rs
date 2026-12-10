@@ -4,6 +4,7 @@ use std::task::{Context, Poll, Waker};
 use kumochi_protocol::message::KumoRate;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::navigation::{Intent, Section, SettingsTarget};
+use kumochi_shell_core::runs::Models;
 use kumochi_shell_core::settings::AppearanceChange;
 #[cfg(windows)]
 use nsh_core::element::JsEvent;
@@ -621,7 +622,7 @@ impl<const OFFLINE: bool, const GENERAL: bool> Component for BareSettings<OFFLIN
 }
 
 thread_local! {
-    static CONFIRMED: std::cell::RefCell<Vec<(u64, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static CONFIRMED: std::cell::RefCell<Vec<(u64, Models)>> = const { std::cell::RefCell::new(Vec::new()) };
     static PRIVACY_PRESSES: std::cell::RefCell<Vec<(u64, PrivacyPress)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
@@ -670,8 +671,8 @@ impl<const OFFLINE: bool> Component for OfferedPrivacy<OFFLINE> {
                     PRIVACY_PRESSES.with(|all| all.borrow_mut().push((generation, press)));
                 }
             },
-            |opening, remove_models| {
-                CONFIRMED.with(|c| c.borrow_mut().push((opening, remove_models)));
+            |opening, models| {
+                CONFIRMED.with(|c| c.borrow_mut().push((opening, models)));
             },
             (|| true, |_| {}),
         )
@@ -747,7 +748,10 @@ fn the_final_delete_press_hands_on_the_checkbox_as_it_stood() {
         .expect("the dialog's final button");
     press(&mut core, confirm);
     let _closed = core.commit();
-    assert_eq!(CONFIRMED.with(|c| c.borrow().clone()), [(7, true)]);
+    assert_eq!(
+        CONFIRMED.with(|c| c.borrow().clone()),
+        [(7, Models::Remove)]
+    );
 }
 
 #[test]
@@ -1071,19 +1075,18 @@ fn activate_tab(core: &mut Core<TextEngine>, id: NodeId) {
 }
 
 #[test]
-#[expect(
-    clippy::large_stack_arrays,
-    reason = "two mounted cores, each over 8 KiB since NativeShell 0.9"
-)]
 fn the_panel_and_bare_settings_offer_the_shortcut_controls() {
-    let (mut panel, mut panel_items) = mount_panel::<true>();
-    activate_tab(&mut panel, tab_node(&panel_items, "Settings"));
-    panel_items.extend(panel.commit().expect("panel Settings opened").items);
-    for (mut core, items) in [(panel, panel_items), mount::<BareSettings>()] {
-        activate_tab(&mut core, tab_node(&items, "Shortcut"));
+    fn offers_the_shortcut(mut core: Core<TextEngine>, items: &[MountItem]) {
+        activate_tab(&mut core, tab_node(items, "Shortcut"));
         let section = core.commit().expect("Shortcut section opened");
         assert!(shortcut_try_label(&section.items).is_some());
     }
+    let (mut panel, mut panel_items) = mount_panel::<true>();
+    activate_tab(&mut panel, tab_node(&panel_items, "Settings"));
+    panel_items.extend(panel.commit().expect("panel Settings opened").items);
+    offers_the_shortcut(panel, &panel_items);
+    let (core, items) = mount::<BareSettings>();
+    offers_the_shortcut(core, &items);
 }
 
 fn shortcut_try_label(items: &[MountItem]) -> Option<NodeId> {
@@ -1259,39 +1262,39 @@ fn only_the_active_body_is_exposed_to_a_screen_reader() {
 }
 
 #[test]
-#[expect(
-    clippy::large_stack_arrays,
-    reason = "two mounted cores, each over 8 KiB since NativeShell 0.9"
-)]
 fn a_sidebar_press_moves_the_single_focus_stop_off_the_former_section() {
     let (mut panel, mut items) = mount_panel::<true>();
     activate_tab(&mut panel, tab_node(&items, "Settings"));
     items.extend(panel.commit().expect("Settings selected").items);
-    for (mut core, mut items) in [(panel, items), mount::<BareSettings>()] {
-        let previous = tab_node(&items, "Appearance");
-        let selected = tab_node(&items, "Privacy");
-        assert!(core.component_event(previous, EventKind::Focus, &EventPayload::None));
-        assert!(core.component_event(
-            selected,
-            EventKind::Press,
-            &EventPayload::Press(PressEvent {
-                clicks: 1,
-                ..PressEvent::default()
-            })
-        ));
-        let batch = core.commit().expect("Privacy selected").items;
-        assert!(batch.iter().any(|item| matches!(
-            item, MountItem::Command { id, command: Command::Focus } if *id == selected
-        )));
-        items.extend(batch);
-        let stop = |node| {
-            items.iter().rev().find_map(|item| match item {
-                MountItem::ViewProps { id, props } if *id == node => Some(props.focus_stop(true)),
-                _ => None,
-            })
-        };
-        assert_eq!((stop(previous), stop(selected)), (Some(false), Some(true)));
-    }
+    moves_the_focus_stop(panel, items);
+    let (core, items) = mount::<BareSettings>();
+    moves_the_focus_stop(core, items);
+}
+
+fn moves_the_focus_stop(mut core: Core<TextEngine>, mut items: Vec<MountItem>) {
+    let previous = tab_node(&items, "Appearance");
+    let selected = tab_node(&items, "Privacy");
+    assert!(core.component_event(previous, EventKind::Focus, &EventPayload::None));
+    assert!(core.component_event(
+        selected,
+        EventKind::Press,
+        &EventPayload::Press(PressEvent {
+            clicks: 1,
+            ..PressEvent::default()
+        })
+    ));
+    let batch = core.commit().expect("Privacy selected").items;
+    assert!(batch.iter().any(|item| matches!(
+        item, MountItem::Command { id, command: Command::Focus } if *id == selected
+    )));
+    items.extend(batch);
+    let stop = |node| {
+        items.iter().rev().find_map(|item| match item {
+            MountItem::ViewProps { id, props } if *id == node => Some(props.focus_stop(true)),
+            _ => None,
+        })
+    };
+    assert_eq!((stop(previous), stop(selected)), (Some(false), Some(true)));
 }
 
 #[test]
@@ -2134,17 +2137,10 @@ impl<const INSTALLED: bool> Component for VoicePanel<INSTALLED> {
 }
 
 #[test]
-#[expect(
-    clippy::large_stack_arrays,
-    reason = "two mounted cores, each over 8 KiB since NativeShell 0.9"
-)]
 fn the_voice_page_fits_the_panel_without_scrolling() {
     use kumochi_shell_core::strings::{Strings, Text};
-    for (models, (_core, items)) in [
-        ("both models installed", mount::<VoicePanel<true>>()),
-        ("neither model installed", mount::<VoicePanel<false>>()),
-    ] {
-        let label = items_text(&items, &Strings::english().get(Text::VoiceHearingYou));
+    fn fits(models: &str, items: &[MountItem]) {
+        let label = items_text(items, &Strings::english().get(Text::VoiceHearingYou));
         let scrolls: Vec<NodeId> = items
             .iter()
             .filter_map(|item| match item {
@@ -2185,6 +2181,8 @@ fn the_voice_page_fits_the_panel_without_scrolling() {
             "with {models}, the Voice page is {content:?} tall in a {viewport:?} view"
         );
     }
+    fits("both models installed", &mount::<VoicePanel<true>>().1);
+    fits("neither model installed", &mount::<VoicePanel<false>>().1);
 }
 
 /// A node's distance from the top of the window, from the frames along its path.

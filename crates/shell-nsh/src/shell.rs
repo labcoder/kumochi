@@ -47,6 +47,7 @@ use kumochi_shell_core::presence::wanted::{
     Event as SurfaceEvent, Front, Generation, PeekEvent, Primary, Tab, WindowReport,
 };
 use kumochi_shell_core::presenter::{Completion, Naming, Refuser};
+use kumochi_shell_core::runs::Models;
 use kumochi_shell_core::settings::{AppearanceChange, Save, Settings, Update};
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::threads::chat::Connected;
@@ -456,7 +457,7 @@ pub(crate) enum SettingsPress {
         document: crate::platform::settings_view::Document,
     },
     /// Delete everything's final button, under the erase opening its dialog was made for.
-    ConfirmErase { opening: u64, remove_models: bool },
+    ConfirmErase { opening: u64, models: Models },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

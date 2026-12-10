@@ -294,7 +294,10 @@ async fn keeping_models_over_unreadable_settings_fails_and_removing_them_is_reco
     let mut brain = erasable(&scratch);
 
     let (answers, ended) = serve(&mut brain, &local, vec![(erase(1, Models::Keep), None)]).await;
-    assert_eq!(answers, [(answered(1, EraseState::Failed), None)]);
+    assert_eq!(
+        answers,
+        [(answered(1, EraseState::SettingsUnreadable), None)]
+    );
     assert_eq!(ended, Ended::Lost);
     assert_eq!(
         std::fs::read(&config).expect("the settings stay"),

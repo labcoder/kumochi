@@ -23,7 +23,7 @@ use nsh_core::{
 };
 
 use super::Preset;
-use super::view::{displayed_facts, on_peek};
+use super::view::{displayed_facts, listening_face, on_peek};
 use crate::platform::shell::{DockGeometry, PeekCopy, Told};
 use crate::platform::{counting, fine_held};
 use crate::ui::motion::Reveal;
@@ -177,6 +177,22 @@ impl Component for Peek {
             (heard, VoiceLevel::default()),
             chords,
         ))
+    }
+}
+
+/// Welcome's Voice step Kumo, listening.
+struct Welcome;
+
+impl Component for Welcome {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        listening_face(
+            || true,
+            signal_with(VoiceLevel::default(), SignalEquals::Never),
+            signal(AppearanceSettings::default()),
+        )
     }
 }
 
@@ -495,6 +511,46 @@ fn a_mounted_listening_kumo_s_light_follows_the_root_s_level() {
     assert!(near(silent[2], 0.59) && near(silent[3], 1.0), "{silent:?}");
 }
 
+/// A pipeline the device refuses on Welcome swaps the cloud for the plain body and both eyes, as
+/// the peek's does. Mutation: drop Welcome's `on_error` wiring, or leave `refused` out of what its
+/// face reads.
+#[test]
+fn a_refused_pipeline_on_welcome_swaps_the_cloud_for_the_plain_body_and_both_eyes() {
+    let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
+    let mut core = Core::new(ApproxTextEngine, Size::new(Points(584.0), Points(656.0)));
+    core.set_tokens(theme::tokens().expect("the theme reads"));
+    core.mount_root(&Root::new::<Welcome>(|| ()));
+    let first = core.commit().map_or_default(|batch| batch.items);
+    let (id, revision) = cloud_layer(&first);
+    let payload = core
+        .shader_pipeline_refused(id, revision)
+        .expect("Welcome's cloud listens for a refusal");
+    assert!(core.component_event(id, EventKind::Error, &payload));
+    let next = core.commit().map_or_default(|batch| batch.items);
+    assert!(
+        next.iter()
+            .any(|item| matches!(item, MountItem::Delete { id: gone } if *gone == id)),
+        "the cloud's shader view is deleted"
+    );
+    assert_eq!(layers(&next), Vec::<Option<Vec<u32>>>::new());
+    let fills: Vec<_> = next
+        .iter()
+        .filter_map(|item| match item {
+            MountItem::ViewStyle { style, .. } if style.background_color.0 & 0xff != 0 => {
+                Some(style.background_color)
+            }
+            _ => None,
+        })
+        .collect();
+    let [body, rest @ .., left, right] = fills.as_slice() else {
+        panic!("the plain pose is mounted in the commit after the refusal");
+    };
+    assert_eq!(rest, [*body; 3]);
+    assert_eq!(left, right);
+    assert_ne!(body, left);
+}
+
 #[test]
 fn a_shader_refused_after_mount_shows_the_plain_body_and_both_eyes() {
     let (mut peek, first) = mount("ready", &[]);
@@ -566,6 +622,11 @@ fn a_refused_pipeline_shows_the_plain_body_and_both_eyes_for_the_rest_of_the_mou
         .expect("the cloud listens for a refusal");
     assert!(peek.core.component_event(id, EventKind::Error, &payload));
     let next = peek.step();
+    assert!(
+        next.iter()
+            .any(|item| matches!(item, MountItem::Delete { id: gone } if *gone == id)),
+        "the cloud's shader view is deleted, so the fills below are the fallback, not the underlay"
+    );
     let fills: Vec<_> = next
         .iter()
         .filter_map(|item| match item {

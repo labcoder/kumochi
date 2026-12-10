@@ -16,7 +16,7 @@ mod clear;
 mod erase;
 pub use choice::{Choice, MODEL_READ_RETRY, MODEL_READ_TIME, MODEL_WRITE_TIME};
 pub use clear::ClearChatUpdate;
-pub use erase::{EraseStatus, EraseUpdate, Maintenance, NotSent, Notice, Refusal};
+pub use erase::{EraseStatus, EraseUpdate, Maintenance, Models, NotSent, Notice, Refusal};
 mod hold;
 pub mod pacing;
 mod repeat;

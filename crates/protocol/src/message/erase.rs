@@ -31,6 +31,10 @@ pub enum EraseState {
     /// Nothing was erased, and an older build made this profile, so it can't be: every copy of
     /// its folder holds the same credential records. A fresh profile can be. Appended.
     TooOld,
+    /// Nothing was erased: the models were to be kept, and the settings that list the installed
+    /// ones can't be read. Asking again on a new connection with the models removed can erase.
+    /// Appended.
+    SettingsUnreadable,
 }
 
 /// What the user is told is still on this computer.
@@ -108,12 +112,13 @@ mod tests {
     use super::{Category, EraseState, Remaining};
     use crate::message::ControlToShell;
 
-    /// Erase tags are append-only: every earlier answer keeps its tag and `TooOld` takes the
-    /// next one, which a build without it refuses rather than misreads. `Complete`'s bytes change
-    /// on purpose: its count of other profiles' credentials follows its old field as a varint, and
-    /// Hello's exact-build check means no other build reads it.
+    /// Erase tags are append-only: every earlier answer keeps its tag and `TooOld` and
+    /// `SettingsUnreadable` take the next ones, which a build without them refuses rather than
+    /// misreads. `Complete`'s bytes change on purpose: its count of other profiles' credentials
+    /// follows its old field as a varint, and Hello's exact-build check means no other build
+    /// reads it.
     #[test]
-    fn too_old_appends_the_next_erase_tag() {
+    fn too_old_and_settings_unreadable_append_the_next_erase_tags() {
         let mut history = Remaining::default();
         history.add(Category::History);
         for (state, wire) in [
@@ -137,11 +142,12 @@ mod tests {
                 &[5, 0, 0xac, 0x02],
             ),
             (EraseState::TooOld, &[6]),
+            (EraseState::SettingsUnreadable, &[7]),
         ] {
             assert_eq!(postcard::to_allocvec(&state).unwrap(), wire);
             assert_eq!(postcard::from_bytes::<EraseState>(wire), Ok(state));
         }
-        assert!(postcard::from_bytes::<EraseState>(&[7]).is_err());
+        assert!(postcard::from_bytes::<EraseState>(&[8]).is_err());
 
         let answer = ControlToShell::ProfileErase {
             request: Some(3),
