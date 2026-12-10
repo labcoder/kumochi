@@ -1309,7 +1309,7 @@ fn the_offer_lives_only_for_the_committed_retry_row() {
 /// The most a moving step of the core may allocate, frame, tasks and commit together: what it
 /// makes at this pin. `NativeShell` applies every bound uniform of a view again when one changes,
 /// each on a copy of them all, so this view binds one.
-const BUDGET: u64 = 65;
+const BUDGET: u64 = 63;
 
 #[test]
 fn a_moving_step_stays_in_its_allocation_budget_and_a_settled_kumo_allocates_nothing() {
