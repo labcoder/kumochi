@@ -259,6 +259,8 @@ texts! {
     TasksAll => "tasks-all",
     TasksNext => "tasks-next",
     TasksOpenTask => "tasks-open-task",
+    TasksOpen => "tasks-open",
+    TasksOverview => "tasks-overview",
     TasksDelete => "tasks-delete",
     TasksNewAsk => "tasks-new-ask",
     TasksNewLine => "tasks-new-line",
@@ -1151,6 +1153,14 @@ impl Strings {
             },
             Some(&args),
         )
+    }
+
+    /// A wide overview's count tile, as a screen reader says it: its count, then its state.
+    pub fn task_tile(&self, state: Text, count: u32) -> String {
+        let mut args = FluentArgs::new();
+        args.set("state", self.get(state));
+        args.set("count", count);
+        self.format("tasks-tile", Some(&args))
     }
 
     /// Kumo's state word with the task it addresses, as the header shows it.

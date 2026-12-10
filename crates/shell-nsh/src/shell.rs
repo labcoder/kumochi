@@ -2212,12 +2212,13 @@ impl Shell {
             | LinkEvent::HoldScreen { .. }
             | LinkEvent::VoicePreview { .. }
             | LinkEvent::VoicePreviewReady { .. }
-            | LinkEvent::ModelChoice { .. }
             | LinkEvent::KeyStage { .. }
             | LinkEvent::GitHubError { .. }
             | LinkEvent::HistoryCleanupPending { .. }
             // `erase_heard` took it.
             | LinkEvent::ProfileErase { .. }
+            // `chat_heard` took it.
+            | LinkEvent::ModelChoice { .. }
             // `edits_heard` took it.
             | LinkEvent::ThreadDeleted { .. } => None,
             // A debug brain's fixture-engine notice comes unasked on connect and owes no reply.
