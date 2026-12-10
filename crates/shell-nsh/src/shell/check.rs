@@ -12,13 +12,13 @@ use kumochi_shell_core::voice::check::{MicCheck, OnRunning, Opened};
 use kumochi_shell_core::voice::level::VoiceLevel;
 
 use super::{Next, Owed, Shell};
-use crate::platform::check_source::{CheckAsk, CheckMic};
+use crate::platform::check_source::CheckAsk;
 
 #[derive(Default)]
 pub(super) struct CheckOwner {
     check: MicCheck,
     /// Its microphone, until the running receipt is decided.
-    mic: Option<(GestureId, CheckMic)>,
+    mic: Option<(GestureId, MicOwner)>,
     /// Whether it listened, so a start that timed out isn't taken for the 60-second end.
     listened: bool,
     view: CheckView,
@@ -89,14 +89,12 @@ impl Shell {
         };
         #[cfg(not(test))]
         let started = MicOwner::start_reserved(reserved, alive);
-        let started = started.map(CheckMic::new);
         self.check.view.notice = self
             .check
             .check
             .started(started.as_ref().map(|_| ()).map_err(|e| *e));
-        if let (Ok(mic), Some(gesture)) = (started, self.check.check.gesture())
-            && let Some(running) = mic.running()
-        {
+        if let (Ok(mic), Some(gesture)) = (started, self.check.check.gesture()) {
+            let running = mic.running.clone();
             self.owed
                 .push(Owed::Next(Next::Check(CheckAsk::Listen(gesture, running))));
             self.check.mic = Some((gesture, mic));
@@ -120,7 +118,7 @@ impl Shell {
                 {
                     self.check.view.listening = true;
                     self.erase_screen();
-                    self.check.listened = mic.accept(running).is_ok();
+                    self.check.listened = mic.accept_running(running).is_ok();
                     if !self.check.listened {
                         self.check_end();
                     }
