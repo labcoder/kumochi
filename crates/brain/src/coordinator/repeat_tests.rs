@@ -40,6 +40,7 @@ fn a_repeat_starts_a_run_whose_turn_the_store_writes_from_the_event() {
                 repeats: (EventId(5), RepeatHow::AskAgain),
                 local_default: crate::config::DefaultIntent::Other,
                 local: None,
+                replaced: None,
             }),
             thinking,
             Effect::ArmDeadline {

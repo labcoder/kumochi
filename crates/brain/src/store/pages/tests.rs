@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+use kumochi_protocol::message::WorkingTask;
+
 use super::*;
 use crate::drawing::{Reply, Target, Write};
 use crate::store::{Cancel, EventKind, Interruption, NewEvent, RunEnd, Store, Swap, purge};
@@ -1358,7 +1360,13 @@ fn kumos_turn_that_stopped_a_task_is_followed_by_its_note() {
     let (task, stopped) = working(&mut store, "Pricing notes");
     replaced(&mut store, task, stopped);
     let run = RunId(stopped.0 + 1);
-    store.begin_turn(main, None, run, "hello").expect("turn");
+    let named = WorkingTask {
+        thread: task,
+        run: stopped,
+    };
+    store
+        .begin_turn_replacing(main, None, run, "hello", None, Some(named))
+        .expect("turn");
     let (rows, _) = store.pages().events_page(main, None, 50).expect("page");
     let rows: Vec<_> = rows
         .iter()
@@ -1385,43 +1393,72 @@ fn kumos_turn_that_stopped_a_task_is_followed_by_its_note() {
     assert_eq!(rows.len(), 1, "the task's own conversation gets no note");
 }
 
-/// Only a turn in Kumo's chat right after a task's run ended replaced is noted: not one after
-/// Esc stopped the task, not a later turn, not Kumo replacing its own answer, and not a task
-/// replacing another task.
+/// Only the run the coordinator named is noted, and only when it is stored ended replaced in a
+/// task and the turn is in Kumo's chat: not a run Esc stopped, not a run named with another
+/// thread, not Kumo replacing its own answer, and not a task replacing another task.
 #[test]
-fn only_kumos_turn_that_replaced_a_tasks_run_notes_it() {
+fn only_the_named_tasks_replaced_run_is_noted_in_kumos_chat() {
     let scratch = Scratch::new("pages-not-stopped");
     let mut store = Store::open(&scratch.db()).expect("store");
     store.recover().expect("recovered");
     let main = store.main_thread().expect("main");
+    let turn = |store: &mut Store, thread, title, run: RunId, (named, stopped)| {
+        let named = WorkingTask {
+            thread: named,
+            run: stopped,
+        };
+        store
+            .begin_turn_replacing(thread, title, run, "words", None, Some(named))
+            .expect("turn");
+        store.end_run(thread, run, &[], RunEnd::Done).expect("done");
+    };
     let (task, run) = working(&mut store, "Esc");
     store
         .end_run(task, run, &[], RunEnd::Interrupted(Interruption::Stop))
         .expect("stopped");
-    store
-        .begin_turn(main, None, RunId(run.0 + 1), "after esc")
-        .expect("turn");
-    store
-        .end_run(main, RunId(run.0 + 1), &[], RunEnd::Done)
-        .expect("done");
-    let (task, run) = working(&mut store, "Gap");
+    turn(&mut store, main, None, RunId(run.0 + 1), (task, run));
+    let (task, run) = working(&mut store, "Named with another thread");
     replaced(&mut store, task, run);
-    store
-        .begin_turn(main, None, RunId(run.0 + 2), "later")
-        .expect("turn");
-    replaced(&mut store, main, RunId(run.0 + 2));
-    store
-        .begin_turn(main, None, RunId(run.0 + 3), "again")
-        .expect("turn");
-    store
-        .end_run(main, RunId(run.0 + 3), &[], RunEnd::Done)
-        .expect("done");
-    let (task, run) = working(&mut store, "Other task");
+    let elsewhere = ThreadId(task.0 + 100);
+    turn(&mut store, main, None, RunId(run.0 + 1), (elsewhere, run));
+    let (_, kumos) = store.high_water().expect("ids");
+    let kumos = RunId(kumos.0 + 1);
+    store.begin_turn(main, None, kumos, "first").expect("turn");
+    replaced(&mut store, main, kumos);
+    turn(&mut store, main, None, RunId(kumos.0 + 1), (main, kumos));
+    let (task, run) = working(&mut store, "Replaced by a task");
     replaced(&mut store, task, run);
     let (other, _) = store.high_water().expect("ids");
+    let other = ThreadId(other.0 + 1);
+    turn(
+        &mut store,
+        other,
+        Some("New"),
+        RunId(run.0 + 1),
+        (task, run),
+    );
+    assert_eq!(stopped_notes(&store), 0);
+}
+
+/// A run stored replaced whose replacing turn never committed leaves its id unused, so after a
+/// restart the next turn takes that id. That turn stopped nothing, so Kumo's chat gets no note.
+#[test]
+fn a_turn_that_reuses_a_lost_replacements_id_after_a_restart_gets_no_note() {
+    let scratch = Scratch::new("pages-stopped-restart");
+    let (main, stopped) = {
+        let mut store = Store::open(&scratch.db()).expect("store");
+        store.recover().expect("recovered");
+        let main = store.main_thread().expect("main");
+        let (task, stopped) = working(&mut store, "Pricing notes");
+        replaced(&mut store, task, stopped);
+        (main, stopped)
+    };
+    let mut store = Store::open(&scratch.db()).expect("reopened");
+    store.recover().expect("recovered again");
+    assert_eq!(store.high_water().expect("ids").1, stopped);
     store
-        .begin_turn(ThreadId(other.0 + 1), Some("New"), RunId(run.0 + 1), "new")
-        .expect("task turn");
+        .begin_turn(main, None, RunId(stopped.0 + 1), "hello")
+        .expect("turn");
     assert_eq!(stopped_notes(&store), 0);
 }
 
@@ -1473,22 +1510,30 @@ fn a_stopped_tasks_note_is_closed_positive_and_bounded_before_json_decode() {
     ));
 }
 
-/// A stored note whose body a reader can't trust fails the page instead of naming a guess.
+/// A stored note whose body a reader can't trust fails the page instead of naming a guess:
+/// one missing its run, and one whose valid ids sit in a body past the read's 64 bytes.
 #[test]
 fn a_page_with_a_malformed_stopped_note_fails_to_read() {
-    let scratch = Scratch::new("pages-stopped-malformed");
-    let mut store = Store::open(&scratch.db()).expect("store");
-    store.recover().expect("recovered");
-    let main = store.main_thread().expect("main");
-    store
-        .conn
-        .execute(
-            "INSERT INTO events (thread, run, kind, body, created_ms)
-             VALUES (?1, NULL, 'task_stopped', '{\"thread\":3}', 1)",
-            [bounded_id(main.0)],
-        )
-        .expect("note");
-    assert!(store.pages().events_page(main, None, 50).is_err());
+    let mut padded = r#"{"thread":3,"run":7}"#.to_owned();
+    padded.extend(std::iter::repeat_n(' ', 70 - padded.len()));
+    for (name, body) in [
+        ("pages-stopped-malformed", r#"{"thread":3}"#.to_owned()),
+        ("pages-stopped-oversized", padded),
+    ] {
+        let scratch = Scratch::new(name);
+        let mut store = Store::open(&scratch.db()).expect("store");
+        store.recover().expect("recovered");
+        let main = store.main_thread().expect("main");
+        store
+            .conn
+            .execute(
+                "INSERT INTO events (thread, run, kind, body, created_ms)
+                 VALUES (?1, NULL, 'task_stopped', ?2, 1)",
+                params![bounded_id(main.0), body],
+            )
+            .expect("note");
+        assert!(store.pages().events_page(main, None, 50).is_err(), "{name}");
+    }
 }
 
 /// Whether a page shows `kind`. No wildcard, so a new kind fails to compile here until it is

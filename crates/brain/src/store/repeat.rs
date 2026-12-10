@@ -61,6 +61,7 @@ impl Store {
         event: EventId,
         how: RepeatHow,
         local: Option<ConnectionTag>,
+        replaced: Option<WorkingTask>,
     ) -> Result<Begun, StoreError> {
         let (thread, run, event) = (
             sql_id(thread.0, StoreError::NoThread)?,
@@ -78,7 +79,7 @@ impl Store {
         {
             return Ok(Begun::LocalRefused);
         }
-        insert_turn(&tx, thread, run, &text, None, now_ms())?;
+        insert_turn(&tx, (thread, run, replaced), &text, None, now_ms())?;
         tx.execute(
             "UPDATE runs SET repeats = ?2, repeat = ?3 WHERE id = ?1",
             params![run, event, column(how)],

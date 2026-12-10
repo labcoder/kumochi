@@ -131,6 +131,7 @@ fn new_hold_allocates_only_at_submit_with_real_origin_and_no_typed_watermark() {
             screen: None,
             local_default: crate::config::DefaultIntent::Other,
             local: None,
+            replaced: None,
         })
     );
     assert_eq!(
@@ -728,6 +729,7 @@ fn a_held_turn_stores_its_screen_before_any_build_can_start() {
                 screen: held,
                 local_default: crate::config::DefaultIntent::Other,
                 local: None,
+                replaced: None,
             })
         );
         assert_eq!(
@@ -1372,6 +1374,7 @@ fn a_turn_still_queued_behind_an_older_run_is_stored_withdrawn() {
             screen: Some(HeldScreen::Withdrawn),
             local_default: crate::config::DefaultIntent::Other,
             local: None,
+            replaced: None,
         })),
         "{effects:?}"
     );
@@ -1402,6 +1405,7 @@ fn a_turn_still_queued_when_its_run_ends_is_stored_with_no_picture() {
             screen: None,
             local_default: crate::config::DefaultIntent::Other,
             local: None,
+            replaced: None,
         })),
         "{effects:?}"
     );

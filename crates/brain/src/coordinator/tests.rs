@@ -1,5 +1,6 @@
 use kumochi_protocol::message::{
     ControlToShell, DataToShell, MAX_STEP_LABEL, MAX_STEPS, Phase, RunId, SceneId, Step, ThreadId,
+    WorkingTask,
 };
 
 use super::{
@@ -406,6 +407,7 @@ fn a_turn_is_stored_before_the_engine_starts() {
                 screen: None,
                 local_default: crate::config::DefaultIntent::Other,
                 local: None,
+                replaced: None,
             }),
             state(R, T, Phase::Thinking),
             Effect::ArmDeadline {
@@ -652,6 +654,7 @@ fn a_new_turn_replaces_the_current_run_with_a_higher_id() {
                 screen: None,
                 local_default: crate::config::DefaultIntent::Other,
                 local: None,
+                replaced: Some(WorkingTask { thread: T, run: R }),
             }),
         ]
     );
@@ -864,6 +867,7 @@ fn a_failed_ending_is_reported_after_done_after_stop_and_after_a_replacement() {
                 screen: None,
                 local_default: crate::config::DefaultIntent::Other,
                 local: None,
+                replaced: Some(WorkingTask { thread: T, run: R }),
             }),
         ],
         "the old run's step failed while its replacement waits"
@@ -1262,7 +1266,7 @@ fn a_stopped_runs_refusal_still_carries_its_reason() {
 #[test]
 fn a_replacement_is_stored_and_started_only_after_the_runs_before_it() {
     let (b, c) = (RunId(11), RunId(12));
-    let turn = |run: RunId, text: &str| {
+    let turn = |run: RunId, text: &str, replaced: Option<RunId>| {
         Effect::Store(StoreOp::BeginTurn {
             thread: T,
             title: None,
@@ -1271,6 +1275,7 @@ fn a_replacement_is_stored_and_started_only_after_the_runs_before_it() {
             screen: None,
             local_default: crate::config::DefaultIntent::Other,
             local: None,
+            replaced: replaced.map(|run| WorkingTask { thread: T, run }),
         })
     };
     let mut core = started();
@@ -1336,7 +1341,7 @@ fn a_replacement_is_stored_and_started_only_after_the_runs_before_it() {
                 None,
                 RunEnd::Interrupted(Interruption::Replaced)
             ),
-            turn(b, "b"),
+            turn(b, "b", Some(R)),
         ]
     );
     assert_eq!(
@@ -1351,7 +1356,7 @@ fn a_replacement_is_stored_and_started_only_after_the_runs_before_it() {
                 clear: None,
                 end: RunEnd::Interrupted(Interruption::Stop),
             }),
-            turn(c, "c"),
+            turn(c, "c", None),
         ]
     );
     assert_eq!(

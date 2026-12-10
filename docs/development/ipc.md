@@ -796,8 +796,10 @@ Kumo's note that its turn stopped a working task is a history page's
 title or text. It follows the user's turn in Kumo's chat and has no run of its own. The tag is
 appended, the control bootstrap is unchanged, and pages aren't a recorded tap payload. A shell
 older than the tag fails to decode a page holding it rather than guessing its fields; the shell and
-brain ship together, so only a mismatched pair can meet one. A brain older than the stored kind
-skips its rows, as it skips any kind a newer brain wrote. NativeShell doesn't draw the note yet.
+brain ship together, so only a mismatched pair can meet one. A brain with OSC-1541's page-kind
+filter skips a stored `task_stopped` row, as it skips any kind a newer brain wrote; a brain older
+than that filter fails the page, as with `model_changed` above. NativeShell doesn't draw the note
+yet.
 
 ### Reply speech hints
 

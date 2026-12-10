@@ -528,8 +528,12 @@ mod tests {
     /// shell older than a kind's tag does with that tag.
     #[test]
     fn a_kind_tag_the_reader_doesnt_know_fails_its_decode() {
-        assert!(postcard::from_bytes::<PageEventKind>(&[15]).is_err());
-        assert!(postcard::from_bytes::<PageEventKind>(&[15, 0xac, 0x02, 7]).is_err());
+        for bytes in [&[15][..], &[15, 0xac, 0x02, 7]] {
+            assert_eq!(
+                postcard::from_bytes::<PageEventKind>(bytes),
+                Err(postcard::Error::SerdeDeCustom)
+            );
+        }
     }
 
     #[test]

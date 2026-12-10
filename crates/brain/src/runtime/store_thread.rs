@@ -967,6 +967,7 @@ fn serve_op(
             screen,
             local_default,
             local,
+            replaced,
         } => write(store, purger, acks, run, "turn", |store| {
             Ok(
                 match turn_route(store, thread, local_default, local, screen)? {
@@ -979,7 +980,8 @@ fn serve_op(
                     }
                     Ok(Some(_)) => Input::TurnStored { run },
                     Ok(None) => {
-                        store.begin_held_turn(thread, title.as_deref(), run, &text, screen)?;
+                        let title = title.as_deref();
+                        store.begin_turn_replacing(thread, title, run, &text, screen, replaced)?;
                         Input::TurnStored { run }
                     }
                 },
@@ -991,10 +993,11 @@ fn serve_op(
             repeats: (event, how),
             local_default,
             local,
+            replaced,
         } => write(store, purger, acks, run, "repeat", |store| {
             let reason = match turn_route(store, thread, local_default, local, None)? {
                 Err(reason) => reason,
-                Ok(tag) => match store.begin_repeat(thread, run, event, how, tag)? {
+                Ok(tag) => match store.begin_repeat(thread, run, event, how, tag, replaced)? {
                     Begun::Stored => return Ok(Input::TurnStored { run }),
                     Begun::Unrepeatable => ErrorKey::NotRepeatable.into(),
                     Begun::LocalRefused => crate::coordinator::model_unavailable(),
