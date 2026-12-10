@@ -19,6 +19,7 @@ use kumochi_shell_core::link::LinkHandle;
 use kumochi_shell_core::platform::delivery::EventTime;
 use kumochi_shell_core::platform::keys::dispatch::{self, EscapeHotkey, Keys, KeysError};
 use kumochi_shell_core::platform::presence::{focus, performance_counter};
+use kumochi_shell_core::voice::gates::CutView;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
@@ -84,10 +85,10 @@ thread_local! {
 }
 
 /// Keeps the link and the route to the pump; the root's one call is queued before its bind.
-pub(super) fn watch(link: LinkHandle, route: Sender<NativeEvent>) {
+pub(super) fn watch(link: LinkHandle, route: Sender<NativeEvent>, cuts: CutView) {
     let hold = DockHold {
         // A lost hold no longer hears the pump's drawing, so it gives plain Esc back.
-        hold: Hold::new(link, route, || {
+        hold: Hold::new(link, route, cuts, || {
             HOLD.with(|cell| {
                 if let Some(hold) = cell.get() {
                     hold.draw(EscapeAsk::Release);
@@ -360,7 +361,7 @@ pub(super) mod tests {
     /// This thread's hold on `link`, and what the pump hears from it.
     pub(in crate::platform::windows) fn wired(link: LinkHandle) -> Receiver<NativeEvent> {
         let (route, told) = async_channel::unbounded();
-        watch(link, route);
+        watch(link, route, CutView::default());
         told
     }
 

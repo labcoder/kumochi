@@ -2443,11 +2443,25 @@ applies each call's steps at once.
 - **The screen.** A hold shows the screen and draws its line only under the offer its key-down
   saw (`current_offer`, under the hold's line below); any other hold is voice only. The panels
   stay through a hold, as before the owner.
-- **No hold over speech.** Speech plays through the queued speaker, which names no spoken run
-  (`OutputOwner::spoken` reads only live output), and takes no capture inhibit while its run
-  still owes its output. So a key-down over queued speech gets no inhibit and its hold is
-  refused at recognition; the owner never asks a fence here (`Step::Fence`, if it came, would
-  refuse the hold too). Cutting the speech for the hold is OSC-1495.
+- **Hold over speech.** A key-down over queued speech cuts it, as shell-core's `voice::barge`
+  rules (voice.md, "Input that cuts speech"); `shell/barge.rs` hosts it. The keys run on the UI
+  thread and the pump, which owns the gates, on the engine thread, so the keys can't read `Gates`
+  (`Rc`, `!Send`). They hold a `CutView` instead, passed to `Hold::new`: the accepted pair's
+  presentation and the drained run, one `ArcSwap` snapshot that only the pump writes, whole, and
+  that a key-down reads with one load and no allocation. The pump publishes the presentation
+  once it has applied `Connected`, clears it on a lost link, and publishes the drain as `cut`
+  and `resume` change it. A view a connection ahead of or behind the keys reads nothing, since
+  every read names the keys' own pair (the link's generation) and each field is filtered by its
+  pair; the pump's `go_on` checks the stamp's pair again. A cut chord sends no `Warm`, and its
+  `Recognized` carries the run its key-down saw. The pump takes the input's freshness there,
+  ends it silently if it went stale meanwhile (quitting, or its stamp or generation no longer
+  current), and gives the drain one `PairRead`, gathered in one pass, at once and at every wake
+  while `wake` names one; the first refuses it as an ordinary hold would be before anything
+  stops. The stop is that run's alone (`stop_speech_as`); a stale or refused one ends the drain.
+  The hold goes on through the owner's ordinary recognition, after the drain sent its `KeyDown`
+  and took its inhibit. Keys up or Esc end the waiting hold alone with `HoldCancelled`; a cancel,
+  a lost link or quit end it too. The owner never hears of a hold that doesn't go on, so it holds
+  no screen lease or marks.
 - **Speaker stops.** A run's stop the brain took, from Esc or Stop, queues that run's
   speaker `Stop` (`SpeakerStops`), offered on the pump's next turn and again after
   `STOP_RETRY` while the output owner is busy; one never taken ends its pair. A run's stop the
@@ -2470,8 +2484,9 @@ applies each call's steps at once.
   whichever input is tracked, while the reducer (on reset) or `lose()` (on loss) cancels the
   current generation's capture. That can be a released hold's tail while a newer hold isn't
   tracked yet; the pump then hears that hold ended cancelled too. A release keeps its tail. The
-  pump tracks a hold's input only once it passes the owner's refusals (`Step::Dismiss`), so a
-  newer hold refused at recognition leaves an older hold's tail to cross.
+  pump tracks a hold's input only once it passes the owner's refusals (`Step::Dismiss`), or a cut
+  hold's at its recognition, so a newer hold refused at recognition leaves an older hold's tail to
+  cross.
 - **Peek.** The turn begins at Listening (`PeekEvent::TurnBegan`) and ends with the hold
   (`TurnEnded`, its ending from the last notice). While Listening, Kumo listens and line one says
   so over the glance row. A notice whose turn ends `Failed` (`owner::ending`) opens the peek for

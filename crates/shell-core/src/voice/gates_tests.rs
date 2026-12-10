@@ -1,10 +1,10 @@
 use std::time::{Duration, Instant};
 
-use kumochi_protocol::message::GestureId;
+use kumochi_protocol::message::{GestureId, Incarnation, RunId};
 
-use super::{After, Authority, Gate, Gates, QUIET_WAIT, Stage};
-use crate::link::LinkHandle;
+use super::{After, Authority, CutView, Gate, Gates, QUIET_WAIT, Stage};
 use crate::link::policy::SpeakerStops;
+use crate::link::{LinkHandle, Session};
 use crate::platform::microphone::CollectionGate;
 use crate::runs::Runs;
 use crate::strings::Text;
@@ -107,4 +107,37 @@ fn an_admitted_hold_ends_at_exactly_two_seconds_of_waiting_for_quiet() {
         owner.dispatch(&cx, &stops, t0 + QUIET_WAIT).as_slice(),
         [After::End(G1, Text::HoldCancelled)]
     ));
+}
+
+/// The view the raw chord holds reads what the gates' owner published, for its pair only: run A
+/// presented and drained under pair 1, then run B under pair 2; a reader still on pair 1 never
+/// sees B, and nothing once cleared. Mutations: drop the pair filter on the drained run, or read
+/// the drain before the presentation.
+#[test]
+fn the_cut_view_reads_what_the_owner_published_for_its_pair_only() {
+    let (a, b) = (RunId(7), RunId(8));
+    let view = CutView::default();
+    let gates = Gates::sharing(view.clone());
+    let (one, two) = (
+        Session::detached(1, Incarnation(1)),
+        Session::detached(2, Incarnation(1)),
+    );
+    one.present_for_tests(Some(a));
+    two.present_for_tests(Some(b));
+    assert_eq!(view.cut(1), None, "nothing published");
+    gates.present(Some(one.presentation()));
+    assert_eq!(view.cut(1), Some(a));
+    gates.drain(Some((1, a)));
+    one.present_for_tests(None);
+    assert_eq!(view.cut(1), Some(a), "drained once quiet");
+    gates.drain(Some((1, RunId(6))));
+    one.present_for_tests(Some(a));
+    assert_eq!(view.cut(1), Some(a), "presented before drained");
+    gates.present(Some(two.presentation()));
+    gates.drain(Some((2, b)));
+    assert_eq!((view.cut(1), view.cut(2)), (None, Some(b)));
+    assert_eq!((gates.presenting(1), gates.draining(1)), (None, None));
+    gates.present(None);
+    gates.drain(None);
+    assert_eq!(view.cut(2), None);
 }

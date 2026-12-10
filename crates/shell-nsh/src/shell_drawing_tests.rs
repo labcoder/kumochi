@@ -429,6 +429,7 @@ fn the_root_s_drawing_owner_draws_through_serve_in_place_of_the_refuser() {
     let running = serve(
         Some(link),
         chat::Chat::default(),
+        CutView::default(),
         link_events,
         native_events,
         Some(Drawing {
