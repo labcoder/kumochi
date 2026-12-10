@@ -970,7 +970,15 @@ fn serve_op(
             local_default,
             local,
             replaced,
+            generation,
         } => write(store, purger, acks, run, "turn", |store| {
+            // This thread is the store's only writer, so nothing moves the thread in between.
+            if generation.is_some() && store.generation(thread)? != generation {
+                return Ok(Input::TurnRefused {
+                    run,
+                    reason: ErrorKey::ScreenUnavailable.into(),
+                });
+            }
             Ok(
                 match turn_route(store, thread, local_default, local, screen)? {
                     Err(reason) => Input::TurnRefused { run, reason },

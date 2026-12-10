@@ -1,5 +1,5 @@
-//! A typed turn that asks for the screen: the read that pins its recipient, and the one way its
-//! picture goes onto a run.
+//! A typed turn that asks for the screen: the read that pins its recipient, and its picture
+//! frozen to that recipient.
 
 use std::fmt;
 use std::time::Instant;
@@ -34,7 +34,7 @@ impl fmt::Debug for TypedTurn {
 }
 
 /// What a typed screen turn's thread answers on, read as a hold's is: its choice, or the default,
-/// and the sign-in each kind had when the turn came in.
+/// and the sign-in each kind had when the read was asked.
 #[derive(Clone, PartialEq, Eq)]
 pub struct TypedSnapshot {
     pub(crate) key: TypedKey,
@@ -56,6 +56,35 @@ impl fmt::Debug for TypedSnapshot {
     }
 }
 
+/// A typed screen turn whose picture sealed: its read, its words, the picture and the recipient
+/// the read pinned. `Debug` prints neither the words nor the picture, only what it holds.
+#[derive(Clone)]
+pub struct TypedPicture {
+    pub(crate) snapshot: TypedSnapshot,
+    pub(crate) text: Content,
+    pub(crate) screen: Screen,
+    pub(crate) recipient: PictureRecipient,
+}
+
+impl fmt::Debug for TypedPicture {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TypedPicture")
+            .field("snapshot", &self.snapshot)
+            .field("screen", &self.screen.held())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Equal reads, words, recipients and kinds of picture; the image bytes aren't compared.
+impl PartialEq for TypedPicture {
+    fn eq(&self, other: &Self) -> bool {
+        self.snapshot == other.snapshot
+            && self.text == other.text
+            && self.recipient == other.recipient
+            && self.screen.held() == other.screen.held()
+    }
+}
+
 /// A typed screen turn's read, ordered after previously accepted store writes.
 #[derive(Clone, Debug)]
 pub struct TypedRead {
@@ -72,10 +101,6 @@ impl Eq for TypedRead {}
 
 impl RunScreen {
     /// A typed turn's picture, for the recipient its read pinned.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "C2 hands a typed turn its picture")
-    )]
     pub(super) fn typed(key: TypedKey, screen: Screen, recipient: PictureRecipient) -> Self {
         Self {
             screen,
@@ -114,7 +139,7 @@ impl Coordinator {
     }
 
     /// The one recipient a typed turn's picture may go to: its read choice's model on the
-    /// sign-in its kind had when the turn came in. `None` with no choice or no such sign-in.
+    /// sign-in its kind had when the read was asked. `None` with no choice or no such sign-in.
     pub(crate) fn typed_recipient(&self, snapshot: &TypedSnapshot) -> Option<PictureRecipient> {
         let choice = snapshot.defaults.choice.as_ref()?;
         let route = self.route_for(snapshot.arrived, Some(choice)).ok()?;

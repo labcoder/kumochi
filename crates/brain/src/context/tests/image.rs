@@ -156,7 +156,8 @@ fn a_screen_scene_is_drawn_only_on_the_picture_the_request_attaches() {
         message(Role::User, "look again"),
         message(Role::Developer, "later note"),
     ];
-    let screen = crate::context::screen_picture_line(1280, 720).expect("bundled picture line");
+    let screen = crate::context::screen_picture_line(1280, 720, crate::context::Attached::Hold)
+        .expect("bundled picture line");
     for connection in [
         None,
         Some(ConnectionKind::ChatGpt),
@@ -166,7 +167,7 @@ fn a_screen_scene_is_drawn_only_on_the_picture_the_request_attaches() {
         for pictured in [false, true] {
             let mut request = request(connection, input.clone());
             let before = request.clone();
-            let attached = request.add_screen(&picture, pictured);
+            let attached = request.add_screen(&picture, pictured, crate::context::Attached::Hold);
             let sent = pictured && connection.is_some();
             if sent {
                 assert_eq!(attached, Ok(()), "{connection:?}");

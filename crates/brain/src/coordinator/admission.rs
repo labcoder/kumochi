@@ -507,15 +507,21 @@ impl Coordinator {
         let pictured = self.request_pictured(route, request.choice.as_ref());
         let current = self.current(key.run)?;
         let pictured = pictured && current.screen_lost.is_none();
-        if !pictured {
-            current.picture_lost(effects);
+        if !pictured && !self.picture_gone(key.run, effects) {
+            return Ok(());
         }
+        let current = self.current(key.run)?;
         // shortcut: the screen's developer line isn't counted in BOUND, so a request built within
         // about 60 bytes of it is refused at send (failing safe); count it if that's ever hit.
-        if current
-            .screen()
-            .is_some_and(|screen| request.add_screen(screen, pictured).is_err())
-        {
+        if current.screen.as_ref().is_some_and(|screen| {
+            let attached = match screen.origin {
+                super::PictureOrigin::Hold(_) => crate::context::Attached::Hold,
+                super::PictureOrigin::Typed(_) => crate::context::Attached::Typed,
+            };
+            request
+                .add_screen(&screen.screen, pictured, attached)
+                .is_err()
+        }) {
             let reason = if !pictured && current.exposed() {
                 current.picture_stopped()
             } else {

@@ -297,6 +297,9 @@ pub enum StoreOp {
         local: Option<u64>,
         /// The run this turn's run replaced, and its thread, as the coordinator ended it.
         replaced: Option<kumochi_protocol::message::WorkingTask>,
+        /// The thread's generation a typed screen turn's read saw; the turn is refused if the
+        /// thread was cleared or deleted since. `None` for every other turn.
+        generation: Option<Generation>,
     },
     /// A turn repeating `repeats`' stored words, and its run, in an existing thread.
     BeginRepeat {

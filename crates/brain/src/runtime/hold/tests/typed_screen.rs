@@ -1,20 +1,22 @@
 //! A typed turn that asks for the screen: its checks in order, its thread's recipient read
-//! first, and, while nothing captures, its refusal in its place.
+//! first, its capture and its closers, and its picture handed to its turn.
 
 use kumochi_protocol::geometry::{PhysicalPoint, ReleasePointer};
 use kumochi_protocol::message::{ConnectionKind, LeaseGeneration, ModelSlug, TypedRelease};
 
 use super::*;
 use crate::context::{PictureRecipient, Route};
-use crate::coordinator::{TypedKey, TypedSnapshot, TypedTurn};
+use crate::coordinator::{CaptureKey, TypedKey, TypedSnapshot, TypedTurn};
+use crate::runtime::hold::screen::{Outcome, ScreenEvent};
+use crate::screen::Generation;
 
 /// A brain whose default model, `gpt-6-sol`, takes images, with the screen shown and typed screen
 /// turns switched on, and a link whose shell output the test owns.
 struct Desk {
     brain: Brain,
-    _rig: crate::supervise::fixture::Rig<crate::screen::Holds>,
+    rig: crate::supervise::fixture::Rig<crate::screen::Holds>,
     out: mpsc::Sender<Vec<u8>>,
-    _output: mpsc::Receiver<Vec<u8>>,
+    output: mpsc::Receiver<Vec<u8>>,
     queue: RefCell<DataQueue>,
     ready: Notify,
     tap: Tap,
@@ -25,13 +27,27 @@ impl Desk {
         let mut brain = test_support::brain(scratch, "0 text selected answer");
         let rig = screen_hold::seeing(&mut brain);
         screen_hold::image_recipients(&mut brain);
+        // The coordinator hears which models take pictures, as the catalog's refresh tells it.
+        let crate::coordinator::Availability::Ready(mut ready) = brain
+            .coordinator
+            .availability_of(ConnectionKind::ChatGpt)
+            .clone()
+        else {
+            panic!("ChatGPT is signed in");
+        };
+        ready.images = vec![sol().model, other().model];
+        let images = Input::Engines(
+            ConnectionKind::ChatGpt,
+            crate::coordinator::Availability::Ready(ready),
+        );
+        brain.coordinator.handle(images).unwrap();
         brain.holds.typed.on = true;
         let (out, output) = mpsc::channel(64);
         let mut desk = Self {
             brain,
-            _rig: rig,
+            rig,
             out,
-            _output: output,
+            output,
             queue: RefCell::new(DataQueue::new(crate::runtime::window())),
             ready: Notify::new(),
             tap: Tap::from_env(),
@@ -105,6 +121,89 @@ impl Desk {
     fn last(&self) -> Option<Result<PictureRecipient, NoScreen>> {
         self.brain.holds.typed.last.clone()
     }
+
+    /// Answers turn `turn`'s capture with `outcome` from worker `generation`.
+    fn answer(
+        &mut self,
+        turn: u32,
+        generation: Option<Generation>,
+        outcome: Outcome,
+    ) -> Option<Input> {
+        self.answer_by(turn, generation, outcome, screen_deadline())
+    }
+
+    /// [`Self::answer`] under the capture's `deadline`.
+    fn answer_by(
+        &mut self,
+        turn: u32,
+        generation: Option<Generation>,
+        outcome: Outcome,
+        deadline: CaptureDeadline,
+    ) -> Option<Input> {
+        let event = ScreenEvent {
+            key: typed_key(turn),
+            generation,
+            deadline,
+            outcome,
+        };
+        let mut link = Link::new(&self.out, &self.queue, &self.ready, &mut self.tap);
+        self.brain.typed_event(Some(event), &mut link).unwrap()
+    }
+
+    /// A closed capture's refusal, which is due once.
+    fn due(&mut self) -> Option<Input> {
+        assert!(self.brain.holds.typed.due());
+        let mut link = Link::new(&self.out, &self.queue, &self.ready, &mut self.tap);
+        let refused = self.brain.typed_event(None, &mut link).unwrap();
+        assert!(!self.brain.holds.typed.due());
+        refused
+    }
+
+    /// Turn `turn`'s capture asked the worker for the display, and its frame was retired.
+    async fn retired(&mut self, turn: u32) {
+        let (_, request) = self.rig.next().await;
+        assert!(matches!(request, Request::Display { .. }), "{request:?}");
+        let release = crate::screen::release_next(&mut self.rig, typed_key(turn));
+        tokio::time::timeout(Duration::from_secs(5), release)
+            .await
+            .expect("the typed frame is retired");
+    }
+
+    /// How many `CaptureFailed` the core sends for `refused`, and whether later turns go on.
+    fn refused_once(&mut self, refused: Input) -> (usize, bool) {
+        let effects = self.brain.handle(refused).expect("effects");
+        let failed = effects
+            .iter()
+            .filter(|effect| {
+                matches!(
+                    effect,
+                    crate::coordinator::Effect::Control(ControlToShell::CaptureFailed { .. })
+                )
+            })
+            .count();
+        let mut link = Link::new(&self.out, &self.queue, &self.ready, &mut self.tap);
+        link.recovery = Some(crate::runtime::Recovery::new(&[], 1024));
+        (failed, self.brain.admits_turn(&link))
+    }
+
+    /// Takes turn `turn`'s read on the offered model, which starts its capture.
+    fn capturing(&mut self, turn: u32) {
+        assert_eq!(self.turn(self.typed(turn, "words", turn, FRESH)), None);
+        assert_eq!(self.read(turn, Some(sol())), None);
+        assert!(self.brain.holds.typed.capturing());
+    }
+}
+
+type Request = <crate::screen::Holds as crate::supervise::Kind>::Request;
+
+fn typed_key(turn: u32) -> CaptureKey {
+    CaptureKey::Typed(TypedKey { epoch: 0, turn })
+}
+
+const HELD: Option<Generation> = Some(Generation(0));
+
+fn sealed() -> Outcome {
+    Outcome::Sealed(crate::screen::ScreenContext::fixture(JPEG))
 }
 
 fn refused(turn: u32) -> Input {
@@ -166,7 +265,7 @@ async fn a_typed_screen_turn_naming_a_seen_lease_is_refused() {
     let mut desk = Desk::new(&scratch);
     assert_eq!(desk.turn(desk.typed(1, "words", 3, FRESH)), None);
     assert!(desk.brain.holds.typed_waiting());
-    assert_eq!(desk.read(1, Some(sol())), Some(refused(1)));
+    assert_eq!(desk.read(1, Some(other())), Some(refused(1)));
     assert!(!desk.brain.holds.typed_waiting());
     assert_eq!(
         desk.turn(desk.typed(2, "words", 3, FRESH)),
@@ -268,8 +367,10 @@ async fn a_typed_screen_turn_pins_only_the_offered_model() {
             None,
             "{turn}"
         );
-        assert_eq!(desk.read(turn, choice), Some(refused(turn)), "{turn}");
+        let read = verdict.is_err().then(|| refused(turn));
+        assert_eq!(desk.read(turn, choice), read, "{turn}");
         assert_eq!(desk.last(), Some(verdict), "{turn}");
+        desk.brain.holds.typed_lost();
     }
     desk.brain.close().await;
 }
@@ -289,14 +390,17 @@ async fn a_typed_screen_turn_takes_stamps_up_to_latest_start() {
             None,
             "{turn}"
         );
-        assert_eq!(desk.read(turn, Some(sol())), Some(refused(turn)), "{turn}");
+        let read = verdict.is_err().then(|| refused(turn));
+        assert_eq!(desk.read(turn, Some(sol())), read, "{turn}");
         assert_eq!(desk.last(), Some(verdict), "{turn}");
+        desk.brain.holds.typed_lost();
     }
     desk.brain.close().await;
 }
 
-/// Later turns wait while a typed turn's read is out, and go on once its refusal is decided.
-/// Mutation: drop the wait from the turns' admission.
+/// Later turns wait while a typed turn's read and then its capture are out, and go on once its
+/// refusal is decided. Mutation: drop the wait from the turns' admission, or the capture's from
+/// the wait.
 #[tokio::test]
 async fn later_turns_wait_behind_a_typed_turns_read() {
     let scratch = Scratch::new("typed-screen-waits");
@@ -308,9 +412,361 @@ async fn later_turns_wait_behind_a_typed_turns_read() {
     assert_eq!(desk.brain.typed_turn(typed, &mut link).unwrap(), None);
     assert!(!desk.brain.admits_turn(&link));
     drop(link);
-    assert_eq!(desk.read(1, Some(sol())), Some(refused(1)));
+    assert_eq!(desk.read(1, Some(sol())), None);
+    let mut link = Link::new(&desk.out, &desk.queue, &desk.ready, &mut desk.tap);
+    link.recovery = Some(crate::runtime::Recovery::new(&[], 1024));
+    assert!(!desk.brain.admits_turn(&link));
+    drop(link);
+    desk.brain.holds.typed_control(None, Some(1));
+    assert_eq!(desk.due(), Some(refused(1)));
     let mut link = Link::new(&desk.out, &desk.queue, &desk.ready, &mut desk.tap);
     link.recovery = Some(crate::runtime::Recovery::new(&[], 1024));
     assert!(desk.brain.admits_turn(&link));
+    desk.brain.close().await;
+}
+
+/// A read on the offered model captures the display under the turn's pointer. The held frame
+/// answers the shell's lease, and the seal hands the picture to the turn for the recipient the
+/// read pinned. Mutation: refuse a live seal.
+#[tokio::test]
+async fn a_typed_capture_hands_its_sealed_picture_to_the_pinned_recipient() {
+    let scratch = Scratch::new("typed-screen-sealed");
+    let mut desk = Desk::new(&scratch);
+    desk.capturing(1);
+    let (_, request) = desk.rig.next().await;
+    assert!(matches!(request, Request::Display { .. }), "{request:?}");
+    controls(&mut desk.output);
+    assert_eq!(desk.answer(1, HELD, Outcome::Held), None);
+    assert_eq!(
+        controls(&mut desk.output),
+        [ControlToShell::CaptureDone {
+            capture_for: kumochi_protocol::message::CaptureFor::Turn(1),
+        }]
+    );
+    let Some(Input::TypedPicture(picture)) = desk.answer(1, HELD, sealed()) else {
+        panic!("no picture");
+    };
+    assert_eq!(picture.recipient, desk.recipient(&sol()));
+    assert_eq!(
+        picture.text,
+        kumochi_protocol::message::Content::from("words")
+    );
+    assert!(matches!(
+        picture.screen,
+        crate::context::Screen::Picture(..)
+    ));
+    assert!(!desk.brain.holds.typed_waiting());
+    desk.brain.close().await;
+}
+
+/// The offer moving between the read and the seal, by a new default model or a new sign-in,
+/// refuses the picture at hand-over; the held frame already answered the lease, so the turn's
+/// refusal owes no capture answer. Mutation: skip the hand-over's checks.
+#[tokio::test]
+async fn a_typed_picture_is_checked_again_at_hand_over() {
+    type Moved = fn(&mut Brain);
+    let cases: [Moved; 2] = [
+        |brain| set(brain, SettingsOp::SetDefaultModel(other())),
+        |brain| drop(brain.coordinator.handle(screen_hold::signed_in(7)).unwrap()),
+    ];
+    for (n, moved) in cases.into_iter().enumerate() {
+        let scratch = Scratch::new(&format!("typed-screen-hand-over-{n}"));
+        let mut desk = Desk::new(&scratch);
+        desk.capturing(1);
+        assert_eq!(desk.answer(1, HELD, Outcome::Held), None);
+        moved(&mut desk.brain);
+        let mut link = Link::new(&desk.out, &desk.queue, &desk.ready, &mut desk.tap);
+        desk.brain.screen_holds_changed(&mut link).unwrap();
+        drop(link);
+        assert_eq!(
+            desk.answer(1, HELD, sealed()),
+            Some(Input::TypedRefused {
+                turn: 1,
+                thread: None
+            }),
+            "{n}"
+        );
+        assert_eq!(desk.last(), Some(Err(NoScreen::Unoffered)), "{n}");
+        assert!(!desk.brain.holds.typed_waiting(), "{n}");
+        let refused = Input::TypedRefused {
+            turn: 1,
+            thread: None,
+        };
+        assert_eq!(desk.refused_once(refused), (0, true), "{n}");
+        desk.brain.close().await;
+    }
+}
+
+/// Each closer ends a capture before its frame: its frame is retired and its refusal, which
+/// answers its capture, is due once. Mutation, one per closer: leave the capture open.
+#[tokio::test]
+async fn each_closer_retires_a_typed_capture_and_refuses_it_once() {
+    type Closer = fn(&mut Desk);
+    let closers: [(Closer, NoScreen); 4] = [
+        (
+            |desk| {
+                desk.control(&ControlToBrain::ExclusionLapsed {
+                    lease: LeaseGeneration(1),
+                });
+            },
+            NoScreen::Lapsed,
+        ),
+        (
+            |desk| desk.control(&ControlToBrain::CancelPictured { through: 1 }),
+            NoScreen::Cancelled,
+        ),
+        (
+            |desk| {
+                let mut link = Link::new(&desk.out, &desk.queue, &desk.ready, &mut desk.tap);
+                desk.brain.show_screen_off(Some(&mut link)).unwrap();
+            },
+            NoScreen::Gate(kumochi_protocol::message::ScreenOff::TurnedOff),
+        ),
+        (
+            |desk| {
+                let mut blind = screen_hold::signed_in(0);
+                if let Input::Engines(_, crate::coordinator::Availability::Ready(ready)) =
+                    &mut blind
+                {
+                    ready.connection = desk.recipient(&sol()).route.tag;
+                    ready.images.clear();
+                }
+                desk.brain.coordinator.handle(blind).unwrap();
+                let mut link = Link::new(&desk.out, &desk.queue, &desk.ready, &mut desk.tap);
+                desk.brain.screen_holds_changed(&mut link).unwrap();
+            },
+            NoScreen::Gate(kumochi_protocol::message::ScreenOff::ModelCantSee),
+        ),
+    ];
+    for (n, (close, why)) in closers.into_iter().enumerate() {
+        let scratch = Scratch::new(&format!("typed-screen-closer-{n}"));
+        let mut desk = Desk::new(&scratch);
+        desk.capturing(1);
+        close(&mut desk);
+        assert!(!desk.brain.holds.typed.capturing(), "{n}");
+        desk.retired(1).await;
+        assert_eq!(desk.due(), Some(refused(1)), "{n}");
+        assert_eq!(desk.last(), Some(Err(why)), "{n}");
+        assert!(!desk.brain.holds.typed_waiting(), "{n}");
+        desk.brain.close().await;
+    }
+}
+
+/// A closer after the held frame answered the lease refuses the turn without a second answer;
+/// a lapse of the lease then is the shell's own and closes nothing. Mutation: close on any
+/// lapse.
+#[tokio::test]
+async fn a_typed_capture_whose_frame_answered_its_lease_is_refused_without_another_answer() {
+    let scratch = Scratch::new("typed-screen-answered");
+    let mut desk = Desk::new(&scratch);
+    desk.capturing(1);
+    assert_eq!(desk.answer(1, HELD, Outcome::Held), None);
+    desk.control(&ControlToBrain::ExclusionLapsed {
+        lease: LeaseGeneration(1),
+    });
+    assert!(desk.brain.holds.typed.capturing());
+    desk.control(&ControlToBrain::CancelPictured { through: 1 });
+    assert_eq!(
+        desk.due(),
+        Some(Input::TypedRefused {
+            turn: 1,
+            thread: None
+        })
+    );
+    desk.brain.close().await;
+}
+
+/// A lost connection retires its typed capture and owes its turn no refusal. Mutation: keep the
+/// capture past the loss.
+#[tokio::test]
+async fn a_lost_connection_retires_its_typed_capture() {
+    let scratch = Scratch::new("typed-screen-lost");
+    let mut desk = Desk::new(&scratch);
+    desk.capturing(1);
+    desk.brain.holds.lost();
+    desk.retired(1).await;
+    assert!(!desk.brain.holds.typed.due());
+    assert!(!desk.brain.holds.typed_waiting());
+    desk.brain.close().await;
+}
+
+/// A hold's capture and a typed one never hold the worker's one frame together: a typed read
+/// while a hold captures is refused as busy, and a hold doesn't start while a typed capture is
+/// open. Mutation, one per side: drop its check.
+#[tokio::test]
+async fn hold_and_typed_captures_exclude_each_other() {
+    let scratch = Scratch::new("typed-screen-busy");
+    let mut desk = Desk::new(&scratch);
+    let far = Instant::now() + Duration::from_secs(60);
+    screen_hold(
+        &mut desk.brain,
+        KEY,
+        ScreenPart::Capturing {
+            generation: None,
+            lease: LEASE,
+            stop: Arc::default(),
+            until: far,
+        },
+    );
+    assert_eq!(desk.turn(desk.typed(1, "words", 1, FRESH)), None);
+    assert_eq!(desk.read(1, Some(sol())), Some(refused(1)));
+    assert_eq!(desk.last(), Some(Err(NoScreen::Busy)));
+    drop(desk.brain.holds.take());
+
+    desk.capturing(2);
+    screen_hold(&mut desk.brain, KEY, ScreenPart::Armed);
+    let aim = crate::runtime::hold::screen::Aim {
+        point: PhysicalPoint([0, 0]),
+        excluded: 0,
+        ink: kumochi_protocol::geometry::PointerPath(Vec::new()),
+    };
+    assert!(!desk.brain.holds.start(KEY, aim, LEASE, screen_deadline()));
+    assert!(matches!(
+        desk.brain.holds.pending.as_ref().unwrap().screen,
+        ScreenPart::Armed
+    ));
+    desk.brain.close().await;
+}
+
+/// Stopping a pictured turn after its picture started its run, before the shell knew the run,
+/// stops that run. Mutation: drop the stop.
+#[tokio::test]
+async fn stopping_a_typed_turn_stops_the_run_its_picture_started() {
+    let scratch = Scratch::new("typed-screen-stop-run");
+    let mut desk = Desk::new(&scratch);
+    desk.capturing(1);
+    assert_eq!(desk.answer(1, HELD, Outcome::Held), None);
+    let picture = desk.answer(1, HELD, sealed()).expect("the picture");
+    let effects = desk.brain.handle(picture).expect("effects");
+    let mut link = Link::new(&desk.out, &desk.queue, &desk.ready, &mut desk.tap);
+    desk.brain.apply(effects, Some(&mut link)).unwrap();
+    drop(link);
+    let run = desk.brain.coordinator.typed_picture_run(0, 1);
+    assert!(run.is_some());
+    assert_eq!(desk.brain.coordinator.current_run(), run);
+    desk.control(&ControlToBrain::CancelPictured { through: 1 });
+    assert_eq!(desk.brain.coordinator.current_run(), None);
+    desk.brain.close().await;
+}
+
+/// Neither a typed capture's state nor its picture's carrier, nor anything the capture logs,
+/// shows the words or the pointer.
+#[tokio::test]
+async fn a_typed_capture_shows_no_words_or_pointer() {
+    let captured = test_support::Captured::default();
+    let _logging = captured.install();
+    let scratch = Scratch::new("typed-screen-capture-debug");
+    let mut desk = Desk::new(&scratch);
+    let marker = "SENTINEL-typed-1105";
+    let mut typed = desk.typed(1, marker, 1, FRESH);
+    typed.release.pointer = ReleasePointer(PhysicalPoint([31_337, 27_182]));
+    assert_eq!(desk.turn(typed), None);
+    assert_eq!(desk.read(1, Some(sol())), None);
+    assert_eq!(desk.answer(1, HELD, Outcome::Held), None);
+    let state = format!("{:?}", desk.brain.holds.typed);
+    let picture = desk.answer(1, HELD, sealed()).expect("the picture");
+    for shown in [state, format!("{picture:?}"), captured.text()] {
+        crate::test_support::assert_no_preview(&shown, marker);
+        for coordinate in ["31337", "27182"] {
+            assert!(!shown.contains(coordinate), "{shown}");
+        }
+    }
+    desk.brain.close().await;
+}
+
+/// The worker refusing a capture before its frame ends it: the turn is refused with a single
+/// capture answer, and later turns go on. Mutation: ignore the worker's close.
+#[tokio::test]
+async fn a_typed_capture_the_worker_refuses_is_refused_once() {
+    let scratch = Scratch::new("typed-screen-worker-closed");
+    let mut desk = Desk::new(&scratch);
+    desk.capturing(1);
+    let closed = Outcome::Closed(crate::screen::Closed::Refused(
+        crate::screen::Refusal::WindowChanged,
+    ));
+    assert_eq!(desk.answer(1, None, closed), Some(refused(1)));
+    assert_eq!(desk.last(), Some(Err(NoScreen::Uncaptured)));
+    assert_eq!(desk.refused_once(refused(1)), (1, true));
+    desk.brain.close().await;
+}
+
+/// A frame held after the capture's deadline is retired and the turn refused with a single
+/// capture answer. Mutation: ignore a late frame.
+#[tokio::test]
+async fn a_typed_frame_held_too_late_is_retired_and_refused() {
+    let scratch = Scratch::new("typed-screen-held-late");
+    let mut desk = Desk::new(&scratch);
+    desk.capturing(1);
+    let late = CaptureDeadline::after(Duration::ZERO);
+    assert_eq!(
+        desk.answer_by(1, HELD, Outcome::Held, late),
+        Some(refused(1))
+    );
+    desk.retired(1).await;
+    assert_eq!(desk.last(), Some(Err(NoScreen::Uncaptured)));
+    assert_eq!(desk.refused_once(refused(1)), (1, true));
+    desk.brain.close().await;
+}
+
+/// A seal that comes after the capture's deadline is retired and the turn refused; the held
+/// frame already answered the lease, so there's no second answer. Mutation: ignore a late seal.
+#[tokio::test]
+async fn a_typed_picture_sealed_too_late_is_refused() {
+    let scratch = Scratch::new("typed-screen-sealed-late");
+    let mut desk = Desk::new(&scratch);
+    desk.capturing(1);
+    assert_eq!(desk.answer(1, HELD, Outcome::Held), None);
+    let late = CaptureDeadline::after(Duration::ZERO);
+    let refused = Input::TypedRefused {
+        turn: 1,
+        thread: None,
+    };
+    assert_eq!(
+        desk.answer_by(1, HELD, sealed(), late),
+        Some(refused.clone())
+    );
+    desk.retired(1).await;
+    assert_eq!(desk.last(), Some(Err(NoScreen::Uncaptured)));
+    assert_eq!(desk.refused_once(refused), (0, true));
+    desk.brain.close().await;
+}
+
+/// A worker that never answers ends the capture at the 1.5 s capture budget, not before, and
+/// the turn is refused. Mutation: give the capture a longer deadline.
+#[tokio::test]
+async fn a_hung_typed_capture_is_refused_at_its_budget() {
+    let scratch = Scratch::new("typed-screen-hung");
+    let mut desk = Desk::new(&scratch);
+    tokio::time::pause();
+    let at = Instant::now();
+    desk.capturing(1);
+    let (_, display) = desk.rig.next().await;
+    assert!(matches!(display, Request::Display { .. }), "{display:?}");
+    assert!(
+        tokio::time::timeout_at(
+            at + Duration::from_millis(1499),
+            next(&mut desk.brain.holds)
+        )
+        .await
+        .is_err(),
+        "the unanswered capture doesn't end early"
+    );
+    let event = tokio::time::timeout_at(
+        at + Duration::from_millis(1501),
+        next(&mut desk.brain.holds),
+    )
+    .await
+    .expect("the capture ends at its budget");
+    let Event::Typed(event) = event else {
+        panic!("not the typed capture's answer");
+    };
+    let mut link = Link::new(&desk.out, &desk.queue, &desk.ready, &mut desk.tap);
+    let refusal = desk.brain.typed_event(event, &mut link).unwrap();
+    drop(link);
+    assert_eq!(refusal, Some(refused(1)));
+    assert_eq!(desk.last(), Some(Err(NoScreen::Uncaptured)));
+    tokio::time::resume();
+    desk.rig.held().await;
+    desk.rig.confirm.send(true).unwrap();
     desk.brain.close().await;
 }

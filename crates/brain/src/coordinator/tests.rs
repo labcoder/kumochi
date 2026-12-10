@@ -408,6 +408,7 @@ fn a_turn_is_stored_before_the_engine_starts() {
                 local_default: crate::config::DefaultIntent::Other,
                 local: None,
                 replaced: None,
+                generation: None,
             }),
             state(R, T, Phase::Thinking),
             Effect::ArmDeadline {
@@ -655,6 +656,7 @@ fn a_new_turn_replaces_the_current_run_with_a_higher_id() {
                 local_default: crate::config::DefaultIntent::Other,
                 local: None,
                 replaced: Some(WorkingTask { thread: T, run: R }),
+                generation: None,
             }),
         ]
     );
@@ -868,6 +870,7 @@ fn a_failed_ending_is_reported_after_done_after_stop_and_after_a_replacement() {
                 local_default: crate::config::DefaultIntent::Other,
                 local: None,
                 replaced: Some(WorkingTask { thread: T, run: R }),
+                generation: None,
             }),
         ],
         "the old run's step failed while its replacement waits"
@@ -1276,6 +1279,7 @@ fn a_replacement_is_stored_and_started_only_after_the_runs_before_it() {
             local_default: crate::config::DefaultIntent::Other,
             local: None,
             replaced: replaced.map(|run| WorkingTask { thread: T, run }),
+            generation: None,
         })
     };
     let mut core = started();

@@ -438,6 +438,7 @@ async fn a_turn_or_repeat_that_replaced_a_tasks_run_notes_it_in_kumos_chat() {
                 local_default,
                 local: None,
                 replaced,
+                generation: None,
             }
         }));
         assert_eq!(reply(&mut replies).await, Input::TurnStored { run });
@@ -506,6 +507,7 @@ async fn a_turn_for_the_local_server_is_never_stored() {
         local_default,
         local: None,
         replaced: None,
+        generation: None,
     };
     let off = || Some(kumochi_protocol::message::ErrorKey::LocalOff.into());
     let unknown = || Some(kumochi_protocol::message::ErrorKey::ConfigUnreadable.into());
@@ -973,6 +975,7 @@ async fn an_op_fails_while_the_store_cant_reopen_and_the_next_is_stored_once_it_
         local_default: crate::config::DefaultIntent::Other,
         local: None,
         replaced: None,
+        generation: None,
     };
     assert!(thread.send(turn(RunId(3), "refused words")));
     assert_eq!(
@@ -1191,6 +1194,7 @@ fn every_operation_gets_one_reply_in_order() {
             local_default: crate::config::DefaultIntent::Other,
             local: None,
             replaced: None,
+            generation: None,
         },
         StoreOp::CommitStep {
             thread: ThreadId(2),
@@ -1297,6 +1301,7 @@ fn a_round_the_reader_would_refuse_fails_its_run_and_the_thread_goes_on() {
             local_default: crate::config::DefaultIntent::Other,
             local: None,
             replaced: None,
+            generation: None,
         },
         round(RunId(1), item, over),
         end(RunId(1), RunEnd::Failed(crate::store::Failure::Store)),
@@ -1309,6 +1314,7 @@ fn a_round_the_reader_would_refuse_fails_its_run_and_the_thread_goes_on() {
             local_default: crate::config::DefaultIntent::Other,
             local: None,
             replaced: None,
+            generation: None,
         },
         round(RunId(2), &growing, ok()),
         end(RunId(2), RunEnd::Failed(crate::store::Failure::Store)),
@@ -1321,6 +1327,7 @@ fn a_round_the_reader_would_refuse_fails_its_run_and_the_thread_goes_on() {
             local_default: crate::config::DefaultIntent::Other,
             local: None,
             replaced: None,
+            generation: None,
         },
         round(RunId(3), item, ok()),
         end(RunId(3), RunEnd::Done),
@@ -1386,17 +1393,19 @@ fn a_heard_point_is_stored_and_answers_nothing() {
         sample: 480,
         text: 17,
     };
+    let turn = |title: Option<&str>, run, text: &str| StoreOp::BeginTurn {
+        thread,
+        title: title.map(Into::into),
+        run,
+        text: text.into(),
+        screen: None,
+        local_default: crate::config::DefaultIntent::Other,
+        local: None,
+        replaced: None,
+        generation: None,
+    };
     for op in [
-        StoreOp::BeginTurn {
-            thread,
-            title: Some("t".into()),
-            run,
-            text: "hi".into(),
-            screen: None,
-            local_default: crate::config::DefaultIntent::Other,
-            local: None,
-            replaced: None,
-        },
+        turn(Some("t"), run, "hi"),
         StoreOp::EndRun {
             screen: None,
             thread,
@@ -1406,16 +1415,7 @@ fn a_heard_point_is_stored_and_answers_nothing() {
             clear: None,
             end: RunEnd::Done,
         },
-        StoreOp::BeginTurn {
-            thread,
-            title: None,
-            run: refused,
-            text: "again".into(),
-            screen: None,
-            local_default: crate::config::DefaultIntent::Other,
-            local: None,
-            replaced: None,
-        },
+        turn(None, refused, "again"),
         StoreOp::EndRun {
             screen: None,
             thread,
@@ -1487,6 +1487,7 @@ fn a_held_turns_screen_is_stored_with_its_turn() {
         local_default: crate::config::DefaultIntent::Other,
         local: None,
         replaced: None,
+        generation: None,
     }));
     store.close().blocking_recv().expect("closed");
     let mut got = Vec::new();
@@ -1499,6 +1500,56 @@ fn a_held_turns_screen_is_stored_with_its_turn() {
         .query_row("SELECT screen FROM runs WHERE id = 1", [], |row| row.get(0))
         .expect("the run's row");
     assert_eq!(stored.as_deref(), Some("too_large"));
+}
+
+/// A typed screen turn is written only while its thread keeps the generation its read saw; one
+/// that moved since refuses it, and writes nothing. Mutation: drop the generation's check.
+#[test]
+fn a_typed_screen_turn_is_written_only_at_its_reads_generation() {
+    let scratch = Scratch::new("typed-generation-op");
+    let store = Store::open(&scratch.db()).expect("store");
+    let thread = ThreadId(1);
+    // A new thread's generation, as the schema starts it.
+    let read = crate::store::Generation(0);
+    let (acks, mut replies) = mpsc::unbounded_channel();
+    let custody = crate::test_support::custody(&store);
+    let store = StoreThread::spawn(store, custody, acks, Schedule::default()).expect("thread");
+    let turn = |run, title: Option<&str>, generation| StoreOp::BeginTurn {
+        thread,
+        title: title.map(Into::into),
+        run,
+        text: "hi".into(),
+        screen: None,
+        local_default: crate::config::DefaultIntent::Other,
+        local: None,
+        replaced: None,
+        generation,
+    };
+    let moved = crate::store::Generation(read.0 + 1);
+    assert!(store.send(turn(RunId(1), Some("t"), None)));
+    assert!(store.send(turn(RunId(2), None, Some(moved))));
+    assert!(store.send(turn(RunId(3), None, Some(read))));
+    store.close().blocking_recv().expect("closed");
+    let mut got = Vec::new();
+    while let Ok(reply) = replies.try_recv() {
+        got.push(reply);
+    }
+    assert_eq!(
+        got,
+        [
+            Input::TurnStored { run: RunId(1) },
+            Input::TurnRefused {
+                run: RunId(2),
+                reason: kumochi_protocol::message::ErrorKey::ScreenUnavailable.into(),
+            },
+            Input::TurnStored { run: RunId(3) },
+        ]
+    );
+    let conn = rusqlite::Connection::open(scratch.db()).expect("raw open");
+    let runs: i64 = conn
+        .query_row("SELECT count(*) FROM runs", [], |row| row.get(0))
+        .expect("the runs");
+    assert_eq!(runs, 2);
 }
 
 #[test]
@@ -1841,6 +1892,7 @@ fn measure_delete_during_a_purge() {
                 local_default: crate::config::DefaultIntent::Other,
                 local: None,
                 replaced: None,
+                generation: None,
             }));
             let released = Instant::now();
             releasing.send(()).expect("the copy waits");
@@ -1906,6 +1958,7 @@ fn a_withdrawn_screen_is_stored_after_its_turn() {
         local_default: crate::config::DefaultIntent::Other,
         local: None,
         replaced: None,
+        generation: None,
     }));
     assert!(store.send(StoreOp::WithdrawScreen { run }));
     store.close().blocking_recv().expect("closed");
@@ -1943,6 +1996,7 @@ fn an_unsent_screen_is_cleared_after_its_turn() {
         local_default: crate::config::DefaultIntent::Other,
         local: None,
         replaced: None,
+        generation: None,
     }));
     let other = RunId(2);
     assert!(store.send(StoreOp::BeginTurn {
@@ -1954,6 +2008,7 @@ fn an_unsent_screen_is_cleared_after_its_turn() {
         local_default: crate::config::DefaultIntent::Other,
         local: None,
         replaced: None,
+        generation: None,
     }));
     assert!(store.send(StoreOp::RepairScreen {
         run,
@@ -2084,6 +2139,7 @@ fn a_job_key_picture_authorization_is_refused_without_touching_the_store() {
             local_default: crate::config::DefaultIntent::Other,
             local: None,
             replaced: None,
+            generation: None,
         }));
     }
     let job = LeaseId {
@@ -2269,6 +2325,7 @@ async fn a_local_turn_is_stored_only_bound_to_its_server() {
         local_default: crate::config::DefaultIntent::Other,
         local,
         replaced: None,
+        generation: None,
     };
     for (op, run, refused) in [
         (turn(RunId(1), "storedfirst", Some(7), None), RunId(1), None),

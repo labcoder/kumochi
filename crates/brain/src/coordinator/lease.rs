@@ -425,15 +425,16 @@ impl Coordinator {
     }
 
     /// The current run's picture may no longer go: its build goes again, without the picture
-    /// when no send may have written it, and otherwise its admission fails closed.
+    /// when no send may have written it, and otherwise its admission fails closed. A typed turn's
+    /// picture instead fails its run (see [`Coordinator::picture_gone`]).
     fn rebuild_without_picture(
         &mut self,
         key: BuildKey,
         pending: &BTreeSet<ThreadId>,
         effects: &mut Vec<Effect>,
     ) {
-        if let Some(run) = self.current.as_mut() {
-            run.picture_lost(effects);
+        if !self.picture_gone(key.run, effects) {
+            return;
         }
         effects.push(Effect::CancelEngine { run: key.run });
         self.rebuild(key, &BTreeSet::new(), pending, effects);

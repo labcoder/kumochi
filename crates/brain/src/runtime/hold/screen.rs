@@ -15,7 +15,7 @@ use tokio::time::Instant;
 
 use super::NoScreen;
 use crate::context::{Screen, ScreenClass};
-use crate::coordinator::HoldKey;
+use crate::coordinator::{CaptureKey, HoldKey};
 use crate::runtime::{Full, Link};
 use crate::screen::{
     CaptureDeadline, Closed, Generation, HoldClient, MAX_TTL, Refusal, ScreenContext,
@@ -70,9 +70,9 @@ impl std::fmt::Debug for ScreenPart {
     }
 }
 
-/// One answer from the hold `key`'s task, from the worker `generation` once one captured.
+/// One answer from the capture `key`'s task, from the worker `generation` once one captured.
 pub(in crate::runtime) struct ScreenEvent {
-    pub(super) key: HoldKey,
+    pub(super) key: CaptureKey,
     pub(super) generation: Option<Generation>,
     pub(super) deadline: CaptureDeadline,
     pub(super) outcome: Outcome,
@@ -131,6 +131,9 @@ impl super::Holds {
         lease: LeaseGeneration,
         deadline: CaptureDeadline,
     ) -> bool {
+        if self.typed.capturing() {
+            return false;
+        }
         let (Some(client), Some(hold)) = (&self.screen, &mut self.pending) else {
             return false;
         };
@@ -146,7 +149,7 @@ impl super::Holds {
         };
         drop(tokio::spawn(work(
             Arc::clone(client),
-            key,
+            CaptureKey::Hold(key),
             aim,
             deadline,
             self.screen_time_left,
@@ -196,7 +199,10 @@ impl super::Holds {
             deadline,
             outcome,
         } = event;
-        let waiting = self.pending.as_mut().filter(|hold| hold.key == key);
+        let waiting = self
+            .pending
+            .as_mut()
+            .filter(|hold| CaptureKey::Hold(hold.key) == key);
         let Some(hold) = waiting.filter(|hold| capturing(&hold.screen)) else {
             if matches!(outcome, Outcome::Held) {
                 retire(self.screen.as_ref(), key, generation);
@@ -329,7 +335,7 @@ impl super::Holds {
         let generation = *generation;
         tracing::info!(closed = "still waiting", "hold screen part closed");
         hold.screen = ScreenPart::Closed(ScreenClass::NotReady);
-        retire(self.screen.as_ref(), hold.key, generation);
+        retire(self.screen.as_ref(), CaptureKey::Hold(hold.key), generation);
     }
 }
 
@@ -491,9 +497,9 @@ pub(super) fn capturing(part: &ScreenPart) -> bool {
 
 /// The hold's screen work by its deadline: capture, then seal. Each answer goes
 /// back as an event, and a frame the task can't hand on is retired with the worker that holds it.
-async fn work(
+pub(super) async fn work(
     client: Arc<HoldClient>,
-    key: HoldKey,
+    key: CaptureKey,
     aim: Aim,
     deadline: CaptureDeadline,
     left_until: fn(u64) -> Option<Duration>,
@@ -555,7 +561,11 @@ async fn work(
 
 /// Tells the worker to release `key`'s frame in the background; `holder` is the worker that
 /// captured it, when one answered.
-fn retire(client: Option<&Arc<HoldClient>>, key: HoldKey, holder: Option<Generation>) {
+pub(super) fn retire(
+    client: Option<&Arc<HoldClient>>,
+    key: CaptureKey,
+    holder: Option<Generation>,
+) {
     // No runtime means the brain is shutting down, and its job ends the worker.
     let (Some(client), Ok(runtime)) = (client, tokio::runtime::Handle::try_current()) else {
         return;
@@ -564,7 +574,7 @@ fn retire(client: Option<&Arc<HoldClient>>, key: HoldKey, holder: Option<Generat
     drop(runtime.spawn(async move { release(&client, key, holder).await }));
 }
 
-async fn release(client: &HoldClient, key: HoldKey, holder: Option<Generation>) {
+async fn release(client: &HoldClient, key: CaptureKey, holder: Option<Generation>) {
     if client
         .retire(key.into(), holder, Instant::now() + MAX_TTL)
         .await

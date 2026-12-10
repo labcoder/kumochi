@@ -132,6 +132,7 @@ fn new_hold_allocates_only_at_submit_with_real_origin_and_no_typed_watermark() {
             local_default: crate::config::DefaultIntent::Other,
             local: None,
             replaced: None,
+            generation: None,
         })
     );
     assert_eq!(
@@ -442,6 +443,12 @@ fn hold_carriers_redact_content_and_ignore_execution_capabilities_in_equality() 
     }
 }
 
+/// A hold's picture line for a 1280 by 720 picture.
+fn hold_line() -> String {
+    crate::context::screen_picture_line(1280, 720, crate::context::Attached::Hold)
+        .expect("bundled picture line")
+}
+
 #[test]
 fn a_held_runs_screen_goes_with_its_request_or_fails_the_run() {
     use crate::context::{InputItem, Jpeg, ModelRequest, Role, Screen, ScreenClass};
@@ -454,7 +461,7 @@ fn a_held_runs_screen_goes_with_its_request_or_fails_the_run() {
         role: Role::Developer,
         text: text.to_owned(),
     };
-    let picture = crate::context::screen_picture_line(1280, 720).expect("bundled picture line");
+    let picture = hold_line();
     let not_ready = "The screen was not included: it wasn't ready in time.";
     let cant_see = "The screen was not included: this model can't be sent images.";
     let cases = [
@@ -636,10 +643,7 @@ fn a_held_runs_image_stays_out_of_inline_compaction_and_follows_its_turn_after()
             note,
             user,
             InputItem::Image(image),
-            message(
-                Role::Developer,
-                &crate::context::screen_picture_line(1280, 720).expect("bundled picture line")
-            ),
+            message(Role::Developer, &hold_line()),
         ]]
     );
 }
@@ -730,6 +734,7 @@ fn a_held_turn_stores_its_screen_before_any_build_can_start() {
                 local_default: crate::config::DefaultIntent::Other,
                 local: None,
                 replaced: None,
+                generation: None,
             })
         );
         assert_eq!(
@@ -1375,6 +1380,7 @@ fn a_turn_still_queued_behind_an_older_run_is_stored_withdrawn() {
             local_default: crate::config::DefaultIntent::Other,
             local: None,
             replaced: Some(kumochi_protocol::message::WorkingTask { thread: T, run: R }),
+            generation: None,
         })),
         "{effects:?}"
     );
@@ -1406,6 +1412,7 @@ fn a_turn_still_queued_when_its_run_ends_is_stored_with_no_picture() {
             local_default: crate::config::DefaultIntent::Other,
             local: None,
             replaced: Some(kumochi_protocol::message::WorkingTask { thread: T, run: R }),
+            generation: None,
         })),
         "{effects:?}"
     );
@@ -1808,11 +1815,14 @@ fn a_picture_goes_only_to_the_account_frozen_with_it() {
     }
 }
 
-/// A typed picture whose frozen model stops taking pictures is lost for good: when the catalog
-/// takes it again, the run's first request still goes without it, as the model can't see it.
+/// A typed picture whose frozen model stops taking pictures before any send wrote it is lost for
+/// good: when the catalog takes it again, the run fails rather than going without it, and its Try
+/// again starts a run with no screenshot (D1). Mutation: strip the unsent typed picture instead.
 #[test]
 fn a_typed_picture_lost_to_its_recipient_stays_lost() {
-    use crate::context::{InputItem, PictureRecipient, Role, Route};
+    use kumochi_protocol::message::{EventId, RepeatHow};
+
+    use crate::context::{PictureRecipient, Route};
     let mut core = ready_for("captured");
     let recipient = PictureRecipient {
         route: Route::chatgpt(0),
@@ -1830,18 +1840,191 @@ fn a_typed_picture_lost_to_its_recipient_stays_lost() {
         .unwrap();
     core.handle(held_catalog("captured", Effort::Low)).unwrap();
     let effects = core.handle(typed_build(&core)).unwrap();
-    assert_eq!(
-        started(&effects),
-        [vec![
-            InputItem::Message {
-                role: Role::User,
-                text: "words".to_owned(),
-            },
+    assert_eq!(started(&effects).len(), 0);
+    assert!(screen_unavailable(&effects));
+    assert_eq!(core.current_run(), None);
+    core.handle(Input::Repeat {
+        turn: 4,
+        thread: T,
+        event: EventId(5),
+        how: RepeatHow::TryAgain,
+        working: None,
+    })
+    .unwrap();
+    assert!(core.current_run().is_some());
+    assert!(core.current_screen().is_none());
+}
+
+/// A typed picture whose model stops taking pictures after its build was admitted, but before
+/// any send was granted, fails its run at the send rather than going without it (D1); a hold's
+/// would go on as not included. Mutation: strip the typed picture at the send.
+#[test]
+fn a_typed_picture_lost_at_its_send_fails_the_run() {
+    use crate::context::{PictureRecipient, Route};
+    let mut core = ready_for("captured");
+    let recipient = PictureRecipient {
+        route: Route::chatgpt(0),
+        model: ModelSlug::new("captured").unwrap(),
+    };
+    core.submit_typed_picture(3, Some(T), image(), recipient);
+    core.handle(Input::TurnStored { run: R }).unwrap();
+    let first = engine_key(&core, R);
+    assert_eq!(starts(&core.handle(typed_build(&core)).unwrap()), 1);
+    let Input::Engines(kind, Availability::Ready(mut blind)) =
+        held_catalog("captured", Effort::Low)
+    else {
+        unreachable!()
+    };
+    blind.images.clear();
+    core.handle(Input::Engines(kind, Availability::Ready(blind)))
+        .unwrap();
+    let effects = core
+        .handle(Input::SendReady {
+            key: SendKey::Build(first),
+            hold: None,
+        })
+        .unwrap();
+    assert!(screen_unavailable(&effects), "{effects:?}");
+    assert_eq!(starts(&effects), 0);
+    assert!(
+        !effects.iter().any(|effect| matches!(
+            effect,
+            Effect::Grant(_) | Effect::Store(StoreOp::CantSeeScreen { .. })
+        )),
+        "{effects:?}"
+    );
+    assert_eq!(core.current_run(), None);
+}
+
+/// Typed turn 3's sealed picture on `thread`, read on `captured` as the store would.
+fn typed_picture(core: &Coordinator, thread: Option<ThreadId>) -> super::super::TypedPicture {
+    let key = super::super::TypedKey { epoch: 0, turn: 3 };
+    let Some(StoreOp::ReadTyped(read)) = core.prepare_typed(key, thread, defaults()) else {
+        panic!("no typed read");
+    };
+    let mut snapshot = read.snapshot;
+    snapshot.defaults.choice = Some(choice("captured", Effort::Low));
+    snapshot.generation = thread.map(|_| Generation(5));
+    let recipient = core.typed_recipient(&snapshot).expect("a recipient");
+    super::super::TypedPicture {
+        snapshot,
+        text: "words".into(),
+        screen: image(),
+        recipient,
+    }
+}
+
+/// A typed turn's picture starts its run on the sign-ins its read saw, and its turn is written
+/// only while its thread keeps the generation the read saw. Mutation, one each: take the sign-ins
+/// now, or drop the generation.
+#[test]
+fn a_typed_picture_starts_its_run_as_its_read_saw_it() {
+    let mut core = ready_for("captured");
+    let picture = typed_picture(&core, Some(T));
+    core.handle(Input::Engines(
+        ConnectionKind::LocalChat,
+        Availability::Ready(Ready {
+            connection: ConnectionTag(9),
+            models: Vec::new(),
+            trusted_draw: false,
+            images: Vec::new(),
+        }),
+    ))
+    .unwrap();
+    let effects = core.handle(Input::TypedPicture(Box::new(picture))).unwrap();
+    let begun = effects.iter().find_map(|effect| match effect {
+        Effect::Store(StoreOp::BeginTurn {
+            local,
+            generation,
+            screen,
+            ..
+        }) => Some((*local, *generation, screen.is_some())),
+        _ => None,
+    });
+    assert_eq!(begun, Some((None, Some(Generation(5)), true)));
+    assert!(matches!(
+        core.current_screen(),
+        Some(crate::context::Screen::Picture(..))
+    ));
+}
+
+/// A typed picture whose thread is being deleted, whose read is inconsistent, or whose recipient
+/// signed in again since its read is refused, and its turn with it. Mutation, one each: drop the
+/// turn's admission, the read's consistency, or the recipient's check.
+#[test]
+fn a_typed_picture_checked_again_at_its_turn_is_refused() {
+    type Moved = fn(&mut Coordinator, &mut super::super::TypedPicture);
+    let cases: [Moved; 3] = [
+        |core, _| {
+            core.handle(Input::Delete {
+                thread: T,
+                after_turns: 0,
+                resend: false,
+            })
+            .unwrap();
+        },
+        |_, picture| picture.snapshot.generation = None,
+        |core, _| {
+            let Input::Engines(kind, Availability::Ready(mut ready)) =
+                held_catalog("captured", Effort::Low)
+            else {
+                unreachable!()
+            };
+            ready.connection = ConnectionTag(1);
+            core.handle(Input::Engines(kind, Availability::Ready(ready)))
+                .unwrap();
+        },
+    ];
+    for (n, moved) in cases.into_iter().enumerate() {
+        let mut core = ready_for("captured");
+        let mut picture = typed_picture(&core, Some(T));
+        moved(&mut core, &mut picture);
+        let effects = core.handle(Input::TypedPicture(Box::new(picture))).unwrap();
+        assert!(
+            effects.contains(&Effect::Control(ControlToShell::TurnRefused {
+                turn: 3,
+                thread: Some(T),
+            })),
+            "{n}"
+        );
+        assert!(
+            !effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::Store(StoreOp::BeginTurn { .. }))),
+            "{n}"
+        );
+        assert!(core.current_screen().is_none(), "{n}");
+    }
+}
+
+/// A typed turn's picture goes with the line that says the user chose to include it; a hold's
+/// says it was attached automatically. Mutation: give a typed picture the hold's line.
+#[test]
+fn a_typed_picture_goes_with_its_own_line() {
+    use crate::context::{Attached, InputItem, PictureRecipient, Role, Route};
+    let mut core = ready_for("captured");
+    let recipient = PictureRecipient {
+        route: Route::chatgpt(0),
+        model: ModelSlug::new("captured").unwrap(),
+    };
+    core.submit_typed_picture(3, Some(T), image(), recipient);
+    core.handle(Input::TurnStored { run: R }).unwrap();
+    let effects = core.handle(typed_build(&core)).unwrap();
+    let typed = crate::context::screen_picture_line(4, 3, Attached::Typed).unwrap();
+    let hold = crate::context::screen_picture_line(4, 3, Attached::Hold).unwrap();
+    assert!(typed.contains("They chose to include it"), "{typed}");
+    assert_ne!(typed, hold);
+    let lines: Vec<_> = started(&effects)
+        .concat()
+        .into_iter()
+        .filter_map(|item| match item {
             InputItem::Message {
                 role: Role::Developer,
-                text: "The screen was not included: this model can't be sent images.".to_owned(),
-            },
-        ]]
-    );
-    assert!(effects.contains(&Effect::Store(StoreOp::CantSeeScreen { run: R })));
+                text,
+            } => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lines.len(), 1);
+    assert!(lines[0].contains("They chose to include it"), "{lines:?}");
 }

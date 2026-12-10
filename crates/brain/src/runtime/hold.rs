@@ -23,7 +23,7 @@ use tokio::time::Instant;
 use zeroize::Zeroize as _;
 
 use super::{Brain, Effect, Full, Input, Link, Origin};
-use crate::coordinator::{HoldKey, HoldSnapshot};
+use crate::coordinator::{CaptureKey, HoldKey, HoldSnapshot};
 use crate::platform::ShellProcess;
 use crate::screen::HoldClient;
 use crate::voice::stt::{Decode, SttHandle, SttResult};
@@ -78,6 +78,10 @@ enum NoScreen {
     OtherModel,
     /// A typed turn whose thread or sign-in couldn't be read.
     NotRead,
+    /// A typed turn while a hold's capture may hold the worker's one frame.
+    Busy,
+    /// A typed turn whose capture or seal didn't end in a picture in time.
+    Uncaptured,
 }
 
 impl NoScreen {
@@ -317,6 +321,7 @@ impl Holds {
     pub(super) fn lost(&mut self) {
         self.invalidate(HoldStatus::Cancelled);
         drop(self.take());
+        self.typed_lost();
     }
 
     fn take(&mut self) -> Option<Hold> {
@@ -370,9 +375,14 @@ pub(super) enum Event {
     Decoded(HoldKey, SttResult),
     Deadline,
     Screen(ScreenEvent),
+    /// A typed capture's answer, or `None` when a closer ended it and its refusal is due.
+    Typed(Option<ScreenEvent>),
 }
 
 pub(super) async fn next(holds: &mut Holds) -> Event {
+    if holds.typed.due() {
+        return Event::Typed(None);
+    }
     let deadline = holds.pending.as_ref().map(|hold| hold.deadline);
     let key = holds.pending.as_ref().map(|hold| hold.key);
     let decode = holds.pending.as_mut().map(|hold| &mut hold.decode);
@@ -381,7 +391,10 @@ pub(super) async fn next(holds: &mut Holds) -> Event {
         () = super::sleep_until(deadline) => Event::Deadline,
         () = holds.gate.wake.notified() => Event::Overflow(holds.gate.overflow.swap(0, Ordering::SeqCst)),
         Some(packet) = holds.receive.recv() => Event::Packet(packet),
-        Some(event) = holds.screen_answers.recv() => Event::Screen(event),
+        Some(event) = holds.screen_answers.recv() => match event.key {
+            CaptureKey::Hold(_) => Event::Screen(event),
+            CaptureKey::Typed(_) => Event::Typed(Some(event)),
+        },
         result = async {
             let Some(slot) = decode else { return std::future::pending().await };
             let Some(receive) = slot.as_mut() else { return std::future::pending().await };
@@ -621,11 +634,20 @@ impl Brain {
             ControlToBrain::ExclusionLapsed { lease } if self.holds.lease_lapsed(*lease) => {}
             // Recorded for typed screen turns; neither is a hold's.
             ControlToBrain::ExclusionLapsed { lease } => {
-                self.holds.typed.lapsed(*lease);
+                self.holds.typed_control(Some(*lease), None);
                 return Ok(false);
             }
             ControlToBrain::CancelPictured { through } => {
-                self.holds.typed.cancelled(*through);
+                self.holds.typed_control(None, Some(*through));
+                // Stopped before its run was known: the run ends before a grant can take its picture.
+                if let Some(run) = self.coordinator.typed_picture_run(self.epoch, *through)
+                    && let Some(effects) = self.handle(Input::Stop {
+                        run,
+                        revealed: Vec::new(),
+                    })
+                {
+                    self.apply(effects, Some(link)).map_err(|_| Full)?;
+                }
                 return Ok(false);
             }
             ControlToBrain::Settings(op)
@@ -1019,6 +1041,8 @@ impl Brain {
                 self.hold_end(HoldStatus::Failed(HoldFailure::DecodeFailed), link)
             }
             Event::Screen(event) => self.hold_screen_event(event, link),
+            // The loop hands a typed capture's events to `typed_event`.
+            Event::Typed(_) => Ok(()),
         }
     }
 
@@ -1060,6 +1084,8 @@ impl Brain {
         {
             self.holds.close_screen_as(None);
         }
+        self.holds
+            .close_typed(NoScreen::Gate(ScreenOff::TurnedOff), |_| true);
         if let Some(effects) = self.handle(Input::ShowScreenOff) {
             self.apply(effects, link)?;
         }
@@ -1083,6 +1109,10 @@ impl Brain {
         }) {
             self.holds.close_screen_as(Some(ScreenClass::ModelCantSee));
         }
+        self.holds
+            .close_typed(NoScreen::Gate(ScreenOff::ModelCantSee), |capture| {
+                capture.recipient().route.kind == ConnectionKind::ClaudeCode
+            });
         self.coordinator
             .lose_pictures(Some(ConnectionKind::ClaudeCode));
         if self.holds.screen_sent.as_ref().is_some_and(|(state, _)| {
@@ -1114,6 +1144,12 @@ impl Brain {
         }) {
             self.holds.close_screen_as(Some(ScreenClass::ModelCantSee));
         }
+        let coordinator = &self.coordinator;
+        self.holds
+            .close_typed(NoScreen::Gate(ScreenOff::ModelCantSee), |capture| {
+                let recipient = capture.recipient();
+                !coordinator.takes_pictures(recipient.route.kind, &recipient.model)
+            });
         let (state, tag) = self.offered();
         let offer = |state: &ScreenHolds| match state {
             ScreenHolds::On {
@@ -1173,14 +1209,14 @@ impl Brain {
         event: ScreenEvent,
         link: &mut Link<'_, '_>,
     ) -> Result<(), Full> {
-        let capture_for = CaptureFor::Gesture(event.key.gesture);
+        let capture_for = event.key.capture_for();
         let unsupported = matches!(event.outcome, Outcome::Unsupported);
         // Only ever cleared, so nothing later in the session offers screen holds again.
         if unsupported {
             self.holds.display_capture = false;
         }
         let mut lease = match event.outcome {
-            _ if event.key.epoch != self.epoch => None,
+            _ if event.key.epoch() != self.epoch => None,
             Outcome::Held => Some(ControlToShell::CaptureDone { capture_for }),
             Outcome::Closed(_) | Outcome::Unsupported if event.generation.is_none() => {
                 Some(ControlToShell::CaptureFailed {

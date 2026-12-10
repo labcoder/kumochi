@@ -92,6 +92,18 @@ impl From<crate::coordinator::HoldKey> for Owner {
     }
 }
 
+impl From<crate::coordinator::CaptureKey> for Owner {
+    fn from(key: crate::coordinator::CaptureKey) -> Self {
+        match key {
+            crate::coordinator::CaptureKey::Hold(key) => key.into(),
+            crate::coordinator::CaptureKey::Typed(key) => Self {
+                epoch: key.epoch,
+                input: OwnerInput::Typed(u64::from(key.turn)),
+            },
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Key {
     pub(super) owner: Owner,

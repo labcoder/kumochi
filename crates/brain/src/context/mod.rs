@@ -476,9 +476,9 @@ impl ModelRequest {
         Ok(())
     }
 
-    /// Adds a hold's screen after the newest user message: the image and the line saying what it
-    /// is, then for a screen hold's path the line saying where it was painted, or the line saying
-    /// why it isn't there. An image goes only when `pictured`
+    /// Adds a run's screen after the newest user message: the image and the line saying what it
+    /// is and who `attached` it, then for a screen hold's path the line saying where it was painted,
+    /// or the line saying why it isn't there. An image goes only when `pictured`
     /// ([`Self::insert_image`]).
     #[expect(
         clippy::fn_params_excessive_bools,
@@ -488,11 +488,12 @@ impl ModelRequest {
         &mut self,
         screen: &Screen,
         pictured: bool,
+        attached: Attached,
     ) -> Result<(), ImageRefused> {
         let line = match screen {
             Screen::Picture(_, _, geometry) => {
                 let [width, height] = geometry.picture;
-                screen_picture_line(width, height)
+                screen_picture_line(width, height, attached)
             }
             Screen::PictureNotIncluded(ScreenClass::TooLarge) => {
                 localized_line("screen-picture-too-large", None)
@@ -681,13 +682,26 @@ impl fmt::Debug for Screen {
     }
 }
 
-/// The developer line that travels with an automatically attached screenshot.
-pub(crate) fn screen_picture_line(width: u32, height: u32) -> Option<String> {
+/// Who attached a run's screenshot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Attached {
+    /// A screen hold, automatically.
+    Hold,
+    /// The user, with a typed message.
+    Typed,
+}
+
+/// The developer line that travels with a screenshot, saying who `attached` it.
+pub(crate) fn screen_picture_line(width: u32, height: u32, attached: Attached) -> Option<String> {
     let mut args = fluent_bundle::FluentArgs::new();
     args.set("width", width);
     args.set("height", height);
     args.set("app", kumochi_protocol::constants::DISPLAY_NAME);
-    localized_line("screen-picture", Some(&args))
+    let id = match attached {
+        Attached::Hold => "screen-picture",
+        Attached::Typed => "screen-picture-typed",
+    };
+    localized_line(id, Some(&args))
 }
 
 /// A fixed line from `locales/en/brain.ftl`; `None` only if the bundled messages are

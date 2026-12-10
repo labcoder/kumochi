@@ -1521,12 +1521,19 @@ impl Brain {
                 }
                 Some(input) = pages.recv(), if !first_pcm_due => input,
                 Some(input) = turns.recv(), if take_turns => input,
-                event = hold::next(&mut self.holds) => {
-                    if self.hold_event(event, &mut link).is_err() {
-                        return Ended::Lost;
+                event = hold::next(&mut self.holds) => match event {
+                    hold::Event::Typed(event) => match self.typed_event(event, &mut link) {
+                        Ok(Some(input)) => input,
+                        Ok(None) => continue,
+                        Err(Full) => return Ended::Lost,
+                    },
+                    event => {
+                        if self.hold_event(event, &mut link).is_err() {
+                            return Ended::Lost;
+                        }
+                        continue;
                     }
-                    continue;
-                }
+                },
                 () = sleep_until(first_pcm.map(|due| due.at)) => {
                     match self.pump.as_mut().and_then(|pump| pump.expire_first_pcm(first_pcm?)) {
                         Some((run, segment)) => {
@@ -1618,6 +1625,7 @@ impl Brain {
             let direct_turn = matches!(
                 input,
                 Input::Turn { .. }
+                    | Input::TypedPicture(_)
                     | Input::ReplaceTask { .. }
                     | Input::Repeat { .. }
                     | Input::Ask { .. }

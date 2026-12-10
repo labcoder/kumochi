@@ -187,6 +187,7 @@ fn deleting_the_main_thread_answers_not_hidden_before_anything_else() {
                     thread: MAIN,
                     run: R,
                 }),
+                generation: None,
             }),
             state(RunId(11), MAIN, Phase::Thinking),
             Effect::ArmDeadline {

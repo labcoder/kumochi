@@ -64,7 +64,7 @@ pub use availability::{Availability, Ready, RefusedKey};
 pub use cards::{CardRead, Cards};
 pub use delete::{ClearMainKey, EraseKey};
 pub(crate) use hold::PictureOrigin;
-pub use hold::{HoldKey, HoldRead, HoldSnapshot, TypedKey};
+pub use hold::{CaptureKey, HoldKey, HoldRead, HoldSnapshot, TypedKey};
 pub use inline::{CompactBuilt, CompactContext};
 pub(crate) use job::JobAsk;
 pub use job::{JobBuilt, JobKey, JobKind, JobOutput, ReadJob};
@@ -74,7 +74,7 @@ pub use model_choice::ModelRead;
 pub use speech::{DRAIN_STALL, QUIET_TIMEOUT, Synthesized};
 pub use store_op::{ReplyText, StoreOp, SummaryText};
 pub use tools::{MAX_CALLS, MAX_ROUNDS, RoundItems};
-pub use typed::{TypedRead, TypedSnapshot, TypedTurn};
+pub use typed::{TypedPicture, TypedRead, TypedSnapshot, TypedTurn};
 mod page;
 pub use page::PageKey;
 
@@ -196,6 +196,15 @@ pub enum Input {
         /// The thread to continue, or `None` for a new one.
         thread: Option<ThreadId>,
     },
+    /// A typed screen turn refused after the worker's held frame answered its capture.
+    TypedRefused {
+        /// The submit's connection-local number.
+        turn: u32,
+        /// The thread to continue, or `None` for a new one.
+        thread: Option<ThreadId>,
+    },
+    /// A typed screen turn with its sealed picture, for the recipient its read pinned.
+    TypedPicture(Box<TypedPicture>),
     /// Typed input authorized to replace one exact working task.
     ReplaceTask {
         /// The submit's connection-local number.
@@ -788,6 +797,17 @@ enum Lost {
     Generation,
 }
 
+/// What a run starts from besides its words.
+#[derive(Default)]
+struct Start {
+    /// The screen hold's read it answers.
+    hold: Option<HoldSnapshot>,
+    /// The picture it carries.
+    screen: Option<hold::RunScreen>,
+    /// A typed screen turn's read: the sign-ins it saw, and its thread's generation then.
+    typed: Option<(availability::Arrived, Option<crate::store::Generation>)>,
+}
+
 /// What a new turn's user event holds: words just typed, or a stored message's words again.
 enum Words {
     Typed(Content),
@@ -1312,7 +1332,14 @@ impl Coordinator {
             Input::Turn { turn, thread, text } => {
                 self.typed(turn, thread, None, text, &mut effects);
             }
-            Input::ScreenTurn { turn, thread } => self.screen_turn(turn, thread, &mut effects),
+            Input::ScreenTurn { turn, thread } => {
+                let owed = Some(kumochi_protocol::message::CaptureFailure::Cancelled);
+                self.screen_turn(turn, thread, owed, &mut effects);
+            }
+            Input::TypedRefused { turn, thread } => {
+                self.screen_turn(turn, thread, None, &mut effects);
+            }
+            Input::TypedPicture(picture) => self.typed_picture(*picture, &mut effects),
             Input::ReplaceTask {
                 turn,
                 target,
@@ -1699,8 +1726,7 @@ impl Coordinator {
             kumochi_protocol::message::RunOrigin::Typed { turn },
             thread,
             Words::Typed(text),
-            None,
-            None,
+            Start::default(),
             effects,
         )
     }
@@ -1711,10 +1737,14 @@ impl Coordinator {
         origin: kumochi_protocol::message::RunOrigin,
         thread: Option<ThreadId>,
         words: Words,
-        mut hold: Option<HoldSnapshot>,
-        screen: Option<hold::RunScreen>,
+        start: Start,
         effects: &mut Vec<Effect>,
     ) -> RunId {
+        let Start {
+            mut hold,
+            screen,
+            typed,
+        } = start;
         self.cancel_job(effects);
         let replaced = self.detach().map(|current| {
             let replaced = WorkingTask {
@@ -1746,7 +1776,9 @@ impl Coordinator {
         }
         let arrived = hold
             .as_ref()
-            .map_or_else(|| self.arrived_now(), |hold| hold.arrived);
+            .map(|hold| hold.arrived)
+            .or(typed.map(|(arrived, _)| arrived))
+            .unwrap_or_else(|| self.arrived_now());
         let local = arrived.get(ConnectionKind::LocalChat).map(|tag| tag.0);
         let begin = match words {
             Words::Typed(text) => StoreOp::BeginTurn {
@@ -1758,6 +1790,7 @@ impl Coordinator {
                 local_default: self.local_default,
                 local,
                 replaced,
+                generation: typed.and_then(|(_, generation)| generation),
             },
             Words::Repeat(event, how) => StoreOp::BeginRepeat {
                 thread,

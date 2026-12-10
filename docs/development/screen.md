@@ -455,8 +455,8 @@ Each request is owned by an input: its shell connection's epoch, then a hold's g
 turn's number, ordered in that order within each kind only. The worker keeps one high-water
 retirement fence per kind and refuses any request at or below its kind's fence, so a hold with no
 thread yet still has an identity, one Retire covers every earlier owner of its kind, and a retired
-typed turn never stales a hold, nor the reverse. Only tests build typed owners until typed
-screen turns capture (OSC-1105).
+typed turn never stales a hold, nor the reverse. A typed screen turn's capture owns its turn's
+number; only tests admit one until typed screen is switched on (OSC-1105).
 
 The current allocation is zeroized before growing, releasing or dropping a RawFrame. The tests
 observe synthetic bytes immediately after scrubbing and before freeing; a plain-fill replacement

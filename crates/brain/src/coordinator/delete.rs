@@ -141,12 +141,14 @@ impl Coordinator {
         }
     }
 
-    /// A typed turn that asked for the screen, counted, then refused before anything is captured.
-    /// Its capture is answered too, which ends the shell's exclusion lease.
+    /// A typed turn that asked for the screen, counted, then refused, with `owed`, the answer its
+    /// capture still owes: none once the worker's held frame answered it, so the shell's exclusion
+    /// lease ends once.
     pub(super) fn screen_turn(
         &mut self,
         turn: u32,
         thread: Option<ThreadId>,
+        owed: Option<CaptureFailure>,
         effects: &mut Vec<Effect>,
     ) {
         if !self.count(effects) {
@@ -154,15 +156,61 @@ impl Coordinator {
         }
         // Classified only so the delete fences this turn passed retire; it's refused either way.
         self.admits(thread);
-        let failed = ControlToShell::CaptureFailed {
-            capture_for: CaptureFor::Turn(turn),
-            reason: CaptureFailure::Cancelled,
-        };
         effects.push(Effect::Control(ControlToShell::TurnRefused {
             turn,
             thread,
         }));
-        effects.push(Effect::Control(failed));
+        if let Some(reason) = owed {
+            effects.push(Effect::Control(ControlToShell::CaptureFailed {
+                capture_for: CaptureFor::Turn(turn),
+                reason,
+            }));
+        }
+    }
+
+    /// A typed screen turn with its sealed picture, counted and classified as a typed turn is, then
+    /// started with the picture frozen to its recipient. One whose thread is being deleted, whose
+    /// read is inconsistent, or whose recipient's sign-in isn't the one its read took is refused,
+    /// which drops and zeroes the picture.
+    pub(super) fn typed_picture(
+        &mut self,
+        picture: super::TypedPicture,
+        effects: &mut Vec<Effect>,
+    ) {
+        let super::TypedPicture {
+            snapshot,
+            text,
+            screen,
+            recipient,
+        } = picture;
+        let (turn, thread) = (snapshot.key.turn, snapshot.thread);
+        if !self.count(effects) {
+            return;
+        }
+        if !self.admits_typed(turn, thread, None)
+            || text.trim().is_empty()
+            || thread.is_some() != snapshot.generation.is_some()
+            || !self.answers_on(snapshot.arrived, &snapshot.defaults)
+        {
+            effects.push(Effect::Control(ControlToShell::TurnRefused {
+                turn,
+                thread,
+            }));
+            return;
+        }
+        let screen = super::hold::RunScreen::typed(snapshot.key, screen, recipient);
+        let start = super::Start {
+            hold: None,
+            screen: Some(screen),
+            typed: Some((snapshot.arrived, snapshot.generation)),
+        };
+        self.start_turn(
+            RunOrigin::Typed { turn },
+            thread,
+            super::Words::Typed(text),
+            start,
+            effects,
+        );
     }
 
     /// A stored message sent again, admitted as a typed turn is, but never over its own thread's
@@ -200,8 +248,7 @@ impl Coordinator {
             RunOrigin::Typed { turn },
             Some(thread),
             super::Words::Repeat(event, how),
-            None,
-            None,
+            super::Start::default(),
             effects,
         );
     }
