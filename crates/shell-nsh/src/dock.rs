@@ -81,6 +81,7 @@ pub(super) fn content(
     reveal: motion::Reveal,
     (backdrop, appearance): (Memo<Backdrop>, Signal<AppearanceSettings>),
     voices: (Signal<VoiceLevel>, VoiceLevel),
+    chords: Signal<u64>,
 ) -> View {
     let pill = view()
         .size_full()
@@ -157,6 +158,7 @@ pub(super) fn content(
             appearance,
             <Os as Dock>::peek_action,
             voices,
+            chords,
         ))
 }
 
