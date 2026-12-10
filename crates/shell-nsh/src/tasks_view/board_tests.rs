@@ -449,7 +449,7 @@ fn the_sidebar_at_920_lists_each_group_under_overview_and_opens_what_is_pressed(
 }
 
 /// With no stopped line under it the head's block still leaves room under its state line, so the
-/// hairline along the conversation's top doesn't meet it. Mutation: drop the block's bottom padding.
+/// fade along the conversation's top doesn't meet it. Mutation: drop the block's bottom padding.
 #[test]
 fn a_task_head_leaves_room_under_its_state_line() {
     let (_, items) = mounted(trip_open(), 920.0, Part::Head);

@@ -1523,10 +1523,11 @@ level. Code blocks and tables may use the whole width and only then scroll sidew
 On the solid ground it stands 1.83:1 off Dusk's and 1.44:1 off Day's, and at least 1.38:1 on a
 blurred one over any desktop; its words read at 4.5:1 or better on every one. A table draws only hairlines under its rows,
 with no outer frame, column rules or tinted header, at the body's 20-point pitch, its first column
-on the text's edge. The list's top inset is 20 points. While a row is scrolled under the header,
-a hairline marks the list's top edge, so rows meet an edge instead of being cut. It isn't a fade,
-because the Windows backend draws no gradient mask, and a tint over the rows would stack on the
-glass.
+on the text's edge. The list's top inset is 20 points. A `maskImage` on the list's box fades rows
+out over that inset, transparent at the top edge and opaque from where the first row rests, so a
+row scrolled under the header fades instead of being cut and the fade covers no row at rest. It
+stays on rather than following the scroll, so text renders the same before and after the first
+scroll. Chat and the Tasks detail share it. A tint over the rows would stack on the glass.
 A note under the answer says Copied, Couldn't copy, Couldn't open the link or why a link stayed
 shut, for three seconds. Its text stays mounted in a polite live region and only changes, since
 the Windows backend announces a changed text, not a new one. Pictures and Copy code are their own
@@ -2010,7 +2011,7 @@ sets `warns: false` and keeps refusing such a hold.
 brain names the replacing run: a typed turn's first state, or a warned hold's adopted run. A
 replacement the brain refused records nothing, and the record goes with the pair. A task open
 whose latest run was stopped shows a polite line under its head. The head's block and that line
-each keep 8 points under their last row, so the hairline along the conversation's top meets the
+each keep 8 points under their last row, so the fade along the conversation's top meets the
 bar's foot, not its button. The line comes from Browse's row:
 "Stopped when you sent to <task>.", "Stopped when you asked in chat." or, for a stop this
 connection didn't make, "Stopped before it finished.", with **Carry on**. Carry on posts
