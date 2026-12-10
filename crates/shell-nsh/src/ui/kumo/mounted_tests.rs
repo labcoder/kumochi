@@ -18,7 +18,8 @@ use nsh_core::element::{
 };
 use nsh_core::time::{Clock, ClockGuard, FRAME, Instant};
 use nsh_core::{
-    AccessibilityRole, ApproxTextEngine, Command, Core, LiveRegion, MountItem, Points, Size,
+    AccessibilityRole, ApproxTextEngine, Command, Core, EventKind, LiveRegion, MountItem, Points,
+    Size,
 };
 
 use super::Preset;
@@ -44,6 +45,8 @@ thread_local! {
     static PRESET: Cell<Option<Preset>> = const { Cell::new(None) };
     static BAR_FACTS: Cell<Told> = const { Cell::new(Told::UNLINKED) };
     static REFRESH_HZ: Cell<Option<f32>> = const { Cell::new(None) };
+    /// Whether the renderer reports each new layer's first shaded frame as it commits.
+    static DRAWS: Cell<bool> = const { Cell::new(true) };
 }
 
 /// A later change to what the ground is asked for.
@@ -244,6 +247,7 @@ fn mount_after_launch(
     }
     core.mount_root(&Root::new::<Peek>(|| ()));
     let items = core.commit().map_or_default(|batch| batch.items);
+    let items = drawn(&mut core, items);
     let at = clock.now();
     let mounted = Mounted {
         core,
@@ -252,6 +256,47 @@ fn mount_after_launch(
         at,
     };
     (mounted, items)
+}
+
+/// The renderer's first frame for each new layer in `items`, as the platform reports it, and what
+/// that committed after them.
+fn drawn(core: &mut Core<ApproxTextEngine>, mut items: Vec<MountItem>) -> Vec<MountItem> {
+    if !DRAWS.get() {
+        return items;
+    }
+    let mut ready = false;
+    for item in &items {
+        if let MountItem::Shader {
+            id,
+            layer: Some(layer),
+        } = item
+            && let Some(payload) = core.shader_first_frame(*id, layer.source_revision)
+        {
+            ready |= core.component_event(*id, EventKind::Ready, &payload);
+        }
+    }
+    if ready {
+        items.extend(core.commit().map_or_default(|batch| batch.items));
+    }
+    items
+}
+
+/// The cloud's shader and the revision of its source, from the commit that mounted it.
+fn cloud_layer(items: &[MountItem]) -> (nsh_core::NodeId, u64) {
+    let [layer] = items
+        .iter()
+        .filter_map(|item| match item {
+            MountItem::Shader {
+                id,
+                layer: Some(layer),
+            } => Some((*id, layer.source_revision)),
+            _ => None,
+        })
+        .collect::<Vec<_>>()[..]
+    else {
+        panic!("one shader layer mounted");
+    };
+    layer
 }
 
 impl Mounted {
@@ -279,7 +324,7 @@ impl Mounted {
         }
         self.core.run_component_tasks();
         let items = self.core.commit().map_or_default(|batch| batch.items);
-        (asked, held, items)
+        (asked, held, drawn(&mut self.core, items))
     }
 
     fn step_by(&mut self, gap: Duration) -> Vec<MountItem> {
@@ -289,7 +334,8 @@ impl Mounted {
             self.core.run_frame(self.at);
         }
         self.core.run_component_tasks();
-        self.core.commit().map_or_default(|batch| batch.items)
+        let items = self.core.commit().map_or_default(|batch| batch.items);
+        drawn(&mut self.core, items)
     }
 }
 
@@ -474,6 +520,72 @@ fn a_shader_refused_after_mount_shows_the_plain_body_and_both_eyes() {
     assert_eq!(rest, [*body; 3]);
     assert_eq!(left, right);
     assert_ne!(body, left);
+}
+
+/// Until the renderer reports the cloud's first shaded frame, the plain Kumo stays under it, and
+/// the report deletes it: its view and the silhouette's four shapes and two eyes. Mutation: drop
+/// the underlay, or never set `ready`.
+#[test]
+fn the_plain_kumo_shows_under_the_cloud_until_its_first_shaded_frame() {
+    DRAWS.set(false);
+    let (mut peek, first) = mount("working", &[]);
+    let (id, revision) = cloud_layer(&first);
+    // The first step starts the view's task, which asks for its first frame.
+    assert!(peek.step().is_empty());
+    assert!(matches!(*layers(&peek.step()), [Some(_)]));
+    let payload = peek
+        .core
+        .shader_first_frame(id, revision)
+        .expect("the cloud's first frame");
+    assert!(peek.core.component_event(id, EventKind::Ready, &payload));
+    let shaded = peek.step();
+    assert_eq!(
+        shaded
+            .iter()
+            .filter(|item| matches!(item, MountItem::Delete { .. }))
+            .count(),
+        7
+    );
+    for step in 0..30 {
+        let items = peek.step();
+        assert!(matches!(*layers(&items), [Some(_)]), "step {step}");
+        assert_eq!(items.len(), 1, "step {step}");
+    }
+}
+
+/// A pipeline the device refuses swaps the cloud for the plain body and both eyes, still, for the
+/// rest of the mount. Mutation: drop `on_error`, or leave `refused` out of what the stage reads.
+#[test]
+fn a_refused_pipeline_shows_the_plain_body_and_both_eyes_for_the_rest_of_the_mount() {
+    DRAWS.set(false);
+    let (mut peek, first) = mount("working", &[]);
+    let (id, revision) = cloud_layer(&first);
+    let payload = peek
+        .core
+        .shader_pipeline_refused(id, revision)
+        .expect("the cloud listens for a refusal");
+    assert!(peek.core.component_event(id, EventKind::Error, &payload));
+    let next = peek.step();
+    let fills: Vec<_> = next
+        .iter()
+        .filter_map(|item| match item {
+            MountItem::ViewStyle { style, .. } if style.background_color.0 & 0xff != 0 => {
+                Some(style.background_color)
+            }
+            _ => None,
+        })
+        .collect();
+    let [body, rest @ .., left, right] = fills.as_slice() else {
+        panic!("the plain pose is mounted in the commit after the refusal");
+    };
+    assert_eq!(rest, [*body; 3]);
+    assert_eq!(left, right);
+    assert_ne!(body, left);
+    let later: Vec<usize> = (0..120)
+        .filter(|_| !layers(&peek.step()).is_empty())
+        .collect();
+    assert_eq!(later, Vec::<usize>::new(), "no shader mounts again");
+    assert!(!peek.core.wants_frame(), "the plain Kumo is still");
 }
 
 #[test]
