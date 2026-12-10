@@ -1642,6 +1642,13 @@ sequenceDiagram
   keeping comes back through `typing::restore`, into an empty box only. An Enter before the pair
   opens to turns (`Wait`) is held; at `TextReady` the pump hands its words back (`Told::Ready`) and
   the box sends them only if it still holds exactly them, so an edit meanwhile cancels it.
+- **Over speech.** A send only queued speech keeps out cuts it, as a hold does (the hold owner's
+  "Hold over speech"): it waits on that run's drain as a `CutSend` (its visit, pair and words,
+  with no `Debug`), and once the pair takes turns the pump hands its words back (`Told::Ready`)
+  as above. It gives way unsent when its visit or pair goes or an accepted send overtakes it, and
+  is refused, its words kept, when a task starts working (`AnotherTaskWorking`) or at the drain's
+  deadline (`TurnBusy`). The pump never hears edits, so an edit doesn't end the wait; the box
+  simply doesn't send changed words.
 - **Notice.** One line above the box: the refusal `typing::notice` picks, else, offline, why Send
   can't be pressed. Editing clears a refusal. Send's accessible name carries the reason too.
 - **Keys.** Enter sends (`SubmitBehavior::Submit`); Shift + Enter breaks the line. During an
@@ -2440,7 +2447,8 @@ applies each call's steps at once.
   saw (`current_offer`, under the hold's line below); any other hold is voice only. The panels
   stay through a hold, as before the owner.
 - **Hold over speech.** A key-down over queued speech cuts it, as shell-core's `voice::barge`
-  rules (voice.md, "Input that cuts speech"); `shell/barge.rs` hosts it. The keys run on the UI
+  rules (voice.md, "Input that cuts speech"); `shell/barge.rs` hosts it, for a typed send too
+  (the box's "Over speech"). The keys run on the UI
   thread and the pump, which owns the gates, on the engine thread, so the keys can't read `Gates`
   (`Rc`, `!Send`). They hold a `CutView` instead, passed to `Hold::new`: the accepted pair's
   presentation and the drained run, one `ArcSwap` snapshot that only the pump writes, whole, and

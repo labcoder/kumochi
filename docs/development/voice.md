@@ -1481,7 +1481,8 @@ send, and dropping the input with its notice. `wake` is the next wake the host o
 recheck or the 3 s deadline when that is sooner. Keys up, Esc and cancel go to `drop_hold`, and an
 edit or accepted send goes to `drop_typed`. The GPUI shell keeps its own frozen copy
 (`presence/voice/barge_in.rs`) until it is removed (OSC-874). NativeShell's host is its pump
-(shell-nsh.md, "The hold owner").
+(shell-nsh.md, "The hold owner"), its question a `CutSend` whose words go back to the box that
+sent them once the pair takes turns.
 
 ```mermaid
 sequenceDiagram
