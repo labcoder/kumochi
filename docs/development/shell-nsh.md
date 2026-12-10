@@ -1330,8 +1330,9 @@ answer `false`. A hide that's never confirmed takes the close path, and a restor
 confirmed grants no tab.
 
 The normal opaque window starts with a 920 × 720-point content area and a 520 × 480-point
-minimum. Under 720 points it uses the panel's margins and 136-point Settings sidebar; the wide
-layout uses 28-point Chat margins and a 190-point sidebar. NativeShell remembers the placement
+minimum. Under 720 points (`shell-core::tasks::wide`) it uses the panel's margins, 136-point Settings
+sidebar and the panel's Tasks; the wide layout uses 28-point Chat margins, a 190-point sidebar and
+Tasks in columns (see Tasks in a wide window). NativeShell remembers the placement
 under `popout`, keeps a reachable title strip in place and otherwise centers it on the primary
 work area. The normal frame retains native minimize, maximize and close; the empty header
 space drags it too.
@@ -1837,6 +1838,37 @@ shortcut: a reply while another task works says "One task works at a time." inst
 stop it, until cards get the one-task question (OSC-945). The overview shows Browse's first page;
 card times refresh with each change or visit, not on a timer.
 
+#### Tasks in a wide window
+
+From 720 points wide (`tasks::wide`, the window's one breakpoint) the overview lays the same
+groups out in columns, under the same search and New task with a "Tasks" heading. Below that, so
+at the 520-point minimum, the window shows the panel's list. `tasks::columns` gives the columns
+left to right: Needs you, Working and Done always, so a card never moves sideways as another column
+empties, and Sleeping last while the overview carries its group. `Column::groups` stacks Earlier
+under Done. Above the columns, a tile per column shows the count of its first group on this page,
+the number its header shows; the brain's `TaskCounts` has no Working or Done count. A column
+card shows its title, its line and its time, and the whole card opens its task, a Needs you one too:
+there is no answer in place in columns. While Sleeping is shown, Hide sits on its column and "Hide
+sleeping" at the foot.
+
+```mermaid
+flowchart LR
+    W[the window's content width] --> X{tasks::wide}
+    X -- under 720 --> L[the panel's list, All tasks and Next]
+    X -- 720 and up --> C[tasks::columns over Cards.groups]
+    C --> T[tiles, then Needs you, Working, Done with Earlier, Sleeping]
+    X -- 720 and up, a task or New open --> S[the 220-point sidebar]
+```
+
+A task or a new task open in a wide window brings in a 220-point sidebar beside the one
+conversation: "‹ Overview", then the overview's groups, each task a row with its mark, title and
+time (its phase while working), the open one selected. It does what All tasks and Next do, so the
+task's head drops their bar and keeps its name, Rename and Delete… and state. The sidebar is a
+sibling of the conversation, so showing it never remounts the native field.
+
+shortcut: a working column card leaves out when its run started, which no fact the shell holds
+says.
+
 #### A task open
 
 Pressing a card other than Needs you, a reply field's **Open the task**, **Next** or **New task**
@@ -2265,13 +2297,56 @@ No mouse move or hover invalidates the watch.
 The acknowledgement names the lease it started. Release readiness also requires an open
 matching session and input, unexpired cover, and unchanged watch and display generations.
 The proxy invalidates its old display bit on a display or DPI change or destruction, before
-notifying the pump. Reading these bits never clears them: a queued wake or late acknowledgement
-can't hide a change. Revocation stops the sources and restores the covered windows. A ready
-watch alone neither authorizes a hold nor sends a release.
+notifying the pump. In default builds reading these bits never clears them, so a queued wake or
+late acknowledgement can't hide a change, and revocation stops the sources and restores the
+covered windows. In Gate builds the release watch reads the presenter's watch instead, and
+revocation restores the windows and leaves the sources to it ([Screen marks](#screen-marks)). A
+ready watch alone neither authorizes a hold nor sends a release.
 
 The worker creates its message window asynchronously. The hold owner admits voice only, so no
 production path even prepares it yet. When wiring screen admission, prepare it at recognition:
 if the window isn't ready by release, the synchronous start refuses instead of waiting.
+
+### Screen marks
+
+A screen hold's answer can mark the screen ([scene.md](scene.md#screen-scenes-in-the-shell)). The
+presenter inside `Drawings` is the screen watch's one owner and its only writer, and who starts the
+sources depends on the build:
+
+| | Refused (default builds) | Drawn (Gate builds) |
+|---|---|---|
+| Who starts the sources | the release watch asks `WatchAsk::Start` on its own bit | `marks_released`: the presenter's `screen_released` starts its `Relay`, which asks the same `Start` |
+| What the release watch reads | its own bit | `Presenter::screen_unchanged`, which never takes the bit |
+| Capture ends after its release, nothing changed | sets its bit and asks `Stop` | nothing: the presenter keeps listening for the marks |
+| The release isn't sent, its capture fails or the answer goes without the picture | sets its bit and asks `Stop` | `marks_dropped`: the presenter's watch ends and stops its sources |
+| Any other exit | sets its bit and asks `Stop` | nothing here: a change its sources saw, lost keys (`MarksDropped`) or a quit (the presenter's shutdown) ends the presenter's watch; a display change that keeps the primary's origin, size and DPI doesn't (below) |
+| Marks | none: the refuser refuses screen scenes | shown under the presenter's watch |
+
+`ReleaseWatch` picks its arm, `Unchanged::Own` or `Unchanged::Presenter`, once per release; the
+`Own` arm is a `shortcut:` that goes when drawings are on in every build (OSC-956). Reading the
+presenter's watch rather than its bit matters: the presenter takes the bit on every data frame, so
+a click during the capture that a frame read first would otherwise never revoke the lease.
+
+`drawing/marks.rs` holds the rest. `Relay` is the presenter's `Sources`: each start and stop is a
+`WatchAsk` for the UI thread under the release's lease, which the pump hands on after every drive,
+and the UI thread's `ScreenSources` answer it as before. `Watched` is the hold whose release the
+watch was told of. The pump tells the presenter:
+
+- `marks_display`, then `marks_released`, as the covered release starts its watch, with the
+  primary display as it reads then and the newest run named so far;
+- `marks_run` on every applied `RunState`: the watched hold's first state names its run, and one
+  that Esc or a delete fenced off drops the watch;
+- `marks_changed` on the hold owner's `MarksChanged`, at the next hold's recognition, and first on
+  every press of Esc, which was decided with the marks up;
+- `marks_dropped` on the hold owner's `MarksDropped` and `ReleaseFailed`, and on the current
+  pair's `CaptureFailed` of the hold and `HoldScreen` with anything but `Screen`;
+- `marks_display` on each `Display` placement, with the primary display as it reads then (marks
+  show on the primary display only);
+- `source_woke` on `ScreenWoke`.
+
+A lost session forgets the watched hold. A drop or a run's name redraws nothing, and the pump's
+settle only schedules the watchdog already armed. Each step's marks appear as it commits; they aren't timed
+to the spoken sentence.
 
 ## The dock's keys
 
@@ -2624,6 +2699,15 @@ machine stretches them.
   two routes, the pump's yield and the quit's waits without a window, and the marker's checks on
   hidden windows of their own.
 - `ANSWER` is a budget, not a measurement: no UI-thread round trip has been measured.
+- Screen marks are unproved in the app: the tests drive the presenter's watch through the pump with
+  a fake stage and the UI thread's answers written by hand. Each clear by hand (a click, a key in
+  another app, the wheel, Alt+Tab, Win+L, the next hold, Esc), the marks by eye over a light and a
+  dark desktop and at 100% and 150% display scale, and the next hold's picture holding no marks
+  are native rows. The marks' 60-second limit, the setting and the "Marks skipped" line come with
+  OSC-954's next change. Its `run_ended` must re-arm the watchdog, as GPUI's `marks_limit` does.
+- A display change after a hold's picture that keeps the primary display's origin, size and DPI sets
+  no bit, so its marks stay (GPUI does the same; a `shortcut:` at `NativeEvent::Display`). OSC-954's
+  next change treats a `Display` after the first as a screen change.
 - The typing panel is unproved in the app: its first show, activation, focus and the foreground's
   return are native rows. The tests drive the pump's panel state, and the UI thread's once-per-opening
   activation, opening checks and dock-turn waits through a scripted activation on hidden windows of

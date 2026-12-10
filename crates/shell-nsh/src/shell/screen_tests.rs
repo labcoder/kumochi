@@ -10,13 +10,15 @@ use std::time::{Duration, Instant};
 use async_channel::Receiver;
 use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect, ReleasePointer};
 use kumochi_protocol::message::{
-    ChoiceRead, ChoiceRev, ConnectionKind, ControlToBrain, ControlToShell, DataToBrain,
-    DataToShell, DockPosition, Effort, GestureId, HoldStatus, Incarnation, ModelChoice, ModelInfo,
-    ModelName, ModelSlug, NoticeRevision, PageOf, PartState, SavedChoice, ScreenHolds, ScreenOff,
-    SettingsOp, ThreadId, ThreadKind, ThreadOp, ThreadRow, VoiceView,
+    CaptureFailure, ChoiceRead, ChoiceRev, ConnectionKind, ControlToBrain, ControlToShell,
+    DataToBrain, DataToShell, DockPosition, Effort, GestureId, HoldStatus, Incarnation,
+    ModelChoice, ModelInfo, ModelName, ModelSlug, NoticeRevision, PageOf, PartState, Phase, RunId,
+    RunOrigin, SavedChoice, SceneHeader, SceneId, ScreenClass, ScreenHolds, ScreenOff, SettingsOp,
+    ThreadId, ThreadKind, ThreadOp, ThreadRow, VoiceView,
 };
 use kumochi_render::fixture::{self, Asked};
 use kumochi_render::{HostId, Report as StageReport};
+use kumochi_scene::record::ScreenDisplay;
 use kumochi_shell_core::input::TalkHeld;
 use kumochi_shell_core::link::{LinkEvent, LinkState};
 use kumochi_shell_core::platform::microphone::Finalization;
@@ -122,6 +124,8 @@ fn unread(now: Instant) -> (Shell, fixture::Stage, Receiver<ControlToBrain>) {
         Some((display, 1.0))
     };
     shell.scenes = Scenes::Drawn(Box::new(drawings));
+    // The host's display is placed once its drawings are in place, as the root reports it.
+    shell.native(NativeEvent::Display(Changed::default()), now);
     shell.counter = Some(counter);
     shell.link.output().begin_quiet(1);
     let [voice, settings, models] = ready_on(1);
@@ -1019,4 +1023,409 @@ fn no_debug_output_carries_a_released_hold_s_pointer() {
             assert!(!text.contains(marker), "{text} carries {marker}");
         }
     }
+}
+
+/// The display `screen_ready`'s primary reads as, and one beside it.
+const PRIMARY: ScreenDisplay = ScreenDisplay {
+    origin: [0, 0],
+    size: [2560, 1440],
+    dpi: 96,
+};
+const BESIDE: ScreenDisplay = ScreenDisplay {
+    origin: [2560, 0],
+    size: [1920, 1080],
+    dpi: 96,
+};
+
+/// The screen-watch asks the pump owes the UI thread; anything else stays.
+fn watch_asks(shell: &mut Shell) -> Vec<WatchAsk> {
+    let mut asks = Vec::new();
+    for owed in std::mem::take(&mut shell.owed) {
+        match owed {
+            Owed::Next(Next::Watch(ask)) => asks.push(ask),
+            owed => shell.owed.push(owed),
+        }
+    }
+    asks
+}
+
+fn presenter(shell: &Shell) -> &kumochi_shell_core::presenter::Presenter {
+    let Scenes::Drawn(drawings) = &shell.scenes else {
+        unreachable!("the shell draws");
+    };
+    drawings.presenter()
+}
+
+/// [`covering`], then the drawing covered: the watch asks the pump owes the UI thread.
+fn marks_starting(now: Instant) -> (Shell, Receiver<ControlToBrain>, Join, Vec<WatchAsk>) {
+    let (mut shell, stage, heard, join, exclude) = covering(now);
+    drawing_excluded(&mut shell, &stage, exclude, now);
+    let asks = watch_asks(&mut shell);
+    (shell, heard, join, asks)
+}
+
+/// A hold whose screen release went: the watch listens on the returned bit.
+fn marks_released(now: Instant) -> (Shell, Receiver<ControlToBrain>, LeaseGeneration, Changed) {
+    let (mut shell, heard, join, asks) = marks_starting(now);
+    let [WatchAsk::Start { lease, changed, .. }] = &asks[..] else {
+        panic!("one start: {asks:?}");
+    };
+    let (lease, bit) = (*lease, changed.clone());
+    receipt(&mut shell, join, now);
+    watch_started(&mut shell, lease, now);
+    assert_eq!(counts(&told(&heard)), (1, 1), "the release went");
+    (shell, heard, lease, bit)
+}
+
+/// A `RunState` of `run`, answering, from `origin`.
+fn run_state(shell: &mut Shell, run: u64, origin: Option<RunOrigin>) {
+    shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RunId(run),
+        thread: ThreadId(1),
+        phase: Phase::Answering,
+        error: None,
+        origin,
+    });
+}
+
+fn scene_data(shell: &mut Shell, frame: DataToShell) {
+    shell.apply(LinkEvent::SceneData {
+        generation: 1,
+        frame: kumochi_scene::deferred::Deferred::new(frame, 0),
+        bytes: 0,
+    });
+}
+
+/// A screen scene of `run` begins and commits its first mark; its picture is of `display`.
+fn mark(shell: &mut Shell, scene: u64, run: u64, display: ScreenDisplay) {
+    use kumochi_scene::{Record, parse_screen_draw_record, screen};
+    let begin = br#"{"begin":{"scene":"marks","surface":"screen","alt":""}}"#;
+    let Ok(Record::Begin(mut begin)) = parse_screen_draw_record(begin) else {
+        panic!("a screen begin record");
+    };
+    screen::stamp(&mut begin, [1280, 720], display).expect("stamped");
+    let step =
+        br#"{"step":{"id":"s","put":[{"highlight":{"id":"h","target":{"box":[1,2,3,4]}}}]}}"#;
+    let Ok(Record::Step(step)) = parse_screen_draw_record(step) else {
+        panic!("a screen step record");
+    };
+    let scene = SceneId(scene);
+    let layout_version = kumochi_shell_core::presenter::fixture::header().layout_version;
+    let header = SceneHeader {
+        begin,
+        layout_version,
+    };
+    scene_data(shell, DataToShell::SceneBegin { scene, header });
+    let commit = DataToShell::SceneStepCommit {
+        run: RunId(run),
+        scene,
+        index: 0,
+        step,
+        speech: None,
+    };
+    scene_data(shell, commit);
+}
+
+/// The scenes the brain was told were skipped; everything else it was told is dropped.
+fn skipped(heard: &Receiver<ControlToBrain>) -> Vec<SceneId> {
+    std::iter::from_fn(|| heard.try_recv().ok())
+        .filter_map(|told| match told {
+            ControlToBrain::SceneSkipped { scene } => Some(scene),
+            _ => None,
+        })
+        .collect()
+}
+
+/// [`marks_released`], then the hold's run named and its first mark shown.
+fn marks_shown(now: Instant) -> (Shell, Receiver<ControlToBrain>, Changed) {
+    let (mut shell, heard, _, bit) = marks_released(now);
+    run_state(&mut shell, 2, Some(RunOrigin::Hold { gesture: G1 }));
+    mark(&mut shell, 10, 2, PRIMARY);
+    assert_eq!(presenter(&shell).marks_shown(), Some(RunId(2)));
+    assert_eq!(skipped(&heard), []);
+    (shell, heard, bit)
+}
+
+/// A click while the capture is still live revokes its lease, though a data frame reads the
+/// presenter's bit before the click's wake: the release watch reads the presenter's watch, which
+/// keeps the change. Mutation: `screen_unchanged` reads only the bit.
+#[test]
+fn a_click_while_listening_revokes_the_lease_though_a_frame_reads_the_bit_first() {
+    let now = Instant::now();
+    let (mut shell, heard, lease, bit) = marks_released(now);
+    assert!(shell.ready_to_release(lease, now));
+    bit.set();
+    let header = kumochi_shell_core::presenter::fixture::header();
+    let scene = SceneId(3);
+    scene_data(&mut shell, DataToShell::SceneBegin { scene, header });
+    assert!(!bit.is_set(), "the frame read the bit");
+    shell.native(NativeEvent::ScreenWoke, now);
+    assert!(!shell.ready_to_release(lease, now));
+    let lapsed = std::iter::from_fn(|| heard.try_recv().ok())
+        .filter(|told| *told == ControlToBrain::ExclusionLapsed { lease })
+        .count();
+    assert_eq!(lapsed, 1, "the published lease lapsed");
+}
+
+/// A drawing shell's release asks the UI thread to start once, through the presenter, and the
+/// capture's end leaves the watch listening for the marks: no stop. Mutations: keep the release
+/// watch's own start; stop at every exit.
+#[test]
+fn a_drawn_release_starts_once_and_its_capture_s_end_stops_nothing() {
+    let now = Instant::now();
+    let (_, _, _, asks) = marks_starting(now);
+    assert!(
+        matches!(asks[..], [WatchAsk::Start { .. }]),
+        "one start: {asks:?}"
+    );
+    let (mut shell, _heard, _, _) = marks_released(now);
+    shell.apply(LinkEvent::CaptureDone {
+        generation: 1,
+        capture_for: CaptureFor::Gesture(G1),
+    });
+    shell.exclusion_turn(now);
+    assert!(shell.watch.is_none(), "the release watch ended");
+    assert_eq!(watch_asks(&mut shell).len(), 0, "nothing stops");
+    assert!(presenter(&shell).screen_unchanged());
+}
+
+/// A watch the UI thread couldn't start fails the release, and the hold's mark is then skipped.
+/// Mutation: the exit leaves the presenter's watch as it is.
+#[test]
+fn a_watch_that_cannot_start_skips_the_hold_s_mark() {
+    let now = Instant::now();
+    let (mut shell, heard, join, asks) = marks_starting(now);
+    let [WatchAsk::Start { lease, .. }] = &asks[..] else {
+        panic!("one start: {asks:?}");
+    };
+    receipt(&mut shell, join, now);
+    shell.native(
+        NativeEvent::WatchStarted {
+            lease: *lease,
+            started: false,
+        },
+        now,
+    );
+    assert!(given_back(&shell));
+    assert_eq!(counts(&told(&heard)).0, 0, "no screen release");
+    assert!(!presenter(&shell).screen_unchanged());
+    assert!(matches!(watch_asks(&mut shell)[..], [WatchAsk::Stop]));
+    run_state(&mut shell, 2, Some(RunOrigin::Hold { gesture: G1 }));
+    mark(&mut shell, 10, 2, PRIMARY);
+    assert_eq!(presenter(&shell).marks_shown(), None);
+}
+
+/// The hold's marks show only once its first state names its run: an earlier run's mark, queued
+/// before that, is skipped. Mutation: name the watch on any newer run.
+#[test]
+fn a_hold_s_marks_show_only_once_its_first_state_names_its_run() {
+    let now = Instant::now();
+    let (mut shell, heard, _, _) = marks_released(now);
+    run_state(&mut shell, 1, None);
+    mark(&mut shell, 9, 1, PRIMARY);
+    assert_eq!(skipped(&heard), [SceneId(9)]);
+    run_state(&mut shell, 2, Some(RunOrigin::Hold { gesture: G1 }));
+    mark(&mut shell, 10, 2, PRIMARY);
+    assert_eq!(presenter(&shell).marks_shown(), Some(RunId(2)));
+    assert_eq!(skipped(&heard), []);
+}
+
+/// A mark is shown only on the display its picture was taken of, as the host's primary reads:
+/// one of the display beside it is skipped, once. Mutation: the display read with a doubled DPI.
+#[test]
+fn a_mark_of_another_display_is_skipped_once() {
+    for (display, shown, told) in [
+        (PRIMARY, Some(RunId(2)), vec![]),
+        (BESIDE, None, vec![SceneId(10)]),
+    ] {
+        let now = Instant::now();
+        let (mut shell, heard, _, _) = marks_released(now);
+        run_state(&mut shell, 2, Some(RunOrigin::Hold { gesture: G1 }));
+        mark(&mut shell, 10, 2, display);
+        assert_eq!(presenter(&shell).marks_shown(), shown);
+        assert_eq!(skipped(&heard), told);
+    }
+}
+
+/// Only the watched hold's drop ends the watch: another hold's changes nothing, and the watched
+/// one's stops the sources, so its run's mark is then not shown. Mutation: ignore `MarksDropped`.
+#[test]
+fn only_the_watched_hold_s_drop_ends_the_watch() {
+    let now = Instant::now();
+    let (mut shell, _heard, _, _) = marks_released(now);
+    shell.apply_hold(
+        [kumochi_shell_core::voice::owner::Step::MarksDropped(
+            GestureId(7),
+        )],
+        now,
+    );
+    assert_eq!(
+        watch_asks(&mut shell).len(),
+        0,
+        "another hold's drop stops nothing"
+    );
+    shell.apply_hold(
+        [kumochi_shell_core::voice::owner::Step::MarksDropped(G1)],
+        now,
+    );
+    assert!(matches!(watch_asks(&mut shell)[..], [WatchAsk::Stop]));
+    run_state(&mut shell, 2, Some(RunOrigin::Hold { gesture: G1 }));
+    mark(&mut shell, 10, 2, PRIMARY);
+    assert_eq!(presenter(&shell).marks_shown(), None);
+}
+
+/// The next hold's recognition clears the marks that are up. Mutation: drop `MarksChanged`.
+#[test]
+fn the_next_hold_s_recognition_clears_shown_marks() {
+    let now = Instant::now();
+    let (mut shell, _heard, _) = marks_shown(now);
+    shell.apply_hold([kumochi_shell_core::voice::owner::Step::MarksChanged], now);
+    assert_eq!(presenter(&shell).marks_shown(), None);
+}
+
+/// A wake left from the release before, whose bit is set, changes nothing for the next one.
+/// Mutation: the presenter keeps one bit across releases.
+#[test]
+fn a_stale_wake_from_the_previous_release_changes_nothing() {
+    let now = Instant::now();
+    let (mut shell, _heard, old) = marks_shown(now);
+    let held = TalkHeld::default();
+    shell.drive(|driver| {
+        driver.marks_released(Some(GestureId(2)), LeaseGeneration(9), RunId(2), held);
+    });
+    old.set();
+    shell.native(NativeEvent::ScreenWoke, now);
+    assert!(presenter(&shell).screen_unchanged());
+}
+
+/// The watch ended: the screen no longer reads unchanged, and its sources stopped once.
+fn ended(shell: &mut Shell) {
+    assert!(!presenter(shell).screen_unchanged());
+    assert!(
+        matches!(watch_asks(shell)[..], [WatchAsk::Stop]),
+        "one stop"
+    );
+}
+
+/// A listening hold whose release wasn't sent, whose capture failed or whose answer went without
+/// the screen's picture ends its watch; one with the picture keeps it. Mutation per road: the
+/// failure leaves the presenter's watch as it is.
+#[test]
+fn a_failure_after_the_watch_listened_ends_it() {
+    let now = Instant::now();
+    let (mut shell, _heard, lease, _) = marks_released(now);
+    shell.apply_hold(
+        [kumochi_shell_core::voice::owner::Step::ReleaseFailed(
+            G1, lease,
+        )],
+        now,
+    );
+    shell.exclusion_turn(now);
+    ended(&mut shell);
+    let failed = LinkEvent::CaptureFailed {
+        generation: 1,
+        capture_for: CaptureFor::Gesture(G1),
+        reason: CaptureFailure::Unavailable,
+    };
+    let without = LinkEvent::HoldScreen {
+        generation: 1,
+        gesture: G1,
+        outcome: HeldScreen::Attached,
+    };
+    let lapsed = LinkEvent::HoldScreen {
+        generation: 1,
+        gesture: G1,
+        outcome: HeldScreen::NotIncluded(ScreenClass::Changed),
+    };
+    for event in [failed, without, lapsed] {
+        let (mut shell, _heard, _, _) = marks_released(now);
+        shell.apply(event);
+        shell.exclusion_turn(now);
+        ended(&mut shell);
+    }
+    let (mut shell, _heard, _, _) = marks_released(now);
+    shell.apply(LinkEvent::HoldScreen {
+        generation: 1,
+        gesture: G1,
+        outcome: HeldScreen::Screen,
+    });
+    assert!(presenter(&shell).screen_unchanged());
+    assert_eq!(watch_asks(&mut shell).len(), 0, "the watch keeps listening");
+}
+
+/// A state of the hold's named run that a stop fenced off ends the watch. Mutation: ignore the
+/// state's visibility.
+#[test]
+fn a_fenced_state_of_the_hold_s_run_ends_the_watch() {
+    let now = Instant::now();
+    let (mut shell, _heard, _, _) = marks_released(now);
+    run_state(&mut shell, 2, Some(RunOrigin::Hold { gesture: G1 }));
+    assert_eq!(
+        watch_asks(&mut shell).len(),
+        0,
+        "the named run keeps the watch"
+    );
+    let stop = shell.chat.runs_mut().fence_run(RunId(2));
+    assert!(matches!(
+        stop,
+        Some(ControlToBrain::Stop { run: RunId(2), .. })
+    ));
+    run_state(&mut shell, 2, None);
+    ended(&mut shell);
+}
+
+/// A change the sources saw between their start and its answer refuses the release, though
+/// nothing read the presenter's bit yet. Mutation: `screen_unchanged` reads only `listening()`.
+#[test]
+fn a_change_before_the_start_s_answer_refuses_the_release() {
+    let now = Instant::now();
+    let (mut shell, heard, join, asks) = marks_starting(now);
+    let [WatchAsk::Start { lease, changed, .. }] = &asks[..] else {
+        panic!("one start: {asks:?}");
+    };
+    changed.set();
+    receipt(&mut shell, join, now);
+    watch_started(&mut shell, *lease, now);
+    assert!(given_back(&shell));
+    assert_eq!(counts(&told(&heard)).0, 0, "no screen release");
+}
+
+/// Each release reads the primary display again, so a mark of the display it reads then shows,
+/// though no placement followed the change. Mutation: release without `marks_display`.
+#[test]
+fn a_release_reads_the_primary_display_again() {
+    let now = Instant::now();
+    let (mut shell, stage, heard, join, exclude) = covering(now);
+    let Scenes::Drawn(drawings) = &mut shell.scenes else {
+        unreachable!("the shell draws");
+    };
+    drawings.primary = || {
+        let display = PhysicalRect {
+            origin: [2560, 0],
+            size: [1920, 1080],
+        };
+        Some((display, 1.0))
+    };
+    drawing_excluded(&mut shell, &stage, exclude, now);
+    let asks = watch_asks(&mut shell);
+    let [WatchAsk::Start { lease, .. }] = &asks[..] else {
+        panic!("one start: {asks:?}");
+    };
+    receipt(&mut shell, join, now);
+    watch_started(&mut shell, *lease, now);
+    run_state(&mut shell, 2, Some(RunOrigin::Hold { gesture: G1 }));
+    mark(&mut shell, 10, 2, BESIDE);
+    assert_eq!(presenter(&shell).marks_shown(), Some(RunId(2)));
+    assert_eq!(skipped(&heard), []);
+}
+
+/// A press of Esc takes the marks first, whatever else it goes to. Mutation: Esc without
+/// `marks_changed`.
+#[test]
+fn a_press_of_esc_takes_the_marks() {
+    let now = Instant::now();
+    let (mut shell, _heard, _) = marks_shown(now);
+    assert!(!shell.escape(Panel::Closed));
+    assert_eq!(presenter(&shell).marks_shown(), None);
 }
