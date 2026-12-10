@@ -1390,8 +1390,25 @@ owner accepts typed screen, a `Screen` turn is checked first, in a hold release'
 words, a lease above the connection's newest (a hold's release counts) that didn't lapse before
 the turn came, no stop covering it, the offer it was ticked under and the gate. Then its
 thread's choice is read as a hold's is and must be the offered model on its kind's sign-in, then
-the stamps. Later turns wait for that read. Until capture lands, even an admitted turn is refused
-as above. The brain
+the stamps. Then the display under its pointer is captured as a hold's is, while no hold's capture
+may hold the worker's one frame (and a hold's capture doesn't start while a typed one may);
+later turns wait for the read and the capture. The held frame answers the lease with
+`CaptureDone { Turn(turn) }`. Its own lease lapsing before the frame, a `CancelPictured`
+covering it, showing the screen turned off, or its recipient losing pictures (or Claude Code's
+generation moving, for a Claude Code recipient) closes the capture: its frame is retired and its
+turn refused once, with `CaptureFailed` only if no frame answered the lease. A lost connection
+retires it and owes nothing. At the seal the checks after the read run again (a stop or lapse,
+the offer and gate, the recipient on its read's sign-in), and the picture is handed to the turn,
+which is admitted as a typed turn is, then refused unless its thread isn't being deleted and its
+read's sign-in still answers with the same recipient. The run starts on the sign-ins the read saw
+and carries the picture frozen to that recipient; the store writes its turn only while its thread
+keeps the generation the read saw (clearing Kumo's chat moves it), else refuses it with
+`ScreenUnavailable`. A `CancelPictured` covering a turn whose run the shell doesn't know yet
+stops that run. The picture rides every build of its run, re-checked each time against its frozen
+recipient by the same rule as a hold's (D2, run-scoped carriage), so no code beyond that check
+was needed for it. One lost before any send could write it fails the run with
+`ScreenUnavailable` rather than going without it, and the failed row's Try again repeats the
+words with no screenshot. Its developer line says the user chose to include it. The brain
 preserves FIFO admission and copies that submit's `turn` into `TurnRefused` or the admitted
 run's first `RunState.origin: Some(RunOrigin::Typed { turn })`. Later states have `origin: None`.
 `RunOrigin::Hold { gesture }` and `Phase::Listening` are reserved for hold admission. The shell
