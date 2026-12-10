@@ -612,6 +612,10 @@ impl OutputOwner {
             Err(std::sync::TryLockError::Poisoned(state)) => state.into_inner(),
             Err(std::sync::TryLockError::WouldBlock) => return Err(Denied::Busy),
         };
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(pair) = (state.speech_for_tests.pair).filter(|pair| pair.session == session) {
+            return Ok(pair.active);
+        }
         Ok(state.speech_queue(session).and_then(|(_, owner)| {
             let active = owner.active.as_ref()?;
             Some(

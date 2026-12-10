@@ -216,9 +216,12 @@ fn a_pre_run_failure_clears_only_its_matching_hold(cx: &mut TestAppContext) {
         assert!(token.retired());
         assert_eq!(owner.runs.take_hold_cancel(), None);
         assert_eq!(
-            owner
-                .runs
-                .begin_screen_hold(GestureId(2), 0, false, None, None),
+            owner.runs.begin_screen_hold(
+                GestureId(2),
+                0,
+                crate::runs::ScreenTarget::Unsettled,
+                None
+            ),
             Ok(ControlToBrain::VoiceHoldRecognized {
                 gesture: GestureId(2),
                 thread: Some(ThreadId(1)),
@@ -506,10 +509,17 @@ fn screen_hold_events_are_stored_from_this_connection_only_and_change_no_hold(
     };
     owner.update(cx, |owner, _| {
         let model = ModelName::new("GPT-5.5").unwrap();
+        let choice = kumochi_protocol::message::ModelChoice {
+            model: kumochi_protocol::message::ModelSlug::new("gpt-5.5").unwrap(),
+            effort: kumochi_protocol::message::Effort::Low,
+            connection: kumochi_protocol::message::ConnectionKind::ChatGpt,
+        };
+        let target = crate::runs::ScreenTarget::Default {
+            choice: &choice,
+            name: Some(&model),
+        };
         let offer = Some(kumochi_protocol::message::NoticeRevision::FIRST);
-        let begun = owner
-            .runs
-            .begin_screen_hold(GestureId(2), 5, false, Some(&model), offer);
+        let begun = owner.runs.begin_screen_hold(GestureId(2), 5, target, offer);
         assert!(matches!(
             begun,
             Ok(ControlToBrain::ScreenHoldRecognized { .. })

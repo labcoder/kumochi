@@ -496,8 +496,10 @@ after every op and wake; while it's being found that's `Finding`, which reads as
   can prove the user-turn request never went out; a final HTTP rejection after its first upload proves it
   wasn't accepted. An early response without a completed upload, a stream error without text,
   an expired check, or a refusal belonging to a different
-  attempt makes no delivery claim. The existing terminal outcome carries these facts to the store
-  with the run's last events, without changing notices or starting a retry.
+  attempt makes no delivery claim. A usage limit is the account's state whatever became of the
+  request, so with no proof it's saved as `Unproven`: the cause, and no delivery claim. The
+  existing terminal outcome carries these facts to the store with the run's last events, without
+  changing notices or starting a retry.
 - **A typed turn while Claude Code is being found waits** (OSC-753). A turn that arrives while
   Claude Code reports `Finding` records that. Until its first build the newest Claude Code
   report wins: `Finding` keeps it (forgetting a sign-in found before), Ready records that
@@ -813,8 +815,9 @@ display behavior is unchanged. Disconnect
 clears connection-local cancellation but retains the lifetime gesture high-water.
 
 A hold that shows the screen when it's released begins with `begin_screen_hold`, under the same
-admission. It reads the standing notice itself, from the two answers `screen_notice` takes:
-while the notice is `On` it sends `ScreenHoldRecognized`, which carries no lease and no pointer,
+admission. It reads the standing notice itself, for the `ScreenTarget` its caller reads from
+`screen_target`: the chat's committed answer about its model and the newest default
+([ipc](ipc.md#screen-holds)). While the notice is `On` it sends `ScreenHoldRecognized`, which carries no lease and no pointer,
 and otherwise the hold is a voice hold. `screen_release` builds that hold's one `ScreenRelease`
 from what the shell took at release, and only while the hold is still the current one and the
 notice, read again, is still `On`. A voice hold, another gesture, a second

@@ -32,6 +32,17 @@ pub(super) struct Speech {
     woken: Option<Instant>,
 }
 
+/// What an input's stop of the speech it cut came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Stopped {
+    /// Its pair is no longer the open one.
+    Stale,
+    Speaker,
+    Run,
+    /// The brain's queue refused the stop, which ended the pair.
+    Refused,
+}
+
 /// What a press of Esc goes to, in Esc's order: a pending hold, the File issue question, an open
 /// question, a playing voice sample, then the panel's own decision.
 enum EscapeTaker {
@@ -203,31 +214,76 @@ impl Shell {
         }
     }
 
+    /// The run Esc's stop would stop at `now`: the moving run, else the one whose drawing still
+    /// moves.
+    pub(super) fn moving(&self, now: Instant) -> Option<RunId> {
+        let runs = self.chat.runs();
+        match &self.scenes {
+            Scenes::Drawn(drawings) => escape::moving_run(&runs, drawings.presenter(), now),
+            Scenes::Refused(_) => runs.stoppable(),
+        }
+    }
+
     /// Stops `press`'s speech on its own pair as shell-core's press decides: a live run through
     /// the moving stop, whose speaker stop follows the brain's, and an ended run's tail at its
     /// speaker only, with nothing told the brain. False when that pair isn't open.
     fn stop_speech(&mut self, press: SpeechPress, now: Instant) -> bool {
-        let Some(session) = self
-            .open_session()
-            .filter(|pair| press.on(Some(pair.generation())))
-        else {
-            return false;
-        };
-        let stop = {
-            let runs = self.chat.runs();
-            let moving = match &self.scenes {
-                Scenes::Drawn(drawings) => escape::moving_run(&runs, drawings.presenter(), now),
-                Scenes::Refused(_) => runs.stoppable(),
-            };
-            press.stop(&runs, moving)
+        let stop = press.stop(&self.chat.runs(), self.moving(now));
+        match stop {
+            SpeechStop::Speaker => self.stop_speech_as(press, stop, now) != Stopped::Stale,
+            SpeechStop::Run if self.speech_pair(press).is_some() => {
+                self.stop_moving();
+                true
+            }
+            SpeechStop::Run => false,
+        }
+    }
+
+    /// An input that cuts speech stops exactly `press.run` by `stop`: its tail at its speaker,
+    /// or the run alone fenced while it still moves, its scenes or the brain told first and its
+    /// speaker after the brain's. Nothing else that moves is stopped.
+    pub(super) fn stop_speech_as(
+        &mut self,
+        press: SpeechPress,
+        stop: SpeechStop,
+        now: Instant,
+    ) -> Stopped {
+        let Some(session) = self.speech_pair(press) else {
+            return Stopped::Stale;
         };
         match stop {
-            SpeechStop::Speaker => self.hold.stops.push(session, press.run, Told::SpeakerOnly),
-            SpeechStop::Run => {
-                self.stop_moving();
+            SpeechStop::Speaker => {
+                self.hold.stops.push(session, press.run, Told::SpeakerOnly);
+                Stopped::Speaker
             }
+            SpeechStop::Run if self.fence_spoken(press.run, session, now) => Stopped::Run,
+            SpeechStop::Run => Stopped::Refused,
         }
-        true
+    }
+
+    /// The open pair `press`'s speech is on.
+    fn speech_pair(&self, press: SpeechPress) -> Option<Session> {
+        self.open_session()
+            .filter(|pair| press.on(Some(pair.generation())))
+    }
+
+    /// Fences `run` alone while it is the moving run, and tells its stop: a run already ended or
+    /// replaced stops nothing. False when the brain's queue refused the stop, which ended the pair.
+    fn fence_spoken(&mut self, run: RunId, session: Session, now: Instant) -> bool {
+        if self.moving(now) != Some(run) {
+            return true;
+        }
+        let Some(message) = self.chat.runs_mut().fence_run(run) else {
+            return true;
+        };
+        if self
+            .drive(|driver| owner::stop_run(driver, message.clone()))
+            .is_none()
+        {
+            return self.tell_stop(session, message);
+        }
+        self.open_session()
+            .is_some_and(|open| open.generation() == session.generation())
     }
 
     /// Asks for plain Esc while a drawing is shown, as D1 holds it, or while Kumo speaks: what the

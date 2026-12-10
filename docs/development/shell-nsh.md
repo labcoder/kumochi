@@ -879,7 +879,9 @@ flowchart LR
   they deliver (`HoldKey`'s `pointer`, a `ReleasePointer` whose `Debug` prints no numbers); an end
   only the fence sees has none. `Begin` shows the screen only under the offer its key-down
   saw, still current: `current_offer` is the brain's `ScreenHolds::On` for exactly the default
-  model, with the show-screen choice on, while this shell draws and has a display, its watch and
+  model, by route and slug, with the show-screen choice on and the target on that default by the
+  chat's committed answer (`Runs::screen_target`, never the thread list's row; an unread chat is
+  voice only, [ipc](ipc.md#screen-holds)), while this shell draws and has a display, its watch and
   keys, and an input counter. So the Mac stays voice only.
 - **Not wired yet.** Narration, the plain escape, activity and run changes do nothing: this shell asks for plain narration and has no run state to update. Outside a Gate
   build the shell starts neither the drawing owner nor `text_profiles`, so it measures nothing,
@@ -1384,8 +1386,8 @@ it.
 The thread's newest message, when its page says it failed in a way that allows it, offers a
 repeat on its delivery line: Try again for one that was never sent, whatever its hold held (a
 repeat carries no screenshot), and Ask again for one that may have been read (a broken-off
-answer, or no recorded delivery). Not delivered offers none: its cause's move mends it. The
-button's name is its label and the message's words. A press goes to the pump as
+answer, an unproven delivery, or no recorded delivery). Not delivered offers none: its cause's
+move mends it. The button's name is its label and the message's words. A press goes to the pump as
 `chat::Input::Repeat`, which asks `Runs` and decides it as a send is decided: it waits for its
 pair's `TextReady`, and one that would stop another task's run asks the box's question first,
 whose Send and stop it sends the repeat and whose Not now spends the press. While it goes the
@@ -1407,9 +1409,10 @@ Under the list, right above the box, a card says why Kumo can't answer now
 - **Plan used up** ("Your ChatGPT plan is used up for now", Manage usage · Pick another model)
   while the page, read at its newest end with no live answer, ends on a turn stored with
   `ChatGptUsageLimit`: a later turn or a model change takes it away, and a reload shows it again.
-  It reads only the stored cause: a usage-limit 429 that arrives before the turn's upload
-  finishes is stored with no cause, so that turn reads "Something went wrong" and shows no card,
-  after a reload too.
+  It reads only the stored cause. A usage-limit refusal that nothing ties to delivery, such as a
+  429 that arrives before the turn's upload finishes, is stored as `Unproven`: the turn reads
+  "Something went wrong. Kumo may already have started on this." with the plan's sentence under
+  it, offers Ask again, and shows the card, after a reload too.
 
 Open Connections opens Settings › Connections through the same callback as a cause's move. Pick
 another model sends `chat::Input::PickModel`, which opens the box's own picker as its chip does,
@@ -2433,13 +2436,28 @@ applies each call's steps at once.
   while that gesture's keys still hold it, so a newer hold keeps its own.
 - **Gates.** Key-down warms a gate. The dispatcher runs after the event that poked it, or at the
   gates' deadline through the pump's `Wake`; every `Tick` pokes it.
-- **Voice only.** A recognition carries no pointer and a release offers no screen, so a hold
-  never shows the screen or draws its line. The panels stay through a hold, as before the owner.
-- **No hold over speech.** Speech plays through the queued speaker, which names no spoken run
-  (`OutputOwner::spoken` reads only live output), and takes no capture inhibit while its run
-  still owes its output. So a key-down over queued speech gets no inhibit and its hold is
-  refused at recognition; the owner never asks a fence here (`Step::Fence`, if it came, would
-  refuse the hold too). Cutting the speech for the hold is OSC-1495.
+- **The screen.** A hold shows the screen and draws its line only under the offer its key-down
+  saw (`current_offer`, under the hold's line below); any other hold is voice only. The panels
+  stay through a hold, as before the owner.
+- **Hold over speech.** A key-down over queued speech cuts it, as shell-core's `voice::barge`
+  rules (voice.md, "Input that cuts speech"); `shell/barge.rs` hosts it. The keys run on the UI
+  thread and the pump, which owns the gates, on the engine thread, so the keys can't read `Gates`
+  (`Rc`, `!Send`). They hold a `CutView` instead, passed to `Hold::new`: the accepted pair's
+  presentation and the drained run, one `ArcSwap` snapshot that only the pump writes, whole, and
+  that a key-down reads with one load and no allocation. The pump publishes the presentation
+  once it has applied `Connected`, clears it on a lost link, and publishes the drain as `cut`
+  and `resume` change it. A view a connection ahead of or behind the keys reads nothing, since
+  every read names the keys' own pair (the link's generation) and each field is filtered by its
+  pair; the pump's `go_on` checks the stamp's pair again. A cut chord sends no `Warm`, and its
+  `Recognized` carries the run its key-down saw. The pump takes the input's freshness there,
+  ends it silently if it went stale meanwhile (quitting, or its stamp or generation no longer
+  current), and gives the drain one `PairRead`, gathered in one pass, at once and at every wake
+  while `wake` names one; the first refuses it as an ordinary hold would be before anything
+  stops. The stop is that run's alone (`stop_speech_as`); a stale or refused one ends the drain.
+  The hold goes on through the owner's ordinary recognition, after the drain sent its `KeyDown`
+  and took its inhibit. Keys up or Esc end the waiting hold alone with `HoldCancelled`; a cancel,
+  a lost link or quit end it too. The owner never hears of a hold that doesn't go on, so it holds
+  no screen lease or marks.
 - **Speaker stops.** A run's stop the brain took, from Esc or Stop, queues that run's
   speaker `Stop` (`SpeakerStops`), offered on the pump's next turn and again after
   `STOP_RETRY` while the output owner is busy; one never taken ends its pair. A run's stop the
@@ -2462,8 +2480,9 @@ applies each call's steps at once.
   whichever input is tracked, while the reducer (on reset) or `lose()` (on loss) cancels the
   current generation's capture. That can be a released hold's tail while a newer hold isn't
   tracked yet; the pump then hears that hold ended cancelled too. A release keeps its tail. The
-  pump tracks a hold's input only once it passes the owner's refusals (`Step::Dismiss`), so a
-  newer hold refused at recognition leaves an older hold's tail to cross.
+  pump tracks a hold's input only once it passes the owner's refusals (`Step::Dismiss`), or a cut
+  hold's at its recognition, so a newer hold refused at recognition leaves an older hold's tail to
+  cross.
 - **Peek.** The turn begins at Listening (`PeekEvent::TurnBegan`) and ends with the hold
   (`TurnEnded`, its ending from the last notice). While Listening, Kumo listens and line one says
   so over the glance row. A notice whose turn ends `Failed` (`owner::ending`) opens the peek for

@@ -133,6 +133,7 @@ use kumochi_shell_core::presence::exclusion::machine::Slot;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::role::Report;
 use kumochi_shell_core::presence::surface::{Receipt, Request};
+use kumochi_shell_core::voice::gates::CutView;
 use nsh_core::NodeId;
 use nsh_core::desktop::{QuitRequestOptions, WindowAttributes, WindowPointerEvents};
 use nsh_core::element::{Owner, Root};
@@ -200,8 +201,9 @@ pub(crate) trait Keys {
     /// newer keys, or a lease of its own that neither touches.
     const PLAIN_ESCAPE: EscapeSource;
 
-    /// Keeps the link and the route to the pump for the dock's keys; queued before the first bind.
-    fn watch(link: LinkHandle, route: Sender<NativeEvent>);
+    /// Keeps the link, the route to the pump and the pump's cut reads for the dock's keys; queued
+    /// before the first bind.
+    fn watch(link: LinkHandle, route: Sender<NativeEvent>, cuts: CutView);
 
     /// Keeps where the shortcut listener reports; queued before the first bind.
     fn wire(route: Sender<NativeEvent>);
