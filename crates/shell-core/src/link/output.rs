@@ -54,6 +54,19 @@ pub struct SpeechForTests {
     pub lease: Option<(u64, RunId, Instant)>,
     pub busy: bool,
     pub stops: Vec<(RunId, bool)>,
+    /// A queued pair's reads in place of its route's, for an input that would cut its speech.
+    pub pair: Option<PairForTests>,
+}
+
+/// A queued pair as a test scripts it: what keeps an input out of it, the run its queue holds,
+/// and whether it takes a hold or turn now.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Clone, Copy, Debug)]
+pub struct PairForTests {
+    pub session: u64,
+    pub block: TurnBlock,
+    pub active: Option<ActiveRun>,
+    pub ready: bool,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -890,6 +903,15 @@ impl OutputOwner {
     #[cfg(any(test, feature = "test-support"))]
     pub fn speech_for_tests<T>(&self, f: impl FnOnce(&mut SpeechForTests) -> T) -> T {
         f(&mut self.lock().speech_for_tests)
+    }
+
+    /// The test's queued pair for `session`, if it scripts one.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(in crate::link) fn pair_for_tests(&self, session: u64) -> Option<PairForTests> {
+        self.lock()
+            .speech_for_tests
+            .pair
+            .filter(|pair| pair.session == session)
     }
 
     /// Runs `witness` on each speaker command as it is queued.
