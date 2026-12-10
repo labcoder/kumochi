@@ -477,6 +477,9 @@ impl Shell {
                     .is_some_and(|p| p.activated && p.opening.id() == id)
             {
                 self.host_visited();
+                // The field has the focus, so a typed send may follow: its run's first ink
+                // shouldn't wait for the device.
+                self.wake_stage();
             }
         }
         None

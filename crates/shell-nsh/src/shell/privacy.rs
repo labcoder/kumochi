@@ -21,8 +21,9 @@ impl Shell {
         }
         match press {
             PrivacyPress::ShowScreen(on) => {
-                // shortcut: no notice or marks show here, and a hold's `Begin` and release read
-                // the choice in flight, so the save's revoke and refresh steps aren't run; run them
+                // shortcut: no notice shows here, and the marks clear only once the brain's
+                // `ScreenHolds::Off(TurnedOff)` arrives; a hold's `Begin` and release read the
+                // choice in flight, so the save's revoke and refresh steps aren't run; run them
                 // once this shell shows the notice.
                 let pair = self.session.as_ref().map(|session| (&self.link, session));
                 self.prefs.apply_save(Save::ShowScreen(on), pair);

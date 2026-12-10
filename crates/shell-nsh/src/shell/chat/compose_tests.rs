@@ -731,9 +731,9 @@ fn asks_the_draw_fixture_after(report: StageReport, why: &str) {
     let _ = shell.apply(settings_at(1, DockPosition::Center));
     let _ = shell.apply(LinkEvent::TextReady { generation: 1 });
     assert_eq!(
-        typed(&sent),
-        [],
-        "turns are admitted, but the device isn't made"
+        (typed(&sent), stage.warm()),
+        (vec![], true),
+        "turns are admitted and the question woke the stage, but the device isn't made"
     );
     shell.stage(stage.report(report));
     assert_eq!(

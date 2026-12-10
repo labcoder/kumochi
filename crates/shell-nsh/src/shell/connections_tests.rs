@@ -6,8 +6,8 @@ use std::time::{Duration, SystemTime};
 use async_channel::{Receiver, Sender};
 use kumochi_protocol::message::{
     AccountOp, AccountView, ClaudeCodeView, ConnectionOp, ConnectionsView, ControlToBrain,
-    ControlToShell, ErrorKey, GitHubLogin, GitHubOp, GitHubView, Incarnation, KeyStageId,
-    KeyStagePlan, KeyView, RepoName, UserCode,
+    ControlToShell, DockPosition, ErrorKey, GitHubLogin, GitHubOp, GitHubView, Incarnation,
+    KeyStageId, KeyStagePlan, KeyView, RepoName, UserCode,
 };
 use kumochi_scene::text::Bounded;
 use kumochi_shell_core::connections::{Connections, Provider, Status};
@@ -15,6 +15,7 @@ use kumochi_shell_core::link::LinkHandle;
 use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::presence::navigation::{Navigation, Section};
 use kumochi_shell_core::presence::wanted::Front;
+use kumochi_shell_core::runs::{EraseStatus, NotSent};
 use nsh_core::clipboard::{ClipboardBackend, MemoryClipboard};
 use nsh_core::element::{
     Component, Environment, IntoElement, NoEvent, ParentElement, Root, Scope, element_ref, px,
@@ -28,6 +29,8 @@ use nsh_core::{
     Points, PressEvent, ROOT_ID, Size,
 };
 
+use super::super::erase::Consent;
+use super::super::tests::settings_at;
 use super::{
     ActionKind, Host, Input, Instant, LinkEvent, Next, Owed, Projection, ReadKey, Session, Shell,
     Visit, WriteKey,
@@ -696,6 +699,83 @@ fn settle_expires_a_paste_at_its_deadline() {
         [ActionKind::PasteKey]
     );
     assert!(controls.is_empty(), "an expired read sends nothing");
+}
+
+/// While a pasted key's write holds its permit, Delete everything reads in use and its final
+/// button sends nothing; once the write returns, fresh consent sends the erase.
+#[test]
+fn a_key_write_in_flight_holds_delete_everything() {
+    let now = Instant::now();
+    let (mut shell, controls) = with_panel(now);
+    shell.consent = Consent::On;
+    shell.connections.model.admit_key_paste();
+    shell.apply(settings_at(1, DockPosition::Center));
+    shell.apply(key_row(KeyView::Missing));
+    let visit = Visit::default();
+    shell.connections_input(PANEL, Input::Enter(visit.clone()), now);
+    let paste = shell.connections.model.rows(now)[2].actions[0].clone();
+    assert_eq!(paste.kind(), ActionKind::PasteKey);
+    shell.owed.clear();
+    shell.connections_input(PANEL, Input::Press(visit, paste), now);
+    let read = shell
+        .owed
+        .drain(..)
+        .find_map(|owed| match owed {
+            Owed::Next(Next::ReadKey(ReadKey(read))) => Some(read),
+            _ => None,
+        })
+        .expect("the press owes a read");
+    shell.native(
+        NativeEvent::KeyClipboard(read.attempt(), Ok(marked().into())),
+        now,
+    );
+    shell.apply(LinkEvent::KeyStage {
+        generation: 1,
+        reply: ControlToShell::AnthropicKeyStage {
+            request: 1,
+            result: Ok(KeyStagePlan { id: PLAN, len: 100 }),
+        },
+    });
+    let job = shell
+        .owed
+        .drain(..)
+        .find_map(|owed| match owed {
+            Owed::Next(Next::WriteKey(WriteKey(job))) => Some(job),
+            _ => None,
+        })
+        .expect("the plan owes a write");
+    sent(&controls);
+
+    assert_eq!(shell.erase_status(), EraseStatus::InUse);
+    let opening = shell.opening.expect("the open profile's opening");
+    shell.confirm_erase(opening, true);
+    assert_eq!(
+        sent(&controls),
+        [],
+        "nothing is sent while the key is written"
+    );
+
+    shell.native(NativeEvent::KeyWritten(job.simulate_write(now)), now);
+    assert_eq!(
+        sent(&controls),
+        [ControlToBrain::Connection(
+            ConnectionOp::AnthropicKeyStaged { plan: PLAN }
+        )]
+    );
+    assert_eq!(
+        shell.erase_status(),
+        EraseStatus::NotSent(NotSent::Busy),
+        "the refusal is told, and admission stays open for fresh consent"
+    );
+    let opening = shell.opening.expect("a new opening after the press");
+    shell.confirm_erase(opening, true);
+    assert_eq!(
+        sent(&controls),
+        [ControlToBrain::EraseProfile {
+            request: 1,
+            remove_models: true
+        }]
+    );
 }
 
 fn chatgpt(view: AccountView) -> LinkEvent {

@@ -352,10 +352,11 @@ impl Renderer {
             })
     }
 
-    /// Makes the stage's device and label raster ahead of any open and holds them for the
-    /// renderer's life, so a first frame never waits for them. It starts the stage thread, so
-    /// as with an open, warm a replacement only once the earlier renderer's `Shutdown` is
-    /// finished, or the two stages' devices share the process.
+    /// Makes the stage's device and label raster ahead of any open, so a first frame doesn't wait
+    /// for them, and holds them until [`WARM_IDLE`](crate::limits::WARM_IDLE) passes with no host
+    /// since this warm or the last host; a warm while they're held only moves that end. It starts
+    /// the stage thread, so as with an open, warm a replacement only once the earlier renderer's
+    /// `Shutdown` is finished, or the two stages' devices share the process.
     pub fn warm(&mut self) {
         if !self.warm.swap(true, Ordering::AcqRel) && self.started() {
             (self.wake)();
