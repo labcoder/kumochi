@@ -3,12 +3,15 @@
 
 use async_channel::Receiver;
 use kumochi_protocol::message::{
-    ControlToBrain, DataToBrain, DataToShell, DockPosition, EventId, PageEvent, PageEventKind,
-    PageOf, Phase, RepeatHow, RunId, RunOrigin, ScreenChoice, ThreadId, WorkingTask,
+    ControlToBrain, DataToBrain, DataToShell, Deleted, DockPosition, EventId, PageEvent,
+    PageEventKind, PageOf, Phase, RepeatHow, RunId, RunOrigin, ScreenChoice, TaskFact, TaskRun,
+    TaskRunOutcome, TaskState, ThreadId, ThreadKind, ThreadRow, WorkingTask,
 };
 use kumochi_render::{Report as StageReport, fixture as stage};
 use kumochi_shell_core::link::output::{ActiveRun, PairForTests, TurnBlock};
 use kumochi_shell_core::presence::typing::Submission;
+use kumochi_shell_core::runs::Target;
+use kumochi_shell_core::strings::Strings;
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::voice::barge::{RECHECK, WAIT};
 
@@ -1806,4 +1809,217 @@ fn a_stop_a_wake_decides_goes_out_in_that_turn() {
     pair_reads(&chat, TurnBlock::Speech, Some(ActiveRun::Ended(RunId(7))));
     tick(&mut chat.shell, t0 + RECHECK);
     assert_eq!(speaker_stops(&chat.shell), [(RunId(7), true)]);
+}
+
+/// The task Kumo's note says stopped, and its stopped run.
+const STOPPED: (ThreadId, RunId) = (ThreadId(5), RunId(4));
+
+/// The stopped task as Kumo's list reads it, titled `title`, its latest run `latest`, interrupted.
+fn stopped_row(title: &str, latest: RunId) -> ThreadRow {
+    ThreadRow {
+        id: STOPPED.0,
+        title: title.into(),
+        updated_ms: 5,
+        kind: ThreadKind::Thread,
+        choice: None,
+        task: Some(TaskFact {
+            latest_run: Some(TaskRun {
+                id: latest,
+                outcome: TaskRunOutcome::Interrupted,
+            }),
+            last_activity_ms: 5,
+            state: TaskState::NeedsYou,
+        }),
+        last_line: String::new(),
+    }
+}
+
+impl Opened {
+    /// Kumo's history reads its note, event 1, that the user's turn stopped the task's run.
+    fn noted(&mut self) {
+        self.stored(PageEventKind::TaskStopped {
+            thread: STOPPED.0,
+            run: STOPPED.1,
+        });
+    }
+
+    /// Answers each list read Kumo's chat asks for with `rows`; false when it asked for none.
+    fn listed(&mut self, rows: &[ThreadRow]) -> bool {
+        let mut asked = false;
+        loop {
+            self.step();
+            let Some(request) =
+                std::iter::from_fn(|| self.sent.try_recv().ok()).find_map(|frame| match frame {
+                    DataToBrain::PageRequest {
+                        request,
+                        page: PageOf::Threads { .. },
+                    } => Some(request),
+                    _ => None,
+                })
+            else {
+                return asked;
+            };
+            asked = true;
+            let _ = self.shell.apply(LinkEvent::Data {
+                generation: 1,
+                bytes: 40,
+                message: DataToShell::ThreadList {
+                    request,
+                    threads: rows.to_vec(),
+                    next: None,
+                },
+            });
+        }
+    }
+
+    /// The note as the conversation reads it now: its line, and whether Carry on shows.
+    fn note(&self) -> (String, bool) {
+        let row = self.shell.chat.stopped_row(EventId(1), &Strings::english());
+        (row.line, row.waiting)
+    }
+
+    /// Presses the note's Carry on, then settles the pump.
+    fn carry_on(&mut self) -> (Option<Composer>, Vec<Told>) {
+        let input = chat::Input::CarryOn(EventId(1));
+        let _ = self
+            .shell
+            .native(NativeEvent::Chat(self.visit.clone(), input), Instant::now());
+        self.step()
+    }
+
+    fn target(&self) -> Target {
+        self.shell.chat.runs_mut().target()
+    }
+}
+
+const UNNAMED: &str = "A task stopped so I could answer.";
+
+/// Kumo's chat reads no list until its history holds a stopped task's note, then names the task
+/// from its own list. While the task waits on that stop, Carry on lends it input's target, sends
+/// "Carry on." there once, and returns input to Kumo once the brain names the run.
+#[test]
+fn carry_on_from_kumos_note_lends_the_task_once_and_returns_input_when_named() {
+    let mut chat = chat_open();
+    assert!(!chat.listed(&[]), "no note, no list read");
+    chat.noted();
+    assert_eq!(
+        chat.note(),
+        (UNNAMED.into(), false),
+        "before its row is read"
+    );
+    assert!(chat.listed(&[stopped_row("Pricing notes", STOPPED.1)]));
+    assert_eq!(
+        chat.note(),
+        ("Pricing notes stopped so I could answer.".into(), true)
+    );
+    chat.carry_on();
+    chat.carry_on();
+    assert_eq!(
+        chat.turns(),
+        [DataToBrain::TextSubmit {
+            turn: 1,
+            screen: ScreenChoice::None,
+            thread: Some(STOPPED.0),
+            text: "Carry on.".into(),
+        }],
+        "the second press sends nothing"
+    );
+    assert_eq!(
+        chat.target(),
+        Target::Task(STOPPED.0),
+        "a hold before the brain answers goes to the task"
+    );
+    let _ = chat.shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RunId(6),
+        thread: STOPPED.0,
+        phase: Phase::Thinking,
+        error: None,
+        origin: Some(RunOrigin::Typed { turn: 1 }),
+    });
+    chat.step();
+    assert_eq!(chat.target(), Target::Kumo);
+    assert_eq!(
+        chat.note(),
+        ("Pricing notes stopped so I could answer.".into(), false),
+        "carried on, only the first sentence stays"
+    );
+}
+
+/// With another task working, the note's Carry on asks first: Not now sends nothing and returns
+/// input to Kumo, and Send and stop it replaces that task's run with "Carry on.".
+#[test]
+fn carry_on_from_kumos_note_asks_first_while_another_task_works() {
+    let mut chat = chat_open();
+    chat.noted();
+    let _ = chat
+        .shell
+        .apply(run_state(TASK.thread.0, TASK.run.0, Phase::Thinking));
+    assert!(chat.listed(&[stopped_row("Pricing notes", STOPPED.1)]));
+    let (composer, told) = chat.carry_on();
+    assert_eq!(composer.and_then(|c| c.asking).map(|a| a.task), Some(None));
+    assert!(told.is_empty());
+    assert_eq!(chat.target(), Target::Task(STOPPED.0));
+    chat.ask(Input::NotNow);
+    chat.step();
+    assert_eq!(chat.target(), Target::Kumo);
+    assert_eq!(chat.turns(), []);
+    assert_eq!(controls_of(&chat.controls), []);
+
+    chat.carry_on();
+    chat.ask(Input::Replace(String::new()));
+    chat.step();
+    assert_eq!(
+        chat.turns(),
+        [DataToBrain::ReplaceTask {
+            turn: 1,
+            target: Some(STOPPED.0),
+            working: TASK,
+            text: "Carry on.".into(),
+        }]
+    );
+}
+
+/// The note reads the task's title as it is now: a rename shows the new name, and once the task
+/// is deleted the note keeps no title and offers nothing.
+#[test]
+fn kumos_note_follows_a_rename_and_keeps_no_title_once_the_task_is_deleted() {
+    let mut chat = chat_open();
+    chat.noted();
+    assert!(chat.listed(&[stopped_row("Pricing notes", STOPPED.1)]));
+    let _ = chat.shell.apply(LinkEvent::ThreadsChanged);
+    assert!(chat.listed(&[stopped_row("Pricing, final", STOPPED.1)]));
+    assert_eq!(
+        chat.note(),
+        ("Pricing, final stopped so I could answer.".into(), true)
+    );
+    let _ = chat.shell.apply(LinkEvent::ThreadDeleted {
+        generation: 1,
+        thread: STOPPED.0,
+        outcome: Deleted::Hidden,
+        last_run: Some(STOPPED.1),
+    });
+    chat.step();
+    assert_eq!(chat.note(), (UNNAMED.into(), false));
+    chat.carry_on();
+    assert_eq!(chat.turns(), []);
+}
+
+/// A row a run state may have moved never offers Carry on: the task ran again and finished since
+/// its row was read, so only the first sentence shows and a press sends nothing.
+#[test]
+fn a_row_a_run_state_moved_never_offers_carry_on() {
+    let mut chat = chat_open();
+    chat.noted();
+    assert!(chat.listed(&[stopped_row("Pricing notes", STOPPED.1)]));
+    let _ = chat.shell.apply(run_state(STOPPED.0.0, 6, Phase::Done));
+    chat.step();
+    assert_eq!(
+        chat.note(),
+        ("Pricing notes stopped so I could answer.".into(), false)
+    );
+    let (_, told) = chat.carry_on();
+    assert!(told.is_empty(), "nothing is lent, so nothing is refused");
+    assert_eq!(chat.turns(), []);
+    assert_eq!(chat.target(), Target::Kumo);
 }

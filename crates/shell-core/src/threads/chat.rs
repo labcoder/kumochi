@@ -181,6 +181,8 @@ pub enum Notice {
     Issue,
     TaskDeleted,
     ModelChanged,
+    /// Kumo's note that the user's turn in its chat stopped a working task.
+    TaskStopped,
     Screen,
 }
 
@@ -727,12 +729,16 @@ fn project_event(
                 Row::Notice,
             ));
         }
-        // shortcut: a stopped task's note has no row yet; the next change draws it with Carry on.
+        PageEventKind::TaskStopped { .. } => {
+            return Some((
+                RowKey::Notice(Notice::TaskStopped, Some(event.id)),
+                Row::Notice,
+            ));
+        }
         PageEventKind::Note
         | PageEventKind::ToolCall { .. }
         | PageEventKind::SceneStep
-        | PageEventKind::NoVisual { .. }
-        | PageEventKind::TaskStopped { .. } => return None,
+        | PageEventKind::NoVisual { .. } => return None,
     };
     let screenshot_left = matches!(
         event.kind,

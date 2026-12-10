@@ -214,6 +214,12 @@ task-carry-on-words = Carry on.
 task-stopped = Stopped before it finished.
 task-stopped-for-chat = Stopped when you asked in chat.
 task-stopped-for-task = Stopped when you sent to { $task }.
+# Kumo's line in its chat when the user's turn there stopped a working task: the task's title now,
+# or the unnamed line once the task is deleted or not listed.
+chat-task-stopped = { $task } stopped so I could answer.
+chat-task-stopped-unnamed = A task stopped so I could answer.
+# Only while the task's latest run is still the one that turn stopped.
+chat-task-stopped-waiting = It's waiting in Tasks.
 
 # Tasks
 

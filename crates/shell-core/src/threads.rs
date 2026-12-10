@@ -533,6 +533,15 @@ impl Threads {
         self.settings = Some(settings);
     }
 
+    /// `thread`'s row while it is current: read on this connection, with no list read owed since
+    /// a run state or the brain changed a thread.
+    pub fn current_row(&self, thread: ThreadId) -> Option<&ThreadRow> {
+        if self.listing() {
+            return None;
+        }
+        self.fresh_row(thread)
+    }
+
     /// `thread`'s row as read on this connection; none if it wasn't read since connecting.
     pub fn fresh_row(&self, thread: ThreadId) -> Option<&ThreadRow> {
         self.fresh
@@ -923,7 +932,11 @@ impl Threads {
             pending.stale = true;
             return;
         }
-        if self.list_needed.is_none() && self.rows.first().is_none_or(|row| row.id != thread) {
+        // Kumo's chat lists only for its stopped tasks' notes, which read each row's latest run, so
+        // even the first row is read again.
+        if self.list_needed.is_none()
+            && (self.view == View::Chat || self.rows.first().is_none_or(|row| row.id != thread))
+        {
             self.list_needed = Some(Read::Repair);
         }
     }
@@ -1001,15 +1014,23 @@ impl Threads {
 
     /// A pump's reads: Browse's list, then the open thread's page, then its displayed issue cards.
     pub(crate) fn pump_requests(&mut self) -> Vec<DataToBrain> {
-        let list = (self.view == View::Browse && self.connected && self.shown)
-            .then(|| self.list_request())
-            .flatten();
+        let lists = (self.view == View::Browse || self.names_stopped_tasks())
+            && self.connected
+            && self.shown;
+        let list = lists.then(|| self.list_request()).flatten();
         let mut requests: Vec<_> = list
             .into_iter()
             .chain(self.main_history_request())
             .collect();
         requests.extend(self.card_requests());
         requests
+    }
+
+    /// Kumo's loaded history holds a stopped task's note, which names that task from the list.
+    fn names_stopped_tasks(&self) -> bool {
+        self.events
+            .iter()
+            .any(|event| matches!(event.kind, PageEventKind::TaskStopped { .. }))
     }
 
     fn list_request(&mut self) -> Option<DataToBrain> {

@@ -26,7 +26,7 @@ use nsh_core::{
 use time::{Date, UtcDateTime, macros::format_description};
 
 use super::shell::chat::{
-    Chat, Input, Visit,
+    Chat, Input, StoppedRow, Visit,
     issues::{IssueQuestion, IssueRow},
 };
 use crate::ui::button::{Kind, compact, floating};
@@ -322,6 +322,13 @@ impl Conversation {
         self.version.get();
         self.chat
             .with(|chat| self.strings.with(|s| chat.issue_question(visit, s)))
+    }
+
+    /// Kumo's note that a task stopped, read again only when the chat's version moves.
+    fn stopped(self, event: EventId) -> StoppedRow {
+        self.version.get();
+        self.chat
+            .with(|chat| self.strings.with(|s| chat.stopped_row(event, s)))
     }
 
     /// A saved issue's row, read again only when the chat's version moves.
