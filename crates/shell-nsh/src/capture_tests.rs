@@ -23,9 +23,17 @@ type Out = (Ask, Option<Held>);
 
 /// A shell connected on generation 1 with its dock bound and placed, and what it sends.
 pub(super) fn connected(now: Instant) -> (Shell, Receiver<ControlToBrain>) {
-    let mut link = LinkHandle::detached();
+    connected_on(now, LinkHandle::detached(), CutView::default())
+}
+
+/// [`connected`] on `link`, its gates publishing to `cuts`.
+pub(super) fn connected_on(
+    now: Instant,
+    mut link: LinkHandle,
+    cuts: CutView,
+) -> (Shell, Receiver<ControlToBrain>) {
     let heard = link.record_controls();
-    let mut shell = Shell::new(link);
+    let mut shell = Shell::with_chat(link, chat::Chat::default(), cuts);
     let wired = Report::wired(&[Role::Surfaces, Role::Keys, Role::Pointer]);
     let bind = shell.start(wired, now).expect("wired");
     let done = |post: &Post| NativeEvent::Receipt(post.request.answer(Outcome::Done));

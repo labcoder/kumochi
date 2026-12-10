@@ -4,6 +4,7 @@
 //! after the event that poked it, or at their deadline through the pump's wake. A failure shows
 //! in the peek for its linger, its sentence as line one.
 
+use std::convert::Infallible;
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -23,7 +24,8 @@ use kumochi_shell_core::presence::exclusion::machine::Error;
 use kumochi_shell_core::presence::wanted::{Ending, FAILED_LINGER, PeekEvent};
 use kumochi_shell_core::runs::{Applied, ScreenNotice};
 use kumochi_shell_core::strings::Text;
-use kumochi_shell_core::voice::gates::{After, Gates, RECHECK};
+use kumochi_shell_core::voice::barge::Barge;
+use kumochi_shell_core::voice::gates::{After, CutView, Gates, RECHECK};
 use kumochi_shell_core::voice::level::VoiceLevel;
 use kumochi_shell_core::voice::line::Sampler;
 use kumochi_shell_core::voice::owner::{self, Ctx, Facts, Owner, Step, Steps};
@@ -54,6 +56,9 @@ pub(super) struct HoldOwner {
     pub(super) stops: SpeakerStops<Session>,
     /// When a busy speaker is offered its stop again.
     stop_retry: Option<Instant>,
+    /// The drain of speech a hold cut, and the wake it last owed the pump.
+    barge: Barge<Infallible>,
+    barge_woken: Option<Instant>,
     /// A test's microphone, started in place of the device's.
     #[cfg(test)]
     pub(super) start: Option<Start>,
@@ -130,6 +135,14 @@ impl fmt::Debug for HoldOwner {
 }
 
 impl HoldOwner {
+    /// An owner whose gates publish their cut reads to `cuts`, which the dock's keys hold.
+    pub(super) fn sharing(cuts: CutView) -> Self {
+        Self {
+            gates: Gates::sharing(cuts),
+            ..Self::default()
+        }
+    }
+
     /// What follows a stop sent the brain on `session`: one it took stops that run's speaker
     /// next; one refused on an open pair stops that run's queued playback now, before the pair
     /// ends.
@@ -315,6 +328,7 @@ impl Shell {
     }
 
     /// A step of the dock's held talk chord.
+    #[expect(clippy::too_many_lines, reason = "one arm per hold key step")]
     pub(super) fn hold_key(&mut self, stamp: Stamp, key: HoldKey, now: Instant) {
         let stamp = Stamp {
             target: {
@@ -327,8 +341,6 @@ impl Shell {
             HoldKey::Warm { gesture, qpc } => {
                 let off = self.prefs.hold_to_talk_notice();
                 self.hold.gates.follow(off.is_none());
-                // shortcut: a key-down over queued speech gets no inhibit, so its hold is refused
-                // rather than cutting the speech; share GPUI's barge-in cut (OSC-1495).
                 let gates = &self.hold.gates;
                 gates.warm(self.link.output(), gesture, stamp.session, stamp.choice);
                 self.owner(|mut owner, cx| owner.key_down(&cx, off, gesture, stamp, qpc));
@@ -340,6 +352,7 @@ impl Shell {
                 qpc,
                 checked,
                 pointer,
+                cut,
             } => {
                 if generation.is_ok() {
                     self.hold.escape = Some(gesture);
@@ -358,6 +371,13 @@ impl Shell {
                     self.release_talk();
                     return;
                 }
+                let generation = match (cut, generation) {
+                    (Some(cut), Ok(token)) => {
+                        let at = (qpc, pointer.map(|at| at.0));
+                        return self.hold_cut(gesture, token, cut, stamp, at, now);
+                    }
+                    (_, generation) => generation,
+                };
                 self.hold.state.lost = None;
                 let facts = Facts {
                     hold_to_talk: self.prefs.hold_to_talk_notice(),
@@ -381,6 +401,11 @@ impl Shell {
                 // Its keys gave the Esc back as they went up.
                 if self.hold.escape == Some(gesture) {
                     self.hold.escape = None;
+                }
+                // Keys up or Esc end a hold waiting on speech it cut, and only that one.
+                if self.hold.barge.gesture() == Some(gesture) {
+                    let steps = self.hold.barge.drop_hold(&self.hold.gates, Some(gesture));
+                    return self.apply_barge(steps, now);
                 }
                 let (show, offer, keys) = (
                     self.prefs.show_screen_choice(),
@@ -447,6 +472,8 @@ impl Shell {
 
     /// Any cancel: the pending hold ends, or a standing notice clears.
     pub(super) fn hold_cancel(&mut self) {
+        let dropped = self.hold.barge.drop_hold(&self.hold.gates, None);
+        self.apply_barge(dropped, Instant::now());
         let (steps, queued) = self.owner(|mut owner, mut cx| owner.cancel(&mut cx));
         self.apply_hold(steps, Instant::now());
         self.owner(|_, mut cx| owner::drain(&mut cx, queued.as_ref()));
@@ -456,12 +483,22 @@ impl Shell {
     pub(super) fn hold_lost(&mut self) {
         // shortcut: no HoldWords or HoldStored reach this owner yet, so a lost brain's unstored
         // words aren't kept to go back; route them and restore (OSC-1504).
+        self.hold.gates.present(None);
+        let dropped = self.hold.barge.drop_hold(&self.hold.gates, None);
+        self.apply_barge(dropped, Instant::now());
         let steps = self.owner(|mut owner, cx| owner.lose(&cx, |_| false));
         self.apply_hold(steps, Instant::now());
     }
 
+    /// A pair connected: the keys read its presentation for speech a hold may cut.
+    pub(super) fn hold_connected(&mut self, session: &Session) {
+        self.hold.gates.present(Some(session.presentation()));
+        self.hold_cancel();
+    }
+
     /// Quitting: hold-to-talk stops and a pending hold goes, with no step applied.
     pub(super) fn hold_quit(&mut self) {
+        self.barge_quit();
         let _turn_ended = self.owner(|mut owner, mut cx| owner.quit(&mut cx, || {}));
         self.release_talk();
     }
@@ -470,6 +507,7 @@ impl Shell {
     /// wake for the next.
     pub(super) fn hold_settle(&mut self, now: Instant) {
         self.drain_stops(now);
+        self.hold_resume(now);
         self.hold_collect(now);
         let queue = self.hold.gates.pokes();
         let poked = std::iter::from_fn(|| queue.try_recv().ok()).count() > 0;
@@ -493,6 +531,17 @@ impl Shell {
             if let Some(at) = wake {
                 self.owed.push(Owed::Next(Next::Wake(at)));
             }
+        }
+        // shortcut: a drain is read again every 25 ms (`barge::RECHECK`) and at its deadline,
+        // since the quiet receipt, `RunEnd` and the narration handoff don't all reach the pump as
+        // events; wake it from those once they do.
+        if let Some(at) = self.hold.barge.wake(now)
+            && (self.hold.barge_woken)
+                .filter(|owed| *owed > now)
+                .is_none_or(|owed| at < owed)
+        {
+            self.hold.barge_woken = Some(at);
+            self.owed.push(Owed::Next(Next::Wake(at)));
         }
     }
 
@@ -971,11 +1020,18 @@ impl Shell {
         }
         // The keys took the Esc before the owner heard of the hold, so it goes back once the
         // owner holds none for that gesture, whatever the step that let it go.
-        if self.hold.escape.is_some() && self.hold.escape != self.hold.state.escape_owner() {
+        // A hold waiting on speech it cut keeps it: the owner hears of that hold once it goes on.
+        if self.hold.escape.is_some()
+            && self.hold.escape != self.hold.state.escape_owner()
+            && self.hold.escape != self.hold.barge.gesture()
+        {
             self.release_talk();
         }
     }
 }
+
+#[path = "barge.rs"]
+mod barge;
 
 #[cfg(test)]
 #[path = "hold_tests.rs"]
