@@ -19,7 +19,7 @@ use kumochi_shell_core::threads::chat::{
 };
 use kumochi_shell_core::threads::{HistoryEdge, MainHistoryInvalidation, Threads};
 
-use super::{Next, Owed, Page, Shell};
+use super::{Next, Owed, Page, Scenes, Shell};
 
 #[path = "chat/compose.rs"]
 pub(crate) mod compose;
@@ -27,6 +27,8 @@ pub(crate) mod compose;
 mod edits;
 #[path = "chat/issues.rs"]
 pub(crate) mod issues;
+#[path = "chat/model.rs"]
+mod model;
 #[path = "chat/pick.rs"]
 pub(crate) mod pick;
 #[path = "chat/tasks.rs"]
@@ -176,6 +178,8 @@ struct Model {
     retry_at: Option<Instant>,
     /// The pacing deadline the pump was last asked to wake for.
     pace_at: Option<Instant>,
+    /// The model choice's deadline the pump was last asked to wake for.
+    choice_at: Option<Instant>,
     /// The live reply's rows and reveal as last published, so a reveal by any path shows.
     published: Option<Paced>,
     compose: compose::Compose,
@@ -330,6 +334,7 @@ impl Chat {
             requests: false,
             retry_at: None,
             pace_at: None,
+            choice_at: None,
             published: None,
             compose: compose::Compose::default(),
             overview: tasks::Pump::default(),
@@ -684,6 +689,21 @@ impl Shell {
         }
     }
 
+    /// Lets the histories name the stored steps whose drawing is on screen now.
+    fn follow_drawn(&mut self) {
+        let Scenes::Drawn(drawings) = &self.scenes else {
+            return;
+        };
+        let drawn = drawings.presenter().on_screen();
+        let mut m = self.chat.0.borrow_mut();
+        let followed = [m.threads.follow_drawn(drawn), m.browse.follow_drawn(drawn)];
+        if followed.contains(&true) {
+            m.version = m.version.wrapping_add(1);
+            m.project = true;
+            m.changed |= m.visit.is_some();
+        }
+    }
+
     fn admits_chat(&self, host: Host) -> bool {
         !self.quit
             && !self.inert()
@@ -733,6 +753,8 @@ impl Shell {
     }
 
     pub(super) fn chat_settle(&mut self, now: Instant) {
+        self.model_settle(now);
+        self.follow_drawn();
         self.pace(now);
         self.compose_settle(now);
         self.tasks_settle(now);
@@ -784,6 +806,7 @@ impl Shell {
 
     /// Follows `event` into the chat; a run state returns what the runs applied.
     pub(super) fn chat_heard(&self, event: &LinkEvent) -> Option<Applied> {
+        self.model_heard(event);
         if matches!(event, LinkEvent::Connected(_) | LinkEvent::State(_)) {
             self.issue_heard(event);
         }

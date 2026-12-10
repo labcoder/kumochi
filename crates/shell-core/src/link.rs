@@ -646,6 +646,9 @@ fn changes_hold_consent(op: &SettingsOp) -> bool {
 }
 
 impl Session {
+    // shortcut: a SetModel revokes held input and bumps `choice_revision`, which stands in for
+    // the chat's committed `ChoiceRev` because this shell is its only writer; a second writer
+    // (a brain tool, another shell) must add that revision to `voice::Offer`.
     fn revokes_input(&self, message: &ControlToBrain) -> bool {
         matches!(
             message,
@@ -1795,6 +1798,40 @@ impl LinkHandle {
                 queued
             })
             .unwrap_or(false)
+    }
+
+    /// Queues a read-only control message for `session` without waiting: false when the outbox is
+    /// contended, the pair is closed or fenced, or its queue is full. Reads only; a message that
+    /// revokes input or changes the erase debt goes through `send_control`.
+    pub fn try_send_read(&self, session: &Session, message: ControlToBrain) -> bool {
+        if self.worker.is_none()
+            || !session.open()
+            || self.shared.erase_fenced(session.generation)
+            || session.revokes_input(&message)
+        {
+            return false;
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(recording) = &self.control_recording {
+            return self.shared.queue_control(
+                session,
+                recording,
+                &mut QueuedInput::default(),
+                message,
+            );
+        }
+        let Ok(mut outbox) = self.shared.outbox.try_lock() else {
+            return false;
+        };
+        let Some(outbox) = outbox.as_mut().filter(|outbox| {
+            outbox.generation == session.generation
+                && !outbox.pipe.is_aborted()
+                && session.alive.load(Ordering::Acquire)
+        }) else {
+            return false;
+        };
+        self.shared
+            .queue_control(session, &outbox.control, &mut outbox.queued_input, message)
     }
 
     /// Whether the ordinary queued output can admit a Settings audition without cutting other work.

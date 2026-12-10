@@ -159,6 +159,10 @@ fn each_entry_point_gets_exactly_its_arguments() {
 fn environment<'a>(profile: &'a str, appdata: &'a str, local: &'a str) -> Vec<(&'a str, &'a str)> {
     vec![
         ("CLAUDE_CONFIG_DIR", r"C:\k\claude-code\config"),
+        (
+            "ANTHROPIC_CONFIG_DIR",
+            r"C:\k\claude-code\appdata\Anthropic",
+        ),
         ("USERPROFILE", profile),
         ("HOME", r"C:\k\claude-code\profile"),
         ("APPDATA", appdata),
@@ -343,6 +347,6 @@ fn launch_data_debug_prints_counts_only() {
     let printed = format!("{data:?}");
     assert_eq!(
         printed,
-        format!("LaunchData {{ args: {}, env: 21 }}", data.args.len())
+        format!("LaunchData {{ args: {}, env: 22 }}", data.args.len())
     );
 }

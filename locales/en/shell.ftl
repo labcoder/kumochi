@@ -351,6 +351,11 @@ tasks-next = Next: { $task } ›
 tasks-delete = Delete…
 # Under a Needs you card's reply field.
 tasks-open-task = Open the task
+# In a wide window: a card's cue that it opens its task, the sidebar's way back, and a count
+# tile's accessible name.
+tasks-open = Open
+tasks-overview = Overview
+tasks-tile = { $count }, { $state }
 # A new task, before its first message names it.
 tasks-new-ask = What's this one about?
 tasks-new-line = I'll name it from your first message.

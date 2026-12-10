@@ -14,7 +14,7 @@ use std::time::Instant;
 mod choice;
 mod clear;
 mod erase;
-pub use choice::{Choice, MODEL_READ_RETRY, MODEL_WRITE_TIME};
+pub use choice::{Choice, MODEL_READ_RETRY, MODEL_READ_TIME, MODEL_WRITE_TIME};
 pub use clear::ClearChatUpdate;
 pub use erase::{EraseStatus, EraseUpdate, Maintenance, NotSent, Notice, Refusal};
 mod hold;
@@ -23,7 +23,7 @@ mod repeat;
 mod reply_mood;
 pub mod turn;
 use hold::Hold;
-pub use hold::{HoldRelease, HoldState, ScreenLine, ScreenNotice};
+pub use hold::{HoldRelease, HoldState, ScreenLine, ScreenNotice, ScreenTarget};
 pub use repeat::{Asking, RepeatDecision, RepeatRefusal};
 
 use kumochi_protocol::frame::Pipe;
@@ -480,6 +480,12 @@ impl Runs {
     pub fn model_read(&mut self, now: Instant) -> Option<ControlToBrain> {
         self.choice.sync(self.revision, self.thread());
         self.choice.read(now)
+    }
+
+    /// When the pump must run for the model choice if no event comes first: a failed read's retry,
+    /// or an unanswered read's or write's deadline.
+    pub fn model_due(&self) -> Option<Instant> {
+        self.choice.due()
     }
 
     /// Sets the target's model and effort, or clears them with `None` so each later run uses

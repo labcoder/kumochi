@@ -354,6 +354,11 @@ pub const CLAUDE_CODE_LOCK: &str = "claude-code.lock";
 /// The marker a Disconnect writes, beside [`CLAUDE_CODE_DIR`], before it signs out; while it
 /// stands, the folder is deleted before any `claude` starts.
 pub const CLAUDE_CODE_DELETING: &str = "claude-code.deleting";
+/// The marker beside [`CLAUDE_CODE_DIR`] that records this profile asked for or used a Claude
+/// Code sign-in: made before `auth login` starts and before a signed-in Status is used. Disconnect
+/// leaves it and only Delete everything removes it, so an erase never confirms a sign-in it can't
+/// see, wherever Claude Code kept it.
+pub const CLAUDE_CODE_SIGN_IN: &str = "claude-code.sign-in";
 /// The folder for each Claude Code launch's owned folders, in the [`DATA_DIR`] folder in the local
 /// application data root.
 pub const ENGINE_DIR: &str = "engine";

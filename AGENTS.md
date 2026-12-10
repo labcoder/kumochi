@@ -1,7 +1,6 @@
 # Kumochi
 
-A local-first desktop AI presence: a GPUI shell (`kumochi.exe`) and a headless brain
-(`kumochid.exe`). Windows first. How it works inside: `docs/development/architecture.md`.
+A local-first desktop AI presence: a GPUI shell (`kumochi.exe`) and a headless brain (`kumochid.exe`). Windows first. How it works inside: `docs/development/architecture.md`.
 
 ## Commands
 - Build: `cargo build --workspace` (the toolchain is pinned in `rust-toolchain.toml`)
@@ -12,21 +11,17 @@ A local-first desktop AI presence: a GPUI shell (`kumochi.exe`) and a headless b
 - CI (`.github/workflows/ci.yml`, Windows) runs fmt, clippy and tests; all must pass. Details: `CONTRIBUTING.md`.
 
 ## Layout
-Every crate and folder: `CONTRIBUTING.md`. `shell-core` and `render` name no UI framework, `session` does
-no I/O, dev tasks are Rust in `xtask` with no scripts in other languages, and every user-facing string lives in `locales/en/`.
+Every crate and folder: `CONTRIBUTING.md`. `shell-core` and `render` name no UI framework, `session` does no I/O, dev tasks are Rust in `xtask` with no scripts in other languages, and every user-facing string lives in `locales/en/`.
 
 ## Code rules
-- Names that change with the product live only in `crates/protocol/src/constants.rs`.
-  Debug builds use the "Dev" names, so they never touch an installed Kumochi.
+- Names that change with the product live only in `crates/protocol/src/constants.rs`. Debug builds use the "Dev" names, so they never touch an installed Kumochi.
 - `unsafe` only in a crate's `platform` module, one operation per block, each with `// SAFETY:`.
 - No `unwrap()` outside tests. `thiserror` between modules; `anyhow` only in `xtask`.
-- tokio runs in the brain only. Kumochi's shell code never uses it; a UI framework's own internal
-  runtime is allowed. The shell's UI thread never blocks.
+- tokio runs in the brain only. Kumochi's shell code never uses it; a UI framework's own internal runtime is allowed. The shell's UI thread never blocks.
 - Workspace lints live in `Cargo.toml`; silence one with `#[expect(..., reason = "...")]`.
 - gpui-kit is pinned to a git revision in `[patch.crates-io]`; upgrading it is its own change.
 - A module's `docs/development/` page changes in the same pull request as the module.
-- A hot-path change (rendering, the pipe, stream parsing, audio) carries a before-and-after
-  measurement from the reference machine.
+- A hot-path change (rendering, the pipe, stream parsing, audio) carries a before-and-after measurement from the reference machine.
 - Wire: keep the control bootstrap readable for mismatch diagnosis and tags append-only by default;
   review a change to a recorded payload, its fields or nested tags, for old readers. More: `CONTRIBUTING.md`.
 
@@ -53,10 +48,9 @@ no I/O, dev tasks are Rust in `xtask` with no scripts in other languages, and ev
   environment. Hold them in `Secret`, which prints `***`.
 - A fresh profile's random ChatGPT host ID is not an authentication credential. It lives in the
   profile's SQLite authority and stays redacted; this does not move any secret out of the vault.
-- The one exception: Claude Code's own credential file may exist only inside Kumochi's Claude
-  Code folder, readable by the user and SYSTEM only. Kumochi never reads, copies or relays its
-  contents. Disconnect deletes the local folder without invoking provider logout, since the
-  folder alone doesn't prove session custody. Nothing else is exempt.
+- The one exception: Claude Code's own files that hold its sign-in (such as `.credentials.json`, `.claude.json` and its profile store) may exist only inside Kumochi's Claude Code folder, readable by the user and SYSTEM only.
+  Kumochi never reads, copies or relays their contents; it opens handles only to check metadata and permissions, and to delete.
+  Disconnect and erase remove them with the folder, without provider logout, since the folder alone doesn't prove session custody. Nothing else is exempt.
 - Never log prompts, transcripts, screen text, images or tool arguments.
 - Screenshots go only to the model the user chose.
 - Use only the connections the user sets up inside Kumochi. Never read, copy or depend on credentials, tokens, sessions or config that other apps or the developer's machine hold (Claude Code, Codex, gh, browsers and the like).

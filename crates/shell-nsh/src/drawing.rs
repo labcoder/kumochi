@@ -45,10 +45,11 @@ use kumochi_shell_core::settings::Settings;
 use kumochi_shell_core::voice::line::{EDGE, Sampler, shrink};
 
 use crate::platform::capture::Reply;
-use crate::platform::shell::{Act, DockGeometry, NativeEvent};
+use crate::platform::shell::{Act, DockGeometry, NativeEvent, WatchAsk};
 use crate::platform::{Os, Watch};
 
 mod cover;
+mod marks;
 mod prepare;
 
 pub(crate) use cover::Bound;
@@ -255,6 +256,10 @@ pub(crate) struct Drawings {
     /// Where the pointer is, and the primary display the host covers.
     pub(crate) cursor: fn() -> Option<PhysicalPoint>,
     pub(crate) primary: fn() -> Option<(PhysicalRect, f32)>,
+    /// The presenter's screen sources, as asks for the UI thread.
+    relay: marks::Relay,
+    /// The hold whose release the screen watch was last told of.
+    watched: Option<marks::Watched>,
 }
 
 /// What picks the palette of drawings begun next.
@@ -271,11 +276,13 @@ impl Drawings {
     /// `system_dark` reads the system's scheme, which Match system takes.
     /// The painter's stage stays cold until [`Drawings::wake`].
     pub(crate) fn new(
-        presenter: Presenter,
+        mut presenter: Presenter,
         painter: Painter,
         spawn: Spawn,
         system_dark: fn() -> bool,
     ) -> Self {
+        let relay = marks::Relay::default();
+        presenter.watch_sources(Box::new(relay.clone()));
         let mut drawings = Self {
             presenter,
             frames: FrameLoop::default(),
@@ -308,6 +315,8 @@ impl Drawings {
             points: Vec::with_capacity(ROUND_POINTS),
             cursor: Os::cursor,
             primary: Os::primary_display,
+            relay,
+            watched: None,
         };
         drawings.retheme();
         drawings
@@ -433,6 +442,11 @@ impl Drawings {
     /// What the root must do, in order.
     pub(crate) fn take_acts(&mut self) -> std::vec::Drain<'_, Act> {
         self.acts.drain(..)
+    }
+
+    /// What the presenter asked of the screen sources since last taken, for the UI thread.
+    pub(crate) fn take_watch_asks(&mut self) -> Vec<WatchAsk> {
+        self.relay.take_asks()
     }
 
     /// What the stops sent since the last take came to, in order.
@@ -606,6 +620,8 @@ impl Driver<'_> {
     /// The link left the connection: its session and drawings go at once, with a cut.
     pub(crate) fn ended(&mut self) {
         owner::forget_scene_connection(self);
+        // The watch went with the session, so no hold is watched.
+        self.drawings.watched = None;
         owner::draw_changed(self);
     }
 

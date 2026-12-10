@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
 use kumochi_protocol::message::{
-    CaptureFor, GestureId, HoldStatus, LeaseGeneration, ModelName, Phase, RunId, ThreadId,
+    CaptureFor, GestureId, HoldStatus, LeaseGeneration, Phase, RunId, ThreadId,
 };
 
 use gpui_kit::Window;
@@ -22,7 +22,7 @@ use crate::input::TalkHeld;
 use crate::input::hold::Intent;
 use crate::input::path::PathRecorder;
 use crate::platform::microphone::Generation;
-use crate::runs::ScreenNotice;
+use crate::runs::{ScreenNotice, ScreenTarget};
 use crate::strings::Text;
 
 pub(super) use barge_in::Cut;
@@ -227,10 +227,9 @@ impl Presence {
         owner.revoked(&mut ctx, gesture)
     }
 
-    /// The standing notice's two inputs: whether the target thread runs on its own model, and
-    /// the default model's name. The dock's icon and every question a hold asks about the
-    /// screen read these, so the icon never names a model the picture won't reach.
-    fn screen_inputs<'a>(&self, cx: &'a gpui_kit::App) -> (bool, Option<&'a ModelName>) {
+    /// What the target runs on for the screen. The dock's icon and every question a hold asks
+    /// about the screen read this, so the icon never names a model the picture won't reach.
+    fn screen_inputs<'a>(&self, cx: &'a gpui_kit::App) -> ScreenTarget<'a> {
         let settings = self.settings.read(cx);
         // shortcut: a row not read on this connection shows as on the default model (OSC-763); a hold on it is only a candidate the brain proves before capture.
         let own = self
@@ -238,7 +237,7 @@ impl Presence {
             .thread()
             .and_then(|thread| self.threads.read(cx).fresh_row(thread))
             .and_then(|row| row.choice.as_ref());
-        (settings.own_model(own), settings.default_model_name())
+        ScreenTarget::from_list_row(settings, own)
     }
 
     /// Publishes [`Presence::current_offer`] and returns it.
@@ -288,8 +287,7 @@ impl Presence {
 
     /// What a hold on the current target does with the screen.
     pub(super) fn screen_notice<'a>(&'a self, cx: &'a gpui_kit::App) -> ScreenNotice<'a> {
-        let (own_model, default) = self.screen_inputs(cx);
-        self.runs.screen_notice(own_model, default)
+        self.runs.screen_notice(self.screen_inputs(cx))
     }
 
     /// Follows the notice while a hold that shows the screen has its keys down. A notice that
@@ -724,9 +722,9 @@ impl Presence {
                         .gates
                         .offer_of(ticket.gesture)
                         .filter(|seen| Some(*seen) == self.publish_offer(cx));
-                    let (own_model, default) = self.screen_inputs(cx);
+                    let target = self.screen_inputs(cx);
                     let (mut owner, ctx) = owner!(self);
-                    let steps = owner.begin(ctx, ticket, offer, own_model, default);
+                    let steps = owner.begin(ctx, ticket, offer, target);
                     self.apply_voice(steps, cx);
                 }
                 Step::Admitted { dispatch } => {

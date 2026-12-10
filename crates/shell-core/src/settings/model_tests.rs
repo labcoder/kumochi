@@ -282,3 +282,90 @@ fn the_newest_default_gives_the_notice_its_name_and_marks_a_threads_own_model() 
     assert!(state.own_model(Some(&saved_default)));
     assert!(!state.own_model(Some(&choice("m-1", Effort::Low, ConnectionKind::ChatGpt))));
 }
+
+/// S1. What a target runs on for a hold's screen comes from the chat's committed answer: New,
+/// inheriting and the default's slug at any effort are the default; another model, the same slug
+/// on another route and a choice this build can't run are its own; an unread chat, a missing one
+/// and no default are unsettled. Mutations: read `Unknown` as the default; compare the effort;
+/// read `Unavailable` as the default.
+#[test]
+fn a_screen_target_comes_from_the_committed_answer_by_route_and_slug() {
+    use std::time::Instant;
+
+    use kumochi_protocol::message::{
+        ChoiceRead, ChoiceRev, ControlToBrain, ControlToShell, Incarnation, SavedChoice,
+    };
+
+    use crate::runs::{Runs, ScreenTarget};
+
+    let luna = choice("m-0", Effort::High, ChatGpt);
+    let mut settings = Settings::default();
+    settings.set_view(saved(luna.clone()), Update::Unsolicited);
+    settings.set_models(ChatGpt, vec![info("m-0"), info("m-1")]);
+    let name = ModelName::new("m-0").expect("name");
+    let default = ScreenTarget::Default {
+        choice: &luna,
+        name: Some(&name),
+    };
+    let now = Instant::now();
+    let answered = |result: Option<ChoiceRead>| {
+        let mut runs = Runs::default();
+        runs.met(Incarnation(1));
+        runs.connected(1);
+        runs.settings(ThreadId(1));
+        runs.select_thread(Some(ThreadId(9)));
+        let Some(ControlToBrain::ReadModel { request, thread }) = runs.model_read(now) else {
+            panic!("the task's read");
+        };
+        if let Some(result) = result {
+            let reply = ControlToShell::ThreadModelRead {
+                request,
+                thread,
+                result,
+            };
+            runs.apply_model(&reply, now);
+        }
+        runs
+    };
+    let found = |choice| {
+        Some(ChoiceRead::Found {
+            choice,
+            revision: ChoiceRev(1),
+        })
+    };
+    for (answer, target) in [
+        (found(SavedChoice::Inherit), default),
+        (
+            found(SavedChoice::Chosen(choice("m-0", Effort::Low, ChatGpt))),
+            default,
+        ),
+        (
+            found(SavedChoice::Chosen(choice("m-1", Effort::High, ChatGpt))),
+            ScreenTarget::OwnModel,
+        ),
+        (
+            found(SavedChoice::Chosen(choice(
+                "m-0",
+                Effort::High,
+                AnthropicKey,
+            ))),
+            ScreenTarget::OwnModel,
+        ),
+        (found(SavedChoice::Unavailable), ScreenTarget::OwnModel),
+        (None, ScreenTarget::Unsettled),
+        (Some(ChoiceRead::Missing), ScreenTarget::Unsettled),
+        (Some(ChoiceRead::Failed), ScreenTarget::Unsettled),
+    ] {
+        let runs = answered(answer.clone());
+        assert_eq!(runs.screen_target(&settings), target, "{answer:?}");
+    }
+    let mut new = answered(None);
+    assert!(new.select_thread(None));
+    assert_eq!(new.screen_target(&settings), default, "a New chat inherits");
+    let inherits = answered(found(SavedChoice::Inherit));
+    assert_eq!(
+        inherits.screen_target(&Settings::default()),
+        ScreenTarget::Unsettled,
+        "no default yet"
+    );
+}

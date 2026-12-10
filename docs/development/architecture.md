@@ -95,7 +95,9 @@ per session until exit, named `<SHELL_LOCK>-<session id>.lock` in the existing d
 macOS has no Windows-style session ID. Its lock is per user and product identity:
 `~/Library/Application Support/<DATA_DIR>/<SHELL_LOCK>.lock` (`kumochi-dev-shell.lock` for Dev).
 The file is mode `0600` and is locked exclusively without waiting. The file stays in place:
-closing the lock handle or exiting the process releases the lock. Platforms without an
+dropping the lock owner unlocks before closing, so the lock is free when the drop returns even
+while a forked child still holds a copy of the descriptor, and exiting the process releases it
+too. Platforms without an
 admitted lock target still refuse before opening a file, with no fallback location.
 
 Every first write to a product folder goes through one check: the Shell's instance lock and
@@ -562,7 +564,7 @@ It runs with an allowlisted environment, telemetry opt-outs, and a working folde
   before refusal or cancellation may still make those lookups without receiving credentials
   or application data from Kumochi. See [Checked HTTP and roots](accounts.md#checked-http-and-roots).
 - Claude Code is your own program. Kumochi asks it to switch telemetry off, shows what it reports, and runs it either way.
-- Secrets live only in Windows Credential Manager, never in logs, arguments or files. The one exception: Claude Code's own credential file may exist only inside Kumochi's Claude Code folder, readable by the user and SYSTEM only. Kumochi never reads, copies or relays its contents, and Disconnect deletes the local folder without invoking remote logout.
+- Secrets live only in Windows Credential Manager, never in logs, arguments or files. The one exception: Claude Code's own files that hold its sign-in (such as `.credentials.json`, `.claude.json` and its profile store) may exist only inside Kumochi's Claude Code folder, readable by the user and SYSTEM only. Kumochi never reads, copies or relays their contents, and Disconnect and the erase remove them with the folder without invoking remote logout.
 - Prompts, transcripts and screenshots are never logged.
 
 ## Where to read next

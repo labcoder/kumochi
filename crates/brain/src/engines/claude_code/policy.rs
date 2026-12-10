@@ -57,6 +57,10 @@ pub(crate) const MODELS: &[ClaudeModel] = &[
 /// The alias a profile with only Claude Code starts on, at `Low`: the owner's default (OSC-742).
 pub(crate) const DEFAULT_MODEL: &str = "haiku";
 
+/// The Anthropic profile store's folder in `appdata`, which `ANTHROPIC_CONFIG_DIR` names for every
+/// entry point, so a Console sign-in without an API key stays in Kumochi's folder too.
+pub(crate) const ANTHROPIC_DIR: &str = "Anthropic";
+
 /// Kumochi's folders under its Claude Code folder; C2 creates them and Disconnect removes them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct OwnedFolders {
@@ -187,8 +191,10 @@ pub(crate) fn launch_data(
         EntryPoint::Login { user } => (&user.profile, &user.appdata, &user.local_appdata),
         _ => (&folders.profile, &folders.appdata, &folders.local_appdata),
     };
+    let anthropic = folders.appdata.join(ANTHROPIC_DIR);
     let owned = [
         ("CLAUDE_CONFIG_DIR", &folders.config),
+        ("ANTHROPIC_CONFIG_DIR", &anthropic),
         ("USERPROFILE", profile),
         ("HOME", &folders.profile),
         ("APPDATA", appdata),
