@@ -360,6 +360,7 @@ pub(crate) fn field(
     };
     let strings = Strings::english();
     let submit = compose.clone();
+    let changed = closing_on_edit(composer, compose.clone(), changed);
     resend_held(replay, admitted, compose.clone());
     view()
         .size_full()
@@ -582,6 +583,21 @@ fn end(shown: impl Fn() -> bool + Copy + 'static, content: impl IntoElement) -> 
             s.opacity(if shown() { 1.0 } else { 0.0 })
         })
         .child(content)
+}
+
+/// The field's `changed`, which also tells the pump the words changed while a question shows: a
+/// send's asked about the words as they were, so it closes and the words stay.
+fn closing_on_edit(
+    composer: Signal<Composer>,
+    compose: impl Fn(compose::Input) + 'static,
+    changed: impl Fn(&str) + 'static,
+) -> impl Fn(&str) + 'static {
+    move |words| {
+        if composer.with_untracked(|c| c.asking.is_some()) {
+            compose(compose::Input::Edited);
+        }
+        changed(words);
+    }
 }
 
 /// "Pricing notes is working. Sending this stops it." Not now takes the focus as the question
@@ -1498,6 +1514,36 @@ mod tests {
                 if to_editor { vec![editor] } else { Vec::new() },
                 "{held}"
             );
+        }
+    }
+
+    /// An edit while a question shows tells the pump the words changed, and with no question it
+    /// tells it nothing. Mutation: drop that in the field's `on_change`, or tell it without a
+    /// question.
+    #[test]
+    fn editing_the_words_tells_the_pump_while_a_question_shows_and_only_then() {
+        use nsh_core::{EventKind, EventPayload};
+
+        for (asking, closed) in [
+            (
+                Some(Asking {
+                    task: Some("Pricing notes".into()),
+                }),
+                vec!["Edited".to_owned()],
+            ),
+            (None, Vec::new()),
+        ] {
+            let (mut core, input, _) = sending(compose::Composer {
+                online: true,
+                asking,
+                ..compose::Composer::default()
+            });
+            let typed = EventPayload::Text {
+                text: "hello there".into(),
+                count: 1,
+            };
+            core.component_event(input, EventKind::ChangeText, &typed);
+            assert_eq!(ASKED.with_borrow(Clone::clone), closed);
         }
     }
 

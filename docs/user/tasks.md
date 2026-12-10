@@ -57,7 +57,7 @@ Switching away hides the panel. It reloads after reconnecting to the background 
 new task hadn't been confirmed as stored when that process restarted, input returns to Kumo.
 
 One task works at a time. If a task is working when you send to Kumo or another task, Kumo asks
-first: Not now keeps your words; Send and stop it sends them and stops the task. Holding to talk
+first: Not now keeps your words, and so does changing them; Send and stop it sends them and stops the task. Holding to talk
 while a task works doesn't ask: the peek says "Asking now stops <task> · Esc cancels", and the
 task stops only once your words are sent. Esc, or a hold with no words, leaves it working. A
 stopped task waits under Needs you; open it to see why it stopped, and choose **Carry on** to

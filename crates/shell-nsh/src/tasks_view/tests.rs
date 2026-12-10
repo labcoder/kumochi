@@ -485,10 +485,11 @@ impl Component for Replying {
         content(
             state,
             || false,
-            |input| {
-                if let TasksInput::Answer { thread, words } = input {
+            |input| match input {
+                TasksInput::Answer { thread, words } => {
                     REPLIED.with_borrow_mut(|all| all.push(format!("{}: {words}", thread.0)));
                 }
+                other => CLOSED.with_borrow_mut(|all| all.push(other)),
             },
         )
     }
@@ -598,6 +599,51 @@ fn a_card_collapsed_on_its_question_answers_not_now() {
     ));
     drop(core.commit());
     assert_eq!(CLOSED.take(), [TasksInput::NotNow(ThreadId(2))]);
+}
+
+/// Task 2's reply field, the second editor after Search.
+fn reply_field(items: &[MountItem]) -> nsh_core::NodeId {
+    let editors: Vec<_> = items
+        .iter()
+        .filter_map(|item| match item {
+            MountItem::Input { id, .. } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    let [_search, field] = editors[..] else {
+        panic!("{} editors", editors.len());
+    };
+    field
+}
+
+/// The words a card's question asked about are the words it stops a task for, so an edit closes it
+/// as Not now does, and with no question an edit sends nothing. Mutation: drop the close in the
+/// reply's `on_change`, or close without the question.
+#[test]
+fn editing_a_reply_closes_the_question_that_shows_and_only_that() {
+    for (question, closed) in [
+        (true, vec![TasksInput::NotNow(ThreadId(2))]),
+        (false, Vec::new()),
+    ] {
+        CLOSED.take();
+        let mut core = Core::new(
+            TextEngine::default(),
+            Extent::new(Points(520.0), Points(1600.0)),
+        );
+        core.set_tokens(palette::tokens().expect("the product theme"));
+        if question {
+            core.mount_root(&Root::new::<Questioned>(|| ()));
+        } else {
+            core.mount_root(&Root::new::<Replying>(|| ()));
+        }
+        let items = core.commit().expect("the overview mounted").items;
+        let typed = EventPayload::Text {
+            text: "21 to 26".into(),
+            count: 1,
+        };
+        core.component_event(reply_field(&items), EventKind::ChangeText, &typed);
+        assert_eq!(CLOSED.take(), closed);
+    }
 }
 
 thread_local! {
