@@ -125,6 +125,8 @@ pub(crate) enum CustodyError {
     Untrusted,
     #[error("the session lock couldn't be opened")]
     Open(std::io::ErrorKind),
+    #[error("a fresh start found the product folder already there")]
+    Exists,
 }
 
 /// What an instance item add found. Only macOS's item, and the tests' fakes, make one.

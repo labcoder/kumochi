@@ -272,6 +272,9 @@ pub enum ParentBoundError {
     /// Another session holds the instance.
     #[error("another session holds the instance")]
     Busy,
+    /// A fresh start found its product folder already there.
+    #[error("the product folder is already there")]
+    Exists,
     /// The parent, the inherited pair, the greeting or the commit claim refused.
     #[error("parent-bound startup was refused")]
     Refused,

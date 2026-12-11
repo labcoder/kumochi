@@ -189,6 +189,23 @@ Source regressions do not establish
 compositor timing or pixel privacy; the dock, bubble and proxy cases are checked in a capture
 session on the reference machine.
 
+### A typed send's cover
+
+NativeShell covers a typed send that asks for the screen the way it covers a hold's release
+(`shell/chat/screen_send.rs`). The send is numbered under the pictured limit before anything is
+covered, then stamped at the press with the input counter and the pointer. Its lease is taken for
+`CaptureFor::Turn(turn)`, and the counter is read again once the last surface is excluded. One
+`TextSubmit { Screen }` carries both readings and is written only after the screen watch starts;
+the lease stays published for that turn until the brain answers it. Esc, a moved box, target or connection,
+a failed cover or a turn number that moved meanwhile writes nothing, gives the lease back and keeps
+the words in the box. A ticked send that would stop a working task is refused locally. Only tests
+tick the check until typed screen is switched on (OSC-1105).
+
+The picture is carried for the whole run, as a hold's is, on every route. ChatGPT re-adds it to
+every build after re-checking the recipient. On the Anthropic key and Claude Code it stays in that
+conversation's later requests: a key continuation resends the first request verbatim, and Claude
+Code keeps the image in its session. Kumochi can't take it back on either.
+
 ## Capture under a ticket
 
 A hold's `Display { key, ticket, point, excluded, ink }` takes one frame of the display under

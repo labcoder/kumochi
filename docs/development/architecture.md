@@ -179,6 +179,8 @@ a scratch profile instead.
 
 The production custody is fresh: a product folder already there refuses it, and so does one
 raced in between the lookup and `mkdirat`, whose `EEXIST` is a refusal, not an adoption. Both
+are `CustodyError::Exists`, which the brain exits with as 78 (`BRAIN_EXIT_FOLDER_EXISTS`), not
+the general refusal's 76, so the shell can say why. Both
 come before any lock leaf is opened and before the item is published. The shell's own
 create-or-open step is unchanged, and so is the custody that holds an existing folder, which
 only the custody fixtures use until D-b reopens roots. Custody's held chain is its record of the
