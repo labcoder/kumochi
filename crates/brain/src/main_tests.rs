@@ -2,9 +2,11 @@ use std::{fs, io};
 
 use kumochi_brain::ipc::IpcError;
 
+use kumochi_brain::ParentBoundError;
+
 use super::{
     BrainError, DevCheck, Route, StartMode, constants, detached_exit, log_brain_stopped,
-    log_scene_start_failed, logging, route,
+    log_scene_start_failed, logging, parent_bound_exit, route,
 };
 
 #[path = "../../../tests/support/scratch.rs"]
@@ -225,6 +227,22 @@ fn check_startup_log(message: &str, kind: &str, emit: fn(&io::Error)) {
                 .any(|line| line.contains("ERROR") && line.ends_with(suffix)),
             "missing ERROR diagnostic: {suffix}"
         );
+    }
+}
+
+/// A product folder already there exits with its own code, not the refusal's 76, so the shell can
+/// say why. Mutation: fold it into `REFUSED`.
+#[test]
+fn each_parent_bound_end_exits_with_its_own_code() {
+    for (ran, code) in [
+        (Ok(()), 0),
+        (Err(ParentBoundError::Unsupported), 69),
+        (Err(ParentBoundError::Incomplete), 70),
+        (Err(ParentBoundError::Busy), 75),
+        (Err(ParentBoundError::Refused), 76),
+        (Err(ParentBoundError::Exists), 78),
+    ] {
+        assert_eq!(parent_bound_exit(ran), code, "{ran:?}");
     }
 }
 
