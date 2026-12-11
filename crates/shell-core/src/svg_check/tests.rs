@@ -190,17 +190,17 @@ fn refusals() -> Vec<(&'static str, String, SvgRefusal)> {
         (
             "sheet @import",
             svg(r#"<style>@import "x.css";</style>"#),
-            UnsafeStyle,
+            UnlistedElement,
         ),
         (
             "sheet url",
             svg(r##"<style>rect { fill: url(#g) }</style>"##),
-            UnsafeStyle,
+            UnlistedElement,
         ),
         (
             "sheet filter",
             svg("<style>rect { filter: none }</style>"),
-            UnsafeStyle,
+            UnlistedElement,
         ),
         (
             "entity bomb",
@@ -234,6 +234,11 @@ fn refusals() -> Vec<(&'static str, String, SvgRefusal)> {
             svg(
                 r#"<mask id="m" maskUnits="userSpaceOnUse" maskContentUnits="objectBoundingBox"/>"#,
             ),
+            BoundingBoxUnits,
+        ),
+        (
+            "pattern tile defaulting to object bounds",
+            svg(r#"<pattern width="100" height="100"/>"#),
             BoundingBoxUnits,
         ),
         (
@@ -303,6 +308,141 @@ fn each_rule_refuses_its_fixture() {
 }
 
 #[test]
+fn inherited_paints_cannot_multiply_a_tile_across_shapes() {
+    let tile = r#"<rect width="1" height="1"/>"#.repeat(80);
+    let defs = format!(
+        r#"<defs><pattern id="p" patternUnits="userSpaceOnUse" width="8" height="8">{tile}</pattern><g id="many">{tile}</g></defs>"#
+    );
+    for body in [
+        format!(r##"<g fill="url(#p)">{tile}</g>"##),
+        format!(r##"<g style="stroke: url(#p)">{tile}</g>"##),
+        r##"<use href="#many" fill="url(#p)"/>"##.to_owned(),
+        r##"<use href="#many" style="FILL: url(#p)"/>"##.to_owned(),
+        r##"<text fill="url(#p)">a<tspan>b</tspan></text>"##.to_owned(),
+    ] {
+        assert_eq!(
+            check(&svg(&format!("{defs}{body}"))).err(),
+            Some(SvgRefusal::UnsafeStyle)
+        );
+    }
+    let direct = svg(&format!(
+        r##"{defs}<g fill="red"><rect width="4" height="4" style="fill:url(#p)"/></g>"##
+    ));
+    assert_eq!(
+        check(&direct).map(|block| block.source()),
+        Ok(direct.as_str())
+    );
+}
+
+#[test]
+fn inline_and_presentation_properties_reject_the_same_unsafe_values() {
+    for (name, value) in [
+        ("fill", r"u\72l(https://example.invalid/a.svg#g)"),
+        ("stroke", "var(--paint)"),
+        ("fill", "inherit"),
+        ("stroke", "INHERIT"),
+        ("clip-path", " inherit "),
+        ("mask", "inherit"),
+    ] {
+        for attribute in [
+            format!(r#"{name}="{value}""#),
+            format!(r#"style="{name}: {value}""#),
+        ] {
+            let source = svg(&format!("<rect {attribute}/>"));
+            assert_eq!(
+                check(&source).err(),
+                Some(SvgRefusal::UnsafeStyle),
+                "{attribute}"
+            );
+        }
+    }
+}
+
+#[test]
+fn sheets_stay_code_even_when_their_declarations_would_pass_inline() {
+    let sheet = svg("<style>rect { fill: red }</style><rect/>");
+    assert_eq!(check(&sheet).err(), Some(SvgRefusal::UnlistedElement));
+    let inline = svg(r#"<rect style="fill: red; stroke: rgb(10, 20, 30)"/>"#);
+    assert_eq!(
+        check(&inline).map(|block| block.source()),
+        Ok(inline.as_str())
+    );
+}
+
+#[test]
+fn one_sided_viewports_and_oversized_resources_stay_code() {
+    for source in [
+        r#"<svg width="4096" viewBox="0 0 1 2"/>"#.to_owned(),
+        r#"<svg height="4096" viewBox="0 0 2 1"/>"#.to_owned(),
+        svg(r#"<pattern patternUnits="userSpaceOnUse" width="4097" height="1"/>"#),
+        svg(r#"<pattern patternUnits="userSpaceOnUse" width="100%" height="1"/>"#),
+        svg(
+            r#"<pattern patternUnits="userSpaceOnUse" width="1" height="1" viewBox="0 0 1 4097"/>"#,
+        ),
+        svg(r#"<mask maskUnits="userSpaceOnUse" height="4097"/>"#),
+        svg(r##"<use href="#p" width="4097"/>"##),
+    ] {
+        assert_eq!(check(&source).err(), Some(SvgRefusal::BadSize), "{source}");
+    }
+    let bounded = svg(
+        r#"<pattern patternUnits="userSpaceOnUse" width="4096" height="1" viewBox="0 0 1 4096"/><mask maskUnits="userSpaceOnUse" height="4096"/>"#,
+    );
+    assert_eq!(
+        check(&bounded).map(|block| block.source()),
+        Ok(bounded.as_str())
+    );
+}
+
+#[test]
+fn mixed_shapes_share_the_path_point_limit() {
+    let mixed = |steps| {
+        svg(&format!(
+            r#"<path d="M0 0{}"/><line x2="1"/><rect width="1" height="1"/><circle r="1"/><ellipse rx="1" ry="1"/>"#,
+            "h1".repeat(steps)
+        ))
+    };
+    let limit = mixed(49_972);
+    assert_eq!(
+        check(&limit).map(|block| block.source()),
+        Ok(limit.as_str())
+    );
+    assert_eq!(check(&mixed(49_973)).err(), Some(SvgRefusal::TooManyPoints));
+}
+
+#[test]
+fn cached_targets_still_charge_their_points_and_depth_per_use() {
+    let repeated = |extra: &str| {
+        svg(&format!(
+            r##"<defs><path id="p" d="M0 0{}"/></defs><use href="#p"/><use href="#p"/><path d="M0 0{extra}"/>"##,
+            "h1".repeat(16_664)
+        ))
+    };
+    let limit = repeated("");
+    assert_eq!(
+        check(&limit).map(|block| block.source()),
+        Ok(limit.as_str())
+    );
+    assert_eq!(
+        check(&repeated("h1")).err(),
+        Some(SvgRefusal::TooManyPoints)
+    );
+
+    let nested_use = |depth| {
+        svg(&format!(
+            r##"<defs><g id="g"><rect/></g></defs>{}<use href="#g"/>{}"##,
+            "<g>".repeat(depth),
+            "</g>".repeat(depth)
+        ))
+    };
+    let limit = nested_use(28);
+    assert_eq!(
+        check(&limit).map(|block| block.source()),
+        Ok(limit.as_str())
+    );
+    assert_eq!(check(&nested_use(29)).err(), Some(SvgRefusal::TooDeep));
+}
+
+#[test]
 fn plain_and_gradient_drawings_pass() {
     let plain = svg(concat!(
         r##"<rect x="1" y="1" width="8" height="6" fill="#3366ff" stroke="black" stroke-width="2"/>"##,
@@ -313,7 +453,6 @@ fn plain_and_gradient_drawings_pass() {
         r##"<?xml version="1.0" encoding="UTF-8"?>
 <!-- a chart -->
 <svg xmlns="{SVG}" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 4096 4096">
-  <style>.bar {{ fill: rgb(10, 20, 30); stroke-width: 1 }} text, tspan {{ font-size: 14px }}</style>
   <defs>
     <linearGradient id="fade" x1="0" y1="0" x2="1" y2="0">
       <stop offset="0" stop-color="#fff"/>
@@ -325,10 +464,10 @@ fn plain_and_gradient_drawings_pass() {
     <path id="tick" d="M0 0 L 10 10 Z"/>
   </defs>
   <g clip-path="url(#clip)" mask="url(#hole)" transform="translate(5 5)">
-    <rect class="bar" width="40" height="20" style="fill: url(#fade)"/>
+    <rect class="bar" width="40" height="20" style="fill: url(#fade); stroke: rgb(10, 20, 30); stroke-width: 1"/>
     <circle cx="50" cy="50" r="10" fill="url(#glow)"/>
     <use href="#tick" x="20"/><use xlink:href="#tick" x="40"/>
-    <text x="0" y="90" xml:space="preserve">a <tspan dy="2">b</tspan></text>
+    <text x="0" y="90" xml:space="preserve" style="font-size: 14px">a <tspan dy="2">b</tspan></text>
   </g>
 </svg>"##
     );
@@ -365,7 +504,7 @@ fn unknown_names_are_refused() {
         ),
         (
             svg("<style>rect { frobnicate: 1 }</style>"),
-            SvgRefusal::UnsafeStyle,
+            SvgRefusal::UnlistedElement,
         ),
     ] {
         assert_eq!(check(&source).err(), Some(expected), "{source}");
@@ -428,6 +567,17 @@ fn every_bound_holds_at_its_limit_and_refuses_one_over() {
 #[test]
 fn an_answer_checks_two_blocks_and_counts_refused_ones() {
     let good = svg("<rect/>");
+    let mut refused = AnswerBudget::default();
+    let inherited = svg(r#"<rect style="mask: inherit"/>"#);
+    assert_eq!(
+        refused.check(&inherited).err(),
+        Some(SvgRefusal::UnsafeStyle)
+    );
+    assert_eq!(
+        refused.check(&inherited).err(),
+        Some(SvgRefusal::UnsafeStyle)
+    );
+    assert_eq!(refused.check(&good).err(), Some(SvgRefusal::TooManyBlocks));
     let mut budget = AnswerBudget::default();
     let verdicts = [
         budget.check(&good).err(),
