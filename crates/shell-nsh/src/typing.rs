@@ -456,7 +456,7 @@ fn resend_held(
             && let Some(words) = replay.get_untracked()
         {
             replay.set(None);
-            compose(compose::Input::Send(words));
+            compose(compose::Input::Resend(words));
         }
     });
 }
@@ -1199,6 +1199,7 @@ mod tests {
                     compose: |input| {
                         let asked = match input {
                             compose::Input::Send(words) => format!("Send({words})"),
+                            compose::Input::Resend(words) => format!("Resend({words})"),
                             other => format!("{other:?}"),
                         };
                         ASKED.with_borrow_mut(|all| all.push(asked));
@@ -1574,7 +1575,7 @@ mod tests {
             online: true,
             ..compose::Composer::default()
         }));
-        assert_eq!(ASKED.with_borrow(Clone::clone), ["Send(hello)"]);
+        assert_eq!(ASKED.with_borrow(Clone::clone), ["Resend(hello)"]);
     }
 
     struct Gated;
@@ -1600,8 +1601,8 @@ mod tests {
                     focused: move || admitted.set(true),
                     dismiss: || {},
                     compose: |input| {
-                        if let compose::Input::Send(words) = input {
-                            ASKED.with_borrow_mut(|all| all.push(format!("Send({words})")));
+                        if let compose::Input::Resend(words) = input {
+                            ASKED.with_borrow_mut(|all| all.push(format!("Resend({words})")));
                         }
                     },
                 },
@@ -1631,6 +1632,6 @@ mod tests {
         assert_eq!(ASKED.with_borrow(Clone::clone), Vec::<String>::new());
         core.component_event(input, EventKind::Focus, &EventPayload::None);
         drop(core.commit().expect("the box admitted"));
-        assert_eq!(ASKED.with_borrow(Clone::clone), ["Send(hello)"]);
+        assert_eq!(ASKED.with_borrow(Clone::clone), ["Resend(hello)"]);
     }
 }

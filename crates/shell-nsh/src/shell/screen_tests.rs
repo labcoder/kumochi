@@ -2212,7 +2212,9 @@ fn speech_keeps_out(shell: &Shell, block: TurnBlock, now: Instant) {
 
 /// A ticked send pressed over Kumo's speech waits for the pair; once a settle drops its check
 /// meanwhile, it comes back refused, never sent plain: nothing goes, the notice shows and the
-/// words stay, and the next Enter sends. Mutation: give a deferred send back whatever the check.
+/// words stay, and the next Enter sends. A tick with no offer to tick it under doesn't undo the
+/// drop. Mutations: give a deferred send back whatever the check; let a tick with no offer clear
+/// the drop.
 #[test]
 fn a_deferred_send_whose_check_was_dropped_comes_back_refused() {
     let now = Instant::now();
@@ -2225,6 +2227,8 @@ fn a_deferred_send_whose_check_was_dropped_comes_back_refused() {
     typed.shell.counter = None;
     assert!(typed.told_box(now).is_empty(), "nothing told yet");
     assert!(!typed.checked(), "the settle dropped it");
+    typed.ask(chat::compose::Input::ScreenCheck(true), now);
+    assert!(!typed.checked(), "no offer to tick it under");
     speech_keeps_out(&typed.shell, TurnBlock::Open, now);
     assert!(
         typed
@@ -2240,6 +2244,56 @@ fn a_deferred_send_whose_check_was_dropped_comes_back_refused() {
     assert_eq!(typed.turns(), []);
     typed.ask(chat::compose::Input::Send(WORDS.into()), now + RECHECK);
     assert_eq!(typed.turns().len(), 1, "the next Enter sends");
+}
+
+/// A deferred send given back while its check stood is sent again by the box only once it is
+/// admitted; a settle that dropped the check in between refuses that resend rather than sending
+/// it plain. Mutation: a resend clears the drop as an Enter does.
+#[test]
+fn a_resend_after_its_check_was_dropped_is_refused() {
+    let now = Instant::now();
+    let mut typed = typed_ready(now);
+    typed.ask(chat::compose::Input::ScreenCheck(true), now);
+    speech_keeps_out(&typed.shell, TurnBlock::Speech, now);
+    typed.ask(chat::compose::Input::Send(WORDS.into()), now);
+    speech_keeps_out(&typed.shell, TurnBlock::Open, now);
+    assert!(
+        typed
+            .shell
+            .native(NativeEvent::Tick, now + RECHECK)
+            .is_none()
+    );
+    assert!(matches!(
+        &typed.told_box(now)[..],
+        [chat::compose::Told::Ready(words)] if words == WORDS
+    ));
+    typed.shell.counter = None;
+    assert!(typed.told_box(now).is_empty(), "nothing told yet");
+    typed.ask(chat::compose::Input::Resend(WORDS.into()), now + RECHECK);
+    assert_eq!(typed.turns(), []);
+    assert!(refused_with(
+        &typed.told_box(now),
+        WORDS,
+        Text::TypedScreenFailed
+    ));
+}
+
+/// A send held while its pair registers comes back refused too once a settle dropped its ticked
+/// check. Mutation: give the held send back as it was.
+#[test]
+fn a_held_send_whose_check_was_dropped_comes_back_refused() {
+    let now = Instant::now();
+    let mut typed = typed_ready(now);
+    typed.ask(chat::compose::Input::ScreenCheck(true), now);
+    typed.shell.hold_send(typed.visit.clone(), 1, WORDS);
+    typed.shell.counter = None;
+    assert!(typed.told_box(now).is_empty(), "nothing told yet");
+    typed.shell.apply(LinkEvent::TextReady { generation: 1 });
+    assert!(refused_with(
+        &typed.told_box(now),
+        WORDS,
+        Text::TypedScreenFailed
+    ));
 }
 
 /// A plain turn's refusal after a pictured one went shows no screen notice; a plain turn keeps no

@@ -24,6 +24,8 @@ use super::pick::{self, ChipShown, PickInput};
 pub(crate) enum Input {
     /// Enter or Send, with the box's words.
     Send(String),
+    /// The words a deferred send gave back, sent again as the box still holds them.
+    Resend(String),
     /// "Send and stop it", with the box's words now.
     Replace(String),
     /// "Not now": the question closes and the words stay.
@@ -50,6 +52,7 @@ impl fmt::Debug for Input {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Send(words) => f.debug_struct("Send").field("len", &words.len()).finish(),
+            Self::Resend(words) => f.debug_struct("Resend").field("len", &words.len()).finish(),
             Self::Replace(words) => f
                 .debug_struct("Replace")
                 .field("len", &words.len())
@@ -211,8 +214,8 @@ pub(super) struct Compose {
     pub(super) covering: Option<super::screen_send::ScreenSend>,
     /// The pair and turn of the newest pictured send written, whose refusal says so.
     pub(super) pictured: Option<(u64, u32)>,
-    /// A settle dropped a ticked check since the box's last press: a deferred send comes back
-    /// refused, never plain.
+    /// A settle dropped a ticked check since the box's last Enter: a deferred send, and the box's
+    /// resend of it, are refused, never sent plain.
     pub(super) screen_lost: bool,
     /// What the box was last told, while a visit shows it.
     shown: Option<Composer>,
@@ -252,8 +255,14 @@ impl Shell {
         if !self.admits_chat(visit.host()) || self.chat.0.borrow().visit.as_ref() != Some(&visit) {
             return;
         }
+        if matches!(input, Input::Send(_)) {
+            self.chat.0.borrow_mut().compose.screen_lost = false;
+        }
         match input {
-            Input::Send(words) => {
+            Input::Resend(words) if self.chat.0.borrow().compose.screen_lost => {
+                self.lost_resend(words);
+            }
+            Input::Send(words) | Input::Resend(words) => {
                 let free = {
                     let compose = &self.chat.0.borrow().compose;
                     compose.asking.is_none() && compose.covering.is_none()
@@ -281,7 +290,6 @@ impl Shell {
     }
 
     fn send(&mut self, visit: Visit, words: String, now: Instant) {
-        self.chat.0.borrow_mut().compose.screen_lost = false;
         let session = self.open_session();
         if self.typed_cut(&visit, session.as_ref(), &words, now) {
             return;

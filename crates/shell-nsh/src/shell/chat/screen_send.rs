@@ -78,7 +78,9 @@ impl Shell {
         let now = if on { self.screen_now() } else { None };
         let mut m = self.chat.0.borrow_mut();
         m.compose.screen = now;
-        m.compose.screen_lost = false;
+        if !on || now.is_some() {
+            m.compose.screen_lost = false;
+        }
     }
 
     /// Whether a pictured send waits for its cover, which Esc stops.
@@ -285,6 +287,13 @@ impl Shell {
             return refusal(words, m.runs.target());
         }
         Told::Ready(words)
+    }
+
+    /// The box's resend of words a deferred send gave back, once a settle dropped its ticked check:
+    /// refused, never sent plain.
+    pub(super) fn lost_resend(&mut self, words: String) {
+        let to = self.chat.runs().target();
+        self.typed_told(refusal(words, to));
     }
 
     fn take_covering(&mut self, turn: u32) -> Option<ScreenSend> {
