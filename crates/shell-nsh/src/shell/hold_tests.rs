@@ -380,6 +380,16 @@ pub(in crate::platform::shell) fn admitted(
             spoken_replies: PartState::Ready,
         },
     });
+    warm(shell, gesture, now);
+    recognize(shell, gesture, pointer, now);
+    admit_pending(shell, gesture, now)
+}
+
+pub(super) fn admit_pending(
+    shell: &mut Shell,
+    gesture: GestureId,
+    now: Instant,
+) -> async_channel::Receiver<Running> {
     shell.hold.start = Some(Box::new(|reserved, session| {
         MicOwner::start_reserved_with_for_tests(reserved, session, |token, session, running, _| {
             token.running_for_tests()?;
@@ -401,8 +411,6 @@ pub(in crate::platform::shell) fn admitted(
             Ok(Finalization::Discarded(MicError::Cancelled))
         })
     }));
-    warm(shell, gesture, now);
-    recognize(shell, gesture, pointer, now);
     shell.apply(LinkEvent::VoiceHold {
         generation: 1,
         gesture,
@@ -433,8 +441,18 @@ pub(super) fn listening_at(
     pointer: Option<ReleasePointer>,
     now: Instant,
 ) -> Join {
-    let running = admitted(shell, gesture, pointer, now).recv_blocking();
-    let running = MicEvent::Running(gesture, Some(running.expect("it runs")));
+    let running = admitted(shell, gesture, pointer, now);
+    listening_from(shell, gesture, &running, now)
+}
+
+pub(super) fn listening_from(
+    shell: &mut Shell,
+    gesture: GestureId,
+    running: &async_channel::Receiver<Running>,
+    now: Instant,
+) -> Join {
+    let running = running.recv_blocking().expect("it runs");
+    let running = MicEvent::Running(gesture, Some(running));
     shell.native(NativeEvent::Mic(running), now);
     assert_eq!(shell.hold.state.status, Some(Text::HoldListening));
     let mut owed = shell.owed.iter();

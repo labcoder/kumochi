@@ -19,7 +19,7 @@ use kumochi_protocol::message::{
 use kumochi_render::fixture::{self, Asked};
 use kumochi_render::{HostId, Report as StageReport};
 use kumochi_scene::record::ScreenDisplay;
-use kumochi_shell_core::input::TalkHeld;
+use kumochi_shell_core::input::{Edge, Event, TalkHeld};
 use kumochi_shell_core::link::output::{ActiveRun, PairForTests, TurnBlock};
 use kumochi_shell_core::link::{LinkEvent, LinkState};
 use kumochi_shell_core::platform::microphone::Finalization;
@@ -30,9 +30,13 @@ use kumochi_shell_core::voice::barge::RECHECK;
 use super::super::capture_tests::connected_on;
 use super::super::tests::settings_at;
 use super::super::*;
-use super::tests::{joined, key, listening_at, recognize, stamp, warm};
+use super::tests::{
+    admit_pending, joined, key, listening_at, listening_from, recognize, stamp, warm,
+};
 use crate::drawing::tests::{staged, system_dark};
 use crate::platform::capture::{Op, Reply, Stand};
+use crate::platform::keys::Hold;
+use crate::platform::keys::tests::{Fake, STAMP, chord, deliver, told as native_events};
 
 const G1: GestureId = GestureId(1);
 /// The lease's lifetime, written out so a change shows here.
@@ -115,12 +119,16 @@ fn screen_ready(now: Instant) -> (Shell, fixture::Stage, Receiver<ControlToBrain
 
 /// [`screen_ready`] before Kumo's model choice is read.
 fn unread(now: Instant) -> (Shell, fixture::Stage, Receiver<ControlToBrain>) {
-    unread_on(now, LinkHandle::detached())
+    unread_on(now, LinkHandle::detached(), CutView::default())
 }
 
 /// [`unread`] on `link`.
-fn unread_on(now: Instant, link: LinkHandle) -> (Shell, fixture::Stage, Receiver<ControlToBrain>) {
-    let (mut shell, heard) = connected_on(now, link, CutView::default());
+fn unread_on(
+    now: Instant,
+    link: LinkHandle,
+    cuts: CutView,
+) -> (Shell, fixture::Stage, Receiver<ControlToBrain>) {
+    let (mut shell, heard) = connected_on(now, link, cuts);
     let (painter, stage) = fixture::painter();
     let mut drawings = Drawings::new(staged(), painter, Box::new(|_| {}), system_dark);
     drawings.cursor = || None;
@@ -565,6 +573,146 @@ fn a_lost_brain_while_starting_stops_the_watch_and_wedges_nothing() {
     watch_started(&mut shell, lease, now);
     assert_eq!(counts(&told(&heard)).0, 0, "no screen release");
     assert!(!shell.hold.state.live(G1), "the hold ended");
+}
+
+#[derive(Clone, Copy)]
+enum DuringChord {
+    Answer,
+    Steady,
+    Rename,
+    WithdrawAndRestore,
+}
+
+fn admissions(heard: &Receiver<ControlToBrain>) -> Vec<ControlToBrain> {
+    std::iter::from_fn(|| heard.try_recv().ok())
+        .filter(|sent| {
+            matches!(
+                sent,
+                ControlToBrain::KeyDown { .. }
+                    | ControlToBrain::VoiceHoldRecognized { .. }
+                    | ControlToBrain::ScreenHoldRecognized { .. }
+                    | ControlToBrain::TaskHoldRecognized { .. }
+            )
+        })
+        .collect()
+}
+
+/// Let a link batch overtake the keys before the pump sees Warm or a cut is recognized.
+fn delayed_chord(block: TurnBlock, change: DuringChord) {
+    let now = Instant::now();
+    let cuts = CutView::default();
+    let (mut shell, _stage, heard) = unread_on(now, LinkHandle::recording().0, cuts.clone());
+    let (route, events) = async_channel::unbounded();
+    let hold = Hold::new(shell.link.clone(), route, cuts, || {});
+    let keys = Fake { refuse: false };
+    if matches!(change, DuringChord::Answer) {
+        shell.chat_settle(now);
+        assert_eq!(shell.hold.gates.offer_now(), None);
+    } else {
+        answer_choice(&mut shell, &heard, SavedChoice::Inherit, now);
+        assert!(shell.hold.gates.offer_now().is_some());
+    }
+    speech_keeps_out(&shell, block, now);
+    let due = chord(&hold, &keys, Edge::Down, now).expect("chord deadline");
+    let cut = block == TurnBlock::Speech;
+    assert_eq!(events.len(), usize::from(!cut), "only ordinary chords warm");
+    match change {
+        DuringChord::Answer => answer_choice(&mut shell, &heard, SavedChoice::Inherit, now),
+        DuringChord::Steady => {}
+        DuringChord::Rename => {
+            let mut state = on();
+            let ScreenHolds::On { model, .. } = &mut state else {
+                unreachable!()
+            };
+            *model = ModelName::new("Renamed").expect("valid");
+            batch(
+                &mut shell,
+                [LinkEvent::ScreenHolds {
+                    generation: 1,
+                    state,
+                }],
+            );
+        }
+        DuringChord::WithdrawAndRestore => {
+            batch(&mut shell, defaulted(1, &twin()));
+            assert_eq!(shell.hold.gates.offer_now(), None);
+            batch(&mut shell, defaulted(1, &luna()));
+        }
+    }
+    assert!(shell.hold.gates.offer_now().is_some(), "ready by delivery");
+    for event in native_events(&events) {
+        shell.native(event, now);
+    }
+    deliver(&hold, &keys, Event::Deadline, due);
+    for event in native_events(&events) {
+        shell.native(event, due);
+    }
+    let resumed = due + RECHECK;
+    if cut {
+        assert!(
+            admissions(&heard).is_empty(),
+            "no KeyDown while speech drains"
+        );
+        speech_keeps_out(&shell, TurnBlock::Open, due);
+        shell.native(NativeEvent::Tick, resumed);
+        let stops = shell
+            .link
+            .output()
+            .speech_for_tests(|speech| speech.stops.clone());
+        assert_eq!(stops, [(RunId(7), true)]);
+    }
+    let controls = admissions(&heard);
+    let [
+        ControlToBrain::KeyDown {
+            gesture: G1,
+            t_qpc: STAMP,
+        },
+        recognized,
+    ] = &controls[..]
+    else {
+        panic!("one key-down and recognition: {controls:?}");
+    };
+    match change {
+        DuringChord::Steady | DuringChord::Rename => assert!(matches!(
+            recognized,
+            ControlToBrain::ScreenHoldRecognized {
+                gesture: G1,
+                notice: Some(NoticeRevision::FIRST),
+                ..
+            }
+        )),
+        DuringChord::Answer | DuringChord::WithdrawAndRestore => {
+            assert!(matches!(
+                recognized,
+                ControlToBrain::VoiceHoldRecognized { gesture: G1, .. }
+            ));
+            let running = admit_pending(&mut shell, G1, resumed);
+            let join = listening_from(&mut shell, G1, &running, resumed);
+            release(&mut shell, ACROSS, resumed);
+            assert!(exclusions(&mut shell).is_empty());
+            receipt(&mut shell, join, resumed);
+            assert_eq!(counts(&told(&heard)), (0, 1));
+        }
+    }
+}
+
+#[test]
+fn an_answer_before_warm_delivery_cannot_give_the_chord_the_screen() {
+    delayed_chord(TurnBlock::Open, DuringChord::Answer);
+}
+
+#[test]
+fn an_answer_before_cut_recognition_cannot_give_the_chord_the_screen() {
+    delayed_chord(TurnBlock::Speech, DuringChord::Answer);
+}
+
+#[test]
+fn a_delayed_chord_keeps_a_renamed_offer_but_not_a_republished_one() {
+    for block in [TurnBlock::Open, TurnBlock::Speech] {
+        delayed_chord(block, DuringChord::Steady);
+        delayed_chord(block, DuringChord::Rename);
+        delayed_chord(block, DuringChord::WithdrawAndRestore);
+    }
 }
 
 /// P3d. A key-down seen while the notice was off stays voice only though the notice is `On` by
@@ -1720,7 +1868,7 @@ const WORDS: &str = "what is this";
 
 fn typed_ready(now: Instant) -> Typed {
     let (link, sent) = LinkHandle::recording();
-    let (mut shell, stage, heard) = unread_on(now, link);
+    let (mut shell, stage, heard) = unread_on(now, link, CutView::default());
     super::super::tests::open(&mut shell);
     super::super::tests::active(&mut shell, 1);
     let visit = chat::Visit::new(chat::Host::Panel(1));
