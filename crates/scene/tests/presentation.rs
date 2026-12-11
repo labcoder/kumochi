@@ -8,7 +8,10 @@ use kumochi_scene::{
         fallback_corner_segments,
     },
     geom::{Affine, Rect, Vec2},
-    layout::{LayoutState, PrepareInput, PreparedStep, SurfaceGeometry, place, prepare, recover},
+    layout::{
+        CardRect, LayoutState, PrepareInput, PreparedStep, Placed, SurfaceGeometry, place, prepare,
+        recover,
+    },
     parse_record,
     text::Bounded,
     theme::Theme,
@@ -209,7 +212,7 @@ fn recorded_graph_stays_centered_through_activation_stop_recovery_and_stage_chan
         .expect("recovered frame");
     let original_paint = assert_graph_placement(&recovered_frame, &handles, expected);
     let (changed, allocations) =
-        allocation::count(|| recovered_view.set_stage(rect(10.0, 20.0, 473.0, 448.0)));
+        allocation::count(|| recovered_view.set_stage(rect(-10.0, 0.0, 513.0, 488.0)));
     assert!(changed);
     assert_eq!(allocations, 0);
     recovered_view
@@ -233,24 +236,53 @@ fn placement_centers_and_caps_upscaling_but_has_no_lower_floor() {
             rect(10.0, 20.0, 100.0, 50.0),
             rect(100.0, 200.0, 400.0, 300.0),
             2.0
-        ),
+        )
+        .transform,
         Affine::pose(2.0, 0.0, Vec2::new(180.0, 260.0))
     );
     assert_eq!(
         place(
             rect(0.0, 0.0, 20_000.0, 10_000.0),
-            rect(0.0, 0.0, 100.0, 100.0),
+            rect(0.0, 0.0, 140.0, 140.0),
             2.0
-        ),
-        Affine::pose(0.005, 0.0, Vec2::new(0.0, 25.0))
+        )
+        .transform,
+        Affine::pose(0.005, 0.0, Vec2::new(20.0, 45.0))
     );
     assert_eq!(
         place(
             rect(0.0, 0.0, 100.0, 100.0),
             rect(0.0, 0.0, 400.0, 400.0),
             1.0
-        ),
+        )
+        .transform,
         Affine::pose(1.0, 0.0, Vec2::new(150.0, 150.0))
+    );
+}
+
+#[test]
+fn the_card_is_the_placed_extent_plus_its_pad_and_the_ink_insets_by_it() {
+    assert_eq!(
+        place(
+            rect(0.0, 0.0, 100.0, 50.0),
+            rect(0.0, 0.0, 240.0, 140.0),
+            4.0
+        ),
+        Placed {
+            transform: Affine::pose(2.0, 0.0, Vec2::new(20.0, 20.0)),
+            card: CardRect(rect(0.0, 0.0, 240.0, 140.0)),
+        },
+        "a stage that binds leaves exactly the pad around the ink"
+    );
+    assert_eq!(
+        place(
+            rect(10.0, 20.0, 100.0, 50.0),
+            rect(100.0, 200.0, 400.0, 300.0),
+            2.0
+        )
+        .card,
+        CardRect(rect(180.0, 280.0, 240.0, 140.0)),
+        "a capped scale centres the card"
     );
 }
 
@@ -363,9 +395,9 @@ fn strokes_grow_the_declared_canvas_before_fitting() {
             &json!([{"line":{"id":"line","from":from,"to":to}}]),
         );
         assert_eq!(layout.fit_extent(), extent, "stroke {from:?} to {to:?}");
-        let actual = place(layout.fit_extent(), rect(0.0, 0.0, 100.0, 100.0), 2.0);
+        let actual = place(layout.fit_extent(), rect(-20.0, -20.0, 140.0, 140.0), 2.0);
         let expected = [scale, 0.0, 0.0, scale, translation[0], translation[1]];
-        for (actual, expected) in actual.0.into_iter().zip(expected) {
+        for (actual, expected) in actual.transform.0.into_iter().zip(expected) {
             assert!(
                 (actual - expected).abs() < 0.00001,
                 "{actual} != {expected}"

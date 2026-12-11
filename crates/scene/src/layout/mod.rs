@@ -23,7 +23,7 @@ use crate::{
     geom::{Rect, Vec2},
     theme::Theme,
 };
-pub use place::place;
+pub use place::{CARD_PAD, CardRect, Placed, place};
 pub use prepare::{prepare, recover, recover_all};
 pub use state::LayoutState;
 pub(crate) use state::{PlacedEntry, Rest};

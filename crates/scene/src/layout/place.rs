@@ -7,15 +7,50 @@ use crate::{
 
 const CONTENT_PADDING: f32 = 24.0;
 
-/// Fits a scene extent into a host-selected box without changing its layout.
-pub fn place(extent: Rect, stage: Rect, max_scale: f32) -> Affine {
-    if extent.size.x <= 0.0 || extent.size.y <= 0.0 {
-        return Affine::default();
+/// Logical pixels between a placed drawing's extent and its card's edge.
+pub const CARD_PAD: f32 = 20.0;
+
+/// The panel behind a staged drawing: its placed extent plus [`CARD_PAD`] on each side, in the
+/// stage's logical pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CardRect(pub Rect);
+
+impl CardRect {
+    /// The card around a placed extent.
+    pub fn around(placed: Rect) -> Self {
+        let pad = Vec2::new(CARD_PAD, CARD_PAD);
+        Self(Rect {
+            origin: placed.origin - pad,
+            size: placed.size + pad * 2.0,
+        })
     }
-    let scale = (stage.size.x / extent.size.x)
-        .min(stage.size.y / extent.size.y)
-        .min(max_scale);
-    Affine::pose(scale, 0.0, stage.center() - extent.center() * scale)
+}
+
+/// Where a staged drawing's ink goes, and the card that holds it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Placed {
+    /// Maps the fit extent into the stage, inset by the pad.
+    pub transform: Affine,
+    /// The placed extent plus the pad; it lies inside the stage.
+    pub card: CardRect,
+}
+
+/// Fits a scene extent, with its card's pad, into a host-selected box without changing its
+/// layout.
+pub fn place(extent: Rect, stage: Rect, max_scale: f32) -> Placed {
+    let transform = if extent.size.x <= 0.0 || extent.size.y <= 0.0 {
+        Affine::default()
+    } else {
+        let inner = |axis: f32| (axis - 2.0 * CARD_PAD).max(0.0);
+        let scale = (inner(stage.size.x) / extent.size.x)
+            .min(inner(stage.size.y) / extent.size.y)
+            .min(max_scale);
+        Affine::pose(scale, 0.0, stage.center() - extent.center() * scale)
+    };
+    Placed {
+        transform,
+        card: CardRect::around(transform.bounds(extent)),
+    }
 }
 
 impl LayoutState {

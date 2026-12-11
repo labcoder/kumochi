@@ -126,7 +126,7 @@ impl Presenter {
         head.step
             .validate(scene.state.view(), &scene.rest)
             .map_err(|_| ConsumeError::Stale)?;
-        let before = scene.view.staged_2d_bounds();
+        let before = scene.view.card();
         let mut activation = scene
             .view
             .prepare_activation(&head.step, scene_time, segment_ms)
@@ -216,7 +216,7 @@ impl Presenter {
                 sum.max(ready.step.after.paint_work())
             });
         scene.pending_consumption = None;
-        let after = scene.view.staged_2d_bounds();
+        let after = scene.view.card();
         self.refresh_kept_after(id, before, after);
         self.returned.fetch_add(bytes, Ordering::Relaxed);
         let step = ConsumedStep {

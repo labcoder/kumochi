@@ -3,7 +3,7 @@ use super::{PreparedActivation, SceneView};
 use crate::{
     Begin,
     geom::{Affine, Rect},
-    layout::{self, LayoutState},
+    layout::{self, CardRect, LayoutState},
     record::{ScreenDisplay, Surface},
     screen,
     text::Finite,
@@ -34,7 +34,8 @@ impl Placement {
         };
         Self {
             fit: self.fit,
-            transform: layout::place(layout.fit_extent(), stage, layout.presentation_scale()),
+            transform: layout::place(layout.fit_extent(), stage, layout.presentation_scale())
+                .transform,
         }
     }
 }
@@ -48,11 +49,12 @@ impl SceneView {
         }
     }
 
-    /// The fitted extent reserved by a nonempty 2D drawing on the host's stage.
-    pub fn staged_2d_bounds(&self) -> Option<Rect> {
+    /// The card a nonempty 2D drawing reserves on the host's stage.
+    pub fn card(&self) -> Option<CardRect> {
         self.stage()?;
-        (!self.paint.is_empty() && self.view.is_none())
-            .then(|| self.placement.transform.bounds(self.layout.fit_extent()))
+        (!self.paint.is_empty() && self.view.is_none()).then(|| {
+            CardRect::around(self.placement.transform.bounds(self.layout.fit_extent()))
+        })
     }
 
     /// Snaps the drawing into a host-selected box without preparing it again.

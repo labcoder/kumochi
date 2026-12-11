@@ -4,7 +4,11 @@ use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::{ControlToBrain, MAX_VISIBLE_SCENES, RunId, SceneId};
 use kumochi_scene::{
-    SceneView, budget::Usage, deferred::Deferred, display::PaintWork, layout::LayoutState,
+    SceneView,
+    budget::Usage,
+    deferred::Deferred,
+    display::PaintWork,
+    layout::{CardRect, LayoutState},
     limits::MAX_RESIDENT_BYTES,
 };
 
@@ -13,7 +17,7 @@ use super::{Activation, BOUND, Broken, Effect, Frames, Out, Presenter, paint::Sl
 pub(super) struct FrozenPicture {
     pub(super) id: SceneId,
     pub(super) slot: Slot,
-    _geometry: (LayoutState, SceneView),
+    geometry: (LayoutState, SceneView),
     usage: Usage,
     bytes: usize,
     work: PaintWork,
@@ -71,6 +75,13 @@ impl Retirement {
 impl Frames {
     pub(super) fn successor(&self) -> Option<SceneId> {
         self.retirement.as_ref().map(|r| r.successor)
+    }
+
+    /// The card of a frozen picture still handing off, at the pose it froze in.
+    pub(super) fn frozen_card(&self, id: SceneId) -> Option<CardRect> {
+        let retirement = self.retirement.as_ref().filter(|r| r.epoch.is_none())?;
+        let picture = retirement.pictures.iter().flatten().find(|p| p.id == id)?;
+        picture.geometry.1.card()
     }
 
     /// The replacement waiting for its successor's first paint, from the replacement until the
@@ -237,7 +248,7 @@ impl Presenter {
                 *place = Some(FrozenPicture {
                     id: *id,
                     slot: slot.expect("the sampled slot was just read"),
-                    _geometry: (rest, view),
+                    geometry: (rest, view),
                     usage,
                     bytes,
                     work,

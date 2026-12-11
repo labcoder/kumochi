@@ -4,10 +4,11 @@ use super::{
     commit, controls, data, described, header, kept, live, ms, only_job, painted_rects, presenter,
     recovering, recovery, rect, snapshot, step,
 };
-use kumochi_protocol::message::{ControlToBrain, DataToShell, SceneId};
+use kumochi_protocol::message::{ControlToBrain, DataToShell, MAX_VISIBLE_SCENES, SceneId};
 use kumochi_scene::{
     Frame, WireId,
     geom::{Affine, Rect, Vec2},
+    layout::CardRect,
     record::Others,
 };
 
@@ -499,4 +500,114 @@ fn placement_preserves_an_empty_pending_slot_and_its_late_appearance_clamp() {
         [(Affine::pose(2.0, 0.0, Vec2::new(290.0, 340.0)), 0.5)]
     );
     assert!(!presenter.begin_painted(ms(now, 900)));
+}
+
+fn at(x: f32, y: f32, w: f32, h: f32) -> Rect {
+    Rect {
+        origin: Vec2::new(x, y),
+        size: Vec2::new(w, h),
+    }
+}
+
+/// Begins and activates a drawing with a declared canvas holding one rectangle.
+fn draw(
+    presenter: &mut Presenter,
+    id: SceneId,
+    others: Others,
+    canvas: [f32; 2],
+    shape: [u32; 4],
+    now: std::time::Instant,
+) {
+    let mut header = header();
+    header.begin.scene = WireId::try_from(format!("s{}", id.0)).expect("scene name");
+    header.begin.others = others;
+    header.begin.size = Some(canvas.map(|axis| axis.try_into().expect("canvas axis")));
+    data(
+        presenter,
+        DataToShell::SceneBegin { scene: id, header },
+        now,
+    )
+    .expect("begin");
+    let [x, y, w, h] = shape;
+    let picture = step(&format!(
+        r#"{{"step":{{"id":"r","put":[{{"shape":{{"id":"r","kind":"rect","box":[{x},{y},{w},{h}]}}}}]}}}}"#
+    ));
+    activate_step(presenter, id, 0, picture, now);
+}
+
+fn shown_cards(presenter: &mut Presenter) -> [Option<CardRect>; MAX_VISIBLE_SCENES] {
+    presenter.sample(60_000);
+    presenter.frames.borrow_mut().shown = true;
+    let mut cards = [Some(CardRect(at(0.0, 0.0, 1.0, 1.0))); MAX_VISIBLE_SCENES];
+    presenter.cards(&mut cards);
+    cards
+}
+
+#[test]
+fn a_kept_card_sits_beside_the_older_card_not_beside_its_ink() {
+    let (mut presenter, now) = live();
+    presenter.set_stage(at(0.0, 0.0, 1000.0, 400.0));
+    let next = SceneId(LIVE.0 + 1);
+    draw(&mut presenter, LIVE, Others::Clear, [200.0, 100.0], [50, 25, 100, 50], now);
+    draw(&mut presenter, next, Others::Keep, [120.0, 100.0], [10, 10, 100, 80], now);
+    assert_eq!(
+        shown_cards(&mut presenter),
+        [
+            Some(CardRect(at(280.0, 80.0, 440.0, 240.0))),
+            Some(CardRect(at(0.0, 80.0, 280.0, 240.0))),
+            None,
+            None
+        ],
+        "the cards touch and the older one stays centred"
+    );
+    assert_eq!(
+        painted_pair(&presenter),
+        [at(400.0, 150.0, 200.0, 100.0), at(40.0, 120.0, 200.0, 160.0)],
+        "the inks are 40 apart: twice the pad"
+    );
+}
+
+#[test]
+fn a_third_and_fourth_kept_drawing_each_find_room_beside_every_older_card() {
+    let (mut presenter, now) = live();
+    presenter.set_stage(at(0.0, 0.0, 1000.0, 700.0));
+    draw(&mut presenter, LIVE, Others::Clear, [200.0, 100.0], [0, 0, 200, 100], now);
+    for offset in 1..4 {
+        let id = SceneId(LIVE.0 + offset);
+        draw(&mut presenter, id, Others::Keep, [120.0, 80.0], [0, 0, 120, 80], now);
+    }
+    let expected = [
+        CardRect(at(280.0, 230.0, 440.0, 240.0)),
+        CardRect(at(360.0, 485.0, 280.0, 200.0)),
+        CardRect(at(40.0, 485.0, 280.0, 200.0)),
+        CardRect(at(680.0, 485.0, 280.0, 200.0)),
+    ];
+    assert_eq!(shown_cards(&mut presenter), expected.map(Some));
+
+    presenter.set_stage(at(0.0, 0.0, 1000.0, 400.0));
+    presenter.set_stage(at(0.0, 0.0, 1000.0, 700.0));
+    assert_eq!(
+        shown_cards(&mut presenter),
+        expected.map(Some),
+        "a stage change places all four again the same way"
+    );
+}
+
+#[test]
+fn a_kept_drawing_with_no_room_beside_the_older_card_takes_the_whole_stage() {
+    let (mut presenter, now) = live();
+    presenter.set_stage(at(0.0, 0.0, 600.0, 300.0));
+    let next = SceneId(LIVE.0 + 1);
+    draw(&mut presenter, LIVE, Others::Clear, [200.0, 100.0], [0, 0, 200, 100], now);
+    draw(&mut presenter, next, Others::Keep, [120.0, 80.0], [0, 0, 120, 80], now);
+    assert_eq!(
+        shown_cards(&mut presenter),
+        [
+            Some(CardRect(at(80.0, 30.0, 440.0, 240.0))),
+            Some(CardRect(at(160.0, 50.0, 280.0, 200.0))),
+            None,
+            None
+        ],
+        "centred at its normal scale, over the older card"
+    );
 }

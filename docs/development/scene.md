@@ -127,7 +127,13 @@ Work-area-only changes wait for the next placement; add a work-area notification
 the presence adapter. Per-display overlays are not implemented.
 
 `layout::place` centers the fit extent in the host-supplied stage with a uniform scale,
-at most 2× and with no lower fit floor. The remaining 64× composed-scale envelope can
+at most 2× and with no lower fit floor. It returns the transform and the drawing's card
+(`CardRect`): the placed extent plus `CARD_PAD` (20 logical pixels) on each side, in stage
+logical pixels. The pad comes out of the fit, so the ink is inset by it and the card stays
+inside the stage. `SceneView::card` gives a staged, nonempty 2D view's card; screen scenes,
+inline views and 3D views have none. `Presenter::cards` fills a fixed array, slot for slot
+with `on_screen`, with each shown drawing's card (a frozen picture's at its frozen pose),
+without allocating. The remaining 64× composed-scale envelope can
 lower that cap. `SceneView` retains the placement independently of its animation clock;
 activation, step installation, Stop, recovery and stage changes all install it before
 sampling. Stage changes and growing steps snap, without preparing again. Only final 2D
@@ -139,14 +145,17 @@ A placement change re-samples the kept pose but preserves its frame epoch, paint
 and pending-start timestamp. A drawing waiting for its first paint is already placed, and
 moving it does not advance or restart that entrance.
 
-For two independent 2D drawings, a newer `others:"keep"` drawing can use a free band
-inside that stage without moving the older drawing or shrinking the new one. The
-presenter uses the older drawing's fitted extent and the same band geometry as the
-dock and panels. If no band fits the new drawing at its normal scale, it stays centered
-as before. Step installation, recovery and stage changes account for both extents. An
-older drawing's edit can move the newer one if its band no longer fits. A Stop cut
-keeps the cut drawing's current box. Screen marks keep their own coordinates and do
-not reserve a band. Placement does not pack three or more drawings.
+A newer `others:"keep"` 2D drawing is placed beside every older drawing's card without
+moving them or shrinking the new one. The obstacles are the older cards, not their ink, so
+two cards never overlap. The presenter cuts each older card, oldest first, out of the stage
+with the same band geometry as the dock and panels (below, above, left, right), and takes
+the first remaining region that fits the new drawing at its normal scale. With one older
+drawing that is exactly its four bands. If no region fits, the drawing stays centered on
+the whole stage and overlaps the older cards; four drawings are not promised to fit.
+Step installation, recovery and stage changes account for every card. An older
+drawing's edit re-places each newer kept drawing in order, which moves one whose place no
+longer fits. A Stop cut keeps the cut drawing's current box. Screen marks keep their own
+coordinates and do not reserve a band.
 
 The stored layout version is **2**. Version-1 visible scenes are skipped and durably cleared
 by the existing recovery path after upgrading, rather than reinterpreted with new coordinates.

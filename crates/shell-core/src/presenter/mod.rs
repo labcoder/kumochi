@@ -1049,7 +1049,7 @@ impl Presenter {
             StopOutcome::Cleared => None,
         };
         if let Some(rest) = rest {
-            let before = scene.view.staged_2d_bounds();
+            let before = scene.view.card();
             let mut view = placement::resting_view(
                 &rest,
                 scene.state.view().activated(),
@@ -1079,7 +1079,7 @@ impl Presenter {
                 self.release(id);
                 self.forget(id, out);
             } else {
-                let after = self.scenes[&id].view.staged_2d_bounds();
+                let after = self.scenes[&id].view.card();
                 self.refresh_kept_after(id, before, after);
             }
         } else {
