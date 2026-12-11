@@ -157,8 +157,9 @@ impl HoldClient {
     /// `deadline` or [`MAX_TTL`] after the worker receives it, whichever is sooner.
     ///
     /// # Errors
-    /// `Refused(Stale)` for a retired hold, without asking the worker; otherwise the worker's
-    /// answer, or `Lost` when no answer that belongs to this capture came by the deadline.
+    /// `Refused(Stale)` for a retired hold or typed turn, without asking the worker; otherwise
+    /// the worker's answer, or `Lost` when no answer that belongs to this capture came by the
+    /// deadline.
     pub(crate) async fn display(
         &self,
         owner: Owner,
