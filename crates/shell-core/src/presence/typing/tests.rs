@@ -357,7 +357,7 @@ fn a_screen_check_is_used_once_by_a_decided_send_in_its_context() {
                 target: 4,
                 ..ticked
             },
-            None,
+            Some(Err(Unpictured::Moved)),
             false,
         ),
         (
