@@ -1,5 +1,5 @@
-//! The style rules: `style` attributes and `<style>` sheets pass the same property list, and a
-//! reference may only name an element in the block.
+//! Inline declarations and presentation attributes share the same rules. A resource paint must
+//! be charged where it is drawn, not inherited from a container.
 
 use roxmltree::Node;
 
@@ -78,43 +78,37 @@ pub(super) fn url_targets<'a>(
 }
 
 /// A `style` attribute: `name: value` pairs split by `;`.
-pub(super) fn declarations(text: &str) -> Result<(), SvgRefusal> {
+pub(super) fn declarations(node: Node<'_, '_>, text: &str) -> Result<(), SvgRefusal> {
     for declaration in text.split(';').filter(|part| !part.trim().is_empty()) {
         let (name, value) = declaration.split_once(':').ok_or(SvgRefusal::UnsafeStyle)?;
-        if !is_property(&name.trim().to_ascii_lowercase()) || !plain_value(value) {
+        let name = name.trim().to_ascii_lowercase();
+        if !is_property(&name) {
             return Err(SvgRefusal::UnsafeStyle);
         }
+        property(node, &name, value)?;
     }
     Ok(())
 }
 
-/// A `<style>` element: plain rules with no at-rule and no `url(`, because a selector can apply one
-/// reference to every element, past the per-element count.
-pub(super) fn sheet(node: Node<'_, '_>) -> Result<(), SvgRefusal> {
-    let mut text = String::new();
-    for child in node.children() {
-        let part = if child.is_text() { child.text() } else { None };
-        text.push_str(part.ok_or(SvgRefusal::UnsafeStyle)?);
-    }
-    if text.to_ascii_lowercase().contains("url(") {
+pub(super) fn property(node: Node<'_, '_>, name: &str, value: &str) -> Result<(), SvgRefusal> {
+    if !plain_value(value) {
         return Err(SvgRefusal::UnsafeStyle);
     }
-    let mut rest = text.as_str();
-    while let Some((selector, after)) = rest.split_once('{') {
-        let (block, after) = after.split_once('}').ok_or(SvgRefusal::UnsafeStyle)?;
-        let selector_chars =
-            |c: char| c.is_alphanumeric() || c.is_whitespace() || "#.,>*:-_".contains(c);
-        if selector.trim().is_empty() || !selector.chars().all(selector_chars) {
-            return Err(SvgRefusal::UnsafeStyle);
-        }
-        declarations(block)?;
-        rest = after;
+    if matches!(name, "fill" | "stroke" | "clip-path" | "mask")
+        && value.trim().eq_ignore_ascii_case("inherit")
+    {
+        return Err(SvgRefusal::UnsafeStyle);
     }
-    if rest.trim().is_empty() {
-        Ok(())
-    } else {
-        Err(SvgRefusal::UnsafeStyle)
+    if matches!(name, "fill" | "stroke")
+        && super::contains_ignoring_case(value, "url(")
+        && (!matches!(
+            node.tag_name().name(),
+            "path" | "line" | "rect" | "circle" | "ellipse" | "polygon" | "polyline"
+        ) || node.children().any(|child| child.is_element()))
+    {
+        return Err(SvgRefusal::UnsafeStyle);
     }
+    Ok(())
 }
 
 /// A value with no CSS syntax beyond words, numbers, colors, balanced quotes and listed functions:

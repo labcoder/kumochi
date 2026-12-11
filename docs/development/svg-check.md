@@ -31,28 +31,32 @@ buy more parses. `check` refuses with a `SvgRefusal`, which names a kind and nev
 | an element off the list, or in another namespace | `UnlistedElement` |
 | an attribute off the list, `on*`, `xml:base`, `marker-*`, `filter` | `UnlistedAttribute` |
 | an `href`, `xlink:href` or `url(...)` that isn't `#id` (so no `data:`) | `ExternalReference` |
-| a `style` declaration off the property list, an escape, a comment, an unlisted function; a `<style>` sheet with an at-rule or any `url(` | `UnsafeStyle` |
-| `clipPath` or `mask` sized by its object (`mask` must say `maskUnits="userSpaceOnUse"`) | `BoundingBoxUnits` |
-| root without width and height or a `viewBox`; a width, height or `viewBox` side not a finite number over 0 and at most 4096 (`px` allowed) | `BadSize` |
+| an unlisted inline style property, an escape, a comment, an unlisted function or an inherited resource | `UnsafeStyle` |
+| object-sized clip paths, masks or pattern tiles (`maskUnits` and `patternUnits` must explicitly say `userSpaceOnUse`) | `BoundingBoxUnits` |
+| root without both sides or a `viewBox`; a one-sided viewport; an invalid or oversized viewport or resource side | `BadSize` |
 | a circular reference or a repeated `id` | `Reference` |
 | nesting over 32 | `TooDeep` |
 | over 5,000 elements | `TooManyElements` |
-| over 50,000 path points | `TooManyPoints` |
+| over 50,000 shape points | `TooManyPoints` |
 
 The elements are `svg g defs path rect circle ellipse line polyline polygon text tspan
-linearGradient radialGradient stop clipPath mask pattern title desc use style`. Anything else,
-including `script`, `foreignObject`, `animate*`, `set`, `marker`, `filter`, `image` and `a`, is
-refused because it isn't listed: the check fails closed. `style` attributes and `<style>` rules go
-through the same property list as presentation attributes, so a style can't set what an attribute
-can't.
+linearGradient radialGradient stop clipPath mask pattern title desc use`. Anything else,
+including `script`, `foreignObject`, `animate*`, `set`, `marker`, `filter`, `image`, `a` and
+`style` elements, is refused. Inline `style` declarations and presentation attributes share the
+same property and value checks. A `fill` or `stroke` URL is allowed only on a leaf shape: a group
+or `use` could paint one pattern on many shapes. Explicit `inherit` is refused for those paints,
+`mask` and `clip-path`.
+
+On `svg`, `use`, `pattern` and `mask`, each supplied width, height and `viewBox` side must be
+finite, positive and at most 4096 (`px` allowed on width and height). Except on masks, either
+both dimensions or neither must be supplied. This avoids inferring an unbounded second side
+from the aspect ratio. A root with neither must supply a `viewBox`.
 
 Depth, elements and points are counted on the tree as the renderer expands it: every `href` and
 `url(#id)` adds its target's whole content again, one level below the element that refers to it.
-A `use` chain, a shared pattern or a mask can't multiply past the limits. `<style>` allows no
-`url(` because a selector can attach one reference to every element. Path points count each run
-of digits in `d` or `points` and each closepath; every path segment holds at least one, so this
-bounds the segments a renderer builds. Markers are not allowed at all, because a renderer draws
-one per vertex.
+Each repeated target counts again, even when its cost is cached. Points count each run of digits
+in `d` or `points` and each closepath, two for a line and a conservative eight for each rectangle,
+circle or ellipse. Markers are not allowed at all, because a renderer draws one per vertex.
 
 The limits are constants at the top of `svg_check.rs`. The tests hold each at its value and one
 over, give each rule a hostile fixture, and pass a plain and a gradient drawing.

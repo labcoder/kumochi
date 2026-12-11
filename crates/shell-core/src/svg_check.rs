@@ -16,8 +16,7 @@ pub const MAX_BYTES: usize = 256 * 1024;
 pub const MAX_DEPTH: usize = 32;
 /// The most elements, with each reference counting its whole target again.
 pub const MAX_ELEMENTS: u64 = 5000;
-/// The most path points, counted the same way: each run of digits in a `d` or `points` value
-/// and each closepath. A path segment always holds at least one, so this bounds the segments.
+/// The most points across expanded paths and primitive shapes.
 pub const MAX_POINTS: u64 = 50_000;
 /// The largest width, height or `viewBox` side.
 pub const MAX_SIDE: f64 = 4096.0;
@@ -28,7 +27,7 @@ const SVG_NS: &str = "http://www.w3.org/2000/svg";
 const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
 const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
 
-const ELEMENTS: [&str; 22] = [
+const ELEMENTS: [&str; 21] = [
     "circle",
     "clipPath",
     "defs",
@@ -45,7 +44,6 @@ const ELEMENTS: [&str; 22] = [
     "radialGradient",
     "rect",
     "stop",
-    "style",
     "svg",
     "text",
     "title",
@@ -119,7 +117,7 @@ pub enum SvgRefusal {
     ExternalReference,
     #[error("a style declaration is not allowed")]
     UnsafeStyle,
-    #[error("a clip path or mask is sized by its object")]
+    #[error("a clip path, mask or pattern is sized by its object")]
     BoundingBoxUnits,
     #[error("a size is missing, not finite, zero or over the limit")]
     BadSize,
@@ -129,7 +127,7 @@ pub enum SvgRefusal {
     TooDeep,
     #[error("the block has too many elements")]
     TooManyElements,
-    #[error("the block's paths have too many points")]
+    #[error("the block's shapes have too many points")]
     TooManyPoints,
     #[error("the answer already has its SVG blocks")]
     TooManyBlocks,
@@ -226,10 +224,17 @@ fn element_rules(node: Node<'_, '_>) -> Result<(), SvgRefusal> {
         return Err(SvgRefusal::UnlistedElement);
     }
     match name {
-        "svg" => size(node),
+        "svg" | "use" => size(node),
         "clipPath" => user_space(node, "clipPathUnits"),
-        "mask" => user_space(node, "maskUnits").and_then(|()| user_space(node, "maskContentUnits")),
-        "style" => style::sheet(node),
+        "mask" => {
+            user_space(node, "maskUnits")?;
+            user_space(node, "maskContentUnits")?;
+            size(node)
+        }
+        "pattern" => {
+            user_space(node, "patternUnits")?;
+            size(node)
+        }
         _ => Ok(()),
     }
 }
@@ -243,6 +248,12 @@ fn user_space(node: Node<'_, '_>, units: &str) -> Result<(), SvgRefusal> {
 }
 
 fn size(node: Node<'_, '_>) -> Result<(), SvgRefusal> {
+    // A single side can make the renderer infer an oversized viewport from the aspect ratio.
+    if node.tag_name().name() != "mask"
+        && node.has_attribute("width") != node.has_attribute("height")
+    {
+        return Err(SvgRefusal::BadSize);
+    }
     for side in ["width", "height"]
         .into_iter()
         .filter_map(|name| node.attribute(name))
@@ -289,6 +300,8 @@ fn points(node: Node<'_, '_>) -> u64 {
     let data = match node.tag_name().name() {
         "path" => node.attribute("d"),
         "polygon" | "polyline" => node.attribute("points"),
+        "line" => return 2,
+        "rect" | "circle" | "ellipse" => return 8,
         _ => None,
     };
     let mut count = 0;
@@ -333,8 +346,9 @@ impl<'a, 'input> Expansion<'a, 'input> {
             style::url_targets(value, &mut targets)?;
             match (attribute.namespace(), name) {
                 (None | Some(XLINK_NS), "href") => targets.push(style::fragment(value)?),
-                (None, "style") => style::declarations(value)?,
-                (None, _) if ATTRIBUTES.contains(&name) || style::is_property(name) => {}
+                (None, "style") => style::declarations(node, value)?,
+                (None, _) if ATTRIBUTES.contains(&name) => {}
+                (None, _) if style::is_property(name) => style::property(node, name, value)?,
                 (Some(XML_NS), "space" | "lang") => {}
                 _ => return Err(SvgRefusal::UnlistedAttribute),
             }
