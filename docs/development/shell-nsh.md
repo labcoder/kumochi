@@ -2486,11 +2486,13 @@ when the brain's `ScreenHolds` says the setting is off.
 `shell/chat/screen_send.rs` covers a typed send that asks for the screen, as a hold's release is
 covered ([screen.md](screen.md#a-typed-sends-cover)). The box's check is a `ScreenCheck` taken
 under the current offer; a settle drops it once the offer goes or its target, pair or choice
-moves, and a send decided in a moved context is refused rather than sent plain. While a send is
+moves, and a send that would go now or later, decided in a moved context, is refused rather than
+sent plain; so is one whose context moved while it was covered. While a send is
 covered the box ignores another, and Esc takes it back with nothing written, gives the lease back
 and leaves the words and the check in the box. The lease is requested as `Admission::Typed`, whose watch
-starts with no held talk keys: the Windows watch counts only key-downs it didn't see held, and a
-typed send holds none. Dormant: no view ticks the check until typed screen is on (OSC-1105).
+starts with no held talk keys. That is safe: the Windows watch counts only key-downs in a foreign
+foreground, and `held` only suppresses repeats of talk keys, so an empty `held` can only end the
+watch sooner, and typing into the box never counts. Dormant: no view ticks the check until typed screen is on (OSC-1105).
 
 ## The dock's keys
 

@@ -1681,8 +1681,8 @@ impl Shell {
         Some(self.post(request))
     }
 
-    /// Begins the capture exclusion's lease for `input`, refused first unless its hold was
-    /// `admitted` as a screen hold, and asks the UI thread for its snapshots. The quit refuses it,
+    /// Begins the capture exclusion's lease for `input`, refused first unless it was `admitted`
+    /// as a screen hold or a typed send, and asks the UI thread for its snapshots. The quit refuses it,
     /// and so does a typing panel only asked to open; a shown one is covered with the rest.
     fn request_capture(
         &mut self,

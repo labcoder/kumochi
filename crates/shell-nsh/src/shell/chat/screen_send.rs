@@ -24,7 +24,7 @@ pub(super) struct ScreenSend {
     words: String,
     to: Target,
     ticked: Ticked,
-    /// The check it used, given back when Esc takes the send back.
+    /// The check it used: the write goes only while it stands, and Esc gives it back.
     check: ScreenCheck,
     t_qpc: u64,
     pointer: ReleasePointer,
@@ -33,7 +33,7 @@ pub(super) struct ScreenSend {
 }
 
 /// The box's check at a decided send: `Ok` asks for the screen, `Err` refuses the send, and none
-/// leaves it plain. With no offer now a ticked check is spent, and a `Now` refused.
+/// leaves it plain. With no offer now a ticked check is spent, and a send that would go refused.
 pub(super) fn taken(
     check: &mut Option<ScreenCheck>,
     now: Option<ScreenCheck>,
@@ -42,7 +42,8 @@ pub(super) fn taken(
     let ticked = (*check)?;
     let Some(now) = now else {
         *check = None;
-        return matches!(decision, Decision::Now).then_some(Err(Unpictured::Moved));
+        return matches!(decision, Decision::Now | Decision::Wait | Decision::Ask(_))
+            .then_some(Err(Unpictured::Moved));
     };
     ScreenCheck::take(check, now, decision)
         .map(|taken| taken.map(|ticked_now| (ticked_now, ticked)))
@@ -160,7 +161,7 @@ impl Shell {
     }
 
     /// The screen watch started for `turn`'s send when `started`: its words go once, as the turn
-    /// they were numbered, or it is refused and `lease` goes back.
+    /// they were numbered and while its check stands, or it is refused and `lease` goes back.
     #[expect(
         clippy::fn_params_excessive_bools,
         reason = "whether the host started the watch"
@@ -180,13 +181,17 @@ impl Shell {
             t_qpc,
             pointer,
             excluded_qpc,
+            check,
             ..
         }) = self.take_covering(turn)
         else {
             return;
         };
         let session = (self.open_session()).filter(|session| session.generation() == pair);
-        let (Some(session), Some(excluded_qpc), true) = (session, excluded_qpc, started) else {
+        let stands = (self.screen_now()).is_some_and(|now| check.stands(now));
+        let (Some(session), Some(excluded_qpc), true, true) =
+            (session, excluded_qpc, started, stands)
+        else {
             return self.typed_refused(turn, words, to, lease);
         };
         let release = ticked.release(lease, t_qpc, excluded_qpc, pointer);
@@ -246,6 +251,11 @@ impl Shell {
     /// The check stands only under a current offer in the context it was ticked in, and a covering
     /// send only while its visit and pair do.
     pub(super) fn screen_settle(&mut self) {
+        let m = self.chat.0.borrow();
+        if m.compose.screen.is_none() && m.compose.covering.is_none() {
+            return;
+        }
+        drop(m);
         let now = self.screen_now();
         let pair = self.open_session().map(|session| session.generation());
         let ended = {

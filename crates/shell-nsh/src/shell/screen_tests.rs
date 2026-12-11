@@ -1853,38 +1853,153 @@ fn a_pictured_send_goes_once_after_its_last_exclude_and_the_watch_start() {
     assert!(!typed.checked(), "the check was used");
 }
 
-/// Esc while a pictured send is covered writes nothing, even once the cover and the watch
-/// answer; the lease goes back and the box keeps its words and its check. Mutation: drop the
-/// cover's cancel from the stop.
+/// Esc while a pictured send is covered writes nothing, even once the cover answers; the watch
+/// never starts, the lease goes back and the box keeps its words and its check, whether the box's
+/// Stop or the panel's Esc stops it. Mutations: drop the cover's cancel from the stop; drop the
+/// cover from Esc's `working`.
 #[test]
 fn esc_while_a_pictured_send_is_covered_writes_nothing_and_keeps_its_words_and_check() {
     let now = Instant::now();
+    for panel in [false, true] {
+        let mut typed = typed_ready(now);
+        typed.send_pictured(WORDS, now);
+        let excludes = snapshots(&mut typed.shell, now);
+        land(&mut typed.shell, excludes, now);
+        let exclude = drawing_exclude(&typed.stage);
+        if panel {
+            assert!(!typed.shell.escape(Panel::Open));
+        } else {
+            typed.ask(chat::compose::Input::Stop, now);
+        }
+        typed.shell.exclusion_turn(now);
+        drawing_excluded(&mut typed.shell, &typed.stage, exclude, now);
+        assert_eq!(start(&mut typed.shell), None, "panel: {panel}");
+        assert_eq!(typed.turns(), [], "panel: {panel}");
+        assert!(
+            given_back(&typed.shell),
+            "{:?}",
+            typed.shell.capture.stand()
+        );
+        assert!(
+            matches!(
+                &typed.told_box(now)[..],
+                [chat::compose::Told::Answered {
+                    sent,
+                    submission: Submission::Blank,
+                    ..
+                }] if sent == WORDS
+            ),
+            "panel: {panel}"
+        );
+        assert!(typed.checked(), "the check stays");
+    }
+}
+
+/// A pictured send whose target moved while it was covered is refused at the write: nothing goes
+/// to the new target, the lease goes back and the marks its watch was told of go. Mutations: drop
+/// the check's re-check before the write; keep the marks of a refused write.
+#[test]
+fn a_pictured_send_whose_target_moved_while_covered_is_refused() {
+    let now = Instant::now();
     let mut typed = typed_ready(now);
     typed.send_pictured(WORDS, now);
-    let excludes = snapshots(&mut typed.shell, now);
-    land(&mut typed.shell, excludes, now);
-    let exclude = drawing_exclude(&typed.stage);
-    typed.ask(chat::compose::Input::Stop, now);
-    typed.shell.exclusion_turn(now);
-    drawing_excluded(&mut typed.shell, &typed.stage, exclude, now);
-    if let Some(lease) = start(&mut typed.shell) {
-        watch_started(&mut typed.shell, lease, now);
-    }
+    let lease = typed.covered(now);
+    watch_asks(&mut typed.shell);
+    assert!(typed.shell.chat.runs_mut().select_thread(None));
+    watch_started(&mut typed.shell, lease, now);
     assert_eq!(typed.turns(), []);
+    assert!(refused_with(
+        &typed.told_box(now),
+        WORDS,
+        Text::TypedScreenFailed
+    ));
     assert!(
         given_back(&typed.shell),
         "{:?}",
         typed.shell.capture.stand()
     );
-    assert!(matches!(
-        &typed.told_box(now)[..],
-        [chat::compose::Told::Answered {
-            sent,
-            submission: Submission::Blank,
-            ..
-        }] if sent == WORDS
-    ));
-    assert!(typed.checked(), "the check stays");
+    ended(&mut typed.shell);
+}
+
+/// How a pictured send fails before it is written.
+#[derive(Clone, Copy, Debug)]
+enum Unsent {
+    /// The lease is refused at the press.
+    Refused,
+    /// The drawing's exclude fails.
+    Uncovered,
+    /// The input counter can't be read once covered.
+    Unstamped,
+    /// The screen watch doesn't start.
+    Unwatched,
+}
+
+/// A pictured send that can't be covered, stamped or watched is refused once and frees the box:
+/// one notice, no lease, nothing written, and the next send goes. Mutation per road: drop its
+/// refusal (the refused request's, the watch exit's, the unread counter's; write when unstarted).
+#[test]
+fn a_pictured_send_that_fails_before_its_write_is_refused_once_and_frees_the_box() {
+    let now = Instant::now();
+    for unsent in [
+        Unsent::Refused,
+        Unsent::Uncovered,
+        Unsent::Unstamped,
+        Unsent::Unwatched,
+    ] {
+        let mut typed = typed_ready(now);
+        if let Unsent::Refused = unsent {
+            typed.shell.page = Page::Refused;
+        }
+        typed.send_pictured(WORDS, now);
+        match unsent {
+            Unsent::Refused => typed.shell.page = Page::Hidden,
+            Unsent::Uncovered => {
+                let excludes = snapshots(&mut typed.shell, now);
+                land(&mut typed.shell, excludes, now);
+                let Asked::Exclude {
+                    host,
+                    request,
+                    lease,
+                } = drawing_exclude(&typed.stage)
+                else {
+                    unreachable!("an exclude");
+                };
+                step();
+                let report = StageReport::Excluded {
+                    request,
+                    host,
+                    lease,
+                    ok: false,
+                };
+                typed.shell.stage(typed.stage.report(report));
+                typed.shell.exclusion_turn(now);
+            }
+            Unsent::Unstamped => {
+                typed.shell.counter = None;
+                let excludes = snapshots(&mut typed.shell, now);
+                land(&mut typed.shell, excludes, now);
+                let exclude = drawing_exclude(&typed.stage);
+                drawing_excluded(&mut typed.shell, &typed.stage, exclude, now);
+            }
+            Unsent::Unwatched => {
+                let lease = typed.covered(now);
+                let event = NativeEvent::WatchStarted {
+                    lease,
+                    started: false,
+                };
+                typed.shell.native(event, now);
+                typed.shell.exclusion_turn(now);
+            }
+        }
+        assert_eq!(typed.turns(), [], "{unsent:?}");
+        assert!(
+            refused_with(&typed.told_box(now), WORDS, Text::TypedScreenFailed),
+            "{unsent:?}"
+        );
+        assert!(given_back(&typed.shell), "{unsent:?}");
+        typed.ask(chat::compose::Input::Send(WORDS.into()), now);
+        assert_eq!(typed.turns().len(), 1, "{unsent:?}: the next send goes");
+    }
 }
 
 /// A turn sent while the pictured one was covered moves its number: it is refused at the write,
@@ -1916,8 +2031,9 @@ fn a_pictured_send_whose_turn_moved_while_covered_is_refused() {
 }
 
 /// A pictured send's capture holds the one lease until the brain answers it; once its
-/// `CaptureFailed` comes, a hold's release may cover. Mutation: publish the lease for another
-/// turn.
+/// `CaptureFailed` comes, the marks its watch was told of go and a hold's release may cover.
+/// Mutations: publish the lease for another turn; release the marks for no origin; drop the
+/// typed `CaptureFailed`'s marks.
 #[test]
 fn a_hold_after_a_typed_capture_covers_once_capture_failed_arrives() {
     let now = Instant::now();
@@ -1925,6 +2041,7 @@ fn a_hold_after_a_typed_capture_covers_once_capture_failed_arrives() {
     typed.send_pictured(WORDS, now);
     let lease = typed.covered(now);
     watch_started(&mut typed.shell, lease, now);
+    watch_asks(&mut typed.shell);
     assert_eq!(typed.turns().len(), 1);
     assert!(typed.shell.capture.has_published_capture(now));
     typed.shell.apply(LinkEvent::CaptureFailed {
@@ -1933,6 +2050,7 @@ fn a_hold_after_a_typed_capture_covers_once_capture_failed_arrives() {
         reason: CaptureFailure::Cancelled,
     });
     assert!(!typed.shell.capture.has_published_capture(now));
+    ended(&mut typed.shell);
     typed.shell.exclusion_turn(now);
     let restores = exclusions(&mut typed.shell);
     land(&mut typed.shell, restores, now);
@@ -1964,7 +2082,8 @@ fn a_hold_after_a_typed_capture_covers_once_capture_failed_arrives() {
 }
 
 /// With the check ticked, a send that would stop a working task is refused locally: no lease is
-/// taken and the words stay. Mutation: let `Working` ask as a plain send does.
+/// taken and the words stay. With no offer left it is refused too, never asked plain. Mutations:
+/// let `Working` ask as a plain send does; refuse only `Now` once the offer is gone.
 #[test]
 fn a_ticked_send_that_would_stop_a_task_is_refused_without_a_lease() {
     let now = Instant::now();
@@ -1979,6 +2098,15 @@ fn a_ticked_send_that_would_stop_a_task_is_refused_without_a_lease() {
     ));
     assert!(given_back(&typed.shell));
     assert_eq!(exclusions(&mut typed.shell), []);
+    typed.ask(chat::compose::Input::ScreenCheck(true), now);
+    assert!(typed.checked());
+    typed.shell.counter = None;
+    typed.ask(chat::compose::Input::Send(WORDS.into()), now);
+    assert!(refused_with(
+        &typed.told_box(now),
+        WORDS,
+        Text::TypedScreenFailed
+    ));
 }
 
 /// Words too long for a pictured frame are refused before anything is covered. Mutation: read
@@ -2051,4 +2179,25 @@ fn a_refused_pictured_turn_gives_its_words_back_with_its_notice() {
         panic!("the words back, then the notice: {told:?}");
     };
     assert_eq!(words.as_str(), WORDS);
+}
+
+/// A plain turn's refusal after a pictured one went shows no screen notice; a plain turn keeps no
+/// words to give back. Mutation: any refusal takes the pictured turn's notice.
+#[test]
+fn a_plain_refusal_after_a_pictured_send_shows_no_screen_notice() {
+    let now = Instant::now();
+    let mut typed = typed_ready(now);
+    typed.send_pictured(WORDS, now);
+    let lease = typed.covered(now);
+    watch_started(&mut typed.shell, lease, now);
+    typed.ask(chat::compose::Input::Send("plain words".into()), now);
+    assert_eq!(typed.turns().len(), 2);
+    typed.told_box(now);
+    typed.shell.apply(LinkEvent::TurnRefused {
+        generation: 1,
+        turn: 2,
+        thread: Some(ThreadId(1)),
+    });
+    let told = typed.told_box(now);
+    assert!(told.is_empty(), "no screen notice: {told:?}");
 }
