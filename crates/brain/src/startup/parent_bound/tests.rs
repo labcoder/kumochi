@@ -1121,7 +1121,7 @@ mod first_light {
         let mut second = Offline::new();
         assert_eq!(
             run_quit(&support, &mut second, no_item).await,
-            Err(ParentBoundError::Refused)
+            Err(ParentBoundError::Exists)
         );
         assert_eq!(second.authority, None, "no accounts start on a used root");
         clean(&support, &RAN);
@@ -1135,7 +1135,7 @@ mod first_light {
         let mut pre = Offline::new();
         assert_eq!(
             run_quit(&support, &mut pre, no_item).await,
-            Err(ParentBoundError::Refused)
+            Err(ParentBoundError::Exists)
         );
         assert_eq!(pre.authority, None);
         clean(&support, &[SESSION_LOCK]);

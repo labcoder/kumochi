@@ -523,6 +523,31 @@ async fn busy_custody_refuses_before_any_item_call_or_ready() {
     assert_eq!(Box::pin(root.settle(None, ())).await.item, Stage::Confirmed);
 }
 
+/// A fresh start that found its product folder already there refuses as its own kind, before any
+/// item call or READY, so `main` can exit with its own code. Mutation: `admit` folds `Exists`
+/// into `Refused`.
+#[tokio::test]
+async fn a_product_folder_already_there_refuses_as_its_own_kind() {
+    let called = AtomicBool::new(false);
+    let (pair, [control, _data]) = inherited();
+    let mut root = Root::<Item>::new();
+    let admitted = Box::pin(root.admit(
+        pair,
+        &fixture(),
+        by(),
+        || Err(CustodyError::Exists),
+        || {
+            called.store(true, Ordering::SeqCst);
+            Ok(Item::default())
+        },
+    ))
+    .await;
+    assert!(matches!(admitted, Err(ParentBoundError::Exists)));
+    assert!(!called.load(Ordering::SeqCst), "no item was made");
+    assert!(!ready_seen(&control));
+    assert_eq!(Box::pin(root.settle(None, ())).await.item, Stage::Confirmed);
+}
+
 /// Admits on a fresh pair with `shell` by `by`, where neither factory may run; returns whether
 /// it refused and whether the shell's first read of the control leg was EOF, so no READY was sent
 /// and the pair was closed.

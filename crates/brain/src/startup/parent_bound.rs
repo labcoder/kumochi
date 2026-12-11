@@ -363,7 +363,8 @@ impl<S: InstanceStore> Root<S> {
     /// item call, so settlement finds whatever a refusal or a dropped call left.
     ///
     /// # Errors
-    /// `Busy` when another session holds custody, otherwise `Refused`.
+    /// `Busy` when another session holds custody, `Exists` when a fresh start found its product
+    /// folder already there, otherwise `Refused`.
     pub(crate) async fn admit<P: AdmissionPair>(
         &mut self,
         pair: P,
@@ -385,6 +386,7 @@ impl<S: InstanceStore> Root<S> {
         fence()?;
         let custody = custody().map_err(|error| match error {
             CustodyError::Busy => ParentBoundError::Busy,
+            CustodyError::Exists => ParentBoundError::Exists,
             _ => ParentBoundError::Refused,
         })?;
         fence()?;
