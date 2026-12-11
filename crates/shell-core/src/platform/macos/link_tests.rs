@@ -1304,10 +1304,13 @@ fn a_link_that_doesnt_relaunch_keeps_a_refused_first_touch_when_quit_comes_after
     assert_eq!(child.script().kills, 0, "it exited on EOF");
 }
 
+/// A busy brain and a product folder already there each end the link with their own kind; any
+/// other exit is a plain connect failure. Mutation: drop the folder's exit mapping.
 #[test]
 fn a_link_that_doesnt_relaunch_ends_on_a_busy_brain_with_its_own_kind() {
     for (code, refusal) in [
         (i32::from(BRAIN_EXIT_BUSY), LinkRefusal::BrainBusy),
+        (78, LinkRefusal::FolderExists),
         (76, LinkRefusal::Connect),
     ] {
         let child = Child::default();

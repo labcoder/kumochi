@@ -98,7 +98,9 @@ step, `Host::release`, empties the slot on the blocking pool: the log closes, th
 released. The quit writes nothing after it; a later line from NativeShell's teardown or the link's
 worker is dropped. Closing joins the log's writer, which only the backstop's quit grace bounds. An ordinary quit then returns from `run_app`, which always
 answers `SUCCESS` on the Mac, and the process exits 0 when first touch admitted the lock and log
-or 1 when it never did, the one sign of a run that left no log. After a logout's quit, `AppKit`
+or 1 when it never did, the one sign of a run that left no log. That run writes one stderr line
+first, from the link's `Refusal`: a brain that found its product folder already there names its
+78 and the folder, a busy brain its 75, anything else its kind in words. After a logout's quit, `AppKit`
 ends the process itself. `main` holds the slot (`Hold`) for the process's life, as Windows'
 `main` holds its lock, and empties it if the quit didn't.
 
@@ -2448,8 +2450,8 @@ a click during the capture that a frame read first would otherwise never revoke 
 
 `drawing/marks.rs` holds the rest. `Relay` is the presenter's `Sources`: each start and stop is a
 `WatchAsk` for the UI thread under the release's lease, which the pump hands on after every drive,
-and the UI thread's `ScreenSources` answer it as before. `Watched` is the hold whose release the
-watch was told of. The pump tells the presenter:
+and the UI thread's `ScreenSources` answer it as before. `Watched` is the run origin, a hold's
+gesture or a typed send's turn, whose release the watch was told of. The pump tells the presenter:
 
 - `marks_display`, then `marks_released`, as the covered release starts its watch, with the
   primary display as it reads then and the newest run named so far;
@@ -2458,7 +2460,8 @@ watch was told of. The pump tells the presenter:
 - `marks_changed` on the hold owner's `MarksChanged`, at the next hold's recognition, and first on
   every press of Esc, which was decided with the marks up;
 - `marks_dropped` on the hold owner's `MarksDropped` and `ReleaseFailed`, and on the current
-  pair's `CaptureFailed` of the hold and `HoldScreen` with anything but `Screen`;
+  pair's `CaptureFailed` of the hold and `HoldScreen` with anything but `Screen`; `marks_dropped_for`
+  on a typed turn's `CaptureFailed` and on a pictured send that ended before it was written;
 - `marks_display` on each `Display` placement, with the primary display as it reads then (marks
   show on the primary display only); a placement after the first is a changed screen too, so
   `marks_changed` comes first, whatever the display reads now;
@@ -2479,6 +2482,21 @@ A lost session forgets the watched hold. A drop or a run's name redraws nothing,
 settle only schedules the watchdog already armed. Each step's marks appear as it commits; they
 aren't timed to the spoken sentence. Unchecking the screen box doesn't clear marks itself: they go
 when the brain's `ScreenHolds` says the setting is off.
+
+### A typed send's screen
+
+`shell/chat/screen_send.rs` covers a typed send that asks for the screen, as a hold's release is
+covered ([screen.md](screen.md#a-typed-sends-cover)). The box's check is a `ScreenCheck` taken
+under the current offer; a settle drops it once the offer goes or its target, pair or choice
+moves, and a send that would go now or later, decided in a moved context, is refused rather than
+sent plain; so is one whose context moved while it was covered. A ticked send that waits for its
+pair, while it registers or Kumo's speech drains, comes back refused if a settle drops the check
+meanwhile. While a send is covered the box ignores another, and Esc takes it back with nothing
+written, gives the lease back and leaves the words and the check in the box. The lease is
+requested as `Admission::Typed`, whose watch starts with no held talk keys. That is safe: the
+Windows watch counts only key-downs in a foreign foreground, and `held` only suppresses repeats of
+talk keys, so an empty `held` can only end the watch sooner, and typing into the box never counts.
+Dormant: no view ticks the check until typed screen is on (OSC-1105).
 
 ## The dock's keys
 

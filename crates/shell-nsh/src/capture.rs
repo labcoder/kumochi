@@ -1,7 +1,7 @@
 //! The capture exclusion's owner on the engine thread: shell-core's lease, whose window asks the
 //! UI thread answers one surface at a time and whose drawing slot the renderer's host answers for.
-//! Never published: no hold here is admitted as a screen hold, so the one request this shell makes
-//! is refused before any lease begins.
+//! A lease is published for the capture it covered: a screen hold's release, or a typed send that
+//! asks for the screen (dormant until typed screen is on, OSC-1105).
 
 use std::fmt;
 use std::time::Instant;

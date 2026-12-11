@@ -347,7 +347,7 @@ impl Shell {
         };
         let presenter = drawings.presenter();
         let activity = Activity {
-            working: runs.working() || presenter.live_work(now),
+            working: runs.working() || presenter.live_work(now) || self.covering(),
             speaking,
             drawing: (runs.drawing() && panel == Panel::Open) || presenter.drawn(),
             ..Activity::default()

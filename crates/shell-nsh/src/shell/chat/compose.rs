@@ -10,7 +10,7 @@ use kumochi_shell_core::escape::{self, MovingStop};
 use kumochi_shell_core::link::output::TurnBlock;
 use kumochi_shell_core::link::{LinkEvent, Session};
 use kumochi_shell_core::picker::Picker;
-use kumochi_shell_core::presence::typing::{self, Admission, Decision, Submission};
+use kumochi_shell_core::presence::typing::{self, Admission, Decision, ScreenCheck, Submission};
 use kumochi_shell_core::presenter::owner::{self, Port};
 use kumochi_shell_core::runs::{CarryOn, Refused, RepeatDecision, Target, TaskReplacement};
 use kumochi_shell_core::strings::{Strings, Text};
@@ -24,6 +24,8 @@ use super::pick::{self, ChipShown, PickInput};
 pub(crate) enum Input {
     /// Enter or Send, with the box's words.
     Send(String),
+    /// The words a deferred send gave back, sent again as the box still holds them.
+    Resend(String),
     /// "Send and stop it", with the box's words now.
     Replace(String),
     /// "Not now": the question closes and the words stay.
@@ -35,12 +37,22 @@ pub(crate) enum Input {
     Stop,
     /// The model chip and its picker.
     Pick(PickInput),
+    /// The screen check ticked or unticked.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the view ticks it once typed screen is offered (OSC-1105 E)"
+        )
+    )]
+    ScreenCheck(bool),
 }
 
 impl fmt::Debug for Input {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Send(words) => f.debug_struct("Send").field("len", &words.len()).finish(),
+            Self::Resend(words) => f.debug_struct("Resend").field("len", &words.len()).finish(),
             Self::Replace(words) => f
                 .debug_struct("Replace")
                 .field("len", &words.len())
@@ -49,6 +61,7 @@ impl fmt::Debug for Input {
             Self::Edited => f.write_str("Edited"),
             Self::Stop => f.write_str("Stop"),
             Self::Pick(input) => f.debug_tuple("Pick").field(input).finish(),
+            Self::ScreenCheck(on) => f.debug_tuple("ScreenCheck").field(on).finish(),
         }
     }
 }
@@ -194,7 +207,16 @@ pub(super) struct Compose {
     held: Option<(Visit, u64, String)>,
     /// The visit whose repeat waits for its pair's `TextReady`.
     repeat_held: Option<Visit>,
-    told: Vec<Told>,
+    pub(super) told: Vec<Told>,
+    /// The screen check, ticked under the offer it stands for.
+    pub(super) screen: Option<ScreenCheck>,
+    /// A pictured send waiting for its cover and the screen watch.
+    pub(super) covering: Option<super::screen_send::ScreenSend>,
+    /// The pair and turn of the newest pictured send written, whose refusal says so.
+    pub(super) pictured: Option<(u64, u32)>,
+    /// A settle dropped a ticked check since the box's last Enter: a deferred send, and the box's
+    /// resend of it, are refused, never sent plain.
+    pub(super) screen_lost: bool,
     /// What the box was last told, while a visit shows it.
     shown: Option<Composer>,
     /// The model picker while it's open, and what its chip edited when it opened.
@@ -233,9 +255,19 @@ impl Shell {
         if !self.admits_chat(visit.host()) || self.chat.0.borrow().visit.as_ref() != Some(&visit) {
             return;
         }
+        if matches!(input, Input::Send(_)) {
+            self.chat.0.borrow_mut().compose.screen_lost = false;
+        }
         match input {
-            Input::Send(words) => {
-                if self.chat.0.borrow().compose.asking.is_none() {
+            Input::Resend(words) if self.chat.0.borrow().compose.screen_lost => {
+                self.lost_resend(words);
+            }
+            Input::Send(words) | Input::Resend(words) => {
+                let free = {
+                    let compose = &self.chat.0.borrow().compose;
+                    compose.asking.is_none() && compose.covering.is_none()
+                };
+                if free {
                     self.send(visit, words, now);
                 }
             }
@@ -253,6 +285,7 @@ impl Shell {
                 self.stop_moving();
             }
             Input::Pick(input) => self.pick(pick::PickAt::Chat, input),
+            Input::ScreenCheck(on) => self.tick_screen(on),
         }
     }
 
@@ -262,6 +295,7 @@ impl Shell {
             return;
         }
         let admission = typing::admit(&self.link, session.as_ref());
+        let screen = self.screen_now();
         let mut m = self.chat.0.borrow_mut();
         let to = m.runs.target();
         // A lent target stays on its task until the brain answers the turn sent there.
@@ -270,6 +304,10 @@ impl Shell {
         } else {
             typing::decide(&m.runs, admission, &words)
         };
+        if let Some(taken) = super::screen_send::taken(&mut m.compose.screen, screen, &decision) {
+            drop(m);
+            return self.typed_screen_send(visit, words, to, taken, now);
+        }
         let accepted = matches!(decision, Decision::Now);
         let submission = match decision {
             Decision::Now => typing::submit(&mut m.runs, &self.link, session.as_ref(), &words),
@@ -356,7 +394,7 @@ impl Shell {
     /// The pair takes the waiting send: its box sends it again while it holds exactly it.
     pub(in crate::platform::shell) fn typed_ready(&mut self, send: CutSend) {
         if self.typed_current(&send) {
-            let told = Told::Ready(send.words);
+            let told = self.replayed(send.words);
             self.chat.0.borrow_mut().compose.told.push(told);
         }
     }
@@ -612,6 +650,9 @@ impl Shell {
     /// run. On a drawing shell the presenter stops that run's drawing as the brain is told, or the
     /// drawing alone when only it moves. False when nothing moves.
     pub(crate) fn stop_moving(&mut self) -> bool {
+        if self.cancel_cover() {
+            return true;
+        }
         let now = Instant::now();
         let (working, (stop, pictured)) = {
             let Scenes::Drawn(drawings) = &self.scenes else {
@@ -680,12 +721,8 @@ impl Shell {
                     && self.admits_chat(visit.host())
                     && self.chat.0.borrow().visit.as_ref() == Some(&visit)
                 {
-                    self.chat
-                        .0
-                        .borrow_mut()
-                        .compose
-                        .told
-                        .push(Told::Ready(words));
+                    let told = self.replayed(words);
+                    self.chat.0.borrow_mut().compose.told.push(told);
                 }
             }
             LinkEvent::TurnRefused {
@@ -701,6 +738,15 @@ impl Shell {
                     let to = m.runs.target();
                     m.compose.restore(text, to);
                 }
+                if (m.compose.pictured)
+                    .take_if(|p| *p == (generation, turn))
+                    .is_some()
+                {
+                    let to = m.runs.target();
+                    m.compose
+                        .told
+                        .push(super::screen_send::refusal(String::new(), to));
+                }
                 m.refresh();
             }
             _ => {}
@@ -710,6 +756,7 @@ impl Shell {
     /// Closes a question or held send its visit, target, pair or task no longer backs, and owes
     /// the box what changed.
     pub(super) fn compose_settle(&mut self, now: Instant) {
+        self.screen_settle();
         let online = self.open_session().is_some();
         let stops = !matches!(
             self.escape_decision(escape::Panel::Open, now),
