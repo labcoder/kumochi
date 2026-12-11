@@ -77,20 +77,40 @@ pub(super) fn url_targets<'a>(
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum PaintSite {
+    LeafShape,
+    Other,
+}
+
+impl PaintSite {
+    pub(super) fn of(node: Node<'_, '_>) -> Self {
+        if matches!(
+            node.tag_name().name(),
+            "path" | "line" | "rect" | "circle" | "ellipse" | "polygon" | "polyline"
+        ) && !node.children().any(|child| child.is_element())
+        {
+            Self::LeafShape
+        } else {
+            Self::Other
+        }
+    }
+}
+
 /// A `style` attribute: `name: value` pairs split by `;`.
-pub(super) fn declarations(node: Node<'_, '_>, text: &str) -> Result<(), SvgRefusal> {
+pub(super) fn declarations(site: PaintSite, text: &str) -> Result<(), SvgRefusal> {
     for declaration in text.split(';').filter(|part| !part.trim().is_empty()) {
         let (name, value) = declaration.split_once(':').ok_or(SvgRefusal::UnsafeStyle)?;
         let name = name.trim().to_ascii_lowercase();
         if !is_property(&name) {
             return Err(SvgRefusal::UnsafeStyle);
         }
-        property(node, &name, value)?;
+        property(site, &name, value)?;
     }
     Ok(())
 }
 
-pub(super) fn property(node: Node<'_, '_>, name: &str, value: &str) -> Result<(), SvgRefusal> {
+pub(super) fn property(site: PaintSite, name: &str, value: &str) -> Result<(), SvgRefusal> {
     if !plain_value(value) {
         return Err(SvgRefusal::UnsafeStyle);
     }
@@ -101,10 +121,7 @@ pub(super) fn property(node: Node<'_, '_>, name: &str, value: &str) -> Result<()
     }
     if matches!(name, "fill" | "stroke")
         && super::contains_ignoring_case(value, "url(")
-        && (!matches!(
-            node.tag_name().name(),
-            "path" | "line" | "rect" | "circle" | "ellipse" | "polygon" | "polyline"
-        ) || node.children().any(|child| child.is_element()))
+        && !matches!(site, PaintSite::LeafShape)
     {
         return Err(SvgRefusal::UnsafeStyle);
     }

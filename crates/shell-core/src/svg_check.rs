@@ -248,18 +248,16 @@ fn user_space(node: Node<'_, '_>, units: &str) -> Result<(), SvgRefusal> {
 }
 
 fn size(node: Node<'_, '_>) -> Result<(), SvgRefusal> {
-    // A single side can make the renderer infer an oversized viewport from the aspect ratio.
-    if node.tag_name().name() != "mask"
-        && node.has_attribute("width") != node.has_attribute("height")
-    {
-        return Err(SvgRefusal::BadSize);
-    }
-    for side in ["width", "height"]
-        .into_iter()
-        .filter_map(|name| node.attribute(name))
-    {
-        let value = side.trim();
-        number(value.strip_suffix("px").unwrap_or(value)).and_then(within_side)?;
+    // One inferred side can exceed the bound; omitted mask sides default to 120% of the viewport.
+    match (node.attribute("width"), node.attribute("height")) {
+        (Some(width), Some(height)) => {
+            for side in [width, height] {
+                let value = side.trim();
+                number(value.strip_suffix("px").unwrap_or(value)).and_then(within_side)?;
+            }
+        }
+        (None, None) if node.tag_name().name() != "mask" => {}
+        _ => return Err(SvgRefusal::BadSize),
     }
     if let Some(view_box) = node.attribute("viewBox") {
         let mut values = view_box
@@ -340,15 +338,16 @@ struct Expansion<'a, 'input> {
 impl<'a, 'input> Expansion<'a, 'input> {
     fn admit(&mut self, node: Node<'a, 'input>) -> Result<(), SvgRefusal> {
         element_rules(node)?;
+        let site = style::PaintSite::of(node);
         let mut targets = Vec::new();
         for attribute in node.attributes() {
             let (name, value) = (attribute.name(), attribute.value());
             style::url_targets(value, &mut targets)?;
             match (attribute.namespace(), name) {
                 (None | Some(XLINK_NS), "href") => targets.push(style::fragment(value)?),
-                (None, "style") => style::declarations(node, value)?,
+                (None, "style") => style::declarations(site, value)?,
                 (None, _) if ATTRIBUTES.contains(&name) => {}
-                (None, _) if style::is_property(name) => style::property(node, name, value)?,
+                (None, _) if style::is_property(name) => style::property(site, name, value)?,
                 (Some(XML_NS), "space" | "lang") => {}
                 _ => return Err(SvgRefusal::UnlistedAttribute),
             }

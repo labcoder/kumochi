@@ -33,7 +33,7 @@ buy more parses. `check` refuses with a `SvgRefusal`, which names a kind and nev
 | an `href`, `xlink:href` or `url(...)` that isn't `#id` (so no `data:`) | `ExternalReference` |
 | an unlisted inline style property, an escape, a comment, an unlisted function or an inherited resource | `UnsafeStyle` |
 | object-sized clip paths, masks or pattern tiles (`maskUnits` and `patternUnits` must explicitly say `userSpaceOnUse`) | `BoundingBoxUnits` |
-| root without both sides or a `viewBox`; a one-sided viewport; an invalid or oversized viewport or resource side | `BadSize` |
+| root without both sides or a `viewBox`; a mask missing either side; an unpaired, invalid or oversized viewport or resource side | `BadSize` |
 | a circular reference or a repeated `id` | `Reference` |
 | nesting over 32 | `TooDeep` |
 | over 5,000 elements | `TooManyElements` |
@@ -44,13 +44,14 @@ linearGradient radialGradient stop clipPath mask pattern title desc use`. Anythi
 including `script`, `foreignObject`, `animate*`, `set`, `marker`, `filter`, `image`, `a` and
 `style` elements, is refused. Inline `style` declarations and presentation attributes share the
 same property and value checks. A `fill` or `stroke` URL is allowed only on a leaf shape: a group
-or `use` could paint one pattern on many shapes. Explicit `inherit` is refused for those paints,
-`mask` and `clip-path`.
+or `use` could paint one pattern on many shapes. The checker determines this once per element,
+not once per declaration. Explicit `inherit` is refused for those paints, `mask` and `clip-path`.
 
 On `svg`, `use`, `pattern` and `mask`, each supplied width, height and `viewBox` side must be
-finite, positive and at most 4096 (`px` allowed on width and height). Except on masks, either
-both dimensions or neither must be supplied. This avoids inferring an unbounded second side
-from the aspect ratio. A root with neither must supply a `viewBox`.
+finite, positive and at most 4096 (`px` allowed on width and height). Masks require both
+dimensions: a missing side defaults to 120% of the viewport and can exceed the limit.
+Other elements in this group must give both dimensions or neither, so the aspect ratio
+can't imply an oversized second side. A root with neither must supply a `viewBox`.
 
 Depth, elements and points are counted on the tree as the renderer expands it: every `href` and
 `url(#id)` adds its target's whole content again, one level below the element that refers to it.
