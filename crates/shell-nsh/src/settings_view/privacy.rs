@@ -183,7 +183,8 @@ fn your_data(
                         .lines
                         .into_iter()
                         .map(|line| body(strings.with_app(line))),
-                ),
+                )
+                .children(row_state.guide.map(erase::guide_link)),
         );
     let clear_title = strings.with_names(Text::ClearChatTitle, assistant);
     let clear_under = match (clearing, clear_said) {
