@@ -1,0 +1,398 @@
+//! Checks an SVG block from a model's answer before anything draws it, and finds those blocks in
+//! the answer's Markdown. The check is an allowlist: an element, attribute or style property it
+//! doesn't list is refused, and a refused block stays a code block. It is the first of two layers;
+//! the renderer's own bounds are the second (`docs/development/svg-check.md`).
+
+use std::collections::HashMap;
+use std::fmt;
+
+use roxmltree::{Document, Node, NodeId, NodeType};
+
+mod fence;
+mod style;
+
+pub use fence::{SvgBlock, find_blocks};
+
+/// The largest block the check reads, in bytes of source.
+pub const MAX_BYTES: usize = 256 * 1024;
+/// The deepest element nesting, the root counting as one, with each reference's content one level
+/// below the element that refers to it.
+pub const MAX_DEPTH: usize = 32;
+/// The most elements, with each reference counting its whole target again.
+pub const MAX_ELEMENTS: u64 = 5000;
+/// The most path points, counted the same way: each run of digits in a `d` or `points` value
+/// and each closepath. A path segment always holds at least one, so this bounds the segments.
+pub const MAX_POINTS: u64 = 50_000;
+/// The largest width, height or `viewBox` side.
+pub const MAX_SIDE: f64 = 4096.0;
+/// The most SVG blocks one answer checks; a later one stays code.
+pub const MAX_BLOCKS_PER_ANSWER: usize = 2;
+
+const SVG_NS: &str = "http://www.w3.org/2000/svg";
+const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
+const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
+
+const ELEMENTS: [&str; 22] = [
+    "circle",
+    "clipPath",
+    "defs",
+    "desc",
+    "ellipse",
+    "g",
+    "line",
+    "linearGradient",
+    "mask",
+    "path",
+    "pattern",
+    "polygon",
+    "polyline",
+    "radialGradient",
+    "rect",
+    "stop",
+    "style",
+    "svg",
+    "text",
+    "title",
+    "tspan",
+    "use",
+];
+
+/// Attributes that are not style properties. `href` and `style` have their own rules.
+const ATTRIBUTES: [&str; 43] = ["onload", "onclick",
+    "class",
+    "clipPathUnits",
+    "cx",
+    "cy",
+    "d",
+    "dx",
+    "dy",
+    "fr",
+    "fx",
+    "fy",
+    "gradientTransform",
+    "gradientUnits",
+    "height",
+    "id",
+    "lengthAdjust",
+    "maskContentUnits",
+    "maskUnits",
+    "offset",
+    "pathLength",
+    "patternContentUnits",
+    "patternTransform",
+    "patternUnits",
+    "points",
+    "preserveAspectRatio",
+    "r",
+    "rotate",
+    "rx",
+    "ry",
+    "spreadMethod",
+    "textLength",
+    "transform",
+    "type",
+    "version",
+    "viewBox",
+    "width",
+    "x",
+    "x1",
+    "x2",
+    "y",
+    "y1",
+    "y2",
+];
+
+/// Why a block stays code. Kinds only: the source is the model's text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum SvgRefusal {
+    #[error("the block is over the size limit")]
+    TooLarge,
+    #[error("the block is not well-formed XML")]
+    Malformed,
+    #[error("the block has a document type declaration")]
+    Doctype,
+    #[error("the block has a processing instruction")]
+    ProcessingInstruction,
+    #[error("the root element is not svg")]
+    RootNotSvg,
+    #[error("an element is not on the list")]
+    UnlistedElement,
+    #[error("an attribute is not on the list")]
+    UnlistedAttribute,
+    #[error("a reference points outside the block")]
+    ExternalReference,
+    #[error("a style declaration is not allowed")]
+    UnsafeStyle,
+    #[error("a clip path or mask is sized by its object")]
+    BoundingBoxUnits,
+    #[error("a size is missing, not finite, zero or over the limit")]
+    BadSize,
+    #[error("a reference is circular or its id is not unique")]
+    Reference,
+    #[error("the elements nest too deep")]
+    TooDeep,
+    #[error("the block has too many elements")]
+    TooManyElements,
+    #[error("the block's paths have too many points")]
+    TooManyPoints,
+    #[error("the answer already has its SVG blocks")]
+    TooManyBlocks,
+}
+
+/// A block that passed the check. Only this type hands its source to a renderer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct CheckedSvg<'a> {
+    source: &'a str,
+}
+
+impl<'a> CheckedSvg<'a> {
+    pub fn source(&self) -> &'a str {
+        self.source
+    }
+}
+
+impl fmt::Debug for CheckedSvg<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CheckedSvg")
+            .field("bytes", &self.source.len())
+            .finish()
+    }
+}
+
+/// Counts one answer's SVG blocks: the first [`MAX_BLOCKS_PER_ANSWER`] are checked, and every later
+/// one is refused unread. A refused block still counts, so a hostile answer can't buy more parses.
+#[derive(Debug, Default)]
+pub struct AnswerBudget {
+    checked: usize,
+}
+
+impl AnswerBudget {
+    /// Checks the answer's next block.
+    ///
+    /// # Errors
+    /// [`SvgRefusal::TooManyBlocks`] past the budget, otherwise as [`check`].
+    pub fn check<'a>(&mut self, source: &'a str) -> Result<CheckedSvg<'a>, SvgRefusal> {
+        if self.checked >= MAX_BLOCKS_PER_ANSWER {
+            return Err(SvgRefusal::TooManyBlocks);
+        }
+        self.checked += 1;
+        check(source)
+    }
+}
+
+/// Checks one SVG block's source.
+///
+/// # Errors
+/// The first rule the block breaks.
+pub fn check(source: &str) -> Result<CheckedSvg<'_>, SvgRefusal> {
+    if source.len() > MAX_BYTES {
+        return Err(SvgRefusal::TooLarge);
+    }
+    // roxmltree accepts a DTD with no internal subset and keeps no node for it.
+    if contains_ignoring_case(source, "<!doctype") {
+        return Err(SvgRefusal::Doctype);
+    }
+    let document = Document::parse(source).map_err(|_| SvgRefusal::Malformed)?;
+    let root = document.root_element();
+    if root.tag_name().name() != "svg" || !in_svg(root) {
+        return Err(SvgRefusal::RootNotSvg);
+    }
+    if root.attribute("viewBox").is_none()
+        && (root.attribute("width").is_none() || root.attribute("height").is_none())
+    {
+        return Err(SvgRefusal::BadSize);
+    }
+    let mut expansion = Expansion::default();
+    for node in document.descendants() {
+        match node.node_type() {
+            NodeType::PI => return Err(SvgRefusal::ProcessingInstruction),
+            NodeType::Element => expansion.admit(node)?,
+            NodeType::Root | NodeType::Comment | NodeType::Text => {}
+        }
+    }
+    expansion.cost(root, 1)?;
+    Ok(CheckedSvg { source })
+}
+
+fn in_svg(node: Node<'_, '_>) -> bool {
+    node.tag_name().namespace().is_none_or(|ns| ns == SVG_NS)
+}
+
+fn contains_ignoring_case(text: &str, lower: &str) -> bool {
+    text.as_bytes()
+        .windows(lower.len())
+        .any(|window| window.eq_ignore_ascii_case(lower.as_bytes()))
+}
+
+fn element_rules(node: Node<'_, '_>) -> Result<(), SvgRefusal> {
+    let name = node.tag_name().name();
+    if !in_svg(node) || !ELEMENTS.contains(&name) {
+        return Err(SvgRefusal::UnlistedElement);
+    }
+    match name {
+        "svg" => size(node),
+        "clipPath" => user_space(node, "clipPathUnits", false),
+        "mask" => user_space(node, "maskUnits", true)
+            .and_then(|()| user_space(node, "maskContentUnits", false)),
+        "style" => style::sheet(node),
+        _ => Ok(()),
+    }
+}
+
+// usvg copies object-sized clip and mask content into every element that uses it.
+fn user_space(node: Node<'_, '_>, units: &str, required: bool) -> Result<(), SvgRefusal> {
+    match node.attribute(units) {
+        Some("userSpaceOnUse") => Ok(()),
+        None if !required => Ok(()),
+        _ => Err(SvgRefusal::BoundingBoxUnits),
+    }
+}
+
+fn size(node: Node<'_, '_>) -> Result<(), SvgRefusal> {
+    for side in ["width", "height"].into_iter().filter_map(|name| node.attribute(name)) {
+        let value = side.trim();
+        number(value.strip_suffix("px").unwrap_or(value)).and_then(within_side)?;
+    }
+    if let Some(view_box) = node.attribute("viewBox") {
+        let mut values = view_box
+            .split(|c: char| c == ',' || c.is_ascii_whitespace())
+            .filter(|part| !part.is_empty())
+            .map(number);
+        let (Some(_), Some(_), Some(width), Some(height), None) = (
+            values.next().transpose()?,
+            values.next().transpose()?,
+            values.next().transpose()?,
+            values.next().transpose()?,
+            values.next(),
+        ) else {
+            return Err(SvgRefusal::BadSize);
+        };
+        within_side(width)?;
+        within_side(height)?;
+    }
+    Ok(())
+}
+
+fn number(text: &str) -> Result<f64, SvgRefusal> {
+    text.parse::<f64>()
+        .ok()
+        .filter(|value| value.is_finite())
+        .ok_or(SvgRefusal::BadSize)
+}
+
+fn within_side(value: f64) -> Result<(), SvgRefusal> {
+    if value > 0.0 && value <= MAX_SIDE {
+        Ok(())
+    } else {
+        Err(SvgRefusal::BadSize)
+    }
+}
+
+fn points(node: Node<'_, '_>) -> u64 {
+    let data = match node.tag_name().name() {
+        "path" => node.attribute("d"),
+        "polygon" | "polyline" => node.attribute("points"),
+        _ => None,
+    };
+    let mut count = 0;
+    let mut in_digits = false;
+    for byte in data.unwrap_or_default().bytes() {
+        let digit = byte.is_ascii_digit();
+        if (digit && !in_digits) || byte.eq_ignore_ascii_case(&b'z') {
+            count += 1;
+        }
+        in_digits = digit;
+    }
+    count
+}
+
+#[derive(Clone, Copy)]
+struct Cost {
+    elements: u64,
+    points: u64,
+    height: usize,
+}
+
+enum Visit {
+    Open,
+    Done(Cost),
+}
+
+/// The tree as a renderer expands it: every `href` and `url(#id)` brings its target's content in
+/// again, so a `use` chain or a shared pattern can't multiply past the limits.
+#[derive(Default)]
+struct Expansion<'a, 'input> {
+    ids: HashMap<&'a str, Node<'a, 'input>>,
+    references: HashMap<NodeId, Vec<&'a str>>,
+    visits: HashMap<NodeId, Visit>,
+}
+
+impl<'a, 'input> Expansion<'a, 'input> {
+    fn admit(&mut self, node: Node<'a, 'input>) -> Result<(), SvgRefusal> {
+        element_rules(node)?;
+        let mut targets = Vec::new();
+        for attribute in node.attributes() {
+            let (name, value) = (attribute.name(), attribute.value());
+            style::url_targets(value, &mut targets)?;
+            match (attribute.namespace(), name) {
+                (None | Some(XLINK_NS), "href") => targets.push(style::fragment(value)?),
+                (None, "style") => style::declarations(value)?,
+                (None, _) if ATTRIBUTES.contains(&name) || style::is_property(name) => {}
+                (Some(XML_NS), "space" | "lang") => {}
+                _ => return Err(SvgRefusal::UnlistedAttribute),
+            }
+        }
+        if let Some(id) = node.attribute("id")
+            && self.ids.insert(id, node).is_some()
+        {
+            return Err(SvgRefusal::Reference);
+        }
+        if !targets.is_empty() {
+            self.references.insert(node.id(), targets);
+        }
+        Ok(())
+    }
+
+    fn cost(&mut self, node: Node<'a, 'input>, depth: usize) -> Result<Cost, SvgRefusal> {
+        if depth > MAX_DEPTH {
+            return Err(SvgRefusal::TooDeep);
+        }
+        match self.visits.get(&node.id()) {
+            Some(Visit::Open) => return Err(SvgRefusal::Reference),
+            Some(Visit::Done(cost)) if depth + cost.height - 1 > MAX_DEPTH => {
+                return Err(SvgRefusal::TooDeep);
+            }
+            Some(Visit::Done(cost)) => return Ok(*cost),
+            None => {}
+        }
+        self.visits.insert(node.id(), Visit::Open);
+        let mut total = Cost {
+            elements: 1,
+            points: points(node),
+            height: 1,
+        };
+        let referenced: Vec<_> = (self.references.get(&node.id()).into_iter().flatten())
+            .filter_map(|id| self.ids.get(id).copied())
+            .collect();
+        for part in node.children().filter(Node::is_element).chain(referenced) {
+            let cost = self.cost(part, depth + 1)?;
+            total.elements = total.elements.saturating_add(cost.elements);
+            total.points = total.points.saturating_add(cost.points);
+            total.height = total.height.max(cost.height + 1);
+            if total.elements > MAX_ELEMENTS {
+                return Err(SvgRefusal::TooManyElements);
+            }
+            if total.points > MAX_POINTS {
+                return Err(SvgRefusal::TooManyPoints);
+            }
+        }
+        if total.points > MAX_POINTS {
+            return Err(SvgRefusal::TooManyPoints);
+        }
+        self.visits.insert(node.id(), Visit::Done(total));
+        Ok(total)
+    }
+}
+
+#[cfg(test)]
+mod tests;
