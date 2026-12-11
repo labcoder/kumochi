@@ -244,7 +244,7 @@ fn a_backlog_past_the_bound_lets_the_engine_in_and_resumes_in_order() {
     assert_eq!(
         heard.take(),
         once("bind")
-            .chain(["reconnecting", "kumo", "peek copy"])
+            .chain(["reconnecting", "kumo"])
             .chain(reconnecting(255))
             .chain(["done"])
             .collect::<Vec<_>>()
@@ -289,7 +289,7 @@ fn a_backlog_under_the_bound_waits_without_a_wake() {
     assert_eq!(
         heard.take(),
         once("bind")
-            .chain(["reconnecting", "kumo", "peek copy"])
+            .chain(["reconnecting", "kumo"])
             .chain(reconnecting(2))
             .collect::<Vec<_>>()
     );
@@ -805,7 +805,7 @@ fn the_pump_logs_a_bound_windows_destruction_once() {
         assert_eq!(poll(running.as_mut()), Poll::Pending);
         assert_eq!(poll(running), Poll::Pending, "the link is still there");
     }
-    assert_eq!(posts, ["bind", "done", "peek copy", "destroyed"]);
+    assert_eq!(posts, ["bind", "done", "destroyed"]);
     assert!(
         natives_in.is_empty(),
         "the duplicate was heard and changed nothing"

@@ -1116,9 +1116,11 @@ fn a_failed_plain_escape_ignores_its_leases_press() {
 #[test]
 fn failed_keys_and_a_refused_plain_escape_put_the_shortcut_first_and_stop_below() {
     let jobs = Jobs::default();
-    let report = Report::wired(&[Role::Surfaces, Role::Escape, Role::Drawing]);
+    let report = Report::wired(&[Role::Surfaces, Role::Escape, Role::Drawing, Role::Keys]);
     let (mut shell, _heard, _stage) = presented_with(&jobs, report);
+    shell.plain_escape.source = EscapeSource::Own;
     assert_eq!(escape_asks(&mut shell), [EscapeAsk::Hold]);
+    shell.native(NativeEvent::KeysLost, Instant::now());
     shell.native(
         NativeEvent::PlainEscape(KeyEffect::EscapeRefused(true)),
         Instant::now(),

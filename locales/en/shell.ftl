@@ -796,6 +796,7 @@ shortcut-practice = Hold and release the shortcut, or tap it twice. This won’t
 shortcut-refused = That combination isn’t supported. Try sided modifiers, with an optional function key pressed last.
 shortcut-cancelled = Shortcut entry ended. Press the button to try again.
 shortcut-unavailable = The shortcut listener is unavailable.
+shortcut-unwired = This build of { $app } doesn’t listen for a shortcut yet.
 shortcut-global-unavailable = The custom shortcut is saved, but isn’t active outside this control.
 shortcut-old-value = The saved combination isn’t supported. The profile uses the default choice.
 shortcut-unverified = This profile’s shortcut couldn’t be verified. No shortcut is active.

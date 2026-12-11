@@ -2488,9 +2488,66 @@ fn a_backend_with_no_role_is_asked_nothing_and_its_keys_and_watch_are_failed() {
         "no placement"
     );
     assert!(shell.native(NativeEvent::Tick, now).is_none());
-    assert_eq!((shell.keys.failed, shell.watch_failed), (true, true));
+    assert_eq!(
+        (shell.keys.state, shell.watch_failed),
+        (KeysState::Unwired, true)
+    );
     keyed(&mut shell, 1, KeyEffect::OpenInput);
     assert!(owed(&mut shell).is_empty(), "no backend");
+}
+
+/// The newest peek copy the events so far owed, and the Settings shortcut section they gave.
+fn first_light_peek(report: Report, lose_keys: bool) -> (PeekCopy, ShortcutSection) {
+    let now = Instant::now();
+    let (mut shell, _) = place_with(Shell::new(LinkHandle::detached()), report, now);
+    if lose_keys {
+        shell.native(NativeEvent::KeysLost, now);
+    }
+    shell.apply(LinkEvent::Connected(session(1)));
+    shell.apply(settings_at(1, DockPosition::TopCenter));
+    let (mut copy, mut section) = (None, None);
+    for owed in shell.owed.drain(..) {
+        match owed {
+            Owed::Next(Next::PeekCopy(peek)) => copy = Some(peek),
+            Owed::Next(Next::Shortcut(shortcut)) => section = Some(shortcut),
+            _ => {}
+        }
+    }
+    (
+        copy.expect("the connected dock owes the peek"),
+        section.unwrap_or_default(),
+    )
+}
+
+/// First light's Mac report wires no keys, which isn't a failure: the peek has no failure line
+/// and no shortcut hint. Mutation: read an unwired report as a lost one.
+#[test]
+fn a_build_without_keys_shows_no_shortcut_failure() {
+    let report = Report::wired(&[Role::Surfaces, Role::Escape, Role::Drawing]);
+    let (copy, section) = first_light_peek(report, false);
+    assert_eq!(copy.first, "Ready");
+    assert_eq!((copy.destructive, copy.hint), (false, None));
+    assert_ne!(copy.second, "Check your shortcut settings.");
+    assert!(
+        section.is_unwired(),
+        "Settings say the build has no shortcut yet"
+    );
+}
+
+/// Windows wires the keys, so keys it then loses still fail the shortcut, and keys it keeps still
+/// show the hint. Mutations: let a lost wired report read as unwired; drop the hint's gate.
+#[test]
+fn wired_keys_show_their_hint_until_lost_and_then_the_failure() {
+    let (armed, section) = first_light_peek(WIRED, false);
+    assert_eq!((armed.first.as_str(), armed.destructive), ("Ready", false));
+    assert!(armed.hint.is_some());
+    assert!(!section.is_unwired());
+    let (lost, section) = first_light_peek(WIRED, true);
+    assert_eq!(
+        (lost.first.as_str(), lost.destructive, lost.hint),
+        ("Kumochi can’t hear your shortcut.", true, None)
+    );
+    assert!(!section.is_unwired());
 }
 
 // 6.7's reopen, owed to the first repeatable opener.

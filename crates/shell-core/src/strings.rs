@@ -592,6 +592,7 @@ texts! {
     ShortcutRefused => "shortcut-refused",
     ShortcutCancelled => "shortcut-cancelled",
     ShortcutUnavailable => "shortcut-unavailable",
+    ShortcutUnwired => "shortcut-unwired",
     ShortcutGlobalUnavailable => "shortcut-global-unavailable",
     ShortcutOldValue => "shortcut-old-value",
     ShortcutUnverified => "shortcut-unverified",

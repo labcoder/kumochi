@@ -105,7 +105,10 @@ ends the process itself. `main` holds the slot (`Hold`) for the process's life, 
 `main` holds its lock, and empties it if the quit didn't.
 
 **The dock's window.** The Mac's `REPORT` wires `Surfaces`, `Escape` and `Drawing`, which only
-first light's Dev build reaches, and leaves the keys and the screen watch failed. `run_app`'s window is
+first light's Dev build reaches, and leaves the keys and the screen watch unwired. The pump reads an
+unwired `Keys` as `KeysState::Unwired`, not as a failure: the peek has no shortcut-failed line and
+no shortcut hint, and Settings → Shortcut says the build has no shortcut yet (`ShortcutUnwired`).
+`run_app`'s window is
 an invisible host, and the root's dock window is its own `NSWindow`, which NativeShell moves the
 root's views into before the bind's task runs. So `macos/binding.rs`'s marker is an empty `NSView`
 with no adoption step: the bind takes the window that view sits in, and refuses the host's. Only
@@ -552,8 +555,9 @@ is three quarters of `foreground`: composited from the tokens, `muted-foreground
 At rest (Ready or Quiet) the peek's first line is the shortcut hint, its words and keycaps laid
 out as one wrapping row so a line never breaks inside a word: "Hold Ctrl + Alt to speak, double
 tap to write" while voice is on, "Double tap Ctrl + Alt to write" otherwise. It shows the default
-chord, the only one heard outside Settings yet. The second line is the glance row: the voice word,
-with a `primary` dot while voice is on, then the default model, each its own reader stop; a long
+chord, the only one heard outside Settings yet, and only while the keys are `Armed`: a build whose
+`Report` wires no `Keys` shows no hint, and a lost one shows the shortcut failure. The second line
+is the glance row: the voice word, with a `primary` dot while voice is on, then the default model, each its own reader stop; a long
 model name truncates.
 
 The root owns three values:
@@ -2544,10 +2548,15 @@ thread:
   of its own that sees failure. A failed send loses the hold: it gives the talk Esc back, delivers
   nothing more, and no later dock gets keys. `stamp` counts the `KeysUi` made on the UI thread,
   armed or not: the pump's `KeysRole` drops an older one's effects, and an end for any hold but
-  its current one. `KeysLost`, or a `Report`
-  without `Keys`, fails the role for good; a newer `KeysUi` starts its stamp over but never revives
-  a failed role. Where plain Esc is the keys' own (`EscapeSource::Keys`), `KeysLost` fails it
-  too; a `Report` without `Escape` fails plain Esc alone.
+  its current one. The pump's `KeysRole` holds a `KeysState`: `Armed`, `Unwired` (the `Report`
+  has no `Keys`) or `Lost` (`KeysLost`). Either of the other two ends the role for good, as the
+  keys' effects, the screen watch and a release's offer read it (`heard`); a newer `KeysUi` starts
+  its stamp over but never revives it. Only `Lost` is a failure the user sees: the peek's
+  "can't hear your shortcut" line and Settings' "The shortcut listener is unavailable.". An
+  `Unwired` role shows neither the failure nor the hint, and Settings says this build doesn't
+  listen for a shortcut yet. Windows wires `Keys`, so it only ever reaches `Armed` or `Lost`.
+  Where plain Esc is the keys' own (`EscapeSource::Keys`), `KeysLost` fails it too; a `Report`
+  without `Escape` fails plain Esc alone.
 - A double tap (`Effect::OpenInput`) opens the typing panel, as the Gate opener does.
 
 ```mermaid

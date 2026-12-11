@@ -90,6 +90,8 @@ pub(crate) struct Section {
     candidate: Option<ShortcutChord>,
     saving: bool,
     feedback: Option<Feedback>,
+    /// The build has no shortcut listener yet, so a missing one isn't a failure.
+    unwired: bool,
 }
 
 impl Default for Section {
@@ -106,6 +108,7 @@ impl From<&Binding> for Section {
             candidate: binding.candidate(),
             saving: binding.saving(),
             feedback: binding.feedback(),
+            unwired: false,
         }
     }
 }
@@ -255,6 +258,19 @@ fn pad_view(
 }
 
 impl Section {
+    /// Marks the section's lost listener as one this build never had.
+    pub(crate) fn unwired(self, unwired: bool) -> Self {
+        Self {
+            unwired: unwired && self.feedback == Some(Feedback::ListenerUnavailable),
+            ..self
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_unwired(self) -> bool {
+        self.unwired
+    }
+
     fn can_press(self, action: Action) -> bool {
         if self.saving {
             return false;
@@ -304,6 +320,9 @@ impl Section {
                     Some(Text::ShortcutCancelled)
                 }
                 (_, Some(Feedback::Refused)) => Some(Text::ShortcutRefused),
+                (_, Some(Feedback::ListenerUnavailable)) if self.unwired => {
+                    Some(Text::ShortcutUnwired)
+                }
                 (_, Some(Feedback::ListenerUnavailable)) => Some(Text::ShortcutUnavailable),
                 (_, Some(Feedback::SaveFailed)) => Some(Text::ShortcutNotSaved),
                 (_, Some(Feedback::Practiced(Practiced::Held))) => Some(Text::ShortcutHeld),
@@ -315,7 +334,11 @@ impl Section {
         };
         if let Some(detail) = detail {
             line.push('\n');
-            line.push_str(&strings.get(detail));
+            line.push_str(&if detail == Text::ShortcutUnwired {
+                strings.with_app(detail)
+            } else {
+                strings.get(detail)
+            });
         }
         if let Some(note) = match self.saved {
             Some(ShortcutView::Custom(_)) => Some(Text::ShortcutGlobalUnavailable),
@@ -362,6 +385,28 @@ mod tests {
 
     thread_local! {
         static ACTIONS: RefCell<Vec<Action>> = const { RefCell::new(Vec::new()) };
+    }
+
+    #[test]
+    fn a_build_without_a_listener_says_so_where_a_lost_one_says_unavailable() {
+        let listener_gone = Section {
+            feedback: Some(Feedback::ListenerUnavailable),
+            ..Section::default()
+        };
+        assert!(
+            listener_gone
+                .description()
+                .ends_with("\nThe shortcut listener is unavailable.")
+        );
+        assert!(
+            listener_gone
+                .unwired(true)
+                .description()
+                .ends_with(&format!(
+                    "\nThis build of {} doesn’t listen for a shortcut yet.",
+                    kumochi_protocol::constants::DISPLAY_NAME
+                ))
+        );
     }
 
     struct PendingPractice;
@@ -455,6 +500,7 @@ mod tests {
             candidate: Some(ShortcutChord::DEFAULT),
             saving: false,
             feedback: None,
+            unwired: false,
         };
         assert_eq!(
             press_focused(candidate, "Save shortcut"),
