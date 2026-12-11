@@ -211,6 +211,9 @@ pub(super) struct Compose {
     pub(super) covering: Option<super::screen_send::ScreenSend>,
     /// The pair and turn of the newest pictured send written, whose refusal says so.
     pub(super) pictured: Option<(u64, u32)>,
+    /// A settle dropped a ticked check since the box's last press: a deferred send comes back
+    /// refused, never plain.
+    pub(super) screen_lost: bool,
     /// What the box was last told, while a visit shows it.
     shown: Option<Composer>,
     /// The model picker while it's open, and what its chip edited when it opened.
@@ -278,6 +281,7 @@ impl Shell {
     }
 
     fn send(&mut self, visit: Visit, words: String, now: Instant) {
+        self.chat.0.borrow_mut().compose.screen_lost = false;
         let session = self.open_session();
         if self.typed_cut(&visit, session.as_ref(), &words, now) {
             return;
@@ -382,7 +386,7 @@ impl Shell {
     /// The pair takes the waiting send: its box sends it again while it holds exactly it.
     pub(in crate::platform::shell) fn typed_ready(&mut self, send: CutSend) {
         if self.typed_current(&send) {
-            let told = Told::Ready(send.words);
+            let told = self.replayed(send.words);
             self.chat.0.borrow_mut().compose.told.push(told);
         }
     }
@@ -709,12 +713,8 @@ impl Shell {
                     && self.admits_chat(visit.host())
                     && self.chat.0.borrow().visit.as_ref() == Some(&visit)
                 {
-                    self.chat
-                        .0
-                        .borrow_mut()
-                        .compose
-                        .told
-                        .push(Told::Ready(words));
+                    let told = self.replayed(words);
+                    self.chat.0.borrow_mut().compose.told.push(told);
                 }
             }
             LinkEvent::TurnRefused {

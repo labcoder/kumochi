@@ -20,10 +20,12 @@ use kumochi_render::fixture::{self, Asked};
 use kumochi_render::{HostId, Report as StageReport};
 use kumochi_scene::record::ScreenDisplay;
 use kumochi_shell_core::input::TalkHeld;
+use kumochi_shell_core::link::output::{ActiveRun, PairForTests, TurnBlock};
 use kumochi_shell_core::link::{LinkEvent, LinkState};
 use kumochi_shell_core::platform::microphone::Finalization;
 use kumochi_shell_core::presence::typing::Submission;
 use kumochi_shell_core::runs::ScreenNotice;
+use kumochi_shell_core::voice::barge::RECHECK;
 
 use super::super::capture_tests::connected_on;
 use super::super::tests::settings_at;
@@ -2186,6 +2188,58 @@ fn a_refused_pictured_turn_gives_its_words_back_with_its_notice() {
         panic!("the words back, then the notice: {told:?}");
     };
     assert_eq!(words.as_str(), WORDS);
+}
+
+/// Run 7's ended tail speaks on pair 1 and keeps a typed turn out while `block` is `Speech`; once it
+/// is `Open` the pair takes turns.
+fn speech_keeps_out(shell: &Shell, block: TurnBlock, now: Instant) {
+    let speaking = matches!(block, TurnBlock::Speech);
+    shell.link.output().speech_for_tests(|speech| {
+        if speaking {
+            speech.lease = Some((1, RunId(7), now + Duration::from_secs(600)));
+        }
+        speech.pair = Some(PairForTests {
+            session: 1,
+            block,
+            active: speaking.then_some(ActiveRun::Ended(RunId(7))),
+            ready: !speaking,
+            turns: !speaking,
+        });
+    });
+    let session = shell.session.as_ref().expect("connected");
+    session.present_for_tests(speaking.then_some(RunId(7)));
+}
+
+/// A ticked send pressed over Kumo's speech waits for the pair; once a settle drops its check
+/// meanwhile, it comes back refused, never sent plain: nothing goes, the notice shows and the
+/// words stay, and the next Enter sends. Mutation: give a deferred send back whatever the check.
+#[test]
+fn a_deferred_send_whose_check_was_dropped_comes_back_refused() {
+    let now = Instant::now();
+    let mut typed = typed_ready(now);
+    typed.ask(chat::compose::Input::ScreenCheck(true), now);
+    speech_keeps_out(&typed.shell, TurnBlock::Speech, now);
+    typed.ask(chat::compose::Input::Send(WORDS.into()), now);
+    assert!(typed.told_box(now).is_empty(), "the words wait in the box");
+    assert!(typed.checked(), "still ticked while they wait");
+    typed.shell.counter = None;
+    assert!(typed.told_box(now).is_empty(), "nothing told yet");
+    assert!(!typed.checked(), "the settle dropped it");
+    speech_keeps_out(&typed.shell, TurnBlock::Open, now);
+    assert!(
+        typed
+            .shell
+            .native(NativeEvent::Tick, now + RECHECK)
+            .is_none()
+    );
+    assert!(refused_with(
+        &typed.told_box(now),
+        WORDS,
+        Text::TypedScreenFailed
+    ));
+    assert_eq!(typed.turns(), []);
+    typed.ask(chat::compose::Input::Send(WORDS.into()), now + RECHECK);
+    assert_eq!(typed.turns().len(), 1, "the next Enter sends");
 }
 
 /// A plain turn's refusal after a pictured one went shows no screen notice; a plain turn keeps no
