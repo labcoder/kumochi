@@ -531,7 +531,7 @@ fn send_row(
         .items_center()
         .gap(px(4.0))
         .accessible(true)
-        .label(strings.talk_keys(shortcut::HEARD))
+        .label(strings.with_keys(Text::MessageTalkKeys, shortcut::HEARD))
         .children(strings.keycaps(shortcut::HEARD).into_iter().map(keycap));
     view()
         .relative()
@@ -1261,7 +1261,7 @@ mod tests {
         };
         let strings = Strings::english();
         [
-            strings.talk_keys(shortcut::HEARD),
+            strings.with_keys(Text::MessageTalkKeys, shortcut::HEARD),
             strings.get(Text::MessageSend),
             strings.get(Text::MessageStop),
         ]

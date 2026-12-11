@@ -5,6 +5,7 @@ use std::time::Duration;
 use kumochi_protocol::message::{
     DeliveryProof, DraftId, EventId, HistoryFailureCause, RunId, ThreadId,
 };
+use kumochi_shell_core::input::shortcut;
 use kumochi_shell_core::runs::Shown;
 use kumochi_shell_core::runs::{Asking, RepeatRefusal};
 use kumochi_shell_core::strings::{Strings, Text};
@@ -109,6 +110,9 @@ pub(super) fn row(list: List, assistant: &str, key: RowKey, row: Row) -> impl In
         }
         (RowKey::Greeting, _) => centered(caption(
             strings.with_names(Text::OnboardingGreeting, assistant),
+        ))
+        .child(caption(
+            strings.with_keys(Text::ChatGreetingHowto, shortcut::HEARD),
         )),
         (RowKey::Answer(_) | RowKey::AnswerAfter(..) | RowKey::Event(_), _) => {
             unreachable!("message keys are paired with message rows")

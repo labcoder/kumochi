@@ -99,6 +99,7 @@ recovery-sign-in = Sign in
 dismiss-notice = Dismiss
 chat-live-cut = Earlier streamed text isn't shown here.
 chat-empty = Start a conversation.
+chat-greeting-howto = Type below, or hold { $keys } to speak
 chat-fixture-engine = Fixture mode
 chat-loading = Loading messages…
 chat-history-failed = Couldn't load messages. Try again.

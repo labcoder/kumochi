@@ -1335,6 +1335,18 @@ fn a_failed_history_read_offers_retry_until_the_page_is_read_or_history_goes_off
 }
 
 #[test]
+fn an_empty_history_greets_and_names_the_talk_keys_under_the_greeting() {
+    let mut m = Mounted::new(0);
+    m.chat
+        .fixture_update(|threads, _| reply(threads, &older(None), RangeInclusive::new(1, 0), None));
+    m.change(Change::Publish);
+    assert_eq!(
+        m.words(),
+        ["Hi, I’m Kumo", "Type below, or hold Ctrl + Alt to speak"]
+    );
+}
+
+#[test]
 fn resizing_inside_a_tall_message_keeps_the_same_share_of_its_height() {
     let mut m = Mounted::ending_at(1, 1000);
     let wide_height = m.tall_row_height();
