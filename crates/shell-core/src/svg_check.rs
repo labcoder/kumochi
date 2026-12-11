@@ -58,7 +58,7 @@ const ELEMENTS: [&str; 22] = [
 ];
 
 /// Attributes that are not style properties. `href` and `style` have their own rules.
-const ATTRIBUTES: [&str; 43] = ["onload", "onclick",
+const ATTRIBUTES: [&str; 41] = [
     "class",
     "clipPathUnits",
     "cx",
