@@ -6,15 +6,16 @@ use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::RunId;
 use kumochi_shell_core::escape::{
-    self, Activity, AfterClear, Escape, Panel, SpeechEscapeOwner, SpeechPress, SpeechRoute,
-    SpeechStop,
+    self, Activity, AfterClear, AfterPull, Escape, Panel, SpeechEscapeOwner, SpeechPress,
+    SpeechRoute, SpeechStop,
 };
 use kumochi_shell_core::link::Session;
 use kumochi_shell_core::link::policy::Told;
 use kumochi_shell_core::presenter::owner::{self, Port};
 use kumochi_shell_core::settings::Field;
 
-use super::{EscapeAsk, KeyEffect, Next, Owed, Scenes, Shell, TypingEvent};
+use super::pointer::PullInput;
+use super::{EscapeAsk, KeyEffect, Next, Owed, Request, Scenes, Shell, TypingEvent};
 
 const NAMES: [Field; 2] = [Field::Assistant, Field::User];
 
@@ -149,6 +150,46 @@ impl Shell {
             None => {
                 self.escape(Panel::Closed);
             }
+        }
+    }
+
+    /// A step of Kumo's pull, told to the view that owns the drag after Esc's own order for an
+    /// `Escaped` one. The dock stays where it is while the pull holds the pointer, and nothing is
+    /// grabbed once quitting.
+    pub(super) fn pulled(&mut self, input: PullInput, now: Instant) -> Option<Request> {
+        if self.quit && matches!(input, PullInput::Press { .. }) {
+            return None;
+        }
+        if input == PullInput::Escaped {
+            self.pull_escaped(now);
+        }
+        self.owed.push(Owed::Next(Next::Pull(input)));
+        let held = matches!(input, PullInput::Press { .. } | PullInput::Move(_));
+        self.placing.hold(held, &mut self.dock, now)
+    }
+
+    /// Esc cancelled the pull, which held it on the UI thread. As every press it takes the screen
+    /// marks, and then, as D1's `AfterPull`, stops only the answer whose marks it took.
+    fn pull_escaped(&mut self, now: Instant) {
+        let speech = SpeechPress::capture(self.speech.lease, now, SpeechEscapeOwner::Panel);
+        let marked = match &self.scenes {
+            Scenes::Drawn(drawings) => drawings.presenter().marks_shown(),
+            Scenes::Refused(_) => None,
+        };
+        let press = escape::Press::new(speech, marked, &self.chat.runs());
+        #[expect(
+            clippy::redundant_closure_for_method_calls,
+            reason = "the method's path fixes the driver's lifetime before the borrow names it"
+        )]
+        self.drive(|driver| driver.marks_changed());
+        match press.after_pull() {
+            Some(AfterPull::Speech(speech)) => {
+                self.stop_speech(speech, now);
+            }
+            Some(AfterPull::Run) => {
+                self.stop_moving();
+            }
+            None => {}
         }
     }
 

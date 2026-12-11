@@ -176,6 +176,7 @@ impl Component for Peek {
             },
             (heard, VoiceLevel::default()),
             chords,
+            async_channel::unbounded().1,
         ))
     }
 }

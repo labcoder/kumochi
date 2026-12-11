@@ -9,7 +9,7 @@ use super::math::{Vec2, mix, smoothstep, v2};
 use super::neck::{Neck, Rect, SNAP_LEN};
 
 /// The body's width in the peek, logical pixels.
-pub(crate) const PEEK_WIDTH: f32 = 64.0;
+pub const PEEK_WIDTH: f32 = 64.0;
 /// The body's width once it's pulled out, logical pixels.
 pub const CARRY_WIDTH: f32 = 84.0;
 /// The spring's natural frequency, per second: the body catches up with the pointer, or gets

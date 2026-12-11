@@ -9,7 +9,7 @@ use kumochi_shell_core::platform::presence::{HoverBoundary, is_promoted_mouse, s
 use kumochi_shell_core::presence::drag::Event;
 use kumochi_shell_core::presence::geometry::{
     Position,
-    peek::{Action, Press, Visibility},
+    peek::{Action, Hit, Press, Visibility},
 };
 use kumochi_shell_core::presence::surface::SurfaceId;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -22,7 +22,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::super::keys::{DragEscape, EscapeLease, escape_lease};
 use super::{KeysUi, Preview, binding};
-use crate::platform::shell::pointer::{Dragged, PeekPointer};
+use crate::platform::shell::pointer::{Dragged, PeekPointer, PullInput};
 use crate::platform::shell::{DockGeometry, NativeEvent};
 
 /// The note for keys that couldn't give plain Esc back, so Windows may still hold it for them.
@@ -34,6 +34,24 @@ thread_local! {
 
 /// Left button held in a mouse move's `wParam`.
 const MK_LBUTTON: usize = 1;
+
+/// What a held press drags: the bar, or Kumo out of the peek.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Bar,
+    Pull,
+}
+
+impl Kind {
+    /// A press on Kumo pulls it; one on the band or corridor drags the bar.
+    fn of(hit: Hit, bar_or_corridor: bool) -> Option<Self> {
+        match hit {
+            Hit::Kumo => Some(Self::Pull),
+            _ if bar_or_corridor => Some(Self::Bar),
+            _ => None,
+        }
+    }
+}
 
 struct Hold {
     hwnd: HWND,
@@ -215,9 +233,22 @@ impl Pointer {
     }
 
     pub(super) fn cancel(&self) -> bool {
+        if let Some(lost) = self.rules.pulled(Event::SourceClosed) {
+            self.end_pull(lost);
+        }
         let moved = self.rules.cancel();
         self.release();
         moved
+    }
+
+    /// Tells Kumo's view how its pull ended, then gives the pointer and Esc back. A leave held
+    /// back while the pull had capture is told now.
+    fn end_pull(&self, ended: PullInput) {
+        binding::tell(NativeEvent::Pull(ended));
+        self.release();
+        if !self.tracked.inside() {
+            self.hover(false);
+        }
     }
 
     fn interrupt(&self) {
@@ -232,7 +263,7 @@ impl Pointer {
         super::preview(Preview::Refresh);
     }
 
-    fn begin(&self, hwnd: HWND, point: [i32; 2], g: DockGeometry, press: Press) {
+    fn begin(&self, hwnd: HWND, point: [i32; 2], g: DockGeometry, press: Press, kind: Kind) {
         if !press.touch_or_pen && !native::mouse_message() {
             self.rules.drop_press();
             return;
@@ -246,7 +277,11 @@ impl Pointer {
         }
         let stamp = input(Input::stamp);
         let Some(timer) = timer_id(stamp) else { return };
-        if !self.rules.press_bar(point, g.area, g.scale, stamp) {
+        let took = match kind {
+            Kind::Bar => self.rules.press_bar(point, g.area, g.scale, stamp),
+            Kind::Pull => self.rules.press_kumo(stamp),
+        };
+        if !took {
             return;
         }
         let Some(escape) = native::escape(hwnd, &self.escape) else {
@@ -277,6 +312,8 @@ impl Pointer {
         if native::owner() != hwnd {
             self.rules.cancel_drag();
             self.release();
+        } else if kind == Kind::Pull {
+            binding::tell(NativeEvent::Pull(PullInput::Press { stamp, at: point }));
         }
     }
 
@@ -332,6 +369,13 @@ impl Pointer {
             },
             _ => Event::Preempt,
         };
+        if let Some(pulled) = self.rules.pulled(event) {
+            match pulled {
+                PullInput::Move(_) => binding::tell(NativeEvent::Pull(pulled)),
+                ended => self.end_pull(ended),
+            }
+            return;
+        }
         let (effect, release) = match self.rules.dragged(event, target, Some(g)) {
             Dragged::Still => return,
             Dragged::Previewed => {
@@ -387,7 +431,9 @@ impl Pointer {
             // shortcut: read when handled, not when queued, so a hold taken between the drag's
             // give-back and its queued press lets that press count; add a per-press generation
             // if that is ever seen.
-            if held {
+            if let Some(escaped) = self.rules.pulled(Event::Escape) {
+                self.end_pull(escaped);
+            } else if held {
                 self.interrupt();
             }
             return Some(LRESULT(0));
@@ -397,8 +443,13 @@ impl Pointer {
             WM_MOUSELEAVE => {
                 self.rules.drop_press();
                 if self.tracked.on_pointer(hwnd, msg) == Some(false) {
-                    self.hover(false);
-                    if held && native::owner() != hwnd {
+                    let captured = held && native::owner() == hwnd;
+                    // A pull with capture keeps the peek open wherever the pointer goes; its end
+                    // tells the leave.
+                    if !(captured && self.rules.pulling()) {
+                        self.hover(false);
+                    }
+                    if held && !captured {
                         self.interrupt();
                     }
                 }
@@ -410,7 +461,9 @@ impl Pointer {
                     seq: input(Input::stamp),
                     released: None,
                 };
-                if matches!(self.rules.dragged(loss, None, None), Dragged::Lost) {
+                if let Some(lost) = self.rules.pulled(loss) {
+                    self.end_pull(lost);
+                } else if matches!(self.rules.dragged(loss, None, None), Dragged::Lost) {
                     self.lost();
                 }
                 return None;
@@ -453,14 +506,17 @@ impl Pointer {
             self.rules.retain_tap(target, point, g);
         }
         if held {
-            let current =
-                msg != WM_LBUTTONUP || (native::mouse_message() && native::can_release(hwnd));
+            let mouse = msg != WM_LBUTTONUP || native::mouse_message();
+            let current = mouse && (msg != WM_LBUTTONUP || native::can_release(hwnd));
             if self.rules.held_stamp() != stamp || self.geometry.get() != Some(g) {
                 return Some(LRESULT(0));
             }
-            if native::owner() == hwnd && !promoted && current {
+            let owned = native::owner() == hwnd && !promoted;
+            if owned && current {
                 self.dragging(msg, wparam, point, target, g);
-            } else {
+            } else if !(owned && mouse && self.rules.pulling()) {
+                // A pull's release behind a queued Esc or change is left to that message, so
+                // Esc cancels it; the watchdog ends it if nothing comes.
                 self.interrupt();
             }
             return Some(LRESULT(0));
@@ -478,10 +534,10 @@ impl Pointer {
             binding::tell(event);
         } else if msg == WM_LBUTTONDOWN
             && tracked
-            && g.shapes.bar_or_corridor(point)
             && let Some(press) = target
+            && let Some(kind) = Kind::of(press.hit, g.shapes.bar_or_corridor(point))
         {
-            self.begin(hwnd, point, g, press);
+            self.begin(hwnd, point, g, press, kind);
         }
         Some(LRESULT(0))
     }
@@ -790,7 +846,7 @@ mod tests {
             ),
         ] {
             let start = [400, y];
-            pointer.begin(HWND::default(), start, g, press);
+            pointer.begin(HWND::default(), start, g, press, Kind::Bar);
             assert_eq!(pointer.rules.held_stamp(), None);
             pointer.rules.retain_tap(Some(press), [405, y], g);
             assert!(matches!(
@@ -801,7 +857,7 @@ mod tests {
                         Click::BarTapped
                     )
             ));
-            pointer.begin(HWND::default(), start, g, press);
+            pointer.begin(HWND::default(), start, g, press, Kind::Bar);
             pointer.rules.retain_tap(Some(press), [406, y], g);
             assert!(
                 pointer.button(WM_LBUTTONUP, Some(press)).is_none(),
@@ -812,7 +868,7 @@ mod tests {
             hit: Hit::Peek,
             touch_or_pen: false,
         };
-        pointer.begin(HWND::default(), [400, 63], g, corridor);
+        pointer.begin(HWND::default(), [400, 63], g, corridor, Kind::Bar);
         pointer.rules.retain_tap(Some(corridor), [400, 64], g);
         assert!(
             pointer.button(WM_LBUTTONUP, Some(corridor)).is_none(),
@@ -838,7 +894,7 @@ mod tests {
             hit: Hit::Bar,
             touch_or_pen: false,
         };
-        pointer.begin(HWND::default(), [400, 4], g, bar);
+        pointer.begin(HWND::default(), [400, 4], g, bar, Kind::Bar);
         assert!(
             pointer.rules.held_stamp().is_some(),
             "the drag starts under the drawing's Esc"
@@ -871,7 +927,7 @@ mod tests {
             hit: Hit::Bar,
             touch_or_pen: false,
         };
-        pointer.begin(HWND::default(), [400, 4], g, bar);
+        pointer.begin(HWND::default(), [400, 4], g, bar, Kind::Bar);
         let id = plain_id(&pointer.keys).expect("the drag holds Esc");
         let press = || pointer.message(HWND::default(), WM_HOTKEY, WPARAM(id), LPARAM(0));
         assert_eq!(press(), Some(LRESULT(0)), "the press cancels the drag");

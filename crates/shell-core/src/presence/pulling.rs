@@ -111,6 +111,26 @@ impl Grab {
             motion,
         }
     }
+
+    /// The same grab with its free body kept inside `overlay` too, a physical screen rectangle:
+    /// the window the body is drawn in, where it's smaller than the pull area.
+    #[must_use]
+    pub fn within(mut self, overlay: [i32; 4]) -> Self {
+        let overlay = self.space.rect(overlay);
+        let lo = v2(
+            self.bounds.origin.x.max(overlay.origin.x),
+            self.bounds.origin.y.max(overlay.origin.y),
+        );
+        let hi = v2(
+            (self.bounds.origin.x + self.bounds.size.x).min(overlay.origin.x + overlay.size.x),
+            (self.bounds.origin.y + self.bounds.size.y).min(overlay.origin.y + overlay.size.y),
+        );
+        self.bounds = Rect {
+            origin: lo,
+            size: v2((hi.x - lo.x).max(0.0), (hi.y - lo.y).max(0.0)),
+        };
+        self
+    }
 }
 
 /// Which lifetime is current.
@@ -455,6 +475,26 @@ mod tests {
                     size: v2(584.0, 260.0),
                 },
                 motion: Motion::Full,
+            }
+        );
+    }
+
+    #[test]
+    fn a_grab_within_a_smaller_overlay_keeps_the_free_body_inside_it() {
+        let grab = Grab::new(
+            SPACE,
+            [-760, 18, 80, 4],
+            [-800, 0, 160, 40],
+            v2(400.0, 60.0),
+            Motion::Full,
+        );
+        // The overlay is (224, 0) 400 by 160 in pull space, inside the pull area of the test
+        // above, (156, 0) 584 by 260, on every side but the top they share.
+        assert_eq!(
+            grab.within([-1000, 0, 500, 200]).bounds,
+            Rect {
+                origin: v2(224.0, 0.0),
+                size: v2(400.0, 160.0),
             }
         );
     }

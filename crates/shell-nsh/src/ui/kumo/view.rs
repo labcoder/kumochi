@@ -6,10 +6,11 @@ use std::rc::Rc;
 use std::sync::Weak;
 use std::time::{Duration, Instant};
 
+use async_channel::Receiver;
 use kumochi_protocol::message::AppearanceSettings;
 use kumochi_shell_core::presence::frame_rate::Focus;
 use kumochi_shell_core::presence::geometry::peek::Action;
-use kumochi_shell_core::presence::kumo::{Facts, Mood, Wake};
+use kumochi_shell_core::presence::kumo::{Facts, Mood, Motion, Wake};
 use kumochi_shell_core::voice::level::VoiceLevel;
 use nsh_base::theme;
 use nsh_core::color::Rgba;
@@ -23,6 +24,7 @@ use nsh_core::shader::{Shader, UniformValue};
 use nsh_core::time::now;
 
 use super::{Input, Place, Preset, Shown, Stage, Words};
+use crate::platform::shell::pointer::PullInput;
 use crate::platform::shell::{DockGeometry, PeekCopy, Told};
 use crate::platform::{Os, Timers};
 use crate::ui::card;
@@ -86,7 +88,7 @@ const SILHOUETTE: [[f32; 4]; 4] = [
 
 /// Kumo on the open peek, mounted and gone with it, and the warm-up after each of the shortcut's
 /// `chords`, which counts its key-downs. `facts` are the same ones the bar reads; `heard` is the
-/// pending hold's level and `spoken` the link speaker's.
+/// pending hold's level and `spoken` the link speaker's; `pulls` are the steps of its pull.
 #[expect(
     clippy::too_many_arguments,
     reason = "the peek's Kumo reads each root-owned signal and level it shows"
@@ -101,6 +103,7 @@ pub(crate) fn on_peek(
     publish: fn(Weak<Action>),
     (heard, spoken): (Signal<VoiceLevel>, VoiceLevel),
     chords: Signal<u64>,
+    pulls: Receiver<PullInput>,
 ) -> [AnyElement; 2] {
     let place = computed(move || {
         let geometry = geometry.get()?;
@@ -168,13 +171,14 @@ pub(crate) fn on_peek(
             move || {
                 mounted(
                     facts,
-                    place,
+                    (place, geometry),
                     preset,
                     (program(), appearance),
                     reveal,
                     copy,
                     publish,
                     (heard, spoken.clone()),
+                    pulls.clone(),
                 )
             },
         )
@@ -182,20 +186,21 @@ pub(crate) fn on_peek(
     ]
 }
 
-/// The open peek's Kumo: the stage and its clock, the cloud's box and the word.
+/// The open peek's Kumo: the stage and its clock, its pull, the cloud's box and the word.
 #[expect(
     clippy::too_many_arguments,
     reason = "the open peek's Kumo reads each root-owned signal and level it shows"
 )]
 fn mounted(
     facts: Memo<Told>,
-    place: Memo<Option<Place>>,
+    (place, geometry): (Memo<Option<Place>>, Signal<Option<DockGeometry>>),
     preset: Option<Preset>,
     (program, appearance): (Option<Shader>, Signal<AppearanceSettings>),
     reveal: Reveal,
     copy: Signal<PeekCopy>,
     publish: fn(Weak<Action>),
     (heard, spoken): (Signal<VoiceLevel>, VoiceLevel),
+    pulls: Receiver<PullInput>,
 ) -> [AnyElement; 2] {
     let start = now();
     let compiles = program.is_some();
@@ -215,14 +220,26 @@ fn mounted(
         }
         input
     };
-    let (words, mood) = staged(read, start, appearance, (heard, spoken));
+    let (words, mood, stage) = staged(read, start, appearance, (heard, spoken));
+    follow(pulls, geometry, stage, move || {
+        let input = read();
+        if input.shader {
+            input.motion
+        } else {
+            Motion::Reduced
+        }
+    });
+    let card = computed(move || place.get().map(|p| p.card));
+    let place = computed(move || {
+        let place = place.get()?;
+        Some(words.with(|words| words.lift.map_or(place, |lift| place.lifted(lift))))
+    });
     let drawn = computed(move || read().shader);
     let cloud = cloud(program, place, words, (drawn, refused));
     let lines = computed(move || match preset {
         Some(_) => PeekCopy::preset(mood.get()),
         None => copy.get(),
     });
-    let card = computed(move || place.get().map(|p| p.card));
     let cloud = view()
         .absolute()
         .accessibility_elements_hidden(true)
@@ -241,14 +258,40 @@ fn mounted(
     ]
 }
 
-/// A mount's stage: the presenter stepped as `read` changes and when the wake it asked for comes,
-/// following `heard` while it listens and `spoken` while it speaks; the words and mood it shows.
+/// A mount's stage, with the signal that steps it at once.
+type Staged = (Rc<RefCell<Stage>>, Signal<u64>);
+
+/// Feeds the pull's steps to the mount's stage: a press grabs Kumo from the dock placed last, at
+/// the stage's `motion`, and starts its frames, and a new dock loses a pull grabbed on another.
+fn follow(
+    pulls: Receiver<PullInput>,
+    geometry: Signal<Option<DockGeometry>>,
+    (stage, kick): Staged,
+    motion: impl Fn() -> Motion + 'static,
+) {
+    // An earlier mount's steps: its pull went with it.
+    while pulls.try_recv().is_ok() {}
+    let placed = Rc::clone(&stage);
+    effect(move || placed.borrow_mut().placed(geometry.get()));
+    spawn(async move {
+        while let Ok(input) = pulls.recv().await {
+            let (g, motion) = untracked(|| (geometry.get(), motion()));
+            if stage.borrow_mut().pull(input, g, motion) {
+                kick.update(|count| *count += 1);
+            }
+        }
+    });
+}
+
+/// A mount's stage: the presenter stepped as `read` changes, when the wake it asked for comes and
+/// when kicked, following `heard` while it listens and `spoken` while it speaks; the words and
+/// mood it shows.
 fn staged(
     read: impl Fn() -> Input + Copy + 'static,
     start: Instant,
     appearance: Signal<AppearanceSettings>,
     (heard, spoken): (Signal<VoiceLevel>, VoiceLevel),
-) -> (Signal<Words>, Signal<Mood>) {
+) -> (Signal<Words>, Signal<Mood>, Staged) {
     let first = untracked(read);
     let stage = Rc::new(RefCell::new(Stage::new(
         first.told.at(start),
@@ -261,6 +304,7 @@ fn staged(
     }
     let hearing = Rc::clone(&stage);
     effect(move || hearing.borrow_mut().heard = heard.get());
+    let kick = signal(0_u64);
     let begun = stage.borrow_mut().step(first, start);
     let (words, mood) = (signal(begun.words), signal(begun.state));
     let show = move |next: Shown| {
@@ -273,10 +317,11 @@ fn staged(
         }
         next.wake
     };
+    let stepped = Rc::clone(&stage);
     effect(move || {
-        let (input, refresh) = (read(), refresh());
-        let mut wake = show(stage.borrow_mut().step(input, now()));
-        let stage = Rc::clone(&stage);
+        let (input, refresh, _) = (read(), refresh(), kick.get());
+        let mut wake = show(stepped.borrow_mut().step(input, now()));
+        let stage = Rc::clone(&stepped);
         // This run's task ends at the effect's next run and when the mount goes, so at most one
         // wake is ever pending and a gone mount leaves none.
         spawn(async move {
@@ -295,7 +340,7 @@ fn staged(
             }
         });
     });
-    (words, mood)
+    (words, mood, (stage, kick))
 }
 
 /// The cloud where shaders draw and `drawn` holds, else the plain Kumo. A pipeline the device
@@ -377,7 +422,7 @@ pub(crate) fn listening_face(
             compiles && !refused.get() && shaders_available(),
         )
     };
-    let (words, _) = staged(read, now(), appearance, (heard, VoiceLevel::default()));
+    let (words, _, _) = staged(read, now(), appearance, (heard, VoiceLevel::default()));
     let drawn = computed(move || read().shader);
     view().items_center().child(
         view()

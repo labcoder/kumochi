@@ -19,7 +19,7 @@ const GLOW: i32 = 6;   // its centre x, y and radius; the rim's strength
 const FX: i32 = 7;     // grey mix, mouth, rain, the rain's seconds
 // The placement's, as `Place::packed` orders them.
 const K: i32 = 8;      // floor centre x, y in the box; points per body unit; the perch's top above the floor
-const REACH: i32 = 9;  // x: how far the box rises above the floor, body units
+const REACH: i32 = 9;  // x: how far the box rises above the floor, body units; y, z: a pull's stretch less 1
 const PUFF: i32 = 10;  // the trail's three puffs, each: floor centre x, y; points per unit; alpha
 // The palette, from the theme.
 const TOP: i32 = 13;
@@ -109,9 +109,10 @@ fn shade(uv: vec2f) -> vec4f {
   let q = vec2f(px.x - k.x, k.y - px.y) / u;
   let aa = 1.0 / (u * dpr);
   if (abs(q.x) < 2.2 && q.y > -1.2 && q.y < 2.5) {
-    let p = vec2f(q.x / pose.x, (q.y - pose.z) / pose.y);
+    let st = pose.xy * (1.0 + uniforms.w[REACH].yz);
+    let p = vec2f(q.x / st.x, (q.y - pose.z) / st.y);
     let d0 = sd_body(p);
-    let cover = clamp(0.5 - d0 * min(pose.x, pose.y) / aa, 0.0, 1.0);
+    let cover = clamp(0.5 - d0 * min(st.x, st.y) / aa, 0.0, 1.0);
     // What Kumo sits on catches its shadow and its light.
     let perch = fade(k.w - 0.03, k.w + 0.03, q.y);
     let sh = sq(q.x / (0.62 * (1.0 - 0.5 * pose.z))) + sq((q.y + 0.02) / 0.09);
@@ -119,7 +120,7 @@ fn shade(uv: vec2f) -> vec4f {
     // Light fades to nothing before the edge of the box that is drawn.
     let win = fade(1.2, 2.05, abs(q.x)) * smoothstep(-1.05, -0.4, q.y) * fade(reach - 0.65, reach, q.y);
     let thrown = exp(-length(vec2f(q.x * 0.75, (q.y + 0.04) * 1.3)) * 2.6) * perch;
-    let halo = exp(-max(d0 * min(pose.x, pose.y), 0.0) * 7.0);
+    let halo = exp(-max(d0 * min(st.x, st.y), 0.0) * 7.0);
     acc = over(acc, light, strength * 0.55 * thrown * win * (1.0 - cover) * on);
     acc = over(acc, light, strength * 0.55 * halo * win * (1.0 - cover) * on);
     if (fx.z > 0.01) {

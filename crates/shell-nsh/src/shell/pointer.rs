@@ -1,10 +1,12 @@
 //! The peek's pointer rules both docks share over confirmed geometry, fed by each system's input
 //! surface: hover told once with a held peek's leave hidden, a press owned by its shape until a
 //! matching release, a tap on the bar or corridor that stays on it and near where it began, and
-//! the bar's drag: what each step asks of the dock, and which changes to the dock end it.
+//! the bar's drag: what each step asks of the dock, and which changes to the dock end it. A press
+//! on Kumo holds the pointer the same way for Kumo's pull, whose steps go to Kumo's view.
 
 use std::cell::{Cell, RefCell};
 
+use kumochi_shell_core::platform::input::Button;
 use kumochi_shell_core::presence::drag::Event;
 use kumochi_shell_core::presence::drag::bar::{Action, BarDrag, within_tap};
 use kumochi_shell_core::presence::geometry::Position;
@@ -13,13 +15,31 @@ use kumochi_shell_core::presence::wanted::PeekEvent;
 
 use super::{DockGeometry, NativeEvent, Pick};
 
-/// The press the pointer holds, whether it hovers the owned shapes, and the bar's drag.
+/// The press the pointer holds, whether it hovers the owned shapes, and the bar's drag or Kumo's
+/// pull, whichever holds the pointer.
 #[derive(Default)]
 pub(crate) struct PeekPointer {
     /// The press, and where it began while it may still be a tap on the bar or corridor.
     pressed: Cell<Option<(Press, Option<[i32; 2]>)>>,
     hovered: Cell<bool>,
     drag: RefCell<BarDrag>,
+    /// The stamp of the press on Kumo whose pull holds the pointer.
+    pull: Cell<Option<u64>>,
+}
+
+/// A step of Kumo's pull as the dock's input surface reads it, in physical screen pixels. Kumo's
+/// view turns these into the drag's one ending.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PullInput {
+    /// The left press on Kumo that took the pointer, stamped in the UI thread's input sequence.
+    Press { stamp: u64, at: [i32; 2] },
+    Move([i32; 2]),
+    /// The left button's own release.
+    Up([i32; 2]),
+    /// The pointer went: capture taken, another button, no release, the dock changed or quit.
+    Lost,
+    /// Plain Esc, which the pull held.
+    Escaped,
 }
 
 /// What a step of the bar's drag asks of the dock.
@@ -98,9 +118,44 @@ impl PeekPointer {
         self.drag.borrow_mut().press(at, area, scale, stamp)
     }
 
-    /// The stamp of the bar's press while it's held.
+    /// Presses Kumo for a pull under `stamp`, unless the bar or Kumo already holds the pointer;
+    /// whether it took.
+    pub(crate) fn press_kumo(&self, stamp: u64) -> bool {
+        let free = self.held_stamp().is_none() && self.awaiting_replay().is_none();
+        if free {
+            self.pull.set(Some(stamp));
+        }
+        free
+    }
+
+    /// Whether Kumo's pull holds the pointer.
+    pub(crate) fn pulling(&self) -> bool {
+        self.pull.get().is_some()
+    }
+
+    /// Steps the held pull by `event`: what to tell Kumo's view, where anything but a move with
+    /// the button held ends the pull. Nothing without a pull.
+    pub(crate) fn pulled(&self, event: Event<[i32; 2]>) -> Option<PullInput> {
+        self.pull.get()?;
+        let input = match event {
+            Event::Move {
+                at,
+                pressed: Some(Button::Left),
+            } => return Some(PullInput::Move(at)),
+            Event::Up {
+                button: Button::Left,
+                at,
+            } => PullInput::Up(at),
+            Event::Escape => PullInput::Escaped,
+            _ => PullInput::Lost,
+        };
+        self.pull.set(None);
+        Some(input)
+    }
+
+    /// The stamp of the bar's or Kumo's press while it's held.
     pub(crate) fn held_stamp(&self) -> Option<u64> {
-        self.drag.borrow().held_stamp()
+        self.drag.borrow().held_stamp().or(self.pull.get())
     }
 
     /// The stamp of the drop whose replay the pointer waits for, ignoring input.
@@ -118,8 +173,10 @@ impl PeekPointer {
         self.drag.borrow_mut().settle(stamp)
     }
 
-    /// Ends the bar's drag and keeps any press; whether a preview ended.
+    /// Ends the bar's drag, or a pull nothing was told of yet, and keeps any press; whether a
+    /// preview ended.
     pub(crate) fn cancel_drag(&self) -> bool {
+        self.pull.set(None);
         self.drag.borrow_mut().cancel()
     }
 
@@ -165,7 +222,6 @@ impl PeekPointer {
 #[cfg(test)]
 mod tests {
     use kumochi_protocol::message::{DockEdge, DockPosition};
-    use kumochi_shell_core::platform::input::Button;
     use kumochi_shell_core::presence::geometry::peek::{Hit, Visibility};
 
     use super::*;

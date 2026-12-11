@@ -304,6 +304,7 @@ impl Component for EmptyApp {
         let kumo = signal(shell::Told::UNLINKED);
         let hold_level = settings.heard;
         let chords = signal(0_u64);
+        let (pull, pulls) = async_channel::unbounded();
         let facts = displayed_facts(kumo, reveal, preset);
         let mood = bar_status(facts, preset, natives.clone());
         shown_palette(natives.clone());
@@ -398,6 +399,7 @@ impl Component for EmptyApp {
                     hold_peek(placed, &poster);
                 }
                 Next::Kumo(facts) => kumo.set(facts),
+                Next::Pull(input) => drop(pull.try_send(input)),
                 Next::Heard(level) => hold_level.set(level),
                 Next::ChordDown => chords.update(|count| *count += 1),
                 Next::Screen(next) => show(next),
@@ -491,6 +493,7 @@ impl Component for EmptyApp {
                     (backdrop, appearance.saved),
                     (hold_level, spoken.clone()),
                     chords,
+                    pulls.clone(),
                 )
             })
     }

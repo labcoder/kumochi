@@ -27,6 +27,8 @@ pub enum Hit {
     Peek,
     /// The same visible button must still be shown at both ends of the press.
     Action(Action),
+    /// Kumo on the open peek: a press pulls it out, and a release on it clicks nothing.
+    Kumo,
 }
 
 /// The peek's one button, on its second line.
@@ -67,6 +69,7 @@ impl Press {
             Hit::Bar => self.touch_or_pen.then_some(Click::BarTapped),
             Hit::Peek => Some(Click::OpenTyping),
             Hit::Action(action) => Some(Click::Action(action)),
+            Hit::Kumo => None,
         }
     }
 }
@@ -78,8 +81,9 @@ pub enum Visibility {
     Open,
 }
 
-/// The same placement supplies the paint shapes and the hit rows. Kumo and the trail are not
-/// input shapes, and the panel's window owns its own input.
+/// The same placement supplies the paint shapes and the hit rows. Kumo owns its round square
+/// only while the peek is open; the trail is no input shape, and the panel's window owns its own
+/// input.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shapes {
     pill: RoundedRect,
@@ -199,9 +203,14 @@ impl Shapes {
         self.card
     }
 
-    /// Kumo's 64-pixel square, centred on the card's upper side. It owns no input pixels.
+    /// Kumo's 64-pixel square, centred on the card's upper side.
     pub fn kumo(&self) -> [i32; 4] {
         self.kumo
+    }
+
+    /// The input shape of Kumo's square: rounded to a circle, 32 logical pixels across.
+    fn kumo_shape(&self) -> RoundedRect {
+        RoundedRect::new(self.kumo, f64::from(self.kumo[2]) / 2.0)
     }
 
     /// The docked panel's settled rectangle: centred on the bar, 24 from its edge.
@@ -226,6 +235,8 @@ impl Shapes {
     /// The rectangles that hold every row owned at `visibility`, for an input surface made of
     /// rectangles: the band at rest; the corridor and the card when open, which own every pixel
     /// of the rows but the card's rounded corners.
+    // shortcut: Kumo's rows aren't held, so a surface made of rectangles (the Mac's) routes no
+    // pull; add its square when the Mac lane takes the pull.
     pub fn owned_rects(&self, visibility: Visibility) -> [Option<[i32; 4]>; 2] {
         match visibility {
             Visibility::Rest => [Some(self.band), None],
@@ -249,34 +260,42 @@ impl Shapes {
     }
 
     /// Sorted, disjoint, half-open spans in physical screen coordinates. Only the band is owned
-    /// at rest. When open, the corridor already contains the band.
+    /// at rest. When open, the corridor already contains the band, and Kumo adds its circle: at
+    /// most three spans a row.
     pub fn row_spans(&self, y: i32, visibility: Visibility) -> RowSpans {
         let mut rows = RowSpans::default();
         if visibility == Visibility::Rest {
             rows[0] = span(self.band, y);
             return rows;
         }
-        match (span(self.corridor, y), self.card.span(y)) {
-            (Some(a), Some(b)) => {
-                let (left, right) = if a[0] <= b[0] { (a, b) } else { (b, a) };
-                if left[1] < right[0] {
-                    rows[0] = Some(left);
-                    rows[1] = Some(right);
-                } else {
-                    rows[0] = Some([left[0], left[1].max(right[1])]);
+        let mut spans = [
+            span(self.corridor, y),
+            self.card.span(y),
+            self.kumo_shape().span(y),
+        ];
+        spans.sort_unstable_by_key(|span| span.map(|[left, _]| left));
+        let mut owned = 0;
+        for [left, right] in spans.into_iter().flatten() {
+            match owned.checked_sub(1).and_then(|last| rows[last].as_mut()) {
+                Some(last) if left <= last[1] => last[1] = last[1].max(right),
+                _ => {
+                    rows[owned] = Some([left, right]);
+                    owned += 1;
                 }
             }
-            (a, b) => rows[0] = a.or(b),
         }
         rows
     }
 
-    /// Classify a point using the same rows the proxy owns. The band takes precedence over the
-    /// corridor, so clicking the bar never opens the panel.
+    /// Classify a point using the same rows the proxy owns. The band takes precedence over Kumo,
+    /// and Kumo over the corridor and card, so clicking the bar never opens the panel.
     pub fn hit(&self, [x, y]: [i32; 2], visibility: Visibility) -> Option<Hit> {
         let contains = |[left, right]: [i32; 2]| (left..right).contains(&x);
         if span(self.band, y).is_some_and(contains) {
             Some(Hit::Bar)
+        } else if visibility == Visibility::Open && self.kumo_shape().span(y).is_some_and(contains)
+        {
+            Some(Hit::Kumo)
         } else if visibility == Visibility::Open
             && (self.bar_or_corridor([x, y]) || self.card.span(y).is_some_and(contains))
         {

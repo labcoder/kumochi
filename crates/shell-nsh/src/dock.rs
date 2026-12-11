@@ -82,6 +82,7 @@ pub(super) fn content(
     (backdrop, appearance): (Memo<Backdrop>, Signal<AppearanceSettings>),
     voices: (Signal<VoiceLevel>, VoiceLevel),
     chords: Signal<u64>,
+    pulls: async_channel::Receiver<crate::platform::shell::pointer::PullInput>,
 ) -> View {
     let pill = view()
         .size_full()
@@ -159,6 +160,7 @@ pub(super) fn content(
             <Os as Dock>::peek_action,
             voices,
             chords,
+            pulls,
         ))
 }
 

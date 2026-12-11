@@ -28,7 +28,7 @@ pub use frame::{Eye, FrameState};
 pub use look::Look;
 pub use math::{Vec2, v2};
 pub use neck::{GooMismatch, GooShader, MAX_SCALE, Piece, Rect, SNAP_LEN};
-pub use pull::{CARRY_WIDTH, Pull};
+pub use pull::{CARRY_WIDTH, PEEK_WIDTH, Pull};
 pub use raster::{Renderer, SizeMismatch};
 pub use shape::Silhouette;
 

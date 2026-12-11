@@ -176,6 +176,8 @@ pub(crate) enum NativeEvent {
         position: DockPosition,
     },
     Pointer(PeekEvent),
+    /// A step of Kumo's pull from the dock's pointer.
+    Pull(pointer::PullInput),
     PeekClicked,
     Fullscreen(Primary),
     /// The UI thread answered a request.
@@ -281,6 +283,7 @@ impl fmt::Debug for NativeEvent {
             Self::Anchored(_) => "Anchored",
             Self::BarReleased { .. } => "BarReleased",
             Self::Pointer(_) => "Pointer",
+            Self::Pull(_) => "Pull",
             Self::PeekClicked => "PeekClicked",
             Self::Fullscreen(_) => "Fullscreen",
             Self::Receipt(_) => "Receipt",
@@ -640,6 +643,8 @@ pub(crate) enum Next {
     Wake(Instant),
     /// What Kumo shows changed.
     Kumo(Told),
+    /// A step of Kumo's pull, for the view that owns the drag.
+    Pull(pointer::PullInput),
     /// The pending hold's level, which Kumo follows while it listens, or a silent one once no hold
     /// is pending.
     Heard(VoiceLevel),
@@ -1205,6 +1210,7 @@ impl Shell {
                 self.surface(SurfaceEvent::Peek(event), now);
                 None
             }
+            NativeEvent::Pull(input) => self.pulled(input, now),
             NativeEvent::PeekClicked => {
                 self.surface(SurfaceEvent::PeekClicked, now);
                 None

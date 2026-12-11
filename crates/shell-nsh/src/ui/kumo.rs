@@ -8,13 +8,18 @@ use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::KumoRate;
 use kumochi_shell_core::link::LinkState;
+use kumochi_shell_core::platform::input::Button;
+use kumochi_shell_core::presence::drag::Event;
 use kumochi_shell_core::presence::frame_rate::Focus;
 use kumochi_shell_core::presence::geometry::peek::RoundedRect;
 use kumochi_shell_core::presence::kumo::{
-    DONE, Facts, FrameState, IDLE_BLINK, Mood, Motion, Presenter, Run, Voice, Wake, voice_level,
+    DONE, Facts, FrameState, IDLE_BLINK, Mood, Motion, PEEK_WIDTH, Presenter, Pull, Run, Vec2,
+    Voice, Wake, voice_level,
 };
+use kumochi_shell_core::presence::pulling::{Grab, PullSpace, Pulling};
 use kumochi_shell_core::voice::level::VoiceLevel;
 
+use crate::platform::shell::pointer::PullInput;
 use crate::platform::shell::{DockGeometry, Told};
 use crate::ui::motion::between;
 use crate::ui::theme::{Backdrop, Look, Size};
@@ -59,6 +64,29 @@ pub(crate) struct Words {
     pub(crate) glow: [f32; 4],
     /// Grey mix, the mouth's opening, the rain and the rain's seconds.
     pub(crate) fx: [f32; 4],
+    /// Where a pull has taken the body, which moves its place rather than its pose.
+    pub(crate) lift: Option<Lift>,
+}
+
+/// Kumo pulled out of the peek: the body's centre from home in points, y down, its width over
+/// the peek's, and the neck's stretch about the body's floor.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Lift {
+    pub(crate) offset: [f32; 2],
+    pub(crate) scale: f32,
+    pub(crate) squash: [f32; 2],
+}
+
+impl Lift {
+    fn of(pull: &Pull, home: Vec2) -> Self {
+        let offset = pull.body() - home;
+        let squash = pull.neck().body_scale();
+        Self {
+            offset: [offset.x, offset.y],
+            scale: pull.width() / PEEK_WIDTH,
+            squash: [squash.x, squash.y],
+        }
+    }
 }
 
 impl Words {
@@ -104,6 +132,7 @@ pub(crate) fn words(pose: &FrameState) -> Words {
             pose.rim_k,
         ],
         fx: [1.0 - pose.saturation, pose.mouth, pose.rain, pose.rain_secs],
+        lift: None,
     }
 }
 
@@ -136,6 +165,8 @@ pub(crate) struct Place {
     pub(crate) puffs: [[f32; 4]; 3],
     /// The card: left, top and width.
     pub(crate) card: [f32; 3],
+    /// The body's stretch about its floor, less one on each axis, while it's pulled.
+    pub(crate) squash: [f32; 2],
 }
 
 impl Place {
@@ -147,9 +178,50 @@ impl Place {
     /// The words the shader places by, in the order `kumo.wgsl` indexes them after the pose's.
     pub(crate) fn packed(self) -> [[f32; 4]; 5] {
         let [near, mid, far] = self.puffs;
-        [self.k, [self.reach, 0.0, 0.0, 0.0], near, mid, far]
+        let [across, up] = self.squash;
+        [self.k, [self.reach, across, up, 0.0], near, mid, far]
+    }
+
+    /// The body moved by `lift` from its place in the peek, at its size, with the box grown to
+    /// hold it. The card's top stays where it is, and the trail fades as the body leaves.
+    // shortcut: the box isn't cut to the window, which clips it; cut it if its cost shows.
+    pub(crate) fn lifted(self, lift: Lift) -> Self {
+        if !self.drawn() {
+            return self;
+        }
+        let [left, top, width, height] = self.frame;
+        let [x, y, unit, perch] = self.k;
+        let [dx, dy] = lift.offset;
+        let (x, y, lifted) = (x + dx, y + dy, unit * lift.scale);
+        let lo = [
+            (x - BOX[0] * lifted).min(0.0).floor(),
+            (y - BOX[1] * lifted).min(0.0).floor(),
+        ];
+        let hi = [
+            (x + BOX[0] * lifted).max(width).ceil(),
+            (y + BOX[2] * lifted).max(height).ceil(),
+        ];
+        let trail = (1.0 - dx.hypot(dy) / TRAIL_FADE).max(0.0);
+        Self {
+            frame: [left + lo[0], top + lo[1], hi[0] - lo[0], hi[1] - lo[1]],
+            k: [
+                x - lo[0],
+                y - lo[1],
+                lifted,
+                (perch * unit + dy) / lifted,
+            ],
+            reach: BOX[1],
+            puffs: self
+                .puffs
+                .map(|[px, py, u, alpha]| [px - lo[0], py - lo[1], u, alpha * trail]),
+            card: self.card,
+            squash: lift.squash.map(|part| part - 1.0),
+        }
     }
 }
+
+/// How far, in points, the body leaves home before the trail is gone.
+const TRAIL_FADE: f32 = 24.0;
 
 /// Kumo on the foot of the dock's square for it (`Shapes::kumo`), as wide as the square or a
 /// preset's `width` points, with three still puffs from its crown, or from the card's side
@@ -402,9 +474,9 @@ pub(crate) struct Shown {
     pub(crate) wake: Wake,
 }
 
-/// The mounted Kumo's presenter, which paces its own frames. The view that owns it steps it when
-/// its input changes and when the wake it last asked for comes.
-#[derive(Debug)]
+/// The mounted Kumo's presenter, which paces its own frames, and its pull. The view that owns it
+/// steps it when its input changes and when the wake it last asked for comes, every frame while
+/// a pull exists.
 pub(crate) struct Stage {
     presenter: Presenter,
     rate: KumoRate,
@@ -413,6 +485,34 @@ pub(crate) struct Stage {
     heard: VoiceLevel,
     /// What the link's speaker plays, which Kumo follows while speaking.
     spoken: VoiceLevel,
+    pulling: Pulling,
+    /// The pulled body's home in pull space, from its grab.
+    home: Vec2,
+    /// When it last stepped.
+    stepped: Instant,
+}
+
+impl std::fmt::Debug for Stage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Stage")
+            .field("rate", &self.rate)
+            .field("pull", &self.pulling.phase())
+            .finish_non_exhaustive()
+    }
+}
+
+/// The grab of Kumo from `g`, and its home: the centre of the peek's square. The line is the
+/// pill, and the body stays inside the overlay it's drawn in.
+fn grab(g: DockGeometry, motion: Motion) -> (Grab, Vec2) {
+    let space = PullSpace {
+        area: g.area,
+        scale: g.scale,
+    };
+    let [x, y, width, height] = g.shapes.kumo();
+    let home = space.point([x + width / 2, y + height / 2], [0.0; 2]);
+    let line = g.shapes.pill().rect;
+    let grab = Grab::new(space, line, line, home, motion).within(g.envelope);
+    (grab, home)
 }
 
 impl Stage {
@@ -424,7 +524,63 @@ impl Stage {
             rate: KumoRate::Balanced,
             heard: VoiceLevel::default(),
             spoken,
+            pulling: Pulling::default(),
+            home: Vec2::default(),
+            stepped: now,
         }
+    }
+
+    /// Takes a step of the pull on the dock confirmed as `geometry`; whether it grabbed Kumo. The
+    /// proxy's points are physical, so each is its own origin.
+    pub(crate) fn pull(
+        &mut self,
+        input: PullInput,
+        geometry: Option<DockGeometry>,
+        motion: Motion,
+    ) -> bool {
+        const AT: [f32; 2] = [0.0; 2];
+        let (event, at) = match input {
+            PullInput::Press { stamp, at } => {
+                let Some((grab, home)) = geometry.map(|g| grab(g, motion)) else {
+                    return false;
+                };
+                let grabbed = self.pulling.press(Button::Left, stamp, at, AT, grab);
+                if grabbed.is_some() {
+                    self.home = home;
+                }
+                return grabbed.is_some();
+            }
+            PullInput::Move(at) => (
+                Event::Move {
+                    at: AT,
+                    pressed: Some(Button::Left),
+                },
+                at,
+            ),
+            PullInput::Up(at) => (
+                Event::Up {
+                    button: Button::Left,
+                    at: AT,
+                },
+                at,
+            ),
+            PullInput::Lost => (Event::SourceClosed, [0; 2]),
+            PullInput::Escaped => (Event::Escape, [0; 2]),
+        };
+        self.pulling.handle(event, at);
+        false
+    }
+
+    /// The dock is now `geometry`: a pull grabbed at another work area or scale, or with no
+    /// dock, is lost.
+    pub(crate) fn placed(&mut self, geometry: Option<DockGeometry>) {
+        match geometry {
+            Some(g) => self.pulling.rescale(PullSpace {
+                area: g.area,
+                scale: g.scale,
+            }),
+            None => self.pulling.handle(Event::SourceClosed, [0; 2]),
+        };
     }
 
     /// Presents `input` at `now`.
@@ -438,10 +594,24 @@ impl Stage {
         self.presenter.set_idle_blink(idle_blink);
         let level = voice_level(input.told.at(now).mood(now), &self.heard, &self.spoken);
         let shown = self.presenter.present(input.told, now, motion, level);
+        let dt = now.saturating_duration_since(self.stepped).as_secs_f32();
+        self.stepped = now;
+        let home = self.home;
+        let mut lift = self.pulling.step(dt).map(|pull| Lift::of(pull, home));
+        if self.pulling.rested() {
+            lift = None;
+        }
         Shown {
             state: shown.state,
-            words: words(&shown.pose),
-            wake: shown.next_wake,
+            words: Words {
+                lift,
+                ..words(&shown.pose)
+            },
+            wake: if lift.is_some() {
+                Wake::Frame
+            } else {
+                shown.next_wake
+            },
         }
     }
 
