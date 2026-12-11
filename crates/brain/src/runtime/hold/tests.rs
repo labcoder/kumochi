@@ -2517,7 +2517,7 @@ async fn a_system_that_cant_capture_ends_the_hold_not_ready_and_holds_stay_unsup
     brain.screen_holds_changed(&mut link).unwrap();
     assert_eq!(gates(&mut output), []);
     assert_eq!(
-        brain.display_gate(Some(&sol)),
+        brain.display_gate(Some((sol.connection, &sol.model))),
         ScreenHolds::Off(ScreenOff::Unsupported)
     );
 }
@@ -2837,7 +2837,7 @@ async fn a_capture_fault_ends_the_hold_not_ready_and_leaves_screen_holds_on() {
     ));
     assert_eq!(gates(&mut output), []);
     assert!(matches!(
-        brain.display_gate(Some(&sol)),
+        brain.display_gate(Some((sol.connection, &sol.model))),
         ScreenHolds::On { .. }
     ));
 }

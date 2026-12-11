@@ -128,6 +128,15 @@ pub struct ThreadId(pub u64);
 )]
 pub struct RunId(pub u64);
 
+/// Who a hold's picture goes to: a model on a route, at any effort.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScreenRecipient {
+    /// The route.
+    pub connection: ConnectionKind,
+    /// The model.
+    pub slug: ModelSlug,
+}
+
 /// A hold gesture, counted up by the shell on each connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GestureId(pub u32);
@@ -668,6 +677,10 @@ pub enum ControlToBrain {
         /// The highest stopped turn on this connection.
         through: u32,
     },
+    /// Asks the brain to make its [`ControlToShell::ScreenHolds`] speak for this model, the shown
+    /// chat's own committed choice; none for the default. Answered by exactly one `ScreenHolds`.
+    /// It authorizes nothing. Appended.
+    ScreenOfferFor(Option<ScreenRecipient>),
 }
 
 /// The requested change to the local Settings audition.

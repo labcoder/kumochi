@@ -425,17 +425,17 @@ impl Brain {
     }
 
     /// The offer the check was ticked under, still current, and the gate for `choice`, the read
-    /// choice once there is one, else the default.
+    /// choice once there is one, else the model that offer named.
     fn typed_offered(
         &self,
         typed: &TypedTurn,
         choice: Option<&kumochi_protocol::message::ModelChoice>,
     ) -> Result<(), NoScreen> {
-        if !self.offer_holds(Some(typed.release.notice)) {
-            return Err(NoScreen::Unoffered);
-        }
-        let default = self.config.view().default_model.clone();
-        match self.display_gate(choice.or(default.as_ref())) {
+        let named = self
+            .offer_named(Some(typed.release.notice))
+            .ok_or(NoScreen::Unoffered)?;
+        let read = choice.map(|choice| (choice.connection, &choice.model));
+        match self.display_gate(read.or(Some(named))) {
             ScreenHolds::On { .. } => Ok(()),
             ScreenHolds::Off(off) => Err(NoScreen::Gate(off)),
         }

@@ -4,13 +4,13 @@
 //! brain's hold client").
 
 use kumochi_protocol::message::{
-    ConnectionKind, ModelChoice, NoticeRevision, ScreenHolds, ScreenOff,
+    ConnectionKind, ModelSlug, NoticeRevision, ScreenHolds, ScreenOff,
 };
 
 use crate::coordinator::{Availability, PictureRoutes};
 
 impl super::Brain {
-    /// The gate for a hold on `choice`, with `capture` whether this platform and its worker can
+    /// The gate for a hold for `recipient`, a model on a route, with `capture` whether this platform and its worker can
     /// capture that kind of hold and `enabled` the user's switch for it.
     #[expect(
         clippy::fn_params_excessive_bools,
@@ -18,19 +18,19 @@ impl super::Brain {
     )]
     pub(super) fn picture_gate(
         &self,
-        choice: Option<&ModelChoice>,
+        recipient: Option<(ConnectionKind, &ModelSlug)>,
         capture: bool,
         enabled: bool,
     ) -> ScreenHolds {
-        match choice {
-            Some(choice) if choice.connection != ConnectionKind::ChatGpt => claude(
-                self.coordinator.availability_of(choice.connection),
-                choice,
+        match recipient {
+            Some(recipient) if recipient.0 != ConnectionKind::ChatGpt => claude(
+                self.coordinator.availability_of(recipient.0),
+                recipient,
                 self.coordinator.pictures(),
                 capture,
                 enabled,
             ),
-            _ => self.account.screen_holds(choice, capture, enabled),
+            _ => self.account.screen_holds(recipient, capture, enabled),
         }
     }
 }
@@ -44,7 +44,7 @@ impl super::Brain {
 )]
 pub(super) fn claude(
     availability: &Availability,
-    choice: &ModelChoice,
+    (connection, slug): (ConnectionKind, &ModelSlug),
     pictures: PictureRoutes,
     capture: bool,
     enabled: bool,
@@ -61,13 +61,13 @@ pub(super) fn claude(
     ready
         .models
         .iter()
-        .find(|info| info.slug == choice.model)
-        .filter(|_| pictures.allows(choice.connection) && ready.images.contains(&choice.model))
+        .find(|info| info.slug == *slug)
+        .filter(|_| pictures.allows(connection) && ready.images.contains(slug))
         .map_or(ScreenHolds::Off(ScreenOff::ModelCantSee), |info| {
             ScreenHolds::On {
                 model: info.display_name.clone(),
-                connection: choice.connection,
-                slug: choice.model.clone(),
+                connection,
+                slug: slug.clone(),
                 revision: NoticeRevision::FIRST,
             }
         })

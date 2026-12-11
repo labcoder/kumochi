@@ -92,6 +92,7 @@ impl Tapped for ControlToBrain {
             Self::EraseProfile { .. } => "EraseProfile",
             Self::VoicePreview { .. } => "VoicePreview",
             Self::CancelPictured { .. } => "CancelPictured",
+            Self::ScreenOfferFor(_) => "ScreenOfferFor",
         }
     }
 

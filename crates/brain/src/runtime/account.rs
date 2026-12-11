@@ -14,7 +14,7 @@ use std::time::Duration;
 use kumochi_protocol::Secret;
 use kumochi_protocol::message::{
     AccountOp, AccountRecovery, AccountView, Action, ConnectionKind, ControlToShell, DataToShell,
-    ErrorKey, ModelChoice, ModelInfo, PlanState, ScreenHolds, ScreenOff, SettingsOp, UserError,
+    ErrorKey, ModelInfo, ModelSlug, PlanState, ScreenHolds, ScreenOff, SettingsOp, UserError,
 };
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::{AbortHandle, JoinHandle};
@@ -677,18 +677,19 @@ impl Accounts {
         self.catalog.listing = Some(Listing::fixture(models, images));
     }
 
-    /// Whether `choice` can be sent an image: the catalog's own model on the account's connection,
-    /// listed as taking image input. Nothing else does, so the screen is skipped before capture.
-    pub(super) fn takes_images(&self, choice: &ModelChoice) -> bool {
-        choice.connection == ConnectionKind::ChatGpt
+    /// Whether `slug` on `connection` can be sent an image: the catalog's own model on the
+    /// account's connection, listed as taking image input. Nothing else does, so the screen is
+    /// skipped before capture.
+    pub(super) fn takes_images(&self, connection: ConnectionKind, slug: &ModelSlug) -> bool {
+        connection == ConnectionKind::ChatGpt
             && self
                 .catalog
                 .listing
                 .as_ref()
-                .is_some_and(|listing| listing.images.contains(&choice.model))
+                .is_some_and(|listing| listing.images.contains(slug))
     }
 
-    /// The image gate: whether a hold on `choice` also shows the model a picture of the screen,
+    /// The image gate: whether a hold for `recipient` also shows the model a picture of the screen,
     /// given whether this platform has display capture and whether the user allows it.
     /// With no catalog read, or no model chosen, it isn't known yet, so it's `NotReady` rather
     /// than `ModelCantSee`; the switch comes first, so turning it off always reads as off.
@@ -698,7 +699,7 @@ impl Accounts {
     )]
     pub(super) fn screen_holds(
         &self,
-        choice: Option<&ModelChoice>,
+        recipient: Option<(ConnectionKind, &ModelSlug)>,
         capture: bool,
         enabled: bool,
     ) -> ScreenHolds {
@@ -708,18 +709,18 @@ impl Accounts {
         if !enabled {
             return ScreenHolds::Off(ScreenOff::TurnedOff);
         }
-        let (Some(models), Some(choice)) = (self.models(), choice) else {
+        let (Some(models), Some((connection, slug))) = (self.models(), recipient) else {
             return ScreenHolds::Off(ScreenOff::NotReady);
         };
         models
             .iter()
-            .find(|info| info.slug == choice.model)
-            .filter(|_| self.takes_images(choice))
+            .find(|info| info.slug == *slug)
+            .filter(|_| self.takes_images(connection, slug))
             .map_or(ScreenHolds::Off(ScreenOff::ModelCantSee), |info| {
                 ScreenHolds::On {
                     model: info.display_name.clone(),
-                    connection: choice.connection,
-                    slug: choice.model.clone(),
+                    connection,
+                    slug: slug.clone(),
                     revision: kumochi_protocol::message::NoticeRevision::FIRST,
                 }
             })

@@ -8,7 +8,7 @@ use std::time::Duration;
 use kumochi_protocol::geometry::{PhysicalPoint, PointerPath};
 use kumochi_protocol::message::{
     CaptureFailure, CaptureFor, ConnectionKind, ControlToBrain, ControlToShell, LeaseGeneration,
-    ModelChoice, ModelSlug, NoticeRevision, ScreenHolds, ScreenOff,
+    ModelSlug, NoticeRevision, ScreenHolds,
 };
 use tokio::sync::mpsc;
 use tokio::time::Instant;
@@ -340,25 +340,16 @@ impl super::Holds {
 }
 
 impl crate::runtime::Brain {
-    /// Arms the admitted screen hold `key` when the gate is open for the default model now, since
-    /// the shell's state may lag. It captures nothing until its release.
+    /// Arms the admitted screen hold `key` for the model its offer named, while that offer still
+    /// holds, since the shell's state may lag. It captures nothing until its release.
     pub(super) fn hold_arm(
         &mut self,
         key: HoldKey,
         notice: Option<NoticeRevision>,
     ) -> Result<(), NoScreen> {
-        if !self.offer_holds(notice) {
-            return Err(NoScreen::Unoffered);
-        }
-        let choice = self.config.view().default_model.clone();
-        if let ScreenHolds::Off(off) = self.display_gate(choice.as_ref()) {
-            return Err(NoScreen::Gate(off));
-        }
-        let choice = choice.ok_or(NoScreen::Gate(ScreenOff::NotReady))?;
-        if !self
-            .holds
-            .arm_screen(key, (choice.connection, choice.model), notice)
-        {
+        let (connection, slug) = self.offer_named(notice).ok_or(NoScreen::Unoffered)?;
+        let recipient = (connection, slug.clone());
+        if !self.holds.arm_screen(key, recipient, notice) {
             return Err(NoScreen::NotStarted);
         }
         Ok(())
@@ -436,12 +427,15 @@ impl crate::runtime::Brain {
         }) else {
             return Err(NoScreen::NotArmed);
         };
-        let choice = self.config.view().default_model.clone();
-        if let ScreenHolds::Off(off) = self.display_gate(choice.as_ref()) {
+        if let ScreenHolds::Off(off) = self.offered().0 {
             return Err(NoScreen::Gate(off));
         }
-        // Only the revision it was armed under, and only while that is still the current offer.
-        if notice != hold.armed_notice || !self.offer_holds(notice) {
+        let armed = hold
+            .screen_recipient
+            .as_ref()
+            .map(|(connection, slug)| (*connection, slug));
+        // Only the revision it was armed under, while that offer still names its recipient.
+        if notice != hold.armed_notice || self.offer_named(notice) != armed {
             return Err(NoScreen::Unoffered);
         }
         // A recipient not read yet may be another model's: nothing starts until it is.
@@ -480,10 +474,13 @@ impl crate::runtime::Brain {
         Ok(())
     }
 
-    /// Whether a screen hold on `choice` may show the model the screen now, or why not.
-    pub(super) fn display_gate(&self, choice: Option<&ModelChoice>) -> ScreenHolds {
+    /// Whether a screen hold for `recipient` may show the model the screen now, or why not.
+    pub(super) fn display_gate(
+        &self,
+        recipient: Option<(ConnectionKind, &ModelSlug)>,
+    ) -> ScreenHolds {
         self.picture_gate(
-            choice,
+            recipient,
             self.holds.can_capture_display(),
             self.show_screen_enabled(),
         )

@@ -287,6 +287,7 @@ pub(super) fn control_input(message: ControlToBrain) -> Result<Option<Input>, En
         | ControlToBrain::AccountOp(_)
         | ControlToBrain::Connection(_)
         | ControlToBrain::Warm { .. }
+        | ControlToBrain::ScreenOfferFor(_)
         // The typed screen owner records it first.
         | ControlToBrain::CancelPictured { .. } => None,
     })

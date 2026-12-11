@@ -264,12 +264,24 @@ the shell keeps a connection's last `ScreenHolds` until that connection ends, an
 from another connection is dropped. Before `Welcome` the shell rejects either one and ends the connection.
 All three are payload-redacted in the pipe tap.
 
+The appended `ScreenOfferFor(Option<ScreenRecipient>)` (control tag 45, shell to brain) asks the
+brain to make `ScreenHolds` speak for one model, the shown chat's own committed choice, by route
+and slug at any effort; `None` asks for the default again. The brain keeps one offer per
+connection, for the model last asked about, else the default, and forgets the ask when a
+connection opens. Every ask is answered by exactly one `ScreenHolds`, even when nothing changed;
+after that the offer follows that model's route: its sign-in, its catalog or Claude Code's
+generation. The ask authorizes nothing: a picture goes only to the offered model when the hold's
+own thread reads as that model ([notice revision](#notice-revision)). It fits the shell's 64-byte
+control slot, and the tap records its op and length only. The GPUI shell never sends it, so it
+gets the default's offer as before; until NativeShell sends it, every shell does.
+
 A debug brain using the fixture engine sends the fieldless `FixtureEngineActive` control frame
 once after the pair opens. It doesn't change the handshake. A debug shell shows the Chat marker
 only for the current connection and clears it when the link changes.
 
-`ScreenHolds` speaks for the default model, but a turn's image goes to its run's model, which is
-the thread's own when it has one. So the shell sends `ScreenHoldRecognized` only when three
+`ScreenHolds` speaks for the default model unless a shell asks about another, and no shell asks
+yet, but a turn's image goes to its run's model, which is the thread's own when it has one. So
+the shell sends `ScreenHoldRecognized` only when three
 things hold at recognition, and a hold's line and the conversation's screen note
 ([presence](presence.md#the-line-and-hit-testing)) read the same check
 (`Runs::screen_notice` for `Runs::screen_target`), so neither names a model the image won't
@@ -332,10 +344,16 @@ A target with no committed answer on this connection is `Unsettled`, so NativeSh
 offer for it. Only the frozen GPUI shell offers a conditional candidate, for a thread whose row it
 didn't read (`ScreenTarget::from_list_row`): not shell proof of the recipient or its
 capability. The brain arms a screen hold only for the revision it last sent while that offer
-still says what it would send now (route, slug and sign-in), and keeps that revision. A release
+still says what it would send now (route, slug and sign-in), and keeps that revision and that
+offer's route and slug as the hold's recipient, whichever model the offer was asked about. When
+the hold's thread is read, a choice other than the recipient closes an armed part `NotReady`.
+A release
 starts a capture only when its `notice` is the revision the hold was armed under, that offer
-still holds, and the hold's own read recipient is exactly the armed route and slug. None, an
-older or a newer revision, a new sign-in, an unread recipient or a different pin captures nothing.
+still names the armed recipient, the gate is open for it, and the hold's own read recipient is
+exactly the armed route and slug; the hand-over checks the read recipient once more. None, an
+older or a newer revision, a new sign-in, an ask that moved the offer, an unread recipient or a
+different pin captures nothing. An ask that leaves and comes back (A, B, A) gets a new revision
+each time, so a gesture under the first never releases.
 
 ## Screen release
 
@@ -1365,6 +1383,7 @@ or above the primary display. `WindowRef(u64)` is an opaque HWND on Windows or C
 | Shell to brain | `FocusHint` | `gesture`, `hint`: `Region(PhysicalRect)` or `Window(WindowRef)` |
 | Shell to brain | `ExclusionLapsed` | `lease` |
 | Shell to brain | `CancelPictured` | `through`: the highest typed turn stopped before its run was named |
+| Shell to brain | `ScreenOfferFor` | optional `ScreenRecipient { connection, slug }`: the model the screen offer speaks for ([screen holds](#screen-holds)) |
 | Brain to shell | `CaptureDone` | `capture_for`: `Gesture(GestureId)` or `Turn(u32)` |
 | Brain to shell | `CaptureFailed` | `capture_for`, `reason`: `ExclusionUnavailable`, `Cancelled` or `Unavailable` |
 
