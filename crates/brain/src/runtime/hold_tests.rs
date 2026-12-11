@@ -1149,10 +1149,9 @@ async fn a_screen_hold_on_a_seeing_task_under_a_blind_default_runs_its_exact_cho
     };
     set(&mut brain, SettingsOp::SetDefaultModel(blind.clone()));
     let gate = |brain: &Brain, choice: &ModelChoice| {
-        let capture = brain.holds.can_capture_display();
         brain.picture_gate(
             Some((choice.connection, &choice.model)),
-            capture,
+            brain.holds.can_capture_display(),
             brain.show_screen_enabled(),
         )
     };
