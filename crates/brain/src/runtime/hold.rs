@@ -29,6 +29,7 @@ use crate::screen::HoldClient;
 use crate::voice::stt::{Decode, SttHandle, SttResult};
 use screen::{Outcome, ScreenAcceptance, ScreenEvent, ScreenPart, capturing};
 
+#[derive(Clone, Copy)]
 enum OfferUpdate {
     Changed,
     Requested,
