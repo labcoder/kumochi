@@ -745,6 +745,30 @@ held-word recovery only for its own gesture, leaving a newer hold's copy recover
 
 [ipc](ipc.md#scenes-and-recovery) has the recovery states and the install rules.
 
+### Clearing drawings on an app switch
+
+When the user switches to another app, every overlay drawing clears; screen marks keep the
+screen watch's rule. The parts are in shell-core and not yet wired into a shell:
+
+- `app_switch::AppSwitch` is the shared rule. `want` asks for the platform's foreground hook
+  when the first overlay drawing shows (`Presenter::overlays`) and stops it with the last, once
+  each. `front` takes each process the hook reports and remembers the first other app's; only a
+  different other app counts as a switch. Kumochi's own windows never count, so the typing panel
+  taking the front and handing it back to that app clears nothing, and neither does another
+  window of the same app. A window no process could be named for counts as another app's.
+- `platform::foreground::{start, stop}` is the Windows hook: an out-of-context
+  `EVENT_SYSTEM_FOREGROUND` hook on the UI thread that reports the window's process id, the one
+  in front now first. It's separate from the screen watch's hook, which folds a foreground
+  change into one bit with the mouse and the keys. The Mac has no adapter yet.
+- `escape::app_switched` clears through Esc's clear: the runs' drawing and its credit first,
+  then the presenter's `app_switched`, which clears every scene that isn't a screen scene
+  (mirrored, or begun by a held frame) and tells the brain in one `ClearDrawing`. Unlike Esc it
+  stops nothing and keeps the hold and the typed texts, so an answer still running goes on, and
+  its later scenes show again.
+
+Windows 11's Alt+Tab switcher is itself a window in front, so opening it clears the drawings
+even if the switch is cancelled.
+
 ### The drawing owner's sequencing
 
 `presenter/owner.rs` in shell-core holds the shell's sequencing of the presenter, with no GPUI

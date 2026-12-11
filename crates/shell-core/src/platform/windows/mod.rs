@@ -3,6 +3,7 @@
 pub(super) mod clipboard;
 mod credential;
 mod folders;
+pub mod foreground;
 pub mod keys;
 pub(super) mod microphone;
 pub(super) mod pipe;

@@ -1072,6 +1072,11 @@ impl Runs {
     pub fn clear(&mut self) -> Effect {
         self.cancel_hold();
         self.forget_texts(|_| true);
+        self.clear_drawing()
+    }
+
+    /// Esc's clear of the drawing alone, recovery included: the hold and the texts stay.
+    pub fn clear_drawing(&mut self) -> Effect {
         self.drawing.clear()
     }
 

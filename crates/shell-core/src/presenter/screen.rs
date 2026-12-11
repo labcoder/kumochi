@@ -288,7 +288,7 @@ impl Presenter {
             if displaced {
                 left();
             }
-            for other in self.screens() {
+            for other in self.scenes_where(|screen| screen) {
                 if other != scene {
                     self.retire(other, out);
                     self.forget(other, out);
@@ -309,6 +309,22 @@ impl Presenter {
         self.drain(now, out)
     }
 
+    /// The user switched to another app: every scene that isn't a screen scene goes as the
+    /// shell's own clear, and the screen scenes keep their own rule. Nothing stops.
+    /// # Errors
+    /// [`Broken`] when a frame held behind a cleared scene's admission can't be mirrored.
+    pub fn app_switched(&mut self, now: Instant) -> Result<Vec<Effect>, Broken> {
+        let mut out = Out::default();
+        let overlays = self.scenes_where(|screen| !screen);
+        self.clear_scenes(overlays, now, &mut out)?;
+        Ok(out.finish())
+    }
+
+    /// Whether a scene that isn't a screen scene is mirrored, so an app switch would clear it.
+    pub fn overlays(&self) -> bool {
+        self.scenes.values().any(|scene| !scene.screen)
+    }
+
     /// Clears every screen scene as the shell's own clear, and lets the frames held behind one
     /// go on.
     fn clear_screens(
@@ -317,13 +333,25 @@ impl Presenter {
         now: Instant,
         out: &mut Out,
     ) -> Result<(), Broken> {
-        let screens = self.screens();
-        if screens.is_empty() {
+        let screens = self.scenes_where(|screen| screen);
+        if !screens.is_empty() {
+            tracing::info!(reason, "screen marks cleared");
+        }
+        self.clear_scenes(screens, now, out)
+    }
+
+    /// Clears `scenes` as the shell's own clear, and lets the frames held behind one go on.
+    fn clear_scenes(
+        &mut self,
+        scenes: Vec<SceneId>,
+        now: Instant,
+        out: &mut Out,
+    ) -> Result<(), Broken> {
+        if scenes.is_empty() {
             return Ok(());
         }
-        tracing::info!(reason, "screen marks cleared");
-        for scene in screens {
-            // It goes under `reason`, not as a scene that left by another road.
+        for scene in scenes {
+            // A screen scene goes under its caller's reason, not as one that left by another road.
             self.watch.gone(scene);
             self.retire(scene, out);
             self.forget(scene, out);
@@ -348,11 +376,12 @@ impl Presenter {
         }
     }
 
-    /// Every screen scene not cleared: mirrored, or begun by a frame still held.
-    fn screens(&self) -> Vec<SceneId> {
+    /// Every scene not cleared whose being a screen scene or not `keeps`: mirrored, or begun by
+    /// a frame still held.
+    fn scenes_where(&self, keeps: impl Fn(bool) -> bool) -> Vec<SceneId> {
         let held = self.held.iter().filter_map(|(frame, _, _)| match &**frame {
             DataToShell::SceneBegin { scene, header }
-                if on_screen(header) && !self.cleared.contains(scene) =>
+                if keeps(on_screen(header)) && !self.cleared.contains(scene) =>
             {
                 Some(*scene)
             }
@@ -360,7 +389,7 @@ impl Presenter {
         });
         self.scenes
             .iter()
-            .filter(|(_, scene)| scene.screen)
+            .filter(|(_, scene)| keeps(scene.screen))
             .map(|(scene, _)| *scene)
             .chain(held)
             .collect()

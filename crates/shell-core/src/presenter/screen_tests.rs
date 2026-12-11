@@ -673,6 +673,37 @@ fn a_clear_cancels_the_marks_own_admission_and_drops_its_late_answer() {
 }
 
 #[test]
+fn an_app_switch_clears_every_other_scene_with_its_admission_and_keeps_the_marks() {
+    let (mut presenter, now, log, _) = shown();
+    let other = SceneId(21);
+    begin(&mut presenter, LIVE, now);
+    begin(&mut presenter, other, now);
+    let step = DataToShell::SceneStepCommit {
+        run: RUN,
+        scene: LIVE,
+        index: 0,
+        step: rect("a"),
+        speech: None,
+    };
+    let effects = arrive(&mut presenter, step, now).expect("a step");
+    let admission = only_admission(effects);
+    assert!(presenter.overlays());
+    let effects = presenter.app_switched(now).expect("a switch");
+    assert_eq!(effects.len(), 2, "the step's withheld credit and one clear");
+    assert_eq!(credit(&effects), FRAME);
+    assert_eq!(controls(&effects), [&cleared(&[LIVE, other])]);
+    assert_eq!(scene_ids(&presenter), [MARKS]);
+    assert!(!presenter.overlays());
+    assert_eq!(counts(&log), (1, 0), "the watch goes on");
+    let late = presenter
+        .completed(admission.run(), now)
+        .expect("a late answer");
+    assert!(late.is_empty());
+    let effects = presenter.app_switched(now).expect("a second switch");
+    assert!(effects.is_empty(), "the marks are no overlay drawing");
+}
+
+#[test]
 fn a_clear_drops_the_marks_admission_that_still_waits_for_a_worker_slot() {
     let (mut presenter, now, mut zombies) = super::exhausted();
     presenter.watch_sources(Box::new(Scripted {

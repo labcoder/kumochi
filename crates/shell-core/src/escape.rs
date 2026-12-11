@@ -307,6 +307,29 @@ pub fn clear(runs: &mut Runs, presenter: &Presenter) -> Cleared {
     }
 }
 
+/// The user switched to another app: the overlay drawings go by Esc's clear, its credit first,
+/// while screen marks keep their own rule. Unlike Esc nothing stops, so a later step of the same
+/// answer can draw again, and the hold and the typed texts stay.
+/// # Errors
+/// [`Broken`] when a frame held behind a cleared scene's admission can't be mirrored.
+pub fn app_switched(
+    runs: &mut Runs,
+    presenter: &mut Presenter,
+    now: Instant,
+) -> Result<Vec<Effect>, Broken> {
+    let runs = runs.clear_drawing();
+    let mut effects = Vec::new();
+    if runs.credit > 0 {
+        effects.push(Effect::Credit(runs.credit));
+    }
+    if presenter.holds_scenes() {
+        effects.extend(presenter.app_switched(now)?);
+    } else {
+        effects.extend(runs.clear.map(Effect::Control));
+    }
+    Ok(effects)
+}
+
 /// One exact run's stop at the presenter, for a press or a hold that names that run.
 pub struct OwnedStop {
     /// A drawing is on screen or still moving, so its `StopScenes` tells the brain and the
@@ -630,11 +653,13 @@ mod tests {
     use super::{
         Activity, AfterClear, AfterPull, Edit, Escape, EscapeHold, Interrupt, Lead, MarkedAnswer,
         MovingStop, Panel, PlainEscape, PlainMatch, Press, RunStop, SpeechEscapeOwner, SpeechPress,
-        SpeechRoute, SpeechStop, TalkEscape, TalkEscapeRefused, clear, decide, moving_run,
-        run_stop, stop_drawing, stop_moving,
+        SpeechRoute, SpeechStop, TalkEscape, TalkEscapeRefused, app_switched, clear, decide,
+        moving_run, run_stop, stop_drawing, stop_moving,
     };
     use crate::link::output::ActiveRun;
-    use crate::presenter::fixture::{begin, commit_as, live, presenter, rect};
+    use crate::presenter::fixture::{
+        begin, commit_as, controls, credit, live, presenter, rect, scene_ids,
+    };
     use crate::runs::Runs;
     use crate::settings::Field;
 
@@ -713,6 +738,58 @@ mod tests {
         };
         assert_eq!(scene_ids, vec![MARKED]);
         assert!(!runs.drawing());
+    }
+
+    #[test]
+    fn an_app_switch_with_nothing_shown_does_nothing() {
+        let (mut presenter, now) = live();
+        let effects = app_switched(&mut Runs::default(), &mut presenter, now).expect("a switch");
+        assert!(effects.is_empty());
+    }
+
+    #[test]
+    fn an_app_switch_with_no_scenes_at_the_presenter_tells_the_runs_clear() {
+        let mut runs = Runs::default();
+        let (mut presenter, now) = live();
+        runs.apply_state(ANSWER, ThreadId(1), Phase::Answering, None);
+        let step = Step {
+            label: "drawing".into(),
+        };
+        let frame = DataToShell::StepCommit {
+            run: ANSWER,
+            scene: MARKED,
+            index: 0,
+            step,
+        };
+        runs.apply_data(frame, 40);
+        let effects = app_switched(&mut runs, &mut presenter, now).expect("a switch");
+        let clear = ControlToBrain::ClearDrawing {
+            scene_ids: vec![MARKED],
+        };
+        assert_eq!(controls(&effects), [&clear]);
+        assert_eq!(credit(&effects), 0);
+        assert!(!runs.drawing());
+        assert_eq!(runs.stoppable(), Some(ANSWER));
+    }
+
+    #[test]
+    fn an_app_switch_mid_answer_clears_its_drawing_and_the_answer_goes_on_drawing() {
+        let mut runs = Runs::default();
+        let (mut presenter, now) = live();
+        runs.apply_state(ANSWER, ThreadId(1), Phase::Answering, None);
+        begin(&mut presenter, MARKED, now);
+        commit_as(&mut presenter, ANSWER, MARKED, 0, rect("a"), now).expect("a step");
+        let effects = app_switched(&mut runs, &mut presenter, now).expect("a switch");
+        let clear = ControlToBrain::ClearDrawing {
+            scene_ids: vec![MARKED],
+        };
+        assert_eq!(controls(&effects), [&clear], "a clear and no stop");
+        assert_eq!(scene_ids(&presenter), []);
+        assert_eq!(moving_run(&runs, &presenter, now), Some(ANSWER));
+        let next = SceneId(8);
+        begin(&mut presenter, next, now);
+        commit_as(&mut presenter, ANSWER, next, 0, rect("b"), now).expect("a later step");
+        assert_eq!(scene_ids(&presenter), [next]);
     }
 
     #[test]
