@@ -427,6 +427,9 @@ impl crate::runtime::Brain {
         }) else {
             return Err(NoScreen::NotArmed);
         };
+        if notice != hold.armed_notice || notice != self.holds.notice {
+            return Err(NoScreen::Unoffered);
+        }
         if let ScreenHolds::Off(off) = self.offered().0 {
             return Err(NoScreen::Gate(off));
         }
@@ -434,8 +437,7 @@ impl crate::runtime::Brain {
             .screen_recipient
             .as_ref()
             .map(|(connection, slug)| (*connection, slug));
-        // Only the revision it was armed under, while that offer still names its recipient.
-        if notice != hold.armed_notice || self.offer_named(notice) != armed {
+        if self.offer_named(notice) != armed {
             return Err(NoScreen::Unoffered);
         }
         // A recipient not read yet may be another model's: nothing starts until it is.

@@ -1444,32 +1444,64 @@ async fn an_ask_for_another_model_than_the_threads_captures_nothing() {
     brain.close().await;
 }
 
-/// B3. Asking A, then B, then A again gives the third answer a new revision, and a hold under
-/// the first arms and captures nothing. Mutation: the revision rule ignores the recipient.
+/// B3. Changing either the slug or the route advances the revision, even with equal
+/// sign-in tags. Asking for the default again never revives its first notice.
 #[tokio::test]
 async fn an_ask_that_leaves_and_returns_never_revives_its_first_offer() {
+    use crate::coordinator::{PictureRoutes, Ready};
+    use kumochi_protocol::message::{ConnectionKind, ModelInfo, ModelName};
+
     let scratch = Scratch::new("screen-offer-aba");
     let (mut brain, _rig, _keep) = desk(&scratch).await;
     let (sol, other) = image_recipients(&mut brain);
+    let cross_route = ModelChoice {
+        connection: ConnectionKind::ClaudeCode,
+        ..other.clone()
+    };
+    let name = "Fixture model";
+    let tag = 7;
+    brain.coordinator.handle(signed_in(tag)).unwrap();
+    brain
+        .coordinator
+        .set_pictures(PictureRoutes::new(false, true));
+    brain
+        .coordinator
+        .handle(Input::Engines(
+            cross_route.connection,
+            Availability::Ready(Ready {
+                connection: crate::context::ConnectionTag(tag),
+                models: vec![ModelInfo {
+                    slug: cross_route.model.clone(),
+                    display_name: ModelName::new(name).unwrap(),
+                    supported_efforts: None,
+                }],
+                images: vec![cross_route.model.clone()],
+                trusted_draw: false,
+            }),
+        ))
+        .unwrap();
+    brain.holds.opened();
     let (out, mut output) = mpsc::channel(64);
     let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
     let ready_notify = Notify::new();
     let mut tap = Tap::from_env();
     let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
     brain.screen_holds_changed(&mut link).unwrap();
-    controls(&mut output);
     let first = NoticeRevision::FIRST;
-    let name = "Fixture model";
-    let answers = [Some(&sol), Some(&other), Some(&sol)]
-        .map(|choice| ask(&mut brain, &mut link, &mut output, choice));
-    assert_eq!(
-        answers,
-        [
-            offered(&sol, name, first),
-            offered(&other, name, first.next()),
-            offered(&sol, name, first.next().next()),
-        ]
-    );
+    assert_eq!(gates(&mut output), [offered(&sol, name, first)]);
+    let mut revision = first;
+    for (target, recipient) in [
+        (Some(&other), &other),
+        (Some(&cross_route), &cross_route),
+        (Some(&other), &other),
+        (None, &sol),
+    ] {
+        revision = revision.next();
+        assert_eq!(
+            ask(&mut brain, &mut link, &mut output, target),
+            offered(recipient, name, revision)
+        );
+    }
     captures_nothing(&mut brain, &mut link, &mut output, 21, Some(first));
     brain.close().await;
 }
@@ -1505,45 +1537,52 @@ async fn every_ask_is_answered_once_even_when_nothing_changed() {
     brain.close().await;
 }
 
-/// B5. The ask moves while a part is armed: its release under the armed revision captures
-/// nothing, its line is `NotReady`, and its words go on. Mutation: the release checks only the
-/// armed revision.
+/// B5. An ask that moves to a seeing or blind model while a part is armed cannot
+/// release that part or report the replacement model's capabilities on the original turn.
 #[tokio::test]
 async fn an_ask_that_moves_while_a_part_is_armed_releases_nothing() {
     let scratch = Scratch::new("screen-offer-moved");
     let (mut brain, _rig, _keep) = desk(&scratch).await;
     let (_, other) = image_recipients(&mut brain);
+    let blind = chatgpt("gpt-6-luna");
     let (out, mut output) = mpsc::channel(64);
     let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
     let ready_notify = Notify::new();
     let mut tap = Tap::from_env();
     let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
     brain.coordinator.handle(signed_in(7)).unwrap();
-    brain.screen_holds_changed(&mut link).unwrap();
-    controls(&mut output);
-    let g = KEY.gesture;
-    let first = brain.holds.notice;
-    assert!(
-        brain
-            .hold_control(&eligible(recognized(g), first), &mut link)
-            .unwrap()
-    );
-    prepared(&mut brain);
-    assert!(matches!(part(&brain), ScreenPart::Armed));
-    controls(&mut output);
-    assert!(matches!(
-        ask(&mut brain, &mut link, &mut output, Some(&other)),
-        ScreenHolds::On { .. }
-    ));
-    let released = eligible(release(g, 100, 200, 0), first);
-    assert!(brain.hold_control(&released, &mut link).unwrap());
-    assert_eq!(controls(&mut output), [failed(g)]);
-    assert!(brain.holds.pending.is_some(), "the words go on");
-    assert!(matches!(
-        brain.holds.submit_screen(),
-        Some(Screen::PictureNotIncluded(ScreenClass::NotReady))
-    ));
-    brain.holds.lost();
+    for (g, replacement) in [
+        (KEY.gesture, &other),
+        (GestureId(KEY.gesture.0 + 1), &blind),
+    ] {
+        let ScreenHolds::On { revision, .. } = ask(&mut brain, &mut link, &mut output, None) else {
+            panic!("the default sees");
+        };
+        let first = Some(revision);
+        assert!(
+            brain
+                .hold_control(&eligible(recognized(g), first), &mut link)
+                .unwrap()
+        );
+        prepared(&mut brain);
+        assert!(matches!(part(&brain), ScreenPart::Armed));
+        controls(&mut output);
+        let answer = ask(&mut brain, &mut link, &mut output, Some(replacement));
+        if replacement == &blind {
+            assert_eq!(answer, ScreenHolds::Off(ScreenOff::ModelCantSee));
+        } else {
+            assert_eq!(answer, offered(&other, "Fixture model", revision.next()));
+        }
+        let released = eligible(release(g, 100, 200, 0), first);
+        assert!(brain.hold_control(&released, &mut link).unwrap());
+        assert_eq!(controls(&mut output), [failed(g)]);
+        assert!(brain.holds.pending.is_some(), "the words go on");
+        assert!(matches!(
+            brain.holds.submit_screen(),
+            Some(Screen::PictureNotIncluded(ScreenClass::NotReady))
+        ));
+        brain.holds.lost();
+    }
     brain.close().await;
 }
 

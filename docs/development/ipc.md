@@ -346,13 +346,13 @@ didn't read (`ScreenTarget::from_list_row`): not shell proof of the recipient or
 capability. The brain arms a screen hold only for the revision it last sent while that offer
 still says what it would send now (route, slug and sign-in), and keeps that revision and that
 offer's route and slug as the hold's recipient, whichever model the offer was asked about. When
-the hold's thread is read, a choice other than the recipient closes an armed part `NotReady`.
-A release
-starts a capture only when its `notice` is the revision the hold was armed under, that offer
+the hold's thread is read, a different choice whose gate is open closes an armed part `NotReady`.
+A release starts a capture only when its `notice` is the revision the hold was armed under, that offer
 still names the armed recipient, the gate is open for it, and the hold's own read recipient is
 exactly the armed route and slug; the hand-over checks the read recipient once more. None, an
 older or a newer revision, a new sign-in, an ask that moved the offer, an unread recipient or a
-different pin captures nothing. An ask that leaves and comes back (A, B, A) gets a new revision
+different pin captures nothing. A moved offer cannot report the new recipient's capabilities on
+the old turn. An ask that leaves and comes back (A, B, A) gets a new revision
 each time, so a gesture under the first never releases.
 
 ## Screen release
