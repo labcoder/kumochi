@@ -66,6 +66,32 @@ fn a_pictured_turn_s_longest_text_fills_a_data_frame_and_one_byte_more_is_too_lo
 }
 
 #[test]
+fn a_pictured_turn_is_numbered_before_its_cover_under_its_own_limit() {
+    let mut runs = connected();
+    let limit = Pipe::Data.max_payload() - PICTURED_OVERHEAD;
+    assert_eq!(runs.pictured_turn(&"x".repeat(limit)), Ok(1));
+    assert_eq!(
+        runs.pictured_turn(&"x".repeat(limit + 1)),
+        Err(Refused::TooLong)
+    );
+    assert_eq!(
+        runs.pictured_turn(
+            " 
+"
+        ),
+        Err(Refused::Blank)
+    );
+    runs.submit("first", |_| true).expect("sent");
+    assert_eq!(runs.pictured_turn("look"), Ok(2), "reading sends nothing");
+    runs.apply_state(RunId(9), ThreadId(8), Phase::Thinking, None);
+    assert_eq!(
+        runs.pictured_turn("look"),
+        Err(Refused::Busy),
+        "a working task asks first"
+    );
+}
+
+#[test]
 fn a_refused_pictured_turn_gives_its_words_back_once_unless_edited_and_a_plain_one_never() {
     let mut runs = connected();
     runs.submit("plain words", |_| true).expect("sent");

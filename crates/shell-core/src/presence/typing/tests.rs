@@ -326,6 +326,9 @@ fn a_screen_check_is_used_once_by_a_decided_send_in_its_context() {
     let Decision::Ask(offer) = decide(&runs, Admission::Proceed, "stop it") else {
         panic!("sending stops the working task");
     };
+    let Decision::Ask(again) = decide(&runs, Admission::Proceed, "stop it") else {
+        panic!("sending stops the working task");
+    };
     let cases = [
         (
             Decision::Now,
@@ -357,13 +360,13 @@ fn a_screen_check_is_used_once_by_a_decided_send_in_its_context() {
                 target: 4,
                 ..ticked
             },
-            None,
+            Some(Err(Unpictured::Moved)),
             false,
         ),
         (
             Decision::Wait,
             ScreenCheck { pair: 8, ..ticked },
-            None,
+            Some(Err(Unpictured::Moved)),
             false,
         ),
         (
@@ -372,6 +375,18 @@ fn a_screen_check_is_used_once_by_a_decided_send_in_its_context() {
                 choice: 3,
                 ..ticked
             },
+            Some(Err(Unpictured::Moved)),
+            false,
+        ),
+        (
+            Decision::Ask(again),
+            ScreenCheck { pair: 8, ..ticked },
+            Some(Err(Unpictured::Moved)),
+            false,
+        ),
+        (
+            Decision::Ignore,
+            ScreenCheck { pair: 8, ..ticked },
             None,
             false,
         ),
