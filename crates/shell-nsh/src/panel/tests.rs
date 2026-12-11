@@ -2627,7 +2627,7 @@ fn has_text(items: &[MountItem], words: &str) -> bool {
         .any(|item| matches!(item, MountItem::Text { text, .. } if &*text.text == words))
 }
 
-/// Each help paragraph has its guide link under it, a button named by its words, and pressing
+/// Each help paragraph has its guide link under it, named by its words, and pressing
 /// it asks the browser for that guide's address and nothing else.
 #[test]
 fn each_erase_help_paragraph_links_its_guide_and_a_press_opens_it() {
@@ -2643,10 +2643,10 @@ fn each_erase_help_paragraph_links_its_guide_and_a_press_opens_it() {
                 .find(|node| {
                     items.iter().any(|item| {
                         matches!(item, MountItem::ViewProps { id, props }
-                        if id == node && props.accessibility.role == AccessibilityRole::Button)
+                        if id == node && props.accessibility.role == AccessibilityRole::Link)
                     })
                 })
-                .unwrap_or_else(|| panic!("{place}: the guide is a button"));
+                .unwrap_or_else(|| panic!("{place}: the guide has the link role"));
             assert!(core.component_event(
                 link,
                 EventKind::Press,

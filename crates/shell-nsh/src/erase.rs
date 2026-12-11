@@ -196,11 +196,18 @@ pub(crate) struct Row {
 }
 
 pub(crate) fn row(status: EraseStatus, link: LinkState) -> Row {
+    // The asking shell's last frame, which the fresh shell's window carries on.
+    if link == LinkState::Restarting {
+        return Row {
+            open: Some(false),
+            status: Some(Text::EraseErasing),
+            lines: vec![],
+            guide: None,
+        };
+    }
     let guide =
         matches!(status, EraseStatus::Refused(Refusal::TooOld)).then_some(Guide::OldProfile);
     let (open, status, lines) = match status {
-        // The asking shell's last frame, which the fresh shell's window carries on.
-        _ if link == LinkState::Restarting => (Some(false), Some(Text::EraseErasing), vec![]),
         EraseStatus::Requesting => (Some(false), Some(Text::EraseRequesting), vec![]),
         EraseStatus::Available => (Some(true), None, vec![]),
         EraseStatus::NotSent(NotSent::Busy) => (Some(true), None, vec![Text::EraseLocalBusy]),
@@ -592,22 +599,24 @@ pub(super) fn guide_link(guide: Guide) -> AnyElement {
     let strings = Strings::english();
     let failed = signal(false);
     let url = guide.url();
+    let link = action(
+        strings.get(guide.label()),
+        Kind::Link,
+        || false,
+        move || {
+            failed.set(false);
+            let opened = open_url(url);
+            drop(spawn(async move {
+                if !opened.await {
+                    failed.set(true);
+                }
+            }));
+        },
+    )
+    .role(AccessibilityRole::Link);
     view()
         .gap(|| px(length(Size::GapCard, 6.0)))
-        .child(view().flex_row().child(action(
-            strings.get(guide.label()),
-            Kind::Link,
-            || false,
-            move || {
-                failed.set(false);
-                let opened = open_url(url);
-                drop(spawn(async move {
-                    if !opened.await {
-                        failed.set(true);
-                    }
-                }));
-            },
-        )))
+        .child(view().flex_row().child(link))
         .child(
             view()
                 .accessibility_live_region(|| LiveRegion::Polite)
@@ -805,7 +814,11 @@ mod tests {
                 guide: None,
             }
         );
-        for status in [EraseStatus::Requesting, EraseStatus::Available] {
+        for status in [
+            EraseStatus::Requesting,
+            EraseStatus::Available,
+            EraseStatus::Refused(Refusal::TooOld),
+        ] {
             assert_eq!(
                 row(status, LinkState::Restarting),
                 Row {
