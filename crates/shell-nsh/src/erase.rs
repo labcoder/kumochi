@@ -528,7 +528,7 @@ fn refused_page(screen: Signal<Screen>, close: impl Fn() + 'static) -> AnyElemen
                         .into_iter()
                         .map(|line| body(strings.with_app(line))),
                 )
-                ,
+                .children(refusal.guide.map(guide_link)),
         )
         .child(view().flex_row().child(action(
             strings.get(Text::EraseClose),
