@@ -1,3 +1,5 @@
+use std::fmt::Write as _;
+
 use super::*;
 
 const SVG: &str = "http://www.w3.org/2000/svg";
@@ -42,7 +44,7 @@ fn use_bomb() -> String {
     let mut body = String::from(r#"<defs><path id="g0" d="M0 0h1"/>"#);
     for level in 1..=4 {
         let uses = format!(r##"<use href="#g{}"/>"##, level - 1).repeat(10);
-        body.push_str(&format!(r#"<g id="g{level}">{uses}</g>"#));
+        write!(body, r#"<g id="g{level}">{uses}</g>"#).expect("writing to a string");
     }
     body.push_str(r##"</defs><use href="#g4"/>"##);
     svg(&body)
@@ -52,13 +54,13 @@ fn use_bomb() -> String {
 /// 4,000-element marker.
 fn marker_worst_case() -> String {
     svg(&format!(
-        r##"<defs><marker id="m">{}</marker></defs><path d="M0 0{}" marker-mid="url(#m)"/>"##,
+        r#"<defs><marker id="m">{}</marker></defs><path d="M0 0{}" marker-mid="url(#m)"/>"#,
         "<rect/>".repeat(4000),
         "h1".repeat(80_000),
     ))
 }
 
-fn refusals() -> Vec<(&'static str, String, SvgRefusal)> {
+fn element_and_attribute_refusals() -> Vec<(&'static str, String, SvgRefusal)> {
     use SvgRefusal::*;
     vec![
         ("marker worst case", marker_worst_case(), UnlistedElement),
@@ -132,6 +134,12 @@ fn refusals() -> Vec<(&'static str, String, SvgRefusal)> {
             svg(r#"<rect filter="none"/>"#),
             UnlistedAttribute,
         ),
+    ]
+}
+
+fn resource_and_style_refusals() -> Vec<(&'static str, String, SvgRefusal)> {
+    use SvgRefusal::*;
+    vec![
         (
             "external href",
             svg(r#"<use href="https://example.invalid/a.svg#x"/>"#),
@@ -164,7 +172,7 @@ fn refusals() -> Vec<(&'static str, String, SvgRefusal)> {
         ),
         (
             "unclosed url",
-            svg(r##"<rect fill="url(#a"/>"##),
+            svg(r#"<rect fill="url(#a"/>"#),
             ExternalReference,
         ),
         (
@@ -194,7 +202,7 @@ fn refusals() -> Vec<(&'static str, String, SvgRefusal)> {
         ),
         (
             "sheet url",
-            svg(r##"<style>rect { fill: url(#g) }</style>"##),
+            svg(r#"<style>rect { fill: url(#g) }</style>"#),
             UnlistedElement,
         ),
         (
@@ -202,6 +210,12 @@ fn refusals() -> Vec<(&'static str, String, SvgRefusal)> {
             svg("<style>rect { filter: none }</style>"),
             UnlistedElement,
         ),
+    ]
+}
+
+fn document_refusals() -> Vec<(&'static str, String, SvgRefusal)> {
+    use SvgRefusal::*;
+    vec![
         (
             "entity bomb",
             format!(
@@ -219,6 +233,32 @@ fn refusals() -> Vec<(&'static str, String, SvgRefusal)> {
             format!(r#"<?xml-stylesheet href="x.css"?><svg xmlns="{SVG}" width="1" height="1"/>"#),
             ProcessingInstruction,
         ),
+        (
+            "html root",
+            r#"<html xmlns="http://www.w3.org/1999/xhtml"/>"#.to_owned(),
+            RootNotSvg,
+        ),
+        ("g root", format!(r#"<g xmlns="{SVG}"/>"#), RootNotSvg),
+        (
+            "upper-case root",
+            format!(r#"<SVG xmlns="{SVG}" width="1" height="1"/>"#),
+            RootNotSvg,
+        ),
+        (
+            "svg root in another namespace",
+            r#"<svg xmlns="urn:example" width="1" height="1"/>"#.to_owned(),
+            RootNotSvg,
+        ),
+        ("empty", String::new(), Malformed),
+        ("truncated", svg("<rect").replace("</svg>", ""), Malformed),
+        ("unknown entity", svg("<text>&bomb;</text>"), Malformed),
+        ("not xml", "an svg of a cat".to_owned(), Malformed),
+    ]
+}
+
+fn size_and_expansion_refusals() -> Vec<(&'static str, String, SvgRefusal)> {
+    use SvgRefusal::*;
+    vec![
         (
             "clipPath by bounding box",
             svg(r#"<clipPath id="c" clipPathUnits="objectBoundingBox"><rect/></clipPath>"#),
@@ -240,22 +280,6 @@ fn refusals() -> Vec<(&'static str, String, SvgRefusal)> {
             "pattern tile defaulting to object bounds",
             svg(r#"<pattern width="100" height="100"/>"#),
             BoundingBoxUnits,
-        ),
-        (
-            "html root",
-            r#"<html xmlns="http://www.w3.org/1999/xhtml"/>"#.to_owned(),
-            RootNotSvg,
-        ),
-        ("g root", format!(r#"<g xmlns="{SVG}"/>"#), RootNotSvg),
-        (
-            "upper-case root",
-            format!(r#"<SVG xmlns="{SVG}" width="1" height="1"/>"#),
-            RootNotSvg,
-        ),
-        (
-            "svg root in another namespace",
-            r#"<svg xmlns="urn:example" width="1" height="1"/>"#.to_owned(),
-            RootNotSvg,
         ),
         ("no size", format!(r#"<svg xmlns="{SVG}"/>"#), BadSize),
         (
@@ -284,7 +308,7 @@ fn refusals() -> Vec<(&'static str, String, SvgRefusal)> {
         ),
         (
             "self reference",
-            svg(r##"<rect id="r" fill="url(#r)"/>"##),
+            svg(r#"<rect id="r" fill="url(#r)"/>"#),
             Reference,
         ),
         (
@@ -293,16 +317,17 @@ fn refusals() -> Vec<(&'static str, String, SvgRefusal)> {
             Reference,
         ),
         ("use bomb", use_bomb(), TooManyElements),
-        ("empty", String::new(), Malformed),
-        ("truncated", svg("<rect").replace("</svg>", ""), Malformed),
-        ("unknown entity", svg("<text>&bomb;</text>"), Malformed),
-        ("not xml", "an svg of a cat".to_owned(), Malformed),
     ]
 }
 
 #[test]
 fn each_rule_refuses_its_fixture() {
-    for (name, source, expected) in refusals() {
+    for (name, source, expected) in element_and_attribute_refusals()
+        .into_iter()
+        .chain(resource_and_style_refusals())
+        .chain(document_refusals())
+        .chain(size_and_expansion_refusals())
+    {
         assert_eq!(check(&source).err(), Some(expected), "{name}");
     }
 }
@@ -314,11 +339,11 @@ fn inherited_paints_cannot_multiply_a_tile_across_shapes() {
         r#"<defs><pattern id="p" patternUnits="userSpaceOnUse" width="8" height="8">{tile}</pattern><g id="many">{tile}</g></defs>"#
     );
     for body in [
-        format!(r##"<g fill="url(#p)">{tile}</g>"##),
-        format!(r##"<g style="stroke: url(#p)">{tile}</g>"##),
+        format!(r#"<g fill="url(#p)">{tile}</g>"#),
+        format!(r#"<g style="stroke: url(#p)">{tile}</g>"#),
         r##"<use href="#many" fill="url(#p)"/>"##.to_owned(),
         r##"<use href="#many" style="FILL: url(#p)"/>"##.to_owned(),
-        r##"<text fill="url(#p)">a<tspan>b</tspan></text>"##.to_owned(),
+        r#"<text fill="url(#p)">a<tspan>b</tspan></text>"#.to_owned(),
     ] {
         assert_eq!(
             check(&svg(&format!("{defs}{body}"))).err(),
@@ -326,7 +351,7 @@ fn inherited_paints_cannot_multiply_a_tile_across_shapes() {
         );
     }
     let direct = svg(&format!(
-        r##"{defs}<g fill="red"><rect width="4" height="4" style="fill:url(#p)"/></g>"##
+        r#"{defs}<g fill="red"><rect width="4" height="4" style="fill:url(#p)"/></g>"#
     ));
     assert_eq!(
         check(&direct).map(|block| block.source()),
@@ -335,9 +360,30 @@ fn inherited_paints_cannot_multiply_a_tile_across_shapes() {
 }
 
 #[test]
+fn repeated_resource_paints_require_a_leaf_shape_in_both_forms() {
+    let drawing = |paints: &str, child: &str| {
+        svg(&format!(
+            r#"<defs><pattern id="p" patternUnits="userSpaceOnUse" width="1" height="1"><rect/></pattern></defs><rect {paints}><!-- note -->{child}</rect>"#
+        ))
+    };
+    for paints in [
+        r#"fill="url(#p)" stroke="url(#p)""#,
+        r#"style="stroke:url(#p);fill:url(#p)""#,
+    ] {
+        let leaf = drawing(paints, "");
+        assert_eq!(check(&leaf).map(|block| block.source()), Ok(leaf.as_str()));
+        assert_eq!(
+            check(&drawing(paints, "<title>label</title>")).err(),
+            Some(SvgRefusal::UnsafeStyle)
+        );
+    }
+}
+
+#[test]
 fn inline_and_presentation_properties_reject_the_same_unsafe_values() {
     for (name, value) in [
         ("fill", r"u\72l(https://example.invalid/a.svg#g)"),
+        ("fill", r"r\65 d"),
         ("stroke", "var(--paint)"),
         ("fill", "inherit"),
         ("stroke", "INHERIT"),
@@ -381,16 +427,43 @@ fn one_sided_viewports_and_oversized_resources_stay_code() {
         ),
         svg(r#"<mask maskUnits="userSpaceOnUse" height="4097"/>"#),
         svg(r##"<use href="#p" width="4097"/>"##),
+        svg(r##"<use href="#p" width="4097" height="1"/>"##),
     ] {
         assert_eq!(check(&source).err(), Some(SvgRefusal::BadSize), "{source}");
     }
     let bounded = svg(
-        r#"<pattern patternUnits="userSpaceOnUse" width="4096" height="1" viewBox="0 0 1 4096"/><mask maskUnits="userSpaceOnUse" height="4096"/>"#,
+        r##"<pattern patternUnits="userSpaceOnUse" width="4096" height="1" viewBox="0 0 1 4096"/><rect id="r"/><use href="#r" width="4096" height="1"/><mask maskUnits="userSpaceOnUse" width="1" height="4096"/>"##,
     );
     assert_eq!(
         check(&bounded).map(|block| block.source()),
         Ok(bounded.as_str())
     );
+}
+
+#[test]
+fn masks_require_both_explicit_sides_within_the_limit() {
+    let masked = |sides: &str| {
+        format!(
+            r#"<svg xmlns="{SVG}" viewBox="0 0 4096 4096"><defs><mask id="m" maskUnits="userSpaceOnUse" {sides}><rect width="1" height="1"/></mask></defs><rect width="1" height="1" mask="url(#m)"/></svg>"#
+        )
+    };
+    let omitted = ["", r#"width="4096""#, r#"height="4096""#];
+    assert_eq!(
+        omitted.map(|sides| check(&masked(sides)).err()),
+        [Some(SvgRefusal::BadSize); 3]
+    );
+    let limit = masked(r#"width="4096" height="4096px""#);
+    assert_eq!(
+        check(&limit).map(|block| block.source()),
+        Ok(limit.as_str())
+    );
+    for sides in [r#"width="4097" height="1""#, r#"width="1" height="4097px""#] {
+        assert_eq!(
+            check(&masked(sides)).err(),
+            Some(SvgRefusal::BadSize),
+            "{sides}"
+        );
+    }
 }
 
 #[test]
@@ -460,7 +533,7 @@ fn plain_and_gradient_drawings_pass() {
     </linearGradient>
     <radialGradient id="glow" xlink:href="#fade" cx="0.5" cy="0.5" r="0.5"/>
     <clipPath id="clip"><rect width="100" height="100"/></clipPath>
-    <mask id="hole" maskUnits="userSpaceOnUse"><rect width="100" height="100" fill="white"/></mask>
+    <mask id="hole" maskUnits="userSpaceOnUse" width="100" height="100"><rect width="100" height="100" fill="white"/></mask>
     <path id="tick" d="M0 0 L 10 10 Z"/>
   </defs>
   <g clip-path="url(#clip)" mask="url(#hole)" transform="translate(5 5)">
