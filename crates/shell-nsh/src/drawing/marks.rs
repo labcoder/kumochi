@@ -53,21 +53,22 @@ impl Sources for Relay {
     }
 }
 
-/// The hold whose release the watch was told of, until it drops or the next release replaces it.
+/// The hold or typed send whose release the watch was told of, until it drops or the next release
+/// replaces it.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Watched {
-    gesture: GestureId,
+    origin: RunOrigin,
     /// Later run states carry no origin, so they match by the run the first one named.
     run: Option<RunId>,
 }
 
 impl Driver<'_> {
-    /// The release of `gesture`'s hold under `lease` is about to start its watch; `after` is the
-    /// newest run named so far and `held` the talk keys still down at `now`. The presenter starts the
-    /// sources through the relay.
+    /// The release of `origin`'s hold or typed send under `lease` is about to start its watch;
+    /// `after` is the newest run named so far and `held` the talk keys still down at `now`. The
+    /// presenter starts the sources through the relay.
     pub(crate) fn marks_released(
         &mut self,
-        gesture: Option<GestureId>,
+        origin: Option<RunOrigin>,
         lease: LeaseGeneration,
         after: RunId,
         held: TalkHeld,
@@ -75,7 +76,7 @@ impl Driver<'_> {
     ) {
         self.drawings.relay.0.borrow_mut().lease = Some(lease);
         let effects = self.drawings.presenter.screen_released(after, held, now);
-        self.drawings.watched = gesture.map(|gesture| Watched { gesture, run: None });
+        self.drawings.watched = origin.map(|origin| Watched { origin, run: None });
         owner::scene_effects(self, effects);
     }
 
@@ -88,16 +89,21 @@ impl Driver<'_> {
     /// `gesture`'s release or its screenshot wasn't sent, or its hold ended with no run. Only the
     /// watched hold drops it, once.
     pub(crate) fn marks_dropped(&mut self, gesture: GestureId) {
+        self.marks_dropped_for(RunOrigin::Hold { gesture });
+    }
+
+    /// [`Self::marks_dropped`] for `origin`'s hold or typed send.
+    pub(crate) fn marks_dropped_for(&mut self, origin: RunOrigin) {
         let watched = &mut self.drawings.watched;
         if watched
-            .take_if(|watched| watched.gesture == gesture)
+            .take_if(|watched| watched.origin == origin)
             .is_some()
         {
             self.drawings.presenter.screen_dropped();
         }
     }
 
-    /// A `RunState` of `run` was applied. The watched hold's first names its run to the watch,
+    /// A `RunState` of `run` was applied. The watched input's first names its run to the watch,
     /// and a state of that run that Esc or a delete fenced off drops the watch.
     #[expect(
         clippy::fn_params_excessive_bools,
@@ -107,13 +113,10 @@ impl Driver<'_> {
         let Some(watched) = &mut self.drawings.watched else {
             return;
         };
-        let hold = Some(RunOrigin::Hold {
-            gesture: watched.gesture,
-        });
-        let first = watched.run.is_none() && origin == hold;
+        let first = watched.run.is_none() && origin == Some(watched.origin);
         if !visible && (first || watched.run == Some(run)) {
-            let gesture = watched.gesture;
-            self.marks_dropped(gesture);
+            let origin = watched.origin;
+            self.marks_dropped_for(origin);
         } else if first {
             watched.run = Some(run);
             self.drawings.presenter.screen_run(run, Instant::now());

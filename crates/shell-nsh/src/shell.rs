@@ -14,7 +14,7 @@ use async_channel::{Receiver, RecvError, Sender, TryRecvError};
 use kumochi_protocol::geometry::ReleasePointer;
 use kumochi_protocol::message::{
     AppearanceSettings, CaptureFor, ControlToBrain, DataToShell, DockPosition, GestureId,
-    HeldScreen, LeaseGeneration, ModelChoice, Phase, ScreenHolds, ScreenOff, SettingsOp,
+    HeldScreen, LeaseGeneration, ModelChoice, Phase, RunOrigin, ScreenHolds, ScreenOff, SettingsOp,
     SettingsView,
 };
 use kumochi_render::Event as StageEvent;
@@ -483,7 +483,8 @@ pub(crate) enum WindowAsk {
     Hide(Generation),
 }
 
-/// Whether the hold a capture is for was admitted as a screen hold.
+/// Whether the hold a capture is for was admitted as a screen hold, or a typed send's check
+/// asked for the screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Admission {
     /// Only the tests ask for a capture no hold admitted.
@@ -493,6 +494,8 @@ enum Admission {
     )]
     NoVoiceOwner,
     Screen(TalkHeld),
+    /// A typed send's: no talk key is down through it.
+    Typed,
 }
 
 /// Where a capture's watch is, with the ticket of the hold's release it answers, if any: each
@@ -1278,7 +1281,7 @@ impl Shell {
                     && watch.lease == lease
                     && let WatchPhase::Starting(ticket) = &mut watch.phase
                 {
-                    let ticket = ticket.take();
+                    let (ticket, input) = (ticket.take(), watch.input);
                     watch.phase = WatchPhase::Listening;
                     self.watch_failed |= !started;
                     let ready = self.ready_to_release(lease, now);
@@ -1287,6 +1290,9 @@ impl Shell {
                     }
                     if let Some(ticket) = ticket {
                         self.hold_watched(ticket, started && ready, now);
+                    }
+                    if let CaptureFor::Turn(turn) = input {
+                        self.typed_watched(turn, lease, started && ready, now);
                     }
                 }
                 None
@@ -1684,8 +1690,10 @@ impl Shell {
         admitted: Admission,
         now: Instant,
     ) -> Result<(), Refusal> {
-        let Admission::Screen(held) = admitted else {
-            return Err(Refusal::NoAdmission);
+        let held = match admitted {
+            Admission::Screen(held) => held,
+            Admission::Typed => TalkHeld::default(),
+            Admission::NoVoiceOwner => return Err(Refusal::NoAdmission),
         };
         if self.quit || self.peek.is_none() {
             return Err(Refusal::Quitting);
@@ -1791,6 +1799,11 @@ impl Shell {
                     },
                     None => None,
                 };
+                if let CaptureFor::Turn(turn) = watch.input
+                    && !self.typed_covered(turn)
+                {
+                    return self.capture.revoke();
+                }
                 match &watch.unchanged {
                     Unchanged::Own(changed) => {
                         let start = WatchAsk::Start {
@@ -1801,11 +1814,18 @@ impl Shell {
                         self.owed.push(Owed::Next(Next::Watch(start)));
                     }
                     Unchanged::Presenter => {
-                        let gesture = ticket.as_ref().map(hold::HoldWatch::gesture);
+                        let origin = match watch.input {
+                            CaptureFor::Gesture(_) => {
+                                (ticket.as_ref()).map(|ticket| RunOrigin::Hold {
+                                    gesture: ticket.gesture(),
+                                })
+                            }
+                            CaptureFor::Turn(turn) => Some(RunOrigin::Typed { turn }),
+                        };
                         let after = self.chat.runs().newest_run();
                         self.drive(|driver| {
                             driver.marks_display();
-                            driver.marks_released(gesture, watch.lease, after, held, now);
+                            driver.marks_released(origin, watch.lease, after, held, now);
                         });
                     }
                 }
@@ -1825,6 +1845,9 @@ impl Shell {
             }
             WatchPhase::Starting(Some(ticket)) => self.hold_watched(ticket, false, now),
             _ => {}
+        }
+        if let CaptureFor::Turn(turn) = watch.input {
+            self.typed_uncovered(turn);
         }
         match &watch.unchanged {
             Unchanged::Own(changed) if started => {
@@ -2220,6 +2243,18 @@ impl Shell {
                 .is_some_and(|session| session.generation() == generation) =>
             {
                 self.drive(|driver| driver.marks_dropped(gesture));
+                None
+            }
+            LinkEvent::CaptureFailed {
+                generation,
+                capture_for: CaptureFor::Turn(turn),
+                ..
+            } if self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.generation() == generation) =>
+            {
+                self.drive(|driver| driver.marks_dropped_for(RunOrigin::Typed { turn }));
                 None
             }
             LinkEvent::HoldScreen {

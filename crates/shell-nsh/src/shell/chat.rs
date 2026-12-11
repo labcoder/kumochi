@@ -33,6 +33,8 @@ pub(crate) mod issues;
 mod model;
 #[path = "chat/pick.rs"]
 pub(crate) mod pick;
+#[path = "chat/screen_send.rs"]
+mod screen_send;
 #[path = "chat/tasks.rs"]
 pub(crate) mod tasks;
 
@@ -721,6 +723,11 @@ impl Chat {
         let mut m = self.0.borrow_mut();
         m.browse.rows = rows;
         m.browse.listed = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn screen_checked_for_tests(&self) -> bool {
+        self.0.borrow().compose.screen.is_some()
     }
 
     #[cfg(test)]

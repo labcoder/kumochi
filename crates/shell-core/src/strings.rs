@@ -204,6 +204,8 @@ texts! {
     AnotherTaskWorking => "another-task-working",
     TurnOffline => "turn-offline",
     TurnTooLong => "turn-too-long",
+    TypedScreenFailed => "typed-screen-failed",
+    TypedScreenWorking => "typed-screen-working",
     MessageSend => "message-send",
     MessageSendOffline => "message-send-offline",
     MessageStop => "message-stop",

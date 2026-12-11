@@ -13,8 +13,8 @@ use kumochi_protocol::message::{
     CaptureFailure, ChoiceRead, ChoiceRev, ConnectionKind, ControlToBrain, ControlToShell,
     DataToBrain, DataToShell, DockPosition, Effort, GestureId, HoldStatus, Incarnation,
     ModelChoice, ModelInfo, ModelName, ModelSlug, NoticeRevision, PageOf, PartState, Phase, RunId,
-    RunOrigin, SavedChoice, SceneHeader, SceneId, ScreenClass, ScreenHolds, ScreenOff, SettingsOp,
-    ThreadId, ThreadKind, ThreadOp, ThreadRow, VoiceView,
+    RunOrigin, SavedChoice, SceneHeader, SceneId, ScreenChoice, ScreenClass, ScreenHolds,
+    ScreenOff, SettingsOp, ThreadId, ThreadKind, ThreadOp, ThreadRow, TypedRelease, VoiceView,
 };
 use kumochi_render::fixture::{self, Asked};
 use kumochi_render::{HostId, Report as StageReport};
@@ -22,9 +22,10 @@ use kumochi_scene::record::ScreenDisplay;
 use kumochi_shell_core::input::TalkHeld;
 use kumochi_shell_core::link::{LinkEvent, LinkState};
 use kumochi_shell_core::platform::microphone::Finalization;
+use kumochi_shell_core::presence::typing::Submission;
 use kumochi_shell_core::runs::ScreenNotice;
 
-use super::super::capture_tests::connected;
+use super::super::capture_tests::connected_on;
 use super::super::tests::settings_at;
 use super::super::*;
 use super::tests::{joined, key, listening_at, recognize, stamp, warm};
@@ -112,7 +113,12 @@ fn screen_ready(now: Instant) -> (Shell, fixture::Stage, Receiver<ControlToBrain
 
 /// [`screen_ready`] before Kumo's model choice is read.
 fn unread(now: Instant) -> (Shell, fixture::Stage, Receiver<ControlToBrain>) {
-    let (mut shell, heard) = connected(now);
+    unread_on(now, LinkHandle::detached())
+}
+
+/// [`unread`] on `link`.
+fn unread_on(now: Instant, link: LinkHandle) -> (Shell, fixture::Stage, Receiver<ControlToBrain>) {
+    let (mut shell, heard) = connected_on(now, link, CutView::default());
     let (painter, stage) = fixture::painter();
     let mut drawings = Drawings::new(staged(), painter, Box::new(|_| {}), system_dark);
     drawings.cursor = || None;
@@ -1305,7 +1311,15 @@ fn a_stale_wake_from_the_previous_release_changes_nothing() {
     let (mut shell, _heard, old) = marks_shown(now);
     let held = TalkHeld::default();
     shell.drive(|driver| {
-        driver.marks_released(Some(GestureId(2)), LeaseGeneration(9), RunId(2), held, now);
+        driver.marks_released(
+            Some(RunOrigin::Hold {
+                gesture: GestureId(2),
+            }),
+            LeaseGeneration(9),
+            RunId(2),
+            held,
+            now,
+        );
     });
     old.set();
     shell.native(NativeEvent::ScreenWoke, now);
@@ -1512,7 +1526,9 @@ fn a_new_release_cancels_the_last_answer_s_limit() {
     let released = now + Duration::from_secs(59);
     shell.drive(|driver| {
         driver.marks_released(
-            Some(GestureId(2)),
+            Some(RunOrigin::Hold {
+                gesture: GestureId(2),
+            }),
             LeaseGeneration(9),
             RunId(2),
             held,
@@ -1687,4 +1703,352 @@ fn a_later_display_placement_clears_the_marks() {
     let (mut shell, _heard, _) = marks_shown(now);
     shell.native(NativeEvent::Display(Changed::default()), now);
     assert_eq!(presenter(&shell).marks_shown(), None);
+}
+
+/// A typed send's box over [`screen_ready`]: Kumo's chat open on panel opening 1, on a link that
+/// records its data, with the drawing host open and the pointer at [`ACROSS`].
+struct Typed {
+    shell: Shell,
+    stage: fixture::Stage,
+    sent: Receiver<DataToBrain>,
+    visit: chat::Visit,
+}
+
+const WORDS: &str = "what is this";
+
+fn typed_ready(now: Instant) -> Typed {
+    let (link, sent) = LinkHandle::recording();
+    let (mut shell, stage, heard) = unread_on(now, link);
+    super::super::tests::open(&mut shell);
+    super::super::tests::active(&mut shell, 1);
+    let visit = chat::Visit::new(chat::Host::Panel(1));
+    let enter = NativeEvent::Chat(visit.clone(), chat::Input::Enter);
+    assert!(shell.native(enter, now).is_none());
+    answer_choice(&mut shell, &heard, SavedChoice::Inherit, now);
+    let Scenes::Drawn(drawings) = &mut shell.scenes else {
+        unreachable!("the shell draws");
+    };
+    drawings.cursor = || Some(ACROSS);
+    drawings.open();
+    let asked: Vec<_> = (stage.controls().into_iter())
+        .filter(|asked| !matches!(asked, Asked::Tick))
+        .collect();
+    let [Asked::Open { host, request, .. }] = asked[..] else {
+        panic!("one open: {asked:?}");
+    };
+    shell.stage(stage.opened(host, request));
+    shell.exclusion_turn(now);
+    assert!(shell.current_offer().is_some(), "the screen is offered");
+    shell.owed.clear();
+    while sent.try_recv().is_ok() {}
+    Typed {
+        shell,
+        stage,
+        sent,
+        visit,
+    }
+}
+
+impl Typed {
+    fn ask(&mut self, input: chat::compose::Input, now: Instant) {
+        let next = (self.shell).native(NativeEvent::Compose(self.visit.clone(), input), now);
+        assert!(next.is_none());
+    }
+
+    /// The check ticked, then `words` sent.
+    fn send_pictured(&mut self, words: &str, now: Instant) {
+        self.ask(chat::compose::Input::ScreenCheck(true), now);
+        self.ask(chat::compose::Input::Send(words.into()), now);
+    }
+
+    /// The typed turns written so far.
+    fn turns(&self) -> Vec<DataToBrain> {
+        std::iter::from_fn(|| self.sent.try_recv().ok())
+            .filter(|frame| matches!(frame, DataToBrain::TextSubmit { .. }))
+            .collect()
+    }
+
+    /// What the box was told once the pump settles; every other owed entry stays.
+    fn told_box(&mut self, now: Instant) -> Vec<chat::compose::Told> {
+        self.shell.chat_settle(now);
+        let (told, kept) = std::mem::take(&mut self.shell.owed)
+            .into_iter()
+            .partition::<Vec<_>, _>(|owed| matches!(owed, Owed::Next(Next::Compose(_))));
+        self.shell.owed = kept;
+        told.into_iter()
+            .filter_map(|owed| match owed {
+                Owed::Next(Next::Compose(told)) => Some(told),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The windows' excludes land and the drawing's is answered: the cover is granted, and the
+    /// lease the pump asked the watch to start under comes back.
+    fn covered(&mut self, now: Instant) -> LeaseGeneration {
+        let excludes = snapshots(&mut self.shell, now);
+        land(&mut self.shell, excludes, now);
+        let exclude = drawing_exclude(&self.stage);
+        drawing_excluded(&mut self.shell, &self.stage, exclude, now);
+        start(&mut self.shell).expect("the granted cover starts the watch")
+    }
+
+    fn checked(&self) -> bool {
+        self.shell.chat.screen_checked_for_tests()
+    }
+}
+
+/// Whether `told` is the one refusal a pictured send gives, keeping `words`.
+fn refused_with(told: &[chat::compose::Told], words: &str, text: Text) -> bool {
+    matches!(
+        told,
+        [chat::compose::Told::Answered {
+            sent,
+            submission: Submission::Refused(refusal),
+            ..
+        }] if sent == words && *refusal == text
+    )
+}
+
+/// A pictured send is covered first: nothing is written while the windows and the drawing are
+/// excluded, nor until the watch starts; then exactly one `TextSubmit { Screen }` goes, stamped
+/// at the press and after the last exclude, at the pointer. A second Enter while it is covered
+/// sends nothing. Mutations: stamp the exclude with the press's count; drop the covering guard
+/// from Enter.
+#[test]
+fn a_pictured_send_goes_once_after_its_last_exclude_and_the_watch_start() {
+    let now = Instant::now();
+    let mut typed = typed_ready(now);
+    let notice = typed.shell.current_offer().expect("offered").revision;
+    typed.send_pictured(WORDS, now);
+    typed.ask(chat::compose::Input::Send(WORDS.into()), now);
+    assert_eq!(typed.turns(), [], "nothing goes before the cover");
+    let lease = typed.covered(now);
+    assert_eq!(typed.turns(), [], "nothing goes before the watch starts");
+    assert!(typed.told_box(now).is_empty(), "the box still waits");
+    watch_started(&mut typed.shell, lease, now);
+    let release = TypedRelease {
+        lease,
+        t_qpc: u64::try_from(BASE).expect("positive"),
+        excluded_qpc: 1_004,
+        pointer: ReleasePointer(ACROSS),
+        notice,
+    };
+    assert_eq!(
+        typed.turns(),
+        [DataToBrain::TextSubmit {
+            turn: 1,
+            screen: ScreenChoice::Screen(Box::new(release)),
+            thread: Some(ThreadId(1)),
+            text: WORDS.into(),
+        }]
+    );
+    assert!(matches!(
+        &typed.told_box(now)[..],
+        [chat::compose::Told::Answered {
+            submission: Submission::Sent,
+            ..
+        }]
+    ));
+    assert!(!typed.checked(), "the check was used");
+}
+
+/// Esc while a pictured send is covered writes nothing, even once the cover and the watch
+/// answer; the lease goes back and the box keeps its words and its check. Mutation: drop the
+/// cover's cancel from the stop.
+#[test]
+fn esc_while_a_pictured_send_is_covered_writes_nothing_and_keeps_its_words_and_check() {
+    let now = Instant::now();
+    let mut typed = typed_ready(now);
+    typed.send_pictured(WORDS, now);
+    let excludes = snapshots(&mut typed.shell, now);
+    land(&mut typed.shell, excludes, now);
+    let exclude = drawing_exclude(&typed.stage);
+    typed.ask(chat::compose::Input::Stop, now);
+    typed.shell.exclusion_turn(now);
+    drawing_excluded(&mut typed.shell, &typed.stage, exclude, now);
+    if let Some(lease) = start(&mut typed.shell) {
+        watch_started(&mut typed.shell, lease, now);
+    }
+    assert_eq!(typed.turns(), []);
+    assert!(
+        given_back(&typed.shell),
+        "{:?}",
+        typed.shell.capture.stand()
+    );
+    assert!(matches!(
+        &typed.told_box(now)[..],
+        [chat::compose::Told::Answered {
+            sent,
+            submission: Submission::Blank,
+            ..
+        }] if sent == WORDS
+    ));
+    assert!(typed.checked(), "the check stays");
+}
+
+/// A turn sent while the pictured one was covered moves its number: it is refused at the write,
+/// and the lease goes back. Mutation: drop the turn check before the write.
+#[test]
+fn a_pictured_send_whose_turn_moved_while_covered_is_refused() {
+    let now = Instant::now();
+    let mut typed = typed_ready(now);
+    typed.send_pictured(WORDS, now);
+    let lease = typed.covered(now);
+    let link = typed.shell.link.clone();
+    let session = typed.shell.open_session().expect("open");
+    (typed.shell.chat.runs_mut())
+        .submit("in between", |turn| link.send_data(&session, turn))
+        .expect("sent");
+    drop(typed.turns());
+    watch_started(&mut typed.shell, lease, now);
+    assert_eq!(typed.turns(), []);
+    assert!(refused_with(
+        &typed.told_box(now),
+        WORDS,
+        Text::TypedScreenFailed
+    ));
+    assert!(
+        given_back(&typed.shell),
+        "{:?}",
+        typed.shell.capture.stand()
+    );
+}
+
+/// A pictured send's capture holds the one lease until the brain answers it; once its
+/// `CaptureFailed` comes, a hold's release may cover. Mutation: publish the lease for another
+/// turn.
+#[test]
+fn a_hold_after_a_typed_capture_covers_once_capture_failed_arrives() {
+    let now = Instant::now();
+    let mut typed = typed_ready(now);
+    typed.send_pictured(WORDS, now);
+    let lease = typed.covered(now);
+    watch_started(&mut typed.shell, lease, now);
+    assert_eq!(typed.turns().len(), 1);
+    assert!(typed.shell.capture.has_published_capture(now));
+    typed.shell.apply(LinkEvent::CaptureFailed {
+        generation: 1,
+        capture_for: CaptureFor::Turn(1),
+        reason: CaptureFailure::Cancelled,
+    });
+    assert!(!typed.shell.capture.has_published_capture(now));
+    typed.shell.exclusion_turn(now);
+    let restores = exclusions(&mut typed.shell);
+    land(&mut typed.shell, restores, now);
+    let asked = typed.stage.controls();
+    let [
+        Asked::Restore {
+            host,
+            request,
+            lease,
+        },
+    ] = asked[..]
+    else {
+        panic!("the drawing is put back: {asked:?}");
+    };
+    step();
+    let report = StageReport::Restored {
+        request,
+        host,
+        lease,
+        ok: true,
+    };
+    typed.shell.stage(typed.stage.report(report));
+    typed.shell.exclusion_turn(now);
+    let held = Admission::Screen(TalkHeld::default());
+    assert_eq!(
+        (typed.shell).request_capture(CaptureFor::Gesture(G1), held, now),
+        Ok(())
+    );
+}
+
+/// With the check ticked, a send that would stop a working task is refused locally: no lease is
+/// taken and the words stay. Mutation: let `Working` ask as a plain send does.
+#[test]
+fn a_ticked_send_that_would_stop_a_task_is_refused_without_a_lease() {
+    let now = Instant::now();
+    let mut typed = typed_ready(now);
+    typed.ask(chat::compose::Input::ScreenCheck(true), now);
+    (typed.shell.chat.runs_mut()).apply_state(RunId(9), ThreadId(8), Phase::Thinking, None);
+    typed.ask(chat::compose::Input::Send(WORDS.into()), now);
+    assert!(refused_with(
+        &typed.told_box(now),
+        WORDS,
+        Text::TypedScreenWorking
+    ));
+    assert!(given_back(&typed.shell));
+    assert_eq!(exclusions(&mut typed.shell), []);
+}
+
+/// Words too long for a pictured frame are refused before anything is covered. Mutation: read
+/// the plain limit before the cover.
+#[test]
+fn a_pictured_draft_over_its_limit_is_refused_before_any_cover() {
+    let now = Instant::now();
+    let mut typed = typed_ready(now);
+    let over = "x".repeat(kumochi_protocol::frame::Pipe::Data.max_payload() - 65);
+    typed.send_pictured(&over, now);
+    assert!(matches!(
+        &typed.told_box(now)[..],
+        [chat::compose::Told::Answered {
+            submission: Submission::Refused(Text::TurnTooLong),
+            ..
+        }]
+    ));
+    assert_eq!(exclusions(&mut typed.shell), []);
+    assert_eq!(typed.turns(), []);
+}
+
+/// The check stands only in the context it was ticked in: a send in the same turn as a target
+/// move is refused, never sent plain, and a settle after a move clears the check. Mutation:
+/// read the check's own context as the current one.
+#[test]
+fn a_moved_target_refuses_a_send_that_saw_the_check_and_a_settle_clears_it() {
+    let now = Instant::now();
+    let mut typed = typed_ready(now);
+    typed.ask(chat::compose::Input::ScreenCheck(true), now);
+    assert!(typed.checked());
+    assert!(typed.shell.chat.runs_mut().select_thread(None));
+    typed.ask(chat::compose::Input::Send(WORDS.into()), now);
+    assert!(refused_with(
+        &typed.told_box(now),
+        WORDS,
+        Text::TypedScreenFailed
+    ));
+    assert_eq!(typed.turns(), []);
+    typed.ask(chat::compose::Input::ScreenCheck(true), now);
+    assert!(typed.checked());
+    assert!(typed.shell.chat.runs_mut().select_thread(None));
+    typed.told_box(now);
+    assert!(!typed.checked(), "a settle clears it");
+}
+
+/// The brain refusing a pictured turn gives its words back with the one notice. Mutation: drop
+/// the notice.
+#[test]
+fn a_refused_pictured_turn_gives_its_words_back_with_its_notice() {
+    let now = Instant::now();
+    let mut typed = typed_ready(now);
+    typed.send_pictured(WORDS, now);
+    let lease = typed.covered(now);
+    watch_started(&mut typed.shell, lease, now);
+    typed.told_box(now);
+    typed.shell.apply(LinkEvent::TurnRefused {
+        generation: 1,
+        turn: 1,
+        thread: Some(ThreadId(1)),
+    });
+    let told = typed.told_box(now);
+    let [
+        chat::compose::Told::Restore { words, .. },
+        chat::compose::Told::Answered {
+            submission: Submission::Refused(Text::TypedScreenFailed),
+            ..
+        },
+    ] = &told[..]
+    else {
+        panic!("the words back, then the notice: {told:?}");
+    };
+    assert_eq!(words.as_str(), WORDS);
 }
