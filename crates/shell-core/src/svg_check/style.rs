@@ -64,7 +64,10 @@ pub(super) fn fragment(reference: &str) -> Result<&str, SvgRefusal> {
 }
 
 /// Collects every `url(#id)` target in an attribute value and refuses any other `url(`.
-pub(super) fn url_targets<'a>(value: &'a str, targets: &mut Vec<&'a str>) -> Result<(), SvgRefusal> {
+pub(super) fn url_targets<'a>(
+    value: &'a str,
+    targets: &mut Vec<&'a str>,
+) -> Result<(), SvgRefusal> {
     let lower = value.to_ascii_lowercase();
     for (at, _) in lower.match_indices("url(") {
         let rest = &value[at + "url(".len()..];
@@ -99,7 +102,8 @@ pub(super) fn sheet(node: Node<'_, '_>) -> Result<(), SvgRefusal> {
     let mut rest = text.as_str();
     while let Some((selector, after)) = rest.split_once('{') {
         let (block, after) = after.split_once('}').ok_or(SvgRefusal::UnsafeStyle)?;
-        let selector_chars = |c: char| c.is_alphanumeric() || c.is_whitespace() || "#.,>*:-_".contains(c);
+        let selector_chars =
+            |c: char| c.is_alphanumeric() || c.is_whitespace() || "#.,>*:-_".contains(c);
         if selector.trim().is_empty() || !selector.chars().all(selector_chars) {
             return Err(SvgRefusal::UnsafeStyle);
         }
@@ -119,7 +123,8 @@ fn plain_value(value: &str) -> bool {
     let chars_ok = value
         .chars()
         .all(|c| c.is_alphanumeric() || c.is_whitespace() || "#%.,()+-_'\"".contains(c));
-    let quotes_ok = value.matches('\'').count() % 2 == 0 && value.matches('"').count() % 2 == 0;
+    let quotes_ok = value.matches('\'').count().is_multiple_of(2)
+        && value.matches('"').count().is_multiple_of(2);
     let functions_ok = value.match_indices('(').all(|(at, _)| {
         let name = value[..at]
             .rsplit(|c: char| !(c.is_ascii_alphabetic() || c == '-'))

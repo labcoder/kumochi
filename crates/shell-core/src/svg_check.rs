@@ -227,25 +227,26 @@ fn element_rules(node: Node<'_, '_>) -> Result<(), SvgRefusal> {
     }
     match name {
         "svg" => size(node),
-        "clipPath" => user_space(node, "clipPathUnits", false),
-        "mask" => user_space(node, "maskUnits", true)
-            .and_then(|()| user_space(node, "maskContentUnits", false)),
+        "clipPath" => user_space(node, "clipPathUnits"),
+        "mask" => user_space(node, "maskUnits").and_then(|()| user_space(node, "maskContentUnits")),
         "style" => style::sheet(node),
         _ => Ok(()),
     }
 }
 
 // usvg copies object-sized clip and mask content into every element that uses it.
-fn user_space(node: Node<'_, '_>, units: &str, required: bool) -> Result<(), SvgRefusal> {
-    match node.attribute(units) {
-        Some("userSpaceOnUse") => Ok(()),
-        None if !required => Ok(()),
+fn user_space(node: Node<'_, '_>, units: &str) -> Result<(), SvgRefusal> {
+    match (units, node.attribute(units)) {
+        (_, Some("userSpaceOnUse")) | ("clipPathUnits" | "maskContentUnits", None) => Ok(()),
         _ => Err(SvgRefusal::BoundingBoxUnits),
     }
 }
 
 fn size(node: Node<'_, '_>) -> Result<(), SvgRefusal> {
-    for side in ["width", "height"].into_iter().filter_map(|name| node.attribute(name)) {
+    for side in ["width", "height"]
+        .into_iter()
+        .filter_map(|name| node.attribute(name))
+    {
         let value = side.trim();
         number(value.strip_suffix("px").unwrap_or(value)).and_then(within_side)?;
     }
