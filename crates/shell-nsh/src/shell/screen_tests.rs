@@ -1932,11 +1932,13 @@ enum Unsent {
     Unstamped,
     /// The screen watch doesn't start.
     Unwatched,
+    /// The screen watch starts once the lease's deadline has passed.
+    Unready,
 }
 
 /// A pictured send that can't be covered, stamped or watched is refused once and frees the box:
 /// one notice, no lease, nothing written, and the next send goes. Mutation per road: drop its
-/// refusal (the refused request's, the watch exit's, the unread counter's; write when unstarted).
+/// refusal (the refused request's, the watch exit's, the unread counter's; write when unready).
 #[test]
 fn a_pictured_send_that_fails_before_its_write_is_refused_once_and_frees_the_box() {
     let now = Instant::now();
@@ -1945,6 +1947,7 @@ fn a_pictured_send_that_fails_before_its_write_is_refused_once_and_frees_the_box
         Unsent::Uncovered,
         Unsent::Unstamped,
         Unsent::Unwatched,
+        Unsent::Unready,
     ] {
         let mut typed = typed_ready(now);
         if let Unsent::Refused = unsent {
@@ -1989,6 +1992,10 @@ fn a_pictured_send_that_fails_before_its_write_is_refused_once_and_frees_the_box
                 };
                 typed.shell.native(event, now);
                 typed.shell.exclusion_turn(now);
+            }
+            Unsent::Unready => {
+                let lease = typed.covered(now);
+                watch_started(&mut typed.shell, lease, now + Duration::from_secs(60));
             }
         }
         assert_eq!(typed.turns(), [], "{unsent:?}");
