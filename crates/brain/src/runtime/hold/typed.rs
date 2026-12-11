@@ -5,6 +5,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use kumochi_protocol::constants::TYPED_SCREEN;
 use kumochi_protocol::geometry::PointerPath;
 use kumochi_protocol::message::{ControlToShell, LeaseGeneration, ScreenHolds};
 
@@ -14,10 +15,6 @@ use crate::context::{PictureRecipient, Screen};
 use crate::coordinator::{CaptureKey, Input, TypedKey, TypedPicture, TypedSnapshot, TypedTurn};
 use crate::runtime::{Brain, Effect, Full, Link, Origin};
 use crate::screen::{CaptureDeadline, Closed, Generation, MAX_TTL, Refusal, ScreenContext};
-
-/// Whether the brain admits typed screen turns at all.
-// shortcut: dormant until the owner accepts typed screen (OSC-1105); C2 captures, E activates.
-const TYPED_SCREEN: bool = false;
 
 /// What one connection has seen of typed screen turns.
 #[derive(Debug, Default)]

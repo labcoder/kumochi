@@ -481,6 +481,11 @@ pub const SCREEN_FAULT_ENV: &str = "KUMOCHI_SCREEN_FAULT";
 /// no setting, saved choice or job can reach one until a release turns it on.
 pub const LOCAL_CHAT: bool = false;
 
+/// Whether a typed send may ask for the screen. Off: the shell offers no screen check and the
+/// brain admits no typed screen turn; both sides flip together when it ships (OSC-1105 E/F).
+// shortcut: dormant until the owner accepts typed screen (OSC-1105).
+pub const TYPED_SCREEN: bool = false;
+
 /// Dev builds only: the most model requests the brain may send, set by `cargo xtask live`.
 /// A value that isn't a count allows none.
 pub const LIVE_BUDGET_ENV: &str = "KUMOCHI_LIVE_BUDGET";

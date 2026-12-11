@@ -409,7 +409,9 @@ impl Presence {
 
     /// Esc's stop: fences the moving run off, or stops what the presenter still moves.
     fn stop_moving(&mut self, cx: &mut Context<'_, Self>) {
-        match escape::stop_moving(&mut self.runs, &self.presenter, std::time::Instant::now()) {
+        // shortcut: GPUI never sends a pictured turn, so it has none to cancel; removed at
+        // cut-over (OSC-874).
+        match escape::stop_moving(&mut self.runs, &self.presenter, std::time::Instant::now()).0 {
             MovingStop::Run(message) => self.stop_run(message, cx),
             MovingStop::Drawing => {
                 self.place_drawings(cx.weak_entity(), cx);
@@ -495,7 +497,7 @@ impl Presence {
                         self.stop_speech(speech, cx);
                         None
                     }
-                    Some(AfterPull::Run) => self.runs.stop(),
+                    Some(AfterPull::Run) => self.runs.stop().run,
                     None => None,
                 }
             }

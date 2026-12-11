@@ -1,10 +1,12 @@
+use kumochi_protocol::geometry::{PhysicalPoint, ReleasePointer};
 use kumochi_protocol::message::{
-    AudioSession, DataToBrain, Incarnation, Phase, RunId, ThreadId, WorkingTask,
+    AudioSession, DataToBrain, Incarnation, LeaseGeneration, NoticeRevision, Phase, RunId,
+    ThreadId, TypedRelease, WorkingTask,
 };
 
 use super::{
-    Admission, Decision, Hide, Notice, Submission, Typing, admit, decide, notice, restore, settle,
-    submit,
+    Admission, Decision, Hide, Notice, Pictured, ScreenCheck, Submission, Ticked, Typing,
+    Unpictured, admit, decide, notice, restore, settle, submit,
 };
 use crate::link::{LinkHandle, Session};
 use crate::runs::{Refused, Runs};
@@ -309,4 +311,90 @@ fn only_an_accepted_send_of_the_words_still_in_the_box_clears_it() {
     assert_eq!(edited, "café ✓ and more", "typed while the send was out");
     settle(&mut draft, "café ✓", Submission::Sent);
     assert_eq!(draft, "");
+}
+
+#[test]
+fn a_screen_check_is_used_once_by_a_decided_send_in_its_context() {
+    let ticked = ScreenCheck {
+        target: 3,
+        pair: 7,
+        choice: 2,
+        notice: NoticeRevision::FIRST,
+    };
+    let moved = NoticeRevision::FIRST.next();
+    let (runs, _) = kumo_while_a_task_works();
+    let Decision::Ask(offer) = decide(&runs, Admission::Proceed, "stop it") else {
+        panic!("sending stops the working task");
+    };
+    let cases = [
+        (
+            Decision::Now,
+            ticked,
+            Some(Ok(Ticked(NoticeRevision::FIRST))),
+            false,
+        ),
+        (
+            Decision::Now,
+            ScreenCheck {
+                notice: moved,
+                ..ticked
+            },
+            Some(Err(Unpictured::Moved)),
+            false,
+        ),
+        (
+            Decision::Ask(offer),
+            ticked,
+            Some(Err(Unpictured::Working)),
+            false,
+        ),
+        (Decision::Refused(Text::TurnBusy), ticked, None, false),
+        (Decision::Wait, ticked, None, true),
+        (Decision::Ignore, ticked, None, true),
+        (
+            Decision::Now,
+            ScreenCheck {
+                target: 4,
+                ..ticked
+            },
+            None,
+            false,
+        ),
+        (
+            Decision::Wait,
+            ScreenCheck { pair: 8, ..ticked },
+            None,
+            false,
+        ),
+        (
+            Decision::Wait,
+            ScreenCheck {
+                choice: 3,
+                ..ticked
+            },
+            None,
+            false,
+        ),
+    ];
+    for (decision, now, taken, kept) in cases {
+        let mut check = Some(ticked);
+        assert_eq!(
+            ScreenCheck::take(&mut check, now, &decision),
+            taken,
+            "{decision:?} at {now:?}"
+        );
+        assert_eq!(check, kept.then_some(ticked), "{decision:?} at {now:?}");
+    }
+    assert_eq!(ScreenCheck::take(&mut None, ticked, &Decision::Now), None);
+    let pointer = ReleasePointer(PhysicalPoint([1, 2]));
+    assert_eq!(
+        Ticked(moved).release(LeaseGeneration(4), 10, 11, pointer),
+        Pictured(TypedRelease {
+            lease: LeaseGeneration(4),
+            t_qpc: 10,
+            excluded_qpc: 11,
+            pointer,
+            notice: moved,
+        })
+    );
 }

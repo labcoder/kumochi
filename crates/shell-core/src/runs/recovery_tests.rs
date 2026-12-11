@@ -120,7 +120,7 @@ fn a_replacement_refusal_cannot_restore_after_draft_ownership_is_lost() {
                 runs.confirm_task_replacement(offer, "newer", AudioSession::Legacy, |_| true)
                     .unwrap();
             }
-            "stop" => assert!(runs.stop().is_some()),
+            "stop" => assert!(runs.stop().run.is_some()),
             "owned stop" => assert!(runs.fence_run(RunId(8)).is_some()),
             _ => unreachable!(),
         }
@@ -556,7 +556,7 @@ fn esc_drops_the_text_whether_it_stops_cancels_or_clears() {
     let mut runs = ready();
     submit(&mut runs, "x");
     thinking(&mut runs, 1, 1, 1);
-    assert!(runs.stop().is_some());
+    assert!(runs.stop().run.is_some());
     assert_eq!(runs.kept(), Vec::<usize>::new());
     let (applied, notice) = runs.apply_run_state(
         RunId(1),
@@ -570,7 +570,7 @@ fn esc_drops_the_text_whether_it_stops_cancels_or_clears() {
     let mut runs = ready();
     submit(&mut runs, "x");
     assert_eq!(
-        runs.stop(),
+        runs.stop().run,
         None,
         "the turn is cancelled before its run is named"
     );

@@ -253,12 +253,19 @@ pub enum MovingStop {
     Idle,
 }
 
-pub fn stop_moving(runs: &mut Runs, presenter: &Presenter, now: Instant) -> MovingStop {
-    match runs.stop() {
+/// Esc's ordinary stop, with the `CancelPictured` to tell after it whatever moves.
+pub fn stop_moving(
+    runs: &mut Runs,
+    presenter: &Presenter,
+    now: Instant,
+) -> (MovingStop, Option<ControlToBrain>) {
+    let stopped = runs.stop();
+    let stop = match stopped.run {
         Some(message) => MovingStop::Run(message),
         None if presenter.live_work(now) => MovingStop::Drawing,
         None => MovingStop::Idle,
-    }
+    };
+    (stop, stopped.pictured)
 }
 
 /// Stops the moving drawing's run, or with no run to stop discards its replacement (`None`).
@@ -641,7 +648,7 @@ mod tests {
         runs.apply_state(ANSWER, ThreadId(1), Phase::Answering, None);
         let now = Instant::now();
         assert_eq!(moving_run(&runs, &presenter, now), Some(ANSWER));
-        let MovingStop::Run(message) = stop_moving(&mut runs, &presenter, now) else {
+        let (MovingStop::Run(message), _) = stop_moving(&mut runs, &presenter, now) else {
             panic!("the moving run is stopped first");
         };
         let RunStop::Tell(ControlToBrain::Stop { run, revealed }) =
@@ -652,7 +659,7 @@ mod tests {
         assert_eq!((run, revealed), (ANSWER, Vec::new()));
         assert_eq!(moving_run(&runs, &presenter, now), None, "fenced");
         assert!(matches!(
-            stop_moving(&mut runs, &presenter, now),
+            stop_moving(&mut runs, &presenter, now).0,
             MovingStop::Idle
         ));
         assert!(
@@ -672,7 +679,7 @@ mod tests {
         runs.apply_state(ANSWER, ThreadId(1), Phase::Answering, None);
 
         assert_eq!(moving_run(&runs, &presenter, now), Some(drawing));
-        let MovingStop::Run(message) = stop_moving(&mut runs, &presenter, now) else {
+        let (MovingStop::Run(message), _) = stop_moving(&mut runs, &presenter, now) else {
             panic!("fence the older run before resolving the drawing");
         };
         let RunStop::PlaceAndStop(target) = run_stop(&presenter, message, now) else {

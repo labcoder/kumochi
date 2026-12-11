@@ -237,8 +237,8 @@ fn unowned_runs_show_and_stop_without_taking_pending_text_or_focus() {
             assert_eq!(runs.target(), Target::New);
             assert!(!runs.focus(RunId(40), ThreadId(9)));
             if stop_first {
-                assert_eq!(runs.stop(), Some(stop(40)));
-                assert_eq!(runs.stop(), None);
+                assert_eq!(runs.stop().run, Some(stop(40)));
+                assert_eq!(runs.stop().run, None);
                 let late = runs.apply_state(
                     RunId(41),
                     ThreadId(22),
@@ -418,7 +418,7 @@ fn a_stopped_turns_refusal_returns_new_without_its_text() {
         Phase::Thinking,
         Some(RunOrigin::Typed { turn: 1 }),
     );
-    assert!(runs.stop().is_some());
+    assert!(runs.stop().run.is_some());
     let (applied, notice) = runs.apply_run_state(
         RunId(11),
         ThreadId(22),
@@ -437,7 +437,7 @@ fn newer_keyed_answers_never_borrow_older_cancelled_or_deleted_prefixes() {
     for refusal in [false, true] {
         let mut runs = answering(1);
         submit(&mut runs, "cancelled older turn");
-        assert_eq!(runs.stop(), Some(stop(1)));
+        assert_eq!(runs.stop().run, Some(stop(1)));
         assert!(runs.confirm_delete(ThreadId(9)));
         assert_eq!(runs.deleted(ThreadId(9), Deleted::Removed, None), 0);
         submit(&mut runs, "newer turn");
@@ -500,7 +500,7 @@ fn newer_keyed_answers_never_borrow_older_cancelled_or_deleted_prefixes() {
         );
         assert_eq!(data(&mut runs, end(21)), BYTES);
         assert!(!runs.working());
-        assert_eq!(runs.stop(), None);
+        assert_eq!(runs.stop().run, None);
     }
 }
 
@@ -805,7 +805,7 @@ fn three_queued_turns_a_switch_and_esc_never_move_focus_on_late_states() {
     assert!(runs.select_thread(None));
     assert_eq!(runs.target(), Target::New);
     assert_eq!(runs.revision(), 2);
-    assert_eq!(runs.stop(), None);
+    assert_eq!(runs.stop().run, None);
     for (run, thread, turn) in [(1, 1, 1), (2, 9, 2), (3, 9, 3)] {
         assert_eq!(
             runs.apply_state(
@@ -1204,7 +1204,7 @@ fn a_failure_applied_after_esc_is_not_shown() {
         runs.apply_run_state(RunId(1), ThreadId(1), Phase::Failed, signed_out(), origin)
     };
     let mut runs = answering(1);
-    assert_eq!(runs.stop(), Some(stop(1)));
+    assert_eq!(runs.stop().run, Some(stop(1)));
     assert_eq!(failed(&mut runs, None).1, None, "Esc stopped the named run");
 
     let mut runs = Runs::default();
@@ -1212,7 +1212,7 @@ fn a_failure_applied_after_esc_is_not_shown() {
     runs.settings(ThreadId(1));
     runs.apply_scenes(&[]).expect("valid");
     submit(&mut runs, "unnamed");
-    assert_eq!(runs.stop(), None);
+    assert_eq!(runs.stop().run, None);
     assert_eq!(
         failed(&mut runs, Some(RunOrigin::Typed { turn: 1 })),
         (
@@ -1358,14 +1358,14 @@ fn stop_fences_the_run_and_reveals_what_is_on_screen() {
     data(&mut runs, step(5, 1));
     assert!(runs.working());
     assert_eq!(
-        runs.stop(),
+        runs.stop().run,
         Some(ControlToBrain::Stop {
             run: RunId(5),
             revealed: vec![0, 1],
         })
     );
     assert!(!runs.working());
-    assert_eq!(runs.stop(), None, "nothing else moves");
+    assert_eq!(runs.stop().run, None, "nothing else moves");
     assert!(runs.drawing(), "the steps stay");
 }
 
@@ -1468,7 +1468,7 @@ fn esc_cancels_a_turn_whose_run_isnt_named_yet() {
     runs.settings(ThreadId(1));
     submit(&mut runs, "a");
     assert!(runs.working(), "a sent turn is work");
-    assert_eq!(runs.stop(), None, "nothing to name yet");
+    assert_eq!(runs.stop().run, None, "nothing to name yet");
     assert!(!runs.working());
     submit(&mut runs, "b");
     assert!(runs.working(), "a turn after Esc isn't cancelled");
@@ -1535,7 +1535,7 @@ fn esc_stops_the_known_run_and_cancels_the_turn_queued_behind_it() {
     );
     data(&mut runs, text(4, "shown"));
     submit(&mut runs, "a");
-    assert_eq!(runs.stop(), Some(stop(4)));
+    assert_eq!(runs.stop().run, Some(stop(4)));
     submit(&mut runs, "b");
     assert_eq!(data(&mut runs, text(5, "a's text")), 0);
     assert_eq!(
@@ -1579,7 +1579,7 @@ fn a_run_stays_stoppable_until_its_data_has_drained() {
     state(&mut runs, 5, Phase::Done, None);
     assert!(runs.working(), "its data hasn't ended");
     assert_eq!(
-        runs.stop(),
+        runs.stop().run,
         Some(ControlToBrain::Stop {
             run: RunId(5),
             revealed: Vec::new(),
@@ -1612,7 +1612,7 @@ fn a_run_s_end_is_told_once_whichever_ending_comes_last() {
         }
         assert_eq!(runs.take_ended(), Some(RunId(5)));
         assert!(!runs.working());
-        assert_eq!(runs.stop(), None);
+        assert_eq!(runs.stop().run, None);
         assert_eq!(runs.take_ended(), None, "told once");
         // A duplicate of either ending tells nothing more.
         state(&mut runs, 5, Phase::Done, None);
@@ -1772,7 +1772,7 @@ fn only_the_newest_hold_s_run_is_kept_once_replaced() {
     state(&mut runs, 5, Phase::Interrupted, None);
     data(&mut runs, end(5));
     assert!(runs.working());
-    assert_eq!(runs.stop(), Some(stop(6)));
+    assert_eq!(runs.stop().run, Some(stop(6)));
 }
 
 #[test]
@@ -1781,7 +1781,7 @@ fn a_run_fenced_before_it_was_named_and_a_lost_connection_tell_no_end() {
     runs.connected(1);
     runs.settings(ThreadId(1));
     submit(&mut runs, "a");
-    assert_eq!(runs.stop(), None, "a isn't named yet");
+    assert_eq!(runs.stop().run, None, "a isn't named yet");
     let named = state(
         &mut runs,
         1,
@@ -1811,7 +1811,7 @@ fn a_reconnect_forgets_turns_esc_cancelled_and_their_held_data() {
     runs.connected(1);
     runs.settings(ThreadId(1));
     submit(&mut runs, "a");
-    assert_eq!(runs.stop(), None, "a isn't named yet");
+    assert_eq!(runs.stop().run, None, "a isn't named yet");
     assert_eq!(data(&mut runs, text(1, "a's text")), 0, "held");
     runs.disconnected();
     runs.connected(1);
@@ -1850,7 +1850,7 @@ fn press(runs: &mut Runs) -> (Escape, Option<ControlToBrain>) {
     };
     let action = decide(activity, Panel::Open);
     let message = match action {
-        Escape::Stop => runs.stop(),
+        Escape::Stop => runs.stop().run,
         Escape::Clear => runs.clear().clear,
         Escape::CancelPull | Escape::Dismiss | Escape::CancelEdit | Escape::Ignore => None,
     };
@@ -1984,7 +1984,7 @@ fn only_a_newer_run_sets_the_next_turn_s_thread() {
             Some(RunOrigin::Typed { turn: 1 }),
         );
         if fenced {
-            assert_eq!(runs.stop(), Some(stop(1)));
+            assert_eq!(runs.stop().run, Some(stop(1)));
         }
         runs.apply_state(
             RunId(2),

@@ -213,7 +213,7 @@ fn provider_done_keeps_the_presenters_stop_token_when_runs_stop_returns_none(
         this.runs
             .apply_data(DataToShell::RunEnd { run: RunId(1) }, 24);
         assert!(!this.runs.working());
-        assert_eq!(this.runs.stop(), None);
+        assert_eq!(this.runs.stop().run, None);
         let controls = this.link.record_controls();
         this.activity = Presence::activity(&this.runs, EscapePanel::Closed, &this.presenter);
         assert!(this.activity.working);

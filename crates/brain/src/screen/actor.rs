@@ -1,5 +1,5 @@
-//! The screen worker's loop: it owns one hold's frame from its capture through its walk to its
-//! image, or its release.
+//! The screen worker's loop: it owns one hold's or typed turn's frame from its capture through
+//! its walk to its image, or its release.
 
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::time::Instant;

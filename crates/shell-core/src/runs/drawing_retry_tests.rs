@@ -97,7 +97,7 @@ fn esc_stops_a_retried_run_like_any_other_and_its_late_notice_offers_nothing() {
     assert_eq!(retried(&mut runs, 1), Some(ask(2)));
     state(&mut runs, 2, 2, Phase::Thinking, None);
     assert_eq!(
-        runs.stop(),
+        runs.stop().run,
         Some(ControlToBrain::Stop {
             run: RunId(2),
             revealed: Vec::new(),

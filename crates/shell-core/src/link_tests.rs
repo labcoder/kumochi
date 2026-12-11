@@ -6641,3 +6641,50 @@ fn a_show_screen_write_settling_after_reconnect_leaves_the_hold_s_cancel_to_the_
     second.handle.end(&session);
     assert!(second.link.join().unwrap());
 }
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_queued_pair_refuses_screen_turns_while_typed_screen_is_dormant() {
+    use kumochi_protocol::geometry::{PhysicalPoint, ReleasePointer};
+    use kumochi_protocol::message::{LeaseGeneration, NoticeRevision, ScreenChoice, TypedRelease};
+
+    let _device = serialize_playback();
+    let (id, hello, probe, brain) =
+        kumochi_brain::ipc::offline_text_peer("0 text A written reply.".into());
+    let pipe = authenticated_primed(id, hello);
+    let events = patient(pipe.events);
+    let session = connected(next(&events));
+    probe.release_ack();
+    probe.release_run();
+    probe.allow_data_credit();
+    let deadline = Instant::now() + PATIENCE;
+    while !pipe.handle.admits_text(Some(&session)) {
+        assert!(
+            Instant::now() < deadline && session.open(),
+            "matching registration"
+        );
+        thread::sleep(Duration::from_millis(2));
+    }
+    let lease = LeaseGeneration(1);
+    for screen in [
+        ScreenChoice::Screen(Box::new(TypedRelease {
+            lease,
+            t_qpc: 10,
+            excluded_qpc: 10,
+            pointer: ReleasePointer(PhysicalPoint([0, 0])),
+            notice: NoticeRevision::FIRST,
+        })),
+        ScreenChoice::Include { lease },
+    ] {
+        let turn = DataToBrain::TextSubmit {
+            turn: 1,
+            screen: screen.clone(),
+            thread: Some(ThreadId(1)),
+            text: "look".into(),
+        };
+        assert!(!pipe.handle.send_data(&session, turn), "{screen:?}");
+    }
+    pipe.handle.end(&session);
+    assert!(pipe.link.join().unwrap());
+    assert!(brain.join().unwrap());
+}

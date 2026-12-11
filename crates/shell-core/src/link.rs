@@ -1934,19 +1934,25 @@ impl LinkHandle {
     /// [`LinkHandle::send_control`]. A turn is counted once queued; one past the count ends the
     /// connection instead.
     pub fn send_data(&self, session: &Session, message: DataToBrain) -> bool {
+        use kumochi_protocol::constants::TYPED_SCREEN;
         use kumochi_protocol::message::ScreenChoice;
         let mic = if let DataToBrain::MicPcm(packet) = &message {
             Some(packet.gesture)
         } else {
             None
         };
-        let plain_turn = match &message {
+        let queued_turn = match &message {
             DataToBrain::TextSubmit {
                 turn,
                 screen: ScreenChoice::None,
                 ..
             }
             | DataToBrain::ReplaceTask { turn, .. } => Some(*turn),
+            DataToBrain::TextSubmit {
+                turn,
+                screen: ScreenChoice::Screen(_),
+                ..
+            } if TYPED_SCREEN => Some(*turn),
             DataToBrain::TextSubmit { .. }
             | DataToBrain::AskAbout { .. }
             | DataToBrain::Repeat { .. }
@@ -1998,12 +2004,12 @@ impl LinkHandle {
                     return false;
                 }
                 let enqueue = || outbox.data.try_send(out).is_ok();
-                let queued = if session.io.queued && plain_turn.is_some() {
+                let queued = if session.io.queued && queued_turn.is_some() {
                     outbox.queued_input.hold.is_none()
                         && self
                             .shared
                             .output
-                            .queued_turn(session.generation, plain_turn, || {
+                            .queued_turn(session.generation, queued_turn, || {
                                 session.open() && enqueue()
                             })
                 } else if let Some(gesture) = mic.filter(|_| session.io.queued) {

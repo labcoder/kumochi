@@ -165,6 +165,7 @@ impl Runs {
             replaces: None,
             text: None,
             answering: false,
+            pictured: false,
         });
         self.turns_sent = turn;
         self.repeating = Some(Repeating::Sent { event, turn });
