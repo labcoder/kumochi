@@ -91,7 +91,16 @@ pub(super) fn key(shell: &mut Shell, key: HoldKey, now: Instant) {
 }
 
 pub(in crate::platform::shell) fn warm(shell: &mut Shell, gesture: GestureId, now: Instant) {
-    key(shell, HoldKey::Warm { gesture, qpc: 1 }, now);
+    let offer = shell.hold.gates.offer_now();
+    key(
+        shell,
+        HoldKey::Warm {
+            gesture,
+            qpc: 1,
+            offer,
+        },
+        now,
+    );
 }
 
 /// `gesture`'s hold is recognized with a generation armed for it, as its keys took the Esc, with
@@ -260,6 +269,7 @@ fn a_refused_hold_gives_its_talk_escape_back_once_and_stays_refused() {
     let warm = HoldKey::Warm {
         gesture: G1,
         qpc: 1,
+        offer: None,
     };
     shell.native(
         NativeEvent::Hold {

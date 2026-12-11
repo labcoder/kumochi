@@ -91,7 +91,10 @@ impl Speaking {
                     HoldKey::Warm { .. } => "warm".to_owned(),
                     HoldKey::Recognized {
                         generation, cut, ..
-                    } => format!("recognized {cut:?} armed {}", generation.is_ok()),
+                    } => {
+                        let cut = cut.map(|(run, classified, _)| (run, classified));
+                        format!("recognized {cut:?} armed {}", generation.is_ok())
+                    }
                     HoldKey::End { cancelled, .. } => format!("end cancelled {cancelled}"),
                     HoldKey::Disengaged => "disengaged".to_owned(),
                 });

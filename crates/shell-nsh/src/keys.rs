@@ -155,8 +155,8 @@ impl<K: ChordKeys> Hold<K> {
             session,
             choice,
         };
-        // Key-down reads the run the pump's pair presents, else the one it drains, and asks the
-        // pair once about that run; recognition re-reads that same run under this link's pair.
+        // Warm leaves in this reduction. A cut keeps the same read in Entered until recognition.
+        let warm_offer = Cell::new(None);
         let delivery = self.fence.borrow_mut().reduce_with_keyboard_read(
             &mut state,
             event,
@@ -164,11 +164,19 @@ impl<K: ChordKeys> Hold<K> {
             at.queued_press.filter(|_| !at.repeated_modifier),
             || {
                 let link = &self.link;
-                let presented = self.cuts.cut(session);
+                let entered = self.entered.get();
+                let stamp = stamped(link.choice_revision());
+                let presented = if entered.is_none() {
+                    let (run, offer) = self.cuts.at_down(session, stamp.choice);
+                    warm_offer.set(offer);
+                    run
+                } else {
+                    None
+                };
                 let entry = barge::enter(
-                    self.entered.get(),
-                    stamped(link.choice_revision()),
-                    None,
+                    entered,
+                    stamp,
+                    warm_offer.get(),
                     presented,
                     |run| link.hold_block(session, run),
                     || link.can_start_voice_gesture(session),
@@ -183,7 +191,7 @@ impl<K: ChordKeys> Hold<K> {
         self.presses.set(presses);
         self.gesture.set(state);
         let cut = match self.entered.get() {
-            Some(Entered::Cut(cut)) => Some((cut.run, cut.classified)),
+            Some(Entered::Cut(cut)) => Some((cut.run, cut.classified, cut.offer)),
             _ => None,
         };
         let hold = |key| {
@@ -200,6 +208,7 @@ impl<K: ChordKeys> Hold<K> {
                     hold(HoldKey::Warm {
                         gesture,
                         qpc: K::input_stamp(),
+                        offer: warm_offer.get(),
                     });
                     continue;
                 }

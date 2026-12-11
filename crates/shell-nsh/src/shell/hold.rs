@@ -304,11 +304,21 @@ impl Shell {
             ..stamp
         };
         let steps = match key {
-            HoldKey::Warm { gesture, qpc } => {
+            HoldKey::Warm {
+                gesture,
+                qpc,
+                offer,
+            } => {
                 let off = self.prefs.hold_to_talk_notice();
                 self.hold.gates.follow(off.is_none());
                 let gates = &self.hold.gates;
-                gates.warm(self.link.output(), gesture, stamp.session, stamp.choice);
+                gates.warm_with(
+                    self.link.output(),
+                    gesture,
+                    stamp.session,
+                    stamp.choice,
+                    offer,
+                );
                 self.owner(|mut owner, cx| owner.key_down(&cx, off, gesture, stamp, qpc));
                 // A shell that refuses the chord's hold and typing panel opens no peek from it.
                 if !self.inert() && !matches!(self.page, Page::Welcome(_)) {

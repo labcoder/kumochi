@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use kumochi_protocol::message::{GestureId, Incarnation, RunId};
+use kumochi_protocol::message::{GestureId, Incarnation, NoticeRevision, RunId, ThreadId};
 
 use super::{After, Authority, CutView, Gate, Gates, QUIET_WAIT, Stage};
 use crate::link::policy::SpeakerStops;
@@ -8,8 +8,8 @@ use crate::link::{LinkHandle, Session};
 use crate::platform::microphone::CollectionGate;
 use crate::runs::Runs;
 use crate::strings::Text;
-use crate::voice::State;
 use crate::voice::owner::{Ctx, Owner};
+use crate::voice::{Offer, State};
 
 const G1: GestureId = GestureId(1);
 const G2: GestureId = GestureId(2);
@@ -118,26 +118,56 @@ fn the_cut_view_reads_what_the_owner_published_for_its_pair_only() {
     let (a, b) = (RunId(7), RunId(8));
     let view = CutView::default();
     let gates = Gates::sharing(view.clone());
+    let cut = |session| view.at_down(session, 1).0;
     let (one, two) = (
         Session::detached(1, Incarnation(1)),
         Session::detached(2, Incarnation(1)),
     );
     one.present_for_tests(Some(a));
     two.present_for_tests(Some(b));
-    assert_eq!(view.cut(1), None, "nothing published");
+    assert_eq!(cut(1), None, "nothing published");
     gates.present(Some(one.presentation()));
-    assert_eq!(view.cut(1), Some(a));
+    assert_eq!(cut(1), Some(a));
     gates.drain(Some((1, a)));
     one.present_for_tests(None);
-    assert_eq!(view.cut(1), Some(a), "drained once quiet");
+    assert_eq!(cut(1), Some(a), "drained once quiet");
     gates.drain(Some((1, RunId(6))));
     one.present_for_tests(Some(a));
-    assert_eq!(view.cut(1), Some(a), "presented before drained");
+    assert_eq!(cut(1), Some(a), "presented before drained");
     gates.present(Some(two.presentation()));
     gates.drain(Some((2, b)));
-    assert_eq!((view.cut(1), view.cut(2)), (None, Some(b)));
+    assert_eq!((cut(1), cut(2)), (None, Some(b)));
     assert_eq!((gates.presenting(1), gates.draining(1)), (None, None));
     gates.present(None);
     gates.drain(None);
-    assert_eq!(view.cut(2), None);
+    assert_eq!(cut(2), None);
+}
+
+#[test]
+fn a_chord_reads_the_offer_for_its_pair_and_choice_independently_of_speech() {
+    let view = CutView::default();
+    let gates = Gates::sharing(view.clone());
+    let offer = Offer {
+        session: 1,
+        choice: 4,
+        target: (Some(ThreadId(9)), 5),
+        revision: NoticeRevision::FIRST,
+        epoch: 1,
+    };
+    let run = Some(RunId(7));
+    gates.drain(Some((1, RunId(7))));
+    gates.publish(Some(Offer { epoch: 0, ..offer }));
+    assert_eq!(view.at_down(1, 4), (run, Some(offer)));
+    assert_eq!(view.at_down(2, 4), (None, None));
+    assert_eq!(view.at_down(1, 5), (run, None));
+    gates.drain(None);
+    assert_eq!(view.at_down(1, 4), (None, Some(offer)));
+    let pair = Session::detached(1, Incarnation(1));
+    pair.present_for_tests(run);
+    gates.present(Some(pair.presentation()));
+    assert_eq!(view.at_down(1, 4), (run, Some(offer)));
+    gates.publish(None);
+    assert_eq!(view.at_down(1, 4), (run, None));
+    gates.publish(Some(offer));
+    assert_eq!(view.at_down(1, 4), (run, Some(Offer { epoch: 3, ..offer })));
 }

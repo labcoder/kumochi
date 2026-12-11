@@ -2579,21 +2579,23 @@ applies each call's steps at once.
   while that gesture's keys still hold it, so a newer hold keeps its own.
 - **Gates.** Key-down warms a gate. The dispatcher runs after the event that poked it, or at the
   gates' deadline through the pump's `Wake`; every `Tick` pokes it.
-- **The screen.** A hold shows the screen and draws its line only under the offer its key-down
-  saw (`current_offer`, under the hold's line below); any other hold is voice only. The panels
-  stay through a hold, as before the owner.
+- **The screen.** At `Effect::Listening` the keys freeze the chord's published screen offer
+  for their pair and choice, including no offer. An ordinary chord carries it in `Warm`; a cut
+  keeps it through recognition and the speech drain. Neither delivery can adopt a newer offer.
+  Only an offer still identical at `Begin` and release can send a picture. Withdrawing and
+  restoring the offer changes its epoch; renaming the model does not. The panels stay through a hold.
 - **Hold over speech.** A key-down over queued speech cuts it, as shell-core's `voice::barge`
   rules (voice.md, "Input that cuts speech"); `shell/barge.rs` hosts it, for a typed send too
   (the box's "Over speech"). The keys run on the UI
   thread and the pump, which owns the gates, on the engine thread, so the keys can't read `Gates`
   (`Rc`, `!Send`). They hold a `CutView` instead, passed to `Hold::new`: the accepted pair's
-  presentation and the drained run, one `ArcSwap` snapshot that only the pump writes, whole, and
+  presentation, drained run and screen offer, one `ArcSwap` snapshot that only the pump writes, and
   that a key-down reads with one load and no allocation. The pump publishes the presentation
   once it has applied `Connected`, clears it on a lost link, and publishes the drain as `cut`
   and `resume` change it. A view a connection ahead of or behind the keys reads nothing, since
   every read names the keys' own pair (the link's generation) and each field is filtered by its
   pair; the pump's `go_on` checks the stamp's pair again. A cut chord sends no `Warm`, and its
-  `Recognized` carries the run its key-down saw. The pump takes the input's freshness there,
+  `Recognized` carries the run and offer its key-down saw. The pump takes the input's freshness there,
   ends it silently if it went stale meanwhile (quitting, or its stamp or generation no longer
   current), and gives the drain one `PairRead`, gathered in one pass, at once and at every wake
   while `wake` names one; the first refuses it as an ordinary hold would be before anything

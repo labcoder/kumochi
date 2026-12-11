@@ -1466,10 +1466,12 @@ is discarded and a draft is left as it was.
 shell-core's `voice/barge.rs` owns this rule for every shell. `Barge` holds the one drain (its run,
 deadline, whether its blockers were read and whether its stop went out) and the one waiting input,
 a recognized hold or the host's question. `Gates` keeps the input counters and what the raw callback reads:
-the run being drained and the presentation, as one `CutView` snapshot its owner publishes whole, so
-keys on another thread than the gates (NativeShell's) read them without waiting. Key-down's read and recognition's re-read are
-`barge::enter`. A cut chord's `session()` closure must still return `Some` at `HoldStarted`: the
-re-read refuses the chord only for another pair or an `Other` read about its own run, never because
+the run being drained, the presentation and the epoch-stamped screen offer, as one `CutView`
+snapshot its owner publishes whole. NativeShell's keys read it without waiting at chord entry.
+A change to one field keeps the others; an unchanged offer needs no new publication.
+`barge::enter` rechecks the original run at recognition, never the offer. A cut chord's
+`session()` closure must still return `Some` at `HoldStarted`: the re-read refuses the chord
+only for another pair or an `Other` read about its own run, never because
 the ordinary readiness is still false over the speech it cut. On each wake the host gathers one
 `PairRead` (the pair still current, the input's ordinary refusal, the `hold_block` or `text_block`
 read, the queue's active run, `interrupt` over the drain's `press`, and readiness). `decide` turns
