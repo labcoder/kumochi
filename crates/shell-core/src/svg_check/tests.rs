@@ -202,7 +202,7 @@ fn resource_and_style_refusals() -> Vec<(&'static str, String, SvgRefusal)> {
         ),
         (
             "sheet url",
-            svg(r#"<style>rect { fill: url(#g) }</style>"#),
+            svg("<style>rect { fill: url(#g) }</style>"),
             UnlistedElement,
         ),
         (
