@@ -12,7 +12,7 @@ use kumochi_protocol::constants::SHELL_EXIT_RESTART;
 use kumochi_protocol::frame::{self, FrameError, HEADER_LEN, Pipe};
 use kumochi_protocol::message::{
     AudioSession, CAPABILITY_LEN, Capability, ControlToBrain, ControlToShell, DataToBrain, Hello,
-    Incarnation, IssueSession, TEXT_METRICS_MAX_BYTES,
+    Incarnation, IssueSession, TEXT_METRICS_MAX_BYTES, wipe_image_payload,
 };
 use kumochi_protocol::tap::Direction;
 use kumochi_scene::display::TextMetricsV1;
@@ -653,7 +653,16 @@ pub(crate) async fn read_sized<T: DeserializeOwned>(
     pipe: &mut (impl AsyncRead + Unpin),
     kind: Pipe,
 ) -> Result<Option<(T, usize)>, FrameError> {
-    read_capped(pipe, kind.max_payload()).await
+    read_capped(pipe, kind.max_payload(), |_| {}).await
+}
+
+/// Reads one frame of the shell's data pipe. A frame that carried image bytes is zeroed once
+/// decoded, so the read buffer keeps none of them.
+pub(crate) async fn read_shell_data(
+    pipe: &mut (impl AsyncRead + Unpin),
+) -> Result<Option<DataToBrain>, FrameError> {
+    let read = read_capped(pipe, Pipe::Data.max_payload(), wipe_image_payload).await?;
+    Ok(read.map(|(message, _)| message))
 }
 
 async fn read_text_metrics(
@@ -665,7 +674,7 @@ async fn read_text_metrics(
     }
     let metrics = match timeout_at(
         deadline,
-        read_capped::<DataToBrain>(pipe, TEXT_METRICS_MAX_BYTES),
+        read_capped::<DataToBrain>(pipe, TEXT_METRICS_MAX_BYTES, |_| {}),
     )
     .await
     .map_err(|_| SessionError::Timeout)??
@@ -680,9 +689,11 @@ async fn read_text_metrics(
     Ok(metrics)
 }
 
+/// Reads one frame of at most `max` bytes, then `wipe`s its buffer, decoded or not.
 async fn read_capped<T: DeserializeOwned>(
     pipe: &mut (impl AsyncRead + Unpin),
     max: usize,
+    wipe: fn(&mut [u8]),
 ) -> Result<Option<(T, usize)>, FrameError> {
     let closed = |e: &io::Error| {
         matches!(
@@ -712,8 +723,10 @@ async fn read_capped<T: DeserializeOwned>(
         return Err(FrameError::TooLarge { len, max });
     }
     let mut payload = vec![0; len];
-    pipe.read_exact(&mut payload).await.map_err(truncated)?;
-    frame::decode(&payload).map(|message| Some((message, len)))
+    let read = pipe.read_exact(&mut payload).await.map_err(truncated);
+    let message = read.and_then(|_| frame::decode(&payload));
+    wipe(&mut payload);
+    message.map(|message| Some((message, len)))
 }
 
 #[cfg(test)]

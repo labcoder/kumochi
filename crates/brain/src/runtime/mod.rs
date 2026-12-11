@@ -2279,6 +2279,13 @@ fn descriptor(state: &SceneState) -> SceneDescriptor {
 type Turn = Input;
 
 /// Queues a turn without waiting for the core; a shell that outruns the queue is broken.
+// shortcut: every upload is dropped and every attached turn refused until the brain admits
+// attached images (OSC-857); turning the gate on first fails the build.
+const _: () = assert!(
+    !kumochi_protocol::constants::ATTACH_IMAGES,
+    "the brain admits no attached image yet"
+);
+
 fn take(turns: &mpsc::Sender<Turn>, turn: Turn) -> Option<Ended> {
     match turns.try_send(turn) {
         Ok(()) => None,
@@ -2311,7 +2318,7 @@ async fn read_data<const WATCH_FATAL: bool>(
     #[cfg(all(windows, debug_assertions, feature = "test-support"))]
     let probe = audio_fixture::probe();
     loop {
-        let message = ipc::read::<DataToBrain>(pipe, Pipe::Data).await;
+        let message = ipc::read_shell_data(pipe).await;
         let fatal = if WATCH_FATAL {
             fence.and_then(Fence::check)
         } else {
@@ -2390,6 +2397,7 @@ async fn read_data<const WATCH_FATAL: bool>(
             // Never waits for the core, so credit behind a turn is always read.
             Ok(Some(
                 DataToBrain::TextSubmit { .. }
+                | DataToBrain::TextSubmitImage { .. }
                 | DataToBrain::ReplaceTask { .. }
                 | DataToBrain::Repeat { .. }
                 | DataToBrain::AskAbout { .. },
@@ -2434,6 +2442,17 @@ async fn read_data<const WATCH_FATAL: bool>(
                 text,
             })) => {
                 if let Some(ended) = take(turns, Input::Turn { turn, thread, text }) {
+                    return ended;
+                }
+            }
+            // Dropping a chunk zeroes its bytes.
+            Ok(Some(
+                DataToBrain::ImageBegin { .. }
+                | DataToBrain::ImageChunk { .. }
+                | DataToBrain::ImageAbort { .. },
+            )) => {}
+            Ok(Some(DataToBrain::TextSubmitImage { turn, thread, .. })) => {
+                if let Some(ended) = take(turns, Input::AttachTurn { turn, thread }) {
                     return ended;
                 }
             }

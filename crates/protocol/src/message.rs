@@ -11,6 +11,7 @@ use crate::geometry::{PhysicalPoint, PhysicalRect, PointerPath, ReleasePointer, 
 pub use kumochi_scene::display::TextMetricsV1;
 
 mod account;
+mod attach;
 mod connections;
 mod content;
 mod erase;
@@ -30,6 +31,10 @@ mod work;
 pub use account::{
     AccountEmail, AccountOp, AccountRecovery, AccountView, Cleanup, EmailError, MANAGE_USAGE_URL,
     MAX_EMAIL_BYTES, PlanState, SavedSignInFailure,
+};
+pub use attach::{
+    AttachReason, ChunkTooLarge, IMAGE_CHUNK_MAX, IMAGE_UPLOAD_DEADLINE, IMAGE_UPLOAD_MAX,
+    ImageBytes, ImageRecipient, wipe_image_payload,
 };
 pub use connections::{
     ANTHROPIC_KEY_BYTES, ClaudeCodeView, ClaudeVersion, ConnectionKind, ConnectionOp,
@@ -663,7 +668,9 @@ pub enum ControlToBrain {
         action: VoicePreviewAction,
     },
     /// The user stopped typed turns before the brain named their runs: no screen is captured or
-    /// sent for a [`ScreenChoice::Screen`] turn numbered at or below `through`. Appended.
+    /// sent for a [`ScreenChoice::Screen`] turn numbered at or below `through`, and no attached
+    /// image is kept or sent for a [`DataToBrain::TextSubmitImage`] turn, or an upload begun for
+    /// one, numbered at or below it; the brain zeroes them. Appended.
     CancelPictured {
         /// The highest stopped turn on this connection.
         through: u32,
@@ -1016,6 +1023,13 @@ pub enum ControlToShell {
     },
     /// The tasks tab's counts, current on connect and on change. Appended.
     TaskCounts(TaskCounts),
+    /// Why an attached turn was refused, just after the `TurnRefused` that answers it. Appended.
+    AttachRefused {
+        /// The refused [`DataToBrain::TextSubmitImage`]'s connection-local number.
+        turn: u32,
+        /// Why, content-free.
+        reason: AttachReason,
+    },
 }
 
 /// What a screen hold carried into its turn. A picture (`Attached`, `Screen`) is told only once a
@@ -1183,6 +1197,43 @@ pub enum DataToBrain {
         how: RepeatHow,
         /// A confirmed replacement of one working task, as [`DataToBrain::ReplaceTask`]'s.
         working: Option<WorkingTask>,
+    },
+    /// An upload of one sealed image begins: `len` bytes follow in [`DataToBrain::ImageChunk`]s,
+    /// for the submit numbered `turn`. Appended.
+    ImageBegin {
+        /// Counted up from one by the shell on each connection.
+        upload: u32,
+        /// The [`DataToBrain::TextSubmitImage`] it's for.
+        turn: u32,
+        /// The image's length, at most [`IMAGE_UPLOAD_MAX`].
+        len: u32,
+    },
+    /// The next bytes of `upload`, in order. Appended.
+    ImageChunk {
+        /// The upload.
+        upload: u32,
+        /// At most [`IMAGE_CHUNK_MAX`] bytes.
+        bytes: ImageBytes,
+    },
+    /// The shell gave `upload` up; the brain zeroes what it holds of it. Appended.
+    ImageAbort {
+        /// The upload.
+        upload: u32,
+    },
+    /// A typed turn with the image `upload` carried, after its chunks, answered like a
+    /// [`DataToBrain::TextSubmit`] by one run state or one refusal; a refusal for the image is
+    /// followed by [`ControlToShell::AttachRefused`]. Appended.
+    TextSubmitImage {
+        /// Counted with ordinary typed turns on this connection.
+        turn: u32,
+        /// The thread to continue, or a new one when it's `None`.
+        thread: Option<ThreadId>,
+        /// What the user typed.
+        text: Content,
+        /// The upload holding the image.
+        upload: u32,
+        /// The route and model the chip named.
+        recipient: ImageRecipient,
     },
 }
 

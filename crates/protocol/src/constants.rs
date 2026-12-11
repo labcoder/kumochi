@@ -490,6 +490,11 @@ pub const LOCAL_CHAT: bool = false;
 // shortcut: dormant until the owner accepts typed screen (OSC-1105).
 pub const TYPED_SCREEN: bool = false;
 
+/// Whether a typed send may attach an image. Off: the shell offers no attach button and the brain
+/// refuses every attached turn with `AttachReason::NotAvailable`; both flip together (OSC-857).
+// shortcut: dormant until the brain admits attached images and the owner accepts the flow (OSC-857).
+pub const ATTACH_IMAGES: bool = false;
+
 /// Dev builds only: the most model requests the brain may send, set by `cargo xtask live`.
 /// A value that isn't a count allows none.
 pub const LIVE_BUDGET_ENV: &str = "KUMOCHI_LIVE_BUDGET";

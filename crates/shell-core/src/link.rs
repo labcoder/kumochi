@@ -3643,7 +3643,8 @@ fn watch(
                     return;
                 }
             }
-            Ok(Some(ControlToShell::NoVisual { .. })) => {}
+            // shortcut: no shell sends an attached turn until the attach flow lands (OSC-857).
+            Ok(Some(ControlToShell::NoVisual { .. } | ControlToShell::AttachRefused { .. })) => {}
             Ok(Some(ControlToShell::FixtureEngineActive)) => {
                 #[cfg(debug_assertions)]
                 if events

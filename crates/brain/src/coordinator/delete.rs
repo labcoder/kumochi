@@ -6,8 +6,8 @@
 use std::collections::BTreeSet;
 
 use kumochi_protocol::message::{
-    CaptureFailure, CaptureFor, ClearChatOutcome, Content, ControlToShell, DataToShell, Deleted,
-    EventId, MAX_PENDING_DELETES, RepeatHow, RunId, RunOrigin, SceneId, ThreadId, WorkingTask,
+    ClearChatOutcome, Content, ControlToShell, DataToShell, Deleted, EventId, MAX_PENDING_DELETES,
+    RepeatHow, RunId, RunOrigin, SceneId, ThreadId, WorkingTask,
 };
 
 use super::{Coordinator, Effect, Ending, Input, Notify, Stale, StoreOp};
@@ -141,14 +141,14 @@ impl Coordinator {
         }
     }
 
-    /// A typed turn that asked for the screen, counted, then refused, with `owed`, the answer its
-    /// capture still owes: none once the worker's held frame answered it, so the shell's exclusion
-    /// lease ends once.
+    /// A typed turn with a picture, counted, then refused, followed by `owed`: its capture's
+    /// failure, none once the worker's held frame answered it so the shell's exclusion lease ends
+    /// once, or why its attached image was refused.
     pub(super) fn screen_turn(
         &mut self,
         turn: u32,
         thread: Option<ThreadId>,
-        owed: Option<CaptureFailure>,
+        owed: Option<ControlToShell>,
         effects: &mut Vec<Effect>,
     ) {
         if !self.count(effects) {
@@ -160,11 +160,8 @@ impl Coordinator {
             turn,
             thread,
         }));
-        if let Some(reason) = owed {
-            effects.push(Effect::Control(ControlToShell::CaptureFailed {
-                capture_for: CaptureFor::Turn(turn),
-                reason,
-            }));
+        if let Some(owed) = owed {
+            effects.push(Effect::Control(owed));
         }
     }
 

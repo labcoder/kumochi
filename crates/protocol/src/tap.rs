@@ -179,6 +179,7 @@ impl Tapped for ControlToShell {
             Self::ProfileErase { .. } => "ProfileErase",
             Self::VoicePreview { .. } => "VoicePreview",
             Self::TaskCounts(_) => "TaskCounts",
+            Self::AttachRefused { .. } => "AttachRefused",
             Self::Voice(_) => "Voice",
             Self::GitHubError(_) => "GitHubError",
             Self::DrawingReplacementFailed { .. } => "DrawingReplacementFailed",
@@ -232,6 +233,7 @@ impl Tapped for ControlToShell {
                     needs_you: _,
                     sleeping: _
                 })
+                | Self::AttachRefused { turn: _, reason: _ }
         )
     }
 }
@@ -252,6 +254,10 @@ impl Tapped for DataToBrain {
             Self::IssueCardsRequest { .. } => "IssueCardsRequest",
             Self::AskAbout { .. } => "AskAbout",
             Self::Repeat { .. } => "Repeat",
+            Self::ImageBegin { .. } => "ImageBegin",
+            Self::ImageChunk { .. } => "ImageChunk",
+            Self::ImageAbort { .. } => "ImageAbort",
+            Self::TextSubmitImage { .. } => "TextSubmitImage",
         }
     }
 

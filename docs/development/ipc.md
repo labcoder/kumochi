@@ -1364,7 +1364,7 @@ or above the primary display. `WindowRef(u64)` is an opaque HWND on Windows or C
 | Shell to brain | `GestureCancel` | `gesture` |
 | Shell to brain | `FocusHint` | `gesture`, `hint`: `Region(PhysicalRect)` or `Window(WindowRef)` |
 | Shell to brain | `ExclusionLapsed` | `lease` |
-| Shell to brain | `CancelPictured` | `through`: the highest typed turn stopped before its run was named |
+| Shell to brain | `CancelPictured` | `through`: the highest typed turn stopped before its run was named, screen or attached image |
 | Brain to shell | `CaptureDone` | `capture_for`: `Gesture(GestureId)` or `Turn(u32)` |
 | Brain to shell | `CaptureFailed` | `capture_for`, `reason`: `ExclusionUnavailable`, `Cancelled` or `Unavailable` |
 
@@ -1426,6 +1426,34 @@ tag. It carries only its turn count, a `SceneId` and a `Handle`, all varints, so
 with the tag. It counts as a turn like `TextSubmit`, shares its 64-turn bound, and is answered by
 `TurnRefused` or the run's first `RunState`, and then a `Focus` (see
 [runs](runs.md#asking-about-a-part)). The tap records only its operation and length.
+
+### Attached images
+
+An image the user attaches to a typed turn travels as an upload on the data pipe, then the submit
+that names it, so the submit always arrives after its chunks. Data-to-brain tags 13 to 16 and
+control-to-shell tag 47 are appended:
+
+| Message | Pipe | Fields |
+| --- | --- | --- |
+| `ImageBegin` (13) | Data, shell to brain | `upload`, the `turn` it's for, `len`: at most `IMAGE_UPLOAD_MAX` (2 MiB, the sealed JPEG's cap) |
+| `ImageChunk` (14) | Data, shell to brain | `upload`, `bytes`: at most `IMAGE_CHUNK_MAX` (192 KiB) |
+| `ImageAbort` (15) | Data, shell to brain | `upload` |
+| `TextSubmitImage` (16) | Data, shell to brain | `turn`, `thread`, `text`, `upload`, `recipient`: the `connection` and model `slug` the chip named |
+| `AttachRefused` (47) | Control, brain to shell | `turn`, `reason`: `ModelCantSee`, `ModelChanged`, `TooLarge`, `Unreadable`, `Busy` or `NotAvailable` |
+
+A full chunk with the largest upload number is 196,617 payload bytes, inside the data pipe's
+256 KiB. A chunk over its cap doesn't decode, which ends the pair. `ImageBytes` decodes straight
+into a buffer that zeroes itself when dropped, its `Debug` prints only the length, and the brain
+zeroes a chunk's frame buffer once decoded. The tap redacts every data frame and records
+`AttachRefused` in full. An upload must finish within `IMAGE_UPLOAD_DEADLINE` (10 s).
+
+`TextSubmitImage` counts as a typed turn, shares the 64-turn bound, and is answered in FIFO order
+like `TextSubmit`: by its run's first `RunState`, or by `TurnRefused` and then `AttachRefused`.
+`CancelPictured { through }` also covers attached turns: no image is kept or sent for one
+numbered at or below `through`, nor for an upload begun for one. Until the shared `ATTACH_IMAGES`
+switch turns on (OSC-857), no shell sends these frames, and the brain drops every upload and
+refuses every attached turn with `NotAvailable`; a build that turns the switch on before the
+brain admits them fails to compile.
 
 ## Voice wire contract
 

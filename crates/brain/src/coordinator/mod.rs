@@ -196,6 +196,13 @@ pub enum Input {
         /// The thread to continue, or `None` for a new one.
         thread: Option<ThreadId>,
     },
+    /// A typed turn with an attached image: refused in order, then told why.
+    AttachTurn {
+        /// The submit's connection-local number.
+        turn: u32,
+        /// The thread to continue, or `None` for a new one.
+        thread: Option<ThreadId>,
+    },
     /// A typed screen turn refused after the worker's held frame answered its capture.
     TypedRefused {
         /// The submit's connection-local number.
@@ -1333,8 +1340,18 @@ impl Coordinator {
                 self.typed(turn, thread, None, text, &mut effects);
             }
             Input::ScreenTurn { turn, thread } => {
-                let owed = Some(kumochi_protocol::message::CaptureFailure::Cancelled);
-                self.screen_turn(turn, thread, owed, &mut effects);
+                let owed = ControlToShell::CaptureFailed {
+                    capture_for: kumochi_protocol::message::CaptureFor::Turn(turn),
+                    reason: kumochi_protocol::message::CaptureFailure::Cancelled,
+                };
+                self.screen_turn(turn, thread, Some(owed), &mut effects);
+            }
+            Input::AttachTurn { turn, thread } => {
+                let owed = ControlToShell::AttachRefused {
+                    turn,
+                    reason: kumochi_protocol::message::AttachReason::NotAvailable,
+                };
+                self.screen_turn(turn, thread, Some(owed), &mut effects);
             }
             Input::TypedRefused { turn, thread } => {
                 self.screen_turn(turn, thread, None, &mut effects);

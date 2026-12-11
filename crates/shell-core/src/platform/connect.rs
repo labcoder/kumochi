@@ -891,6 +891,7 @@ pub(crate) fn welcome(control: &mut impl Read) -> Result<IssueSession, LinkError
             | ControlToShell::ThreadModelRead { .. }
             | ControlToShell::TaskAttention { .. }
             | ControlToShell::TaskCounts(_)
+            | ControlToShell::AttachRefused { .. }
             | ControlToShell::GitHub(_)
             | ControlToShell::GitHubError(_)
             | ControlToShell::DrawingReplacementFailed { .. }

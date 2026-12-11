@@ -869,6 +869,99 @@ async fn only_the_debug_fixture_engine_is_announced_on_each_connection() {
     }
 }
 
+/// Turns around an attached one are answered in their places, the attached one refused with its
+/// reason just after, and its upload ends nothing. Mutations: leave the reason out, or send it before
+/// the refusal; end the pair on an upload frame.
+#[tokio::test]
+async fn an_attached_turn_is_refused_with_its_reason_in_order_between_plain_turns() {
+    use kumochi_protocol::message::{
+        AttachReason, ConnectionKind, ImageBytes, ImageRecipient, ModelSlug, RunOrigin,
+        ScreenChoice,
+    };
+
+    let scratch = Scratch::new("attach-order");
+    let mut brain = test_support::brain(&scratch, "5000 text late");
+    let ((control, data), mut shell) = duplex();
+    let mut tap = Tap::from_env();
+    let client = async {
+        assert_eq!(shell.scenes().await, []);
+        let plain = |turn, text: &str| DataToBrain::TextSubmit {
+            turn,
+            screen: ScreenChoice::None,
+            thread: None,
+            text: text.into(),
+        };
+        let frames = [
+            plain(1, " "),
+            DataToBrain::ImageBegin {
+                upload: 1,
+                turn: 2,
+                len: 3,
+            },
+            DataToBrain::ImageChunk {
+                upload: 1,
+                bytes: ImageBytes::new(&[1, 2, 3]).expect("fits"),
+            },
+            DataToBrain::TextSubmitImage {
+                turn: 2,
+                thread: None,
+                text: "look".into(),
+                upload: 1,
+                recipient: ImageRecipient {
+                    connection: ConnectionKind::ChatGpt,
+                    slug: ModelSlug::new("m").expect("valid"),
+                },
+            },
+            plain(3, "accepted"),
+        ];
+        for message in frames {
+            shell
+                .data_out
+                .write_all(&frame::encode(&message, Pipe::Data).expect("encodes"))
+                .await
+                .expect("sent");
+        }
+        for answer in [
+            ControlToShell::TurnRefused {
+                turn: 1,
+                thread: None,
+            },
+            ControlToShell::TurnRefused {
+                turn: 2,
+                thread: None,
+            },
+            ControlToShell::AttachRefused {
+                turn: 2,
+                reason: AttachReason::NotAvailable,
+            },
+            ControlToShell::RunState {
+                run: RunId(1),
+                thread: ThreadId(2),
+                phase: Phase::Thinking,
+                error: None,
+                origin: Some(RunOrigin::Typed { turn: 3 }),
+            },
+        ] {
+            assert_eq!(shell.control().await, Some(answer));
+        }
+        shell.stop(RunId(1)).await;
+        assert_eq!(
+            shell.control().await,
+            Some(ControlToShell::RunState {
+                run: RunId(1),
+                thread: ThreadId(2),
+                phase: Phase::Interrupted,
+                error: None,
+                origin: None,
+            })
+        );
+        drop(shell);
+    };
+    let (ended, ()) = tokio::join!(brain.serve(control, data, &mut tap), client);
+    assert_eq!(ended, Ended::Lost);
+    brain.close().await;
+}
+
 #[tokio::test]
 async fn submit_numbers_reach_refusals_and_only_the_first_run_state_in_fifo_order() {
     use kumochi_protocol::message::{RunOrigin, ScreenChoice};
