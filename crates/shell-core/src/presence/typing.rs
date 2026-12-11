@@ -1,6 +1,7 @@
 //! Composer visibility, submission and notice policy, without a window or input widget.
 
-use kumochi_protocol::message::{Content, NoticeRevision};
+use kumochi_protocol::geometry::ReleasePointer;
+use kumochi_protocol::message::{Content, LeaseGeneration, NoticeRevision, TypedRelease};
 
 use crate::link::{LinkHandle, Session};
 use crate::runs::{Refused, Runs, TaskReplacement};
@@ -186,21 +187,63 @@ impl ScreenCheck {
         (self.target, self.pair, self.choice) == (now.target, now.pair, now.choice)
     }
 
-    /// Whether a send may ask for the screen under the offer of `notice`.
-    pub fn sendable(self, notice: NoticeRevision) -> bool {
-        self.notice == notice
-    }
-
-    /// Uses the check up on a decided send (`Now` or `Refused`) and returns it; any other
-    /// decision keeps it for the next press.
-    pub fn decided(check: &mut Option<Self>, decision: &Decision) -> Option<Self> {
-        if matches!(decision, Decision::Now | Decision::Refused(_)) {
-            check.take()
-        } else {
-            None
-        }
+    /// The check's one use, at a send decided in context `now`. Another target, pair or link
+    /// choice clears it with nothing to send, and so does `Refused`. `Now` takes it under the
+    /// offer it was ticked under, `Ask` uses it up refused, and `Wait` and `Ignore` keep it.
+    pub fn take(
+        check: &mut Option<Self>,
+        now: Self,
+        decision: &Decision,
+    ) -> Option<Result<Ticked, Unpictured>> {
+        let ticked = (*check)?;
+        let taken = match decision {
+            _ if !ticked.stands(now) => None,
+            Decision::Wait | Decision::Ignore => return None,
+            Decision::Refused(_) => None,
+            Decision::Now if ticked.notice == now.notice => Some(Ok(Ticked(ticked.notice))),
+            Decision::Now => Some(Err(Unpictured::Moved)),
+            Decision::Ask(_) => Some(Err(Unpictured::Working)),
+        };
+        *check = None;
+        taken
     }
 }
+
+/// Why a send decided with the check ticked can't ask for the screen: refuse it locally.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unpictured {
+    /// The screen offer moved since the check was ticked.
+    Moved,
+    /// It would replace a working task, and a replacement carries no screen.
+    Working,
+}
+
+/// A `Now` send's used-up check, under the offer it was ticked under.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Ticked(NoticeRevision);
+
+impl Ticked {
+    /// The release [`Runs::submit_pictured`] sends once the screen is covered.
+    pub fn release(
+        self,
+        lease: LeaseGeneration,
+        t_qpc: u64,
+        excluded_qpc: u64,
+        pointer: ReleasePointer,
+    ) -> Pictured {
+        Pictured(TypedRelease {
+            lease,
+            t_qpc,
+            excluded_qpc,
+            pointer,
+            notice: self.0,
+        })
+    }
+}
+
+/// A covered screen's release under a used-up check; only [`Ticked::release`] builds one.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Pictured(pub(crate) TypedRelease);
 
 /// The box's custody of its words once a send of `sent` is answered: only an accepted send of
 /// exactly what the box still holds clears it. A refusal, or an edit made while the send was out,

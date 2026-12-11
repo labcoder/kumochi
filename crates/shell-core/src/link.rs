@@ -1941,7 +1941,7 @@ impl LinkHandle {
         } else {
             None
         };
-        let plain_turn = match &message {
+        let queued_turn = match &message {
             DataToBrain::TextSubmit {
                 turn,
                 screen: ScreenChoice::None,
@@ -2004,12 +2004,12 @@ impl LinkHandle {
                     return false;
                 }
                 let enqueue = || outbox.data.try_send(out).is_ok();
-                let queued = if session.io.queued && plain_turn.is_some() {
+                let queued = if session.io.queued && queued_turn.is_some() {
                     outbox.queued_input.hold.is_none()
                         && self
                             .shared
                             .output
-                            .queued_turn(session.generation, plain_turn, || {
+                            .queued_turn(session.generation, queued_turn, || {
                                 session.open() && enqueue()
                             })
                 } else if let Some(gesture) = mic.filter(|_| session.io.queued) {

@@ -31,13 +31,14 @@ use kumochi_protocol::message::{
     Action, AudioSession, Content, ControlToBrain, ControlToShell, DataToBrain, DataToShell,
     Deleted, ErrorKey, GestureId, Incarnation, MAX_PAGE_BYTES, MAX_PENDING_DELETES,
     MAX_PENDING_TURNS, MAX_VISIBLE_SCENES, ModelChoice, Phase, RunId, RunOrigin, SceneDescriptor,
-    SceneId, ScreenChoice, TaskRun, TaskRunOutcome, ThreadId, ThreadKind, ThreadRow, TypedRelease,
-    UserError, WorkingTask,
+    SceneId, ScreenChoice, TaskRun, TaskRunOutcome, ThreadId, ThreadKind, ThreadRow, UserError,
+    WorkingTask,
 };
 
 #[cfg(any(test, feature = "test-support"))]
 use crate::drawing::Scene;
 use crate::drawing::{Broken, Chunk, Drawing, Effect};
+use crate::presence::typing::Pictured;
 use crate::speaker::Frontier;
 
 /// The most streamed answer text kept until history replaces it, from the end [guess].
@@ -101,7 +102,7 @@ pub enum Refused {
     Offline,
 }
 
-/// What the first Esc tells the brain, in this order.
+/// What the first Esc tells the brain.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stopped {
     /// The moving run's `Stop`.
@@ -586,14 +587,14 @@ impl Runs {
     /// The composer accepted a user edit. A later refusal must not put the confirmed draft back,
     /// even if the user clears their new text again. Do not call for the clear after enqueue.
     pub fn draft_edited(&mut self) {
-        self.forget_confirmed_draft(|_| true);
+        self.forget_confirmed_draft(|submitted| submitted.replaces.is_some() || submitted.pictured);
     }
 
-    fn forget_confirmed_draft(&mut self, replaces: impl FnOnce(RunId) -> bool) {
+    fn forget_confirmed_draft(&mut self, owned: impl FnOnce(&Submitted) -> bool) {
         if let Some(submitted) = self
             .submitted
             .back_mut()
-            .filter(|submitted| submitted.replaces.is_some_and(replaces))
+            .filter(|submitted| owned(submitted))
         {
             submitted.text = None;
         }
@@ -789,7 +790,7 @@ impl Runs {
         };
         // Carry on's words aren't a draft: a refusal gives nothing back to the box.
         if result.is_ok() {
-            self.forget_confirmed_draft(|_| true);
+            self.forget_confirmed_draft(|submitted| submitted.replaces.is_some());
         }
         result
     }
@@ -981,7 +982,7 @@ impl Runs {
         }
         self.named.take_if(|(run, _)| *run == tail.run);
         self.recovery.take_if(|(run, _)| *run == tail.run);
-        self.forget_confirmed_draft(|working| working == tail.run);
+        self.forget_confirmed_draft(|submitted| submitted.replaces == Some(tail.run));
         stoppable.then(|| ControlToBrain::Stop {
             run: tail.run,
             revealed: self.drawing.revealed(tail.run),
@@ -1027,7 +1028,7 @@ impl Runs {
             return None;
         };
         self.recovery.take_if(|(owner, _)| *owner == run);
-        self.forget_confirmed_draft(|working| working == run);
+        self.forget_confirmed_draft(|submitted| submitted.replaces == Some(run));
         self.speech_stopped(run);
         if let Some(stop) = stop {
             self.pending_stops.insert(run, stop);
@@ -1128,7 +1129,7 @@ impl Runs {
         self.submit_typed(text, audio, ScreenChoice::None, send)
     }
 
-    /// Sends a typed turn that asks for the screen `release` covered, as
+    /// Sends a typed turn that asks for the screen `pictured` covered, as
     /// [`Runs::submit_with_audio`] sends one without it. A refusal before its run is named gives
     /// its words back.
     ///
@@ -1138,10 +1139,15 @@ impl Runs {
         &mut self,
         text: &str,
         audio: AudioSession,
-        release: TypedRelease,
+        pictured: Pictured,
         send: impl FnOnce(DataToBrain) -> bool,
     ) -> Result<(), Refused> {
-        self.submit_typed(text, audio, ScreenChoice::Screen(Box::new(release)), send)
+        self.submit_typed(
+            text,
+            audio,
+            ScreenChoice::Screen(Box::new(pictured.0)),
+            send,
+        )
     }
 
     fn submit_typed(

@@ -10,6 +10,7 @@ use kumochi_protocol::message::{
 };
 
 use super::{PICTURED_OVERHEAD, Refused, Runs, Stopped};
+use crate::presence::typing::Pictured;
 
 #[test]
 fn a_pictured_turn_s_longest_text_fills_a_data_frame_and_one_byte_more_is_too_long() {
@@ -34,7 +35,7 @@ fn a_pictured_turn_s_longest_text_fills_a_data_frame_and_one_byte_more_is_too_lo
     let mut runs = connected();
     let over = "x".repeat(limit + 1);
     assert_eq!(
-        runs.submit_pictured(&over, AudioSession::Legacy, release(), |_| {
+        runs.submit_pictured(&over, AudioSession::Legacy, Pictured(release()), |_| {
             panic!("a pictured turn over its limit must not send")
         }),
         Err(Refused::TooLong)
@@ -43,10 +44,15 @@ fn a_pictured_turn_s_longest_text_fills_a_data_frame_and_one_byte_more_is_too_lo
         .expect("a plain turn keeps its own limit");
     let at_limit = "x".repeat(limit);
     let mut sent = None;
-    runs.submit_pictured(&at_limit, AudioSession::Legacy, release(), |turn| {
-        sent = Some(turn);
-        true
-    })
+    runs.submit_pictured(
+        &at_limit,
+        AudioSession::Legacy,
+        Pictured(release()),
+        |turn| {
+            sent = Some(turn);
+            true
+        },
+    )
     .expect("the longest pictured turn is sent");
     assert_eq!(
         sent,
@@ -60,17 +66,35 @@ fn a_pictured_turn_s_longest_text_fills_a_data_frame_and_one_byte_more_is_too_lo
 }
 
 #[test]
-fn a_refused_pictured_turn_gives_its_words_back_once_and_a_plain_one_does_not() {
+fn a_refused_pictured_turn_gives_its_words_back_once_unless_edited_and_a_plain_one_never() {
     let mut runs = connected();
     runs.submit("plain words", |_| true).expect("sent");
     assert_eq!(runs.refused(1, Some(ThreadId(1))), None);
-    runs.submit_pictured("look at this", AudioSession::Legacy, release(), |_| true)
-        .expect("sent");
+    runs.submit_pictured(
+        "look at this",
+        AudioSession::Legacy,
+        Pictured(release()),
+        |_| true,
+    )
+    .expect("sent");
     assert_eq!(
         runs.refused(2, Some(ThreadId(1))).as_deref(),
         Some("look at this")
     );
     assert_eq!(runs.refused(2, Some(ThreadId(1))), None, "once");
+    runs.submit_pictured(
+        "look again",
+        AudioSession::Legacy,
+        Pictured(release()),
+        |_| true,
+    )
+    .expect("sent");
+    runs.draft_edited();
+    assert_eq!(
+        runs.refused(3, Some(ThreadId(1))),
+        None,
+        "an edit after the send keeps its words gone"
+    );
 }
 
 #[test]
@@ -84,7 +108,7 @@ fn esc_cancels_the_picture_only_of_a_pictured_turn_whose_run_isnt_named() {
             pictured: None
         }
     );
-    runs.submit_pictured("look", AudioSession::Legacy, release(), |_| true)
+    runs.submit_pictured("look", AudioSession::Legacy, Pictured(release()), |_| true)
         .expect("sent");
     runs.submit("then this", |_| true).expect("sent");
     assert_eq!(
@@ -104,7 +128,7 @@ fn esc_cancels_the_picture_only_of_a_pictured_turn_whose_run_isnt_named() {
     );
 
     let mut runs = connected();
-    runs.submit_pictured("look", AudioSession::Legacy, release(), |_| true)
+    runs.submit_pictured("look", AudioSession::Legacy, Pictured(release()), |_| true)
         .expect("sent");
     runs.apply_state(
         RunId(4),
@@ -134,10 +158,10 @@ fn a_pictured_turn_s_words_and_pointer_never_reach_debug() {
     runs.submit_pictured(
         MARK,
         AudioSession::Legacy,
-        TypedRelease {
+        Pictured(TypedRelease {
             pointer,
             ..release()
-        },
+        }),
         |turn| {
             sent = Some(turn);
             true
