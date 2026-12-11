@@ -2053,7 +2053,7 @@ fn provider_done_with_a_shown_rest_and_a_future_step_stops_then_clears(
         this.runs.apply_state(RunId(6), ThreadId(1), Phase::Answering, None);
         this.runs.apply_state(RunId(6), ThreadId(1), Phase::Done, None);
         this.runs.apply_data(DataToShell::RunEnd { run: RunId(6) }, 24);
-        assert_eq!(this.runs.stop(), None);
+        assert_eq!(this.runs.stop().run, None);
         this.activity = crate::presence::Presence::activity(
             &this.runs, crate::escape::Panel::Closed, &this.presenter,
         );

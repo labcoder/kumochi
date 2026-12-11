@@ -176,7 +176,10 @@ it keeps the peek open without enlarging the proxy. The typing panel is the
 one exception to never activating: it's a tool window without no-activate, created on the first
 double tap, activated only explicitly, and hidden rather than closed. While it's open, pointer
 events and dock clicks leave it alone and the status panel stays hidden. Shell Core's
-`presence::typing` decides visibility, typed-submit admission and notice precedence.
+`presence::typing` decides visibility, typed-submit admission and notice precedence. Its
+`ScreenCheck` is a typed send's one-shot screen check: another target, pair or link choice
+clears it, a decided send (`Now` or `Refused`) uses it up while `Wait` keeps it, and an offer
+that moved since it was ticked refuses the send.
 The shell's `presence/text.rs` owns the window, retained draft and GPUI activation subscription.
 The Win32 foreground calls are Shell Core's, for every shell: `platform::windows::presence::focus`
 has `activate` (the tagged focus input, then `SetForegroundWindow`, returning the window it

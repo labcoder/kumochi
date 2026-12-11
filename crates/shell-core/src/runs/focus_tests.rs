@@ -38,7 +38,7 @@ fn the_newest_typed_run_moves_the_input_and_a_stopped_one_does_not() {
 
     let mut runs = typed(1);
     named(&mut runs, 1, Some(RunOrigin::Typed { turn: 1 }));
-    assert!(runs.stop().is_some());
+    assert!(runs.stop().run.is_some());
     assert!(!runs.focus(RunId(1), TASK));
     assert_eq!(runs.target(), Target::Kumo);
 }

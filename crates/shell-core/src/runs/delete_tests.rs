@@ -187,7 +187,7 @@ fn a_refusal_consumes_one_cancelled_turn_and_nothing_else() {
     let mut runs = connected();
     submit(&mut runs);
     submit(&mut runs);
-    assert_eq!(runs.stop(), None, "no run is named yet");
+    assert_eq!(runs.stop().run, None, "no run is named yet");
     runs.refused(1, Some(ThreadId(1)));
     assert!(!runs.working(), "the turn left is cancelled too");
     assert_eq!(
@@ -361,7 +361,7 @@ fn a_removal_clears_a_view_whose_owner_is_unknown_and_spares_the_next_run() {
         })
     );
     assert_eq!(
-        runs.stop(),
+        runs.stop().run,
         Some(ControlToBrain::Stop {
             run: RunId(2),
             revealed: Vec::new(),

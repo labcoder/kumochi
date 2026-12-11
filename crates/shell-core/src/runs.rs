@@ -31,7 +31,8 @@ use kumochi_protocol::message::{
     Action, AudioSession, Content, ControlToBrain, ControlToShell, DataToBrain, DataToShell,
     Deleted, ErrorKey, GestureId, Incarnation, MAX_PAGE_BYTES, MAX_PENDING_DELETES,
     MAX_PENDING_TURNS, MAX_VISIBLE_SCENES, ModelChoice, Phase, RunId, RunOrigin, SceneDescriptor,
-    SceneId, TaskRun, TaskRunOutcome, ThreadId, ThreadKind, ThreadRow, UserError, WorkingTask,
+    SceneId, ScreenChoice, TaskRun, TaskRunOutcome, ThreadId, ThreadKind, ThreadRow, TypedRelease,
+    UserError, WorkingTask,
 };
 
 #[cfg(any(test, feature = "test-support"))]
@@ -50,6 +51,8 @@ enum AnswerText {
 }
 /// Room in a data frame for a `TextSubmit`'s other fields [guess].
 const SUBMIT_OVERHEAD: usize = 64;
+/// Room for a pictured `TextSubmit`'s other fields, each at its longest encoding.
+const PICTURED_OVERHEAD: usize = 66;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RunTail {
@@ -96,6 +99,15 @@ pub enum Refused {
     Busy,
     /// No brain to send it to.
     Offline,
+}
+
+/// What the first Esc tells the brain, in this order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stopped {
+    /// The moving run's `Stop`.
+    pub run: Option<ControlToBrain>,
+    /// `CancelPictured` when a stopped turn asked for the screen before its run was named.
+    pub pictured: Option<ControlToBrain>,
 }
 
 /// A one-use typed confirmation, bound to the draft, target, connection and working run.
@@ -248,6 +260,9 @@ struct Submitted {
     /// What was typed, until nothing may put it back.
     text: Option<Content>,
     answering: bool,
+    /// It asked for the screen: a refusal before its run gives its words back, and a stop before
+    /// its run is named cancels the picture.
+    pictured: bool,
 }
 
 impl fmt::Debug for Submitted {
@@ -259,6 +274,7 @@ impl fmt::Debug for Submitted {
             .field("replaces", &self.replaces)
             .field("text_len", &self.text.as_ref().map(|text| text.len()))
             .field("answering", &self.answering)
+            .field("pictured", &self.pictured)
             .finish()
     }
 }
@@ -593,10 +609,19 @@ impl Runs {
 
     /// The turn `text` would be sent as now, or why it wouldn't be, building nothing.
     fn next_turn(&self, text: &str) -> Result<u32, Refused> {
+        self.next_turn_with(text, &ScreenChoice::None)
+    }
+
+    /// [`Runs::next_turn`] with `screen`'s room in the frame.
+    fn next_turn_with(&self, text: &str, screen: &ScreenChoice) -> Result<u32, Refused> {
         if text.trim().is_empty() {
             return Err(Refused::Blank);
         }
-        if text.len() > Pipe::Data.max_payload() - SUBMIT_OVERHEAD {
+        let overhead = match screen {
+            ScreenChoice::None => SUBMIT_OVERHEAD,
+            ScreenChoice::Include { .. } | ScreenChoice::Screen(_) => PICTURED_OVERHEAD,
+        };
+        if text.len() > Pipe::Data.max_payload() - overhead {
             return Err(Refused::TooLong);
         }
         self.next_slot()
@@ -690,7 +715,7 @@ impl Runs {
         }
         let working = offer.working;
         drop(offer);
-        self.submit_turn(draft, audio, Some(working), send)
+        self.submit_turn(draft, audio, Some(working), ScreenChoice::None, send)
     }
 
     /// Pins a Carry on action to the selected task's displayed latest interruption.
@@ -1015,20 +1040,30 @@ impl Runs {
 
     /// The first Esc: cancels every turn sent and not yet answered, fences the moving run off,
     /// keeping what's on screen (a placeholder step has no entrance, so every one shown has
-    /// finished entering), and returns the `Stop` to send after. A cancelled turn's `Stop`
+    /// finished entering), and returns what to tell the brain after. A cancelled turn's `Stop`
     /// comes from [`Runs::apply_state`] once its run is named.
-    pub fn stop(&mut self) -> Option<ControlToBrain> {
+    pub fn stop(&mut self) -> Stopped {
         let run = self.stoppable();
+        let pictured = self
+            .submitted
+            .iter()
+            .skip(self.cancelled)
+            .any(|submitted| submitted.pictured)
+            .then_some(ControlToBrain::CancelPictured {
+                through: self.turns_sent,
+            });
         self.cancel_hold();
         self.forget_texts(|_| true);
         self.cancelled = self.submitted.len();
-        let run = run?;
-        self.fence = run;
-        self.speech_stopped(run);
-        Some(ControlToBrain::Stop {
-            run,
-            revealed: self.drawing.revealed(run),
-        })
+        let run = run.map(|run| {
+            self.fence = run;
+            self.speech_stopped(run);
+            ControlToBrain::Stop {
+                run,
+                revealed: self.drawing.revealed(run),
+            }
+        });
+        Stopped { run, pictured }
     }
 
     /// The second Esc, or Esc while nothing moves: clears the drawing, recovery included, and
@@ -1090,14 +1125,40 @@ impl Runs {
         audio: AudioSession,
         send: impl FnOnce(DataToBrain) -> bool,
     ) -> Result<(), Refused> {
+        self.submit_typed(text, audio, ScreenChoice::None, send)
+    }
+
+    /// Sends a typed turn that asks for the screen `release` covered, as
+    /// [`Runs::submit_with_audio`] sends one without it. A refusal before its run is named gives
+    /// its words back.
+    ///
+    /// # Errors
+    /// [`Refused`] says why the turn wasn't sent.
+    pub fn submit_pictured(
+        &mut self,
+        text: &str,
+        audio: AudioSession,
+        release: TypedRelease,
+        send: impl FnOnce(DataToBrain) -> bool,
+    ) -> Result<(), Refused> {
+        self.submit_typed(text, audio, ScreenChoice::Screen(Box::new(release)), send)
+    }
+
+    fn submit_typed(
+        &mut self,
+        text: &str,
+        audio: AudioSession,
+        screen: ScreenChoice,
+        send: impl FnOnce(DataToBrain) -> bool,
+    ) -> Result<(), Refused> {
         if self.write_blocked() {
             return Err(Refused::Busy);
         }
         if self.hold_warning().is_some() {
-            self.next_turn(text)?;
+            self.next_turn_with(text, &screen)?;
             return Err(Refused::Busy);
         }
-        self.submit_turn(text, audio, None, send)
+        self.submit_turn(text, audio, None, screen, send)
     }
 
     fn submit_turn(
@@ -1105,6 +1166,7 @@ impl Runs {
         text: &str,
         audio: AudioSession,
         working: Option<WorkingTask>,
+        screen: ScreenChoice,
         send: impl FnOnce(DataToBrain) -> bool,
     ) -> Result<(), Refused> {
         if working.is_none() {
@@ -1113,11 +1175,12 @@ impl Runs {
                 self.forget_texts(|_| true);
             }
         }
-        let turn = self.next_turn(text)?;
+        let turn = self.next_turn_with(text, &screen)?;
         if self.hold_cancel.is_some() {
             return Err(Refused::Busy);
         }
         let target = self.thread();
+        let pictured = !matches!(screen, ScreenChoice::None);
         let message = if let Some(working) = working {
             DataToBrain::ReplaceTask {
                 turn,
@@ -1128,7 +1191,7 @@ impl Runs {
         } else {
             DataToBrain::TextSubmit {
                 turn,
-                screen: kumochi_protocol::message::ScreenChoice::None,
+                screen,
                 thread: target,
                 text: text.into(),
             }
@@ -1146,6 +1209,7 @@ impl Runs {
             replaces: working.map(|task| task.run),
             text: Some(text.into()),
             answering: false,
+            pictured,
         });
         self.turns_sent = turn;
         Ok(())
@@ -1284,7 +1348,7 @@ impl Runs {
             .position(|submitted| submitted.turn == turn && submitted.thread == thread)?;
         let submitted = self.submitted.remove(at)?;
         self.repeat_answered(turn, Some(RepeatRefusal::Busy));
-        let restore = submitted.replaces.is_some()
+        let restore = (submitted.replaces.is_some() || submitted.pictured)
             && at >= self.cancelled
             && turn == self.turns_sent
             && submitted.revision == self.revision
@@ -1832,6 +1896,9 @@ mod drawing_retry_tests;
 
 #[cfg(test)]
 mod focus_tests;
+
+#[cfg(test)]
+mod pictured_tests;
 
 #[cfg(test)]
 mod recovery_tests;

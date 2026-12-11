@@ -1934,6 +1934,7 @@ impl LinkHandle {
     /// [`LinkHandle::send_control`]. A turn is counted once queued; one past the count ends the
     /// connection instead.
     pub fn send_data(&self, session: &Session, message: DataToBrain) -> bool {
+        use kumochi_protocol::constants::TYPED_SCREEN;
         use kumochi_protocol::message::ScreenChoice;
         let mic = if let DataToBrain::MicPcm(packet) = &message {
             Some(packet.gesture)
@@ -1947,6 +1948,11 @@ impl LinkHandle {
                 ..
             }
             | DataToBrain::ReplaceTask { turn, .. } => Some(*turn),
+            DataToBrain::TextSubmit {
+                turn,
+                screen: ScreenChoice::Screen(_),
+                ..
+            } if TYPED_SCREEN => Some(*turn),
             DataToBrain::TextSubmit { .. }
             | DataToBrain::AskAbout { .. }
             | DataToBrain::Repeat { .. }

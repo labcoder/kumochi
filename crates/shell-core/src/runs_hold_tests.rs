@@ -423,7 +423,7 @@ fn cancelled_old_first_state_cannot_take_over_a_newer_pending_or_named_hold() {
     assert!(runs.select_thread(None));
     recognized(&mut runs, 1);
     assert!(runs.working());
-    assert_eq!(runs.stop(), None);
+    assert_eq!(runs.stop().run, None);
     assert!(!runs.working());
     assert_eq!(runs.take_hold_cancel(), cancel(1));
     recognized(&mut runs, 2);
@@ -646,7 +646,7 @@ fn answering_uses_ordinary_stop_and_explicit_model_cancel_fences_thinking() {
     state(&mut runs, 2, 1, 2, Phase::Answering);
     runs.cancel_hold();
     assert_eq!(runs.take_hold_cancel(), None);
-    assert_eq!(runs.stop(), stop(2));
+    assert_eq!(runs.stop().run, stop(2));
 }
 
 #[test]

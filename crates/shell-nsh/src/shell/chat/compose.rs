@@ -613,7 +613,7 @@ impl Shell {
     /// drawing alone when only it moves. False when nothing moves.
     pub(crate) fn stop_moving(&mut self) -> bool {
         let now = Instant::now();
-        let (working, stop) = {
+        let (working, (stop, pictured)) = {
             let Scenes::Drawn(drawings) = &self.scenes else {
                 return self.stop_typed();
             };
@@ -639,6 +639,9 @@ impl Shell {
             }
             MovingStop::Idle => {}
         });
+        if let Some(message) = pictured {
+            self.drive(|driver| owner::stop_run(driver, message));
+        }
         moving
     }
 
@@ -655,10 +658,10 @@ impl Shell {
             m.compose.held = None;
             m.runs.stop()
         };
-        if let Some(stop) = stop
-            && !self.tell_stop(session, stop)
-        {
-            tracing::warn!("couldn't send a typed run's stop");
+        for stop in [stop.run, stop.pictured].into_iter().flatten() {
+            if !self.tell_stop(session.clone(), stop) {
+                tracing::warn!("couldn't send a typed run's stop");
+            }
         }
         true
     }

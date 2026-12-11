@@ -1377,7 +1377,12 @@ shell's performance-counter reading when the key moved, for latency checks only.
 
 Each `TextSubmit` now carries `turn: u32`, counted from one per connection, and
 `screen: ScreenChoice`. The shell advances the count only after a successful enqueue and
-currently always sends `None`. No shell sends `Include { lease }`. The appended
+currently always sends `None`: a queued pair refuses `Screen` until the shared `TYPED_SCREEN`
+switch, off until the owner accepts typed screen, turns on, and refuses `Include` always. A
+`Screen` turn's words leave room for the release at its longest encoding (66 bytes, not 64), a
+refusal before its run is named gives them back, and Esc follows any `Stop` with
+`CancelPictured { through }` only when a turn it stops asked for the screen before its run was
+named. No shell sends `Include { lease }`. The appended
 `Screen(Box<TypedRelease>)` carries a typed send's covered screen: its `lease`, the send's
 `t_qpc`, `excluded_qpc`, the `pointer` and the offer `notice` the check was ticked under. Its
 `Debug` prints only the lease. Until typed screen admission (OSC-1105), the brain refuses both

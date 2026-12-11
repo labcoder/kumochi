@@ -1,6 +1,6 @@
 //! Composer visibility, submission and notice policy, without a window or input widget.
 
-use kumochi_protocol::message::Content;
+use kumochi_protocol::message::{Content, NoticeRevision};
 
 use crate::link::{LinkHandle, Session};
 use crate::runs::{Refused, Runs, TaskReplacement};
@@ -162,6 +162,43 @@ pub fn decide(runs: &Runs, admission: Admission, draft: &str) -> Decision {
         (Admission::Wait, _) => Decision::Wait,
         (Admission::Proceed, Ok(None)) => Decision::Now,
         (Admission::Proceed, Ok(Some(offer))) => Decision::Ask(offer),
+    }
+}
+
+/// A typed send's one-shot screen check, ticked for one target on one pair, under one link
+/// choice and the screen offer of `notice`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScreenCheck {
+    /// [`Runs::revision`] when ticked.
+    pub target: u64,
+    /// The pair's [`Session::generation`].
+    pub pair: u64,
+    /// [`LinkHandle::choice_revision`].
+    pub choice: u64,
+    /// The offer the check was ticked under.
+    pub notice: NoticeRevision,
+}
+
+impl ScreenCheck {
+    /// Whether the check still stands at `now`: another target, pair or link choice clears it.
+    /// A moved offer doesn't; it refuses the send instead.
+    pub fn stands(self, now: Self) -> bool {
+        (self.target, self.pair, self.choice) == (now.target, now.pair, now.choice)
+    }
+
+    /// Whether a send may ask for the screen under the offer of `notice`.
+    pub fn sendable(self, notice: NoticeRevision) -> bool {
+        self.notice == notice
+    }
+
+    /// Uses the check up on a decided send (`Now` or `Refused`) and returns it; any other
+    /// decision keeps it for the next press.
+    pub fn decided(check: &mut Option<Self>, decision: &Decision) -> Option<Self> {
+        if matches!(decision, Decision::Now | Decision::Refused(_)) {
+            check.take()
+        } else {
+            None
+        }
     }
 }
 

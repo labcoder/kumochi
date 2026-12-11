@@ -1,10 +1,10 @@
 use kumochi_protocol::message::{
-    AudioSession, DataToBrain, Incarnation, Phase, RunId, ThreadId, WorkingTask,
+    AudioSession, DataToBrain, Incarnation, NoticeRevision, Phase, RunId, ThreadId, WorkingTask,
 };
 
 use super::{
-    Admission, Decision, Hide, Notice, Submission, Typing, admit, decide, notice, restore, settle,
-    submit,
+    Admission, Decision, Hide, Notice, ScreenCheck, Submission, Typing, admit, decide, notice,
+    restore, settle, submit,
 };
 use crate::link::{LinkHandle, Session};
 use crate::runs::{Refused, Runs};
@@ -309,4 +309,52 @@ fn only_an_accepted_send_of_the_words_still_in_the_box_clears_it() {
     assert_eq!(edited, "café ✓ and more", "typed while the send was out");
     settle(&mut draft, "café ✓", Submission::Sent);
     assert_eq!(draft, "");
+}
+
+#[test]
+fn a_screen_check_stands_in_its_context_and_a_decided_send_uses_it_up() {
+    let ticked = ScreenCheck {
+        target: 3,
+        pair: 7,
+        choice: 2,
+        notice: NoticeRevision::FIRST,
+    };
+    let moved = NoticeRevision::FIRST.next();
+    assert!(
+        ticked.stands(ScreenCheck {
+            notice: moved,
+            ..ticked
+        }),
+        "a moved offer doesn't clear the check"
+    );
+    for now in [
+        ScreenCheck {
+            target: 4,
+            ..ticked
+        },
+        ScreenCheck { pair: 8, ..ticked },
+        ScreenCheck {
+            choice: 3,
+            ..ticked
+        },
+    ] {
+        assert!(!ticked.stands(now), "{now:?}");
+    }
+    assert!(ticked.sendable(NoticeRevision::FIRST));
+    assert!(!ticked.sendable(moved), "a moved offer refuses the send");
+    for (decision, used) in [
+        (Decision::Now, true),
+        (Decision::Refused(Text::TurnBusy), true),
+        (Decision::Wait, false),
+        (Decision::Ignore, false),
+    ] {
+        let mut check = Some(ticked);
+        let taken = ScreenCheck::decided(&mut check, &decision);
+        let expected = if used {
+            (Some(ticked), None)
+        } else {
+            (None, Some(ticked))
+        };
+        assert_eq!((taken, check), expected, "{decision:?}");
+    }
 }
