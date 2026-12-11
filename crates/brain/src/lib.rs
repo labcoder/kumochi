@@ -272,9 +272,10 @@ pub enum ParentBoundError {
     /// Another session holds the instance.
     #[error("another session holds the instance")]
     Busy,
-    /// A fresh start found its product folder already there.
-    #[error("the product folder is already there")]
-    Exists,
+    /// Custody's admission refused the data folder, a folder above it or its lock: not this user's,
+    /// not private, a link or not a plain folder.
+    #[error("the data folder isn't private to this user")]
+    Untrusted,
     /// The parent, the inherited pair, the greeting or the commit claim refused.
     #[error("parent-bound startup was refused")]
     Refused,

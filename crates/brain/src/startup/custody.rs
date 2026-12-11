@@ -34,14 +34,13 @@ impl fmt::Debug for SessionCustody {
 }
 
 impl SessionCustody {
-    /// Creates the OS-resolved Support folder's product folder, refusing one already there, and
-    /// locks the session leaf in it. Every refusal comes before any item call.
+    /// Holds the OS-resolved Support folder's product folder, an earlier run's or one it creates,
+    /// and locks the session leaf in it. Every refusal comes before any item call.
     pub(in crate::startup) fn bootstrap() -> Result<Self, CustodyError> {
         platform::instance_custody().map(Self::held)
     }
 
-    /// Custody under a test's own Support folder that holds a product folder already there, and
-    /// is Busy while another holds its lock.
+    /// `bootstrap` under a test's own Support folder: Busy while another holds its lock.
     #[cfg(test)]
     pub(crate) fn bootstrap_at(support: &std::path::Path) -> Result<Self, CustodyError> {
         platform::instance_custody_at(support).map(Self::held)
@@ -63,14 +62,7 @@ impl SessionCustody {
         Some(Arc::new(SessionLock::lent(Loan(Arc::clone(lock)))))
     }
 
-    /// Whether custody created its product folder and its held chain still passes; a token
-    /// custody holds no folder, so it has none.
-    pub(in crate::startup) fn fresh_root(&self) -> bool {
-        self.held.as_ref().is_some_and(|lock| lock.fresh())
-    }
-
-    /// Whether a root custody made still passes its check; custody that made none has none to
-    /// lose.
+    /// Whether the root custody holds still passes its check; a token custody holds none to lose.
     pub(in crate::startup) fn intact(&self) -> bool {
         self.held.as_ref().is_none_or(|lock| lock.intact())
     }

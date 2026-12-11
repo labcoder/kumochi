@@ -230,7 +230,7 @@ fn check_startup_log(message: &str, kind: &str, emit: fn(&io::Error)) {
     }
 }
 
-/// A product folder already there exits with its own code, not the refusal's 76, so the shell can
+/// A data folder custody refused exits with its own code, not the refusal's 76, so the shell can
 /// say why. Mutation: fold it into `REFUSED`.
 #[test]
 fn each_parent_bound_end_exits_with_its_own_code() {
@@ -240,7 +240,7 @@ fn each_parent_bound_end_exits_with_its_own_code() {
         (Err(ParentBoundError::Incomplete), 70),
         (Err(ParentBoundError::Busy), 75),
         (Err(ParentBoundError::Refused), 76),
-        (Err(ParentBoundError::Exists), 78),
+        (Err(ParentBoundError::Untrusted), 78),
     ] {
         assert_eq!(parent_bound_exit(ran), code, "{ran:?}");
     }

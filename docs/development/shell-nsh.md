@@ -99,8 +99,8 @@ released. The quit writes nothing after it; a later line from NativeShell's tear
 worker is dropped. Closing joins the log's writer, which only the backstop's quit grace bounds. An ordinary quit then returns from `run_app`, which always
 answers `SUCCESS` on the Mac, and the process exits 0 when first touch admitted the lock and log
 or 1 when it never did, the one sign of a run that left no log. That run writes one stderr line
-first, from the link's `Refusal`: a brain that found its product folder already there names its
-78 and the folder, a busy brain its 75, anything else its kind in words. After a logout's quit, `AppKit`
+first, from the link's `Refusal`: a brain whose custody refused the data folder names its 78, the
+folder and the way out, a busy brain its 75, anything else its kind in words. After a logout's quit, `AppKit`
 ends the process itself. `main` holds the slot (`Hold`) for the process's life, as Windows'
 `main` holds its lock, and empties it if the quit didn't.
 

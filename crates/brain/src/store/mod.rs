@@ -32,18 +32,17 @@ mod history_failure;
 mod issue_scope_tests;
 #[cfg(test)]
 mod local_tests;
+#[cfg(test)]
+mod model_choice_tests;
 mod pages;
 mod purge;
 #[cfg(test)]
 mod rearm_tests;
+pub(crate) mod recall;
+mod removal;
 mod repeat;
 #[cfg(test)]
 mod repeat_tests;
-pub(crate) use purge::files as purge_files;
-#[cfg(test)]
-mod model_choice_tests;
-pub(crate) mod recall;
-mod removal;
 mod rounds;
 mod scenes;
 mod schema;

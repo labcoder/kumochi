@@ -87,8 +87,8 @@ pub(crate) enum LinkError {
     #[error("the brain child's custody ended")]
     Custody,
     #[cfg(target_os = "macos")]
-    #[error("the brain found its product folder already there")]
-    FolderExists,
+    #[error("the brain refused its data folder as not private")]
+    FolderUntrusted,
     #[cfg(target_os = "macos")]
     #[error("first touch refused")]
     FirstTouch(#[source] FirstTouchError),
@@ -130,7 +130,7 @@ impl LinkError {
             #[cfg(target_os = "macos")]
             Self::Custody => ("custody", None),
             #[cfg(target_os = "macos")]
-            Self::FolderExists => ("folder_exists", None),
+            Self::FolderUntrusted => ("folder_untrusted", None),
             #[cfg(target_os = "macos")]
             Self::FirstTouch(_) => ("first_touch", None),
             Self::Quitting => ("quitting", None),
@@ -150,7 +150,7 @@ impl LinkError {
             Self::FirstTouch(error) => Refusal::FirstTouch(*error),
             Self::Busy => Refusal::BrainBusy,
             #[cfg(target_os = "macos")]
-            Self::FolderExists => Refusal::FolderExists,
+            Self::FolderUntrusted => Refusal::FolderUntrusted,
             Self::ConnectExpired => Refusal::Expired,
             _ => Refusal::Connect,
         }
@@ -558,7 +558,7 @@ pub(super) fn connect_pair_with(
     text_metrics: impl FnOnce(Instant) -> DrawingText,
 ) -> Result<(Connection, super::child::ChildOwner), Failed> {
     use super::child::{Exit, Settled, Unconnected};
-    use kumochi_protocol::constants::{BRAIN_EXIT_BUSY, BRAIN_EXIT_FOLDER_EXISTS};
+    use kumochi_protocol::constants::{BRAIN_EXIT_BUSY, BRAIN_EXIT_FOLDER_UNTRUSTED};
     let (owner, ends) = start(deadline).map_err(|error| {
         let child = if matches!(error, super::macos::NotStarted::Pending) {
             Unconnected::Pending
@@ -636,10 +636,10 @@ pub(super) fn connect_pair_with(
                     LinkError::Busy
                 }
                 Settled::Reaped(Exit::Code(code))
-                    if code == i32::from(BRAIN_EXIT_FOLDER_EXISTS)
+                    if code == i32::from(BRAIN_EXIT_FOLDER_UNTRUSTED)
                         && !matches!(error, LinkError::FirstTouch(_)) =>
                 {
-                    LinkError::FolderExists
+                    LinkError::FolderUntrusted
                 }
                 _ => error,
             };

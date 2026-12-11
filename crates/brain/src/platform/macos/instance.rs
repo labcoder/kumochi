@@ -2,7 +2,6 @@
 //! edition's admitted product folder.
 
 use std::fs::TryLockError;
-use std::io;
 use std::path::{Path, PathBuf};
 
 use kumochi_protocol::constants::{DATA_DIR, ProductIdentity, SESSION_LOCK};
@@ -58,10 +57,6 @@ impl InstanceStore for KeychainItem {
 pub(crate) struct InstanceLock {
     lock: AdmittedLock,
     product: PathBuf,
-    /// Whether this acquisition made the product folder itself, refusing one already there.
-    // shortcut: the root's identity is held in memory only, as the lock's descriptors; D-b
-    // decides where a durable record lives before any run reopens a root.
-    fresh: bool,
 }
 
 impl InstanceLock {
@@ -70,68 +65,48 @@ impl InstanceLock {
         &self.product
     }
 
-    /// Whether this acquisition made the product folder and the held chain still passes: every
-    /// folder the same object, named by its name in its parent with no link, the private ones
-    /// still private. A same-user rename after this check stays possible: the store opens by
-    /// pathname.
-    pub(crate) fn fresh(&self) -> bool {
-        self.fresh && self.intact()
-    }
-
-    /// Whether a fresh product folder still passes that check; a lock taken in a folder that was
-    /// already there has nothing of its own to keep.
+    /// Whether the held chain still passes: every folder the same object, named by its name in
+    /// its parent with no link, the private ones still private. A same-user rename after this
+    /// check stays possible: the store opens by pathname.
     pub(crate) fn intact(&self) -> bool {
-        !self.fresh || self.lock.check().is_ok()
+        self.lock.check().is_ok()
     }
 }
 
-/// Fresh custody in the OS-resolved Application Support folder: first light's, which refuses a
-/// product folder already there.
+/// Custody in the OS-resolved Application Support folder, in a product folder an earlier run made
+/// or one it creates.
 pub(crate) fn instance_custody() -> Result<InstanceLock, CustodyError> {
     custody_in(ProductIdentity::ACTIVE, application_support_dir)
 }
 
-/// Refuses another edition before `support` resolves any folder, then locks fresh in that folder.
+/// Refuses another edition before `support` resolves any folder, then locks in that folder.
 fn custody_in(
     identity: ProductIdentity,
     support: impl FnOnce() -> Result<PathBuf, ApplicationSupportError>,
 ) -> Result<InstanceLock, CustodyError> {
     instance_edition(identity).map_err(|_| CustodyError::NotAdmitted)?;
-    lock_in(&support().map_err(|_| CustodyError::Unavailable)?, true)
-}
-
-/// `lock_in` that holds a product folder already there, for the custody fixtures.
-#[cfg(test)]
-pub(crate) fn lock_at(support: &Path) -> Result<InstanceLock, CustodyError> {
-    lock_in(support, false)
+    lock_in(&support().map_err(|_| CustodyError::Unavailable)?)
 }
 
 /// `instance_custody` under a test's own Support folder.
-#[cfg(all(test, feature = "first-light"))]
-pub(crate) fn fresh_lock_at(support: &Path) -> Result<InstanceLock, CustodyError> {
-    lock_in(support, true)
+#[cfg(test)]
+pub(crate) fn lock_at(support: &Path) -> Result<InstanceLock, CustodyError> {
+    lock_in(support)
 }
 
 /// Refuses another edition first, then admits `support`, holds or privately creates this
-/// edition's product folder, and locks the session leaf on the descriptor it opened. A `fresh`
-/// acquisition refuses a folder already there, found or raced in, with `Exists` before any lock
-/// leaf is opened. The held lock carries the absolute product path this acquisition walked, so
-/// nothing resolves it again.
-#[expect(
-    clippy::fn_params_excessive_bools,
-    reason = "the custody fixtures hold a folder already there; first light refuses one"
-)]
-fn lock_in(support: &Path, fresh: bool) -> Result<InstanceLock, CustodyError> {
+/// edition's product folder, and locks the session leaf on the descriptor it opened. A folder an
+/// earlier run made, or one raced in since the lookup, is held only once storage admits it: this
+/// user's, private, no link, on the anchor's volume, never repaired. Its contents are the store's
+/// and the authority's to judge. The held lock carries the absolute product path this acquisition
+/// walked, so nothing resolves it again.
+fn lock_in(support: &Path) -> Result<InstanceLock, CustodyError> {
     instance_edition(ProductIdentity::ACTIVE).map_err(|_| CustodyError::NotAdmitted)?;
     let product = match admit_support(support)
         .and_then(|support| support.product_folder(DATA_DIR))
         .map_err(refused)?
     {
-        ProductFolder::Held(_) if fresh => return Err(CustodyError::Exists),
         ProductFolder::Held(product) => product,
-        ProductFolder::Missing(support) if fresh => {
-            support.create_new_product(DATA_DIR).map_err(raced)?
-        }
         ProductFolder::Missing(support) => support.create_product(DATA_DIR).map_err(refused)?,
     };
     let lock = product.into_lock(SESSION_LOCK).map_err(refused)?;
@@ -142,16 +117,7 @@ fn lock_in(support: &Path, fresh: bool) -> Result<InstanceLock, CustodyError> {
     Ok(InstanceLock {
         lock,
         product: support.join(DATA_DIR),
-        fresh,
     })
-}
-
-/// A fresh create that lost to a folder made since it looked found one already there too.
-fn raced(error: AcquisitionError) -> CustodyError {
-    match error {
-        AcquisitionError::Open(io::ErrorKind::AlreadyExists) => CustodyError::Exists,
-        error => refused(error),
-    }
 }
 
 fn refused(error: AcquisitionError) -> CustodyError {

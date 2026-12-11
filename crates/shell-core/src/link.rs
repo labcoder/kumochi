@@ -796,8 +796,8 @@ pub enum Refusal {
     FirstTouch(FirstTouchError),
     /// The brain exited as another session's brain holds this user's instance.
     BrainBusy,
-    /// The brain exited as its fresh start found this edition's product folder already there.
-    FolderExists,
+    /// The brain exited as custody refused this edition's data folder as not private.
+    FolderUntrusted,
     /// The attempt's deadline passed.
     Expired,
     /// Any other connection failure.

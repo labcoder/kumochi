@@ -523,11 +523,10 @@ async fn busy_custody_refuses_before_any_item_call_or_ready() {
     assert_eq!(Box::pin(root.settle(None, ())).await.item, Stage::Confirmed);
 }
 
-/// A fresh start that found its product folder already there refuses as its own kind, before any
-/// item call or READY, so `main` can exit with its own code. Mutation: `admit` folds `Exists`
-/// into `Refused`.
+/// A data folder custody didn't admit refuses as its own kind, before any item call or READY, so
+/// `main` can exit with its own code. Mutation: `admit` folds `Untrusted` into `Refused`.
 #[tokio::test]
-async fn a_product_folder_already_there_refuses_as_its_own_kind() {
+async fn an_untrusted_data_folder_refuses_as_its_own_kind() {
     let called = AtomicBool::new(false);
     let (pair, [control, _data]) = inherited();
     let mut root = Root::<Item>::new();
@@ -535,14 +534,14 @@ async fn a_product_folder_already_there_refuses_as_its_own_kind() {
         pair,
         &fixture(),
         by(),
-        || Err(CustodyError::Exists),
+        || Err(CustodyError::Untrusted),
         || {
             called.store(true, Ordering::SeqCst);
             Ok(Item::default())
         },
     ))
     .await;
-    assert!(matches!(admitted, Err(ParentBoundError::Exists)));
+    assert!(matches!(admitted, Err(ParentBoundError::Untrusted)));
     assert!(!called.load(Ordering::SeqCst), "no item was made");
     assert!(!ready_seen(&control));
     assert_eq!(Box::pin(root.settle(None, ())).await.item, Stage::Confirmed);

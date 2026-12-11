@@ -184,10 +184,10 @@ impl Host for Mac {
 /// exists yet to hold it.
 fn unadmitted(refusal: Option<Refusal>) -> String {
     let why = match refusal {
-        Some(Refusal::FolderExists) => format!(
-            "the brain exited {}: its product folder \"{}\" is already there, and first light \
-             starts only on a fresh one",
-            constants::BRAIN_EXIT_FOLDER_EXISTS,
+        Some(Refusal::FolderUntrusted) => format!(
+            "the brain exited {}: its data folder \"{}\", a folder above it or its lock isn't \
+             private to this user, so nothing was opened; fix its permissions or move it aside",
+            constants::BRAIN_EXIT_FOLDER_UNTRUSTED,
             constants::DATA_DIR
         ),
         Some(Refusal::BrainBusy) => format!(
@@ -466,14 +466,16 @@ mod tests {
         );
     }
 
-    /// A product folder already there names the brain's code, what it means and the folder, in one
-    /// line; a busy brain names its own. Mutation: the folder's case says what a plain refusal does.
+    /// A data folder custody refused names the brain's code, what it means, the folder and the way
+    /// out, in one line; a busy brain names its own. Mutation: the folder's case says what a plain
+    /// refusal does.
     #[test]
     fn a_run_that_admitted_nothing_says_why_in_one_line() {
         assert_eq!(
-            unadmitted(Some(Refusal::FolderExists)),
-            "Kumochi: nothing was admitted; the brain exited 78: its product folder \"Kumochi Dev\" \
-             is already there, and first light starts only on a fresh one"
+            unadmitted(Some(Refusal::FolderUntrusted)),
+            "Kumochi: nothing was admitted; the brain exited 78: its data folder \"Kumochi Dev\", \
+             a folder above it or its lock isn't private to this user, so nothing was opened; fix \
+             its permissions or move it aside"
         );
         assert_eq!(
             unadmitted(Some(Refusal::BrainBusy)),

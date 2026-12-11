@@ -1156,10 +1156,15 @@ fn native_product_lookup_creates_nothing() {
     scratch.cleanup().expect("remove recorded fixture objects");
 }
 
+/// A folder raced in between the lookup and the create is admitted by the same check as one the
+/// lookup found: a private one is held, one others may read is refused and never repaired. A
+/// foreign-owned one needs another user, which no fixture has. Mutation: skip the check on the
+/// created branch.
 #[test]
 #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
-fn an_exclusive_product_create_refuses_a_folder_raced_in_after_the_lookup() {
+fn a_product_folder_raced_in_after_the_lookup_is_admitted_as_a_found_one() {
     use crate::{AcquisitionError, ProductFolder, Support, admit_support};
+    use std::os::unix::fs::PermissionsExt as _;
 
     let mut scratch = Scratch::new();
     let parent = std::env::var_os("STORAGE_ADMISSION_FIXTURE_PARENT")
@@ -1175,24 +1180,31 @@ fn an_exclusive_product_create_refuses_a_folder_raced_in_after_the_lookup() {
             other => panic!("expected the product folder missing, not {other:?}"),
         }
     };
-    let (exclusive, adopting) = (missing(), missing());
+    let set = |mode: u32| {
+        std::fs::set_permissions(
+            support.join("product"),
+            std::fs::Permissions::from_mode(mode),
+        )
+        .expect("set only the fixture product folder's mode");
+    };
+    let (loose, private) = (missing(), missing());
     let raced = scratch.directory(c"product");
+    set(0o755);
     assert_eq!(
-        exclusive.create_new_product("product").err(),
-        Some(AcquisitionError::Open(io::ErrorKind::AlreadyExists)),
-        "a folder made after the lookup isn't this call's"
+        loose.create_product("product").err(),
+        Some(AcquisitionError::Admission(Untrusted::Unsafe)),
+        "a raced folder others may read"
     );
+    let kept = std::fs::symlink_metadata(support.join("product"))
+        .expect("the raced folder")
+        .permissions()
+        .mode();
+    assert_eq!(kept & 0o7777, 0o755, "never repaired");
+    set(0o700);
     assert_eq!(
-        std::fs::read_dir(support.join("product"))
-            .expect("the raced folder")
-            .count(),
-        0,
-        "refused without touching it"
-    );
-    assert_eq!(
-        adopting.create_product("product").map(drop),
+        private.create_product("product").map(drop),
         Ok(()),
-        "the create-or-open step still adopts it"
+        "a private raced folder is held"
     );
 
     drop(raced);

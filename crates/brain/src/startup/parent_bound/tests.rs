@@ -897,7 +897,9 @@ mod first_light {
 
     use std::sync::OnceLock;
 
-    use kumochi_protocol::constants::{AUTHORITY_FILE, CONFIG_FILE, DATA_DIR, STORE_FILE};
+    use kumochi_protocol::constants::{
+        AUTHORITY_FILE, CONFIG_FILE, DATA_DIR, LOGS_DIR, SHELL_LOCK, STORE_FILE,
+    };
     use objc2_security::{errSecInteractionNotAllowed, errSecItemNotFound, errSecSuccess};
 
     use super::*;
@@ -909,8 +911,8 @@ mod first_light {
     type Legacy = fn(&mut dyn FnMut() -> bool) -> Result<(), CredentialStoreError>;
 
     /// Custody's bootstrap under a test's own Support folder.
-    fn fresh_at(support: &Path) -> Result<SessionCustody, CustodyError> {
-        crate::platform::fresh_custody_at(support).map(SessionCustody::held)
+    fn custody_at(support: &Path) -> Result<SessionCustody, CustodyError> {
+        SessionCustody::bootstrap_at(support)
     }
 
     /// The legacy check on status answers that find every name absent.
@@ -1056,7 +1058,7 @@ mod first_light {
         instance_fixture_clean(support, expected);
     }
 
-    /// A Quit run on fresh custody in `support`; `item` makes the instance store.
+    /// A Quit run on custody in `support`; `item` makes the instance store.
     async fn run_quit<S: InstanceStore>(
         support: &Path,
         pre: &mut Offline,
@@ -1069,20 +1071,12 @@ mod first_light {
                 &live(),
                 later(),
                 pre,
-                || fresh_at(support),
+                || custody_at(support),
                 item,
             )),
         )
         .await
         .expect("the run settles")
-    }
-
-    #[expect(
-        clippy::panic_in_result_fn,
-        reason = "an item made for a refused root fails the test"
-    )]
-    fn no_item() -> Result<Slot, ()> {
-        panic!("a refused root publishes no item")
     }
 
     fn refused_root(result: &Result<OpenedState, BrainError>) -> bool {
@@ -1093,13 +1087,28 @@ mod first_light {
         )
     }
 
-    /// What a Quit run leaves in its root: the lock, the store and the authority, closed.
-    const RAN: [&str; 3] = [SESSION_LOCK, STORE_FILE, AUTHORITY_FILE];
+    /// What a Quit run leaves in its root: the lock, the store, the authority, closed, and the
+    /// settings the Quit saved.
+    const RAN: [&str; 4] = [SESSION_LOCK, STORE_FILE, AUTHORITY_FILE, CONFIG_FILE];
 
+    /// The files a store and an authority keep, by inode, to tell a reopen from a replacement.
+    fn inodes(product: &Path) -> [u64; 2] {
+        use std::os::unix::fs::MetadataExt as _;
+
+        [STORE_FILE, AUTHORITY_FILE].map(|name| {
+            std::fs::symlink_metadata(product.join(name))
+                .expect("a file the run kept")
+                .ino()
+        })
+    }
+
+    /// A root serves a Quit cleanly, and a second run reopens it: the store and authority run 1
+    /// left, not new ones. This reverses r3's fresh-only rule on purpose (OSC-1639). Mutation:
+    /// custody refuses a product folder already there.
     #[tokio::test]
     #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
-    async fn a_fresh_root_serves_a_quit_cleanly_and_a_second_run_on_it_is_refused() {
-        let support = instance_fixture("fl-fresh");
+    async fn a_root_serves_a_quit_cleanly_and_a_second_run_reopens_it() {
+        let support = instance_fixture("fl-reopen");
         let product = support.join(DATA_DIR);
         let mut first = Offline::new();
         let budget = first.inner.budget.clone();
@@ -1118,52 +1127,64 @@ mod first_light {
             0,
             "admission and serving send no model request"
         );
+        let kept = inodes(&product);
         let mut second = Offline::new();
         assert_eq!(
-            run_quit(&support, &mut second, no_item).await,
-            Err(ParentBoundError::Exists)
+            run_quit(&support, &mut second, || Ok(Slot::default())).await,
+            Ok(())
         );
-        assert_eq!(second.authority, None, "no accounts start on a used root");
+        assert_eq!(second.authority, Some(true), "run 1's authority");
+        assert_eq!(inodes(&product), kept, "reopened, not replaced");
+        assert_eq!(entries(&product), sorted(&RAN));
         clean(&support, &RAN);
     }
 
+    /// A root an earlier custody made and left empty opens like a new one; this reverses r3's
+    /// refusal on purpose (OSC-1639). Mutation: custody refuses a product folder already there.
     #[tokio::test]
     #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
-    async fn an_existing_empty_root_is_refused_before_anything_opens() {
+    async fn an_existing_empty_root_opens() {
         let support = instance_fixture("fl-existing");
         drop(SessionCustody::bootstrap_at(&support).expect("an earlier custody made the root"));
         let mut pre = Offline::new();
         assert_eq!(
-            run_quit(&support, &mut pre, no_item).await,
-            Err(ParentBoundError::Exists)
+            run_quit(&support, &mut pre, || Ok(Slot::default())).await,
+            Ok(())
         );
-        assert_eq!(pre.authority, None);
-        clean(&support, &[SESSION_LOCK]);
+        assert_eq!(pre.authority, Some(true));
+        clean(&support, &RAN);
     }
 
-    /// Custody's root moved away before settlement ended: the store and the item settle, but the
-    /// run doesn't settle clean.
+    /// Custody's root moved away before settlement ended, whether this run made it or reopened
+    /// it: the store and the item settle, but the run doesn't settle clean. Mutation: `intact`
+    /// answers true.
     #[tokio::test]
     #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
     async fn a_root_replaced_during_the_run_does_not_settle_clean() {
-        let support = instance_fixture("fl-swapped");
-        let (product, moved) = (support.join(DATA_DIR), support.join("moved"));
-        let item = Swapping {
-            slot: Slot::default(),
-            support: support.clone(),
-            swapped: false.into(),
-        };
-        assert_eq!(
-            run_quit(&support, &mut Offline::new(), || Ok(item)).await,
-            Err(ParentBoundError::Incomplete)
-        );
-        assert!(
-            entries(&product).is_empty(),
-            "nothing landed in the stand-in"
-        );
-        std::fs::remove_dir(&product).expect("remove the stand-in");
-        std::fs::rename(&moved, &product).expect("restore the root");
-        clean(&support, &RAN);
+        for reopened in [false, true] {
+            let support = instance_fixture("fl-swapped");
+            let (product, moved) = (support.join(DATA_DIR), support.join("moved"));
+            if reopened {
+                drop(SessionCustody::bootstrap_at(&support).expect("an earlier custody's root"));
+            }
+            let item = Swapping {
+                slot: Slot::default(),
+                support: support.clone(),
+                swapped: false.into(),
+            };
+            assert_eq!(
+                run_quit(&support, &mut Offline::new(), || Ok(item)).await,
+                Err(ParentBoundError::Incomplete),
+                "reopened {reopened}"
+            );
+            assert!(
+                entries(&product).is_empty(),
+                "reopened {reopened}: nothing landed in the stand-in"
+            );
+            std::fs::remove_dir(&product).expect("remove the stand-in");
+            std::fs::rename(&moved, &product).expect("restore the root");
+            clean(&support, &RAN);
+        }
     }
 
     fn present(live: &mut dyn FnMut() -> bool) -> Result<(), CredentialStoreError> {
@@ -1223,11 +1244,11 @@ mod first_light {
         assert_eq!(pre.authority, None);
     }
 
-    /// In a real fresh root, a legacy refusal leaves custody's lock and nothing else: no store,
-    /// authority or settings file.
+    /// In a real new root, a legacy refusal leaves custody's lock and nothing else: no store,
+    /// authority or settings file; once the name is gone, the next run opens that root.
     #[tokio::test]
     #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
-    async fn a_legacy_refusal_leaves_only_custodys_lock_in_a_fresh_root() {
+    async fn a_legacy_refusal_leaves_only_custodys_lock_and_the_next_run_opens_it() {
         let support = instance_fixture("fl-legacy");
         let mut pre = Offline::with(present);
         assert_eq!(
@@ -1235,74 +1256,82 @@ mod first_light {
             Err(ParentBoundError::Busy)
         );
         assert_eq!(pre.authority, None);
-        clean(&support, &[SESSION_LOCK]);
+        assert_eq!(entries(&support.join(DATA_DIR)), sorted(&[SESSION_LOCK]));
+        let mut next = Offline::new();
+        assert_eq!(
+            run_quit(&support, &mut next, || Ok(Slot::default())).await,
+            Ok(())
+        );
+        clean(&support, &RAN);
     }
 
-    /// Every file first light refuses to find in a fresh root, written out by hand.
-    fn leftovers() -> Vec<String> {
-        let mut names = Vec::new();
-        for db in [STORE_FILE, AUTHORITY_FILE] {
-            for suffix in ["", "-wal", "-shm", "-journal"] {
-                names.push(format!("{db}{suffix}"));
-            }
-        }
-        names.push(CONFIG_FILE.to_owned());
-        names.push(format!("{CONFIG_FILE}.tmp"));
-        names.push(format!("{STORE_FILE}.purge-old"));
-        for copy in [".purge-snapshot", ".purge-clean"] {
-            for suffix in ["", "-journal", "-wal", "-shm"] {
-                names.push(format!("{STORE_FILE}{copy}{suffix}"));
-            }
-        }
-        names
-    }
-
+    /// A root an earlier run or a crash left opens by what its files say: an empty or shell-only
+    /// root, and settings that are garbage or empty, open (settings fall back to defaults); a
+    /// store that isn't a database refuses, and its Debug carries none of the file's bytes.
+    /// Mutations: custody refuses a folder already there (every open row fails); unreadable
+    /// settings refuse the open (the garbage row fails).
     #[test]
     #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
-    fn a_lone_leftover_in_a_fresh_root_is_refused_for_good_before_the_store_opens() {
-        const SENTINEL: &str = "SENTINEL-r2b-7f3a";
-        let names = leftovers();
-        assert_eq!(names.len(), 19);
-        for name in names {
-            let support = instance_fixture(SENTINEL);
-            let custody = fresh_at(&support).expect("fresh custody");
+    fn a_leftover_root_opens_or_refuses_by_what_its_files_say() {
+        type Row<'a> = (&'a str, &'a [(&'a str, &'a str)], bool);
+        const SENTINEL: &str = "SENTINEL-db-7f3a = [";
+        let shell_lock = format!("{SHELL_LOCK}.lock");
+        let rows: [Row<'_>; 5] = [
+            ("lock only", &[], true),
+            ("shell only", &[(shell_lock.as_str(), "")], true),
+            ("settings garbage", &[(CONFIG_FILE, SENTINEL)], true),
+            ("settings empty", &[(CONFIG_FILE, "")], true),
+            ("store garbage", &[(STORE_FILE, SENTINEL)], false),
+        ];
+        for (row, planted, opens) in rows {
+            let support = instance_fixture("fl-leftover");
+            drop(SessionCustody::bootstrap_at(&support).expect("an earlier run's root"));
             let product = support.join(DATA_DIR);
-            let leftover = product.join(&name);
-            std::fs::write(&leftover, SENTINEL).expect("plant one leftover");
-            let mut pre = FirstLight::new();
+            for (name, text) in planted {
+                std::fs::write(product.join(name), text).expect("plant a leftover");
+            }
+            let logs = product.join(LOGS_DIR);
+            if row == "shell only" {
+                std::fs::create_dir(&logs).expect("the shell's logs folder");
+            }
+            let custody = custody_at(&support).expect("custody reopens the root");
             let mut acquired = false;
-            let refused = pre.open(&custody, &mut acquired);
-            assert!(refused_root(&refused), "{name}");
-            assert!(!acquired, "{name}: no store opened");
-            let mut expected = vec![name.clone(), SESSION_LOCK.to_owned()];
-            expected.sort();
-            assert_eq!(entries(&product), expected, "{name}");
-            let error = refused.err().expect("refused");
-            let shown = format!("{error:?} {error}");
-            assert!(!shown.contains(SENTINEL), "{shown}");
-            assert!(
-                !shown
-                    .as_bytes()
-                    .windows(SENTINEL.len())
-                    .any(|bytes| bytes == SENTINEL.as_bytes())
-            );
-            std::fs::remove_file(&leftover).expect("remove the leftover");
-            assert!(
-                refused_root(&pre.open(&custody, &mut acquired)),
-                "{name}: refusal is final"
-            );
+            let opened = FirstLight::new().open(&custody, &mut acquired);
+            assert_eq!(opened.is_ok(), opens, "{row}");
+            if let Err(error) = &opened {
+                let shown = format!("{error:?} {error}");
+                assert!(!shown.contains("SENTINEL"), "{row}: {shown}");
+                assert!(
+                    !shown
+                        .as_bytes()
+                        .windows(SENTINEL.len())
+                        .any(|bytes| bytes == SENTINEL.as_bytes()),
+                    "{row}"
+                );
+            }
+            drop(opened);
             drop(custody);
-            clean(&support, &[SESSION_LOCK]);
+            if row == "shell only" {
+                std::fs::remove_dir(&logs).expect("remove the logs folder");
+            }
+            let mut left: Vec<&str> = planted.iter().map(|(name, _)| *name).collect();
+            left.push(SESSION_LOCK);
+            if opens {
+                left.extend([STORE_FILE, AUTHORITY_FILE]);
+            }
+            left.sort_unstable();
+            left.dedup();
+            clean(&support, &left);
         }
     }
 
     #[test]
     #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
-    fn a_root_replaced_after_custody_created_it_is_refused() {
+    fn a_root_replaced_after_custody_took_it_opens_nothing() {
         use std::os::unix::fs::DirBuilderExt as _;
 
         let support = instance_fixture("fl-moved");
-        let custody = fresh_at(&support).expect("fresh custody");
+        let custody = custody_at(&support).expect("custody");
         let product = support.join(DATA_DIR);
         let moved = support.join("moved");
         std::fs::rename(&product, &moved).expect("move the created root");
