@@ -29,6 +29,11 @@ use crate::screen::HoldClient;
 use crate::voice::stt::{Decode, SttHandle, SttResult};
 use screen::{Outcome, ScreenAcceptance, ScreenEvent, ScreenPart, capturing};
 
+enum OfferUpdate {
+    Changed,
+    Requested,
+}
+
 #[derive(Debug)]
 enum FailureStage {
     Status,
@@ -571,7 +576,7 @@ impl Brain {
                 // shortcut: an Off answer names no model, so a stale Off can briefly read as the new
                 // ask's; give Off the recipient's identity if a shell ever needs that.
                 self.holds.asked.clone_from(asked);
-                self.send_screen_holds(true, link)?;
+                self.send_screen_holds(OfferUpdate::Requested, link)?;
             }
             ControlToBrain::GestureCancel { gesture } => {
                 self.holds.high = self.holds.high.max(gesture.0);
@@ -1150,11 +1155,15 @@ impl Brain {
     /// Sends the gate's state for the model asked about, else the default, once per connection,
     /// then whenever it changes. It speaks for the screen's picture at release.
     pub(super) fn screen_holds_changed(&mut self, link: &mut Link<'_, '_>) -> Result<(), Full> {
-        self.send_screen_holds(false, link)
+        self.send_screen_holds(OfferUpdate::Changed, link)
     }
 
-    /// As `screen_holds_changed`, but an `answer` to an ask is sent even when nothing changed.
-    fn send_screen_holds(&mut self, answer: bool, link: &mut Link<'_, '_>) -> Result<(), Full> {
+    /// A requested offer is sent even when nothing changed.
+    fn send_screen_holds(
+        &mut self,
+        update: OfferUpdate,
+        link: &mut Link<'_, '_>,
+    ) -> Result<(), Full> {
         // A pending hold's picture closes once its own recipient stops taking pictures, so the
         // same capture can't regain permission if the fact comes back; the voice turn goes on.
         if self.holds.pending.as_ref().is_some_and(|hold| {
@@ -1182,7 +1191,9 @@ impl Brain {
             ScreenHolds::Off(_) => None,
         };
         let sent = self.holds.screen_sent.as_ref();
-        if !answer && sent.is_some_and(|sent| sent.0 == state && sent.1 == tag) {
+        if matches!(update, OfferUpdate::Changed)
+            && sent.is_some_and(|sent| sent.0 == state && sent.1 == tag)
+        {
             return Ok(());
         }
         // Only a change in what the offer authorizes counts the revision up; a new label doesn't.
