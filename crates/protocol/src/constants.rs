@@ -22,6 +22,12 @@ pub const SOURCE_URL: &str = "https://github.com/labcoder/kumochi";
 /// Where Kumochi's user guide is published.
 pub const HELP_URL: &str = "https://github.com/labcoder/kumochi/tree/main/docs/user";
 
+/// The user guide's page on starting a fresh profile when one is too old to erase.
+pub const ERASE_OLD_GUIDE_URL: &str = "https://github.com/labcoder/kumochi/blob/main/docs/user/accounts.md#if-a-profile-is-too-old-to-erase";
+
+/// The user guide's page on the saved sign-ins Delete everything leaves behind.
+pub const ERASE_CONNECTIONS_GUIDE_URL: &str = "https://github.com/labcoder/kumochi/blob/main/docs/user/accounts.md#if-delete-everything-leaves-connections-behind";
+
 /// Kumochi's own documents: where the repository keeps each, and the name the Windows package
 /// gives it beside the executables. About opens them by that name.
 pub const DOCUMENTS: [(&str, &str); 2] = [

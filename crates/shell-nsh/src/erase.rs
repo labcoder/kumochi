@@ -4,6 +4,7 @@
 
 use std::{fmt, sync::Arc};
 
+use kumochi_protocol::constants::{ERASE_CONNECTIONS_GUIDE_URL, ERASE_OLD_GUIDE_URL};
 use kumochi_protocol::message::Category;
 use kumochi_shell_core::link::LinkState;
 use kumochi_shell_core::onboarding::Welcome;
@@ -14,8 +15,8 @@ use nsh_base::{checkbox, theme};
 use nsh_core::LiveRegion;
 use nsh_core::element::{
     AccessibilityRole, Accessible, AnyElement, ComponentBuilder, Element, ElementTarget,
-    IntoElement, ParentElement, Signal, Styled, computed, dynamic, effect, element_ref, px, scroll,
-    signal, text, view, when,
+    IntoElement, ParentElement, Signal, Styled, computed, dynamic, effect, element_ref, open_url,
+    px, scroll, signal, spawn, text, view, when,
 };
 
 use super::settings_view::{
@@ -27,7 +28,7 @@ use crate::platform::shell::connections;
 use crate::ui::button::{Kind, action};
 use crate::ui::control::focus_ring;
 use crate::ui::question::question;
-use crate::ui::text::{body, heading, muted};
+use crate::ui::text::{body, caption, heading, muted};
 use crate::ui::theme::{Size, length};
 
 /// The app window's page; `Hidden` closes the window.
@@ -156,6 +157,31 @@ pub(crate) enum Press {
     },
 }
 
+/// A page of the user guide that a help paragraph points to, opened in the browser on a press.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Guide {
+    /// Starting a fresh profile when this one is too old to erase.
+    OldProfile,
+    /// What to do about the saved sign-ins an erase leaves behind.
+    Connections,
+}
+
+impl Guide {
+    const fn label(self) -> Text {
+        match self {
+            Self::OldProfile => Text::EraseOldGuide,
+            Self::Connections => Text::EraseConnectionsGuide,
+        }
+    }
+
+    pub(crate) const fn url(self) -> &'static str {
+        match self {
+            Self::OldProfile => ERASE_OLD_GUIDE_URL,
+            Self::Connections => ERASE_CONNECTIONS_GUIDE_URL,
+        }
+    }
+}
+
 /// The Delete everything row's control, the line under its title and the lines under it.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Row {
@@ -165,12 +191,23 @@ pub(crate) struct Row {
     /// restart.
     pub(crate) status: Option<Text>,
     pub(crate) lines: Vec<Text>,
+    /// The guide the lines point to, shown as a link under them.
+    pub(crate) guide: Option<Guide>,
 }
 
 pub(crate) fn row(status: EraseStatus, link: LinkState) -> Row {
+    // The asking shell's last frame, which the fresh shell's window carries on.
+    if link == LinkState::Restarting {
+        return Row {
+            open: Some(false),
+            status: Some(Text::EraseErasing),
+            lines: vec![],
+            guide: None,
+        };
+    }
+    let guide =
+        matches!(status, EraseStatus::Refused(Refusal::TooOld)).then_some(Guide::OldProfile);
     let (open, status, lines) = match status {
-        // The asking shell's last frame, which the fresh shell's window carries on.
-        _ if link == LinkState::Restarting => (Some(false), Some(Text::EraseErasing), vec![]),
         EraseStatus::Requesting => (Some(false), Some(Text::EraseRequesting), vec![]),
         EraseStatus::Available => (Some(true), None, vec![]),
         EraseStatus::NotSent(NotSent::Busy) => (Some(true), None, vec![Text::EraseLocalBusy]),
@@ -191,6 +228,7 @@ pub(crate) fn row(status: EraseStatus, link: LinkState) -> Row {
         open,
         status,
         lines,
+        guide,
     }
 }
 
@@ -202,6 +240,8 @@ pub(crate) enum Line {
     /// A status that says something went wrong, under the row's title.
     Problem(Text),
     Body(Text),
+    /// A link to the guide under the paragraph above it.
+    Guide(Guide),
     /// One reported category.
     Item(Text),
 }
@@ -260,6 +300,7 @@ pub(crate) fn maintenance(state: Maintenance, link: LinkState, retry: Option<u64
             }
             if remaining.contains(Category::Connections) {
                 lines.push(Line::Body(Text::EraseConnectionsHelp));
+                lines.push(Line::Guide(Guide::Connections));
             }
             lines.push(owed);
             (lines, retry)
@@ -476,6 +517,7 @@ fn refused_page(screen: Signal<Screen>, close: impl Fn() + 'static) -> AnyElemen
     let strings = Strings::english();
     let (status, link) = screen.with(|screen| (screen.status, screen.link));
     let gap = || px(length(Size::GapGroupHeader, 8.0));
+    let refusal = row(status, link);
     view()
         .gap(|| px(length(Size::GapGroup, 20.0)))
         .child(heading(
@@ -488,11 +530,12 @@ fn refused_page(screen: Signal<Screen>, close: impl Fn() + 'static) -> AnyElemen
                 .accessibility_live_region(|| LiveRegion::Polite)
                 .gap(gap)
                 .children(
-                    row(status, link)
+                    refusal
                         .lines
                         .into_iter()
                         .map(|line| body(strings.with_app(line))),
-                ),
+                )
+                .children(refusal.guide.map(guide_link)),
         )
         .child(view().flex_row().child(action(
             strings.get(Text::EraseClose),
@@ -546,7 +589,43 @@ pub(super) fn status_line(line: Line) -> AnyElement {
             .into_element(),
         Line::Status(status) => muted(strings.with_app(status)).into_element(),
         Line::Body(text) | Line::Item(text) => body(strings.with_app(text)).into_element(),
+        Line::Guide(guide) => guide_link(guide),
     }
+}
+
+/// A link row that opens `guide` in the browser on a press, or on Enter or Space; the label is
+/// the button's own text. Only a press opens anything, and a refusal says so under the link.
+pub(super) fn guide_link(guide: Guide) -> AnyElement {
+    let strings = Strings::english();
+    let failed = signal(false);
+    let url = guide.url();
+    let link = action(
+        strings.get(guide.label()),
+        Kind::Link,
+        || false,
+        move || {
+            failed.set(false);
+            let opened = open_url(url);
+            drop(spawn(async move {
+                if !opened.await {
+                    failed.set(true);
+                }
+            }));
+        },
+    )
+    .role(AccessibilityRole::Link);
+    view()
+        .gap(|| px(length(Size::GapCard, 6.0)))
+        .child(view().flex_row().child(link))
+        .child(
+            view()
+                .accessibility_live_region(|| LiveRegion::Polite)
+                .child(when(
+                    move || failed.get(),
+                    || caption(Strings::english().get(Text::AboutOpenFailed)),
+                )),
+        )
+        .into_element()
 }
 
 /// Delete…, which stays in the row, disabled, while the profile is deleting.
@@ -699,11 +778,6 @@ mod tests {
                 vec![Text::EraseFailed],
             ),
             (
-                EraseStatus::Refused(Refusal::TooOld),
-                None,
-                vec![Text::EraseTooOld, Text::EraseOldHelp],
-            ),
-            (
                 EraseStatus::Refused(Refusal::SettingsUnreadable),
                 None,
                 vec![Text::EraseSettingsUnreadable],
@@ -714,11 +788,21 @@ mod tests {
                 Row {
                     open,
                     status: None,
-                    lines
+                    lines,
+                    guide: None,
                 },
                 "{status:?}"
             );
         }
+        assert_eq!(
+            row(EraseStatus::Refused(Refusal::TooOld), link),
+            Row {
+                open: None,
+                status: None,
+                lines: vec![Text::EraseTooOld, Text::EraseOldHelp],
+                guide: Some(Guide::OldProfile),
+            }
+        );
         // Under the title, with Delete… still there, disabled: the request, then Paper's
         // "Deleting…" as the asking shell's last frame.
         assert_eq!(
@@ -726,18 +810,47 @@ mod tests {
             Row {
                 open: Some(false),
                 status: Some(Text::EraseRequesting),
-                lines: vec![]
+                lines: vec![],
+                guide: None,
             }
         );
-        for status in [EraseStatus::Requesting, EraseStatus::Available] {
+        for status in [
+            EraseStatus::Requesting,
+            EraseStatus::Available,
+            EraseStatus::Refused(Refusal::TooOld),
+        ] {
             assert_eq!(
                 row(status, LinkState::Restarting),
                 Row {
                     open: Some(false),
                     status: Some(Text::EraseErasing),
-                    lines: vec![]
+                    lines: vec![],
+                    guide: None,
                 },
                 "{status:?}"
+            );
+        }
+    }
+
+    /// A guide's address names a page that exists: the heading it anchors is in the user docs.
+    #[test]
+    fn each_guide_anchors_a_heading_of_the_user_docs() {
+        let docs = include_str!("../../../docs/user/accounts.md");
+        for (guide, heading) in [
+            (Guide::OldProfile, "If a profile is too old to erase"),
+            (
+                Guide::Connections,
+                "If Delete everything leaves connections behind",
+            ),
+        ] {
+            assert!(docs.contains(&format!("\n## {heading}")), "{heading}");
+            let slug = heading.to_lowercase().replace(' ', "-");
+            assert_eq!(
+                guide.url(),
+                format!(
+                    "{}/blob/main/docs/user/accounts.md#{slug}",
+                    kumochi_protocol::constants::SOURCE_URL
+                ),
             );
         }
     }
@@ -770,6 +883,7 @@ mod tests {
                     Line::Item(Text::EraseRemModels),
                     Line::Item(Text::EraseRemOther),
                     Line::Body(Text::EraseConnectionsHelp),
+                    Line::Guide(Guide::Connections),
                     Line::Body(Text::EraseOwed),
                 ],
                 try_again: Some(4),

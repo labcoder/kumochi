@@ -2768,6 +2768,12 @@ folder yet. "Your data" holds Clear Kumo's chat, then Delete everything.
 - After it the profile is inert, and the host that asked stays up: its row reads "Requesting deletion…" under its title, and its controls, Delete… included, are disabled. A refusal reads in that same row. If the user closed the host meanwhile, the erase goes on, and a refusal opens the app window's refused page (`Page::Refused`) once, until its Close or until the status moves on, as on a reconnect. A lost connection is not a refusal: its outcome shows only in the next Settings visit. Only a maintenance status withdraws the panel and the pop-out and opens the maintenance page.
 - Opening, the checkbox, Cancel, Escape and closing the window send nothing.
 - The brain's `SettingsUnreadable` refusal (models to keep, settings unreadable) reads as its own line, `erase-settings-unreadable`, which says to reopen Kumochi and tick the voice-models checkbox; the shell's `Models` type carries the checkbox from the dialog and from Try again to the frame.
+- The too-old refusal (in Settings or on the refused page) and the maintenance page's remaining
+  connections help each show a labelled link below the help text (`erase::Guide`). The controls
+  expose the Link accessibility role and keep the shared button's Enter and Space activation.
+  A press calls `open_url` on the corresponding `docs/user/accounts.md` anchor from
+  `protocol::constants`, under the existing HTTPS grant. If opening is refused, the link shows
+  `about-open-failed`. Nothing is fetched or opened until a press.
 - The row then reads the status: requesting, the brain's refusal, a local refusal, offline or in use. In use is the key row's live paste (`Connections::key_paste`): while a pasted key's write holds its permit, Delete… is disabled and a final press sends nothing, so the erase can't run under a key write that outlives a disconnect. It never reads "deleted". On the brain's `Restarting` it reads Paper's "Deleting…", the asking shell's last frame before it exits.
 
 **One switch, per platform.** `Host::DELETE_EVERYTHING` (`platform/mod.rs`) says whether a backend's
@@ -2815,11 +2821,9 @@ flowchart LR
 - **Opening.** A handover's `Complete` shows "Opening the new profile…" through the expected reconnect. A real link failure gets the link's own recovery instead.
 - **Inert while owed.** While an erase is requested or owed, the typing panel, the double tap, holds, tray clicks, dock moves and the dock's hover and bar tap do nothing. A typing panel open when maintenance starts is dismissed. The link's fence already refuses every write but `Quitting` and `EraseProfile`.
 
-Guide links ship only with activation, which picks the corrected public guide. Until then the
-help text stands alone. The window isn't one of the capture exclusion's slots yet, so a capture is
-refused while it shows. Not covered by tests: the
-views themselves (a headless check would need `nsh-testing`, whose driver brings a network stack into
-the test build), native focus and announcements, scaled text and reduced motion.
+The window isn't one of the capture exclusion's slots yet, so a capture is refused while it
+shows. Headless tests check the guide controls and their queued URLs without opening a browser.
+Native focus and announcements, scaled text and reduced motion remain desk checks.
 
 ## The backstop
 
