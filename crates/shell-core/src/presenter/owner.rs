@@ -266,7 +266,12 @@ pub fn stop_run<P: Port>(p: &mut P, message: ControlToBrain) {
             let effects = p.presenter().stop(run, now);
             scene_effects(p, effects);
         }
-        RunStop::Tell(message) => p.tell(message),
+        RunStop::Tell(message) => {
+            if let ControlToBrain::Stop { run, .. } = &message {
+                p.presenter().fence(*run);
+            }
+            p.tell(message);
+        }
     }
 }
 

@@ -14,8 +14,8 @@ use super::{
 use crate::escape::stop_drawing;
 use crate::presence::frame_rate::FrameLoop;
 use crate::presenter::fixture::{
-    GENERATION, LIVE, RUN, Shaper, begin, commit, commit_as, live, only_job, preparing, presenter,
-    rect, step,
+    GENERATION, LIVE, RUN, Shaper, begin, commit, commit_as, jobs, live, only_job, preparing,
+    presenter, rect, step,
 };
 use crate::presenter::{Completion, Effect, Presenter, Sample};
 
@@ -306,6 +306,25 @@ fn a_stop_without_a_drawing_to_stop_is_told_to_the_brain() {
     };
     stop_run(&mut fake, stop.clone());
     assert_eq!(fake.log, [Event::Told(stop)]);
+}
+
+/// Esc's stop told the brain while its run has no scene yet fences that run at the presenter: a
+/// begin and a commit of it still in flight are never prepared, so nothing appears. Mutation: tell
+/// the stop without fencing.
+#[test]
+fn a_stop_before_a_runs_first_begin_keeps_its_late_scene_from_showing() {
+    let (presenter, now) = live();
+    let mut fake = Fake::new(presenter);
+    let stop = ControlToBrain::Stop {
+        run: RUN,
+        revealed: Vec::new(),
+    };
+    stop_run(&mut fake, stop.clone());
+    assert_eq!(fake.log, [Event::Told(stop)]);
+    let mut late = begin(&mut fake.presenter, LIVE, now);
+    late.extend(commit(&mut fake.presenter, LIVE, 0, rect("a"), now).expect("a late step"));
+    assert!(jobs(late).is_empty(), "nothing of the stopped run is prepared");
+    assert_eq!(fake.presenter.stoppable_run(), None);
 }
 
 #[test]

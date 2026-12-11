@@ -577,6 +577,12 @@ impl Presenter {
         Ok(visible)
     }
 
+    /// A stop told the brain for `run`, which may have no scene yet: runs up to it are fenced, so a
+    /// begin or commit of theirs still in flight is never prepared. Nothing else changes.
+    pub fn fence(&mut self, run: RunId) {
+        self.fenced = Some(self.fenced.map_or(run, |fenced| fenced.max(run)));
+    }
+
     /// The first Esc. Runs up to `run` are fenced, an incomplete recovery is cleared first, and
     /// the last effect is the `StopScenes` naming every known scene not cut since its last commit.
     /// # Errors

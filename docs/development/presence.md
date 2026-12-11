@@ -755,7 +755,9 @@ once the deadline or the session has changed).
 It also dispatches the presenter's effects in order (`scene_effects_at`: a broken stream or a
 refused control ends the connection, and a consumption that ends the session stops the dispatch),
 applies a worker's completion after the effects already ready (`completed`), routes a stop
-(`stop_run`) and ends or forgets the connection. It also runs the frame step (`frame_at`: the pacer
+(`stop_run`) and ends or forgets the connection. A stop it tells the brain, for a run with no scene
+to stop yet, still fences that run (`Presenter::fence`), so a begin and commit of it already in
+flight are never prepared. It also runs the frame step (`frame_at`: the pacer
 first, then the scenes and the runs when the activity changed; `draw_current_at`: placement, the
 presenter's advance, narration, the sample, the overlay's sync, where a drawing that can't be shown
 is refused, then the watchdog). It drives the shell through `owner::Port`. The GPUI shell's port is
