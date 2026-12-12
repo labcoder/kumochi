@@ -52,6 +52,7 @@ pub mod sign_in_mark;
 pub mod speaker;
 pub mod startup;
 pub mod strings;
+pub mod svg_check;
 pub mod tasks;
 pub mod threads;
 pub mod voice;
