@@ -48,7 +48,6 @@ mod shortcut;
     unsafe_code,
     reason = "owns an unparented Win32 window for the optional taskbar button"
 )]
-#[expect(dead_code, reason = "the taskbar adapter has no pump caller yet")]
 mod taskbar;
 #[expect(unsafe_code, reason = "asks winmm for millisecond timers")]
 mod timers;

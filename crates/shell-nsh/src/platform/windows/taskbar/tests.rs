@@ -55,8 +55,29 @@ fn activation_opens_chat_and_close_asks_before_quitting() {
 }
 
 #[test]
-fn close_without_a_pump_never_falls_through_to_default_destruction() {
+fn dispatch_tells_the_pump_and_consumes_close_even_without_it() {
     let button = shown();
+    assert_eq!(button.dispatch(WINDOW, WM_CLOSE, 0), Some(LRESULT(0)));
+    assert_eq!(button.window.get(), Some(WINDOW));
+
+    let (route, inbox) = async_channel::unbounded();
+    binding::watch(route);
+    assert_eq!(button.dispatch(WINDOW, WM_ACTIVATE, 1), Some(LRESULT(0)));
+    assert_eq!(button.dispatch(WINDOW, WM_CLOSE, 0), Some(LRESULT(0)));
+    assert!(matches!(
+        inbox.try_recv(),
+        Ok(NativeEvent::Picked(Pick::Open))
+    ));
+    assert!(matches!(
+        inbox.try_recv(),
+        Ok(NativeEvent::Picked(Pick::Quit))
+    ));
+    assert_eq!(
+        inbox.try_recv().err(),
+        Some(async_channel::TryRecvError::Empty)
+    );
+
+    inbox.close();
     assert_eq!(button.dispatch(WINDOW, WM_CLOSE, 0), Some(LRESULT(0)));
     assert_eq!(button.window.get(), Some(WINDOW));
 }

@@ -25,6 +25,7 @@ thread_local! {
     static BUTTON: Button = Button::default();
 }
 
+#[expect(dead_code, reason = "the taskbar adapter has no pump caller yet")]
 pub(super) fn set(choice: TaskbarChoice) -> Result<(), WindowError> {
     BUTTON
         .try_with(|button| button.apply(Request::Set(choice), |op| button.perform(op)))
