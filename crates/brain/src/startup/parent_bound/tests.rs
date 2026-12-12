@@ -1761,7 +1761,7 @@ mod first_light {
             return;
         }
         let support = std::env::current_dir().unwrap();
-        assert!(entries(&support).is_empty());
+        assert_eq!(std::fs::read_dir(&support).unwrap().count(), 0);
         let custody = custody_at(&support).unwrap();
         let mut opened = Offline::new().open(&custody, &mut false).unwrap();
         opened
