@@ -1,6 +1,7 @@
 //! Delete everything in the pump: the switch that offers it, one confirmation per opening,
 //! the maintenance window that holds the profile, and the restart that ends the shell once.
 
+use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
 use async_channel::Receiver;
@@ -15,6 +16,9 @@ use kumochi_shell_core::presence::geometry::peek::Visibility;
 use kumochi_shell_core::presence::wanted::{Front, PeekEvent};
 use kumochi_shell_core::runs::{EraseStatus, Maintenance, Models, Notice};
 use kumochi_shell_core::settings::{AppearanceChange, Update};
+use kumochi_shell_core::strings::Strings;
+use nsh_core::element::{Component, IntoElement, NoEvent, Root, Scope};
+use nsh_core::{ApproxTextEngine, Core, MountItem, Points, Size};
 
 use super::tests::settings_at;
 use super::{
@@ -23,6 +27,7 @@ use super::{
 };
 use crate::platform::backstop::{Backstop, Ending, Limit};
 use crate::platform::erase::{Page, Press, Screen};
+use crate::platform::settings_view::Settings;
 use crate::platform::welcome_view::WelcomeInput;
 
 fn recording() -> (LinkHandle, Receiver<ControlToBrain>) {
@@ -139,9 +144,62 @@ fn welcome_input(shell: &mut Shell, generation: u64, input: WelcomeInput) {
     shell.erase_screen();
 }
 
+const COMPLETE: &str = "This profile’s local data was deleted.";
+
+fn mounted_erase_receipt(screen: &Screen) -> Vec<String> {
+    thread_local! {
+        static SCREEN: RefCell<Option<Screen>> = const { RefCell::new(None) };
+    }
+
+    struct AppPage;
+
+    impl Component for AppPage {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            let screen = SCREEN.take().expect("the pump's screen");
+            let window = screen.window;
+            let settings = Settings::new(crate::platform::shortcut_section);
+            settings.screen.set(screen);
+            crate::platform::erase::content(window, settings, |_| {}, |_, _, _, _| {}, |_| {})
+        }
+    }
+
+    SCREEN.set(Some(screen.clone()));
+    let mut core = Core::new(ApproxTextEngine, Size::new(Points(440.0), Points(620.0)));
+    core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
+    core.mount_root(&Root::new::<AppPage>(|| ()));
+    core.commit()
+        .expect("the app page mounted")
+        .items
+        .into_iter()
+        .filter_map(|item| match item {
+            MountItem::Text { text, .. }
+                if text.text.starts_with(COMPLETE) || text.text.contains("sign-in entr") =>
+            {
+                Some(text.text.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 #[test]
 fn the_erase_receipt_belongs_to_the_first_visit_to_language() {
-    for (remote_confirmed, others) in [(true, 0), (false, 3)] {
+    for (remote_confirmed, others, lines) in [
+        (true, 0, vec![COMPLETE.to_owned()]),
+        (
+            false,
+            3,
+            vec![
+                format!(
+                    "{COMPLETE} Not all provider sign-outs were confirmed. You can check your sessions with your providers."
+                ),
+                Strings::english().erase_others_left(3),
+            ],
+        ),
+    ] {
         let mut shell = Shell::new(LinkHandle::detached());
         let state = EraseState::Complete {
             remote_confirmed,
@@ -162,6 +220,7 @@ fn the_erase_receipt_belongs_to_the_first_visit_to_language() {
             shell.erase_screen();
             assert_eq!(shell.screen.page, Page::Maintenance);
             assert_eq!(shell.screen.welcome.notice, None);
+            assert_eq!(mounted_erase_receipt(&shell.screen), Vec::<String>::new());
             Some(shell.screen.window)
         };
         connect(&mut shell, 2);
@@ -183,6 +242,7 @@ fn the_erase_receipt_belongs_to_the_first_visit_to_language() {
             others,
         });
         assert_eq!(shell.screen.welcome.notice, expected);
+        assert_eq!(mounted_erase_receipt(&shell.screen), lines);
         let welcome_window = shell.screen.window;
         shell.apply(LinkEvent::State(LinkState::Reconnecting));
         welcome_input(&mut shell, 2, WelcomeInput::Continue);
@@ -197,10 +257,12 @@ fn the_erase_receipt_belongs_to_the_first_visit_to_language() {
         welcome_input(&mut shell, 3, WelcomeInput::Continue);
         assert_eq!(shell.screen.page, Page::Welcome(Welcome::Greeting));
         assert_eq!(shell.chat.runs().erase_notice(), None);
+        assert_eq!(mounted_erase_receipt(&shell.screen), Vec::<String>::new());
         shell.apply(receipt(3));
         welcome_input(&mut shell, 3, WelcomeInput::Back);
         assert_eq!(shell.screen.page, Page::Welcome(Welcome::Language));
         assert_eq!(shell.screen.welcome.notice, None);
+        assert_eq!(mounted_erase_receipt(&shell.screen), Vec::<String>::new());
     }
 }
 
