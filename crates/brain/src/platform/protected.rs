@@ -283,7 +283,5 @@ pub(crate) use unsupported::{
     remove_tree, resume_model_write, unmark, validate_model_path,
 };
 
-#[cfg(target_os = "macos")]
-mod models;
 #[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) use unsupported::{hold_chain, owner_only_dir, private_dir};

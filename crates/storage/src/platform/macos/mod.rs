@@ -1,3 +1,4 @@
+mod anchored_models;
 mod files;
 mod folders;
 mod instance;
@@ -10,6 +11,11 @@ mod shell_files;
 mod stage;
 
 pub use crate::platform::unix::AcquisitionError;
+pub use anchored_models::{
+    check_model_final, create_model_dir, create_model_write, discard_model, hold_model_chain,
+    hold_model_creation, keep_model_final, model_file, model_final, open_model_write,
+    publish_model, remove_model_tree, resume_model_write, validate_model_path,
+};
 pub use files::{
     Marker, hold_or_create_plain, hold_plain, mark, mark_len, marker, remove_tree, unmark,
 };

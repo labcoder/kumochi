@@ -1,5 +1,5 @@
 //! Protected filesystem operations: Windows' application data roots, folder chain check, marker
-//! files, private folders, deletion and model storage, and dormant macOS shell-file primitives.
+//! files, private folders, deletion and model storage, and macOS shell and protected file operations.
 
 #![cfg(any(target_os = "macos", windows))]
 
@@ -19,12 +19,15 @@ pub use platform::macos::{
     AcquisitionError, Added, AdmittedLock, AdmittedLog, ApplicationSupportError, HeldFolder,
     INSTANCE_LEN, InstanceItem, InstanceWriter, ItemError, Marker, Product, ProductFolder,
     Retention, Role, Seal, SettingsWriteError, ShellStorage, StageReader, StageWriter, Support,
-    admit_support, application_support_dir, check_named, check_product_folder, create_private_dir,
-    create_private_file, discard_entry, hold_chain, hold_or_create_plain, hold_plain,
-    hold_private_chain, instance_edition, keep_sealed, mark, mark_len, marker, open_private_write,
-    open_sealed, open_shell_storage, owner_only_dir, private_tree, read_settings,
-    remove_private_tree, remove_tree, replace_settings, resume_private_write, seal_and_publish,
-    unmark, validate_private_path, wiped_view,
+    admit_support, application_support_dir, check_model_final, check_named, check_product_folder,
+    create_model_dir, create_model_write, create_private_dir, create_private_file, discard_entry,
+    discard_model, hold_chain, hold_model_chain, hold_model_creation, hold_or_create_plain,
+    hold_plain, hold_private_chain, instance_edition, keep_model_final, keep_sealed, mark,
+    mark_len, marker, model_file, model_final, open_model_write, open_private_write, open_sealed,
+    open_shell_storage, owner_only_dir, private_tree, publish_model, read_settings,
+    remove_model_tree, remove_private_tree, remove_tree, replace_settings, resume_model_write,
+    resume_private_write, seal_and_publish, unmark, validate_model_path, validate_private_path,
+    wiped_view,
 };
 #[cfg(windows)]
 pub use platform::windows::{

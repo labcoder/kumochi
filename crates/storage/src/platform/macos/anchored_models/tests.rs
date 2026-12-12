@@ -3,7 +3,8 @@ use std::cell::RefCell;
 use std::fs;
 use std::io::{Read as _, Seek as _, Write as _};
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
-use std::process::Command;
+use std::process::{Command, ExitStatus};
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest as _, Sha256};
@@ -30,7 +31,7 @@ impl Anchor {
             std::env::var_os("STORAGE_ADMISSION_FIXTURE_PARENT")
                 .expect("an explicitly commissioned fixture parent"),
         );
-        let held = kumochi_storage::hold_chain(&parent).expect("admit the fixture parent's chain");
+        let held = crate::hold_chain(&parent).expect("admit the fixture parent's chain");
         let held = held.last().expect("the held fixture parent");
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -90,19 +91,16 @@ fn expected(bytes: &[u8]) -> Vec<u8> {
     Sha256::digest(bytes).to_vec()
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "this test runs chmod as an owned child under the shared spawn lock"
-)]
-fn chmod(arguments: &[&str], path: &Path) {
-    let _spawning = crate::platform::spawn_lock();
-    let status = Command::new("/bin/chmod")
+fn chmod(arguments: &[&str], path: &Path) -> std::io::Result<ExitStatus> {
+    static SPAWN: Mutex<()> = Mutex::new(());
+    let _spawning = SPAWN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    Command::new("/bin/chmod")
         .args(arguments)
         .arg(path)
         .env_clear()
         .status()
-        .expect("chmod runs");
-    assert!(status.success(), "chmod {arguments:?}");
 }
 
 /// A DENY entry on `folder`, cleared again on drop, so a failing test leaves a removable fixture.
@@ -110,23 +108,15 @@ struct Acl(PathBuf);
 
 impl Acl {
     fn deny(folder: &Path) -> Self {
-        chmod(&["+a", "everyone deny delete"], folder);
+        let status = chmod(&["+a", "everyone deny delete"], folder).expect("chmod runs");
+        assert!(status.success(), "install the deny ACL");
         Self(folder.to_owned())
     }
 }
 
 impl Drop for Acl {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "this test runs chmod as an owned child under the shared spawn lock"
-    )]
     fn drop(&mut self) {
-        let _spawning = crate::platform::spawn_lock();
-        let _cleared = Command::new("/bin/chmod")
-            .arg("-N")
-            .arg(&self.0)
-            .env_clear()
-            .status();
+        let _cleared = chmod(&["-N"], &self.0);
     }
 }
 
@@ -165,7 +155,12 @@ fn paths_refuse_outside_the_anchor_before_opening_anything() {
 }
 
 #[test]
-#[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
+#[ignore = "requires exact-head review and a bounded native run with P set to a newly \
+            commissioned canonical, private, empty 0700 APFS fixture parent: \
+            `STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test --locked --offline \
+            -p kumochi-storage --lib platform::macos::anchored_models::tests::\
+            native_the_read_side_hashes_the_bytes_its_admitted_chain_holds \
+            -- --ignored --exact --test-threads=1`"]
 fn native_the_read_side_hashes_the_bytes_its_admitted_chain_holds() {
     let anchor = Anchor::new();
     let part = anchor.part();
@@ -225,7 +220,12 @@ fn native_the_read_side_hashes_the_bytes_its_admitted_chain_holds() {
 }
 
 #[test]
-#[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
+#[ignore = "requires exact-head review and a bounded native run with P set to a newly \
+            commissioned canonical, private, empty 0700 APFS fixture parent: \
+            `STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test --locked --offline \
+            -p kumochi-storage --lib platform::macos::anchored_models::tests::\
+            native_an_acl_on_a_model_folder_refuses_the_chain_and_its_files \
+            -- --ignored --exact --test-threads=1`"]
 fn native_an_acl_on_a_model_folder_refuses_the_chain_and_its_files() {
     let anchor = Anchor::new();
     let part = anchor.part();
@@ -258,7 +258,12 @@ fn native_an_acl_on_a_model_folder_refuses_the_chain_and_its_files() {
 }
 
 #[test]
-#[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
+#[ignore = "requires exact-head review and a bounded native run with P set to a newly \
+            commissioned canonical, private, empty 0700 APFS fixture parent: \
+            `STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test --locked --offline \
+            -p kumochi-storage --lib platform::macos::anchored_models::tests::\
+            native_a_bad_final_and_a_bad_partial_are_discarded_by_name_and_identity \
+            -- --ignored --exact --test-threads=1`"]
 fn native_a_bad_final_and_a_bad_partial_are_discarded_by_name_and_identity() {
     let anchor = Anchor::new();
     let part = anchor.part();
