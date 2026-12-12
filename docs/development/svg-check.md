@@ -3,9 +3,11 @@
 `shell-core::svg_check` decides whether an SVG block in a model's answer may be drawn. It is
 pure: no UI framework, no I/O. The checker is not yet wired into chat. When wired, a block it
 refuses stays a normal code block. It is the first of two layers; the second is the renderer's
-own bounds (no resources folder, no `<image>` fetches, no script engine, bounded raster). Neither
-layer covers everything alone: the check stops scripts, references and expansion before the
-renderer sees the source, and the renderer bounds raster and text cost.
+own bounds (no resources folder, no `<image>` fetches, no script engine, bounded raster). The
+checker rejects scripts and external references and limits expansion of local references.
+The renderer must bound raster and text cost. The source point limit does not bound the
+segments a renderer generates for dashed strokes. Before enabling drawing in chat, either
+refuse dashed strokes or bound that generated geometry.
 
 ```mermaid
 flowchart LR

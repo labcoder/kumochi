@@ -182,7 +182,7 @@ pub fn check(source: &str) -> Result<CheckedSvg<'_>, SvgRefusal> {
     if source.len() > MAX_BYTES {
         return Err(SvgRefusal::TooLarge);
     }
-    // roxmltree accepts a DTD with no internal subset and keeps no node for it.
+    // Distinguish a DTD from other XML errors before roxmltree rejects it.
     if contains_ignoring_case(source, "<!doctype") {
         return Err(SvgRefusal::Doctype);
     }

@@ -66,6 +66,11 @@ fn element_and_attribute_refusals() -> Vec<(&'static str, String, SvgRefusal)> {
         ("marker worst case", marker_worst_case(), UnlistedElement),
         ("script", svg("<script>alert(1)</script>"), UnlistedElement),
         (
+            "empty foreignObject",
+            svg("<foreignObject/>"),
+            UnlistedElement,
+        ),
+        (
             "foreignObject",
             svg("<foreignObject><p>x</p></foreignObject>"),
             UnlistedElement,
