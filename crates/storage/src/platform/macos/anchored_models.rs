@@ -1,0 +1,143 @@
+//! Model operations below the user's Application Support folder. The brain still refuses
+//! model storage on macOS. A failure to locate the anchor is always `Untrusted::Io`.
+
+use std::ffi::OsString;
+use std::fs::File;
+use std::path::{Path, PathBuf};
+
+use super::models::{self, Seal};
+use crate::Untrusted;
+
+fn anchor() -> Result<PathBuf, Untrusted> {
+    #[cfg(test)]
+    if let Some(anchor) = tests::ANCHOR.with(|anchor| anchor.borrow().clone()) {
+        return Ok(anchor);
+    }
+    super::application_support_dir().map_err(|_| Untrusted::Io)
+}
+
+/// Checks the path without opening any of its components.
+///
+/// # Errors
+/// Refuses a path that isn't strictly below Application Support through plain names.
+pub fn validate_model_path(path: &Path) -> Result<(), Untrusted> {
+    models::validate_private_path(&anchor()?, path)
+}
+
+/// Holds the chain to a private model folder without creating it.
+///
+/// # Errors
+/// Refuses missing or untrusted folders as in [`crate::hold_private_chain`].
+pub fn hold_model_chain(path: &Path) -> Result<Vec<File>, Untrusted> {
+    models::hold_private_chain(&anchor()?, path)
+}
+
+/// Holds the chain to a model folder, creating missing private folders.
+///
+/// # Errors
+/// Refuses an untrusted chain or a failed creation or flush as in [`crate::create_private_dir`].
+pub fn create_model_dir(path: &Path) -> Result<Vec<File>, Untrusted> {
+    models::create_private_dir(&anchor()?, path)
+}
+
+/// Holds the private folder, not its name: each later step checks again.
+///
+/// # Errors
+/// Refuses a missing or untrusted chain as in [`hold_model_chain`].
+pub fn hold_model_creation(path: &Path) -> Result<File, Untrusted> {
+    hold_model_chain(path)?.pop().ok_or(Untrusted::Io)
+}
+
+/// Opens a sealed final for loading.
+///
+/// # Errors
+/// Refuses a missing or untrusted final as in [`model_final`].
+pub fn model_file(path: &Path) -> Result<File, Untrusted> {
+    model_final(path)
+}
+
+/// Opens a sealed final for the installer to hash.
+///
+/// # Errors
+/// Refuses a missing file, an untrusted path or a file not sealed at 0400.
+pub fn model_final(path: &Path) -> Result<File, Untrusted> {
+    models::open_sealed(&anchor()?, path, Seal::ReadOnly)
+}
+
+/// Checks that the final's name still gives the held file.
+///
+/// # Errors
+/// Refuses a changed name or an untrusted folder as in [`crate::check_named`].
+pub fn check_model_final(file: &File, path: &Path) -> Result<(), Untrusted> {
+    models::check_named(&anchor()?, file, path)
+}
+
+/// Rechecks a valid final's name and seal and flushes its folder and the file.
+///
+/// # Errors
+/// Refuses a failed check or flush as in [`crate::keep_sealed`].
+pub fn keep_model_final(file: &File, path: &Path) -> Result<(), Untrusted> {
+    models::keep_sealed(&anchor()?, file, path, Seal::ReadOnly)
+}
+
+/// Locks an existing partial without unsealing a stopped publish.
+///
+/// # Errors
+/// Refuses a missing, untrusted or locked partial as in [`crate::open_private_write`].
+pub fn open_model_write(path: &Path) -> Result<File, Untrusted> {
+    models::open_private_write(&anchor()?, path)
+}
+
+/// Makes a partial from [`open_model_write`] writable, unsealing a stopped publish's file.
+///
+/// # Errors
+/// Refuses a failed lock, identity check or reopen as in [`crate::resume_private_write`].
+pub fn resume_model_write(file: File, path: &Path) -> Result<File, Untrusted> {
+    models::resume_private_write(&anchor()?, file, path)
+}
+
+/// Creates and locks a new private partial.
+///
+/// # Errors
+/// Refuses an existing entry or failed creation checks as in [`crate::create_private_file`].
+pub fn create_model_write(path: &Path) -> Result<File, Untrusted> {
+    models::create_private_file(&anchor()?, path)
+}
+
+/// Deletes the named partial or final through its held parent.
+///
+/// # Errors
+/// Refuses an identity mismatch or failed deletion or flush as in [`crate::discard_entry`].
+pub fn discard_model(file: File, parent: &File, path: &Path) -> Result<(), Untrusted> {
+    models::discard_entry(&anchor()?, file, parent, path)
+}
+
+/// Seals and publishes `file`, whose name is `target`'s plus `.part`, without replacing a final.
+///
+/// # Errors
+/// Refuses invalid names, changed objects or failed publication as in [`crate::seal_and_publish`].
+/// A flush can fail after the final is visible.
+pub fn publish_model(file: File, parent: &File, target: &Path) -> Result<(), Untrusted> {
+    let mut name = OsString::from(target.file_name().ok_or(Untrusted::Unsafe)?);
+    name.push(".part");
+    models::seal_and_publish(
+        &anchor()?,
+        file,
+        parent,
+        &target.with_file_name(name),
+        target,
+        Seal::ReadOnly,
+    )
+}
+
+/// Checks the whole model folder before deleting it. A missing leaf counts as removed only
+/// if the parent chain is admitted and the parent folder flush succeeds.
+///
+/// # Errors
+/// Refuses a non-folder, an untrusted tree or failed removal as in [`crate::remove_private_tree`].
+pub fn remove_model_tree(path: &Path) -> Result<(), Untrusted> {
+    models::remove_private_tree(&anchor()?, path)
+}
+
+#[cfg(test)]
+mod tests;

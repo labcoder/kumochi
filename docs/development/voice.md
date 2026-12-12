@@ -587,11 +587,11 @@ disabled `GPU_VOICE_ENABLED` switch. The view leaves it out and Settings has no 
 
 ### Model files on macOS
 
-`kumochi-storage`'s `platform/macos/models.rs` holds the macOS model-file primitives, and the
-brain's `platform/protected/models.rs` forwards the shared model calls to them below the
-Application Support anchor. The forwards aren't re-exported yet, so the brain still refuses model
-storage on macOS. Windows guards held names by refusing to share them. A POSIX descriptor holds an object, not its name, so the Mac guarantee comes from
-somewhere else:
+`kumochi-storage` exports the shared model operations on macOS. Its
+`platform/macos/anchored_models.rs` resolves Application Support and passes that anchor to the
+primitives in `models.rs`. The brain still uses its generic chain check and refuses model storage
+on macOS. Windows guards held names by refusing to share them. A POSIX descriptor holds an object,
+not its name, so the Mac guarantee comes from somewhere else:
 
 - **One private anchor.** Every path must be below the Support anchor that `admit_support`
   admits. Each folder below it must be this user's, mode 0700, with no ACL at all, on the anchor's
@@ -615,7 +615,8 @@ somewhere else:
 - **Two-pass removal.** `remove_private_tree` checks the whole tree before it unlinks anything:
   private folders, files this user owns at 0400, 0500 or 0600, one volume, within 32 levels and
   65,536 entries. It then deletes leaves first, each once its name still gives what the first pass
-  saw, and flushes the folder above. A part already gone counts as removed.
+  saw, and flushes the folder above. A missing part folder counts as removed only if its parent
+  chain passes inspection and the parent folder flush succeeds.
 
 Three shared calls exist for this contract. `hold_model_chain` holds the folders the model calls
 work in: `hold_chain` on Windows, and once the Mac forwards are activated, the anchored private
