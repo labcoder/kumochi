@@ -477,8 +477,8 @@ fn confirmation(
         strings.with_app(Text::EraseScopeLogs),
     ];
     let details = view()
-        .gap(|| px(length(Size::GapGroupHeader, 8.0)))
-        .children(scope.into_iter().map(body))
+        .gap_3()
+        .child(view().gap_1().children(scope.into_iter().map(body)))
         .child(muted(strings.get(Text::EraseOutside)))
         .child(choice(
             move || consent.get().is_some_and(|p| p.remove_models),
