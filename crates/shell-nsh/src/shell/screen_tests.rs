@@ -689,7 +689,7 @@ fn delayed_chord(block: TurnBlock, change: DuringChord) {
             let running = admit_pending(&mut shell, G1, resumed);
             let join = listening_from(&mut shell, G1, &running, resumed);
             release(&mut shell, ACROSS, resumed);
-            assert!(exclusions(&mut shell).is_empty());
+            assert_eq!(exclusions(&mut shell), []);
             receipt(&mut shell, join, resumed);
             assert_eq!(counts(&told(&heard)), (0, 1));
         }
