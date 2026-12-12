@@ -29,24 +29,15 @@ pub(crate) struct PeekPointer {
 pub(crate) enum PullInput {
     /// The left press on Kumo that took the pointer, stamped in the UI thread's input sequence.
     Press { stamp: u64, at: [i32; 2] },
-    #[cfg_attr(
-        windows,
-        expect(dead_code, reason = "the Windows pull producer is not wired yet")
-    )]
+    #[expect(dead_code, reason = "no backend produces pull input while dormant")]
     Move([i32; 2]),
     /// The left button's own release.
-    #[cfg_attr(
-        windows,
-        expect(dead_code, reason = "the Windows pull producer is not wired yet")
-    )]
+    #[expect(dead_code, reason = "no backend produces pull input while dormant")]
     Up([i32; 2]),
     /// The admitted press never acquired capture, so no body has to come home.
     Aborted,
     /// The pointer went: capture taken, another button, no release, the dock changed or quit.
-    #[cfg_attr(
-        windows,
-        expect(dead_code, reason = "the Windows pull producer is not wired yet")
-    )]
+    #[expect(dead_code, reason = "no backend produces pull input while dormant")]
     Lost,
     /// Plain Esc, which the pull held.
     Escaped,

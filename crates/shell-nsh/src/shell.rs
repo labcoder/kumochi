@@ -178,10 +178,7 @@ pub(crate) enum NativeEvent {
     },
     Pointer(PeekEvent),
     /// A step of Kumo's pull from the dock's pointer.
-    #[cfg_attr(
-        windows,
-        expect(dead_code, reason = "the Windows pull producer is not wired yet")
-    )]
+    #[expect(dead_code, reason = "no backend produces pull input while dormant")]
     GrabKumo(std::sync::Weak<u64>, [i32; 2]),
     Pull(u64, pointer::PullInput),
     PeekClicked,
