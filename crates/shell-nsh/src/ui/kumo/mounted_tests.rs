@@ -6,6 +6,7 @@ use std::sync::Weak;
 use std::time::{Duration, SystemTime};
 
 use kumochi_protocol::message::{AppearanceSettings, KumoRate};
+use kumochi_shell_core::escape::Escape;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::{Action, Visibility};
 use kumochi_shell_core::presence::kumo::{Facts, Mood, Run};
@@ -32,6 +33,7 @@ use crate::ui::{card, theme};
 
 thread_local! {
     static OFFER: RefCell<Weak<Action>> = const { RefCell::new(Weak::new()) };
+    static PEEK_COPY: Cell<Option<PeekCopy>> = const { Cell::new(None) };
     static PLACEMENTS: Cell<Vec<(u64, Option<DockGeometry>)>> = const { Cell::new(Vec::new()) };
     static GROUNDS: Cell<Vec<(u64, Choice)>> = const { Cell::new(Vec::new()) };
     static RATES: Cell<Vec<(u64, KumoRate)>> = const { Cell::new(Vec::new()) };
@@ -140,7 +142,7 @@ impl Component for Peek {
         if preset.is_some_and(|p| p.bar) {
             effect(move || BAR_FACTS.set(facts.get()));
         }
-        let copy = signal(PeekCopy {
+        let copy = signal(PEEK_COPY.take().unwrap_or_else(|| PeekCopy {
             first: "Test failure".into(),
             state_end: None,
             hint: None,
@@ -149,7 +151,7 @@ impl Component for Peek {
             model: String::new(),
             action: Some(Action::Retry(7)),
             destructive: true,
-        });
+        }));
         if preset.is_none() {
             spawn(async move {
                 timer(Duration::from_millis(1500)).await;
@@ -1274,6 +1276,32 @@ fn the_passive_peek_names_its_keyboard_counterparts() {
             if props.accessibility.label.as_deref() == Some("Retry")
                 || props.accessibility.hint.as_deref() == Some(retry_hint.as_str())
     )));
+}
+
+#[test]
+fn the_peek_names_its_stop_and_clear_controls_and_their_keyboard_counterpart() {
+    let hint = Strings::english().get(Text::PeekKeyboardEscape);
+    for (escape, label) in [(Escape::Stop, "Stop"), (Escape::Clear, "Clear")] {
+        PEEK_COPY.set(Some(PeekCopy::escape_for_tests(escape)));
+        let (_, items) = mount("", &[]);
+        let line = items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Text { id, text, .. } if &*text.text == label => Some(*id),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the peek should show {label}"));
+        let props = items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::ViewProps { id, props } if *id == line => Some(&props.accessibility),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the {label} line should have accessibility properties"));
+        assert_eq!(props.role, AccessibilityRole::Text, "{label}");
+        assert_eq!(props.label.as_deref(), Some(label), "{label}");
+        assert_eq!(props.hint.as_deref(), Some(hint.as_str()), "{label}");
+    }
 }
 
 #[test]

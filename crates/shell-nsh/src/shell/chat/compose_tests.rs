@@ -1595,6 +1595,34 @@ fn a_panel_press_closes_the_question_before_the_speech() {
 }
 
 #[test]
+fn the_peek_withholds_stop_while_the_box_asks() {
+    let mut chat = asked_while_speaking();
+    let now = Instant::now();
+    let effect = KeyEffect::EscapeRefused(true);
+    chat.shell
+        .native(NativeEvent::Keys { stamp: 1, effect }, now);
+    assert_eq!(
+        chat.shell.escape_control(now),
+        None,
+        "the question takes Esc"
+    );
+
+    chat.shell
+        .native(NativeEvent::Picked(Pick::Escape(Escape::Stop)), now);
+    assert!(
+        chat.shell.asking(),
+        "an old Stop pick leaves the question open"
+    );
+    assert_eq!(speaker_stops(&chat.shell), []);
+    assert_eq!(controls_of(&chat.controls), []);
+
+    chat.shell
+        .native(NativeEvent::Typing(TypingEvent::Escape(1)), now);
+    assert!(!chat.shell.asking(), "the panel's Esc closes the question");
+    assert_eq!(chat.shell.escape_control(now), Some(Escape::Stop));
+}
+
+#[test]
 fn a_press_on_a_closed_pairs_speech_does_nothing() {
     let mut chat = asked_while_speaking();
     chat.shell.session.as_ref().expect("pair 1 is up").close();
