@@ -124,10 +124,11 @@ impl VoiceDisplay {
         sample: SampleView,
         check: CheckView,
     ) -> Self {
+        let input_read_only = !value.hearing_you.supported;
         Self {
             link_notice: value.link_notice,
             use_voice: Preference {
-                read_only: !value.hearing_you.supported,
+                read_only: input_read_only,
                 ..value.use_voice.into()
             },
             hearing_you: value.hearing_you.into(),
@@ -141,7 +142,7 @@ impl VoiceDisplay {
             sample,
             can_play: value.can_play,
             idle: Preference {
-                read_only: !value.hearing_you.supported,
+                read_only: input_read_only,
                 ..value.free_memory_when_idle.into()
             },
             check,
