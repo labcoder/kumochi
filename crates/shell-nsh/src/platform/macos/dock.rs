@@ -1,4 +1,4 @@
-//! The bound dock's placement, on the UI thread: moved to its envelope in the primary work area and
+//! The bound dock's placement, on the UI thread: moved to its envelope on the primary display and
 //! shown above other windows without activating, or hidden in place, and drawn as the pump
 //! presents it. The pump is told each placement that changes what it confirmed.
 
@@ -8,6 +8,7 @@ use kumochi_protocol::geometry::WindowRef;
 use kumochi_shell_core::escape::Front;
 use kumochi_shell_core::platform::macos::desktop::{self, Keyed};
 use kumochi_shell_core::presence::geometry::Position;
+use kumochi_shell_core::presence::geometry::peek::DockArea;
 use kumochi_shell_core::presence::surface::{Failure, Outcome, SurfaceId};
 use nsh_platform_macos::objc2::MainThreadMarker;
 #[cfg(not(test))]
@@ -389,7 +390,7 @@ fn geometry(position: Position, mtm: MainThreadMarker) -> Option<(DockGeometry, 
 }
 
 /// The dock's geometry at `position` in `area` at `scale` for a Place, which ends the bar's drag.
-fn placing(position: Position, area: [i32; 4], scale: f32) -> Option<DockGeometry> {
+fn placing(position: Position, area: DockArea, scale: f32) -> Option<DockGeometry> {
     pointer::cancel();
     DockGeometry::new(position, area, scale, None)
 }
@@ -421,7 +422,7 @@ mod tests {
 
     use async_channel::Receiver;
     use kumochi_protocol::message::{DockEdge, DockPosition};
-    use kumochi_shell_core::presence::geometry::peek::Visibility;
+    use kumochi_shell_core::presence::geometry::peek::{DisplayTop, Visibility};
     use kumochi_shell_core::presence::wanted::PeekEvent;
 
     use super::*;
@@ -430,6 +431,56 @@ mod tests {
         panel: None,
         peek: Some(Visibility::Open),
     };
+
+    #[test]
+    fn top_center_uses_the_display_not_the_space_left_by_the_menu_and_side_dock() {
+        let work = [72, 24, 1928, 1100];
+        let area = DockArea {
+            work,
+            top: Some(DisplayTop {
+                width: 2000,
+                cutout: None,
+            }),
+        };
+        let g = placing(Position::TopCenter, area, 1.0).expect("fits");
+        assert_eq!(g.shapes.pill().rect, [968, 0, 64, 6]);
+        assert_eq!(g.shapes.kumo(), [968, 0, 64, 64]);
+        assert_eq!(g.shapes.card().rect, [830, 64, 340, 92]);
+        assert_eq!(g.shapes.panel().rect, [740, 48, 520, 600]);
+        assert_eq!(g.envelope, [708, 0, 584, 680]);
+        assert_eq!(g.area.work, work);
+    }
+
+    #[test]
+    fn the_top_mark_clears_only_a_cutout_it_overlaps_even_with_the_menu_hidden() {
+        for menu in [0, 76] {
+            let area = DockArea {
+                work: [0, menu, 2800, 1800 - menu],
+                top: Some(DisplayTop {
+                    width: 2880,
+                    cutout: Some([1300, 1580, 64]),
+                }),
+            };
+            let at = |position| placing(position, area, 2.0).expect("fits").shapes;
+            let center = at(Position::TopCenter);
+            assert_eq!(center.pill().rect, [1376, 64, 128, 12]);
+            assert_eq!(center.kumo(), [1376, 64, 128, 128]);
+            assert_eq!(center.panel().rect, [920, menu.max(64) + 48, 1040, 1200]);
+            assert_eq!(at(Position::TopRight).pill().rect, [2664, 0, 128, 12]);
+            assert_eq!(
+                at(Position::MiddleLeft).pill().rect,
+                [10, 836 + menu / 2, 12, 128]
+            );
+            assert_eq!(
+                at(Position::MiddleRight).pill().rect,
+                [2778, 836 + menu / 2, 12, 128]
+            );
+            assert_eq!(
+                at(Position::BottomCenter).pill().rect,
+                [1336, 1778, 128, 12]
+            );
+        }
+    }
 
     /// A dock placed at the top centre and told to the pump, and where the pump hears.
     fn a_placed_dock() -> (DockGeometry, Receiver<NativeEvent>) {

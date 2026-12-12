@@ -10,6 +10,8 @@
 
 use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
 
+use super::geometry::peek::DisplayTop;
+
 /// The DPI the screen worker reads as one physical pixel per point; its scale must fit with it.
 const POINT_DPI: u32 = 96;
 
@@ -76,6 +78,29 @@ impl Desktop {
 
     pub fn primary(&self) -> &Display {
         &self.displays[self.primary]
+    }
+
+    /// The primary's top edge, rounding the gap between the two usable menu areas outwards.
+    pub fn display_top(&self, [left, right, inset]: [f64; 3]) -> Option<DisplayTop> {
+        let display = self.primary();
+        let width = i32::try_from(display.bounds.size[0]).ok()?;
+        let scale = f64::from(display.scale);
+        let cutout = if left > 0.0
+            && right > 0.0
+            && inset > 0.0
+            && left + right < f64::from(display.points[0])
+        {
+            let lo = pixel((left * scale).floor())?;
+            let hi = width - pixel((right * scale).floor())?;
+            let bottom = pixel((inset * scale).ceil())?;
+            if inset > f64::from(display.points[1]) {
+                return None;
+            }
+            Some([lo, hi, bottom])
+        } else {
+            None
+        };
+        Some(DisplayTop { width, cutout })
     }
 
     /// The display under a Quartz point, chosen in points before any scaling, and the point on

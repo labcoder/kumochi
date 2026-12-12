@@ -5,7 +5,7 @@ use std::time::Instant;
 use kumochi_shell_core::escape::Panel as EscapePanel;
 use kumochi_shell_core::presence::dock::Shown;
 use kumochi_shell_core::presence::geometry::Position;
-use kumochi_shell_core::presence::geometry::peek::{RoundedRect, Shapes, Visibility};
+use kumochi_shell_core::presence::geometry::peek::{DockArea, RoundedRect, Shapes, Visibility};
 use kumochi_shell_core::presence::wanted::{
     Asker, DockState, Effect, Event, Generation, Live, PanelReport, PanelStatus, PeekEvent,
     Surfaces, WindowReport, WindowStatus,
@@ -79,7 +79,7 @@ pub(crate) struct DockGeometry {
     /// Replay and the tray use the saved place, even when the shapes are a drag preview.
     pub position: Position,
     pub preview: Option<Position>,
-    pub area: [i32; 4],
+    pub area: DockArea,
     pub scale: f32,
     pub shapes: Shapes,
     pub envelope: [i32; 4],
@@ -94,19 +94,21 @@ pub(crate) struct DockGeometry {
 impl DockGeometry {
     pub(crate) fn new(
         position: Position,
-        area: [i32; 4],
+        area: impl Into<DockArea>,
         scale: f32,
         visibility: Option<Visibility>,
     ) -> Option<Self> {
+        let area = area.into();
         let shapes = position.peek_shapes(area, scale)?;
-        let proxy = shapes.envelope(area, scale);
+        let bounds = area.envelope_bounds(position);
+        let proxy = shapes.envelope(bounds, scale);
         Some(Self {
             position,
             preview: None,
             area,
             scale,
             shapes,
-            envelope: shapes.panel_envelope(area, scale),
+            envelope: shapes.panel_envelope(bounds, scale),
             proxy,
             panel: None,
             visibility,
@@ -119,7 +121,7 @@ impl DockGeometry {
     pub(crate) fn shown(
         position: Position,
         preview: Option<Position>,
-        area: [i32; 4],
+        area: impl Into<DockArea>,
         scale: f32,
         visibility: Option<Visibility>,
     ) -> Option<Self> {

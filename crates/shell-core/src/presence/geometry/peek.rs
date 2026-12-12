@@ -90,19 +90,54 @@ pub struct Shapes {
     corridor: [i32; 4],
 }
 
-impl Position {
-    /// Place the dock's shapes in a physical work area at its current scale. Returns `None` if
-    /// the inputs are invalid or the edge insets leave no room for the pill, card and panel:
-    /// one place yields every shape or none.
-    pub fn peek_shapes(self, area: [i32; 4], scale: f32) -> Option<Shapes> {
-        let [x, y, width, height] = area;
-        if width <= 0 || height <= 0 || !scale.is_finite() || scale <= 0.0 {
-            return None;
+/// The usable desktop and, where a dock may sit over the menu, the primary display's top.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DockArea {
+    pub work: [i32; 4],
+    pub top: Option<DisplayTop>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DisplayTop {
+    pub width: i32,
+    /// The camera housing's left, exclusive right and bottom, on physical pixels.
+    pub cutout: Option<[i32; 3]>,
+}
+
+impl DisplayTop {
+    fn inset(self, left: i32, width: i32) -> i32 {
+        match self.cutout {
+            Some([lo, hi, bottom]) if left < hi && left + width > lo => bottom,
+            _ => 0,
         }
-        x.checked_add(width)?;
-        y.checked_add(height)?;
+    }
+}
+
+impl From<[i32; 4]> for DockArea {
+    fn from(work: [i32; 4]) -> Self {
+        Self { work, top: None }
+    }
+}
+
+impl DockArea {
+    pub(crate) fn edge(self, edge: DockEdge) -> [i32; 4] {
+        match (edge, self.top) {
+            (DockEdge::Top, Some(top)) => {
+                [0, 0, top.width, self.work[1].saturating_add(self.work[3])]
+            }
+            _ => self.work,
+        }
+    }
+
+    pub fn envelope_bounds(self, position: Position) -> [i32; 4] {
+        self.edge(position.edge_place().0)
+    }
+}
+
+impl Position {
+    fn edge_place(self) -> (DockEdge, u16) {
         let end = DockPosition::MAX_PERMILLE;
-        let (edge, permille) = match self {
+        match self {
             Self::TopLeft => (DockEdge::Top, 0),
             Self::TopCenter | Self::Center => (DockEdge::Top, end / 2),
             Self::TopRight => (DockEdge::Top, end),
@@ -112,7 +147,21 @@ impl Position {
             Self::BottomCenter => (DockEdge::Bottom, end / 2),
             Self::BottomRight => (DockEdge::Bottom, end),
             Self::Along { edge, permille } => (edge, permille),
-        };
+        }
+    }
+
+    /// Place the dock's shapes in a physical work area at its current scale. Returns `None` if
+    /// the inputs are invalid or the edge insets leave no room for the pill, card and panel:
+    /// one place yields every shape or none.
+    pub fn peek_shapes(self, area: impl Into<DockArea>, scale: f32) -> Option<Shapes> {
+        let area = area.into();
+        let [x, y, width, height] = area.work;
+        if width <= 0 || height <= 0 || !scale.is_finite() || scale <= 0.0 {
+            return None;
+        }
+        let right = x.checked_add(width)?;
+        y.checked_add(height)?;
+        let (edge, permille) = self.edge_place();
         let (span, depth, card_span, card_depth, card_inset) = match edge {
             DockEdge::Top => (width, height, 340.0, 92.0, 64.0),
             DockEdge::Bottom => (width, height, 340.0, 92.0, 30.0),
@@ -121,19 +170,31 @@ impl Position {
         let scale = f64::from(scale);
         let px = |dp: f64| rounded(dp * scale);
         let margin = px(12.0);
-        let card_inset = px(card_inset);
+        let top = area.top.filter(|_| edge == DockEdge::Top);
+        if top.is_some_and(|t| x < 0 || y < 0 || right > t.width) {
+            return None;
+        }
+        let bar_span = top.map_or(span, |t| t.width);
+        let center = along_center(bar_span, scale, permille);
+        let bar_start = |size: i32| (center - size / 2).clamp(0, bar_span - size);
+        let pill_span = px(64.0).min(bar_span);
+        let offset = top.map_or(0, |_| x);
+        let rise = match top {
+            Some(t) => y.checked_sub(t.inset(bar_start(pill_span), pill_span))?,
+            None => 0,
+        };
+        let card_inset = px(card_inset).checked_sub(rise)?.max(0);
         if margin > (span - 1) / 2 || card_inset >= depth || margin >= depth - card_inset {
             return None;
         }
         let card_span = px(card_span).min(span - 2 * margin);
         let card_depth = px(card_depth).min(depth - card_inset - margin);
-        let pill_span = px(64.0).min(span);
         let pill_depth = px(6.0);
-        let pill_inset = px(5.0);
+        let pill_inset = if top.is_some() { -rise } else { px(5.0) };
         if pill_depth == 0 {
             return None;
         }
-        let panel_inset = px(24.0);
+        let panel_inset = px(24.0).checked_sub(rise.min(0))?;
         let panel_height = px(600.0).min(height - px(48.0));
         let (panel_span, panel_depth) = match edge {
             DockEdge::Top | DockEdge::Bottom => (px(520.0), panel_height),
@@ -145,10 +206,9 @@ impl Position {
             return None;
         }
 
-        let center = along_center(span, scale, permille);
-        let start = |size: i32, margin| (center - size / 2).clamp(margin, span - size - margin);
-        let band_span = px(96.0).min(span);
-        let band_start = start(band_span, 0);
+        let start = |size: i32| (center - size / 2 - offset).clamp(margin, span - size - margin);
+        let band_span = px(96.0).min(bar_span);
+        let band_start = bar_start(band_span) - offset;
         let rect = |[along, inward, span, depth]: [i32; 4]| match edge {
             DockEdge::Top => [x + along, y + inward, span, depth],
             DockEdge::Bottom => [x + along, y + (height - inward - depth), span, depth],
@@ -156,7 +216,7 @@ impl Position {
             DockEdge::Right => [x + (width - inward - depth), y + along, depth, span],
         };
         let kumo = px(64.0);
-        let card_start = start(card_span, margin);
+        let card_start = start(card_span);
         let card_start = match edge {
             DockEdge::Left | DockEdge::Right => card_start.max(kumo.min(span - card_span - margin)),
             DockEdge::Top | DockEdge::Bottom => card_start,
@@ -170,22 +230,22 @@ impl Position {
         kumo_x.checked_add(kumo)?;
         Some(Shapes {
             pill: RoundedRect::new(
-                rect([start(pill_span, 0), pill_inset, pill_span, pill_depth]),
+                rect([
+                    bar_start(pill_span) - offset,
+                    pill_inset,
+                    pill_span,
+                    pill_depth,
+                ]),
                 3.0 * scale,
             ),
             card,
             kumo: [kumo_x, card_y.checked_sub(kumo)?, kumo, kumo],
             panel: RoundedRect::new(
-                rect([
-                    start(panel_span, margin),
-                    panel_inset,
-                    panel_span,
-                    panel_depth,
-                ]),
+                rect([start(panel_span), panel_inset, panel_span, panel_depth]),
                 22.0 * scale,
             ),
-            band: rect([band_start, 0, band_span, px(24.0)]),
-            corridor: rect([band_start, 0, band_span, card_inset]),
+            band: rect([band_start, -rise, band_span, px(24.0)]),
+            corridor: rect([band_start, -rise, band_span, card_inset + rise]),
         })
     }
 }

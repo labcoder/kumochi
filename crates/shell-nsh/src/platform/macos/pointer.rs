@@ -74,16 +74,30 @@ thread_local! {
     static POINTER: RefCell<Pointer> = RefCell::default();
 }
 
-/// The rectangles the pointer owns over `g`: the open corridor and card, else the band, which a
-/// panel grown from the peek never covers; none while the dock shows nothing.
+/// The band, or the open corridor and card. Over the menu only the mark's rectangle takes input.
 // shortcut: rectangles, so the card's rounded corners take the pointer too; a native input
 // region would let them through (OSC-435).
-fn owned(g: &DockGeometry) -> [Option<[i32; 4]>; 2] {
-    match g.visibility {
-        None => [None; 2],
-        Some(_) if g.peek_open() => g.shapes.owned_rects(Visibility::Open),
-        Some(_) => g.shapes.owned_rects(Visibility::Rest),
+fn owned(g: &DockGeometry) -> [Option<[i32; 4]>; 3] {
+    let visibility = match g.visibility {
+        None => return [None; 3],
+        Some(_) if g.peek_open() => Visibility::Open,
+        Some(_) => Visibility::Rest,
+    };
+    let [strip, card] = g.shapes.owned_rects(visibility);
+    let menu_bottom = g.area.work[1];
+    if let Some([x, y, width, height]) = strip
+        && y < menu_bottom
+    {
+        let below = y + height - menu_bottom;
+        let mut mark = g.shapes.pill().rect;
+        mark[3] = mark[3].min(menu_bottom - y);
+        return [
+            Some(mark),
+            (below > 0).then_some([x, menu_bottom, width, below]),
+            card,
+        ];
     }
+    [strip, None, card]
 }
 
 fn contains([x, y, width, height]: [i32; 4], [px, py]: [i32; 2]) -> bool {
@@ -469,7 +483,7 @@ mod native {
 
     thread_local! {
         /// One panel per owned rectangle, made as first needed.
-        static PANELS: RefCell<[Option<Retained<NSPanel>>; 2]> = const { RefCell::new([None, None]) };
+        static PANELS: RefCell<[Option<Retained<NSPanel>>; 3]> = const { RefCell::new([None, None, None]) };
         /// The primary display's height in points the panels were framed with.
         static PRIMARY: Cell<f64> = const { Cell::new(0.0) };
         /// A check of the held bar's button is pending.
@@ -609,7 +623,7 @@ mod native {
         if let Some(height) = primary {
             PRIMARY.set(height);
         }
-        let rects = g.map_or([None; 2], |g| owned(&g));
+        let rects = g.map_or([None; 3], |g| owned(&g));
         let mut panels = PANELS.with_borrow(Clone::clone);
         for (slot, rect) in panels.iter_mut().zip(rects) {
             let frame = g
@@ -628,6 +642,9 @@ mod native {
             }
             if !panel.isVisible() {
                 panel.orderFrontRegardless();
+            }
+            if panel.frame() != frame {
+                panel.orderOut(None);
             }
         }
         PANELS.with_borrow_mut(|slots| *slots = panels);

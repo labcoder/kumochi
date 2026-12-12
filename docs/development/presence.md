@@ -95,6 +95,9 @@ arrangement with no display at the Quartz origin. So the shell never places onto
 picture the worker would refuse. A pointer is given to its display in points, before scaling.
 The work area comes from AppKit's bottom-left `visibleFrame`, flipped against the primary display
 and rounded inwards to whole pixels; a frame that is empty or leaves the primary display has no work area.
+The Mac dock also gets the primary display's full width. On macOS 12 and later a positive
+`safeAreaInsets.top` and a gap between both auxiliary top areas identify the camera housing.
+Its edges round outwards. A menu bar by itself is not a camera housing.
 Connected overlay bindings also require an admitted native owner before allocating windows.
 The local route never constructs that owner and does not bind overlay hit regions.
 Legacy panel activation similarly requires a native foreground backend; there is no placeholder
@@ -461,9 +464,12 @@ place, the physical work area and the current scale, and returns all the shapes 
 too small for any of them refuses the whole place. Centres are computed in physical pixels and
 rounded once. Sizes below are logical pixels.
 
-- **Bar.** The pill is 64 × 6, 5 from its edge, upright on the side edges. Along-edge positions run
+- **Bar.** The pill is 64 × 6, normally 5 from its edge, upright on the side edges. Along-edge positions run
   left to right or top to bottom between the 76 centre insets, which keep the bar's ends 44 from
   the corners; an edge too short for both insets puts the bar at its middle.
+  With a display top in `DockArea`, the top edge spans the full display for placement,
+  preview and snapping. The pill sits flush against that edge, or immediately below the
+  camera housing if they overlap. The card and panel still fit within the work area.
 - **Band and corridor.** The band is 96 × 24 against the edge around the bar. The corridor is the
   band's width from the edge to the card.
 - **Peek.** The 340 × 92 card, radius 22, is 64 from a top edge and 30 from the others, centred on
@@ -495,7 +501,7 @@ row at the card's rounded corner holds two spans, the corridor and the card, wit
 between them. That is two of the mask's four spans a row. Hover opens the peek; a click on the band
 does nothing, and a click on the open corridor or card opens the panel. For a system whose input
 surfaces are rectangles (the Mac), `Shapes::owned_rects` gives the band, or the corridor and the
-card: the one exception to exact rows, since they also own the card's rounded corners.
+card. These also own the card's rounded corners. Over the menu the Mac narrows input to the pill's rectangle.
 
 ```mermaid
 flowchart LR
@@ -508,7 +514,7 @@ flowchart LR
 
 Two envelopes separate paint from input. The Dock envelope bounds the corridor and card, pads them by 32
 for shadow, squash and overshoot, keeps 78 above the card for Kumo and its light, clips to the
-work area, and sizes the proxy's mask bitmap. The Panel envelope includes the Dock envelope and
+work area (extended to the display top for a bar there), and sizes the proxy's mask bitmap. The Panel envelope includes the Dock envelope and
 the panel, padded the same way. It sizes the visual overlay in every pose, so changing pose
 never changes the window origin under a presented frame. Neither rectangle fills gaps in the
 rows. The [NativeShell adapter](shell-nsh.md#the-dock) owns applying those rows and requesting

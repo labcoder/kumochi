@@ -112,9 +112,12 @@ with no adoption step: the bind takes the window that view sits in, and refuses 
 the first bind counts, and a refusal counts too. The window stays the surface's until the surface retires or the marker
 ends, and only while the marker still sits in it (`Witness`). `macos/dock.rs` places the bound
 window:
-- **Place** reads the primary work area and scale through shell-core's `platform::macos::desktop`,
+- **Place** reads the primary work area, display top and scale through shell-core's `platform::macos::desktop`,
   builds the shared `DockGeometry`, and flips its envelope to a bottom-left frame in points. It
   sets that frame, orders the window front without activating it, and applies the wanted picture.
+  The top bar spans the full display for centring, preview and snapping, flush with the top
+  even over the menu. A camera cutout moves an intersecting bar down, never sideways.
+  Other edges, the typing panel and the drawing stage keep the work area's limits.
   The pump is told `DockPlaced` when the geometry changes.
 - **Asks during a resize.** Setting the frame lays the root out at once, and that runs other
   UI-thread asks inside it. So the window is shown only if the surface still holds it afterwards
@@ -123,8 +126,8 @@ window:
 - **Read back.** Like Windows' readback, Place answers `Done` only once the window reads back at
   its frame and visible; otherwise it hides the window and answers `Os`. A bar preview's move
   reads back the same way and hides the dock if it doesn't stick. Hide answers `Os` if the window
-  still reads back visible. Unlike Windows, it checks once, with no retries, and reads neither the
-  window level nor the pointer panels.
+  still reads back visible. Unlike Windows, it checks once, with no retries, and doesn't read the
+  window level. A pointer panel moved off its requested frame orders out instead of taking clicks elsewhere.
 - **Hide** orders the window out, forgets what was presented, and tells `DockPlaced(None)` if the
   dock was placed.
 - **Retire** forgets the binding, then hides.
@@ -137,9 +140,10 @@ window:
   (`DockGeometry::confirmed_after`), so the announcer reads it the same way on both systems.
 
 **The dock's pointer.** The dock's window passes every click through. `macos/pointer.rs` owns
-up to two clear, non-activating `NSPanel`s of its own at the dock's level on every workspace, one
-per rectangle of `Shapes::owned_rects`: the band at rest, the corridor and the card when the peek
-is open, and the band alone once a panel grew from the peek, so they never cover the typing panel.
+up to three clear, non-activating `NSPanel`s of its own at the dock's level on every workspace.
+They cover the band at rest, the corridor and the card when the peek is open, and the band alone
+once a panel grew from the peek. Over the menu only the pill's rectangle takes clicks; the wider
+band or corridor resumes below the menu, with the usual hover grace to cross the gap.
 Each confirmed placement and Hide moves them with the dock, so a refused or hidden dock leaves
 nothing taking clicks. Their view takes the first click without activating the app and tracks the
 pointer while another app is active. Each move, press, drag and release goes through the shared

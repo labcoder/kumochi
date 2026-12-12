@@ -1,6 +1,7 @@
 use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
 
 use super::{Desktop, Display, Screen, UnsupportedLayout};
+use crate::presence::geometry::peek::DisplayTop;
 
 fn screen(id: u32, origin: [f64; 2], points: [f64; 2], pixels: [usize; 2]) -> Screen {
     Screen {
@@ -44,6 +45,27 @@ fn a_built_in_retina_display_maps_at_twice_its_points() {
             scale: 2,
         }
     );
+}
+
+#[test]
+fn only_a_gap_between_both_menu_areas_with_a_safe_inset_is_a_cutout() {
+    let desktop = two_side_by_side();
+    assert_eq!(
+        desktop.display_top([778.25, 780.25, 32.25]),
+        Some(DisplayTop {
+            width: 3456,
+            cutout: Some([1556, 1896, 65])
+        })
+    );
+    for camera in [[0.0, 0.0, 32.0], [778.0, 780.0, 0.0], [864.0, 864.0, 32.0]] {
+        assert_eq!(
+            desktop.display_top(camera),
+            Some(DisplayTop {
+                width: 3456,
+                cutout: None
+            })
+        );
+    }
 }
 
 #[test]

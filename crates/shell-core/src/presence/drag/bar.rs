@@ -4,6 +4,7 @@ use kumochi_protocol::message::{DockEdge, DockPosition};
 
 use super::{DragOwner, End, Event, Outcome};
 use crate::platform::input::Button;
+use crate::presence::geometry::peek::DockArea;
 use crate::presence::geometry::{Position, permille};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -30,15 +31,23 @@ enum Preview {
 pub struct BarDrag {
     owner: DragOwner,
     start: [i32; 2],
-    area: [i32; 4],
+    area: DockArea,
     scale: f32,
     preview: Preview,
 }
 
 impl BarDrag {
-    pub fn press(&mut self, at: [i32; 2], area: [i32; 4], scale: f32, stamp: u64) -> bool {
-        if area[2] <= 0
-            || area[3] <= 0
+    pub fn press(
+        &mut self,
+        at: [i32; 2],
+        area: impl Into<DockArea>,
+        scale: f32,
+        stamp: u64,
+    ) -> bool {
+        let area = area.into();
+        if area.work[2] <= 0
+            || area.work[3] <= 0
+            || area.edge(DockEdge::Top)[2] <= 0
             || !scale.is_finite()
             || scale <= 0.0
             || self.awaiting_replay().is_some()
@@ -102,22 +111,21 @@ impl BarDrag {
                 Action::None
             };
         }
-        let [x, y, w, h] = self.area.map(i64::from);
-        let [dx, dy] = [
-            (i64::from(at[0]) - x).clamp(0, w),
-            (i64::from(at[1]) - y).clamp(0, h),
-        ];
+        let [x, y, w, h] = self.area.work.map(i64::from);
+        let [px, py] = at.map(i64::from);
+        let top = i64::from(self.area.edge(DockEdge::Top)[1]);
         let (_, edge, axis) = [
-            (dy, DockEdge::Top, 0),
-            (h - dy, DockEdge::Bottom, 0),
-            (dx, DockEdge::Left, 1),
-            (w - dx, DockEdge::Right, 1),
+            ((py - top).max(0), DockEdge::Top, 0),
+            ((y + h - py).max(0), DockEdge::Bottom, 0),
+            ((px - x).max(0), DockEdge::Left, 1),
+            ((x + w - px).max(0), DockEdge::Right, 1),
         ]
         .into_iter()
         .min_by_key(|&(distance, _, _)| distance)
         .expect("four edges");
+        let area = self.area.edge(edge);
         if released {
-            let position = Position::snapped(edge, at[axis], self.area, self.scale)
+            let position = Position::snapped(edge, at[axis], area, self.scale)
                 .expect("press validated the work area and scale");
             self.preview = Preview::AwaitingReplay {
                 stamp: live.start,
@@ -128,10 +136,10 @@ impl BarDrag {
                 position,
             }
         } else {
-            let along = f64::from(at[axis]) - f64::from(self.area[axis]);
+            let along = f64::from(at[axis]) - f64::from(area[axis]);
             let position = Position::Along {
                 edge,
-                permille: permille(along, self.area[axis + 2], scale),
+                permille: permille(along, area[axis + 2], scale),
             };
             if self.preview() == Some(position) {
                 return Action::None;

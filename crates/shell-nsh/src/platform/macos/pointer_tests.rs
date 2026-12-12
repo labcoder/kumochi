@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use kumochi_protocol::message::{DockEdge, DockPosition};
 use kumochi_shell_core::presence::geometry::Position;
-use kumochi_shell_core::presence::geometry::peek::{Action, Hit};
+use kumochi_shell_core::presence::geometry::peek::{Action, DisplayTop, DockArea, Hit};
 use kumochi_shell_core::presence::wanted::PeekEvent;
 
 use kumochi_shell_core::escape::SpeechEscapeOwner;
@@ -136,21 +136,88 @@ fn click(pointer: &mut Pointer, down: [i32; 2], up: [i32; 2]) -> Option<Told> {
 #[test]
 fn the_pointer_owns_the_band_at_rest_and_the_open_corridor_and_card_unless_a_panel_grew() {
     let band = Some([672, 0, 96, 24]);
-    assert_eq!(owned(&placed(Visibility::Rest)), [band, None]);
+    assert_eq!(owned(&placed(Visibility::Rest)), [band, None, None]);
     assert_eq!(
         owned(&placed(Visibility::Open)),
-        [Some([672, 0, 96, 64]), Some([550, 64, 340, 92])]
+        [Some([672, 0, 96, 64]), None, Some([550, 64, 340, 92])]
     );
     let grown = DockGeometry {
         panel: Some(3),
         ..placed(Visibility::Open)
     };
-    assert_eq!(owned(&grown), [band, None]);
+    assert_eq!(owned(&grown), [band, None, None]);
     let hidden = DockGeometry {
         visibility: None,
         ..placed(Visibility::Open)
     };
-    assert_eq!(owned(&hidden), [None, None]);
+    assert_eq!(owned(&hidden), [None; 3]);
+}
+
+const WITH_MENU: DockArea = DockArea {
+    work: [72, 24, 1928, 1100],
+    top: Some(DisplayTop {
+        width: 2000,
+        cutout: None,
+    }),
+};
+
+#[test]
+fn the_menu_keeps_all_but_the_mark_and_the_open_corridor_resumes_below_it() {
+    let mark = Some([968, 0, 64, 6]);
+    let mut g =
+        DockGeometry::new(Position::TopCenter, WITH_MENU, 1.0, Some(Visibility::Rest)).unwrap();
+    assert_eq!(owned(&g), [mark, None, None]);
+    g.visibility = Some(Visibility::Open);
+    assert_eq!(
+        owned(&g),
+        [mark, Some([952, 24, 96, 40]), Some([830, 64, 340, 92])]
+    );
+    let mut pointer = Pointer::default();
+    assert_eq!(pointer.to(Some(g), Some([1000, 0])), ENTERED);
+    for point in [[967, 1], [1032, 1], [1000, 6], [1000, 23]] {
+        assert_eq!(pointer.target(point), None);
+    }
+    assert_eq!(click(&mut pointer, [1000, 24], [1000, 24]), CLICKED);
+}
+
+#[test]
+fn a_side_drag_previews_snaps_and_replays_at_the_same_display_center() {
+    let side = Position::MiddleLeft;
+    let rest = Some(Visibility::Rest);
+    let mut pointer = Pointer::default();
+    pointer.to(DockGeometry::new(side, WITH_MENU, 1.0, rest), None);
+    assert_eq!(pointer.at(Contact::Down([78, 574]), AWAY), None);
+    assert_eq!(pointer.at(Contact::Dragged([1036, 570]), AWAY), MOVED);
+    assert_eq!(
+        pointer.rules.preview(),
+        Some(Position::Along {
+            edge: DockEdge::Bottom,
+            permille: 500
+        })
+    );
+    assert_eq!(pointer.at(Contact::Dragged([1000, 0]), AWAY), MOVED);
+    let preview = pointer.rules.preview();
+    assert_eq!(
+        preview,
+        Some(Position::Along {
+            edge: DockEdge::Top,
+            permille: 500
+        })
+    );
+    let shown = DockGeometry::shown(side, preview, WITH_MENU, 1.0, rest).unwrap();
+    assert_eq!(shown.shapes.pill().rect, [968, 0, 64, 6]);
+    pointer.to(Some(shown), None);
+    assert_eq!(
+        pointer.at(Contact::Up([1000, 0]), AWAY),
+        Some(Told::Dropped {
+            from: side,
+            position: DockPosition::TopCenter,
+            stamp: 1,
+        })
+    );
+    replayed(&mut pointer);
+    let saved = DockGeometry::new(Position::TopCenter, WITH_MENU, 1.0, rest).unwrap();
+    assert_eq!(saved.shapes, shown.shapes);
 }
 
 #[test]

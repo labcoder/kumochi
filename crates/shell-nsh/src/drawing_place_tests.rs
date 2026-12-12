@@ -5,6 +5,7 @@ use kumochi_protocol::message::SceneDescriptorV1;
 use kumochi_render::HostEnd;
 use kumochi_scene::geom::{Rect, Vec2};
 use kumochi_shell_core::presence::geometry::Position;
+use kumochi_shell_core::presence::geometry::peek::{DisplayTop, DockArea};
 
 use super::*;
 use crate::platform::shell::DockGeometry;
@@ -68,6 +69,23 @@ fn a_settled_dock_gives_drawings_the_free_stage_above_it_clear_of_kumo() {
     let mut rig = Rig::new();
     rig.docked(dock(Position::BottomCenter, 1.0));
     assert_eq!(rig.drawings.stage(), Some(ABOVE));
+}
+
+#[test]
+fn a_display_top_dock_leaves_the_drawing_stage_inside_the_work_area() {
+    let area = DockArea {
+        work: [72, 24, 1928, 1100],
+        top: Some(DisplayTop {
+            width: 2000,
+            cutout: None,
+        }),
+    };
+    let mut rig = Rig::new();
+    rig.docked(DockGeometry::new(Position::TopCenter, area, 1.0, None).unwrap());
+    assert_eq!(
+        rig.drawings.stage(),
+        Some(stage(104.0, 188.0, 1864.0, 904.0))
+    );
 }
 
 #[test]
