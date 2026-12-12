@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use kumochi_protocol::message::{
-    DeliveryProof, DraftId, EventId, HistoryFailureCause, RunId, ThreadId,
+    DeliveryProof, DraftId, EventId, HistoryFailureCause, RunId, ShortcutChord, ThreadId,
 };
 use kumochi_shell_core::input::shortcut;
 use kumochi_shell_core::runs::Shown;
@@ -25,6 +25,7 @@ use nsh_core::{LiveRegion, PointerEvents};
 
 use super::answer::{self, Note, Notes};
 use super::{Conversation, Input, IssueRow, List};
+use crate::platform::shortcut::keys_wired;
 use crate::ui::button::{Kind, compact};
 use crate::ui::control::focus_ring;
 use crate::ui::text::body;
@@ -111,13 +112,21 @@ pub(super) fn row(list: List, assistant: &str, key: RowKey, row: Row) -> impl In
         (RowKey::Greeting, _) => centered(caption(
             strings.with_names(Text::OnboardingGreeting, assistant),
         ))
-        .child(caption(
-            strings.with_keys(Text::ChatGreetingHowto, shortcut::HEARD),
-        )),
+        .child(caption(greeting_hint(
+            &strings,
+            keys_wired().then_some(shortcut::HEARD),
+        ))),
         (RowKey::Answer(_) | RowKey::AnswerAfter(..) | RowKey::Event(_), _) => {
             unreachable!("message keys are paired with message rows")
         }
         (RowKey::Work(..), _) => unreachable!("work keys are paired with work rows"),
+    }
+}
+
+fn greeting_hint(strings: &Strings, chord: Option<ShortcutChord>) -> String {
+    match chord {
+        Some(keys) => strings.with_keys(Text::ChatGreetingHowto, keys),
+        None => strings.get(Text::ChatGreetingTyping),
     }
 }
 
@@ -862,6 +871,17 @@ fn rule() -> View {
 mod tests {
     use super::*;
     use kumochi_shell_core::strings::Strings;
+
+    #[test]
+    fn the_greeting_offers_the_talk_shortcut_only_when_keys_are_wired() {
+        let strings = Strings::english();
+        let chord = ShortcutChord::new(2 | 64, Some(9)).unwrap();
+        assert_eq!(greeting_hint(&strings, None), "Type a message below.");
+        assert_eq!(
+            greeting_hint(&strings, Some(chord)),
+            "Type below, or hold Right Ctrl + Win + F9 to speak"
+        );
+    }
 
     #[test]
     fn failed_message_captions_claim_only_the_recorded_delivery() {

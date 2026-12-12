@@ -135,6 +135,7 @@ texts! {
     ChatEmpty => "chat-empty",
     ChatFixtureEngine => "chat-fixture-engine",
     ChatGreetingHowto => "chat-greeting-howto",
+    ChatGreetingTyping => "chat-greeting-typing",
     ChatLoading => "chat-loading",
     ChatHistoryFailed => "chat-history-failed",
     ChatLoadingOlder => "chat-loading-older",

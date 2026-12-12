@@ -113,8 +113,11 @@ still match. `measured_anchor` accepts a current index and returns a retained ev
 offset; for a non-message row it snaps to the nearest stored message. If the event is
 evicted, there is no anchor to restore.
 
-The greeting appears only for a confirmed empty history, with a line under it naming the talk keys
-(`input::shortcut::HEARD`, the chord the message box names). An empty first page for a known
+The greeting offers typing alone when the backend has no shortcut keys. When keys are wired,
+it also names the message box's talk chord (`input::shortcut::HEARD`), even if the listener
+is temporarily unavailable.
+
+The greeting appears only for a confirmed empty history. An empty first page for a known
 thread and a committed Clear are confirmation; a failed read is not. Pass the pending
 Clear's thread in `RunPreview` to suppress the greeting until the outcome. On commit, the
 run owner drops cleared output before the projection is updated. A hidden chat remembers
