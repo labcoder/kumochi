@@ -1138,8 +1138,7 @@ mod first_light {
         )
     }
 
-    /// What a Quit run leaves in its root: the lock, the store, the authority, closed, and the
-    /// settings the Quit saved.
+    /// A signed-out root with no runs also gets settings at startup to record onboarding owed.
     const RAN: [&str; 4] = [SESSION_LOCK, STORE_FILE, AUTHORITY_FILE, CONFIG_FILE];
 
     /// The files a store and an authority keep, by inode, to tell a reopen from a replacement.
@@ -1825,7 +1824,7 @@ mod first_light {
             )
             .unwrap();
         assert_eq!(generation, ("removed".to_owned(), 2));
-        clean(&support, &RAN);
+        clean(&support, &[SESSION_LOCK, STORE_FILE, AUTHORITY_FILE]);
     }
 
     /// Run only by the test below, as a child: init installs process-wide services.
