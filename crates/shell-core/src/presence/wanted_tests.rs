@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use super::Ending::{Dropped, Failed, Spoken};
-use super::PeekEvent::{BarTapped, HoverEntered, HoverLeft, TurnBegan, TurnEnded};
+use super::PeekEvent::{BarTapped, HoverEntered, HoverLeft, PullHeld, TurnBegan, TurnEnded};
 use super::{
     Ask, Asker, DockState, Effect, Event, Front, Generation, Live, Opening, PanelReport,
     PeekHolders, Primary, Surface, Surfaces, Tab, Visibility, Wanted, WindowReport,
@@ -807,6 +807,20 @@ fn a_failure_outside_a_turn_holds_until_its_own_deadline_or_a_later_tap() {
         (6010, Event::Tick, None, None, OPEN),
         (6020, Event::Tick, None, None, REST),
         (6030, failure, None, None, REST),
+    ]);
+}
+
+#[test]
+fn a_pull_outlives_a_pending_leave_and_renews_it_once_when_let_go() {
+    let mut run = Run::new();
+    run.play(&[
+        (10, peek(HoverEntered), None, None, OPEN),
+        (20, peek(HoverLeft), None, Some(280), OPEN),
+        (100, peek(PullHeld(true)), None, None, OPEN),
+        (280, Event::Tick, None, None, OPEN),
+        (500, peek(PullHeld(false)), None, Some(760), OPEN),
+        (600, peek(PullHeld(false)), None, None, OPEN),
+        (760, Event::Tick, None, None, REST),
     ]);
 }
 

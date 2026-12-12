@@ -177,6 +177,10 @@ pub(crate) enum NativeEvent {
         position: DockPosition,
     },
     Pointer(PeekEvent),
+    /// A step of Kumo's pull from the dock's pointer.
+    #[expect(dead_code, reason = "no backend produces pull input while dormant")]
+    GrabKumo(std::sync::Weak<u64>, [i32; 2]),
+    Pull(u64, pointer::PullInput),
     PeekClicked,
     Fullscreen(Primary),
     /// The UI thread answered a request.
@@ -282,6 +286,8 @@ impl fmt::Debug for NativeEvent {
             Self::Anchored(_) => "Anchored",
             Self::BarReleased { .. } => "BarReleased",
             Self::Pointer(_) => "Pointer",
+            Self::GrabKumo(..) => "GrabKumo",
+            Self::Pull(..) => "Pull",
             Self::PeekClicked => "PeekClicked",
             Self::Fullscreen(_) => "Fullscreen",
             Self::Receipt(_) => "Receipt",
@@ -661,6 +667,8 @@ pub(crate) enum Next {
     Wake(Instant),
     /// What Kumo shows changed.
     Kumo(Told),
+    /// Only the mounted body's accepted press may take the native pointer and plain Esc.
+    CapturePull(u64, LinkHandle),
     /// The pending hold's level, which Kumo follows while it listens, or a silent one once no hold
     /// is pending.
     Heard(VoiceLevel),
@@ -747,6 +755,8 @@ impl std::fmt::Debug for Scenes {
 )]
 pub(crate) struct Shell {
     link: LinkHandle,
+    pulls: pointer::PullTarget,
+    pull_stamp: Option<u64>,
     /// The open connection; every grant and refusal goes through it.
     session: Option<Session>,
     scenes: Scenes,
@@ -851,6 +861,8 @@ impl Shell {
     fn with_chat(link: LinkHandle, chat: chat::Chat, cuts: CutView) -> Self {
         Self {
             link,
+            pulls: pointer::PullTarget::default(),
+            pull_stamp: None,
             session: None,
             scenes: Scenes::Refused(Refuser::default()),
             fixture: None,
@@ -1147,6 +1159,7 @@ impl Shell {
             }
             NativeEvent::QuitBegun(proved) => {
                 self.voice.quit();
+                self.quit_pull(now);
                 self.drive(|driver| driver.quit(proved));
                 None
             }
@@ -1231,6 +1244,10 @@ impl Shell {
                 self.surface(SurfaceEvent::Peek(event), now);
                 None
             }
+            NativeEvent::GrabKumo(press, at) => press
+                .upgrade()
+                .and_then(|press| self.grab_kumo(*press, at, now)),
+            NativeEvent::Pull(stamp, input) => self.pulled(stamp, input, now),
             NativeEvent::PeekClicked => {
                 self.surface(SurfaceEvent::PeekClicked, now);
                 None

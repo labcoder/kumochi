@@ -157,6 +157,10 @@ The cost per pixel is about 110 to 160 ns, highest in the smallest regions, like
 
 ## The pull
 
+NativeShell's pump can route a stamped pull to a mounted owner. Neither the view nor the
+Windows input source is connected yet. The peek still has no Kumo hit area, and the pull
+cannot request capture or take plain Esc. The following sections describe the GPUI adapter.
+
 `pull.rs`'s `Pull` is what a drag does to Kumo, frame by frame. `DragOwner`, in `crates/shell-core/src/presence/drag.rs`, decides when the drag ends. Both are pure, and C2a wires them to the peek and the dock overlay.
 
 - **The body.** It follows the pointer on a critically damped spring (28 per second, 24 substeps an update), keeping the offset at which it was pressed, so it doesn't jump to the pointer. It's integrated relative to home, so near home its small steps aren't rounded away against screen coordinates. A negative or non-finite step counts as none, and one longer than 0.1 s as 0.1 s, as the neck's does.

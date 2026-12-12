@@ -277,6 +277,12 @@ pub(crate) trait Dock {
     /// Settles the bar's preview `id`.
     fn settle(id: u64);
 
+    /// Delivers the grant to the native source, which posts any refusal in input order.
+    /// False when no source can receive it.
+    fn grant_pull(_stamp: u64) -> bool {
+        false
+    }
+
     /// Offers the tray's Retry under `id`, or withdraws it; whether an offer is shown.
     fn offer(id: Option<u64>) -> Option<bool>;
 

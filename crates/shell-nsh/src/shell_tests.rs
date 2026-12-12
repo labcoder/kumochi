@@ -747,6 +747,7 @@ pub(super) fn owed(shell: &mut Shell) -> Vec<String> {
                 None => format!("peek {:?}", want.peek),
             },
             Owed::Next(Next::SettleBar(stamp)) => format!("settled bar {stamp}"),
+            Owed::Next(Next::CapturePull(stamp, _)) => format!("capture pull {stamp}"),
             Owed::Next(Next::Watch(_)) => "watch".to_owned(),
             Owed::Next(Next::Kumo(_)) => "kumo".to_owned(),
             Owed::Next(Next::Heard(_)) => "heard".to_owned(),
