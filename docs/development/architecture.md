@@ -164,7 +164,7 @@ and serving run on one current-thread runtime through one `Root`, which owns the
 instance attempt and the process services. The parent watch drops only after that runtime has.
 
 Custody is the profile's one writer lock for a parent-bound start. On macOS, acquiring it admits
-the Support folder, privately creates the product folder, locks `session.lock` on the
+the Support folder, opens or privately creates the product folder, locks `session.lock` on the
 descriptor it opened, and only then makes the held lock, which carries the absolute product path
 it walked, so nothing resolves Application Support a second time and no lock pairs with another
 folder. Only custody lends that lock: a lent `SessionLock` shares it and takes its data folder and
@@ -180,14 +180,15 @@ a scratch profile instead.
 Normal custody reopens any product folder of this edition that storage admits, an earlier run's or
 one it creates, as Windows does (OSC-1639, reversing r3's fresh-only rule). Admission is the
 same whoever made the folder, including one raced in between the lookup and `mkdirat`: this
-user's, private, no ACL, not a link, on the anchor's volume, and never repaired. A refusal there
+user's, private, no access-granting ACL, not a link, on the anchor's volume, and never repaired. A refusal there
 is `CustodyError::Untrusted`, which the brain exits with as 78 (`BRAIN_EXIT_FOLDER_UNTRUSTED`), not
 the general refusal's 76, so the shell can say why; it comes before any lock leaf is opened and
 before the item is published. The lock is the only liveness signal: a live holder is `Busy`, and
 a leftover lock file whose holder is gone means nothing. What's inside belongs to the store, the
 authority and the settings: a newer schema or a mid-purge store refuses through the open, a crash
-recovers, settings that don't parse fall back to defaults, and credentials stay fenced by the
-authority's custody tag, so a copied or restored folder keeps its history and starts signed out.
+recovers, settings that don't parse fall back to read-only defaults, and credentials stay fenced by
+the authority's custody tag. A copy with different custody keeps its history but can't use the
+original credentials. Moving the same authority back under the same anchor isn't a copy.
 A same-user writer between runs isn't detected, as on Windows. Custody's held chain is its record
 of the root for the run: `open` and settlement inspect each held folder again by its descriptor,
 the way the acquisition's walk did (the same object, named by its name in its parent with no link,
@@ -258,7 +259,8 @@ support table refuses before that anyway. On first light:
   admitted brain log (L1) lands before the feature leaves the support table.
 - `open` runs once per process. Custody's held chain must still pass; a root moved from it, or a
   second `open`, refuses before SQLite opens. On a normal start the store, authority and settings open
-  whatever an earlier run left, with `Store::recover` and the purger acting on it as on Windows.
+  what an earlier run left. Authority admission precedes `Store::recover`. Recovery can mark a purge
+  pending; first light has no native free-space or store-swap support to finish one.
   A same-user rename between the check and SQLite's pathname open stays possible; this isn't a
   held store. A possible pending erase (`EraseOwed`) or a missing store whose old copy may remain
   (`Retired`) stops the start before SQLite, so neither leaves a store to confirm at settlement.
@@ -273,7 +275,8 @@ support table refuses before that anyway. On first light:
   The replay is compiled in where the brain's build script sets `cfg(draw_replay)`: a Windows
   debug or `gate-draw-replay` build, or the macOS `first-light` debug build; a const assert in
   the crate pins the alias to that rule.
-- `accounts` is the real account system; its vault sees the preflight's latched answer.
+- `accounts` takes the admitted authority once, without reopening it. The vault sees the
+  preflight's latched answer. A valid legacy authority admits history only, not a vault.
 - `containment` is none: no Job and no helpers, so voice, Claude Code, the screen worker and
   speech stay unavailable. Worker assembly needs Kernel containment, so it can't run here.
 - The engine gets one model request. OAuth and catalog traffic don't draw on it, a second round

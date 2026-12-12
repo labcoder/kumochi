@@ -83,14 +83,30 @@ impl Scratch {
 pub(crate) fn held_accounts_until(
     profile: Arc<crate::platform::SessionLock>,
     hold: impl Send + 'static,
+    mut bound: Option<crate::connections::authority::BoundOpen>,
 ) -> Accounts {
+    use crate::connections::authority::BoundOpen;
+    use crate::platform::credential::PasteStage;
+
     let store = FakeStore::default();
+    let admitted = bound.is_some();
     let worker = Worker::new(
         Box::new(move || {
             let _hold = &hold;
+            if admitted {
+                let Some(BoundOpen::Ready(authority)) = bound.take() else {
+                    return Err(crate::connections::error::VaultError::Fenced);
+                };
+                return Ok(Vault::from_admitted(
+                    store.clone(),
+                    PasteStage::Shared,
+                    Arc::clone(&profile),
+                    *authority,
+                ));
+            }
             Vault::with_lock(
                 store.clone(),
-                crate::platform::credential::PasteStage::Shared,
+                PasteStage::Shared,
                 "test-accounts",
                 Arc::clone(&profile),
                 crate::connections::authority::Missing::Create,

@@ -14,6 +14,7 @@ use kumochi_protocol::message::{
 
 use crate::config::Config;
 use crate::config::tuning::{OAuthTuning, TokenTuning};
+use crate::connections::authority::{Authority, BoundOpen};
 use crate::connections::model::budget::Budget;
 #[cfg(draw_replay)]
 use crate::connections::model::text_observation::Observation;
@@ -35,8 +36,10 @@ mod shutdown_tests;
 mod tests;
 
 type VaultHeld = Arc<AtomicBool>;
+type OpenedProfile = (Arc<SessionLock>, Store, Option<BoundOpen>);
 
 struct OpenedState {
+    bound: Option<BoundOpen>,
     /// The profile's writer lock, taken before the store opened.
     profile: Arc<SessionLock>,
     store: Store,
@@ -427,6 +430,7 @@ impl Stages {
             )?,
         };
         let OpenedState {
+            bound: _,
             profile,
             store,
             main_thread,
@@ -578,7 +582,7 @@ fn open_state(
         None
     };
     OpenedState::open_marking(
-        || super::open_held(profile, store),
+        || super::open_held(profile, store).map(|(profile, store)| (profile, store, None)),
         platform::config_dir,
         replay,
         Budget::from_env(),
@@ -603,7 +607,12 @@ fn open_state_held(
     }
     let store = folder.join(STORE_FILE);
     OpenedState::open_marking(
-        || super::open_held(profile, &store),
+        || {
+            let (store, missing) = super::open_history(&profile, &store)?;
+            let bound = Authority::open_parent_bound(&profile, missing)
+                .map_err(|_| BrainError::Authority)?;
+            Ok((profile, store, Some(bound)))
+        },
         || Some(folder),
         replay,
         budget,
@@ -634,7 +643,7 @@ impl OpenedState {
         // so a brain of this user in another session stops here. Before any shell is served, so no
         // run starts ahead of the recovery scan. Blocking is fine: nothing else runs on the runtime yet.
         Self::open_marking(
-            || super::open_profile(path),
+            || super::open_profile(path).map(|(profile, store)| (profile, store, None)),
             config_dir,
             replay,
             Budget::from_env(),
@@ -644,13 +653,13 @@ impl OpenedState {
 
     /// `load_marking` with the profile and store from `open`, and the engine's replay or budget.
     fn open_marking(
-        open: impl FnOnce() -> Result<(Arc<SessionLock>, Store), BrainError>,
+        open: impl FnOnce() -> Result<OpenedProfile, BrainError>,
         config_dir: impl FnOnce() -> Option<PathBuf>,
         replay: Option<Selected>,
         budget: Budget,
         acquired: &mut bool,
     ) -> Result<Self, BrainError> {
-        let (profile, mut store) = open().inspect_err(|error| {
+        let (profile, mut store, bound) = open().inspect_err(|error| {
             // Retired refuses before SQLite; other store errors can follow a successful open.
             *acquired = !matches!(
                 error,
@@ -679,6 +688,7 @@ impl OpenedState {
         #[cfg(all(windows, feature = "gate-draw-replay", not(debug_assertions)))]
         super::require_draw_model(&config)?;
         Ok(Self {
+            bound,
             profile,
             store,
             main_thread,

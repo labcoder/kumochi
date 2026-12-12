@@ -667,6 +667,7 @@ impl Prerequisites for Unready {
         _: OAuthTuning,
         _: TokenTuning,
         _: Arc<SessionLock>,
+        _: Option<BoundOpen>,
     ) -> Result<(Accounts, VaultHeld), BrainError> {
         panic!("accounts start only once ready")
     }
@@ -738,6 +739,7 @@ impl<F: FnMut()> Prerequisites for Checking<F> {
         _: OAuthTuning,
         _: TokenTuning,
         _: Arc<SessionLock>,
+        _: Option<BoundOpen>,
     ) -> Result<(Accounts, VaultHeld), BrainError> {
         panic!("no accounts start once init refused")
     }
@@ -1022,10 +1024,10 @@ mod first_light {
             _: OAuthTuning,
             _: TokenTuning,
             profile: Arc<SessionLock>,
+            bound: Option<BoundOpen>,
         ) -> Result<(Accounts, VaultHeld), BrainError> {
-            // The fake vault opens with `Missing::Create`, so the open's own creation is checked here.
             self.authority = Some(profile.authority_path().is_file());
-            Ok((held_accounts_until(profile, ()), Arc::default()))
+            Ok((held_accounts_until(profile, (), bound), Arc::default()))
         }
 
         fn containment(&mut self) -> Result<Option<Arc<Job>>, BrainError> {
@@ -1195,12 +1197,61 @@ mod first_light {
     async fn an_existing_empty_root_opens() {
         let support = instance_fixture("fl-existing");
         drop(SessionCustody::bootstrap_at(&support).expect("an earlier custody made the root"));
+        std::fs::remove_file(support.join(DATA_DIR).join(SESSION_LOCK)).unwrap();
         let mut pre = Offline::new();
         assert_eq!(
             run_quit(&support, &mut pre, || Ok(Slot::default())).await,
             Ok(())
         );
         assert_eq!(pre.authority, Some(true));
+        clean(&support, &RAN);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
+    async fn a_moved_in_root_keeps_its_thread_but_quarantines_the_foreign_key() {
+        use std::os::unix::fs::DirBuilderExt as _;
+
+        let support = instance_fixture("fl-stale");
+        let stale = support.join("stale");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&stale)
+            .unwrap();
+        let lock = crate::profile_lock(&stale.join(SESSION_LOCK)).unwrap();
+        drop(FirstLight::new().open_lent(lock, &mut false).unwrap());
+        rusqlite::Connection::open(stale.join(STORE_FILE))
+            .unwrap()
+            .execute("UPDATE threads SET title = 'kept'", [])
+            .unwrap();
+        rusqlite::Connection::open(stale.join(AUTHORITY_FILE))
+            .unwrap()
+            .execute_batch(
+                "UPDATE profile_host SET binding = zeroblob(32);
+                 INSERT INTO generations (generation, kind, state, chunks, bytes, custody)
+                 VALUES (zeroblob(16), 'anthropic', 'active', 1, 16, zeroblob(32));",
+            )
+            .unwrap();
+        let product = support.join(DATA_DIR);
+        std::fs::rename(stale, &product).unwrap();
+        assert_eq!(
+            run_quit(&support, &mut Offline::new(), || Ok(Slot::default())).await,
+            Ok(())
+        );
+        let title: String = rusqlite::Connection::open(product.join(STORE_FILE))
+            .unwrap()
+            .query_row("SELECT title FROM threads", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(title, "kept");
+        let generation: String = rusqlite::Connection::open(product.join(AUTHORITY_FILE))
+            .unwrap()
+            .query_row(
+                "SELECT state FROM generations WHERE kind = 'anthropic'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(generation, "quarantined");
         clean(&support, &RAN);
     }
 
@@ -1333,11 +1384,18 @@ mod first_light {
             ("store garbage", &[(STORE_FILE, SENTINEL)], false),
         ];
         for (row, planted, opens) in rows {
+            use std::os::unix::fs::PermissionsExt as _;
+
             let support = instance_fixture("fl-leftover");
             drop(SessionCustody::bootstrap_at(&support).expect("an earlier run's root"));
             let product = support.join(DATA_DIR);
             for (name, text) in planted {
                 std::fs::write(product.join(name), text).expect("plant a leftover");
+                std::fs::set_permissions(
+                    product.join(name),
+                    std::fs::Permissions::from_mode(0o600),
+                )
+                .unwrap();
             }
             let logs = product.join(LOGS_DIR);
             if row == "shell only" {
@@ -1347,6 +1405,18 @@ mod first_light {
             let mut acquired = false;
             let opened = FirstLight::new().open(&custody, &mut acquired);
             assert_eq!(opened.is_ok(), opens, "{row}");
+            if let Ok(state) = &opened {
+                use kumochi_protocol::message::{Look, SettingsOp};
+                let change = state.config.stage(SettingsOp::SetLook(Look::Day));
+                if row == "settings garbage" {
+                    assert!(matches!(
+                        change,
+                        Err(crate::config::ConfigError::Unreadable)
+                    ));
+                } else {
+                    change.expect("valid or absent settings admit a save");
+                }
+            }
             if let Err(error) = &opened {
                 let shown = format!("{error:?} {error}");
                 assert!(!shown.contains("SENTINEL"), "{row}: {shown}");
@@ -1405,11 +1475,15 @@ mod first_light {
     #[test]
     fn a_token_custody_opens_nothing() {
         let mut acquired = false;
-        let opened = FirstLight::new().open(&SessionCustody::fixture(Arc::new(())), &mut acquired);
+        let mut pre = FirstLight::new();
+        let custody = SessionCustody::fixture(Arc::new(()));
+        let opened = pre.open(&custody, &mut acquired);
         assert!(matches!(
             opened,
             Err(BrainError::ProfileLock(error)) if error.kind() == io::ErrorKind::NotFound
         ));
+        assert!(!acquired);
+        assert!(refused_root(&pre.open(&custody, &mut acquired)));
         assert!(!acquired);
     }
 
@@ -1515,6 +1589,104 @@ mod first_light {
                 "{mode:?}"
             );
         }
+    }
+
+    fn private_root(scratch: &Scratch) -> PathBuf {
+        use std::os::unix::fs::DirBuilderExt as _;
+
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(scratch.dir())
+            .unwrap();
+        scratch.dir().canonicalize().unwrap()
+    }
+
+    #[test]
+    fn a_lent_profile_refuses_a_newer_or_unreadable_authority_before_recovery() {
+        let scratch = Scratch::new("fl-invalid-authority");
+        let profile = crate::profile_lock(&private_root(&scratch).join(SESSION_LOCK)).unwrap();
+        let path = profile.authority_path();
+        rusqlite::Connection::open(path)
+            .unwrap()
+            .pragma_update(None, "user_version", 999)
+            .unwrap();
+        for corrupt in [false, true] {
+            if corrupt {
+                std::fs::write(path, b"not sqlite").unwrap();
+            }
+            let before = std::fs::read(path).unwrap();
+            let opened = FirstLight::new().open_lent(Arc::clone(&profile), &mut false);
+            assert!(
+                matches!(opened, Err(BrainError::Authority)),
+                "{:?}",
+                opened.err()
+            );
+            assert_eq!(std::fs::read(path).unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn a_newer_history_store_never_creates_an_authority() {
+        let scratch = Scratch::new("fl-newer-history");
+        let dir = private_root(&scratch);
+        let profile = crate::profile_lock(&dir.join(SESSION_LOCK)).unwrap();
+        rusqlite::Connection::open(dir.join(STORE_FILE))
+            .unwrap()
+            .pragma_update(None, "user_version", 999)
+            .unwrap();
+        assert!(matches!(
+            FirstLight::new().open_lent(profile, &mut false),
+            Err(BrainError::Store(StoreError::NewerSchema {
+                found: 999,
+                ..
+            }))
+        ));
+        assert!(!dir.join(AUTHORITY_FILE).exists());
+    }
+
+    #[test]
+    fn each_lent_open_preserves_history_and_admits_the_same_host_once() {
+        let scratch = Scratch::new("fl-history");
+        let lock = private_root(&scratch).join(SESSION_LOCK);
+        let open = || {
+            FirstLight::new()
+                .open_lent(crate::profile_lock(&lock).unwrap(), &mut false)
+                .unwrap()
+        };
+        let first = open();
+        let thread = first.main_thread;
+        let id = i64::try_from(thread.0).unwrap();
+        drop(first);
+        let db = scratch.dir().join(STORE_FILE);
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .execute("UPDATE threads SET title = 'kept' WHERE id = ?1", [id])
+            .unwrap();
+        let identity = || {
+            rusqlite::Connection::open(scratch.dir().join(AUTHORITY_FILE))
+                .unwrap()
+                .query_row(
+                    "SELECT lifetime, binding FROM control, profile_host",
+                    [],
+                    |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?)),
+                )
+                .unwrap()
+        };
+        let (lifetime, binding) = identity();
+        assert_eq!(lifetime, 1);
+        let second = open();
+        assert_eq!(second.main_thread, thread);
+        drop(second);
+        let (lifetime, reopened) = identity();
+        assert_eq!(lifetime, 2);
+        assert!(reopened == binding);
+        let title: String = rusqlite::Connection::open(db)
+            .unwrap()
+            .query_row("SELECT title FROM threads WHERE id = ?1", [id], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(title, "kept");
     }
 
     const INIT_CHILD: &str = "KUMOCHI_TEST_FIRST_LIGHT_INIT_CHILD";

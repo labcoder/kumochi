@@ -17,6 +17,7 @@ use super::custody::{CustodyError, SessionCustody};
 use super::instance::{InstanceAttempt, InstanceStore, OwnedKey};
 use super::{Checkpoint, OpenedState, Stages, VaultHeld};
 use crate::config::tuning::{OAuthTuning, TokenTuning};
+use crate::connections::authority::BoundOpen;
 use crate::connections::model::budget::Budget;
 use crate::platform::credential::CredentialStoreError;
 use crate::platform::shell_process::Committed;
@@ -59,6 +60,7 @@ pub(in crate::startup) trait Prerequisites {
         oauth: OAuthTuning,
         tokens: TokenTuning,
         profile: Arc<SessionLock>,
+        bound: Option<BoundOpen>,
     ) -> Result<(Accounts, VaultHeld), BrainError>;
     /// The helpers' containment, or None where there's none; workers that need it don't start.
     fn containment(&mut self) -> Result<Option<Arc<Job>>, BrainError>;
@@ -181,8 +183,23 @@ impl Prerequisites for FirstLight {
         oauth: OAuthTuning,
         tokens: TokenTuning,
         profile: Arc<SessionLock>,
+        bound: Option<BoundOpen>,
     ) -> Result<(Accounts, VaultHeld), BrainError> {
-        crate::accounts(oauth, tokens, profile)
+        let net = crate::account_net();
+        match bound.ok_or(BrainError::Authority)? {
+            BoundOpen::HistoryOnly => Accounts::history_only(net, oauth, tokens)
+                .map(|accounts| (accounts, Arc::default())),
+            BoundOpen::Ready(authority) => {
+                let worker = crate::connections::account::Worker::admitted(
+                    Arc::clone(&net.clock),
+                    profile,
+                    *authority,
+                );
+                let held = worker.held();
+                Accounts::spawn(worker, net, oauth, tokens).map(|accounts| (accounts, held))
+            }
+        }
+        .map_err(BrainError::Accounts)
     }
 
     fn containment(&mut self) -> Result<Option<Arc<Job>>, BrainError> {
@@ -343,11 +360,12 @@ impl<S: InstanceStore> Root<S> {
             .as_ref()
             .expect("admission holds the attempt before any stage starts")
             .custody();
-        let opened = pre.open(custody, &mut self.stages.acquired)?;
+        let mut opened = pre.open(custody, &mut self.stages.acquired)?;
+        let bound = opened.bound.take();
         self.stages
             .start(
                 opened,
-                |oauth, tokens, profile| pre.accounts(oauth, tokens, profile),
+                |oauth, tokens, profile| pre.accounts(oauth, tokens, profile, bound),
                 &mut checkpoint,
             )
             .map(drop)

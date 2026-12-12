@@ -180,12 +180,13 @@ impl Prerequisites for Scripted<'_> {
         _: OAuthTuning,
         _: TokenTuning,
         profile: Arc<SessionLock>,
+        bound: Option<super::BoundOpen>,
     ) -> Result<(Accounts, VaultHeld), BrainError> {
         self.calls.push("accounts");
         let (entered, free) = self.hold.take().expect("one start");
         let hold = Hold { entered, free };
         let accounts = match self.start {
-            Start::Held => held_accounts_until(profile, hold),
+            Start::Held => held_accounts_until(profile, hold, bound),
             #[cfg(test)]
             Start::Unsupported => failing_accounts(hold, || {
                 Err(VaultError::Store(CredentialStoreError::Unsupported))

@@ -20,6 +20,65 @@ mod staging;
 
 const SERVICE: &str = "authority-test";
 
+impl Authority {
+    pub(in crate::connections) fn open_parent_bound_fixture(
+        session: &SessionLock,
+        missing: Missing,
+        custody: u8,
+    ) -> Result<Option<Self>, AuthorityError> {
+        let opened =
+            Self::open_parent_bound_with(session, missing, || Some(Machine::test(1, custody)))?;
+        Ok(match opened {
+            BoundOpen::Ready(authority) => Some(*authority),
+            BoundOpen::HistoryOnly => None,
+        })
+    }
+}
+
+#[test]
+fn parent_bound_refuses_a_missing_newer_or_unrelated_authority() {
+    let setup = Setup::new("bound-not-an-authority");
+    let admit = || Authority::open_parent_bound_fixture(&setup.lock, Missing::Refuse, 1);
+    assert!(matches!(admit(), Err(AuthorityError::Unavailable(_))));
+    assert!(!setup.path().exists());
+    for version in [4, 999] {
+        setup
+            .raw()
+            .pragma_update(None, "user_version", version)
+            .unwrap();
+        assert!(matches!(admit(), Err(AuthorityError::NewerSchema)));
+    }
+    setup
+        .raw()
+        .execute_batch("PRAGMA user_version = 0; CREATE TABLE unrelated (id INTEGER);")
+        .unwrap();
+    assert!(matches!(admit(), Err(AuthorityError::Corrupt)));
+    let version: i64 = setup
+        .raw()
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 0);
+}
+
+#[test]
+fn parent_bound_refuses_malformed_legacy_authorities_instead_of_serving_history() {
+    for damage in [
+        "CREATE TABLE profile_host (id INTEGER)",
+        "DELETE FROM heads WHERE kind = 'anthropic'",
+        "UPDATE control SET marker = '{}'",
+        "INSERT INTO generations (generation, kind, state, chunks, bytes)
+         VALUES (zeroblob(16), 'host', 'active', 3, 10)",
+    ] {
+        let setup = Setup::new("bound-malformed");
+        drop(setup.open());
+        setup.raw().execute_batch(damage).unwrap();
+        assert!(matches!(
+            Authority::open_parent_bound_fixture(&setup.lock, Missing::Refuse, 1),
+            Err(AuthorityError::Corrupt)
+        ));
+    }
+}
+
 #[test]
 fn generation_names_must_match_the_writers_shape() {
     assert_eq!(

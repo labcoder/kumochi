@@ -162,7 +162,7 @@ pub(crate) fn accounts(scratch: &Scratch) -> Accounts {
 /// opens its vault.
 #[cfg(windows)]
 pub(crate) fn held_accounts(profile: Arc<crate::platform::SessionLock>) -> Accounts {
-    held_accounts_until(profile, ())
+    held_accounts_until(profile, (), None)
 }
 
 /// An account system whose vault opens with `open`, which fails or panics; its credential

@@ -59,6 +59,55 @@ const SIGNED_OUT: AccountView = AccountView::SignedOut {
     revocation_unconfirmed: false,
 };
 
+#[tokio::test]
+async fn history_only_keeps_the_vault_fenced_on_retry_and_starts_no_github_load() {
+    use crate::config::tuning::{OAuthTuning, TokenTuning};
+    use crate::connections::account::Opened;
+
+    let mut accounts = Accounts::history_only(
+        test_support::net(),
+        OAuthTuning::default(),
+        TokenTuning::default(),
+    )
+    .unwrap();
+    assert_eq!(accounts.opened(), Opened::Nothing);
+    assert!(!accounts.github.pending());
+    accounts.handle(Input::Op(AccountOp::Retry));
+    let reply = timeout(PATIENCE, async {
+        loop {
+            let event = accounts.next().await;
+            if matches!(event, Event::Machine(Input::Vault(Done::Loaded(_)))) {
+                break event;
+            }
+            accounts.handle(event);
+        }
+    })
+    .await
+    .unwrap();
+    assert!(matches!(
+        reply,
+        Event::Machine(Input::Vault(Done::Loaded(Err(VaultError::Fenced))))
+    ));
+    accounts.handle(reply);
+    assert_eq!(accounts.opened(), Opened::Nothing);
+    assert_eq!(accounts.view(), SIGNED_OUT);
+    let denied = UserError::new(
+        ErrorKey::CredentialsUnavailable,
+        Vec::new(),
+        vec![Action::Retry],
+    )
+    .unwrap();
+    assert_eq!(
+        accounts.handle(Input::Op(AccountOp::SignIn)),
+        [
+            ControlToShell::Error(denied),
+            ControlToShell::Account(SIGNED_OUT)
+        ]
+    );
+    let by = Instant::now() + PATIENCE;
+    assert_eq!(accounts.close(by, by).await, Stage::Confirmed);
+}
+
 #[cfg(not(windows))]
 #[tokio::test]
 async fn native_account_subsystem_refuses_at_the_credential_store_before_starting() {

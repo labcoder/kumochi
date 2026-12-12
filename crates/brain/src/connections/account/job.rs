@@ -257,6 +257,26 @@ impl<S: CredentialStore> fmt::Debug for Worker<S> {
 }
 
 impl Worker<NativeCredentialStore> {
+    pub(crate) fn admitted(
+        clock: Arc<dyn Clock>,
+        profile: Arc<SessionLock>,
+        authority: crate::connections::authority::Authority,
+    ) -> Self {
+        let mut authority = Some(authority);
+        Self::new(
+            Box::new(move || {
+                let store = admitted_store()?;
+                Ok(Vault::from_admitted(
+                    store,
+                    admitted_stage(),
+                    Arc::clone(&profile),
+                    authority.take().ok_or(VaultError::Fenced)?,
+                ))
+            }),
+            clock,
+        )
+    }
+
     /// The worker on the real credential store: the only way the brain reaches it outside tests.
     /// Its vault opens under `profile`, the lock the brain holds for its whole run.
     pub(crate) fn system(clock: Arc<dyn Clock>, profile: Arc<SessionLock>) -> Self {

@@ -62,6 +62,39 @@ fn schema(conn: &Connection) -> Vec<(String, String)> {
 }
 
 #[test]
+fn parent_bound_keeps_legacy_history_without_migrating_or_retiring_pending_rows() {
+    for version in [1, 2, 3, 5] {
+        let setup = Setup::new("bound-legacy");
+        old(&setup, version);
+        if version >= 3 {
+            let conn = setup.raw();
+            conn.pragma_update(None, "foreign_keys", false).unwrap();
+            conn.execute_batch(GITHUB).unwrap();
+            if version == 5 {
+                conn.execute_batch(STORE).unwrap();
+            }
+            conn.pragma_update(None, "user_version", version).unwrap();
+        }
+        let opened = Authority::open_parent_bound_fixture(&setup.lock, Missing::Refuse, 1).unwrap();
+        let state: (i64, i64, i64) = setup
+            .raw()
+            .query_row(
+                "SELECT user_version, lifetime,
+                        (SELECT count(*) FROM generations WHERE state = 'pending')
+                 FROM pragma_user_version, control",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(state, (version, 0, 1));
+        assert!(
+            opened.is_none(),
+            "v{version} grants no credential authority"
+        );
+    }
+}
+
+#[test]
 fn github_migration_matches_fresh_schema_and_preserves_existing_generations() {
     let fresh = Setup::new("github-fresh");
     let fresh_auth = fresh.open();
