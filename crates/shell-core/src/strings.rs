@@ -134,6 +134,8 @@ texts! {
     ChatLiveCut => "chat-live-cut",
     ChatEmpty => "chat-empty",
     ChatFixtureEngine => "chat-fixture-engine",
+    ChatGreetingHowto => "chat-greeting-howto",
+    ChatGreetingTyping => "chat-greeting-typing",
     ChatLoading => "chat-loading",
     ChatHistoryFailed => "chat-history-failed",
     ChatLoadingOlder => "chat-loading-older",
@@ -1098,12 +1100,12 @@ impl Strings {
             .collect()
     }
 
-    /// The message box's talk keys as one sentence, for a screen reader: "Hold Ctrl + Alt to speak".
-    pub fn talk_keys(&self, chord: ShortcutChord) -> String {
+    /// A line naming a chord's keys in words, such as "Hold Ctrl + Alt to speak".
+    pub fn with_keys(&self, text: Text, chord: ShortcutChord) -> String {
         let join = format!(" {} ", self.get(Text::KeycapJoin));
         let mut args = FluentArgs::new();
         args.set("keys", self.keycaps(chord).join(&join));
-        self.format(Text::MessageTalkKeys.id(), Some(&args))
+        self.format(text.id(), Some(&args))
     }
 
     /// A peek hint's words before and after the keys, which may sit anywhere in it.
@@ -1385,8 +1387,22 @@ mod tests {
         assert_eq!(strings.keycaps(ShortcutChord::DEFAULT), ["Ctrl", "Alt"]);
         assert_eq!(strings.keycaps(three), ["Right Ctrl", "Win", "F9"]);
         assert_eq!(
-            strings.talk_keys(ShortcutChord::DEFAULT),
+            strings.with_keys(Text::MessageTalkKeys, ShortcutChord::DEFAULT),
             "Hold Ctrl + Alt to speak"
+        );
+    }
+
+    #[test]
+    fn the_greeting_howto_names_the_chord_it_is_given() {
+        let strings = Strings::english();
+        let three = ShortcutChord::new(2 | 64, Some(9)).unwrap();
+        assert_eq!(
+            strings.with_keys(Text::ChatGreetingHowto, ShortcutChord::DEFAULT),
+            "Type below, or hold Ctrl + Alt to speak"
+        );
+        assert_eq!(
+            strings.with_keys(Text::ChatGreetingHowto, three),
+            "Type below, or hold Right Ctrl + Win + F9 to speak"
         );
     }
 
