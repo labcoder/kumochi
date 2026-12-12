@@ -5,10 +5,16 @@ use super::super::voice::tests::{connected, saved};
 use super::super::{Update, VoiceIntent};
 use super::*;
 
-const OFFLINE: VoiceHost<'static> = VoiceHost {
-    downloads_offline: true,
+const ONLINE: VoiceHost<'static> = VoiceHost {
+    models: VoiceModels::BOTH,
+    downloads_offline: false,
     microphone: Microphone::Unknown,
     sample_available: false,
+};
+
+const OFFLINE: VoiceHost<'static> = VoiceHost {
+    downloads_offline: true,
+    ..ONLINE
 };
 
 fn receive(state: &mut Settings, part: VoicePart, observed: PartState) {
@@ -49,7 +55,7 @@ fn send(state: &mut Settings, intent: VoiceIntent, action: VoiceAction, op: Sett
 fn both_models_offer_install_and_keep_progress_and_cancel_offline() {
     for (part, bytes) in [(SpeechInput, 670_478_772), (SpokenReplies, 65_051_089)] {
         let mut state = connected();
-        let online = VoiceHost::default();
+        let online = ONLINE;
         receive(&mut state, part, PartState::NotInstalled);
         let row = model(&state, part, online);
         assert_eq!(row.installed_bytes, bytes);
@@ -104,7 +110,7 @@ fn both_models_offer_install_and_keep_progress_and_cancel_offline() {
 fn both_models_retry_resumable_downloads_and_remove_without_internet() {
     for (part, bytes) in [(SpeechInput, 670_478_772), (SpokenReplies, 65_051_089)] {
         let mut state = connected();
-        let online = VoiceHost::default();
+        let online = ONLINE;
         receive(
             &mut state,
             part,
@@ -168,9 +174,7 @@ fn both_models_retry_resumable_downloads_and_remove_without_internet() {
 fn global_cancel_keeps_one_usable_button_when_hearing_you_is_pending() {
     let mut state = connected();
     receive(&mut state, SpeechInput, PartState::NotInstalled);
-    let install = model(&state, SpeechInput, VoiceHost::default())
-        .setup
-        .expect("install");
+    let install = model(&state, SpeechInput, ONLINE).setup.expect("install");
     send(
         &mut state,
         install,
@@ -340,6 +344,63 @@ fn access_and_selection_follow_the_current_microphone_observation() {
         windows_settings_available: true,
     };
     assert!(row(blocked).platform_action(select).is_none());
+}
+
+#[test]
+fn build_support_is_independent_of_model_status_and_microphone_access() {
+    let mut state = connected();
+    let waiting = state.voice_section(ONLINE);
+    assert_eq!(waiting.hearing_you.status, Text::VoiceStatusUnknown);
+    assert_eq!(waiting.talking_back.status, Text::SpokenRepliesUnknown);
+    assert_eq!(
+        waiting.microphone.notice(),
+        Some(Text::VoiceMicrophoneUnknown)
+    );
+
+    receive(&mut state, SpokenReplies, PartState::Ready);
+    let replies_only = VoiceHost {
+        models: VoiceModels {
+            spoken_replies: true,
+            ..VoiceModels::NONE
+        },
+        microphone: Microphone::Unsupported,
+        sample_available: true,
+        ..ONLINE
+    };
+    let section = state.voice_section(replies_only);
+    assert_eq!(section.hearing_you.status, Text::VoiceInputUnsupported);
+    assert_eq!(section.hearing_you.setup, None);
+    assert_eq!(
+        section.microphone.notice(),
+        Some(Text::VoiceMicrophoneUnsupported)
+    );
+    assert_eq!(section.speak_answers.choice, Some(false));
+    assert!(section.can_play);
+
+    let input_only = VoiceHost {
+        models: VoiceModels {
+            speech_input: true,
+            ..VoiceModels::NONE
+        },
+        microphone: Microphone::Unavailable,
+        ..replies_only
+    };
+    let section = state.voice_section(input_only);
+    assert_eq!(
+        section.hearing_you.setup.expect("install").action,
+        VoiceAction::Install
+    );
+    assert_eq!(
+        section.microphone.notice(),
+        Some(Text::VoiceMicrophoneUnavailable)
+    );
+    assert_eq!(
+        section.talking_back.line_status,
+        Text::VoiceRepliesUnsupported
+    );
+    assert_eq!(section.talking_back.state, None);
+    assert_eq!(section.talking_back.remove, None);
+    assert!(!section.can_play);
 }
 
 #[test]

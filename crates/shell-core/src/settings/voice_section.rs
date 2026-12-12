@@ -6,8 +6,27 @@ use kumochi_protocol::voice::VoicePart::{self, SpeechInput, SpokenReplies};
 use super::{Settings, VoiceAction, VoiceIntent};
 use crate::strings::Text;
 
+/// Which model owners the host can start, independent of this connection's observations.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VoiceModels {
+    pub speech_input: bool,
+    pub spoken_replies: bool,
+}
+
+impl VoiceModels {
+    pub const BOTH: Self = Self {
+        speech_input: true,
+        spoken_replies: true,
+    };
+    pub const NONE: Self = Self {
+        speech_input: false,
+        spoken_replies: false,
+    };
+}
+
 #[derive(Clone, Copy, Default)]
 pub struct VoiceHost<'a> {
+    pub models: VoiceModels,
     /// A known loss of Internet reachability, not a lost brain link. Unknown is not a refusal.
     pub downloads_offline: bool,
     pub microphone: Microphone<'a>,
@@ -26,6 +45,7 @@ pub struct MicrophoneDevice {
 pub enum Microphone<'a> {
     #[default]
     Unknown,
+    Unsupported,
     Unavailable,
     Blocked {
         windows_settings_available: bool,
@@ -42,6 +62,7 @@ pub enum Microphone<'a> {
 impl Microphone<'_> {
     pub fn notice(self) -> Option<Text> {
         match self {
+            Self::Unsupported => Some(Text::VoiceMicrophoneUnsupported),
             Self::Unavailable => Some(Text::VoiceMicrophoneUnavailable),
             Self::Blocked { .. } => Some(Text::VoiceMicrophoneBlocked),
             Self::Unknown
@@ -69,6 +90,7 @@ pub struct VoicePreference<'a, T> {
 }
 
 pub struct VoiceModel<'a> {
+    pub supported: bool,
     /// Catalog file bytes, including all files required by this part, not RAM or a rounded label.
     pub installed_bytes: u64,
     /// The brain's current state, including checked byte progress while downloading.
@@ -155,7 +177,7 @@ impl Settings {
                 error: self.talk_back_error(),
                 send_error: self.talk_back_send_error(),
             },
-            speak_restart_needed: self.talk_back_restart_needed(),
+            speak_restart_needed: host.models.spoken_replies && self.talk_back_restart_needed(),
             talking_back,
             can_play,
             free_memory_when_idle: VoicePreference {
@@ -170,6 +192,27 @@ impl Settings {
     }
 
     fn voice_model(&self, part: VoicePart, host: VoiceHost<'_>) -> VoiceModel<'_> {
+        let installed_bytes = part.files().map(|file| file.bytes).sum();
+        let unsupported = match part {
+            SpeechInput if !host.models.speech_input => Some(Text::VoiceInputUnsupported),
+            SpokenReplies if !host.models.spoken_replies => Some(Text::VoiceRepliesUnsupported),
+            _ => None,
+        };
+        if let Some(status) = unsupported {
+            return VoiceModel {
+                supported: false,
+                installed_bytes,
+                state: None,
+                status,
+                line_status: status,
+                setup: None,
+                remove: None,
+                pending: false,
+                request_error: None,
+                failure: None,
+                notice: None,
+            };
+        }
         let setup = self.voice_setup_intent(part);
         let pending = self.voice_setup_pending(part);
         let offline = host.downloads_offline
@@ -177,7 +220,8 @@ impl Settings {
                 matches!(intent.action, VoiceAction::Install | VoiceAction::Retry)
             });
         VoiceModel {
-            installed_bytes: part.files().map(|file| file.bytes).sum(),
+            supported: true,
+            installed_bytes,
             state: self.voice_part_state(part),
             status: self.voice_status(part),
             line_status: match self.voice_part_state(part) {

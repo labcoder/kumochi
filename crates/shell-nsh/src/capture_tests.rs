@@ -35,6 +35,8 @@ pub(super) fn connected_on(
     let heard = link.record_controls();
     let mut shell = Shell::with_chat(link, chat::Chat::default(), cuts);
     shell.delete_everything = true;
+    shell.voice_models = VoiceModels::BOTH;
+    shell.devices = voice_settings::Devices::default();
     let wired = Report::wired(&[Role::Surfaces, Role::Keys, Role::Pointer]);
     let bind = shell.start(wired, now).expect("wired");
     let done = |post: &Post| NativeEvent::Receipt(post.request.answer(Outcome::Done));

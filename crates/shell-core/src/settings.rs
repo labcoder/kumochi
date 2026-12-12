@@ -44,8 +44,8 @@ impl AppearanceFields {
 use voice::VoiceFeedback;
 pub use voice::{STT_UNLOAD_OPTIONS, VoiceAction, VoiceIntent};
 pub use voice_section::{
-    Microphone, MicrophoneDevice, VoiceHost, VoiceModel, VoicePlatformAction, VoicePreference,
-    VoiceSection,
+    Microphone, MicrophoneDevice, VoiceHost, VoiceModel, VoiceModels, VoicePlatformAction,
+    VoicePreference, VoiceSection,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -209,6 +209,12 @@ generation. Each part's status comes only from that snapshot, not its saved pref
 backend still owns idle timing and physical-release ordering; this UI adds no timer,
 microphone or hold behavior.
 
+`VoiceHost` separately names the model owners available in this build. `voice_section` offers
+no operation or restart advice for an unsupported part, even if it receives a model snapshot.
+It keeps the saved preferences intact. A supported part awaiting its first snapshot still has
+unknown status. Microphone support is independent: no observer is neither a permission denial
+nor a report that there are no devices.
+
 The two rows use the same setup control. NotInstalled offers Install and recoverable Failed
 states offer Retry; both send `InstallVoice` for that row's part, which can verify or fetch files.
 Only unloaded SpeechInput offers Load, which sends `LoadSpeechInput` and cannot fetch.

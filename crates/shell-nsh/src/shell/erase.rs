@@ -351,7 +351,7 @@ impl Shell {
             self.prefs.voice_section(VoiceHost {
                 microphone: microphone.current(),
                 sample_available: self.sample_available(),
-                ..Default::default()
+                ..self.voice_host()
             }),
             microphone.clone(),
             self.sample_view(),
@@ -365,7 +365,7 @@ impl Shell {
         generation: u64,
         press: VoicePress,
     ) {
-        use super::voice_settings::{Admission, MicPress};
+        use super::voice_settings::{Admission, MicPress, SettingsHost};
         let admission = Admission { host, generation };
         if !self.settings_admitted(admission) {
             return;
@@ -383,7 +383,7 @@ impl Shell {
                 self.microphone_pressed(admission, MicPress::Privacy(revision));
                 return;
             }
-            VoicePress::PlaySample => {
+            VoicePress::PlaySample if self.voice_models.spoken_replies => {
                 self.check_end();
                 self.play_sample();
                 return;
@@ -392,7 +392,10 @@ impl Shell {
                 self.stop_sample();
                 return;
             }
-            VoicePress::CheckMicrophone => {
+            VoicePress::CheckMicrophone
+                if matches!(host, SettingsHost::Welcome(_))
+                    && self.microphone_view().can_check() =>
+            {
                 self.check_pressed();
                 return;
             }
@@ -402,11 +405,21 @@ impl Shell {
             }
             _ => {}
         }
-        let section = self.prefs.voice_section(VoiceHost::default());
+        let section = self.prefs.voice_section(self.voice_host());
         let save = match press {
-            VoicePress::UseVoice(on) if !section.use_voice.pending => Save::HoldToTalk(on),
-            VoicePress::SpeakAnswers(on) if !section.speak_answers.pending => Save::TalkBack(on),
-            VoicePress::Idle(policy) if !section.free_memory_when_idle.pending => {
+            VoicePress::UseVoice(on)
+                if section.hearing_you.supported && !section.use_voice.pending =>
+            {
+                Save::HoldToTalk(on)
+            }
+            VoicePress::SpeakAnswers(on)
+                if section.talking_back.supported && !section.speak_answers.pending =>
+            {
+                Save::TalkBack(on)
+            }
+            VoicePress::Idle(policy)
+                if section.hearing_you.supported && !section.free_memory_when_idle.pending =>
+            {
                 Save::SttUnload(policy)
             }
             VoicePress::Model(intent)
