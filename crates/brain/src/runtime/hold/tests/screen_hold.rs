@@ -217,14 +217,20 @@ async fn a_screen_hold_captures_the_display_under_its_checks() {
     };
     let off = ScreenHolds::Off;
     assert_eq!(
-        brain.display_gate(Some(&luna)),
+        brain.display_gate(Some((luna.connection, &luna.model))),
         off(ScreenOff::ModelCantSee)
     );
     set(&mut brain, SettingsOp::SetShowScreen(false));
-    assert_eq!(brain.display_gate(Some(&sol)), off(ScreenOff::TurnedOff));
+    assert_eq!(
+        brain.display_gate(Some((sol.connection, &sol.model))),
+        off(ScreenOff::TurnedOff)
+    );
     set(&mut brain, SettingsOp::SetShowScreen(true));
     let client = brain.holds.screen.take();
-    assert_eq!(brain.display_gate(Some(&sol)), off(ScreenOff::Unsupported));
+    assert_eq!(
+        brain.display_gate(Some((sol.connection, &sol.model))),
+        off(ScreenOff::Unsupported)
+    );
     brain.holds.screen = client;
     let (out, mut output) = mpsc::channel(64);
     let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
@@ -734,7 +740,7 @@ async fn a_display_release_requires_the_armed_recipient_once_prepared() {
     let (mut brain, mut rig, _keep) = desk(&scratch).await;
     let (sol, other) = image_recipients(&mut brain);
     assert!(matches!(
-        brain.display_gate(Some(&other)),
+        brain.display_gate(Some((other.connection, &other.model))),
         ScreenHolds::On { .. }
     ));
     let (out, mut output) = mpsc::channel(16);
@@ -902,7 +908,7 @@ async fn a_screen_hold_reads_only_show_screen_at_recognition_release_and_the_run
 }
 
 /// `message` bringing `revision` as its first input's eligibility.
-fn eligible(
+pub(in crate::runtime) fn eligible(
     mut message: ControlToBrain,
     revision: Option<kumochi_protocol::message::NoticeRevision>,
 ) -> ControlToBrain {
@@ -1357,4 +1363,323 @@ async fn show_screen_off_closes_display_admission_until_its_save_fails() {
         .await;
         brain.close().await;
     }
+}
+
+/// The shell's ask for `choice`'s offer, or the default's, as the brain takes it, and its one
+/// answer.
+fn ask(
+    brain: &mut Brain,
+    link: &mut Link<'_, '_>,
+    output: &mut mpsc::Receiver<Vec<u8>>,
+    choice: Option<&ModelChoice>,
+) -> ScreenHolds {
+    let asked = choice.map(|choice| ScreenRecipient {
+        connection: choice.connection,
+        slug: choice.model.clone(),
+    });
+    assert!(
+        brain
+            .hold_control(&ControlToBrain::ScreenOfferFor(asked), link)
+            .unwrap()
+    );
+    let [answer]: [ScreenHolds; 1] = gates(output).try_into().expect("exactly one answer");
+    answer
+}
+
+/// `choice` offered as `name` at `revision`.
+fn offered(choice: &ModelChoice, name: &str, revision: NoticeRevision) -> ScreenHolds {
+    ScreenHolds::On {
+        model: kumochi_protocol::message::ModelName::new(name).unwrap(),
+        connection: choice.connection,
+        slug: choice.model.clone(),
+        revision,
+    }
+}
+
+/// A `ChatGPT` choice of `slug`.
+fn chatgpt(slug: &str) -> ModelChoice {
+    ModelChoice {
+        model: kumochi_protocol::message::ModelSlug::new(slug).unwrap(),
+        effort: kumochi_protocol::message::Effort::Low,
+        connection: kumochi_protocol::message::ConnectionKind::ChatGpt,
+    }
+}
+
+/// B2. The ask grants nothing: a hold armed under the offer for another seeing model, its thread
+/// read as the default, captures nothing and its line is `NotReady`. Mutation: the recipient
+/// check passes any choice.
+#[tokio::test]
+async fn an_ask_for_another_model_than_the_threads_captures_nothing() {
+    let scratch = Scratch::new("screen-offer-other-model");
+    let (mut brain, _rig, _keep) = desk(&scratch).await;
+    let (_, other) = image_recipients(&mut brain);
+    let (out, mut output) = mpsc::channel(64);
+    let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
+    let ready_notify = Notify::new();
+    let mut tap = Tap::from_env();
+    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    brain.screen_holds_changed(&mut link).unwrap();
+    controls(&mut output);
+    let ScreenHolds::On { revision, .. } = ask(&mut brain, &mut link, &mut output, Some(&other))
+    else {
+        panic!("the other model sees");
+    };
+    let g = KEY.gesture;
+    assert!(
+        brain
+            .hold_control(&eligible(recognized(g), Some(revision)), &mut link)
+            .unwrap()
+    );
+    prepared(&mut brain);
+    assert!(matches!(part(&brain), ScreenPart::Armed));
+    controls(&mut output);
+    let released = eligible(release(g, 100, 200, 0), Some(revision));
+    assert!(brain.hold_control(&released, &mut link).unwrap());
+    assert_eq!(controls(&mut output), [failed(g)]);
+    assert!(matches!(
+        brain.holds.submit_screen(),
+        Some(Screen::PictureNotIncluded(ScreenClass::NotReady))
+    ));
+    brain.holds.lost();
+    brain.close().await;
+}
+
+/// B3. Changing either the slug or the route advances the revision, even with equal
+/// sign-in tags. Asking for the default again never revives its first notice.
+#[tokio::test]
+async fn an_ask_that_leaves_and_returns_never_revives_its_first_offer() {
+    use crate::coordinator::{PictureRoutes, Ready};
+    use kumochi_protocol::message::{ConnectionKind, ModelInfo, ModelName};
+
+    let scratch = Scratch::new("screen-offer-aba");
+    let (mut brain, _rig, _keep) = desk(&scratch).await;
+    let (sol, other) = image_recipients(&mut brain);
+    let cross_route = ModelChoice {
+        connection: ConnectionKind::ClaudeCode,
+        ..other.clone()
+    };
+    let name = "Fixture model";
+    let tag = 7;
+    brain.coordinator.handle(signed_in(tag)).unwrap();
+    brain
+        .coordinator
+        .set_pictures(PictureRoutes::new(false, true));
+    brain
+        .coordinator
+        .handle(Input::Engines(
+            cross_route.connection,
+            Availability::Ready(Ready {
+                connection: crate::context::ConnectionTag(tag),
+                models: vec![ModelInfo {
+                    slug: cross_route.model.clone(),
+                    display_name: ModelName::new(name).unwrap(),
+                    supported_efforts: None,
+                }],
+                images: vec![cross_route.model.clone()],
+                trusted_draw: false,
+            }),
+        ))
+        .unwrap();
+    brain.holds.opened();
+    let (out, mut output) = mpsc::channel(64);
+    let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
+    let ready_notify = Notify::new();
+    let mut tap = Tap::from_env();
+    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    brain.screen_holds_changed(&mut link).unwrap();
+    let first = NoticeRevision::FIRST;
+    assert_eq!(gates(&mut output), [offered(&sol, name, first)]);
+    let mut revision = first;
+    for (target, recipient) in [
+        (Some(&other), &other),
+        (Some(&cross_route), &cross_route),
+        (Some(&other), &other),
+        (None, &sol),
+    ] {
+        revision = revision.next();
+        assert_eq!(
+            ask(&mut brain, &mut link, &mut output, target),
+            offered(recipient, name, revision)
+        );
+    }
+    captures_nothing(&mut brain, &mut link, &mut output, 21, Some(first));
+    brain.close().await;
+}
+
+/// B4. Every ask is answered once, though nothing changed: the same blind model, another blind
+/// one, then none. A wake that isn't an ask still sends nothing new. Mutation: let an ask take
+/// the unchanged gate's early return.
+#[tokio::test]
+async fn every_ask_is_answered_once_even_when_nothing_changed() {
+    let scratch = Scratch::new("screen-offer-answered");
+    let (mut brain, _rig, _keep) = desk(&scratch).await;
+    let luna = chatgpt("gpt-6-luna");
+    set(&mut brain, SettingsOp::SetDefaultModel(luna.clone()));
+    let (out, mut output) = mpsc::channel(64);
+    let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
+    let ready_notify = Notify::new();
+    let mut tap = Tap::from_env();
+    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    brain.screen_holds_changed(&mut link).unwrap();
+    assert_eq!(
+        gates(&mut output),
+        [ScreenHolds::Off(ScreenOff::ModelCantSee)]
+    );
+    for choice in [Some(&luna), Some(&chatgpt("gpt-6-nova")), None] {
+        assert_eq!(
+            ask(&mut brain, &mut link, &mut output, choice),
+            ScreenHolds::Off(ScreenOff::ModelCantSee),
+            "{choice:?}"
+        );
+    }
+    brain.screen_holds_changed(&mut link).unwrap();
+    assert!(output.is_empty());
+    brain.close().await;
+}
+
+/// B5. An ask that moves to a seeing or blind model while a part is armed cannot
+/// release that part or report the replacement model's capabilities on the original turn.
+#[tokio::test]
+async fn an_ask_that_moves_while_a_part_is_armed_releases_nothing() {
+    let scratch = Scratch::new("screen-offer-moved");
+    let (mut brain, _rig, _keep) = desk(&scratch).await;
+    let (_, other) = image_recipients(&mut brain);
+    let blind = chatgpt("gpt-6-luna");
+    let (out, mut output) = mpsc::channel(64);
+    let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
+    let ready_notify = Notify::new();
+    let mut tap = Tap::from_env();
+    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    brain.coordinator.handle(signed_in(7)).unwrap();
+    for (g, replacement) in [
+        (KEY.gesture, &other),
+        (GestureId(KEY.gesture.0 + 1), &blind),
+    ] {
+        let ScreenHolds::On { revision, .. } = ask(&mut brain, &mut link, &mut output, None) else {
+            panic!("the default sees");
+        };
+        let first = Some(revision);
+        assert!(
+            brain
+                .hold_control(&eligible(recognized(g), first), &mut link)
+                .unwrap()
+        );
+        prepared(&mut brain);
+        assert!(matches!(part(&brain), ScreenPart::Armed));
+        controls(&mut output);
+        let answer = ask(&mut brain, &mut link, &mut output, Some(replacement));
+        if replacement == &blind {
+            assert_eq!(answer, ScreenHolds::Off(ScreenOff::ModelCantSee));
+        } else {
+            assert_eq!(answer, offered(&other, "Fixture model", revision.next()));
+        }
+        let released = eligible(release(g, 100, 200, 0), first);
+        assert!(brain.hold_control(&released, &mut link).unwrap());
+        assert_eq!(controls(&mut output), [failed(g)]);
+        assert!(brain.holds.pending.is_some(), "the words go on");
+        assert!(matches!(
+            brain.holds.submit_screen(),
+            Some(Screen::PictureNotIncluded(ScreenClass::NotReady))
+        ));
+        brain.holds.lost();
+    }
+    brain.close().await;
+}
+
+/// B6. A Claude Code chat under a `ChatGPT` default that isn't ready is offered on Claude Code:
+/// a new Claude Code sign-in counts the revision up, a `ChatGPT` sign-in doesn't. Mutation: read
+/// the sign-in from the default's route.
+#[tokio::test]
+async fn an_ask_on_claude_code_follows_its_own_sign_in() {
+    use crate::coordinator::{PictureRoutes, Ready};
+    use kumochi_protocol::message::{ConnectionKind, ModelInfo, ModelName};
+
+    let scratch = Scratch::new("screen-offer-claude");
+    let (mut brain, _release, _decoded, _fetch) =
+        crate::runtime::tests::holds::input(&scratch, Vec::new(), "not submitted").await;
+    let rig = crate::supervise::fixture::start::<crate::screen::Holds>();
+    brain.holds.screen = Some(Arc::new(HoldClient::new(rig.handle.clone())));
+    brain.holds.display_capture = true;
+    set(&mut brain, SettingsOp::SetShowScreen(true));
+    set(
+        &mut brain,
+        SettingsOp::SetDefaultModel(chatgpt("gpt-6-sol")),
+    );
+    let seen = ModelChoice {
+        connection: ConnectionKind::ClaudeCode,
+        ..chatgpt("seen")
+    };
+    brain
+        .coordinator
+        .set_pictures(PictureRoutes::new(false, true));
+    let claude = |tag| {
+        Input::Engines(
+            ConnectionKind::ClaudeCode,
+            Availability::Ready(Ready {
+                connection: crate::context::ConnectionTag(tag),
+                models: vec![ModelInfo {
+                    slug: seen.model.clone(),
+                    display_name: ModelName::new("Seen").unwrap(),
+                    supported_efforts: None,
+                }],
+                images: vec![seen.model.clone()],
+                trusted_draw: false,
+            }),
+        )
+    };
+    brain.coordinator.handle(claude(5)).unwrap();
+    let (out, mut output) = mpsc::channel(64);
+    let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
+    let ready_notify = Notify::new();
+    let mut tap = Tap::from_env();
+    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    brain.screen_holds_changed(&mut link).unwrap();
+    assert_eq!(gates(&mut output), [ScreenHolds::Off(ScreenOff::NotReady)]);
+    let first = NoticeRevision::FIRST.next();
+    assert_eq!(
+        ask(&mut brain, &mut link, &mut output, Some(&seen)),
+        offered(&seen, "Seen", first)
+    );
+    brain.coordinator.handle(signed_in(7)).unwrap();
+    brain.screen_holds_changed(&mut link).unwrap();
+    assert_eq!(gates(&mut output), []);
+    brain.coordinator.handle(claude(6)).unwrap();
+    brain.screen_holds_changed(&mut link).unwrap();
+    assert_eq!(gates(&mut output), [offered(&seen, "Seen", first.next())]);
+    brain.close().await;
+}
+
+/// B7. A new connection's first offer is the default's, whatever the last one asked. Mutation:
+/// keep the ask across `opened`.
+#[tokio::test]
+async fn a_new_connections_first_offer_is_the_defaults() {
+    let scratch = Scratch::new("screen-offer-reconnect");
+    let (mut brain, _rig, _keep) = desk(&scratch).await;
+    let (out, mut output) = mpsc::channel(64);
+    let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
+    let ready_notify = Notify::new();
+    let mut tap = Tap::from_env();
+    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    brain.screen_holds_changed(&mut link).unwrap();
+    controls(&mut output);
+    assert_eq!(
+        ask(
+            &mut brain,
+            &mut link,
+            &mut output,
+            Some(&chatgpt("gpt-6-luna"))
+        ),
+        ScreenHolds::Off(ScreenOff::ModelCantSee)
+    );
+    brain.holds.opened();
+    brain.screen_holds_changed(&mut link).unwrap();
+    assert_eq!(
+        gates(&mut output),
+        [offered(
+            &chatgpt("gpt-6-sol"),
+            "GPT-6 Sol",
+            NoticeRevision::FIRST
+        )]
+    );
+    brain.close().await;
 }

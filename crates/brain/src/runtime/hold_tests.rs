@@ -1054,7 +1054,7 @@ async fn a_voice_hold_uses_the_committed_task_model_and_effort() {
     let (mut brain, release, mut decoded, _fetch) =
         input(&scratch, vec![105, -5], "new spoken words").await;
     let (_, choice) = image_recipients(&mut brain);
-    assert!(brain.account.takes_images(&choice));
+    assert!(brain.account.takes_images(choice.connection, &choice.model));
     let (send, mut requests) = mpsc::unbounded_channel();
     brain.engine = Box::new(Requested(send));
     let ((control, data), mut shell) = duplex();
@@ -1149,8 +1149,11 @@ async fn a_screen_hold_on_a_seeing_task_under_a_blind_default_runs_its_exact_cho
     };
     set(&mut brain, SettingsOp::SetDefaultModel(blind.clone()));
     let gate = |brain: &Brain, choice: &ModelChoice| {
-        let capture = brain.holds.can_capture_display();
-        brain.picture_gate(Some(choice), capture, brain.show_screen_enabled())
+        brain.picture_gate(
+            Some((choice.connection, &choice.model)),
+            brain.holds.can_capture_display(),
+            brain.show_screen_enabled(),
+        )
     };
     assert_eq!(
         gate(&brain, &blind),
@@ -1225,6 +1228,150 @@ async fn a_screen_hold_on_a_seeing_task_under_a_blind_default_runs_its_exact_cho
     assert!(requests.is_empty());
     brain.close().await;
     assert_eq!(users(&scratch), ["earlier words", "new spoken words"]);
+}
+
+/// B1. The same task under the same blind default, once the shell asks about the task's model:
+/// the answer offers Sol, the hold under it captures, and the run carries one image for Sol.
+/// Mutation: `offered` ignores the ask.
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one asked screen hold through the running brain"
+)]
+async fn a_screen_hold_on_a_seeing_task_asked_about_under_a_blind_default_sends_its_picture() {
+    use crate::runtime::hold::tests::screen_hold::{eligible, release as released, seeing};
+    use crate::runtime::hold::tests::set;
+    use kumochi_protocol::message::{ScreenHolds, ScreenRecipient, SettingsOp};
+    type Request = <crate::screen::Holds as crate::supervise::Kind>::Request;
+    type Reply = <crate::screen::Holds as crate::supervise::Kind>::Reply;
+
+    let scratch = Scratch::new("hold-asked-seeing-recipient");
+    let task = seed_task_for_a_screen_hold(&scratch);
+    let (mut brain, release, mut decoded, _fetch) =
+        input(&scratch, vec![105, -5], "words and a picture").await;
+    let mut rig = seeing(&mut brain);
+    let exact = ModelChoice {
+        model: ModelSlug::new("gpt-6-sol").unwrap(),
+        effort: Effort::High,
+        connection: ConnectionKind::ChatGpt,
+    };
+    let blind = ModelChoice {
+        model: ModelSlug::new("gpt-6-luna").unwrap(),
+        effort: Effort::Low,
+        connection: ConnectionKind::ChatGpt,
+    };
+    set(&mut brain, SettingsOp::SetDefaultModel(blind));
+    brain.fixture = Some(crate::coordinator::Ready {
+        images: vec![exact.model.clone()],
+        ..crate::coordinator::Ready::fixture()
+    });
+    let mut observed = brain.observe();
+    let (seen, mut requests) = mpsc::unbounded_channel();
+    let (started, mut round) = mpsc::unbounded_channel();
+    let go = Arc::new(tokio::sync::Notify::new());
+    brain.engine = Box::new(Paced {
+        started,
+        go: Arc::clone(&go),
+        seen,
+    });
+    let ((control, data), mut shell) = duplex();
+    let mut tap = Tap::from_env();
+    let client = async {
+        opened(&mut shell).await;
+        commit_hold_model(&mut shell, task, &exact).await;
+        shell
+            .send(&ControlToBrain::ScreenOfferFor(Some(ScreenRecipient {
+                connection: ConnectionKind::ChatGpt,
+                slug: exact.model.clone(),
+            })))
+            .await;
+        let answer = loop {
+            let next = tokio::time::timeout(super::PATIENCE, shell.next_control())
+                .await
+                .expect("in time")
+                .expect("readable");
+            if let Some(ControlToShell::ScreenHolds(state)) = next {
+                break state;
+            }
+        };
+        let ScreenHolds::On {
+            connection: ConnectionKind::ChatGpt,
+            slug,
+            revision,
+            ..
+        } = answer
+        else {
+            panic!("the ask wasn't offered: {answer:?}");
+        };
+        assert_eq!(slug, exact.model);
+        shell
+            .send(&ControlToBrain::ScreenHoldRecognized {
+                gesture: G,
+                thread: Some(task),
+                selection: 1,
+                t_qpc: 1,
+                notice: Some(revision),
+            })
+            .await;
+        status(&mut shell, HoldStatus::Admitted).await;
+        shell
+            .send(&eligible(released(G, 100, 200, 2), Some(revision)))
+            .await;
+        let (id, display) = rig.next().await;
+        crate::screen::hold_frame(&rig, id, display).await;
+        assert_eq!(
+            shell.control().await,
+            Some(ControlToShell::CaptureDone {
+                capture_for: CaptureFor::Gesture(G)
+            })
+        );
+        let (id, seal) = rig.next().await;
+        let Request::Seal(key) = seal else {
+            panic!("not a seal: {seal:?}")
+        };
+        let sealed = Reply::Sealed(key, crate::screen::ScreenContext::fixture(PICTURE));
+        rig.reply(id, &sealed).await;
+        while !matches!(observed.recv().await, Some(Seen::PictureSealed)) {}
+        packet(&mut shell, 16_000, 0, true, vec![105, -5]).await;
+        release_source(&mut shell, 1).await;
+        status(&mut shell, HoldStatus::Transcribing).await;
+        assert_eq!(decoded.recv().await, Some(()));
+        release.send(()).unwrap();
+        let (run, _) = shell.state().await;
+        assert_eq!(round.recv().await, Some(()));
+        told_at_the_grant(&mut shell, &go).await;
+        assert!(matches!(shell.data().await, DataToShell::Models { .. }));
+        assert_eq!(
+            shell.data().await,
+            DataToShell::EventsChanged { thread: task }
+        );
+        shell.held(G, "words and a picture").await;
+        shell.read_to_end(run).await;
+        drop(shell);
+    };
+    let (_, ()) = tokio::time::timeout(super::PATIENCE, async {
+        tokio::join!(brain.serve(control, data, &mut tap), client)
+    })
+    .await
+    .unwrap();
+    let request = requests.try_recv().unwrap();
+    assert_eq!(request.thread, task);
+    assert_eq!(request.request.choice, Some(exact));
+    let jpeg = crate::context::Jpeg::new(PICTURE.to_vec()).unwrap();
+    let images: Vec<_> = request
+        .request
+        .input
+        .iter()
+        .filter_map(|item| match item {
+            crate::context::InputItem::Image(image) => Some(image),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(images, [&jpeg]);
+    assert!(requests.is_empty());
+    brain.close().await;
+    assert_eq!(users(&scratch), ["earlier words", "words and a picture"]);
+    stored_with_its_picture(&scratch, Some(task));
 }
 
 #[tokio::test]

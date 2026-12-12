@@ -15,8 +15,8 @@ use std::time::Duration;
 use kumochi_protocol::message::{
     CaptureFailure, CaptureFor, ConnectionKind, ControlToBrain, ControlToShell, DataToShell,
     HoldFailure, HoldStatus, MAX_HOLD_CHUNKS, MAX_TRANSCRIPT_BYTES, MicPcm, ModelChoice, ModelSlug,
-    NoticeRevision, PartState, ScreenClass, ScreenHolds, ScreenOff, SettingsOp, ThreadId, ThreadOp,
-    WorkingTask,
+    NoticeRevision, PartState, ScreenClass, ScreenHolds, ScreenOff, ScreenRecipient, SettingsOp,
+    ThreadId, ThreadOp, WorkingTask,
 };
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::time::Instant;
@@ -28,6 +28,12 @@ use crate::platform::ShellProcess;
 use crate::screen::HoldClient;
 use crate::voice::stt::{Decode, SttHandle, SttResult};
 use screen::{Outcome, ScreenAcceptance, ScreenEvent, ScreenPart, capturing};
+
+#[derive(Clone, Copy)]
+enum OfferUpdate {
+    Changed,
+    Requested,
+}
 
 #[derive(Debug)]
 enum FailureStage {
@@ -166,6 +172,8 @@ pub(super) struct Holds {
     screen_sent: Option<(ScreenHolds, Option<crate::context::ConnectionTag>)>,
     /// The revision of the last offer sent on this connection.
     notice: Option<NoticeRevision>,
+    /// The model the shell last asked the offer to speak for on this connection; else the default.
+    asked: Option<ScreenRecipient>,
     /// How long ago a shell's input stamp was taken; tests replace the clock.
     stamp_age: fn(u64) -> Option<Duration>,
     /// The worker grant's remaining budget, independently of the brain's wake timer.
@@ -254,6 +262,7 @@ impl Default for Holds {
             display_capture: crate::platform::DISPLAY_CAPTURE,
             screen_sent: None,
             notice: None,
+            asked: None,
             stamp_age: crate::platform::qpc_age,
             #[cfg(not(test))]
             screen_time_left: crate::platform::qpc_left,
@@ -335,6 +344,7 @@ impl Holds {
         self.high = 0;
         self.screen_sent = None;
         self.notice = None;
+        self.asked = None;
         self.typed.opened();
     }
 
@@ -563,6 +573,12 @@ impl Brain {
             ControlToBrain::ScreenRelease { gesture, .. } => {
                 self.screen_release(key(*gesture), message, link)?;
             }
+            ControlToBrain::ScreenOfferFor(asked) => {
+                // shortcut: an Off answer names no model, so a stale Off can briefly read as the new
+                // ask's; give Off the recipient's identity if a shell ever needs that.
+                self.holds.asked.clone_from(asked);
+                self.send_screen_holds(OfferUpdate::Requested, link)?;
+            }
             ControlToBrain::GestureCancel { gesture } => {
                 self.holds.high = self.holds.high.max(gesture.0);
                 let key = key(*gesture);
@@ -786,9 +802,18 @@ impl Brain {
             .snapshot
             .as_ref()
             .and_then(|snapshot| snapshot.defaults.choice.clone());
-        // The gate passed for the default model; the thread may pin another.
+        // Armed for the offer's model; release and hand-over refuse any other too (defence in depth).
+        let other_model = matches!(hold.screen, ScreenPart::Armed)
+            && !hold.matches_screen_recipient(choice.as_ref());
         if !matches!(hold.screen, ScreenPart::None) {
-            match self.display_gate(choice.as_ref()) {
+            match self.display_gate(
+                choice
+                    .as_ref()
+                    .map(|choice| (choice.connection, &choice.model)),
+            ) {
+                ScreenHolds::On { .. } if other_model => {
+                    self.holds.close_screen_as(Some(ScreenClass::NotReady));
+                }
                 ScreenHolds::On { .. } => {}
                 // Switched off by the user, so the hold goes on as voice with no line.
                 ScreenHolds::Off(ScreenOff::TurnedOff) => self.holds.close_screen_as(None),
@@ -1128,9 +1153,18 @@ impl Brain {
         }
     }
 
-    /// Sends the gate's state for the default model once per connection, then whenever it
-    /// changes. It speaks for the screen's picture at release, which is the hold the shell sends.
+    /// Sends the gate's state for the model asked about, else the default, once per connection,
+    /// then whenever it changes. It speaks for the screen's picture at release.
     pub(super) fn screen_holds_changed(&mut self, link: &mut Link<'_, '_>) -> Result<(), Full> {
+        self.send_screen_holds(OfferUpdate::Changed, link)
+    }
+
+    /// A requested offer is sent even when nothing changed.
+    fn send_screen_holds(
+        &mut self,
+        update: OfferUpdate,
+        link: &mut Link<'_, '_>,
+    ) -> Result<(), Full> {
         // A pending hold's picture closes once its own recipient stops taking pictures, so the
         // same capture can't regain permission if the fact comes back; the voice turn goes on.
         if self.holds.pending.as_ref().is_some_and(|hold| {
@@ -1158,7 +1192,9 @@ impl Brain {
             ScreenHolds::Off(_) => None,
         };
         let sent = self.holds.screen_sent.as_ref();
-        if sent.is_some_and(|sent| sent.0 == state && sent.1 == tag) {
+        if matches!(update, OfferUpdate::Changed)
+            && sent.is_some_and(|sent| sent.0 == state && sent.1 == tag)
+        {
             return Ok(());
         }
         // Only a change in what the offer authorizes counts the revision up; a new label doesn't.
@@ -1177,29 +1213,41 @@ impl Brain {
         Ok(())
     }
 
-    /// The offer for the default model now, and the sign-in it goes on.
+    /// The offer for the model asked about, else the default, now, and the sign-in of its route.
     fn offered(&self) -> (ScreenHolds, Option<crate::context::ConnectionTag>) {
-        let choice = self.config.view().default_model.clone();
-        let state = self.display_gate(choice.as_ref());
-        let tag =
-            choice.and_then(
-                |choice| match self.coordinator.availability_of(choice.connection) {
-                    crate::coordinator::Availability::Ready(ready) => Some(ready.connection),
-                    _ => None,
-                },
-            );
+        let default = self.config.view().default_model.clone();
+        let recipient = match &self.holds.asked {
+            Some(asked) => Some((asked.connection, &asked.slug)),
+            None => default
+                .as_ref()
+                .map(|choice| (choice.connection, &choice.model)),
+        };
+        let state = self.display_gate(recipient);
+        let tag = recipient.and_then(|(connection, _)| {
+            match self.coordinator.availability_of(connection) {
+                crate::coordinator::Availability::Ready(ready) => Some(ready.connection),
+                _ => None,
+            }
+        });
         (state, tag)
     }
 
-    /// Whether `notice`, the offer a hold's first input was seen under, is the `On` last sent and
-    /// still says what the brain would send now. None, an older revision or a moved authority
-    /// never is, though the offer may look the same again.
-    pub(super) fn offer_holds(&self, notice: Option<NoticeRevision>) -> bool {
-        notice.is_some()
-            && notice == self.holds.notice
-            && self.holds.screen_sent.as_ref().is_some_and(|sent| {
-                matches!(sent.0, ScreenHolds::On { .. }) && *sent == self.offered()
-            })
+    /// The model `notice`, the offer a hold's first input was seen under, named: only while it is
+    /// the `On` last sent and still says what the brain would send now. None, an older revision or
+    /// a moved authority never is, though the offer may look the same again.
+    pub(super) fn offer_named(
+        &self,
+        notice: Option<NoticeRevision>,
+    ) -> Option<(ConnectionKind, &ModelSlug)> {
+        let sent = self.holds.screen_sent.as_ref().filter(|sent| {
+            notice.is_some() && notice == self.holds.notice && **sent == self.offered()
+        })?;
+        match &sent.0 {
+            ScreenHolds::On {
+                connection, slug, ..
+            } => Some((*connection, slug)),
+            ScreenHolds::Off(_) => None,
+        }
     }
 
     /// Takes a screen task's answer. The capture's end, either way, releases the shell's
