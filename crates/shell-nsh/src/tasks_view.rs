@@ -869,7 +869,7 @@ fn time(strings: &Strings, moved_ms: i64, shown_ms: i64) -> String {
     strings.counted(text, count)
 }
 
-/// A state's colour, for its mark and its header's name.
+/// A state's label colour, also used for marks other than the sleeping crescent.
 fn ink(group: Group) -> AdaptiveColor {
     let theme = theme();
     let tone = |tone: Tone, fallback| theme.color(tone.token()).unwrap_or(fallback);
@@ -877,8 +877,7 @@ fn ink(group: Group) -> AdaptiveColor {
         Group::NeedsYou => tone(Tone::Attention, theme.destructive),
         Group::Working => tone(Tone::Info, theme.primary),
         Group::Done => theme.primary,
-        Group::Earlier => theme.muted_foreground,
-        Group::Sleeping => tone(Tone::SubtleForeground, theme.muted_foreground),
+        Group::Earlier | Group::Sleeping => theme.muted_foreground,
     }
 }
 
@@ -900,12 +899,12 @@ fn mark(group: Group) -> impl IntoElement {
         .items_center()
         .justify_center()
         .accessibility_elements_hidden(true);
-    let glyph = |glyph: &'static str| {
+    let glyph = |glyph: &'static str, ink: fn() -> AdaptiveColor| {
         text(glyph)
             .text_size(px(12.0))
             .line_height(px(14.0))
             .font_weight(FontWeight::SEMIBOLD)
-            .text_color(move || ink(group))
+            .text_color(ink)
     };
     match group {
         Group::NeedsYou => slot.child(dot(group, 10.0)),
@@ -914,8 +913,13 @@ fn mark(group: Group) -> impl IntoElement {
             .border_2()
             .border_color(move || ink(group).opacity(0.35))
             .child(dot(group, 6.0)),
-        Group::Done => slot.child(glyph("\u{2713}")),
-        Group::Sleeping => slot.child(glyph("\u{263E}")),
+        Group::Done => slot.child(glyph("\u{2713}", || ink(Group::Done))),
+        Group::Sleeping => slot.child(glyph("\u{263E}", || {
+            let theme = theme();
+            theme
+                .color(Tone::SubtleForeground.token())
+                .unwrap_or(theme.muted_foreground)
+        })),
         Group::Earlier => slot,
     }
 }

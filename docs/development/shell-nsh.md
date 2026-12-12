@@ -1861,6 +1861,7 @@ header with its mark and card count; each card has its mark, title, its line and
 line with an ellipsis, so a long summary never takes the title's room; Working's phase and the
 time sit on the title's row. Working holds one card at most, with "One task works at a time."
 under it.
+Sleeping labels use muted foreground for legibility; their decorative crescent stays subtle.
 Sleeping is hidden until "Show sleeping · n", where n counts the sleeping tasks this page holds
 (`Overview::hidden`), not the brain's count across every page. Hide beside Sleeping's header puts
 it away, or "Hide sleeping" at the foot while the page holds none; a sleeping search hit shows

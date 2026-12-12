@@ -223,12 +223,17 @@ impl Component for Given {
 
 /// The overview of `cards`, mounted, and what it mounted.
 fn mounted(cards: Cards) -> (Core<TextEngine>, Vec<MountItem>) {
+    mounted_in(cards, palette::Look::MatchSystem)
+}
+
+fn mounted_in(cards: Cards, look: palette::Look) -> (Core<TextEngine>, Vec<MountItem>) {
     GIVEN.set(Some(cards));
     let mut core = Core::new(
         TextEngine::default(),
         Extent::new(Points(520.0), Points(1200.0)),
     );
     core.set_tokens(palette::tokens().expect("the product theme"));
+    core.set_appearance(palette::appearance(look));
     core.set_tree_order_tracking(true);
     core.mount_root(&Root::new::<Given>(|| ()));
     let items = core.commit().expect("the overview mounted").items;
@@ -306,26 +311,44 @@ fn a_later_projection_reads_each_cards_time_again() {
 #[test]
 fn hide_shows_only_for_the_choice_and_stays_reachable_while_it_holds() {
     let asleep = || vec![(Group::Sleeping, vec![card(6, "Old notes", None)])];
-    let hide = |cards| {
-        let (_, items) = mounted(cards);
-        let texts = texts(&items);
+    let hide = |items: &[MountItem]| {
+        let texts = texts(items);
         ["Hide", "Hide sleeping"].map(|label| texts.iter().any(|text| text == label))
     };
     assert_eq!(
-        hide(searched(sleeping(Sleeping::Hidden, asleep()))),
+        hide(&mounted(searched(sleeping(Sleeping::Hidden, asleep()))).1),
         [false, false],
         "a sleeping search hit shows, but there is no choice to undo"
     );
     assert_eq!(
-        hide(searched(sleeping(Sleeping::Shown, asleep()))),
+        hide(&mounted(searched(sleeping(Sleeping::Shown, asleep()))).1),
         [false, false]
     );
-    assert_eq!(hide(sleeping(Sleeping::Shown, asleep())), [true, false]);
+    for (look, heading, crescent) in [
+        (palette::Look::Day, 0x5553_6BFF, 0x6C6A_82FF),
+        (palette::Look::Dusk, 0xB4B1_C9FF, 0x8F8C_A6FF),
+    ] {
+        let (_, items) = mounted_in(sleeping(Sleeping::Shown, asleep()), look);
+        assert_eq!(hide(&items), [true, false]);
+        for (label, ink) in [("Sleeping", heading), ("\u{263E}", crescent)] {
+            let mut colors = items.iter().filter_map(|item| match item {
+                MountItem::Text { text, .. } if text.text == label => {
+                    Some(text.spans[0].style.color.0)
+                }
+                _ => None,
+            });
+            assert_eq!(colors.next(), Some(ink), "{look:?}: {label}");
+            assert!(colors.all(|color| color == ink), "{look:?}: {label}");
+        }
+    }
     assert_eq!(
-        hide(sleeping(
-            Sleeping::Shown,
-            vec![(Group::Earlier, vec![card(7, "Blog outline", None)])]
-        )),
+        hide(
+            &mounted(sleeping(
+                Sleeping::Shown,
+                vec![(Group::Earlier, vec![card(7, "Blog outline", None)])]
+            ))
+            .1
+        ),
         [false, true],
         "no sleeping task on this page carries Hide, so the foot does"
     );
