@@ -267,9 +267,10 @@ sequenceDiagram
   lock refusal also makes no folder, but the check runs after missing standard folders
   are made, so they stay. When another brain
   holds the lock, or this one doesn't hold the vault's, the view is `InUse`.
-- **Signed in.** `auth status --json` must exit 0 or 1 and print `loggedIn`. `configDirectory`
-  must name exactly Kumochi's `config` folder, byte for byte: any other folder is `OtherFolder`,
-  and a `null` or mistyped one is malformed, both failing closed. It's printed from 2.1.268
+- **Signed in.** `auth status --json` must exit 0 or 1 and print a JSON object with a boolean
+  `loggedIn` field, not a positional array. `configDirectory` must name exactly Kumochi's `config`
+  folder, byte for byte: any other folder is `OtherFolder`, and a `null` or mistyped one is
+  malformed, both failing closed. It's printed from 2.1.268
   (`PRINTS_FOLDER`), so only a version found below that may leave it out; from 2.1.268 a status
   without it is malformed, which keeps the check that Claude Code read Kumochi's own sign-in.
   Whatever sign-in the user
