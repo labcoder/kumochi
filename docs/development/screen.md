@@ -189,6 +189,23 @@ Source regressions do not establish
 compositor timing or pixel privacy; the dock, bubble and proxy cases are checked in a capture
 session on the reference machine.
 
+### A typed send's cover
+
+NativeShell covers a typed send that asks for the screen the way it covers a hold's release
+(`shell/chat/screen_send.rs`). The send is numbered under the pictured limit before anything is
+covered, then stamped at the press with the input counter and the pointer. Its lease is taken for
+`CaptureFor::Turn(turn)`, and the counter is read again once the last surface is excluded. One
+`TextSubmit { Screen }` carries both readings and is written only after the screen watch starts;
+the lease stays published for that turn until the brain answers it. Esc, a moved box, target or connection,
+a failed cover or a turn number that moved meanwhile writes nothing, gives the lease back and keeps
+the words in the box. A ticked send that would stop a working task is refused locally. Only tests
+tick the check until typed screen is switched on (OSC-1105).
+
+The picture is carried for the whole run, as a hold's is, on every route. ChatGPT re-adds it to
+every build after re-checking the recipient. On the Anthropic key and Claude Code it stays in that
+conversation's later requests: a key continuation resends the first request verbatim, and Claude
+Code keeps the image in its session. Kumochi can't take it back on either.
+
 ## Capture under a ticket
 
 A hold's `Display { key, ticket, point, excluded, ink }` takes one frame of the display under
@@ -613,8 +630,8 @@ actor's messages and the zeroing reply reader. The image gate also takes whether
 captures a display, its `DISPLAY_CAPTURE`, so Windows offers screen holds and every other
 platform reads `Unsupported`.
 
-The gate itself is `runtime/screen_gate.rs`, one for every route. `ChatGPT` reads its
-account's catalog. The direct Anthropic key route ships with its picture switch on, but the
+The gate itself is `runtime/screen_gate.rs`, one for every route. It takes a route and a model
+slug, never an effort. `ChatGPT` reads its account's catalog. The direct Anthropic key route ships with its picture switch on, but the
 selected model must still be offered by the current verified key and explicitly report image
 input support in that key's fresh catalog. Claude Code's picture switch is on in every build,
 and every model takes pictures on every version; a CLI that refuses one fails that question.
@@ -671,7 +688,8 @@ capture would start before the hold's recipient is read, so it takes no picture.
 ([notice revision](ipc.md#notice-revision)) only arms the part (`Armed`): nothing is captured
 while the keys are down. A closed gate or another offer leaves the hold voice-only. Its
 `ScreenRelease` starts the capture after these checks, in order: the path (`PointerPath::check`),
-the part still armed and its hold's choice unchanged, the gate again, the offer again, the hold's
+the part still armed and its hold's choice unchanged, the gate again for the current offer,
+the offer again still naming the armed recipient, the hold's
 recipient read and exactly the armed one (a release before the read starts nothing),
 the release stamp's age against `LATEST_START` (the
 deadline, `MAX_TTL` from now, is read first, so the ticket can only end sooner than the check
@@ -688,7 +706,12 @@ way. Words ready while the part is `Capturing` wait for it until that deadline, 
 without it. A part still `Armed` when the words are ready, because its release never came,
 closes `NotReady`.
 
-The brain records the gate's connection kind and model slug at arm. Effort and display name don't affect the recipient. If the store's prepared choice is
+The offer, and so a hold's recipient, is for the model the shell last asked about with
+`ScreenOfferFor` ([screen holds](ipc.md#screen-holds)), else the default. The brain records that
+offer's connection kind and model slug at arm, not the default's. Effort and display name don't
+affect the recipient. When the store's prepared choice lands, one the gate is open for but that
+isn't the recipient closes a part still armed `NotReady`; release and submission refuse it anyway, so this
+is defence in depth. If the store's prepared choice is
 already known at display release, a missing or different recipient refuses the capture. At
 submission, the sealed picture is dropped unless the prepared choice matches the
 recorded recipient exactly. The hold continues with its voice text and the existing `NotReady`

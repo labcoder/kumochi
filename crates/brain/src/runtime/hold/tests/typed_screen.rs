@@ -770,3 +770,47 @@ async fn a_hung_typed_capture_is_refused_at_its_budget() {
     desk.rig.confirm.send(true).unwrap();
     desk.brain.close().await;
 }
+
+/// B9. Under a blind default, a typed turn in the chat whose model the shell asked about reads,
+/// captures and hands its picture to that model. Mutation: `typed_offered` gates the default
+/// before the read.
+#[tokio::test]
+async fn a_typed_screen_turn_under_an_asked_offer_passes_a_blind_default() {
+    use kumochi_protocol::message::ScreenRecipient;
+
+    let scratch = Scratch::new("typed-screen-asked");
+    let mut desk = Desk::new(&scratch);
+    let luna = ModelChoice {
+        model: ModelSlug::new("gpt-6-luna").unwrap(),
+        ..sol()
+    };
+    set(&mut desk.brain, SettingsOp::SetDefaultModel(luna));
+    let mut link = Link::new(&desk.out, &desk.queue, &desk.ready, &mut desk.tap);
+    desk.brain.screen_holds_changed(&mut link).unwrap();
+    drop(link);
+    assert_eq!(
+        gates(&mut desk.output).last(),
+        Some(&ScreenHolds::Off(ScreenOff::ModelCantSee))
+    );
+    let asked = ControlToBrain::ScreenOfferFor(Some(ScreenRecipient {
+        connection: ConnectionKind::ChatGpt,
+        slug: sol().model,
+    }));
+    let mut link = Link::new(&desk.out, &desk.queue, &desk.ready, &mut desk.tap);
+    assert!(desk.brain.hold_control(&asked, &mut link).unwrap());
+    drop(link);
+    assert!(matches!(
+        gates(&mut desk.output).as_slice(),
+        [ScreenHolds::On { slug, .. }] if *slug == sol().model
+    ));
+    desk.capturing(1);
+    let (_, request) = desk.rig.next().await;
+    assert!(matches!(request, Request::Display { .. }), "{request:?}");
+    controls(&mut desk.output);
+    assert_eq!(desk.answer(1, HELD, Outcome::Held), None);
+    let Some(Input::TypedPicture(picture)) = desk.answer(1, HELD, sealed()) else {
+        panic!("no picture");
+    };
+    assert_eq!(picture.recipient, desk.recipient(&sol()));
+    desk.brain.close().await;
+}

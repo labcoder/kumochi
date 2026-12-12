@@ -118,7 +118,11 @@ pub(super) fn content(
     let show_screen = move || screen.with(|screen| screen.privacy.show_screen.clone());
     // shortcut: this shell offers no screen hold yet, so the help can't name Claude Code's
     // variant; read the offer once screen holds are admitted (OSC-953).
-    let help = strings.with_app(Text::show_screen_help(None));
+    let help = strings.with_app(if crate::platform::shortcut::keys_wired() {
+        Text::show_screen_help(None)
+    } else {
+        Text::ShowScreenSaveOnly
+    });
     let said = |label, help| {
         setting::row(strings.get(label), caption(strings.with_app(help)), |_| {
             view()
@@ -183,7 +187,8 @@ fn your_data(
                         .lines
                         .into_iter()
                         .map(|line| body(strings.with_app(line))),
-                ),
+                )
+                .children(row_state.guide.map(erase::guide_link)),
         );
     let clear_title = strings.with_names(Text::ClearChatTitle, assistant);
     let clear_under = match (clearing, clear_said) {

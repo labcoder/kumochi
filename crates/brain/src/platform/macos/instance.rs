@@ -114,9 +114,9 @@ pub(crate) fn fresh_lock_at(support: &Path) -> Result<InstanceLock, CustodyError
 
 /// Refuses another edition first, then admits `support`, holds or privately creates this
 /// edition's product folder, and locks the session leaf on the descriptor it opened. A `fresh`
-/// acquisition refuses a folder already there, found or raced in, with `Open(AlreadyExists)`
-/// before any lock leaf is opened. The held lock carries the absolute product path this
-/// acquisition walked, so nothing resolves it again.
+/// acquisition refuses a folder already there, found or raced in, with `Exists` before any lock
+/// leaf is opened. The held lock carries the absolute product path this acquisition walked, so
+/// nothing resolves it again.
 #[expect(
     clippy::fn_params_excessive_bools,
     reason = "the custody fixtures hold a folder already there; first light refuses one"
@@ -127,12 +127,10 @@ fn lock_in(support: &Path, fresh: bool) -> Result<InstanceLock, CustodyError> {
         .and_then(|support| support.product_folder(DATA_DIR))
         .map_err(refused)?
     {
-        ProductFolder::Held(_) if fresh => {
-            return Err(CustodyError::Open(io::ErrorKind::AlreadyExists));
-        }
+        ProductFolder::Held(_) if fresh => return Err(CustodyError::Exists),
         ProductFolder::Held(product) => product,
         ProductFolder::Missing(support) if fresh => {
-            support.create_new_product(DATA_DIR).map_err(refused)?
+            support.create_new_product(DATA_DIR).map_err(raced)?
         }
         ProductFolder::Missing(support) => support.create_product(DATA_DIR).map_err(refused)?,
     };
@@ -146,6 +144,14 @@ fn lock_in(support: &Path, fresh: bool) -> Result<InstanceLock, CustodyError> {
         product: support.join(DATA_DIR),
         fresh,
     })
+}
+
+/// A fresh create that lost to a folder made since it looked found one already there too.
+fn raced(error: AcquisitionError) -> CustodyError {
+    match error {
+        AcquisitionError::Open(io::ErrorKind::AlreadyExists) => CustodyError::Exists,
+        error => refused(error),
+    }
 }
 
 fn refused(error: AcquisitionError) -> CustodyError {

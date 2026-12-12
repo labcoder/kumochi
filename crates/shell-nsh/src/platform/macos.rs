@@ -5,9 +5,10 @@
 //! dock keys that stay unarmed until `REPORT` wires them; every other role answers dormant until
 //! its own step.
 
+use std::io::Write as _;
 use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use async_channel::Sender;
 use kumochi_protocol::constants::{self, ProductIdentity, StartMode};
@@ -15,7 +16,7 @@ use kumochi_protocol::message::{ConnectionKind, Effort, GestureId, ModelChoice, 
 use kumochi_shell_core::escape::EscapeAsk;
 use kumochi_shell_core::input::shortcut::binding::{Action, Route};
 use kumochi_shell_core::instance::FirstTouchError;
-use kumochi_shell_core::link::{LinkEvent, LinkHandle, LinkStart};
+use kumochi_shell_core::link::{LinkEvent, LinkHandle, LinkStart, Refusal};
 use kumochi_shell_core::platform::macos::Admitted;
 use kumochi_shell_core::platform::macos::desktop::{DisplayWatch, KeyWatch};
 use kumochi_shell_core::presence::role::{Report, Role};
@@ -43,6 +44,8 @@ mod typing;
 
 /// The lock and log first touch admitted.
 static ADMITTED: Mutex<Slot<Admitted>> = Mutex::new(Slot::Empty);
+/// First light's link, so a run that admitted nothing can say why it ended.
+static LINK: OnceLock<LinkHandle> = OnceLock::new();
 
 pub(crate) struct Mac;
 
@@ -109,7 +112,7 @@ impl Host for Mac {
     const DELETE_EVERYTHING: bool = false;
 
     /// The dock's window, plain Esc and drawings, which only first light's Dev build reaches: `start`
-    /// refuses any other. The pump fails the keys and the screen watch.
+    /// refuses any other. The pump leaves keys unwired and fails the screen watch.
     const REPORT: Report = Report::wired(&[Role::Surfaces, Role::Escape, Role::Drawing]);
 
     /// The slot, which first touch fills later.
@@ -167,8 +170,37 @@ impl Host for Mac {
                 ..AppOptions::default()
             },
         );
-        slot().ending()
+        let ending = slot().ending();
+        if ending == ExitCode::FAILURE {
+            let line = unadmitted(LINK.get().and_then(LinkHandle::refusal));
+            let _unwritten = writeln!(std::io::stderr(), "{line}");
+        }
+        ending
     }
+}
+
+/// The one stderr line of a run that admitted nothing: what the link knows of why, in words. A
+/// developer's diagnostic, not the UI's: only first light's Dev build ends this way, and no log
+/// exists yet to hold it.
+fn unadmitted(refusal: Option<Refusal>) -> String {
+    let why = match refusal {
+        Some(Refusal::FolderExists) => format!(
+            "the brain exited {}: its product folder \"{}\" is already there, and first light \
+             starts only on a fresh one",
+            constants::BRAIN_EXIT_FOLDER_EXISTS,
+            constants::DATA_DIR
+        ),
+        Some(Refusal::BrainBusy) => format!(
+            "the brain exited {}: another session's brain holds this user's instance",
+            constants::BRAIN_EXIT_BUSY
+        ),
+        Some(Refusal::FirstTouch(error)) => format!("first touch at the brain's READY: {error}"),
+        Some(Refusal::Expired) => "the brain didn't connect before the deadline".to_owned(),
+        Some(Refusal::Connect) => "the brain exited or refused before READY".to_owned(),
+        Some(Refusal::Lost) => "the link to the brain was lost".to_owned(),
+        None => "the app ended before the brain was ready".to_owned(),
+    };
+    format!("{}: nothing was admitted; {why}", constants::DISPLAY_NAME)
 }
 
 /// `main`'s hold on the slot for the process's life, as Windows' `main` holds its lock: letting
@@ -214,12 +246,14 @@ fn first_light(events: Sender<LinkEvent>) -> std::io::Result<(LinkHandle, LinkSt
     use kumochi_protocol::message::AudioSession;
     use kumochi_shell_core::link::{self, AtReady};
 
-    link::prepare_first_light(
+    let (link, start) = link::prepare_first_light(
         events,
         AudioSession::QueuedRequired,
         AtReady::new(first_touch),
         super::app::start_mode(),
-    )
+    )?;
+    let _first = LINK.set(link.clone());
+    Ok((link, start))
 }
 
 /// Never reached: `start` refuses a build without first light.
@@ -429,6 +463,26 @@ mod tests {
             never.ending(),
             ExitCode::from(1),
             "a quit before first touch"
+        );
+    }
+
+    /// A product folder already there names the brain's code, what it means and the folder, in one
+    /// line; a busy brain names its own. Mutation: the folder's case says what a plain refusal does.
+    #[test]
+    fn a_run_that_admitted_nothing_says_why_in_one_line() {
+        assert_eq!(
+            unadmitted(Some(Refusal::FolderExists)),
+            "Kumochi: nothing was admitted; the brain exited 78: its product folder \"Kumochi Dev\" \
+             is already there, and first light starts only on a fresh one"
+        );
+        assert_eq!(
+            unadmitted(Some(Refusal::BrainBusy)),
+            "Kumochi: nothing was admitted; the brain exited 75: another session's brain holds \
+             this user's instance"
+        );
+        assert_eq!(
+            unadmitted(None),
+            "Kumochi: nothing was admitted; the app ended before the brain was ready"
         );
     }
 

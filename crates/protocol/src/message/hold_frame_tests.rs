@@ -959,3 +959,34 @@ fn cancel_pictured_appends_control_tag_forty_four_and_is_tapped_in_full() {
         }
     );
 }
+
+/// B8. The ask for a hold's screen offer appends control tag 45 after `CancelPictured`'s 44, the
+/// largest ask fits a control frame, and the tap keeps only its op. Mutation: insert the variant
+/// before `CancelPictured`.
+#[test]
+fn a_screen_offer_ask_appends_control_tag_forty_five() {
+    use super::{ConnectionKind, MAX_SLUG_BYTES, ModelSlug, ScreenRecipient};
+
+    let cancel = ControlToBrain::CancelPictured { through: 7 };
+    assert_eq!(postcard::to_allocvec(&cancel).unwrap(), [44, 7]);
+    let default = ControlToBrain::ScreenOfferFor(None);
+    assert_eq!(postcard::to_allocvec(&default).unwrap(), [45, 0]);
+    let sol = ControlToBrain::ScreenOfferFor(Some(ScreenRecipient {
+        connection: ConnectionKind::ClaudeCode,
+        slug: ModelSlug::new("s").unwrap(),
+    }));
+    assert_eq!(postcard::to_allocvec(&sol).unwrap(), [45, 1, 2, 1, b's']);
+    let largest = ControlToBrain::ScreenOfferFor(Some(ScreenRecipient {
+        connection: ConnectionKind::LocalChat,
+        slug: ModelSlug::new(&"a".repeat(MAX_SLUG_BYTES)).unwrap(),
+    }));
+    // Tag, Some, the route, the slug's one-byte length and its 64 bytes.
+    round_trip(&largest, Pipe::Control, 4 + MAX_SLUG_BYTES);
+    round_trip(&default, Pipe::Control, 2);
+    redacted(
+        &largest,
+        Direction::ToBrain,
+        "ScreenOfferFor",
+        4 + MAX_SLUG_BYTES,
+    );
+}

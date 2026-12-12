@@ -14,7 +14,7 @@ use async_channel::{Receiver, RecvError, Sender, TryRecvError};
 use kumochi_protocol::geometry::ReleasePointer;
 use kumochi_protocol::message::{
     AppearanceSettings, CaptureFor, ControlToBrain, DataToShell, DockPosition, GestureId,
-    HeldScreen, LeaseGeneration, ModelChoice, Phase, ScreenHolds, ScreenOff, SettingsOp,
+    HeldScreen, LeaseGeneration, ModelChoice, Phase, RunOrigin, ScreenHolds, ScreenOff, SettingsOp,
     SettingsView,
 };
 use kumochi_render::Event as StageEvent;
@@ -63,6 +63,7 @@ use crate::drawing::{Anchor, Bound, Drawings, Driver, Events};
 use crate::platform::erase::{Page, Press, Screen};
 use crate::platform::shortcut::{
     Event as ShortcutEvent, Lease as ShortcutLease, PairedLease, Section as ShortcutSection,
+    keys_wired_for,
 };
 use crate::platform::welcome_view::WelcomeInput;
 use crate::platform::{EscapeSource, Host as _, Keys as _, Os, Watch as _};
@@ -391,8 +392,25 @@ struct KeysRole {
     stamp: u64,
     /// Its hold whose keys are down.
     current: Option<GestureId>,
-    /// Not wired, or couldn't be armed: final.
-    failed: bool,
+    state: KeysState,
+}
+
+impl KeysRole {
+    /// Whether the keys can still be heard: anything else is final.
+    fn heard(&self) -> bool {
+        self.state == KeysState::Armed
+    }
+}
+
+/// Whether the dock's keys are heard, and if not, why.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum KeysState {
+    #[default]
+    Armed,
+    /// The build's report doesn't wire the keys: nothing failed, there's no shortcut yet.
+    Unwired,
+    /// Wired, but refused or lost.
+    Lost,
 }
 
 /// Plain Esc for a shown drawing as the pump follows it, apart from the keys: a system can give it
@@ -483,7 +501,8 @@ pub(crate) enum WindowAsk {
     Hide(Generation),
 }
 
-/// Whether the hold a capture is for was admitted as a screen hold.
+/// Whether the hold a capture is for was admitted as a screen hold, or a typed send's check
+/// asked for the screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Admission {
     /// Only the tests ask for a capture no hold admitted.
@@ -493,6 +512,8 @@ enum Admission {
     )]
     NoVoiceOwner,
     Screen(TalkHeld),
+    /// A typed send's: no talk key is down through it.
+    Typed,
 }
 
 /// Where a capture's watch is, with the ticket of the hold's release it answers, if any: each
@@ -977,10 +998,13 @@ impl Shell {
     }
 
     /// Asks the UI thread to bind the hidden main window as the dock's surface, if `report` has
-    /// a backend for its role; otherwise nothing is asked, ever. Keys `report` has no backend for
-    /// are failed.
+    /// a backend for its role; otherwise nothing is asked, ever. A missing keys backend leaves
+    /// the dock and shortcut editor unwired, not failed.
     pub(crate) fn start(&mut self, report: Report, now: Instant) -> Option<Post> {
-        self.keys.failed |= report.get(Role::Keys) != Capability::Available;
+        if !keys_wired_for(report) {
+            self.keys.state = KeysState::Unwired;
+            self.shortcut = self.shortcut.unwired();
+        }
         self.plain_escape.failed |= report.get(Role::Escape) != Capability::Available;
         self.watch_failed |= report.get(Role::Pointer) != Capability::Available;
         let request = self.dock.bind(report, now.checked_add(ANSWER)?).ok()?;
@@ -1246,7 +1270,7 @@ impl Shell {
                 None
             }
             NativeEvent::KeysLost => {
-                self.keys.failed = true;
+                self.keys.state = KeysState::Lost;
                 self.plain_escape.failed |= self.plain_escape.source == EscapeSource::Keys;
                 let serial = self.prefs.shortcut.route().serial;
                 self.prefs
@@ -1278,7 +1302,7 @@ impl Shell {
                     && watch.lease == lease
                     && let WatchPhase::Starting(ticket) = &mut watch.phase
                 {
-                    let ticket = ticket.take();
+                    let (ticket, input) = (ticket.take(), watch.input);
                     watch.phase = WatchPhase::Listening;
                     self.watch_failed |= !started;
                     let ready = self.ready_to_release(lease, now);
@@ -1287,6 +1311,9 @@ impl Shell {
                     }
                     if let Some(ticket) = ticket {
                         self.hold_watched(ticket, started && ready, now);
+                    }
+                    if let CaptureFor::Turn(turn) = input {
+                        self.typed_watched(turn, lease, started && ready, now);
                     }
                 }
                 None
@@ -1532,7 +1559,7 @@ impl Shell {
     fn keyed(&mut self, stamp: u64, effect: KeyEffect, now: Instant) {
         let failed = match effect {
             KeyEffect::Escape(_) | KeyEffect::EscapeRefused(_) => self.plain_escape.failed,
-            _ => self.keys.failed,
+            _ => !self.keys.heard(),
         };
         if failed || stamp < self.keys.stamp {
             return;
@@ -1540,7 +1567,7 @@ impl Shell {
         if stamp > self.keys.stamp {
             self.keys = KeysRole {
                 stamp,
-                failed: self.keys.failed,
+                state: self.keys.state,
                 ..KeysRole::default()
             };
             // Newer keys register a plain Esc of their own, not refused yet, where it is theirs.
@@ -1605,13 +1632,14 @@ impl Shell {
     fn publish_shortcut(&mut self) {
         if self.inert() || self.quit {
             self.prefs.shortcut.disconnected();
-        } else if self.keys.failed && self.prefs.shortcut.route().target == ShortcutTarget::Default
+        } else if !self.keys.heard()
+            && self.prefs.shortcut.route().target == ShortcutTarget::Default
         {
             let serial = self.prefs.shortcut.route().serial;
             self.prefs
                 .check_shortcut(serial, Listener::Unavailable, |_, _| false);
         }
-        let section = ShortcutSection::from(&self.prefs.shortcut);
+        let section = self.shortcut.with_binding(&self.prefs.shortcut);
         if section != self.shortcut {
             if section.route != self.shortcut.route {
                 ShortcutLease::retire(self.shortcut.route.serial);
@@ -1675,8 +1703,8 @@ impl Shell {
         Some(self.post(request))
     }
 
-    /// Begins the capture exclusion's lease for `input`, refused first unless its hold was
-    /// `admitted` as a screen hold, and asks the UI thread for its snapshots. The quit refuses it,
+    /// Begins the capture exclusion's lease for `input`, refused first unless it was `admitted`
+    /// as a screen hold or a typed send, and asks the UI thread for its snapshots. The quit refuses it,
     /// and so does a typing panel only asked to open; a shown one is covered with the rest.
     fn request_capture(
         &mut self,
@@ -1684,8 +1712,10 @@ impl Shell {
         admitted: Admission,
         now: Instant,
     ) -> Result<(), Refusal> {
-        let Admission::Screen(held) = admitted else {
-            return Err(Refusal::NoAdmission);
+        let held = match admitted {
+            Admission::Screen(held) => held,
+            Admission::Typed => TalkHeld::default(),
+            Admission::NoVoiceOwner => return Err(Refusal::NoAdmission),
         };
         if self.quit || self.peek.is_none() {
             return Err(Refusal::Quitting);
@@ -1708,7 +1738,7 @@ impl Shell {
         let Some(display) = self.display.as_ref().filter(|d| !d.is_set()) else {
             return Err(Refusal::NoWatch);
         };
-        if self.watch_failed || self.keys.failed {
+        if self.watch_failed || !self.keys.heard() {
             return Err(Refusal::NoWatch);
         }
         let session = self
@@ -1744,7 +1774,7 @@ impl Shell {
     fn watch_holds(&self, watch: &ReleaseWatch) -> bool {
         !self.quit
             && !self.watch_failed
-            && !self.keys.failed
+            && self.keys.heard()
             && !watch.display.is_set()
             && match (&watch.unchanged, &self.scenes) {
                 (Unchanged::Own(changed), _) => !changed.is_set(),
@@ -1791,6 +1821,11 @@ impl Shell {
                     },
                     None => None,
                 };
+                if let CaptureFor::Turn(turn) = watch.input
+                    && !self.typed_covered(turn)
+                {
+                    return self.capture.revoke();
+                }
                 match &watch.unchanged {
                     Unchanged::Own(changed) => {
                         let start = WatchAsk::Start {
@@ -1801,11 +1836,18 @@ impl Shell {
                         self.owed.push(Owed::Next(Next::Watch(start)));
                     }
                     Unchanged::Presenter => {
-                        let gesture = ticket.as_ref().map(hold::HoldWatch::gesture);
+                        let origin = match watch.input {
+                            CaptureFor::Gesture(_) => {
+                                (ticket.as_ref()).map(|ticket| RunOrigin::Hold {
+                                    gesture: ticket.gesture(),
+                                })
+                            }
+                            CaptureFor::Turn(turn) => Some(RunOrigin::Typed { turn }),
+                        };
                         let after = self.chat.runs().newest_run();
                         self.drive(|driver| {
                             driver.marks_display();
-                            driver.marks_released(gesture, watch.lease, after, held, now);
+                            driver.marks_released(origin, watch.lease, after, held, now);
                         });
                     }
                 }
@@ -1825,6 +1867,9 @@ impl Shell {
             }
             WatchPhase::Starting(Some(ticket)) => self.hold_watched(ticket, false, now),
             _ => {}
+        }
+        if let CaptureFor::Turn(turn) = watch.input {
+            self.typed_uncovered(turn);
         }
         match &watch.unchanged {
             Unchanged::Own(changed) if started => {
@@ -2220,6 +2265,18 @@ impl Shell {
                 .is_some_and(|session| session.generation() == generation) =>
             {
                 self.drive(|driver| driver.marks_dropped(gesture));
+                None
+            }
+            LinkEvent::CaptureFailed {
+                generation,
+                capture_for: CaptureFor::Turn(turn),
+                ..
+            } if self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.generation() == generation) =>
+            {
+                self.drive(|driver| driver.marks_dropped_for(RunOrigin::Typed { turn }));
                 None
             }
             LinkEvent::HoldScreen {

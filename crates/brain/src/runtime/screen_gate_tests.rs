@@ -18,6 +18,10 @@ fn choice(connection: ConnectionKind) -> ModelChoice {
     }
 }
 
+fn route(choice: &ModelChoice) -> (ConnectionKind, &ModelSlug) {
+    (choice.connection, &choice.model)
+}
+
 /// A ready route listing `seen` and `blind`, with `images` the models its fact says see.
 fn ready(images: &[&str]) -> Availability {
     let info = |text: &str, name: &str| ModelInfo {
@@ -75,7 +79,7 @@ fn the_shipped_claude_routes_show_their_picture_capable_models() {
         assert_eq!(
             claude(
                 &ready(images),
-                &choice(kind),
+                route(&choice(kind)),
                 PictureRoutes::SHIPPED,
                 true,
                 true
@@ -90,7 +94,7 @@ fn the_shipped_claude_routes_show_their_picture_capable_models() {
 fn each_claude_switch_opens_only_its_own_route() {
     let key = PictureRoutes::new(true, false);
     let code = PictureRoutes::new(false, true);
-    let gate = |kind, routes| claude(&ready(&["seen"]), &choice(kind), routes, true, true);
+    let gate = |kind, routes| claude(&ready(&["seen"]), route(&choice(kind)), routes, true, true);
     assert_eq!(
         gate(ConnectionKind::AnthropicKey, key),
         on(ConnectionKind::AnthropicKey)
@@ -165,7 +169,7 @@ fn the_claude_gate_checks_capture_then_the_setting_then_the_route_then_the_model
     ];
     for (index, (availability, capture, enabled, expected)) in cases.into_iter().enumerate() {
         assert_eq!(
-            claude(&availability, &choice(kind), BOTH, capture, enabled),
+            claude(&availability, route(&choice(kind)), BOTH, capture, enabled),
             expected,
             "case {index}",
         );
@@ -177,7 +181,7 @@ fn a_picture_fact_for_an_unlisted_model_shows_nothing() {
     let mut chosen = choice(ConnectionKind::ClaudeCode);
     chosen.model = slug("gone");
     assert_eq!(
-        claude(&ready(&["gone"]), &chosen, BOTH, true, true),
+        claude(&ready(&["gone"]), route(&chosen), BOTH, true, true),
         ScreenHolds::Off(ScreenOff::ModelCantSee),
     );
 }

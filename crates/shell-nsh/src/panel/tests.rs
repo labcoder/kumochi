@@ -2347,6 +2347,44 @@ fn general_sends_its_presses_under_their_settings_view() {
     );
 }
 
+#[test]
+fn privacy_describes_what_the_screen_switch_can_do_on_this_host() {
+    use crate::platform::{Host as _, Os as Backend};
+    use kumochi_shell_core::presence::role::{Capability, Role};
+    use kumochi_shell_core::strings::{Strings, Text};
+
+    let (_core, items) = mount::<OfferedPrivacy>();
+    let switch = labelled(&items, "Kumo can see what you see");
+    let notes = items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::ViewProps { id, props } if *id == switch => props.accessibility.described_by,
+            _ => None,
+        })
+        .expect("the switch names its notes");
+    let described: Vec<_> = items
+        .iter()
+        .filter_map(|item| match item {
+            MountItem::Text { id, text, .. } if path_from_root(&items, *id).contains(&notes) => {
+                Some(text.text.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    let strings = Strings::english();
+    let expected = match Backend::REPORT.get(Role::Keys) {
+        Capability::Available => strings.with_app(Text::ShowScreenHelp),
+        Capability::Unavailable(_) => format!(
+            "In this build of {}, this switch only saves your choice. It doesn’t take or send screenshots.",
+            kumochi_protocol::constants::DISPLAY_NAME
+        ),
+    };
+    assert_eq!(described, [expected]);
+    items_text(&items, &strings.with_app(Text::PrivacyLeavesHelp));
+    items_text(&items, &strings.with_app(Text::PrivacyStaysHelp));
+}
+
 /// Privacy reads as Paper lays it out: the screen switch, what stays, what leaves and no tracking,
 /// then Your data. The switch sends its press under the settings view it was made on.
 #[test]
@@ -2538,4 +2576,160 @@ fn about_offers_only_the_documents_found_and_asks_for_them_by_name() {
         })
     ));
     assert_eq!(OPENED.take(), [(3, Document::License)]);
+}
+
+/// Every place the Delete everything help shows: the Settings row's refusal, the app window's
+/// refused page and the maintenance window's remaining sign-ins, then two that don't.
+struct EraseHelp<const WHERE: u8>;
+
+impl<const WHERE: u8> Component for EraseHelp<WHERE> {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        use crate::platform::erase::{Page, Screen};
+        use crate::platform::settings_view;
+        use kumochi_protocol::message::{Category, Remaining};
+        use kumochi_shell_core::runs::{EraseStatus, Maintenance, Refusal};
+        let mut remaining = Remaining::default();
+        remaining.add(if WHERE == 4 {
+            Category::Logs
+        } else {
+            Category::Connections
+        });
+        let (page, status) = match WHERE {
+            1 => (Page::Refused, EraseStatus::Refused(Refusal::TooOld)),
+            2 | 4 => (
+                Page::Maintenance,
+                EraseStatus::Maintenance(Maintenance::Incomplete {
+                    remaining,
+                    retry: Some(2),
+                }),
+            ),
+            3 => (Page::Hidden, EraseStatus::Refused(Refusal::Busy)),
+            _ => (Page::Hidden, EraseStatus::Refused(Refusal::TooOld)),
+        };
+        let settings = Settings {
+            screen: signal(Screen {
+                window: 1,
+                page,
+                status,
+                link: kumochi_shell_core::link::LinkState::Connected,
+                ..Screen::default()
+            }),
+            ..Settings::new(crate::platform::shortcut_section)
+        };
+        if page == Page::Hidden {
+            settings_view::content(
+                settings,
+                || Section::Privacy,
+                (px(160.0), settings_view::section_refs()),
+                |_| {},
+                |_, _| {},
+                |_, _| {},
+                (|| true, |_| {}),
+            )
+            .into_element()
+        } else {
+            crate::platform::erase::content(1, settings, |_| {}, |_, _, _, _| {}, |_| {})
+                .into_element()
+        }
+    }
+}
+
+const OLD_GUIDE: &str = "How to start a fresh profile (opens in browser)";
+const CONNECTIONS_GUIDE: &str = "What to do about remaining sign-ins (opens in browser)";
+
+fn mount_with_links<C: Component<Props = ()>>() -> (Core<TextEngine>, Vec<MountItem>) {
+    let mut core = Core::new(
+        TextEngine::default(),
+        Size::new(Points(520.0), Points(600.0)),
+    );
+    core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
+    core.set_environment(Environment {
+        os: Os::Windows,
+        ..Environment::default()
+    });
+    core.set_access(std::sync::Arc::new(nsh_core::access::Access {
+        declared: crate::platform::app::app_capabilities(),
+        granted: None,
+    }));
+    core.mount_root(&Root::new::<C>(|| ()));
+    let items = core.commit().expect("mounted").items;
+    (core, items)
+}
+
+fn has_text(items: &[MountItem], words: &str) -> bool {
+    items
+        .iter()
+        .any(|item| matches!(item, MountItem::Text { text, .. } if &*text.text == words))
+}
+
+/// Each help paragraph has its guide link under it, named by its words, and pressing
+/// it asks the browser for that guide's address and nothing else.
+#[test]
+fn each_erase_help_paragraph_links_its_guide_and_a_press_opens_it() {
+    use kumochi_protocol::constants::{ERASE_CONNECTIONS_GUIDE_URL, ERASE_OLD_GUIDE_URL};
+    let press_guide =
+        |place: &str, (mut core, items): (Core<TextEngine>, Vec<MountItem>), label, url| {
+            let mut opened = Vec::new();
+            core.take_url_opens(&mut opened);
+            assert_eq!(opened, [], "{place}: mounting opens nothing");
+            let link = path_from_root(&items, items_text(&items, label))
+                .into_iter()
+                .rev()
+                .find(|node| {
+                    items.iter().any(|item| {
+                        matches!(item, MountItem::ViewProps { id, props }
+                        if id == node && props.accessibility.role == AccessibilityRole::Link)
+                    })
+                })
+                .unwrap_or_else(|| panic!("{place}: the guide has the link role"));
+            assert!(core.component_event(
+                link,
+                EventKind::Press,
+                &EventPayload::Press(PressEvent {
+                    clicks: 1,
+                    ..PressEvent::default()
+                })
+            ));
+            core.take_url_opens(&mut opened);
+            let opened: Vec<String> = opened.into_iter().map(|(_, address)| address).collect();
+            assert_eq!(opened, [url], "{place}");
+        };
+    press_guide(
+        "Settings' too-old refusal",
+        mount_with_links::<EraseHelp<0>>(),
+        OLD_GUIDE,
+        ERASE_OLD_GUIDE_URL,
+    );
+    press_guide(
+        "the refused page",
+        mount_with_links::<EraseHelp<1>>(),
+        OLD_GUIDE,
+        ERASE_OLD_GUIDE_URL,
+    );
+    press_guide(
+        "the remaining sign-ins",
+        mount_with_links::<EraseHelp<2>>(),
+        CONNECTIONS_GUIDE,
+        ERASE_CONNECTIONS_GUIDE_URL,
+    );
+}
+
+/// Only the help that points at a guide has a link: a busy refusal and a remaining list without
+/// saved sign-ins carry none.
+#[test]
+fn the_erase_guides_show_only_under_the_help_that_names_them() {
+    let (_core, busy) = mount_with_links::<EraseHelp<3>>();
+    let (_core, logs) = mount_with_links::<EraseHelp<4>>();
+    for (place, items) in [("a busy refusal", &busy), ("logs alone remaining", &logs)] {
+        for label in [OLD_GUIDE, CONNECTIONS_GUIDE] {
+            assert!(!has_text(items, label), "{place} has no {label}");
+        }
+    }
+    let (_core, items) = mount_with_links::<EraseHelp<0>>();
+    assert!(!has_text(&items, CONNECTIONS_GUIDE), "the old-profile page");
+    let (_core, items) = mount_with_links::<EraseHelp<2>>();
+    assert!(!has_text(&items, OLD_GUIDE), "the remaining list");
 }

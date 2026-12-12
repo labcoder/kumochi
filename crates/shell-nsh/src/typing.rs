@@ -456,7 +456,7 @@ fn resend_held(
             && let Some(words) = replay.get_untracked()
         {
             replay.set(None);
-            compose(compose::Input::Send(words));
+            compose(compose::Input::Resend(words));
         }
     });
 }
@@ -471,9 +471,10 @@ fn notice(refusal: Option<Text>, composer: &Composer) -> Option<Text> {
     }
 }
 
-/// Row two: the model chip on the left; on the right the talk keys while the box is empty, Send
-/// once it holds words, Stop while Kumo works, cross-fading in `LIGHT_MS`. Send is pressable only with words, a pair and no open
-/// question, and its name says why it can't be. A press hands the focus back to the field, since
+/// Row two: the model chip on the left; on the right the talk keys (if wired) while the box is
+/// empty, Send once it holds words, Stop while Kumo works, cross-fading in `LIGHT_MS`. Send is
+/// pressable only with words, a pair and no open question, and its name says why it can't be.
+/// A press hands the focus back to the field, since
 /// the pressed button leaves as Kumo starts or stops. A faded-out end takes no press and stays out
 /// of a screen reader's way.
 fn send_row(
@@ -526,13 +527,16 @@ fn send_row(
         }
         field.focus();
     });
-    let keys = view()
-        .flex_row()
-        .items_center()
-        .gap(px(4.0))
-        .accessible(true)
-        .label(strings.with_keys(Text::MessageTalkKeys, shortcut::HEARD))
-        .children(strings.keycaps(shortcut::HEARD).into_iter().map(keycap));
+    let keys = crate::platform::shortcut::keys_wired().then(|| {
+        let caps = view()
+            .flex_row()
+            .items_center()
+            .gap(px(4.0))
+            .accessible(true)
+            .label(strings.with_keys(Text::MessageTalkKeys, shortcut::HEARD))
+            .children(strings.keycaps(shortcut::HEARD).into_iter().map(keycap));
+        end(shows(Trailing::Keys), caps)
+    });
     view()
         .relative()
         .h(px(28.0))
@@ -553,7 +557,7 @@ fn send_row(
                     move |input| pick(compose::Input::Pick(input)),
                 )),
         )
-        .child(end(shows(Trailing::Keys), keys))
+        .children(keys)
         .child(end(shows(Trailing::Send), send))
         .child(end(shows(Trailing::Stop), stop))
 }
@@ -1199,6 +1203,7 @@ mod tests {
                     compose: |input| {
                         let asked = match input {
                             compose::Input::Send(words) => format!("Send({words})"),
+                            compose::Input::Resend(words) => format!("Resend({words})"),
                             other => format!("{other:?}"),
                         };
                         ASKED.with_borrow_mut(|all| all.push(asked));
@@ -1240,8 +1245,23 @@ mod tests {
         (core, input, said)
     }
 
-    /// Which of row two's ends a screen reader hears, as [keys, Send, Stop].
-    fn heard_ends(shown: compose::Composer, draft: &str) -> [bool; 3] {
+    #[test]
+    fn the_empty_composer_only_mounts_keycaps_and_their_name_on_hosts_with_keys() {
+        use crate::platform::{Host as _, Os};
+        use kumochi_shell_core::presence::role::{Capability, Role};
+
+        let wired = Os::REPORT.get(Role::Keys) == Capability::Available;
+        for draft in ["", "  \t"] {
+            DRAFT.set(Some(draft.to_owned()));
+            let (_, _, said) = sending(compose::Composer::default());
+            for label in ["Ctrl", "Alt", "Hold Ctrl + Alt to speak"] {
+                assert_eq!(said.iter().any(|s| s == label), wired, "{label}");
+            }
+        }
+    }
+
+    /// Which of row two's ends a screen reader hears, or None for an unmounted end.
+    fn heard_ends(shown: compose::Composer, draft: &str) -> [Option<bool>; 3] {
         DRAFT.set(Some(draft.to_owned()));
         SHOWN.set(shown);
         let mut core = Core::new(
@@ -1266,18 +1286,15 @@ mod tests {
             strings.get(Text::MessageStop),
         ]
         .map(|label| {
-            let end = items
-                .iter()
-                .find_map(|item| match item {
-                    MountItem::ViewProps { id, props }
-                        if props.accessibility.label.as_deref() == Some(label.as_str()) =>
-                    {
-                        Some(*id)
-                    }
-                    MountItem::Text { id, text, .. } if text.text == label => Some(*id),
-                    _ => None,
-                })
-                .expect("each end mounts");
+            let end = items.iter().find_map(|item| match item {
+                MountItem::ViewProps { id, props }
+                    if props.accessibility.label.as_deref() == Some(label.as_str()) =>
+                {
+                    Some(*id)
+                }
+                MountItem::Text { id, text, .. } if text.text == label => Some(*id),
+                _ => None,
+            })?;
             let mut path = vec![end];
             while let Some(parent) = items.iter().rev().find_map(|item| match item {
                 MountItem::Insert { parent, child, .. } if Some(child) == path.last() => {
@@ -1287,12 +1304,16 @@ mod tests {
             }) {
                 path.push(parent);
             }
-            !path.iter().any(hidden)
+            Some(!path.iter().any(hidden))
         })
     }
 
     #[test]
     fn only_the_end_the_box_shows_is_heard_keys_then_send_then_stop() {
+        use crate::platform::{Host as _, Os};
+        use kumochi_shell_core::presence::role::{Capability, Role};
+
+        let wired = Os::REPORT.get(Role::Keys) == Capability::Available;
         let online = compose::Composer {
             online: true,
             ..compose::Composer::default()
@@ -1308,9 +1329,9 @@ mod tests {
                 heard_ends(working, "hi"),
             ],
             [
-                [true, false, false],
-                [false, true, false],
-                [false, false, true]
+                [wired.then_some(true), Some(false), Some(false)],
+                [wired.then_some(false), Some(true), Some(false)],
+                [wired.then_some(false), Some(false), Some(true)]
             ]
         );
     }
@@ -1574,7 +1595,7 @@ mod tests {
             online: true,
             ..compose::Composer::default()
         }));
-        assert_eq!(ASKED.with_borrow(Clone::clone), ["Send(hello)"]);
+        assert_eq!(ASKED.with_borrow(Clone::clone), ["Resend(hello)"]);
     }
 
     struct Gated;
@@ -1600,8 +1621,8 @@ mod tests {
                     focused: move || admitted.set(true),
                     dismiss: || {},
                     compose: |input| {
-                        if let compose::Input::Send(words) = input {
-                            ASKED.with_borrow_mut(|all| all.push(format!("Send({words})")));
+                        if let compose::Input::Resend(words) = input {
+                            ASKED.with_borrow_mut(|all| all.push(format!("Resend({words})")));
                         }
                     },
                 },
@@ -1631,6 +1652,6 @@ mod tests {
         assert_eq!(ASKED.with_borrow(Clone::clone), Vec::<String>::new());
         core.component_event(input, EventKind::Focus, &EventPayload::None);
         drop(core.commit().expect("the box admitted"));
-        assert_eq!(ASKED.with_borrow(Clone::clone), ["Send(hello)"]);
+        assert_eq!(ASKED.with_borrow(Clone::clone), ["Resend(hello)"]);
     }
 }

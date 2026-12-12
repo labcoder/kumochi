@@ -8,7 +8,9 @@ use kumochi_brain::{
     BrainError, MCP_BRIDGE, PARENT_BOUND, ParentBoundError, Restart, SCREEN_WORKER, SPEECH_WORKER,
     StartMode, VOICE_WORKER, logging,
 };
-use kumochi_protocol::constants::{self, BRAIN_EXIT_BUSY, BRAIN_EXIT_STORE_FULL, ProductIdentity};
+use kumochi_protocol::constants::{
+    self, BRAIN_EXIT_BUSY, BRAIN_EXIT_FOLDER_EXISTS, BRAIN_EXIT_STORE_FULL, ProductIdentity,
+};
 
 #[path = "main/platform.rs"]
 mod platform;
@@ -153,10 +155,15 @@ fn parent_bound(mode: StartMode) -> u8 {
     let Ok(fds) = platform::claim_inherited() else {
         return REFUSED;
     };
-    match kumochi_brain::run_parent_bound(fds, mode) {
+    parent_bound_exit(kumochi_brain::run_parent_bound(fds, mode))
+}
+
+fn parent_bound_exit(ran: Result<(), ParentBoundError>) -> u8 {
+    match ran {
         Ok(()) => 0,
         Err(ParentBoundError::Unsupported) => UNAVAILABLE,
         Err(ParentBoundError::Busy) => BRAIN_EXIT_BUSY,
+        Err(ParentBoundError::Exists) => BRAIN_EXIT_FOLDER_EXISTS,
         Err(ParentBoundError::Refused) => REFUSED,
         Err(ParentBoundError::Incomplete) => INCOMPLETE,
     }

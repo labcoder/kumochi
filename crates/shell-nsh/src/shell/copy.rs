@@ -10,7 +10,7 @@ use kumochi_shell_core::presence::geometry::peek::Action;
 use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::strings::{Strings, Text};
 
-use super::{KeysRole, LinkState, Offer, Session, Settings};
+use super::{KeysRole, KeysState, LinkState, Offer, Session, Settings};
 
 thread_local! {
     static WORDS: Strings = Strings::english();
@@ -248,7 +248,7 @@ impl<'a> Key<'a> {
                 key.second = Some(Text::Retry);
                 key.action = Some(Action::Retry(id));
             }
-        } else if keys.failed {
+        } else if keys.state == KeysState::Lost {
             key.first = Text::PeekShortcutFailed;
             key.second = Some(Text::PeekCheckShortcut);
             key.destructive = true;
@@ -262,7 +262,7 @@ impl<'a> Key<'a> {
                 key.second = glance.voice;
                 key.model = Cow::Borrowed(glance.model);
             }
-            if matches!(mood, Mood::Ready | Mood::Quiet) {
+            if keys.heard() && matches!(mood, Mood::Ready | Mood::Quiet) {
                 let chord = shortcut::HEARD;
                 key.hint = Some((hint_line(glance.voice, chord), chord));
             }

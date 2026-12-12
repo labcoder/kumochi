@@ -187,22 +187,26 @@ impl ScreenCheck {
         (self.target, self.pair, self.choice) == (now.target, now.pair, now.choice)
     }
 
-    /// The check's one use, at a send decided in context `now`. Another target, pair or link
-    /// choice clears it with nothing to send, and so does `Refused`. `Now` takes it under the
-    /// offer it was ticked under, `Ask` uses it up refused, and `Wait` and `Ignore` keep it.
+    /// The check's one use, at a send decided in context `now`. `Now` takes it under the offer
+    /// it was ticked under, in the context it was ticked in. A send that would go now or later is
+    /// refused otherwise, so a plain send never follows a ticked check: `Ask` because a
+    /// replacement carries no screen, and any of the three in a moved context. In its own context
+    /// `Wait` and `Ignore` keep it; `Refused`, or `Ignore` in another context, clears it.
     pub fn take(
         check: &mut Option<Self>,
         now: Self,
         decision: &Decision,
     ) -> Option<Result<Ticked, Unpictured>> {
         let ticked = (*check)?;
+        let stands = ticked.stands(now);
         let taken = match decision {
-            _ if !ticked.stands(now) => None,
-            Decision::Wait | Decision::Ignore => return None,
-            Decision::Refused(_) => None,
-            Decision::Now if ticked.notice == now.notice => Some(Ok(Ticked(ticked.notice))),
-            Decision::Now => Some(Err(Unpictured::Moved)),
-            Decision::Ask(_) => Some(Err(Unpictured::Working)),
+            Decision::Now if stands && ticked.notice == now.notice => {
+                Some(Ok(Ticked(ticked.notice)))
+            }
+            Decision::Wait | Decision::Ignore if stands => return None,
+            Decision::Ask(_) if stands => Some(Err(Unpictured::Working)),
+            Decision::Now | Decision::Wait | Decision::Ask(_) => Some(Err(Unpictured::Moved)),
+            Decision::Refused(_) | Decision::Ignore => None,
         };
         *check = None;
         taken
@@ -212,7 +216,7 @@ impl ScreenCheck {
 /// Why a send decided with the check ticked can't ask for the screen: refuse it locally.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unpictured {
-    /// The screen offer moved since the check was ticked.
+    /// The screen offer, or the target, pair or link choice, moved since the check was ticked.
     Moved,
     /// It would replace a working task, and a replacement carries no screen.
     Working,

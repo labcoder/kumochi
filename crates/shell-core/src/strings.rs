@@ -107,6 +107,7 @@ texts! {
     PeekCheckShortcut => "peek-check-shortcut",
     PeekCheckConnections => "peek-check-connections",
     PeekKeyboardOpen => "peek-keyboard-open",
+    PeekMenuOpen => "peek-menu-open",
     PeekKeyboardRetry => "peek-keyboard-retry",
     PeekKeyboardEscape => "peek-keyboard-escape",
     PeekSpeakingEscape => "peek-speaking-escape",
@@ -205,6 +206,8 @@ texts! {
     AnotherTaskWorking => "another-task-working",
     TurnOffline => "turn-offline",
     TurnTooLong => "turn-too-long",
+    TypedScreenFailed => "typed-screen-failed",
+    TypedScreenWorking => "typed-screen-working",
     MessageSend => "message-send",
     MessageSendOffline => "message-send-offline",
     MessageStop => "message-stop",
@@ -503,6 +506,7 @@ texts! {
     ScreenHistoryAttached => "screen-history-attached",
     ShowScreenHistory => "show-screen-history",
     ShowScreen => "show-screen",
+    ShowScreenSaveOnly => "show-screen-save-only",
     ShowScreenHelp => "show-screen-help",
     ShowScreenHelpClaudeCode => "show-screen-help-claude-code",
     ShowScreenChanged => "show-screen-changed",
@@ -591,6 +595,7 @@ texts! {
     ShortcutRefused => "shortcut-refused",
     ShortcutCancelled => "shortcut-cancelled",
     ShortcutUnavailable => "shortcut-unavailable",
+    ShortcutUnwired => "shortcut-unwired",
     ShortcutGlobalUnavailable => "shortcut-global-unavailable",
     ShortcutOldValue => "shortcut-old-value",
     ShortcutUnverified => "shortcut-unverified",
@@ -1565,6 +1570,10 @@ mod tests {
         assert_eq!(
             strings.with_app(Text::PeekKeyboardOpen),
             format!("Double-tap the shortcut, or choose Open {app} in {tray}.")
+        );
+        assert_eq!(
+            strings.with_app(Text::PeekMenuOpen),
+            format!("Choose Open {app} in {tray}.")
         );
         assert_eq!(
             strings.get(Text::PeekKeyboardRetry),

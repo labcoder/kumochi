@@ -294,7 +294,8 @@ plain Esc without the permission the hold chord needs: the Mac's plain Esc is a 
 asks for none, while its hold chord needs Input Monitoring. A shell fixes a `Report` before any window opens,
 one `Capability` per role: `Available` when it has a backend for the role, which only means its
 requests can be asked, or `Unavailable(NoBackend)`. A role that isn't available refuses its
-requests before anything is asked. The Mac's `NotGranted` and a `Refused` reason come with
+requests before anything is asked. A shell that wires no `Keys` has no shortcut yet, which the
+peek doesn't show as a failure; keys that were wired and then lost are the failure. The Mac's `NotGranted` and a `Refused` reason come with
 their first consumer.
 
 `presence::surface` is a surface's binding to its native window as requests and receipts. A

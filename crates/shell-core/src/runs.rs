@@ -55,6 +55,14 @@ const SUBMIT_OVERHEAD: usize = 64;
 /// Room for a pictured `TextSubmit`'s other fields, each at its longest encoding.
 const PICTURED_OVERHEAD: usize = 66;
 
+/// The room in a data frame a `TextSubmit` choosing `screen` takes besides its text.
+fn overhead(screen: &ScreenChoice) -> usize {
+    match screen {
+        ScreenChoice::None => SUBMIT_OVERHEAD,
+        ScreenChoice::Include { .. } | ScreenChoice::Screen(_) => PICTURED_OVERHEAD,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RunTail {
     pub run: RunId,
@@ -610,18 +618,14 @@ impl Runs {
 
     /// The turn `text` would be sent as now, or why it wouldn't be, building nothing.
     fn next_turn(&self, text: &str) -> Result<u32, Refused> {
-        self.next_turn_with(text, &ScreenChoice::None)
+        self.next_turn_with(text, SUBMIT_OVERHEAD)
     }
 
-    /// [`Runs::next_turn`] with `screen`'s room in the frame.
-    fn next_turn_with(&self, text: &str, screen: &ScreenChoice) -> Result<u32, Refused> {
+    /// [`Runs::next_turn`], leaving `overhead` bytes of the frame for the turn's other fields.
+    fn next_turn_with(&self, text: &str, overhead: usize) -> Result<u32, Refused> {
         if text.trim().is_empty() {
             return Err(Refused::Blank);
         }
-        let overhead = match screen {
-            ScreenChoice::None => SUBMIT_OVERHEAD,
-            ScreenChoice::Include { .. } | ScreenChoice::Screen(_) => PICTURED_OVERHEAD,
-        };
         if text.len() > Pipe::Data.max_payload() - overhead {
             return Err(Refused::TooLong);
         }
@@ -1117,6 +1121,19 @@ impl Runs {
         Ok(())
     }
 
+    /// The turn pictured `text` would be sent as now, or why it wouldn't be, changing nothing: read
+    /// before the screen is covered for it.
+    ///
+    /// # Errors
+    /// [`Refused`] says why it wouldn't be sent.
+    pub fn pictured_turn(&self, text: &str) -> Result<u32, Refused> {
+        let turn = self.next_turn_with(text, PICTURED_OVERHEAD)?;
+        if self.hold_warning().is_some() {
+            return Err(Refused::Busy);
+        }
+        Ok(turn)
+    }
+
     /// Queued refusal preserves earlier recovery until a fresh turn is actually accepted.
     /// # Errors
     /// [`Refused`] says why the turn wasn't sent.
@@ -1161,7 +1178,7 @@ impl Runs {
             return Err(Refused::Busy);
         }
         if self.hold_warning().is_some() {
-            self.next_turn_with(text, &screen)?;
+            self.next_turn_with(text, overhead(&screen))?;
             return Err(Refused::Busy);
         }
         self.submit_turn(text, audio, None, screen, send)
@@ -1181,7 +1198,7 @@ impl Runs {
                 self.forget_texts(|_| true);
             }
         }
-        let turn = self.next_turn_with(text, &screen)?;
+        let turn = self.next_turn_with(text, overhead(&screen))?;
         if self.hold_cancel.is_some() {
             return Err(Refused::Busy);
         }

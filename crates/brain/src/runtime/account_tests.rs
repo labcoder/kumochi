@@ -1471,7 +1471,10 @@ async fn a_catalog_row_gaining_support_does_not_replace_the_saved_overflow_model
         };
         let mut brain = test_support::brain_on(&scratch, selected, accounts);
         finish_catalog(&mut brain).await;
-        assert_eq!(brain.account.takes_images(&saved), !shifted);
+        assert_eq!(
+            brain.account.takes_images(saved.connection, &saved.model),
+            !shifted
+        );
         let ((control, data), mut shell) = duplex();
         let mut tap = Tap::from_env();
         let client = async {
@@ -2231,14 +2234,29 @@ async fn only_a_listed_image_model_on_the_accounts_connection_takes_images() {
         connection,
     };
     let sol = choice("gpt-6-sol", ConnectionKind::ChatGpt);
-    assert!(!accounts.takes_images(&sol), "nothing read yet");
+    assert!(
+        !accounts.takes_images(sol.connection, &sol.model),
+        "nothing read yet"
+    );
     assert_eq!(read_ended(&mut accounts).await, []);
-    assert!(accounts.takes_images(&sol));
-    assert!(!accounts.takes_images(&choice("gpt-6-luna", ConnectionKind::ChatGpt)));
-    assert!(!accounts.takes_images(&choice("gpt-6-sol", ConnectionKind::AnthropicKey)));
-    assert!(!accounts.takes_images(&choice("gpt-6-sol", ConnectionKind::ClaudeCode)));
+    assert!(accounts.takes_images(sol.connection, &sol.model));
+    assert!(!accounts.takes_images(
+        ConnectionKind::ChatGpt,
+        &ModelSlug::new("gpt-6-luna").expect("slug")
+    ));
+    assert!(!accounts.takes_images(
+        ConnectionKind::AnthropicKey,
+        &ModelSlug::new("gpt-6-sol").expect("slug")
+    ));
+    assert!(!accounts.takes_images(
+        ConnectionKind::ClaudeCode,
+        &ModelSlug::new("gpt-6-sol").expect("slug")
+    ));
     accounts.handle(Input::Op(AccountOp::SignOut));
-    assert!(!accounts.takes_images(&sol), "cleared with the list");
+    assert!(
+        !accounts.takes_images(sol.connection, &sol.model),
+        "cleared with the list"
+    );
     accounts.close(Instant::now(), Instant::now()).await;
 }
 
@@ -2293,17 +2311,17 @@ async fn the_image_gate_opens_only_for_a_listed_image_model_where_windows_can_be
     let sol = choice("gpt-6-sol", ConnectionKind::ChatGpt);
     let off = ScreenHolds::Off;
     assert_eq!(
-        accounts.screen_holds(Some(&sol), true, true),
+        accounts.screen_holds(Some((sol.connection, &sol.model)), true, true),
         off(ScreenOff::NotReady)
     );
     assert_eq!(
-        accounts.screen_holds(Some(&sol), true, false),
+        accounts.screen_holds(Some((sol.connection, &sol.model)), true, false),
         off(ScreenOff::TurnedOff),
         "the switch comes before the catalog"
     );
     assert_eq!(read_ended(&mut accounts).await, []);
     assert_eq!(
-        accounts.screen_holds(Some(&sol), true, true),
+        accounts.screen_holds(Some((sol.connection, &sol.model)), true, true),
         ScreenHolds::On {
             model: ModelName::new("GPT-6 Sol").expect("name"),
             connection: kumochi_protocol::message::ConnectionKind::ChatGpt,
@@ -2312,7 +2330,7 @@ async fn the_image_gate_opens_only_for_a_listed_image_model_where_windows_can_be
         }
     );
     assert_eq!(
-        accounts.screen_holds(Some(&sol), false, true),
+        accounts.screen_holds(Some((sol.connection, &sol.model)), false, true),
         off(ScreenOff::Unsupported)
     );
     assert_eq!(
@@ -2324,11 +2342,11 @@ async fn the_image_gate_opens_only_for_a_listed_image_model_where_windows_can_be
         off(ScreenOff::TurnedOff)
     );
     assert_eq!(
-        accounts.screen_holds(Some(&sol), true, false),
+        accounts.screen_holds(Some((sol.connection, &sol.model)), true, false),
         off(ScreenOff::TurnedOff)
     );
     assert_eq!(
-        accounts.screen_holds(Some(&sol), false, false),
+        accounts.screen_holds(Some((sol.connection, &sol.model)), false, false),
         off(ScreenOff::Unsupported)
     );
     for other in [
@@ -2337,17 +2355,17 @@ async fn the_image_gate_opens_only_for_a_listed_image_model_where_windows_can_be
         choice("gpt-6-nova", ConnectionKind::ChatGpt),
     ] {
         assert_eq!(
-            accounts.screen_holds(Some(&other), true, true),
+            accounts.screen_holds(Some((other.connection, &other.model)), true, true),
             off(ScreenOff::ModelCantSee)
         );
         assert_eq!(
-            accounts.screen_holds(Some(&other), true, false),
+            accounts.screen_holds(Some((other.connection, &other.model)), true, false),
             off(ScreenOff::TurnedOff)
         );
     }
     accounts.handle(Input::Op(AccountOp::SignOut));
     assert_eq!(
-        accounts.screen_holds(Some(&sol), true, true),
+        accounts.screen_holds(Some((sol.connection, &sol.model)), true, true),
         off(ScreenOff::NotReady)
     );
     accounts.close(Instant::now(), Instant::now()).await;

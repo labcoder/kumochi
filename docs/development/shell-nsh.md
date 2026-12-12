@@ -98,12 +98,19 @@ step, `Host::release`, empties the slot on the blocking pool: the log closes, th
 released. The quit writes nothing after it; a later line from NativeShell's teardown or the link's
 worker is dropped. Closing joins the log's writer, which only the backstop's quit grace bounds. An ordinary quit then returns from `run_app`, which always
 answers `SUCCESS` on the Mac, and the process exits 0 when first touch admitted the lock and log
-or 1 when it never did, the one sign of a run that left no log. After a logout's quit, `AppKit`
+or 1 when it never did, the one sign of a run that left no log. That run writes one stderr line
+first, from the link's `Refusal`: a brain that found its product folder already there names its
+78 and the folder, a busy brain its 75, anything else its kind in words. After a logout's quit, `AppKit`
 ends the process itself. `main` holds the slot (`Hold`) for the process's life, as Windows'
 `main` holds its lock, and empties it if the quit didn't.
 
 **The dock's window.** The Mac's `REPORT` wires `Surfaces`, `Escape` and `Drawing`, which only
-first light's Dev build reaches, and leaves the keys and the screen watch failed. `run_app`'s window is
+first light's Dev build reaches, and leaves the keys and the screen watch unwired. The pump reads an
+unwired `Keys` as `KeysState::Unwired`, not as a failure: the peek has no shortcut-failed line and
+no shortcut hint. Its accessible Open hint names the menu alone. Welcome and Settings share a
+shortcut editor that disables capture, practice and changes even for a saved custom chord, keeps
+profile diagnostics and explains that the build has no listener (`ShortcutUnwired`).
+`run_app`'s window is
 an invisible host, and the root's dock window is its own `NSWindow`, which NativeShell moves the
 root's views into before the bind's task runs. So `macos/binding.rs`'s marker is an empty `NSView`
 with no adoption step: the bind takes the window that view sits in, and refuses the host's. Only
@@ -243,7 +250,7 @@ from the root's mount, while the link is still starting.
   model (`TrayMenu`, `TrayPick`) lives in shell-core's shared `presence/tray.rs`, and Windows
   re-exports it.
 - **The dock's keys** are built but unarmed: `REPORT` lacks `Keys`, so `macos/keys.rs` arms no
-  event tap and the pump fails the keys. Once wired, shell-core's `MacKeys` feeds the shared
+  event tap and the pump leaves the keys unwired. Once wired, shell-core's `MacKeys` feeds the shared
   `Hold` (see [the dock's keys](#the-docks-keys)), whose talk Esc is a Carbon hot key on
   Control+Option+Esc (`MacEscape::register_talk`); its press ends the gesture with a `Reset`. A
   refused or lost tap tells the pump `KeysLost` and loses the hold, and a lost hold drops the tap.
@@ -550,8 +557,9 @@ is three quarters of `foreground`: composited from the tokens, `muted-foreground
 At rest (Ready or Quiet) the peek's first line is the shortcut hint, its words and keycaps laid
 out as one wrapping row so a line never breaks inside a word: "Hold Ctrl + Alt to speak, double
 tap to write" while voice is on, "Double tap Ctrl + Alt to write" otherwise. It shows the default
-chord, the only one heard outside Settings yet. The second line is the glance row: the voice word,
-with a `primary` dot while voice is on, then the default model, each its own reader stop; a long
+chord, the only one heard outside Settings yet, and only while the keys are `Armed`: a build whose
+`Report` wires no `Keys` shows no hint, and a lost one shows the shortcut failure. The second line
+is the glance row: the voice word, with a `primary` dot while voice is on, then the default model, each its own reader stop; a long
 model name truncates.
 
 The root owns three values:
@@ -1623,7 +1631,9 @@ The box sits under the conversation: the field, named and hinted "Message Kumo" 
 growing to six, then scrolling inside), then a 28-point row that ends in the talk keys while the
 box is empty, Send once it holds words, or Stop while this chat's own turn works (another task's
 run leaves Send, which asks first); `Composer::trailing` picks one, and the three cross-fade in
-`LIGHT_MS`, the faded ones taking no press and hidden from screen readers. The keycaps come from
+`LIGHT_MS`, the faded ones taking no press and hidden from screen readers. When the host's
+`Report` has no `Keys` backend, the empty box mounts neither keycaps nor their accessible name.
+Otherwise the keycaps come from
 shell-core's `Strings::keycaps` for `input::shortcut::HEARD`, the chord the peek names too, and a
 screen reader hears "Hold Ctrl + Alt to speak". The draft is the root's, shared by
 both hosts, so closing the panel, switching tabs, popping out and going offline keep it. The box
@@ -2299,7 +2309,8 @@ not send a request, and the draft never enters the pump, logs or storage.
 
 ### Keyboard and accessibility
 
-Double-tapping the shortcut or choosing Open Kumochi in the tray menu opens Chat.
+Choosing Open Kumochi in the tray menu opens Chat. Only on hosts that wire `Keys` does the
+peek also advertise double-tapping the shortcut, independently of its first-line hint.
 The overlay and hit proxy are not keyboard surfaces. The peek exposes names and hints for its
 pointer actions without advertising a keyboard stop or a separate Invoke action. Its hints name the
 tray menu through `$tray`, which `Strings` fills in for every message from shell-core's
@@ -2448,8 +2459,8 @@ a click during the capture that a frame read first would otherwise never revoke 
 
 `drawing/marks.rs` holds the rest. `Relay` is the presenter's `Sources`: each start and stop is a
 `WatchAsk` for the UI thread under the release's lease, which the pump hands on after every drive,
-and the UI thread's `ScreenSources` answer it as before. `Watched` is the hold whose release the
-watch was told of. The pump tells the presenter:
+and the UI thread's `ScreenSources` answer it as before. `Watched` is the run origin, a hold's
+gesture or a typed send's turn, whose release the watch was told of. The pump tells the presenter:
 
 - `marks_display`, then `marks_released`, as the covered release starts its watch, with the
   primary display as it reads then and the newest run named so far;
@@ -2458,7 +2469,8 @@ watch was told of. The pump tells the presenter:
 - `marks_changed` on the hold owner's `MarksChanged`, at the next hold's recognition, and first on
   every press of Esc, which was decided with the marks up;
 - `marks_dropped` on the hold owner's `MarksDropped` and `ReleaseFailed`, and on the current
-  pair's `CaptureFailed` of the hold and `HoldScreen` with anything but `Screen`;
+  pair's `CaptureFailed` of the hold and `HoldScreen` with anything but `Screen`; `marks_dropped_for`
+  on a typed turn's `CaptureFailed` and on a pictured send that ended before it was written;
 - `marks_display` on each `Display` placement, with the primary display as it reads then (marks
   show on the primary display only); a placement after the first is a changed screen too, so
   `marks_changed` comes first, whatever the display reads now;
@@ -2479,6 +2491,21 @@ A lost session forgets the watched hold. A drop or a run's name redraws nothing,
 settle only schedules the watchdog already armed. Each step's marks appear as it commits; they
 aren't timed to the spoken sentence. Unchecking the screen box doesn't clear marks itself: they go
 when the brain's `ScreenHolds` says the setting is off.
+
+### A typed send's screen
+
+`shell/chat/screen_send.rs` covers a typed send that asks for the screen, as a hold's release is
+covered ([screen.md](screen.md#a-typed-sends-cover)). The box's check is a `ScreenCheck` taken
+under the current offer; a settle drops it once the offer goes or its target, pair or choice
+moves, and a send that would go now or later, decided in a moved context, is refused rather than
+sent plain; so is one whose context moved while it was covered. A ticked send that waits for its
+pair, while it registers or Kumo's speech drains, comes back refused if a settle drops the check
+meanwhile. While a send is covered the box ignores another, and Esc takes it back with nothing
+written, gives the lease back and leaves the words and the check in the box. The lease is
+requested as `Admission::Typed`, whose watch starts with no held talk keys. That is safe: the
+Windows watch counts only key-downs in a foreign foreground, and `held` only suppresses repeats of
+talk keys, so an empty `held` can only end the watch sooner, and typing into the box never counts.
+Dormant: no view ticks the check until typed screen is on (OSC-1105).
 
 ## The dock's keys
 
@@ -2526,10 +2553,15 @@ thread:
   of its own that sees failure. A failed send loses the hold: it gives the talk Esc back, delivers
   nothing more, and no later dock gets keys. `stamp` counts the `KeysUi` made on the UI thread,
   armed or not: the pump's `KeysRole` drops an older one's effects, and an end for any hold but
-  its current one. `KeysLost`, or a `Report`
-  without `Keys`, fails the role for good; a newer `KeysUi` starts its stamp over but never revives
-  a failed role. Where plain Esc is the keys' own (`EscapeSource::Keys`), `KeysLost` fails it
-  too; a `Report` without `Escape` fails plain Esc alone.
+  its current one. The pump's `KeysRole` holds a `KeysState`: `Armed`, `Unwired` (the `Report`
+  has no `Keys`) or `Lost` (`KeysLost`). Either of the other two ends the role for good, as the
+  keys' effects, the screen watch and a release's offer read it (`heard`); a newer `KeysUi` starts
+  its stamp over but never revives it. Only `Lost` is a failure the user sees: the peek's
+  "can't hear your shortcut" line and Settings' "The shortcut listener is unavailable.". An
+  `Unwired` role shows neither the failure nor the hint, and Settings says this build doesn't
+  listen for a shortcut yet. Windows wires `Keys`, so it only ever reaches `Armed` or `Lost`.
+  Where plain Esc is the keys' own (`EscapeSource::Keys`), `KeysLost` fails it too; a `Report`
+  without `Escape` fails plain Esc alone.
 - A double tap (`Effect::OpenInput`) opens the typing panel, as the Gate opener does.
 
 ```mermaid
@@ -2721,8 +2753,9 @@ all stays here, What leaves and No tracking, then "Your data". The switch reads 
 built from the shared settings and saves `Save::ShowScreen` through `Shell::privacy_pressed`, one
 save at a time, under the settings view it was pressed on; a refusal returns it to the saved
 choice with the reason. The save's revoke and refresh steps aren't run: no notice or marks show
-here, and a hold's `Begin` and release read the choice in flight. The help is the general one,
-never Claude Code's.
+here, and a hold's `Begin` and release read the choice in flight. When the host has no `Keys`
+backend, the switch's visible and accessible description says it only saves the choice. Wired
+hosts keep the general screen-sharing help. The privacy disclosures are the same on both.
 Paper's Your files row with Open folder isn't drawn: no shell has a way to open the profile's
 folder yet. "Your data" holds Clear Kumo's chat, then Delete everything.
 
@@ -2750,6 +2783,12 @@ folder yet. "Your data" holds Clear Kumo's chat, then Delete everything.
 - After it the profile is inert, and the host that asked stays up: its row reads "Requesting deletion…" under its title, and its controls, Delete… included, are disabled. A refusal reads in that same row. If the user closed the host meanwhile, the erase goes on, and a refusal opens the app window's refused page (`Page::Refused`) once, until its Close or until the status moves on, as on a reconnect. A lost connection is not a refusal: its outcome shows only in the next Settings visit. Only a maintenance status withdraws the panel and the pop-out and opens the maintenance page.
 - Opening, the checkbox, Cancel, Escape and closing the window send nothing.
 - The brain's `SettingsUnreadable` refusal (models to keep, settings unreadable) reads as its own line, `erase-settings-unreadable`, which says to reopen Kumochi and tick the voice-models checkbox; the shell's `Models` type carries the checkbox from the dialog and from Try again to the frame.
+- The too-old refusal (in Settings or on the refused page) and the maintenance page's remaining
+  connections help each show a labelled link below the help text (`erase::Guide`). The controls
+  expose the Link accessibility role and keep the shared button's Enter and Space activation.
+  A press calls `open_url` on the corresponding `docs/user/accounts.md` anchor from
+  `protocol::constants`, under the existing HTTPS grant. If opening is refused, the link shows
+  `about-open-failed`. Nothing is fetched or opened until a press.
 - The row then reads the status: requesting, the brain's refusal, a local refusal, offline or in use. In use is the key row's live paste (`Connections::key_paste`): while a pasted key's write holds its permit, Delete… is disabled and a final press sends nothing, so the erase can't run under a key write that outlives a disconnect. It never reads "deleted". On the brain's `Restarting` it reads Paper's "Deleting…", the asking shell's last frame before it exits.
 
 **One switch, per platform.** `Host::DELETE_EVERYTHING` (`platform/mod.rs`) says whether a backend's
@@ -2797,11 +2836,9 @@ flowchart LR
 - **Opening.** A handover's `Complete` shows "Opening the new profile…" through the expected reconnect. A real link failure gets the link's own recovery instead.
 - **Inert while owed.** While an erase is requested or owed, the typing panel, the double tap, holds, tray clicks, dock moves and the dock's hover and bar tap do nothing. A typing panel open when maintenance starts is dismissed. The link's fence already refuses every write but `Quitting` and `EraseProfile`.
 
-Guide links ship only with activation, which picks the corrected public guide. Until then the
-help text stands alone. The window isn't one of the capture exclusion's slots yet, so a capture is
-refused while it shows. Not covered by tests: the
-views themselves (a headless check would need `nsh-testing`, whose driver brings a network stack into
-the test build), native focus and announcements, scaled text and reduced motion.
+The window isn't one of the capture exclusion's slots yet, so a capture is refused while it
+shows. Headless tests check the guide controls and their queued URLs without opening a browser.
+Native focus and announcements, scaled text and reduced motion remain desk checks.
 
 ## The backstop
 
@@ -3046,16 +3083,17 @@ doesn't launch through the `nsh` CLI, which checks a Rust app's pin against its 
 ## Shared shortcut section
 
 The Settings sidebar and Welcome mount the same `platform::shortcut_section`. Each mount
-gets its own opening. Its host, in `app.rs`, hands each press to the system's `Keys::press` on the
-UI thread; off Windows no key listener is wired, so a press is dropped, as it is on Windows before
-wiring. Leaving panel Settings unmounts the editor rather than
+gets its own opening. With no `Keys` backend, the pump keeps the section disabled across binding
+updates, including a custom chord whose route is `Off` and has no listener feedback. On wired
+hosts `app.rs` hands each press to the system's `Keys::press` on the UI thread.
+Leaving panel Settings unmounts the editor rather than
 only hiding it. The app-wide projection lets separately opened windows read Settings without
 inheriting context from the dock. The root owns the checked Raw Input route;
 the host doesn't write settings or register keys. Leaving the section or its window retires the
 editing attempt. Save and Restore read the route when pressed and stay mounted across a route
 change: a remounted, focused Save would leave the section and retire the attempt its own check
 needs. A confirmed save may still settle, but it cannot reopen or refocus the editor.
-Custom shortcuts are available for local practice, not global recognition.
+On wired hosts custom shortcuts are available for local practice, not global recognition.
 An enclosing window's Escape handler must ignore already handled or modified Escape; the section's
 named, focusable pad claims plain Escape during an attempt, but NativeShell still bubbles the
 notification to Rust handlers.
