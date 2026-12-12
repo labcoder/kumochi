@@ -11,13 +11,16 @@ use kumochi_shell_core::button::{
     self as tokens, DAY, DUSK, Face, Faces, Metrics, Rgba, Shadow, Size, motion,
 };
 use nsh_base::{ButtonElement, button};
+use nsh_core::PointerEvents;
 use nsh_core::color::{Hsla, Rgba as Channels};
 use nsh_core::element::{
-    AdaptiveColor, BoxShadow, ComponentBuilder, FontWeight, IntoReactive, ParentElement,
-    Percentage, SharedString, Spring, StyleRefinement, Styled, dark, px, reduce_motion, text, view,
+    Accessible, AdaptiveColor, BoxShadow, ComponentBuilder, FontWeight, IntoReactive,
+    ParentElement, Percentage, SharedString, Spring, StyleRefinement, Styled, Text, dark, px,
+    reduce_motion, text, view, when,
 };
 
 use super::control::focus_ring;
+use super::text::caption;
 
 /// A button that never submits anything but its own press.
 pub(crate) fn action(
@@ -47,6 +50,32 @@ pub(crate) fn compact(
     sized(label, kind, Size::Compact.metrics(), disabled)
 }
 
+/// A compact Link whose confirmation keeps the original button's layout and interaction.
+pub(crate) fn compact_link_with_confirmation(
+    label: impl IntoReactive<SharedString>,
+    confirmed: impl Fn() -> bool + Copy + 'static,
+    confirmation: SharedString,
+) -> ButtonElement {
+    let kind = Kind::Link;
+    let metrics = Size::Compact.metrics();
+    frame(kind, metrics, || false)
+        .child(
+            button_label(label, kind, || false)
+                .style_when(confirmed, Styled::invisible)
+                .accessibility_elements_hidden(confirmed),
+        )
+        .child(when(confirmed, move || {
+            view()
+                .absolute()
+                .inset_0()
+                .px(px(kind.padding_x(metrics)))
+                .justify_center()
+                .pointer_events(PointerEvents::None)
+                .accessibility_elements_hidden(true)
+                .child(caption(confirmation.clone()))
+        }))
+}
+
 /// A compact pill that floats over content, like Latest.
 pub(crate) fn floating(label: impl IntoReactive<SharedString>, kind: Kind) -> ButtonElement {
     let metrics = Size::Compact.metrics();
@@ -61,7 +90,15 @@ fn sized(
     metrics: Metrics,
     disabled: impl Fn() -> bool + Clone + 'static,
 ) -> ButtonElement {
-    let (face_off, label_off) = (disabled.clone(), disabled.clone());
+    frame(kind, metrics, disabled.clone()).child(button_label(label, kind, disabled))
+}
+
+fn frame(
+    kind: Kind,
+    metrics: Metrics,
+    disabled: impl Fn() -> bool + Clone + 'static,
+) -> ButtonElement {
+    let face_off = disabled.clone();
     let [x1, y1, x2, y2] = motion::EASE_OUT;
     button()
         .disabled(disabled)
@@ -106,21 +143,27 @@ fn sized(
                     }
                 }),
         )
-        .child(
-            text(label)
-                .text_size(px(tokens::LABEL_SIZE))
-                .transition()
-                .ease_bezier(x1, y1, x2, y2)
-                .style_with(move |s| {
-                    if label_off() {
-                        s.text_color(solid(palette().disabled))
-                            .font_weight(FontWeight(tokens::DISABLED_WEIGHT))
-                            .duration(motion::STATE_MS)
-                    } else {
-                        label_style(s, kind)
-                    }
-                }),
-        )
+}
+
+fn button_label(
+    label: impl IntoReactive<SharedString>,
+    kind: Kind,
+    disabled: impl Fn() -> bool + 'static,
+) -> Text {
+    let [x1, y1, x2, y2] = motion::EASE_OUT;
+    text(label)
+        .text_size(px(tokens::LABEL_SIZE))
+        .transition()
+        .ease_bezier(x1, y1, x2, y2)
+        .style_with(move |s| {
+            if disabled() {
+                s.text_color(solid(palette().disabled))
+                    .font_weight(FontWeight(tokens::DISABLED_WEIGHT))
+                    .duration(motion::STATE_MS)
+            } else {
+                label_style(s, kind)
+            }
+        })
 }
 
 fn palette() -> &'static tokens::Palette {

@@ -240,8 +240,8 @@ struct Mounted {
     props: HashMap<NodeId, Box<ViewProps>>,
     parents: HashMap<NodeId, NodeId>,
     text: HashMap<NodeId, Arc<AttributedText>>,
-    /// Each view's opacity and background colour, as last mounted.
-    styles: HashMap<NodeId, (f32, u32)>,
+    /// Each view's opacity, background colour and hidden state, as last mounted.
+    styles: HashMap<NodeId, (f32, u32, bool)>,
     /// Each view's mask gradients, as last mounted.
     masks: HashMap<NodeId, Vec<Gradient>>,
     content_sizes: HashMap<NodeId, Size<Points>>,
@@ -360,7 +360,7 @@ impl Mounted {
                     }
                     MountItem::ViewStyle { id, style } => {
                         self.styles
-                            .insert(id, (style.opacity, style.background_color.0));
+                            .insert(id, (style.opacity, style.background_color.0, style.hidden));
                         self.masks.insert(
                             id,
                             style
@@ -2436,6 +2436,88 @@ fn copy_puts_the_words_as_written_on_the_clipboard_and_says_what_it_did_for_1_4_
     clock.advance_to(clock.now() + Duration::from_millis(1400));
     m.settle();
     assert_eq!(m.control(COPY_MINE), Some(mine));
+}
+
+#[test]
+fn copy_switches_from_the_link_ink_to_a_caption_even_under_the_pointer() {
+    use kumochi_protocol::message::Look;
+
+    let clock = nsh_core::time::Clock::manual(SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
+    for (look, [rest, hover, muted, green]) in [
+        (
+            Look::Day,
+            [0x4F48_C9FF, 0x342C_A3FF, 0x5553_6BFF, 0x176B_41FF],
+        ),
+        (
+            Look::Dusk,
+            [0xB8B2_F7FF, 0xE1DF_FCFF, 0xB4B1_C9FF, 0x8FE3_B4FF],
+        ),
+    ] {
+        let mut m = stored(&[(PageEventKind::User, MINE)]);
+        m.core.set_environment(Environment {
+            os: Os::Windows,
+            reduce_motion: true,
+            ..Environment::default()
+        });
+        m.core.set_appearance(crate::ui::theme::appearance(look));
+        m.core
+            .set_clipboard(Some(Arc::new(MemoryClipboard::new(None))));
+        m.core.set_access(Arc::new(nsh_core::access::Access {
+            declared: crate::platform::app::app_capabilities(),
+            granted: None,
+        }));
+        m.settle();
+
+        m.key("ArrowUp");
+        let copy = m.control(COPY_MINE).expect("Copy is mounted");
+        assert!(m.focus_stops().contains(&copy));
+        let label = |m: &Mounted, word| {
+            let mut path = Vec::new();
+            let mut styles = m.text.iter().filter_map(|(&id, text)| {
+                if text.text != word
+                    || m.core.measure(id).is_none()
+                    || m.styles.get(&id).is_some_and(|style| style.2)
+                {
+                    return None;
+                }
+                m.core.key_path(id, &mut path);
+                path.contains(&copy).then(|| text.spans[0].style)
+            });
+            let style = styles.next().expect("a visible label on the button");
+            assert!(styles.next().is_none(), "only one visible label");
+            style
+        };
+        assert_eq!(label(&m, "Copy").color.0, rest);
+        m.core.set_states(copy, state::HOVERED);
+        m.settle();
+        let link = label(&m, "Copy");
+        assert_eq!((link.color.0, link.font_size), (hover, Points(14.0)));
+        assert!(link.decoration.underline);
+        let hit = m.core.measure(copy).unwrap().frame.size;
+        assert_eq!(hit.height, Points(28.0));
+
+        m.press_node(copy);
+        assert_eq!(m.control("Copied"), Some(copy));
+        assert!(m.focus_stops().contains(&copy));
+        let copied_hit = m.core.measure(copy).unwrap().frame.size;
+        assert_eq!(copied_hit.height, hit.height);
+        assert!(copied_hit.width >= hit.width);
+        let caption = label(&m, "Copied");
+        assert_eq!((caption.color.0, caption.font_size), (muted, Points(12.0)));
+        assert_eq!(
+            (caption.font_weight, caption.line_height),
+            (400, Points(16.0))
+        );
+        assert!(caption.decoration.is_none());
+        let tick = m
+            .text
+            .iter()
+            .find(|(id, text)| text.text == "✓" && m.core.measure(**id).is_some())
+            .expect("a green tick beside the caption")
+            .1;
+        assert_eq!(tick.spans[0].style.color.0, green);
+    }
 }
 
 #[test]
