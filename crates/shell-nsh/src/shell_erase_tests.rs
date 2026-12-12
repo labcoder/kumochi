@@ -1524,6 +1524,78 @@ fn appearance_saves_require_the_current_settings_generation_and_drawable_blur() 
     );
 }
 
+#[cfg(target_os = "macos")]
+impl Shell {
+    fn first_light_voice() -> (Self, Receiver<ControlToBrain>) {
+        use kumochi_protocol::message::OnboardingStep;
+
+        let (link, heard) = recording();
+        let mut shell = Self::with_chat(
+            link,
+            super::chat::Chat::default(),
+            super::CutView::default(),
+        );
+        connect(&mut shell, 1);
+        let mut event = fresh(1);
+        let LinkEvent::Settings { view, .. } = &mut event else {
+            unreachable!("fixture settings");
+        };
+        view.onboarding_from = OnboardingStep::Voice;
+        view.hold_to_talk = true;
+        view.talk_back = true;
+        shell.apply(event);
+        shell.erase_screen();
+        assert_eq!(shell.screen.page, Page::Welcome(Welcome::Voice));
+        sent(&heard);
+        (shell, heard)
+    }
+
+    pub(crate) fn first_light_voice_screen() -> Screen {
+        Self::first_light_voice().0.screen
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn first_light_voice_refuses_old_presses_without_starting_work_or_changing_choices() {
+    use kumochi_protocol::message::{PartState, SttUnload, VoiceView};
+
+    use crate::platform::settings_view::VoicePress;
+
+    let (mut shell, heard) = Shell::first_light_voice();
+    shell.apply(LinkEvent::Voice {
+        generation: 1,
+        view: VoiceView {
+            speech_input: PartState::NotInstalled,
+            spoken_replies: PartState::Ready,
+        },
+    });
+    shell.check.start = Some(Box::new(|_, _| panic!("capture must not start")));
+    let window = shell.screen.window;
+    for choice in [
+        VoicePress::UseVoice(false),
+        VoicePress::SpeakAnswers(false),
+        VoicePress::Idle(SttUnload::After15Min),
+        VoicePress::RefreshMicrophone,
+        VoicePress::PlaySample,
+        VoicePress::CheckMicrophone,
+    ] {
+        press(
+            &mut shell,
+            Press::WelcomeVoice {
+                window,
+                generation: 1,
+                press: choice,
+            },
+        );
+    }
+    assert_eq!(sent(&heard), []);
+    assert!(!shell.owed.iter().any(|work| matches!(
+        work,
+        Owed::Next(Next::Microphone(_) | Next::Check(_)) | Owed::Act(Act::Preview(..))
+    )));
+}
+
 #[test]
 fn voice_choices_from_an_older_settings_generation_are_not_sent() {
     use crate::platform::settings_view::VoicePress;

@@ -977,6 +977,56 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn first_light_voice_names_the_build_limit_and_preserves_disabled_choices() {
+        use crate::platform::shell::Shell;
+        use nsh_core::Checked;
+
+        struct FirstLight<const WELCOME: bool>;
+
+        impl<const WELCOME: bool> Component for FirstLight<WELCOME> {
+            type Props = ();
+            type Event = NoEvent;
+
+            fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+                let mode = if WELCOME {
+                    Mode::Welcome
+                } else {
+                    Mode::Settings
+                };
+                content(signal(Shell::first_light_voice_screen()), |_| {}, mode)
+            }
+        }
+
+        for page in [
+            Root::new::<FirstLight<false>>(|| ()),
+            Root::new::<FirstLight<true>>(|| ()),
+        ] {
+            let mut core = Core::new(ApproxTextEngine, Size::new(Points(584.0), Points(656.0)));
+            core.set_tokens(tokens::tokens().expect("the theme reads"));
+            core.mount_root(&page);
+            let mut items = core.commit().map_or_default(|batch| batch.items);
+            core.run_component_tasks();
+            items.extend(core.commit().map_or_default(|batch| batch.items));
+            for words in [
+                "Speech input isn’t available in this build.",
+                "Spoken replies aren’t available in this build.",
+                "Microphone access isn’t available in this build.",
+            ] {
+                text_id(&items, words);
+            }
+            for key in [Text::VoiceUse, Text::SpeakAnswersAloud] {
+                let (_, switch) = control(&items, &local(key));
+                assert_eq!(switch.state.checked, Some(Checked::True));
+                assert!(switch.state.disabled);
+            }
+            for key in [Text::VoiceFreeMemory, Text::VoiceKumo] {
+                assert!(control(&items, &local(key)).1.state.disabled);
+            }
+        }
+    }
+
     /// The Voice page over `voice`, as Settings shows it.
     struct Page;
 
