@@ -943,13 +943,14 @@ fn only_a_mac_first_light_debug_build_opens_the_draw_replay() {
 /// First light's own prerequisites on scratch custody: only a macOS `first-light` build has them.
 #[cfg(all(target_os = "macos", feature = "first-light"))]
 mod first_light {
+    use std::ffi::OsString;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
 
     use std::sync::OnceLock;
 
     use kumochi_protocol::constants::{
-        AUTHORITY_FILE, CONFIG_FILE, DATA_DIR, LOGS_DIR, SHELL_LOCK, STORE_FILE,
+        AUTHORITY_FILE, CONFIG_FILE, DATA_DIR, FIXTURE_ENV, LOGS_DIR, SHELL_LOCK, STORE_FILE,
     };
     use objc2_security::{errSecInteractionNotAllowed, errSecItemNotFound, errSecSuccess};
 
@@ -1109,6 +1110,36 @@ mod first_light {
         instance_fixture_clean(support, expected);
     }
 
+    fn overridden(read: impl Fn(&str) -> Option<OsString>) -> bool {
+        [FIXTURE_ENV, "SSL_CERT_FILE", "SSL_CERT_DIR"]
+            .into_iter()
+            .any(|key| read(key).is_some())
+    }
+
+    fn offline_fixture(label: &str) -> PathBuf {
+        assert!(
+            !overridden(|key| std::env::var_os(key)),
+            "offline startup requires no fixture or TLS overrides"
+        );
+        instance_fixture(label)
+    }
+
+    #[test]
+    fn offline_start_refuses_even_empty_or_non_unicode_overrides() {
+        use std::os::unix::ffi::OsStringExt as _;
+
+        assert!(!overridden(|_| None));
+        for name in [FIXTURE_ENV, "SSL_CERT_FILE", "SSL_CERT_DIR"] {
+            for value in [
+                OsString::new(),
+                OsString::from_vec(vec![0xff]),
+                "path".into(),
+            ] {
+                assert!(overridden(|key| (key == name).then(|| value.clone())));
+            }
+        }
+    }
+
     /// A Quit run on custody in `support`; `item` makes the instance store.
     async fn run_quit<S: InstanceStore>(
         support: &Path,
@@ -1158,7 +1189,7 @@ mod first_light {
     #[tokio::test]
     #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
     async fn a_root_serves_a_quit_cleanly_and_a_second_run_reopens_it() {
-        let support = instance_fixture("fl-reopen");
+        let support = offline_fixture("fl-reopen");
         let product = support.join(DATA_DIR);
         let mut first = Offline::new();
         let budget = first.inner.budget.clone();
@@ -1194,7 +1225,7 @@ mod first_light {
     #[tokio::test]
     #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
     async fn an_existing_empty_root_opens() {
-        let support = instance_fixture("fl-existing");
+        let support = offline_fixture("fl-existing");
         drop(SessionCustody::bootstrap_at(&support).expect("an earlier custody made the root"));
         std::fs::remove_file(support.join(DATA_DIR).join(SESSION_LOCK)).unwrap();
         let mut pre = Offline::new();
@@ -1211,7 +1242,7 @@ mod first_light {
     async fn a_moved_in_root_keeps_its_thread_but_quarantines_the_foreign_key() {
         use std::os::unix::fs::DirBuilderExt as _;
 
-        let support = instance_fixture("fl-stale");
+        let support = offline_fixture("fl-stale");
         let stale = support.join("stale");
         std::fs::DirBuilder::new()
             .mode(0o700)
@@ -1262,7 +1293,7 @@ mod first_light {
     #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
     async fn a_root_replaced_during_the_run_does_not_settle_clean() {
         for reopened in [false, true] {
-            let support = instance_fixture("fl-swapped");
+            let support = offline_fixture("fl-swapped");
             let (product, moved) = (support.join(DATA_DIR), support.join("moved"));
             if reopened {
                 drop(SessionCustody::bootstrap_at(&support).expect("an earlier custody's root"));
@@ -1349,7 +1380,7 @@ mod first_light {
     #[tokio::test]
     #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
     async fn a_legacy_refusal_leaves_only_custodys_lock_and_the_next_run_opens_it() {
-        let support = instance_fixture("fl-legacy");
+        let support = offline_fixture("fl-legacy");
         let mut pre = Offline::with(present);
         assert_eq!(
             run_quit(&support, &mut pre, || Ok(Slot::default())).await,
@@ -1775,7 +1806,8 @@ mod first_light {
     }
 
     #[tokio::test]
-    #[ignore = "requires a commissioned private APFS parent; \
+    #[ignore = "requires a commissioned private APFS parent and no debug fixture (FIXTURE_ENV), \
+        SSL_CERT_FILE or SSL_CERT_DIR in the test process (including Cargo config); \
         STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test --locked --offline -p kumochi-brain \
         --features first-light --lib -- --ignored --exact \
         startup::parent_bound::tests::first_light::an_interrupted_root_recovers_both_commits \
@@ -1783,7 +1815,7 @@ mod first_light {
     async fn an_interrupted_root_recovers_both_commits() {
         use rusqlite::{Connection, OpenFlags};
 
-        let support = instance_fixture("fl-interrupted");
+        let support = offline_fixture("fl-interrupted");
         assert_eq!(
             fixture_exit(&support, "interrupted_child"),
             Some(INTERRUPTED)
