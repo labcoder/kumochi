@@ -1777,7 +1777,7 @@ mod first_light {
 
     #[tokio::test]
     #[ignore = "requires a commissioned private APFS parent; \
-        STORAGE_ADMISSION_FIXTURE_PARENT=\"$P\" cargo test --locked --offline -p kumochi-brain \
+        STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test --locked --offline -p kumochi-brain \
         --features first-light --lib -- --ignored --exact \
         startup::parent_bound::tests::first_light::an_interrupted_root_recovers_both_commits \
         --test-threads=1"]

@@ -19,13 +19,28 @@ fn signed_host_admits_the_dev_brain_before_any_item_call() {
     assert!(KeychainItem::admit().is_ok());
 }
 
+fn fixture_parent(parent: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    parent.map(PathBuf::from).filter(|path| path.is_absolute())
+}
+
+#[test]
+fn scratch_requires_an_explicit_absolute_parent() {
+    for value in [None, Some(""), Some("relative")] {
+        assert_eq!(fixture_parent(value.map(Into::into)), None);
+    }
+    assert_eq!(
+        fixture_parent(Some("/scratch".into())),
+        Some(PathBuf::from("/scratch"))
+    );
+}
+
 /// A fresh private Support folder under the commissioned fixture parent.
 pub(crate) fn support(label: &str) -> PathBuf {
-    let parent = std::env::var_os("STORAGE_ADMISSION_FIXTURE_PARENT")
-        .expect("an explicitly commissioned fixture parent");
+    let parent = fixture_parent(std::env::var_os("STORAGE_ADMISSION_FIXTURE_PARENT"))
+        .expect("an explicitly commissioned absolute fixture parent");
     let mut random = [0_u8; 16];
     getrandom::fill(&mut random).expect("fixture name entropy");
-    let support = Path::new(&parent).join(format!(
+    let support = parent.join(format!(
         "custody-{label}-{:032x}",
         u128::from_ne_bytes(random)
     ));
