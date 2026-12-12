@@ -753,7 +753,8 @@ asks for the hook from the first shown overlay picture to the last, including a 
 waiting for replacement. A screen mark, an empty scene or a snapshot still recovering isn't a
 shown overlay. The Windows UI thread's `platform::foreground::{start, stop}` reports the current
 process and then each `EVENT_SYSTEM_FOREGROUND` out of context. This is not the screen watch's
-bit, which also folds in mouse and key events. There is no Mac adapter yet.
+bit, which also folds in mouse and key events. A failed unhook leaves an inert handle: the next
+stop or start retries removal, and no second hook can start over it. There is no Mac adapter yet.
 
 `front` compares known foreign processes, not windows. Neither an unknown owner (0) nor
 Kumochi's own windows change the comparison. `panel_took_front` takes the previous process
@@ -765,8 +766,10 @@ even if the user cancels Alt+Tab.
 `scene_effects` dispatch as Esc. The presenter cancels overlay admissions and clears mirrored
 and held overlay IDs, remembering them across reconnects. The runs release matching snapshot
 credit first, not the hold, typed recovery or unrelated drawings. `ClearDrawing` names the
-removed scenes for the brain's history; a frozen picture alone needs only a local cut and redraw,
-not a guess about its successor. Screen marks keep their own watch. No stop or fence goes out:
+removed scenes for the brain's history. A replacement whose successor was already cleared removes
+its victims without a handoff. Frozen pictures keep their surface until the successor paints:
+a local cut drops the stage's retained overlays without dropping a screen successor's first-paint
+guard. Screen marks keep their own watch. No stop or fence goes out:
 the run can draw a new scene, but a cleared scene cannot resume. The brain's existing clear also
 interrupts drawing calls not yet bound to a scene, which can include a new screen call.
 

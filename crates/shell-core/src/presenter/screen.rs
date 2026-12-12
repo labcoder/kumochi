@@ -316,23 +316,22 @@ impl Presenter {
         if !self.overlays() {
             return Ok(Vec::new());
         }
-        // Frozen pictures have already left the brain. Their successor may still be a screen scene.
-        if self.frames.borrow().swap().is_some() {
-            self.discard_replacement();
-        }
+        self.clear_frozen_overlays();
         let mut out = Out::default();
         let overlays = self.scenes_on(Surface::Overlay);
         self.clear_scenes(overlays, now, &mut out)?;
         Ok(out.finish())
     }
 
-    /// Only a shown picture wants the hook. A picture without a live scene is a frozen overlay.
+    /// Only a shown overlay or one still retained by the stage wants the hook.
     pub fn overlays(&self) -> bool {
-        self.on_screen().into_iter().flatten().any(|id| {
-            self.scenes
-                .get(&id)
-                .is_none_or(|scene| scene.state.view().header().surface == Surface::Overlay)
-        })
+        let frames = self.frames.borrow();
+        frames.retains_overlay()
+            || frames.on_screen().into_iter().flatten().any(|id| {
+                self.scenes
+                    .get(&id)
+                    .is_some_and(|scene| scene.state.view().header().surface == Surface::Overlay)
+            })
     }
 
     /// Clears every screen scene as the shell's own clear, and lets the frames held behind one

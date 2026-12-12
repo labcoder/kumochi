@@ -695,7 +695,7 @@ fn an_app_switch_clears_the_overlays_with_their_admission_and_keeps_the_marks() 
     presenter.sample_at(now).expect("sample");
     assert_eq!(
         presenter.on_screen(),
-        [Some(MARKS), Some(LIVE), Some(other), None]
+        [Some(LIVE), Some(other), Some(MARKS), None]
     );
     let step = DataToShell::SceneStepCommit {
         run: RUN,
@@ -741,11 +741,22 @@ fn a_switch_clears_held_overlay_begins_without_clearing_a_held_screen_or_future_
         scene: SECOND,
         header: super::header(),
     };
-    for frame in [held, begin_frame(MARKS)] {
+    let replacement = DataToShell::ScenesReplaced {
+        scenes: vec![LIVE],
+        successor: SECOND,
+    };
+    for frame in [
+        replacement,
+        held,
+        super::commit_frame(SECOND, 0, rect("new")),
+        begin_frame(MARKS),
+    ] {
         assert!(arrive(&mut presenter, frame, now).expect("held").is_empty());
     }
     let effects = presenter.app_switched(now).expect("switch");
     let [
+        Effect::Credit(40),
+        Effect::Credit(40),
         Effect::Credit(40),
         Effect::Credit(40),
         Effect::Credit(40),
@@ -756,8 +767,16 @@ fn a_switch_clears_held_overlay_begins_without_clearing_a_held_screen_or_future_
     };
     assert_eq!(*clear, cleared(&[SceneId(20), SceneId(31)]));
     assert_eq!(scene_ids(&presenter), [MARKS]);
+    assert!(!presenter.live_work(now));
+    assert_eq!(presenter.stoppable_run(), None);
+    assert_eq!(
+        presenter.escape_scenes(),
+        Some([Some(MARKS), None, None, None])
+    );
+    assert_eq!(presenter.deadline(), None);
     let late = presenter.completed(admission.run(), now).expect("late");
     assert!(late.is_empty());
+    assert!(!presenter.live_work(now));
 
     presenter.connected(GENERATION);
     let effects = described(&mut presenter, &[LIVE, SECOND, SceneId(32)], now);
@@ -768,6 +787,114 @@ fn a_switch_clears_held_overlay_begins_without_clearing_a_held_screen_or_future_
         .completed(job.run(&mut Shaper), now)
         .expect("rest");
     assert_eq!(scene_ids(&presenter), [SceneId(32)]);
+}
+
+#[test]
+fn a_switch_drops_the_retained_overlay_but_not_the_screen_successors_first_paint_guard() {
+    use kumochi_scene::record::Start;
+
+    let survivor = SceneId(21);
+    for peers in [&[LIVE][..], &[LIVE, survivor][..]] {
+        let (mut presenter, now, log) = watched();
+        for &scene in peers {
+            begin(&mut presenter, scene, now);
+            let effects = commit_as(&mut presenter, RUN, scene, 0, rect("a"), now).expect("step");
+            presenter
+                .completed(only_job(effects).run(&mut Shaper), now)
+                .expect("overlay prepared");
+        }
+        presenter.advance(GENERATION, now).expect("activate");
+        presenter.sample_at(now).expect("sample");
+        super::paint_shown(&mut presenter, now);
+        release(&mut presenter, AFTER, now);
+        presenter.screen_run(RUN, now);
+        let marker = DataToShell::ScenesReplaced {
+            scenes: vec![LIVE],
+            successor: MARKS,
+        };
+        data(&mut presenter, marker, now).expect("replacement");
+        let effects = marked(&mut presenter, RUN, MARKS, now);
+        presenter
+            .completed(only_job(effects).run(&mut Shaper), now)
+            .expect("first mark");
+        let mut second = second_mark(MARKS);
+        let DataToShell::SceneStepCommit { step, .. } = &mut second else {
+            unreachable!();
+        };
+        step.start = Start::Now;
+        let effects = data(&mut presenter, second, now).expect("second mark");
+        presenter
+            .completed(only_job(effects).run(&mut Shaper), now)
+            .expect("second prepared");
+        presenter.advance(GENERATION, now).expect("first mark");
+        presenter.sample_at(now).expect("handoff");
+        let frames = presenter.frames();
+        let mut deferred = None;
+        assert!(!frames.borrow().paint_with(|ticket, _, _| {
+            if ticket.scene == MARKS {
+                deferred = Some(ticket);
+            }
+            Ok::<_, ()>(super::super::Drawn::Later)
+        }));
+        assert_eq!(
+            frames.borrow().swap().unwrap().replaced,
+            [Some(LIVE), None, None, None]
+        );
+        assert!(
+            presenter.overlays(),
+            "the stage can still retain the overlay"
+        );
+        let effects = presenter.app_switched(now).expect("switch");
+        if peers.contains(&survivor) {
+            assert_eq!(effects.len(), 1);
+            assert_eq!(controls(&effects), [&cleared(&[survivor])]);
+        } else {
+            assert!(effects.is_empty());
+        }
+        assert_eq!(frames.borrow().swap(), None);
+        assert_eq!(frames.borrow().on_screen(), [Some(MARKS), None, None, None]);
+        assert!(!presenter.overlays());
+        presenter.advance(GENERATION, ms(now, 1)).expect("redraw");
+        assert_eq!(super::activated(&presenter, MARKS), 1);
+        assert!(frames.borrow().presented(deferred.expect("first epoch")));
+        presenter.advance(GENERATION, ms(now, 2)).expect("painted");
+        assert_eq!(super::activated(&presenter, MARKS), 2);
+        assert_eq!(counts(&log), (1, 0));
+    }
+}
+
+#[test]
+fn a_switch_keeps_the_inline_picture_in_a_mixed_replacement() {
+    use kumochi_scene::record::Surface;
+
+    let (mut presenter, now) = live();
+    for (scene, surface) in [(LIVE, Surface::Overlay), (SECOND, Surface::Inline)] {
+        let mut header = super::header();
+        header.begin.surface = surface;
+        let frame = DataToShell::SceneBegin { scene, header };
+        data(&mut presenter, frame, now).expect("begin");
+        let effects = commit_as(&mut presenter, RUN, scene, 0, rect("a"), now).expect("step");
+        presenter
+            .completed(only_job(effects).run(&mut Shaper), now)
+            .expect("prepared");
+    }
+    presenter.advance(GENERATION, now).expect("activate");
+    presenter.sample_at(now).expect("sample");
+    super::paint_shown(&mut presenter, now);
+    let replacement = DataToShell::ScenesReplaced {
+        scenes: vec![LIVE, SECOND],
+        successor: SceneId(32),
+    };
+    data(&mut presenter, replacement, now).expect("replacement");
+    assert_eq!(
+        presenter.on_screen(),
+        [Some(LIVE), Some(SECOND), None, None]
+    );
+    assert!(presenter.app_switched(now).expect("switch").is_empty());
+    assert_eq!(presenter.on_screen(), [Some(SECOND), None, None, None]);
+    let swap = presenter.frames.borrow().swap().expect("inline handoff");
+    assert_eq!(swap.replaced, [None, Some(SECOND), None, None]);
+    assert!(!presenter.overlays());
 }
 
 #[test]
