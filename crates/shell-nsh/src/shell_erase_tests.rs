@@ -1666,7 +1666,7 @@ fn settings_rechecks_each_model_before_acting_on_a_stale_row() {
             },
         );
     }
-    assert!(sent(&heard).is_empty());
+    assert_eq!(sent(&heard), []);
     shell.voice_models.speech_input = true;
     in_panel(
         &mut shell,
