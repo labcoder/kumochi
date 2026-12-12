@@ -309,6 +309,17 @@ NativeShell's window class loads, so every window, the taskbar and Alt+Tab show 
 the tray's white and dark outlines (16 to 32 px, see [the tray](#the-tray)). New art is new PNGs
 under the same names. The Mac's app icon and menu bar image aren't wired yet.
 
+**Optional taskbar button (not wired).** `platform/windows/taskbar.rs` owns a separate, unowned
+zero-area popup with the app title and shared icon 1. NativeShell gives a zero-size declaration
+a normal window size. The adapter instead uses Win32 directly, without changing the dock, its
+proxy, the hidden host or the normal setup and pop-out windows. Nothing calls `set` yet.
+
+Only the UI thread handles the popup. A show, Explorer restart or removal can deliver window
+messages before it returns. `WM_NCDESTROY` clears the matching handle without releasing the turn;
+failed removal retains a handle for cleanup, not for input. Activation and Close use the tray's
+Open and Quit requests, so the pump decides whether to restore Chat or ask before quitting.
+Window visibility alone doesn't prove that Explorer shows a button.
+
 **Version resource.** `build.rs` also writes the executable's version resource: its
 `FileDescription` and `ProductName` are the edition's display name from the protocol's
 `ProductIdentity` (Kumochi, Kumochi Dev or Kumochi Gate), and its versions are the crate's.

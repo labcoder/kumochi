@@ -44,6 +44,11 @@ mod keys;
 )]
 mod scheme;
 mod shortcut;
+#[expect(
+    unsafe_code,
+    reason = "owns an unparented Win32 window for the optional taskbar button"
+)]
+mod taskbar;
 #[expect(unsafe_code, reason = "asks winmm for millisecond timers")]
 mod timers;
 #[cfg(test)]
