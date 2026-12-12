@@ -125,8 +125,6 @@ pub(crate) enum CustodyError {
     Untrusted,
     #[error("the session lock couldn't be opened")]
     Open(std::io::ErrorKind),
-    #[error("a fresh start found the product folder already there")]
-    Exists,
 }
 
 /// What an instance item add found. Only macOS's item, and the tests' fakes, make one.
@@ -154,10 +152,6 @@ pub(crate) enum InstanceLock {}
 #[cfg(not(target_os = "macos"))]
 impl InstanceLock {
     pub(crate) fn product(&self) -> &std::path::Path {
-        match *self {}
-    }
-
-    pub(crate) fn fresh(&self) -> bool {
         match *self {}
     }
 
@@ -203,7 +197,7 @@ impl crate::startup::instance::InstanceStore for InstanceItem {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn instance_custody() -> Result<InstanceLock, CustodyError> {
+pub(crate) fn instance_custody(_: crate::StartMode) -> Result<InstanceLock, CustodyError> {
     Err(CustodyError::NotAdmitted)
 }
 
@@ -224,8 +218,6 @@ pub(crate) fn instance_fixture_clean(_: &std::path::Path, _: &[&str]) {
     panic!("only macOS has the instance item's native fixtures")
 }
 
-#[cfg(all(test, target_os = "macos", feature = "first-light"))]
-pub(crate) use macos::instance::fresh_lock_at as fresh_custody_at;
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) use macos::instance::lock_at as instance_custody_at;
 #[cfg(all(test, target_os = "macos"))]

@@ -273,6 +273,24 @@ impl Accounts {
         )
     }
 
+    pub(crate) fn history_only(
+        net: Net,
+        oauth: OAuthTuning,
+        tokens: TokenTuning,
+    ) -> io::Result<Self> {
+        let worker = Worker::<crate::platform::credential::NativeCredentialStore>::new(
+            Box::new(|| Err(VaultError::Fenced)),
+            Arc::clone(&net.clock),
+        );
+        Self::spawn_with_github(
+            worker,
+            net,
+            github::GitHub::with_client(None),
+            oauth,
+            tokens.chatgpt_refresh_lead,
+        )
+    }
+
     #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     pub(crate) fn spawn_unconfigured<S: CredentialStore + 'static>(
         worker: Worker<S>,

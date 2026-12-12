@@ -3,6 +3,7 @@
 //! bytes, and nothing it returns changes what this file says, so a stale, resurrected or missing
 //! name can hide a credential but never authorize one.
 
+mod bound;
 pub(super) mod host;
 pub(crate) mod io;
 #[cfg(test)]
@@ -17,6 +18,7 @@ use super::marker::SignOutMarker;
 use crate::platform::SessionLock;
 use crate::platform::credential::CredentialStoreError;
 use crate::platform::host_machine::{self, Access, Machine};
+pub(crate) use bound::BoundOpen;
 use io::Verified;
 
 /// The authority's file in the data folder; not the history store, so no purge touches it. Only
@@ -511,7 +513,16 @@ impl Authority {
         policy: host::Policy,
         machine: impl FnOnce() -> Option<Machine>,
     ) -> Result<Self, AuthorityError> {
-        let (mut conn, version, machine) = open_connection(session, missing, policy, machine)?;
+        let (conn, version, machine) = open_connection(session, missing, policy, machine)?;
+        Self::open_schema(conn, version, policy, machine)
+    }
+
+    fn open_schema(
+        mut conn: Connection,
+        version: i64,
+        policy: host::Policy,
+        machine: Option<Machine>,
+    ) -> Result<Self, AuthorityError> {
         let schema_version = if machine.is_some() && matches!(version, 0 | host::VERSION) {
             host::VERSION
         } else {
@@ -522,7 +533,9 @@ impl Authority {
         }
         let opening = (|| -> Result<_, AuthorityError> {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            if (0..=VERSION).contains(&version) {
+            if matches!(policy, host::Policy::ParentBound) {
+                bound::validate(&tx, version)?;
+            } else if (0..=VERSION).contains(&version) {
                 host::refuse_legacy_header(&tx)?;
             }
             let mut profile_host = None;
@@ -1039,11 +1052,25 @@ fn open_connection(
 ) -> Result<(Connection, i64, Option<Machine>), AuthorityError> {
     let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     flags.set(OpenFlags::SQLITE_OPEN_CREATE, missing == Missing::Create);
+    if matches!(policy, host::Policy::ParentBound) {
+        if !host_machine::admitted_leaf(session.authority_path()) {
+            return Err(AuthorityError::HostMachine);
+        }
+        flags.insert(OpenFlags::SQLITE_OPEN_NOFOLLOW);
+    }
     let mut conn = Connection::open_with_flags(session.authority_path(), flags)?;
     let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
     let inline = match (version, policy) {
+        (0, host::Policy::ParentBound) => {
+            bound::require_empty(&conn)?;
+            true
+        }
         (0, host::Policy::CreateInline)
-        | (host::VERSION, host::Policy::CreateInline | host::Policy::ReadInline) => true,
+        | (
+            host::VERSION,
+            host::Policy::CreateInline | host::Policy::ReadInline | host::Policy::ParentBound,
+        ) => true,
+        (_, host::Policy::ParentBound) => return Ok((conn, version, None)),
         (_, host::Policy::ReadInline) => return Err(AuthorityError::HostMachine),
         _ => false,
     };
@@ -1248,6 +1275,7 @@ fn admit_host(
             }
             return Ok(Some(row));
         }
+        None if matches!(policy, host::Policy::ParentBound) => return Err(AuthorityError::Corrupt),
         row => row.is_some(),
     };
     if matches!(policy, host::Policy::ReadInline) {
@@ -1270,7 +1298,10 @@ fn admit_host(
         )?;
         return Ok(None);
     }
-    if !matches!(policy, host::Policy::CreateInline) {
+    if !matches!(
+        policy,
+        host::Policy::CreateInline | host::Policy::ParentBound
+    ) {
         return Err(AuthorityError::Corrupt);
     }
     let had_chatgpt: bool = conn.query_row(

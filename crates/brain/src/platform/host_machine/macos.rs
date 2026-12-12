@@ -98,6 +98,13 @@ impl Held {
     }
 }
 
+pub(in crate::platform::host_machine) fn admitted_path(path: &Path) -> bool {
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return false;
+    };
+    File::open(parent).is_ok_and(|dir| admitted(&dir, name).is_some())
+}
+
 /// The authority's name in its held folder, if it names this user's one-link regular file there,
 /// not writable by others and not a dataless placeholder.
 fn admitted(parent: &File, name: &std::ffi::OsStr) -> Option<Stat> {

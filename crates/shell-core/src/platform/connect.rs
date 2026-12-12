@@ -87,8 +87,14 @@ pub(crate) enum LinkError {
     #[error("the brain child's custody ended")]
     Custody,
     #[cfg(target_os = "macos")]
-    #[error("the brain found its product folder already there")]
-    FolderExists,
+    #[error("the brain refused its data folder as not private")]
+    FolderUntrusted,
+    #[cfg(target_os = "macos")]
+    #[error("the store is missing or empty after a purge")]
+    StoreRetired,
+    #[cfg(target_os = "macos")]
+    #[error("a profile erase may be pending")]
+    EraseOwed,
     #[cfg(target_os = "macos")]
     #[error("first touch refused")]
     FirstTouch(#[source] FirstTouchError),
@@ -130,7 +136,11 @@ impl LinkError {
             #[cfg(target_os = "macos")]
             Self::Custody => ("custody", None),
             #[cfg(target_os = "macos")]
-            Self::FolderExists => ("folder_exists", None),
+            Self::FolderUntrusted => ("folder_untrusted", None),
+            #[cfg(target_os = "macos")]
+            Self::StoreRetired => ("store_retired", None),
+            #[cfg(target_os = "macos")]
+            Self::EraseOwed => ("erase_owed", None),
             #[cfg(target_os = "macos")]
             Self::FirstTouch(_) => ("first_touch", None),
             Self::Quitting => ("quitting", None),
@@ -150,9 +160,36 @@ impl LinkError {
             Self::FirstTouch(error) => Refusal::FirstTouch(*error),
             Self::Busy => Refusal::BrainBusy,
             #[cfg(target_os = "macos")]
-            Self::FolderExists => Refusal::FolderExists,
+            Self::FolderUntrusted => Refusal::FolderUntrusted,
+            #[cfg(target_os = "macos")]
+            Self::StoreRetired => Refusal::StoreRetired,
+            #[cfg(target_os = "macos")]
+            Self::EraseOwed => Refusal::EraseOwed,
             Self::ConnectExpired => Refusal::Expired,
             _ => Refusal::Connect,
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn after_settlement(self, settled: super::child::Settled) -> Self {
+        use super::child::{Exit, Settled};
+        use kumochi_protocol::constants::{
+            BRAIN_EXIT_BUSY, BRAIN_EXIT_ERASE_OWED, BRAIN_EXIT_FOLDER_UNTRUSTED,
+            BRAIN_EXIT_STORE_RETIRED,
+        };
+
+        let Settled::Reaped(Exit::Code(code)) = settled else {
+            return self;
+        };
+        if matches!(self, Self::FirstTouch(_)) {
+            return self;
+        }
+        match u8::try_from(code) {
+            Ok(BRAIN_EXIT_BUSY) => Self::Busy,
+            Ok(BRAIN_EXIT_FOLDER_UNTRUSTED) => Self::FolderUntrusted,
+            Ok(BRAIN_EXIT_STORE_RETIRED) => Self::StoreRetired,
+            Ok(BRAIN_EXIT_ERASE_OWED) => Self::EraseOwed,
+            _ => self,
         }
     }
 
@@ -528,10 +565,9 @@ pub(crate) fn connect_pair(
 
 /// [`connect_pair`] with its spawn, its core-dump limit, its first touch and its item read
 /// supplied. A failure after the spawn settles the child before it returns, so no later attempt
-/// starts beside it; an exit with [`BRAIN_EXIT_BUSY`](kumochi_protocol::constants::BRAIN_EXIT_BUSY)
-/// is `Busy`, unless first touch refused first, and a transport timeout once the deadline has
-/// passed is `ConnectExpired`. From the spawn on, custody ending shuts the ends
-/// down, so every wait of the attempt returns at once, and once connected it aborts both legs: a
+/// starts beside it. A reaped startup exit names the refusal unless first touch refused first,
+/// and a transport timeout past the deadline is `ConnectExpired`. From the spawn on, custody
+/// ending shuts the ends down so every wait returns, and once connected it aborts both legs: a
 /// peer that keeps its ends open can't hold either. No connection is handed over once custody has
 /// ended, and a failed attempt shuts its ends down before it settles.
 #[cfg(target_os = "macos")]
@@ -557,8 +593,7 @@ pub(super) fn connect_pair_with(
     deadline: Instant,
     text_metrics: impl FnOnce(Instant) -> DrawingText,
 ) -> Result<(Connection, super::child::ChildOwner), Failed> {
-    use super::child::{Exit, Settled, Unconnected};
-    use kumochi_protocol::constants::{BRAIN_EXIT_BUSY, BRAIN_EXIT_FOLDER_EXISTS};
+    use super::child::Unconnected;
     let (owner, ends) = start(deadline).map_err(|error| {
         let child = if matches!(error, super::macos::NotStarted::Pending) {
             Unconnected::Pending
@@ -628,23 +663,8 @@ pub(super) fn connect_pair_with(
                 shut_down(ends);
             }
             let settled = owner.settle();
-            let error = match settled {
-                Settled::Reaped(Exit::Code(code))
-                    if code == i32::from(BRAIN_EXIT_BUSY)
-                        && !matches!(error, LinkError::FirstTouch(_)) =>
-                {
-                    LinkError::Busy
-                }
-                Settled::Reaped(Exit::Code(code))
-                    if code == i32::from(BRAIN_EXIT_FOLDER_EXISTS)
-                        && !matches!(error, LinkError::FirstTouch(_)) =>
-                {
-                    LinkError::FolderExists
-                }
-                _ => error,
-            };
             Err(Failed {
-                error,
+                error: error.after_settlement(settled),
                 child: Some(Unconnected::Settled(settled)),
             })
         }

@@ -58,7 +58,9 @@ executable maps it to a code:
 | `Unsupported`: the mode, an identity other than Dev, or missing prerequisites | 69 |
 | `Incomplete`: a settlement stage short of confirmed | 70 |
 | `Busy`: another session holds the instance, or first light's legacy stop | 75, `BRAIN_EXIT_BUSY`, shared with the shell |
-| `Exists`: custody's fresh start found this edition's product folder already there, found or raced in | 78, `BRAIN_EXIT_FOLDER_EXISTS`, shared with the shell |
+| `Untrusted`: custody didn't admit this edition's data folder, a folder above it or its lock (not this user's, not private, a link) | 78, `BRAIN_EXIT_FOLDER_UNTRUSTED`, shared with the shell |
+| `Retired`: the store is missing or empty and an old copy may remain after a purge | 79, `BRAIN_EXIT_STORE_RETIRED` |
+| `EraseOwed`: a pending erase can't be ruled out | 80, `BRAIN_EXIT_ERASE_OWED` |
 | `Refused`: the descriptors, hardening, the parent, the pair, the greeting, the commit claim, or serving that ended other than by a Quit | 76 |
 
 Detached keeps 75 for a busy profile, and exits 77, `BRAIN_EXIT_STORE_FULL`, when Credential
@@ -68,7 +70,7 @@ its peek with a two-line "No room in Credential Manager" message and Retry, and 
 the user guide's quitting-and-recovery page; the NativeShell shell has no status surface yet, so it only offers
 the tray's Retry once its dock is placed, and quits otherwise. Without the feature every ParentBound start exits 69 at the
 support check. A `first-light` Dev build with no pair exits 76 and touches nothing; with a pair it
-goes through the parent, custody (which refuses an existing root with 78), the item's
+goes through the parent, custody (a normal start can reopen a private root; the drawing replay must create one), the item's
 entitlement, the handshake, the commit claim, the legacy preflight (75 when a name may be there)
 and first light's prerequisites (architecture.md, "Parent-bound startup").
 
@@ -329,14 +331,19 @@ the disconnected window, so no child starts.
   claim, so a replacement starts only after its predecessor is reaped, and after Lost or
   Unsettled every later attempt, Retry included, is refused before any spawn.
 - **Busy.** A brain whose instance another session of this user holds exits with
-  `BRAIN_EXIT_BUSY` (75) before READY. An attempt whose child settles that way is `Busy`; any other
-  exit keeps the attempt's own error. The shell never signals another session's brain. Busy is a
+  `BRAIN_EXIT_BUSY` (75) before READY. An attempt whose child settles that way is `Busy`.
+  The shell never signals another session's brain. Busy is a
   failed connect like any other: Failed, then the user's Retry, one spawn per attempt.
-- **Folder already there.** A brain whose fresh custody found the product folder exits with
-  `BRAIN_EXIT_FOLDER_EXISTS` (78) before READY, and the attempt is `FolderExists`, its own
+- **Folder refused.** A brain whose custody didn't admit the data folder exits with
+  `BRAIN_EXIT_FOLDER_UNTRUSTED` (78) before READY, and the attempt is `FolderUntrusted`, its own
   `Refusal`. First light's NativeShell, ending with nothing admitted, writes one stderr line
   naming the code, its meaning and the folder's name; it's a developer's diagnostic, so it isn't in
   `locales/en/`.
+- **Profile recovery.** After READY but before `ShellTuning`, a missing or empty store beside a possible
+  old copy (79) or a possible pending erase (80) also gets its own refusal and stderr line.
+  If Quit arrives during settlement the link keeps that reason alongside the Quit receipt.
+  Only a reaped exit code identifies these failures. An incomplete settlement still exits 70;
+  neither 70 nor 76 implies a remedy, and no child exit replaces a refused first touch.
 - **Preconditions.** Before the spawn and before the signal the owner checks that SIGCHLD isn't
   ignored and `SA_NOCLDWAIT` isn't set, and refuses otherwise. It never changes a process-wide
   disposition, and nothing else in the shell may wait on children (`wait`, `waitpid(-1)`,

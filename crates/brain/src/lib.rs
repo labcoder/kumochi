@@ -272,9 +272,16 @@ pub enum ParentBoundError {
     /// Another session holds the instance.
     #[error("another session holds the instance")]
     Busy,
-    /// A fresh start found its product folder already there.
-    #[error("the product folder is already there")]
-    Exists,
+    /// Custody's admission refused the data folder, a folder above it or its lock: not this user's,
+    /// not private, a link or not a plain folder.
+    #[error("the data folder isn't private to this user")]
+    Untrusted,
+    /// The store is missing or empty and a purge's old copy may remain.
+    #[error("the store is missing or empty after a purge")]
+    Retired,
+    /// This build cannot rule out a pending erase or finish one.
+    #[error("a profile erase may be pending")]
+    EraseOwed,
     /// The parent, the inherited pair, the greeting or the commit claim refused.
     #[error("parent-bound startup was refused")]
     Refused,
@@ -377,6 +384,19 @@ fn open_held(
 ) -> Result<(std::sync::Arc<platform::SessionLock>, store::Store), BrainError> {
     use connections::authority::{Authority, Missing};
 
+    let (store, missing) = open_history(&profile, path)?;
+    if missing == Missing::Create {
+        Authority::open(&profile, missing).map_err(|_| BrainError::Authority)?;
+    }
+    Ok((profile, store))
+}
+
+fn open_history(
+    profile: &platform::SessionLock,
+    path: &std::path::Path,
+) -> Result<(store::Store, connections::authority::Missing), BrainError> {
+    use connections::authority::Missing;
+
     let authority = profile.authority_path();
     // Under the writer lock, so no cooperating writer creates or removes either file meanwhile.
     let present = |path: &std::path::Path| match std::fs::symlink_metadata(path) {
@@ -393,10 +413,12 @@ fn open_held(
     };
     // Builds before the authority left history without one, so a missing authority starts fresh
     // and signed out; it shares no ids with the store.
-    if !has_authority {
-        Authority::open(&profile, Missing::Create).map_err(|_| BrainError::Authority)?;
-    }
-    Ok((profile, store))
+    let missing = if has_authority {
+        Missing::Refuse
+    } else {
+        Missing::Create
+    };
+    Ok((store, missing))
 }
 
 /// Takes the profile's writer lock at `path` without waiting. Only contention is
@@ -427,21 +449,25 @@ fn accounts(
 > {
     use std::sync::Arc;
 
-    use connections::account::Worker;
-    use connections::clock::SystemClock;
-    use connections::http_client::{self, SharedHttp};
-    use connections::oauth::SystemBrowser;
-
-    let worker = Worker::system(Arc::new(SystemClock), profile);
-    let net = runtime::account::Net {
-        http: Arc::new(|| http_client::build().map(SharedHttp::new)),
-        launcher: Arc::new(SystemBrowser),
-        clock: Arc::new(SystemClock),
-    };
+    let net = account_net();
+    let worker = connections::account::Worker::system(Arc::clone(&net.clock), profile);
     let held = worker.held();
     let accounts = runtime::account::Accounts::spawn(worker, net, oauth, tokens)
         .map_err(BrainError::Accounts)?;
     Ok((accounts, held))
+}
+
+fn account_net() -> runtime::account::Net {
+    use connections::clock::SystemClock;
+    use connections::http_client::{self, SharedHttp};
+    use connections::oauth::SystemBrowser;
+    use std::sync::Arc;
+
+    runtime::account::Net {
+        http: Arc::new(|| http_client::build().map(SharedHttp::new)),
+        launcher: Arc::new(SystemBrowser),
+        clock: Arc::new(SystemClock),
+    }
 }
 
 #[cfg(all(

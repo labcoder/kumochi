@@ -7,7 +7,8 @@ use crate::startup::custody::SessionCustody;
 #[test]
 fn another_edition_refuses_before_any_folder_lookup() {
     for identity in [ProductIdentity::RELEASE, ProductIdentity::GATE] {
-        let refused = custody_in(identity, || panic!("no folder lookup")).map(drop);
+        let refused =
+            custody_in(identity, StartMode::Normal, || panic!("no folder lookup")).map(drop);
         assert_eq!(refused, Err(CustodyError::NotAdmitted), "{identity:?}");
     }
 }
@@ -95,6 +96,22 @@ fn native_custody_makes_only_the_private_product_folder_and_is_busy_until_it_dro
     let shown = shown.expect("custody");
     assert_eq!(shown, "SessionCustody(..)");
     assert!(!shown.contains("sentinel"));
+}
+
+#[test]
+#[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
+fn draw_custody_refuses_even_an_empty_root_before_creating_a_lock() {
+    let support = support("draw");
+    let product = support.join(DATA_DIR);
+    drop(lock_in(&support, StartMode::Draw).expect("draw creates a new root"));
+    std::fs::remove_file(product.join(SESSION_LOCK)).expect("leave the root empty");
+    let refused = lock_in(&support, StartMode::Draw).map(drop);
+    assert_eq!(entries(&product), Vec::<String>::new());
+    clean(&support, &[]);
+    assert_eq!(
+        refused,
+        Err(CustodyError::Open(std::io::ErrorKind::AlreadyExists))
+    );
 }
 
 #[test]

@@ -30,6 +30,85 @@ fn key(vault: &mut Vault<FakeStore>) -> Option<Vec<u8>> {
         .map(|key| key.expose().as_str().as_bytes().to_vec())
 }
 
+fn parent_bound(
+    store: &FakeStore,
+    service: &str,
+    path: &Path,
+    custody: u8,
+) -> Option<Vault<FakeStore>> {
+    let dir = path.parent().unwrap();
+    std::fs::create_dir_all(dir).unwrap();
+    let lock = dir.canonicalize().unwrap().join(SESSION_LOCK);
+    let lock = Arc::new(SessionLock::try_acquire(&lock).unwrap());
+    Authority::open_parent_bound_fixture(&lock, authority::Missing::Create, custody)
+        .unwrap()
+        .map(|authority| {
+            Vault::with_authority(store.clone(), PasteStage::Shared, service, lock, authority)
+        })
+}
+
+#[test]
+fn parent_bound_copied_v5_never_reads_or_sweeps_the_source_credentials() {
+    let (_source, path, service, store) = setup("bound-v5");
+    let mut source = open(&store, &service, &path);
+    source.save_anthropic_key(KEY).unwrap();
+    let revision = source.anthropic_revision();
+    let _pending = source.authority.begin_paste(revision, 16).unwrap();
+    drop(source);
+    let (_copy, copy) = fork_dir(&path, "bound-v5-copy");
+    raw(&copy)
+        .execute(
+            "UPDATE generations SET custody = ?1 WHERE state = 'pending'",
+            [[2_u8; 32]],
+        )
+        .unwrap();
+    let before = store.activity();
+    let mut copied = parent_bound(&store, &service, &copy, 2);
+    let inherited = copied.as_mut().and_then(key);
+    assert_eq!(store.activity(), before, "no reads, listings or mutations");
+    assert!(inherited.is_none());
+    assert!(copied.is_none(), "only history is admitted");
+    assert_eq!(
+        key(&mut open(&store, &service, &path)).as_deref(),
+        Some(KEY)
+    );
+}
+
+#[test]
+fn parent_bound_copied_v6_quarantines_the_key_and_reseeds_the_host_once() {
+    let (_source, path, service, store) = setup("bound-v6");
+    let mut source = parent_bound(&store, &service, &path, 1).unwrap();
+    source.save_anthropic_key(KEY).unwrap();
+    let original = source.host_id().unwrap();
+    drop(source);
+    let (_copy, copy) = fork_dir(&path, "bound-v6-copy");
+    let before = store.activity();
+    let mut copied = parent_bound(&store, &service, &copy, 2).unwrap();
+    let replacement = copied.host_id().unwrap();
+    assert!(
+        replacement.expose() != original.expose(),
+        "the copy gets a new host"
+    );
+    assert_eq!(key(&mut copied), None);
+    drop(copied);
+    let (lifetime, state): (i64, String) = raw(&copy)
+        .query_row(
+            "SELECT lifetime, state FROM control, generations",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((lifetime, state.as_str()), (2, "quarantined"));
+    let mut reopened = parent_bound(&store, &service, &copy, 2).unwrap();
+    assert!(
+        reopened.host_id().unwrap().expose() == replacement.expose(),
+        "the copy keeps its new host"
+    );
+    assert_eq!(store.activity(), before);
+    let mut source = parent_bound(&store, &service, &path, 1).unwrap();
+    assert_eq!(key(&mut source).as_deref(), Some(KEY));
+}
+
 #[test]
 fn copied_v5_disconnect_leaves_the_source_key() {
     let (_source, path, service, store) = setup("copied-v5-disconnect");

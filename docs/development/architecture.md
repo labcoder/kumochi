@@ -164,7 +164,7 @@ and serving run on one current-thread runtime through one `Root`, which owns the
 instance attempt and the process services. The parent watch drops only after that runtime has.
 
 Custody is the profile's one writer lock for a parent-bound start. On macOS, acquiring it admits
-the Support folder, privately creates the product folder, locks `session.lock` on the
+the Support folder, opens or privately creates the product folder, locks `session.lock` on the
 descriptor it opened, and only then makes the held lock, which carries the absolute product path
 it walked, so nothing resolves Application Support a second time and no lock pairs with another
 folder. Only custody lends that lock: a lent `SessionLock` shares it and takes its data folder and
@@ -177,19 +177,24 @@ only after the stages have dropped and the item has settled. This binds the path
 folder's identity if it's replaced. A fixture's token custody lends nothing, so its fixture opens
 a scratch profile instead.
 
-The production custody is fresh: a product folder already there refuses it, and so does one
-raced in between the lookup and `mkdirat`, whose `EEXIST` is a refusal, not an adoption. Both
-are `CustodyError::Exists`, which the brain exits with as 78 (`BRAIN_EXIT_FOLDER_EXISTS`), not
-the general refusal's 76, so the shell can say why. Both
-come before any lock leaf is opened and before the item is published. The shell's own
-create-or-open step is unchanged, and so is the custody that holds an existing folder, which
-only the custody fixtures use until D-b reopens roots. Custody's held chain is its record of the
-root: `fresh_root` and settlement inspect each held folder again by its descriptor, the way the
-acquisition's walk did (the same object, named by its name in its parent with no link, the
-private ones still private). The root's identity lives only in those descriptors for the run;
-D-b decides where a durable record lives before any run reopens a root. A same-user window
-stays between `mkdirat` and the `openat` that holds the new folder, as it does for a rename
-before SQLite's pathname open: the held descriptor is what's checked from then on.
+Normal custody reopens any product folder of this edition that storage admits, an earlier run's or
+one it creates, as Windows does (OSC-1639, reversing r3's fresh-only rule). Admission is the
+same whoever made the folder, including one raced in between the lookup and `mkdirat`: this
+user's, private, no access-granting ACL, not a link, on the anchor's volume, and never repaired. A refusal there
+is `CustodyError::Untrusted`, which the brain exits with as 78 (`BRAIN_EXIT_FOLDER_UNTRUSTED`), not
+the general refusal's 76, so the shell can say why; it comes before any lock leaf is opened and
+before the item is published. The lock is the only liveness signal: a live holder is `Busy`, and
+a leftover lock file whose holder is gone means nothing. What's inside belongs to the store, the
+authority and the settings: a newer schema or a mid-purge store refuses through the open, a crash
+recovers, settings that don't parse fall back to read-only defaults, and credentials stay fenced by
+the authority's custody tag. A copy with different custody keeps its history but can't use the
+original credentials. Moving the same authority back under the same anchor isn't a copy.
+A same-user writer between runs isn't detected, as on Windows. Custody's held chain is its record
+of the root for the run: `open` and settlement inspect each held folder again by its descriptor,
+the way the acquisition's walk did (the same object, named by its name in its parent with no link,
+the private ones still private), whichever run made it. A same-user window stays between `mkdirat`
+and the `openat` that holds the new folder, as it does for a rename before SQLite's pathname open:
+the held descriptor is what's checked from then on.
 
 ```mermaid
 flowchart TD
@@ -233,10 +238,10 @@ platforms have no pair to make one, and the tests drive the same root with a fak
 
 | Served, then settled | Result |
 |---|---|
-| Any stage short of Confirmed, a fresh root custody no longer holds, or an incomplete Quit | `Incomplete`, over every other row |
+| Any stage short of Confirmed, a root custody no longer holds, or an incomplete Quit | `Incomplete`, over every other row |
 | An authenticated Quit that completed | `Ok` |
 | Lost, Fatal, Broken or Unavailable, even after a clean close | `Refused` |
-| A refusal before serving | that refusal: `Unsupported`, `Busy` or `Refused` |
+| A refusal before serving | that refusal: `Unsupported`, `Busy`, `Untrusted`, `Retired`, `EraseOwed` or `Refused` |
 
 The production prerequisites, `FirstLight`, are ready only where the support table admits
 parent-bound: the macOS `first-light` Dev build. Everywhere else they refuse at `ready`, and the
@@ -246,19 +251,22 @@ support table refuses before that anyway. On first light:
   authentication, so an unverified caller learns nothing of the brain's credential group
   ([accounts](accounts.md)). A name that may be there answers `Busy` (75), the refusal code
   r2-r2 gives the legacy stop; it's `ParentBoundError::Busy`, never the vault's Busy. No store
-  admitted answers `Refused`. Custody's fresh root, its lock and the item exist by then, and
+  admitted answers `Refused`. Custody's root, its lock and the item exist by then, and
   settlement deletes the item; no store, authority, settings file or vault has opened. Every other
   build refuses at `ready` first.
 - `init` installs the panic hook and starts deferred scene destruction, with no file sink. The
   brain has no log at first light; that's a first-light-only gap, not G-2 evidence, and the
   admitted brain log (L1) lands before the feature leaves the support table.
-- `open` is run 1 only. Custody must have created the product folder itself, its held chain
-  must still pass, and none of either database or its `-wal`, `-shm` or `-journal` sidecar, the
-  settings or the `.tmp` file a settings write unlinks, or any file a purge leaves may be
-  there. Any of these, or a second `open`, refuses before SQLite opens, so
-  `Store::recover`'s pending deletions and the purger's leftover removal have nothing to act on.
+- `open` runs once per process. Custody's held chain must still pass; a root moved from it, or a
+  second `open`, refuses before SQLite opens. On a normal start the store, authority and settings open
+  what an earlier run left. Authority admission precedes `Store::recover`. Recovery can mark a purge
+  pending; first light has no native free-space or store-swap support to finish one.
   A same-user rename between the check and SQLite's pathname open stays possible; this isn't a
-  held store. Only after those checks does a `--draw-replay` start open the drawing replay, with
+  held store. A possible pending erase (`EraseOwed`) or a missing or zero-byte store whose old copy may remain
+  (`Retired`) stops the start before SQLite, so neither leaves a store to confirm at settlement.
+- `--draw-replay` refuses an existing product folder, even one raced in before exclusive creation.
+  Before opening the replay or the store it also checks for both databases, their sidecars, purge
+  files, settings and temporary settings. Any of those files stops the replay. The replay has
   a receipt of its own: one model request, stamped on the brain's clock and written nowhere.
   The root holds no settings file, so no model is chosen at open: the shell chooses the replay's
   model (`draw-replay`, Low, ChatGPT) with its `SetDefaultModel` settings op and sends its first
@@ -267,7 +275,8 @@ support table refuses before that anyway. On first light:
   The replay is compiled in where the brain's build script sets `cfg(draw_replay)`: a Windows
   debug or `gate-draw-replay` build, or the macOS `first-light` debug build; a const assert in
   the crate pins the alias to that rule.
-- `accounts` is the real account system; its vault sees the preflight's latched answer.
+- `accounts` takes the admitted authority once, without reopening it. The vault sees the
+  preflight's latched answer. A valid legacy authority admits history only, not a vault.
 - `containment` is none: no Job and no helpers, so voice, Claude Code, the screen worker and
   speech stay unavailable. Worker assembly needs Kernel containment, so it can't run here.
 - The engine gets one model request. OAuth and catalog traffic don't draw on it, a second round

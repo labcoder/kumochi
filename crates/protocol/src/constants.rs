@@ -258,9 +258,15 @@ pub const SESSION_READY: u8 = b'R';
 /// refusal the shell backs off from, not a crash.
 pub const BRAIN_EXIT_BUSY: u8 = 75;
 
-/// A parent-bound brain's exit code when its fresh start found this edition's product folder
-/// already there: first light starts only on a root it makes, so the shell says so and ends.
-pub const BRAIN_EXIT_FOLDER_EXISTS: u8 = 78;
+/// A parent-bound brain's exit code when custody refused this edition's data folder, a folder
+/// above it or its lock as not this user's private folder: the shell says so and ends.
+pub const BRAIN_EXIT_FOLDER_UNTRUSTED: u8 = 78;
+
+/// A parent-bound brain found a missing or empty store whose old copy may remain after a purge.
+pub const BRAIN_EXIT_STORE_RETIRED: u8 = 79;
+
+/// A parent-bound brain couldn't rule out a pending erase, which it can't complete.
+pub const BRAIN_EXIT_ERASE_OWED: u8 = 80;
 
 /// A detached brain's exit code when the OS credential store is too full to take its instance
 /// capability: the shell that started it shows how to make room instead of retrying.

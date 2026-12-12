@@ -44,7 +44,7 @@ mod typing;
 
 /// The lock and log first touch admitted.
 static ADMITTED: Mutex<Slot<Admitted>> = Mutex::new(Slot::Empty);
-/// First light's link, so a run that admitted nothing can say why it ended.
+/// First light's link, so a failed start can say why it ended.
 static LINK: OnceLock<LinkHandle> = OnceLock::new();
 
 pub(crate) struct Mac;
@@ -135,7 +135,7 @@ impl Host for Mac {
     }
 
     /// The replay's model at low effort, only when `link` starts the brain on the replay: first
-    /// light keeps no settings file, and its catalog is empty while signed out.
+    /// light's replay takes only a new root, and its catalog is empty while signed out.
     fn replay_model() -> Option<ModelChoice> {
         replay_model(super::app::start_mode())
     }
@@ -171,23 +171,40 @@ impl Host for Mac {
             },
         );
         let ending = slot().ending();
-        if ending == ExitCode::FAILURE {
-            let line = unadmitted(LINK.get().and_then(LinkHandle::refusal));
+        if let Some(line) = ending_line(ending, LINK.get().and_then(LinkHandle::refusal)) {
             let _unwritten = writeln!(std::io::stderr(), "{line}");
         }
         ending
     }
 }
 
-/// The one stderr line of a run that admitted nothing: what the link knows of why, in words. A
-/// developer's diagnostic, not the UI's: only first light's Dev build ends this way, and no log
-/// exists yet to hold it.
-fn unadmitted(refusal: Option<Refusal>) -> String {
+/// First light's Dev diagnostic. Profile recovery can stop the brain after first touch admitted
+/// the shell's log and lock, so those two refusals need a line even when the shell exits 0.
+fn ending_line(ending: ExitCode, refusal: Option<Refusal>) -> Option<String> {
     let why = match refusal {
-        Some(Refusal::FolderExists) => format!(
-            "the brain exited {}: its product folder \"{}\" is already there, and first light \
-             starts only on a fresh one",
-            constants::BRAIN_EXIT_FOLDER_EXISTS,
+        Some(Refusal::StoreRetired) => {
+            return Some(format!(
+                "{}: the brain exited {}: the store is missing or empty and an old copy may remain; \
+                 preserve the entire \"{}\" folder and move it aside before restarting",
+                constants::DISPLAY_NAME,
+                constants::BRAIN_EXIT_STORE_RETIRED,
+                constants::DATA_DIR
+            ));
+        }
+        Some(Refusal::EraseOwed) => {
+            return Some(format!(
+                "{}: the brain exited {}: can't rule out a pending erase in \"{}\"; \
+                 finish the erase with a build that can complete it",
+                constants::DISPLAY_NAME,
+                constants::BRAIN_EXIT_ERASE_OWED,
+                constants::DATA_DIR
+            ));
+        }
+        _ if ending == ExitCode::SUCCESS => return None,
+        Some(Refusal::FolderUntrusted) => format!(
+            "the brain exited {}: its data folder \"{}\", a folder above it or its lock isn't \
+             private to this user, so nothing was opened; fix its permissions or move it aside",
+            constants::BRAIN_EXIT_FOLDER_UNTRUSTED,
             constants::DATA_DIR
         ),
         Some(Refusal::BrainBusy) => format!(
@@ -200,7 +217,10 @@ fn unadmitted(refusal: Option<Refusal>) -> String {
         Some(Refusal::Lost) => "the link to the brain was lost".to_owned(),
         None => "the app ended before the brain was ready".to_owned(),
     };
-    format!("{}: nothing was admitted; {why}", constants::DISPLAY_NAME)
+    Some(format!(
+        "{}: nothing was admitted; {why}",
+        constants::DISPLAY_NAME
+    ))
 }
 
 /// `main`'s hold on the slot for the process's life, as Windows' `main` holds its lock: letting
@@ -466,14 +486,17 @@ mod tests {
         );
     }
 
-    /// A product folder already there names the brain's code, what it means and the folder, in one
-    /// line; a busy brain names its own. Mutation: the folder's case says what a plain refusal does.
+    /// A data folder custody refused names the brain's code, what it means, the folder and the way
+    /// out, in one line; a busy brain names its own. Mutation: the folder's case says what a plain
+    /// refusal does.
     #[test]
     fn a_run_that_admitted_nothing_says_why_in_one_line() {
+        let unadmitted = |refusal| ending_line(ExitCode::FAILURE, refusal).expect("one line");
         assert_eq!(
-            unadmitted(Some(Refusal::FolderExists)),
-            "Kumochi: nothing was admitted; the brain exited 78: its product folder \"Kumochi Dev\" \
-             is already there, and first light starts only on a fresh one"
+            unadmitted(Some(Refusal::FolderUntrusted)),
+            "Kumochi: nothing was admitted; the brain exited 78: its data folder \"Kumochi Dev\", \
+             a folder above it or its lock isn't private to this user, so nothing was opened; fix \
+             its permissions or move it aside"
         );
         assert_eq!(
             unadmitted(Some(Refusal::BrainBusy)),
@@ -484,6 +507,31 @@ mod tests {
             unadmitted(None),
             "Kumochi: nothing was admitted; the app ended before the brain was ready"
         );
+    }
+
+    #[test]
+    fn after_first_touch_only_profile_recovery_needs_a_line() {
+        let mut slot = Slot::Held(());
+        slot.end();
+        let ending = slot.ending();
+        assert_eq!(ending, ExitCode::SUCCESS);
+        assert_eq!(
+            ending_line(ending, Some(Refusal::StoreRetired)).as_deref(),
+            Some(
+                "Kumochi: the brain exited 79: the store is missing or empty and an old copy may remain; \
+                  preserve the entire \"Kumochi Dev\" folder and move it aside before restarting"
+            )
+        );
+        assert_eq!(
+            ending_line(ending, Some(Refusal::EraseOwed)).as_deref(),
+            Some(
+                "Kumochi: the brain exited 80: can't rule out a pending erase in \"Kumochi Dev\"; \
+                  finish the erase with a build that can complete it"
+            )
+        );
+        for refusal in [None, Some(Refusal::Connect), Some(Refusal::Lost)] {
+            assert_eq!(ending_line(ending, refusal), None);
+        }
     }
 
     /// A root that hears quits as the app's does, counting each ask of the one quit.

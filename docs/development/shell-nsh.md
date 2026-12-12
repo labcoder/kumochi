@@ -83,7 +83,7 @@ at process start, since there's no lock to arm behind.
 `Mac::link` is shell-core's `prepare_first_light` with the ordinary queued speaker, on the
 drawing replay when `--draw-timing` was given ([the flag](#the-draw-timing-flag)). Its first
 touch runs on the link's worker at the brain's READY: it takes the lock in the product folder the
-brain made (`InstanceLock::try_acquire_existing`, which never creates it), starts the shell's log
+brain holds (`InstanceLock::try_acquire_existing`, which never creates it), starts the shell's log
 in the lock's storage, keeps both (`Admitted`) in the backend's slot and logs `shell started`
 (`main`'s line came before there was a log). A refused first touch leaves the slot empty and
 releases the lock at once, a log refusal's included, and the link ends `Failed`. The slot fills once:
@@ -99,8 +99,11 @@ released. The quit writes nothing after it; a later line from NativeShell's tear
 worker is dropped. Closing joins the log's writer, which only the backstop's quit grace bounds. An ordinary quit then returns from `run_app`, which always
 answers `SUCCESS` on the Mac, and the process exits 0 when first touch admitted the lock and log
 or 1 when it never did, the one sign of a run that left no log. That run writes one stderr line
-first, from the link's `Refusal`: a brain that found its product folder already there names its
-78 and the folder, a busy brain its 75, anything else its kind in words. After a logout's quit, `AppKit`
+first, from the link's `Refusal`: a brain whose custody refused the data folder names its 78, the
+folder and the way out, a busy brain its 75, anything else its kind in words. Two profile refusals
+after READY also get a line, without changing the shell's exit code: preserve and move the folder
+aside if the store is missing or empty and an old copy may remain (79), or finish a possible pending erase
+with a build that can complete it (80). After a logout's quit, `AppKit`
 ends the process itself. `main` holds the slot (`Hold`) for the process's life, as Windows'
 `main` holds its lock, and empties it if the quit didn't.
 
@@ -287,8 +290,9 @@ the identity and the build's switches, whose table states the brain's rows and t
 (`launch::draw_admission` passes the shell's). On Windows the shell's answer is the Gate identity
 alone, in every profile, so a release Gate shell (`xtask gate draw-timing --nsh --prebuilt`) takes
 the flag and draws, with or without it. On the Mac only a `first-light` Dev debug build takes it,
-and `Mac::link` then starts its brain with `--parent-bound --draw-replay`. First light keeps no
-settings file and its catalog is empty while signed out, so that shell also sends
+and `Mac::link` then starts its brain with `--parent-bound --draw-replay`. The brain requires
+a new product folder for the replay so it cannot replace a saved model. With no settings yet
+and an empty catalog while signed out, that shell also sends
 `SetDefaultModel` for `draw-replay` at low effort on ChatGPT on each open connection
 (`Host::replay_model`). It asks its question only once the brain has answered that op, since a
 turn doesn't wait for a model change still in flight. Windows' gate writes the same choice into

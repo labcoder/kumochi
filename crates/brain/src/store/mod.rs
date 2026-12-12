@@ -32,18 +32,17 @@ mod history_failure;
 mod issue_scope_tests;
 #[cfg(test)]
 mod local_tests;
+#[cfg(test)]
+mod model_choice_tests;
 mod pages;
 mod purge;
 #[cfg(test)]
 mod rearm_tests;
+pub(crate) mod recall;
+mod removal;
 mod repeat;
 #[cfg(test)]
 mod repeat_tests;
-pub(crate) use purge::files as purge_files;
-#[cfg(test)]
-mod model_choice_tests;
-pub(crate) mod recall;
-mod removal;
 mod rounds;
 mod scenes;
 mod schema;
@@ -70,6 +69,7 @@ pub use drawing::DrawingRecovery;
 pub use held::UnsentScreen;
 #[cfg(test)]
 pub(crate) use pages::Pages;
+pub(crate) use purge::files as purge_files;
 pub use purge::{Cancel, Copied, Leftovers, Owed, Swap};
 #[cfg(test)]
 pub(crate) use purge::{Pause, Pauses, Point};
@@ -111,11 +111,9 @@ pub enum StoreError {
     /// A new thread or run id isn't above the highest ever issued.
     #[error("the id was issued before")]
     StaleId,
-    /// The store's file is gone but the old store a purge replaced is still beside it, so
-    /// something went wrong mid-swap; nothing is opened or removed until a person looks.
-    /// shortcut: the brain only logs this and doesn't start; tell the user what to do with
-    /// `kumochi.db.purge-old` once the shell can show brain errors.
-    #[error("the store's file is missing, but a purge's old copy of it remains")]
+    /// The store is missing or empty and a purge's old copy may remain. Refused before SQLite opens.
+    /// shortcut: detached startup only logs this; show recovery steps once it can surface errors.
+    #[error("the store is missing or empty, but a purge's old copy of it remains")]
     Retired,
     /// A page couldn't be read or encoded; SQLite details may contain user content.
     #[error("can't read the store page")]
@@ -863,6 +861,13 @@ fn connect(path: &Path, create: OpenFlags) -> Result<Connection, StoreError> {
          PRAGMA temp_store = MEMORY;",
     )?;
     Ok(conn)
+}
+
+pub(crate) fn protect_restore(path: &Path) -> Result<(), StoreError> {
+    if !purge::missing(&purge::old(path)) && std::fs::metadata(path).is_ok_and(|m| m.len() == 0) {
+        return Err(StoreError::Retired);
+    }
+    Ok(())
 }
 
 /// Whether a purge's old copy remains beside a missing store at `path`.

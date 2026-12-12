@@ -1297,11 +1297,20 @@ UUID before the first sign-in and keep it in the profile's SQLite database. The 
 authenticate requests, so storing it here doesn't make an exception to the credential-store
 rule. It stays redacted. Tokens, keys and other credentials still live in the OS credential
 store. Deleting the profile removes its inline host ID without leaving a host entry behind.
-Existing v1–v5 authorities keep their credential-store host and readable sign-ins. Ordinary
+On Windows, existing v1–3 and v5 authorities keep their credential-store host and readable sign-ins. Ordinary
 opens never assign custody to an existing row. New generation rows record the held native
 file custody when available; only matching rows can be swept, including GitHub's per-kind
 sweep. A copy can drop or replace its own references without deleting the source's names.
 Without native proof, local retirement still works.
+
+On a macOS parent-bound start the brain opens the authority under the profile lock before
+recovering history. It checks the existing leaf before SQLite access, opens without following
+links, and checks the schema's per-kind active and pending constraints as well as the rows.
+A missing authority starts fresh. An unreadable, malformed or newer one
+refuses startup; v4 is reserved and also refuses. A valid v1–3 or v5 file has no host binding
+to prove the profile owns its credentials. The brain keeps history available but opens no vault,
+including on Retry. It doesn't migrate that file, read or sweep its credentials, or start GitHub.
+For v6 the credential worker takes the already admitted authority, not a second open.
 
 A new OS-store generation doesn't make an inherited OAuth token safe to revoke. V5 ChatGPT
 cleanup drops local references, leaves revocation unconfirmed, and never starts a provider

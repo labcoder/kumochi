@@ -222,6 +222,16 @@ impl<S: CredentialStore> Vault<S> {
         )
     }
 
+    /// Consumes the authority admitted at parent-bound startup without opening a second lifetime.
+    pub(crate) fn from_admitted(
+        store: S,
+        stage: PasteStage,
+        session: Arc<SessionLock>,
+        authority: Authority,
+    ) -> Self {
+        Self::with_authority(store, stage, CREDENTIAL_SERVICE, session, authority)
+    }
+
     /// Takes the lock at `path`, then opens the fixture authority beside it and sweeps once.
     #[cfg(test)]
     pub(crate) fn with_service(store: S, service: &str, path: &Path) -> Result<Self, VaultError> {

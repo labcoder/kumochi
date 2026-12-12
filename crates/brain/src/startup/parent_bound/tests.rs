@@ -235,6 +235,45 @@ async fn an_open_refused_before_the_store_settles_it_confirmed() {
     drop(held);
 }
 
+#[tokio::test]
+async fn a_retired_store_refuses_before_sqlite_and_settles_confirmed() {
+    let scratch = Scratch::new("root-open-retired");
+    std::fs::create_dir(scratch.dir()).expect("scratch folder");
+    let mut old = scratch.db().into_os_string();
+    old.push(".purge-old");
+    std::fs::write(&old, b"old copy").expect("a purge's old copy");
+    let (mut root, _) = root();
+    let (mut pre, _holding) = Scripted::new(&scratch, Start::Held);
+    assert!(matches!(
+        root.start(&mut pre, fail_at(None)),
+        Err(BrainError::Store(crate::store::StoreError::Retired))
+    ));
+    let settled = Box::pin(root.settle(None, ())).await;
+    assert_eq!(settled.runtime.store, Stage::Confirmed);
+    let pair = FakePair::default();
+    assert_eq!(
+        staged(&pair, &live(), later(), &mut pre).await,
+        Err(ParentBoundError::Retired)
+    );
+    assert_eq!(pair.reached(), 2, "admitted, never served");
+    assert!(!scratch.db().exists());
+    assert_eq!(std::fs::read(old).unwrap(), b"old copy");
+}
+
+#[tokio::test]
+async fn a_possible_erase_refuses_after_admission_without_opening_the_store() {
+    let scratch = Scratch::new("root-erase-owed");
+    let (mut pre, _holding) = Scripted::new(&scratch, Start::Held);
+    pre.open_error = Some(BrainError::EraseOwed);
+    let pair = FakePair::default();
+    assert_eq!(
+        staged(&pair, &live(), later(), &mut pre).await,
+        Err(ParentBoundError::EraseOwed)
+    );
+    assert_eq!(pair.reached(), 2, "admitted, never served");
+    assert!(!scratch.db().exists());
+}
+
 /// An open that fails after SQLite opened has dropped a raw store, which nothing confirms.
 #[tokio::test]
 async fn an_open_failed_after_the_store_settles_it_unconfirmed() {
@@ -628,6 +667,7 @@ impl Prerequisites for Unready {
         _: OAuthTuning,
         _: TokenTuning,
         _: Arc<SessionLock>,
+        _: Option<BoundOpen>,
     ) -> Result<(Accounts, VaultHeld), BrainError> {
         panic!("accounts start only once ready")
     }
@@ -699,6 +739,7 @@ impl<F: FnMut()> Prerequisites for Checking<F> {
         _: OAuthTuning,
         _: TokenTuning,
         _: Arc<SessionLock>,
+        _: Option<BoundOpen>,
     ) -> Result<(Accounts, VaultHeld), BrainError> {
         panic!("no accounts start once init refused")
     }
@@ -860,6 +901,8 @@ fn the_exit_follows_the_served_end_unless_a_stage_is_short_of_confirmed() {
     for refused in [
         ParentBoundError::Unsupported,
         ParentBoundError::Busy,
+        ParentBoundError::Retired,
+        ParentBoundError::EraseOwed,
         ParentBoundError::Refused,
     ] {
         assert_eq!(exit(&Err(refused), clean), Err(refused));
@@ -874,6 +917,14 @@ fn the_exit_follows_the_served_end_unless_a_stage_is_short_of_confirmed() {
             exit(&Err(refused), short),
             Err(ParentBoundError::Incomplete),
             "{refused:?}"
+        );
+        let failed = Settled {
+            item: Stage::Failed,
+            ..clean
+        };
+        assert_eq!(
+            exit(&Err(refused), failed),
+            Err(ParentBoundError::Incomplete)
         );
     }
 }
@@ -897,7 +948,9 @@ mod first_light {
 
     use std::sync::OnceLock;
 
-    use kumochi_protocol::constants::{AUTHORITY_FILE, CONFIG_FILE, DATA_DIR, STORE_FILE};
+    use kumochi_protocol::constants::{
+        AUTHORITY_FILE, CONFIG_FILE, DATA_DIR, LOGS_DIR, SHELL_LOCK, STORE_FILE,
+    };
     use objc2_security::{errSecInteractionNotAllowed, errSecItemNotFound, errSecSuccess};
 
     use super::*;
@@ -909,8 +962,8 @@ mod first_light {
     type Legacy = fn(&mut dyn FnMut() -> bool) -> Result<(), CredentialStoreError>;
 
     /// Custody's bootstrap under a test's own Support folder.
-    fn fresh_at(support: &Path) -> Result<SessionCustody, CustodyError> {
-        crate::platform::fresh_custody_at(support).map(SessionCustody::held)
+    fn custody_at(support: &Path) -> Result<SessionCustody, CustodyError> {
+        SessionCustody::bootstrap_at(support)
     }
 
     /// The legacy check on status answers that find every name absent.
@@ -971,10 +1024,10 @@ mod first_light {
             _: OAuthTuning,
             _: TokenTuning,
             profile: Arc<SessionLock>,
+            bound: Option<BoundOpen>,
         ) -> Result<(Accounts, VaultHeld), BrainError> {
-            // The fake vault opens with `Missing::Create`, so the open's own creation is checked here.
             self.authority = Some(profile.authority_path().is_file());
-            Ok((held_accounts_until(profile, ()), Arc::default()))
+            Ok((held_accounts_until(profile, (), bound), Arc::default()))
         }
 
         fn containment(&mut self) -> Result<Option<Arc<Job>>, BrainError> {
@@ -1056,7 +1109,7 @@ mod first_light {
         instance_fixture_clean(support, expected);
     }
 
-    /// A Quit run on fresh custody in `support`; `item` makes the instance store.
+    /// A Quit run on custody in `support`; `item` makes the instance store.
     async fn run_quit<S: InstanceStore>(
         support: &Path,
         pre: &mut Offline,
@@ -1069,20 +1122,12 @@ mod first_light {
                 &live(),
                 later(),
                 pre,
-                || fresh_at(support),
+                || custody_at(support),
                 item,
             )),
         )
         .await
         .expect("the run settles")
-    }
-
-    #[expect(
-        clippy::panic_in_result_fn,
-        reason = "an item made for a refused root fails the test"
-    )]
-    fn no_item() -> Result<Slot, ()> {
-        panic!("a refused root publishes no item")
     }
 
     fn refused_root(result: &Result<OpenedState, BrainError>) -> bool {
@@ -1093,13 +1138,28 @@ mod first_light {
         )
     }
 
-    /// What a Quit run leaves in its root: the lock, the store and the authority, closed.
-    const RAN: [&str; 3] = [SESSION_LOCK, STORE_FILE, AUTHORITY_FILE];
+    /// What a Quit run leaves in its root: the lock, the store, the authority, closed, and the
+    /// settings the Quit saved.
+    const RAN: [&str; 4] = [SESSION_LOCK, STORE_FILE, AUTHORITY_FILE, CONFIG_FILE];
 
+    /// The files a store and an authority keep, by inode, to tell a reopen from a replacement.
+    fn inodes(product: &Path) -> [u64; 2] {
+        use std::os::unix::fs::MetadataExt as _;
+
+        [STORE_FILE, AUTHORITY_FILE].map(|name| {
+            std::fs::symlink_metadata(product.join(name))
+                .expect("a file the run kept")
+                .ino()
+        })
+    }
+
+    /// A root serves a Quit cleanly, and a second run reopens it: the store and authority run 1
+    /// left, not new ones. This reverses r3's fresh-only rule on purpose (OSC-1639). Mutation:
+    /// custody refuses a product folder already there.
     #[tokio::test]
     #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
-    async fn a_fresh_root_serves_a_quit_cleanly_and_a_second_run_on_it_is_refused() {
-        let support = instance_fixture("fl-fresh");
+    async fn a_root_serves_a_quit_cleanly_and_a_second_run_reopens_it() {
+        let support = instance_fixture("fl-reopen");
         let product = support.join(DATA_DIR);
         let mut first = Offline::new();
         let budget = first.inner.budget.clone();
@@ -1118,52 +1178,114 @@ mod first_light {
             0,
             "admission and serving send no model request"
         );
+        let kept = inodes(&product);
         let mut second = Offline::new();
         assert_eq!(
-            run_quit(&support, &mut second, no_item).await,
-            Err(ParentBoundError::Exists)
+            run_quit(&support, &mut second, || Ok(Slot::default())).await,
+            Ok(())
         );
-        assert_eq!(second.authority, None, "no accounts start on a used root");
+        assert_eq!(second.authority, Some(true), "run 1's authority");
+        assert_eq!(inodes(&product), kept, "reopened, not replaced");
+        assert_eq!(entries(&product), sorted(&RAN));
+        clean(&support, &RAN);
+    }
+
+    /// A root an earlier custody made and left empty opens like a new one; this reverses r3's
+    /// refusal on purpose (OSC-1639). Mutation: custody refuses a product folder already there.
+    #[tokio::test]
+    #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
+    async fn an_existing_empty_root_opens() {
+        let support = instance_fixture("fl-existing");
+        drop(SessionCustody::bootstrap_at(&support).expect("an earlier custody made the root"));
+        std::fs::remove_file(support.join(DATA_DIR).join(SESSION_LOCK)).unwrap();
+        let mut pre = Offline::new();
+        assert_eq!(
+            run_quit(&support, &mut pre, || Ok(Slot::default())).await,
+            Ok(())
+        );
+        assert_eq!(pre.authority, Some(true));
         clean(&support, &RAN);
     }
 
     #[tokio::test]
     #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
-    async fn an_existing_empty_root_is_refused_before_anything_opens() {
-        let support = instance_fixture("fl-existing");
-        drop(SessionCustody::bootstrap_at(&support).expect("an earlier custody made the root"));
-        let mut pre = Offline::new();
+    async fn a_moved_in_root_keeps_its_thread_but_quarantines_the_foreign_key() {
+        use std::os::unix::fs::DirBuilderExt as _;
+
+        let support = instance_fixture("fl-stale");
+        let stale = support.join("stale");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&stale)
+            .unwrap();
+        let lock = crate::profile_lock(&stale.join(SESSION_LOCK)).unwrap();
+        drop(FirstLight::new().open_lent(lock, &mut false).unwrap());
+        std::fs::remove_file(stale.join(SESSION_LOCK)).unwrap();
+        rusqlite::Connection::open(stale.join(STORE_FILE))
+            .unwrap()
+            .execute("UPDATE threads SET title = 'kept'", [])
+            .unwrap();
+        rusqlite::Connection::open(stale.join(AUTHORITY_FILE))
+            .unwrap()
+            .execute_batch(
+                "UPDATE profile_host SET binding = zeroblob(32);
+                 INSERT INTO generations (generation, kind, state, chunks, bytes, custody)
+                 VALUES (zeroblob(16), 'anthropic', 'active', 1, 16, zeroblob(32));",
+            )
+            .unwrap();
+        let product = support.join(DATA_DIR);
+        std::fs::rename(stale, &product).unwrap();
         assert_eq!(
-            run_quit(&support, &mut pre, no_item).await,
-            Err(ParentBoundError::Exists)
+            run_quit(&support, &mut Offline::new(), || Ok(Slot::default())).await,
+            Ok(())
         );
-        assert_eq!(pre.authority, None);
-        clean(&support, &[SESSION_LOCK]);
+        let title: String = rusqlite::Connection::open(product.join(STORE_FILE))
+            .unwrap()
+            .query_row("SELECT title FROM threads", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(title, "kept");
+        let generation: String = rusqlite::Connection::open(product.join(AUTHORITY_FILE))
+            .unwrap()
+            .query_row(
+                "SELECT state FROM generations WHERE kind = 'anthropic'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(generation, "quarantined");
+        clean(&support, &RAN);
     }
 
-    /// Custody's root moved away before settlement ended: the store and the item settle, but the
-    /// run doesn't settle clean.
+    /// Custody's root moved away before settlement ended, whether this run made it or reopened
+    /// it: the store and the item settle, but the run doesn't settle clean. Mutation: `intact`
+    /// answers true.
     #[tokio::test]
     #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
     async fn a_root_replaced_during_the_run_does_not_settle_clean() {
-        let support = instance_fixture("fl-swapped");
-        let (product, moved) = (support.join(DATA_DIR), support.join("moved"));
-        let item = Swapping {
-            slot: Slot::default(),
-            support: support.clone(),
-            swapped: false.into(),
-        };
-        assert_eq!(
-            run_quit(&support, &mut Offline::new(), || Ok(item)).await,
-            Err(ParentBoundError::Incomplete)
-        );
-        assert!(
-            entries(&product).is_empty(),
-            "nothing landed in the stand-in"
-        );
-        std::fs::remove_dir(&product).expect("remove the stand-in");
-        std::fs::rename(&moved, &product).expect("restore the root");
-        clean(&support, &RAN);
+        for reopened in [false, true] {
+            let support = instance_fixture("fl-swapped");
+            let (product, moved) = (support.join(DATA_DIR), support.join("moved"));
+            if reopened {
+                drop(SessionCustody::bootstrap_at(&support).expect("an earlier custody's root"));
+            }
+            let item = Swapping {
+                slot: Slot::default(),
+                support: support.clone(),
+                swapped: false.into(),
+            };
+            assert_eq!(
+                run_quit(&support, &mut Offline::new(), || Ok(item)).await,
+                Err(ParentBoundError::Incomplete),
+                "reopened {reopened}"
+            );
+            assert!(
+                entries(&product).is_empty(),
+                "reopened {reopened}: nothing landed in the stand-in"
+            );
+            std::fs::remove_dir(&product).expect("remove the stand-in");
+            std::fs::rename(&moved, &product).expect("restore the root");
+            clean(&support, &RAN);
+        }
     }
 
     fn present(live: &mut dyn FnMut() -> bool) -> Result<(), CredentialStoreError> {
@@ -1223,11 +1345,11 @@ mod first_light {
         assert_eq!(pre.authority, None);
     }
 
-    /// In a real fresh root, a legacy refusal leaves custody's lock and nothing else: no store,
-    /// authority or settings file.
+    /// In a real new root, a legacy refusal leaves custody's lock and nothing else: no store,
+    /// authority or settings file; once the name is gone, the next run opens that root.
     #[tokio::test]
     #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
-    async fn a_legacy_refusal_leaves_only_custodys_lock_in_a_fresh_root() {
+    async fn a_legacy_refusal_leaves_only_custodys_lock_and_the_next_run_opens_it() {
         let support = instance_fixture("fl-legacy");
         let mut pre = Offline::with(present);
         assert_eq!(
@@ -1235,74 +1357,101 @@ mod first_light {
             Err(ParentBoundError::Busy)
         );
         assert_eq!(pre.authority, None);
-        clean(&support, &[SESSION_LOCK]);
+        assert_eq!(entries(&support.join(DATA_DIR)), sorted(&[SESSION_LOCK]));
+        let mut next = Offline::new();
+        assert_eq!(
+            run_quit(&support, &mut next, || Ok(Slot::default())).await,
+            Ok(())
+        );
+        clean(&support, &RAN);
     }
 
-    /// Every file first light refuses to find in a fresh root, written out by hand.
-    fn leftovers() -> Vec<String> {
-        let mut names = Vec::new();
-        for db in [STORE_FILE, AUTHORITY_FILE] {
-            for suffix in ["", "-wal", "-shm", "-journal"] {
-                names.push(format!("{db}{suffix}"));
-            }
-        }
-        names.push(CONFIG_FILE.to_owned());
-        names.push(format!("{CONFIG_FILE}.tmp"));
-        names.push(format!("{STORE_FILE}.purge-old"));
-        for copy in [".purge-snapshot", ".purge-clean"] {
-            for suffix in ["", "-journal", "-wal", "-shm"] {
-                names.push(format!("{STORE_FILE}{copy}{suffix}"));
-            }
-        }
-        names
-    }
-
+    /// A root an earlier run or a crash left opens by what its files say: an empty or shell-only
+    /// root, and settings that are garbage or empty, open (settings fall back to defaults); a
+    /// store that isn't a database refuses, and its Debug carries none of the file's bytes.
+    /// Mutations: custody refuses a folder already there (every open row fails); unreadable
+    /// settings refuse the open (the garbage row fails).
     #[test]
     #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
-    fn a_lone_leftover_in_a_fresh_root_is_refused_for_good_before_the_store_opens() {
-        const SENTINEL: &str = "SENTINEL-r2b-7f3a";
-        let names = leftovers();
-        assert_eq!(names.len(), 19);
-        for name in names {
-            let support = instance_fixture(SENTINEL);
-            let custody = fresh_at(&support).expect("fresh custody");
+    fn a_leftover_root_opens_or_refuses_by_what_its_files_say() {
+        type Row<'a> = (&'a str, &'a [(&'a str, &'a str)], bool);
+        const SENTINEL: &str = "SENTINEL-db-7f3a = [";
+        let shell_lock = format!("{SHELL_LOCK}.lock");
+        let rows: [Row<'_>; 5] = [
+            ("lock only", &[], true),
+            ("shell only", &[(shell_lock.as_str(), "")], true),
+            ("settings garbage", &[(CONFIG_FILE, SENTINEL)], true),
+            ("settings empty", &[(CONFIG_FILE, "")], true),
+            ("store garbage", &[(STORE_FILE, SENTINEL)], false),
+        ];
+        for (row, planted, opens) in rows {
+            use std::os::unix::fs::PermissionsExt as _;
+
+            let support = instance_fixture("fl-leftover");
+            drop(SessionCustody::bootstrap_at(&support).expect("an earlier run's root"));
             let product = support.join(DATA_DIR);
-            let leftover = product.join(&name);
-            std::fs::write(&leftover, SENTINEL).expect("plant one leftover");
-            let mut pre = FirstLight::new();
+            for (name, text) in planted {
+                std::fs::write(product.join(name), text).expect("plant a leftover");
+                std::fs::set_permissions(
+                    product.join(name),
+                    std::fs::Permissions::from_mode(0o600),
+                )
+                .unwrap();
+            }
+            let logs = product.join(LOGS_DIR);
+            if row == "shell only" {
+                std::fs::create_dir(&logs).expect("the shell's logs folder");
+            }
+            let custody = custody_at(&support).expect("custody reopens the root");
             let mut acquired = false;
-            let refused = pre.open(&custody, &mut acquired);
-            assert!(refused_root(&refused), "{name}");
-            assert!(!acquired, "{name}: no store opened");
-            let mut expected = vec![name.clone(), SESSION_LOCK.to_owned()];
-            expected.sort();
-            assert_eq!(entries(&product), expected, "{name}");
-            let error = refused.err().expect("refused");
-            let shown = format!("{error:?} {error}");
-            assert!(!shown.contains(SENTINEL), "{shown}");
-            assert!(
-                !shown
-                    .as_bytes()
-                    .windows(SENTINEL.len())
-                    .any(|bytes| bytes == SENTINEL.as_bytes())
-            );
-            std::fs::remove_file(&leftover).expect("remove the leftover");
-            assert!(
-                refused_root(&pre.open(&custody, &mut acquired)),
-                "{name}: refusal is final"
-            );
+            let opened = FirstLight::new().open(&custody, &mut acquired);
+            assert_eq!(opened.is_ok(), opens, "{row}");
+            if let Ok(state) = &opened {
+                use kumochi_protocol::message::{Look, SettingsOp};
+                let change = state.config.stage(SettingsOp::SetLook(Look::Day));
+                if row == "settings garbage" {
+                    assert!(matches!(
+                        change,
+                        Err(crate::config::ConfigError::Unreadable)
+                    ));
+                } else {
+                    change.expect("valid or absent settings admit a save");
+                }
+            }
+            if let Err(error) = &opened {
+                let shown = format!("{error:?} {error}");
+                assert!(!shown.contains("SENTINEL"), "{row}: {shown}");
+                assert!(
+                    !shown
+                        .as_bytes()
+                        .windows(SENTINEL.len())
+                        .any(|bytes| bytes == SENTINEL.as_bytes()),
+                    "{row}"
+                );
+            }
+            drop(opened);
             drop(custody);
-            clean(&support, &[SESSION_LOCK]);
+            if row == "shell only" {
+                std::fs::remove_dir(&logs).expect("remove the logs folder");
+            }
+            let mut left: Vec<&str> = planted.iter().map(|(name, _)| *name).collect();
+            left.push(SESSION_LOCK);
+            if opens {
+                left.extend([STORE_FILE, AUTHORITY_FILE]);
+            }
+            left.sort_unstable();
+            left.dedup();
+            clean(&support, &left);
         }
     }
 
     #[test]
     #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
-    fn a_root_replaced_after_custody_created_it_is_refused() {
+    fn a_root_replaced_after_custody_took_it_opens_nothing() {
         use std::os::unix::fs::DirBuilderExt as _;
 
         let support = instance_fixture("fl-moved");
-        let custody = fresh_at(&support).expect("fresh custody");
+        let custody = custody_at(&support).expect("custody");
         let product = support.join(DATA_DIR);
         let moved = support.join("moved");
         std::fs::rename(&product, &moved).expect("move the created root");
@@ -1327,11 +1476,15 @@ mod first_light {
     #[test]
     fn a_token_custody_opens_nothing() {
         let mut acquired = false;
-        let opened = FirstLight::new().open(&SessionCustody::fixture(Arc::new(())), &mut acquired);
+        let mut pre = FirstLight::new();
+        let custody = SessionCustody::fixture(Arc::new(()));
+        let opened = pre.open(&custody, &mut acquired);
         assert!(matches!(
             opened,
             Err(BrainError::ProfileLock(error)) if error.kind() == io::ErrorKind::NotFound
         ));
+        assert!(!acquired);
+        assert!(refused_root(&pre.open(&custody, &mut acquired)));
         assert!(!acquired);
     }
 
@@ -1352,6 +1505,50 @@ mod first_light {
         ));
         assert!(!acquired);
         assert!(Observation::current().is_none());
+    }
+
+    #[cfg(draw_replay)]
+    #[test]
+    fn draw_refuses_saved_settings_and_lone_profile_files_before_opening_the_store() {
+        use std::os::unix::fs::DirBuilderExt as _;
+
+        let scratch = Scratch::new("fl-draw-leftovers");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(scratch.dir())
+            .expect("private scratch folder");
+        let dir = scratch.dir().canonicalize().expect("scratch path");
+        let profile = crate::profile_lock(&dir.join(SESSION_LOCK)).expect("scratch profile");
+        let mut names = vec![
+            CONFIG_FILE.to_owned(),
+            format!("{CONFIG_FILE}.tmp"),
+            format!("{STORE_FILE}.purge-old"),
+        ];
+        for db in [
+            STORE_FILE.to_owned(),
+            AUTHORITY_FILE.to_owned(),
+            format!("{STORE_FILE}.purge-snapshot"),
+            format!("{STORE_FILE}.purge-clean"),
+        ] {
+            names.extend(["", "-wal", "-shm", "-journal"].map(|suffix| format!("{db}{suffix}")));
+        }
+        let saved =
+            r#"default_model = { model = "saved-model", effort = "High", connection = "ChatGpt" }"#;
+        for name in names {
+            let leftover = dir.join(&name);
+            std::fs::write(&leftover, saved).expect("plant one file");
+            let mut acquired = false;
+            let opened = FirstLight {
+                mode: StartMode::Draw,
+                ..FirstLight::new()
+            }
+            .open_lent(Arc::clone(&profile), &mut acquired);
+            assert!(!acquired, "{name}: no store may open");
+            assert!(refused_root(&opened), "{name}");
+            assert_eq!(entries(&dir), sorted(&[SESSION_LOCK, &name]));
+            assert_eq!(std::fs::read_to_string(&leftover).unwrap(), saved);
+            std::fs::remove_file(leftover).expect("remove the fixture file");
+        }
     }
 
     /// A lent profile serves the drawing replay in draw mode and nothing extra otherwise. Run
@@ -1393,6 +1590,161 @@ mod first_light {
                 "{mode:?}"
             );
         }
+    }
+
+    fn private_root(scratch: &Scratch) -> PathBuf {
+        use std::os::unix::fs::DirBuilderExt as _;
+
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(scratch.dir())
+            .unwrap();
+        scratch.dir().canonicalize().unwrap()
+    }
+
+    #[test]
+    fn a_lent_profile_refuses_a_newer_or_unreadable_authority_before_recovery() {
+        let scratch = Scratch::new("fl-invalid-authority");
+        let profile = crate::profile_lock(&private_root(&scratch).join(SESSION_LOCK)).unwrap();
+        let path = profile.authority_path();
+        rusqlite::Connection::open(path)
+            .unwrap()
+            .pragma_update(None, "user_version", 999)
+            .unwrap();
+        for corrupt in [false, true] {
+            if corrupt {
+                std::fs::write(path, b"not sqlite").unwrap();
+            }
+            let before = std::fs::read(path).unwrap();
+            let opened = FirstLight::new().open_lent(Arc::clone(&profile), &mut false);
+            assert!(
+                matches!(opened, Err(BrainError::Authority)),
+                "{:?}",
+                opened.err()
+            );
+            assert_eq!(std::fs::read(path).unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn an_empty_replacement_beside_a_purge_copy_never_opens() {
+        let scratch = Scratch::new("fl-purge-empty");
+        let dir = private_root(&scratch);
+        let profile = crate::profile_lock(&dir.join(SESSION_LOCK)).unwrap();
+        let old = dir.join(format!("{STORE_FILE}.purge-old"));
+        let db = dir.join(STORE_FILE);
+        std::fs::write(&old, b"old copy").unwrap();
+        std::fs::write(&db, b"").unwrap();
+        let mut acquired = false;
+        assert!(matches!(
+            FirstLight::new().open_lent(profile, &mut acquired),
+            Err(BrainError::Store(StoreError::Retired))
+        ));
+        assert!(!acquired);
+        assert_eq!(std::fs::metadata(db).unwrap().len(), 0);
+        assert_eq!(std::fs::read(old).unwrap(), b"old copy");
+        assert!(!dir.join(AUTHORITY_FILE).exists());
+    }
+
+    #[test]
+    fn a_linked_authority_never_opens_even_for_history_only() {
+        use crate::connections::authority::{Authority, Missing};
+
+        for inline in [false, true] {
+            let scratch = Scratch::new("fl-linked-authority");
+            let dir = private_root(&scratch);
+            let profile = crate::profile_lock(&dir.join(SESSION_LOCK)).unwrap();
+            if inline {
+                drop(Authority::open(&profile, Missing::Create).unwrap());
+            } else {
+                drop(Authority::open_legacy_fixture(&profile, Missing::Create).unwrap());
+            }
+            let path = profile.authority_path();
+            let target = dir.join("target");
+            std::fs::rename(path, &target).unwrap();
+            let before = std::fs::read(&target).unwrap();
+            for hard in [false, true] {
+                if hard {
+                    std::fs::hard_link(&target, path).unwrap();
+                } else {
+                    std::os::unix::fs::symlink(&target, path).unwrap();
+                }
+                assert!(matches!(
+                    FirstLight::new().open_lent(Arc::clone(&profile), &mut false),
+                    Err(BrainError::Authority)
+                ));
+                assert_eq!(std::fs::read(&target).unwrap(), before);
+                assert_eq!(
+                    entries(&dir),
+                    sorted(&[SESSION_LOCK, STORE_FILE, AUTHORITY_FILE, "target"])
+                );
+                std::fs::remove_file(path).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn a_newer_history_store_never_creates_an_authority() {
+        let scratch = Scratch::new("fl-newer-history");
+        let dir = private_root(&scratch);
+        let profile = crate::profile_lock(&dir.join(SESSION_LOCK)).unwrap();
+        rusqlite::Connection::open(dir.join(STORE_FILE))
+            .unwrap()
+            .pragma_update(None, "user_version", 999)
+            .unwrap();
+        assert!(matches!(
+            FirstLight::new().open_lent(profile, &mut false),
+            Err(BrainError::Store(StoreError::NewerSchema {
+                found: 999,
+                ..
+            }))
+        ));
+        assert!(!dir.join(AUTHORITY_FILE).exists());
+    }
+
+    #[test]
+    fn each_lent_open_preserves_history_and_admits_the_same_host_once() {
+        let scratch = Scratch::new("fl-history");
+        let lock = private_root(&scratch).join(SESSION_LOCK);
+        let open = || {
+            FirstLight::new()
+                .open_lent(crate::profile_lock(&lock).unwrap(), &mut false)
+                .unwrap()
+        };
+        let first = open();
+        let thread = first.main_thread;
+        let id = i64::try_from(thread.0).unwrap();
+        drop(first);
+        let db = scratch.dir().join(STORE_FILE);
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .execute("UPDATE threads SET title = 'kept' WHERE id = ?1", [id])
+            .unwrap();
+        let identity = || {
+            rusqlite::Connection::open(scratch.dir().join(AUTHORITY_FILE))
+                .unwrap()
+                .query_row(
+                    "SELECT lifetime, binding FROM control, profile_host",
+                    [],
+                    |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?)),
+                )
+                .unwrap()
+        };
+        let (lifetime, binding) = identity();
+        assert_eq!(lifetime, 1);
+        let second = open();
+        assert_eq!(second.main_thread, thread);
+        drop(second);
+        let (lifetime, reopened) = identity();
+        assert_eq!(lifetime, 2);
+        assert!(reopened == binding);
+        let title: String = rusqlite::Connection::open(db)
+            .unwrap()
+            .query_row("SELECT title FROM threads WHERE id = ?1", [id], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(title, "kept");
     }
 
     const INIT_CHILD: &str = "KUMOCHI_TEST_FIRST_LIGHT_INIT_CHILD";

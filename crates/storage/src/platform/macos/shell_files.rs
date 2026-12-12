@@ -61,6 +61,12 @@ pub(super) struct Directories {
     user: libc::uid_t,
 }
 
+#[derive(Clone, Copy)]
+enum Existing {
+    Admit,
+    Refuse,
+}
+
 /// Held anchor/product/log directories. The candidate path must come from OS folder discovery.
 ///
 /// Only the read-only anchor walk permits independently inspected local APFS device transitions.
@@ -208,7 +214,7 @@ pub fn open_shell_storage(support: &Path, product: &str) -> Result<ShellStorage,
     let product = basename(product)?;
     let Support(mut directories) = admit_support(support)?;
     for name in [product, c"logs".to_owned()] {
-        directories.create_private(name, false)?;
+        directories.create_private(name, Existing::Admit)?;
     }
     directories.check()?;
     Ok(ShellStorage(Arc::new(directories)))
@@ -311,33 +317,28 @@ impl Support {
     }
 
     /// Creates the folder `product` in this anchor exactly as [`open_shell_storage`]'s product
-    /// step does, and nothing beneath it: no `logs` folder, log or store.
+    /// step does, and nothing beneath it: no `logs` folder, log or store. A folder raced in since
+    /// the lookup is admitted by the same check as one the lookup found.
     ///
     /// # Errors
     /// As that step: an invalid name, an existing unsafe object (never repaired), a failed
     /// re-inspection of the chain, and creation or open failure.
     pub fn create_product(self, product: &str) -> Result<Product, AcquisitionError> {
-        self.make_product(product, false)
+        self.make_product(product, Existing::Admit)
     }
 
-    /// Creates the folder `product` in this anchor like [`Support::create_product`], but only if
-    /// this call makes it: a folder already at the name, raced in since the lookup, is refused
-    /// before it's opened.
+    /// Like [`Support::create_product`], but only if this call makes the folder.
     ///
     /// # Errors
     /// `Open(AlreadyExists)` for anything at the name, otherwise as [`Support::create_product`].
     pub fn create_new_product(self, product: &str) -> Result<Product, AcquisitionError> {
-        self.make_product(product, true)
+        self.make_product(product, Existing::Refuse)
     }
 
-    #[expect(
-        clippy::fn_params_excessive_bools,
-        reason = "first light's custody alone refuses a folder already there"
-    )]
-    fn make_product(self, product: &str, exclusive: bool) -> Result<Product, AcquisitionError> {
+    fn make_product(self, product: &str, existing: Existing) -> Result<Product, AcquisitionError> {
         let product = basename(product)?;
         let Self(mut directories) = self;
-        directories.create_private(product, exclusive)?;
+        directories.create_private(product, existing)?;
         directories.check()?;
         Ok(Product { held: directories })
     }
@@ -374,7 +375,7 @@ impl Product {
             Err(TryLockError::Error(error)) => return Err(AcquisitionError::Open(error.kind())),
         }
         let logs = directories
-            .create_private(c"logs".to_owned(), false)
+            .create_private(c"logs".to_owned(), Existing::Admit)
             .and_then(|()| directories.check());
         let directories = Arc::new(directories);
         let lock = AdmittedLock {
@@ -546,19 +547,19 @@ impl Directories {
         self.open_private(self.private_start, &name, libc::O_RDWR, true)
     }
 
-    /// Creates `name` at 0700 in the last held folder unless it exists, then admits and holds it.
-    /// An `exclusive` create refuses one that exists instead.
-    #[expect(
-        clippy::fn_params_excessive_bools,
-        reason = "first light's custody alone refuses a folder already there"
-    )]
-    fn create_private(&mut self, name: CString, exclusive: bool) -> Result<(), AcquisitionError> {
+    /// Creates `name` at 0700 in the last held folder, then admits and holds it. An exclusive
+    /// create refuses an existing name before opening it.
+    fn create_private(
+        &mut self,
+        name: CString,
+        existing: Existing,
+    ) -> Result<(), AcquisitionError> {
         self.check()?;
         let parent = &self.held.last().ok_or(Untrusted::Io)?.file;
         // SAFETY: parent is retained; name is a validated basename; no existing object is repaired.
         if unsafe { libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o700) } != 0 {
             let error = io::Error::last_os_error();
-            if exclusive || error.raw_os_error() != Some(libc::EEXIST) {
+            if matches!(existing, Existing::Refuse) || error.raw_os_error() != Some(libc::EEXIST) {
                 return Err(AcquisitionError::Open(error.kind()));
             }
         }

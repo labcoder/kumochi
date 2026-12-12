@@ -9,7 +9,7 @@ use kumochi_brain::{
     StartMode, VOICE_WORKER, logging,
 };
 use kumochi_protocol::constants::{
-    self, BRAIN_EXIT_BUSY, BRAIN_EXIT_FOLDER_EXISTS, BRAIN_EXIT_STORE_FULL, ProductIdentity,
+    self, BRAIN_EXIT_BUSY, BRAIN_EXIT_FOLDER_UNTRUSTED, BRAIN_EXIT_STORE_FULL, ProductIdentity,
 };
 
 #[path = "main/platform.rs"]
@@ -163,7 +163,9 @@ fn parent_bound_exit(ran: Result<(), ParentBoundError>) -> u8 {
         Ok(()) => 0,
         Err(ParentBoundError::Unsupported) => UNAVAILABLE,
         Err(ParentBoundError::Busy) => BRAIN_EXIT_BUSY,
-        Err(ParentBoundError::Exists) => BRAIN_EXIT_FOLDER_EXISTS,
+        Err(ParentBoundError::Untrusted) => BRAIN_EXIT_FOLDER_UNTRUSTED,
+        Err(ParentBoundError::Retired) => constants::BRAIN_EXIT_STORE_RETIRED,
+        Err(ParentBoundError::EraseOwed) => constants::BRAIN_EXIT_ERASE_OWED,
         Err(ParentBoundError::Refused) => REFUSED,
         Err(ParentBoundError::Incomplete) => INCOMPLETE,
     }

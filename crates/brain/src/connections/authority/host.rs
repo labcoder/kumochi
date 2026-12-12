@@ -16,6 +16,7 @@ pub(super) enum Policy {
     Legacy,
     ReadInline,
     CreateInline,
+    ParentBound,
 }
 
 pub(super) type Id = Secret<Zeroizing<String>>;

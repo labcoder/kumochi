@@ -4,12 +4,11 @@
 //! `first-light`, has prerequisites that are ready; every other build refuses at `ready`.
 
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use kumochi_protocol::constants::{AUTHORITY_FILE, CONFIG_FILE, STORE_FILE};
-
 use kumochi_protocol::message::{CAPABILITY_LEN, Incarnation, IssueSession};
 use tokio::sync::watch;
 use tokio::time::Instant;
@@ -18,11 +17,13 @@ use super::custody::{CustodyError, SessionCustody};
 use super::instance::{InstanceAttempt, InstanceStore, OwnedKey};
 use super::{Checkpoint, OpenedState, Stages, VaultHeld};
 use crate::config::tuning::{OAuthTuning, TokenTuning};
+use crate::connections::authority::BoundOpen;
 use crate::connections::model::budget::Budget;
 use crate::platform::credential::CredentialStoreError;
 use crate::platform::shell_process::Committed;
 use crate::platform::{self, Job, Mode, SessionLock, ShellProcess};
 use crate::runtime::{Brain, Ended, Quit, Selected, Shutdown, Stage, Terminal, account::Accounts};
+use crate::store::StoreError;
 use crate::{BrainError, ParentBoundError, StartMode};
 
 /// How long admission and the stages have, from before the first bootstrap action. Settlement
@@ -59,6 +60,7 @@ pub(in crate::startup) trait Prerequisites {
         oauth: OAuthTuning,
         tokens: TokenTuning,
         profile: Arc<SessionLock>,
+        bound: Option<BoundOpen>,
     ) -> Result<(Accounts, VaultHeld), BrainError>;
     /// The helpers' containment, or None where there's none; workers that need it don't start.
     fn containment(&mut self) -> Result<Option<Arc<Job>>, BrainError>;
@@ -73,15 +75,15 @@ pub(in crate::startup) struct ProcessInit {
 }
 
 /// First light's prerequisites: ready only where parent-bound is supported, the macOS
-/// `first-light` Dev build. No name an earlier build wrote may be in the Keychain, the root must
-/// be one custody created, with nothing a store, the settings or a purge would act on; there's no
-/// file log, no helpers and one model request.
+/// `first-light` Dev build. No name an earlier build wrote may be in the Keychain. The root is the
+/// one custody holds, an earlier run's or a new one; the store, the authority and the settings
+/// judge what's in it. There's no file log, no helpers and one model request.
 pub(in crate::startup) struct FirstLight {
     /// The run's model requests; OAuth and catalog traffic never draw on it.
     budget: Budget,
     /// The drawing replay, which only the macOS `first-light` debug build opens.
     mode: StartMode,
-    /// Set by the first `open`, so a refused root stays refused.
+    /// Set by the first `open`: the profile opens once per process.
     opened: bool,
     /// The latched legacy check: the platform's, or a test's.
     legacy: fn(&mut dyn FnMut() -> bool) -> Result<(), CredentialStoreError>,
@@ -94,6 +96,9 @@ impl FirstLight {
         profile: Arc<SessionLock>,
         acquired: &mut bool,
     ) -> Result<OpenedState, BrainError> {
+        if self.mode == StartMode::Draw && !untouched(profile.data_dir()) {
+            return Err(root_refusal());
+        }
         let replay = replay(self.mode)?;
         super::open_state_held(profile, replay, self.budget.clone(), acquired)
     }
@@ -106,6 +111,28 @@ impl FirstLight {
             legacy: platform::credential::legacy_preflight,
         }
     }
+}
+
+fn root_refusal() -> BrainError {
+    BrainError::Store(StoreError::Folder(io::ErrorKind::AlreadyExists.into()))
+}
+
+/// Even a newly created root must still have no files the replay could open or replace.
+fn untouched(folder: &Path) -> bool {
+    let databases = [STORE_FILE, AUTHORITY_FILE].into_iter().flat_map(|db| {
+        ["", "-wal", "-shm", "-journal"].map(|suffix| folder.join(format!("{db}{suffix}")))
+    });
+    let store = folder.join(STORE_FILE);
+    databases
+        .chain([
+            folder.join(CONFIG_FILE),
+            folder.join(format!("{CONFIG_FILE}.tmp")),
+        ])
+        .chain(crate::store::purge_files(&store))
+        .all(|path| {
+            std::fs::symlink_metadata(path)
+                .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+        })
 }
 
 impl Prerequisites for FirstLight {
@@ -137,20 +164,16 @@ impl Prerequisites for FirstLight {
         custody: &SessionCustody,
         acquired: &mut bool,
     ) -> Result<OpenedState, BrainError> {
-        let refused = || {
-            BrainError::Store(crate::store::StoreError::Folder(
-                io::ErrorKind::AlreadyExists.into(),
-            ))
-        };
         if std::mem::replace(&mut self.opened, true) {
-            return Err(refused());
+            return Err(root_refusal());
         }
         // A token custody lends nothing, so nothing opens.
         let profile = custody
             .lend()
             .ok_or_else(|| BrainError::ProfileLock(io::ErrorKind::NotFound.into()))?;
-        if !custody.fresh_root() || !untouched(profile.data_dir()) {
-            return Err(refused());
+        // The store opens by pathname, so a root moved from custody's held chain opens nothing.
+        if !custody.intact() {
+            return Err(root_refusal());
         }
         self.open_lent(profile, acquired)
     }
@@ -160,8 +183,23 @@ impl Prerequisites for FirstLight {
         oauth: OAuthTuning,
         tokens: TokenTuning,
         profile: Arc<SessionLock>,
+        bound: Option<BoundOpen>,
     ) -> Result<(Accounts, VaultHeld), BrainError> {
-        crate::accounts(oauth, tokens, profile)
+        let net = crate::account_net();
+        match bound.ok_or(BrainError::Authority)? {
+            BoundOpen::HistoryOnly => Accounts::history_only(net, oauth, tokens)
+                .map(|accounts| (accounts, Arc::default())),
+            BoundOpen::Ready(authority) => {
+                let worker = crate::connections::account::Worker::admitted(
+                    Arc::clone(&net.clock),
+                    profile,
+                    *authority,
+                );
+                let held = worker.held();
+                Accounts::spawn(worker, net, oauth, tokens).map(|accounts| (accounts, held))
+            }
+        }
+        .map_err(BrainError::Accounts)
     }
 
     fn containment(&mut self) -> Result<Option<Arc<Job>>, BrainError> {
@@ -186,36 +224,11 @@ pub(crate) fn replay(mode: StartMode) -> Result<Option<Selected>, BrainError> {
     }
 }
 
-/// Whether `folder` holds nothing the store, the authority, the settings or a purge would act
-/// on: either database or its WAL, shared-memory or rollback journal, the settings file or the
-/// temporary one a settings write unlinks, or any file a purge leaves. One that can't be checked
-/// counts as there.
-fn untouched(folder: &Path) -> bool {
-    let databases = [STORE_FILE, AUTHORITY_FILE].into_iter().flat_map(|db| {
-        ["", "-wal", "-shm", "-journal"].map(|suffix| {
-            let mut name = folder.join(db).into_os_string();
-            name.push(suffix);
-            PathBuf::from(name)
-        })
-    });
-    let store = folder.join(STORE_FILE);
-    databases
-        .chain([
-            folder.join(CONFIG_FILE),
-            folder.join(format!("{CONFIG_FILE}.tmp")),
-        ])
-        .chain(crate::store::purge_files(&store))
-        .all(|path| {
-            std::fs::symlink_metadata(path)
-                .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
-        })
-}
-
 /// What each stage was seen to do when the root settled.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Settled {
     pub(in crate::startup) runtime: Shutdown,
-    /// The instance attempt's settlement, Failed once a root its custody made stops passing;
+    /// The instance attempt's settlement, Failed once the root its custody holds stops passing;
     /// Confirmed when there was none.
     pub(crate) item: Stage,
 }
@@ -263,7 +276,7 @@ pub(crate) async fn run_production(
             mode,
             ..FirstLight::new()
         },
-        SessionCustody::bootstrap,
+        || SessionCustody::bootstrap(mode),
         platform::InstanceItem::admit,
     ))
     .await
@@ -347,11 +360,12 @@ impl<S: InstanceStore> Root<S> {
             .as_ref()
             .expect("admission holds the attempt before any stage starts")
             .custody();
-        let opened = pre.open(custody, &mut self.stages.acquired)?;
+        let mut opened = pre.open(custody, &mut self.stages.acquired)?;
+        let bound = opened.bound.take();
         self.stages
             .start(
                 opened,
-                |oauth, tokens, profile| pre.accounts(oauth, tokens, profile),
+                |oauth, tokens, profile| pre.accounts(oauth, tokens, profile, bound),
                 &mut checkpoint,
             )
             .map(drop)
@@ -363,8 +377,8 @@ impl<S: InstanceStore> Root<S> {
     /// item call, so settlement finds whatever a refusal or a dropped call left.
     ///
     /// # Errors
-    /// `Busy` when another session holds custody, `Exists` when a fresh start found its product
-    /// folder already there, otherwise `Refused`.
+    /// `Busy` when another session holds custody, `Untrusted` when custody's admission refused the
+    /// data folder, a folder above it or its lock, otherwise `Refused`.
     pub(crate) async fn admit<P: AdmissionPair>(
         &mut self,
         pair: P,
@@ -386,7 +400,7 @@ impl<S: InstanceStore> Root<S> {
         fence()?;
         let custody = custody().map_err(|error| match error {
             CustodyError::Busy => ParentBoundError::Busy,
-            CustodyError::Exists => ParentBoundError::Exists,
+            CustodyError::Untrusted => ParentBoundError::Untrusted,
             _ => ParentBoundError::Refused,
         })?;
         fence()?;
@@ -453,7 +467,7 @@ impl<S: InstanceStore> Root<S> {
     ///
     /// # Errors
     /// `Unsupported` when the prerequisites aren't ready, the preflight's own refusal while the
-    /// session is live, otherwise `Refused`.
+    /// session is live, `Retired` or `EraseOwed` at profile open, otherwise `Refused`.
     fn stage(
         &mut self,
         pre: &mut impl Prerequisites,
@@ -481,15 +495,19 @@ impl<S: InstanceStore> Root<S> {
         }
         checked?;
         self.start(pre, |_, _| fence())
-            .map_err(|_| ParentBoundError::Refused)?;
+            .map_err(|error| match error {
+                BrainError::Store(StoreError::Retired) => ParentBoundError::Retired,
+                BrainError::EraseOwed => ParentBoundError::EraseOwed,
+                _ => ParentBoundError::Refused,
+            })?;
         self.stages.jobs = pre.containment().map_err(|_| ParentBoundError::Refused)?;
         fence().map_err(|_| ParentBoundError::Refused)
     }
 
     /// Quits the Brain by `quit` after an accepted Quit, closes it otherwise, or closes whatever
     /// started without one; drops the helpers, then `pair`, so the shell sees EOF only after
-    /// those; then settles the instance attempt under custody, checks again that a root custody
-    /// made is still the one it made, drops custody, and only then the process services.
+    /// those; then settles the instance attempt under custody, checks again that the root custody
+    /// holds is still the one it took, drops custody, and only then the process services.
     pub(crate) async fn settle(self, quit: Option<Instant>, pair: impl Sized) -> Settled {
         let Self {
             admitting: _,
