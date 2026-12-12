@@ -772,7 +772,7 @@ attempt limit again until the next open `Connected`.
 
 ### The drawing owner's port
 
-`drawing.rs` is shell-core's drawing owner (`presenter::owner`) over this shell. `Shell` holds
+`drawing.rs` manages the drawing and host lifecycle for this shell. `Shell` holds
 `Scenes::Refused` (the `Refuser`) or `Scenes::Drawn`, the owner. The root asks
 `Drawings::started` for the owner and its stage route, which it gives only when the backend's
 `Host::REPORT` wires `Role::Drawing` (Windows, and the Mac, whose render stage opens no panel
@@ -792,9 +792,11 @@ stage may owe at once, and the pump's `AtomicWaker`. The queue never waits, lock
 which async-channel's wake can't promise, and an event it can't take comes back to the stage.
 Waking a waiting pump still runs NativeShell's task waker, which takes its own locks, so the
 stage's post through that wake is measured before drawings are switched on (OSC-1359). Either
-end's drop closes the route. `Driver` borrows the reducer's link, session and settings and the
-`Drawings`, and implements `owner::Port`. The acts it asks for (a sealed session's `Act::End`) go
-to the root through `Shell`, which forgets attention for them as the refuser's seal does:
+end's drop closes the route. `Driver` (`drawing/driver.rs`) borrows the reducer's link, session
+and settings and the `Drawings`, adapting them to shell-core's `presenter::owner::Port`. `Shell`
+queues the driver's watch asks and acts (including a sealed session's `Act::End`) for the root,
+then drains the driver's stop outcomes from `Drawings` in order for the pump's speaker. A seal
+forgets attention as the refuser's seal does:
 
 ```mermaid
 flowchart LR
