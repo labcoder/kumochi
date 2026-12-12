@@ -1767,9 +1767,10 @@ sequenceDiagram
 - **Esc on Kumo's speech.** shell-core's `SpeechPress` takes the lease a held press found and
   its owner, and routes it (`SpeechPress::route`) once a pending hold hasn't taken it. A press
   from outside Kumochi only stops the speech: it closes no question and cancels no edit. A press
-  on a pair that's no longer open does nothing. A Kumochi window's press keeps Esc's order: a
-  pending hold, an open question, a playing voice sample or an unsaved Settings name edit takes it
-  first, another focused panel keeps its own Esc, and with the typing panel or the pop-out in
+  on a pair that's no longer open does nothing. The typing panel's own Esc and the peek's Stop
+  also ignore stale speech instead of stopping moving work. A Kumochi window's press keeps Esc's
+  order: a pending hold, an open question, a playing voice sample or an unsaved Settings name edit
+  takes it first, another focused panel keeps its own Esc, and with the typing panel or the pop-out in
   front, or none, speech is Stop, as for a run at work. Either way the press decides on its own
   pair: a run still under way stops as Stop does (`stop_moving`, which tells the brain and then
   the speaker), while an ended run's spoken tail stops only the speaker (`Told::SpeakerOnly` in

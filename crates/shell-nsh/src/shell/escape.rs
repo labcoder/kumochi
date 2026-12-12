@@ -294,11 +294,16 @@ impl Shell {
             .map(|(_, run, until)| (run, until))
     }
 
-    /// Esc's stop: the speech playing now as [`Self::stop_speech`] stops it, else what moves.
+    /// Esc's stop: stop speech on its own pair, or stop what moves if there was no speech press.
     fn stop_escape(&mut self, now: Instant) {
-        let press = SpeechPress::capture(self.speech.lease, now, SpeechEscapeOwner::Panel);
-        if !press.is_some_and(|press| self.stop_speech(press, now)) {
+        let Some(press) = SpeechPress::capture(self.speech.lease, now, SpeechEscapeOwner::Panel)
+        else {
             self.stop_moving();
+            return;
+        };
+        let route = press.route(self.open_session().as_ref().map(Session::generation));
+        if route == SpeechRoute::Current {
+            self.stop_speech(press, now);
         }
     }
 
@@ -314,16 +319,17 @@ impl Shell {
 
     /// Stops `press`'s speech on its own pair as shell-core's press decides: a live run through
     /// the moving stop, whose speaker stop follows the brain's, and an ended run's tail at its
-    /// speaker only, with nothing told the brain. False when that pair isn't open.
-    fn stop_speech(&mut self, press: SpeechPress, now: Instant) -> bool {
+    /// speaker only, with nothing told the brain. Does nothing when that pair isn't open.
+    fn stop_speech(&mut self, press: SpeechPress, now: Instant) {
         let stop = press.stop(&self.chat.runs(), self.moving(now));
         match stop {
-            SpeechStop::Speaker => self.stop_speech_as(press, stop, now) != Stopped::Stale,
+            SpeechStop::Speaker => {
+                self.stop_speech_as(press, stop, now);
+            }
             SpeechStop::Run if self.speech_pair(press).is_some() => {
                 self.stop_moving();
-                true
             }
-            SpeechStop::Run => false,
+            SpeechStop::Run => {}
         }
     }
 

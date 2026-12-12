@@ -713,6 +713,34 @@ fn a_typed_esc_drops_its_run_s_late_commit_on_a_drawing_shell() {
     assert_eq!(opens(&stage), [], "nothing of the late commit opens a host");
 }
 
+fn speaking_run(shell: &mut Shell) {
+    let _ = shell.apply(answering());
+    let now = Instant::now();
+    let until = now + Duration::from_secs(600);
+    shell.link.output().speech_for_tests(|speech| {
+        speech.lease = Some((1, RUN, until));
+    });
+    shell.native(NativeEvent::Tick, now);
+    assert_eq!(shell.speaking(now), Some((RUN, until)));
+}
+
+#[test]
+fn typing_panel_esc_does_not_stop_a_run_for_stale_speech() {
+    let jobs = Jobs::default();
+    let (mut shell, _heard, _stage) = escapable(&jobs);
+    open(&mut shell);
+    active(&mut shell, 1);
+    speaking_run(&mut shell);
+    shell.session.as_ref().expect("the speech pair").close();
+
+    typed(&mut shell, [TypingEvent::Escape(1)]);
+    assert!(
+        shell.panel().is_some_and(|panel| panel.activated),
+        "the typing panel stays open"
+    );
+    assert_eq!(shell.chat.runs().stoppable(), Some(RUN));
+}
+
 /// Plain Esc while Kumo speaks a drawing run whose scene credit the shell still holds: the brain's
 /// stop goes out on the control pipe at once, then the speaker's, and the held credit is released
 /// to the brain. Mutations: leave the speaker's stop unqueued once the brain took the stop; hold
@@ -1325,6 +1353,24 @@ fn a_refused_plain_escape_puts_esc_on_the_peek_until_its_presses_end_the_drawing
     assert_eq!(escape_asks(&mut shell), [EscapeAsk::Release]);
     press(&mut shell, clear);
     assert_eq!(controls(&heard), [], "a late press does nothing");
+}
+
+#[test]
+fn peek_stop_does_not_stop_a_run_for_stale_speech() {
+    let jobs = Jobs::default();
+    let (mut shell, _heard, _stage) = escapable(&jobs);
+    speaking_run(&mut shell);
+    assert_eq!(
+        refused(&mut shell, KeyEffect::EscapeRefused(true)),
+        Some(("Stop".to_owned(), Some(Action::Escape(Escape::Stop))))
+    );
+    shell.session.as_ref().expect("the speech pair").close();
+
+    shell.native(
+        NativeEvent::Picked(Pick::Escape(Escape::Stop)),
+        Instant::now(),
+    );
+    assert_eq!(shell.chat.runs().stoppable(), Some(RUN));
 }
 
 /// The tray menu a right-click on the icon asks for, and its ticket.
