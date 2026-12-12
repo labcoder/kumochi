@@ -625,16 +625,17 @@ is refused, because each comes from an ordinary path, not only from a crash or a
 - **History without an authority.** Builds from before the authority (#214) issued thread ids and
   never made `credentials.db`. A post-#214 build that couldn't open its vault left the same
   state. The new authority starts signed out. It shares no ids with the store: its generations
-  are random. A ChatGPT cutoff row already in the store stays inert, because nothing reads it. The
-  vault's first open sweeps the older builds' credential names,
-  as the upgrade to #214 did.
+  are random. A ChatGPT cutoff row already in the store stays inert, because nothing reads it.
+  An ordinary vault open does not adopt or sweep fixed legacy names.
 - **An authority without history.** The dev diagnostics of earlier builds made `credentials.db`
   without a store. A missing store is created empty, unless a purge's old copy beside it shows a
   swap was cut short; then the start stops with `Retired`, as before, so the old copy isn't
-  hidden.
+  hidden. Parent-bound startup also refuses a zero-byte store beside an old copy, before
+  SQLite can initialize a new empty history and make the old copy eligible for removal.
 
-The vault and the dev diagnostics never create the authority themselves. The brain then runs the
-recovery scan before it serves any shell:
+The vault and the dev diagnostics never create the authority themselves. Parent-bound startup
+admits an existing authority before the recovery scan; a valid legacy authority admits history
+but no vault. The brain runs the recovery scan before it serves any shell:
 
 - threads left `deleting` by a crash between the two transactions finish deleting. One that fails
   again is logged by id, stays hidden, and is retried at the next start, so it can't stop the brain;

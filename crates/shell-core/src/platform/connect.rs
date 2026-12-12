@@ -90,7 +90,7 @@ pub(crate) enum LinkError {
     #[error("the brain refused its data folder as not private")]
     FolderUntrusted,
     #[cfg(target_os = "macos")]
-    #[error("the store is missing after a purge")]
+    #[error("the store is missing or empty after a purge")]
     StoreRetired,
     #[cfg(target_os = "macos")]
     #[error("a profile erase may be pending")]

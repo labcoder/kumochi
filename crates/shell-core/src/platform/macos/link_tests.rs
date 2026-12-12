@@ -1251,6 +1251,42 @@ fn a_link_that_doesnt_relaunch_ends_on_its_first_loss() {
 }
 
 #[test]
+fn quit_during_settlement_keeps_both_the_recovery_reason_and_child_receipt() {
+    for (code, error, refusal) in [
+        (79, LinkError::StoreRetired, Some(LinkRefusal::StoreRetired)),
+        (80, LinkError::EraseOwed, Some(LinkRefusal::EraseOwed)),
+        (76, LinkError::Rejected, None),
+    ] {
+        let (entered, settling) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let (events, _states) = async_channel::unbounded();
+        let mut error = Some(error);
+        let link = start_scripted_with(
+            events,
+            AudioSession::Legacy,
+            Relaunch::Never,
+            move |_, _, _| {
+                entered.send(()).unwrap();
+                let _released = released.recv_timeout(BOUND);
+                Err(Failed {
+                    error: error.take().expect("one attempt"),
+                    child: Some(Unconnected::Settled(Settled::Reaped(Exit::Code(code)))),
+                })
+            },
+        );
+        settling.recv_timeout(BOUND).unwrap();
+        assert!(link.begin_quit());
+        drop(release);
+        link.finish_quit();
+        assert_eq!(link.refusal(), refusal);
+        assert_eq!(
+            link.quit_end(),
+            ended(None, QuitOutcome::Reaped(Exit::Code(code)))
+        );
+    }
+}
+
+#[test]
 fn a_link_that_doesnt_relaunch_keeps_a_refused_first_touch_when_quit_comes_after_it() {
     let child = Child::default();
     // The child exits only on EOF, so no kill may come first.

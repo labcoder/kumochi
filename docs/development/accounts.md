@@ -1304,7 +1304,9 @@ sweep. A copy can drop or replace its own references without deleting the source
 Without native proof, local retirement still works.
 
 On a macOS parent-bound start the brain opens the authority under the profile lock before
-recovering history. A missing authority starts fresh. An unreadable, malformed or newer one
+recovering history. It checks the existing leaf before SQLite access, opens without following
+links, and checks the schema's per-kind active and pending constraints as well as the rows.
+A missing authority starts fresh. An unreadable, malformed or newer one
 refuses startup; v4 is reserved and also refuses. A valid v1–3 or v5 file has no host binding
 to prove the profile owns its credentials. The brain keeps history available but opens no vault,
 including on Retry. It doesn't migrate that file, read or sweep its credentials, or start GitHub.

@@ -608,6 +608,7 @@ fn open_state_held(
     let store = folder.join(STORE_FILE);
     OpenedState::open_marking(
         || {
+            store::protect_restore(&store)?;
             let (store, missing) = super::open_history(&profile, &store)?;
             let bound = Authority::open_parent_bound(&profile, missing)
                 .map_err(|_| BrainError::Authority)?;

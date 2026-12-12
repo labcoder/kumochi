@@ -111,9 +111,9 @@ pub enum StoreError {
     /// A new thread or run id isn't above the highest ever issued.
     #[error("the id was issued before")]
     StaleId,
-    /// The store is missing and a purge's old copy may remain. Refused before SQLite opens.
+    /// The store is missing or empty and a purge's old copy may remain. Refused before SQLite opens.
     /// shortcut: detached startup only logs this; show recovery steps once it can surface errors.
-    #[error("the store's file is missing, but a purge's old copy of it remains")]
+    #[error("the store is missing or empty, but a purge's old copy of it remains")]
     Retired,
     /// A page couldn't be read or encoded; SQLite details may contain user content.
     #[error("can't read the store page")]
@@ -861,6 +861,13 @@ fn connect(path: &Path, create: OpenFlags) -> Result<Connection, StoreError> {
          PRAGMA temp_store = MEMORY;",
     )?;
     Ok(conn)
+}
+
+pub(crate) fn protect_restore(path: &Path) -> Result<(), StoreError> {
+    if !purge::missing(&purge::old(path)) && std::fs::metadata(path).is_ok_and(|m| m.len() == 0) {
+        return Err(StoreError::Retired);
+    }
+    Ok(())
 }
 
 /// Whether a purge's old copy remains beside a missing store at `path`.

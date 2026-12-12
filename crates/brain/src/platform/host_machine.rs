@@ -17,6 +17,20 @@ use anchor::native;
 /// Whether a native local anchor and custody adapter ships on this platform.
 pub(crate) const SUPPORTED: bool = cfg!(any(windows, target_os = "macos"));
 
+pub(crate) fn admitted_leaf(path: &Path) -> bool {
+    let metadata = match path.symlink_metadata() {
+        Ok(metadata) => metadata,
+        Err(error) => return error.kind() == std::io::ErrorKind::NotFound,
+    };
+    if !metadata.is_file() {
+        return false;
+    }
+    #[cfg(target_os = "macos")]
+    return native::admitted_path(path);
+    #[cfg(not(target_os = "macos"))]
+    true
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Access {
     Ordinary,

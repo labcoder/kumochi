@@ -184,7 +184,7 @@ fn ending_line(ending: ExitCode, refusal: Option<Refusal>) -> Option<String> {
     let why = match refusal {
         Some(Refusal::StoreRetired) => {
             return Some(format!(
-                "{}: the brain exited {}: the store is missing and an old copy may remain; \
+                "{}: the brain exited {}: the store is missing or empty and an old copy may remain; \
                  preserve the entire \"{}\" folder and move it aside before restarting",
                 constants::DISPLAY_NAME,
                 constants::BRAIN_EXIT_STORE_RETIRED,
@@ -518,7 +518,7 @@ mod tests {
         assert_eq!(
             ending_line(ending, Some(Refusal::StoreRetired)).as_deref(),
             Some(
-                "Kumochi: the brain exited 79: the store is missing and an old copy may remain; \
+                "Kumochi: the brain exited 79: the store is missing or empty and an old copy may remain; \
                   preserve the entire \"Kumochi Dev\" folder and move it aside before restarting"
             )
         );

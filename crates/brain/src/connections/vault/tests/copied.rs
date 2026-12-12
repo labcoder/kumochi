@@ -36,7 +36,10 @@ fn parent_bound(
     path: &Path,
     custody: u8,
 ) -> Option<Vault<FakeStore>> {
-    let lock = Arc::new(SessionLock::try_acquire(path).unwrap());
+    let dir = path.parent().unwrap();
+    std::fs::create_dir_all(dir).unwrap();
+    let lock = dir.canonicalize().unwrap().join(SESSION_LOCK);
+    let lock = Arc::new(SessionLock::try_acquire(&lock).unwrap());
     Authority::open_parent_bound_fixture(&lock, authority::Missing::Create, custody)
         .unwrap()
         .map(|authority| {

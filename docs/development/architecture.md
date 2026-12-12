@@ -262,7 +262,7 @@ support table refuses before that anyway. On first light:
   what an earlier run left. Authority admission precedes `Store::recover`. Recovery can mark a purge
   pending; first light has no native free-space or store-swap support to finish one.
   A same-user rename between the check and SQLite's pathname open stays possible; this isn't a
-  held store. A possible pending erase (`EraseOwed`) or a missing store whose old copy may remain
+  held store. A possible pending erase (`EraseOwed`) or a missing or zero-byte store whose old copy may remain
   (`Retired`) stops the start before SQLite, so neither leaves a store to confirm at settlement.
 - `--draw-replay` refuses an existing product folder, even one raced in before exclusive creation.
   Before opening the replay or the store it also checks for both databases, their sidecars, purge

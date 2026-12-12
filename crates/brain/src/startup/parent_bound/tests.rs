@@ -1220,6 +1220,7 @@ mod first_light {
             .unwrap();
         let lock = crate::profile_lock(&stale.join(SESSION_LOCK)).unwrap();
         drop(FirstLight::new().open_lent(lock, &mut false).unwrap());
+        std::fs::remove_file(stale.join(SESSION_LOCK)).unwrap();
         rusqlite::Connection::open(stale.join(STORE_FILE))
             .unwrap()
             .execute("UPDATE threads SET title = 'kept'", [])
@@ -1622,6 +1623,63 @@ mod first_light {
                 opened.err()
             );
             assert_eq!(std::fs::read(path).unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn an_empty_replacement_beside_a_purge_copy_never_opens() {
+        let scratch = Scratch::new("fl-purge-empty");
+        let dir = private_root(&scratch);
+        let profile = crate::profile_lock(&dir.join(SESSION_LOCK)).unwrap();
+        let old = dir.join(format!("{STORE_FILE}.purge-old"));
+        let db = dir.join(STORE_FILE);
+        std::fs::write(&old, b"old copy").unwrap();
+        std::fs::write(&db, b"").unwrap();
+        let mut acquired = false;
+        assert!(matches!(
+            FirstLight::new().open_lent(profile, &mut acquired),
+            Err(BrainError::Store(StoreError::Retired))
+        ));
+        assert!(!acquired);
+        assert_eq!(std::fs::metadata(db).unwrap().len(), 0);
+        assert_eq!(std::fs::read(old).unwrap(), b"old copy");
+        assert!(!dir.join(AUTHORITY_FILE).exists());
+    }
+
+    #[test]
+    fn a_linked_authority_never_opens_even_for_history_only() {
+        use crate::connections::authority::{Authority, Missing};
+
+        for inline in [false, true] {
+            let scratch = Scratch::new("fl-linked-authority");
+            let dir = private_root(&scratch);
+            let profile = crate::profile_lock(&dir.join(SESSION_LOCK)).unwrap();
+            if inline {
+                drop(Authority::open(&profile, Missing::Create).unwrap());
+            } else {
+                drop(Authority::open_legacy_fixture(&profile, Missing::Create).unwrap());
+            }
+            let path = profile.authority_path();
+            let target = dir.join("target");
+            std::fs::rename(path, &target).unwrap();
+            let before = std::fs::read(&target).unwrap();
+            for hard in [false, true] {
+                if hard {
+                    std::fs::hard_link(&target, path).unwrap();
+                } else {
+                    std::os::unix::fs::symlink(&target, path).unwrap();
+                }
+                assert!(matches!(
+                    FirstLight::new().open_lent(Arc::clone(&profile), &mut false),
+                    Err(BrainError::Authority)
+                ));
+                assert_eq!(std::fs::read(&target).unwrap(), before);
+                assert_eq!(
+                    entries(&dir),
+                    sorted(&[SESSION_LOCK, STORE_FILE, AUTHORITY_FILE, "target"])
+                );
+                std::fs::remove_file(path).unwrap();
+            }
         }
     }
 

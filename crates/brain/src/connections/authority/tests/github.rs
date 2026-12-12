@@ -64,7 +64,7 @@ fn schema(conn: &Connection) -> Vec<(String, String)> {
 #[test]
 fn parent_bound_keeps_legacy_history_without_migrating_or_retiring_pending_rows() {
     for version in [1, 2, 3, 5] {
-        let setup = Setup::new("bound-legacy");
+        let setup = Setup::bound("bound-legacy");
         old(&setup, version);
         if version >= 3 {
             let conn = setup.raw();

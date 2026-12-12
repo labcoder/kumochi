@@ -1052,6 +1052,12 @@ fn open_connection(
 ) -> Result<(Connection, i64, Option<Machine>), AuthorityError> {
     let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     flags.set(OpenFlags::SQLITE_OPEN_CREATE, missing == Missing::Create);
+    if matches!(policy, host::Policy::ParentBound) {
+        if !host_machine::admitted_leaf(session.authority_path()) {
+            return Err(AuthorityError::HostMachine);
+        }
+        flags.insert(OpenFlags::SQLITE_OPEN_NOFOLLOW);
+    }
     let mut conn = Connection::open_with_flags(session.authority_path(), flags)?;
     let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
     let inline = match (version, policy) {

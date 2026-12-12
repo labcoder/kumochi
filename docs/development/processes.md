@@ -59,7 +59,7 @@ executable maps it to a code:
 | `Incomplete`: a settlement stage short of confirmed | 70 |
 | `Busy`: another session holds the instance, or first light's legacy stop | 75, `BRAIN_EXIT_BUSY`, shared with the shell |
 | `Untrusted`: custody didn't admit this edition's data folder, a folder above it or its lock (not this user's, not private, a link) | 78, `BRAIN_EXIT_FOLDER_UNTRUSTED`, shared with the shell |
-| `Retired`: the store is missing and an old copy may remain after a purge | 79, `BRAIN_EXIT_STORE_RETIRED` |
+| `Retired`: the store is missing or empty and an old copy may remain after a purge | 79, `BRAIN_EXIT_STORE_RETIRED` |
 | `EraseOwed`: a pending erase can't be ruled out | 80, `BRAIN_EXIT_ERASE_OWED` |
 | `Refused`: the descriptors, hardening, the parent, the pair, the greeting, the commit claim, or serving that ended other than by a Quit | 76 |
 
@@ -339,8 +339,9 @@ the disconnected window, so no child starts.
   `Refusal`. First light's NativeShell, ending with nothing admitted, writes one stderr line
   naming the code, its meaning and the folder's name; it's a developer's diagnostic, so it isn't in
   `locales/en/`.
-- **Profile recovery.** After READY but before `ShellTuning`, a missing store beside a possible
+- **Profile recovery.** After READY but before `ShellTuning`, a missing or empty store beside a possible
   old copy (79) or a possible pending erase (80) also gets its own refusal and stderr line.
+  If Quit arrives during settlement the link keeps that reason alongside the Quit receipt.
   Only a reaped exit code identifies these failures. An incomplete settlement still exits 70;
   neither 70 nor 76 implies a remedy, and no child exit replaces a refused first touch.
 - **Preconditions.** Before the spawn and before the signal the owner checks that SIGCHLD isn't

@@ -37,7 +37,7 @@ impl Authority {
 
 #[test]
 fn parent_bound_refuses_a_missing_newer_or_unrelated_authority() {
-    let setup = Setup::new("bound-not-an-authority");
+    let setup = Setup::bound("bound-not-an-authority");
     let admit = || Authority::open_parent_bound_fixture(&setup.lock, Missing::Refuse, 1);
     assert!(matches!(admit(), Err(AuthorityError::Unavailable(_))));
     assert!(!setup.path().exists());
@@ -61,6 +61,47 @@ fn parent_bound_refuses_a_missing_newer_or_unrelated_authority() {
 }
 
 #[test]
+fn parent_bound_refuses_ambiguous_generations_before_advancing_the_lifetime() {
+    for inline in [true, false] {
+        for (state, key, predicate) in [
+            ("active", "generation", "active"),
+            ("pending", "kind", "removed"),
+        ] {
+            let setup = Setup::bound("bound-ambiguous");
+            if inline {
+                drop(
+                    Authority::open_parent_bound_fixture(&setup.lock, Missing::Create, 1).unwrap(),
+                );
+            } else {
+                drop(setup.open());
+            }
+            let conn = setup.raw();
+            conn.execute_batch(&format!(
+                "DROP INDEX one_{state};
+                 CREATE UNIQUE INDEX one_{state} ON generations ({key}) WHERE state = '{predicate}';"
+            ))
+            .unwrap();
+            for id in [1_u8, 2] {
+                conn.execute(
+                    "INSERT INTO generations (generation,kind,state,chunks,bytes,custody)
+                     VALUES (?1,'anthropic',?2,1,16,?3)",
+                    params![[id; 16], state, [1_u8; 32]],
+                )
+                .unwrap();
+            }
+            let admit = || Authority::open_parent_bound_fixture(&setup.lock, Missing::Refuse, 1);
+            assert!(matches!(admit(), Err(AuthorityError::Corrupt)));
+            conn.execute("DELETE FROM generations", []).unwrap();
+            assert!(matches!(admit(), Err(AuthorityError::Corrupt)));
+            let lifetime: i64 = conn
+                .query_row("SELECT lifetime FROM control", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(lifetime, 1);
+        }
+    }
+}
+
+#[test]
 fn parent_bound_refuses_malformed_legacy_authorities_instead_of_serving_history() {
     for damage in [
         "CREATE TABLE profile_host (id INTEGER)",
@@ -69,7 +110,7 @@ fn parent_bound_refuses_malformed_legacy_authorities_instead_of_serving_history(
         "INSERT INTO generations (generation, kind, state, chunks, bytes)
          VALUES (zeroblob(16), 'host', 'active', 3, 10)",
     ] {
-        let setup = Setup::new("bound-malformed");
+        let setup = Setup::bound("bound-malformed");
         drop(setup.open());
         setup.raw().execute_batch(damage).unwrap();
         assert!(matches!(
@@ -116,7 +157,17 @@ struct Setup {
 
 impl Setup {
     fn new(name: &str) -> Self {
-        let scratch = Scratch::new(name);
+        Self::in_scratch(Scratch::new(name))
+    }
+
+    fn bound(name: &str) -> Self {
+        Self::in_scratch(Scratch::under(
+            &std::env::temp_dir().canonicalize().unwrap(),
+            name,
+        ))
+    }
+
+    fn in_scratch(scratch: Scratch) -> Self {
         let lock = SessionLock::try_acquire(&scratch.dir().join("session.lock")).expect("lock");
         let store = FakeStore::default();
         store.0.lock().expect("fake lock").write_once = true;

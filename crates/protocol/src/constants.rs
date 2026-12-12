@@ -256,7 +256,7 @@ pub const BRAIN_EXIT_BUSY: u8 = 75;
 /// above it or its lock as not this user's private folder: the shell says so and ends.
 pub const BRAIN_EXIT_FOLDER_UNTRUSTED: u8 = 78;
 
-/// A parent-bound brain found a missing store whose old copy may remain after a purge.
+/// A parent-bound brain found a missing or empty store whose old copy may remain after a purge.
 pub const BRAIN_EXIT_STORE_RETIRED: u8 = 79;
 
 /// A parent-bound brain couldn't rule out a pending erase, which it can't complete.

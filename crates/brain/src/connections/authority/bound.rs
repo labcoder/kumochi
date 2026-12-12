@@ -88,13 +88,17 @@ pub(super) fn validate(conn: &Connection, version: i64) -> Result<(), AuthorityE
          AND (SELECT group_concat(name ORDER BY cid) FROM pragma_table_xinfo('control')) = :control
          AND (SELECT group_concat(name ORDER BY cid) FROM pragma_table_xinfo('generations'))
              IN (:columns, :with_custody)
-         AND (SELECT count(*) FROM pragma_index_list('generations')
-              WHERE name IN ('one_pending','one_active') AND \"unique\" AND partial) = 2
+         AND (SELECT count(*) FROM sqlite_schema WHERE type = 'index'
+              AND name IN ('one_pending','one_active')
+              AND instr(:indexes, char(10) || sql || ';' || char(10)) > 0) = 2
+         AND NOT EXISTS(SELECT 1 FROM generations NOT INDEXED
+              WHERE state IN ('active','pending') GROUP BY kind,state HAVING count(*) > 1)
          AND NOT EXISTS(SELECT 1 FROM pragma_foreign_key_check)
          FROM heads",
         named_params! {
             ":heads": if version < 3 { 4 } else { 5 },
             ":inline": inline,
+            ":indexes": super::GENERATION_INDEXES,
             ":control": if version == 1 {
                 "id,lifetime,marker"
             } else {
@@ -117,7 +121,7 @@ pub(super) fn validate(conn: &Connection, version: i64) -> Result<(), AuthorityE
         host::refuse_legacy_header(conn)?;
         checked_marker(conn)?.ok_or(AuthorityError::Corrupt)?;
     }
-    let integrity: String = conn.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
+    let integrity: String = conn.query_row("PRAGMA integrity_check(1)", [], |row| row.get(0))?;
     if integrity != "ok" {
         return Err(AuthorityError::Corrupt);
     }

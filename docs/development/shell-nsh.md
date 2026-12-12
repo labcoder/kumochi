@@ -102,7 +102,7 @@ or 1 when it never did, the one sign of a run that left no log. That run writes 
 first, from the link's `Refusal`: a brain whose custody refused the data folder names its 78, the
 folder and the way out, a busy brain its 75, anything else its kind in words. Two profile refusals
 after READY also get a line, without changing the shell's exit code: preserve and move the folder
-aside if the store is missing and an old copy may remain (79), or finish a possible pending erase
+aside if the store is missing or empty and an old copy may remain (79), or finish a possible pending erase
 with a build that can complete it (80). After a logout's quit, `AppKit`
 ends the process itself. `main` holds the slot (`Hold`) for the process's life, as Windows'
 `main` holds its lock, and empties it if the quit didn't.

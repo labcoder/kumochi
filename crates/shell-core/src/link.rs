@@ -788,8 +788,7 @@ struct Shared {
     restart: AtomicBool,
 }
 
-/// Why a link that doesn't relaunch ended: the first refusal it met, by kind. A first touch
-/// refused before Quit is kept beside Quit's own receipt.
+/// Why a link that doesn't relaunch ended: first-touch and profile recovery refusals survive Quit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
     /// First touch at the child's READY refused.
@@ -798,7 +797,7 @@ pub enum Refusal {
     BrainBusy,
     /// The brain exited as custody refused this edition's data folder as not private.
     FolderUntrusted,
-    /// The store is missing and an old copy may remain after a purge.
+    /// The store is missing or empty and an old copy may remain after a purge.
     StoreRetired,
     /// The brain couldn't rule out a pending erase.
     EraseOwed,
@@ -2456,7 +2455,9 @@ impl Link {
                 Ok(connected) => connected,
                 Err(failed) if self.quitting() => {
                     if self.relaunch == Relaunch::Never
-                        && let refusal @ Refusal::FirstTouch(_) = failed.error.refusal()
+                        && let refusal @ (Refusal::FirstTouch(_)
+                        | Refusal::StoreRetired
+                        | Refusal::EraseOwed) = failed.error.refusal()
                     {
                         let _first = self.shared.refusal.set(refusal);
                     }
