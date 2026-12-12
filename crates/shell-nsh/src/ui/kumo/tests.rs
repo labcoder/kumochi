@@ -58,6 +58,58 @@ fn open(position: Position, scale: f32) -> DockGeometry {
 }
 
 #[test]
+fn the_peek_only_advertises_opening_by_shortcut_on_a_host_with_keys() {
+    use kumochi_shell_core::presence::role::{Capability, Role};
+    use kumochi_shell_core::strings::Text;
+    use nsh_core::element::{Component, IntoElement, NoEvent, Root, Scope, computed, signal};
+    use nsh_core::{ApproxTextEngine, Core, MountItem, Points};
+
+    use crate::platform::shell::PeekCopy;
+    use crate::platform::{Host as _, Os};
+    use crate::ui::{card, motion::Reveal};
+
+    struct Card;
+
+    impl Component for Card {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            let geometry = open(Position::TopCenter, 1.0);
+            let reveal = Reveal::new(signal(Some(geometry)), None);
+            card::lines(
+                computed(move || place(geometry, None, 1.0, 0.0).map(|p| p.card)),
+                computed(PeekCopy::default),
+                reveal,
+                |_| {},
+            )
+        }
+    }
+
+    let mut core = Core::new(
+        ApproxTextEngine,
+        nsh_core::Size::new(Points(440.0), Points(200.0)),
+    );
+    core.set_tokens(crate::ui::theme::tokens().expect("the product theme"));
+    core.mount_root(&Root::new::<Card>(|| ()));
+    let mounted = core.commit().expect("open peek");
+    let hint = mounted.items.iter().rev().find_map(|item| match item {
+        MountItem::ViewProps { props, .. }
+            if props.accessibility.label.as_deref() == Some("Open Kumochi") =>
+        {
+            props.accessibility.hint.as_deref()
+        }
+        _ => None,
+    });
+    let strings = Strings::english();
+    let expected = match Os::REPORT.get(Role::Keys) {
+        Capability::Available => strings.with_app(Text::PeekKeyboardOpen),
+        Capability::Unavailable(_) => strings.with_app(Text::PeekMenuOpen),
+    };
+    assert_eq!(hint, Some(expected.as_str()));
+}
+
+#[test]
 fn the_idle_pose_is_exactly_the_approved_rest_face() {
     assert_eq!(
         words(&FrameState::IDLE),

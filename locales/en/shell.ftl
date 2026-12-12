@@ -73,6 +73,7 @@ peek-shortcut-failed = { $app } can’t hear your shortcut.
 peek-check-shortcut = Check your shortcut settings.
 peek-check-connections = Check your connections.
 peek-keyboard-open = Double-tap the shortcut, or choose Open { $app } in { $tray }.
+peek-menu-open = Choose Open { $app } in { $tray }.
 peek-keyboard-retry = Choose Retry in { $tray }.
 peek-keyboard-escape = Choose Stop or Clear in { $tray }.
 peek-speaking-escape = Speaking · Esc to stop

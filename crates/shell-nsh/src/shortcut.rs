@@ -9,6 +9,7 @@ use kumochi_shell_core::input::shortcut::{
     capture::Outcome,
 };
 use kumochi_shell_core::link::Session;
+use kumochi_shell_core::presence::role::{Capability, Report, Role};
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::theme;
 use nsh_core::element::desktop::current_window;
@@ -16,15 +17,24 @@ use nsh_core::{
     LiveRegion,
     element::{
         AccessibilityRole, Accessible, Element, ElementRef, Interactive, IntoElement,
-        ParentElement, Signal, Styled, cleanup, element_ref, px, signal, text, view,
+        ParentElement, Signal, Styled, cleanup, element_ref, px, signal, text, view, when,
     },
     keyboard::KeyCapture,
     keymap::{Key, Keystroke, Modifiers},
 };
 
+use crate::platform::{Host as _, Os};
 use crate::ui::button::{Kind, action_button};
 use crate::ui::control::focus_ring;
 use crate::ui::setting::title;
+
+pub(crate) fn keys_wired() -> bool {
+    keys_wired_for(Os::REPORT)
+}
+
+pub(super) fn keys_wired_for(report: Report) -> bool {
+    report.get(Role::Keys) == Capability::Available
+}
 
 pub(crate) static REQUESTED: AtomicU64 = AtomicU64::new(0);
 pub(crate) static CLOSED_THROUGH: AtomicU64 = AtomicU64::new(0);
@@ -120,13 +130,12 @@ pub(crate) fn section(
 ) -> impl IntoElement {
     let strings = Strings::english();
     let label = strings.get(Text::ShortcutSection);
+    let pass_through = strings.get(Text::ShortcutPassThrough);
     let pad = element_ref();
-    let capture = element_ref();
-    let practice = element_ref();
     let invoker = signal(None);
     let invokers = [
-        (Text::ShortcutCapture, Action::Capture, capture),
-        (Text::ShortcutTry, Action::Try, practice),
+        (Text::ShortcutCapture, Action::Capture, element_ref()),
+        (Text::ShortcutTry, Action::Try, element_ref()),
     ]
     .map(|(label, action, trigger)| {
         let press = press.clone();
@@ -213,7 +222,10 @@ pub(crate) fn section(
                 .children(invokers)
                 .children(writes),
         )
-        .child(text(strings.get(Text::ShortcutPassThrough)).text_color(|| theme().muted_foreground))
+        .child(when(
+            move || !model.get().unwired,
+            move || text(pass_through.clone()).text_color(|| theme().muted_foreground),
+        ))
 }
 
 fn pad_view(
@@ -227,7 +239,7 @@ fn pad_view(
         .element_ref(&pad)
         .role(AccessibilityRole::Group)
         .label(label)
-        .focusable(true)
+        .focusable(move || !model.get().unwired)
         .focus_visible(focus_ring)
         .capture_keys(move || {
             if invoker.get().is_some() {
@@ -258,21 +270,22 @@ fn pad_view(
 }
 
 impl Section {
-    /// Marks the section's lost listener as one this build never had.
-    pub(crate) fn unwired(self, unwired: bool) -> Self {
+    pub(super) fn unwired(self) -> Self {
         Self {
-            unwired: unwired && self.feedback == Some(Feedback::ListenerUnavailable),
+            unwired: true,
             ..self
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn is_unwired(self) -> bool {
-        self.unwired
+    pub(super) fn with_binding(self, binding: &Binding) -> Self {
+        Self {
+            unwired: self.unwired,
+            ..Self::from(binding)
+        }
     }
 
     fn can_press(self, action: Action) -> bool {
-        if self.saving {
+        if self.unwired || self.saving {
             return false;
         }
         match action {
@@ -293,7 +306,7 @@ impl Section {
         }
     }
 
-    fn description(self) -> String {
+    pub(super) fn description(self) -> String {
         let strings = Strings::english();
         let chord = match self.saved {
             Some(ShortcutView::Default | ShortcutView::Invalid) => Some(ShortcutChord::DEFAULT),
@@ -310,7 +323,9 @@ impl Section {
             line.push(' ');
             line.push_str(&shortcut_name(&strings, candidate));
         }
-        let detail = if self.saving {
+        let detail = if self.unwired && chord.is_some() {
+            Some(Text::ShortcutUnwired)
+        } else if self.saving {
             Some(Text::ShortcutSaving)
         } else {
             match (self.route.target, self.feedback) {
@@ -320,9 +335,6 @@ impl Section {
                     Some(Text::ShortcutCancelled)
                 }
                 (_, Some(Feedback::Refused)) => Some(Text::ShortcutRefused),
-                (_, Some(Feedback::ListenerUnavailable)) if self.unwired => {
-                    Some(Text::ShortcutUnwired)
-                }
                 (_, Some(Feedback::ListenerUnavailable)) => Some(Text::ShortcutUnavailable),
                 (_, Some(Feedback::SaveFailed)) => Some(Text::ShortcutNotSaved),
                 (_, Some(Feedback::Practiced(Practiced::Held))) => Some(Text::ShortcutHeld),
@@ -341,7 +353,7 @@ impl Section {
             });
         }
         if let Some(note) = match self.saved {
-            Some(ShortcutView::Custom(_)) => Some(Text::ShortcutGlobalUnavailable),
+            Some(ShortcutView::Custom(_)) if !self.unwired => Some(Text::ShortcutGlobalUnavailable),
             Some(ShortcutView::Invalid) => Some(Text::ShortcutOldValue),
             _ => None,
         } {
@@ -390,6 +402,7 @@ mod tests {
     #[test]
     fn a_build_without_a_listener_says_so_where_a_lost_one_says_unavailable() {
         let listener_gone = Section {
+            saved: Some(ShortcutView::Default),
             feedback: Some(Feedback::ListenerUnavailable),
             ..Section::default()
         };
@@ -398,15 +411,10 @@ mod tests {
                 .description()
                 .ends_with("\nThe shortcut listener is unavailable.")
         );
-        assert!(
-            listener_gone
-                .unwired(true)
-                .description()
-                .ends_with(&format!(
-                    "\nThis build of {} doesn’t listen for a shortcut yet.",
-                    kumochi_protocol::constants::DISPLAY_NAME
-                ))
-        );
+        assert!(listener_gone.unwired().description().ends_with(&format!(
+            "\nThis build of {} doesn’t listen for a shortcut yet.",
+            kumochi_protocol::constants::DISPLAY_NAME
+        )));
     }
 
     struct PendingPractice;
@@ -459,29 +467,120 @@ mod tests {
         }
     }
 
-    /// Focuses the control labelled `label`, presses it and lets the binding answer.
-    fn press_focused(start: Section, label: &str) -> Vec<(u64, Action)> {
+    fn mount(start: Section) -> (Core<ApproxTextEngine>, Vec<MountItem>) {
         START.set(Some(start));
         PRESSES.take();
         let mut core = Core::new(ApproxTextEngine, Size::new(Points(440.0), Points(500.0)));
         core.mount_root(&Root::new::<Writes>(|| ()));
-        let mounted = core.commit().expect("section mounted");
-        let text = mounted
-            .items
+        let items = core.commit().expect("section mounted").items;
+        (core, items)
+    }
+
+    fn control(items: &[MountItem], label: &str) -> nsh_core::NodeId {
+        let text = items
             .iter()
             .find_map(|item| match item {
                 MountItem::Text { id, text, .. } if text.text == label => Some(*id),
                 _ => None,
             })
             .expect("control label");
-        let control = mounted
-            .items
+        items
             .iter()
             .find_map(|item| match item {
                 MountItem::Insert { parent, child, .. } if *child == text => Some(*parent),
                 _ => None,
             })
-            .expect("control");
+            .expect("control")
+    }
+
+    #[test]
+    fn unwired_shortcut_controls_are_disabled_even_for_a_saved_custom_chord() {
+        let custom = ShortcutView::Custom(ShortcutChord::new(1, Some(6)).unwrap());
+        for saved in [ShortcutView::Default, custom, ShortcutView::Invalid] {
+            let mut binding = Binding::default();
+            binding.authoritative(1, saved);
+            let wired = Section::from(&binding);
+            assert_eq!(
+                binding.checked(wired.route.serial, Listener::Unavailable),
+                None
+            );
+            let unwired = Section::from(&binding).unwired();
+            for (section, disabled) in [
+                (wired, [false, false, true, saved == ShortcutView::Default]),
+                (unwired, [true; 4]),
+            ] {
+                let (_core, items) = mount(section);
+                let states = [
+                    "Press to set",
+                    "Try it here",
+                    "Save shortcut",
+                    "Restore default",
+                ]
+                .map(|label| {
+                    let button = control(&items, label);
+                    items
+                        .iter()
+                        .rev()
+                        .find_map(|item| match item {
+                            MountItem::ViewProps { id, props } if *id == button => {
+                                Some(props.accessibility.state.disabled)
+                            }
+                            _ => None,
+                        })
+                        .expect("button state")
+                });
+                assert_eq!(states, disabled, "{saved:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_unwired_custom_shortcut_does_not_advertise_practice() {
+        let mut binding = Binding::default();
+        binding.authoritative(
+            1,
+            ShortcutView::Custom(ShortcutChord::new(1, Some(6)).unwrap()),
+        );
+        let section = Section::from(&binding);
+        assert_eq!(
+            section.description(),
+            "Left Ctrl + F6\nThe custom shortcut is saved, but isn’t active outside this control."
+        );
+        let (_core, items) = mount(section.unwired());
+        let labels: Vec<_> = items
+            .iter()
+            .filter_map(|item| match item {
+                MountItem::Text { text, .. } => Some(text.text.as_str()),
+                _ => None,
+            })
+            .collect();
+        let status = "Left Ctrl + F6\nThis build of Kumochi doesn’t listen for a shortcut yet.";
+        assert!(labels.contains(&status));
+        assert!(!labels.contains(&"Other apps can still respond to these keys."));
+    }
+
+    #[test]
+    fn an_unwired_listener_keeps_the_profile_diagnostics() {
+        let mut binding = Binding::default();
+        binding.authoritative(1, ShortcutView::Unverified);
+        assert_eq!(
+            Section::from(&binding).unwired().description(),
+            "This profile’s shortcut couldn’t be verified. No shortcut is active."
+        );
+        binding.authoritative(1, ShortcutView::Invalid);
+        let serial = binding.route().serial;
+        assert_eq!(binding.checked(serial, Listener::Unavailable), None);
+        assert_eq!(
+            Section::from(&binding).unwired().description(),
+            "Left Ctrl + Left Alt\nThis build of Kumochi doesn’t listen for a shortcut yet.\n\
+             The saved combination isn’t supported. The profile uses the default choice."
+        );
+    }
+
+    /// Focuses the control labelled `label`, presses it and lets the binding answer.
+    fn press_focused(start: Section, label: &str) -> Vec<(u64, Action)> {
+        let (mut core, items) = mount(start);
+        let control = control(&items, label);
         core.set_states(control, FOCUSED);
         core.commit();
         assert!(core.component_event(control, EventKind::Press, &EventPayload::None));

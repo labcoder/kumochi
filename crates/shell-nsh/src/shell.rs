@@ -63,6 +63,7 @@ use crate::drawing::{Anchor, Bound, Drawings, Driver, Events};
 use crate::platform::erase::{Page, Press, Screen};
 use crate::platform::shortcut::{
     Event as ShortcutEvent, Lease as ShortcutLease, PairedLease, Section as ShortcutSection,
+    keys_wired_for,
 };
 use crate::platform::welcome_view::WelcomeInput;
 use crate::platform::{EscapeSource, Host as _, Keys as _, Os, Watch as _};
@@ -997,11 +998,12 @@ impl Shell {
     }
 
     /// Asks the UI thread to bind the hidden main window as the dock's surface, if `report` has
-    /// a backend for its role; otherwise nothing is asked, ever. Keys `report` has no backend for
-    /// are failed.
+    /// a backend for its role; otherwise nothing is asked, ever. A missing keys backend leaves
+    /// the dock and shortcut editor unwired, not failed.
     pub(crate) fn start(&mut self, report: Report, now: Instant) -> Option<Post> {
-        if report.get(Role::Keys) != Capability::Available {
+        if !keys_wired_for(report) {
             self.keys.state = KeysState::Unwired;
+            self.shortcut = self.shortcut.unwired();
         }
         self.plain_escape.failed |= report.get(Role::Escape) != Capability::Available;
         self.watch_failed |= report.get(Role::Pointer) != Capability::Available;
@@ -1637,8 +1639,7 @@ impl Shell {
             self.prefs
                 .check_shortcut(serial, Listener::Unavailable, |_, _| false);
         }
-        let section = ShortcutSection::from(&self.prefs.shortcut)
-            .unwired(self.keys.state == KeysState::Unwired);
+        let section = self.shortcut.with_binding(&self.prefs.shortcut);
         if section != self.shortcut {
             if section.route != self.shortcut.route {
                 ShortcutLease::retire(self.shortcut.route.serial);
