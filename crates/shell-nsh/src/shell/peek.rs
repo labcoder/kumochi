@@ -305,7 +305,7 @@ impl Shell {
                 return self.surface_settings(SettingsHost::Window(generation), press, now);
             }
             WindowEvent::Escape(generation) if self.window_admitted(generation) => {
-                self.escape(EscapePanel::Closed);
+                self.escape(EscapePanel::Closed, now);
                 return None;
             }
             WindowEvent::Report(generation, report) => {
@@ -456,7 +456,7 @@ impl Shell {
             TypingEvent::Deactivated(id, front) => (id, PanelReport::Left(front)),
             TypingEvent::Escape(id) => {
                 if self.panel().is_some_and(|panel| panel.opening.id() == id)
-                    && !self.escape(EscapePanel::Open)
+                    && !self.escape(EscapePanel::Open, now)
                 {
                     return None;
                 }

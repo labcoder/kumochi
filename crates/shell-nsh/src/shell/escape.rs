@@ -59,10 +59,10 @@ impl Shell {
     /// One Esc press from the typing panel (`Panel::Open`) or the pop-out, which Esc never closes
     /// (`Panel::Closed`). A pending hold, an open question or a playing voice sample takes it
     /// first. True when the press dismisses the panel.
-    pub(super) fn escape(&mut self, panel: Panel) -> bool {
+    pub(super) fn escape(&mut self, panel: Panel, now: Instant) -> bool {
         let taker = self.escape_taker(panel);
         let decision = match taker {
-            EscapeTaker::Panel(panel) => self.escape_decision(panel, Instant::now()),
+            EscapeTaker::Panel(panel) => self.escape_decision(panel, now),
             _ => Escape::Ignore,
         };
         // Esc is a key like any other to screen marks: they go at every press, which was decided
@@ -92,7 +92,7 @@ impl Shell {
             EscapeTaker::Panel(_) => {}
         }
         match decision {
-            Escape::Stop => self.stop_escape(Instant::now()),
+            Escape::Stop => self.stop_escape(now),
             Escape::Clear => self.clear_drawings(),
             Escape::Dismiss => return true,
             Escape::CancelEdit => {
@@ -149,7 +149,7 @@ impl Shell {
                 debug_assert!(placed.is_none(), "an Escape never places the dock");
             }
             None => {
-                self.escape(Panel::Closed);
+                self.escape(Panel::Closed, now);
             }
         }
     }
@@ -294,11 +294,16 @@ impl Shell {
             .map(|(_, run, until)| (run, until))
     }
 
-    /// Esc's stop: the speech playing now as [`Self::stop_speech`] stops it, else what moves.
+    /// Esc's stop: stop speech on its own pair, or stop what moves if there was no speech press.
     fn stop_escape(&mut self, now: Instant) {
-        let press = SpeechPress::capture(self.speech.lease, now, SpeechEscapeOwner::Panel);
-        if !press.is_some_and(|press| self.stop_speech(press, now)) {
+        let Some(press) = SpeechPress::capture(self.speech.lease, now, SpeechEscapeOwner::Panel)
+        else {
             self.stop_moving();
+            return;
+        };
+        let route = press.route(self.open_session().as_ref().map(Session::generation));
+        if route == SpeechRoute::Current {
+            self.stop_speech(press, now);
         }
     }
 
@@ -314,16 +319,17 @@ impl Shell {
 
     /// Stops `press`'s speech on its own pair as shell-core's press decides: a live run through
     /// the moving stop, whose speaker stop follows the brain's, and an ended run's tail at its
-    /// speaker only, with nothing told the brain. False when that pair isn't open.
-    fn stop_speech(&mut self, press: SpeechPress, now: Instant) -> bool {
+    /// speaker only, with nothing told the brain. Does nothing when that pair isn't open.
+    fn stop_speech(&mut self, press: SpeechPress, now: Instant) {
         let stop = press.stop(&self.chat.runs(), self.moving(now));
         match stop {
-            SpeechStop::Speaker => self.stop_speech_as(press, stop, now) != Stopped::Stale,
+            SpeechStop::Speaker => {
+                self.stop_speech_as(press, stop, now);
+            }
             SpeechStop::Run if self.speech_pair(press).is_some() => {
                 self.stop_moving();
-                true
             }
-            SpeechStop::Run => false,
+            SpeechStop::Run => {}
         }
     }
 
@@ -377,7 +383,7 @@ impl Shell {
     /// Asks for plain Esc while a drawing is shown, as D1 holds it, or while Kumo speaks: what the
     /// presenter shows, or the runs' drawing while the typing panel is open.
     pub(super) fn escape_settle(&mut self) {
-        let ask = if self.escape_wanted() && !self.plain_escape.failed {
+        let ask = if self.escape_wanted(Instant::now()) && !self.plain_escape.failed {
             EscapeAsk::Hold
         } else {
             EscapeAsk::Release
@@ -389,8 +395,8 @@ impl Shell {
     }
 
     /// Whether a drawing or Kumo's speech wants plain Esc, held or not.
-    fn escape_wanted(&self) -> bool {
-        let speaking = self.speaking(Instant::now()).is_some();
+    fn escape_wanted(&self, now: Instant) -> bool {
+        let speaking = self.speaking(now).is_some();
         let Scenes::Drawn(drawings) = &self.scenes else {
             return speaking;
         };
@@ -401,8 +407,8 @@ impl Shell {
 
     /// Whether plain Esc is wanted and neither refused nor lost, so a press of it stops what
     /// wants it.
-    pub(super) fn escape_held(&self) -> bool {
-        self.escape_wanted() && !(self.plain_escape.refused || self.plain_escape.failed)
+    pub(super) fn escape_held(&self, now: Instant) -> bool {
+        self.escape_wanted(now) && !(self.plain_escape.refused || self.plain_escape.failed)
     }
 
     /// The peek's Esc control while the plain Esc speech or a drawing wants isn't held, because
@@ -410,7 +416,7 @@ impl Shell {
     /// [`Self::escape`] decides it for the key.
     /// None while the press would go to something else first.
     pub(super) fn escape_control(&self, now: Instant) -> Option<Escape> {
-        if !(self.plain_escape.refused || self.plain_escape.failed) || !self.escape_wanted() {
+        if !(self.plain_escape.refused || self.plain_escape.failed) || !self.escape_wanted(now) {
             return None;
         }
         let EscapeTaker::Panel(panel) = self.escape_taker(Panel::Closed) else {
