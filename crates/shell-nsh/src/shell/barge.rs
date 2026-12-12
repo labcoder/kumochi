@@ -11,9 +11,9 @@ use kumochi_protocol::message::{GestureId, RunId};
 use kumochi_shell_core::link::output::TurnBlock;
 use kumochi_shell_core::platform::microphone::{Generation, Mode};
 use kumochi_shell_core::strings::Text;
-use kumochi_shell_core::voice::Stamp;
 use kumochi_shell_core::voice::barge::{BargeStep, HeldHold, Input, PairRead, Steps};
 use kumochi_shell_core::voice::owner::{self, Ctx, Facts};
+use kumochi_shell_core::voice::{Offer, Stamp};
 
 use super::super::chat::compose::CutSend;
 use super::super::escape::Stopped;
@@ -28,7 +28,7 @@ impl Shell {
         &mut self,
         gesture: GestureId,
         token: Generation,
-        (run, classified): (RunId, bool),
+        (run, classified, offer): (RunId, bool, Option<Offer>),
         stamp: Stamp,
         (qpc, pointer): (u64, Option<PhysicalPoint>),
         now: Instant,
@@ -42,7 +42,7 @@ impl Shell {
             stamp,
             qpc,
             pointer,
-            offer: self.hold.gates.offer_now(),
+            offer,
         };
         if self.link.is_quitting() || !self.hold_owned(&held, now) {
             return self.drop_held(&held, None, now);

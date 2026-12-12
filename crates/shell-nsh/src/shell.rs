@@ -51,9 +51,9 @@ use kumochi_shell_core::runs::Models;
 use kumochi_shell_core::settings::{AppearanceChange, Save, Settings, Update};
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::threads::chat::Connected;
-use kumochi_shell_core::voice::Stamp;
 use kumochi_shell_core::voice::gates::CutView;
 use kumochi_shell_core::voice::level::VoiceLevel;
+use kumochi_shell_core::voice::{Offer as ScreenOffer, Stamp};
 
 use super::backstop::{Backstop, Order};
 use super::capture::{
@@ -350,8 +350,12 @@ pub(crate) enum KeyEffect {
 
 /// What the dock's keys tell the pump's hold owner of a held talk chord.
 pub(crate) enum HoldKey {
-    /// The chord's keys went down.
-    Warm { gesture: GestureId, qpc: u64 },
+    /// The chord's keys went down under this offer, if any.
+    Warm {
+        gesture: GestureId,
+        qpc: u64,
+        offer: Option<ScreenOffer>,
+    },
     /// The hold was recognized and took the talk Esc, its generation the owner's to start or
     /// retire; or it armed none and took no Esc. `checked` is the shortcut lease it was heard
     /// under, if any.
@@ -365,9 +369,8 @@ pub(crate) enum HoldKey {
         checked: Option<ShortcutLease>,
         /// Where the pointer was, which a screen hold's line starts from.
         pointer: Option<ReleasePointer>,
-        /// The run whose speech the chord's key-down saw and cuts, and whether its blockers were
-        /// read; none for an ordinary hold.
-        cut: Option<(kumochi_protocol::message::RunId, bool)>,
+        /// The cut run, whether its blockers were read, and the offer at the original key-down.
+        cut: Option<(kumochi_protocol::message::RunId, bool, Option<ScreenOffer>)>,
     },
     End {
         gesture: GestureId,

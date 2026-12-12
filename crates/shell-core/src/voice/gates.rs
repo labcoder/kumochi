@@ -150,10 +150,8 @@ impl Drop for HoldBack {
     }
 }
 
-/// What the raw chord reads of an input that cuts speech, from any thread and without waiting:
-/// the accepted pair's presentation and the run its drain waits on, as one snapshot. Only the
-/// gates' owner writes it, after applying the link event or drain that changed it; each read
-/// names its pair, so a reader a connection ahead of or behind the owner reads nothing.
+/// The raw chord reads the presentation, drain and screen offer together without waiting.
+/// Only the gates' owner publishes changes. A reader on another pair sees nothing.
 #[derive(Clone, Default)]
 pub struct CutView(Arc<ArcSwap<Cutting>>);
 
@@ -161,6 +159,7 @@ pub struct CutView(Arc<ArcSwap<Cutting>>);
 struct Cutting {
     presentation: Option<Presentation>,
     draining: Option<(u64, RunId)>,
+    offer: Option<Offer>,
 }
 
 impl Cutting {
@@ -176,13 +175,16 @@ impl Cutting {
 }
 
 impl CutView {
-    /// The run a key-down on `session` would cut, from one snapshot: the one its pair presents,
-    /// else the one its drain waits on.
-    pub fn cut(&self, session: u64) -> Option<RunId> {
+    /// The run to cut (presented before draining) and the offer for this key-down only.
+    pub fn at_down(&self, session: u64, choice: u64) -> (Option<RunId>, Option<Offer>) {
         let cutting = self.0.load();
-        cutting
+        let run = cutting
             .presenting(session)
-            .or_else(|| cutting.draining(session))
+            .or_else(|| cutting.draining(session));
+        let offer = cutting
+            .offer
+            .filter(|seen| seen.session == session && seen.choice == choice);
+        (run, offer)
     }
 
     /// The owner's change, published whole.
@@ -239,6 +241,7 @@ impl Gates {
         let epoch = epoch + 1;
         let offer = offer.map(|offer| Offer { epoch, ..offer });
         self.offer.set((offer, epoch));
+        self.cutting.update(|cutting| cutting.offer = offer);
         offer
     }
 
