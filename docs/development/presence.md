@@ -469,7 +469,8 @@ rounded once. Sizes below are logical pixels.
   the corners; an edge too short for both insets puts the bar at its middle.
   With a display top in `DockArea`, the top edge spans the full display for placement,
   preview and snapping. The pill sits flush against that edge, or immediately below the
-  camera housing if they overlap. The card and panel still fit within the work area.
+  camera housing if they overlap. A drag above the work area or in the flush pill's top rows
+  stays on the top edge even over a side inset. The card and panel still fit within the work area.
 - **Band and corridor.** The band is 96 × 24 against the edge around the bar. The corridor is the
   band's width from the edge to the card.
 - **Peek.** The 340 × 92 card, radius 22, is 64 from a top edge and 30 from the others, centred on
@@ -501,7 +502,7 @@ row at the card's rounded corner holds two spans, the corridor and the card, wit
 between them. That is two of the mask's four spans a row. Hover opens the peek; a click on the band
 does nothing, and a click on the open corridor or card opens the panel. For a system whose input
 surfaces are rectangles (the Mac), `Shapes::owned_rects` gives the band, or the corridor and the
-card. These also own the card's rounded corners. Over the menu the Mac narrows input to the pill's rectangle.
+card. These also own the card's rounded corners. Outside the work area the Mac narrows input to the pill's rectangle.
 
 ```mermaid
 flowchart LR

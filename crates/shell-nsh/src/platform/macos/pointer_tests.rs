@@ -79,11 +79,11 @@ impl Pointer {
     }
 
     fn to(&mut self, g: Option<DockGeometry>, at: Option<[i32; 2]>) -> Option<Told> {
-        told(self.set(g, at, AWAY))
+        told(self.set(g, native::show(g).0, at, AWAY))
     }
 
     fn held_to(&mut self, g: Option<DockGeometry>, at: Option<[i32; 2]>) -> Option<Told> {
-        told(self.set(g, at, HELD))
+        told(self.set(g, native::show(g).0, at, HELD))
     }
 }
 /// On the band, in the corridor, on the card, and right of the band at rest.
@@ -178,6 +178,78 @@ fn the_menu_keeps_all_but_the_mark_and_the_open_corridor_resumes_below_it() {
         assert_eq!(pointer.target(point), None);
     }
     assert_eq!(click(&mut pointer, [1000, 24], [1000, 24]), CLICKED);
+}
+
+#[test]
+fn a_hidden_or_misframed_panel_cannot_synthesize_hover_beside_a_live_card() {
+    let g = DockGeometry::new(Position::TopCenter, WITH_MENU, 1.0, Some(Visibility::Open)).unwrap();
+    let [mark, corridor, card] = owned(&g);
+    let frame = |rect: Option<[i32; 4]>| dock::frame(rect.unwrap(), 1.0, 1124.0).unwrap();
+    let regions = [
+        confirmed(mark, frame(mark), Some(frame(corridor))),
+        confirmed(corridor, frame(corridor), None),
+        confirmed(card, frame(card), Some(frame(card))),
+    ];
+    let mut pointer = Pointer::default();
+    assert_eq!(pointer.to(Some(g), Some([1000, 2])), ENTERED);
+    assert_eq!(
+        told(pointer.set(Some(g), regions, Some([1000, 2]), AWAY)),
+        LEFT
+    );
+    assert_eq!(
+        told(pointer.set(Some(g), regions, Some([1000, 32]), AWAY)),
+        None
+    );
+    assert_eq!(pointer.at(Contact::Moved([1000, 2]), AWAY), None);
+    assert_eq!(pointer.at(Contact::Moved([1000, 85]), AWAY), ENTERED);
+    assert_eq!(pointer.at(Contact::Moved([1000, 32]), AWAY), LEFT);
+}
+
+#[test]
+fn a_short_release_in_the_menu_gap_reconciles_the_leave_ignored_during_the_press() {
+    let g = DockGeometry::new(Position::TopCenter, WITH_MENU, 1.0, Some(Visibility::Open));
+    let mut pointer = Pointer::default();
+    let mark = [1000, 4];
+    let gap = [1000, 8];
+    assert_eq!(pointer.to(g, Some(mark)), ENTERED);
+    for (holds_peek, leave) in [(AWAY, LEFT), (HELD, None)] {
+        assert_eq!(pointer.at(Contact::Down(mark), holds_peek), None);
+        assert_eq!(pointer.at(Contact::Left, holds_peek), None);
+        assert_eq!(pointer.at(Contact::Dragged(gap), holds_peek), None);
+        assert_eq!(pointer.at(Contact::Up(gap), holds_peek), leave);
+        assert_eq!(pointer.at(Contact::Left, AWAY), None);
+        assert_eq!(pointer.at(Contact::Moved(mark), AWAY), ENTERED);
+    }
+}
+
+#[test]
+fn the_wider_top_strip_never_takes_either_side_dock_with_or_without_a_menu() {
+    for (position, left, outside, inside) in [
+        (Position::TopLeft, 72, 50, 72),
+        (Position::TopRight, 0, 1949, 1927),
+    ] {
+        for menu in [24, 0] {
+            let area = DockArea {
+                work: [left, menu, 1928, 1124 - menu],
+                ..WITH_MENU
+            };
+            for visibility in [Visibility::Rest, Visibility::Open] {
+                let g = DockGeometry::new(position, area, 1.0, Some(visibility)).unwrap();
+                let rects = owned(&g);
+                let covered = |point| rects.iter().flatten().any(|&rect| contains(rect, point));
+                assert!(covered([outside, 3]), "the mark stays reachable");
+                assert!(!covered([outside, 6]), "beside the mark");
+                assert!(!covered([outside, 40]), "the side Dock");
+                let mut pointer = Pointer::default();
+                assert_eq!(pointer.to(Some(g), Some([outside, 40])), None);
+                assert_eq!(pointer.target([outside, 3]).map(|p| p.hit), Some(Hit::Bar));
+                assert_eq!(
+                    pointer.target([inside, 40]).map(|p| p.hit),
+                    (visibility == Visibility::Open).then_some(Hit::Peek)
+                );
+            }
+        }
+    }
 }
 
 #[test]

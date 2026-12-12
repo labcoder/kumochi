@@ -142,8 +142,10 @@ window:
 **The dock's pointer.** The dock's window passes every click through. `macos/pointer.rs` owns
 up to three clear, non-activating `NSPanel`s of its own at the dock's level on every workspace.
 They cover the band at rest, the corridor and the card when the peek is open, and the band alone
-once a panel grew from the peek. Over the menu only the pill's rectangle takes clicks; the wider
-band or corridor resumes below the menu, with the usual hover grace to cross the gap.
+once a panel grew from the peek. Only the pill's rectangle reaches beyond the work area.
+The wider band or corridor stops at the menu bar and any side Dock. Hover and clicks use only
+rectangles that read back visible at their requested frames. A short press released in the gap
+below the mark reports the leave skipped during the press, starting the usual hover grace.
 Each confirmed placement and Hide moves them with the dock, so a refused or hidden dock leaves
 nothing taking clicks. Their view takes the first click without activating the app and tracks the
 pointer while another app is active. Each move, press, drag and release goes through the shared

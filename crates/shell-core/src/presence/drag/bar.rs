@@ -4,7 +4,7 @@ use kumochi_protocol::message::{DockEdge, DockPosition};
 
 use super::{DragOwner, End, Event, Outcome};
 use crate::platform::input::Button;
-use crate::presence::geometry::peek::DockArea;
+use crate::presence::geometry::peek::{DockArea, pill_depth};
 use crate::presence::geometry::{Position, permille};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -113,9 +113,13 @@ impl BarDrag {
         }
         let [x, y, w, h] = self.area.work.map(i64::from);
         let [px, py] = at.map(i64::from);
-        let top = i64::from(self.area.edge(DockEdge::Top)[1]);
+        let to_top = match self.area.top {
+            Some(_) if py < y.max(i64::from(pill_depth(scale))) => 0,
+            Some(_) => py,
+            None => (py - y).max(0),
+        };
         let (_, edge, axis) = [
-            ((py - top).max(0), DockEdge::Top, 0),
+            (to_top, DockEdge::Top, 0),
             ((y + h - py).max(0), DockEdge::Bottom, 0),
             ((px - x).max(0), DockEdge::Left, 1),
             ((x + w - px).max(0), DockEdge::Right, 1),
@@ -158,6 +162,7 @@ pub fn within_tap(start: [i32; 2], at: [i32; 2], scale: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::presence::geometry::peek::DisplayTop;
 
     fn pressed() -> BarDrag {
         let mut drag = BarDrag::default();
@@ -174,6 +179,39 @@ mod tests {
         Event::Up {
             at,
             button: Button::Left,
+        }
+    }
+
+    #[test]
+    fn a_drag_over_either_inset_side_above_the_work_area_stays_on_top() {
+        for (left, menu, from, to, permille, position) in [
+            (72, 24, 82, 70, 0, DockPosition::TopLeft),
+            (0, 24, 1918, 1930, 1000, DockPosition::TopRight),
+            (72, 0, 82, 70, 0, DockPosition::TopLeft),
+            (0, 0, 1918, 1930, 1000, DockPosition::TopRight),
+        ] {
+            let area = DockArea {
+                work: [left, menu, 1928, 1124 - menu],
+                top: Some(DisplayTop {
+                    width: 2000,
+                    cutout: None,
+                }),
+            };
+            let mut drag = BarDrag::default();
+            assert!(drag.press([from, 3], area, 1.0, 1));
+            assert_eq!(drag.handle(moved([to, 3])), Action::Preview);
+            let preview = drag.preview();
+            let saved = drag.handle(up([to, 3]));
+            assert_eq!(
+                (preview, saved),
+                (
+                    Some(Position::Along {
+                        edge: DockEdge::Top,
+                        permille,
+                    }),
+                    Action::Save { stamp: 1, position }
+                )
+            );
         }
     }
 

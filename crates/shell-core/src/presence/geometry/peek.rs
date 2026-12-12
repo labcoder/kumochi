@@ -11,6 +11,10 @@ pub const ACTION_WIDTH: f32 = 80.0;
 pub const ACTION_HEIGHT: f32 = 24.0;
 pub const ACTION_TOP: f32 = 50.0;
 
+pub(crate) fn pill_depth(scale: f64) -> i32 {
+    rounded(6.0 * scale)
+}
+
 /// A paint shape in physical pixels. The rectangle is `[x, y, width, height]`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RoundedRect {
@@ -189,7 +193,7 @@ impl Position {
         }
         let card_span = px(card_span).min(span - 2 * margin);
         let card_depth = px(card_depth).min(depth - card_inset - margin);
-        let pill_depth = px(6.0);
+        let pill_depth = pill_depth(scale);
         let pill_inset = if top.is_some() { -rise } else { px(5.0) };
         if pill_depth == 0 {
             return None;
