@@ -356,7 +356,7 @@ registers its own components under them in `Host::run`.
 | | `tooltip(text, natives)` (the root's effect, from its mount), `tray_menu(ticket, at, root, natives)` | engine |
 | `Keys` | `watch(link, route)`, `wire(route)`, `press(..)` | UI |
 | | `route(to)` | engine |
-| `Watch` | `screen_prepare`, `screen_run`, `screen_shutdown`, `fullscreen_start`, `fullscreen_stop() -> Option<Summary>`, `backdrop_start(route) -> Result<(), Unwatched>`, `backdrop_stop` | UI |
+| `Watch` | `screen_prepare`, `screen_run`, `screen_shutdown`, `foreground_start(epoch, route) -> bool`, `foreground_stop`, `fullscreen_start`, `fullscreen_stop() -> Option<Summary>`, `backdrop_start(route) -> Result<(), Unwatched>`, `backdrop_stop` | UI |
 | `Panels` | the pop-out's, the typing panel's and the quit question's asks ([Open as window](#open-as-window), [The typing panel](#the-typing-panel)) | UI |
 | `Scheme` | `system_dark() -> bool`, the system's own scheme, whatever look the app shows | any; the pump reads it on the engine thread |
 | `Aids` | `DOCUMENTS`: whether the package places Kumochi's own documents beside the executable | any |
@@ -2436,6 +2436,27 @@ ready watch alone neither authorizes a hold nor sends a release.
 The worker creates its message window asynchronously. The hold owner admits voice only, so no
 production path even prepares it yet. When wiring screen admission, prepare it at recognition:
 if the window isn't ready by release, the synchronous start refuses instead of waiting.
+
+### Drawing foreground
+
+On a drawing-enabled Windows build, the pump asks the UI thread for foreground changes only
+while the presenter has [an overlay picture on screen](presence.md#clearing-drawings-on-an-app-switch).
+It checks after settling the drawing, not at `SceneBegin`: an unopened host, a hold line and
+screen marks alone don't start a hook. A frozen overlay still counts. There is no idle timer.
+
+`Next::Foreground` starts a fresh observation or ends it. The Windows adapter reports the
+process in front, then changes. While the typing panel owns the foreground it also supplies
+the process the panel displaced, so starting the observation with the panel already open works
+the same as starting before it opened. No window title or process name is read. Reports carry
+the observation's epoch; an old epoch, a closed connection or a different session cannot dismiss
+the next drawing. Demand is checked after chat settlement, which can itself close the session.
+A pending profile erase disarms observation; a refusal can start a fresh epoch. The UI thread
+removes the hook on stop and at quit. When the source is
+unavailable (including on the Mac), Esc still works and the next stretch of drawings can try again.
+
+Only a different known foreign process clears the overlays. The pump applies that clear through
+the drawing owner, not as a key press: the answer keeps running and the panel, a pull, speech
+and the independent screen watch keep their own lifetimes.
 
 ### Screen marks
 

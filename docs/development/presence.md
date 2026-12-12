@@ -748,7 +748,8 @@ held-word recovery only for its own gesture, leaving a newer hold's copy recover
 
 ### Clearing drawings on an app switch
 
-Shell-core has the rule and the Windows source; no shell subscribes yet. `AppSwitch::update`
+Shell-core has the rule and the Windows source; [NativeShell](shell-nsh.md#drawing-foreground)
+subscribes while it shows an overlay drawing. `AppSwitch::update`
 asks for the hook from the first shown overlay picture to the last, including a frozen picture
 waiting for replacement. A screen mark, an empty scene or a snapshot still recovering isn't a
 shown overlay. The Windows UI thread's `platform::foreground::{start, stop}` reports the current

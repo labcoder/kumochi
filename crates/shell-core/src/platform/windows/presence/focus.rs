@@ -16,6 +16,13 @@ use super::WindowError;
 #[derive(Clone, Copy, Debug)]
 pub struct Foreground(HWND, u32);
 
+impl Foreground {
+    /// The process remembered before the panel took the foreground, not a later owner of its handle.
+    pub fn process(self) -> u32 {
+        self.1
+    }
+}
+
 /// The process of `hwnd`'s window, or 0 for a handle that names none.
 pub fn process_of(hwnd: HWND) -> u32 {
     let mut process = 0;

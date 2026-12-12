@@ -83,6 +83,7 @@ struct Rig {
     opened: kumochi_render::Event,
     controls: Receiver<ControlToBrain>,
     acts: Rc<RefCell<Vec<&'static str>>>,
+    foreground: Rc<RefCell<Vec<Option<u64>>>>,
     timers: Rc<Timers>,
 }
 
@@ -165,6 +166,8 @@ fn rigged(host: Host, admitted_at: Option<Instant>) -> (Rig, impl Future<Output 
         seed_admission(&mut shell, at);
     }
     let acts = Rc::new(RefCell::new(Vec::new()));
+    let foreground = Rc::new(RefCell::new(Vec::new()));
+    let observed = Rc::clone(&foreground);
     let timers = Rc::new(Timers::default());
     let (done, set) = (Rc::clone(&acts), Rc::clone(&timers));
     let timer = move |at| {
@@ -204,7 +207,11 @@ fn rigged(host: Host, admitted_at: Option<Instant>) -> (Rig, impl Future<Output 
                 _ => "other",
             });
         },
-        |_| {},
+        move |next| {
+            if let Next::Foreground(epoch) = next {
+                observed.borrow_mut().push(epoch);
+            }
+        },
     );
     let rig = Rig {
         links,
@@ -216,6 +223,7 @@ fn rigged(host: Host, admitted_at: Option<Instant>) -> (Rig, impl Future<Output 
         opened,
         controls,
         acts,
+        foreground,
         timers,
     };
     (rig, running)
@@ -953,6 +961,209 @@ fn presented_with(
     }
     drop(controls(&heard));
     (shell, heard, stage)
+}
+
+fn foreground_asks(shell: &mut Shell) -> Vec<Option<u64>> {
+    shell.foreground_settle();
+    shell
+        .owed
+        .drain(..)
+        .filter_map(|owed| match owed {
+            Owed::Next(Next::Foreground(epoch)) => Some(epoch),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_foreground_observation_needs_a_shown_picture_and_ends_with_the_pump() {
+    let (rig, running) = closed();
+    let mut running = pin!(running);
+    let (_session, open) = connected(1);
+    rig.send(open);
+    rig.send([
+        scene(1, begin(A), 10),
+        scene(1, commit_frame(A, 0, rect("a")), 20),
+    ]);
+    drain(running.as_mut());
+    assert!(rig.foreground.borrow().is_empty());
+    let [(host, request)] = opens(rig.stage())[..] else {
+        panic!("the step opens one host");
+    };
+    assert!(rig.sink.post(rig.stage().opened(host, request)).is_ok());
+    drain(running.as_mut());
+    let paint = rig
+        .stage()
+        .answer(Outcome::Presented, None)
+        .expect("first paint");
+    assert!(rig.sink.post(paint).is_ok());
+    drain(running.as_mut());
+    assert_eq!(&*rig.foreground.borrow(), &[Some(1)]);
+    rig.links.close();
+    assert_eq!(poll(running.as_mut()), Poll::Ready(()));
+    assert_eq!(&*rig.foreground.borrow(), &[Some(1), None]);
+}
+
+#[test]
+fn switching_apps_clears_the_shown_overlay_not_the_answer_or_a_panel_hand_back() {
+    let jobs = Jobs::default();
+    let (mut shell, heard, stage) = presented(&jobs);
+    assert_eq!(foreground_asks(&mut shell), [Some(1)]);
+    let _ = shell.apply(answering());
+    let ours = std::process::id();
+    let editor = ours.wrapping_add(1).max(1);
+    let browser = ours.wrapping_add(2).max(2);
+    let report = |epoch, process, previous| NativeEvent::Foreground {
+        epoch,
+        process,
+        previous,
+    };
+    let now = Instant::now();
+    for event in [
+        report(1, ours, Some(editor)),
+        report(1, editor, None),
+        report(1, 0, None),
+        report(0, browser, None),
+    ] {
+        shell.native(event, now);
+        shell.drawn();
+    }
+    assert_eq!(controls(&heard), []);
+    assert_eq!(foreground_asks(&mut shell), []);
+    drop(stage.controls());
+    shell.native(report(1, browser, None), now);
+    shell.drawn();
+    assert_eq!(
+        controls(&heard),
+        [ControlToBrain::ClearDrawing { scene_ids: vec![A] }]
+    );
+    assert_eq!(shell.chat.runs().stoppable(), Some(RUN));
+    assert_eq!(foreground_asks(&mut shell), [None]);
+    assert!(matches!(
+        stage.controls()[..],
+        [Asked::Retire { .. }, Asked::Barrier { .. }]
+    ));
+    shell.native(report(1, editor, None), now);
+    shell.drawn();
+    assert_eq!(controls(&heard), []);
+    assert_eq!(foreground_asks(&mut shell), []);
+}
+
+#[test]
+fn a_direct_switch_from_the_typing_panel_uses_the_saved_foreign_app() {
+    let (mut shell, heard, _stage) = presented(&Jobs::default());
+    assert_eq!(foreground_asks(&mut shell), [Some(1)]);
+    let ours = std::process::id();
+    for (process, previous) in [
+        (ours, Some(ours.wrapping_add(1).max(1))),
+        (ours.wrapping_add(2).max(2), None),
+    ] {
+        shell.native(
+            NativeEvent::Foreground {
+                epoch: 1,
+                process,
+                previous,
+            },
+            Instant::now(),
+        );
+    }
+    assert_eq!(
+        controls(&heard),
+        [ControlToBrain::ClearDrawing { scene_ids: vec![A] }]
+    );
+}
+
+#[test]
+fn an_idle_overlay_keeps_its_observation_until_the_connection_ends() {
+    let (mut shell, heard, _stage) = presented(&Jobs::default());
+    assert_eq!(foreground_asks(&mut shell), [Some(1)]);
+    let later = Instant::now() + Duration::from_secs(600);
+    shell.due(later);
+    shell.drawn();
+    assert_eq!(foreground_asks(&mut shell), []);
+    let Scenes::Drawn(drawings) = &shell.scenes else {
+        panic!("drawing owner");
+    };
+    assert_eq!(
+        drawings.presenter().on_screen(),
+        [Some(A), None, None, None]
+    );
+    assert_eq!(controls(&heard), []);
+    let _ = shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    shell.drawn();
+    assert_eq!(foreground_asks(&mut shell), [None]);
+}
+
+#[test]
+fn an_erase_fence_disarms_foreground_and_a_refusal_restarts_with_a_fresh_epoch() {
+    use kumochi_protocol::message::EraseState;
+
+    let (mut shell, heard, _stage) = presented(&Jobs::default());
+    shell.delete_everything = true;
+    shell.apply(super::tests::settings_at(1, DockPosition::Center));
+    assert_eq!(foreground_asks(&mut shell), [Some(1)]);
+    let ours = std::process::id();
+    let report = |process| NativeEvent::Foreground {
+        epoch: 1,
+        process,
+        previous: None,
+    };
+    let now = Instant::now();
+    shell.native(report(ours.wrapping_add(1).max(1)), now);
+    drop(controls(&heard));
+    shell.confirm_erase(shell.opening.expect("the profile opened"), Models::Keep);
+    assert!(shell.inert());
+    assert_eq!(
+        controls(&heard),
+        [ControlToBrain::EraseProfile {
+            request: 1,
+            remove_models: false
+        }]
+    );
+    shell.native(report(ours.wrapping_add(2).max(2)), now);
+    assert!(
+        !shell
+            .owed
+            .iter()
+            .any(|owed| matches!(owed, Owed::Act(Act::End(..))))
+    );
+    assert!(shell.session.as_ref().is_some_and(Session::open));
+    assert_eq!(controls(&heard), []);
+    assert_eq!(foreground_asks(&mut shell), [None]);
+    shell.apply(LinkEvent::ProfileErase {
+        generation: 1,
+        request: Some(1),
+        state: EraseState::Busy,
+        maintenance: false,
+    });
+    assert_eq!(foreground_asks(&mut shell), [Some(2)]);
+}
+
+#[test]
+fn a_refused_chat_read_ends_the_observation_on_the_same_pump_turn() {
+    let (mut shell, _heard, _stage) = presented(&Jobs::default());
+    shell.apply(super::tests::settings_at(1, DockPosition::Center));
+    assert_eq!(foreground_asks(&mut shell), [Some(1)]);
+    open(&mut shell);
+    active(&mut shell, 1);
+    shell.chat_input(chat::Visit::new(chat::Host::Panel(1)), chat::Input::Enter);
+    let mut ended = Vec::new();
+    let mut observations = Vec::new();
+    settle(
+        &mut shell,
+        &mut |act| {
+            if let Act::End(_, session) = act {
+                ended.push(session.generation());
+            }
+        },
+        &mut |next| {
+            if let Next::Foreground(epoch) = next {
+                observations.push(epoch);
+            }
+        },
+    );
+    assert_eq!(ended, [1]);
+    assert_eq!(observations, [None]);
 }
 
 /// The plain Esc asks the next settle owes.

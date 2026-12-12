@@ -28,6 +28,12 @@ mod transient;
 
 pub(super) use menu::{foreground_event, reset_foregrounds, tray_menu, tray_pressed};
 
+pub(super) fn previous_process() -> Option<u32> {
+    let active = serving::SERVING.get()?.held?;
+    active.returns_to(binding::panel(), focus::foreground())?;
+    active.previous.map(focus::Foreground::process)
+}
+
 impl crate::platform::Panels for super::Windows {
     fn popout_hidden() -> bool {
         binding::popout_hidden()

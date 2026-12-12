@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use async_channel::Sender;
 use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
+use kumochi_shell_core::platform::foreground;
 use kumochi_shell_core::platform::presence;
 use kumochi_shell_core::platform::screen_watch::{Changed, ScreenSources, Sources};
 use windows::Win32::UI::WindowsAndMessaging::{WM_DISPLAYCHANGE, WM_DPICHANGED, WM_NCDESTROY};
@@ -105,6 +106,31 @@ impl crate::platform::Watch for super::Windows {
 
     fn screen_shutdown() {
         shutdown();
+    }
+
+    fn foreground_start(epoch: u64, route: Sender<NativeEvent>) -> bool {
+        foreground::start(move |process| {
+            let previous = if process == std::process::id() {
+                super::typing::previous_process()
+            } else {
+                None
+            };
+            if route
+                .try_send(NativeEvent::Foreground {
+                    epoch,
+                    process,
+                    previous,
+                })
+                .is_err()
+            {
+                foreground::stop();
+            }
+        })
+        .is_ok()
+    }
+
+    fn foreground_stop() {
+        foreground::stop();
     }
 
     fn fullscreen_start() {

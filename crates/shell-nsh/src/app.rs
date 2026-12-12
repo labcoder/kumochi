@@ -460,6 +460,22 @@ impl Component for EmptyApp {
                     let route = poster.clone();
                     drop(run_on_main_thread(move || Os::screen_run(ask, &route)));
                 }
+                Next::Foreground(Some(epoch)) => {
+                    let route = poster.clone();
+                    let started = run_on_main_thread(move || Os::foreground_start(epoch, route));
+                    root.run(|| {
+                        spawn(async move {
+                            if !matches!(started.await, Ok(true)) {
+                                drop(blocking(|| {
+                                    tracing::warn!(
+                                        "foreground unavailable; drawings stay until dismissed"
+                                    )
+                                }));
+                            }
+                        })
+                    });
+                }
+                Next::Foreground(None) => drop(run_on_main_thread(Os::foreground_stop)),
                 Next::Wake(at) => wake(at, &poster, root),
                 Next::Note(note) => drop(blocking(move || tracing::warn!("{note}"))),
                 // From the blocking pool, since this crate writes no log on the engine thread.
@@ -824,7 +840,10 @@ fn leave(
     };
     panel.end();
     // Here, not in the retire barrier: a binding that doesn't settle by `ANSWER` skips the barrier.
-    drop(run_on_main_thread(Os::backdrop_stop));
+    drop(run_on_main_thread(|| {
+        Os::foreground_stop();
+        Os::backdrop_stop();
+    }));
     let asked = Instant::now();
     let (drawn, proved) = async_channel::bounded::<()>(1);
     let told = natives.try_send(NativeEvent::QuitBegun(drawn)).is_ok();

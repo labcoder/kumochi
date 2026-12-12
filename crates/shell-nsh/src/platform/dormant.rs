@@ -122,6 +122,12 @@ impl<T: Dormant> Watch for T {
 
     fn screen_shutdown() {}
 
+    fn foreground_start(_epoch: u64, _route: Sender<NativeEvent>) -> bool {
+        false
+    }
+
+    fn foreground_stop() {}
+
     fn fullscreen_start() {}
 
     fn fullscreen_stop() -> Option<()> {

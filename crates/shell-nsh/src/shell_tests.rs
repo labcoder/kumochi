@@ -737,6 +737,7 @@ pub(super) fn owed(shell: &mut Shell) -> Vec<String> {
             Owed::Next(Next::Tray(ask)) => format!("{ask:?}"),
             Owed::Next(Next::Exclusion(ask, _)) => format!("{:?} {:?}", ask.op, ask.slot),
             Owed::Next(Next::Wake(_)) => "wake".to_owned(),
+            Owed::Next(Next::Foreground(_)) => "foreground".to_owned(),
             Owed::Next(Next::Screen(_)) => "screen".to_owned(),
             Owed::Next(Next::Shortcut(_)) => "shortcut".to_owned(),
             Owed::Next(Next::Escape(ask)) => format!("escape {ask:?}"),

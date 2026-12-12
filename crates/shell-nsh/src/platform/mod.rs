@@ -318,6 +318,10 @@ pub(crate) trait Watch {
     /// Ends the screen watch.
     fn screen_shutdown();
 
+    /// Observe foreground processes while an overlay picture shows. False if unavailable.
+    fn foreground_start(epoch: u64, route: Sender<NativeEvent>) -> bool;
+    fn foreground_stop();
+
     /// Starts watching for fullscreen on the primary display.
     fn fullscreen_start();
 

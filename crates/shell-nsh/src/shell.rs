@@ -264,6 +264,11 @@ pub(crate) enum NativeEvent {
         started: bool,
     },
     ScreenWoke,
+    Foreground {
+        epoch: u64,
+        process: u32,
+        previous: Option<u32>,
+    },
     /// The capture exclusion's bound or deadline came.
     Tick,
     /// The richest backdrop the system can draw now: Blurred on Windows 11 with transparency
@@ -323,6 +328,7 @@ impl fmt::Debug for NativeEvent {
             Self::Display(_) => "Display",
             Self::WatchStarted { .. } => "WatchStarted",
             Self::ScreenWoke => "ScreenWoke",
+            Self::Foreground { .. } => "Foreground",
             Self::Tick => "Tick",
             Self::Drawable(_) => "Drawable",
             Self::Palette(_) => "Palette",
@@ -657,6 +663,8 @@ pub(crate) enum Next {
     /// One of the capture exclusion's asks, with the receipt it carries.
     Exclusion(Ask, Option<Held>),
     Watch(WatchAsk),
+    /// Follow the foreground for this stretch of shown drawings, or stop.
+    Foreground(Option<u64>),
     /// Tell the pump `Tick` at this instant.
     Wake(Instant),
     /// What Kumo shows changed.
@@ -993,6 +1001,28 @@ impl Shell {
         at.flatten()
     }
 
+    fn foreground_settle(&mut self) {
+        let session = self.foreground_session();
+        if let Scenes::Drawn(drawings) = &mut self.scenes
+            && let Some(next) = drawings.follow_foreground(session)
+        {
+            self.owed.push(Owed::Next(next));
+        }
+    }
+
+    fn foreground_session(&self) -> Option<u64> {
+        self.session
+            .as_ref()
+            .filter(|s| {
+                !self.quit
+                    && !self.link.is_quitting()
+                    && self.quitting.is_none()
+                    && s.open()
+                    && !self.inert()
+            })
+            .map(Session::generation)
+    }
+
     /// Settles the stage's events the pump took but won't apply.
     fn drain(&mut self, events: &Events) {
         if let Scenes::Drawn(drawings) = &mut self.scenes {
@@ -1327,6 +1357,26 @@ impl Shell {
                     reason = "the method's path fixes the driver's lifetime before the borrow names it"
                 )]
                 self.drive(|driver| driver.source_woke());
+                None
+            }
+            NativeEvent::Foreground {
+                epoch,
+                process,
+                previous,
+            } => {
+                if let Some(session) = self.foreground_session()
+                    && let Scenes::Drawn(drawings) = &mut self.scenes
+                    && drawings.switched(session, epoch, process, previous)
+                {
+                    let chat = self.chat.clone();
+                    self.drive(|driver| {
+                        kumochi_shell_core::presenter::owner::app_switched(
+                            driver,
+                            &mut chat.runs_mut(),
+                            now,
+                        );
+                    });
+                }
                 None
             }
             NativeEvent::Drawable(drawable) => {
@@ -2629,6 +2679,11 @@ pub(crate) async fn run<F: Future<Output = ()>>(
         watch.unchanged.lapse();
         post(Next::Watch(WatchAsk::Stop));
     }
+    if let Scenes::Drawn(drawings) = &mut shell.scenes
+        && let Some(stop) = drawings.follow_foreground(None)
+    {
+        post(stop);
+    }
     if let Some(next) = shell.retire() {
         post(Next::Post(next));
     }
@@ -2665,6 +2720,7 @@ fn settle(shell: &mut Shell, act: &mut impl FnMut(Act), post: &mut impl FnMut(Ne
     shell.connections_settle(now);
     shell.chat_settle(now);
     shell.escape_settle();
+    shell.foreground_settle();
     for owed in shell.owed.drain(..) {
         match owed {
             Owed::Act(next) => act(next),

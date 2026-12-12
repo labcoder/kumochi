@@ -49,6 +49,7 @@ use crate::platform::shell::{Act, DockGeometry, NativeEvent, WatchAsk};
 use crate::platform::{Os, Watch};
 
 mod cover;
+mod foreground;
 mod marks;
 mod prepare;
 
@@ -260,6 +261,7 @@ pub(crate) struct Drawings {
     relay: marks::Relay,
     /// The hold whose release the screen watch was last told of.
     watched: Option<marks::Watched>,
+    foreground: foreground::Observation,
 }
 
 /// What picks the palette of drawings begun next.
@@ -317,6 +319,7 @@ impl Drawings {
             primary: Os::primary_display,
             relay,
             watched: None,
+            foreground: foreground::Observation::default(),
         };
         drawings.retheme();
         drawings
