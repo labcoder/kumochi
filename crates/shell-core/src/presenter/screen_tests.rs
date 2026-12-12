@@ -791,10 +791,15 @@ fn a_switch_clears_held_overlay_begins_without_clearing_a_held_screen_or_future_
 
 #[test]
 fn a_switch_drops_the_retained_overlay_but_not_the_screen_successors_first_paint_guard() {
+    use crate::app_switch::{AppSwitch, Hook};
     use kumochi_scene::record::Start;
 
     let survivor = SceneId(21);
-    for peers in [&[LIVE][..], &[LIVE, survivor][..]] {
+    for (peers, paint_first) in [
+        (&[LIVE][..], false),
+        (&[LIVE, survivor][..], false),
+        (&[LIVE][..], true),
+    ] {
         let (mut presenter, now, log) = watched();
         for &scene in peers {
             begin(&mut presenter, scene, now);
@@ -844,6 +849,24 @@ fn a_switch_drops_the_retained_overlay_but_not_the_screen_successors_first_paint
             presenter.overlays(),
             "the stage can still retain the overlay"
         );
+        let mut switch = AppSwitch::new(40);
+        assert_eq!(switch.update(&presenter), Some(Hook::Start));
+        let first = deferred.expect("first epoch");
+        if paint_first {
+            assert!(frames.borrow().presented(first));
+            let next = ms(now, 1);
+            presenter.begin_painted(next);
+            presenter.advance(GENERATION, next).expect("second mark");
+            presenter.sample_at(next).expect("second sample");
+            assert_eq!(super::activated(&presenter, MARKS), 2);
+            assert_eq!(frames.borrow().swap(), None);
+            assert_eq!(switch.update(&presenter), Some(Hook::Stop));
+            begin(&mut presenter, SECOND, next);
+            let late = presenter.app_switched(next).expect("late switch");
+            assert!(late.is_empty());
+            assert_eq!(scene_ids(&presenter), [MARKS, SECOND]);
+            continue;
+        }
         let effects = presenter.app_switched(now).expect("switch");
         if peers.contains(&survivor) {
             assert_eq!(effects.len(), 1);
@@ -856,7 +879,7 @@ fn a_switch_drops_the_retained_overlay_but_not_the_screen_successors_first_paint
         assert!(!presenter.overlays());
         presenter.advance(GENERATION, ms(now, 1)).expect("redraw");
         assert_eq!(super::activated(&presenter, MARKS), 1);
-        assert!(frames.borrow().presented(deferred.expect("first epoch")));
+        assert!(frames.borrow().presented(first));
         presenter.advance(GENERATION, ms(now, 2)).expect("painted");
         assert_eq!(super::activated(&presenter, MARKS), 2);
         assert_eq!(counts(&log), (1, 0));

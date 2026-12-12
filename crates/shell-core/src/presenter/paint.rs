@@ -195,6 +195,9 @@ impl Frames {
 
     /// Starts a new epoch for the scene's frame, forgetting what was sampled and painted.
     fn reset(&mut self, scene: SceneId) -> Option<&mut Slot> {
+        if self.successor() == Some(scene) && self.painted(scene).is_some() {
+            self.discard_retirement();
+        }
         let epoch = self.next_epoch();
         let (_, slot) = self
             .slots

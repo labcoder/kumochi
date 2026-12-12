@@ -769,7 +769,8 @@ credit first, not the hold, typed recovery or unrelated drawings. `ClearDrawing`
 removed scenes for the brain's history. A replacement whose successor was already cleared removes
 its victims without a handoff. Frozen pictures keep their surface until the successor paints:
 a local cut drops the stage's retained overlays without dropping a screen successor's first-paint
-guard. Screen marks keep their own watch. No stop or fence goes out:
+guard. If the successor paints first, advancing its next step ends the handoff before resetting
+the paint record. Screen marks keep their own watch. No stop or fence goes out:
 the run can draw a new scene, but a cleared scene cannot resume. The brain's existing clear also
 interrupts drawing calls not yet bound to a scene, which can include a new screen call.
 
