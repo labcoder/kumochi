@@ -7,13 +7,16 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Wake, Waker};
 
+use kumochi_protocol::geometry::WindowRef;
 use kumochi_protocol::message::{DataToShell, Incarnation, SceneId};
 use kumochi_render::fixture::{self, Asked};
 use kumochi_render::limits::SINK_EVENTS;
-use kumochi_render::{EventSink, HostId, Outcome, RequestId};
+use kumochi_render::{EventSink, HostId, Outcome, Report as StageReport, RequestId, Tick};
 use kumochi_shell_core::link::Session;
 use kumochi_shell_core::presence::geometry::peek::Action;
-use kumochi_shell_core::presenter::fixture::{RUN, Shaper, arrive, commit_frame, header, rect};
+use kumochi_shell_core::presenter::fixture::{
+    RUN, Shaper, arrive, commit_frame, header, rect, step,
+};
 use kumochi_shell_core::presenter::owner::{self, Port};
 
 use super::tests::{WIRED, active, controls, open, owed, place, place_with, recording, typed};
@@ -619,6 +622,121 @@ fn a_settled_dock_reaches_the_drawings_and_an_unconfirmed_one_keeps_their_stage(
     assert_eq!((settled, drawn_stage(&shell)), (Some(above), Some(above)));
 }
 
+#[test]
+fn artwork_keeps_painting_on_the_same_host_after_the_dock_loses_placement() {
+    artwork_after_dock_placement(None);
+    artwork_after_dock_placement(Some(NativeEvent::DockPlaced(None)));
+}
+
+fn artwork_after_dock_placement(placement_notice: Option<NativeEvent>) {
+    let (rig, running) = closed();
+    let mut running = pin!(running);
+    let tell = |event| rig.natives.try_send(event).expect("unbounded");
+    let begin_scene = |id| {
+        let mut header = header();
+        header.begin.others = kumochi_scene::record::Others::Keep;
+        rig.send([scene(1, DataToShell::SceneBegin { scene: id, header }, 10)]);
+    };
+    let commit = |id, step| rig.send([scene(1, commit_frame(id, 0, step), 20)]);
+    let shown = |scene| ControlToBrain::StepShown {
+        run: RUN,
+        scene,
+        index: 0,
+    };
+    let dock = WindowRef(7);
+    let geometry = DockGeometry::new(Position::BottomCenter, [0, 0, 2560, 1400], 1.0, None)
+        .expect("a dock fits");
+    tell(NativeEvent::DockPlaced(Some(geometry)));
+    tell(NativeEvent::Anchored(Anchor(dock)));
+    drain(running.as_mut());
+    rig.send(connected(1).1);
+    begin_scene(A);
+    commit(
+        A,
+        step(
+            r#"{"step":{"id":"a","put":[
+                {"shape":{"id":"a","kind":"rect","box":[0,0,10,10],"enter":"none"}}
+            ]}}"#,
+        ),
+    );
+    drain(running.as_mut());
+    let [
+        Asked::Open {
+            host,
+            request,
+            behind,
+            ..
+        },
+    ] = rig.stage().controls()[..]
+    else {
+        panic!("the first picture opens one host");
+    };
+    assert_eq!(behind, Some(dock));
+    assert!(rig.sink.post(rig.stage().opened(host, request)).is_ok());
+    drain(running.as_mut());
+    drop(rig.heard());
+    let paint = |tick, pictures| answered_paint(rig.stage(), tick, (host, pictures));
+    assert!(rig.sink.post(paint(None, 1)).is_ok());
+    drain(running.as_mut());
+    assert_eq!(rig.heard(), [shown(A)]);
+
+    if let Some(notice) = placement_notice {
+        tell(notice);
+    }
+    drain(running.as_mut());
+    assert_eq!(rig.stage().controls(), []);
+
+    let b = SceneId(2);
+    begin_scene(b);
+    drain(running.as_mut());
+    assert!(rig.sink.post(paint(None, 1)).is_ok());
+    drain(running.as_mut());
+    assert_eq!(rig.heard(), []);
+
+    commit(b, rect("b"));
+    drain(running.as_mut());
+    assert_eq!(rig.stage().controls(), [Asked::Tick]);
+    assert_eq!(
+        rig.heard(),
+        [ControlToBrain::StepReady {
+            run: RUN,
+            scene: b,
+            index: 0,
+        }]
+    );
+    let wakes = Arc::new(Wakes::default());
+    let noted = Waker::from(Arc::clone(&wakes));
+    let mut cx = Context::from_waker(&noted);
+    assert!(quiet(running.as_mut(), &mut cx, &wakes));
+    let tick = Tick {
+        at: Instant::now(),
+        interval: None,
+    };
+    assert!(rig.sink.post(paint(Some(tick), 2)).is_ok());
+    assert_eq!(
+        wakes.0.load(Ordering::Relaxed),
+        1,
+        "the stage alone wakes the pump"
+    );
+    drain(running.as_mut());
+    assert_eq!(rig.heard(), [shown(b)]);
+}
+
+fn answered_paint(
+    stage: &fixture::Stage,
+    tick: Option<Tick>,
+    expected: (HostId, usize),
+) -> StageEvent {
+    let frame = stage
+        .answer(Outcome::Presented, tick)
+        .expect("the next paint");
+    let StageReport::Frame { host, outcomes, .. } = frame.as_report() else {
+        panic!("a paint receipt");
+    };
+    assert_eq!((*host, outcomes.iter().flatten().count()), expected);
+    frame
+}
+
 /// A placed drawing shell connected on generation 1 over a link that records controls, its
 /// preparations queued in `jobs` and its stage kept for the test's life.
 fn escapable(jobs: &Jobs) -> (Shell, Receiver<ControlToBrain>, fixture::Stage) {
@@ -1008,6 +1126,84 @@ fn presented_with(
     }
     drop(controls(&heard));
     (shell, heard, stage)
+}
+
+#[test]
+fn a_restored_scene_paints_on_the_new_host_after_reconnect() {
+    use kumochi_protocol::frame::{self, Pipe};
+    use kumochi_protocol::message::SceneDescriptorV1;
+    use kumochi_render::Report as StageReport;
+    use kumochi_shell_core::presenter::fixture::{painted, snapshot};
+
+    let jobs = Jobs::default();
+    let (mut shell, heard, stage) = presented(&jobs);
+    let frames = shell.drive(|driver| driver.presenter().frames()).unwrap();
+    let painted_bound = || painted(&frames.borrow(), A).map(|(_, bound)| bound);
+    assert_eq!(painted_bound(), Some(1), "the old scene was on screen");
+    let _asked = stage.controls();
+
+    assert!(matches!(
+        shell.apply(LinkEvent::State(LinkState::Reconnecting)),
+        Some(Act::Reconnecting)
+    ));
+    shell.drawn();
+    assert_eq!(painted_bound(), None, "the old paint is forgotten");
+    let [
+        Asked::Retire { host, request },
+        Asked::Barrier { request: barrier },
+    ] = stage.controls()[..]
+    else {
+        panic!("the old host retires before the cut");
+    };
+    shell.stage(stage.report(StageReport::Retired {
+        request,
+        host,
+        gone: true,
+    }));
+    shell.drawn();
+    shell.stage(stage.report(StageReport::Barrier {
+        request: barrier,
+        cleared: false,
+    }));
+    shell.drawn();
+
+    let session = Session::detached(2, Incarnation(2));
+    assert!(matches!(
+        shell.apply(LinkEvent::Connected(session.clone())),
+        Some(Act::Opened)
+    ));
+    let descriptor = SceneDescriptorV1::new(A, 1, 1, 1).expect("one committed step");
+    let _ = shell.apply(LinkEvent::ScenesV1 {
+        generation: 2,
+        scenes: Bounded::new(vec![descriptor]).expect("one scene"),
+    });
+    let snapshot = snapshot(A, rect("a"));
+    let bytes = frame::encode(&snapshot, Pipe::Data).unwrap().len();
+    let bytes = u32::try_from(bytes).expect("one data frame");
+    let _ = shell.apply(scene(2, snapshot, bytes));
+    assert_eq!(session.granted(), bytes);
+    prepare(&mut shell, &jobs);
+    shell.drawn();
+
+    let [(reopened, request)] = opens(&stage)[..] else {
+        panic!("the restored scene opens a host");
+    };
+    assert_ne!(reopened, host);
+    shell.stage(stage.opened(reopened, request));
+    shell.drawn();
+    assert_eq!(painted_bound(), None, "submitting is not painting");
+    let event = stage
+        .answer(Outcome::Presented, None)
+        .expect("the recovered frame reached the stage");
+    shell.stage(event);
+    shell.drawn();
+    assert_eq!(painted_bound(), Some(1), "the restored step painted");
+    assert!(
+        !controls(&heard)
+            .iter()
+            .any(|control| matches!(control, ControlToBrain::StepShown { .. })),
+        "recovery must not acknowledge a new live step"
+    );
 }
 
 /// The plain Esc asks the next settle owes.
