@@ -755,6 +755,91 @@ fn the_final_delete_press_hands_on_the_checkbox_as_it_stood() {
 }
 
 #[test]
+fn the_erase_dialog_separates_groups_more_than_related_lines() {
+    let (mut core, mut items) = mount::<OfferedPrivacy>();
+    core.set_environment(Environment {
+        window: Size::new(Points(520.0), Points(600.0)),
+        os: Os::Windows,
+        ..Environment::default()
+    });
+    core.set_tree_order_tracking(true);
+    assert!(core.component_event(
+        labelled(&items, "Delete everything, Delete…"),
+        EventKind::Press,
+        &EventPayload::Press(PressEvent {
+            clicks: 1,
+            ..PressEvent::default()
+        })
+    ));
+    items.extend(core.commit().expect("the dialog opens").items);
+
+    let role = |role| {
+        items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::ViewProps { id, props } if props.accessibility.role == role => Some(*id),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no mounted control with role {role:?}"))
+    };
+    let dialog = role(AccessibilityRole::AlertDialog);
+    let checkbox = role(AccessibilityRole::Checkbox);
+    let body = items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Create {
+                id,
+                kind: nsh_core::ViewKind::Scroll,
+            } if path_from_root(&items, *id).contains(&dialog) => Some(*id),
+            _ => None,
+        })
+        .expect("the alert dialog's scrolling body");
+    let order = items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::TreeOrder(order) => Some(order),
+            _ => None,
+        })
+        .expect("the mounted tree order");
+    let blocks: [NodeId; 8] = order
+        .iter()
+        .copied()
+        .filter(|&node| {
+            let path = path_from_root(&items, node);
+            path.contains(&body)
+                && (node == checkbox
+                    || (!path.contains(&checkbox)
+                        && items.iter().any(|item| {
+                            matches!(item, MountItem::Create { id, kind: nsh_core::ViewKind::Text } if *id == node)
+                        })))
+        })
+        .collect::<Vec<_>>()
+        .try_into()
+        .expect("four removal lines, what stays, the checkbox, its help, and the warning");
+    assert_eq!(
+        blocks[5], checkbox,
+        "the model choice comes after what stays"
+    );
+
+    let lines = blocks.map(|node| {
+        let height = items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::Frame { id, frame } if *id == node => Some(frame.size.height.0),
+                _ => None,
+            })
+            .expect("dialog body block laid out");
+        let y = top(&items, node);
+        (y, y + height)
+    });
+    let gaps = std::array::from_fn::<_, 7, _>(|i| Points(lines[i + 1].0 - lines[i].1));
+    assert_eq!(gaps, [4.0, 4.0, 4.0, 12.0, 12.0, 8.0, 12.0].map(Points));
+}
+
+#[test]
 fn a_save_refusal_announces_the_error_without_replacing_the_appearance_control() {
     let (mut core, items) = mount::<BareSettings>();
     let radio = appearance_radio(&items, "Dusk");
