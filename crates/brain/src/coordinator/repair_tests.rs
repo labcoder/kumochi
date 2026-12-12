@@ -689,21 +689,18 @@ fn held_text_consumes_the_existing_run_budget_without_escaping_to_speech() {
     assert_eq!(output(&exceeded).1.len(), 0);
 }
 
-/// The labelled fixture's events, up to but not including its ending.
-fn labelled_response() -> Vec<TurnEvent> {
+const LABELLED: &str = include_str!("../../fixtures/responses/phase.sse");
+
+fn mapped_response(wire: &str) -> (Vec<TurnEvent>, TurnEvent) {
     use crate::connections::model::sse::{Progress, Reader};
     use crate::engines::responses::Round;
 
     let (mut reader, mut round) = (Reader::default(), Round::default());
-    let read = reader.feed(
-        include_bytes!("../../fixtures/responses/phase.sse"),
-        &mut |sse| round.event(sse),
-    );
-    assert!(
-        matches!(read, Ok(Progress::Completed)),
-        "whole fixture read"
-    );
-    round.take()
+    let read = reader.feed(wire.as_bytes(), &mut |sse| round.event(sse));
+    assert_eq!(read, Ok(Progress::Completed));
+    let end = round.end(read).expect("mapped finish");
+    assert_eq!(end, TurnEvent::Finished(Finish::Completed));
+    (round.take(), end)
 }
 
 fn speaking(mut core: Coordinator) -> Coordinator {
@@ -716,11 +713,133 @@ fn speaking(mut core: Coordinator) -> Coordinator {
     core
 }
 
+const COMMENTARY: &str = "The label was too long.";
+
+/// Synthetic splice of the checked-in fixtures, not a captured conversation.
+fn repair_responses(opening: &str, note: &str) -> (String, String) {
+    const CALL: &str = include_str!("../../fixtures/responses/history.sse");
+    let (commentary, answer) = LABELLED.split_at(
+        LABELLED
+            .rfind("event: response.output_item.added")
+            .expect("final message opens"),
+    );
+    let failed_call = CALL
+        .replace(r#""name":"search_history""#, r#""name":"probe""#)
+        .replace(r#""output_index":0"#, r#""output_index":1"#);
+    let (retry, _) = failed_call
+        .split_once(r#"data: {"type":"response.completed"}"#)
+        .expect("call fixture ends");
+    let retry = retry
+        .replace(r#""call_id":"history""#, r#""call_id":"retry""#)
+        .replace(r#"\"query\""#, r#"\"word\""#);
+    let first = commentary.replace(COMMENTARY, opening);
+    let repair = commentary.replace(COMMENTARY, note);
+    let answer = answer.replace(r#""output_index":1"#, r#""output_index":2"#);
+    (
+        format!("{first}{failed_call}"),
+        format!("{repair}{retry}{answer}"),
+    )
+}
+
+#[test]
+fn responses_replay_keeps_a_failed_calls_retry_note_out_of_chat_and_speech() {
+    use crate::test_support::{Captured, SENTINEL, assert_no_preview};
+
+    const OPENING: &str = "I will check it.";
+    let note = format!("{SENTINEL}: {COMMENTARY}");
+    let (first, retry) = repair_responses(OPENING, &note);
+    let marks = Captured::default();
+    let _capturing = marks.install();
+    let mut core = speaking(probing(&[T]));
+    let (first, finished) = mapped_response(&first);
+    let first: Vec<_> = first
+        .into_iter()
+        .flat_map(|turn| event(&mut core, turn))
+        .collect();
+    assert_eq!(output(&first), (OPENING.into(), vec![OPENING]));
+    assert_eq!(output(&synthesised(&mut core, 0)).1, Vec::<&str>::new());
+    let failed = event(&mut core, finished);
+    assert_eq!(output(&failed), (String::new(), Vec::new()));
+    assert_eq!(
+        round(&failed).calls,
+        [(
+            CallId::new("history").unwrap(),
+            ToolOutput::Error(ToolError::Invalid),
+        )]
+    );
+    next_offering(&mut core, 1, &[T]);
+
+    let (retry, finished) = mapped_response(&retry);
+    let mut retry = retry.into_iter();
+    for turn in retry.by_ref() {
+        if matches!(turn, TurnEvent::ToolCallStarted { .. }) {
+            assert_eq!(
+                event(&mut core, turn),
+                [
+                    Effect::Data(DataToShell::Work {
+                        run: R,
+                        work: Work::Note(note.clone().into()),
+                    }),
+                    Effect::Data(DataToShell::Work {
+                        run: R,
+                        work: Work::CallStarted {
+                            call: 1,
+                            tool: Tool::Other,
+                        },
+                    }),
+                ]
+            );
+            break;
+        }
+        assert_eq!(event(&mut core, turn), [], "commentary is held until retry");
+    }
+    let answered: Vec<_> = retry.flat_map(|turn| event(&mut core, turn)).collect();
+    let final_text = "\n\nThe deadline is Friday.";
+    assert_eq!(output(&answered), (final_text.into(), vec![final_text]));
+
+    let effects = event(&mut core, finished);
+    let [Effect::Store(StoreOp::CommitCall(call))] = effects.as_slice() else {
+        panic!("one retry to commit");
+    };
+    let effects = core
+        .handle(Input::CallCommitted {
+            key: call.key.clone(),
+            outcome: Committed::Done,
+            then: None,
+        })
+        .expect("retry committed");
+    assert_eq!(output(&effects), (String::new(), Vec::new()));
+    let written = round(&effects);
+    assert_eq!(
+        written.calls,
+        [(
+            CallId::new("retry").unwrap(),
+            ToolOutput::Text("probed small".into()),
+        )]
+    );
+    let stored = written.text.as_ref().expect("stored note and reply");
+    assert_eq!(&**stored, final_text);
+    assert_eq!(
+        stored
+            .events()
+            .iter()
+            .map(|row| (row.kind, row.text))
+            .collect::<Vec<_>>(),
+        [
+            (EventKind::Note, Some(note.as_str())),
+            (EventKind::AssistantText, Some(final_text)),
+            (EventKind::ToolCall, None),
+        ]
+    );
+    assert_no_preview(&format!("{written:?}"), SENTINEL);
+    assert_no_preview(&marks.text(), SENTINEL);
+}
+
 #[test]
 fn after_an_error_a_final_answer_label_makes_earlier_text_a_note_and_answers_at_once() {
     let mut core = speaking(after_error(probing(&[T])));
     let mut streamed = Vec::new();
-    for turn in labelled_response() {
+    for turn in mapped_response(LABELLED).0 {
         streamed.extend(event(&mut core, turn));
     }
     assert!(
@@ -744,7 +863,7 @@ fn after_an_error_a_final_answer_label_makes_earlier_text_a_note_and_answers_at_
 fn labels_leave_a_response_that_follows_no_error_all_reply() {
     let mut core = speaking(probing(&[T]));
     let mut streamed = Vec::new();
-    for turn in labelled_response() {
+    for turn in mapped_response(LABELLED).0 {
         streamed.extend(event(&mut core, turn));
     }
     assert_eq!(
