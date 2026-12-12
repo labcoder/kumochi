@@ -4,6 +4,7 @@
 //! the bar's drag: what each step asks of the dock, and which changes to the dock end it.
 
 use std::cell::{Cell, RefCell};
+use std::rc::{Rc, Weak};
 
 use kumochi_shell_core::presence::drag::Event;
 use kumochi_shell_core::presence::drag::bar::{Action, BarDrag, within_tap};
@@ -20,6 +21,48 @@ pub(crate) struct PeekPointer {
     pressed: Cell<Option<(Press, Option<[i32; 2]>)>>,
     hovered: Cell<bool>,
     drag: RefCell<BarDrag>,
+}
+
+/// A step of Kumo's pull as the dock's input surface reads it, in physical screen pixels. Kumo's
+/// view turns these into the drag's one ending.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PullInput {
+    /// The left press on Kumo that took the pointer, stamped in the UI thread's input sequence.
+    Press { stamp: u64, at: [i32; 2] },
+    #[cfg_attr(
+        windows,
+        expect(dead_code, reason = "the Windows pull producer is not wired yet")
+    )]
+    Move([i32; 2]),
+    /// The left button's own release.
+    #[cfg_attr(
+        windows,
+        expect(dead_code, reason = "the Windows pull producer is not wired yet")
+    )]
+    Up([i32; 2]),
+    /// The admitted press never acquired capture, so no body has to come home.
+    Aborted,
+    /// The pointer went: capture taken, another button, no release, the dock changed or quit.
+    #[cfg_attr(
+        windows,
+        expect(dead_code, reason = "the Windows pull producer is not wired yet")
+    )]
+    Lost,
+    /// Plain Esc, which the pull held.
+    Escaped,
+}
+
+type Step = dyn Fn(PullInput) -> bool;
+
+/// Direct engine-thread dispatch to the current mount, which alone decides whether a step took.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PullTarget(Rc<RefCell<Option<Weak<Step>>>>);
+
+impl PullTarget {
+    pub(super) fn step(&self, input: PullInput) -> bool {
+        let mounted = self.0.borrow().as_ref().and_then(Weak::upgrade);
+        mounted.is_some_and(|step| step(input))
+    }
 }
 
 /// What a step of the bar's drag asks of the dock.

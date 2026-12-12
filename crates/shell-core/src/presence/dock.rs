@@ -30,6 +30,8 @@ pub struct Dock {
     shown: Shown,
     /// The surface refused or went, or the shell quits: nothing more is asked.
     stopped: bool,
+    /// A pull of Kumo holds the dock where it is: the newest want waits for its end.
+    held: bool,
 }
 
 impl Dock {
@@ -40,7 +42,19 @@ impl Dock {
             out: None,
             shown: Shown::Hidden,
             stopped: false,
+            held: false,
         }
+    }
+
+    /// Keeps the dock where it is during Kumo's pull.
+    pub fn hold(&mut self) {
+        self.held = true;
+    }
+
+    /// Lets go of the dock and asks for the newest wanted place.
+    pub fn release_hold(&mut self, binding: &mut Binding, now: Instant) -> Option<Request> {
+        let let_go = std::mem::take(&mut self.held);
+        let_go.then(|| self.send(binding, now)).flatten()
     }
 
     /// Wants the dock at `position`: asked now unless a request is out, else on its answer.
@@ -130,7 +144,7 @@ impl Dock {
     /// The newest want, unless a request is out or the dock is already there; one the binding
     /// can't ask yet waits for the bind's answer.
     fn send(&mut self, binding: &mut Binding, now: Instant) -> Option<Request> {
-        if self.stopped || self.out.is_some() {
+        if self.stopped || self.held || self.out.is_some() {
             return None;
         }
         let op = self.want?;

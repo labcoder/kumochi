@@ -398,6 +398,31 @@ impl Component for EmptyApp {
                     hold_peek(placed, &poster);
                 }
                 Next::Kumo(facts) => kumo.set(facts),
+                Next::CapturePull(stamp, link) => {
+                    let poster = poster.clone();
+                    let abort = move || {
+                        drop(poster.try_send(NativeEvent::Pull(
+                            stamp,
+                            shell::pointer::PullInput::Aborted,
+                        )));
+                    };
+                    let missed = abort.clone();
+                    ask(
+                        move || {
+                            if link.is_quitting() || link.restarting() || !Os::grant_pull(stamp) {
+                                abort();
+                            }
+                            Some(())
+                        },
+                        None,
+                        root,
+                        move |delivered| {
+                            if delivered != Some(Some(())) {
+                                missed();
+                            }
+                        },
+                    );
+                }
                 Next::Heard(level) => hold_level.set(level),
                 Next::ChordDown => chords.update(|count| *count += 1),
                 Next::Screen(next) => show(next),

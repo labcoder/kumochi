@@ -20,6 +20,8 @@ pub enum PeekEvent {
     /// The pointer entered the dock's owned rows (the corridor counts while open).
     HoverEntered,
     HoverLeft,
+    /// Kumo's pull took or gave back the pointer independently of hover.
+    PullHeld(bool),
     /// A touch or pen tap on the bar shows the peek as a hover would, with a deadline.
     BarTapped,
     /// A newly observed failure, including a failed link with no voice turn.
@@ -44,6 +46,7 @@ pub enum Ending {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct PeekHolders {
     hovered: bool,
+    pulling: bool,
     turn: bool,
     keep_open_until: Option<Instant>,
 }
@@ -60,6 +63,11 @@ impl PeekHolders {
             PeekEvent::HoverLeft if self.hovered => {
                 self.hovered = false;
                 linger(now, LEAVE_GRACE);
+            }
+            PeekEvent::PullHeld(held) => {
+                if std::mem::replace(&mut self.pulling, held) && !held && !self.hovered {
+                    linger(now, LEAVE_GRACE);
+                }
             }
             PeekEvent::BarTapped => linger(now, BAR_TAP_LINGER),
             PeekEvent::Failed(at) => linger(at, FAILED_LINGER),
@@ -78,7 +86,7 @@ impl PeekHolders {
 
     /// The next instant when the peek can close without an input event.
     fn deadline(&self, now: Instant) -> Option<Instant> {
-        if self.hovered || self.turn {
+        if self.hovered || self.pulling || self.turn {
             None
         } else {
             self.keep_open_until.filter(|&end| end > now)
@@ -86,7 +94,7 @@ impl PeekHolders {
     }
 
     fn visibility(&self, now: Instant) -> Visibility {
-        if self.hovered || self.turn || self.deadline(now).is_some() {
+        if self.hovered || self.pulling || self.turn || self.deadline(now).is_some() {
             Visibility::Open
         } else {
             Visibility::Rest
@@ -399,11 +407,9 @@ impl Surfaces {
                 self.dock = dock;
                 None
             }
-            Event::Peek(PeekEvent::HoverEntered | PeekEvent::BarTapped)
-                if self.covered() || self.dock != DockState::Placed =>
-            {
-                None
-            }
+            Event::Peek(
+                PeekEvent::HoverEntered | PeekEvent::BarTapped | PeekEvent::PullHeld(true),
+            ) if self.covered() || self.dock != DockState::Placed => None,
             Event::Peek(event) => {
                 self.peek.update(event, now);
                 None

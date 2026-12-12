@@ -258,3 +258,17 @@ fn a_stop_ends_the_request_out_and_nothing_is_asked_after() {
     assert_eq!(dock.shown(), Shown::Hidden, "its answer counts for nothing");
     assert_eq!(dock.want(B, &mut binding, now), None);
 }
+
+#[test]
+fn a_held_dock_places_only_its_newest_want_once_let_go() {
+    let now = Instant::now();
+    let (mut binding, mut dock) = bound(now);
+    dock.refreshed(Shown::At(A));
+    dock.hold();
+    assert_eq!(dock.want(B, &mut binding, now), None, "the pull holds it");
+    dock.hold();
+    assert_eq!(dock.want(C, &mut binding, now), None);
+    let placed = dock.release_hold(&mut binding, now).expect("let go");
+    assert_eq!((placed.op, dock.due()), (Op::Place(C), Some(now + ANSWER)));
+    assert_eq!(dock.release_hold(&mut binding, now), None, "let go once");
+}

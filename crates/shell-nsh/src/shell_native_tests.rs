@@ -87,6 +87,7 @@ fn next_name(next: &Next) -> &'static str {
         Next::Present(_) => "peek",
         Next::SettleBar(_) => "settled bar",
         Next::Kumo(_) => "kumo",
+        Next::CapturePull(..) => "capture pull",
         Next::Heard(_) => "heard",
         Next::ChordDown => "chord down",
         Next::PeekCopy(_) => "peek copy",

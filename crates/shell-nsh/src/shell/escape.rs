@@ -6,15 +6,17 @@ use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::RunId;
 use kumochi_shell_core::escape::{
-    self, Activity, AfterClear, Escape, Panel, SpeechEscapeOwner, SpeechPress, SpeechRoute,
-    SpeechStop,
+    self, Activity, AfterClear, AfterPull, Escape, Panel, SpeechEscapeOwner, SpeechPress,
+    SpeechRoute, SpeechStop,
 };
 use kumochi_shell_core::link::Session;
 use kumochi_shell_core::link::policy::Told;
+use kumochi_shell_core::presence::wanted::{Event as SurfaceEvent, PeekEvent};
 use kumochi_shell_core::presenter::owner::{self, Port};
 use kumochi_shell_core::settings::Field;
 
-use super::{EscapeAsk, KeyEffect, Next, Owed, Scenes, Shell, TypingEvent};
+use super::pointer::PullInput;
+use super::{EscapeAsk, KeyEffect, Next, Owed, Request, Scenes, Shell, TypingEvent};
 
 const NAMES: [Field; 2] = [Field::Assistant, Field::User];
 
@@ -149,6 +151,92 @@ impl Shell {
             None => {
                 self.escape(Panel::Closed);
             }
+        }
+    }
+
+    pub(super) fn grab_kumo(&mut self, stamp: u64, at: [i32; 2], now: Instant) -> Option<Request> {
+        if self.quitting_or_restarting()
+            || self.pull_stamp.is_some()
+            || !self.pulls.step(PullInput::Press { stamp, at })
+        {
+            return None;
+        }
+        self.pull_stamp = Some(stamp);
+        self.owed
+            .push(Owed::Next(Next::CapturePull(stamp, self.link.clone())));
+        self.pull_hold_changed(now)
+    }
+
+    pub(super) fn pulled(&mut self, stamp: u64, input: PullInput, now: Instant) -> Option<Request> {
+        if self.pull_stamp != Some(stamp) || matches!(input, PullInput::Press { .. }) {
+            return None;
+        }
+        if matches!(input, PullInput::Move(_)) {
+            self.pulls.step(input);
+            return None;
+        }
+        if self.quitting_or_restarting() {
+            self.quit_pull(now);
+            return None;
+        }
+        let took = self.pulls.step(input);
+        self.pull_stamp = None;
+        if took && input == PullInput::Escaped && !self.quitting_or_restarting() {
+            self.pull_escaped(now);
+        }
+        self.pull_hold_changed(now)
+    }
+
+    fn quitting_or_restarting(&self) -> bool {
+        self.quit || self.quitting.is_some() || self.link.is_quitting() || self.link.restarting()
+    }
+
+    /// Drop even a returning picture. A held placement must not replay on the way out.
+    pub(super) fn quit_pull(&mut self, now: Instant) {
+        self.pulls.step(PullInput::Aborted);
+        if self.pull_stamp.take().is_some() {
+            self.placing.stop();
+            let released = self.pull_hold_changed(now);
+            debug_assert!(
+                released.is_none(),
+                "quitting must not replay a dock placement"
+            );
+        }
+    }
+
+    fn pull_hold_changed(&mut self, now: Instant) -> Option<Request> {
+        let held = self.pull_stamp.is_some();
+        self.surface(SurfaceEvent::Peek(PeekEvent::PullHeld(held)), now);
+        if held {
+            self.placing.hold();
+            None
+        } else {
+            self.placing.release_hold(&mut self.dock, now)
+        }
+    }
+
+    /// Esc cancelled the pull, which held it on the UI thread. As every press it takes the screen
+    /// marks, and then, as D1's `AfterPull`, stops only the answer whose marks it took.
+    fn pull_escaped(&mut self, now: Instant) {
+        let speech = SpeechPress::capture(self.speech.lease, now, SpeechEscapeOwner::Panel);
+        let marked = match &self.scenes {
+            Scenes::Drawn(drawings) => drawings.presenter().marks_shown(),
+            Scenes::Refused(_) => None,
+        };
+        let press = escape::Press::new(speech, marked, &self.chat.runs());
+        #[expect(
+            clippy::redundant_closure_for_method_calls,
+            reason = "the method's path fixes the driver's lifetime before the borrow names it"
+        )]
+        self.drive(|driver| driver.marks_changed());
+        match press.after_pull() {
+            Some(AfterPull::Speech(speech)) => {
+                self.stop_speech(speech, now);
+            }
+            Some(AfterPull::Run) => {
+                self.stop_moving();
+            }
+            None => {}
         }
     }
 
