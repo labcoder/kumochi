@@ -23,6 +23,7 @@ use objc2_foundation::{
 };
 
 use crate::presence::desktop::{Desktop, Screen, UnsupportedLayout};
+use crate::presence::geometry::peek::DockArea;
 
 /// The screen worker's limit: a list that fills it may be cut short, so it's refused, as the worker
 /// refuses it.
@@ -64,22 +65,38 @@ pub fn primary_work_area(mtm: MainThreadMarker) -> Result<WorkArea, Unreadable> 
             rect.size.height,
         ]
     });
-    placed(&desktop, frame, visible)
+    let camera = if objc2::available!(macos = 12.0) {
+        let width =
+            |size: objc2_foundation::NSSize| if size.height > 0.0 { size.width } else { 0.0 };
+        [
+            width(primary.auxiliaryTopLeftArea().size),
+            width(primary.auxiliaryTopRightArea().size),
+            primary.safeAreaInsets().top,
+        ]
+    } else {
+        [0.0; 3]
+    };
+    placed(&desktop, frame, visible, camera)
 }
 
-/// The primary display's work area on physical pixels, `[x, y, width, height]`, the desktop's one
+/// The primary display's work area and top edge on physical pixels, the desktop's one
 /// scale, and the primary display's height in points, which flips a frame back to `AppKit`'s
 /// bottom-left points; all from one read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WorkArea {
-    pub area: [i32; 4],
+    pub area: DockArea,
     pub scale: u32,
     pub primary_height: u32,
 }
 
 /// The work area of `desktop`'s primary display, whose `AppKit` frame is `frame` and visible
 /// frame `visible` (bottom-left points). A frame that isn't Quartz's primary display is lagging.
-fn placed(desktop: &Desktop, frame: [f64; 4], visible: [f64; 4]) -> Result<WorkArea, Unreadable> {
+fn placed(
+    desktop: &Desktop,
+    frame: [f64; 4],
+    visible: [f64; 4],
+    camera: [f64; 3],
+) -> Result<WorkArea, Unreadable> {
     let primary = desktop.primary();
     let [width, height] = primary.points.map(f64::from);
     #[expect(
@@ -92,7 +109,10 @@ fn placed(desktop: &Desktop, frame: [f64; 4], visible: [f64; 4]) -> Result<WorkA
     }
     let area = desktop.work_area(visible).ok_or(UnsupportedLayout)?;
     Ok(WorkArea {
-        area: rect(area).ok_or(UnsupportedLayout)?,
+        area: DockArea {
+            work: rect(area).ok_or(UnsupportedLayout)?,
+            top: Some(desktop.display_top(camera).ok_or(UnsupportedLayout)?),
+        },
         scale: primary.scale,
         primary_height: primary.points[1],
     })
@@ -296,10 +316,17 @@ mod tests {
             placed(
                 &retina(),
                 [0.0, 0.0, 1728.0, 1117.0],
-                [0.0, 80.0, 1728.0, 999.0]
+                [0.0, 80.0, 1728.0, 999.0],
+                [0.0; 3]
             ),
             Ok(WorkArea {
-                area: [0, 76, 3456, 1998],
+                area: DockArea {
+                    work: [0, 76, 3456, 1998],
+                    top: Some(crate::presence::geometry::peek::DisplayTop {
+                        width: 3456,
+                        cutout: None
+                    }),
+                },
                 scale: 2,
                 primary_height: 1117,
             })
@@ -314,7 +341,10 @@ mod tests {
             [1728.0, 0.0, 1728.0, 1117.0],
             [0.0, -1117.0, 1728.0, 1117.0],
         ] {
-            assert_eq!(placed(&retina(), frame, visible), Err(Unreadable::Lagging));
+            assert_eq!(
+                placed(&retina(), frame, visible, [0.0; 3]),
+                Err(Unreadable::Lagging)
+            );
         }
     }
 

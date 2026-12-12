@@ -8,7 +8,7 @@ use std::cell::{Cell, RefCell};
 use kumochi_shell_core::presence::drag::Event;
 use kumochi_shell_core::presence::drag::bar::{Action, BarDrag, within_tap};
 use kumochi_shell_core::presence::geometry::Position;
-use kumochi_shell_core::presence::geometry::peek::{self, Click, Press};
+use kumochi_shell_core::presence::geometry::peek::{self, Click, DockArea, Press};
 use kumochi_shell_core::presence::wanted::PeekEvent;
 
 use super::{DockGeometry, NativeEvent, Pick};
@@ -94,7 +94,13 @@ impl PeekPointer {
     }
 
     /// Presses the bar at `at` for a drag over `area` at `scale` under `stamp`; whether it took.
-    pub(crate) fn press_bar(&self, at: [i32; 2], area: [i32; 4], scale: f32, stamp: u64) -> bool {
+    pub(crate) fn press_bar(
+        &self,
+        at: [i32; 2],
+        area: impl Into<DockArea>,
+        scale: f32,
+        stamp: u64,
+    ) -> bool {
         self.drag.borrow_mut().press(at, area, scale, stamp)
     }
 

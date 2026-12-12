@@ -881,7 +881,7 @@ impl Driver<'_> {
             .placed
             .filter(|_| drawings.presenter.holds_scenes());
         let panel = g.panel.map(|_| g.shapes.panel().rect);
-        let placed = settle(shown, g.area, footprint(&g), g.scale, panel);
+        let placed = settle(shown, g.area.work, footprint(&g), g.scale, panel);
         drawings.placed = Some(placed);
         drawings.presenter.set_stage(placed.stage())
     }

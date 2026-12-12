@@ -12,7 +12,7 @@ use kumochi_shell_core::platform::input::{Button, Input, input};
 use kumochi_shell_core::presence::drag::Event;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::{Press, Visibility};
-use nsh_platform_macos::objc2_foundation::NSPoint;
+use nsh_platform_macos::objc2_foundation::{NSPoint, NSRect};
 
 use super::{binding, dock};
 use crate::platform::shell::pointer::{Dragged, PeekPointer};
@@ -38,11 +38,13 @@ enum Heard {
 
 type EscapeLease = escape::EscapeLease<(), native::Escape, native::EscapeRefused>;
 type DragEscape = escape::DragEscape<(), native::Escape, native::EscapeRefused>;
+type Regions = [Option<[i32; 4]>; 3];
 
 /// The confirmed dock the pointer acts on, the shared rules' press, hover and bar drag, the
 /// peek's visible button, and plain Esc, held while the bar is held or a drawing is shown.
 struct Pointer {
     geometry: Option<DockGeometry>,
+    regions: Regions,
     rules: PeekPointer,
     action: Weak<kumochi_shell_core::presence::geometry::peek::Action>,
     escape: Rc<EscapeLease>,
@@ -55,6 +57,7 @@ impl Default for Pointer {
     fn default() -> Self {
         Self {
             geometry: None,
+            regions: [None; 3],
             rules: PeekPointer::default(),
             action: Weak::new(),
             escape: {
@@ -74,16 +77,37 @@ thread_local! {
     static POINTER: RefCell<Pointer> = RefCell::default();
 }
 
-/// The rectangles the pointer owns over `g`: the open corridor and card, else the band, which a
-/// panel grown from the peek never covers; none while the dock shows nothing.
+/// The band, or the open corridor and card. Outside the work area only the mark takes input.
 // shortcut: rectangles, so the card's rounded corners take the pointer too; a native input
 // region would let them through (OSC-435).
-fn owned(g: &DockGeometry) -> [Option<[i32; 4]>; 2] {
-    match g.visibility {
-        None => [None; 2],
-        Some(_) if g.peek_open() => g.shapes.owned_rects(Visibility::Open),
-        Some(_) => g.shapes.owned_rects(Visibility::Rest),
+fn owned(g: &DockGeometry) -> Regions {
+    let visibility = match g.visibility {
+        None => return [None; 3],
+        Some(_) if g.peek_open() => Visibility::Open,
+        Some(_) => Visibility::Rest,
+    };
+    let [strip, card] = g.shapes.owned_rects(visibility);
+    let [wx, wy, ww, wh] = g.area.work;
+    let clipped = strip.and_then(|[x, y, width, height]| {
+        let left = x.max(wx);
+        let top = y.max(wy);
+        let right = (x + width).min(wx + ww);
+        let bottom = (y + height).min(wy + wh);
+        (left < right && top < bottom).then_some([left, top, right - left, bottom - top])
+    });
+    if clipped == strip {
+        [strip, None, card]
+    } else {
+        [Some(g.shapes.pill().rect), clipped, card]
     }
+}
+
+fn confirmed(
+    rect: Option<[i32; 4]>,
+    wanted: NSRect,
+    visible_frame: Option<NSRect>,
+) -> Option<[i32; 4]> {
+    rect.filter(|_| visible_frame == Some(wanted))
 }
 
 fn contains([x, y, width, height]: [i32; 4], [px, py]: [i32; 2]) -> bool {
@@ -95,6 +119,7 @@ impl Pointer {
     fn set(
         &mut self,
         geometry: Option<DockGeometry>,
+        regions: Regions,
         at: Option<[i32; 2]>,
         holds_peek: fn() -> bool,
     ) -> Option<NativeEvent> {
@@ -103,9 +128,11 @@ impl Pointer {
             self.rules.cancel();
             self.give_back();
         }
-        if std::mem::replace(&mut self.geometry, geometry) != geometry {
+        if self.geometry != geometry || self.regions != regions {
             self.rules.drop_press();
         }
+        self.geometry = geometry;
+        self.regions = regions;
         if !geometry.is_some_and(|g| g.visibility == Some(Visibility::Open)) {
             self.action = Weak::new();
         }
@@ -121,7 +148,8 @@ impl Pointer {
     /// What the pointer at `at` would press: only a shape an owned rectangle holds.
     fn target(&self, at: [i32; 2]) -> Option<Press> {
         let g = self.geometry?;
-        if !owned(&g)
+        if !self
+            .regions
             .into_iter()
             .flatten()
             .any(|rect| contains(rect, at))
@@ -151,7 +179,7 @@ impl Pointer {
             return None;
         }
         if self.rules.held_stamp().is_some() {
-            return self.dragging(contact);
+            return self.dragging(contact, holds_peek);
         }
         let told = match contact {
             Contact::Moved(at) => {
@@ -197,7 +225,7 @@ impl Pointer {
 
     /// Acts on `contact` while the bar is pressed. `AppKit` sends the pressing panel the drag and
     /// its release wherever the pointer goes, so no capture is needed.
-    fn dragging(&mut self, contact: Contact) -> Option<Heard> {
+    fn dragging(&mut self, contact: Contact, holds_peek: fn() -> bool) -> Option<Heard> {
         let (event, at) = match contact {
             Contact::Dragged(at) => (
                 Event::Move {
@@ -222,11 +250,11 @@ impl Pointer {
         };
         let target = self.target(at);
         self.retain_tap(target, at);
-        Some(Heard::Drag(self.rules.dragged(
-            event,
-            target,
-            self.geometry,
-        )))
+        let drag = self.rules.dragged(event, target, self.geometry);
+        if matches!(drag, Dragged::Clicked(None)) && target.is_none() {
+            return self.rules.hover(false, holds_peek).map(Heard::Told);
+        }
+        Some(Heard::Drag(drag))
     }
 
     /// Plain Esc while the bar is held ends its drag and press; whether a preview ended. Esc with
@@ -293,8 +321,8 @@ fn physical(at: NSPoint, scale: f32, primary: f64) -> Option<[i32; 2]> {
 /// none; what to tell the pump about the pointer over them now, once it knows the dock.
 #[must_use]
 pub(super) fn set(g: Option<DockGeometry>) -> Option<NativeEvent> {
-    let at = native::show(g);
-    POINTER.with_borrow_mut(|pointer| pointer.set(g, at, crate::platform::app::holds_peek))
+    let (regions, at) = native::show(g);
+    POINTER.with_borrow_mut(|pointer| pointer.set(g, regions, at, crate::platform::app::holds_peek))
 }
 
 /// Does what `heard` asks: a release the pump can't hear is never replayed, so its preview ends.
@@ -464,12 +492,13 @@ mod native {
 
     use super::super::dock;
     use super::{
-        Contact, DockGeometry, Left, POINTER, act, escape_pressed, owned, physical, watched,
+        Contact, DockGeometry, Left, POINTER, Regions, act, confirmed, escape_pressed, owned,
+        physical, watched,
     };
 
     thread_local! {
         /// One panel per owned rectangle, made as first needed.
-        static PANELS: RefCell<[Option<Retained<NSPanel>>; 2]> = const { RefCell::new([None, None]) };
+        static PANELS: RefCell<[Option<Retained<NSPanel>>; 3]> = const { RefCell::new([None, None, None]) };
         /// The primary display's height in points the panels were framed with.
         static PRIMARY: Cell<f64> = const { Cell::new(0.0) };
         /// A check of the held bar's button is pending.
@@ -601,22 +630,25 @@ mod native {
         panel
     }
 
-    /// Frames a panel over each rectangle `g` owns and shows it, and orders the rest out; where
-    /// the pointer is now, in physical pixels.
-    pub(super) fn show(g: Option<DockGeometry>) -> Option<[i32; 2]> {
-        let mtm = MainThreadMarker::new()?;
+    /// Frames a panel over each rectangle `g` owns. Returns only rectangles confirmed visible
+    /// at their frames, and the current pointer location in physical pixels.
+    pub(super) fn show(g: Option<DockGeometry>) -> (Regions, Option<[i32; 2]>) {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return ([None; 3], None);
+        };
         let primary = dock::primary(mtm);
         if let Some(height) = primary {
             PRIMARY.set(height);
         }
-        let rects = g.map_or([None; 2], |g| owned(&g));
+        let mut rects = g.as_ref().map_or([None; 3], owned);
         let mut panels = PANELS.with_borrow(Clone::clone);
-        for (slot, rect) in panels.iter_mut().zip(rects) {
+        for (slot, rect) in panels.iter_mut().zip(&mut rects) {
             let frame = g
-                .zip(rect)
+                .zip(*rect)
                 .zip(primary)
                 .and_then(|((g, rect), primary)| dock::frame(rect, g.scale, primary));
             let Some(frame) = frame else {
+                *rect = None;
                 if let Some(panel) = slot {
                     panel.orderOut(None);
                 }
@@ -629,9 +661,16 @@ mod native {
             if !panel.isVisible() {
                 panel.orderFrontRegardless();
             }
+            *rect = confirmed(*rect, frame, panel.isVisible().then(|| panel.frame()));
+            if rect.is_none() {
+                panel.orderOut(None);
+            }
         }
         PANELS.with_borrow_mut(|slots| *slots = panels);
-        physical(NSEvent::mouseLocation(), g?.scale, primary?)
+        let at = g
+            .zip(primary)
+            .and_then(|(g, primary)| physical(NSEvent::mouseLocation(), g.scale, primary));
+        (rects, at)
     }
 
     /// Holds plain Esc for the bar's drag or a shown drawing, its presses going to the pointer.
@@ -714,7 +753,7 @@ pub(super) mod native {
     use kumochi_shell_core::escape::SpeechEscapeOwner;
     pub(super) use kumochi_shell_core::platform::macos::escape::MacEscapeRefused as EscapeRefused;
 
-    use super::DockGeometry;
+    use super::{DockGeometry, Regions, owned};
 
     thread_local! {
         pub(in crate::platform::macos) static AT: Cell<Option<[i32; 2]>> = const { Cell::new(None) };
@@ -750,8 +789,8 @@ pub(super) mod native {
         Ok(Escape)
     }
 
-    pub(super) fn show(_g: Option<DockGeometry>) -> Option<[i32; 2]> {
-        AT.get()
+    pub(super) fn show(g: Option<DockGeometry>) -> (Regions, Option<[i32; 2]>) {
+        (g.as_ref().map_or([None; 3], owned), AT.get())
     }
 }
 
