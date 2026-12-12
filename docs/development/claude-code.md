@@ -10,7 +10,8 @@ protected-folder and peer-checked pipe adapters for each launch. Startup selects
 before it can run any of that work. Non-Windows builds still refuse native startup without
 creating a worker or transport.
 
-A macOS adapter would have to discover the approved executable and policy sources, hold private
+The dormant macOS adapter can find an install candidate in a supplied profile. A host would
+still have to admit the real home and executable, discover policy sources, hold private
 folders through launch and cleanup, and admit only the expected local bridge peer. Its containment
 also needs to make process creation and admission atomic and prove that the child and its
 descendants ended. The shared queue, deadline and refusal policy stays the same.
@@ -209,8 +210,8 @@ has nothing like integrity labels. Modes don't inherit the way a DACL does, so b
 runs on macOS its launch must give the child, and only the child, umask 077, and must create
 Kumochi's own `mcp.json` exclusively at 0600. Before it's turned on, the base must also be shown
 to be outside file-provider storage, and Kumochi must take no POSIX record locks on any inode in
-the folder, whatever name it uses, since closing a checked file's fd would release them. None of this runs yet: the brain refuses every mode
-on macOS and has no Claude Code host there. Claude Code stays off on the Mac until a check on a
+the folder, whatever name it uses, since closing a checked file's fd would release them. The
+macOS first-light brain has no Claude Code host. Claude Code stays off on the Mac until a check on a
 real account shows its sign-in stays in Kumochi's folder.
 
 A scratch directory does not stand in for native ownership and handle checks, and there is no
@@ -236,11 +237,18 @@ sequenceDiagram
     L-->>R: Done(n, Status)
 ```
 
-- **Finding.** Only `CLAUDE_CODE_PATHS` under the user's profile, never `PATH`. A path that isn't
+- **Finding on Windows.** Only `CLAUDE_CODE_PATHS` under the user's profile, never `PATH`. A path that isn't
   a native `.exe`, or that runs through `node_modules`, is `Unsupported::Shim` before anything is
   looked at. The version is `--version`'s first word; any version that parses is run, and the
   view shows it. Kumochi pins the model alias it requests, not the backend the CLI resolves on an
   internal retry.
+- **Finding on macOS (dormant).** Only `.local/bin/claude` under the supplied absolute profile.
+  The last name may be a single link to `.local/share/claude/versions/<major.minor.patch>`,
+  absolute or relative to `bin`. The adapter checks that spelling, then opens the expected
+  directories without following links. It checks a single-link owner-executable file and a
+  bounded thin 64-bit Mach-O executable header for the current architecture. Universal images
+  are not supported yet. This identifies a candidate, not a signature or a guarantee that the
+  path still names the same image. No Mac startup path searches for or launches it.
 - **Before every start.** Kumochi's `claude-code` folder sits in the brain's local root: the
   Known Folder in an ordinary build, never `LOCALAPPDATA`, and the override pair's local half in
   Gate and debug builds, so a gate run's lock and Claude Code folder land in that run's own

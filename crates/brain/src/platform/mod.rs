@@ -230,7 +230,19 @@ pub(crate) use macos::instance::{InstanceLock, KeychainItem as InstanceItem, ins
 #[cfg(target_os = "macos")]
 pub(crate) use macos::capture::{display_at, screen_capturer};
 #[cfg(target_os = "macos")]
+pub(crate) use macos::claude_install::locate as locate_claude;
+#[cfg(target_os = "macos")]
 pub(crate) use macos::clock::{qpc_at, qpc_left};
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn locate_claude(
+    profile: &std::path::Path,
+) -> Result<std::path::PathBuf, crate::engines::claude_code::install::FindError> {
+    crate::engines::claude_code::install::locate_in(
+        profile,
+        kumochi_protocol::constants::CLAUDE_CODE_PATHS,
+    )
+}
 
 #[cfg(all(windows, feature = "test-support"))]
 pub use windows::{WindowProbe, WindowSample, WindowSession};

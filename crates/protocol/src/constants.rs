@@ -483,6 +483,10 @@ pub fn generation_hex(id: &[u8; 16]) -> String {
 }
 /// Where Claude Code's native installer puts `claude.exe`, under `%USERPROFILE%`, in the order they're tried.
 pub const CLAUDE_CODE_PATHS: &[&str] = &[r".local\bin\claude.exe"];
+/// Native macOS launcher relative to the profile's `.local` directory.
+pub const MAC_CLAUDE_BIN: &str = "bin/claude";
+/// Native macOS version store relative to the same `.local` directory.
+pub const MAC_CLAUDE_VERSIONS: &str = "share/claude/versions";
 /// Dev builds only: set this to a file path and the brain records every pipe frame there, for
 /// `cargo xtask pipe-dump`. Capabilities are zeroed in the recording.
 pub const PIPE_TAP_ENV: &str = "KUMOCHI_PIPE_TAP";
