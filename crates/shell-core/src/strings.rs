@@ -505,6 +505,7 @@ texts! {
     ScreenHistoryAttached => "screen-history-attached",
     ShowScreenHistory => "show-screen-history",
     ShowScreen => "show-screen",
+    ShowScreenSaveOnly => "show-screen-save-only",
     ShowScreenHelp => "show-screen-help",
     ShowScreenHelpClaudeCode => "show-screen-help-claude-code",
     ShowScreenChanged => "show-screen-changed",

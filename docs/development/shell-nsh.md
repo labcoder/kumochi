@@ -2753,8 +2753,9 @@ all stays here, What leaves and No tracking, then "Your data". The switch reads 
 built from the shared settings and saves `Save::ShowScreen` through `Shell::privacy_pressed`, one
 save at a time, under the settings view it was pressed on; a refusal returns it to the saved
 choice with the reason. The save's revoke and refresh steps aren't run: no notice or marks show
-here, and a hold's `Begin` and release read the choice in flight. The help is the general one,
-never Claude Code's.
+here, and a hold's `Begin` and release read the choice in flight. When the host has no `Keys`
+backend, the switch's visible and accessible description says it only saves the choice. Wired
+hosts keep the general screen-sharing help. The privacy disclosures are the same on both.
 Paper's Your files row with Open folder isn't drawn: no shell has a way to open the profile's
 folder yet. "Your data" holds Clear Kumo's chat, then Delete everything.
 

@@ -591,6 +591,7 @@ screen-not-included-changed = Screen not included: the window changed
 screen-not-included-turned-off = Screen not included: you turned screen sharing off
 screen-history-attached = A screenshot of the window under your pointer may have been sent with this message. { $app } does not save the image in chat history.
 show-screen = { $assistant } can see what you see
+show-screen-save-only = In this build of { $app }, this switch only saves your choice. It doesn’t take or send screenshots.
 show-screen-help = When you let go of the shortcut, { $app } sends one screenshot of the screen your pointer is on, as it is, with your words to the model you're using. It sends it nowhere else and keeps no copy once the answer is done.
 # Shown instead of show-screen-help only while the screen offer goes to Claude Code.
 show-screen-help-claude-code = { $app } passes the picture to Claude Code on standard input, not on the command line, and does not save the image in chat history. It gives each question a private temporary folder and tries to remove it after the process stops. Cleanup can be delayed or fail. { $app } cannot guarantee what copies Claude Code or its provider retains.

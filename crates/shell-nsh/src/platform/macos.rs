@@ -112,7 +112,7 @@ impl Host for Mac {
     const DELETE_EVERYTHING: bool = false;
 
     /// The dock's window, plain Esc and drawings, which only first light's Dev build reaches: `start`
-    /// refuses any other. The pump fails the keys and the screen watch.
+    /// refuses any other. The pump leaves keys unwired and fails the screen watch.
     const REPORT: Report = Report::wired(&[Role::Surfaces, Role::Escape, Role::Drawing]);
 
     /// The slot, which first touch fills later.
