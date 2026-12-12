@@ -50,6 +50,9 @@ pub(crate) fn parse_status(
     if exit > 1 {
         return Err(StatusFailure::Exit);
     }
+    if stdout.trim_ascii_start().first() != Some(&b'{') {
+        return Err(StatusFailure::Malformed);
+    }
     let fields: Fields = serde_json::from_slice(stdout).map_err(|_| StatusFailure::Malformed)?;
     match fields.config_directory {
         Some(dir) if Path::new(&dir) != config || dir.as_str() != config.as_os_str() => {

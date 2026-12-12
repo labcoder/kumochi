@@ -123,10 +123,12 @@ fn anything_but_the_expected_object_is_malformed() {
     let dir = config().to_str().expect("text").to_owned();
     let whole = status("true", &dir);
     let truncated = &whole[..whole.len() - 1];
+    let positional = format!("[true,{}]", serde_json::to_string(&dir).expect("a string"));
     for bad in [
         &b""[..],
         b"signed in",
         b"[]",
+        positional.as_bytes(),
         b"null",
         truncated,
         br#"{"configDirectory":"C:\\x"}"#,
