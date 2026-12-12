@@ -943,13 +943,14 @@ fn only_a_mac_first_light_debug_build_opens_the_draw_replay() {
 /// First light's own prerequisites on scratch custody: only a macOS `first-light` build has them.
 #[cfg(all(target_os = "macos", feature = "first-light"))]
 mod first_light {
+    use std::ffi::OsString;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
 
     use std::sync::OnceLock;
 
     use kumochi_protocol::constants::{
-        AUTHORITY_FILE, CONFIG_FILE, DATA_DIR, LOGS_DIR, SHELL_LOCK, STORE_FILE,
+        AUTHORITY_FILE, CONFIG_FILE, DATA_DIR, FIXTURE_ENV, LOGS_DIR, SHELL_LOCK, STORE_FILE,
     };
     use objc2_security::{errSecInteractionNotAllowed, errSecItemNotFound, errSecSuccess};
 
@@ -1109,6 +1110,36 @@ mod first_light {
         instance_fixture_clean(support, expected);
     }
 
+    fn overridden(read: impl Fn(&str) -> Option<OsString>) -> bool {
+        [FIXTURE_ENV, "SSL_CERT_FILE", "SSL_CERT_DIR"]
+            .into_iter()
+            .any(|key| read(key).is_some())
+    }
+
+    fn offline_fixture(label: &str) -> PathBuf {
+        assert!(
+            !overridden(|key| std::env::var_os(key)),
+            "offline startup requires no fixture or TLS overrides"
+        );
+        instance_fixture(label)
+    }
+
+    #[test]
+    fn offline_start_refuses_even_empty_or_non_unicode_overrides() {
+        use std::os::unix::ffi::OsStringExt as _;
+
+        assert!(!overridden(|_| None));
+        for name in [FIXTURE_ENV, "SSL_CERT_FILE", "SSL_CERT_DIR"] {
+            for value in [
+                OsString::new(),
+                OsString::from_vec(vec![0xff]),
+                "path".into(),
+            ] {
+                assert!(overridden(|key| (key == name).then(|| value.clone())));
+            }
+        }
+    }
+
     /// A Quit run on custody in `support`; `item` makes the instance store.
     async fn run_quit<S: InstanceStore>(
         support: &Path,
@@ -1138,8 +1169,7 @@ mod first_light {
         )
     }
 
-    /// What a Quit run leaves in its root: the lock, the store, the authority, closed, and the
-    /// settings the Quit saved.
+    /// A signed-out root with no runs also gets settings at startup to record onboarding owed.
     const RAN: [&str; 4] = [SESSION_LOCK, STORE_FILE, AUTHORITY_FILE, CONFIG_FILE];
 
     /// The files a store and an authority keep, by inode, to tell a reopen from a replacement.
@@ -1159,7 +1189,7 @@ mod first_light {
     #[tokio::test]
     #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
     async fn a_root_serves_a_quit_cleanly_and_a_second_run_reopens_it() {
-        let support = instance_fixture("fl-reopen");
+        let support = offline_fixture("fl-reopen");
         let product = support.join(DATA_DIR);
         let mut first = Offline::new();
         let budget = first.inner.budget.clone();
@@ -1195,7 +1225,7 @@ mod first_light {
     #[tokio::test]
     #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
     async fn an_existing_empty_root_opens() {
-        let support = instance_fixture("fl-existing");
+        let support = offline_fixture("fl-existing");
         drop(SessionCustody::bootstrap_at(&support).expect("an earlier custody made the root"));
         std::fs::remove_file(support.join(DATA_DIR).join(SESSION_LOCK)).unwrap();
         let mut pre = Offline::new();
@@ -1212,7 +1242,7 @@ mod first_light {
     async fn a_moved_in_root_keeps_its_thread_but_quarantines_the_foreign_key() {
         use std::os::unix::fs::DirBuilderExt as _;
 
-        let support = instance_fixture("fl-stale");
+        let support = offline_fixture("fl-stale");
         let stale = support.join("stale");
         std::fs::DirBuilder::new()
             .mode(0o700)
@@ -1263,7 +1293,7 @@ mod first_light {
     #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
     async fn a_root_replaced_during_the_run_does_not_settle_clean() {
         for reopened in [false, true] {
-            let support = instance_fixture("fl-swapped");
+            let support = offline_fixture("fl-swapped");
             let (product, moved) = (support.join(DATA_DIR), support.join("moved"));
             if reopened {
                 drop(SessionCustody::bootstrap_at(&support).expect("an earlier custody's root"));
@@ -1350,7 +1380,7 @@ mod first_light {
     #[tokio::test]
     #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
     async fn a_legacy_refusal_leaves_only_custodys_lock_and_the_next_run_opens_it() {
-        let support = instance_fixture("fl-legacy");
+        let support = offline_fixture("fl-legacy");
         let mut pre = Offline::with(present);
         assert_eq!(
             run_quit(&support, &mut pre, || Ok(Slot::default())).await,
@@ -1749,6 +1779,85 @@ mod first_light {
 
     const INIT_CHILD: &str = "KUMOCHI_TEST_FIRST_LIGHT_INIT_CHILD";
     const INITIALIZED: i32 = 77;
+    const INTERRUPTED: i32 = 91;
+
+    #[test]
+    #[ignore = "child of the isolated interrupted-root test only"]
+    fn interrupted_child() {
+        use crate::connections::authority::Kind;
+        use kumochi_protocol::message::RunId;
+
+        if std::env::var(INIT_CHILD).as_deref() != Ok("interrupted_child") {
+            return;
+        }
+        let support = std::env::current_dir().unwrap();
+        assert_eq!(std::fs::read_dir(&support).unwrap().count(), 0);
+        let custody = custody_at(&support).unwrap();
+        let mut opened = Offline::new().open(&custody, &mut false).unwrap();
+        opened
+            .store
+            .begin_turn(opened.main_thread, None, RunId(1), "committed")
+            .unwrap();
+        let Some(BoundOpen::Ready(authority)) = &mut opened.bound else {
+            panic!("fresh authority");
+        };
+        let _pending = authority.begin(Kind::AnthropicKey, 0, 16).unwrap();
+        std::process::exit(INTERRUPTED);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a commissioned private APFS parent and no debug fixture (FIXTURE_ENV), \
+        SSL_CERT_FILE or SSL_CERT_DIR in the test process (including Cargo config); \
+        STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test --locked --offline -p kumochi-brain \
+        --features first-light --lib -- --ignored --exact \
+        startup::parent_bound::tests::first_light::an_interrupted_root_recovers_both_commits \
+        --test-threads=1"]
+    async fn an_interrupted_root_recovers_both_commits() {
+        use rusqlite::{Connection, OpenFlags};
+
+        let support = offline_fixture("fl-interrupted");
+        assert_eq!(
+            fixture_exit(&support, "interrupted_child"),
+            Some(INTERRUPTED)
+        );
+        let product = support.join(DATA_DIR);
+        let kept = inodes(&product);
+        for database in [STORE_FILE, AUTHORITY_FILE] {
+            let wal = product.join(format!("{database}-wal"));
+            assert!(std::fs::metadata(wal).unwrap().len() > 0);
+        }
+        let mut pre = Offline::new();
+        let slot = Slot::default();
+        assert_eq!(
+            run_quit(&support, &mut pre, || Ok(slot.clone())).await,
+            Ok(())
+        );
+        assert!(!slot.present());
+        assert_eq!(pre.inner.budget.spent(), 0);
+        assert_eq!(inodes(&product), kept);
+        let read = |name: &str| {
+            Connection::open_with_flags(product.join(name), OpenFlags::SQLITE_OPEN_READ_WRITE)
+                .unwrap()
+        };
+        let run: (String, String, i64) = read(STORE_FILE)
+            .query_row(
+                "SELECT state, reason, (SELECT count(*) FROM events WHERE run = 1
+                 AND kind = 'user' AND text = 'committed') FROM runs WHERE id = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(run, ("failed".to_owned(), "crash".to_owned(), 1));
+        let generation: (String, i64) = read(AUTHORITY_FILE)
+            .query_row(
+                "SELECT state, lifetime FROM generations, control WHERE kind = 'anthropic'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(generation, ("removed".to_owned(), 2));
+        clean(&support, &[SESSION_LOCK, STORE_FILE, AUTHORITY_FILE]);
+    }
 
     /// Run only by the test below, as a child: init installs process-wide services.
     #[test]
@@ -1766,25 +1875,19 @@ mod first_light {
         });
     }
 
-    #[test]
-    fn first_light_init_starts_the_services_with_no_file_log_or_subscriber() {
-        let scratch = Scratch::new("fl-init");
-        std::fs::create_dir_all(scratch.dir()).expect("scratch folder");
-        let home: PathBuf = scratch.dir().join("home");
+    fn fixture_exit(dir: &Path, test: &str) -> Option<i32> {
         #[expect(
             clippy::disallowed_methods,
             reason = "this macOS test runs its own fixture child, which inherits no handles"
         )]
         let mut child = Command::new(std::env::current_exe().expect("this test binary"))
-            .args([
-                "--ignored",
-                "--exact",
-                "startup::parent_bound::tests::first_light::init_child",
-            ])
+            .args(["--ignored", "--exact"])
+            .arg(format!("startup::parent_bound::tests::first_light::{test}"))
             .env_clear()
-            .env(INIT_CHILD, "1")
-            .env("HOME", &home)
-            .current_dir(scratch.dir())
+            .env(INIT_CHILD, test)
+            .env("HOME", dir.join("home"))
+            .current_dir(dir)
+            .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -1797,20 +1900,27 @@ mod first_light {
             if std::time::Instant::now() >= by {
                 let stopped =
                     child.kill().is_ok() || child.try_wait().expect("the child's status").is_some();
-                assert!(stopped, "couldn't stop the init child");
+                assert!(stopped, "couldn't stop the fixture child");
                 let reap_by = std::time::Instant::now() + Duration::from_secs(2);
                 while child.try_wait().expect("the child's status").is_none() {
                     assert!(
                         std::time::Instant::now() < reap_by,
-                        "the init child didn't exit"
+                        "the fixture child didn't exit"
                     );
                     std::thread::sleep(Duration::from_millis(10));
                 }
-                panic!("the init child didn't end by its deadline");
+                panic!("the fixture child didn't end by its deadline");
             }
             std::thread::sleep(Duration::from_millis(10));
         };
-        assert_eq!(status.code(), Some(INITIALIZED));
+        status.code()
+    }
+
+    #[test]
+    fn first_light_init_starts_the_services_with_no_file_log_or_subscriber() {
+        let scratch = Scratch::new("fl-init");
+        std::fs::create_dir_all(scratch.dir()).expect("scratch folder");
+        assert_eq!(fixture_exit(scratch.dir(), "init_child"), Some(INITIALIZED));
         assert_eq!(
             std::fs::read_dir(scratch.dir()).expect("scratch").count(),
             0,

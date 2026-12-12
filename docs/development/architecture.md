@@ -189,6 +189,12 @@ authority and the settings: a newer schema or a mid-purge store refuses through 
 recovers, settings that don't parse fall back to read-only defaults, and credentials stay fenced by
 the authority's custody tag. A copy with different custody keeps its history but can't use the
 original credentials. Moving the same authority back under the same anchor isn't a copy.
+
+The isolated first-light recovery test exits its fixture child after committing an active run
+and a pending generation, without dropping either SQLite connection. The next normal open must
+keep the committed event, fail the run with `crash`, and retire the pending generation. This
+tests process loss, not power loss; the credential store and instance item are fakes.
+
 A same-user writer between runs isn't detected, as on Windows. Custody's held chain is its record
 of the root for the run: `open` and settlement inspect each held folder again by its descriptor,
 the way the acquisition's walk did (the same object, named by its name in its parent with no link,
