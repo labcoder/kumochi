@@ -2,6 +2,38 @@ use std::{fs, io};
 
 use super::{BUILD_ID, ControlToShell, LinkError, Pipe, frame, welcome};
 
+#[cfg(target_os = "macos")]
+#[test]
+fn only_reaped_recovery_codes_name_a_remedy_and_first_touch_wins() {
+    use super::{FirstTouchError, Refusal};
+    use crate::platform::child::{Exit, Settled};
+
+    for (code, expected) in [(79, Refusal::StoreRetired), (80, Refusal::EraseOwed)] {
+        let settled = Settled::Reaped(Exit::Code(code));
+        assert_eq!(
+            LinkError::Tuning.after_settlement(settled).refusal(),
+            expected
+        );
+        let first = LinkError::FirstTouch(FirstTouchError::Busy);
+        assert_eq!(
+            first.after_settlement(settled).refusal(),
+            Refusal::FirstTouch(FirstTouchError::Busy)
+        );
+    }
+    for settled in [
+        Settled::Reaped(Exit::Code(70)),
+        Settled::Reaped(Exit::Code(76)),
+        Settled::Reaped(Exit::Signal(79)),
+        Settled::Unsettled,
+        Settled::Lost,
+    ] {
+        assert_eq!(
+            LinkError::Tuning.after_settlement(settled).refusal(),
+            Refusal::Connect
+        );
+    }
+}
+
 #[test]
 fn build_mismatch_log_does_not_include_the_peer_build() {
     const SENTINEL: &str = "d0-peer-build-sentinel";

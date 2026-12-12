@@ -235,6 +235,45 @@ async fn an_open_refused_before_the_store_settles_it_confirmed() {
     drop(held);
 }
 
+#[tokio::test]
+async fn a_retired_store_refuses_before_sqlite_and_settles_confirmed() {
+    let scratch = Scratch::new("root-open-retired");
+    std::fs::create_dir(scratch.dir()).expect("scratch folder");
+    let mut old = scratch.db().into_os_string();
+    old.push(".purge-old");
+    std::fs::write(&old, b"old copy").expect("a purge's old copy");
+    let (mut root, _) = root();
+    let (mut pre, _holding) = Scripted::new(&scratch, Start::Held);
+    assert!(matches!(
+        root.start(&mut pre, fail_at(None)),
+        Err(BrainError::Store(crate::store::StoreError::Retired))
+    ));
+    let settled = Box::pin(root.settle(None, ())).await;
+    assert_eq!(settled.runtime.store, Stage::Confirmed);
+    let pair = FakePair::default();
+    assert_eq!(
+        staged(&pair, &live(), later(), &mut pre).await,
+        Err(ParentBoundError::Retired)
+    );
+    assert_eq!(pair.reached(), 2, "admitted, never served");
+    assert!(!scratch.db().exists());
+    assert_eq!(std::fs::read(old).unwrap(), b"old copy");
+}
+
+#[tokio::test]
+async fn a_possible_erase_refuses_after_admission_without_opening_the_store() {
+    let scratch = Scratch::new("root-erase-owed");
+    let (mut pre, _holding) = Scripted::new(&scratch, Start::Held);
+    pre.open_error = Some(BrainError::EraseOwed);
+    let pair = FakePair::default();
+    assert_eq!(
+        staged(&pair, &live(), later(), &mut pre).await,
+        Err(ParentBoundError::EraseOwed)
+    );
+    assert_eq!(pair.reached(), 2, "admitted, never served");
+    assert!(!scratch.db().exists());
+}
+
 /// An open that fails after SQLite opened has dropped a raw store, which nothing confirms.
 #[tokio::test]
 async fn an_open_failed_after_the_store_settles_it_unconfirmed() {
@@ -860,6 +899,8 @@ fn the_exit_follows_the_served_end_unless_a_stage_is_short_of_confirmed() {
     for refused in [
         ParentBoundError::Unsupported,
         ParentBoundError::Busy,
+        ParentBoundError::Retired,
+        ParentBoundError::EraseOwed,
         ParentBoundError::Refused,
     ] {
         assert_eq!(exit(&Err(refused), clean), Err(refused));
@@ -874,6 +915,14 @@ fn the_exit_follows_the_served_end_unless_a_stage_is_short_of_confirmed() {
             exit(&Err(refused), short),
             Err(ParentBoundError::Incomplete),
             "{refused:?}"
+        );
+        let failed = Settled {
+            item: Stage::Failed,
+            ..clean
+        };
+        assert_eq!(
+            exit(&Err(refused), failed),
+            Err(ParentBoundError::Incomplete)
         );
     }
 }
@@ -1381,6 +1430,50 @@ mod first_light {
         ));
         assert!(!acquired);
         assert!(Observation::current().is_none());
+    }
+
+    #[cfg(draw_replay)]
+    #[test]
+    fn draw_refuses_saved_settings_and_lone_profile_files_before_opening_the_store() {
+        use std::os::unix::fs::DirBuilderExt as _;
+
+        let scratch = Scratch::new("fl-draw-leftovers");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(scratch.dir())
+            .expect("private scratch folder");
+        let dir = scratch.dir().canonicalize().expect("scratch path");
+        let profile = crate::profile_lock(&dir.join(SESSION_LOCK)).expect("scratch profile");
+        let mut names = vec![
+            CONFIG_FILE.to_owned(),
+            format!("{CONFIG_FILE}.tmp"),
+            format!("{STORE_FILE}.purge-old"),
+        ];
+        for db in [
+            STORE_FILE.to_owned(),
+            AUTHORITY_FILE.to_owned(),
+            format!("{STORE_FILE}.purge-snapshot"),
+            format!("{STORE_FILE}.purge-clean"),
+        ] {
+            names.extend(["", "-wal", "-shm", "-journal"].map(|suffix| format!("{db}{suffix}")));
+        }
+        let saved =
+            r#"default_model = { model = "saved-model", effort = "High", connection = "ChatGpt" }"#;
+        for name in names {
+            let leftover = dir.join(&name);
+            std::fs::write(&leftover, saved).expect("plant one file");
+            let mut acquired = false;
+            let opened = FirstLight {
+                mode: StartMode::Draw,
+                ..FirstLight::new()
+            }
+            .open_lent(Arc::clone(&profile), &mut acquired);
+            assert!(!acquired, "{name}: no store may open");
+            assert!(refused_root(&opened), "{name}");
+            assert_eq!(entries(&dir), sorted(&[SESSION_LOCK, &name]));
+            assert_eq!(std::fs::read_to_string(&leftover).unwrap(), saved);
+            std::fs::remove_file(leftover).expect("remove the fixture file");
+        }
     }
 
     /// A lent profile serves the drawing replay in draw mode and nothing extra otherwise. Run

@@ -276,6 +276,12 @@ pub enum ParentBoundError {
     /// not private, a link or not a plain folder.
     #[error("the data folder isn't private to this user")]
     Untrusted,
+    /// The store is missing and a purge's old copy may remain.
+    #[error("the store is missing after a purge")]
+    Retired,
+    /// This build cannot rule out a pending erase or finish one.
+    #[error("a profile erase may be pending")]
+    EraseOwed,
     /// The parent, the inherited pair, the greeting or the commit claim refused.
     #[error("parent-bound startup was refused")]
     Refused,

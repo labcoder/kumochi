@@ -651,8 +651,13 @@ impl OpenedState {
         acquired: &mut bool,
     ) -> Result<Self, BrainError> {
         let (profile, mut store) = open().inspect_err(|error| {
-            // Past the profile lock, SQLite may already be open: Unconfirmed only costs a 70.
-            *acquired = !matches!(error, BrainError::ProfileBusy | BrainError::ProfileLock(_));
+            // Retired refuses before SQLite; other store errors can follow a successful open.
+            *acquired = !matches!(
+                error,
+                BrainError::ProfileBusy
+                    | BrainError::ProfileLock(_)
+                    | BrainError::Store(store::StoreError::Retired)
+            );
         })?;
         *acquired = true;
         let recovered = store.recover()?;

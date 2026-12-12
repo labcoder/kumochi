@@ -256,6 +256,12 @@ pub const BRAIN_EXIT_BUSY: u8 = 75;
 /// above it or its lock as not this user's private folder: the shell says so and ends.
 pub const BRAIN_EXIT_FOLDER_UNTRUSTED: u8 = 78;
 
+/// A parent-bound brain found a missing store whose old copy may remain after a purge.
+pub const BRAIN_EXIT_STORE_RETIRED: u8 = 79;
+
+/// A parent-bound brain couldn't rule out a pending erase, which it can't complete.
+pub const BRAIN_EXIT_ERASE_OWED: u8 = 80;
+
 /// A detached brain's exit code when the OS credential store is too full to take its instance
 /// capability: the shell that started it shows how to make room instead of retrying.
 pub const BRAIN_EXIT_STORE_FULL: u8 = 77;

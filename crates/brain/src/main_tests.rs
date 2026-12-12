@@ -241,6 +241,8 @@ fn each_parent_bound_end_exits_with_its_own_code() {
         (Err(ParentBoundError::Busy), 75),
         (Err(ParentBoundError::Refused), 76),
         (Err(ParentBoundError::Untrusted), 78),
+        (Err(ParentBoundError::Retired), 79),
+        (Err(ParentBoundError::EraseOwed), 80),
     ] {
         assert_eq!(parent_bound_exit(ran), code, "{ran:?}");
     }

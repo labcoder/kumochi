@@ -69,6 +69,7 @@ pub use drawing::DrawingRecovery;
 pub use held::UnsentScreen;
 #[cfg(test)]
 pub(crate) use pages::Pages;
+pub(crate) use purge::files as purge_files;
 pub use purge::{Cancel, Copied, Leftovers, Owed, Swap};
 #[cfg(test)]
 pub(crate) use purge::{Pause, Pauses, Point};
@@ -110,10 +111,8 @@ pub enum StoreError {
     /// A new thread or run id isn't above the highest ever issued.
     #[error("the id was issued before")]
     StaleId,
-    /// The store's file is gone but the old store a purge replaced is still beside it, so
-    /// something went wrong mid-swap; nothing is opened or removed until a person looks.
-    /// shortcut: the brain only logs this and doesn't start; tell the user what to do with
-    /// `kumochi.db.purge-old` once the shell can show brain errors.
+    /// The store is missing and a purge's old copy may remain. Refused before SQLite opens.
+    /// shortcut: detached startup only logs this; show recovery steps once it can surface errors.
     #[error("the store's file is missing, but a purge's old copy of it remains")]
     Retired,
     /// A page couldn't be read or encoded; SQLite details may contain user content.

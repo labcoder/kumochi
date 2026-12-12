@@ -177,7 +177,7 @@ only after the stages have dropped and the item has settled. This binds the path
 folder's identity if it's replaced. A fixture's token custody lends nothing, so its fixture opens
 a scratch profile instead.
 
-Custody reopens any product folder of this edition that storage admits, an earlier run's or
+Normal custody reopens any product folder of this edition that storage admits, an earlier run's or
 one it creates, as Windows does (OSC-1639, reversing r3's fresh-only rule). Admission is the
 same whoever made the folder, including one raced in between the lookup and `mkdirat`: this
 user's, private, no ACL, not a link, on the anchor's volume, and never repaired. A refusal there
@@ -240,7 +240,7 @@ platforms have no pair to make one, and the tests drive the same root with a fak
 | Any stage short of Confirmed, a root custody no longer holds, or an incomplete Quit | `Incomplete`, over every other row |
 | An authenticated Quit that completed | `Ok` |
 | Lost, Fatal, Broken or Unavailable, even after a clean close | `Refused` |
-| A refusal before serving | that refusal: `Unsupported`, `Busy` or `Refused` |
+| A refusal before serving | that refusal: `Unsupported`, `Busy`, `Untrusted`, `Retired`, `EraseOwed` or `Refused` |
 
 The production prerequisites, `FirstLight`, are ready only where the support table admits
 parent-bound: the macOS `first-light` Dev build. Everywhere else they refuse at `ready`, and the
@@ -257,10 +257,14 @@ support table refuses before that anyway. On first light:
   brain has no log at first light; that's a first-light-only gap, not G-2 evidence, and the
   admitted brain log (L1) lands before the feature leaves the support table.
 - `open` runs once per process. Custody's held chain must still pass; a root moved from it, or a
-  second `open`, refuses before SQLite opens. Then the store, the authority and the settings open
+  second `open`, refuses before SQLite opens. On a normal start the store, authority and settings open
   whatever an earlier run left, with `Store::recover` and the purger acting on it as on Windows.
   A same-user rename between the check and SQLite's pathname open stays possible; this isn't a
-  held store. Only after those checks does a `--draw-replay` start open the drawing replay, with
+  held store. A possible pending erase (`EraseOwed`) or a missing store whose old copy may remain
+  (`Retired`) stops the start before SQLite, so neither leaves a store to confirm at settlement.
+- `--draw-replay` refuses an existing product folder, even one raced in before exclusive creation.
+  Before opening the replay or the store it also checks for both databases, their sidecars, purge
+  files, settings and temporary settings. Any of those files stops the replay. The replay has
   a receipt of its own: one model request, stamped on the brain's clock and written nowhere.
   The root holds no settings file, so no model is chosen at open: the shell chooses the replay's
   model (`draw-replay`, Low, ChatGPT) with its `SetDefaultModel` settings op and sends its first

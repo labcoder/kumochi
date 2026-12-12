@@ -34,10 +34,10 @@ impl fmt::Debug for SessionCustody {
 }
 
 impl SessionCustody {
-    /// Holds the OS-resolved Support folder's product folder, an earlier run's or one it creates,
-    /// and locks the session leaf in it. Every refusal comes before any item call.
-    pub(in crate::startup) fn bootstrap() -> Result<Self, CustodyError> {
-        platform::instance_custody().map(Self::held)
+    /// Locks the session in the OS-resolved Support folder's product folder, which Draw must
+    /// create itself. Every refusal comes before any item call.
+    pub(in crate::startup) fn bootstrap(mode: crate::StartMode) -> Result<Self, CustodyError> {
+        platform::instance_custody(mode).map(Self::held)
     }
 
     /// `bootstrap` under a test's own Support folder: Busy while another holds its lock.

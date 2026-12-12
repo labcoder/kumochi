@@ -197,7 +197,7 @@ impl crate::startup::instance::InstanceStore for InstanceItem {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn instance_custody() -> Result<InstanceLock, CustodyError> {
+pub(crate) fn instance_custody(_: crate::StartMode) -> Result<InstanceLock, CustodyError> {
     Err(CustodyError::NotAdmitted)
 }
 

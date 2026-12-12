@@ -4,9 +4,11 @@
 //! `first-light`, has prerequisites that are ready; every other build refuses at `ready`.
 
 use std::io;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use kumochi_protocol::constants::{AUTHORITY_FILE, CONFIG_FILE, STORE_FILE};
 use kumochi_protocol::message::{CAPABILITY_LEN, Incarnation, IssueSession};
 use tokio::sync::watch;
 use tokio::time::Instant;
@@ -20,6 +22,7 @@ use crate::platform::credential::CredentialStoreError;
 use crate::platform::shell_process::Committed;
 use crate::platform::{self, Job, Mode, SessionLock, ShellProcess};
 use crate::runtime::{Brain, Ended, Quit, Selected, Shutdown, Stage, Terminal, account::Accounts};
+use crate::store::StoreError;
 use crate::{BrainError, ParentBoundError, StartMode};
 
 /// How long admission and the stages have, from before the first bootstrap action. Settlement
@@ -91,6 +94,9 @@ impl FirstLight {
         profile: Arc<SessionLock>,
         acquired: &mut bool,
     ) -> Result<OpenedState, BrainError> {
+        if self.mode == StartMode::Draw && !untouched(profile.data_dir()) {
+            return Err(root_refusal());
+        }
         let replay = replay(self.mode)?;
         super::open_state_held(profile, replay, self.budget.clone(), acquired)
     }
@@ -103,6 +109,28 @@ impl FirstLight {
             legacy: platform::credential::legacy_preflight,
         }
     }
+}
+
+fn root_refusal() -> BrainError {
+    BrainError::Store(StoreError::Folder(io::ErrorKind::AlreadyExists.into()))
+}
+
+/// Even a newly created root must still have no files the replay could open or replace.
+fn untouched(folder: &Path) -> bool {
+    let databases = [STORE_FILE, AUTHORITY_FILE].into_iter().flat_map(|db| {
+        ["", "-wal", "-shm", "-journal"].map(|suffix| folder.join(format!("{db}{suffix}")))
+    });
+    let store = folder.join(STORE_FILE);
+    databases
+        .chain([
+            folder.join(CONFIG_FILE),
+            folder.join(format!("{CONFIG_FILE}.tmp")),
+        ])
+        .chain(crate::store::purge_files(&store))
+        .all(|path| {
+            std::fs::symlink_metadata(path)
+                .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+        })
 }
 
 impl Prerequisites for FirstLight {
@@ -134,13 +162,8 @@ impl Prerequisites for FirstLight {
         custody: &SessionCustody,
         acquired: &mut bool,
     ) -> Result<OpenedState, BrainError> {
-        let refused = || {
-            BrainError::Store(crate::store::StoreError::Folder(
-                io::ErrorKind::AlreadyExists.into(),
-            ))
-        };
         if std::mem::replace(&mut self.opened, true) {
-            return Err(refused());
+            return Err(root_refusal());
         }
         // A token custody lends nothing, so nothing opens.
         let profile = custody
@@ -148,7 +171,7 @@ impl Prerequisites for FirstLight {
             .ok_or_else(|| BrainError::ProfileLock(io::ErrorKind::NotFound.into()))?;
         // The store opens by pathname, so a root moved from custody's held chain opens nothing.
         if !custody.intact() {
-            return Err(refused());
+            return Err(root_refusal());
         }
         self.open_lent(profile, acquired)
     }
@@ -236,7 +259,7 @@ pub(crate) async fn run_production(
             mode,
             ..FirstLight::new()
         },
-        SessionCustody::bootstrap,
+        || SessionCustody::bootstrap(mode),
         platform::InstanceItem::admit,
     ))
     .await
@@ -426,7 +449,7 @@ impl<S: InstanceStore> Root<S> {
     ///
     /// # Errors
     /// `Unsupported` when the prerequisites aren't ready, the preflight's own refusal while the
-    /// session is live, otherwise `Refused`.
+    /// session is live, `Retired` or `EraseOwed` at profile open, otherwise `Refused`.
     fn stage(
         &mut self,
         pre: &mut impl Prerequisites,
@@ -454,7 +477,11 @@ impl<S: InstanceStore> Root<S> {
         }
         checked?;
         self.start(pre, |_, _| fence())
-            .map_err(|_| ParentBoundError::Refused)?;
+            .map_err(|error| match error {
+                BrainError::Store(StoreError::Retired) => ParentBoundError::Retired,
+                BrainError::EraseOwed => ParentBoundError::EraseOwed,
+                _ => ParentBoundError::Refused,
+            })?;
         self.stages.jobs = pre.containment().map_err(|_| ParentBoundError::Refused)?;
         fence().map_err(|_| ParentBoundError::Refused)
     }

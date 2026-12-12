@@ -1187,7 +1187,7 @@ fn a_product_folder_raced_in_after_the_lookup_is_admitted_as_a_found_one() {
         )
         .expect("set only the fixture product folder's mode");
     };
-    let (loose, private) = (missing(), missing());
+    let (loose, private, exclusive) = (missing(), missing(), missing());
     let raced = scratch.directory(c"product");
     set(0o755);
     assert_eq!(
@@ -1201,6 +1201,18 @@ fn a_product_folder_raced_in_after_the_lookup_is_admitted_as_a_found_one() {
         .mode();
     assert_eq!(kept & 0o7777, 0o755, "never repaired");
     set(0o700);
+    assert_eq!(
+        exclusive.create_new_product("product").err(),
+        Some(AcquisitionError::Open(io::ErrorKind::AlreadyExists)),
+        "a folder made after the lookup isn't this call's"
+    );
+    assert_eq!(
+        std::fs::read_dir(support.join("product"))
+            .expect("the raced folder")
+            .count(),
+        0,
+        "refused without touching it"
+    );
     assert_eq!(
         private.create_product("product").map(drop),
         Ok(()),

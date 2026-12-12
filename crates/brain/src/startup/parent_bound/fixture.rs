@@ -99,6 +99,8 @@ pub(super) struct Scripted<'a> {
     script: &'static str,
     hold: Option<(async_mpsc::UnboundedSender<()>, mpsc::Receiver<()>)>,
     pub(super) calls: Vec<&'static str>,
+    #[cfg(test)]
+    pub(super) open_error: Option<BrainError>,
     lose: Option<(LoseAt, ShellProcess)>,
     settings: bool,
 }
@@ -112,6 +114,8 @@ impl<'a> Scripted<'a> {
             script: "",
             hold: Some(parts),
             calls: Vec::new(),
+            #[cfg(test)]
+            open_error: None,
             lose: None,
             settings: true,
         };
@@ -150,6 +154,10 @@ impl Prerequisites for Scripted<'_> {
         acquired: &mut bool,
     ) -> Result<OpenedState, BrainError> {
         self.calls.push("open");
+        #[cfg(test)]
+        if let Some(error) = self.open_error.take() {
+            return Err(error);
+        }
         let replay = Some(Selected::Fixture(Box::new(
             Fixture::parse(self.script).expect("fixture script"),
         )));

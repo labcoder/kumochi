@@ -798,6 +798,10 @@ pub enum Refusal {
     BrainBusy,
     /// The brain exited as custody refused this edition's data folder as not private.
     FolderUntrusted,
+    /// The store is missing and an old copy may remain after a purge.
+    StoreRetired,
+    /// The brain couldn't rule out a pending erase.
+    EraseOwed,
     /// The attempt's deadline passed.
     Expired,
     /// Any other connection failure.
