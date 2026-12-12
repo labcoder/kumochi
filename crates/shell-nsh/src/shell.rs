@@ -63,6 +63,7 @@ use crate::drawing::{Anchor, Bound, Drawings, Driver, Events};
 use crate::platform::erase::{Page, Press, Screen};
 use crate::platform::shortcut::{
     Event as ShortcutEvent, Lease as ShortcutLease, PairedLease, Section as ShortcutSection,
+    keys_wired_for,
 };
 use crate::platform::welcome_view::WelcomeInput;
 use crate::platform::{EscapeSource, Host as _, Keys as _, Os, Watch as _};
@@ -391,8 +392,25 @@ struct KeysRole {
     stamp: u64,
     /// Its hold whose keys are down.
     current: Option<GestureId>,
-    /// Not wired, or couldn't be armed: final.
-    failed: bool,
+    state: KeysState,
+}
+
+impl KeysRole {
+    /// Whether the keys can still be heard: anything else is final.
+    fn heard(&self) -> bool {
+        self.state == KeysState::Armed
+    }
+}
+
+/// Whether the dock's keys are heard, and if not, why.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum KeysState {
+    #[default]
+    Armed,
+    /// The build's report doesn't wire the keys: nothing failed, there's no shortcut yet.
+    Unwired,
+    /// Wired, but refused or lost.
+    Lost,
 }
 
 /// Plain Esc for a shown drawing as the pump follows it, apart from the keys: a system can give it
@@ -980,10 +998,13 @@ impl Shell {
     }
 
     /// Asks the UI thread to bind the hidden main window as the dock's surface, if `report` has
-    /// a backend for its role; otherwise nothing is asked, ever. Keys `report` has no backend for
-    /// are failed.
+    /// a backend for its role; otherwise nothing is asked, ever. A missing keys backend leaves
+    /// the dock and shortcut editor unwired, not failed.
     pub(crate) fn start(&mut self, report: Report, now: Instant) -> Option<Post> {
-        self.keys.failed |= report.get(Role::Keys) != Capability::Available;
+        if !keys_wired_for(report) {
+            self.keys.state = KeysState::Unwired;
+            self.shortcut = self.shortcut.unwired();
+        }
         self.plain_escape.failed |= report.get(Role::Escape) != Capability::Available;
         self.watch_failed |= report.get(Role::Pointer) != Capability::Available;
         let request = self.dock.bind(report, now.checked_add(ANSWER)?).ok()?;
@@ -1249,7 +1270,7 @@ impl Shell {
                 None
             }
             NativeEvent::KeysLost => {
-                self.keys.failed = true;
+                self.keys.state = KeysState::Lost;
                 self.plain_escape.failed |= self.plain_escape.source == EscapeSource::Keys;
                 let serial = self.prefs.shortcut.route().serial;
                 self.prefs
@@ -1538,7 +1559,7 @@ impl Shell {
     fn keyed(&mut self, stamp: u64, effect: KeyEffect, now: Instant) {
         let failed = match effect {
             KeyEffect::Escape(_) | KeyEffect::EscapeRefused(_) => self.plain_escape.failed,
-            _ => self.keys.failed,
+            _ => !self.keys.heard(),
         };
         if failed || stamp < self.keys.stamp {
             return;
@@ -1546,7 +1567,7 @@ impl Shell {
         if stamp > self.keys.stamp {
             self.keys = KeysRole {
                 stamp,
-                failed: self.keys.failed,
+                state: self.keys.state,
                 ..KeysRole::default()
             };
             // Newer keys register a plain Esc of their own, not refused yet, where it is theirs.
@@ -1611,13 +1632,14 @@ impl Shell {
     fn publish_shortcut(&mut self) {
         if self.inert() || self.quit {
             self.prefs.shortcut.disconnected();
-        } else if self.keys.failed && self.prefs.shortcut.route().target == ShortcutTarget::Default
+        } else if !self.keys.heard()
+            && self.prefs.shortcut.route().target == ShortcutTarget::Default
         {
             let serial = self.prefs.shortcut.route().serial;
             self.prefs
                 .check_shortcut(serial, Listener::Unavailable, |_, _| false);
         }
-        let section = ShortcutSection::from(&self.prefs.shortcut);
+        let section = self.shortcut.with_binding(&self.prefs.shortcut);
         if section != self.shortcut {
             if section.route != self.shortcut.route {
                 ShortcutLease::retire(self.shortcut.route.serial);
@@ -1716,7 +1738,7 @@ impl Shell {
         let Some(display) = self.display.as_ref().filter(|d| !d.is_set()) else {
             return Err(Refusal::NoWatch);
         };
-        if self.watch_failed || self.keys.failed {
+        if self.watch_failed || !self.keys.heard() {
             return Err(Refusal::NoWatch);
         }
         let session = self
@@ -1752,7 +1774,7 @@ impl Shell {
     fn watch_holds(&self, watch: &ReleaseWatch) -> bool {
         !self.quit
             && !self.watch_failed
-            && !self.keys.failed
+            && self.keys.heard()
             && !watch.display.is_set()
             && match (&watch.unchanged, &self.scenes) {
                 (Unchanged::Own(changed), _) => !changed.is_set(),

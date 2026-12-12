@@ -181,7 +181,7 @@ impl Live for NshLive<'_> {
     // or starting never sees it lost later, since only rebuilt keys move the stamp. GPUI reads it
     // fresh; tell the pump when the keys stop trusting Esc.
     fn input_continuous(&self) -> bool {
-        !self.keys.failed && self.stamp == Some(self.keys.stamp)
+        self.keys.heard() && self.stamp == Some(self.keys.stamp)
     }
 
     fn lease_live(&self, lease: LeaseGeneration) -> bool {
@@ -272,7 +272,7 @@ impl Shell {
         let ready = matches!(self.scenes, Scenes::Drawn(_))
             && self.display.is_some()
             && !self.watch_failed
-            && !self.keys.failed
+            && self.keys.heard()
             && self.counter.is_some();
         let session = self
             .session

@@ -2347,6 +2347,44 @@ fn general_sends_its_presses_under_their_settings_view() {
     );
 }
 
+#[test]
+fn privacy_describes_what_the_screen_switch_can_do_on_this_host() {
+    use crate::platform::{Host as _, Os as Backend};
+    use kumochi_shell_core::presence::role::{Capability, Role};
+    use kumochi_shell_core::strings::{Strings, Text};
+
+    let (_core, items) = mount::<OfferedPrivacy>();
+    let switch = labelled(&items, "Kumo can see what you see");
+    let notes = items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::ViewProps { id, props } if *id == switch => props.accessibility.described_by,
+            _ => None,
+        })
+        .expect("the switch names its notes");
+    let described: Vec<_> = items
+        .iter()
+        .filter_map(|item| match item {
+            MountItem::Text { id, text, .. } if path_from_root(&items, *id).contains(&notes) => {
+                Some(text.text.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    let strings = Strings::english();
+    let expected = match Backend::REPORT.get(Role::Keys) {
+        Capability::Available => strings.with_app(Text::ShowScreenHelp),
+        Capability::Unavailable(_) => format!(
+            "In this build of {}, this switch only saves your choice. It doesn’t take or send screenshots.",
+            kumochi_protocol::constants::DISPLAY_NAME
+        ),
+    };
+    assert_eq!(described, [expected]);
+    items_text(&items, &strings.with_app(Text::PrivacyLeavesHelp));
+    items_text(&items, &strings.with_app(Text::PrivacyStaysHelp));
+}
+
 /// Privacy reads as Paper lays it out: the screen switch, what stays, what leaves and no tracking,
 /// then Your data. The switch sends its press under the settings view it was made on.
 #[test]

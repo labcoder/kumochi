@@ -105,7 +105,12 @@ ends the process itself. `main` holds the slot (`Hold`) for the process's life, 
 `main` holds its lock, and empties it if the quit didn't.
 
 **The dock's window.** The Mac's `REPORT` wires `Surfaces`, `Escape` and `Drawing`, which only
-first light's Dev build reaches, and leaves the keys and the screen watch failed. `run_app`'s window is
+first light's Dev build reaches, and leaves the keys and the screen watch unwired. The pump reads an
+unwired `Keys` as `KeysState::Unwired`, not as a failure: the peek has no shortcut-failed line and
+no shortcut hint. Its accessible Open hint names the menu alone. Welcome and Settings share a
+shortcut editor that disables capture, practice and changes even for a saved custom chord, keeps
+profile diagnostics and explains that the build has no listener (`ShortcutUnwired`).
+`run_app`'s window is
 an invisible host, and the root's dock window is its own `NSWindow`, which NativeShell moves the
 root's views into before the bind's task runs. So `macos/binding.rs`'s marker is an empty `NSView`
 with no adoption step: the bind takes the window that view sits in, and refuses the host's. Only
@@ -245,7 +250,7 @@ from the root's mount, while the link is still starting.
   model (`TrayMenu`, `TrayPick`) lives in shell-core's shared `presence/tray.rs`, and Windows
   re-exports it.
 - **The dock's keys** are built but unarmed: `REPORT` lacks `Keys`, so `macos/keys.rs` arms no
-  event tap and the pump fails the keys. Once wired, shell-core's `MacKeys` feeds the shared
+  event tap and the pump leaves the keys unwired. Once wired, shell-core's `MacKeys` feeds the shared
   `Hold` (see [the dock's keys](#the-docks-keys)), whose talk Esc is a Carbon hot key on
   Control+Option+Esc (`MacEscape::register_talk`); its press ends the gesture with a `Reset`. A
   refused or lost tap tells the pump `KeysLost` and loses the hold, and a lost hold drops the tap.
@@ -552,8 +557,9 @@ is three quarters of `foreground`: composited from the tokens, `muted-foreground
 At rest (Ready or Quiet) the peek's first line is the shortcut hint, its words and keycaps laid
 out as one wrapping row so a line never breaks inside a word: "Hold Ctrl + Alt to speak, double
 tap to write" while voice is on, "Double tap Ctrl + Alt to write" otherwise. It shows the default
-chord, the only one heard outside Settings yet. The second line is the glance row: the voice word,
-with a `primary` dot while voice is on, then the default model, each its own reader stop; a long
+chord, the only one heard outside Settings yet, and only while the keys are `Armed`: a build whose
+`Report` wires no `Keys` shows no hint, and a lost one shows the shortcut failure. The second line
+is the glance row: the voice word, with a `primary` dot while voice is on, then the default model, each its own reader stop; a long
 model name truncates.
 
 The root owns three values:
@@ -1625,7 +1631,9 @@ The box sits under the conversation: the field, named and hinted "Message Kumo" 
 growing to six, then scrolling inside), then a 28-point row that ends in the talk keys while the
 box is empty, Send once it holds words, or Stop while this chat's own turn works (another task's
 run leaves Send, which asks first); `Composer::trailing` picks one, and the three cross-fade in
-`LIGHT_MS`, the faded ones taking no press and hidden from screen readers. The keycaps come from
+`LIGHT_MS`, the faded ones taking no press and hidden from screen readers. When the host's
+`Report` has no `Keys` backend, the empty box mounts neither keycaps nor their accessible name.
+Otherwise the keycaps come from
 shell-core's `Strings::keycaps` for `input::shortcut::HEARD`, the chord the peek names too, and a
 screen reader hears "Hold Ctrl + Alt to speak". The draft is the root's, shared by
 both hosts, so closing the panel, switching tabs, popping out and going offline keep it. The box
@@ -2301,7 +2309,8 @@ not send a request, and the draft never enters the pump, logs or storage.
 
 ### Keyboard and accessibility
 
-Double-tapping the shortcut or choosing Open Kumochi in the tray menu opens Chat.
+Choosing Open Kumochi in the tray menu opens Chat. Only on hosts that wire `Keys` does the
+peek also advertise double-tapping the shortcut, independently of its first-line hint.
 The overlay and hit proxy are not keyboard surfaces. The peek exposes names and hints for its
 pointer actions without advertising a keyboard stop or a separate Invoke action. Its hints name the
 tray menu through `$tray`, which `Strings` fills in for every message from shell-core's
@@ -2544,10 +2553,15 @@ thread:
   of its own that sees failure. A failed send loses the hold: it gives the talk Esc back, delivers
   nothing more, and no later dock gets keys. `stamp` counts the `KeysUi` made on the UI thread,
   armed or not: the pump's `KeysRole` drops an older one's effects, and an end for any hold but
-  its current one. `KeysLost`, or a `Report`
-  without `Keys`, fails the role for good; a newer `KeysUi` starts its stamp over but never revives
-  a failed role. Where plain Esc is the keys' own (`EscapeSource::Keys`), `KeysLost` fails it
-  too; a `Report` without `Escape` fails plain Esc alone.
+  its current one. The pump's `KeysRole` holds a `KeysState`: `Armed`, `Unwired` (the `Report`
+  has no `Keys`) or `Lost` (`KeysLost`). Either of the other two ends the role for good, as the
+  keys' effects, the screen watch and a release's offer read it (`heard`); a newer `KeysUi` starts
+  its stamp over but never revives it. Only `Lost` is a failure the user sees: the peek's
+  "can't hear your shortcut" line and Settings' "The shortcut listener is unavailable.". An
+  `Unwired` role shows neither the failure nor the hint, and Settings says this build doesn't
+  listen for a shortcut yet. Windows wires `Keys`, so it only ever reaches `Armed` or `Lost`.
+  Where plain Esc is the keys' own (`EscapeSource::Keys`), `KeysLost` fails it too; a `Report`
+  without `Escape` fails plain Esc alone.
 - A double tap (`Effect::OpenInput`) opens the typing panel, as the Gate opener does.
 
 ```mermaid
@@ -2739,8 +2753,9 @@ all stays here, What leaves and No tracking, then "Your data". The switch reads 
 built from the shared settings and saves `Save::ShowScreen` through `Shell::privacy_pressed`, one
 save at a time, under the settings view it was pressed on; a refusal returns it to the saved
 choice with the reason. The save's revoke and refresh steps aren't run: no notice or marks show
-here, and a hold's `Begin` and release read the choice in flight. The help is the general one,
-never Claude Code's.
+here, and a hold's `Begin` and release read the choice in flight. When the host has no `Keys`
+backend, the switch's visible and accessible description says it only saves the choice. Wired
+hosts keep the general screen-sharing help. The privacy disclosures are the same on both.
 Paper's Your files row with Open folder isn't drawn: no shell has a way to open the profile's
 folder yet. "Your data" holds Clear Kumo's chat, then Delete everything.
 
@@ -3068,16 +3083,17 @@ doesn't launch through the `nsh` CLI, which checks a Rust app's pin against its 
 ## Shared shortcut section
 
 The Settings sidebar and Welcome mount the same `platform::shortcut_section`. Each mount
-gets its own opening. Its host, in `app.rs`, hands each press to the system's `Keys::press` on the
-UI thread; off Windows no key listener is wired, so a press is dropped, as it is on Windows before
-wiring. Leaving panel Settings unmounts the editor rather than
+gets its own opening. With no `Keys` backend, the pump keeps the section disabled across binding
+updates, including a custom chord whose route is `Off` and has no listener feedback. On wired
+hosts `app.rs` hands each press to the system's `Keys::press` on the UI thread.
+Leaving panel Settings unmounts the editor rather than
 only hiding it. The app-wide projection lets separately opened windows read Settings without
 inheriting context from the dock. The root owns the checked Raw Input route;
 the host doesn't write settings or register keys. Leaving the section or its window retires the
 editing attempt. Save and Restore read the route when pressed and stay mounted across a route
 change: a remounted, focused Save would leave the section and retire the attempt its own check
 needs. A confirmed save may still settle, but it cannot reopen or refocus the editor.
-Custom shortcuts are available for local practice, not global recognition.
+On wired hosts custom shortcuts are available for local practice, not global recognition.
 An enclosing window's Escape handler must ignore already handled or modified Escape; the section's
 named, focusable pad claims plain Escape during an attempt, but NativeShell still bubbles the
 notification to Rust handlers.

@@ -290,7 +290,11 @@ pub(crate) fn lines(
 ) -> View {
     let strings = Strings::english();
     let open = strings.with_app(Text::OpenApp);
-    let open_hint = strings.with_app(Text::PeekKeyboardOpen);
+    let open_hint = strings.with_app(if crate::platform::shortcut::keys_wired() {
+        Text::PeekKeyboardOpen
+    } else {
+        Text::PeekMenuOpen
+    });
     let hints = [Text::PeekKeyboardRetry, Text::PeekKeyboardEscape]
         .map(|hint| SharedString::from(strings.get(hint)));
     let first = when(
