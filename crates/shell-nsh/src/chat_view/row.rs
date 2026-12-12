@@ -26,7 +26,7 @@ use nsh_core::{LiveRegion, PointerEvents};
 use super::answer::{self, Note, Notes};
 use super::{Conversation, Input, IssueRow, List};
 use crate::platform::shortcut::keys_wired;
-use crate::ui::button::{Kind, compact};
+use crate::ui::button::{Kind, compact, compact_link_with_confirmation};
 use crate::ui::control::focus_ring;
 use crate::ui::text::body;
 use crate::ui::theme::{Size, Tone, length};
@@ -576,6 +576,7 @@ fn copy(
         |assistant| strings.with_names(Text::ChatCopyAssistant, assistant),
     );
     let notes = Notes::new(COPIED_FOR);
+    let copied = move || notes.note() == Some(Note::Copied);
     let word = move |strings: &Strings| {
         strings.get(match notes.note() {
             Some(Note::Copied) => Text::ChatCopied,
@@ -585,6 +586,7 @@ fn copy(
     };
     let (shown, named) = (Rc::clone(strings), Rc::clone(strings));
     let mark = strings.get(Text::ChatCopiedMark);
+    let confirmation = strings.get(Text::ChatCopied);
     let showing = move || current.get() || notes.note().is_some();
     view()
         .flex_row()
@@ -603,22 +605,19 @@ fn copy(
             s.opacity(1.0).pointer_events(PointerEvents::Auto)
         })
         .focus_within(|s| s.opacity(1.0).pointer_events(PointerEvents::Auto))
-        .child(when(
-            move || notes.note() == Some(Note::Copied),
-            move || {
-                text(mark.clone())
-                    .accessibility_elements_hidden(true)
-                    .text_color(|| {
-                        let t = theme();
-                        t.color(Tone::Success.token()).unwrap_or(t.foreground)
-                    })
-            },
-        ))
+        .child(when(copied, move || {
+            text(mark.clone())
+                .accessibility_elements_hidden(true)
+                .text_color(|| {
+                    let t = theme();
+                    t.color(Tone::Success.token()).unwrap_or(t.foreground)
+                })
+        }))
         .child(
-            compact(
+            compact_link_with_confirmation(
                 move || SharedString::from(word(&shown)),
-                Kind::Link,
-                || false,
+                copied,
+                confirmation.into(),
             )
             .accessibility_label(move || {
                 Some(SharedString::from(if notes.note().is_some() {
