@@ -288,7 +288,7 @@ impl Presenter {
             if displaced {
                 left();
             }
-            for other in self.screens() {
+            for other in self.scenes_on(Surface::Screen) {
                 if other != scene {
                     self.retire(other, out);
                     self.forget(other, out);
@@ -309,6 +309,32 @@ impl Presenter {
         self.drain(now, out)
     }
 
+    /// A switch while an overlay is shown clears the overlay batch, never the run or screen marks.
+    /// # Errors
+    /// [`Broken`] when a frame held behind a cleared scene's admission can't be mirrored.
+    pub fn app_switched(&mut self, now: Instant) -> Result<Vec<Effect>, Broken> {
+        if !self.overlays() {
+            return Ok(Vec::new());
+        }
+        // Frozen pictures have already left the brain. Their successor may still be a screen scene.
+        if self.frames.borrow().swap().is_some() {
+            self.discard_replacement();
+        }
+        let mut out = Out::default();
+        let overlays = self.scenes_on(Surface::Overlay);
+        self.clear_scenes(overlays, now, &mut out)?;
+        Ok(out.finish())
+    }
+
+    /// Only a shown picture wants the hook. A picture without a live scene is a frozen overlay.
+    pub fn overlays(&self) -> bool {
+        self.on_screen().into_iter().flatten().any(|id| {
+            self.scenes
+                .get(&id)
+                .is_none_or(|scene| scene.state.view().header().surface == Surface::Overlay)
+        })
+    }
+
     /// Clears every screen scene as the shell's own clear, and lets the frames held behind one
     /// go on.
     fn clear_screens(
@@ -317,13 +343,25 @@ impl Presenter {
         now: Instant,
         out: &mut Out,
     ) -> Result<(), Broken> {
-        let screens = self.screens();
-        if screens.is_empty() {
+        let screens = self.scenes_on(Surface::Screen);
+        if !screens.is_empty() {
+            tracing::info!(reason, "screen marks cleared");
+        }
+        self.clear_scenes(screens, now, out)
+    }
+
+    /// Clears `scenes` as the shell's own clear, and lets the frames held behind one go on.
+    fn clear_scenes(
+        &mut self,
+        scenes: Vec<SceneId>,
+        now: Instant,
+        out: &mut Out,
+    ) -> Result<(), Broken> {
+        if scenes.is_empty() {
             return Ok(());
         }
-        tracing::info!(reason, "screen marks cleared");
-        for scene in screens {
-            // It goes under `reason`, not as a scene that left by another road.
+        for scene in scenes {
+            // A screen scene goes under its caller's reason, not as one that left by another road.
             self.watch.gone(scene);
             self.retire(scene, out);
             self.forget(scene, out);
@@ -331,7 +369,7 @@ impl Presenter {
         self.drain(now, out)
     }
 
-    /// Drops a whole screen scene, its own admission with it: the admission is cancelled, its
+    /// Drops a whole scene, its own admission with it: the admission is cancelled, its
     /// credit goes back once, and its late answer finds no lane and drops.
     fn retire(&mut self, scene: SceneId, out: &mut Out) {
         self.cancel_admission(Some(scene), out);
@@ -348,11 +386,11 @@ impl Presenter {
         }
     }
 
-    /// Every screen scene not cleared: mirrored, or begun by a frame still held.
-    fn screens(&self) -> Vec<SceneId> {
+    /// Every uncleared scene on this surface, mirrored or begun by a frame still held.
+    fn scenes_on(&self, surface: Surface) -> Vec<SceneId> {
         let held = self.held.iter().filter_map(|(frame, _, _)| match &**frame {
             DataToShell::SceneBegin { scene, header }
-                if on_screen(header) && !self.cleared.contains(scene) =>
+                if header.begin.surface == surface && !self.cleared.contains(scene) =>
             {
                 Some(*scene)
             }
@@ -360,7 +398,7 @@ impl Presenter {
         });
         self.scenes
             .iter()
-            .filter(|(_, scene)| scene.screen)
+            .filter(|(_, scene)| scene.state.view().header().surface == surface)
             .map(|(scene, _)| *scene)
             .chain(held)
             .collect()

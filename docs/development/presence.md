@@ -746,6 +746,30 @@ held-word recovery only for its own gesture, leaving a newer hold's copy recover
 
 [ipc](ipc.md#scenes-and-recovery) has the recovery states and the install rules.
 
+### Clearing drawings on an app switch
+
+Shell-core has the rule and the Windows source; no shell subscribes yet. `AppSwitch::update`
+asks for the hook from the first shown overlay picture to the last, including a frozen picture
+waiting for replacement. A screen mark, an empty scene or a snapshot still recovering isn't a
+shown overlay. The Windows UI thread's `platform::foreground::{start, stop}` reports the current
+process and then each `EVENT_SYSTEM_FOREGROUND` out of context. This is not the screen watch's
+bit, which also folds in mouse and key events. There is no Mac adapter yet.
+
+`front` compares known foreign processes, not windows. Neither an unknown owner (0) nor
+Kumochi's own windows change the comparison. `panel_took_front` takes the previous process
+saved at panel activation, including when the panel is already in front at hook start. Returning
+to that app doesn't dismiss the drawing. A switcher window owned by another process can count
+even if the user cancels Alt+Tab.
+
+`presenter::owner::app_switched` goes through `escape::app_switched` and the same
+`scene_effects` dispatch as Esc. The presenter cancels overlay admissions and clears mirrored
+and held overlay IDs, remembering them across reconnects. The runs release matching snapshot
+credit first, not the hold, typed recovery or unrelated drawings. `ClearDrawing` names the
+removed scenes for the brain's history; a frozen picture alone needs only a local cut and redraw,
+not a guess about its successor. Screen marks keep their own watch. No stop or fence goes out:
+the run can draw a new scene, but a cleared scene cannot resume. The brain's existing clear also
+interrupts drawing calls not yet bound to a scene, which can include a new screen call.
+
 ### The drawing owner's sequencing
 
 `presenter/owner.rs` in shell-core holds the shell's sequencing of the presenter, with no GPUI

@@ -673,6 +673,104 @@ fn a_clear_cancels_the_marks_own_admission_and_drops_its_late_answer() {
 }
 
 #[test]
+fn an_app_switch_clears_the_overlays_with_their_admission_and_keeps_the_marks() {
+    let (mut presenter, now, log, marks) = shown();
+    presenter
+        .completed(only_job(marks).run(&mut Shaper), now)
+        .expect("marks prepared");
+    presenter.advance(GENERATION, now).expect("activate");
+    presenter.sample_at(now).expect("sample");
+    super::paint_shown(&mut presenter, now);
+    assert_eq!(presenter.on_screen(), [Some(MARKS), None, None, None]);
+    assert!(!presenter.overlays());
+    let other = SceneId(21);
+    for scene in [LIVE, other] {
+        begin(&mut presenter, scene, now);
+        let effects = commit_as(&mut presenter, RUN, scene, 0, rect("a"), now).expect("step");
+        presenter
+            .completed(only_job(effects).run(&mut Shaper), now)
+            .expect("overlay prepared");
+    }
+    presenter.advance(GENERATION, now).expect("activate");
+    presenter.sample_at(now).expect("sample");
+    assert_eq!(
+        presenter.on_screen(),
+        [Some(MARKS), Some(LIVE), Some(other), None]
+    );
+    let step = DataToShell::SceneStepCommit {
+        run: RUN,
+        scene: LIVE,
+        index: 1,
+        step: rect("b"),
+        speech: None,
+    };
+    let effects = arrive(&mut presenter, step, now).expect("a step");
+    let admission = only_admission(effects);
+    assert!(presenter.overlays());
+    let effects = presenter.app_switched(now).expect("a switch");
+    let [Effect::Credit(40), Effect::Control(message)] = effects.as_slice() else {
+        panic!("the step's withheld credit and one clear: {effects:?}");
+    };
+    assert_eq!(*message, cleared(&[SceneId(20), SceneId(21)]));
+    assert_eq!(scene_ids(&presenter), [MARKS]);
+    assert_eq!(presenter.on_screen(), [Some(MARKS), None, None, None]);
+    assert!(!presenter.overlays());
+    assert_eq!(counts(&log), (1, 0), "the watch goes on");
+    let late = presenter
+        .completed(admission.run(), now)
+        .expect("a late answer");
+    assert!(late.is_empty());
+    let effects = presenter.app_switched(now).expect("a second switch");
+    assert!(effects.is_empty(), "the marks are no overlay drawing");
+}
+
+#[test]
+fn a_switch_clears_held_overlay_begins_without_clearing_a_held_screen_or_future_recovery() {
+    let (mut presenter, now, job) = super::recovering(vec![(LIVE, rect("a"))]);
+    assert!(!presenter.overlays());
+    let stale = presenter.app_switched(now).expect("stale switch");
+    assert!(stale.is_empty());
+    presenter
+        .completed(job.run(&mut Shaper), now)
+        .expect("rest");
+    presenter.sample_at(now).expect("sample");
+    super::paint_shown(&mut presenter, now);
+    let pending = super::commit_frame(LIVE, 1, rect("b"));
+    let admission = only_admission(arrive(&mut presenter, pending, now).expect("admit"));
+    let held = DataToShell::SceneBegin {
+        scene: SECOND,
+        header: super::header(),
+    };
+    for frame in [held, begin_frame(MARKS)] {
+        assert!(arrive(&mut presenter, frame, now).expect("held").is_empty());
+    }
+    let effects = presenter.app_switched(now).expect("switch");
+    let [
+        Effect::Credit(40),
+        Effect::Credit(40),
+        Effect::Credit(40),
+        Effect::Control(clear),
+    ] = effects.as_slice()
+    else {
+        panic!("one credit per frame and one clear: {effects:?}");
+    };
+    assert_eq!(*clear, cleared(&[SceneId(20), SceneId(31)]));
+    assert_eq!(scene_ids(&presenter), [MARKS]);
+    let late = presenter.completed(admission.run(), now).expect("late");
+    assert!(late.is_empty());
+
+    presenter.connected(GENERATION);
+    let effects = described(&mut presenter, &[LIVE, SECOND, SceneId(32)], now);
+    assert_eq!(controls(&effects), [&cleared(&[SceneId(20), SceneId(31)])]);
+    let frame = snapshot(SceneId(32), rect("fresh"));
+    let job = recovery(data(&mut presenter, frame, now).expect("fresh snapshot"));
+    presenter
+        .completed(job.run(&mut Shaper), now)
+        .expect("rest");
+    assert_eq!(scene_ids(&presenter), [SceneId(32)]);
+}
+
+#[test]
 fn a_clear_drops_the_marks_admission_that_still_waits_for_a_worker_slot() {
     let (mut presenter, now, mut zombies) = super::exhausted();
     presenter.watch_sources(Box::new(Scripted {

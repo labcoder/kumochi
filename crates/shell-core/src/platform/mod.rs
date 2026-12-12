@@ -65,6 +65,8 @@ pub use unsupported::session_id;
 #[cfg(windows)]
 pub(crate) use windows::PipeClient;
 #[cfg(windows)]
+pub use windows::foreground;
+#[cfg(windows)]
 pub use windows::keys;
 #[cfg(windows)]
 use windows::launch_detached;
