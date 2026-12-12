@@ -425,6 +425,13 @@ mod tests {
         KeyEffect, LinkEvent, LinkHandle, NativeEvent, Next, Owed, Pick, Shell, tests::settings_at,
     };
 
+    #[cfg(windows)]
+    impl PeekCopy {
+        pub(crate) fn escape_for_tests(control: Escape) -> Self {
+            Key::mood(Mood::Ready).escape(Some(control), false).render()
+        }
+    }
+
     /// A warned hold says what it stops on the second line, in place of Esc's control, and an
     /// unnamed task still warns. Mutation: render `second` without `stops`.
     #[test]
