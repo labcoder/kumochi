@@ -977,7 +977,7 @@ fn a_stale_head_is_refused_before_retirement_with_nothing_changed() {
         presenter
             .frames
             .borrow_mut()
-            .replaced(LIVE, Box::new(Charged(0)));
+            .replaced(LIVE, &scene.view, Box::new(Charged(0)));
         let epoch = presenter.frames.borrow().epoch(LIVE);
         let before = shape(&presenter);
         let refused = presenter

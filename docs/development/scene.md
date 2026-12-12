@@ -127,8 +127,17 @@ Work-area-only changes wait for the next placement; add a work-area notification
 the presence adapter. Per-display overlays are not implemented.
 
 `layout::place` centers the fit extent in the host-supplied stage with a uniform scale,
-at most 2× and with no lower fit floor. The remaining 64× composed-scale envelope can
-lower that cap. `SceneView` retains the placement independently of its animation clock;
+at most 2× and with no lower fit floor. It returns the transform and the drawing's card
+(`CardRect`): the placed extent plus `CARD_PAD` (20 logical pixels) on each side, in stage
+logical pixels. The pad comes out of the fit. A stage too small for both pads and a pixel of
+ink gives up padding first, keeping the card inside the stage. `SceneView::card` gives a
+staged, nonempty 2D view's card; screen scenes, inline views and 3D views have none.
+`Presenter::cards` fills a fixed array without allocating, slot for slot with `on_screen`.
+A frozen picture hands its card over on the successor's first nonempty sample, not its
+paint receipt.
+
+The remaining 64× composed-scale envelope can lower the scale cap. `SceneView` retains
+the placement independently of its animation clock;
 activation, step installation, Stop, recovery and stage changes all install it before
 sampling. Stage changes and growing steps snap, without preparing again. Only final 2D
 frame-item transforms receive the placement, never ancestor accumulators or 3D/input
@@ -139,14 +148,25 @@ A placement change re-samples the kept pose but preserves its frame epoch, paint
 and pending-start timestamp. A drawing waiting for its first paint is already placed, and
 moving it does not advance or restart that entrance.
 
-For two independent 2D drawings, a newer `others:"keep"` drawing can use a free band
-inside that stage without moving the older drawing or shrinking the new one. The
-presenter uses the older drawing's fitted extent and the same band geometry as the
-dock and panels. If no band fits the new drawing at its normal scale, it stays centered
-as before. Step installation, recovery and stage changes account for both extents. An
-older drawing's edit can move the newer one if its band no longer fits. A Stop cut
-keeps the cut drawing's current box. Screen marks keep their own coordinates and do
-not reserve a band. Placement does not pack three or more drawings.
+A newer `others:"keep"` 2D drawing keeps its current box if its card clears all older
+cards at the full-stage scale. Otherwise the presenter tries the whole stage, then
+searches the bands around each older card, oldest first, in the same order as for the
+dock and panels (below, above, left, right). The first region that fits the full-stage
+card wins. The search carries double-precision stage and card endpoints through every
+split, even when a drawn card's origin and width can't encode the exact edge. Layout
+compares edges in drawing coordinates and rounds the installed card inward where needed.
+The view keeps the unrounded edges, drawn card and transform together.
+If none fits, the drawing is centered on the whole stage and can
+overlap older cards. The presenter never shrinks the new drawing or moves an older one
+to make room. Recovery and stage changes place up to four drawings in scene order.
+An edit rechecks every newer kept drawing. Before painting, the presenter rechecks survivors
+if the set of cards selected to draw changes. A drawing with no ink yet, or a successor hidden
+by a replacement, reserves no space until it appears. An already selected card reserves
+space across an edit only if the newly installed view can supply ink at that time. Surviving
+drawings avoid older live and selected frozen cards in scene order. Only the incoming
+successor replaces its own frozen pictures instead of avoiding them. A drawing that had to overlap can
+use a newly freed band, while a card already clear keeps its box. A Stop cut keeps the
+cut drawing's current box. Screen marks do not reserve a band.
 
 The stored layout version is **2**. Version-1 visible scenes are skipped and durably cleared
 by the existing recovery path after upgrading, rather than reinterpreted with new coordinates.

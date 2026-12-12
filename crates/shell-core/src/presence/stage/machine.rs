@@ -193,7 +193,7 @@ mod tests {
                     origin: Vec2::new(32.0, 177.0),
                     size: Vec2::new(2496.0, 1191.0),
                 },
-                [1.985, 0.0, 0.0, 1.985, 327.2, 177.0],
+                [1.918_333, 0.0, 0.0, 1.918_333, 359.2, 197.0],
             ),
             (
                 Position::TopCenter,
@@ -202,7 +202,7 @@ mod tests {
                     origin: Vec2::new(32.0, 597.0),
                     size: Vec2::new(2496.0, 771.0),
                 },
-                [1.285, 0.0, 0.0, 1.285, 663.2, 597.0],
+                [1.218_333, 0.0, 0.0, 1.218_333, 695.2, 617.0],
             ),
             (
                 Position::TopCenter,
@@ -211,7 +211,7 @@ mod tests {
                     origin: Vec2::new(32.0, 597.0),
                     size: Vec2::new(2496.0, 771.0),
                 },
-                [1.285, 0.0, 0.0, 1.285, 663.2, 597.0],
+                [1.218_333, 0.0, 0.0, 1.218_333, 695.2, 617.0],
             ),
             (
                 Position::TopRight,
@@ -220,20 +220,20 @@ mod tests {
                     origin: Vec2::new(32.0, 32.0),
                     size: Vec2::new(1728.0, 1336.0),
                 },
-                [1.8, 0.0, 0.0, 1.8, 32.0, 160.0],
+                [1.758_333, 0.0, 0.0, 1.758_333, 52.0, 172.5],
             ),
         ] {
             let layout = position.layout(area, [58, 21], [380, 124], 0, 1.0);
             let fitted_stage = stage(area, layout, 1.0, panel);
             assert_eq!(fitted_stage, expected_stage);
             let placed = kumochi_scene::layout::place(canvas, fitted_stage, 2.0);
-            for (actual, expected) in placed.0.into_iter().zip(expected_transform) {
+            for (actual, expected) in placed.transform.0.into_iter().zip(expected_transform) {
                 assert!((actual - expected).abs() < 0.001, "{actual} != {expected}");
             }
-            assert!(!placed.bounds(canvas).intersects(logical(layout.dock, 1.0)));
-            assert!(!placed.bounds(canvas).intersects(logical(layout.panel, 1.0)));
+            assert!(!placed.card.0.intersects(logical(layout.dock, 1.0)));
+            assert!(!placed.card.0.intersects(logical(layout.panel, 1.0)));
             if let Some(panel) = panel {
-                assert!(!placed.bounds(canvas).intersects(logical(panel, 1.0)));
+                assert!(!placed.card.0.intersects(logical(panel, 1.0)));
             }
         }
 

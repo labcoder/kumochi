@@ -153,6 +153,7 @@ pub struct Presenter {
     pub input: overlay_input::OverlayOwner,
     surface: SurfaceGeometry,
     drawing_stage: Option<kumochi_scene::geom::Rect>,
+    selected_cards: [Option<SceneId>; MAX_VISIBLE_SCENES],
     theme: Arc<Theme>,
     generation: Option<u64>,
     phase: Phase,
@@ -209,6 +210,7 @@ impl Presenter {
             input: overlay_input::OverlayOwner::default(),
             surface,
             drawing_stage: None,
+            selected_cards: [None; MAX_VISIBLE_SCENES],
             theme,
             generation: None,
             phase: Phase::Offline,
@@ -266,6 +268,7 @@ impl Presenter {
 
     /// The connection ended: every job is cancelled and every scene, charge and held frame goes.
     pub fn disconnected(&mut self) {
+        self.selected_cards = [None; MAX_VISIBLE_SCENES];
         self.conduction = None;
         self.ready.clear();
         self.discard_replacement();
@@ -1049,23 +1052,27 @@ impl Presenter {
             StopOutcome::Cleared => None,
         };
         if let Some(rest) = rest {
-            let before = scene.view.staged_2d_bounds();
+            let before = scene.view.card_geometry();
             let mut view = placement::resting_view(
                 &rest,
                 scene.state.view().activated(),
-                scene.view.stage().or(self.drawing_stage),
+                self.drawing_stage,
                 scene.state.view().header(),
                 self.display,
             );
+            if let (Some(stage), Some(band)) = (self.drawing_stage, scene.view.band()) {
+                view.set_band(stage, band);
+            }
             if let Some(at) = stopped {
                 view.carry_spin(&scene.view, at);
             }
             let cache = self.stage.stage(&view);
             let cache_bytes = cache.bytes();
+            let old_cache = self.frames.borrow_mut().replaced(id, &view, cache);
             let old = (
                 std::mem::replace(&mut scene.rest, rest),
                 std::mem::replace(&mut scene.view, view),
-                self.frames.borrow_mut().replaced(id, cache),
+                old_cache,
             );
             drop(Deferred::new(
                 old,
@@ -1079,7 +1086,7 @@ impl Presenter {
                 self.release(id);
                 self.forget(id, out);
             } else {
-                let after = self.scenes[&id].view.staged_2d_bounds();
+                let after = self.scenes[&id].view.card_geometry();
                 self.refresh_kept_after(id, before, after);
             }
         } else {
@@ -1329,8 +1336,10 @@ impl Presenter {
                 ..
             } = scene;
             state.release(&mut self.global).expect(BOUND);
+            let before = view.card_geometry();
             let frame = self.frames.borrow_mut().take(id);
             drop(Deferred::new((rest, view, frame, activation), bytes));
+            self.refresh_kept_after(id, before, None);
         }
     }
 
