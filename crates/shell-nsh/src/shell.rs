@@ -1495,7 +1495,7 @@ impl Shell {
             self.hold.failed(now).map(|(_, text)| text),
         )
         .marks(self.marks_line())
-        .escape(self.escape_control(now), self.escape_held())
+        .escape(self.escape_control(now), self.escape_held(now))
         .stops(stops.as_deref());
         let event = match (key.status_word(), view.facts.run) {
             (Text::KumoDone, Run::Done(_)) => self
@@ -1564,7 +1564,7 @@ impl Shell {
                 None
             }
             Pick::Escape(shown) if self.escape_control(now) == Some(shown) => {
-                self.escape(Panel::Closed);
+                self.escape(Panel::Closed, now);
                 None
             }
             Pick::Retry(_) | Pick::Escape(_) => None,

@@ -713,6 +713,61 @@ fn a_typed_esc_drops_its_run_s_late_commit_on_a_drawing_shell() {
     assert_eq!(opens(&stage), [], "nothing of the late commit opens a host");
 }
 
+fn speaking_run(shell: &mut Shell) {
+    let _ = shell.apply(answering());
+    let now = Instant::now();
+    let until = now + Duration::from_secs(600);
+    shell.link.output().speech_for_tests(|speech| {
+        speech.lease = Some((1, RUN, until));
+    });
+    shell.native(NativeEvent::Tick, now);
+    assert_eq!(shell.speaking(now), Some((RUN, until)));
+}
+
+#[test]
+fn typing_panel_esc_does_not_stop_a_run_for_stale_speech() {
+    let jobs = Jobs::default();
+    let (mut shell, _heard, _stage) = escapable(&jobs);
+    open(&mut shell);
+    active(&mut shell, 1);
+    speaking_run(&mut shell);
+    shell.session.as_ref().expect("the speech pair").close();
+
+    typed(&mut shell, [TypingEvent::Escape(1)]);
+    assert!(
+        shell.panel().is_some_and(|panel| panel.activated),
+        "the typing panel stays open"
+    );
+    assert_eq!(shell.chat.runs().stoppable(), Some(RUN));
+}
+
+#[test]
+fn typing_panel_esc_uses_the_press_time_at_speech_expiry() {
+    let jobs = Jobs::default();
+    let (mut shell, _heard, _stage) = escapable(&jobs);
+    open(&mut shell);
+    active(&mut shell, 1);
+    let _ = shell.apply(answering());
+    shell.session.as_ref().expect("the speech pair").close();
+    let until = Instant::now();
+    let before = until
+        .checked_sub(Duration::from_millis(1))
+        .expect("one millisecond before the lease ends");
+    let lease = Some((1, RUN, until));
+    let press = |shell: &mut Shell, now| {
+        shell.speech.lease = lease;
+        shell.native(NativeEvent::Typing(TypingEvent::Escape(1)), now);
+        shell.chat.runs().stoppable()
+    };
+
+    assert_eq!(
+        press(&mut shell, before),
+        Some(RUN),
+        "before expiry the closed pair's speech protects the run"
+    );
+    assert_eq!(press(&mut shell, until), None, "at expiry Esc stops work");
+}
+
 /// Plain Esc while Kumo speaks a drawing run whose scene credit the shell still holds: the brain's
 /// stop goes out on the control pipe at once, then the speaker's, and the held credit is released
 /// to the brain. Mutations: leave the speaker's stop unqueued once the brain took the stop; hold
@@ -1325,6 +1380,58 @@ fn a_refused_plain_escape_puts_esc_on_the_peek_until_its_presses_end_the_drawing
     assert_eq!(escape_asks(&mut shell), [EscapeAsk::Release]);
     press(&mut shell, clear);
     assert_eq!(controls(&heard), [], "a late press does nothing");
+}
+
+#[test]
+fn peek_stop_does_not_stop_a_run_for_stale_speech() {
+    let jobs = Jobs::default();
+    let (mut shell, _heard, _stage) = escapable(&jobs);
+    speaking_run(&mut shell);
+    assert_eq!(
+        refused(&mut shell, KeyEffect::EscapeRefused(true)),
+        Some(("Stop".to_owned(), Some(Action::Escape(Escape::Stop))))
+    );
+    shell.session.as_ref().expect("the speech pair").close();
+
+    shell.native(
+        NativeEvent::Picked(Pick::Escape(Escape::Stop)),
+        Instant::now(),
+    );
+    assert_eq!(shell.chat.runs().stoppable(), Some(RUN));
+}
+
+#[test]
+fn peek_stop_cannot_become_clear_at_speech_expiry() {
+    let jobs = Jobs::default();
+    let (mut shell, heard, _stage) = presented(&jobs);
+    key_escape(&mut shell, OUTSIDE);
+    assert_eq!(controls(&heard), [stopped(A, 1)]);
+    refused(&mut shell, KeyEffect::EscapeRefused(true));
+    let until = Instant::now();
+    let before = until
+        .checked_sub(Duration::from_millis(1))
+        .expect("one millisecond before the lease ends");
+    let press = |shell: &mut Shell, now| {
+        shell.speech.lease = Some((1, RUN, until));
+        shell.native(NativeEvent::Picked(Pick::Escape(Escape::Stop)), now);
+        controls(&heard)
+    };
+
+    assert_eq!(
+        press(&mut shell, before),
+        [],
+        "a valid speech Stop does not clear the idle drawing"
+    );
+    assert_eq!(
+        press(&mut shell, until),
+        [],
+        "at expiry the old Stop pick does not match Clear"
+    );
+    shell.native(NativeEvent::Picked(Pick::Escape(Escape::Clear)), until);
+    assert_eq!(
+        controls(&heard),
+        [ControlToBrain::ClearDrawing { scene_ids: vec![A] }]
+    );
 }
 
 /// The tray menu a right-click on the icon asks for, and its ticket.

@@ -506,3 +506,19 @@ fn the_peeks_stop_cuts_a_spoken_reply_as_esc_does_when_plain_esc_is_refused() {
     assert_eq!(speaker.try_recv(), Ok(Command::Stop(RunId(7))));
     assert_eq!(revealed(&mut shell), Some(WHOLE));
 }
+
+#[test]
+fn the_peek_accepts_speech_only_stop_before_lease_expiry() {
+    let (mut shell, heard) = spoken();
+    press_refused(&mut shell);
+    let until = Instant::now();
+    let before = until
+        .checked_sub(Duration::from_millis(1))
+        .expect("one millisecond before the lease ends");
+    speak(&shell, Some((5, until)));
+    shell.speech.lease = Some((1, RunId(5), until));
+
+    shell.native(NativeEvent::Picked(Pick::Escape(Escape::Stop)), before);
+    assert_eq!(speaker_stops(&shell), [(RunId(5), true)]);
+    assert_eq!(controls(&heard), []);
+}

@@ -1603,7 +1603,7 @@ fn a_release_reads_the_primary_display_again() {
 fn a_press_of_esc_takes_the_marks() {
     let now = Instant::now();
     let (mut shell, _heard, _) = marks_shown(now);
-    assert!(!shell.escape(Panel::Closed));
+    assert!(!shell.escape(Panel::Closed, now));
     assert_eq!(presenter(&shell).marks_shown(), None);
 }
 
@@ -2017,7 +2017,7 @@ fn esc_while_a_pictured_send_is_covered_writes_nothing_and_keeps_its_words_and_c
         land(&mut typed.shell, excludes, now);
         let exclude = drawing_exclude(&typed.stage);
         if panel {
-            assert!(!typed.shell.escape(Panel::Open));
+            assert!(!typed.shell.escape(Panel::Open, now));
         } else {
             typed.ask(chat::compose::Input::Stop, now);
         }
