@@ -18,17 +18,13 @@ use anchor::native;
 pub(crate) const SUPPORTED: bool = cfg!(any(windows, target_os = "macos"));
 
 pub(crate) fn admitted_leaf(path: &Path) -> bool {
-    let metadata = match path.symlink_metadata() {
-        Ok(metadata) => metadata,
-        Err(error) => return error.kind() == std::io::ErrorKind::NotFound,
-    };
-    if !metadata.is_file() {
-        return false;
+    match path.symlink_metadata() {
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        #[cfg(target_os = "macos")]
+        Ok(_) => native::admitted_path(path),
+        #[cfg(not(target_os = "macos"))]
+        Ok(metadata) => metadata.is_file(),
     }
-    #[cfg(target_os = "macos")]
-    return native::admitted_path(path);
-    #[cfg(not(target_os = "macos"))]
-    true
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
