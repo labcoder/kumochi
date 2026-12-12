@@ -3,7 +3,6 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-use kumochi_protocol::constants::CLAUDE_CODE_PATHS;
 use kumochi_protocol::message::ClaudeVersion;
 
 /// Why no usable install was found. It carries no path.
@@ -11,17 +10,16 @@ use kumochi_protocol::message::ClaudeVersion;
 pub(crate) enum FindError {
     /// None of the paths holds a file.
     NotFound,
-    /// A path holds something other than a native `.exe`, which would need `cmd.exe`.
+    /// A path isn't an admitted native install.
     Shim,
 }
 
-/// The first of [`CLAUDE_CODE_PATHS`] under `profile` that's a file; an entry that isn't a native
-/// `.exe` is refused before anything looks at it.
+/// Finds a candidate under the supplied profile, not permission to launch it.
 pub(crate) fn locate(profile: &Path) -> Result<PathBuf, FindError> {
-    locate_in(profile, CLAUDE_CODE_PATHS)
+    crate::platform::locate_claude(profile)
 }
 
-fn locate_in(profile: &Path, paths: &[&str]) -> Result<PathBuf, FindError> {
+pub(crate) fn locate_in(profile: &Path, paths: &[&str]) -> Result<PathBuf, FindError> {
     for relative in paths {
         let path = profile.join(relative);
         let native = path
