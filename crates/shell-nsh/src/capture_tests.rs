@@ -877,6 +877,94 @@ fn the_quit_question_fences_capture_through_cancel_and_native_hide() {
 }
 
 #[test]
+fn a_saved_opt_out_does_not_cancel_a_quit_question_already_waiting_for_capture() {
+    use super::general_tests::active_panel;
+    use super::tray::{Ask as TrayAsk, Decision, Reply as TrayReply};
+    use crate::platform::settings_view::GeneralPress;
+
+    let now = Instant::now();
+    let (mut shell, heard) = active_panel(now);
+    super::tray_tests::working(&mut shell);
+    granted(&mut shell, 0, now);
+    shell.capture.publish(LeaseGeneration(1), 1, HOLD);
+
+    let quit = || {
+        NativeEvent::Typing(TypingEvent::Settings(
+            1,
+            SettingsPress::General {
+                generation: 1,
+                press: GeneralPress::Quit,
+            },
+        ))
+    };
+    shell.native(quit(), now);
+    assert_eq!(
+        sent(&heard),
+        [ControlToBrain::ExclusionLapsed {
+            lease: LeaseGeneration(1)
+        }]
+    );
+    shell.native(
+        NativeEvent::Typing(TypingEvent::Settings(
+            1,
+            SettingsPress::General {
+                generation: 1,
+                press: GeneralPress::WarnOnWorkingQuit(false),
+            },
+        )),
+        now,
+    );
+    assert_eq!(
+        sent(&heard),
+        [ControlToBrain::Settings(SettingsOp::SetWarnOnWorkingQuit(
+            false
+        ))]
+    );
+    let LinkEvent::Settings { mut view, .. } = super::tests::settings_at(1, DockPosition::Center)
+    else {
+        unreachable!("settings fixture");
+    };
+    view.warn_on_working_quit = false;
+    shell.apply(LinkEvent::Settings {
+        generation: 1,
+        view,
+        answer: true,
+    });
+    assert!(!shell.quit);
+    assert!(
+        !shell
+            .owed
+            .iter()
+            .any(|owed| matches!(owed, Owed::Next(Next::Tray(TrayAsk::Question(_)))))
+    );
+
+    shell.apply(done(1, HOLD));
+    assert!(!shell.quit, "the first Quit still owes a question");
+    let questions: Vec<_> = shell
+        .owed
+        .iter()
+        .filter_map(|owed| match owed {
+            Owed::Next(Next::Tray(TrayAsk::Question(ticket))) => Some(*ticket),
+            _ => None,
+        })
+        .collect();
+    let [ticket] = questions.as_slice() else {
+        panic!("capture retirement shows exactly one quit question");
+    };
+    let restores = asks(&mut shell);
+    land(&mut shell, restores, now);
+    shell.native(
+        NativeEvent::Tray(TrayReply::Answer(*ticket, Decision::Cancel)),
+        now,
+    );
+    shell.native(NativeEvent::Tray(TrayReply::QuestionClosed(*ticket)), now);
+    assert!(!shell.quit, "Cancel did not quit");
+
+    shell.native(quit(), now);
+    assert!(shell.quit, "a fresh Quit follows the now-saved opt-out");
+}
+
+#[test]
 fn reconnect_waits_for_the_old_captures_deadline_without_restoring_early() {
     let now = Instant::now();
     let (mut shell, heard) = connected(now);

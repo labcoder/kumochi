@@ -1,8 +1,8 @@
 //! Settings save dispatch and the native work that surrounds a save.
 
 use kumochi_protocol::message::{
-    AssistantName, Backdrop, ConnectionKind, ControlToBrain, DockPosition, KumoRate, Look,
-    MaxFrameRate, MicrophoneId, ModelSlug, SttUnload,
+    AssistantName, Backdrop, ConnectionKind, ControlToBrain, DockPosition, ErrorKey, KumoRate,
+    Look, MaxFrameRate, MicrophoneId, ModelSlug, SttUnload,
 };
 use kumochi_protocol::voice::VoicePart;
 
@@ -24,12 +24,19 @@ pub enum Save {
     HoldToTalk(bool),
     TalkBack(bool),
     ShowScreen(bool),
+    WarnOnWorkingQuit(bool),
     SuppressQuitWarning(u64),
     SttUnload(SttUnload),
     Voice(VoiceIntent),
     Microphone(Option<MicrophoneId>),
     /// Save one choice without changing the other appearance settings.
     Appearance(AppearanceChange),
+}
+
+#[derive(Clone, Copy)]
+enum QuitWarningWrite {
+    General(bool),
+    Dialog(u64),
 }
 
 /// One independent appearance preference to save in the brain.
@@ -127,16 +134,11 @@ impl Settings {
                 self.send_show_screen(on, send)
             }
             Save::SttUnload(policy) => self.send_stt_unload(policy, send),
+            Save::WarnOnWorkingQuit(on) => {
+                self.send_quit_warning(QuitWarningWrite::General(on), send)
+            }
             Save::SuppressQuitWarning(request) => {
-                let queued = send(SettingsOp::SetWarnOnWorkingQuit(false));
-                if queued {
-                    self.pending.push_back(Pending {
-                        slot: Slot::QuitWarning(request),
-                        failed: false,
-                        reset_draft: false,
-                    });
-                }
-                queued
+                self.send_quit_warning(QuitWarningWrite::Dialog(request), send)
             }
             Save::Microphone(id) => self.send_microphone(id, send),
             Save::Voice(intent) => {
@@ -164,6 +166,38 @@ impl Settings {
             notify: always_notify || queued,
             after,
         }
+    }
+
+    fn send_quit_warning(
+        &mut self,
+        write: QuitWarningWrite,
+        send: impl FnOnce(SettingsOp) -> bool,
+    ) -> bool {
+        let (on, quit_request) = match write {
+            QuitWarningWrite::General(on) => {
+                if self.quit_warning_pending()
+                    || self
+                        .view()
+                        .is_none_or(|view| view.warn_on_working_quit == on)
+                {
+                    return false;
+                }
+                (on, None)
+            }
+            QuitWarningWrite::Dialog(request) => (false, Some(request)),
+        };
+        let queued = send(SettingsOp::SetWarnOnWorkingQuit(on));
+        if quit_request.is_none() {
+            self.quit_warning_error = (!queued).then(|| ErrorKey::SettingsRefused.into());
+        }
+        if queued {
+            self.pending.push_back(Pending {
+                slot: Slot::QuitWarning(quit_request),
+                failed: false,
+                reset_draft: false,
+            });
+        }
+        queued
     }
 
     /// A current settings view can repay an offline dock move before the host redraws it.

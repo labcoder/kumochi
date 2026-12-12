@@ -503,6 +503,11 @@ say only the verb (`button_label`), so the line fits beside them. With both mode
 or neither, the Voice page fits the panel without scrolling; a setup in progress may still
 scroll.
 
+General also shows **Ask before quitting during a task** just above Quit. It is shared by
+the panel and pop-out and reads the confirmed [working quit warning](settings.md#working-quit-warning).
+Changing it never quits the app or cancels a question already waiting for capture retirement.
+A fresh Quit uses the latest confirmed setting.
+
 Buttons draw Buttons v2 ([buttons.md](buttons.md)). Every other pressable control takes its
 states from `ui::control::Pressable`, set once there:
 - `pressable(fill, ink)` rests the control on `fill`, or on nothing (`clear`). `ink` is its label's

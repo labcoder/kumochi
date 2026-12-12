@@ -140,7 +140,7 @@ enum Slot {
     HoldToTalk(bool),
     TalkBack(bool),
     ShowScreen(bool),
-    QuitWarning(u64),
+    QuitWarning(Option<u64>),
     Voice(VoicePart, VoiceAction),
     /// The default model; the choice itself is `Settings::model_queued`.
     Model,
@@ -232,6 +232,7 @@ pub struct Settings {
     user: FieldState,
     pending: VecDeque<Pending>,
     quit_warning_answer: Option<QuitWarningAnswer>,
+    quit_warning_error: Option<UserError>,
     offline_position: Option<DockIntent>,
     voice: Option<(u64, VoiceView)>,
     voice_feedback: [VoiceFeedback; VoicePart::COUNT],
@@ -338,11 +339,12 @@ impl Settings {
             return None;
         }
         let pending = self.pending.pop_front()?;
-        if let Slot::QuitWarning(request) = pending.slot {
-            self.quit_warning_answer = Some(QuitWarningAnswer {
-                request,
-                saved: !pending.failed && suppress_warning,
-            });
+        if let Slot::QuitWarning(Some(request)) = pending.slot {
+            let saved = !pending.failed && suppress_warning;
+            self.quit_warning_answer = Some(QuitWarningAnswer { request, saved });
+            if saved {
+                self.quit_warning_error = None;
+            }
         }
         if !pending.failed && matches!(pending.slot, Slot::SttUnload(_)) {
             self.stt_error = None;
@@ -390,6 +392,16 @@ impl Settings {
 
     pub fn take_quit_warning_answer(&mut self) -> Option<QuitWarningAnswer> {
         self.quit_warning_answer.take()
+    }
+
+    pub fn quit_warning_pending(&self) -> bool {
+        self.pending
+            .iter()
+            .any(|pending| matches!(pending.slot, Slot::QuitWarning(_)))
+    }
+
+    pub fn quit_warning_error(&self) -> Option<&UserError> {
+        self.quit_warning_error.as_ref()
     }
 
     pub fn notice(&self) -> Option<&UserError> {
@@ -879,6 +891,9 @@ impl Settings {
         self.notice_slot?;
         let pending = self.pending.front_mut()?;
         pending.failed = true;
+        if pending.slot == Slot::QuitWarning(None) {
+            self.quit_warning_error = Some(error.clone());
+        }
         if matches!(pending.slot, Slot::SttUnload(_)) {
             self.stt_error = Some(error.clone());
         }
@@ -911,6 +926,7 @@ impl Settings {
         self.appearance_send_failed = None;
         self.pending.clear();
         self.quit_warning_answer = None;
+        self.quit_warning_error = None;
         self.models.clear();
         self.model_queued = None;
         self.assistant.saving = false;
