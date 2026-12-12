@@ -14,12 +14,14 @@ use kumochi_shell_core::settings::{
 
 use super::{Act, Next, Owed, Shell};
 use crate::platform::erase::Page;
+use crate::platform::{Aids as _, Os};
 use kumochi_shell_core::link::{LinkHandle, Session};
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) enum Observation {
     #[default]
     Unknown,
+    Unsupported,
     Unavailable,
     Blocked,
     Available {
@@ -32,6 +34,7 @@ impl fmt::Debug for Observation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Unknown => f.write_str("Unknown"),
+            Self::Unsupported => f.write_str("Unsupported"),
             Self::Unavailable => f.write_str("Unavailable"),
             Self::Blocked => f.write_str("Blocked"),
             Self::Available { devices, .. } => {
@@ -51,9 +54,14 @@ pub(crate) struct MicrophoneView {
 }
 
 impl MicrophoneView {
+    pub(crate) fn can_check(&self) -> bool {
+        matches!(self.observed, Observation::Available { .. })
+    }
+
     pub(crate) fn current(&self) -> Microphone<'_> {
         match &self.observed {
             Observation::Unknown => Microphone::Unknown,
+            Observation::Unsupported => Microphone::Unsupported,
             Observation::Unavailable => Microphone::Unavailable,
             Observation::Blocked => Microphone::Blocked {
                 windows_settings_available: true,
@@ -136,6 +144,19 @@ pub(super) struct Devices {
     failed: bool,
 }
 
+impl Devices {
+    pub(super) fn for_host() -> Self {
+        Self {
+            observed: if Os::MICROPHONES {
+                Observation::Unknown
+            } else {
+                Observation::Unsupported
+            },
+            ..Self::default()
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct SampleView {
     pub(crate) active: bool,
@@ -189,6 +210,13 @@ impl fmt::Debug for Devices {
 }
 
 impl Shell {
+    pub(super) fn voice_host(&self) -> VoiceHost<'static> {
+        VoiceHost {
+            models: self.voice_models,
+            ..VoiceHost::default()
+        }
+    }
+
     pub(super) fn settings_admitted(&self, admission: Admission) -> bool {
         !self.quit
             && !self.inert()
@@ -256,7 +284,7 @@ impl Shell {
             .prefs
             .voice_section(VoiceHost {
                 sample_available: self.sample_available(),
-                ..Default::default()
+                ..self.voice_host()
             })
             .platform_action(VoicePlatformAction::PlayKumoVoice)
             .is_none()
@@ -372,6 +400,9 @@ impl Shell {
     }
 
     pub(super) fn microphone_pressed(&mut self, admission: Admission, press: MicPress) {
+        if self.devices.observed == Observation::Unsupported {
+            return;
+        }
         if self.microphone_busy() {
             if matches!(press, MicPress::Refresh) {
                 self.devices.refresh = Some(admission);
@@ -446,12 +477,10 @@ impl Shell {
             self.devices.revision += 1;
         }
         let view = self.microphone_view();
-        let section = self
-            .prefs
-            .voice_section(kumochi_shell_core::settings::VoiceHost {
-                microphone: view.current(),
-                ..Default::default()
-            });
+        let section = self.prefs.voice_section(VoiceHost {
+            microphone: view.current(),
+            ..self.voice_host()
+        });
         match check.action {
             Action::Refresh => {}
             Action::Select(id) => {

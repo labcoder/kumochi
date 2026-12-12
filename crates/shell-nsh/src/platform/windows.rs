@@ -82,6 +82,9 @@ use crate::launch::{Launch, LaunchError};
 pub(crate) struct Windows;
 
 impl super::Host for Windows {
+    const VOICE_MODELS: kumochi_shell_core::settings::VoiceModels =
+        kumochi_shell_core::settings::VoiceModels::BOTH;
+
     /// The brain erases Credential Manager's entries, Kumochi's folders and its Claude Code folder.
     const DELETE_EVERYTHING: bool = true;
 

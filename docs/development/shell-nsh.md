@@ -643,7 +643,15 @@ rights the measuring session lacked), DWM's CPU, and the allocations above.
 
 ## Voice settings
 
-The typing panel and the pop-out, which tray Settings opens, mount the same Voice rows. Each switch
+The typing panel, pop-out and Welcome share Voice rows. The host declares support for speech
+input and spoken replies separately; `Aids` declares microphone support. Windows supplies all
+three. Mac first light supplies none: the rows say so instead of showing download sizes or
+claiming no microphone was found. Saved choices remain visible but read-only. The pump checks
+support again before acting, including automatic microphone refresh. Only Welcome can start
+a microphone check, and only with an available device observation. Preview needs spoken
+replies, not speech input or a microphone.
+
+With both models supported, each switch
 and the idle dropdown carry Paper's one-line description, and Settings ends the page with the note
 that voice runs on this computer and only the words reach the model, as text.
 `Settings::voice_section` projects the current model status, progress and available operations;

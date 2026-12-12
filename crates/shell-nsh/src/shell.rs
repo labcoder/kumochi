@@ -48,7 +48,7 @@ use kumochi_shell_core::presence::wanted::{
 };
 use kumochi_shell_core::presenter::{Completion, Naming, Refuser};
 use kumochi_shell_core::runs::Models;
-use kumochi_shell_core::settings::{AppearanceChange, Save, Settings, Update};
+use kumochi_shell_core::settings::{AppearanceChange, Save, Settings, Update, VoiceModels};
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::threads::chat::Connected;
 use kumochi_shell_core::voice::gates::CutView;
@@ -781,6 +781,7 @@ pub(crate) struct Shell {
     copy: copy::Key<'static>,
     /// Whether the view's peek is open, so each opening is announced once.
     voice: announce::PeekVoice,
+    voice_models: VoiceModels,
     devices: voice_settings::Devices,
     sample: voice_settings::Sample,
     check: check::CheckOwner,
@@ -868,7 +869,8 @@ impl Shell {
             attention: Attention::default(),
             copy: copy::Key::default(),
             voice: announce::PeekVoice::default(),
-            devices: voice_settings::Devices::default(),
+            voice_models: Os::VOICE_MODELS,
+            devices: voice_settings::Devices::for_host(),
             sample: voice_settings::Sample::default(),
             check: check::CheckOwner::default(),
             linked: Told::UNLINKED.facts.link,

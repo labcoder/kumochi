@@ -17,8 +17,10 @@ use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::voice::Stamp;
 
 use super::super::capture_tests::connected;
+use super::super::erase_tests::microphone_check_ticket;
 use super::super::hold::Start;
 use super::super::tests::settings_at;
+use super::super::voice_settings::Observation;
 use super::super::{HoldKey, NativeEvent, Next, Owed, Page, Shell};
 use super::{CheckEvent, CheckView};
 use crate::platform::check_source::CheckAsk;
@@ -45,6 +47,15 @@ fn welcome_voice(now: Instant) -> Shell {
     shell.apply(settings);
     shell.show(Page::Welcome(Welcome::Voice));
     shell.owed.clear();
+    press(&mut shell, VoicePress::RefreshMicrophone, now);
+    let ticket = microphone_check_ticket(&mut shell);
+    shell.microphone_observed(
+        ticket,
+        Observation::Available {
+            devices: std::sync::Arc::new([]),
+            access_unverified: false,
+        },
+    );
     shell
 }
 

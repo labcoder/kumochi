@@ -45,6 +45,7 @@ pub(crate) enum VoicePress {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Preference<T> {
     pub(crate) choice: Option<T>,
+    pub(crate) read_only: bool,
     pub(crate) pending: bool,
     pub(crate) error: Option<UserError>,
     pub(crate) send_error: Option<Text>,
@@ -54,6 +55,7 @@ impl<T> From<VoicePreference<'_, T>> for Preference<T> {
     fn from(value: VoicePreference<'_, T>) -> Self {
         Self {
             choice: value.choice,
+            read_only: false,
             pending: value.pending,
             error: value.error.cloned(),
             send_error: value.send_error,
@@ -63,6 +65,7 @@ impl<T> From<VoicePreference<'_, T>> for Preference<T> {
 
 #[derive(Clone, PartialEq, Eq)]
 struct Model {
+    supported: bool,
     bytes: u64,
     state: Option<PartState>,
     status: Text,
@@ -77,6 +80,7 @@ struct Model {
 impl From<VoiceModel<'_>> for Model {
     fn from(value: VoiceModel<'_>) -> Self {
         Self {
+            supported: value.supported,
             bytes: value.installed_bytes,
             state: value.state,
             status: value.line_status,
@@ -106,6 +110,10 @@ pub(crate) struct VoiceDisplay {
 }
 
 impl VoiceDisplay {
+    pub(crate) fn models_available(&self) -> bool {
+        self.hearing_you.supported || self.talking_back.supported
+    }
+
     pub(crate) fn check(&self) -> CheckView {
         self.check
     }
@@ -118,15 +126,24 @@ impl VoiceDisplay {
     ) -> Self {
         Self {
             link_notice: value.link_notice,
-            use_voice: value.use_voice.into(),
+            use_voice: Preference {
+                read_only: !value.hearing_you.supported,
+                ..value.use_voice.into()
+            },
             hearing_you: value.hearing_you.into(),
             microphone,
-            speak_answers: value.speak_answers.into(),
+            speak_answers: Preference {
+                read_only: !value.talking_back.supported,
+                ..value.speak_answers.into()
+            },
             speak_restart_needed: value.speak_restart_needed,
             talking_back: value.talking_back.into(),
             sample,
             can_play: value.can_play,
-            idle: value.free_memory_when_idle.into(),
+            idle: Preference {
+                read_only: !value.hearing_you.supported,
+                ..value.free_memory_when_idle.into()
+            },
             check,
         }
     }
@@ -152,6 +169,7 @@ impl VoiceDisplay {
         let model = |installed_bytes, part| {
             let intent = |action| Some(VoiceIntent::for_tests(part, action));
             Model::from(VoiceModel {
+                supported: true,
                 installed_bytes,
                 state: Some(state),
                 status: if ready {
@@ -228,6 +246,20 @@ pub(super) fn content(
     let mic = press.clone();
     let check = press.clone();
     let sample = press.clone();
+    let use_voice = move || {
+        screen.with(|s| {
+            s.voice
+                .as_ref()
+                .map_or_else(Preference::default, |v| v.use_voice.clone())
+        })
+    };
+    let speak_answers = move || {
+        screen.with(|s| {
+            s.voice
+                .as_ref()
+                .map_or_else(Preference::default, |v| v.speak_answers.clone())
+        })
+    };
     view()
         .children((mode == Mode::Settings).then(|| title(strings.get(Text::Voice))))
         .child(line(move || {
@@ -235,14 +267,8 @@ pub(super) fn content(
         }))
         .child(toggle(
             local(Text::VoiceUse),
-            caption(local(Text::VoiceUseHelp)),
-            move || {
-                screen.with(|s| {
-                    s.voice
-                        .as_ref()
-                        .map_or_else(Preference::default, |v| v.use_voice.clone())
-                })
-            },
+            line(move || (!use_voice().read_only).then(|| local(Text::VoiceUseHelp))),
+            use_voice,
             move |on| listen(VoicePress::UseVoice(on)),
         ))
         .child(model(
@@ -259,7 +285,9 @@ pub(super) fn content(
         .child(toggle(
             local(Text::SpeakAnswersAloud),
             view()
-                .child(caption(local(Text::SpeakAnswersHelp)))
+                .child(line(move || {
+                    (!speak_answers().read_only).then(|| local(Text::SpeakAnswersHelp))
+                }))
                 .child(line(move || {
                     screen.with(|s| {
                         s.voice
@@ -268,13 +296,7 @@ pub(super) fn content(
                             .then(|| local(Text::SpokenRepliesRestartToHear))
                     })
                 })),
-            move || {
-                screen.with(|s| {
-                    s.voice
-                        .as_ref()
-                        .map_or_else(Preference::default, |v| v.speak_answers.clone())
-                })
-            },
+            speak_answers,
             move |on| speak(VoicePress::SpeakAnswers(on)),
         ))
         .child(model(
@@ -289,9 +311,16 @@ pub(super) fn content(
         .child(preview(screen, sample))
         .child(idle(screen, press))
         .children((mode == Mode::Settings).then(|| {
-            view()
-                .pt(px(8.0))
-                .child(caption(local(Text::VoiceLocalNote)))
+            view().pt(px(8.0)).child(line(move || {
+                screen.with(|s| {
+                    let voice = s.voice.as_ref()?;
+                    Some(local(if voice.models_available() {
+                        Text::VoiceLocalNote
+                    } else {
+                        Text::VoiceSavedOnly
+                    }))
+                })
+            }))
         }))
 }
 
@@ -338,7 +367,7 @@ fn preview(
         vec![local(Text::VoiceJuniper)],
         None,
         || Some(0),
-        || false,
+        move || screen.with(|s| s.voice.as_ref().is_none_or(|v| !v.talking_back.supported)),
         |_| {},
     );
     row(
@@ -357,8 +386,7 @@ fn microphone_check(
     let read = move || {
         screen.with(|s| {
             let voice = s.voice.as_deref();
-            let available = voice
-                .is_some_and(|v| matches!(v.microphone.observed, Observation::Available { .. }));
+            let available = voice.is_some_and(|v| v.microphone.can_check());
             (
                 voice.map_or_else(CheckView::default, |v| v.check),
                 available,
@@ -515,7 +543,7 @@ pub(super) fn toggle(
                 move || read().choice == Some(true),
                 move || {
                     let state = read();
-                    state.choice.is_none() || state.pending
+                    state.read_only || state.choice.is_none() || state.pending
                 },
                 set,
             )
@@ -546,7 +574,13 @@ fn model(
         })
     });
     let summary = computed(move || {
-        read_model().map(|m| Strings::english().voice_model_line(does, m.status, m.bytes))
+        read_model().map(|m| {
+            if m.supported {
+                Strings::english().voice_model_line(does, m.status, m.bytes)
+            } else {
+                local(m.status)
+            }
+        })
     });
     let notes = view()
         .child(dynamic(move || match summary.get() {
@@ -638,7 +672,9 @@ fn idle(screen: Signal<Screen>, press: impl Fn(VoicePress) + Clone + 'static) ->
     };
     let label = local(Text::VoiceFreeMemory);
     let notes = view()
-        .child(caption(local(Text::VoiceFreeMemoryHelp)))
+        .child(line(move || {
+            (!read().read_only).then(|| local(Text::VoiceFreeMemoryHelp))
+        }))
         .child(line(move || feedback(&read())));
     row(label.clone(), notes, |notes| {
         dropdown(
@@ -656,7 +692,7 @@ fn idle(screen: Signal<Screen>, press: impl Fn(VoicePress) + Clone + 'static) ->
             },
             move || {
                 let state = read();
-                state.choice.is_none() || state.pending
+                state.read_only || state.choice.is_none() || state.pending
             },
             move |place| {
                 if let Some((policy, _)) = STT_UNLOAD_OPTIONS.get(place) {
@@ -685,6 +721,7 @@ mod tests {
     /// Voice settings with a saved microphone that isn't connected.
     fn unplugged() -> Screen {
         let model = || Model {
+            supported: true,
             bytes: 0,
             state: None,
             status: Text::VoiceNotInstalled,
@@ -740,6 +777,7 @@ mod tests {
         fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
             let saving = || Preference {
                 choice: Some(true),
+                read_only: false,
                 pending: true,
                 error: None,
                 send_error: None,

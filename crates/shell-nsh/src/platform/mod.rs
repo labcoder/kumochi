@@ -162,6 +162,9 @@ pub(crate) trait Host {
     /// While false the final button stays disabled and a confirmation is never sent.
     const DELETE_EVERYTHING: bool;
 
+    const VOICE_MODELS: kumochi_shell_core::settings::VoiceModels =
+        kumochi_shell_core::settings::VoiceModels::NONE;
+
     /// What `start` admitted, which `main` holds for the process's life.
     type Held;
 
@@ -360,6 +363,8 @@ pub(crate) trait Scheme {
 /// What the system lends a person beyond the windows: a screen reader's announcements, the
 /// microphone's devices and Kumochi's own documents.
 pub(crate) trait Aids {
+    const MICROPHONES: bool = false;
+
     /// Whether this system's package places Kumochi's own documents beside the executable, for
     /// About to look for and open.
     const DOCUMENTS: bool;

@@ -183,7 +183,13 @@ fn voice_page(
     view()
         .gap(|| px(length(Size::GapGroupHeader, 8.0)))
         .child(dynamic(move || {
-            muted(screen.with(|s| strings.with_names(Text::OnboardingVoiceHelp, &s.assistant)))
+            muted(screen.with(|s| {
+                if s.voice.as_ref().is_some_and(|v| v.models_available()) {
+                    strings.with_names(Text::OnboardingVoiceHelp, &s.assistant)
+                } else {
+                    strings.get(Text::OnboardingVoiceUnavailable)
+                }
+            }))
         }))
         .child(super::settings_view::welcome_voice(
             screen,

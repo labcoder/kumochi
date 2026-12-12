@@ -1597,6 +1597,92 @@ fn first_light_voice_refuses_old_presses_without_starting_work_or_changing_choic
 }
 
 #[test]
+#[cfg(windows)]
+fn windows_voice_offers_both_models_and_refreshes_the_microphone() {
+    use crate::platform::settings_view::VoicePress;
+    use kumochi_protocol::message::{PartState, VoiceView};
+
+    let (link, _) = recording();
+    let mut shell = Shell::new(link);
+    connect(&mut shell, 1);
+    shell.apply(fresh(1));
+    shell.show(Page::Welcome(Welcome::Voice));
+    shell.apply(LinkEvent::Voice {
+        generation: 1,
+        view: VoiceView {
+            speech_input: PartState::NotInstalled,
+            spoken_replies: PartState::NotInstalled,
+        },
+    });
+    let section = shell.prefs.voice_section(shell.voice_host());
+    for model in [section.hearing_you, section.talking_back] {
+        assert_eq!(
+            model.setup.expect("setup").action,
+            kumochi_shell_core::settings::VoiceAction::Install
+        );
+    }
+    let window = shell.window;
+    press(
+        &mut shell,
+        Press::WelcomeVoice {
+            window,
+            generation: 1,
+            press: VoicePress::RefreshMicrophone,
+        },
+    );
+    assert_eq!(microphone_check_ticket(&mut shell), 1);
+}
+
+#[test]
+fn settings_rechecks_each_model_before_acting_on_a_stale_row() {
+    use crate::platform::settings_view::VoicePress;
+    use kumochi_protocol::message::{PartState, VoiceView};
+
+    let (mut shell, heard, panel) = with_panel(Instant::now());
+    shell.apply(LinkEvent::Voice {
+        generation: 1,
+        view: VoiceView {
+            speech_input: PartState::NotInstalled,
+            spoken_replies: PartState::Ready,
+        },
+    });
+    let wired = shell.prefs.voice_section(shell.voice_host());
+    let install = wired.hearing_you.setup.expect("install speech input");
+    let remove = wired.talking_back.remove.expect("remove replies");
+    sent(&heard);
+    shell.voice_models = super::VoiceModels::NONE;
+    for press in [
+        VoicePress::Model(install),
+        VoicePress::Model(remove),
+        VoicePress::SpeakAnswers(true),
+        VoicePress::UseVoice(false),
+    ] {
+        in_panel(
+            &mut shell,
+            panel,
+            SettingsPress::Voice {
+                generation: 1,
+                press,
+            },
+        );
+    }
+    assert!(sent(&heard).is_empty());
+    shell.voice_models.speech_input = true;
+    in_panel(
+        &mut shell,
+        panel,
+        SettingsPress::Voice {
+            generation: 1,
+            press: VoicePress::UseVoice(false),
+        },
+    );
+    assert_eq!(
+        sent(&heard),
+        [ControlToBrain::Settings(SettingsOp::SetHoldToTalk(false))]
+    );
+}
+
+#[test]
 fn voice_choices_from_an_older_settings_generation_are_not_sent() {
     use crate::platform::settings_view::VoicePress;
 
@@ -1625,12 +1711,12 @@ fn voice_choices_from_an_older_settings_generation_are_not_sent() {
 #[test]
 fn welcome_voice_refuses_model_setup_and_removal_but_saves_choices() {
     use kumochi_protocol::message::{OnboardingStep, PartState, VoiceView};
-    use kumochi_shell_core::settings::VoiceHost;
 
     use crate::platform::settings_view::VoicePress;
 
     let (link, heard) = recording();
     let mut shell = Shell::new(link);
+    shell.voice_models = super::VoiceModels::BOTH;
     connect(&mut shell, 1);
     let mut event = fresh(1);
     let LinkEvent::Settings { view, .. } = &mut event else {
@@ -1648,7 +1734,7 @@ fn welcome_voice_refuses_model_setup_and_removal_but_saves_choices() {
     shell.erase_screen();
     assert_eq!(shell.screen.page, Page::Welcome(Welcome::Voice));
     sent(&heard);
-    let section = shell.prefs.voice_section(VoiceHost::default());
+    let section = shell.prefs.voice_section(shell.voice_host());
     let install = section.hearing_you.setup.expect("speech input installs");
     let remove = section.talking_back.remove.expect("spoken replies remove");
     let window = shell.screen.window;
@@ -1681,6 +1767,7 @@ fn leaving_welcome_voice_retires_its_microphone_check() {
 
     let (link, _) = recording();
     let mut shell = Shell::new(link);
+    shell.devices = super::voice_settings::Devices::default();
     connect(&mut shell, 1);
     let mut event = fresh(1);
     let LinkEvent::Settings { view, .. } = &mut event else {
@@ -1721,7 +1808,7 @@ fn leaving_welcome_voice_retires_its_microphone_check() {
     );
 }
 
-fn microphone_check_ticket(shell: &mut Shell) -> u64 {
+pub(super) fn microphone_check_ticket(shell: &mut Shell) -> u64 {
     use super::voice_settings::Work;
     shell
         .owed
