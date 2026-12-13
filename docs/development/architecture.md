@@ -329,6 +329,17 @@ GPUI; the shell is the crate that does. `cargo xtask check-core` holds that in C
 direct dependencies are a list in `xtask/src/check_core.rs`, so a new one is a reviewed line,
 and the whole tree is searched for a framework's name.
 
+`shell-core::attach` is the file-to-JPEG boundary for chat attachments. It takes bytes, not
+paths, and belongs on a worker, never the UI thread. It admits PNG, JPEG, GIF and WebP by
+content, checks the 25 MiB input limit, the 8192-pixel side limit and the 16-million-pixel
+area limit before decoding pixels, and takes only the first frame. It applies orientation
+and composites transparency onto white before fitting within 1568 pixels per side
+(1280×720 for the Claude Code seed). It re-encodes at quality 85, with one lower-quality
+retry if needed to fit 2 MiB. The sealed result retains only the new JPEG in a zeroizing
+buffer; source metadata and decoder diagnostics do not leave this boundary. Codec
+allocation limits are best-effort, not process isolation; this layer does not provide dump
+exclusion for codec buffers. No composer or transport calls it yet.
+
 `kumochi-storage` groups its non-Windows code by OS family. `platform/unix/` holds POSIX
 helpers the macOS adapter shares: descriptor-relative opens and looks that never follow links,
 and the owner, mode and link-count checks. `platform/macos/` keeps what only Darwin has (ACLs,
