@@ -24,7 +24,10 @@ use crate::platform;
 /// The snapshot, with the deleted rows' leftovers still in it.
 const SNAPSHOT: &str = ".purge-snapshot";
 /// The clean copy that replaces the store.
-const CLEAN: &str = ".purge-clean";
+const CLEAN: &str = ".purge-copy";
+/// Where builds from before the profile's writer lock put their clean copy. One paused inside its
+/// swap still moves this name over the store when it resumes, so no copy is ever made here again.
+const LEGACY_CLEAN: &str = ".purge-clean";
 /// The replaced store, deleted rows' leftovers included, until it's removed. Never opened.
 const OLD: &str = ".purge-old";
 
@@ -406,11 +409,28 @@ impl Leftovers {
 pub(crate) fn files(db: &Path) -> impl Iterator<Item = PathBuf> + '_ {
     [sidecar(db, OLD)]
         .into_iter()
-        .chain([SNAPSHOT, CLEAN].into_iter().flat_map(move |copy| {
-            ["", "-journal", "-wal", "-shm"]
+        .chain(
+            [SNAPSHOT, CLEAN, LEGACY_CLEAN]
                 .into_iter()
-                .map(move |suffix| sidecar(&sidecar(db, copy), suffix))
-        }))
+                .flat_map(move |copy| {
+                    ["", "-journal", "-wal", "-shm"]
+                        .into_iter()
+                        .map(move |suffix| sidecar(&sidecar(db, copy), suffix))
+                }),
+        )
+}
+
+/// Removes a pre-lock build's finished copy, the one file its paused swap can still move over the
+/// store. Called only while this brain is the store's one connection, so no such build is
+/// attached to make another.
+///
+/// # Errors
+/// Fails when the copy is there and can't be removed; the store must not open then.
+pub(super) fn retire_legacy(db: &Path) -> Result<(), StoreError> {
+    match fs::remove_file(sidecar(db, LEGACY_CLEAN)) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(StoreError::Purge(error)),
+        _ => Ok(()),
+    }
 }
 
 /// Whether `path` is known not to exist; one that can't be checked may exist.

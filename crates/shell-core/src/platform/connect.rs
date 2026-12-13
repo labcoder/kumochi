@@ -173,10 +173,6 @@ impl LinkError {
     #[cfg(target_os = "macos")]
     fn after_settlement(self, settled: super::child::Settled) -> Self {
         use super::child::{Exit, Settled};
-        use kumochi_protocol::constants::{
-            BRAIN_EXIT_BUSY, BRAIN_EXIT_ERASE_OWED, BRAIN_EXIT_FOLDER_UNTRUSTED,
-            BRAIN_EXIT_STORE_RETIRED,
-        };
 
         let Settled::Reaped(Exit::Code(code)) = settled else {
             return self;
@@ -184,12 +180,28 @@ impl LinkError {
         if matches!(self, Self::FirstTouch(_)) {
             return self;
         }
-        match u8::try_from(code) {
-            Ok(BRAIN_EXIT_BUSY) => Self::Busy,
-            Ok(BRAIN_EXIT_FOLDER_UNTRUSTED) => Self::FolderUntrusted,
-            Ok(BRAIN_EXIT_STORE_RETIRED) => Self::StoreRetired,
-            Ok(BRAIN_EXIT_ERASE_OWED) => Self::EraseOwed,
-            _ => self,
+        Self::exited(code).unwrap_or(self)
+    }
+
+    /// The refusal a brain we started names by its exit code, on every launch route.
+    fn exited(code: i32) -> Option<Self> {
+        use kumochi_protocol::constants::BRAIN_EXIT_BUSY;
+        #[cfg(target_os = "macos")]
+        use kumochi_protocol::constants::{
+            BRAIN_EXIT_ERASE_OWED, BRAIN_EXIT_FOLDER_UNTRUSTED, BRAIN_EXIT_STORE_RETIRED,
+        };
+
+        match u8::try_from(code).ok()? {
+            BRAIN_EXIT_BUSY => Some(Self::Busy),
+            #[cfg(not(target_os = "macos"))]
+            BRAIN_EXIT_STORE_FULL => Some(Self::StoreFull),
+            #[cfg(target_os = "macos")]
+            BRAIN_EXIT_FOLDER_UNTRUSTED => Some(Self::FolderUntrusted),
+            #[cfg(target_os = "macos")]
+            BRAIN_EXIT_STORE_RETIRED => Some(Self::StoreRetired),
+            #[cfg(target_os = "macos")]
+            BRAIN_EXIT_ERASE_OWED => Some(Self::EraseOwed),
+            _ => None,
         }
     }
 
@@ -258,8 +270,9 @@ pub(crate) fn connect_brain(
 }
 
 /// [`connect_brain`] with its handshake and launch supplied. `launch` returns a poll of the
-/// started brain's exit code, `None` while it runs; after any failed handshake an exit with
-/// [`BRAIN_EXIT_STORE_FULL`] is `StoreFull`, and any other keeps retrying until the deadline.
+/// started brain's exit code, `None` while it runs; after any failed handshake an exit code the
+/// brain refuses with, such as a busy profile or [`BRAIN_EXIT_STORE_FULL`], ends the attempt with
+/// its refusal, and any other keeps retrying until the deadline.
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn connect_with<Exit: FnMut() -> Option<i32>>(
     deadline: Instant,
@@ -298,9 +311,14 @@ pub(crate) fn connect_with<Exit: FnMut() -> Option<i32>>(
             }
             Err(error) => error,
         };
-        // Our brain refused a full store, which no retry makes room in.
-        if launched.as_mut().and_then(|exit| exit()) == Some(i32::from(BRAIN_EXIT_STORE_FULL)) {
-            return Err(LinkError::StoreFull);
+        // Our brain refused by its exit code, such as a busy profile or a full store; no retry
+        // changes that.
+        if let Some(refused) = launched
+            .as_mut()
+            .and_then(|exit| exit())
+            .and_then(LinkError::exited)
+        {
+            return Err(refused);
         }
         // A brain we started is kept so it can be told to quit; otherwise nothing waits on us.
         if quitting() && launched.is_none() {

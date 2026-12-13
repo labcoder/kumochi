@@ -357,7 +357,8 @@ pub(super) fn pending(conn: &Connection) -> Result<bool, StoreError> {
 }
 
 /// Refuses a file at another version: only the open migrates, so any later attach, such as a
-/// swap's reopen, must find this build's schema.
+/// swap's reopen, must find this build's schema. An older file is `Replaced`; a newer one is
+/// `NewerSchema`, as at the open.
 pub(super) fn require_current(conn: &Connection) -> Result<(), StoreError> {
     if version(conn)? == ORDINARY_VERSION {
         Ok(())

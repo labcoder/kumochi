@@ -498,6 +498,7 @@ impl<S: InstanceStore> Root<S> {
             .map_err(|error| match error {
                 BrainError::Store(StoreError::Retired) => ParentBoundError::Retired,
                 BrainError::EraseOwed => ParentBoundError::EraseOwed,
+                BrainError::ProfileBusy => ParentBoundError::Busy,
                 _ => ParentBoundError::Refused,
             })?;
         self.stages.jobs = pre.containment().map_err(|_| ParentBoundError::Refused)?;

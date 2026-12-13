@@ -409,8 +409,8 @@ impl Store {
     ///
     /// # Errors
     /// Fails when the folder or file can't be created, the schema is newer than this build's,
-    /// another connection holds a file that needs migrating ([`StoreError::Shared`]), or SQLite
-    /// fails.
+    /// another connection holds the file busy or holds one that needs migrating
+    /// ([`StoreError::Shared`]), or SQLite fails.
     pub fn open(path: &Path) -> Result<Self, StoreError> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(StoreError::Folder)?;
@@ -422,7 +422,8 @@ impl Store {
     ///
     /// # Errors
     /// Fails when the file is missing, the schema is newer than this build's, another connection
-    /// holds a file that needs migrating ([`StoreError::Shared`]), or SQLite fails.
+    /// holds the file busy or holds one that needs migrating ([`StoreError::Shared`]), or SQLite
+    /// fails.
     pub fn open_existing(path: &Path) -> Result<Self, StoreError> {
         Self::opened(path, OpenFlags::empty())
     }
@@ -434,14 +435,15 @@ impl Store {
         if retired(path) {
             return Err(StoreError::Retired);
         }
-        let mut conn = connect(path, create)?;
-        if schema::pending(&conn)? {
-            drop(conn);
-            migrate_alone(path)?;
-            conn = connect(path, OpenFlags::empty())?;
-            schema::require_current(&conn)?;
-        }
-        let purge_pending = owes(&conn)?;
+        // At startup a busy file, at any step, means another connection holds it.
+        let (conn, purge_pending) = admit(path, create).map_err(|error| match error {
+            StoreError::Sql(sql)
+                if sql.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) =>
+            {
+                StoreError::Shared
+            }
+            error => error,
+        })?;
         Ok(Self {
             conn,
             issue_scope: None,
@@ -456,8 +458,9 @@ impl Store {
     /// creates a file, so a missing store stays unavailable rather than coming back empty.
     ///
     /// # Errors
-    /// Fails while the file still can't be opened or isn't at this build's schema
-    /// ([`StoreError::Replaced`]); the store stays unavailable.
+    /// Fails while the file still can't be opened, is older than this build's schema
+    /// ([`StoreError::Replaced`]) or newer ([`StoreError::NewerSchema`]); the store stays
+    /// unavailable.
     pub fn reconnect(&mut self) -> Result<(), StoreError> {
         if self.serving {
             return Ok(());
@@ -494,10 +497,6 @@ impl Store {
     /// before [`Store::high_water`] is read. An owed purge is only reported: the store's thread runs
     /// it once no run is active, so a slow or failing purge can't hold up the start. Run it
     /// once at start, before any new run.
-    ///
-    /// shortcut: two sessions of the same user run two brains on one store, and the second's
-    /// recovery fails the first's live runs; that needs Windows Server or multi-session Windows,
-    /// so a per-session store or a lock waits until Kumochi supports them.
     ///
     /// # Errors
     /// Fails when SQLite fails.
@@ -862,24 +861,30 @@ fn connect(path: &Path, create: OpenFlags) -> Result<Connection, StoreError> {
     configured(open_file(path, create)?)
 }
 
+/// The serving connection and whether a purge is owed, migrating first when the file is older.
+fn admit(path: &Path, create: OpenFlags) -> Result<(Connection, bool), StoreError> {
+    let mut conn = connect(path, create)?;
+    if schema::pending(&conn)? {
+        drop(conn);
+        migrate_alone(path)?;
+        conn = connect(path, OpenFlags::empty())?;
+        schema::require_current(&conn)?;
+    }
+    let owed = owes(&conn)?;
+    Ok((conn, owed))
+}
+
 /// Migrates the file on a connection that takes SQLite's exclusive lock at its first access and
 /// keeps it, so the migration is refused while any other connection, in any process or session,
 /// holds the file: a brain from before the profile's writer lock can't keep writing beside it.
+/// While alone it also retires that build's finished purge copy.
 fn migrate_alone(path: &Path) -> Result<(), StoreError> {
-    let alone = || -> Result<(), StoreError> {
-        let conn = open_file(path, OpenFlags::empty())?;
-        conn.busy_timeout(Duration::ZERO)?;
-        conn.execute_batch("PRAGMA locking_mode = EXCLUSIVE;")?;
-        schema::migrate(&mut configured(conn)?)
-    };
-    alone().map_err(|error| match error {
-        StoreError::Sql(sql)
-            if sql.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) =>
-        {
-            StoreError::Shared
-        }
-        error => error,
-    })
+    let conn = open_file(path, OpenFlags::empty())?;
+    conn.busy_timeout(Duration::ZERO)?;
+    conn.execute_batch("PRAGMA locking_mode = EXCLUSIVE;")?;
+    let mut conn = configured(conn)?;
+    purge::retire_legacy(path)?;
+    schema::migrate(&mut conn)
 }
 
 fn open_file(path: &Path, create: OpenFlags) -> rusqlite::Result<Connection> {

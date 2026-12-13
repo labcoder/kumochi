@@ -142,6 +142,29 @@ fn an_unanswered_legacy_hello_is_not_probed() {
 }
 
 #[test]
+fn a_launched_brain_that_exits_busy_ends_the_attempt() {
+    use kumochi_protocol::constants::BRAIN_EXIT_BUSY;
+
+    let polls = &std::cell::Cell::new(0);
+    let mut outcomes = std::iter::repeat_with(|| LinkError::NoBrain).take(3);
+    let result = connect_with(
+        Instant::now() + Duration::from_secs(5),
+        || false,
+        |_| panic!("not quitting"),
+        |_| Err(outcomes.next().expect("no retry after a busy profile")),
+        || {
+            Ok(move || {
+                polls.set(polls.get() + 1);
+                (polls.get() == 2).then_some(i32::from(BRAIN_EXIT_BUSY))
+            })
+        },
+    );
+    assert!(matches!(result, Err(LinkError::Busy)));
+    assert_eq!(polls.get(), 2, "ended at the poll that saw the exit");
+    assert!(outcomes.next().is_none());
+}
+
+#[test]
 fn a_launched_brain_that_exits_store_full_ends_the_attempt() {
     use kumochi_protocol::constants::BRAIN_EXIT_STORE_FULL;
 

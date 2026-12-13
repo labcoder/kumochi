@@ -120,11 +120,20 @@ new Brain's commits. So the open migrates only while no other connection holds t
   migration is refused (`Shared`) and the file stays as it was. The brain exits as
   `ProfileBusy`, exit code 75, the same refusal as when another session holds the profile lock.
   A tool holding the file open causes the same refusal, at an upgrade only.
+- A file that is busy at any step of the open, including the first read before any version is
+  known, is refused the same way, whatever its version: a connection in exclusive locking mode
+  blocks even that read.
 - Version 20 renames `purge_pending` to `purge_owed`. Every pre-lock build reopens the file
   after a purge swap by reading `purge_pending` without checking the version, so such a reopen
   fails and that build never serves again.
-- Every later attach checks the version: a swap's reopen and `reconnect` refuse a file at
-  another version (`Replaced`), and the store stays unavailable, as after a failed reopen.
+- A pre-lock build paused inside its swap, after closing the store and before its move, holds
+  no lock and resumes by moving whatever is at `kumochi.db.purge-clean` over the store, even
+  after this brain has exited. So while it is alone, the migration removes that file (the open
+  fails if it can't), and this build makes its copy at `kumochi.db.purge-copy` instead, never
+  at the old name. Leftover removal and erase cover both names.
+- Every later attach checks the version: a swap's reopen and `reconnect` refuse an older file
+  (`Replaced`) or a newer one (`NewerSchema`), and the store stays unavailable, as after a
+  failed reopen.
 
 Once a profile reaches version 20 only builds that take the profile lock have attached to it, so
 the brain that holds the lock is its one writer. This doesn't recover writes an overlap lost
@@ -477,10 +486,10 @@ sequenceDiagram
   S->>H: copy
   H->>DB: read-only: VACUUM INTO kumochi.db.purge-snapshot
   H->>H: on the snapshot: purge_owed=0, FTS rebuild, optimize
-  H->>H: VACUUM INTO kumochi.db.purge-clean, remove the snapshot, sync
+  H->>H: VACUUM INTO kumochi.db.purge-copy, remove the snapshot, sync
   H-->>S: copied
   S->>DB: no change since the snapshot? TRUNCATE checkpoint, close
-  S->>DB: link kumochi.db as purge-old, move purge-clean over kumochi.db, reopen
+  S->>DB: link kumochi.db as purge-old, move purge-copy over kumochi.db, reopen
   S->>H: remove
   H->>DB: delete purge-old (and any copy left)
   H-->>S: removed: purge done
@@ -514,7 +523,7 @@ clean copy, built off the store's thread so turns and runs don't wait for it:
    first merges after a rebuild stalled single store ops for up to about 180 ms at 232 MiB on the
    reference machine.
 3. **Compact.** `VACUUM INTO` writes the snapshot into fresh pages in
-   `kumochi.db.purge-clean`, so no gap or free page the rebuild left keeps an old key. The
+   `kumochi.db.purge-copy`, so no gap or free page the rebuild left keeps an old key. The
    snapshot is removed and the result synced.
 4. **Swap**, on the store thread. Unless its connection changed something since the snapshot
    started, it takes the page reader's and the helper's connections, closing them, then
