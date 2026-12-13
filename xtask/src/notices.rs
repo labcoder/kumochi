@@ -17,6 +17,10 @@ use serde_json::Value;
 
 use licenses::Policy;
 
+/// The packages the Windows installer is built from and its third-party notices start at: cut-over
+/// (OSC-874) swaps the shell here once, so the package and its notices cannot name different shells.
+pub(crate) const SHIPPED_PACKAGES: [&str; 2] = ["kumochi-shell", "kumochi-brain"];
+
 pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     let args: Vec<_> = args.collect();
     ensure!(
@@ -98,7 +102,7 @@ fn assets(root: &Path, policy: &Policy, packages: &[Value]) -> Result<String> {
                 .chain(GPU_NATIVE_FILES)
                 .map(|file| format!("native:{}:{}", file.name, file.sha256)),
         )
-        .chain(["icons:nsh-base".to_owned()])
+        .chain(["icons:gpui-kit-assets".to_owned()])
         .collect();
     let mut output = String::new();
     for entry in inventory
@@ -145,19 +149,27 @@ fn assets(root: &Path, policy: &Policy, packages: &[Value]) -> Result<String> {
             } else {
                 let package = packages
                     .iter()
-                    .find(|package| package["name"] == "nsh-base")
-                    .context("embedded icon package missing")?;
+                    .find(|package| package["name"] == "gpui-kit-assets")
+                    .context("embedded asset package missing")?;
                 let (repo, revision) = package["source"]
                     .as_str()
                     .and_then(|source| source.strip_prefix("git+"))
                     .and_then(|source| source.rsplit_once('#'))
-                    .context("embedded icon source or revision missing")?;
+                    .context("embedded asset source or revision missing")?;
                 let repo = repo.split_once('?').map_or(repo, |(url, _)| url);
                 ensure!(
                     revision == field("revision")?
-                        && source == format!("{repo}/tree/{revision}/crates/nsh-base"),
-                    "embedded icon source or revision needs a new inventory audit"
+                        && source == format!("{repo}/tree/{revision}/crates/assets"),
+                    "embedded asset source or revision needs a new inventory audit"
                 );
+                let dir = Path::new(
+                    package["manifest_path"]
+                        .as_str()
+                        .context("asset manifest missing")?,
+                )
+                .parent()
+                .context("asset directory missing")?;
+                check_icons(&dir.join("assets"))?;
             }
         }
         writeln!(
@@ -188,6 +200,28 @@ fn assets(root: &Path, policy: &Policy, packages: &[Value]) -> Result<String> {
     Ok(output)
 }
 
+fn check_icons(dir: &Path) -> Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            check_icons(&entry.path())?;
+        } else {
+            let path = entry.path();
+            let extension = path.extension().and_then(|extension| extension.to_str());
+            if extension.is_some_and(|extension| {
+                ["ttf", "otf", "woff", "woff2", "svg"].contains(&extension)
+            }) {
+                ensure!(
+                    extension == Some("svg")
+                        && path.components().any(|part| part.as_os_str() == "icons"),
+                    "new embedded font or icon needs inventory review"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -196,6 +230,8 @@ mod tests {
     fn gradium_model_blocks_carry_the_publishers_attribution_not_gpuis() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let policy = Policy::read(root).unwrap();
+        let dir = crate::scratch::dir("embedded-icons");
+        fs::create_dir_all(dir.join("assets/icons")).unwrap();
         let lock: toml::Table = fs::read_to_string(root.join("Cargo.lock"))
             .unwrap()
             .parse()
@@ -204,13 +240,14 @@ mod tests {
             .as_array()
             .unwrap()
             .iter()
-            .find(|package| package["name"].as_str() == Some("nsh-base"))
+            .find(|package| package["name"].as_str() == Some("gpui-kit-assets"))
             .unwrap()["source"]
             .as_str()
             .unwrap();
         let package = serde_json::json!({
-            "name":"nsh-base",
-            "source": source
+            "name":"gpui-kit-assets",
+            "source": source,
+            "manifest_path": dir.join("Cargo.toml")
         });
         let output = assets(root, &policy, &[package]).unwrap();
         let apache = fs::read_to_string(root.join("assets/licenses/Apache-2.0.txt"))

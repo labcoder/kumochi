@@ -19,6 +19,12 @@ pub(super) const SCOPED: &[(&str, &str, &str, &str)] = &[
         "# limitations under the License.",
     ),
     (
+        "gpui-pre 0.3.10",
+        "src/platform.rs",
+        "// Adapted from https://github.com/microsoft/terminal/blob/",
+        "// Licensed under the MIT license.",
+    ),
+    (
         "icu_provider 2.4.0",
         "src/marker.rs",
         "// This code is adapted from https://github.com/rust-lang/rustc-hash,",

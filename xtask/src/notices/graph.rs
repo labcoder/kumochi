@@ -5,7 +5,8 @@ use std::process::Command;
 use anyhow::{Context as _, Result, ensure};
 use serde_json::Value;
 
-const SHIPPED_ROOTS: [&str; 4] = ["-p", "kumochi-shell-nsh", "-p", "kumochi-brain"];
+use super::SHIPPED_PACKAGES;
+
 const WINDOWS: &str = "x86_64-pc-windows-msvc";
 
 pub(super) fn packages(root: &Path) -> Result<Vec<Value>> {
@@ -26,7 +27,7 @@ pub(super) fn packages(root: &Path) -> Result<Vec<Value>> {
             root,
             ["tree", "--locked", "--target", WINDOWS]
                 .into_iter()
-                .chain(SHIPPED_ROOTS)
+                .chain(SHIPPED_PACKAGES.into_iter().flat_map(|name| ["-p", name]))
                 .chain(["--edges", edges, "--prefix", "none", "--format", "{p}"]),
         )
     };
@@ -175,7 +176,7 @@ mod tests {
     #[test]
     fn tree_selection_excludes_members_deduplicates_and_rejects_invalid_rows() {
         let metadata = json!({"workspace_members":["own"], "packages":[
-            {"id":"own","name":"kumochi-shell-nsh","version":"1.0.0"},
+            {"id":"own","name":"kumochi-shell","version":"1.0.0"},
             {"id":"normal","name":"normal","version":"1.0.0"},
             {"id":"dev","name":"dev","version":"1.0.0"},
             {"id":"build","name":"build","version":"1.0.0"},
@@ -183,7 +184,7 @@ mod tests {
         ], "resolve":{"nodes":[]}});
         let select = |tree| select(&metadata, tree, tree);
         assert_eq!(
-            select("kumochi-shell-nsh v1.0.0\nnormal v1.0.0\nnormal v1.0.0 (*)\n").unwrap(),
+            select("kumochi-shell v1.0.0\nnormal v1.0.0\nnormal v1.0.0 (*)\n").unwrap(),
             vec![json!({"id":"normal","name":"normal","version":"1.0.0"})]
         );
         assert!(select("unknown v1.0.0\n").is_err());
@@ -208,24 +209,28 @@ mod tests {
         let plain = Value::Null;
         let windows = json!("cfg(windows)");
         let metadata = json!({"workspace_members":["own"], "packages":[
-            {"id":"own","name":"kumochi-shell-nsh","version":"1.0.0"},
+            {"id":"own","name":"kumochi-shell","version":"1.0.0"},
             {"id":"normal","name":"normal","version":"1.0.0"},
             {"id":"macro","name":"macro","version":"1.0.0"},
             {"id":"host-only","name":"host-only","version":"1.0.0"},
             {"id":"host-leaf","name":"host-leaf","version":"1.0.0"},
             {"id":"feature-only","name":"feature-only","version":"1.0.0"},
+            {"id":"build-only","name":"build-only","version":"1.0.0"},
+            {"id":"dev-only","name":"dev-only","version":"1.0.0"},
             {"id":"target-extra","name":"target-extra","version":"1.0.0"}
         ], "resolve":{"nodes":[
             {"id":"own","deps":[edge("normal", plain.clone()), edge("macro", plain.clone())]},
             {"id":"normal","deps":[edge("target-extra", windows.clone())]},
             {"id":"macro","deps":[
                 edge("host-only", windows),
-                edge("feature-only", plain.clone())
+                edge("feature-only", plain.clone()),
+                {"pkg":"build-only","dep_kinds":[{"kind":"build","target":"cfg(windows)"}]},
+                {"pkg":"dev-only","dep_kinds":[{"kind":"dev","target":"cfg(windows)"}]}
             ]},
             {"id":"host-only","deps":[edge("host-leaf", plain)]}
         ]}});
-        let tree = "kumochi-shell-nsh v1.0.0\nnormal v1.0.0\nmacro v1.0.0 (proc-macro)\n";
-        let names: Vec<_> = select(&metadata, tree, "kumochi-shell-nsh v1.0.0\nnormal v1.0.0\n")
+        let tree = "kumochi-shell v1.0.0\nnormal v1.0.0\nmacro v1.0.0 (proc-macro)\n";
+        let names: Vec<_> = select(&metadata, tree, "kumochi-shell v1.0.0\nnormal v1.0.0\n")
             .unwrap()
             .iter()
             .map(|package| package["name"].as_str().unwrap().to_owned())

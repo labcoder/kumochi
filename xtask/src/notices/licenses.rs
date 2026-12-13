@@ -65,6 +65,8 @@ impl Policy {
         );
         let mut texts = Store::new();
         for allowed in allow.iter().chain(exceptions.values().flatten()) {
+            // shortcut: a WITH license's own text is never identified in a package, so its notice
+            // is the canonical text; teach the store the WITH text to prefer a package's own.
             if allowed.as_ref().addition.is_some() {
                 continue;
             }
