@@ -79,42 +79,48 @@ fn the_launch_s_mode_follows_each_system_s_shell_rows() {
     );
 }
 
-thread_local! {
-    /// What a refusal did, in order.
-    static REFUSAL: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
-}
+/// The events logged while [`Logged`] is the default, and how many there were when the refusal
+/// ended the process.
+static LOGGED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static ENDED: std::sync::Mutex<Vec<(u8, usize)>> = std::sync::Mutex::new(Vec::new());
 
-fn noted(step: &'static str) {
-    REFUSAL.with_borrow_mut(|steps| steps.push(step));
-}
+/// Counts every event in [`LOGGED`].
+struct Logged;
 
-/// A refused start ends with the code the brain reads as no crash, after releasing what it holds,
-/// on the one thread it asks for and no other; refused that thread, it ends at once.
-#[test]
-fn a_refused_start_releases_then_ends_with_the_refusal_code_on_its_own_thread() {
-    fn end(code: u8) {
-        assert_eq!(code, constants::SHELL_EXIT_REFUSED);
-        noted("end");
+impl tracing::Subscriber for Logged {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
     }
-    let mut spawned = 0;
-    refuse(
-        |work| {
-            spawned += 1;
-            noted("thread");
-            work();
-            Ok(())
-        },
-        end,
-        || noted("release"),
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, _: &tracing::Event<'_>) {
+        LOGGED.fetch_add(1, Ordering::SeqCst);
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// A refused start ends with the code the brain reads as no crash before it does anything else,
+/// a log write included, which could stall until the backstop's 124.
+#[test]
+fn a_refused_start_ends_with_the_refusal_code_before_anything_else() {
+    fn end(code: u8) {
+        let logged = LOGGED.load(Ordering::SeqCst);
+        ENDED.lock().expect("unpoisoned").push((code, logged));
+    }
+    tracing::subscriber::with_default(Logged, || {
+        tracing::info!("the subscriber counts");
+        assert_eq!(LOGGED.load(Ordering::SeqCst), 1);
+        refuse(end);
+    });
+    assert_eq!(
+        *ENDED.lock().expect("unpoisoned"),
+        [(constants::SHELL_EXIT_REFUSED, 1)],
+        "nothing logged before the exit"
     );
-    assert_eq!(spawned, 1);
-    assert_eq!(REFUSAL.take(), ["thread", "release", "end"]);
-    refuse(
-        |_| Err(std::io::Error::other("no thread")),
-        end,
-        || noted("release"),
-    );
-    assert_eq!(REFUSAL.take(), ["end"]);
 }
 
 #[test]

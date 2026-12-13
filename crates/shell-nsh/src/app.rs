@@ -249,7 +249,7 @@ impl Component for EmptyApp {
         let draws = crate::drawing::draws(Os::REPORT, kumochi_render::HOSTS, start_mode());
         let started = draws.then(|| Drawings::started(system_dark, &natives));
         if matches!(started, Some(Err(_))) {
-            refuse(spawn_thread, end_process, Os::release);
+            refuse(end_process);
             return nsh_core::element::view().into_element();
         }
         let started = started.map(|started| {
@@ -626,31 +626,13 @@ fn show_app(
     });
 }
 
-/// Ends a start whose drawing owner didn't start, though the shell must draw: before any other
-/// root work and off the runtime's blocking pool, a thread of the start's own (`spawn`) logs it,
-/// `release`s what the start holds and `end`s the process with `SHELL_EXIT_REFUSED`, which the
-/// brain reads as no crash. If the OS refuses that thread too, the process ends at once, unlogged.
-fn refuse(
-    spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<()>,
-    end: fn(u8),
-    release: fn(),
-) {
-    let ended = spawn(Box::new(move || {
-        tracing::warn!("the drawing owner didn't start; the shell can't draw and ends");
-        release();
-        end(constants::SHELL_EXIT_REFUSED);
-    }));
-    if ended.is_err() {
-        end(constants::SHELL_EXIT_REFUSED);
-    }
-}
-
-/// Runs `work` on a thread of its own, never joined.
-fn spawn_thread(work: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
-    std::thread::Builder::new()
-        .name("kumochi-refuse".into())
-        .spawn(work)
-        .map(drop)
+/// Ends a start whose drawing owner didn't start, though the shell must draw, the moment that is
+/// known: before any other root work, and with nothing (a log write, a release, a thread) that
+/// could hold the exit back until the backstop's 124, which the brain counts as a crash. `end`
+/// exits with `SHELL_EXIT_REFUSED`, whose receipt the brain logs; Windows' release is a no-op and
+/// the Mac's first touch hasn't run yet.
+fn refuse(end: fn(u8)) {
+    end(constants::SHELL_EXIT_REFUSED);
 }
 
 /// Ends the process with `code`, not `run_app`'s own.
