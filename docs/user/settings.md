@@ -26,8 +26,10 @@ English. **Bar position** moves the bar to one of nine presets, as the tray's po
 you drag the bar to a custom point along an edge, Settings shows **Custom position** and names
 the nearest preset. The bar stays at the custom point until you pick a preset or move it again.
 **Quit Kumochi** quits as the tray's **Quit** does, asking first if a task is still running and
-the warning is on. If you chose **Don’t show this again**, turn on **Ask before quitting during a
-task** in **General** to bring the warning back. **Kumo’s frame rate** offers **Balanced**
+the warning is on. If you can reach **General** while the question is pending, **Cancel Quit**
+lets you stay. The tray menu can't open Settings during the question, and **Cancel Quit** can't
+undo an accepted quit. If you chose **Don’t show this again**, turn on **Ask before quitting during
+a task** in **General** to bring the warning back. **Kumo’s frame rate** offers **Balanced**
 (up to 60 FPS when Kumo has your attention, up to 30 otherwise) or **Uncapped** (the display's
 refresh rate while Kumo is animating). Each setting shows **Saving…** and keeps its previous choice
 until the save settles. Confirmed changes take effect without restarting.

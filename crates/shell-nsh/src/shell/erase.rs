@@ -299,7 +299,7 @@ impl Shell {
         let appearance_saving = self.prefs.appearance_saving();
         let appearance_error = self.prefs.appearance_not_saved();
         let voice = self.voice_display();
-        let general = GeneralDisplay::new(&self.prefs);
+        let general = GeneralDisplay::new(&self.prefs, self.tray.quit_action());
         let privacy = self.privacy_display();
         let old = &self.screen;
         if old.page == self.page

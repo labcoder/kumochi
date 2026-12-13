@@ -11,13 +11,13 @@ use kumochi_shell_core::button::{
     self as tokens, DAY, DUSK, Face, Faces, Metrics, Rgba, Shadow, Size, motion,
 };
 use nsh_base::{ButtonElement, button};
-use nsh_core::PointerEvents;
 use nsh_core::color::{Hsla, Rgba as Channels};
 use nsh_core::element::{
-    Accessible, AdaptiveColor, BoxShadow, ComponentBuilder, FontWeight, IntoReactive,
+    Accessible, AdaptiveColor, BoxShadow, ComponentBuilder, FontWeight, IntoReactive, Listener,
     ParentElement, Percentage, SharedString, Spring, StyleRefinement, Styled, Text, dark, px,
-    reduce_motion, text, view, when,
+    reduce_motion, stored, text, view, when,
 };
+use nsh_core::{EventKind, EventPayload, PointerEvents};
 
 use super::control::focus_ring;
 use super::text::caption;
@@ -30,6 +30,23 @@ pub(crate) fn action(
     pressed: impl Fn() + 'static,
 ) -> ButtonElement {
     action_button(label, kind, disabled).on_press(pressed)
+}
+
+/// Reports whether the button held focus at the press, even before the next commit.
+pub(crate) fn action_with_focus(
+    label: String,
+    kind: Kind,
+    pressed: impl Fn(bool) + 'static,
+) -> ButtonElement {
+    let focused = stored(false);
+    let report = move |value| {
+        Listener::from(move |_: &EventPayload| {
+            focused.replace(value);
+        })
+    };
+    action(label, kind, || false, move || pressed(focused.get()))
+        .__listen(EventKind::Focus, report(true))
+        .__listen(EventKind::Blur, report(false))
 }
 
 /// A default-size button of `kind` reading `label`.

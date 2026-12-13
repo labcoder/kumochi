@@ -10,6 +10,7 @@ use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::voice::level::VoiceLevel;
 use nsh_base::{radio_group, tabs};
 use nsh_core::LiveRegion;
+use nsh_core::element::desktop::current_window;
 use nsh_core::element::{
     Accessible, AnyElement, Element, ElementRef, ElementTarget, IntoElement, IntoReactive,
     ParentElement, Signal, Styled, View, computed, dynamic, effect, element_ref, px, scroll, view,
@@ -175,8 +176,25 @@ pub(super) fn content(
                     match selected_section.get() {
                         Section::General => {
                             let generation = displayed_generation.get();
-                            general::content(screen, appearance, generation, preference.clone())
-                                .into_element()
+                            let window = current_window();
+                            let focus_general = move || {
+                                if visible()
+                                    && section() == Section::General
+                                    && window
+                                        .state()
+                                        .is_some_and(|s| s.visible && s.focused && !s.minimized)
+                                {
+                                    focus_section(refs, Section::General);
+                                }
+                            };
+                            general::content(
+                                screen,
+                                appearance,
+                                generation,
+                                preference.clone(),
+                                focus_general,
+                            )
+                            .into_element()
                         }
                         Section::Appearance => {
                             let generation = displayed_generation.get();

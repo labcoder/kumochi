@@ -66,6 +66,10 @@ warning's save error even if the dialog was canceled; only an answer for a still
 quit ticket can quit. A refused or unconfirmed save does not change the warning in the running
 profile; a restart reads the file again.
 
+General's **Cancel Quit** and the dialog's Cancel end the same pending decision. If the pump
+accepts Cancel first, a later opt-out answer can still update the preference but cannot quit.
+If the pump already accepted Quit, Cancel cannot undo it.
+
 `SetWarnOnWorkingQuit` appends tag 22. `SettingsView` appends the boolean after microphone choice,
 including in `SpokenRepliesDefaulted`; these snapshots are only exchanged between matched
 builds. The tap still keeps only the settings messages' names and lengths, so existing KTAP
