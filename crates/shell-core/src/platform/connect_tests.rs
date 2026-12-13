@@ -10,13 +10,16 @@ fn a_missing_pipe_only_launches_again_after_a_build_mismatch() {
     let brain = std::env::current_exe().unwrap();
 
     let (server, client) = super::super::test_pair(&name).unwrap();
-    assert!(matches!(open(&name, &brain, None), Err(LinkError::Busy)));
+    assert!(matches!(
+        open(&name, &brain, None),
+        Err(LinkError::PipeBusy)
+    ));
     drop((client, server));
     assert!(matches!(open(&name, &brain, None), Err(LinkError::NoBrain)));
 
     let launches = std::cell::Cell::new(0);
     let mut outcomes = [
-        (0, LinkError::Busy),
+        (0, LinkError::PipeBusy),
         (0, LinkError::NoBrain),
         (1, LinkError::NoBrain),
         (1, LinkError::BuildMismatch),

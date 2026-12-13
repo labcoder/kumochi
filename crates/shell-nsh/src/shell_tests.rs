@@ -1291,7 +1291,7 @@ fn a_terminal_failure_without_a_usable_tray_still_quits() {
 #[test]
 fn a_link_that_cannot_retry_quits_on_failure_with_nothing_offered() {
     let now = Instant::now();
-    for state in [LinkState::Failed, LinkState::StoreFull] {
+    for state in [LinkState::Failed, LinkState::StoreFull, LinkState::Busy] {
         let (mut shell, _) = placed(LinkHandle::detached_without_retry(), now);
         assert_eq!(
             name(shell.apply(LinkEvent::State(state)).as_ref()),
@@ -2716,7 +2716,7 @@ fn a_standing_notice_is_told_once_with_nothing_after_it_and_no_wake() {
 #[test]
 fn a_stopped_link_shows_one_failure_until_retry_begins() {
     let start = Instant::now();
-    for stopped in [LinkState::Failed, LinkState::StoreFull] {
+    for stopped in [LinkState::Failed, LinkState::StoreFull, LinkState::Busy] {
         let (mut shell, _) = placed(LinkHandle::detached(), start);
         shell.apply(LinkEvent::State(stopped));
         let (reports, _) = told(&mut shell);

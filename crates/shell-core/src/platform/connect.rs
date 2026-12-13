@@ -57,7 +57,11 @@ pub(crate) enum LinkError {
     #[cfg(not(target_os = "macos"))]
     #[error("no brain pipe")]
     NoBrain,
+    #[cfg(not(target_os = "macos"))]
     #[error("the brain pipe is busy")]
+    PipeBusy,
+    /// The brain we started exited because another session or program holds its profile.
+    #[error("the brain's profile is in use")]
     Busy,
     #[error("can't start the brain")]
     Launch(#[source] std::io::Error),
@@ -116,7 +120,9 @@ impl LinkError {
         match self {
             #[cfg(not(target_os = "macos"))]
             Self::NoBrain => ("no_brain", None),
-            Self::Busy => ("busy", None),
+            #[cfg(not(target_os = "macos"))]
+            Self::PipeBusy => ("pipe_busy", None),
+            Self::Busy => ("profile_busy", None),
             Self::Launch(error) => ("launch", error.raw_os_error()),
             #[cfg(not(target_os = "macos"))]
             Self::NotOurBrain => ("not_our_brain", None),
@@ -159,6 +165,8 @@ impl LinkError {
             #[cfg(target_os = "macos")]
             Self::FirstTouch(error) => Refusal::FirstTouch(*error),
             Self::Busy => Refusal::BrainBusy,
+            #[cfg(not(target_os = "macos"))]
+            Self::PipeBusy => Refusal::BrainBusy,
             #[cfg(target_os = "macos")]
             Self::FolderUntrusted => Refusal::FolderUntrusted,
             #[cfg(target_os = "macos")]
@@ -206,16 +214,13 @@ impl LinkError {
     }
 
     /// What a link that waits for Retry shows for this failure.
-    #[cfg_attr(
-        target_os = "macos",
-        expect(clippy::unused_self, reason = "macOS has no store-full failure")
-    )]
     pub(crate) fn state(&self) -> LinkState {
-        #[cfg(not(target_os = "macos"))]
-        if matches!(self, Self::StoreFull) {
-            return LinkState::StoreFull;
+        match self {
+            #[cfg(not(target_os = "macos"))]
+            Self::StoreFull => LinkState::StoreFull,
+            Self::Busy => LinkState::Busy,
+            _ => LinkState::Failed,
         }
-        LinkState::Failed
     }
 }
 
@@ -976,7 +981,7 @@ pub(crate) fn open(
     check_attempt(attempt)?;
     let pipe = PipeClient::open(name).map_err(|error| match error.raw_os_error() {
         _ if error.kind() == std::io::ErrorKind::NotFound => LinkError::NoBrain,
-        Some(PIPE_BUSY) => LinkError::Busy,
+        Some(PIPE_BUSY) => LinkError::PipeBusy,
         _ => LinkError::Io(error),
     })?;
     check_attempt(attempt)?;

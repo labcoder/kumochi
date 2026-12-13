@@ -1013,6 +1013,7 @@ fn status_text(state: LinkState) -> Text {
         LinkState::Failed => Text::Failed,
         LinkState::OutputUnavailable => Text::OutputUnavailable,
         LinkState::StoreFull => Text::StoreFull,
+        LinkState::Busy => Text::Busy,
     }
 }
 

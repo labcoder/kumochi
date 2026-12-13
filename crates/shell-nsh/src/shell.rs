@@ -1437,7 +1437,7 @@ impl Shell {
         let glance = copy::Glance::read(self.session.as_ref(), &self.prefs);
         let speaking = self.speaking(now);
         let live = match self.linked {
-            LinkState::Failed | LinkState::StoreFull => Facts {
+            LinkState::Failed | LinkState::StoreFull | LinkState::Busy => Facts {
                 run: match self.kumo.at(now).run {
                     failed @ Run::Failed(_) => failed,
                     _ => Run::Failed(now),
@@ -2134,8 +2134,11 @@ impl Shell {
         }
         let stopped_link = matches!(
             event,
-            LinkEvent::State(LinkState::Failed | LinkState::StoreFull)
-        ) && !matches!(self.linked, LinkState::Failed | LinkState::StoreFull);
+            LinkEvent::State(LinkState::Failed | LinkState::StoreFull | LinkState::Busy)
+        ) && !matches!(
+            self.linked,
+            LinkState::Failed | LinkState::StoreFull | LinkState::Busy
+        );
         match &event {
             LinkEvent::Connected(session) if session.open() => self.linked = LinkState::Connected,
             LinkEvent::State(state) => self.linked = *state,
@@ -2177,12 +2180,12 @@ impl Shell {
                 self.prefs.disconnected();
                 match state {
                     // Nothing can retry first light's link, so its failure ends the shell.
-                    LinkState::Failed | LinkState::StoreFull if !self.link.retries() => {
+                    LinkState::Failed | LinkState::StoreFull | LinkState::Busy if !self.link.retries() => {
                         self.ask_quit()
                     }
                     // A placed dock's tray may offer Retry; the shell waits only once it shows.
-                    LinkState::Failed | LinkState::StoreFull if self.offer_on_page() => None,
-                    LinkState::Failed | LinkState::StoreFull
+                    LinkState::Failed | LinkState::StoreFull | LinkState::Busy if self.offer_on_page() => None,
+                    LinkState::Failed | LinkState::StoreFull | LinkState::Busy
                         if matches!(self.placing.shown(), Shown::At(_)) && !self.dock.settled() =>
                     {
                         self.offers += 1;
@@ -2190,7 +2193,7 @@ impl Shell {
                         self.owed.push(Owed::Next(Next::Offer(Some(self.offers))));
                         None
                     }
-                    LinkState::Failed | LinkState::StoreFull | LinkState::OutputUnavailable => {
+                    LinkState::Failed | LinkState::StoreFull | LinkState::Busy | LinkState::OutputUnavailable => {
                         self.ask_quit()
                     }
                     LinkState::Restarting => self.restart(),

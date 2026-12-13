@@ -88,7 +88,7 @@ fn a_busy_attempt_waits_for_retry_and_a_quit_with_no_child_is_not_clean() {
         ));
         assert!(matches!(
             next_event(&states),
-            LinkEvent::State(LinkState::Failed)
+            LinkEvent::State(LinkState::Busy)
         ));
         thread::sleep(Duration::from_millis(100));
         assert_eq!(states.try_recv().unwrap_err(), TryRecvError::Empty);
