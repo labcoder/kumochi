@@ -330,8 +330,9 @@ the disconnected window, so no child starts.
   settles before it returns, so the next attempt runs only after that. Only a reap frees the spawn
   claim, so a replacement starts only after its predecessor is reaped, and after Lost or
   Unsettled every later attempt, Retry included, is refused before any spawn.
-- **Busy.** A brain whose instance another session of this user holds, or whose history another
-  connection holds at startup, exits with `BRAIN_EXIT_BUSY` (75) before READY. An attempt whose
+- **Busy.** A brain whose instance another session of this user holds exits with
+  `BRAIN_EXIT_BUSY` (75) before READY, and so does one whose history another connection holds when
+  its store opens, which on macOS's first light is after READY. An attempt whose
   child exits that way is `Busy`, on either launch route. The shell never signals another
   session's brain. The ordinary link shows `LinkState::Busy`, which says the history is open
   elsewhere, then waits for the user's Retry, one spawn per attempt. A Windows pipe that another

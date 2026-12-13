@@ -2,6 +2,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use kumochi_protocol::constants::{LEGACY_STORE_FILE, STORE_FILE};
 use kumochi_protocol::message::{Deleted, RunId, ThreadId, ThreadKind};
 use rusqlite::Connection;
 
@@ -357,7 +358,8 @@ fn a_swap_that_lands_another_format_leaves_the_store_unavailable() {
     assert!(matches!(store.reconnect(), Err(StoreError::Replaced)));
 }
 
-/// A store at `version` under the old name beside `dir`'s `x.db`, holding one task titled `title`.
+/// A store at `version` under the old name beside `dir`'s profile store, holding one task titled
+/// `title`; returns the profile store's path, which doesn't exist yet.
 fn legacy_at(dir: &Path, version: usize, title: &str) -> PathBuf {
     let db = store_at(dir, version);
     Connection::open(&db)
@@ -367,9 +369,13 @@ fn legacy_at(dir: &Path, version: usize, title: &str) -> PathBuf {
             [title],
         )
         .expect("a task");
-    let old = super::adopt::legacy(&db);
-    std::fs::rename(&db, &old).expect("under the old name");
-    old
+    let profile = dir.join(STORE_FILE);
+    std::fs::rename(&db, old_name(&profile)).expect("under the old name");
+    profile
+}
+
+fn old_name(db: &Path) -> PathBuf {
+    super::adopt::legacy(db).expect("the profile's store has an old name")
 }
 
 fn titles(store: &Store) -> Vec<String> {
@@ -383,13 +389,28 @@ fn titles(store: &Store) -> Vec<String> {
         .expect("titles")
 }
 
+fn adopt_confirming(
+    db: &Path,
+    copy: impl FnOnce(&Connection, &str) -> rusqlite::Result<()>,
+    confirm: impl Fn(&Path) -> std::io::Result<()>,
+) -> Result<(), StoreError> {
+    super::adopt::adopt_with(db, rusqlite::OpenFlags::SQLITE_OPEN_CREATE, copy, confirm)
+}
+
+fn adopt_copying(
+    db: &Path,
+    copy: impl FnOnce(&Connection, &str) -> rusqlite::Result<()>,
+) -> Result<(), StoreError> {
+    adopt_confirming(db, copy, crate::platform::confirm_file)
+}
+
 /// The store under its old name is copied once to its own and never read again: whatever a build
 /// from before the move does there later changes nothing, and each start removes it.
 #[test]
 fn a_store_under_the_old_name_is_adopted_once_and_swept_at_each_start() {
     let scratch = Scratch::new("adopt");
-    let old = legacy_at(scratch.dir(), 12, "kept");
-    let db = scratch.dir().join("x.db");
+    let db = legacy_at(scratch.dir(), 12, "kept");
+    let old = old_name(&db);
     let store = Store::open(&db).expect("the adopted store");
     assert_eq!(titles(&store), ["kept"]);
     assert_eq!(user_version(&db), 19);
@@ -409,17 +430,50 @@ fn a_store_under_the_old_name_is_adopted_once_and_swept_at_each_start() {
     assert!(!old.exists() && !beside(&old, ".purge-old").exists());
 }
 
+/// A crash leaves the newest commits only in the old file's WAL: the copy has them, and the old
+/// file and its WAL stay byte for byte as they were.
+#[test]
+fn commits_only_in_the_old_files_wal_are_adopted_and_the_old_files_kept() {
+    let scratch = Scratch::new("adopt-wal");
+    let source = legacy_at(scratch.dir(), 12, "checkpointed");
+    let source = old_name(&source);
+    let live = Connection::open(&source).expect("an old build's connection");
+    live.execute_batch(
+        "PRAGMA wal_autocheckpoint = 0;
+         INSERT INTO threads (title, created_ms, updated_ms) VALUES ('only in the WAL', 2, 2);",
+    )
+    .expect("a commit left in the WAL");
+    let other = scratch.dir().join("crashed");
+    std::fs::create_dir(&other).expect("the crashed profile");
+    let db = other.join(STORE_FILE);
+    let old = old_name(&db);
+    // The files as a crash leaves them, the connection never closed.
+    std::fs::copy(&source, &old).expect("the old file");
+    std::fs::copy(beside(&source, "-wal"), beside(&old, "-wal")).expect("its WAL");
+    drop(live);
+    let before = [
+        std::fs::read(&old).expect("old"),
+        std::fs::read(beside(&old, "-wal")).expect("WAL"),
+    ];
+    assert!(before[1].len() > 32, "the WAL holds a commit");
+    let store = Store::open(&db).expect("the adopted store");
+    assert_eq!(titles(&store), ["checkpointed", "only in the WAL"]);
+    drop(store);
+    assert_eq!(std::fs::read(&old).expect("old"), before[0]);
+    assert_eq!(std::fs::read(beside(&old, "-wal")).expect("WAL"), before[1]);
+}
+
 /// Until the copy is published, every failure or crash leaves the old file as it was, and the
 /// next start copies again; a full volume is its own refusal. Once published, the old file is only
 /// debris, even before it's removed.
 #[test]
 fn an_interrupted_adoption_starts_over_from_the_untouched_old_file() {
     let scratch = Scratch::new("adopt-interrupted");
-    let old = legacy_at(scratch.dir(), 12, "kept");
-    let db = scratch.dir().join("x.db");
-    let staged = beside(&db, ".adopting");
+    let db = legacy_at(scratch.dir(), 12, "kept");
+    let old = old_name(&db);
+    let staged = super::adopt::staged(&db);
     let bytes = std::fs::read(&old).expect("the old file");
-    let full = super::adopt::adopt_with(&db, |_, staged| {
+    let full = adopt_copying(&db, |_, staged| {
         std::fs::write(staged, b"partial").expect("part of the copy");
         Err(rusqlite::Error::SqliteFailure(
             rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_FULL),
@@ -446,14 +500,90 @@ fn an_interrupted_adoption_starts_over_from_the_untouched_old_file() {
     assert_eq!(titles(&store), ["kept"]);
 }
 
+/// A publication whose barrier failed, or that a crash cut short, may not be on disk: no start
+/// opens the store, so nothing removes the old file, until a barrier succeeds.
+#[test]
+fn an_unconfirmed_publication_keeps_the_old_file_until_a_start_confirms_it() {
+    let scratch = Scratch::new("adopt-unconfirmed");
+    let db = legacy_at(scratch.dir(), 12, "kept");
+    let old = old_name(&db);
+    let bytes = std::fs::read(&old).expect("the old file");
+    let failing = |_: &Path| Err(std::io::Error::other("the barrier failed"));
+    for start in ["publishing", "restarting"] {
+        let refused = adopt_confirming(&db, super::adopt::vacuum, failing);
+        assert!(
+            matches!(refused, Err(StoreError::Adopt(_))),
+            "{start}: {refused:?}"
+        );
+        assert!(db.exists(), "{start}: the name landed");
+        assert_eq!(std::fs::read(&old).expect("the old file"), bytes, "{start}");
+    }
+    let store = Store::open(&db).expect("confirmed");
+    assert_eq!(titles(&store), ["kept"]);
+    store
+        .leftovers()
+        .remove()
+        .expect("only now the old file goes");
+    assert!(!old.exists());
+}
+
+/// A file that reaches the store's name while the copy is made is never replaced.
+#[test]
+fn a_file_arriving_at_the_stores_name_during_adoption_is_kept() {
+    let scratch = Scratch::new("adopt-arrival");
+    let db = legacy_at(scratch.dir(), 12, "kept");
+    let old = old_name(&db);
+    let bytes = std::fs::read(&old).expect("the old file");
+    let refused = adopt_copying(&db, |old, staged| {
+        super::adopt::vacuum(old, staged)?;
+        std::fs::write(&db, b"arrived").expect("another creator");
+        Ok(())
+    });
+    assert!(
+        matches!(&refused, Err(StoreError::Adopt(error)) if error.kind() == std::io::ErrorKind::AlreadyExists),
+        "{refused:?}"
+    );
+    assert_eq!(std::fs::read(&db).expect("the arrival"), b"arrived");
+    assert!(!super::adopt::staged(&db).exists());
+    assert_eq!(std::fs::read(&old).expect("the old file"), bytes);
+}
+
+/// With no old file, the start creates one empty and locks it like a found one until the store is
+/// published, so a build from before the lock can't commit there unseen in between.
+#[test]
+fn an_old_build_cant_commit_under_the_old_name_before_the_publication() {
+    let scratch = Scratch::new("adopt-fresh");
+    std::fs::create_dir_all(scratch.dir()).expect("folder");
+    let db = scratch.dir().join(STORE_FILE);
+    let old = old_name(&db);
+    let mut rival = None;
+    adopt_copying(&db, |locked, staged| {
+        let late = Connection::open(&old).expect("an old build opens the old name");
+        late.busy_timeout(std::time::Duration::ZERO)
+            .expect("no wait");
+        rival = Some(
+            late.execute_batch(
+                "CREATE TABLE threads (title TEXT); INSERT INTO threads VALUES ('lost');",
+            )
+            .map_err(|error| error.sqlite_error_code()),
+        );
+        super::adopt::vacuum(locked, staged)
+    })
+    .expect("a fresh store");
+    assert_eq!(rival, Some(Err(Some(rusqlite::ErrorCode::DatabaseBusy))));
+    let store = Store::open(&db).expect("the store");
+    assert_eq!(titles(&store), Vec::<String>::new());
+    store.leftovers().remove().expect("the empty old file goes");
+    assert!(!old.exists());
+}
+
 /// The copy takes the old file's exclusive lock, so it's refused while a build from before the
 /// profile's writer lock, or anything else, holds the file.
 #[test]
 fn an_old_file_another_connection_holds_is_not_adopted() {
     let scratch = Scratch::new("adopt-shared");
-    let old = legacy_at(scratch.dir(), 12, "kept");
-    let db = scratch.dir().join("x.db");
-    let holder = Connection::open(&old).expect("another connection");
+    let db = legacy_at(scratch.dir(), 12, "kept");
+    let holder = Connection::open(old_name(&db)).expect("another connection");
     holder
         .query_row("SELECT count(*) FROM threads", [], |row| {
             row.get::<_, i64>(0)
@@ -465,14 +595,120 @@ fn an_old_file_another_connection_holds_is_not_adopted() {
     assert_eq!(titles(&Store::open(&db).expect("alone")), ["kept"]);
 }
 
+/// An old build's purge leaves its new copy in rollback mode until it reopens it: a reader or a
+/// writer there still refuses the copy, and a writer's commit isn't lost.
+#[test]
+fn an_old_file_in_rollback_mode_a_reader_or_writer_holds_is_not_adopted() {
+    let scratch = Scratch::new("adopt-rollback");
+    let db = legacy_at(scratch.dir(), 12, "kept");
+    let old = old_name(&db);
+    let mode: String = Connection::open(&old)
+        .expect("raw open")
+        .query_row("PRAGMA journal_mode = DELETE", [], |row| row.get(0))
+        .expect("rollback mode");
+    assert_eq!(mode, "delete");
+    for hold in ["BEGIN; SELECT count(*) FROM threads;", "BEGIN IMMEDIATE;"] {
+        let holder = Connection::open(&old).expect("an old build's connection");
+        holder.execute_batch(hold).expect("a held transaction");
+        assert!(
+            matches!(Store::open(&db), Err(StoreError::Shared)),
+            "{hold}"
+        );
+        assert!(!db.exists(), "{hold}");
+        holder
+            .execute_batch(
+                "INSERT INTO threads (title, created_ms, updated_ms) VALUES ('held', 2, 2);
+                 COMMIT;",
+            )
+            .expect("its commit");
+    }
+    assert_eq!(
+        titles(&Store::open(&db).expect("alone")),
+        ["kept", "held", "held"]
+    );
+}
+
+/// Only a create-capable open of the profile's store adopts, and only its own old name is swept.
+#[test]
+fn only_the_profiles_store_adopts_and_sweeps_the_old_name() {
+    let scratch = Scratch::new("adopt-bound");
+    let db = legacy_at(scratch.dir(), 12, "kept");
+    let old = old_name(&db);
+    let bytes = std::fs::read(&old).expect("the old file");
+    assert!(matches!(Store::open_existing(&db), Err(StoreError::Sql(_))));
+    assert!(!db.exists(), "nothing was created");
+    let other = Store::open(&scratch.dir().join("other.db")).expect("an unrelated store");
+    assert!(!other.leftovers().exist());
+    other.leftovers().remove().expect("nothing to remove");
+    assert_eq!(std::fs::read(&old).expect("the old file"), bytes);
+    let elsewhere = scratch.dir().join("copy");
+    std::fs::create_dir(&elsewhere).expect("another folder");
+    let named = elsewhere.join(LEGACY_STORE_FILE);
+    std::fs::copy(&old, &named).expect("a store under that name");
+    let itself = Store::open_existing(&named).expect("a store named like the old one");
+    itself.leftovers().remove().expect("nothing to remove");
+    drop(itself);
+    assert!(named.exists(), "never its own leftover");
+}
+
+/// An adoption's copy stranded beside a store is removed with the purge's leftovers.
+#[test]
+fn a_stranded_adoption_copy_is_swept() {
+    let scratch = Scratch::new("adopt-stranded");
+    std::fs::create_dir_all(scratch.dir()).expect("folder");
+    let db = scratch.dir().join(STORE_FILE);
+    let store = Store::open(&db).expect("a fresh store");
+    let staged = super::adopt::staged(&db);
+    for suffix in ["", "-wal"] {
+        std::fs::write(beside(&staged, suffix), b"partial").expect("a stranded copy");
+    }
+    store.leftovers().remove().expect("swept");
+    assert!(!staged.exists() && !beside(&staged, "-wal").exists());
+}
+
+/// An old file that can't be removed keeps its journal and WAL, which may hold its newest
+/// commits, a purge's deletion among them, until a later sweep removes it first.
+#[test]
+fn an_old_file_that_cant_be_removed_keeps_its_wal() {
+    let scratch = Scratch::new("adopt-held");
+    let db = legacy_at(scratch.dir(), 12, "kept");
+    let old = old_name(&db);
+    let store = Store::open(&db).expect("the adopted store");
+    for suffix in ["-wal", "-journal"] {
+        std::fs::write(beside(&old, suffix), suffix).expect("the old file's recovery record");
+    }
+    let held = store.leftovers().remove_with(|path| {
+        if path == old {
+            Err(std::io::ErrorKind::PermissionDenied.into())
+        } else {
+            std::fs::remove_file(path)
+        }
+    });
+    assert_eq!(
+        held.expect_err("the old file stays").kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+    for suffix in ["-wal", "-journal"] {
+        assert_eq!(
+            std::fs::read_to_string(beside(&old, suffix)).expect("kept"),
+            suffix
+        );
+    }
+    store.leftovers().remove().expect("all go together");
+    assert!(!old.exists() && !beside(&old, "-wal").exists());
+}
+
 /// An old build's purge left mid-swap: its old copy may be the only one, so nothing is created.
 #[test]
 fn an_old_file_mid_swap_refuses_the_start() {
     let scratch = Scratch::new("adopt-retired");
     std::fs::create_dir_all(scratch.dir()).expect("folder");
-    let db = scratch.dir().join("x.db");
-    let kept = beside(&super::adopt::legacy(&db), ".purge-old");
+    let db = scratch.dir().join(STORE_FILE);
+    let old = old_name(&db);
+    let kept = beside(&old, ".purge-old");
     std::fs::write(&kept, b"old copy").expect("the old build's old copy");
+    assert!(matches!(Store::open(&db), Err(StoreError::Retired)));
+    std::fs::write(&old, b"").expect("an emptied old file beside it");
     assert!(matches!(Store::open(&db), Err(StoreError::Retired)));
     assert!(!db.exists());
     assert_eq!(std::fs::read(&kept).expect("kept"), b"old copy");

@@ -114,29 +114,48 @@ after the new Brain has exited: it can write beside the store, move a stale purg
 or delete the snapshot a purge is reading. So the store moved from `kumochi.db` to `history.db`,
 a name no such build knows, and the old names are never read again:
 
-- **Adoption, once.** An open that finds no `history.db` but a `kumochi.db` opens the old file
-  with `locking_mode = EXCLUSIVE`, no busy wait and no checkpoint at close, and copies it with
-  `VACUUM INTO history.db.adopting`. The copy's read takes the file's exclusive lock, so while any
-  other connection, in any process or session, holds the old file the copy is refused (`Shared`)
-  and the brain exits as `ProfileBusy`, exit code 75, the same refusal as when another session
-  holds the profile lock. The copy is synced, then renamed to `history.db` and the rename made
-  durable (`MoveFileExW` with `MOVEFILE_WRITE_THROUGH` on Windows, a folder sync on Unix), and the
-  ordinary open, migration included, goes on from there. Its old schema version moves forward as
-  any other file's.
-- **Every interruption starts over.** Until the rename the old file is unchanged and the next
-  start copies again, first removing any partial `history.db.adopting`. A full volume refuses as
-  `AdoptNoRoom`, any other failure as `Adopt` or the SQLite error, each leaving the old file as
-  it was. After the rename `history.db` is the store and the old file is debris, even before
-  it's removed. A purge an old build left mid-swap (`kumochi.db.purge-old` beside a missing or
-  empty `kumochi.db`) refuses as `Retired` before anything is created, as for the store itself.
+- **Adoption, once.** Only a create-capable open (`Store::open`) of a file named `history.db`
+  adopts; `open_existing` and a store under any other name never touch the old name. Such an
+  open that finds no `history.db` opens `kumochi.db`, creating it empty when it's missing, with
+  `locking_mode = EXCLUSIVE`, no busy wait and no checkpoint at close, and runs
+  `BEGIN EXCLUSIVE; COMMIT` before copying it with `VACUUM INTO history.db.adopting`. In exclusive
+  locking mode that lock outlives the transaction, in rollback mode (an old build's purge leaves
+  its new copy there until it reopens it) as in WAL mode, so a reader or writer already in the old
+  file refuses the copy (`Shared`), and the brain exits as `ProfileBusy`, exit code 75, the same
+  refusal as when another session holds the profile lock; one that arrives later finds the file
+  busy until the copy is published. That covers a missing old file too: an old build that creates
+  it first is copied, and one that comes later can't commit there before `history.db` exists. The
+  copy reads the old file's WAL, so commits a crash left only there are carried. The copy is
+  synced, then renamed to `history.db` without replacing a file already there (`MoveFileExW`
+  without `MOVEFILE_REPLACE_EXISTING` on Windows, `renameat` with `RENAME_NOREPLACE`, or
+  `RENAME_EXCL` on macOS), and confirmed: written through on Windows, then the file flushed; a
+  folder sync, then a full flush of the file on Unix (`F_FULLFSYNC` on macOS). The ordinary open,
+  migration included, goes on from there. Its old schema version moves forward as any other
+  file's.
+- **Every interruption starts over, and nothing is swept unconfirmed.** Until the rename the old
+  file is unchanged and the next start copies again, first removing any partial
+  `history.db.adopting`. `SQLITE_FULL` during the copy, or a full volume while flushing or
+  publishing it, refuses as `AdoptNoRoom`; any other failure as `Adopt` or the SQLite error, each
+  leaving the old file as it was. A failure, or a crash, after the rename can leave `history.db`
+  in place but unproven on disk, so every start that finds both `history.db` and `kumochi.db`
+  confirms `history.db` again before the store opens, and refuses as `Adopt` while that fails:
+  the old file is removed only by a store that opened, so only after a start confirmed the copy. A
+  purge an old build left mid-swap (`kumochi.db.purge-old` beside a missing or empty `kumochi.db`)
+  refuses as `Retired` before anything is created, as for the store itself.
 - **The old names are swept at every start.** `kumochi.db`, its `-wal`, `-shm` and `-journal`,
-  and its purge files count as the purge's leftovers, so the store thread removes them as soon as
-  it starts, and again at each start, since a late old build can make them again; while one still
-  holds them, the removal and with it any owed purge is retried later. Erase counts both names as
-  history, and the first-light untouched check refuses a folder with either.
-- **Builds from before the move** find no `kumochi.db` and start with empty history; whatever
-  they write there is removed by the next start of this build. Going back means restoring the
-  whole profile.
+  its purge files and an unpublished `history.db.adopting` and its side files count as the
+  purge's leftovers, so the store thread removes them as soon as it starts, and again at each
+  start, since a late old build can make them again; while one still holds them, the removal and
+  with it any owed purge is retried later. A database file that can't be removed keeps its
+  journal and WAL until a later sweep removes it first, so an old build can never reopen it
+  without its newest commits, such as a purge's deletion. Erase counts all three names as history,
+  and the first-light untouched check refuses a folder with any of them.
+- **Builds from before the move** find a `kumochi.db` that's empty or gone and start with empty
+  history once the sweep has run; whatever they write there is removed by the next start of this
+  build and never read. Until the sweep succeeds, after a crash or while another process holds the
+  old file, an old build still finds the history as it was before the move, and a deletion made
+  there isn't carried to `history.db`, nor one made in `history.db` back to it. Going back means
+  restoring the whole profile.
 
 Any migration also runs on a connection in exclusive locking mode with no busy wait, so a tool
 holding `history.db` open refuses an upgrade as `ProfileBusy` rather than migrating beside it; a
@@ -593,7 +612,8 @@ The purge is cleanup that can be retried:
 - **It's retried at start.** The row survives a crash, and so do the purge's files, which count as
   owed even when the row is gone: a crash after the move leaves the clean store and
   `purge-old`. The store thread removes them on its helper as soon as it starts, before any copy;
-  opening the store never deletes anything but an interrupted adoption's partial copy. A `purge-old` beside a missing `history.db` stops
+  opening the store never deletes anything but an interrupted adoption's partial copy, and creates
+  nothing beside it but an empty `kumochi.db` on a fresh profile. A `purge-old` beside a missing `history.db` stops
   the start instead of creating an empty store. Recovery only reports an owed purge. Closing the
   store stops a running copy without waiting for it.
 - **It costs disk, not memory.** `VACUUM INTO` writes straight to its file, with no in-memory

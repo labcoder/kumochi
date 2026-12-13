@@ -965,7 +965,7 @@ mod first_light {
 
     use kumochi_protocol::constants::{
         AUTHORITY_FILE, CONFIG_FILE, DATA_DIR, FIXTURE_ENV, LEGACY_STORE_FILE, LOGS_DIR,
-        SHELL_LOCK, STORE_FILE,
+        SHELL_LOCK, STORE_FILE, STORE_STAGE_FILE,
     };
     use objc2_security::{errSecInteractionNotAllowed, errSecItemNotFound, errSecSuccess};
 
@@ -1573,6 +1573,7 @@ mod first_light {
         for db in [
             STORE_FILE.to_owned(),
             LEGACY_STORE_FILE.to_owned(),
+            STORE_STAGE_FILE.to_owned(),
             AUTHORITY_FILE.to_owned(),
             format!("{STORE_FILE}.purge-snapshot"),
             format!("{STORE_FILE}.purge-clean"),

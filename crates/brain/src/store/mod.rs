@@ -874,7 +874,7 @@ fn connect(path: &Path, create: OpenFlags) -> Result<Connection, StoreError> {
 
 /// The serving connection and whether a purge is owed, migrating first when the file is older.
 fn admit(path: &Path, create: OpenFlags) -> Result<(Connection, bool), StoreError> {
-    adopt::adopt(path)?;
+    adopt::adopt(path, create)?;
     let mut conn = connect(path, create)?;
     if schema::pending(&conn)? {
         drop(conn);

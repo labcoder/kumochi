@@ -25,16 +25,33 @@ pub fn config_dir() -> Option<PathBuf> {
     None
 }
 
-/// Renames a flushed sibling to the missing `to` and syncs their folder, so the new name outlasts a
-/// crash.
+/// Renames a flushed sibling to `to`, never over a file already there, and confirms it with
+/// [`confirm_file`].
 ///
 /// # Errors
-/// Fails when `to` has no folder, or the rename or the folder's sync fails.
+/// Fails with `AlreadyExists` when `to` exists, or when the rename or the confirmation fails.
 #[cfg(unix)]
 pub(crate) fn publish_file(from: &Path, to: &Path) -> io::Result<()> {
-    let folder = File::open(to.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
-    std::fs::rename(from, to)?;
-    rustix::fs::fsync(&folder).map_err(io::Error::from)
+    rustix::fs::renameat_with(
+        rustix::fs::CWD,
+        from,
+        rustix::fs::CWD,
+        to,
+        rustix::fs::RenameFlags::NOREPLACE,
+    )?;
+    confirm_file(to)
+}
+
+/// Makes a published file's name and contents durable: syncs its folder, then the file itself,
+/// which on macOS flushes the drive's cache too.
+///
+/// # Errors
+/// Fails when `path` has no folder, or either can't be opened or synced.
+#[cfg(unix)]
+pub(crate) fn confirm_file(path: &Path) -> io::Result<()> {
+    let folder = File::open(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+    rustix::fs::fsync(&folder)?;
+    File::open(path)?.sync_all()
 }
 
 /// Replaces a file at an explicit sibling path in an isolated Unix scratch test.

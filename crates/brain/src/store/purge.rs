@@ -380,7 +380,16 @@ impl Leftovers {
     /// [`Leftovers::remove`], removing each file with `unlink`.
     pub(super) fn remove_with(&self, unlink: impl Fn(&Path) -> io::Result<()>) -> io::Result<()> {
         let mut first = None;
+        // A database file still there keeps its journal and WAL, which may hold its last commits.
+        let mut kept: Option<PathBuf> = None;
         for path in files(&self.db) {
+            if let Some(main) = &kept
+                && DATABASE[1..]
+                    .iter()
+                    .any(|suffix| sidecar(main, suffix) == path)
+            {
+                continue;
+            }
             let removed = if path == old(&self.db) && missing(&self.db) {
                 Err(io::Error::other(
                     "the store is missing, so its old copy stays",
@@ -394,6 +403,7 @@ impl Leftovers {
                 }
                 _ => {}
             }
+            kept = (!missing(&path)).then_some(path);
         }
         if first.is_none() && self.exist() {
             first = Some(io::Error::other(
@@ -404,14 +414,22 @@ impl Leftovers {
     }
 }
 
-/// Every file a purge may leave beside `db`, the old store first, then everything under the store's
-/// old name, which is never opened again once adopted (see `adopt`).
+/// Every file a purge may leave beside `db`, the old store first, then, beside the profile's store,
+/// everything under the store's old name, which is never opened again once adopted, and an
+/// adoption's unpublished copy (see `adopt`). Each database file comes before its journal and WAL.
 pub(crate) fn files(db: &Path) -> impl Iterator<Item = PathBuf> + '_ {
-    let legacy = super::adopt::legacy(db);
-    let adopted: Vec<PathBuf> = DATABASE
+    let adopted: Vec<PathBuf> = super::adopt::legacy(db)
         .into_iter()
-        .map(|suffix| sidecar(&legacy, suffix))
-        .chain(purged(&legacy))
+        .flat_map(|legacy| {
+            [legacy.clone(), super::adopt::staged(db)]
+                .into_iter()
+                .flat_map(|main| {
+                    DATABASE
+                        .into_iter()
+                        .map(move |suffix| sidecar(&main, suffix))
+                })
+                .chain(purged(&legacy).collect::<Vec<_>>())
+        })
         .collect();
     purged(db).chain(adopted)
 }

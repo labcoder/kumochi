@@ -24,6 +24,14 @@ pub(crate) fn publish_file(from: &Path, to: &Path) -> io::Result<()> {
     move_file(from, to, 0)
 }
 
+/// Flushes a published file and its metadata to disk.
+pub(crate) fn confirm_file(path: &Path) -> io::Result<()> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)?
+        .sync_all()
+}
+
 fn move_file(from: &Path, to: &Path, flags: u32) -> io::Result<()> {
     let from = wide(from);
     let to = wide(to);

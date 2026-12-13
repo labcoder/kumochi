@@ -655,7 +655,8 @@ mod profile_files {
     fn history_another_connection_holds_refuses_the_start_as_busy() {
         let scratch = Scratch::new("profile-shared-history");
         let built = store::tests::store_at(scratch.dir(), 12);
-        let legacy = scratch.db().with_file_name(LEGACY_STORE_FILE);
+        let db = scratch.dir().join(kumochi_protocol::constants::STORE_FILE);
+        let legacy = db.with_file_name(LEGACY_STORE_FILE);
         std::fs::rename(&built, &legacy).expect("the store's old name");
         // A pre-lock brain in another session: a connection that used the file and stays open.
         let old = Connection::open(&legacy).expect("the old brain's connection");
@@ -664,15 +665,12 @@ mod profile_files {
             [],
         )
         .expect("a task the old brain wrote");
-        assert!(matches!(
-            open_profile(&scratch.db()),
-            Err(BrainError::ProfileBusy)
-        ));
+        assert!(matches!(open_profile(&db), Err(BrainError::ProfileBusy)));
         assert_eq!(version(&legacy), 12);
-        assert!(!scratch.db().exists());
+        assert!(!db.exists());
         drop(old);
-        drop(open_profile(&scratch.db()).expect("alone, the start goes on"));
-        assert_eq!(version(&scratch.db()), 19);
+        drop(open_profile(&db).expect("alone, the start goes on"));
+        assert_eq!(version(&db), 19);
     }
 
     #[test]
