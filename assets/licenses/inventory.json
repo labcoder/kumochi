@@ -42,7 +42,7 @@
   },
   {
     "name": "voice-native-runtime",
-    "license": "Apache-2.0 AND MIT AND BSD-2-Clause AND BSD-3-Clause AND MPL-2.0 AND BSL-1.0",
+    "license": "Apache-2.0 AND MIT AND BSD-2-Clause AND BSD-3-Clause AND Zlib AND MPL-2.0 AND BSL-1.0",
     "source": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.1/sherpa-onnx-v2.0.1-win-x64-shared-MD-Release-lib.tar.bz2",
     "files": [
       "native:sherpa-onnx-c-api.dll:cf49e9ab5bac5e2d177fe14ae070cc4f52c791490333252150a745f9d03c1111",
@@ -56,6 +56,8 @@
       "nlohmann-json-LICENSE.txt",
       "nlohmann-json-credits.txt",
       "kissfft-LICENSE.txt",
+      "darts-clone-LICENSE.txt",
+      "threadpool-LICENSE.txt",
       "onnxruntime-LICENSE.txt",
       "onnxruntime-ThirdPartyNotices.txt"
     ]

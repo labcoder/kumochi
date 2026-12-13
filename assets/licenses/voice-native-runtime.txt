@@ -6,7 +6,8 @@ csukuangfj/onnxruntime-libs, byte-identical to onnxruntime-win-x64-MD-Release-1.
 (SHA-256 cdb3c68e317db991f85504e0f0ce5959528fba2c240b6c22e93366e80b3d2d58); it is not
 Microsoft's own binary. The license texts of sherpa-onnx's bundled utf8proc (with its
 Unicode data notice), hclust-cpp, nlohmann/json (with the credits its documentation
-adds) and KISS FFT follow, then ONNX Runtime's license and its full retained notice,
+adds), KISS FFT, and simple-sentencepiece's vendored Darts-clone (BSD-2-Clause) and
+ThreadPool (Zlib) follow, then ONNX Runtime's license and its full retained notice,
 which also covers optional components not compiled into this CPU build. Neither is an
 exact-build SBOM; docs/development/voice-natives.md lists what the builds compile in.
 MPL-2.0 applies to Eigen, compiled into both DLLs. sherpa-onnx-c-api.dll takes Eigen
@@ -20,6 +21,6 @@ s390x-build-werror.patch applied. Boost's header-only mp11 (BSL-1.0) is compiled
 onnxruntime.dll. Neither admits GPL-family code.
 The Apache-2.0 parts of sherpa-onnx-c-api.dll (sherpa-onnx, kaldi-native-fbank 1.22.4,
 kaldi-decoder 0.3.0, kaldifst 1.8.0, OpenFst 1.8.5 from csukuangfj/openfst
-v1.8.5-2026-07-09, Copyright 2005-2026 Google LLC, and simple-sentencepiece 0.7) share
+v1.8.5-2026-07-09, Copyright 2005-2026 Google LLC, and simple-sentencepiece 0.7's own code) share
 the Apache License text in sherpa-LICENSE.txt; none of their pinned sources has a
 NOTICE file.

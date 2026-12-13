@@ -105,6 +105,8 @@ must never be captured or routed anywhere.
 | hclust-cpp 2026-02-25 (fastcluster) | BSD-2-Clause | seen: `fastclustercpp` | yes |
 | nlohmann/json 3.12.0, with Björn Hoehrmann's UTF-8 decoder and Florian Loitsch's Grisu2 (MIT) and Hedley (CC0-1.0) | MIT | seen: `json_abi_v3_12_0` | MIT yes; Hedley's CC0-1.0 is header macros only |
 | KISS FFT `febd4cae`, through kaldi-native-fbank's `cmake/kissfft.cmake` | BSD-3-Clause | kaldi-native-fbank's link line (`kissfft-float`) | yes |
+| Darts-clone 0.32 (Susumu Yata), vendored in simple-sentencepiece's `csrc/darts.h` | BSD-2-Clause | seen: `Darts::DoubleArrayImpl` and `darts.h` messages | yes |
+| ThreadPool (Jakob Progsch, Václav Zeman), vendored in simple-sentencepiece's `csrc/threadpool.h` | Zlib | built on Windows; sherpa-onnx stubs it only for Android and WASM | yes |
 | **Eigen** 5.0.1, unmodified, from sherpa-onnx's `cmake/eigen.cmake` | **MPL-2.0** | header-only, through kaldi-decoder | **no**: the same named MPL-2.0 exception |
 
 The link graph behind this table is sherpa-onnx v2.0.1's `cmake/*.cmake`, each archive checked
@@ -114,6 +116,15 @@ csukuangfj/openfst `v1.8.5-2026-07-09`) and simple-sentencepiece 0.7. kaldi-deco
 `cmake/eigen.cmake` names Eigen 3.4.0, but it isn't used: sherpa-onnx puts its `cmake` folder on
 `CMAKE_MODULE_PATH` first, so kaldi-decoder's `include(eigen)` loads sherpa-onnx's Eigen 5.0.1.
 None of the Apache-2.0 sources has a `NOTICE` file.
+
+Vendored code was checked by scanning every source file of those projects (sherpa-onnx's `csrc`
+and `c-api`, and each linked project's library sources) for license headers and "copied from"
+notes. Besides the two simple-sentencepiece headers above, the copied code is from Kaldi, k2,
+icefall and CATT, all Apache-2.0. Three non-Apache texts are present in the sources but not compiled into
+this DLL: kaldifst's copy of libc++'s `basic_filebuf` (only under `_LIBCPP_VERSION`), `tee-stream.h`
+(only in the websocket servers), and the BSD-licensed `AlignedBox::transform` template in Eigen's
+`Geometry` module, which nothing instantiates. Eigen's LAPACKE and MKL files are off because
+neither `EIGEN_USE_LAPACKE` nor `EIGEN_USE_MKL` is defined.
 
 ### `onnxruntime.dll` (csukuangfj/onnxruntime-libs' build)
 

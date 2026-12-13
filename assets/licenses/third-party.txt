@@ -225,7 +225,8 @@ Kumochi downloads these only when the user installs voice. Pins and provenance a
   kaldi-decoder, kaldifst, OpenFst and simple-sentencepiece, each Apache-2.0, KISS FFT
   (BSD-3-Clause), Eigen 5.0.1 (MPL-2.0; source at
   [libeigen/eigen 5.0.1](https://gitlab.com/libeigen/eigen/-/tree/5.0.1)), utf8proc (MIT, with the
-  Unicode data notice), hclust-cpp (BSD-2-Clause) and nlohmann/json (MIT).
+  Unicode data notice), hclust-cpp (BSD-2-Clause), nlohmann/json (MIT), and simple-sentencepiece's
+  vendored Darts-clone (BSD-2-Clause) and ThreadPool (Zlib).
 - **ONNX Runtime** 1.28.2 (`onnxruntime.dll`), MIT, built from
   [microsoft/onnxruntime v1.28.2](https://github.com/microsoft/onnxruntime/tree/v1.28.2) by
   [csukuangfj/onnxruntime-libs](https://github.com/csukuangfj/onnxruntime-libs/releases/tag/v1.28.2)
@@ -1133,7 +1134,7 @@ The voice bytes are unchanged.
 
 ## voice-native-runtime
 
-License: Apache-2.0 AND MIT AND BSD-2-Clause AND BSD-3-Clause AND MPL-2.0 AND BSL-1.0
+License: Apache-2.0 AND MIT AND BSD-2-Clause AND BSD-3-Clause AND Zlib AND MPL-2.0 AND BSL-1.0
 Source: https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.1/sherpa-onnx-v2.0.1-win-x64-shared-MD-Release-lib.tar.bz2
 
 sherpa-onnx 2.0.1 C API (Apache-2.0) and ONNX Runtime 1.28.2 (MIT).
@@ -1144,7 +1145,8 @@ csukuangfj/onnxruntime-libs, byte-identical to onnxruntime-win-x64-MD-Release-1.
 (SHA-256 cdb3c68e317db991f85504e0f0ce5959528fba2c240b6c22e93366e80b3d2d58); it is not
 Microsoft's own binary. The license texts of sherpa-onnx's bundled utf8proc (with its
 Unicode data notice), hclust-cpp, nlohmann/json (with the credits its documentation
-adds) and KISS FFT follow, then ONNX Runtime's license and its full retained notice,
+adds), KISS FFT, and simple-sentencepiece's vendored Darts-clone (BSD-2-Clause) and
+ThreadPool (Zlib) follow, then ONNX Runtime's license and its full retained notice,
 which also covers optional components not compiled into this CPU build. Neither is an
 exact-build SBOM; docs/development/voice-natives.md lists what the builds compile in.
 MPL-2.0 applies to Eigen, compiled into both DLLs. sherpa-onnx-c-api.dll takes Eigen
@@ -1158,7 +1160,7 @@ s390x-build-werror.patch applied. Boost's header-only mp11 (BSL-1.0) is compiled
 onnxruntime.dll. Neither admits GPL-family code.
 The Apache-2.0 parts of sherpa-onnx-c-api.dll (sherpa-onnx, kaldi-native-fbank 1.22.4,
 kaldi-decoder 0.3.0, kaldifst 1.8.0, OpenFst 1.8.5 from csukuangfj/openfst
-v1.8.5-2026-07-09, Copyright 2005-2026 Google LLC, and simple-sentencepiece 0.7) share
+v1.8.5-2026-07-09, Copyright 2005-2026 Google LLC, and simple-sentencepiece 0.7's own code) share
 the Apache License text in sherpa-LICENSE.txt; none of their pinned sources has a
 NOTICE file.
 
@@ -1492,7 +1494,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 nlohmann/json, as its license documentation credits it: 3.12.0 in sherpa-onnx-c-api.dll
 (Copyright (c) 2013-2025 Niels Lohmann) and 3.11.3 in onnxruntime.dll, whose own
-LICENSE.MIT reads Copyright (c) 2013-2022 Niels Lohmann; ONNX Runtime's notice above
+LICENSE.MIT reads Copyright (c) 2013-2022 Niels Lohmann; ONNX Runtime's retained notice
 keeps its own wording. Both versions contain:
 
 - the UTF-8 Decoder from Bjoern Hoehrmann, licensed under the MIT License above.
@@ -1547,6 +1549,56 @@ SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
 CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE
 USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+Darts-clone 0.32, as vendored in simple-sentencepiece v0.7's ssentencepiece/csrc/darts.h
+(from https://github.com/s-yata/darts-clone):
+
+The BSD 2-clause license
+
+Copyright (c) 2008-2014, Susumu Yata All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification,
+are permitted provided that the following conditions are met:
+
+Redistributions of source code must retain the above copyright notice, this list
+of conditions and the following disclaimer.
+
+Redistributions in binary form must reproduce the above copyright notice, this
+list of conditions and the following disclaimer in the documentation and/or
+other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
+THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ThreadPool, as vendored in simple-sentencepiece v0.7's ssentencepiece/csrc/threadpool.h
+(from https://github.com/progschj/ThreadPool):
+
+Copyright (c) 2012 Jakob Progsch, Václav Zeman
+
+This software is provided 'as-is', without any express or implied
+warranty. In no event will the authors be held liable for any damages
+arising from the use of this software.
+
+Permission is granted to anyone to use this software for any purpose,
+including commercial applications, and to alter it and redistribute it
+freely, subject to the following restrictions:
+
+   1. The origin of this software must not be misrepresented; you must not
+   claim that you wrote the original software. If you use this software
+   in a product, an acknowledgment in the product documentation would be
+   appreciated but is not required.
+
+   2. Altered source versions must be plainly marked as such, and must not be
+   misrepresented as being the original software.
+
+   3. This notice may not be removed or altered from any source
+   distribution.
 MIT License
 
 Copyright (c) Microsoft Corporation

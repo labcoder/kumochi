@@ -225,7 +225,8 @@ Kumochi downloads these only when the user installs voice. Pins and provenance a
   kaldi-decoder, kaldifst, OpenFst and simple-sentencepiece, each Apache-2.0, KISS FFT
   (BSD-3-Clause), Eigen 5.0.1 (MPL-2.0; source at
   [libeigen/eigen 5.0.1](https://gitlab.com/libeigen/eigen/-/tree/5.0.1)), utf8proc (MIT, with the
-  Unicode data notice), hclust-cpp (BSD-2-Clause) and nlohmann/json (MIT).
+  Unicode data notice), hclust-cpp (BSD-2-Clause), nlohmann/json (MIT), and simple-sentencepiece's
+  vendored Darts-clone (BSD-2-Clause) and ThreadPool (Zlib).
 - **ONNX Runtime** 1.28.2 (`onnxruntime.dll`), MIT, built from
   [microsoft/onnxruntime v1.28.2](https://github.com/microsoft/onnxruntime/tree/v1.28.2) by
   [csukuangfj/onnxruntime-libs](https://github.com/csukuangfj/onnxruntime-libs/releases/tag/v1.28.2)

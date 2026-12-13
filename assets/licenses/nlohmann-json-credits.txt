@@ -1,6 +1,6 @@
 nlohmann/json, as its license documentation credits it: 3.12.0 in sherpa-onnx-c-api.dll
 (Copyright (c) 2013-2025 Niels Lohmann) and 3.11.3 in onnxruntime.dll, whose own
-LICENSE.MIT reads Copyright (c) 2013-2022 Niels Lohmann; ONNX Runtime's notice above
+LICENSE.MIT reads Copyright (c) 2013-2022 Niels Lohmann; ONNX Runtime's retained notice
 keeps its own wording. Both versions contain:
 
 - the UTF-8 Decoder from Bjoern Hoehrmann, licensed under the MIT License above.
