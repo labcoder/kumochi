@@ -1,13 +1,19 @@
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::{
-    DockPosition, ErrorKey, Phase, RunId, SettingsOp, SettingsView, ThreadId, WorkingTask,
+    DockPosition, ErrorKey, Phase, RunId, SettingsOp, SettingsView, ThreadId, UserError,
+    WorkingTask,
 };
 
 use super::capture_tests::connected;
+use super::general_tests::active_panel;
 use super::tests::settings_at;
 use super::tray::{Ask, Decision, Reply, Ticket};
-use super::{Act, ControlToBrain, LinkEvent, NativeEvent, Next, Owed, Pick, Shell, Update};
+use super::{
+    Act, ControlToBrain, LinkEvent, NativeEvent, Next, Owed, Pick, SettingsPress, Shell,
+    TypingEvent, Update,
+};
+use crate::platform::settings_view::GeneralPress;
 
 fn activity(shell: &mut Shell, thread: ThreadId) {
     shell.apply(settings_at(1, DockPosition::Center));
@@ -173,6 +179,152 @@ fn checked_quit_needs_the_confirmed_setting_and_a_new_connection_uses_it() {
     choose_quit(&mut relaunched, now);
     assert!(relaunched.quit);
     assert_eq!(asks(&mut relaunched), []);
+}
+
+#[test]
+fn general_restores_the_working_quit_question_only_after_the_setting_is_saved() {
+    let now = Instant::now();
+    let (mut shell, heard) = active_panel(now);
+    working(&mut shell);
+    saved_choice(&mut shell, 1, Update::Unsolicited);
+    shell.erase_screen();
+    assert_eq!(shell.screen.general.quit_warning.choice, Some(false));
+
+    let enable = |shell: &mut Shell, generation| {
+        shell.native(
+            NativeEvent::Typing(TypingEvent::Settings(
+                1,
+                SettingsPress::General {
+                    generation,
+                    press: GeneralPress::WarnOnWorkingQuit(true),
+                },
+            )),
+            now,
+        );
+        shell.erase_screen();
+    };
+    let enable_op = ControlToBrain::Settings(SettingsOp::SetWarnOnWorkingQuit(true));
+    enable(&mut shell, 2);
+    assert!(heard.is_empty(), "a stale settings callback cannot save");
+    enable(&mut shell, 1);
+    assert_eq!(heard.try_recv(), Ok(enable_op.clone()));
+    enable(&mut shell, 1);
+    assert!(heard.is_empty(), "only one warning write may be pending");
+    assert_eq!(shell.screen.general.quit_warning.choice, Some(false));
+    assert!(shell.screen.general.quit_warning.pending);
+    saved_choice(&mut shell, 1, Update::Unsolicited);
+    shell.erase_screen();
+    assert!(shell.screen.general.quit_warning.pending);
+
+    shell.apply(LinkEvent::Error {
+        generation: 1,
+        error: ErrorKey::SettingsRefused.into(),
+    });
+    saved_choice(&mut shell, 1, Update::Answer);
+    shell.erase_screen();
+    let refused = &shell.screen.general.quit_warning;
+    assert_eq!(refused.choice, Some(false));
+    assert!(!refused.pending);
+    assert_eq!(
+        refused.error.as_ref().map(UserError::key),
+        Some(ErrorKey::SettingsRefused)
+    );
+
+    enable(&mut shell, 1);
+    assert_eq!(heard.try_recv(), Ok(enable_op));
+    let mut view = opted_out();
+    view.warn_on_working_quit = true;
+    shell.apply(LinkEvent::Settings {
+        generation: 1,
+        view,
+        answer: true,
+    });
+    shell.erase_screen();
+    let confirmed = &shell.screen.general.quit_warning;
+    assert_eq!(confirmed.choice, Some(true));
+    assert!(!confirmed.pending);
+    assert_eq!(confirmed.error, None);
+    assert!(!shell.quit, "saving the setting does not quit the app");
+    question(&mut shell, now);
+}
+
+#[test]
+fn a_cancelled_dialogs_saved_opt_out_clears_only_the_quit_warning_refusal() {
+    let now = Instant::now();
+    let (mut shell, heard) = active_panel(now);
+    working(&mut shell);
+    let LinkEvent::Settings { view, .. } = settings_at(1, DockPosition::Center) else {
+        unreachable!("settings fixture");
+    };
+    let refuse = |shell: &mut Shell, error: ErrorKey| {
+        shell.apply(LinkEvent::Error {
+            generation: 1,
+            error: error.into(),
+        });
+        shell.apply(LinkEvent::Settings {
+            generation: 1,
+            view: view.clone(),
+            answer: true,
+        });
+    };
+    shell.native(
+        NativeEvent::Typing(TypingEvent::Settings(
+            1,
+            SettingsPress::General {
+                generation: 1,
+                press: GeneralPress::WarnOnWorkingQuit(false),
+            },
+        )),
+        now,
+    );
+    let opt_out = ControlToBrain::Settings(SettingsOp::SetWarnOnWorkingQuit(false));
+    assert_eq!(heard.try_recv(), Ok(opt_out.clone()));
+    refuse(&mut shell, ErrorKey::SettingsRefused);
+    let refusal = Some(ErrorKey::SettingsRefused);
+    assert_eq!(
+        shell.prefs.quit_warning_error().map(UserError::key),
+        refusal
+    );
+
+    shell.native(
+        NativeEvent::Picked(Pick::Position(DockPosition::BottomLeft)),
+        now,
+    );
+    assert_eq!(
+        heard.try_recv(),
+        Ok(ControlToBrain::Settings(SettingsOp::SetDockPosition(
+            DockPosition::BottomLeft
+        )))
+    );
+    let ticket = question(&mut shell, now);
+    answer(&mut shell, ticket, Decision::Quit { suppress: true }, now);
+    assert_eq!(asks(&mut shell), [Ask::Saving(ticket)]);
+    assert_eq!(heard.try_recv(), Ok(opt_out));
+    answer(&mut shell, ticket, Decision::Cancel, now);
+    assert_eq!(asks(&mut shell), [Ask::Dismiss(ticket)]);
+    shell.native(NativeEvent::Tray(Reply::QuestionClosed(ticket)), now);
+    refuse(&mut shell, ErrorKey::ConfigUnreadable);
+    saved_choice(&mut shell, 1, Update::Unsolicited);
+    assert_eq!(
+        shell.prefs.quit_warning_error().map(UserError::key),
+        refusal
+    );
+    assert!(shell.prefs.quit_warning_pending());
+
+    saved_choice(&mut shell, 1, Update::Answer);
+    shell.erase_screen();
+    let warning = &shell.screen.general.quit_warning;
+    assert_eq!(warning.choice, Some(false));
+    assert!(!warning.pending);
+    assert_eq!(
+        warning.error, None,
+        "the accepted opt-out retires the refusal"
+    );
+    assert_eq!(
+        shell.prefs.notice().map(UserError::key),
+        Some(ErrorKey::ConfigUnreadable)
+    );
+    assert!(!shell.quit, "a save receipt cannot undo Cancel");
 }
 
 #[test]

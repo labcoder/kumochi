@@ -551,6 +551,8 @@ texts! {
     UserName => "settings-user-name",
     UserNameHelp => "settings-user-name-help",
     SettingsSaving => "settings-saving",
+    SettingsWorkingQuitWarning => "settings-working-quit-warning",
+    SettingsWorkingQuitWarningHelp => "settings-working-quit-warning-help",
     SettingsChoose => "settings-choose",
     SettingsOffline => "settings-offline",
     RenameBusy => "rename-busy",

@@ -3,6 +3,8 @@
 
 use std::time::Instant;
 
+use kumochi_shell_core::settings::Save;
+
 use super::voice_settings::{Admission, SettingsHost};
 use super::{Pick, Request, Shell};
 use crate::platform::settings_view::{GeneralPress, NameInput};
@@ -27,6 +29,14 @@ impl Shell {
             GeneralPress::Name(field, NameInput::Save) => self.save_name(field),
             GeneralPress::Position(position) => return self.picked(Pick::Position(position), now),
             GeneralPress::Quit => self.ask_tray_quit(),
+            GeneralPress::WarnOnWorkingQuit(on) => {
+                let pair = self
+                    .session
+                    .as_ref()
+                    .filter(|session| session.open() && session.generation() == generation)
+                    .map(|session| (&self.link, session));
+                self.prefs.apply_save(Save::WarnOnWorkingQuit(on), pair);
+            }
         }
         None
     }

@@ -98,7 +98,7 @@ impl Shell {
         if self.tray.pending.is_some() {
             return;
         }
-        if self.needs_quit_question() {
+        if self.attention.working().is_some() && self.warn_on_working_quit() {
             if self.tray.start(Flow::Quit(Question::Waiting)) {
                 self.capture.revoke();
             }
@@ -221,10 +221,6 @@ impl Shell {
             })
     }
 
-    fn needs_quit_question(&self) -> bool {
-        self.attention.working().is_some() && self.warn_on_working_quit()
-    }
-
     pub(super) fn advance_tray(&mut self, now: Instant) {
         let Some((ticket, flow)) = self.tray.pending else {
             return;
@@ -250,7 +246,7 @@ impl Shell {
                     .push(Owed::Next(Next::Tray(Ask::Menu(ticket, at, escape))));
             }
             Flow::Quit(Question::Waiting) => {
-                if self.needs_quit_question() {
+                if self.attention.working().is_some() {
                     self.tray.pending = Some((ticket, Flow::Quit(Question::Open)));
                     self.owed
                         .push(Owed::Next(Next::Tray(Ask::Question(ticket))));

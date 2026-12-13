@@ -519,7 +519,7 @@ fn local(text: Text) -> String {
     Strings::english().get(text)
 }
 
-fn feedback<T>(value: &Preference<T>) -> Option<String> {
+pub(super) fn feedback<T>(value: &Preference<T>) -> Option<String> {
     if value.pending {
         Some(local(Text::SettingsSaving))
     } else if let Some(error) = &value.error {

@@ -537,16 +537,23 @@ impl Component for PanelWindow {
 }
 
 /// The shared Settings content in a bare host whose appearance saves stay pending or fail.
-struct BareSettings<const OFFLINE: bool = false, const GENERAL: bool = false>;
+struct BareSettings<
+    const OFFLINE: bool = false,
+    const GENERAL: bool = false,
+    const WARNING: bool = false,
+>;
 
 thread_local! {
     /// The appearance changes `BareSettings` was asked to save.
     static CHOSEN: std::cell::Cell<Vec<AppearanceChange>> = const { std::cell::Cell::new(Vec::new()) };
     /// General's presses in `BareSettings`, with the settings view each was made on.
     static GENERAL_PRESSES: std::cell::RefCell<Vec<(u64, GeneralPress)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static WARNING_REPLIES: std::cell::RefCell<Option<async_channel::Sender<()>>> = const { std::cell::RefCell::new(None) };
 }
 
-impl<const OFFLINE: bool, const GENERAL: bool> Component for BareSettings<OFFLINE, GENERAL> {
+impl<const OFFLINE: bool, const GENERAL: bool, const WARNING: bool> Component
+    for BareSettings<OFFLINE, GENERAL, WARNING>
+{
     type Props = ();
     type Event = NoEvent;
 
@@ -569,9 +576,31 @@ impl<const OFFLINE: bool, const GENERAL: bool> Component for BareSettings<OFFLIN
                 },
                 position: Some(1),
                 position_notice: None,
+                quit_warning: Preference {
+                    choice: if WARNING {
+                        Some(OFFLINE)
+                    } else {
+                        (!OFFLINE).then_some(false)
+                    },
+                    ..Default::default()
+                },
             }),
             ..Screen::default()
         });
+        if WARNING {
+            let (send, replies) = async_channel::bounded(1);
+            WARNING_REPLIES.replace(Some(send));
+            drop(nsh_core::element::spawn(async move {
+                while replies.recv().await.is_ok() {
+                    screen.update(|s| {
+                        let warning = &mut std::sync::Arc::make_mut(&mut s.general).quit_warning;
+                        warning.pending = false;
+                        warning.error =
+                            Some(kumochi_protocol::message::ErrorKey::SettingsRefused.into());
+                    });
+                }
+            }));
+        }
         let settings = Settings {
             screen,
             ..Settings::new(crate::platform::shortcut_section)
@@ -599,6 +628,13 @@ impl<const OFFLINE: bool, const GENERAL: bool> Component for BareSettings<OFFLIN
             move |generation, press| {
                 if let PreferencePress::General(press) = &press {
                     GENERAL_PRESSES.with(|all| all.borrow_mut().push((generation, press.clone())));
+                    if WARNING && matches!(press, GeneralPress::WarnOnWorkingQuit(_)) {
+                        screen.update(|s| {
+                            std::sync::Arc::make_mut(&mut s.general)
+                                .quit_warning
+                                .pending = true;
+                        });
+                    }
                 }
                 if let PreferencePress::Appearance(change) = press {
                     CHOSEN.with(|chosen| {
@@ -2430,6 +2466,213 @@ fn general_sends_its_presses_under_their_settings_view() {
             (1, GeneralPress::Quit),
         ]
     );
+}
+
+#[test]
+fn general_offers_an_accessible_switch_to_restore_the_working_quit_warning() {
+    use nsh_core::Checked;
+
+    GENERAL_PRESSES.with(|all| all.borrow_mut().clear());
+    let (mut core, items) = mount::<BareSettings<false, true>>();
+    let switch = labelled(&items, "Ask before quitting during a task");
+    let props = items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::ViewProps { id, props } if *id == switch => Some(&props.accessibility),
+            _ => None,
+        })
+        .expect("the quit warning switch has accessibility props");
+    assert_eq!(props.role, AccessibilityRole::Switch);
+    assert_eq!(props.state.checked, Some(Checked::False));
+    assert!(!props.state.disabled, "the saved opt-out can be reversed");
+    let notes = props.described_by.expect("the switch names its notes");
+    let help = items_text(&items, "Quitting interrupts the task.");
+    assert!(path_from_root(&items, help).contains(&notes));
+    assert!(core.component_event(
+        switch,
+        EventKind::Press,
+        &EventPayload::Press(PressEvent {
+            clicks: 1,
+            ..PressEvent::default()
+        })
+    ));
+    assert_eq!(
+        GENERAL_PRESSES.take(),
+        [(1, GeneralPress::WarnOnWorkingQuit(true))]
+    );
+}
+
+#[test]
+fn a_pending_quit_warning_keeps_its_focus_stop_and_announces_refusal() {
+    use nsh_core::{Checked, LiveRegion, tailwind::state::FOCUSED};
+
+    GENERAL_PRESSES.with(|all| all.borrow_mut().clear());
+    let (mut core, mut items) = mount::<BareSettings<false, true, true>>();
+    let switch = labelled(&items, "Ask before quitting during a task");
+    let state = |items: &[MountItem]| {
+        items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::ViewProps { id, props } if *id == switch => Some((
+                    props.focus_stop(true),
+                    props.accessibility.state.checked,
+                    props.accessibility.described_by,
+                )),
+                _ => None,
+            })
+            .expect("the same switch stays mounted")
+    };
+    core.set_states(switch, FOCUSED);
+    activate_tab(&mut core, switch);
+    items.extend(core.commit().expect("the warning is saving").items);
+    let (focusable, checked, notes) = state(&items);
+    assert!(focusable, "saving must not remove the focused switch");
+    assert_eq!(checked, Some(Checked::False), "not yet confirmed");
+    assert_eq!(
+        GENERAL_PRESSES.take(),
+        [(1, GeneralPress::WarnOnWorkingQuit(true))]
+    );
+    activate_tab(&mut core, switch);
+    assert_eq!(GENERAL_PRESSES.take(), [], "a pending press sends nothing");
+
+    let say_refused = |core: &mut Core<TextEngine>| {
+        WARNING_REPLIES.with_borrow(|reply| {
+            reply
+                .as_ref()
+                .expect("save reply")
+                .try_send(())
+                .expect("refuse once");
+        });
+        core.run_component_tasks();
+        core.commit().map_or_else(Vec::new, |batch| batch.items)
+    };
+    let refused = say_refused(&mut core);
+    assert!(
+        !refused.iter().any(|item| matches!(
+            item,
+            MountItem::Command {
+                command: Command::Focus,
+                ..
+            }
+        )),
+        "the refusal does not move focus"
+    );
+    items.extend(refused);
+    assert_eq!(state(&items), (true, Some(Checked::False), notes));
+    let error = items_text(&items, "Couldn't save that setting. Try again.");
+    let parents = path_from_root(&items, error);
+    assert!(parents.contains(&notes.expect("described switch")));
+    assert!(
+        items.iter().any(|item| matches!(
+            item, MountItem::ViewProps { id, props }
+                if parents.contains(id) && props.accessibility.live_region == LiveRegion::Polite
+        )),
+        "the refusal is in the switch's polite live region"
+    );
+    activate_tab(&mut core, switch);
+    assert_eq!(
+        GENERAL_PRESSES.take(),
+        [(1, GeneralPress::WarnOnWorkingQuit(true))]
+    );
+    activate_tab(&mut core, tab_node(&items, "Appearance"));
+    core.commit().expect("left General");
+    let late = say_refused(&mut core);
+    assert!(
+        !late.iter().any(|item| matches!(
+            item,
+            MountItem::Command {
+                command: Command::Focus,
+                ..
+            }
+        )),
+        "a late refusal cannot take focus back from another section"
+    );
+    drop(WARNING_REPLIES.take());
+}
+
+#[test]
+fn the_first_quit_warning_refusal_updates_the_text_already_in_its_live_region() {
+    GENERAL_PRESSES.with(|all| all.borrow_mut().clear());
+    let (mut core, idle) = mount::<BareSettings<false, true, true>>();
+    let switch = labelled(&idle, "Ask before quitting during a task");
+    activate_tab(&mut core, switch);
+    assert_eq!(
+        GENERAL_PRESSES.take(),
+        [(1, GeneralPress::WarnOnWorkingQuit(true))]
+    );
+    WARNING_REPLIES.with_borrow(|reply| {
+        reply
+            .as_ref()
+            .expect("save reply")
+            .try_send(())
+            .expect("refuse the first send");
+    });
+    core.run_component_tasks();
+    let refused = core.commit().expect("the first visible status").items;
+    let status = items_text(&refused, "Couldn't save that setting. Try again.");
+    assert!(
+        idle.iter().any(|item| matches!(
+            item, MountItem::Text { id, text, .. } if *id == status && text.text.is_empty()
+        )),
+        "the first refusal changes a text the host already knows"
+    );
+    let path = path_from_root(&idle, status);
+    let region = idle
+        .iter()
+        .find_map(|item| match item {
+            MountItem::ViewProps { id, props }
+                if path.contains(id)
+                    && !props.accessibility.hidden
+                    && props.accessibility.live_region == nsh_core::LiveRegion::Polite =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .expect("the status was already in a polite region");
+    assert!(
+        idle.iter().any(|item| matches!(
+            item, MountItem::Frame { id, frame }
+                if *id == region && frame.size.height == Points(0.0)
+        )),
+        "idle status does not add an empty line"
+    );
+    assert!(
+        refused.iter().any(|item| matches!(
+            item, MountItem::Frame { id, frame }
+                if *id == region && frame.size.height.0 > 0.0
+        )),
+        "the refusal makes that same region visible"
+    );
+    drop(WARNING_REPLIES.take());
+}
+
+#[test]
+fn an_unadmitted_quit_warning_shows_the_saved_value_without_dispatching() {
+    use nsh_core::Checked;
+
+    GENERAL_PRESSES.with(|all| all.borrow_mut().clear());
+    let (mut core, items) = mount::<BareSettings<true, true, true>>();
+    let switch = labelled(&items, "Ask before quitting during a task");
+    let state = items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::ViewProps { id, props } if *id == switch => Some(props.accessibility.state),
+            _ => None,
+        })
+        .expect("the warning switch");
+    assert_eq!(state.checked, Some(Checked::True));
+    assert!(state.disabled, "a known value is not authority to save");
+    core.component_event(
+        switch,
+        EventKind::Press,
+        &EventPayload::Press(PressEvent::default()),
+    );
+    assert_eq!(GENERAL_PRESSES.take(), []);
+    drop(WARNING_REPLIES.take());
 }
 
 #[test]

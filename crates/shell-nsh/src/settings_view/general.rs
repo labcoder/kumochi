@@ -11,13 +11,16 @@ use nsh_core::element::{
     Accessible, ElementTarget, Interactive, IntoElement, ParentElement, Signal, Styled, computed,
     px, view,
 };
+use nsh_core::geometry::Length;
 
 use super::super::erase::Screen;
 use super::PreferencePress;
+use super::voice::{Preference, feedback};
 use crate::ui::button::{Kind, action};
 use crate::ui::control::focus_ring;
 use crate::ui::dropdown::dropdown;
 use crate::ui::setting::{row, title};
+use crate::ui::switch::switch;
 use crate::ui::text::caption;
 use crate::ui::theme::{LiveAppearance, text_input};
 
@@ -29,6 +32,7 @@ pub(crate) struct GeneralDisplay {
     /// The bar's named position in Paper's order; an along-edge choice reads as its nearest.
     pub(crate) position: Option<usize>,
     pub(crate) position_notice: Option<Text>,
+    pub(crate) quit_warning: Preference<bool>,
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -55,6 +59,12 @@ impl GeneralDisplay {
             user: name(Field::User),
             position: prefs.dock_position_index(),
             position_notice: prefs.dock_notice(),
+            quit_warning: Preference {
+                choice: prefs.view().map(|view| view.warn_on_working_quit),
+                pending: prefs.quit_warning_pending(),
+                error: prefs.quit_warning_error().cloned(),
+                ..Preference::default()
+            },
         }
     }
 
@@ -83,6 +93,7 @@ pub(crate) enum GeneralPress {
     Name(Field, NameInput),
     Position(DockPosition),
     Quit,
+    WarnOnWorkingQuit(bool),
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -103,6 +114,7 @@ impl fmt::Debug for GeneralPress {
             Self::Name(field, NameInput::Save) => write!(f, "Name({field:?}, Save)"),
             Self::Position(position) => write!(f, "Position({position:?})"),
             Self::Quit => f.write_str("Quit"),
+            Self::WarnOnWorkingQuit(on) => write!(f, "WarnOnWorkingQuit({on})"),
         }
     }
 }
@@ -134,8 +146,9 @@ pub(super) fn content(
         .child(name(screen, Field::Assistant, press.clone()))
         .child(name(screen, Field::User, press.clone()))
         .child(language())
-        .child(position(screen, press))
+        .child(position(screen, press.clone()))
         .child(super::frame_rate(screen, appearance, save))
+        .child(quit_warning(screen, press))
         .child(view().pt(px(16.0)).items_end().child(action(
             strings.with_app(Text::QuitApp),
             Kind::Secondary,
@@ -233,6 +246,46 @@ fn position(screen: Signal<Screen>, press: impl Fn(GeneralPress) + 'static) -> i
             move |place| {
                 if let Some((position, _)) = options.get(place) {
                     press(GeneralPress::Position(*position));
+                }
+            },
+        )
+        .accessibility_described_by(move || Option::<ElementTarget>::from(notes))
+    })
+}
+
+fn quit_warning(
+    screen: Signal<Screen>,
+    press: impl Fn(GeneralPress) + 'static,
+) -> impl IntoElement {
+    let strings = Strings::english();
+    let label = strings.get(Text::SettingsWorkingQuitWarning);
+    let shown = computed(move || screen.with(|s| s.general.quit_warning.clone()));
+    let unavailable =
+        move || screen.with(|s| s.appearance_generation.is_none()) || shown.get().choice.is_none();
+    let status = computed(move || feedback(&shown.get()));
+    let notes = view()
+        .child(caption(strings.get(Text::SettingsWorkingQuitWarningHelp)))
+        .child(
+            view()
+                .accessibility_live_region(|| LiveRegion::Polite)
+                .overflow_hidden()
+                .h(move || {
+                    if status.with(Option::is_some) {
+                        Length::Auto
+                    } else {
+                        px(0.0).into()
+                    }
+                })
+                .child(caption(move || status.get().unwrap_or_default())),
+        );
+    row(label.clone(), notes, move |notes| {
+        switch(
+            label,
+            move || shown.get().choice == Some(true),
+            unavailable,
+            move |on| {
+                if !unavailable() && !shown.get().pending {
+                    press(GeneralPress::WarnOnWorkingQuit(on));
                 }
             },
         )
