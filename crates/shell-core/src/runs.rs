@@ -1362,20 +1362,32 @@ impl Runs {
     /// Settles a refusal before a run was named. The latest confirmed input may give its
     /// still-owned text back once, for an empty composer. No run or target changes.
     pub fn refused(&mut self, turn: u32, thread: Option<ThreadId>) -> Option<Content> {
+        self.refused_turn(turn, thread)
+            .filter(|submitted| submitted.replaces.is_some() || submitted.pictured)?
+            .text
+    }
+
+    /// Settles the exact refusal of a Tasks reply, including a plain send. The card supplies
+    /// the receipt; only this owner can return text it has not discarded.
+    pub fn refused_card(&mut self, turn: u32, thread: ThreadId) -> Option<Content> {
+        self.refused_turn(turn, Some(thread))?.text
+    }
+
+    /// Settles a refusal, returning its submission only while it still owns the input.
+    fn refused_turn(&mut self, turn: u32, thread: Option<ThreadId>) -> Option<Submitted> {
         let at = self
             .submitted
             .iter()
             .position(|submitted| submitted.turn == turn && submitted.thread == thread)?;
         let submitted = self.submitted.remove(at)?;
         self.repeat_answered(turn, Some(RepeatRefusal::Busy));
-        let restore = (submitted.replaces.is_some() || submitted.pictured)
-            && at >= self.cancelled
+        let owned = at >= self.cancelled
             && turn == self.turns_sent
             && submitted.revision == self.revision
             && thread == self.thread()
             && thread.is_none_or(|thread| !self.holds(thread));
         self.answered_one(at);
-        if restore { submitted.text } else { None }
+        owned.then_some(submitted)
     }
 
     /// Only prefixes containing the removed pending entry wait on one fewer.

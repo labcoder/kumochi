@@ -388,7 +388,7 @@ impl Component for EmptyApp {
             move |next| match next {
                 Next::ChatChanged => conversation.changed(),
                 Next::Tasks(cards) => shared_view.show_tasks(cards),
-                Next::Answered(thread, told) => shared_view.answered(thread, told),
+                Next::Answered(thread, draft, told) => shared_view.answered(thread, &draft, told),
                 Next::Renamed(thread, notice) => shared_view.renamed(thread, notice),
                 Next::Compose(told) => shared_view.told(told),
                 Next::Composer(composer) => shared_view.composer(composer),

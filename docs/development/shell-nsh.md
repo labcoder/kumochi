@@ -1935,11 +1935,14 @@ sequenceDiagram
     participant P as Pump
     participant R as Runs
     participant B as Brain
-    V->>P: Answer { thread, words }
+    V->>P: Answer { thread, draft, words }
     P->>R: select_thread(task), submit
     R->>B: TextSubmit for the task
-    P->>V: Next::Answered (Sent: the field closes)
+    P->>V: Next::Answered (Sent: draft spent, field closes)
     B->>P: RunState naming the run, or TurnRefused
+    opt Matching refusal before the run is named
+        P->>V: Restore the same card's unchanged draft
+    end
     P->>R: turn_owed() is false, so back_to_kumo()
 ```
 
@@ -1956,11 +1959,15 @@ Release rules, in `tasks_settle`:
   card reply without changing the question, lending input or posting an answer to the field.
   The draft stays intact for a fresh Send on the overview. The detail composer sends separately.
 
-The view keeps the reply's words as the message box keeps its own (`typing::settle`): a refusal
-keeps them with its notice under the field, and a reply sent as it still reads closes the field.
-Closing and reopening the same card keeps a refused reply's words; opening another card clears them.
-A reply's words are lost if the brain refuses its run after naming it, since the target is Kumo's
-by then (a shortcut in `tasks_settle`).
+Enter and Send capture the same shared card draft until the words change. Enqueue spends that
+draft once, even if the loan ends and the old card becomes eligible again before another posted
+reply arrives. An enqueue closes the unchanged field. A local refusal leaves its words and
+notice there. The pump keeps only the routing receipt for the accepted pair, turn and task.
+On a matching peer refusal, Runs can return its still-owned words; Esc or a confirmed delete
+discards them even if a refusal comes before the delete's answer. Only the unchanged card gets
+back the words and a notice. Nothing sends them again automatically. An edit, another card or an
+explicit retry of restored words uses a fresh draft. Closing and reopening the same card keeps
+its draft. Losing the pair, deleting the task or naming the run retires the receipt.
 
 shortcut: the overview shows Browse's first page; card times refresh with each change or visit,
 not on a timer.

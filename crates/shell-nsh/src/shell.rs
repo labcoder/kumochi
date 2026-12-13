@@ -628,7 +628,11 @@ pub(crate) enum Next {
     /// What the Tasks tab shows changed.
     Tasks(chat::tasks::Cards),
     /// The pump's answer to a Needs you card's reply.
-    Answered(kumochi_protocol::message::ThreadId, chat::compose::Told),
+    Answered(
+        kumochi_protocol::message::ThreadId,
+        chat::tasks::Draft,
+        chat::compose::Told,
+    ),
     /// The pump's answer to a task's rename: why nothing was sent, or none to close the editor.
     Renamed(
         kumochi_protocol::message::ThreadId,

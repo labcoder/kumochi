@@ -115,6 +115,7 @@ pub(crate) enum TasksInput {
     /// A Needs you card's reply.
     Answer {
         thread: ThreadId,
+        draft: tasks::Draft,
         words: String,
     },
     /// "Not now" to a card's reply that would stop a working task, also sent as its field closes.
@@ -144,7 +145,7 @@ impl fmt::Debug for TasksInput {
             Self::Leave => f.write_str("Leave"),
             Self::Search(words) => f.debug_struct("Search").field("len", &words.len()).finish(),
             Self::Sleeping(sleeping) => f.debug_tuple("Sleeping").field(sleeping).finish(),
-            Self::Answer { thread, words } => f
+            Self::Answer { thread, words, .. } => f
                 .debug_struct("Answer")
                 .field("thread", thread)
                 .field("len", &words.len())
@@ -377,6 +378,7 @@ impl Model {
         self.threads.select(None);
         self.threads.settings = None;
         self.phase = None;
+        self.overview.disconnected();
         self.handoff = None;
         self.retry_at = None;
         if had_history {
@@ -853,7 +855,13 @@ impl Shell {
             return;
         }
         match input {
-            TasksInput::Answer { thread, words } => self.answer_in_place(&visit, thread, words),
+            TasksInput::Answer {
+                thread,
+                draft,
+                words,
+            } => {
+                self.answer_in_place(&visit, thread, draft, words);
+            }
             TasksInput::NotNow(thread) => self.answer_not_now(&visit, thread),
             TasksInput::Replace { thread, words } => self.answer_replacing(&visit, thread, words),
             TasksInput::Delete(thread) => self.task_delete(&visit, thread, now),
