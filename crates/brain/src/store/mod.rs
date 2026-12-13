@@ -115,6 +115,13 @@ pub enum StoreError {
     /// shortcut: detached startup only logs this; show recovery steps once it can surface errors.
     #[error("the store is missing or empty, but a purge's old copy of it remains")]
     Retired,
+    /// Another connection holds the file, so its schema stays as it was: a brain from before the
+    /// profile's writer lock may still have it open in another session.
+    #[error("another connection holds the store")]
+    Shared,
+    /// A reopened file isn't at this build's schema, so something else replaced it.
+    #[error("the store's file isn't at this build's schema")]
+    Replaced,
     /// A page couldn't be read or encoded; SQLite details may contain user content.
     #[error("can't read the store page")]
     Read,
@@ -172,6 +179,8 @@ impl std::fmt::Debug for StoreError {
             Self::NoRun => "NoRun",
             Self::StaleId => "StaleId",
             Self::Retired => "Retired",
+            Self::Shared => "Shared",
+            Self::Replaced => "Replaced",
             Self::Read => "Read",
             Self::RecallBudget => "RecallBudget",
             Self::RecoveryContext => "RecoveryContext",
@@ -370,7 +379,7 @@ pub struct Store {
     conn: Connection,
     issue_scope: Option<crate::issues::WriteScope>,
     path: PathBuf,
-    /// Mirrors the `purge_pending` row, read only from an open file.
+    /// Mirrors the `purge_owed` row, read only from an open file.
     purge_pending: bool,
     /// False after a swap's reopen failed, until [`Store::reconnect`] opens the file again.
     serving: bool,
@@ -400,7 +409,8 @@ impl Store {
     ///
     /// # Errors
     /// Fails when the folder or file can't be created, the schema is newer than this build's,
-    /// or SQLite fails.
+    /// another connection holds a file that needs migrating ([`StoreError::Shared`]), or SQLite
+    /// fails.
     pub fn open(path: &Path) -> Result<Self, StoreError> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(StoreError::Folder)?;
@@ -411,7 +421,8 @@ impl Store {
     /// Opens the store at `path` like [`Store::open`], creating neither the file nor its folder.
     ///
     /// # Errors
-    /// Fails when the file is missing, the schema is newer than this build's, or SQLite fails.
+    /// Fails when the file is missing, the schema is newer than this build's, another connection
+    /// holds a file that needs migrating ([`StoreError::Shared`]), or SQLite fails.
     pub fn open_existing(path: &Path) -> Result<Self, StoreError> {
         Self::opened(path, OpenFlags::empty())
     }
@@ -424,7 +435,12 @@ impl Store {
             return Err(StoreError::Retired);
         }
         let mut conn = connect(path, create)?;
-        schema::migrate(&mut conn)?;
+        if schema::pending(&conn)? {
+            drop(conn);
+            migrate_alone(path)?;
+            conn = connect(path, OpenFlags::empty())?;
+            schema::require_current(&conn)?;
+        }
         let purge_pending = owes(&conn)?;
         Ok(Self {
             conn,
@@ -440,7 +456,8 @@ impl Store {
     /// creates a file, so a missing store stays unavailable rather than coming back empty.
     ///
     /// # Errors
-    /// Fails while the file still can't be opened; the store stays unavailable.
+    /// Fails while the file still can't be opened or isn't at this build's schema
+    /// ([`StoreError::Replaced`]); the store stays unavailable.
     pub fn reconnect(&mut self) -> Result<(), StoreError> {
         if self.serving {
             return Ok(());
@@ -455,6 +472,7 @@ impl Store {
     /// Opens the file again, reading its owed purge, while the side connections are held.
     fn reopen(&mut self) -> Result<(), StoreError> {
         let conn = connect(&self.path, OpenFlags::empty())?;
+        schema::require_current(&conn)?;
         self.purge_pending = owes(&conn)?;
         self.conn = conn;
         self.serving = true;
@@ -841,13 +859,41 @@ impl Store {
 /// `OpenFlags::SQLITE_OPEN_CREATE` where a missing file may be created. Commits never checkpoint:
 /// the store's thread hands that to its helper.
 fn connect(path: &Path, create: OpenFlags) -> Result<Connection, StoreError> {
-    let conn = Connection::open_with_flags(
+    configured(open_file(path, create)?)
+}
+
+/// Migrates the file on a connection that takes SQLite's exclusive lock at its first access and
+/// keeps it, so the migration is refused while any other connection, in any process or session,
+/// holds the file: a brain from before the profile's writer lock can't keep writing beside it.
+fn migrate_alone(path: &Path) -> Result<(), StoreError> {
+    let alone = || -> Result<(), StoreError> {
+        let conn = open_file(path, OpenFlags::empty())?;
+        conn.busy_timeout(Duration::ZERO)?;
+        conn.execute_batch("PRAGMA locking_mode = EXCLUSIVE;")?;
+        schema::migrate(&mut configured(conn)?)
+    };
+    alone().map_err(|error| match error {
+        StoreError::Sql(sql)
+            if sql.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) =>
+        {
+            StoreError::Shared
+        }
+        error => error,
+    })
+}
+
+fn open_file(path: &Path, create: OpenFlags) -> rusqlite::Result<Connection> {
+    Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE
             | OpenFlags::SQLITE_OPEN_URI
             | OpenFlags::SQLITE_OPEN_NO_MUTEX
             | create,
-    )?;
+    )
+}
+
+/// `conn` in WAL mode with the store's settings.
+fn configured(conn: Connection) -> Result<Connection, StoreError> {
     // journal_mode answers with a row, so it's read rather than set.
     let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
     if mode != "wal" {
@@ -878,7 +924,7 @@ fn retired(path: &Path) -> bool {
 /// Whether the file records an owed purge.
 fn owes(conn: &Connection) -> Result<bool, StoreError> {
     Ok(conn
-        .query_row("SELECT 1 FROM purge_pending", [], |_| Ok(()))
+        .query_row("SELECT 1 FROM purge_owed", [], |_| Ok(()))
         .optional()?
         .is_some())
 }

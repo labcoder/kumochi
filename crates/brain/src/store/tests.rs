@@ -246,7 +246,7 @@ fn a_newer_schema_is_refused() {
         Store::open(&scratch.db()),
         Err(StoreError::NewerSchema {
             found: 99,
-            known: 19
+            known: 20
         })
     ));
 }
@@ -263,7 +263,7 @@ fn a_v11_store_moves_past_every_version_a_pre_lock_build_knows() {
     let scratch = Scratch::new("schema-v11");
     let db = store_at(scratch.dir(), 11);
     drop(Store::open_existing(&db).expect("the existing store"));
-    assert_eq!(user_version(&db), 19);
+    assert_eq!(user_version(&db), 20);
     let cutoffs: i64 = Connection::open(&db)
         .expect("raw open")
         .query_row("SELECT count(*) FROM chatgpt_recovery_context", [], |row| {
@@ -311,7 +311,7 @@ fn a_recovered_v12_store_keeps_its_cutoff_at_v13() {
         )
         .expect("a store the recovery operation took to v12");
     let store = Store::open_existing(&db).expect("the recovered store");
-    assert_eq!(user_version(&db), 19);
+    assert_eq!(user_version(&db), 20);
     let row: (Vec<u8>, i64, i64) = store
         .conn
         .query_row("SELECT * FROM chatgpt_recovery_context", [], |row| {
@@ -319,6 +319,63 @@ fn a_recovered_v12_store_keeps_its_cutoff_at_v13() {
         })
         .expect("the one cutoff row");
     assert_eq!(row, (7_u64.to_be_bytes().to_vec(), 4, 9));
+}
+
+#[test]
+fn a_store_another_connection_holds_is_not_migrated() {
+    let scratch = Scratch::new("schema-shared");
+    let db = store_at(scratch.dir(), 12);
+    // A pre-lock brain in another session: a connection that used the file and stays open.
+    let old = Connection::open(&db).expect("the old brain's connection");
+    old.execute(
+        "INSERT INTO threads (title, created_ms, updated_ms) VALUES ('a', 1, 1)",
+        [],
+    )
+    .expect("a task the old brain wrote");
+    let opened = Store::open_existing(&db);
+    let seen: i64 = old
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .expect("the version");
+    assert_eq!(seen, 12, "nothing migrates beside another connection");
+    let Err(error) = opened else {
+        panic!("a store another connection holds must not open");
+    };
+    assert_eq!(format!("{error:?}"), "Shared");
+    drop(old);
+    drop(Store::open_existing(&db).expect("alone, the store opens"));
+    assert_eq!(user_version(&db), 20);
+}
+
+#[test]
+fn a_pre_lock_reattach_fails_on_the_current_store() {
+    let scratch = Scratch::new("schema-pre-lock-reattach");
+    drop(Store::open(&scratch.db()).expect("store"));
+    let conn = Connection::open(scratch.db()).expect("raw open");
+    // The first statement every pre-lock build runs when it reopens after a purge swap.
+    let Err(error) = conn.prepare("SELECT 1 FROM purge_pending") else {
+        panic!("a pre-lock reopen must not find its table");
+    };
+    assert_eq!(error.to_string(), "no such table: purge_pending");
+}
+
+#[test]
+fn a_swap_that_lands_another_format_leaves_the_store_unavailable() {
+    let scratch = Scratch::new("swap-other-format");
+    let mut store = Store::open(&scratch.db()).expect("store");
+    owed_purge(&mut store);
+    let copied = clean_copy(&store);
+    Connection::open(beside(&scratch.db(), ".purge-clean"))
+        .expect("the clean copy")
+        .pragma_update(None, "user_version", 12)
+        .expect("a pre-lock format");
+    let Err(error) = store.swap(&copied) else {
+        panic!("a swapped-in file of another format must not serve");
+    };
+    assert_eq!(format!("{error:?}"), "Replaced");
+    let Err(error) = store.reconnect() else {
+        panic!("the store stays unavailable");
+    };
+    assert_eq!(format!("{error:?}"), "Replaced");
 }
 
 #[test]
@@ -763,7 +820,7 @@ fn a_copy_that_cant_replace_the_file_keeps_the_old_store_serving() {
     let copied = clean_copy(&store);
     assert!(matches!(store.swap(&copied), Err(StoreError::Purge(_))));
     assert!(store.purge_pending());
-    assert_eq!(rows(&store.conn, "purge_pending"), 1);
+    assert_eq!(rows(&store.conn, "purge_owed"), 1);
     assert_eq!(
         purge_files(&scratch.db()),
         vec![beside(&scratch.db(), ".purge-clean")]
@@ -948,7 +1005,7 @@ fn a_failed_copy_leaves_nothing_and_a_retry_finishes() {
     store
         .conn
         .execute_batch(
-            "CREATE TRIGGER keep_owed BEFORE DELETE ON purge_pending BEGIN
+            "CREATE TRIGGER keep_owed BEFORE DELETE ON purge_owed BEGIN
                  SELECT RAISE(ABORT, 'kept');
              END;",
         )
@@ -964,7 +1021,7 @@ fn a_failed_copy_leaves_nothing_and_a_retry_finishes() {
         1,
         "the deleted rows stay gone"
     );
-    assert_eq!(rows(&store.conn, "purge_pending"), 1);
+    assert_eq!(rows(&store.conn, "purge_owed"), 1);
     assert!(store.purge_pending());
 
     store
@@ -1006,7 +1063,7 @@ fn a_failed_swap_restores_the_busy_timeout_and_a_retry_finishes() {
         purge_files(&scratch.db()),
         vec![beside(&scratch.db(), ".purge-clean")]
     );
-    assert_eq!(rows(&store.conn, "purge_pending"), 1);
+    assert_eq!(rows(&store.conn, "purge_owed"), 1);
     assert!(store.purge_pending());
     assert!(contains_marker(&scratch.db()), "the old file stays");
 
@@ -1036,7 +1093,7 @@ fn a_copy_left_by_a_crash_is_never_swapped_in_and_the_next_copy_replaces_it() {
     assert!(store.purge_pending());
     assert_eq!(purge(&mut store), Swap::Done);
     assert_eq!(purge_files(&scratch.db()), Vec::<PathBuf>::new());
-    assert_eq!(rows(&store.conn, "purge_pending"), 0);
+    assert_eq!(rows(&store.conn, "purge_owed"), 0);
 }
 
 #[test]
@@ -1150,7 +1207,7 @@ fn a_link_that_fails_otherwise_keeps_the_old_store() {
     });
     assert!(matches!(swapped, Err(StoreError::Purge(_))));
     assert!(store.purge_pending());
-    assert_eq!(rows(&store.conn, "purge_pending"), 1, "the old file serves");
+    assert_eq!(rows(&store.conn, "purge_owed"), 1, "the old file serves");
     assert_eq!(
         purge_files(&scratch.db()),
         vec![beside(&scratch.db(), ".purge-clean")]

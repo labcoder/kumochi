@@ -53,7 +53,7 @@ pub(super) fn clean_metadata() -> (rusqlite::Connection, rusqlite::Connection) {
         "CREATE TABLE threads (kind TEXT, state TEXT, model TEXT);
         INSERT INTO threads VALUES ('main','live',NULL);
         CREATE TABLE runs (id); CREATE TABLE events (id); CREATE TABLE summaries (id);
-        CREATE TABLE actions (stage); CREATE TABLE purge_pending (id);",
+        CREATE TABLE actions (stage); CREATE TABLE purge_owed (id);",
     )
     .expect("clean history");
     let authority = rusqlite::Connection::open_in_memory().expect("fixture authority");

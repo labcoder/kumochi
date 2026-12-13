@@ -6,7 +6,7 @@ use super::StoreError;
 
 /// Each entry moves the schema up one version; append, never edit.
 pub(super) const MIGRATIONS: &[&str] = &[
-    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19,
+    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20,
 ];
 const ORDINARY_VERSION: usize = MIGRATIONS.len();
 /// The newest version a build from before the profile's writer lock knows.
@@ -315,6 +315,13 @@ ALTER TABLE runs ADD COLUMN repeat TEXT
 CREATE UNIQUE INDEX runs_repeats ON runs (repeats) WHERE repeats IS NOT NULL;
 ";
 
+/// No new data. Every build from before the profile's writer lock reopens the file after a purge
+/// swap by reading `purge_pending` without checking the version, so after the rename that reattach
+/// fails. The open that migrates to this version is the only connection to the file.
+const V20: &str = "
+ALTER TABLE purge_pending RENAME TO purge_owed;
+";
+
 /// Brings the schema up to date.
 pub(super) fn migrate(conn: &mut Connection) -> Result<(), StoreError> {
     migrate_to(conn, ORDINARY_VERSION)
@@ -342,6 +349,21 @@ pub(super) fn migrate_to(conn: &mut Connection, target: usize) -> Result<(), Sto
     )?;
     tx.commit()?;
     Ok(())
+}
+
+/// Whether opening the file migrates it.
+pub(super) fn pending(conn: &Connection) -> Result<bool, StoreError> {
+    Ok(version(conn)? < ORDINARY_VERSION)
+}
+
+/// Refuses a file at another version: only the open migrates, so any later attach, such as a
+/// swap's reopen, must find this build's schema.
+pub(super) fn require_current(conn: &Connection) -> Result<(), StoreError> {
+    if version(conn)? == ORDINARY_VERSION {
+        Ok(())
+    } else {
+        Err(StoreError::Replaced)
+    }
 }
 
 fn version(conn: &Connection) -> Result<usize, StoreError> {

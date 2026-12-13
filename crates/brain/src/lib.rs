@@ -407,10 +407,15 @@ fn open_history(
     let has_authority = present(authority)?;
     // A missing store is created unless a purge's old copy shows it's mid-swap (`Retired`).
     let store = if present(path)? {
-        store::Store::open_existing(path)?
+        store::Store::open_existing(path)
     } else {
-        store::Store::open(path)?
-    };
+        store::Store::open(path)
+    }
+    .map_err(|error| match error {
+        // Another session still holds the history, as a build from before this lock can.
+        store::StoreError::Shared => BrainError::ProfileBusy,
+        error => BrainError::Store(error),
+    })?;
     // Builds before the authority left history without one, so a missing authority starts fresh
     // and signed out; it shares no ids with the store.
     let missing = if has_authority {
@@ -614,10 +619,10 @@ mod profile_files {
         std::fs::create_dir_all(scratch.dir()).expect("scratch folder");
         let authority = scratch.db().with_file_name(AUTHORITY_FILE);
         drop(open_profile(&scratch.db()).expect("a first start"));
-        assert_eq!(version(&scratch.db()), 19);
+        assert_eq!(version(&scratch.db()), 20);
         assert_eq!(version(&authority), FRESH_AUTHORITY_VERSION);
         drop(open_profile(&scratch.db()).expect("the next start opens both"));
-        assert_eq!(version(&scratch.db()), 19);
+        assert_eq!(version(&scratch.db()), 20);
     }
 
     #[test]
@@ -633,7 +638,7 @@ mod profile_files {
         std::fs::rename(&built, scratch.db()).expect("the store's name");
         let authority = scratch.db().with_file_name(AUTHORITY_FILE);
         drop(open_profile(&scratch.db()).expect("the start goes on"));
-        assert_eq!(version(&scratch.db()), 19);
+        assert_eq!(version(&scratch.db()), 20);
         assert_eq!(version(&authority), FRESH_AUTHORITY_VERSION);
         assert_eq!(generations(&authority), 0, "signed out");
         let title: String = Connection::open(scratch.db())
@@ -646,6 +651,28 @@ mod profile_files {
     }
 
     #[test]
+    fn history_another_connection_holds_refuses_the_start_as_busy() {
+        let scratch = Scratch::new("profile-shared-history");
+        let built = store::tests::store_at(scratch.dir(), 12);
+        std::fs::rename(&built, scratch.db()).expect("the store's name");
+        // A pre-lock brain in another session: a connection that used the file and stays open.
+        let old = Connection::open(scratch.db()).expect("the old brain's connection");
+        old.execute(
+            "INSERT INTO threads (title, created_ms, updated_ms) VALUES ('a', 1, 1)",
+            [],
+        )
+        .expect("a task the old brain wrote");
+        assert!(matches!(
+            open_profile(&scratch.db()),
+            Err(BrainError::ProfileBusy)
+        ));
+        assert_eq!(version(&scratch.db()), 12);
+        drop(old);
+        drop(open_profile(&scratch.db()).expect("alone, the start goes on"));
+        assert_eq!(version(&scratch.db()), 20);
+    }
+
+    #[test]
     fn an_authority_without_its_store_gets_an_empty_store_and_stays_as_it_was() {
         let scratch = Scratch::new("profile-no-store");
         std::fs::create_dir_all(scratch.dir()).expect("scratch folder");
@@ -654,7 +681,7 @@ mod profile_files {
         std::fs::remove_file(scratch.db()).expect("the store goes");
         let before = std::fs::read(&authority).expect("the authority");
         drop(open_profile(&scratch.db()).expect("the start goes on"));
-        assert_eq!(version(&scratch.db()), 19);
+        assert_eq!(version(&scratch.db()), 20);
         assert_eq!(std::fs::read(&authority).expect("the authority"), before);
     }
 

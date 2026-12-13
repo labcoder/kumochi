@@ -81,7 +81,7 @@ fn done_after(attempts: &std_mpsc::Receiver<Attempt>, repeats: &[Attempt]) {
 pub(super) fn owed(scratch: &Scratch) -> i64 {
     Connection::open(scratch.db())
         .expect("watcher")
-        .query_row("SELECT count(*) FROM purge_pending", [], |row| row.get(0))
+        .query_row("SELECT count(*) FROM purge_owed", [], |row| row.get(0))
         .expect("count")
 }
 
@@ -142,7 +142,7 @@ fn a_failed_purge_is_retried_in_session() {
     store
         .conn_for_tests()
         .execute_batch(
-            "CREATE TRIGGER keep_owed BEFORE DELETE ON purge_pending BEGIN
+            "CREATE TRIGGER keep_owed BEFORE DELETE ON purge_owed BEGIN
                  SELECT RAISE(ABORT, 'kept');
              END;",
         )

@@ -113,7 +113,7 @@ fn a_clear_that_cannot_record_purge_owed_rolls_back_and_does_not_retire_cards() 
     store
         .conn
         .execute_batch(
-            "CREATE TRIGGER refuse_clear BEFORE INSERT ON purge_pending BEGIN
+            "CREATE TRIGGER refuse_clear BEFORE INSERT ON purge_owed BEGIN
              SELECT RAISE(ABORT, 'fixture refuses purge marker'); END;",
         )
         .unwrap();

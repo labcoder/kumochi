@@ -494,7 +494,7 @@ fn clean(db: &Path, cancel: &Arc<Cancel>) -> Result<bool, StoreError> {
     conn.execute_batch("PRAGMA synchronous = OFF;")?;
     stoppable(&mut conn, cancel)?;
     finished(conn.execute_batch(
-        "DELETE FROM purge_pending;
+        "DELETE FROM purge_owed;
          INSERT INTO events_fts (events_fts) VALUES ('rebuild');
          INSERT INTO events_fts (events_fts) VALUES ('optimize');",
     ))
