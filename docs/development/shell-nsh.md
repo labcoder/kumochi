@@ -2129,6 +2129,23 @@ waiting in Tasks." with **Carry on** (`Chat::stopped_row`, drawn by `chat_view/r
 Nothing new crosses the pipe: the pump drives the brain's existing `DeleteThread`,
 `ThreadDeleted` and `ThreadOp::Rename` through the rules shell-core already keeps (`shell/chat/edits.rs`).
 
+`Threads::renamed` records a task rename only once the link queues it. It leaves the displayed
+title unchanged until a list reply. While a queued rename is unconfirmed, a later Save sends
+even if it matches the displayed title or the pending title: the former can be a rename back,
+and the brain doesn't acknowledge a failed write. With no pending rename the listed title
+still skips an unchanged Save. When all pending submissions have the same normalized
+target, a matching page clears the record unless already in flight at enqueue or marked
+stale. If they differ, discard the target but keep the page hint: a matching reply can
+precede both writes and a notice can be unrelated. Changing Search or leaving Tasks
+drops the words and cursor, keeping only the uncertain ID. In either case even a retry
+and another matching read cannot restore suppression before deletion or disconnect.
+
+Each `Threads` tracks at most `MAX_PAGE_ROWS` (50) such IDs, including active renames.
+If another distinct ID doesn't fit, task Saves on this connection stop skipping equal
+titles rather than risk losing a retry. Disconnect clears this fallback and the pending
+records. Nothing automatically resends a rename. An extra explicit Save can make even
+unchanged first words a user title, preventing later model naming.
+
 | State | Owner |
 |---|---|
 | Delete slots, the fence on a deleted task's runs, input leaving it | `Runs` |

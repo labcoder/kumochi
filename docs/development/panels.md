@@ -142,14 +142,17 @@ send even if the view hasn't refreshed yet. Validation errors stay inline:
 A sent task rename is not a confirmed title. The shell rereads the authoritative list page and
 updates the displayed title only from that page; a send or an older in-flight read isn't a
 save acknowledgement. Kumo's displayed name changes only on the next `SettingsView`.
-The reread can race the rename across the two pipes and show the old title. The
-`ThreadsChanged` the brain sends after every committed title closes that gap: the list is read
-again, or the read in flight is marked stale and earns one more, and the page of every rename no
-page has shown yet is read again too, whether the notification beats the stale reply or follows
-it. A rename stays unconfirmed until a page shows the title that was sent, or its task is
-deleted. A search shows it at its next read.
+The reread can beat the rename across the two pipes. In the plain list, `ThreadsChanged`
+requests another read and revisits tracked rename pages, even offpage. A read already in
+flight at enqueue or marked stale by a notice cannot clear a pending rename. A later
+matching page restores unchanged-Save suppression only for a single known target.
+If two queued titles differ, the same row could predate both writes. A generic notice
+cannot distinguish them. Keep the page cursor for refreshes but discard the target.
+Leaving the panel or changing search drops pending words and cursors, not the uncertain
+IDs. Neither a matching reply nor a new submission resolves these ambiguous IDs; an
+explicit Save stays retryable until deletion or disconnect.
 If a delete invalidates an in-flight rename reread, its original page cursor is queued again
-before the first-page repair, so an offpage renamed task still gets confirmed without reviving
+before the first-page repair, so an offpage renamed task still gets refreshed without reviving
 the deleted row. A search change, refresh or hide discards these old-query rereads.
 Settings updates preserve the input draft, keyboard focus, viewed history, target and selection
 revision; changing a name never retargets input. See [settings](settings.md).

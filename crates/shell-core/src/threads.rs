@@ -184,12 +184,20 @@ struct Pending {
     thread: Option<ThreadId>,
     revision: u64,
     read: Read,
-    /// A `RunState` arrived while this list read was in flight, so its reply may predate it.
+    /// A run or title notice arrived while this list read was in flight.
     stale: bool,
     /// The run states heard when this read was sent.
     heard: u64,
     after: Option<ThreadCursor>,
     proves: Option<RunId>,
+}
+
+struct PendingRename {
+    after: Option<ThreadCursor>,
+    /// A page can match only if all outstanding submissions agree on one known title.
+    single_target: Option<String>,
+    /// The one list read that was already in flight when this rename was queued.
+    prior_request: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, thiserror::Error)]
@@ -269,10 +277,11 @@ pub struct Threads {
     run_states: u64,
     pages: HashMap<ThreadId, Option<ThreadCursor>>,
     reread: VecDeque<Option<ThreadCursor>>,
-    /// Renamed tasks whose new title no page has shown yet: the cursor of the page each was on,
-    /// and the title sent. Every committed-title notification rereads these pages, so a reread
-    /// that raced ahead of its rename's commit still reaches the row.
-    unconfirmed: HashMap<ThreadId, (Option<ThreadCursor>, String)>,
+    /// One page of unconfirmed task IDs. Leaving the query drops the words and cursor (`None`),
+    /// not the uncertainty about whether the cached title is still current.
+    unconfirmed: HashMap<ThreadId, Option<PendingRename>>,
+    /// Once an ID no longer fits, a cached title alone can't suppress a Save on this pair.
+    rename_overflow: bool,
 }
 
 impl std::fmt::Debug for Threads {
@@ -562,12 +571,29 @@ impl Threads {
             .or_else(|| self.rows.iter().find(|row| row.id == thread))
     }
 
-    /// A rename of `thread` to `title` was sent: its page is read again now, and again after each
-    /// committed-title notification until a page shows the new title.
+    /// The link queued this normalized task title. Reread its page now and on title notices.
+    /// After conflicting sends, a matching reply could have preceded both writes.
     pub fn renamed(&mut self, thread: ThreadId, title: &str) {
         let after = self.pages.get(&thread).copied().flatten();
-        self.unconfirmed.insert(thread, (after, title.to_owned()));
-        if !self.reread.contains(&after) {
+        let previous = self.unconfirmed.remove(&thread);
+        if self.unconfirmed.len() == MAX_PAGE_ROWS {
+            self.rename_overflow = true;
+            self.unconfirmed.retain(|_, rename| rename.is_some());
+        }
+        if self.unconfirmed.len() < MAX_PAGE_ROWS {
+            let pending = self.shown.then(|| PendingRename {
+                after,
+                single_target: match previous {
+                    None => Some(title.to_owned()),
+                    Some(active) => active
+                        .and_then(|rename| rename.single_target)
+                        .filter(|known| known == title),
+                },
+                prior_request: self.list_pending.map(|pending| pending.request),
+            });
+            self.unconfirmed.insert(thread, pending);
+        }
+        if self.shown && !self.reread.contains(&after) {
             self.reread.push_back(after);
         }
     }
@@ -684,7 +710,17 @@ impl Threads {
     pub fn pause(&mut self) {
         self.shown = false;
         self.reread.clear();
-        self.unconfirmed.clear();
+        self.forget_rename_pages();
+    }
+
+    fn forget_rename_pages(&mut self) {
+        if self.rename_overflow {
+            self.unconfirmed.clear();
+        } else {
+            for rename in self.unconfirmed.values_mut() {
+                *rename = None;
+            }
+        }
     }
 
     /// The panel closed: nothing more is read until it opens.
@@ -728,6 +764,7 @@ impl Threads {
         self.deferred_search = None;
         self.reread.clear();
         self.unconfirmed.clear();
+        self.rename_overflow = false;
     }
 
     pub fn refresh(&mut self) {
@@ -759,7 +796,7 @@ impl Threads {
         self.search = search;
         self.rows.clear();
         self.pages.clear();
-        self.unconfirmed.clear();
+        self.forget_rename_pages();
         self.next = None;
         self.listed = false;
         self.refresh();
@@ -963,9 +1000,9 @@ impl Threads {
         if self.searching() {
             return;
         }
-        for (after, _) in self.unconfirmed.values() {
-            if !self.reread.contains(after) {
-                self.reread.push_back(*after);
+        for rename in self.unconfirmed.values().flatten() {
+            if !self.reread.contains(&rename.after) {
+                self.reread.push_back(rename.after);
             }
         }
         if let Some(pending) = &mut self.list_pending {
@@ -1429,10 +1466,10 @@ impl Threads {
             self.pages.clear();
         }
         for row in &threads {
-            if self
-                .unconfirmed
-                .get(&row.id)
-                .is_some_and(|(_, title)| *title == row.title)
+            if !pending.stale
+                && let Some(Some(rename)) = self.unconfirmed.get(&row.id)
+                && rename.prior_request != Some(request)
+                && rename.single_target.as_ref() == Some(&row.title)
             {
                 self.unconfirmed.remove(&row.id);
             }

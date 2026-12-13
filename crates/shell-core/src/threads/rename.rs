@@ -47,7 +47,10 @@ impl Threads {
             NameError::TooLong => Text::RenameTooLong,
             NameError::NotOneLine => Text::RenameOneLine,
         })?;
-        Ok(if text.trim() == row_label(row, self.settings.as_ref()) {
+        let pending = row.kind == ThreadKind::Thread
+            && (self.rename_overflow || self.unconfirmed.contains_key(&thread));
+        let unchanged = !pending && text.trim() == row_label(row, self.settings.as_ref());
+        Ok(if unchanged {
             Rename::Close
         } else {
             Rename::Send(message)
@@ -57,7 +60,10 @@ impl Threads {
 
 #[cfg(test)]
 mod tests {
-    use kumochi_protocol::{constants::DEFAULT_ASSISTANT_NAME, message::ThreadRow};
+    use kumochi_protocol::{
+        constants::DEFAULT_ASSISTANT_NAME,
+        message::{DataToBrain, DataToShell, ThreadRow},
+    };
 
     use super::*;
 
@@ -108,6 +114,381 @@ mod tests {
         assert!(matches!(
             editing(MAIN).prepare_rename(MAIN, "   "),
             Err(Text::RenameEmpty)
+        ));
+    }
+
+    #[test]
+    fn a_task_can_be_renamed_back_before_the_list_confirms_the_first_title() {
+        let mut state = editing(TASK);
+        let Ok(Rename::Send(ControlToBrain::ThreadOp(ThreadOp::Rename { thread, title }))) =
+            state.prepare_rename(TASK, "Celebration")
+        else {
+            panic!("the first rename must be sent");
+        };
+        assert_eq!(thread, TASK);
+        assert_eq!(title.as_str(), "Celebration");
+        state.renamed(thread, title.as_str());
+
+        assert_eq!(state.row(TASK).expect("cached task").title, "Birthday");
+        assert!(matches!(
+            state.prepare_rename(TASK, "Birthday"),
+            Ok(Rename::Send(ControlToBrain::ThreadOp(ThreadOp::Rename { thread, title })))
+                if thread == TASK && title.as_str() == "Birthday"
+        ));
+    }
+
+    #[derive(Clone, Copy)]
+    enum PageOrder {
+        PriorReadReplyThenNotice,
+        PriorReadNoticeThenReply,
+        RereadNoticeThenReply,
+        RereadReplyThenNotice,
+    }
+
+    #[test]
+    fn an_older_matching_page_cannot_confirm_a_rename_before_the_notice() {
+        rename_back_with_matching_page(PageOrder::PriorReadReplyThenNotice);
+    }
+
+    #[test]
+    fn an_older_matching_page_cannot_confirm_a_rename_after_the_notice() {
+        rename_back_with_matching_page(PageOrder::PriorReadNoticeThenReply);
+    }
+
+    #[test]
+    fn a_matching_page_marked_stale_after_a_rename_cannot_confirm_it() {
+        rename_back_with_matching_page(PageOrder::RereadNoticeThenReply);
+    }
+
+    #[test]
+    fn a_matching_reread_before_the_notice_cannot_confirm_a_rename_back() {
+        rename_back_with_matching_page(PageOrder::RereadReplyThenNotice);
+    }
+
+    fn assert_retry(state: &Threads, expected: &str) {
+        assert!(matches!(
+            state.prepare_rename(TASK, &format!(" {expected} ")),
+            Ok(Rename::Send(ControlToBrain::ThreadOp(ThreadOp::Rename { thread, title })))
+                if thread == TASK && title.as_str() == expected
+        ));
+    }
+
+    fn rename_back_with_matching_page(order: PageOrder) {
+        let mut state = editing(TASK);
+        let read = match order {
+            PageOrder::PriorReadReplyThenNotice | PageOrder::PriorReadNoticeThenReply => {
+                Some(state.list_request().expect("page before the renames"))
+            }
+            PageOrder::RereadNoticeThenReply | PageOrder::RereadReplyThenNotice => None,
+        };
+        let notice_first = matches!(
+            order,
+            PageOrder::PriorReadNoticeThenReply | PageOrder::RereadNoticeThenReply
+        );
+        state.renamed(TASK, "Celebration");
+        state.renamed(TASK, "Birthday");
+        let DataToBrain::PageRequest { request, .. } =
+            read.unwrap_or_else(|| state.list_request().expect("page after the renames"))
+        else {
+            panic!("list request");
+        };
+        if notice_first {
+            state.changed();
+        }
+        let mut row = state.row(TASK).expect("task").clone();
+        if !matches!(order, PageOrder::RereadReplyThenNotice) {
+            row.updated_ms = 7;
+        }
+        state.apply(DataToShell::ThreadList {
+            request,
+            threads: vec![row.clone()],
+            next: None,
+        });
+        assert_eq!(state.row(TASK), Some(&row), "the page still projects");
+        if !notice_first {
+            assert_retry(&state, "Birthday");
+            state.changed();
+        }
+        assert_retry(&state, "Birthday");
+
+        if matches!(order, PageOrder::RereadReplyThenNotice) {
+            let Some(DataToBrain::PageRequest { request, .. }) = state.list_request() else {
+                panic!("reread after an unrelated notice");
+            };
+            state.apply(DataToShell::ThreadList {
+                request,
+                threads: vec![row.clone()],
+                next: None,
+            });
+            assert_retry(&state, "Birthday");
+        }
+        state.renamed(TASK, "Birthday");
+        let Some(DataToBrain::PageRequest { request: newer, .. }) = state.list_request() else {
+            panic!("reread after the retry");
+        };
+        assert_ne!(request, newer);
+        state.apply(DataToShell::ThreadList {
+            request: newer,
+            threads: vec![row],
+            next: None,
+        });
+        assert_retry(&state, "Birthday");
+    }
+
+    #[test]
+    fn only_a_fresh_matching_page_restores_dedup_for_a_single_target() {
+        let mut state = editing(TASK);
+        let mut row = state.row(TASK).expect("task").clone();
+        row.title = "Celebration".into();
+        let matching_page = |state: &mut Threads| {
+            let Some(DataToBrain::PageRequest { request, .. }) = state.list_request() else {
+                panic!("read the task page");
+            };
+            DataToShell::ThreadList {
+                request,
+                threads: vec![row.clone()],
+                next: None,
+            }
+        };
+        let prior = matching_page(&mut state);
+        state.renamed(TASK, "Celebration");
+        state.apply(prior);
+        assert_eq!(state.row(TASK), Some(&row));
+        assert_retry(&state, "Celebration");
+        let invalidated_by_notice = matching_page(&mut state);
+        state.changed();
+        state.apply(invalidated_by_notice);
+        assert_retry(&state, "Celebration");
+        let fresh = matching_page(&mut state);
+        state.apply(fresh);
+        assert!(matches!(
+            state.prepare_rename(TASK, " Celebration "),
+            Ok(Rename::Close)
+        ));
+    }
+
+    #[test]
+    fn searching_and_reopening_a_task_does_not_make_its_old_title_unchanged() {
+        let mut state = editing(TASK);
+        let Some(DataToBrain::PageRequest { request, .. }) = state.list_request() else {
+            panic!("initial task list requested");
+        };
+        state.apply(DataToShell::ThreadList {
+            request,
+            threads: state.rows.clone(),
+            next: None,
+        });
+        state.renamed(TASK, "Celebration");
+        state.select(None);
+        state.search("Birthday");
+        let Some(DataToBrain::PageRequest { request, .. }) = state.list_request() else {
+            panic!("search results requested");
+        };
+        let row = state.row(TASK).expect("cached task").clone();
+        assert_eq!(row.title, "Birthday");
+        state.apply(DataToShell::ThreadList {
+            request,
+            threads: vec![row.clone()],
+            next: None,
+        });
+        assert_eq!(state.rows, [row]);
+        state.select(Some(TASK));
+        assert!(matches!(
+            state.prepare_rename(TASK, "Birthday"),
+            Ok(Rename::Send(ControlToBrain::ThreadOp(ThreadOp::Rename { thread, title })))
+                if thread == TASK && title.as_str() == "Birthday"
+        ));
+    }
+
+    #[test]
+    fn leaving_and_returning_to_tasks_keeps_an_old_title_retryable() {
+        let mut state = editing(TASK);
+        state.renamed(TASK, "Celebration");
+        state.pause();
+        state.show();
+        assert_eq!(state.row(TASK).expect("cached task").title, "Birthday");
+        assert!(matches!(
+            state.prepare_rename(TASK, "Birthday"),
+            Ok(Rename::Send(ControlToBrain::ThreadOp(ThreadOp::Rename { thread, title })))
+                if thread == TASK && title.as_str() == "Birthday"
+        ));
+    }
+
+    #[test]
+    fn a_retired_rename_allows_a_retry_without_reusing_its_cursor_or_affecting_other_tasks() {
+        let mut state = editing(TASK);
+        let other = ThreadId(6);
+        let mut row = state.row(TASK).expect("task").clone();
+        row.id = other;
+        state.rows.push(row);
+        state.renamed(TASK, "Celebration");
+        state.pause();
+        state.show();
+        state.select(Some(other));
+        assert!(matches!(
+            state.prepare_rename(other, "Birthday"),
+            Ok(Rename::Close)
+        ));
+        state.select(Some(TASK));
+        state.changed();
+        let Some(DataToBrain::PageRequest { request, .. }) = state.list_request() else {
+            panic!("first list requested on return");
+        };
+        state.apply(DataToShell::ThreadList {
+            request,
+            threads: state.rows.clone(),
+            next: None,
+        });
+        assert_eq!(state.list_request(), None, "no old page reread");
+        for _ in 0..2 {
+            assert!(
+                matches!(
+                    state.prepare_rename(TASK, "Birthday"),
+                    Ok(Rename::Send(ControlToBrain::ThreadOp(ThreadOp::Rename { thread, title })))
+                        if thread == TASK && title.as_str() == "Birthday"
+                ),
+                "preparation without queue admission must not consume a retry"
+            );
+        }
+        state.renamed(TASK, "Birthday");
+        let Some(DataToBrain::PageRequest { request, .. }) = state.list_request() else {
+            panic!("reread after accepted retry");
+        };
+        state.apply(DataToShell::ThreadList {
+            request,
+            threads: state.rows.clone(),
+            next: None,
+        });
+        assert_retry(&state, "Birthday");
+    }
+
+    #[test]
+    fn retiring_a_full_page_of_renames_is_bounded_and_overflow_cannot_hide_a_retry() {
+        use kumochi_protocol::message::MAX_PAGE_ROWS;
+
+        let mut state = editing(TASK);
+        let oldest = ThreadId(100);
+        let mut row = state.row(TASK).expect("task").clone();
+        row.id = oldest;
+        row.title = "First".into();
+        state.rows.push(row);
+        for id in 0..MAX_PAGE_ROWS {
+            state.renamed(
+                ThreadId(oldest.0 + u64::try_from(id).expect("page index")),
+                "Celebration",
+            );
+            state.pause();
+            state.show();
+        }
+        assert_eq!(state.unconfirmed.len(), MAX_PAGE_ROWS);
+        assert!(matches!(
+            state.prepare_rename(TASK, "Birthday"),
+            Ok(Rename::Close)
+        ));
+        state.renamed(TASK, "Celebration");
+        assert!(state.unconfirmed.len() <= MAX_PAGE_ROWS);
+        state.pause();
+        state.show();
+        state.select(Some(oldest));
+        assert!(matches!(
+            state.prepare_rename(oldest, " First "),
+            Ok(Rename::Send(ControlToBrain::ThreadOp(ThreadOp::Rename { thread, title })))
+                if thread == oldest && title.as_str() == "First"
+        ));
+        state.select(Some(TASK));
+        assert!(matches!(
+            state.prepare_rename(TASK, "Birthday"),
+            Ok(Rename::Send(ControlToBrain::ThreadOp(ThreadOp::Rename { thread, title })))
+                if thread == TASK && title.as_str() == "Birthday"
+        ));
+        state.disconnected();
+        state.connected();
+        assert!(matches!(
+            state.prepare_rename(TASK, "Birthday"),
+            Ok(Rename::Close)
+        ));
+    }
+
+    #[test]
+    fn deleting_a_task_drops_its_retired_rename() {
+        let mut state = editing(TASK);
+        state.renamed(TASK, "Celebration");
+        state.pause();
+        state.show();
+        state.deleted(TASK);
+        assert!(!state.unconfirmed.contains_key(&TASK));
+        assert_eq!(state.row(TASK), None);
+        assert!(matches!(
+            state.prepare_rename(TASK, "Birthday"),
+            Ok(Rename::Close)
+        ));
+    }
+
+    #[test]
+    fn an_unconfirmed_title_can_be_retried_until_browse_shows_it() {
+        let mut state = editing(TASK);
+        state.renamed(TASK, "Celebration");
+        for title in ["Birthday", "Celebration"] {
+            let Some(DataToBrain::PageRequest { request, .. }) = state.list_request() else {
+                panic!("read the renamed task's page");
+            };
+            let mut row = state.row(TASK).expect("task").clone();
+            row.title = title.into();
+            state.apply(DataToShell::ThreadList {
+                request,
+                threads: vec![row],
+                next: None,
+            });
+            assert_eq!(state.row(TASK).expect("listed task").title, title);
+            if title == "Birthday" {
+                assert!(matches!(
+                    state.prepare_rename(TASK, " Celebration "),
+                    Ok(Rename::Send(ControlToBrain::ThreadOp(ThreadOp::Rename { thread, title })))
+                        if thread == TASK && title.as_str() == "Celebration"
+                ));
+                state.renamed(TASK, "Celebration");
+            } else {
+                assert!(matches!(
+                    state.prepare_rename(TASK, " Celebration "),
+                    Ok(Rename::Close)
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_queued_rename_can_change_the_no_op_decision_and_disconnect_resets_it() {
+        let mut state = editing(TASK);
+        assert!(matches!(
+            state.prepare_rename(TASK, "Celebration"),
+            Ok(Rename::Send(ControlToBrain::ThreadOp(ThreadOp::Rename { thread, title })))
+                if thread == TASK && title.as_str() == "Celebration"
+        ));
+        assert!(matches!(
+            state.prepare_rename(TASK, "Birthday"),
+            Ok(Rename::Close)
+        ));
+
+        state.renamed(TASK, "Celebration");
+        assert!(matches!(
+            state.prepare_rename(TASK, " "),
+            Err(Text::RenameEmpty)
+        ));
+        assert!(matches!(
+            state.prepare_rename(TASK, "Birthday"),
+            Ok(Rename::Send(ControlToBrain::ThreadOp(ThreadOp::Rename { thread, title })))
+                if thread == TASK && title.as_str() == "Birthday"
+        ));
+        state.disconnected();
+        assert!(matches!(
+            state.prepare_rename(TASK, "Birthday"),
+            Ok(Rename::Blocked)
+        ));
+        state.connected();
+        assert_eq!(state.row(TASK).expect("cached task").title, "Birthday");
+        assert!(matches!(
+            state.prepare_rename(TASK, "Birthday"),
+            Ok(Rename::Close)
         ));
     }
 
