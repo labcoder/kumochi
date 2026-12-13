@@ -634,11 +634,18 @@ fn key_paste_adds_its_feature_only_to_a_first_light_build_given_at_most_once() {
         "o",
     ];
     let first_light = [&["--first-light"][..], &full].concat();
+    let no_paste = args(&first_light).expect("first light").features();
     assert_eq!(
-        args(&first_light).expect("first light").features(),
+        no_paste,
         Some("kumochi-brain/first-light,kumochi-shell-nsh/first-light")
     );
-    assert_eq!(args(&full).expect("plain").features(), None);
+    assert_eq!(
+        first_light_paste_summary(no_paste),
+        Some("first-light API-key paste: disabled")
+    );
+    let plain = args(&full).expect("plain").features();
+    assert_eq!(plain, None);
+    assert_eq!(first_light_paste_summary(plain), None);
     for list in [
         [&["--first-light", "--key-paste"][..], &full].concat(),
         [&["--key-paste"][..], &full[..], &["--first-light"]].concat(),
@@ -662,6 +669,10 @@ fn key_paste_adds_its_feature_only_to_a_first_light_build_given_at_most_once() {
                 "kumochi-brain/first-light,kumochi-shell-nsh/first-light,\
                  kumochi-shell-nsh/key-paste-acceptance"
             ]
+        );
+        assert_eq!(
+            first_light_paste_summary(parsed.features()),
+            Some("first-light API-key paste: enabled")
         );
     }
     let refused = |list: &[&str]| args(list).expect_err("refused").to_string();

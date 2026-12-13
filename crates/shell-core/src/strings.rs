@@ -783,8 +783,10 @@ texts! {
     AnthropicTitle => "anthropic-title",
     AnthropicIntro => "anthropic-intro",
     AnthropicDisclosure => "anthropic-check-disclosure",
+    AnthropicSavedKeyDisclosure => "anthropic-saved-key-check-disclosure",
     AnthropicBilling => "anthropic-billing",
     AnthropicPaste => "anthropic-paste",
+    AnthropicPasteUnavailable => "anthropic-paste-unavailable",
     AnthropicReplaceNote => "anthropic-replace-note",
     AnthropicMissing => "anthropic-missing",
     AnthropicSaving => "anthropic-saving",
@@ -811,6 +813,10 @@ texts! {
     AnthropicAdminKey => "error-anthropic-key-admin-key",
     AnthropicWorkspaceRequired => "error-anthropic-key-workspace-required",
     AnthropicRefused => "error-anthropic-key-rejected",
+    AnthropicSubscriptionTokenReason => "anthropic-subscription-token-reason",
+    AnthropicAdminKeyReason => "anthropic-admin-key-reason",
+    AnthropicWorkspaceRequiredReason => "anthropic-workspace-required-reason",
+    AnthropicRefusedReason => "anthropic-refused-reason",
 
     // Claude Code
     ClaudeProvider => "claude-provider",

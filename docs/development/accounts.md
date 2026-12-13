@@ -91,18 +91,20 @@ Mac reader and writer also refuse at runtime unless the gate holds, but never bu
 shell with `key-paste-acceptance`. Even where admitted, the row offers Paste only once the live
 link has told what the vault holds, never while that read is out or the link is down, and after
 a save whose end went unheard only that link's Check reading the vault unlocks it again. Welcome
-shows the same row and notes as Settings, so the replace note always comes with Paste. A press
-owes the app a `ReadKey` and a wake at the deadline. The app captures `KeyClipboardRead` as it
-handles that effect, runs the read in the blocking pool and sends the result back as
-`KeyClipboard`. The brain's plan owes a `WriteKey`, which the app runs the same way and answers
-with `KeyWritten`. `KeyPaste` stays the one state machine, the pump expires the paste when it
+shows the same row and notes as Settings, so the replace note always comes with Paste. If the build
+doesn't admit Paste, both tell the user to use a build with key paste enabled instead of telling
+them to copy a key. They still disclose startup checks and show why a saved key was rejected,
+without directing the user to Paste. A press owes the app a `ReadKey` and a wake at the deadline.
+The app captures `KeyClipboardRead` as it handles that effect, runs the read in the blocking pool
+and sends the result back as `KeyClipboard`. The brain's plan owes a `WriteKey`, which the app runs
+the same way and answers with `KeyWritten`. `KeyPaste` stays the one state machine, the pump expires the paste when it
 settles at the deadline, and every carrier of the key prints only its name. `clippy.toml` disallows
 NativeShell's `clipboard_text`: it reads the whole pasteboard unbounded, with no change-count or
-item check, so it must never carry a key. The row shows the GPUI row's disclosure, billing,
-replace and per-failure notes, and its saved line. On Windows the app samples the clipboard
-sequence when it handles the press's `ReadKey`, on the UI thread, rather than inside the click
-handler as the GPUI row does; a change in between is read as the newer text, which is validated
-as a key like any paste.
+item check, so it must never carry a key. The row keeps the billing and per-failure notes and its
+saved line, as well as the GPUI row's paste disclosure and replace warning when applicable.
+On Windows the app samples the clipboard sequence when it handles the press's `ReadKey`, on the
+UI thread, rather than inside the click handler as the GPUI row does; a change in between is read
+as the newer text, which is validated as a key like any paste.
 
 The key-chat transport gives each verified authority a nonzero random tag.
 Without the transport, a readable saved key reports Unconfirmed; startup, Check

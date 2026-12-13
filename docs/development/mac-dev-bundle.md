@@ -81,7 +81,8 @@ flowchart LR
   beta, and only with `--shell nsh`: the GPUI shell has no first-light link. Without the feature,
   the NativeShell shell exits 69 on the Mac. `--key-paste` adds
   `kumochi-shell-nsh/key-paste-acceptance` to that list and changes nothing else; it is refused
-  without `--first-light` or when given twice.
+  without `--first-light` or when given twice. First-light success output says whether API-key
+  Paste was enabled by the selected build features; it doesn't check Paste.
 - **Beta mode.** `--beta` changes only the identity and profile kind: `--identity` is a
   Developer ID Application certificate's hash, and each profile a macOS Developer ID profile
   for the same Dev App IDs. The bundle, entitlements and K-8 checks are the same. Shortcut:
