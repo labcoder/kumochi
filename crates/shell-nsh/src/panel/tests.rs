@@ -163,9 +163,11 @@ fn reopening_the_same_window_returns_to_chat_and_requires_fresh_admission() {
     assert_eq!(nav.get_untracked().section(), Section::Appearance);
 }
 
-struct MountedPanel<const ACTIVE: bool>;
+const SIX_LINES: &str = "gyp one\ngyp two\ngyp three\ngyp four\ngyp five\ngyp six";
 
-impl<const ACTIVE: bool> Component for MountedPanel<ACTIVE> {
+struct MountedPanel<const ACTIVE: bool, const LONG_DRAFT: bool = false>;
+
+impl<const ACTIVE: bool, const LONG_DRAFT: bool> Component for MountedPanel<ACTIVE, LONG_DRAFT> {
     type Props = ();
     type Event = NoEvent;
 
@@ -183,6 +185,9 @@ impl<const ACTIVE: bool> Component for MountedPanel<ACTIVE> {
         panel.window_life.set(Some(1));
         let field = element_ref();
         panel.field.set(Some(field));
+        if LONG_DRAFT {
+            panel.view.draft.set(SIX_LINES.into());
+        }
         let now = Instant::now();
         let (_arrival, _stopped) = panel.begin(1, now);
         let bodies = panel.bodies(1, field);
@@ -517,13 +522,19 @@ fn mount<C: Component<Props = ()>>() -> (Core<TextEngine>, Vec<MountItem>) {
 }
 
 fn mount_on<C: Component<Props = ()>>(os: Os) -> (Core<TextEngine>, Vec<MountItem>) {
-    let mut core = Core::new(
-        TextEngine::default(),
-        Size::new(Points(520.0), Points(600.0)),
-    );
+    mount_at::<C>(os, size(px(520.0), px(600.0)), 1.0)
+}
+
+fn mount_at<C: Component<Props = ()>>(
+    os: Os,
+    extent: Size<Points>,
+    pixel_ratio: f32,
+) -> (Core<TextEngine>, Vec<MountItem>) {
+    let mut core = Core::new(TextEngine::default(), extent);
     core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
     core.set_environment(Environment {
         os,
+        pixel_ratio,
         ..Environment::default()
     });
     core.mount_root(&Root::new::<C>(|| ()));
@@ -1732,6 +1743,121 @@ fn panel_at(opening: u64, area: [i32; 4], scale: f32) -> DockGeometry {
         panel: Some(opening),
         ..DockGeometry::new(Position::TopCenter, area, scale, None).expect("the area fits a dock")
     }
+}
+
+#[test]
+fn a_short_docked_panel_contains_the_offline_drafts_editing_viewport() {
+    let scale = 3.0;
+    let placement = Placement::from(panel_at(1, [0, 0, 1280, 696], scale));
+    let [_, _, width, height] = placement.points();
+    let short = size(px(width), px(height));
+    let (mut core, mut items) = mount_at::<MountedPanel<true, true>>(Os::Windows, short, scale);
+    let notice = items_text(
+        &items,
+        "Not connected to the background process. Your message stays here.",
+    );
+    let input = labelled(&items, "Message Kumo");
+    let send = labelled(
+        &items,
+        "Send, unavailable while the background process isn't connected",
+    );
+    core.set_states(input, nsh_core::tailwind::state::FOCUSED);
+    items.extend(core.commit().expect("focus ring").items);
+    let path = path_from_root(&items, input);
+    let card = items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::ViewStyle { id, style }
+                if path.contains(id) && style.outline.is_visible() =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .expect("the focused card");
+    assert!(path_from_root(&items, send).contains(&card));
+    assert_eq!(px(height), px(184.0), "the placed panel's settled clip");
+
+    for extent in [
+        short,
+        size(px(520.0), px(480.0)),
+        size(px(520.0), px(600.0)),
+    ] {
+        if extent != short {
+            core.set_viewport(extent);
+            items.extend(core.commit().expect("the panel grew").items);
+        }
+        let content = items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::InputContent { id, content } if *id == input => Some(*content),
+                _ => None,
+            })
+            .expect("the editor's client rectangle");
+        let editor = core.measure(input).expect("the same editor");
+        let top = editor.page.y + content.origin.y;
+        let bottom = top + content.size.height;
+        let left = editor.page.x + content.origin.x;
+        assert!(
+            bottom <= extent.height,
+            "the editing client ends at {bottom:?}, below the panel's {:?} clip",
+            extent.height
+        );
+        assert!(content.size.height >= px(20.0));
+        assert!(
+            left >= px(0.0)
+                && content.size.width > px(0.0)
+                && left + content.size.width <= extent.width
+        );
+        assert_offline_editor(&items, input, send);
+        let message = core.measure(notice).expect("the offline notice");
+        let frame = core.measure(card).expect("the card");
+        let button = core.measure(send).expect("the Send button");
+        assert!(message.page.y >= px(60.0) && message.frame.size.height >= px(20.0));
+        assert!(message.page.y + message.frame.size.height + px(4.0) <= frame.page.y);
+        assert!(frame.page.y <= top && bottom <= button.page.y);
+        assert_eq!(button.frame.size.height, px(28.0));
+        assert!(button.page.y + button.frame.size.height <= frame.page.y + frame.frame.size.height);
+        assert!(frame.page.y + frame.frame.size.height + px(4.0) <= extent.height);
+        assert!(
+            button.frame.size.width > px(0.0)
+                && button.page.x >= px(0.0)
+                && button.page.x + button.frame.size.width <= extent.width
+        );
+        if extent != short {
+            assert_eq!(content.size.height, px(120.0));
+            assert_eq!(editor.frame.size.height, px(144.0));
+            assert_eq!(button.page.y + px(28.0 + 8.0 + 1.0 + 20.0), extent.height);
+        }
+    }
+}
+
+fn assert_offline_editor(items: &[MountItem], input: NodeId, send: NodeId) {
+    assert_eq!(
+        items.iter().rev().find_map(|item| match item {
+            MountItem::InputValue { id, text, .. } if *id == input => Some(text.as_str()),
+            _ => None,
+        }),
+        Some(SIX_LINES)
+    );
+    assert_eq!(
+        items.iter().rev().find_map(|item| match item {
+            MountItem::Input { id, config } if *id == input =>
+                Some((config.multiline, config.editable)),
+            _ => None,
+        }),
+        Some((true, true))
+    );
+    assert_eq!(
+        items.iter().rev().find_map(|item| match item {
+            MountItem::ViewProps { id, props } if *id == send =>
+                Some(props.accessibility.state.disabled),
+            _ => None,
+        }),
+        Some(true)
+    );
 }
 
 #[test]

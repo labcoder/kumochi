@@ -1722,6 +1722,11 @@ both hosts, so closing the panel, switching tabs, popping out and going offline 
 never clears itself. While the field edits, the focus ring goes around the whole box, Send and Stop
 included, at the card's corners.
 
+In a short host the card and its editor shrink to the space left by the header and notices.
+Both reserve one line at the user's text scale, independent of display DPI. The editor scrolls
+inside the same 144-point cap. The bottom gaps can shrink too, keeping that line, the action
+row and the focus ring in view when the column has room for those minima.
+
 ```mermaid
 sequenceDiagram
     participant Box as Message box (UI)
@@ -1769,8 +1774,9 @@ sequenceDiagram
   queue no longer holding the run, a stop that came back stale or refused): `TurnNotSent`, "Not
   sent. Try again.", since none of them says why. The pump never hears edits, so an edit doesn't end the wait; the box
   simply doesn't send changed words.
-- **Notice.** One line above the box: the refusal `typing::notice` picks, else, offline, why Send
-  can't be pressed. Editing clears a refusal. Send's accessible name carries the reason too.
+- **Notice.** The refusal `typing::notice` picks stays above the box. Otherwise, while offline, a
+  line above the conversation explains why Send can't be pressed. Both are polite live regions;
+  editing clears a refusal, and Send's accessible name carries the offline reason too.
 - **Keys.** Enter sends (`SubmitBehavior::Submit`); Shift + Enter breaks the line. During an
   input-method composition the pin's editor keeps Enter and Esc and reports neither. Esc goes to
   one decision in the pump (`shell/escape.rs`), with the panel and the pop-out as its sources: an
