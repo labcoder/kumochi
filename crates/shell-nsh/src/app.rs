@@ -197,23 +197,6 @@ static KUMO: OnceLock<Preset> = OnceLock::new();
 /// Set when an admitted launch asked to time a drawing ([`Launch::draw_timing`]).
 static DRAW_TIMING: OnceLock<()> = OnceLock::new();
 
-/// Set when the shell must draw and its drawing owner didn't start, so it links nothing.
-static REFUSED: OnceLock<()> = OnceLock::new();
-
-/// The code the one way out ends the process with when it isn't `run_app`'s own: an erase's
-/// restart, or a start `refused` before linking, which the brain doesn't count as a crash.
-#[expect(
-    clippy::fn_params_excessive_bools,
-    reason = "the quit's one decided fact beside the start's"
-)]
-fn ending(restart: bool, refused: Option<&()>) -> Option<u8> {
-    if restart {
-        Some(constants::SHELL_EXIT_RESTART)
-    } else {
-        refused.map(|()| constants::SHELL_EXIT_REFUSED)
-    }
-}
-
 /// Whether this launch asks the brain's offline replay: `Draw` only for a `--draw-timing` the
 /// shell's drawing admission took. The live presenter is the platform's (`drawing::draws`).
 pub(crate) fn start_mode() -> constants::StartMode {
@@ -264,14 +247,12 @@ impl Component for EmptyApp {
         let (natives, heard) = async_channel::unbounded();
         let system_dark = Os::system_dark;
         let draws = crate::drawing::draws(Os::REPORT, kumochi_render::HOSTS, start_mode());
-        let started = draws.then(|| {
-            // The engine thread writes no log; a refusal is noted off it.
-            let started = Drawings::started(system_dark, &natives).inspect_err(|_| {
-                REFUSED.set(()).ok();
-                note_failure(|| {
-                    tracing::warn!("the drawing owner didn't start; the shell can't draw");
-                });
-            });
+        let started = draws.then(|| Drawings::started(system_dark, &natives));
+        if matches!(started, Some(Err(_))) {
+            refuse(spawn_thread, end_process, Os::release);
+            return nsh_core::element::view().into_element();
+        }
+        let started = started.map(|started| {
             started.map(|(mut drawings, events)| {
                 drop(blocking(|| {
                     if system_family().is_none() {
@@ -511,7 +492,7 @@ impl Component for EmptyApp {
                 })),
             },
         ));
-        window()
+        let dock = window()
             .id("main")
             .attributes(dock_window_attributes())
             .on_close_press(move |_| close())
@@ -530,7 +511,8 @@ impl Component for EmptyApp {
                     (hold_level, spoken.clone()),
                     chords,
                 )
-            })
+            });
+        dock.into_element()
     }
 }
 
@@ -642,6 +624,38 @@ fn show_app(
             }
         })
     });
+}
+
+/// Ends a start whose drawing owner didn't start, though the shell must draw: before any other
+/// root work and off the runtime's blocking pool, a thread of the start's own (`spawn`) logs it,
+/// `release`s what the start holds and `end`s the process with `SHELL_EXIT_REFUSED`, which the
+/// brain reads as no crash. If the OS refuses that thread too, the process ends at once, unlogged.
+fn refuse(
+    spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<()>,
+    end: fn(u8),
+    release: fn(),
+) {
+    let ended = spawn(Box::new(move || {
+        tracing::warn!("the drawing owner didn't start; the shell can't draw and ends");
+        release();
+        end(constants::SHELL_EXIT_REFUSED);
+    }));
+    if ended.is_err() {
+        end(constants::SHELL_EXIT_REFUSED);
+    }
+}
+
+/// Runs `work` on a thread of its own, never joined.
+fn spawn_thread(work: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
+    std::thread::Builder::new()
+        .name("kumochi-refuse".into())
+        .spawn(work)
+        .map(drop)
+}
+
+/// Ends the process with `code`, not `run_app`'s own.
+fn end_process(code: u8) {
+    std::process::exit(i32::from(code));
 }
 
 /// Writes a startup failure's log line on a thread of its own, or drops it when the OS refuses one:
@@ -899,10 +913,10 @@ fn leave(
             }
             retire(&natives, cleanups).await;
             let _released = blocking(Os::release).await;
-            if let Some(code) = ending(restart, REFUSED.get()) {
-                // `run_app` ends the process with 0 or 1 on its own, so this code can't wait for
-                // it.
-                std::process::exit(i32::from(code));
+            if restart {
+                // `run_app` ends the process with 0 or 1 on its own, so the restart's code can't
+                // wait for it.
+                std::process::exit(i32::from(constants::SHELL_EXIT_RESTART));
             }
             quit();
         })

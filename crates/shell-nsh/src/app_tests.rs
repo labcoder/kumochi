@@ -79,16 +79,42 @@ fn the_launch_s_mode_follows_each_system_s_shell_rows() {
     );
 }
 
-/// A start refused before linking ends with the code the brain reads as no crash; an erase's
-/// restart keeps its own, and a plain quit leaves the code to `run_app`.
+thread_local! {
+    /// What a refusal did, in order.
+    static REFUSAL: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+}
+
+fn noted(step: &'static str) {
+    REFUSAL.with_borrow_mut(|steps| steps.push(step));
+}
+
+/// A refused start ends with the code the brain reads as no crash, after releasing what it holds,
+/// on the one thread it asks for and no other; refused that thread, it ends at once.
 #[test]
-fn a_refused_start_ends_with_the_refusal_code() {
-    assert_eq!(
-        ending(false, Some(&())),
-        Some(constants::SHELL_EXIT_REFUSED)
+fn a_refused_start_releases_then_ends_with_the_refusal_code_on_its_own_thread() {
+    fn end(code: u8) {
+        assert_eq!(code, constants::SHELL_EXIT_REFUSED);
+        noted("end");
+    }
+    let mut spawned = 0;
+    refuse(
+        |work| {
+            spawned += 1;
+            noted("thread");
+            work();
+            Ok(())
+        },
+        end,
+        || noted("release"),
     );
-    assert_eq!(ending(true, None), Some(constants::SHELL_EXIT_RESTART));
-    assert_eq!(ending(false, None), None);
+    assert_eq!(spawned, 1);
+    assert_eq!(REFUSAL.take(), ["thread", "release", "end"]);
+    refuse(
+        |_| Err(std::io::Error::other("no thread")),
+        end,
+        || noted("release"),
+    );
+    assert_eq!(REFUSAL.take(), ["end"]);
 }
 
 #[test]

@@ -741,16 +741,17 @@ speech to drawing steps. The drawing owner's
 profile (below) replaces the empty text profile (`DrawingText::default()`) when the shell draws. The event channel is unbounded and always drained. The link
 holds the only event sender, so the channel ends when the link does. If the dropper, `prepare` or
 `spawn` fails, the shell asks the quit and logs `can't start the link` from the blocking pool.
-`shell::linked` starts the link only after the drawing owner: where the shell draws, an owner
+The link starts only after the drawing owner (`shell::linked`). Where the shell draws, an owner
 whose renderer is already closed (its platform refused the stage's wake) or whose preparation
-threads didn't start leaves no link at all, so the shell logs that it can't draw, asks the same
-quit and never takes scene traffic it would have to refuse. The refuser's `SceneFailed` ends the
-scene in the brain, a retained scene's stored copy included, so a shell that must draw never falls
-back to it. Both startup failures log on a thread of their own (`note_failure`), dropping the line
-if the OS refuses one, since the runtime's blocking pool panics on that refusal.
-Such a refused start ends the process with `SHELL_EXIT_REFUSED` (71) after the same quit
-(`app::ending`), so the brain that relaunched it counts no crash and clears no drawing
-([runs](runs.md#shell-crash-containment)).
+threads didn't start ends the start at once, before any other root work: `app::refuse` hands a
+thread of its own the log line, `Host::release` and the exit with `SHELL_EXIT_REFUSED` (71), and
+the root returns an empty view. Nothing on that way out uses the runtime's blocking pool, which
+panics when the OS refuses it a thread; refused that thread too, the process ends at once,
+unlogged. The shell never takes scene traffic it would have to refuse, since the refuser's
+`SceneFailed` ends the scene in the brain, a retained scene's stored copy included, and the brain
+that relaunched it counts no crash and clears no drawing for 71
+([runs](runs.md#shell-crash-containment)). A link that can't start logs on a thread of its own
+too (`note_failure`), dropping the line if the OS refuses one.
 
 The pump (`shell.rs`) is one task that takes the link's events in order, in batches
 (`link::batch`), and hands each to a plain reducer, `Shell`, which holds the open `Session` and a
