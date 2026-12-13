@@ -491,6 +491,50 @@ fn a_root_whose_preparations_did_not_start_links_nothing_and_quits() {
     assert_eq!(acts.into_inner(), ["Quit"]);
 }
 
+/// Normal Mac first light: its stage hosts nothing yet, so it starts no presenter, and the refuser
+/// credits a retained drawing's snapshot and leaves it alone. A presenter would open the dormant
+/// host for it, refuse it, and so end its stored copy.
+#[test]
+fn a_normal_launch_on_a_dormant_host_credits_a_retained_drawing_and_never_fails_it() {
+    use kumochi_shell_core::presenter::fixture::snapshot;
+
+    let mac = Report::wired(&[Role::Surfaces, Role::Escape, Role::Drawing]);
+    let (_natives, native_events) = async_channel::unbounded();
+    assert!(!crate::drawing::draws(
+        mac,
+        false,
+        kumochi_protocol::constants::StartMode::Normal
+    ));
+    let (links, link_events) = async_channel::unbounded();
+    let mut link = LinkHandle::detached();
+    let controls = link.record_controls();
+    let running = serve(
+        Some(link),
+        chat::Chat::default(),
+        CutView::default(),
+        link_events,
+        native_events,
+        None::<NoDrawing>,
+        mac,
+        |_| {},
+        |_| {},
+    );
+    let mut running = pin!(running);
+    let (session, open) = connected(1);
+    for event in open
+        .into_iter()
+        .chain([scene(1, snapshot(A, rect("a")), 40)])
+    {
+        links.try_send(event).expect("unbounded");
+    }
+    drain(running.as_mut());
+    assert_eq!(session.granted(), 40);
+    let failed = std::iter::from_fn(|| controls.try_recv().ok())
+        .filter(|control| matches!(control, ControlToBrain::SceneFailed { .. }))
+        .count();
+    assert_eq!(failed, 0);
+}
+
 #[test]
 fn a_root_links_once_its_presenter_started_and_without_drawing_where_the_platform_has_none() {
     let mut told = Vec::new();

@@ -13,6 +13,7 @@ use std::task::{Context, Poll};
 use async_channel::{RecvError, Sender, TryRecvError};
 use atomic_waker::AtomicWaker;
 use concurrent_queue::{ConcurrentQueue, PopError, PushError};
+use kumochi_protocol::constants::StartMode;
 use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect, WindowRef};
 use kumochi_protocol::message::{GestureId, Look};
 use kumochi_render::limits::{PICTURES, ROUND_POINTS, SINK_EVENTS};
@@ -72,10 +73,16 @@ pub(crate) struct Watchdog {
 // both before drawings are switched on (OSC-1359).
 const SCALE_WAIT: Duration = Duration::from_secs(2);
 
-/// Whether a build draws: its platform wires the drawing stage. Only the offline replay follows the
-/// shell's drawing admission (`app::start_mode`), so a build that may not replay still draws.
-fn draws(report: Roles) -> bool {
-    report.get(Role::Drawing) == Capability::Available
+/// Whether a build draws: its platform wires the drawing stage, and that stage `hosts` live
+/// drawings or the launch asks the `replay`, which the shell's drawing admission alone admits
+/// (`app::start_mode`) and whose fresh profile holds no stored drawing for a dormant host to
+/// refuse. So a build that may not replay still draws where its stage hosts.
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "render's gate, passed in so each system's row runs on any host"
+)]
+pub(crate) fn draws(report: Roles, hosts: bool, replay: StartMode) -> bool {
+    report.get(Role::Drawing) == Capability::Available && (hosts || replay == StartMode::Draw)
 }
 
 /// The stage thread's route to the pump: a lock-free queue as deep as [`SINK_EVENTS`], which the
@@ -329,25 +336,21 @@ impl Drawings {
         self.painter.warm();
     }
 
-    /// The drawing owner and its stage route when a platform with `report` draws ([`draws`]), its
-    /// preparations' completions posted to `natives`; none when it doesn't.
+    /// The drawing owner and its stage route for a build that draws ([`draws`]), its
+    /// preparations' completions posted to `natives`.
     ///
     /// # Errors
-    /// The OS refused a preparation thread: the shell must draw and can't, so it links nothing
-    /// (`shell::linked`).
+    /// The renderer or a preparation thread didn't start: the shell must draw and can't, so it
+    /// links nothing (`shell::linked`).
     pub(crate) fn started(
-        report: Roles,
         system_dark: fn() -> bool,
         natives: &Sender<NativeEvent>,
-    ) -> Option<io::Result<(Self, Events)>> {
-        if !draws(report) {
-            return None;
-        }
+    ) -> io::Result<(Self, Events)> {
         let natives = natives.clone();
         // A closed route means the pump has ended, and nothing is left to settle the completion.
-        Some(Self::start(system_dark, move |done| {
+        Self::start(system_dark, move |done| {
             drop(natives.try_send(NativeEvent::Prepared(Box::new(done))));
-        }))
+        })
     }
 
     /// A presenter on the overlay surface staged by the renderer's `Stager`, a painter that shapes
@@ -356,20 +359,36 @@ impl Drawings {
     /// `system_dark`.
     ///
     /// # Errors
-    /// The OS refused a preparation thread.
+    /// The renderer is closed, or the OS refused a preparation thread.
     pub(crate) fn start(
         system_dark: fn() -> bool,
         done: impl Fn(Completion) + Clone + Send + 'static,
     ) -> io::Result<(Self, Events)> {
-        let spawn = prepare::workers(done)?;
         let (sink, events) = route();
+        let painter = Painter::new(Box::new(sink), prepare::FAMILY);
+        Self::ready(painter, || prepare::workers(done), system_dark)
+            .map(|drawings| (drawings, events))
+    }
+
+    /// The owner over `painter`, once it is open and `workers` started the preparation threads.
+    ///
+    /// # Errors
+    /// The renderer is closed (its platform refused the stage's wake), or `workers` failed.
+    fn ready(
+        painter: Painter,
+        workers: impl FnOnce() -> io::Result<Spawn>,
+        system_dark: fn() -> bool,
+    ) -> io::Result<Self> {
+        if painter.closed() {
+            return Err(io::Error::other("the renderer is closed"));
+        }
+        let spawn = workers()?;
         let surface = SurfaceGeometry::Overlay {
             default_canvas: DEFAULT_CANVAS,
         };
         let presenter =
             Presenter::new(surface, Arc::new(Theme::default()), Box::new(Stager::new()));
-        let painter = Painter::new(Box::new(sink), prepare::FAMILY);
-        Ok((Self::new(presenter, painter, spawn, system_dark), events))
+        Ok(Self::new(presenter, painter, spawn, system_dark))
     }
 
     /// The palette of the look as shown changed; under Match system, the system's scheme may have.

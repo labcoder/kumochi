@@ -246,12 +246,13 @@ impl Component for EmptyApp {
         let root = Owner::current();
         let (natives, heard) = async_channel::unbounded();
         let system_dark = Os::system_dark;
-        let started = Drawings::started(Os::REPORT, system_dark, &natives).map(|started| {
-            // The engine thread writes no log; a refused thread is noted from the blocking pool.
-            let started = started.inspect_err(|_| {
-                drop(blocking(|| {
-                    tracing::warn!("a preparation thread didn't start; the shell can't draw");
-                }));
+        let draws = crate::drawing::draws(Os::REPORT, kumochi_render::HOSTS, start_mode());
+        let started = draws.then(|| {
+            // The engine thread writes no log; a refusal is noted off it.
+            let started = Drawings::started(system_dark, &natives).inspect_err(|_| {
+                note_failure(|| {
+                    tracing::warn!("the drawing owner didn't start; the shell can't draw");
+                });
             });
             started.map(|(mut drawings, events)| {
                 drop(blocking(|| {
@@ -268,7 +269,7 @@ impl Component for EmptyApp {
                     events,
                     timer: timer_until,
                 };
-                let fixture = DRAW_TIMING.get().map(|()| DRAW_FIXTURE);
+                let fixture = (start_mode() == constants::StartMode::Draw).then_some(DRAW_FIXTURE);
                 shell::Drawing {
                     drawings,
                     stage,
@@ -625,13 +626,24 @@ fn show_app(
     });
 }
 
+/// Writes a startup failure's log line on a thread of its own, or drops it when the OS refuses one:
+/// the runtime's blocking pool panics on that refusal, and a shell short of threads must still
+/// reach its quit.
+fn note_failure(log: fn()) {
+    drop(
+        std::thread::Builder::new()
+            .name("kumochi-note".into())
+            .spawn(log),
+    );
+}
+
 fn watch_platform(
     link: Option<LinkHandle>,
     route: Sender<NativeEvent>,
     cuts: CutView,
 ) -> Receiver<()> {
     if link.is_none() {
-        drop(blocking(|| tracing::error!("can't start the link")));
+        note_failure(|| tracing::error!("can't start the link"));
     }
     let (reports, cleanups) = async_channel::unbounded::<<Os as Dock>::CleanupFailure>();
     let (done, logged) = async_channel::bounded(1);

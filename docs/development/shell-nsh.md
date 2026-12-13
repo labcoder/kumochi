@@ -299,18 +299,22 @@ and an empty catalog while signed out, that shell also sends
 turn doesn't wait for a model change still in flight. Windows' gate writes the same choice into
 its settings file instead. Any other build refuses it as an unknown flag.
 
-The admission owns the replay only. Whether a build draws is its platform's: `drawing::draws` asks
-only that `Host::REPORT` wires the Drawing role, so a Windows build of any identity, flag or not,
-starts the live presenter, and a release build's normal app draws what its model sends without
-ever replaying (`app_tests::the_launch_s_mode_follows_each_system_s_shell_rows`).
+The admission owns the replay only. Whether a build draws is its stage's: `drawing::draws` asks
+that `Host::REPORT` wires the Drawing role and that render's stage hosts (`kumochi_render::HOSTS`),
+or else that the launch asks the replay, whose fresh profile holds no stored drawing. So a Windows
+build of any identity, flag or not, starts the live presenter, and a release build's normal app
+draws what its model sends without ever replaying. The Mac's stage hosts nothing while render's
+`HOSTING` is false, so normal first light keeps the refuser, which credits a retained drawing and
+leaves it alone, and only first light's replay starts the presenter
+(`app_tests::the_launch_s_mode_follows_each_system_s_shell_rows`).
 
 ```mermaid
 flowchart LR
   F["--draw-timing"] --> A{draw_admission}
   A -- Draw --> R[offline replay]
   A -- refused --> U[unknown flag]
-  P{"REPORT wires Drawing?"} -- no --> X["Refuser, then link"]
-  P -- yes --> S{"preparation threads started?"}
+  P{"Drawing wired, and the stage hosts or the replay asked?"} -- no --> X["Refuser, then link"]
+  P -- yes --> S{"renderer open and preparation threads started?"}
   S -- yes --> D["presenter, then link"]
   S -- no --> Q["no link: the pump asks the quit"]
 ```
@@ -726,11 +730,16 @@ speech to drawing steps. The drawing owner's
 profile (below) replaces the empty text profile (`DrawingText::default()`) when the shell draws. The event channel is unbounded and always drained. The link
 holds the only event sender, so the channel ends when the link does. If the dropper, `prepare` or
 `spawn` fails, the shell asks the quit and logs `can't start the link` from the blocking pool.
-`shell::linked` starts the link only after the drawing owner: on a platform that draws, an owner
-whose preparation threads didn't start leaves no link at all, so the shell logs that it can't
-draw, asks the same quit and never takes scene traffic it would have to refuse. The refuser's
-`SceneFailed` ends the scene in the brain, a retained scene's stored copy included, so a shell
-that must draw never falls back to it.
+`shell::linked` starts the link only after the drawing owner: where the shell draws, an owner
+whose renderer is already closed (its platform refused the stage's wake) or whose preparation
+threads didn't start leaves no link at all, so the shell logs that it can't draw, asks the same
+quit and never takes scene traffic it would have to refuse. The refuser's `SceneFailed` ends the
+scene in the brain, a retained scene's stored copy included, so a shell that must draw never falls
+back to it. Both startup failures log on a thread of their own (`note_failure`), dropping the line
+if the OS refuses one, since the runtime's blocking pool panics on that refusal.
+Known limit: the brain still counts a relaunched shell's exit before it connects as a crash, so
+repeated refusals can reach the crash policy's give-up clear of recent drawings; a typed refusal
+exit for its supervisor follows separately.
 
 The pump (`shell.rs`) is one task that takes the link's events in order, in batches
 (`link::batch`), and hands each to a plain reducer, `Shell`, which holds the open `Session` and a
@@ -804,11 +813,10 @@ attempt limit again until the next open `Connected`.
 
 `drawing.rs` manages the drawing and host lifecycle for this shell. `Shell` holds
 `Scenes::Refused` (the `Refuser`) or `Scenes::Drawn`, the owner. The root asks
-`Drawings::started` for the owner and its stage route, which it gives whenever the backend's
-`Host::REPORT` wires `Role::Drawing` (Windows, and the Mac, whose render stage opens no panel
-while render's `HOSTING` is false), whatever the identity or the flag, and `serve` puts it in
-place of the refuser. Only a platform without the role keeps the refuser, and one whose owner
-didn't start doesn't link ([the link](#the-link-and-the-pump)). `Drawings` holds the
+`Drawings::started` for the owner and its stage route, which it gives whenever `drawing::draws`
+does ([the flag](#the-draw-timing-flag)), and `serve` puts it in place of the refuser. A build
+that doesn't draw keeps the refuser, and one whose owner didn't start doesn't link
+([the link](#the-link-and-the-pump)). `Drawings` holds the
 presenter, its frame loop, the scene watchdog's deadline with the session it was armed in, the
 renderer's `Painter`, the `Spawn` that runs each preparation (`Work`) off the engine thread with a
 text measure (its `Completion` comes back as `NativeEvent::Prepared`), the last synced sample,
@@ -968,8 +976,8 @@ flowchart LR
   chat's committed answer (`Runs::screen_target`, never the thread list's row; an unread chat is
   voice only, [ipc](ipc.md#screen-holds)), while this shell draws and has a display, its watch and
   keys, and an input counter. So the Mac stays voice only.
-- **Not wired yet.** Narration, the plain escape, activity and run changes do nothing: this shell asks for plain narration and has no run state to update. On a platform without
-  the Drawing role the shell starts neither the drawing owner nor `text_profiles`, so it measures
+- **Not wired yet.** Narration, the plain escape, activity and run changes do nothing: this shell asks for plain narration and has no run state to update. Where it doesn't
+  draw, the shell starts neither the drawing owner nor `text_profiles`, so it measures
   nothing, opens no host and refuses every drawing. What the next parts inherit:
   - Every frame is a live run's (`RunDisposition::Live`), so a stopped run's late commit is still
     prepared and shown until this shell records stopped runs and maps them through `scene_disposition`.
@@ -2524,7 +2532,7 @@ A screen hold's answer can mark the screen ([scene.md](scene.md#screen-scenes-in
 presenter inside `Drawings` is the screen watch's one owner and its only writer, and who starts the
 sources depends on the build:
 
-| | Refused (no Drawing role) | Drawn (the Drawing role) |
+| | Refused (the shell doesn't draw) | Drawn (the shell draws) |
 |---|---|---|
 | Who starts the sources | the release watch asks `WatchAsk::Start` on its own bit | `marks_released`: the presenter's `screen_released` starts its `Relay`, which asks the same `Start` |
 | What the release watch reads | its own bit | `Presenter::screen_unchanged`, which never takes the bit |

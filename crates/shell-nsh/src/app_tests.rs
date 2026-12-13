@@ -12,7 +12,8 @@ use super::*;
 
 /// The replay follows each system's shell rows: a Windows Gate shell and Mac first light's Dev
 /// debug shell replay only with the flag, and a Windows release shell never. The live presenter
-/// follows the platform's Drawing role alone, so a release shell's normal app draws too.
+/// follows a stage that hosts, so a release shell's normal app draws too, and Mac first light's
+/// dormant host draws only for the replay.
 #[test]
 fn the_launch_s_mode_follows_each_system_s_shell_rows() {
     use constants::{ProductIdentity, Side, StartMode, draw_admission};
@@ -62,15 +63,19 @@ fn the_launch_s_mode_follows_each_system_s_shell_rows() {
         StartMode::Normal,
         "no replay"
     );
-    let (natives, _heard) = async_channel::unbounded();
-    let started = |roles: &[Role]| Drawings::started(Report::wired(roles), || false, &natives);
+    let windows = Report::wired(&[Role::Drawing]);
+    let mac = Report::wired(&[Role::Surfaces, Role::Escape, Role::Drawing]);
     assert!(
-        matches!(started(&[Role::Drawing]), Some(Ok(_))),
+        crate::drawing::draws(windows, true, mode_for(None, windows_release)),
         "the normal app gets a presenter"
     );
     assert!(
-        started(&[Role::Surfaces]).is_none(),
-        "no stage, no presenter"
+        !crate::drawing::draws(mac, false, mode_for(None, mac_first_light)),
+        "normal first light's dormant host gets none"
+    );
+    assert!(
+        crate::drawing::draws(mac, false, mode_for(Some(&()), mac_first_light)),
+        "first light's replay does"
     );
 }
 

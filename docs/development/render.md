@@ -1033,8 +1033,10 @@ registry in `platform/macos/hosts.rs` keeps every host panel on main, and the st
 its host by a generation number. The panel is `platform/macos/panel.rs`'s and the stage side's
 `Window` is `platform/macos/window.rs`'s. Both are dormant: `Window::open` answers `Window` with
 nothing made and nothing posted while `HOSTING` is false, which it stays until the first-light
-checklist below has run on the window server, so only the quit's sweep below runs today. The
-shell wires the Mac's drawing role already, so a first-light drawing is answered `Window`.
+checklist below has run on the window server, so only the quit's sweep below runs today.
+`kumochi_render::HOSTS` exports that gate (true on Windows), and the shell starts a live presenter
+only where it is true, so normal first light never sends a retained drawing to the dormant host;
+only first light's replay, on a fresh profile, is answered `Window`.
 
 - **Ops.** The stage thread's end, `Remote`, asks each op with a deadline: `open(opener, until,
   grace)`, `ask(op, until)` and `destroy(until)`. Each posts the op to main's dispatch queue with
