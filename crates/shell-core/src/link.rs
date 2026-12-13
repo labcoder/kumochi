@@ -2882,7 +2882,7 @@ impl Link {
                 let ended = ended.clone();
                 let closing = Arc::clone(&closing);
                 move || {
-                    write_data(&data, &data_queue, &credit, &ended.shared, || {
+                    write_data(&*data, &data_queue, &credit, &ended.shared, || {
                         ended.alive.load(Ordering::Acquire) && !closing.load(Ordering::Acquire)
                     });
                     drop(ended);
@@ -3731,7 +3731,7 @@ fn write_control(
 /// Writes queued turns in order, and after each wake-up any credit that has added up, until the
 /// queue closes or the pipe fails.
 fn write_data(
-    data: &PipeClient,
+    mut writer: impl Write,
     queue: &Receiver<DataOut>,
     credit: &SessionIo,
     shared: &Shared,
@@ -3742,7 +3742,7 @@ fn write_data(
         let submitted = match &out {
             DataOut::Submit(DataToBrain::MicPcm(_)) if shared.quitting() => Ok(()),
             DataOut::Submit(message) => {
-                write_data_frame(&mut &*data, message, &mut encoded, || {
+                write_data_frame(&mut writer, message, &mut encoded, || {
                     let DataToBrain::MicPcm(packet) = message else {
                         #[cfg(any(test, feature = "test-support"))]
                         if matches!(
@@ -3779,7 +3779,7 @@ fn write_data(
         drop(out);
         let bytes = credit.bytes.swap(0, Ordering::SeqCst);
         let credited = if bytes > 0 {
-            frame::write(&mut &*data, &DataToBrain::Credit { bytes }, Pipe::Data)
+            frame::write(&mut writer, &DataToBrain::Credit { bytes }, Pipe::Data)
         } else {
             Ok(())
         };
