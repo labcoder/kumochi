@@ -110,7 +110,8 @@ While you're composing with an input method (for Japanese, Chinese or Korean, sa
 go to the input method. Your words stay in the box until Kumo takes them: closing the panel,
 switching tabs, opening it as a window or losing the connection keeps them. If a message can't
 be sent, a line above the box says why and your words stay. While Kumochi isn't connected,
-**Send** is unavailable and the line says so.
+**Send** is unavailable and you can still edit your draft. If there isn't a send refusal,
+the line above the conversation explains why you can't send.
 
 While Kumo answers you here, **Stop** replaces **Send**. Esc stops him too; a second Esc closes the
 panel. What he already wrote stays. While Kumo's question about a working task is up, Esc closes
