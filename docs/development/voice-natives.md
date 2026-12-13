@@ -23,9 +23,12 @@ what this page records.
   microsoft/onnxruntime at tag `v1.28.2` (commit `33ca9628233dc8f002435e868d4c2e9f82766ca1`, the
   tarball's `GIT_COMMIT_ID`) and runs `build.py --build_shared_lib` in Release, with the
   dependencies `cmake/deps.txt` pins and no extra execution providers. The workflow was read at
-  its current `master`, not at the commit that built the release. Kumochi keeps this build over
+  `5cc3d2e8`, the commit the release's tag points to; `master` has since added only
+  `onnxruntime_BUILD_UNIT_TESTS=OFF` and a post-build test step. Kumochi keeps this build over
   Microsoft's `onnxruntime-win-x64-1.28.2.zip` for telemetry (below); both serve C API version 28
-  and export `OrtGetApiBase` at ordinal 1, which is how sherpa-onnx imports it.
+  and export `OrtGetApiBase` at ordinal 1. sherpa-onnx imports it by ordinal 1 alone: `objdump -p`
+  of the two pinned DLLs (2026-12-13) shows ordinal base 1 with ordinal 1 = `OrtGetApiBase` in
+  `onnxruntime.dll`, and `sherpa-onnx-c-api.dll`'s only `onnxruntime.dll` import is ordinal 1.
 - **Not shipped:** `sherpa-onnx-cxx-api.dll`, which Kumochi doesn't call, the `.lib` import
   libraries, and `onnxruntime_providers_shared.dll`, which ORT loads only for shared execution
   providers such as CUDA and which no import table names.
@@ -100,7 +103,17 @@ must never be captured or routed anywhere.
 | kaldi-native-fbank, kaldi-decoder, kaldifst, OpenFst, simple-sentencepiece | Apache-2.0 | linked, by symbol strings | yes |
 | utf8proc 2.12.0 | MIT; its `utf8proc_data.c` carries the 1991–2007 Unicode, Inc. "COPYRIGHT AND PERMISSION NOTICE" | sherpa-onnx v2.0.1's `cmake/utf8proc.cmake` and link line | MIT yes; the Unicode data notice isn't the Unicode-3.0 text the list names, an open owner decision |
 | hclust-cpp 2026-02-25 (fastcluster) | BSD-2-Clause | seen: `fastclustercpp` | yes |
-| nlohmann/json 3.12.0 | MIT | seen: `json_abi_v3_12_0` | yes |
+| nlohmann/json 3.12.0, with Björn Hoehrmann's UTF-8 decoder and Florian Loitsch's Grisu2 (MIT) and Hedley (CC0-1.0) | MIT | seen: `json_abi_v3_12_0` | MIT yes; Hedley's CC0-1.0 is header macros only |
+| KISS FFT `febd4cae`, through kaldi-native-fbank's `cmake/kissfft.cmake` | BSD-3-Clause | kaldi-native-fbank's link line (`kissfft-float`) | yes |
+| **Eigen** 5.0.1, unmodified, from sherpa-onnx's `cmake/eigen.cmake` | **MPL-2.0** | header-only, through kaldi-decoder | **no**: the same named MPL-2.0 exception |
+
+The link graph behind this table is sherpa-onnx v2.0.1's `cmake/*.cmake`, each archive checked
+against the SHA-256 it pins: sherpa-onnx-core links kaldi-native-fbank 1.22.4 (which links KISS
+FFT), utf8proc, kaldi-decoder 0.3.0 (which links kaldifst 1.8.0, which links OpenFst from
+csukuangfj/openfst `v1.8.5-2026-07-09`) and simple-sentencepiece 0.7. kaldi-decoder's own
+`cmake/eigen.cmake` names Eigen 3.4.0, but it isn't used: sherpa-onnx puts its `cmake` folder on
+`CMAKE_MODULE_PATH` first, so kaldi-decoder's `include(eigen)` loads sherpa-onnx's Eigen 5.0.1.
+None of the Apache-2.0 sources has a `NOTICE` file.
 
 ### `onnxruntime.dll` (csukuangfj/onnxruntime-libs' build)
 
@@ -123,7 +136,7 @@ unchanged and Kumochi retains.
 | DLPack `5c210da4` | Apache-2.0 | header-only | yes |
 | MurmurHash3, in ORT's own `contrib_ops/cpu/murmur_hash3.cc` | public domain (ORT's notice heads it MIT) | seen | **no**: public domain isn't on the list |
 | **Eigen** `1d8b82b0` from eigen-mirror/eigen, with ORT's `cmake/patches/eigen/s390x-build.patch` and `s390x-build-werror.patch` | **MPL-2.0** | yes, header-only (the CPU thread pool and kernels) | **no**: a named MPL-2.0 exception in `xtask/src/notices/licenses.rs` |
-| **Boost** mp11 `boost-1.82.0` | **BSL-1.0** | header-only | **no**: an open owner decision (item 13 of the 2026-11-04 decisions) |
+| **Boost** mp11 `boost-1.82.0` | **BSL-1.0** | header-only | **no**, but `xtask/src/notices/licenses.rs` currently admits BSL-1.0 for this bundle, pending the owner's decision (item 13 of the 2026-11-04 decisions) |
 | mimalloc v2.1.1 | MIT | no: ORT's mimalloc option is off and no mimalloc string appears | yes |
 | FP16, FXdiv, psimd, pthreadpool, XNNPACK, KleidiAI, dnnl, MKL | various | no: XNNPACK-EP and other provider dependencies, off in this build; only provider names appear | n/a |
 
@@ -147,6 +160,10 @@ strings. These checks found no GPL or LGPL code, but they aren't a complete lice
 the two DLLs.
 
 **Owed before these DLLs ship** (slice 10's installer):
+- exact-build upstream dependency evidence for this release, or a matching SBOM: the tables
+  above come from the pinned build scripts and string searches, not from the builds' own records;
+- a check that the notice bundle beside the DLLs is complete against that evidence: ORT's full
+  `ThirdPartyNotices.txt` and every other required upstream license and NOTICE text;
 - the owner's decisions on Boost's BSL-1.0, utf8proc's Unicode data notice and MurmurHash3's
   public-domain dedication;
 - the module-list check after load, warm-up and decode, and the clean-machine prerequisite check.

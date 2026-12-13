@@ -222,8 +222,10 @@ Kumochi downloads these only when the user installs voice. Pins and provenance a
 
 - **sherpa-onnx** 2.0.1 (`sherpa-onnx-c-api.dll`), Apache-2.0, from
   [k2-fsa/sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx). It includes kaldi-native-fbank,
-  kaldi-decoder, kaldifst, OpenFst and simple-sentencepiece, each Apache-2.0, utf8proc (MIT, with
-  the Unicode data notice), hclust-cpp (BSD-2-Clause) and nlohmann/json (MIT).
+  kaldi-decoder, kaldifst, OpenFst and simple-sentencepiece, each Apache-2.0, KISS FFT
+  (BSD-3-Clause), Eigen 5.0.1 (MPL-2.0; source at
+  [libeigen/eigen 5.0.1](https://gitlab.com/libeigen/eigen/-/tree/5.0.1)), utf8proc (MIT, with the
+  Unicode data notice), hclust-cpp (BSD-2-Clause) and nlohmann/json (MIT).
 - **ONNX Runtime** 1.28.2 (`onnxruntime.dll`), MIT, built from
   [microsoft/onnxruntime v1.28.2](https://github.com/microsoft/onnxruntime/tree/v1.28.2) by
   [csukuangfj/onnxruntime-libs](https://github.com/csukuangfj/onnxruntime-libs/releases/tag/v1.28.2)

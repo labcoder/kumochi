@@ -941,7 +941,9 @@ fn nothing_rebinds_the_staged_pins_between_verification_and_load() {
         set_junction(&dir, &decoy).is_err(),
         "a non-empty folder can't become a junction"
     );
-    let library = staged.load(pin.name).expect("the verified bytes load");
+    let library = staged
+        .load_named(pin.name)
+        .expect("the verified bytes load");
     assert!(loaded_from(&file));
     assert!(!loaded_from(&decoy.join(pin.name)));
     drop(library);

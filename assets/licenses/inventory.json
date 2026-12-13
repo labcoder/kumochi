@@ -54,6 +54,8 @@
       "utf8proc-LICENSE.txt",
       "hclust-cpp-LICENSE.txt",
       "nlohmann-json-LICENSE.txt",
+      "nlohmann-json-credits.txt",
+      "kissfft-LICENSE.txt",
       "onnxruntime-LICENSE.txt",
       "onnxruntime-ThirdPartyNotices.txt"
     ]

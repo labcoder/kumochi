@@ -45,16 +45,20 @@ const _: () = {
     );
 };
 
+/// Proof that the events are off. Loading sherpa-onnx takes one, so nothing can create an
+/// `OrtEnv` before [`disable`] has succeeded.
+pub(super) struct TelemetryOff(());
+
 /// Turns the events off for the process: ORT keeps one telemetry provider per process, whatever
 /// `OrtEnv` sherpa-onnx creates later. Anything short of a clean call fails the load.
-pub(super) fn disable(ort: &Library) -> Result<(), NativeError> {
+pub(super) fn disable(ort: &Library) -> Result<TelemetryOff, NativeError> {
     let raw = ort.export(c"OrtGetApiBase").ok_or(NativeError::Telemetry)?;
     // SAFETY: onnxruntime_c_api.h: `const OrtApiBase* ORT_API_CALL OrtGetApiBase(void)`.
     disable_through(unsafe { mem::transmute::<RawExport, GetApiBase>(raw) })
 }
 
 /// [`disable`] from `OrtGetApiBase` on: the pinned DLL's export, or a test's.
-fn disable_through(get_api_base: GetApiBase) -> Result<(), NativeError> {
+fn disable_through(get_api_base: GetApiBase) -> Result<TelemetryOff, NativeError> {
     // SAFETY: takes nothing and returns a static table.
     let base = unsafe { get_api_base() };
     // SAFETY: non-null, it points at a static `OrtApiBase`.
@@ -70,7 +74,7 @@ fn disable_through(get_api_base: GetApiBase) -> Result<(), NativeError> {
     // SAFETY: onnxruntime_c_api.h: `OrtStatus* DisableTelemetryEvents(const OrtEnv*)`.
     let status = unsafe { disable(ptr::null()) };
     if status.is_null() {
-        return Ok(());
+        return Ok(TelemetryOff(()));
     }
     // SAFETY: onnxruntime_c_api.h: `void ReleaseStatus(OrtStatus*)`, given the status ORT returned.
     unsafe { release(status) };
@@ -153,7 +157,7 @@ mod tests {
     ) -> (Result<(), NativeError>, Vec<(&'static str, usize)>) {
         TABLE.set(table);
         SEEN.take();
-        (disable_through(base), SEEN.take())
+        (disable_through(base).map(drop), SEEN.take())
     }
 
     #[test]
@@ -188,6 +192,6 @@ mod tests {
     fn a_library_without_the_c_api_fails_the_load() {
         let system = system_dir().expect("system folder");
         let library = Library::load(&system.join("version.dll")).expect("version.dll loads");
-        assert_eq!(disable(&library), Err(NativeError::Telemetry));
+        assert_eq!(disable(&library).map(drop), Err(NativeError::Telemetry));
     }
 }

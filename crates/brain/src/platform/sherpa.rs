@@ -183,10 +183,9 @@ impl Sherpa {
             .fold(root.to_owned(), |dir, name| dir.join(name));
         check_closure(&before, &system, &natives)?;
         let staged = stage(source, root, NATIVE_FILES)?;
-        let ort = staged.load(ORT)?;
-        // Before sherpa-onnx loads, so before anything can create an `OrtEnv`.
-        telemetry::disable(&ort)?;
-        let sherpa = staged.load(SHERPA)?;
+        let ort = staged.load_ort()?;
+        let telemetry_off = telemetry::disable(&ort)?;
+        let sherpa = staged.load_sherpa(telemetry_off)?;
         drop(staged);
         let after = modules().map_err(|_| NativeError::Unexpected)?;
         if check_closure(&after, &system, &natives).is_err()
@@ -415,19 +414,41 @@ pub(crate) struct Staged {
     _folders: Vec<File>,
 }
 
-impl Staged {
-    /// Loads the staged DLL `name` by full path while its verified handle is held.
-    fn load(&self, name: &str) -> Result<Library, NativeError> {
-        if !self.files.iter().any(|(staged, _)| *staged == name) {
-            return Err(NativeError::Missing);
+/// Only this module loads a staged DLL by name, so sherpa-onnx can't load without
+/// [`telemetry::TelemetryOff`].
+mod load {
+    use super::{Library, NativeError, ORT, SHERPA, Staged, missing_dependency, telemetry};
+
+    impl Staged {
+        pub(super) fn load_ort(&self) -> Result<Library, NativeError> {
+            self.load(ORT)
         }
-        Library::load(&self.dir.join(name)).map_err(|error| {
-            if missing_dependency(&error) {
-                NativeError::Dependency
-            } else {
-                NativeError::Load
+
+        pub(super) fn load_sherpa(
+            &self,
+            _: telemetry::TelemetryOff,
+        ) -> Result<Library, NativeError> {
+            self.load(SHERPA)
+        }
+
+        #[cfg(test)]
+        pub(super) fn load_named(&self, name: &str) -> Result<Library, NativeError> {
+            self.load(name)
+        }
+
+        /// Loads the staged DLL `name` by full path while its verified handle is held.
+        fn load(&self, name: &str) -> Result<Library, NativeError> {
+            if !self.files.iter().any(|(staged, _)| *staged == name) {
+                return Err(NativeError::Missing);
             }
-        })
+            Library::load(&self.dir.join(name)).map_err(|error| {
+                if missing_dependency(&error) {
+                    NativeError::Dependency
+                } else {
+                    NativeError::Load
+                }
+            })
+        }
     }
 }
 
