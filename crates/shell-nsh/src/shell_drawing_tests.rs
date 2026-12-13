@@ -25,6 +25,7 @@ use crate::drawing::tests::{Jobs, queued, staged, system_dark, system_turns_ligh
 use crate::drawing::{Sink, route};
 
 const A: SceneId = SceneId(1);
+const B: SceneId = SceneId(2);
 const PANEL: SpeechEscapeOwner = SpeechEscapeOwner::Panel;
 pub(super) const OUTSIDE: SpeechEscapeOwner = SpeechEscapeOwner::Outside;
 
@@ -1204,6 +1205,245 @@ fn a_restored_scene_paints_on_the_new_host_after_reconnect() {
             .any(|control| matches!(control, ControlToBrain::StepShown { .. })),
         "recovery must not acknowledge a new live step"
     );
+}
+
+const STILL_A: &str = r#"{"step":{"id":"a","put":[
+    {"shape":{"id":"a","kind":"rect","box":[0,0,10,10],"enter":"none"}}
+]}}"#;
+
+fn second_scene_header() -> kumochi_protocol::message::SceneHeader {
+    let mut header = header();
+    header.begin.scene = "second".to_owned().try_into().expect("a scene name");
+    header.begin.others = kumochi_scene::record::Others::Keep;
+    header
+}
+
+fn drawing_with_a_pending_second_scene(
+    jobs: &Jobs,
+) -> (
+    Shell,
+    Session,
+    Receiver<ControlToBrain>,
+    fixture::Stage,
+    HostId,
+) {
+    let mut link = LinkHandle::detached();
+    let heard = link.record_controls_bounded();
+    link.set_recorded_generation(1);
+    let (painter, stage) = fixture::painter();
+    let drawings = Drawings::new(staged(), painter, queued(jobs), system_dark);
+    let (mut shell, _) = place_with(Shell::drawing(link, drawings), WIRED, Instant::now());
+    let (pair, events) = connected(1);
+    for event in events {
+        let _ = shell.apply(event);
+    }
+    drop(controls(&heard));
+    let _ = shell.apply(answering());
+    let _ = shell.apply(scene(1, begin(A), 10));
+    let _ = shell.apply(scene(1, commit_frame(A, 0, step(STILL_A)), 20));
+    assert_eq!(prepare(&mut shell, jobs), 2, "admit and prepare A");
+    shell.drawn();
+    let [(host, request)] = opens(&stage)[..] else {
+        panic!("A opens exactly one host");
+    };
+    shell.stage(stage.opened(host, request));
+    shell.drawn();
+    shell.stage(answered_paint(&stage, None, (host, 1)));
+    shell.drawn();
+    assert_eq!(
+        controls(&heard),
+        [
+            ControlToBrain::StepReady {
+                run: RUN,
+                scene: A,
+                index: 0
+            },
+            ControlToBrain::StepShown {
+                run: RUN,
+                scene: A,
+                index: 0
+            },
+        ]
+    );
+
+    let second = DataToShell::SceneBegin {
+        scene: B,
+        header: second_scene_header(),
+    };
+    let _ = shell.apply(scene(1, second, 10));
+    let _ = shell.apply(scene(1, commit_frame(B, 0, rect("b")), 20));
+    assert_eq!(pair.granted(), 40, "B's commit still owes 20 bytes");
+    assert_eq!(jobs.borrow().len(), 1, "B's admission is outstanding");
+    assert_eq!(controls(&heard), []);
+    drop(stage.controls());
+    shell.owed.clear();
+    (shell, pair, heard, stage, host)
+}
+
+#[test]
+fn escape_with_room_sends_one_stop_with_both_scene_cuts() {
+    use kumochi_protocol::message::{SceneCut, SceneCuts};
+    use kumochi_scene::{Handle, StopCut};
+
+    let jobs = Jobs::default();
+    let (mut shell, pair, heard, _stage, _) = drawing_with_a_pending_second_scene(&jobs);
+    key_escape(&mut shell, OUTSIDE);
+    let shown = Handle::new(1, 0).expect("A's first object");
+    let cuts = SceneCuts::new(vec![
+        SceneCut {
+            scene: A,
+            cut: StopCut {
+                activated: 1,
+                revealed: Bounded::new(vec![shown]).expect("one object"),
+            },
+        },
+        SceneCut {
+            scene: B,
+            cut: StopCut {
+                activated: 0,
+                revealed: Bounded::default(),
+            },
+        },
+    ])
+    .expect("two distinct scene cuts");
+    assert_eq!(
+        controls(&heard),
+        [ControlToBrain::StopScenes { run: RUN, cuts }]
+    );
+    assert!(pair.open());
+    assert_eq!(shell.chat.runs().stoppable(), None);
+    assert_eq!(prepare(&mut shell, &jobs), 1);
+    assert_eq!(pair.granted(), 60);
+    assert_eq!(controls(&heard), [], "B was neither prepared nor shown");
+}
+
+fn reconnect_after_refused_stop(
+    shell: &mut Shell,
+    stage: &fixture::Stage,
+    host: HostId,
+) -> Session {
+    assert!(matches!(
+        shell.apply(LinkEvent::State(LinkState::Reconnecting)),
+        Some(Act::Reconnecting)
+    ));
+    shell.drawn();
+    let [
+        Asked::Retire { host: old, request },
+        Asked::Barrier { request: barrier },
+    ] = stage.controls()[..]
+    else {
+        panic!("one retirement and its barrier");
+    };
+    assert_eq!(old, host);
+    shell.stage(stage.report(StageReport::Retired {
+        request,
+        host,
+        gone: true,
+    }));
+    shell.drawn();
+    shell.stage(stage.report(StageReport::Barrier {
+        request: barrier,
+        cleared: false,
+    }));
+    shell.drawn();
+
+    let next = Session::detached(2, Incarnation(2));
+    shell.link.set_recorded_generation(2);
+    assert!(matches!(
+        shell.apply(LinkEvent::Connected(next.clone())),
+        Some(Act::Opened)
+    ));
+    next
+}
+
+#[test]
+fn escape_with_a_full_control_queue_recovers_both_scenes_on_the_next_pair() {
+    use kumochi_protocol::frame::{self, Pipe};
+    use kumochi_protocol::message::SceneDescriptorV1;
+    use kumochi_shell_core::presenter::fixture::{painted, snapshot};
+
+    let jobs = Jobs::default();
+    let (mut shell, pair, heard, stage, host) = drawing_with_a_pending_second_scene(&jobs);
+    let frames = shell.drive(|driver| driver.presenter().frames()).unwrap();
+    let bounds = || [A, B].map(|id| painted(&frames.borrow(), id).map(|(_, bound)| bound));
+    assert_eq!(bounds(), [Some(1), None]);
+    for _ in 0..64 {
+        assert!(shell.link.send_control(&pair, ControlToBrain::Pong));
+    }
+    assert!(!shell.link.send_control(&pair, ControlToBrain::Pong));
+    assert!(pair.open(), "full, not already closed");
+
+    assert_eq!(key_escape(&mut shell, OUTSIDE), ["end"]);
+    assert!(!pair.open());
+    assert!(shell.session.is_none());
+    assert_eq!(shell.chat.runs().stoppable(), None);
+    assert_eq!(bounds(), [None, None]);
+    assert_eq!(controls(&heard), vec![ControlToBrain::Pong; 64]);
+    assert_eq!(key_escape(&mut shell, OUTSIDE), Vec::<String>::new());
+    assert_eq!(
+        controls(&heard),
+        [],
+        "making room did not replay the rejected Stop"
+    );
+
+    let next = reconnect_after_refused_stop(&mut shell, &stage, host);
+    let descriptors =
+        [A, B].map(|id| SceneDescriptorV1::new(id, 1, 1, 1).expect("one committed step"));
+    let _ = shell.apply(LinkEvent::ScenesV1 {
+        generation: 2,
+        scenes: Bounded::new(descriptors.to_vec()).expect("two scenes"),
+    });
+    assert_eq!(
+        prepare(&mut shell, &jobs),
+        1,
+        "only B's cancelled admission"
+    );
+    assert_eq!((pair.granted(), next.granted()), (40, 0));
+    assert_eq!(controls(&heard), []);
+
+    let first = snapshot(A, step(STILL_A));
+    let mut second = snapshot(B, rect("b"));
+    let DataToShell::SceneSnapshotV1 { chunk } = &mut second else {
+        panic!("B's snapshot");
+    };
+    chunk.header = Some(second_scene_header());
+    let mut credit = 0;
+    for (index, frame) in [first, second].into_iter().enumerate() {
+        let bytes = u32::try_from(frame::encode(&frame, Pipe::Data).unwrap().len()).unwrap();
+        let _ = shell.apply(scene(2, frame, bytes));
+        credit += bytes;
+        assert_eq!(next.granted(), credit);
+        assert_eq!(
+            jobs.borrow().len(),
+            index,
+            "one batch only after both snapshots"
+        );
+    }
+    assert_eq!(prepare(&mut shell, &jobs), 1);
+    shell.drawn();
+    let [(reopened, request)] = opens(&stage)[..] else {
+        panic!("one host for both restored scenes");
+    };
+    assert_ne!(reopened, host);
+    shell.stage(stage.opened(reopened, request));
+    shell.drawn();
+    assert_eq!(bounds(), [None, None], "submission is not a paint");
+    shell.stage(answered_paint(&stage, None, (reopened, 2)));
+    shell.drawn();
+    let _ = shell.apply(scene(1, DataToShell::ScenesRemoved { scenes: vec![B] }, 13));
+    assert_eq!(bounds(), [Some(1), Some(1)]);
+    assert_eq!((pair.granted(), next.granted()), (40, credit));
+    assert_eq!(controls(&heard), [], "no replay, live acks or old removal");
+
+    key_escape(&mut shell, OUTSIDE);
+    assert_eq!(
+        controls(&heard),
+        [ControlToBrain::ClearDrawing {
+            scene_ids: vec![A, B]
+        }]
+    );
+    assert_eq!(bounds(), [None, None]);
+    assert!(next.open());
 }
 
 /// The plain Esc asks the next settle owes.
