@@ -1221,7 +1221,9 @@ the user reopens Kumochi and that start runs the erase.
 A shell that ends with `SHELL_EXIT_RESTART` while no erase may be recorded is relaunched at once
 by the ordinary serve loop: no crash count, backoff or drawing clear. Exit 0 is still never
 relaunched, and any other code keeps the crash policy. The code is read from the admitted shell's
-process handle.
+process handle. Before a relaunched shell connects, its watcher reads its code too, and only
+`SHELL_EXIT_REFUSED` is set apart (`Session::before_connecting`): a start the shell refused, with
+no crash count, clear or relaunch ([runs](runs.md#shell-crash-containment)).
 
 A start that finds the marker owed runs the erase's first attempt before it publishes its
 capability, since the erase removes the instance capability it finds. A complete first attempt

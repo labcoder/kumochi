@@ -782,7 +782,7 @@ async fn serve(
                 tracing::info!("no shell connected; exiting");
                 return Ok(None);
             }
-            Session::ShellLost | Session::Restart => {
+            Session::ShellLost | Session::Restart | Session::Refused => {
                 let Some(delay) = relaunch_delay(brain, &session).await else {
                     continue;
                 };
@@ -796,11 +796,16 @@ async fn serve(
 
 /// How long after its shell ended the brain starts another, or none. A shell that asked for a
 /// fresh one (`Session::Restart`) gets it at once: no crash count, no backoff and no drawing
-/// clear. A lost shell is a crash: counted, its drawings cleared and its relaunch backed off.
+/// clear. A shell that refused to start (`Session::Refused`) gets none, and counts and clears
+/// nothing. A lost shell is a crash: counted, its drawings cleared and its relaunch backed off.
 async fn relaunch_delay(brain: &mut Brain, ended: &Session) -> Option<Duration> {
     if *ended == Session::Restart {
         tracing::info!("the shell asked for a fresh one; starting it");
         return Some(Duration::ZERO);
+    }
+    if *ended == Session::Refused {
+        tracing::warn!("the shell refused to start; not relaunching it");
+        return None;
     }
     let plan = brain.crashes.plan(std::time::Instant::now());
     if !brain.clear_before_relaunch(&plan.clear).await {
@@ -835,10 +840,10 @@ fn launch_shell(shell: &std::path::Path) -> io::Result<std::process::Child> {
     platform::launch_detached(shell, budgets)
 }
 
-/// Relaunches the shell after `delay`, then reports on `exited` when it ends, so a shell that
-/// dies before connecting counts as a crash too. A relaunch that fails drops `exited`, which
-/// counts the same way, so the backoff retries it and then gives up.
-async fn relaunch(shell: PathBuf, delay: Duration, exited: oneshot::Sender<()>) {
+/// Relaunches the shell after `delay`, then reports its exit code on `exited` when it ends, so a
+/// shell that dies before connecting counts as a crash too, unless it refused to start. A relaunch
+/// that fails drops `exited`, which counts as a crash, so the backoff retries it and then gives up.
+async fn relaunch(shell: PathBuf, delay: Duration, exited: oneshot::Sender<Option<i32>>) {
     tokio::time::sleep(delay).await;
     // A shell that connected during the backoff supersedes this one, connected or not.
     if exited.is_closed() || platform::connected_shell_pid() != 0 {
@@ -859,18 +864,21 @@ async fn relaunch(shell: PathBuf, delay: Duration, exited: oneshot::Sender<()>) 
     let watcher = thread::Builder::new()
         .name("shell-watch".to_owned())
         .spawn(move || match child.wait() {
-            Ok(_) => ended.send(()).unwrap_or_default(),
+            Ok(status) => ended.send(status.code()).unwrap_or_default(),
             Err(error) => tracing::warn!(%error, "lost track of the relaunched shell"),
         });
     if let Err(error) = watcher {
         tracing::warn!(%error, "can't watch the relaunched shell");
     }
-    if end.await.is_err() {
+    let code = if let Ok(code) = end.await {
+        code
+    } else {
         // Unwatched, the shell may still be alive: give it time to connect before counting it
         // lost, which at worst starts a second shell that exits on the mutex.
         tokio::time::sleep(UNWATCHED_GRACE).await;
-    }
-    if exited.send(()).is_err() {
+        None
+    };
+    if exited.send(code).is_err() {
         tracing::debug!("the relaunched shell had connected");
     }
 }

@@ -197,6 +197,23 @@ static KUMO: OnceLock<Preset> = OnceLock::new();
 /// Set when an admitted launch asked to time a drawing ([`Launch::draw_timing`]).
 static DRAW_TIMING: OnceLock<()> = OnceLock::new();
 
+/// Set when the shell must draw and its drawing owner didn't start, so it links nothing.
+static REFUSED: OnceLock<()> = OnceLock::new();
+
+/// The code the one way out ends the process with when it isn't `run_app`'s own: an erase's
+/// restart, or a start `refused` before linking, which the brain doesn't count as a crash.
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "the quit's one decided fact beside the start's"
+)]
+fn ending(restart: bool, refused: Option<&()>) -> Option<u8> {
+    if restart {
+        Some(constants::SHELL_EXIT_RESTART)
+    } else {
+        refused.map(|()| constants::SHELL_EXIT_REFUSED)
+    }
+}
+
 /// Whether this launch asks the brain's offline replay: `Draw` only for a `--draw-timing` the
 /// shell's drawing admission took. The live presenter is the platform's (`drawing::draws`).
 pub(crate) fn start_mode() -> constants::StartMode {
@@ -250,6 +267,7 @@ impl Component for EmptyApp {
         let started = draws.then(|| {
             // The engine thread writes no log; a refusal is noted off it.
             let started = Drawings::started(system_dark, &natives).inspect_err(|_| {
+                REFUSED.set(()).ok();
                 note_failure(|| {
                     tracing::warn!("the drawing owner didn't start; the shell can't draw");
                 });
@@ -881,10 +899,10 @@ fn leave(
             }
             retire(&natives, cleanups).await;
             let _released = blocking(Os::release).await;
-            if restart {
-                // `run_app` ends the process with 0 or 1 on its own, so the restart's code can't
-                // wait for it.
-                std::process::exit(i32::from(constants::SHELL_EXIT_RESTART));
+            if let Some(code) = ending(restart, REFUSED.get()) {
+                // `run_app` ends the process with 0 or 1 on its own, so this code can't wait for
+                // it.
+                std::process::exit(i32::from(code));
             }
             quit();
         })

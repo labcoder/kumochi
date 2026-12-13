@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use kumochi_protocol::BUILD_ID;
-use kumochi_protocol::constants::SHELL_EXIT_RESTART;
+use kumochi_protocol::constants::{SHELL_EXIT_REFUSED, SHELL_EXIT_RESTART};
 use kumochi_protocol::frame::{self, FrameError, HEADER_LEN, Pipe};
 use kumochi_protocol::message::{
     AudioSession, CAPABILITY_LEN, Capability, ControlToBrain, ControlToShell, DataToBrain, Hello,
@@ -92,8 +92,22 @@ pub(crate) enum Session {
     ShellLost,
     /// The shell ended with [`SHELL_EXIT_RESTART`], asking for a fresh one.
     Restart,
+    /// A relaunched shell ended with [`SHELL_EXIT_REFUSED`] before connecting: it refused to start.
+    Refused,
     /// No shell connected for [`NO_SHELL_TIMEOUT`].
     NoShell,
+}
+
+impl Session {
+    /// How a shell the brain relaunched ended before it connected, by its exit `code`: a start it
+    /// refused is no crash, and any other end, an unread code or 0 included, is a lost shell.
+    pub(crate) fn before_connecting(code: Option<i32>) -> Self {
+        if code == Some(i32::from(SHELL_EXIT_REFUSED)) {
+            Self::Refused
+        } else {
+            Self::ShellLost
+        }
+    }
 }
 
 /// Why a client was turned away or a session broke.
@@ -232,7 +246,7 @@ impl Pipes {
 
     /// Waits for a shell, serves it, and returns how its session ended. Clients that fail the
     /// handshake are logged and skipped. A relaunched shell that ends before a session starts
-    /// (`launched` fires) counts as lost. A shell whose connection ended without `Quitting`
+    /// (`launched` fires) counts as lost, unless it refused to start. A shell whose connection ended without `Quitting`
     /// counts as lost only once its process has exited; until then it may reconnect.
     ///
     /// # Errors
@@ -242,7 +256,7 @@ impl Pipes {
         identity: &Identity,
         brain: &mut Brain,
         tap: &mut Tap,
-        launched: &mut Option<oneshot::Receiver<()>>,
+        launched: &mut Option<oneshot::Receiver<Option<i32>>>,
     ) -> Result<Session, IpcError> {
         loop {
             // A shell the brain relaunched, or one still running, tells it to stop once it
@@ -251,7 +265,7 @@ impl Pipes {
             tokio::select! {
                 accepted = self.control.connect() => accepted?,
                 () = brain.idle() => {}
-                () = exited(launched) => return Ok(Session::ShellLost),
+                ended = exited(launched) => return Ok(ended),
                 () = ended(self.served.as_ref()) => {
                     // A shell that ended on purpose, such as a Quit from Retry, isn't relaunched;
                     // one that asked for a fresh shell is, as no crash.
@@ -575,17 +589,18 @@ async fn read_startup_data<L: Legs>(
     Ok((peer, text_metrics))
 }
 
-/// Resolves when the relaunched shell has ended, or when the relaunch dropped its sender
-/// because no shell started; never when there's none to wait for.
-async fn exited(launched: &mut Option<oneshot::Receiver<()>>) {
+/// How the relaunched shell ended, by its exit code ([`Session::before_connecting`]), or lost when
+/// the relaunch dropped its sender because no shell started; never when there's none to wait for.
+async fn exited(launched: &mut Option<oneshot::Receiver<Option<i32>>>) -> Session {
     let Some(exit) = launched.as_mut() else {
         return std::future::pending().await;
     };
-    // Either way no shell is coming, so both count as a lost shell.
-    if exit.await.is_err() {
+    let code = exit.await.unwrap_or_else(|_| {
         tracing::warn!("the shell wasn't relaunched");
-    }
+        None
+    });
     *launched = None;
+    Session::before_connecting(code)
 }
 
 /// Resolves once `shell` has exited or can no longer be checked; never without a shell.
@@ -1089,7 +1104,7 @@ mod tests {
                 welcome
             };
             assert_eq!(old.epoch, 1);
-            let _unwatched = child_ended.send(());
+            let _unwatched = child_ended.send(None);
             let (welcome, mut control, mut data) = connect(session, Some(old)).await;
             assert_eq!(welcome.incarnation, old.incarnation);
             assert_eq!(welcome.epoch, 2);
@@ -1475,7 +1490,7 @@ mod tests {
         let scratch = Scratch::new("ipc");
         let mut brain = test_support::brain(&scratch, "");
         let (exited, exit) = oneshot::channel();
-        exited.send(()).expect("the receiver is alive");
+        exited.send(Some(0)).expect("the receiver is alive");
         let mut launched = Some(exit);
         let session = pipes
             .next_session(&identity(), &mut brain, &mut Tap::from_env(), &mut launched)
@@ -1487,12 +1502,34 @@ mod tests {
 
     #[cfg(windows)]
     #[tokio::test]
+    async fn a_relaunched_shell_that_refused_to_start_is_no_lost_shell() {
+        let mut pipes =
+            Pipes::create(u32::MAX - 4 - std::process::id()).expect("the test pipes are free");
+        let scratch = Scratch::new("ipc");
+        let mut brain = test_support::brain(&scratch, "");
+        let (exited, exit) = oneshot::channel();
+        exited
+            .send(Some(i32::from(
+                kumochi_protocol::constants::SHELL_EXIT_REFUSED,
+            )))
+            .expect("the receiver is alive");
+        let mut launched = Some(exit);
+        let session = pipes
+            .next_session(&identity(), &mut brain, &mut Tap::from_env(), &mut launched)
+            .await
+            .expect("no pipe failed");
+        assert_eq!(session, Session::Refused);
+        assert!(launched.is_none(), "the ended shell isn't waited on again");
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
     async fn a_relaunch_that_never_started_a_shell_counts_as_lost() {
         let mut pipes =
             Pipes::create(u32::MAX - 3 - std::process::id()).expect("the test pipes are free");
         let scratch = Scratch::new("ipc");
         let mut brain = test_support::brain(&scratch, "");
-        let (failed, exit) = oneshot::channel::<()>();
+        let (failed, exit) = oneshot::channel::<Option<i32>>();
         drop(failed);
         let mut launched = Some(exit);
         let session = pipes
@@ -1599,7 +1636,7 @@ mod tests {
             Pipes::create(u32::MAX - 2 - std::process::id()).expect("the test pipes are free");
         let scratch = Scratch::new("ipc");
         let mut brain = test_support::brain(&scratch, "");
-        let (_starting, exit) = oneshot::channel::<()>();
+        let (_starting, exit) = oneshot::channel::<Option<i32>>();
         let mut launched = Some(exit);
         let waited = tokio::time::timeout(
             super::NO_SHELL_TIMEOUT * 4,

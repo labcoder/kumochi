@@ -79,6 +79,18 @@ fn the_launch_s_mode_follows_each_system_s_shell_rows() {
     );
 }
 
+/// A start refused before linking ends with the code the brain reads as no crash; an erase's
+/// restart keeps its own, and a plain quit leaves the code to `run_app`.
+#[test]
+fn a_refused_start_ends_with_the_refusal_code() {
+    assert_eq!(
+        ending(false, Some(&())),
+        Some(constants::SHELL_EXIT_REFUSED)
+    );
+    assert_eq!(ending(true, None), Some(constants::SHELL_EXIT_RESTART));
+    assert_eq!(ending(false, None), None);
+}
+
 #[test]
 fn the_dock_window_is_a_click_through_overlay_that_never_takes_focus() {
     let a = dock_window_attributes();

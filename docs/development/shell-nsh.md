@@ -748,9 +748,9 @@ quit and never takes scene traffic it would have to refuse. The refuser's `Scene
 scene in the brain, a retained scene's stored copy included, so a shell that must draw never falls
 back to it. Both startup failures log on a thread of their own (`note_failure`), dropping the line
 if the OS refuses one, since the runtime's blocking pool panics on that refusal.
-Known limit: the brain still counts a relaunched shell's exit before it connects as a crash, so
-repeated refusals can reach the crash policy's give-up clear of recent drawings; a typed refusal
-exit for its supervisor follows separately.
+Such a refused start ends the process with `SHELL_EXIT_REFUSED` (71) after the same quit
+(`app::ending`), so the brain that relaunched it counts no crash and clears no drawing
+([runs](runs.md#shell-crash-containment)).
 
 The pump (`shell.rs`) is one task that takes the link's events in order, in batches
 (`link::batch`), and hands each to a plain reducer, `Shell`, which holds the open `Session` and a
