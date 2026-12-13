@@ -178,8 +178,8 @@ impl Host for Mac {
     }
 }
 
-/// First light's Dev diagnostic. Profile recovery can stop the brain after first touch admitted
-/// the shell's log and lock, so those two refusals need a line even when the shell exits 0.
+/// First light's Dev diagnostic. Profile recovery and a busy history can stop the brain after first
+/// touch admitted the shell's log and lock, so those refusals need a line even when the shell exits 0.
 fn ending_line(ending: ExitCode, refusal: Option<Refusal>) -> Option<String> {
     let why = match refusal {
         Some(Refusal::StoreRetired) => {
@@ -200,16 +200,22 @@ fn ending_line(ending: ExitCode, refusal: Option<Refusal>) -> Option<String> {
                 constants::DATA_DIR
             ));
         }
+        Some(Refusal::BrainBusy) => {
+            let busy = format!(
+                "the brain exited {}: this user's profile is in use by another session or program",
+                constants::BRAIN_EXIT_BUSY
+            );
+            if ending == ExitCode::SUCCESS {
+                return Some(format!("{}: {busy}", constants::DISPLAY_NAME));
+            }
+            busy
+        }
         _ if ending == ExitCode::SUCCESS => return None,
         Some(Refusal::FolderUntrusted) => format!(
             "the brain exited {}: its data folder \"{}\", a folder above it or its lock isn't \
              private to this user, so nothing was opened; fix its permissions or move it aside",
             constants::BRAIN_EXIT_FOLDER_UNTRUSTED,
             constants::DATA_DIR
-        ),
-        Some(Refusal::BrainBusy) => format!(
-            "the brain exited {}: another session's brain holds this user's instance",
-            constants::BRAIN_EXIT_BUSY
         ),
         Some(Refusal::FirstTouch(error)) => format!("first touch at the brain's READY: {error}"),
         Some(Refusal::Expired) => "the brain didn't connect before the deadline".to_owned(),
@@ -500,8 +506,8 @@ mod tests {
         );
         assert_eq!(
             unadmitted(Some(Refusal::BrainBusy)),
-            "Kumochi: nothing was admitted; the brain exited 75: another session's brain holds \
-             this user's instance"
+            "Kumochi: nothing was admitted; the brain exited 75: this user's profile is in use by \
+             another session or program"
         );
         assert_eq!(
             unadmitted(None),
@@ -509,8 +515,9 @@ mod tests {
         );
     }
 
+    /// Mutation: a busy brain after first touch falls to the success guard and says nothing.
     #[test]
-    fn after_first_touch_only_profile_recovery_needs_a_line() {
+    fn after_first_touch_only_profile_recovery_and_busy_need_a_line() {
         let mut slot = Slot::Held(());
         slot.end();
         let ending = slot.ending();
@@ -527,6 +534,13 @@ mod tests {
             Some(
                 "Kumochi: the brain exited 80: can't rule out a pending erase in \"Kumochi Dev\"; \
                   finish the erase with a build that can complete it"
+            )
+        );
+        assert_eq!(
+            ending_line(ending, Some(Refusal::BrainBusy)).as_deref(),
+            Some(
+                "Kumochi: the brain exited 75: this user's profile is in use by another session or \
+                 program"
             )
         );
         for refusal in [None, Some(Refusal::Connect), Some(Refusal::Lost)] {

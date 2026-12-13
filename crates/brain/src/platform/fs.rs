@@ -25,6 +25,35 @@ pub fn config_dir() -> Option<PathBuf> {
     None
 }
 
+/// Renames a flushed sibling to `to`, never over a file already there; [`confirm_file`] makes it
+/// durable.
+///
+/// # Errors
+/// Fails with `AlreadyExists` when `to` exists, or when the rename fails.
+#[cfg(unix)]
+pub(crate) fn publish_file(from: &Path, to: &Path) -> io::Result<()> {
+    rustix::fs::renameat_with(
+        rustix::fs::CWD,
+        from,
+        rustix::fs::CWD,
+        to,
+        rustix::fs::RenameFlags::NOREPLACE,
+    )
+    .map_err(io::Error::from)
+}
+
+/// Makes a published file's name and contents durable: syncs its folder, then the file itself,
+/// which on macOS flushes the drive's cache too.
+///
+/// # Errors
+/// Fails when `path` has no folder, or either can't be opened or synced.
+#[cfg(unix)]
+pub(crate) fn confirm_file(path: &Path) -> io::Result<()> {
+    let folder = File::open(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+    rustix::fs::fsync(&folder)?;
+    File::open(path)?.sync_all()
+}
+
 /// Replaces a file at an explicit sibling path in an isolated Unix scratch test.
 ///
 /// # Errors

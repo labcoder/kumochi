@@ -405,12 +405,18 @@ fn open_history(
         Err(error) => Err(BrainError::Store(store::StoreError::Folder(error))),
     };
     let has_authority = present(authority)?;
-    // A missing store is created unless a purge's old copy shows it's mid-swap (`Retired`).
+    // A missing store is copied from its old name or created, unless a purge's old copy shows it's
+    // mid-swap (`Retired`).
     let store = if present(path)? {
-        store::Store::open_existing(path)?
+        store::Store::open_existing(path)
     } else {
-        store::Store::open(path)?
-    };
+        store::Store::open(path)
+    }
+    .map_err(|error| match error {
+        // Another session still holds the history, as a build from before this lock can.
+        store::StoreError::Shared => BrainError::ProfileBusy,
+        error => BrainError::Store(error),
+    })?;
     // Builds before the authority left history without one, so a missing authority starts fresh
     // and signed out; it shares no ids with the store.
     let missing = if has_authority {
@@ -584,7 +590,7 @@ fn a_brain_refused_the_profile_never_opens_the_store() {
 mod profile_files {
     use std::path::Path;
 
-    use kumochi_protocol::constants::AUTHORITY_FILE;
+    use kumochi_protocol::constants::{AUTHORITY_FILE, LEGACY_STORE_FILE};
     use rusqlite::Connection;
 
     use super::{BrainError, open_profile, store};
@@ -643,6 +649,28 @@ mod profile_files {
             })
             .expect("the thread stays");
         assert_eq!(title, "kept");
+    }
+
+    #[test]
+    fn history_another_connection_holds_refuses_the_start_as_busy() {
+        let scratch = Scratch::new("profile-shared-history");
+        let built = store::tests::store_at(scratch.dir(), 12);
+        let db = scratch.dir().join(kumochi_protocol::constants::STORE_FILE);
+        let legacy = db.with_file_name(LEGACY_STORE_FILE);
+        std::fs::rename(&built, &legacy).expect("the store's old name");
+        // A pre-lock brain in another session: a connection that used the file and stays open.
+        let old = Connection::open(&legacy).expect("the old brain's connection");
+        old.execute(
+            "INSERT INTO threads (title, created_ms, updated_ms) VALUES ('a', 1, 1)",
+            [],
+        )
+        .expect("a task the old brain wrote");
+        assert!(matches!(open_profile(&db), Err(BrainError::ProfileBusy)));
+        assert_eq!(version(&legacy), 12);
+        assert!(!db.exists());
+        drop(old);
+        drop(open_profile(&db).expect("alone, the start goes on"));
+        assert_eq!(version(&db), 19);
     }
 
     #[test]

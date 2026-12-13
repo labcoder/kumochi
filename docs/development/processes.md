@@ -57,7 +57,7 @@ executable maps it to a code:
 | A clean, confirmed quit | 0 |
 | `Unsupported`: the mode, an identity other than Dev, or missing prerequisites | 69 |
 | `Incomplete`: a settlement stage short of confirmed | 70 |
-| `Busy`: another session holds the instance, or first light's legacy stop | 75, `BRAIN_EXIT_BUSY`, shared with the shell |
+| `Busy`: another session holds the instance, another connection holds the history at startup, or first light's legacy stop | 75, `BRAIN_EXIT_BUSY`, shared with the shell |
 | `Untrusted`: custody didn't admit this edition's data folder, a folder above it or its lock (not this user's, not private, a link) | 78, `BRAIN_EXIT_FOLDER_UNTRUSTED`, shared with the shell |
 | `Retired`: the store is missing or empty and an old copy may remain after a purge | 79, `BRAIN_EXIT_STORE_RETIRED` |
 | `EraseOwed`: a pending erase can't be ruled out | 80, `BRAIN_EXIT_ERASE_OWED` |
@@ -331,9 +331,13 @@ the disconnected window, so no child starts.
   claim, so a replacement starts only after its predecessor is reaped, and after Lost or
   Unsettled every later attempt, Retry included, is refused before any spawn.
 - **Busy.** A brain whose instance another session of this user holds exits with
-  `BRAIN_EXIT_BUSY` (75) before READY. An attempt whose child settles that way is `Busy`.
-  The shell never signals another session's brain. Busy is a
-  failed connect like any other: Failed, then the user's Retry, one spawn per attempt.
+  `BRAIN_EXIT_BUSY` (75) before READY, and so does one whose history another connection holds when
+  its store opens, which on macOS's first light is after READY. An attempt whose
+  child exits that way is `Busy`, on either launch route. The shell never signals another
+  session's brain. The ordinary link shows `LinkState::Busy`, which says the history is open
+  elsewhere, then waits for the user's Retry, one spawn per attempt. A Windows pipe that another
+  client holds (`PipeBusy`) is a different error: it's retried until the deadline, then shows
+  Failed.
 - **Folder refused.** A brain whose custody didn't admit the data folder exits with
   `BRAIN_EXIT_FOLDER_UNTRUSTED` (78) before READY, and the attempt is `FolderUntrusted`, its own
   `Refusal`. First light's NativeShell, ending with nothing admitted, writes one stderr line

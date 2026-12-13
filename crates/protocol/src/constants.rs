@@ -209,7 +209,14 @@ pub use draw_admission::{DrawRefusal, Side, StartMode, draw_admission};
 pub const LOGS_DIR: &str = "logs";
 
 /// The brain's SQLite store, in the [`DATA_DIR`] folder in the local application data root.
-pub const STORE_FILE: &str = "kumochi.db";
+pub const STORE_FILE: &str = "history.db";
+
+/// The store's name before [`STORE_FILE`]. A build that finds it copies it once, then removes
+/// every file under this name at each start and never opens it again.
+pub const LEGACY_STORE_FILE: &str = "kumochi.db";
+
+/// The copy of [`LEGACY_STORE_FILE`] until it's published as [`STORE_FILE`].
+pub const STORE_STAGE_FILE: &str = "history.db.adopting";
 
 /// The brain's credential authority, beside [`STORE_FILE`]; the gate tools' cleanup reads it too.
 pub const AUTHORITY_FILE: &str = "credentials.db";
