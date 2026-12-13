@@ -629,6 +629,13 @@ impl Worker {
             tracing::warn!("a claude call's processes didn't end; Claude Code stays closed");
             return Err(Failure::Refused);
         }
+        // An empty job isn't an exited root: its handles, its working folder among them, close
+        // as it exits, and a Disconnect that follows deletes that folder.
+        if !exited && !matches!(spawned.process.exits_within(PIPE_GRACE), Ok(true)) {
+            self.stuck = true;
+            tracing::warn!("a claude call's root didn't exit; Claude Code stays closed");
+            return Err(Failure::Refused);
+        }
         let remaining = if exited || how.recheck.is_none() {
             deadline
                 .saturating_duration_since(Instant::now())

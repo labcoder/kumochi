@@ -3928,6 +3928,22 @@ fn a_local_queued_stop_the_speaker_cannot_take_leaves_the_pair_open() {
     teardown.join().unwrap();
 }
 
+/// The stop the speaker's owner answers, offered again while another thread holds the owner:
+/// `Busy` is that contention, never the answer.
+fn offered_stop(
+    output: &super::output::OutputOwner,
+    session: u64,
+    run: RunId,
+) -> Result<(), super::output::Denied> {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        match output.stop(session, run) {
+            Err(super::output::Denied::Busy) if Instant::now() < deadline => thread::yield_now(),
+            answer => return answer,
+        }
+    }
+}
+
 #[test]
 fn refused_queued_stop_closes_admission_before_background_pair_teardown() {
     use super::output::Denied;
@@ -3940,8 +3956,10 @@ fn refused_queued_stop_closes_admission_before_background_pair_teardown() {
         queued_registration(&link.control, &link.handle.shared),
     );
     assert!(link.handle.admits_text(Some(&session)));
+    let output = link.handle.output();
+    output.refuse(1);
     assert_eq!(
-        link.handle.output().stop(session.generation(), RunId(42)),
+        offered_stop(output, session.generation(), RunId(42)),
         Err(Denied::Lost),
     );
     assert!(!session.open(), "the old pair cannot accept another send");
