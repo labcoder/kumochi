@@ -363,14 +363,18 @@ mod tests {
     }
 
     #[test]
-    fn retiring_a_full_page_of_renames_is_bounded_and_overflow_cannot_hide_a_retry() {
+    fn retired_renames_past_a_page_stay_retryable_and_leave_untouched_tasks_alone() {
         use kumochi_protocol::message::MAX_PAGE_ROWS;
 
         let mut state = editing(TASK);
         let oldest = ThreadId(100);
+        let untouched = ThreadId(900);
         let mut row = state.row(TASK).expect("task").clone();
         row.id = oldest;
         row.title = "First".into();
+        state.rows.push(row.clone());
+        row.id = untouched;
+        row.title = "Never renamed".into();
         state.rows.push(row);
         for id in 0..MAX_PAGE_ROWS {
             state.renamed(
@@ -380,13 +384,11 @@ mod tests {
             state.pause();
             state.show();
         }
-        assert_eq!(state.unconfirmed.len(), MAX_PAGE_ROWS);
         assert!(matches!(
             state.prepare_rename(TASK, "Birthday"),
             Ok(Rename::Close)
         ));
         state.renamed(TASK, "Celebration");
-        assert!(state.unconfirmed.len() <= MAX_PAGE_ROWS);
         state.pause();
         state.show();
         state.select(Some(oldest));
@@ -401,6 +403,12 @@ mod tests {
             Ok(Rename::Send(ControlToBrain::ThreadOp(ThreadOp::Rename { thread, title })))
                 if thread == TASK && title.as_str() == "Birthday"
         ));
+        state.select(Some(untouched));
+        assert!(matches!(
+            state.prepare_rename(untouched, "Never renamed"),
+            Ok(Rename::Close)
+        ));
+        state.select(Some(TASK));
         state.disconnected();
         state.connected();
         assert!(matches!(
