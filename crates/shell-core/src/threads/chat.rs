@@ -14,6 +14,7 @@ use crate::runs::{Asking, Shown};
 use crate::strings::Text;
 
 mod card;
+mod handoff;
 
 pub use card::{Card, CardFacts, Connected, card};
 
@@ -248,7 +249,7 @@ impl ChatRows {
         let handoff = threads
             .proven
             .filter(|_| same_history)
-            .and_then(|run| handoff(threads, run, &self.rows, &rows));
+            .and_then(|run| handoff::handoff(threads, run, preview.shown, &self.rows, &rows));
         if !same_history
             || self
                 .rows
@@ -424,52 +425,6 @@ fn answers(event: &PageEvent, run: RunId) -> bool {
 /// The stored events the live preview stands for until it hands over.
 fn previewed(event: &PageEvent, run: RunId) -> bool {
     event.run == Some(run) && (event.kind == PageEventKind::AssistantText || is_work(&event.kind))
-}
-
-/// Pairs the run's live rows with the stored rows that replace them, newest first, text with
-/// text and work with work. The newest rows hold the list's end. A text row facing work has no
-/// counterpart on its side (a live status-only or cut part, or a stored segment no live part
-/// kept) and is passed over; text stored in several events hands each live part to its newest.
-fn handoff(
-    threads: &Threads,
-    run: RunId,
-    old: &[(RowKey, Row)],
-    new: &[(RowKey, Row)],
-) -> Option<AnswerHandoff> {
-    let live = old.iter().filter(|(key, _)| {
-        matches!(key, RowKey::Answer(at) | RowKey::AnswerAfter(at, _) | RowKey::Work(at, _) if *at == run)
-    });
-    let stored = new.iter().filter(|(key, row)| match (key, row) {
-        (RowKey::Event(id), Row::Kumo(_)) => threads
-            .events
-            .iter()
-            .any(|event| event.id == *id && answers(event, run)),
-        (RowKey::Event(_), Row::Work(work)) => work.run == run,
-        _ => false,
-    });
-    let (mut live, mut stored) = (live.rev().peekable(), stored.rev().peekable());
-    let mut keys = Vec::new();
-    while let (Some((live_key, live_row)), Some((stored_key, stored_row))) =
-        (live.peek(), stored.peek())
-    {
-        match (live_row, stored_row) {
-            (Row::Kumo(_), Row::Work(_)) => {
-                live.next();
-            }
-            (Row::Work(_), Row::Kumo(_)) => {
-                stored.next();
-            }
-            _ => {
-                keys.push((*live_key, *stored_key));
-                live.next();
-                stored.next();
-            }
-        }
-    }
-    (!keys.is_empty()).then(|| AnswerHandoff {
-        run,
-        keys: keys.into(),
-    })
 }
 
 /// A stored work row's entries, oldest first.

@@ -20,11 +20,10 @@ list's reads. A disconnected, unselected, deleting or exhausted history is unava
 An empty page alone does not prove a thread exists: the store also returns it for a
 missing thread. Use the known main thread, a fresh thread row or the committed Clear.
 
-The preview keeps its run key as text grows. While provisional it hides only that run's
-saved assistant segments, and it is not appended to an evicted tail. When `Threads` has
-proof from a tail-reaching read requested after the run settled, `update` returns an
-`AnswerHandoff` to the newest saved assistant event for that run. The list can rekey the
-preview to that event before diffing; other segments have distinct event keys.
+The preview keeps its run keys as text grows. While provisional it hides that run's saved
+text and work, and it is not appended to an evicted tail. A tail-reaching read requested
+after settlement lets the saved rows take over. It does not by itself prove which saved
+row should keep a preview row's list key or reader state.
 
 ## A turn's work
 
@@ -73,11 +72,18 @@ flowchart LR
   that is gone reads as the plain count. Stored order can differ from live
   order around a drawing's steps, and live rows don't count steps, which the shell draws apart
   from the chat.
-- **Handoff.** When storage proves the run, `AnswerHandoff` pairs each live row key with the
-  stored row in its place, newest first, text with text and work with work. A text row facing
-  work has nothing on its side, such as a stopped turn's status-only part, and is passed over;
-  text stored in several events hands its live part to the newest. The view keeps the live keys for those
-  rows in the list and moves the message cursor and open rows to the stored keys.
+- **Handoff.** When the saved reply covers the delivered bytes and matches the retained
+  prefix, each live text part hands its key to the event containing its last visible byte.
+  Identical wording can belong to different events. If two parts point to one event,
+  neither inherits it. If clipping prevents full proof, a byte-exact prefix from a known
+  start can still keep its keys up to the first unknown byte or unmatched call boundary.
+  A partial text slot must match a single saved event through its visible endpoint. Work
+  can transfer independently when the saved group has the same calls; a row of drawing
+  steps alone is not a call. Fully visible, uncut rows may instead keep their keys through
+  the same sequence of text and work slots, even if wording changed. Missing or ambiguous
+  counterparts get no alias. These optional aliases keep
+  the list key, message cursor, live-reading position and expanded work with the matching
+  row; they do not change saved order, stored readers' anchors or whether the list follows Latest.
 - While the preview shows, it hides its run's saved text and work alike.
 
 Delivery, cause and the screenshot receipt come from the stored event. `screenshot_left` is a

@@ -2008,6 +2008,100 @@ fn the_active_message_cursor_survives_the_live_answers_storage_handoff() {
     );
 }
 
+#[test]
+fn the_live_drawing_preamble_keeps_its_message_cursor_when_storage_takes_over() {
+    use kumochi_protocol::message::{CallOutcome, SceneId, Tool, Work};
+    use kumochi_shell_core::threads::chat::{Row, RowKey};
+
+    const PREAMBLE: &str = "I'll draw a square.";
+    const SAY: &str = "\n\nHere is the square.";
+    let run = RunId(7);
+    let mut m = Mounted::new(0);
+    m.core.set_viewport(Size::new(Points(480.0), Points(480.0)));
+    m.chat.fixture_update(|threads, runs| {
+        reply(threads, &older(None), 1..=1, None);
+        runs.apply_state(run, MAIN, Phase::Answering, None);
+        let text = |delta: &str| DataToShell::AssistantText {
+            run,
+            delta: delta.into(),
+        };
+        let work = |work| DataToShell::Work { run, work };
+        for frame in [
+            text(PREAMBLE),
+            work(Work::CallStarted {
+                call: 0,
+                tool: Tool::Draw,
+            }),
+            text(SAY),
+            work(Work::CallEnded {
+                call: 0,
+                outcome: CallOutcome::Done,
+            }),
+        ] {
+            runs.apply_data(frame, 1);
+        }
+    });
+    m.change(Change::Publish);
+    m.key("ArrowUp");
+    m.key("ArrowUp");
+    assert_eq!(m.selected_message(), "Kumo: I'll draw a square.");
+
+    m.chat.fixture_update(|threads, runs| {
+        runs.apply_state(run, MAIN, Phase::Done, None);
+        runs.apply_data(DataToShell::RunEnd { run }, 1);
+        threads.settled(MAIN, run);
+        threads.run_state(MAIN);
+        let request = request(threads, &older(None));
+        let event = |id, kind, text: &str| PageEvent {
+            id: EventId(id),
+            created_ms: 0,
+            run: Some(run),
+            kind,
+            text: text.into(),
+            cut: false,
+        };
+        threads.receive(
+            DataToShell::Page {
+                request,
+                thread: MAIN,
+                events: vec![
+                    event(
+                        6,
+                        PageEventKind::ToolCall {
+                            call: 0,
+                            tool: Tool::Draw,
+                            outcome: CallOutcome::Done,
+                        },
+                        "",
+                    ),
+                    event(5, PageEventKind::AssistantText, SAY),
+                    event(4, PageEventKind::AssistantText, PREAMBLE),
+                    event(3, PageEventKind::NoVisual { scene: SceneId(2) }, ""),
+                ],
+                next: None,
+            },
+            1,
+        );
+    });
+    m.change(Change::Publish);
+    m.chat.read(|_, rows, _| {
+        let answers: Vec<_> = rows
+            .rows()
+            .iter()
+            .filter_map(|(key, row)| matches!(row, Row::Kumo(_)).then_some((*key, *row)))
+            .collect();
+        assert_eq!(
+            answers,
+            [
+                (RowKey::Event(EventId(4)), Row::Kumo(Answer::Stored)),
+                (RowKey::Event(EventId(5)), Row::Kumo(Answer::Stored)),
+            ],
+            "stored rows took over instead of leaving the live answer in place"
+        );
+    });
+    assert_eq!(m.selected_message(), "Kumo: I'll draw a square.");
+}
+
 /// The background turn as history stores it, from event `first`.
 fn background_stored(run: RunId, first: u64, note: &str) -> Vec<PageEvent> {
     use kumochi_protocol::message::{CallOutcome, Tool};
