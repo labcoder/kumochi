@@ -1397,6 +1397,8 @@ fn kumos_box_and_other_replies_wait_while_a_reply_holds_input() {
         answer(&mut shell, &visit, 3, "and a seat"),
         [(ThreadId(3), busy)]
     );
+    // Kumo's box shows on Chat, so the Tasks tab left.
+    let _ = shell.native(NativeEvent::Tasks(visit, TasksInput::Leave), Instant::now());
     let hello = compose::Input::Send("hello".into());
     let _ = shell.native(NativeEvent::Compose(kumo, hello), Instant::now());
     shell.chat_settle(Instant::now());
@@ -1958,10 +1960,246 @@ fn typed_in_box(shell: &mut Shell, words: &str) {
         NativeEvent::Chat(visit.clone(), chat::Input::Enter),
         Instant::now(),
     );
+    shell.enter_shown_pane(&visit);
     let _ = shell.native(
         NativeEvent::Compose(visit, compose::Input::Send(words.into())),
         Instant::now(),
     );
+}
+
+fn hold_phase(thread: ThreadId, phase: Phase) -> LinkEvent {
+    LinkEvent::RunState {
+        generation: 1,
+        run: RunId(5),
+        thread,
+        phase,
+        error: None,
+        origin: None,
+    }
+}
+
+fn assert_next_to_task(sent: &Receiver<DataToBrain>) {
+    assert_eq!(
+        typed(sent),
+        [DataToBrain::TextSubmit {
+            turn: 1,
+            screen: ScreenChoice::None,
+            thread: Some(ThreadId(3)),
+            text: "next".into(),
+        }]
+    );
+}
+
+#[test]
+fn opening_a_task_retires_the_thinking_hold_before_the_next_enter() {
+    let (mut shell, visit, sent, heard) = openable();
+    hold_tests::thinking_hold(&mut shell, &heard, ThreadId(1));
+    let input = TasksInput::Open(Open::Task(ThreadId(3)));
+    let _ = shell.native(NativeEvent::Tasks(visit, input), Instant::now());
+    assert_eq!(target(&shell), Target::Task(ThreadId(3)));
+    hold_tests::assert_hold_retired(&shell, &heard);
+
+    let _ = shell.apply(hold_phase(ThreadId(1), Phase::Answering));
+    let _ = shell.apply(hold_phase(ThreadId(1), Phase::Done));
+    typed_in_box(&mut shell, "next");
+    assert_next_to_task(&sent);
+    assert_eq!(hold_tests::gesture_cancels(&heard), []);
+}
+
+/// A hold still collecting when a task opens: its input goes and its one cancel is told at the
+/// switch, so its later key-up tells the brain nothing, and its receipt ends it. Mutation: drop the
+/// retirement in `Shell::retarget`.
+#[test]
+fn opening_a_task_retires_a_collecting_hold_before_its_key_up() {
+    let (mut shell, visit, _sent, heard) = openable();
+    let now = Instant::now();
+    let held = hold_tests::listening(&mut shell, GestureId(1), now);
+    let input = TasksInput::Open(Open::Task(ThreadId(3)));
+    let _ = shell.native(NativeEvent::Tasks(visit, input), now);
+    assert_eq!(target(&shell), Target::Task(ThreadId(3)));
+    assert_eq!(hold_tests::gesture_cancels(&heard), [GestureId(1)]);
+    assert!(!shell.link.input_is(GestureId(1)));
+
+    hold_tests::release(&mut shell, held, now);
+    let told: Vec<_> = std::iter::from_fn(|| heard.try_recv().ok())
+        .filter(|told| {
+            matches!(
+                told,
+                ControlToBrain::KeyUp { .. } | ControlToBrain::GestureCancel { .. }
+            )
+        })
+        .collect();
+    assert_eq!(told, []);
+    assert!(!shell.hold.state.owns(GestureId(1)));
+}
+
+/// Task 3's box and the task its view shows.
+fn box_on_task_3() -> (Shell, Visit, Visit, Receiver<DataToBrain>) {
+    let (mut shell, visit, sent, _) = openable();
+    let _ = intend(
+        &mut shell,
+        &visit,
+        TasksInput::Open(Open::Task(ThreadId(3))),
+    );
+    let composer = Visit::new(Host::Panel(1));
+    let _ = shell.native(
+        NativeEvent::Chat(composer.clone(), chat::Input::Enter),
+        Instant::now(),
+    );
+    shell.enter_shown_pane(&composer);
+    (shell, visit, composer, sent)
+}
+
+fn sent_to_4(words: &str) -> [DataToBrain; 1] {
+    [DataToBrain::TextSubmit {
+        turn: 1,
+        screen: ScreenChoice::None,
+        thread: Some(ThreadId(4)),
+        text: words.into(),
+    }]
+}
+
+/// Task 3's words, sent after task 4's Open was queued and before task 4 showed, stay in the box:
+/// nothing goes until task 4's box sends from its own pane. Mutation: route a send by its visit
+/// alone in `Model::route`.
+#[test]
+fn a_send_queued_behind_another_tasks_open_waits_for_its_pane() {
+    let (mut shell, visit, composer, sent) = box_on_task_3();
+    let pressed =
+        |words: &str| NativeEvent::Compose(composer.clone(), compose::Input::Send(words.into()));
+    let open = TasksInput::Open(Open::Task(ThreadId(4)));
+    let _ = shell.native(NativeEvent::Tasks(visit, open), Instant::now());
+    let _ = shell.native(pressed("for task 3"), Instant::now());
+    assert_eq!(box_told(&mut shell).0, []);
+    assert_eq!(target(&shell), Target::Task(ThreadId(4)));
+    assert_eq!(typed(&sent), []);
+
+    shell.enter_shown_pane(&composer);
+    let _ = shell.native(pressed("for task 4"), Instant::now());
+    assert_eq!(box_told(&mut shell).0, [Submission::Sent]);
+    assert_eq!(typed(&sent), sent_to_4("for task 4"));
+}
+
+/// A send held for its pair on task 3's pane comes back to no box once task 4 shows, even after
+/// task 4's entry. Mutation: check `held` by its visit and pair alone.
+#[test]
+fn a_held_send_comes_back_only_to_the_pane_it_was_typed_on() {
+    let (mut shell, visit, composer, sent) = box_on_task_3();
+    shell.hold_send(composer.clone(), 1, "for task 3");
+    let open = TasksInput::Open(Open::Task(ThreadId(4)));
+    let _ = shell.native(NativeEvent::Tasks(visit, open), Instant::now());
+    shell.enter_shown_pane(&composer);
+    let _ = shell.apply(LinkEvent::TextReady { generation: 1 });
+    shell.chat_settle(Instant::now());
+    let ready = shell
+        .owed
+        .drain(..)
+        .filter(|owed| matches!(owed, Owed::Next(Next::Compose(Told::Ready(_)))))
+        .count();
+    assert_eq!(ready, 0);
+    assert_eq!(typed(&sent), []);
+}
+
+fn reply_now(shell: &mut Shell, visit: Visit) -> Vec<(ThreadId, Submission)> {
+    let _ = shell.native(
+        NativeEvent::Tasks(visit, reply_to_3("next")),
+        Instant::now(),
+    );
+    shell
+        .owed
+        .iter()
+        .filter_map(|owed| match owed {
+            Owed::Next(Next::Answered(thread, _, Told::Answered { submission, .. })) => {
+                Some((*thread, *submission))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_needs_you_reply_retires_the_thinking_hold_before_submitting() {
+    let (mut shell, visit, sent, heard) = openable();
+    hold_tests::thinking_hold(&mut shell, &heard, ThreadId(1));
+    assert_eq!(
+        reply_now(&mut shell, visit),
+        [(ThreadId(3), Submission::Sent)]
+    );
+    assert_next_to_task(&sent);
+    assert_eq!(target(&shell), Target::Task(ThreadId(3)));
+    hold_tests::assert_hold_retired(&shell, &heard);
+    shell.chat_settle(Instant::now());
+    assert_eq!(typed(&sent), []);
+    assert_eq!(hold_tests::gesture_cancels(&heard), []);
+}
+
+#[test]
+fn a_refused_thinking_hold_cancel_closes_the_pair_before_the_card_can_send() {
+    let (mut shell, visit, sent, heard) = openable();
+    hold_tests::thinking_hold(&mut shell, &heard, ThreadId(1));
+    let pair = shell.open_session().expect("the original pair is open");
+    drop(reads(&sent));
+    assert!(heard.close());
+    let _ = shell.native(
+        NativeEvent::Tasks(visit, reply_to_3("next")),
+        Instant::now(),
+    );
+    assert_eq!(reads(&sent), []);
+    assert!(!pair.open());
+    assert!(!shell.hold.state.owns(GestureId(1)));
+    assert!(!shell.link.input_is(GestureId(1)));
+}
+
+fn assert_answering_ends_hold(
+    shell: &mut Shell,
+    heard: &Receiver<ControlToBrain>,
+    thread: ThreadId,
+) {
+    assert_eq!(shell.chat.runs().stoppable(), Some(RunId(5)));
+    assert_eq!(shell.hold.state.escape_owner(), Some(GestureId(1)));
+    assert!(shell.link.input_is(GestureId(1)));
+    let _ = shell.apply(hold_phase(thread, Phase::Answering));
+    assert!(!shell.hold.state.owns(GestureId(1)));
+    assert!(!shell.link.input_is(GestureId(1)));
+    assert_eq!(hold_tests::gesture_cancels(heard), []);
+}
+
+#[test]
+fn a_same_target_needs_you_reply_preserves_the_thinking_hold() {
+    let (mut shell, visit, sent, heard) = openable();
+    let thread = ThreadId(3);
+    let opened = intend(&mut shell, &visit, TasksInput::Open(Open::Task(thread)));
+    assert!(matches!(
+        opened,
+        Some(Opened::Task {
+            id: ThreadId(3),
+            group: Some(Group::NeedsYou),
+            ..
+        })
+    ));
+    hold_tests::thinking_hold(&mut shell, &heard, thread);
+    let before = revision(&shell);
+    let outcome = reply_now(&mut shell, visit);
+    assert_eq!(target(&shell), Target::Task(thread));
+    assert_eq!(revision(&shell), before);
+    assert_eq!(typed(&sent), []);
+    // The task's detail shows, so the overview is closed and its card's reply does nothing.
+    assert_eq!(outcome, []);
+    assert_answering_ends_hold(&mut shell, &heard, thread);
+}
+
+#[test]
+fn a_refused_task_switch_preserves_the_thinking_hold_until_answering() {
+    let (mut shell, visit, _sent, heard) = openable();
+    let _ = intend(&mut shell, &visit, TasksInput::Delete(ThreadId(3)));
+    assert_eq!(shell.chat.runs().deleting(), [ThreadId(3)]);
+    hold_tests::thinking_hold(&mut shell, &heard, ThreadId(1));
+    let before = revision(&shell);
+    let input = TasksInput::Open(Open::Task(ThreadId(3)));
+    let _ = shell.native(NativeEvent::Tasks(visit, input), Instant::now());
+    assert_eq!(target(&shell), Target::Kumo);
+    assert_eq!(revision(&shell), before);
+    assert_answering_ends_hold(&mut shell, &heard, ThreadId(1));
 }
 
 #[test]

@@ -476,11 +476,27 @@ pub(super) fn listening_from(
 /// `join`'s keys cancel its hold, and the root joins its microphone: its receipt, as the root
 /// tells it, ends the hold.
 pub(in crate::platform::shell) fn cancel(shell: &mut Shell, join: Join, now: Instant) {
+    end(shell, join, Lift::Cancel, now);
+}
+
+/// `join`'s keys release its hold, and the root joins its microphone and tells its receipt.
+pub(in crate::platform::shell) fn release(shell: &mut Shell, join: Join, now: Instant) {
+    end(shell, join, Lift::Release, now);
+}
+
+/// How a hold's keys come up.
+#[derive(Clone, Copy)]
+enum Lift {
+    Cancel,
+    Release,
+}
+
+fn end(shell: &mut Shell, join: Join, lift: Lift, now: Instant) {
     let Join { mut mic, token, .. } = join;
     let gesture = token.gesture();
     let end = HoldKey::End {
         gesture,
-        cancelled: true,
+        cancelled: matches!(lift, Lift::Cancel),
         qpc: 3,
         pointer: None,
         held: TalkHeld::default(),
@@ -517,6 +533,91 @@ pub(super) fn joined(mic: &mut MicOwner) -> Result<StopReceipt, MicError> {
         );
         std::thread::sleep(Duration::from_millis(1));
     }
+}
+
+pub(in crate::platform::shell) fn thinking_hold(
+    shell: &mut Shell,
+    heard: &async_channel::Receiver<ControlToBrain>,
+    thread: ThreadId,
+) {
+    use kumochi_protocol::message::{Phase, RunId, RunOrigin};
+
+    assert_eq!(shell.chat.runs().thread(), Some(thread));
+    let now = Instant::now();
+    let Join { mut mic, token, .. } = listening(shell, G1, now);
+    shell.link.microphone_gate().release(G1);
+    key(
+        shell,
+        HoldKey::End {
+            gesture: G1,
+            cancelled: false,
+            qpc: 3,
+            pointer: None,
+            held: TalkHeld::default(),
+            continuous: true,
+        },
+        now,
+    );
+    assert!(joined(&mut mic).is_ok(), "the fake microphone joined");
+    shell.native(NativeEvent::Mic(MicEvent::Received(token)), now);
+    shell.native(
+        NativeEvent::Mic(MicEvent::Receipt {
+            gesture: G1,
+            receipt: Ok(Finalization::Released { packets: 2 }),
+            count: 2,
+            stopped: None,
+        }),
+        now,
+    );
+    shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RunId(5),
+        thread,
+        phase: Phase::Thinking,
+        error: None,
+        origin: Some(RunOrigin::Hold { gesture: G1 }),
+    });
+    assert_eq!(shell.chat.runs().stoppable(), Some(RunId(5)));
+    assert_eq!(shell.hold.state.status, Some(Text::HoldThinking));
+    assert_eq!(shell.hold.state.escape_owner(), Some(G1));
+    assert!(shell.link.input_is(G1));
+    let releases: Vec<_> = std::iter::from_fn(|| heard.try_recv().ok())
+        .filter(|message| {
+            matches!(
+                message,
+                ControlToBrain::KeyUp { .. } | ControlToBrain::GestureCancel { .. }
+            )
+        })
+        .collect();
+    assert!(matches!(
+        releases.as_slice(),
+        [ControlToBrain::KeyUp {
+            gesture: G1,
+            chunks: 2,
+            ..
+        }]
+    ));
+}
+
+pub(in crate::platform::shell) fn gesture_cancels(
+    heard: &async_channel::Receiver<ControlToBrain>,
+) -> Vec<GestureId> {
+    std::iter::from_fn(|| heard.try_recv().ok())
+        .filter_map(|message| match message {
+            ControlToBrain::GestureCancel { gesture } => Some(gesture),
+            _ => None,
+        })
+        .collect()
+}
+
+pub(in crate::platform::shell) fn assert_hold_retired(
+    shell: &Shell,
+    heard: &async_channel::Receiver<ControlToBrain>,
+) {
+    assert_eq!(gesture_cancels(heard), [G1]);
+    assert!(!shell.hold.state.owns(G1));
+    assert!(!shell.link.input_is(G1));
+    assert_eq!(shell.chat.runs().stoppable(), None);
 }
 
 /// Hold 1 is released and its device joined while its forwarder still drains its tail; hold 2 is

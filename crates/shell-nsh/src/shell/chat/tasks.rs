@@ -765,3 +765,20 @@ fn project(overview: &Overview<'_>) -> Cards {
         ..Cards::default()
     }
 }
+
+#[cfg(test)]
+impl Shell {
+    /// The box's view entering the pane the pump shows now, as its entry tells the pump once the
+    /// pane's projection mounts.
+    pub(crate) fn enter_shown_pane(&mut self, composer: &Visit) {
+        let shown = {
+            let m = self.chat.0.borrow();
+            m.tasks.clone().map(|tasks| (tasks, m.overview.pane))
+        };
+        if let Some((tasks, pane)) = shown {
+            let composer = composer.clone();
+            let entered = super::TasksInput::DetailEntered { composer, pane };
+            self.tasks_input(tasks, entered, Instant::now());
+        }
+    }
+}
