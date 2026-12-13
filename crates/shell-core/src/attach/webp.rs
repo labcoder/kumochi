@@ -1,5 +1,7 @@
-//! Preflight the VP8 dimensions `image-webp` does not check before allocating.
-//! shortcut: remove the preflight when the decoder checks its coded dimensions first.
+//! Preflight the VP8 dimensions `image-webp` does not check against the frame.
+//! shortcut: this prevents an upstream panic (a lossy frame coded larger than its ANMF frame
+//! indexes past the ALPH data, and release builds abort) as well as an oversized allocation.
+//! Remove it when the decoder compares the coded size with the frame first.
 
 use super::{Refusal, check_dimensions};
 

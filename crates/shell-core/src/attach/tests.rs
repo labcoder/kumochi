@@ -209,3 +209,94 @@ fn sealed_debug_prints_dimensions_and_length_not_user_bytes() {
     };
     assert_eq!(format!("{sealed:?}"), "Sealed { bytes: 13, size: [16, 9] }");
 }
+
+const KEYFRAME: [u8; 22] = [
+    0x30, 0x01, 0x00, 0x9d, 0x01, 0x2a, 0x01, 0x00, 0x01, 0x00, 0x0e, 0xc0, 0xfe, 0x25, 0xa4, 0x00,
+    0x03, 0x70, 0, 0, 0, 0,
+];
+
+fn riff(body: &[u8]) -> Vec<u8> {
+    let mut bytes = b"RIFF".to_vec();
+    bytes.extend_from_slice(&u32::try_from(body.len() + 4).unwrap().to_le_bytes());
+    bytes.extend_from_slice(b"WEBP");
+    bytes.extend_from_slice(body);
+    bytes
+}
+
+fn riff_chunk(kind: [u8; 4], payload: &[u8]) -> Vec<u8> {
+    let mut bytes = kind.to_vec();
+    bytes.extend_from_slice(&u32::try_from(payload.len()).unwrap().to_le_bytes());
+    bytes.extend_from_slice(payload);
+    bytes.resize(bytes.len() + payload.len() % 2, 0);
+    bytes
+}
+
+fn keyframe(width: u16, height: u16) -> Vec<u8> {
+    let mut bytes = KEYFRAME.to_vec();
+    bytes[6..8].copy_from_slice(&width.to_le_bytes());
+    bytes[8..10].copy_from_slice(&height.to_le_bytes());
+    bytes
+}
+
+fn animated(frame_payload: &[u8]) -> Vec<u8> {
+    let mut body = b"VP8X\x0a\0\0\0\x02\0\0\0\0\0\0\0\0\0ANIM\x06\0\0\0\0\0\0\0\0\0".to_vec();
+    body.extend_from_slice(&riff_chunk(*b"ANMF", frame_payload));
+    riff(&body)
+}
+
+fn frame_of_one_pixel(chunks: &[u8]) -> Vec<u8> {
+    [&[0; 16][..], chunks].concat()
+}
+
+#[test]
+fn a_keyframe_fixture_decodes_at_its_declared_size() {
+    for (width, height) in [(1, 1), (2, 2)] {
+        let bytes = riff(&riff_chunk(*b"VP8 ", &keyframe(width, height)));
+        assert_eq!(
+            seal(&bytes).unwrap().size(),
+            [u32::from(width), u32::from(height)]
+        );
+    }
+}
+
+#[test]
+fn refuses_an_animation_frame_coded_beyond_the_side_limit() {
+    let frame = frame_of_one_pixel(&riff_chunk(*b"VP8 ", &keyframe(8193, 1)));
+    assert_eq!(seal(&animated(&frame)).unwrap_err(), Refusal::Dimensions);
+}
+
+#[test]
+fn refuses_an_animation_frame_coded_at_another_size_than_its_header() {
+    let chunks = [
+        riff_chunk(*b"ALPH", &[0, 255]),
+        riff_chunk(*b"VP8 ", &keyframe(2, 2)),
+    ]
+    .concat();
+    assert_eq!(
+        seal(&animated(&frame_of_one_pixel(&chunks))).unwrap_err(),
+        Refusal::Decode
+    );
+}
+
+#[test]
+fn refuses_a_webp_chunk_that_runs_past_the_end() {
+    let mut chunk = riff_chunk(*b"JUNK", &[0; 4]);
+    chunk[4..8].copy_from_slice(&6_u32.to_le_bytes());
+    assert_eq!(seal(&riff(&chunk)).unwrap_err(), Refusal::Decode);
+}
+
+#[test]
+fn walks_past_the_pad_byte_of_an_odd_webp_chunk() {
+    let wide = riff_chunk(*b"VP8 ", &keyframe(8193, 1));
+    let bytes = riff(&[riff_chunk(*b"JUNK", &[0; 3]), wide].concat());
+    assert_eq!(seal(&bytes).unwrap_err(), Refusal::Dimensions);
+
+    let mut unpadded = riff_chunk(*b"JUNK", &[0; 3]);
+    unpadded.pop();
+    assert_eq!(seal(&riff(&unpadded)).unwrap_err(), Refusal::Decode);
+}
+
+#[test]
+fn refuses_an_animation_frame_shorter_than_its_header() {
+    assert_eq!(seal(&animated(&[0; 15])).unwrap_err(), Refusal::Decode);
+}

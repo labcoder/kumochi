@@ -78,6 +78,9 @@ pub fn seal_for_claude_code(bytes: &[u8]) -> Result<Sealed, Refusal> {
     seal_to_fit(bytes, [1280, 720])
 }
 
+// shortcut: decoding runs in the caller's process, and the WebP lossless decoder ignores our
+// allocation limit. Sealing must run in a memory-capped, killable worker before OSC-857 part 4
+// (activation) turns it on.
 fn seal_to_fit(bytes: &[u8], [max_width, max_height]: [u32; 2]) -> Result<Sealed, Refusal> {
     if bytes.len() > INPUT_CAP {
         return Err(Refusal::InputTooLarge);
@@ -104,15 +107,14 @@ fn seal_to_fit(bytes: &[u8], [max_width, max_height]: [u32; 2]) -> Result<Sealed
     decoder.set_limits(limits).map_err(decode_refusal)?;
 
     let orientation = decoder.orientation().map_err(decode_refusal)?;
-    let mut image = DynamicImage::from_decoder(decoder).map_err(decode_refusal)?;
-    image.apply_orientation(orientation);
-    let mut rgb = onto_white(image);
-    if rgb.width() > max_width || rgb.height() > max_height {
-        rgb = DynamicImage::ImageRgb8(rgb)
-            .resize(max_width, max_height, FilterType::Triangle)
-            .into_rgb8();
+    let image = DynamicImage::from_decoder(decoder).map_err(decode_refusal)?;
+    // Flatten first: rotating the eight-bit RGB copy is smaller than rotating the decoded pixels.
+    let mut flat = DynamicImage::ImageRgb8(onto_white(image));
+    flat.apply_orientation(orientation);
+    if flat.width() > max_width || flat.height() > max_height {
+        flat = flat.resize(max_width, max_height, FilterType::Triangle);
     }
-    encode_bounded(&rgb, JPEG_CAP)
+    encode_bounded(&flat.into_rgb8(), JPEG_CAP)
 }
 
 fn check_dimensions(width: u32, height: u32) -> Result<(), Refusal> {
