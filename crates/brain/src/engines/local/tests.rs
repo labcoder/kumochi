@@ -1,5 +1,6 @@
 //! The local engine against real sockets on 127.0.0.1:0, the only address a test may use.
 
+use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,17 +14,21 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
 use super::{LocalEngine, deliver};
+use crate::connections::chat::reader::Piece;
 use crate::connections::local::Failure;
 use crate::connections::local::endpoint::LoopbackEndpoint;
 use crate::connections::model::budget::Budget;
 use crate::connections::model::fence::Fence;
 use crate::context::{InputItem, Role, ToolSchema};
 use crate::coordinator::{Input, LeaseId};
+use crate::engines::chat::Mapper;
 use crate::engines::{
-    Answer, Asks, Engine, EngineFailure, Finish, RunRequest, SendGate, SendLease, TurnEvent,
+    Answer, Asks, CallId, Engine, EngineFailure, Finish, Opaque, RunRequest, SendGate, SendLease,
+    ToolName, TurnEvent,
 };
 
 const TEXT: &[u8] = include_bytes!("../../../fixtures/local/synthetic-llama-server-text.sse");
+const CALL: &[u8] = include_bytes!("../../../fixtures/local/synthetic-documented-tool-call.sse");
 const EVENTS: &str =
     "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
 /// How long a test waits to be sure something didn't happen.
@@ -153,6 +158,13 @@ fn text(events: &[TurnEvent]) -> String {
         .collect()
 }
 
+/// A round's mapper still holding `text`, as a read leaves it.
+fn holding(text: &str) -> Mapper {
+    let mut mapper = Mapper::new(&request(Vec::new()).request);
+    assert_eq!(mapper.piece(Piece::Text(text)), ControlFlow::Continue(()));
+    mapper
+}
+
 fn failed(failure: Failure) -> TurnEvent {
     TurnEvent::Finished(Finish::Failed(EngineFailure::Local(failure)))
 }
@@ -184,14 +196,13 @@ async fn a_local_task_sends_exactly_its_text_and_streams_the_answer() {
     );
 }
 
+/// What a Chat Completions body can't carry is refused before any connection: a developer line,
+/// a history call, a result whose call isn't in the request, and a native item that isn't a
+/// stored chat call.
 #[tokio::test]
-async fn anything_but_plain_text_is_refused_before_any_connection() {
+async fn what_a_chat_body_cannot_carry_is_refused_before_any_connection() {
     let call = crate::engines::CallId::new("call_1").expect("call");
-    let tool = ToolSchema {
-        name: "draw",
-        description: "",
-        parameters: serde_json::Value::Null,
-    };
+    let foreign = br#"{"type":"function_call","call_id":"call_1","name":"draw","arguments":"{}"}"#;
     let rows: Vec<(&str, RunRequest)> = vec![
         (
             "developer",
@@ -201,7 +212,7 @@ async fn anything_but_plain_text_is_refused_before_any_connection() {
             ]),
         ),
         (
-            "call",
+            "history call",
             request(vec![
                 message(Role::User, "Hi"),
                 InputItem::FunctionCall {
@@ -212,7 +223,7 @@ async fn anything_but_plain_text_is_refused_before_any_connection() {
             ]),
         ),
         (
-            "output",
+            "result alone",
             request(vec![
                 message(Role::User, "Hi"),
                 InputItem::FunctionOutput {
@@ -221,11 +232,13 @@ async fn anything_but_plain_text_is_refused_before_any_connection() {
                 },
             ]),
         ),
-        ("tools", {
-            let mut offered = request(vec![message(Role::User, "Hi")]);
-            offered.request.tools = vec![tool];
-            offered
-        }),
+        (
+            "foreign item",
+            request(vec![
+                message(Role::User, "Hi"),
+                InputItem::Native(Opaque::new(foreign.to_vec()).expect("item")),
+            ]),
+        ),
     ];
     for (row, request) in rows {
         let (listener, endpoint) = listener().await;
@@ -237,6 +250,77 @@ async fn anything_but_plain_text_is_refused_before_any_connection() {
             "{row} connected"
         );
     }
+}
+
+/// A task's stored round and the draw offer go out as the wire's documented shape, and a call
+/// streamed in pieces comes back started, in pieces, then ready with its stored item.
+#[tokio::test]
+async fn a_stored_round_goes_out_and_a_streamed_call_comes_back_ready() {
+    let (listener, endpoint) = listener().await;
+    let server = serve(listener, CALL);
+    let stored =
+        br#"{"id":"call_0","type":"function","function":{"name":"draw","arguments":"{}"}}"#;
+    let mut request = request(vec![
+        message(Role::User, "Draw"),
+        InputItem::Native(Opaque::new(stored.to_vec()).expect("item")),
+        InputItem::FunctionOutput {
+            call: CallId::new("call_0").expect("call"),
+            output: "done".to_owned(),
+        },
+        message(Role::User, "Again"),
+    ]);
+    request.request.tools = vec![ToolSchema {
+        name: "draw",
+        description: "Draws.",
+        parameters: serde_json::json!({"type": "object"}),
+    }];
+    let gate = granting(&request);
+    let events = played(&engine(endpoint), request, gate, Duration::ZERO).await;
+    let call = CallId::new("call_synthetic_0").expect("call");
+    let item = br#"{"id":"call_synthetic_0","type":"function","function":{"name":"draw","arguments":"{\"shapes\":[]}"}}"#;
+    assert_eq!(
+        events,
+        vec![
+            TurnEvent::ToolCallStarted {
+                call: call.clone(),
+                name: ToolName::Draw,
+            },
+            TurnEvent::ToolArgsDelta {
+                call: call.clone(),
+                delta: r#"{"shapes""#.to_owned(),
+            },
+            TurnEvent::ToolArgsDelta {
+                call: call.clone(),
+                delta: ":[]}".to_owned(),
+            },
+            TurnEvent::ToolCallReady {
+                call,
+                args: r#"{"shapes":[]}"#.to_owned(),
+            },
+            TurnEvent::OutputItem {
+                index: 0,
+                item: Opaque::new(item.to_vec()).expect("item"),
+            },
+            TurnEvent::Finished(Finish::Completed),
+        ]
+    );
+    let sent = timeout(BOUND, server)
+        .await
+        .expect("served")
+        .expect("server");
+    let (_, json) = std::str::from_utf8(&sent)
+        .expect("text")
+        .split_once("\r\n\r\n")
+        .expect("a head");
+    assert_eq!(
+        json,
+        concat!(
+            r#"{"model":"local-model","messages":[{"role":"system","content":"Be brief."},{"role":"user","content":"Draw"},"#,
+            r#"{"role":"assistant","content":"","tool_calls":[{"id":"call_0","type":"function","function":{"name":"draw","arguments":"{}"}}]},"#,
+            r#"{"role":"tool","tool_call_id":"call_0","content":"done"},{"role":"user","content":"Again"}],"#,
+            r#""tools":[{"type":"function","function":{"name":"draw","description":"Draws.","parameters":{"type":"object"}}}],"stream":true}"#,
+        )
+    );
 }
 
 /// A gate that asked would answer Rebuild, so `Request` shows the refusal came first.
@@ -280,30 +364,34 @@ async fn text_beside_a_failure_arrives_before_it() {
         .expect("server");
 }
 
-/// The engine runs no call yet: one fails the round as unreadable at the call itself, after the
-/// text before it, whatever follows it: more text, the length limit or a server error.
+/// A round that fails after a call started readies no call: its text and the call's pieces
+/// arrive, then the failure, whether the length limit or a server error ends it.
 #[tokio::test]
-async fn a_call_in_the_stream_fails_the_round_after_its_earlier_text() {
+async fn a_round_failing_after_a_call_started_readies_no_call() {
     const HI: &str = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hi\"},\"finish_reason\":null}]}\n\n";
-    const CALL: &str = "{\"index\":0,\"id\":\"a\",\"type\":\"function\",\"function\":{\"name\":\"draw\",\"arguments\":\"{}\"}}";
+    const ENTRY: &str = "{\"index\":0,\"id\":\"a\",\"type\":\"function\",\"function\":{\"name\":\"draw\",\"arguments\":\"{}\"}}";
     let started = format!(
-        "data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"tool_calls\":[{CALL}]}},\"finish_reason\":null}}]}}\n\n"
+        "data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"tool_calls\":[{ENTRY}]}},\"finish_reason\":null}}]}}\n\n"
     );
     let rows = [
         (
-            "more text",
-            [HI, &started, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\" late\"},\"finish_reason\":\"tool_calls\"}]}\n\n", "data: [DONE]\n\n"].concat(),
-        ),
-        (
-            "the length limit in the same choice",
-            [HI, &format!("data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"tool_calls\":[{CALL}]}},\"finish_reason\":\"length\"}}]}}\n\n")].concat(),
+            "the length limit",
+            [
+                HI,
+                &started,
+                "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"length\"}]}\n\n",
+            ]
+            .concat(),
+            Failure::Incomplete,
         ),
         (
             "a server error",
             [HI, &started, "data: {\"error\":{\"message\":\"x\"}}\n\n"].concat(),
+            Failure::Provider,
         ),
     ];
-    for (row, stream) in rows {
+    let call = CallId::new("a").expect("call");
+    for (row, stream, failure) in rows {
         let (listener, endpoint) = listener().await;
         let server = serve(listener, stream.into_bytes().leak());
         let request = request(vec![message(Role::User, "Hi")]);
@@ -313,7 +401,15 @@ async fn a_call_in_the_stream_fails_the_round_after_its_earlier_text() {
             events,
             vec![
                 TurnEvent::TextDelta("Hi".to_owned()),
-                failed(Failure::Protocol)
+                TurnEvent::ToolCallStarted {
+                    call: call.clone(),
+                    name: ToolName::Draw,
+                },
+                TurnEvent::ToolArgsDelta {
+                    call: call.clone(),
+                    delta: "{}".to_owned(),
+                },
+                failed(failure),
             ],
             "{row}"
         );
@@ -333,7 +429,12 @@ async fn a_consumer_that_never_takes_gets_nothing_late() {
         .expect("queued");
     timeout(
         BOUND,
-        deliver(&events_tx, "pending".to_owned(), Finish::Completed, QUIET),
+        deliver(
+            &events_tx,
+            &mut holding("pending"),
+            Finish::Completed,
+            QUIET,
+        ),
     )
     .await
     .expect("delivery gave up in time");
@@ -352,7 +453,7 @@ async fn text_cut_by_its_own_wait_is_never_offered_again() {
     for failure in [Failure::Backpressure, Failure::Deadline, Failure::Retired] {
         let (events_tx, mut events) = mpsc::channel(2);
         let cut = Finish::Failed(EngineFailure::Local(failure));
-        timeout(BOUND, deliver(&events_tx, "cut".to_owned(), cut, QUIET))
+        timeout(BOUND, deliver(&events_tx, &mut holding("cut"), cut, QUIET))
             .await
             .expect("delivered");
         drop(events_tx);
@@ -377,13 +478,13 @@ async fn room_that_opens_as_a_reads_wait_ends_takes_nothing() {
         let sender = events_tx.clone();
         let by = tokio::time::Instant::now() + deadline;
         let read = tokio::spawn(async move {
-            let mut text = "late".to_owned();
+            let mut mapper = holding("late");
             let mut out = super::Pending {
-                text: &mut text,
+                mapper: &mut mapper,
                 events: &sender,
             };
             let taken = crate::connections::local::taken_within(&mut out, wait, by).await;
-            (taken, text)
+            (taken, mapper.pop())
         });
         tokio::task::yield_now().await;
         assert_eq!(
@@ -391,10 +492,10 @@ async fn room_that_opens_as_a_reads_wait_ends_takes_nothing() {
             Ok(TurnEvent::TextDelta("earlier".to_owned()))
         );
         tokio::time::advance(QUIET).await;
-        let (taken, text) = read.await.expect("read");
+        let (taken, left) = read.await.expect("read");
         assert_eq!(
-            (taken, text.as_str()),
-            (Err(failure), "late"),
+            (taken, left),
+            (Err(failure), Some(TurnEvent::TextDelta("late".to_owned()))),
             "{failure:?}"
         );
         drop(events_tx);
@@ -412,7 +513,7 @@ async fn room_that_opens_as_the_wait_ends_carries_nothing() {
         .expect("queued");
     let sender = events_tx.clone();
     let delivery = tokio::spawn(async move {
-        deliver(&sender, "pending".to_owned(), Finish::Completed, QUIET).await;
+        deliver(&sender, &mut holding("pending"), Finish::Completed, QUIET).await;
     });
     tokio::task::yield_now().await;
     assert_eq!(

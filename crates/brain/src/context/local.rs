@@ -1,21 +1,26 @@
-//! A local task's request: the app's instructions and the task's own plain turns and answers,
-//! read before anything else a build adds (summaries, notes, time, drawings, screens, tools).
+//! A local task's request: the app's instructions, the task's own turns, answers and stored rounds,
+//! and the one tool a local model is offered, read before anything else a build adds (summaries,
+//! notes, time, drawings, screens).
+
+use std::collections::BTreeSet;
 
 use kumochi_protocol::message::{ConnectionKind, RunId, ThreadId, ThreadKind};
 
 use super::bound::{fixed_bytes, item_bytes};
-use super::build::{instructions, runs};
-use super::{Body, BuildError, Built, InputItem, ModelRequest, Origin, Role, RunSnapshot};
+use super::build::{instructions, render, runs};
+use super::{Body, BuildError, Built, ConnectionTag, InputItem, ModelRequest, Origin, RunSnapshot};
+use crate::engines::DRAW;
 use crate::store::choice::StoredChoice;
 use crate::store::context::Snapshot;
 
 /// Builds the next request of `run` in local task `thread` within `bound` bytes, keeping the
-/// newest whole runs that fit, then ends `snapshot`.
+/// newest whole runs that fit, then ends `snapshot`. The model is offered `draw` alone.
 ///
 /// # Errors
 /// [`BuildError::Unbound`] unless the thread is a live task whose own saved route is local;
-/// [`BuildError::LocalContent`] when it holds anything but plain text; `TooLarge` with no room
-/// when the current run alone is over `bound`, since nothing summarizes a local task.
+/// [`BuildError::LocalContent`] when it holds what a local task can't: a history call or result,
+/// a recall, a note, or a stored round from another route; `TooLarge` with no room when the
+/// current run alone is over `bound`, since nothing summarizes a local task.
 pub(crate) fn build_local(
     snapshot: Snapshot<'_>,
     run: &RunSnapshot,
@@ -52,39 +57,20 @@ fn assemble(
     {
         return Err(BuildError::Unbound);
     }
-    let items = snapshot
-        .plain_conversation(thread, bound)?
-        .ok_or(BuildError::LocalContent)?;
+    let items = snapshot.conversation(thread, None, bound)?;
+    if !items.iter().all(|item| holds(&item.body, run.connection)) {
+        return Err(BuildError::LocalContent);
+    }
+    let tools: Vec<_> = super::tools(run.origin)
+        .into_iter()
+        .filter(|tool| tool.name == DRAW)
+        .collect();
     let instructions = instructions(run);
-    let mut total = fixed_bytes(&instructions, &[]);
+    let mut total = fixed_bytes(&instructions, &tools);
     let mut kept: Vec<Vec<InputItem>> = Vec::new();
+    let mut reached = BTreeSet::new();
     for segment in runs(snapshot, items, current)?.iter().rev() {
-        let mut input: Vec<InputItem> = Vec::new();
-        for item in segment {
-            match &item.body {
-                Body::User(text) => input.push(InputItem::Message {
-                    role: Role::User,
-                    text: text.clone(),
-                }),
-                Body::Assistant(text) => match input.last_mut() {
-                    Some(InputItem::Message {
-                        role: Role::Assistant,
-                        text: open,
-                    }) => open.push_str(text),
-                    _ => input.push(InputItem::Message {
-                        role: Role::Assistant,
-                        text: text.clone(),
-                    }),
-                },
-                Body::Note(_)
-                | Body::Narration { .. }
-                | Body::Call { .. }
-                | Body::History { .. }
-                | Body::Native { .. }
-                | Body::Result { .. }
-                | Body::Recall { .. } => return Err(BuildError::LocalContent),
-            }
-        }
+        let input = render(snapshot, run, segment, None, None, &[], &mut reached)?;
         let bytes = input.iter().map(item_bytes).sum::<usize>();
         if total + bytes > bound {
             if kept.is_empty() {
@@ -100,8 +86,20 @@ fn assemble(
             choice: run.choice.clone(),
             instructions,
             input: kept.into_iter().rev().flatten().collect(),
-            tools: Vec::new(),
+            tools,
         },
         sources: vec![thread],
     })
+}
+
+/// Whether a local task bound to `tag` may hold `body`: its turns and answers, and the rounds
+/// this route stored under that tag with their results.
+fn holds(body: &Body, tag: ConnectionTag) -> bool {
+    match body {
+        Body::User(_) | Body::Assistant(_) | Body::Narration { .. } | Body::Result { .. } => true,
+        Body::Native {
+            kind, connection, ..
+        } => *kind == Some(ConnectionKind::LocalChat) && *connection == tag,
+        Body::Note(_) | Body::Call { .. } | Body::History { .. } | Body::Recall { .. } => false,
+    }
 }

@@ -9,6 +9,7 @@ use std::fmt;
 use kumochi_protocol::message::{ConnectionKind, ModelSlug, RunId, ThreadId};
 
 use super::{Coordinator, Effect, ReplyText, Stale, StoreOp, gate::ReplyGate};
+use crate::connections::facts::{self, Replay};
 use crate::context::{BOUND, Route};
 use crate::dispatch::{Caller, Dispatch, ToolOutput};
 use crate::engines::anthropic::encode::ToolUse;
@@ -350,13 +351,10 @@ impl Coordinator {
         }
         let current = self.current(run)?;
         // Only the routes whose rounds the build replays store them; Claude Code keeps its own.
-        let Some(connection) = current.route.filter(|route| {
-            matches!(
-                route.kind,
-                kumochi_protocol::message::ConnectionKind::ChatGpt
-                    | kumochi_protocol::message::ConnectionKind::AnthropicKey
-            )
-        }) else {
+        let Some(connection) = current
+            .route
+            .filter(|route| facts::of(route.kind).replay != Replay::Text)
+        else {
             return self.fail(run, Failure::Engine, effects);
         };
         let round = current.build.as_ref().map_or(1, |build| build.key().round);
@@ -385,7 +383,7 @@ impl Coordinator {
         let mut key_calls = std::mem::take(&mut current.tools.key_calls);
         key_calls.sort_by_key(|(index, _)| *index);
         current.tools.item_bytes = 0;
-        let after_error = crate::connections::facts::of(connection.kind).repair_notes
+        let after_error = facts::of(connection.kind).repair_notes
             && current.tools.open.iter().any(|open| {
                 matches!(open.output, Some(ToolOutput::Error(_)))
                     || (open.name == ToolName::Draw

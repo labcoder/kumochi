@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use super::{EventKind, NewEvent, Store, StoreError};
 use crate::connections::anthropic::request::{literal, members};
+use crate::connections::chat::request::Call;
 use crate::connections::facts;
 use crate::context::{Body, ConnectionTag, Route};
 use crate::dispatch::ToolOutput;
@@ -244,6 +245,10 @@ pub(super) fn native(body: &str) -> Result<Body, StoreError> {
     } else {
         serde_json::to_vec(&item).map_err(|_| StoreError::RoundRecord)?
     };
+    // A local row that isn't a call the chat encoder takes back reads as no route, like the key's.
+    if kind == Some(ConnectionKind::LocalChat) && Call::stored(&bytes).is_none() {
+        kind = None;
+    }
     Ok(Body::Native {
         kind,
         connection: ConnectionTag(connection),

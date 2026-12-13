@@ -59,7 +59,8 @@ text only, without items, results or recall, so no call or result travels withou
 the kind of the run's choice (`ChatGPT` for none) and the tag that kind had when the turn arrived,
 recorded in its snapshot. Every stored item records both; an item stored before kinds were kept is
 `ChatGPT`'s, and one of a kind this build doesn't know never replays. Claude Code keeps its own
-history and stores no rounds. A stored item or result that doesn't decode, or a result over 64 KiB [guess],
+history and stores no rounds. A local round stores only its calls, each its Chat Completions
+`tool_calls` entry, and replays under the key's pairing rule. A stored item or result that doesn't decode, or a result over 64 KiB [guess],
 fails the build, and their bytes count toward the bound. `append_round` runs those same checks
 on every item and result before it writes, so a round the build would refuse is never stored: its
 write fails and the run ends `failed(store)`, and the thread's next run builds as usual.
@@ -532,7 +533,7 @@ the turn's. Known limits:
 | `InvalidCut` | A tool call is apart from its result, or an item repeats. |
 | `TooLarge { room }` | The parts that can't be dropped are over the bound; `room` is what's left for a summary when the current run fits without one. |
 | `Unbound` | A local build's thread isn't a task whose own saved route is local and bound to the run's local server. |
-| `LocalContent` | A local task holds more than plain turns and answers. |
+| `LocalContent` | A local task holds what it can't carry: a repair note, a history call or result, a recall, or another route's or server's stored round. |
 | `Store` | The read failed. |
 
 No error and no `Debug` output carries message text or names.
@@ -660,7 +661,8 @@ required. The fixture can't fall back to the account engine.
 LM Studio all speak, with no endpoint, socket or credential in it: `request.rs` builds a body and
 `reader.rs` reads a stream. Only the [local transport](#the-local-chat-completions-transport)
 carries it. Its types hold what the wire can say: tool calls and one picture as well as text. The
-[local engine](#the-local-engine) still sends text alone and fails a round that calls a tool.
+[local engine](#the-local-engine) sends text, stored rounds and its tool offer, and runs the calls
+a round makes; no picture reaches it yet.
 
 **The body.** `ChatBody::new(model, messages, tools)` writes `model`, `messages`, `tools` and
 `stream: true`, and is the only way a body is made. A `Message` is one of four kinds:
@@ -831,11 +833,12 @@ server ready (see [store](store.md)), so no run reaches it.
 
 ```mermaid
 flowchart LR
-    P["page reader: choice is local"] --> L["build_local: the task's plain text"]
+    P["page reader: choice is local"] --> L["build_local: the task's turns and rounds, draw offered"]
     L --> A["admission: no screen, no inline summary"]
-    A --> G["LocalEngine: pinned model, encoder"]
+    A --> G["LocalEngine: pinned model, engines::chat::encode"]
     G --> S["stream"]
-    S --> D["pending text, then the outcome"]
+    S --> M["engines::chat::Mapper: pieces to turn events"]
+    M --> D["pending events, then the outcome"]
 ```
 
 **What it sends.** Right after a build resolves the run's choice, a local one takes
@@ -845,22 +848,41 @@ and key results it gathered are dropped unsent; once the run is bound to a local
 rebuilds gather none. The read runs under the reader's scope: its queries stop when it's cancelled or past its
 deadline, and grouping the history into runs checks the same scope every 256 items and at its end. It accepts only a live task (`Origin::Task` of that thread) whose own saved
 route is `local_chat` and that is bound to the server the run arrived under (`Unbound`
-otherwise; one that only inherits a local default isn't bound). It reads the task's stored `user` and `assistant_text` events, and any of them with
-stored metadata, a call, a result or a native item fails the build as `LocalContent`. The
-request is the app's instructions, those turns and answers, and no tools, keeping the newest
-whole runs that fit; nothing summarizes a local task, so a current run alone over the bound
-fails its budget. Its only source is the task.
+otherwise; one that only inherits a local default isn't bound). It reads the task's conversation as
+any build does, and a repair note, a history call or result, a recall, or a stored round from
+another kind or server fails the build as `LocalContent`. Each run then goes through the shared
+render, so a run whose own rounds pair up replays them natively (`Replay::Calls`, as the key's
+do) and any other run replays as its text. The request is the app's instructions, those runs,
+and `draw` alone as the offer, keeping the newest whole runs that fit; nothing summarizes a
+local task, so a current run alone over the bound fails its budget. Its only source is the task.
+The other tools either quote a local task as unavailable or leave the machine, so none is
+offered.
 
 **What it refuses.** Admission fails a local run that carries a screen (`ScreenUnavailable`)
 rather than sending it without one, and fails an oversized one rather than compacting. No title
 or summary job starts on a local route, and the store-side job and compaction reads refuse one
 too. The engine sends only when the request's choice is the local kind and the engine's own
-model; it never changes endpoint or model. Its encoder takes the instructions as `system` and
-each user or assistant message as itself, with no picture and no calls; a `Developer` message,
-any other item, a tool offer or a request that doesn't end with a user message fails the round as
-`Request` before the gate is asked. It runs no call yet: its sink refuses the first call piece, so the round
-ends as `Protocol` right there, after the text before it, whatever follows and however the reads
-split.
+model; it never changes endpoint or model. `engines::chat::encode` takes the instructions as
+`system`, each user or assistant message as itself, each stored call (`Call::stored`, exactly
+what `Call::written` wrote) joined to the assistant text before it, each result as a `tool`
+message, and a picture joined to the user message it follows. A `Developer` message, a history
+call, a screen draw, a native item that isn't a stored chat call, a picture with no user message
+before it, or a body `ChatBody::new` refuses fails the round as `Request` before the gate is
+asked.
+
+**What it runs.** `engines::chat::Mapper` turns the reader's pieces into turn events: text as
+`TextDelta`, a call's start as `ToolCallStarted` (a name Kumochi doesn't offer is
+`ToolName::Unknown`, which dispatch answers with an error and runs nothing), each argument piece
+as `ToolArgsDelta`, so a draw paints as it arrives. A call whose id the request already sent back
+breaks the round as `Protocol`, so a server that reuses ids can't confuse the call ledger. Only a
+stream that ends on `tool_calls` readies its calls: each one's arguments must read as one JSON
+object, with no member repeated, at most 96 deep and its stored item within `Opaque::MAX`, and
+then each goes out in index order as `ToolCallReady` and `OutputItem` (its `Call::written`
+entry). One bad call fails the round as `Protocol` with none of its calls ready. A round that
+fails after a call started, by `length`, an `error` chunk, truncation, the deadline or
+retirement, readies nothing, so nothing is dispatched or stored. The coordinator's tool loop,
+offer checks, consent and dispatch are the same as on every route, and `store_round` stores a
+local round's calls and results as it does the key's.
 
 **Bound to one server.** The runtime holds at most one local server (`runtime/local.rs`): its
 endpoint, model, a generation tag and a fence. Its tag is the local route's `ConnectionTag`, so a
@@ -872,15 +894,15 @@ dispatcher builds a `LocalEngine` only for the server whose tag the current run'
 so an engine built after a replacement never carries an old task to the new endpoint. Inside the
 round, the connect, every read and write poll and the whole round run inside the fence: once it's
 revoked nothing more is connected, written or read, the connection closes, and the round ends as
-`Retired` with its pending text dropped. A write polled before the revocation counts as written;
+`Retired` with its pending events dropped. A write polled before the revocation counts as written;
 none starts after it. A task is bound durably by its first stored turn (see [store](store.md)).
 
-**How it ends.** Text goes to the round's channel only once there's room for it, so the pump
+**How it ends.** Events go to the round's channel only once there's room for each, so the pump
 sets the pace. Each read's wait ends at the earlier of its own cutoff and the round's deadline,
-and the sink checks that cutoff before it hands text on, so room that opens as it passes takes
-nothing; text parsed after the deadline is cut with it. Text a failing read left, then the outcome, go out within one backpressure wait,
-checked against its deadline before each goes out; text whose wait for room was cut, by its
-own cutoff (`Backpressure`) or the round's deadline (`Deadline`), never gets a second. A round whose outcome can't be told in that time is
+and the sink checks that cutoff before it hands an event on, so room that opens as it passes takes
+nothing; events parsed after the deadline are cut with it. Events a failing read left, then the outcome, go out within one backpressure wait,
+checked against its deadline before each goes out; events whose wait for room was cut, by their
+own cutoff (`Backpressure`) or the round's deadline (`Deadline`), never get a second. A round whose outcome can't be told in that time is
 reported by its pump as truncated, which a local route shows as unfinished. A `Rebuild` was never written, so it ends as
 `ReceiptOrdered`. Every other failure maps to fixed copy, and none offers a Retry, a sign-in or
 a cloud recovery:

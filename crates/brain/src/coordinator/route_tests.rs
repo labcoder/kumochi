@@ -1582,3 +1582,57 @@ fn turning_the_screen_off_mid_key_write_ends_the_run_and_admits_nothing_after() 
         "the fact back reopens nothing"
     );
 }
+
+/// A local round's call is answered like any route's, and its round is stored under the local
+/// route with the call's item, so the next build can replay it.
+#[test]
+fn a_local_rounds_call_is_answered_and_its_round_stored() {
+    use crate::engines::{CallId, Finish, Opaque, ToolName, TurnEvent};
+    const LOCAL: ConnectionKind = ConnectionKind::LocalChat;
+    let local = choice(LOCAL, "local-model");
+    let mut core = typed(vec![ready(LOCAL, 7, &["local-model"])]);
+    assert!(started(
+        &core.handle(built_for(key(), &local)).expect("current")
+    ));
+    let call = CallId::new("call_0").expect("call");
+    let item = Opaque::new(
+        br#"{"id":"call_0","type":"function","function":{"name":"launch","arguments":"{}"}}"#
+            .to_vec(),
+    )
+    .expect("small");
+    let mut effects = Vec::new();
+    for event in [
+        TurnEvent::ToolCallStarted {
+            call: call.clone(),
+            name: ToolName::Unknown,
+        },
+        TurnEvent::ToolCallReady {
+            call: call.clone(),
+            args: "{}".to_owned(),
+        },
+        TurnEvent::OutputItem {
+            index: 0,
+            item: item.clone(),
+        },
+        TurnEvent::Finished(Finish::Completed),
+    ] {
+        effects.extend(
+            core.handle(Input::Engine { key: key(), event })
+                .expect("current"),
+        );
+    }
+    let stored = effects.iter().find_map(|effect| match effect {
+        Effect::Store(StoreOp::RoundItems(round)) => Some((
+            round.connection.kind,
+            round.items.clone(),
+            round
+                .calls
+                .iter()
+                .map(|(id, _)| id.clone())
+                .collect::<Vec<_>>(),
+        )),
+        _ => None,
+    });
+    assert_eq!(stored, Some((LOCAL, vec![item], vec![call])), "{effects:?}");
+    assert_eq!(failure(&effects), None);
+}

@@ -14,6 +14,7 @@
     expect(dead_code, reason = "A3b activates the Anthropic mapper")
 )]
 pub(crate) mod anthropic;
+pub(crate) mod chat;
 #[cfg_attr(
     not(test),
     expect(dead_code, reason = "the claude engine (slice 8's C5b) drives it")

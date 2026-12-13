@@ -12,6 +12,7 @@ use super::{
     PictureRecipient, REMOVED, Role, RunSnapshot, Supplied, UNAVAILABLE, note_item, summary_item,
     tools,
 };
+use crate::connections::chat::request::Call;
 use crate::connections::facts::{self, Replay};
 use crate::dispatch::ToolOutput;
 use crate::engines::anthropic::encode::{KeyHistory, ToolUse};
@@ -530,9 +531,9 @@ fn carried_reply(items: &[Item]) -> (Option<usize>, BTreeMap<&str, String>) {
 }
 
 /// Whether a run's stored rounds replay natively on `kind` and `tag`: at least one native item,
-/// every one from that route, and each result answering a call made before it, once. The key
-/// route requires typed calls unique within each group, and a complete group before more text;
-/// `ChatGPT` keeps unfinished rounds as before. A foreign or unpaired row makes the whole run text.
+/// every one from that route, and each result answering a call made before it, once. A calls-only
+/// route (the key's and the local one) requires calls its own encoder takes back, unique within
+/// each group, and a complete group before more text; `ChatGPT` keeps unfinished rounds as before. A foreign or unpaired row makes the whole run text.
 fn replayable(kind: ConnectionKind, tag: ConnectionTag, items: &[Item]) -> bool {
     let key_route = facts::of(kind).replay == Replay::Calls;
     let mut calls = BTreeSet::new();
@@ -560,8 +561,7 @@ fn replayable(kind: ConnectionKind, tag: ConnectionTag, items: &[Item]) -> bool 
                 in_results = false;
                 natives = true;
                 if key_route {
-                    ToolUse::stored(item.bytes())
-                        .is_some_and(|call| calls.insert(call.id().to_owned()))
+                    stored_call(kind, item).is_some_and(|call| calls.insert(call))
                 } else {
                     called(item).is_none_or(|call| calls.insert(call))
                 }
@@ -579,7 +579,18 @@ fn replayable(kind: ConnectionKind, tag: ConnectionTag, items: &[Item]) -> bool 
     natives && (!key_route || answered.len() == calls.len())
 }
 
-/// The call a stored item of `kind` makes, if it makes one.
+/// The id of the call a stored item of a calls-only `kind` holds; none when it isn't one.
+fn stored_call(kind: ConnectionKind, item: &Opaque) -> Option<String> {
+    match kind {
+        ConnectionKind::AnthropicKey => {
+            ToolUse::stored(item.bytes()).map(|call| call.id().to_owned())
+        }
+        ConnectionKind::LocalChat => Call::stored(item.bytes()).map(|call| call.id().to_owned()),
+        ConnectionKind::ChatGpt | ConnectionKind::ClaudeCode => None,
+    }
+}
+
+/// The call a stored `ChatGPT` item makes, if it makes one.
 fn called(item: &Opaque) -> Option<String> {
     let item: Value = serde_json::from_slice(item.bytes()).ok()?;
     let call = item["call_id"]

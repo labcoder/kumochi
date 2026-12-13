@@ -1,9 +1,10 @@
-//! A local task's request: its own plain turns and answers, nothing a build adds.
+//! A local task's request: its own turns, answers and rounds, nothing a build adds.
 
 use kumochi_protocol::message::{ChoiceRead, ConnectionKind};
 
 use super::*;
 use crate::context::local::build_local;
+use crate::dispatch::ToolOutput;
 
 fn local() -> ModelChoice {
     ModelChoice {
@@ -75,7 +76,6 @@ fn a_local_task_sends_its_own_turns_and_answers_alone() {
             message(Role::User, "second ask"),
         ]
     );
-    assert_eq!(built.request.tools, Vec::new());
     assert_eq!(built.request.choice, Some(local()));
     assert_eq!(built.sources, vec![task]);
     let cloud = world
@@ -84,19 +84,102 @@ fn a_local_task_sends_its_own_turns_and_answers_alone() {
     assert_eq!(built.request.instructions, cloud.request.instructions);
 }
 
-/// Text with stored metadata, however malformed or empty, may carry more than the task's own
-/// words.
+/// A local task's own stored round replays as its call and result between the round's text, and
+/// the model is offered `draw` alone.
 #[test]
-fn a_local_task_holding_more_than_plain_text_builds_nothing() {
+fn a_local_task_replays_its_own_rounds_and_is_offered_draw_alone() {
+    let mut world = world("ctx-local-rounds");
+    let (task, _) = world.run(None, "first ask", None);
+    on_local(&mut world, task);
+    let (_, high) = world.store.high_water().expect("ids");
+    let drawn = RunId(high.0 + 1);
+    world
+        .store
+        .begin_turn(task, None, drawn, "draw a box")
+        .expect("turn");
+    let call = br#"{"id":"call_0","type":"function","function":{"name":"draw","arguments":"{}"}}"#;
+    world
+        .store
+        .append_round(
+            (task, drawn),
+            Route {
+                kind: ConnectionKind::LocalChat,
+                tag: ConnectionTag(7),
+            },
+            Some("Drawing."),
+            &[Opaque::new(call.to_vec()).expect("small")],
+            &[(
+                CallId::new("call_0").expect("call"),
+                ToolOutput::Text("drawn".to_owned()),
+            )],
+        )
+        .expect("a local round");
+    world
+        .store
+        .end_run(
+            task,
+            drawn,
+            &[NewEvent {
+                kind: EventKind::AssistantText,
+                text: Some("Done."),
+                body: None,
+            }],
+            RunEnd::Done,
+        )
+        .expect("ended");
+    let (_, current) = world.run(Some(task), "next", None);
+    let built = built(&world, &local_snapshot(task), (task, current), BOUND).expect("built");
+    let stored =
+        br#"{"function":{"arguments":"{}","name":"draw"},"id":"call_0","type":"function"}"#;
+    assert_eq!(
+        built.request.input,
+        vec![
+            message(Role::User, "first ask"),
+            message(Role::User, "draw a box"),
+            message(Role::Assistant, "Drawing."),
+            InputItem::Native(Opaque::new(stored.to_vec()).expect("small")),
+            InputItem::FunctionOutput {
+                call: CallId::new("call_0").expect("call"),
+                output: "drawn".to_owned(),
+            },
+            message(Role::Assistant, "Done."),
+            message(Role::User, "next"),
+        ]
+    );
+    let offered: Vec<_> = built.request.tools.iter().map(|tool| tool.name).collect();
+    assert_eq!(offered, ["draw"]);
+}
+
+/// A repair note, or a stored round from another route, another server or in a shape the chat
+/// encoder can't send back, may carry more than the task's own words.
+#[test]
+fn a_local_task_holding_what_it_cannot_carry_builds_nothing() {
+    let local_call =
+        r#"{"id":"call_1","type":"function","function":{"name":"draw","arguments":"{}"}}"#;
+    let round = |connection: u64, kind: &str, item: &str| {
+        format!(r#"{{"connection":{connection},"kind":"{kind}","item":{item}}}"#)
+    };
     for (row, kind, body) in [
-        (
-            "narration",
-            EventKind::AssistantText,
-            Some(r#"{"draw_call":"call_1"}"#),
-        ),
-        ("malformed", EventKind::AssistantText, Some("not json")),
-        ("empty", EventKind::AssistantText, Some("")),
         ("repair note", EventKind::Note, None),
+        (
+            "a ChatGPT round",
+            EventKind::OutputItem,
+            Some(round(
+                7,
+                "chatgpt",
+                r#"{"type":"function_call","call_id":"call_1","name":"draw","arguments":"{}"}"#,
+            )),
+        ),
+        (
+            "another server's round",
+            EventKind::OutputItem,
+            Some(round(9, "local_chat", local_call)),
+        ),
+        (
+            "not a call",
+            EventKind::OutputItem,
+            Some(round(7, "local_chat", r#"{"type":"message"}"#)),
+        ),
     ] {
         let mut world = world("ctx-local-content");
         let (task, _) = world.run(None, "ask", None);
@@ -115,7 +198,7 @@ fn a_local_task_holding_more_than_plain_text_builds_nothing() {
                 &[NewEvent {
                     kind,
                     text: Some("drawn"),
-                    body,
+                    body: body.as_deref(),
                 }],
                 RunEnd::Done,
             )

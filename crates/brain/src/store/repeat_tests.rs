@@ -277,11 +277,6 @@ fn a_repeated_turn_and_its_partial_answer_stay_out_of_the_models_context() {
         })
         .collect();
     assert_eq!(said, [format!("user: {WORDS}")]);
-    let plain = snapshot
-        .plain_conversation(thread, usize::MAX)
-        .expect("plain")
-        .expect("plain text");
-    assert_eq!(plain.len(), 1);
     let (spoken, _) = snapshot
         .span(thread, None, EventId(u64::from(u32::MAX)), usize::MAX)
         .expect("span");

@@ -145,7 +145,7 @@ in order with surrounding assistant text. Model draw narration uses the existing
 Repair `note` events use the text column but aren't part of the answer. A legacy step commit,
 round write or outcome writes them in order with reply and narration. Native Responses replay
 uses the provider's own items, not a second copy of their notes. Anthropic key replay puts notes
-beside their calls; text fallback keeps them as separate assistant items. Local text-only context
+beside their calls; text fallback keeps them as separate assistant items. A local task's context
 refuses a run containing a note. Event pages return notes as a distinct kind; they are not copied
 as reply text or returned by search, recall or compaction. Their bytes still count as uncovered
 until the run is summarized.
@@ -596,7 +596,7 @@ original's words and no screen, and links the run. Anything else answers `Unrepe
 writes nothing.
 
 A page shows the original as `Repeated { how, failure, screen }` from then on. The model's
-context leaves it out: `conversation`, `plain_conversation`, `span` and the quote's `excerpt`
+context leaves it out: `conversation`, `span` and the quote's `excerpt`
 skip every event of a run whose user event a later run repeats, so neither the question nor a
 partial answer to it is read twice.
 
