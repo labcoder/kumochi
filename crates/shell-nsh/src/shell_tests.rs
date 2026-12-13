@@ -566,7 +566,7 @@ fn failed() -> LinkEvent {
     LinkEvent::State(LinkState::Failed)
 }
 
-pub(super) fn settings_at(generation: u64, position: DockPosition) -> LinkEvent {
+pub(in crate::platform) fn settings_at(generation: u64, position: DockPosition) -> LinkEvent {
     LinkEvent::Settings {
         generation,
         view: SettingsView {

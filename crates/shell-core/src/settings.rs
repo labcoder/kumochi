@@ -20,6 +20,7 @@ mod options;
 mod saves;
 mod voice;
 mod voice_section;
+pub use options::DockPositionPicker;
 pub use saves::{AfterSave, AppearanceChange, BeforeSave, Save, SaveOutcome};
 
 /// One flag per appearance choice: which are saving, or which a save of was refused.

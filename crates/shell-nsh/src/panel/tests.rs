@@ -1,11 +1,12 @@
 use std::future::{pending, ready};
 use std::task::{Context, Poll, Waker};
 
-use kumochi_protocol::message::KumoRate;
+use kumochi_protocol::message::{DockEdge, DockPosition, KumoRate};
+use kumochi_shell_core::link::LinkEvent;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::navigation::{Intent, Section, SettingsTarget};
 use kumochi_shell_core::runs::Models;
-use kumochi_shell_core::settings::AppearanceChange;
+use kumochi_shell_core::settings::{AppearanceChange, Settings as Prefs, Update};
 #[cfg(windows)]
 use nsh_core::element::JsEvent;
 use nsh_core::element::{Component, Environment, NoEvent, Root, Runtime, Scope};
@@ -541,6 +542,7 @@ struct BareSettings<
     const OFFLINE: bool = false,
     const GENERAL: bool = false,
     const WARNING: bool = false,
+    const CUSTOM_POSITION: bool = false,
 >;
 
 thread_local! {
@@ -551,8 +553,27 @@ thread_local! {
     static WARNING_REPLIES: std::cell::RefCell<Option<async_channel::Sender<()>>> = const { std::cell::RefCell::new(None) };
 }
 
-impl<const OFFLINE: bool, const GENERAL: bool, const WARNING: bool> Component
-    for BareSettings<OFFLINE, GENERAL, WARNING>
+fn bare_position_prefs<const CUSTOM_POSITION: bool>() -> Prefs {
+    use crate::platform::shell::tests::settings_at;
+
+    let position = if CUSTOM_POSITION {
+        DockPosition::Along {
+            edge: DockEdge::Top,
+            permille: 175,
+        }
+    } else {
+        DockPosition::TopCenter
+    };
+    let LinkEvent::Settings { view, .. } = settings_at(1, position) else {
+        unreachable!("settings_at makes a settings event")
+    };
+    let mut prefs = Prefs::default();
+    prefs.set_view(view, Update::Unsolicited);
+    prefs
+}
+
+impl<const OFFLINE: bool, const GENERAL: bool, const WARNING: bool, const CUSTOM_POSITION: bool>
+    Component for BareSettings<OFFLINE, GENERAL, WARNING, CUSTOM_POSITION>
 {
     type Props = ();
     type Event = NoEvent;
@@ -560,6 +581,7 @@ impl<const OFFLINE: bool, const GENERAL: bool, const WARNING: bool> Component
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
         use crate::platform::erase::Screen;
         use crate::platform::settings_view::{self, PreferencePress};
+        let prefs = bare_position_prefs::<CUSTOM_POSITION>();
         let screen = signal(Screen {
             opening: Some(1),
             window: 1,
@@ -574,8 +596,7 @@ impl<const OFFLINE: bool, const GENERAL: bool, const WARNING: bool> Component
                     saving: true,
                     status: Some("Saving…".to_owned()),
                 },
-                position: Some(1),
-                position_notice: None,
+
                 quit_warning: Preference {
                     choice: if WARNING {
                         Some(OFFLINE)
@@ -584,6 +605,7 @@ impl<const OFFLINE: bool, const GENERAL: bool, const WARNING: bool> Component
                     },
                     ..Default::default()
                 },
+                ..GeneralDisplay::new(&prefs)
             }),
             ..Screen::default()
         });
@@ -2437,6 +2459,106 @@ fn general_shows_paper_s_rows_with_both_names_as_fields() {
         })
         .expect("the bar position dropdown");
     assert_eq!(&*position, "Top center");
+}
+
+#[test]
+fn a_custom_bar_position_can_be_replaced_by_its_nearest_named_anchor() {
+    for custom in [true, false] {
+        GENERAL_PRESSES.with(|all| all.borrow_mut().clear());
+        let (mut core, items) = if custom {
+            mount::<BareSettings<false, true, false, true>>()
+        } else {
+            mount::<BareSettings<false, true>>()
+        };
+        let trigger = labelled(&items, "Bar position");
+        let access = items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::ViewProps { id, props } if *id == trigger => Some(&props.accessibility),
+                _ => None,
+            })
+            .expect("the position dropdown has accessibility properties");
+        let value = access
+            .value
+            .as_ref()
+            .and_then(|value| value.text.as_deref());
+        let notes = access
+            .described_by
+            .expect("the position dropdown has notes");
+        let has_hint = items.iter().any(|item| {
+            matches!(item, MountItem::Text { id, text, .. }
+                if text.text == "Nearest preset: Top left" && path_from_root(&items, *id).contains(&notes))
+        });
+
+        assert!(core.component_event(trigger, EventKind::Focus, &EventPayload::None));
+        for key in ["down", "enter"] {
+            let stroke = Keystroke::parse(key, Os::Windows).expect("a Windows key");
+            let binding = core
+                .commit()
+                .expect("the dropdown updates its keymap")
+                .items
+                .iter()
+                .rev()
+                .find_map(|item| match item {
+                    MountItem::Keymap(map) => {
+                        map.find_at(ROOT_ID, stroke, false, true, false).fired()
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("the position dropdown handles {key}"));
+            assert!(core.component_event(
+                ROOT_ID,
+                EventKind::KeyCommand,
+                &EventPayload::Value(PayloadValue::Number(f64::from(binding)))
+            ));
+        }
+        let presses = GENERAL_PRESSES.take();
+        if custom {
+            assert_eq!(
+                (value, has_hint, presses),
+                (
+                    Some("Custom position"),
+                    true,
+                    vec![(1, GeneralPress::Position(DockPosition::TopLeft))]
+                )
+            );
+        } else {
+            assert_eq!(
+                (value, has_hint, presses),
+                (Some("Top center"), false, vec![])
+            );
+        }
+    }
+}
+
+#[test]
+fn a_refused_preset_save_restores_the_custom_projection() {
+    use crate::platform::shell::tests::settings_at;
+    use kumochi_protocol::message::{ErrorKey, SettingsOp};
+    use kumochi_shell_core::strings::Text;
+
+    let custom = DockPosition::Along {
+        edge: DockEdge::Top,
+        permille: 175,
+    };
+    let LinkEvent::Settings { view, .. } = settings_at(1, custom) else {
+        unreachable!("settings_at makes a settings event")
+    };
+    let mut prefs = Prefs::default();
+    prefs.set_view(view.clone(), Update::Unsolicited);
+    assert!(prefs.send_dock_position(DockPosition::TopLeft, |op| {
+        assert_eq!(op, SettingsOp::SetDockPosition(DockPosition::TopLeft));
+        true
+    }));
+    assert_eq!(GeneralDisplay::new(&prefs).position, Some(0));
+    prefs.error(ErrorKey::SettingsRefused.into());
+    prefs.set_view(view, Update::Answer);
+
+    let restored = GeneralDisplay::new(&prefs);
+    assert_eq!(prefs.dock_position_choice(), Some(custom));
+    assert_eq!(restored.position_notice, Some(Text::DockError));
+    assert_eq!(restored.position, None);
 }
 
 /// Typing in a name and pressing Quit each send their press under the settings view it was made

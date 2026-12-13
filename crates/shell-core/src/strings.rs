@@ -549,6 +549,7 @@ texts! {
     SettingsUserNameHint => "settings-user-name-hint",
     SettingsBarPosition => "settings-bar-position",
     SettingsBarPositionHelp => "settings-bar-position-help",
+    SettingsBarPositionCustom => "settings-bar-position-custom",
     UserName => "settings-user-name",
     UserNameHelp => "settings-user-name-help",
     SettingsSaving => "settings-saving",
@@ -1205,6 +1206,12 @@ impl Strings {
         let mut args = FluentArgs::new();
         args.set("task", task);
         self.format(text.id(), Some(&args))
+    }
+
+    pub fn nearest_dock_preset(&self, position: Text) -> String {
+        let mut args = FluentArgs::new();
+        args.set("position", self.get(position));
+        self.format("settings-bar-position-nearest", Some(&args))
     }
 
     /// A text that quotes what the user searched for.

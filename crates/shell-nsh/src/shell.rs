@@ -2922,7 +2922,7 @@ impl Quit {
 
 #[cfg(test)]
 #[path = "shell_tests.rs"]
-mod tests;
+pub(in crate::platform) mod tests;
 
 #[cfg(test)]
 #[path = "capture_tests.rs"]

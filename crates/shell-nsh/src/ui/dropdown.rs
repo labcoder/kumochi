@@ -2,7 +2,7 @@
 //! as Paper draws it. Items are named by their place in the list.
 
 use nsh_base::{SelectElement, SelectItem, SelectValue, select, theme};
-use nsh_core::element::{Accessible, ParentElement, SharedString, Styled, px, text, view};
+use nsh_core::element::{Accessible, ParentElement, Prop, SharedString, Styled, px, text, view};
 
 use super::control::{clear, pressable_view};
 use super::theme::{Size, length};
@@ -13,11 +13,12 @@ use super::theme::{Size, length};
 pub(crate) fn dropdown(
     label: String,
     titles: Vec<String>,
-    placeholder: Option<String>,
+    placeholder: impl Into<Prop<Option<String>>>,
     chosen: impl Fn() -> Option<usize> + Clone + 'static,
     disabled: impl Fn() -> bool + Clone + 'static,
     choose: impl Fn(usize) + 'static,
 ) -> SelectElement {
+    let placeholder = placeholder.into();
     let items: Vec<_> = titles
         .iter()
         .enumerate()
@@ -39,7 +40,7 @@ pub(crate) fn dropdown(
             SelectValue::from(value().map(|place| SharedString::from(place.to_string())))
         })
         .disabled(disabled)
-        .placeholder(placeholder.clone().map(SharedString::from))
+        .placeholder(move || placeholder.get().map(SharedString::from))
         .accessibility_label(label)
         .on_change(move |value: &Option<SharedString>| {
             if let Some(Ok(place)) = value.as_deref().map(str::parse) {
@@ -70,7 +71,7 @@ pub(crate) fn dropdown(
                     text(move || {
                         shown()
                             .and_then(|place| titles.get(place).cloned())
-                            .or_else(|| placeholder.clone())
+                            .or_else(|| placeholder.get())
                             .unwrap_or_default()
                     })
                     .text_size(|| px(length(Size::TextBody, 14.0)))
