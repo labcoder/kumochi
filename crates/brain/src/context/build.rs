@@ -225,6 +225,7 @@ pub(super) fn runs(
             | Body::Narration { .. }
             | Body::Native { .. }
             | Body::Result { .. }
+            | Body::Quoted { .. }
             | Body::Recall { .. } => {}
         }
         runs.last_mut().expect("a run was opened above").push(item);
@@ -258,6 +259,10 @@ pub(super) fn runs(
 /// Local narration follows its matching native draw call's position, even if the call is
 /// withheld; unmatched lines stay in the text.
 /// Any other run replays as text only, so no call or result travels without its pair.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one arm per stored body kind, each replayed in its place"
+)]
 pub(super) fn render(
     snapshot: &Snapshot<'_>,
     run: &RunSnapshot,
@@ -352,7 +357,9 @@ pub(super) fn render(
                     withheld.extend(omit.then_some(call));
                 }
             }
-            Body::Result { call, output } if native && !withheld.contains(call.as_str()) => {
+            Body::Result { call, output } | Body::Quoted { call, output }
+                if native && !withheld.contains(call.as_str()) =>
+            {
                 input.push(InputItem::FunctionOutput {
                     call: call.clone(),
                     output: output.clone(),
@@ -427,7 +434,7 @@ impl<'a> KeyReplay<'a> {
             .checked_sub(results.len())
             .ok_or(StoreError::RoundRecord)?;
         if !items[live_at..].iter().zip(results).all(|(item, (id, _))| {
-            matches!(&item.body, Body::Result { call, .. } | Body::Recall { call, .. } if call == id)
+            matches!(&item.body, Body::Result { call, .. } | Body::Quoted { call, .. } | Body::Recall { call, .. } if call == id)
         }) {
             return Err(StoreError::RoundRecord);
         }
@@ -476,7 +483,9 @@ impl<'a> KeyReplay<'a> {
                     .map_err(|_| StoreError::RoundRecord)?;
                 return Ok(Some(InputItem::Native(item)));
             }
-            Body::Result { call, .. } | Body::Recall { call, .. } => call,
+            Body::Result { call, .. } | Body::Quoted { call, .. } | Body::Recall { call, .. } => {
+                call
+            }
             _ => return Ok(None),
         };
         let live = at
@@ -506,7 +515,7 @@ fn carried_reply(items: &[Item]) -> (Option<usize>, BTreeMap<&str, String>) {
     let last = items.iter().rposition(|item| {
         matches!(
             item.body,
-            Body::Native { .. } | Body::Result { .. } | Body::Recall { .. }
+            Body::Native { .. } | Body::Result { .. } | Body::Quoted { .. } | Body::Recall { .. }
         )
     });
     // shortcut: native replay groups each call's lines at its boundary, so it can't preserve
@@ -566,7 +575,7 @@ fn replayable(kind: ConnectionKind, tag: ConnectionTag, items: &[Item]) -> bool 
                     called(item).is_none_or(|call| calls.insert(call))
                 }
             }
-            Body::Result { call, .. } | Body::Recall { call, .. } => {
+            Body::Result { call, .. } | Body::Quoted { call, .. } | Body::Recall { call, .. } => {
                 in_results = true;
                 calls.contains(call.as_str()) && answered.insert(call.as_str())
             }

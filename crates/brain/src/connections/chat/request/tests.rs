@@ -311,7 +311,14 @@ fn a_written_call_reads_back_and_nothing_else_does() {
         )
     };
     let longest = "n".repeat(MAX_NAME_BYTES);
-    assert!(Call::stored(entry(&"i".repeat(64), "function", &longest, "{}").as_bytes()).is_some());
+    let id = "i".repeat(64);
+    let read =
+        Call::stored(entry(&id, "function", &longest, "{}").as_bytes()).expect("at the caps");
+    let read = read.call();
+    assert_eq!(
+        (read.id, read.name, read.arguments),
+        (id.as_str(), longest.as_str(), "{}")
+    );
     for (row, refused) in [
         ("empty id", entry("", "function", "draw", "{}")),
         ("long id", entry(&"i".repeat(65), "function", "draw", "{}")),

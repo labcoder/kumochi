@@ -15,8 +15,8 @@ use tokio::time::timeout;
 
 use super::{LocalEngine, deliver};
 use crate::connections::chat::reader::Piece;
-use crate::connections::local::Failure;
 use crate::connections::local::endpoint::LoopbackEndpoint;
+use crate::connections::local::{Failure, Sink};
 use crate::connections::model::budget::Budget;
 use crate::connections::model::fence::Fence;
 use crate::context::{InputItem, Role, ToolSchema};
@@ -695,4 +695,83 @@ async fn a_server_retired_mid_stream_is_closed_and_heard_no_more() {
         timeout(QUIET, listener.accept()).await.is_err(),
         "no new request"
     );
+}
+
+/// How long a round's sink and delivery take over each recording, read whole or one SSE event
+/// per read, from the reader's pieces to a pump draining the round's channel, as the transport
+/// drives them: the before-and-after workload for a change to them. Sockets and the model are
+/// left out.
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "a timing run for the reference machine, not a check: CARGO_PROFILE_DEV_OPT_LEVEL=3 \
+            cargo test -p kumochi-brain --lib --locked -- --ignored --exact --nocapture \
+            engines::local::tests::delivering_the_recorded_streams"]
+async fn delivering_the_recorded_streams() {
+    const ROUNDS: u32 = 2_000;
+    const LLAMA_SERVER: &[u8] =
+        include_bytes!("../../../fixtures/local/llama-server-b12774-text.sse");
+    const OLLAMA: &[u8] =
+        include_bytes!("../../../fixtures/local/ollama-0.40.19-thinking-text.sse");
+    let rounds = usize::try_from(ROUNDS).expect("small");
+    for (name, recorded) in [("llama-server", LLAMA_SERVER), ("ollama", OLLAMA)] {
+        let mut events = Vec::new();
+        let mut rest = recorded;
+        while let Some(at) = rest.windows(2).position(|pair| pair == b"\n\n") {
+            let (event, tail) = rest.split_at(at + 2);
+            events.push(event);
+            rest = tail;
+        }
+        events.extend((!rest.is_empty()).then_some(rest));
+        for (split, reads) in [("whole", vec![recorded]), ("by event", events)] {
+            let (mut bytes, mut sent) = (0, 0);
+            let began = std::time::Instant::now();
+            for _ in 0..ROUNDS {
+                let (events_tx, mut events_rx) = mpsc::channel(16);
+                let pump = tokio::spawn(async move {
+                    let (mut bytes, mut sent) = (0, 0);
+                    while let Some(event) = events_rx.recv().await {
+                        if let TurnEvent::TextDelta(text) = &event {
+                            bytes += text.len();
+                        }
+                        sent += 1;
+                    }
+                    (bytes, sent)
+                });
+                let deadline = tokio::time::Instant::now() + BOUND;
+                let mut mapper = Mapper::new(&request(Vec::new()).request);
+                let mut reader = crate::connections::chat::reader::Reader::default();
+                for read in &reads {
+                    let mut out = super::Pending {
+                        mapper: &mut mapper,
+                        events: &events_tx,
+                    };
+                    let mut emitted = false;
+                    reader
+                        .feed(read, &mut |piece| {
+                            emitted = true;
+                            out.piece(piece)
+                        })
+                        .expect("a recording reads");
+                    if emitted {
+                        crate::connections::local::taken_within(&mut out, BOUND, deadline)
+                            .await
+                            .expect("taken");
+                    }
+                }
+                let end = reader.finish().expect("a recording ends");
+                mapper.end(end).expect("an answer");
+                deliver(&events_tx, &mut mapper, Finish::Completed, BOUND).await;
+                drop(events_tx);
+                let (round_bytes, round_sent) = pump.await.expect("pump");
+                (bytes, sent) = (bytes + round_bytes, sent + round_sent);
+            }
+            let each = began.elapsed() / ROUNDS;
+            println!(
+                "{name}, {split}: {} ns per stream, {} reads, {} events, {} text bytes",
+                each.as_nanos(),
+                reads.len(),
+                sent / rounds,
+                bytes / rounds
+            );
+        }
+    }
 }

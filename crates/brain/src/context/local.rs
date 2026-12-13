@@ -100,6 +100,10 @@ fn holds(body: &Body, tag: ConnectionTag) -> bool {
         Body::Native {
             kind, connection, ..
         } => *kind == Some(ConnectionKind::LocalChat) && *connection == tag,
-        Body::Note(_) | Body::Call { .. } | Body::History { .. } | Body::Recall { .. } => false,
+        Body::Note(_)
+        | Body::Call { .. }
+        | Body::History { .. }
+        | Body::Quoted { .. }
+        | Body::Recall { .. } => false,
     }
 }

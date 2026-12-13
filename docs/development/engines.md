@@ -533,7 +533,7 @@ the turn's. Known limits:
 | `InvalidCut` | A tool call is apart from its result, or an item repeats. |
 | `TooLarge { room }` | The parts that can't be dropped are over the bound; `room` is what's left for a summary when the current run fits without one. |
 | `Unbound` | A local build's thread isn't a task whose own saved route is local and bound to the run's local server. |
-| `LocalContent` | A local task holds what it can't carry: a repair note, a history call or result, a recall, or another route's or server's stored round. |
+| `LocalContent` | A local task holds what it can't carry: a repair note, a history call or result (a stored round's history result included), a recall, or another route's or server's stored round. |
 | `Store` | The read failed. |
 
 No error and no `Debug` output carries message text or names.
@@ -850,7 +850,9 @@ deadline, and grouping the history into runs checks the same scope every 256 ite
 route is `local_chat` and that is bound to the server the run arrived under (`Unbound`
 otherwise; one that only inherits a local default isn't bound). It reads the task's conversation as
 any build does, and a repair note, a history call or result, a recall, or a stored round from
-another kind or server fails the build as `LocalContent`. Each run then goes through the shared
+another kind or server fails the build as `LocalContent`. A stored round's history result reads
+back as its own `Body::Quoted`, so the refusal sees it before it becomes ordinary output; a
+cloud build replays it as its references' JSON, as before. Each run then goes through the shared
 render, so a run whose own rounds pair up replays them natively (`Replay::Calls`, as the key's
 do) and any other run replays as its text. The request is the app's instructions, those runs,
 and `draw` alone as the offer, keeping the newest whole runs that fit; nothing summarizes a
@@ -871,18 +873,24 @@ before it, or a body `ChatBody::new` refuses fails the round as `Request` before
 asked.
 
 **What it runs.** `engines::chat::Mapper` turns the reader's pieces into turn events: text as
-`TextDelta`, a call's start as `ToolCallStarted` (a name Kumochi doesn't offer is
-`ToolName::Unknown`, which dispatch answers with an error and runs nothing), each argument piece
-as `ToolArgsDelta`, so a draw paints as it arrives. A call whose id the request already sent back
-breaks the round as `Protocol`, so a server that reuses ids can't confuse the call ledger. Only a
-stream that ends on `tool_calls` readies its calls: each one's arguments must read as one JSON
-object, with no member repeated, at most 96 deep and its stored item within `Opaque::MAX`, and
-then each goes out in index order as `ToolCallReady` and `OutputItem` (its `Call::written`
-entry). One bad call fails the round as `Protocol` with none of its calls ready. A round that
-fails after a call started, by `length`, an `error` chunk, truncation, the deadline or
-retirement, readies nothing, so nothing is dispatched or stored. The coordinator's tool loop,
-offer checks, consent and dispatch are the same as on every route, and `store_round` stores a
-local round's calls and results as it does the key's.
+`TextDelta`, a call's start as `ToolCallStarted` with `ToolName::from_wire`'s name, and each
+argument piece as `ToolArgsDelta`. Dispatch answers a call the request didn't offer with an
+error and runs nothing: `NotHere` for a registered tool, `Unknown` for any other name. A call
+whose id the request already sent back breaks the round as `Protocol`, so a server that reuses
+ids can't confuse the call ledger. Only a stream that ends on `tool_calls` readies its calls:
+each one's arguments must read as one JSON object, with no member repeated, at most 96 deep and
+its stored item within `Opaque::MAX`, and then each goes out in index order as `ToolCallReady`
+and `OutputItem` (its `Call::written` entry). One bad call fails the round as `Protocol` with
+none of its calls ready.
+
+That rule covers execution, not drawing. An offered `draw` takes the shared provider-draw path
+as it does on the Anthropic key route: each closed step in its argument pieces is checked, shown
+and stored as it arrives, before the round ends. A round that fails after a call started, by
+`length`, an `error` chunk, truncation, a bad call, the deadline or retirement, readies no call,
+so no call is dispatched and no round is stored; the steps it already drew stay, and the scene
+ends incomplete, exactly as a failed key round leaves them. The coordinator's tool loop, offer
+checks, consent and dispatch are the same as on every route, and `store_round` stores a local
+round's calls and results, which the store takes only as its calls answered once each in order.
 
 **Bound to one server.** The runtime holds at most one local server (`runtime/local.rs`): its
 endpoint, model, a generation tag and a fence. Its tag is the local route's `ConnectionTag`, so a

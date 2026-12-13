@@ -60,14 +60,32 @@ impl Store {
         if connection.kind == ConnectionKind::AnthropicKey {
             return Err(StoreError::RoundRecord);
         }
+        let mut calls = Vec::new();
         let natives = items
             .iter()
             .map(|item| {
                 let body = native_body(connection, item, picture_model)?;
-                native(&body)?;
+                if let Body::Native {
+                    kind: Some(ConnectionKind::LocalChat),
+                    item,
+                    ..
+                } = native(&body)?
+                {
+                    calls.extend(Call::stored(item.bytes()).map(|call| call.id().to_owned()));
+                }
                 Ok(body)
             })
             .collect::<Result<Vec<_>, StoreError>>()?;
+        // A local round is only its calls, each answered once, in order, as its encoder sends it.
+        if connection.kind == ConnectionKind::LocalChat
+            && (calls.len() != items.len()
+                || !calls
+                    .iter()
+                    .map(String::as_str)
+                    .eq(results.iter().map(|(id, _)| id.as_str())))
+        {
+            return Err(StoreError::RoundRecord);
+        }
         self.write_round(ids, text, &natives, results)
     }
 
@@ -298,6 +316,12 @@ pub(super) fn result(body: &str) -> Result<Body, StoreError> {
                 let selection =
                     crate::recall::Selection::decode_round(body).ok_or(StoreError::RoundRecord)?;
                 return Ok(Body::Recall { call, selection });
+            }
+            Some(quoted @ ToolOutput::History(_)) => {
+                return Ok(Body::Quoted {
+                    call,
+                    output: quoted.stored(),
+                });
             }
             // shortcut: history replays as its references' JSON, not the re-read ranges, until
             // the first history tool (PR 15) builds them into native rounds.

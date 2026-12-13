@@ -84,13 +84,9 @@ fn a_local_task_sends_its_own_turns_and_answers_alone() {
     assert_eq!(built.request.instructions, cloud.request.instructions);
 }
 
-/// A local task's own stored round replays as its call and result between the round's text, and
-/// the model is offered `draw` alone.
-#[test]
-fn a_local_task_replays_its_own_rounds_and_is_offered_draw_alone() {
-    let mut world = world("ctx-local-rounds");
-    let (task, _) = world.run(None, "first ask", None);
-    on_local(&mut world, task);
+/// Stores a run of `task` whose local round on server 7 made draw call `call_0` and answered it
+/// with `output`, then the task's next turn; returns that turn's run.
+fn after_a_local_round(world: &mut World, task: ThreadId, output: ToolOutput) -> RunId {
     let (_, high) = world.store.high_water().expect("ids");
     let drawn = RunId(high.0 + 1);
     world
@@ -108,10 +104,7 @@ fn a_local_task_replays_its_own_rounds_and_is_offered_draw_alone() {
             },
             Some("Drawing."),
             &[Opaque::new(call.to_vec()).expect("small")],
-            &[(
-                CallId::new("call_0").expect("call"),
-                ToolOutput::Text("drawn".to_owned()),
-            )],
+            &[(CallId::new("call_0").expect("call"), output)],
         )
         .expect("a local round");
     world
@@ -127,7 +120,17 @@ fn a_local_task_replays_its_own_rounds_and_is_offered_draw_alone() {
             RunEnd::Done,
         )
         .expect("ended");
-    let (_, current) = world.run(Some(task), "next", None);
+    world.run(Some(task), "next", None).1
+}
+
+/// A local task's own stored round replays as its call and result between the round's text, and
+/// the model is offered `draw` alone.
+#[test]
+fn a_local_task_replays_its_own_rounds_and_is_offered_draw_alone() {
+    let mut world = world("ctx-local-rounds");
+    let (task, _) = world.run(None, "first ask", None);
+    on_local(&mut world, task);
+    let current = after_a_local_round(&mut world, task, ToolOutput::Text("drawn".to_owned()));
     let built = built(&world, &local_snapshot(task), (task, current), BOUND).expect("built");
     let stored =
         br#"{"function":{"arguments":"{}","name":"draw"},"id":"call_0","type":"function"}"#;
@@ -148,6 +151,60 @@ fn a_local_task_replays_its_own_rounds_and_is_offered_draw_alone() {
     );
     let offered: Vec<_> = built.request.tools.iter().map(|tool| tool.name).collect();
     assert_eq!(offered, ["draw"]);
+}
+
+/// A result that quotes history or recalls other threads, however its call pairs up, is never
+/// sent to a local model; an error result is the task's own and is.
+#[test]
+fn a_local_tasks_history_or_recall_result_builds_nothing_but_an_error_does() {
+    let quoted = ToolOutput::History(vec![crate::context::HistoryRef {
+        thread: ThreadId(9),
+        first: EventId(1),
+        last: EventId(2),
+    }]);
+    let mut errored = world("ctx-local-results");
+    let (task, _) = errored.run(None, "first ask", None);
+    on_local(&mut errored, task);
+    let recalled = Snapshot::begin(errored.store.conn_for_tests())
+        .expect("snapshot")
+        .select_recall(
+            Origin::Task(task),
+            &crate::recall::Query::Search {
+                query: "ask".into(),
+                task: None,
+            },
+        )
+        .expect("selected");
+    for (row, output) in [
+        ("history", quoted),
+        ("recall", ToolOutput::Recall(recalled)),
+    ] {
+        let mut world = world("ctx-local-results");
+        let (task, _) = world.run(None, "first ask", None);
+        on_local(&mut world, task);
+        let current = after_a_local_round(&mut world, task, output);
+        assert!(
+            matches!(
+                built(&world, &local_snapshot(task), (task, current), BOUND),
+                Err(BuildError::LocalContent)
+            ),
+            "{row}"
+        );
+    }
+    let error = ToolOutput::Error(crate::dispatch::ToolError::Reused);
+    let stored = error.stored();
+    let current = after_a_local_round(&mut errored, task, error);
+    let built = built(&errored, &local_snapshot(task), (task, current), BOUND).expect("built");
+    let answers: Vec<_> = built
+        .request
+        .input
+        .iter()
+        .filter_map(|item| match item {
+            InputItem::FunctionOutput { call, output } => Some((call.as_str(), output.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(answers, [("call_0", stored.as_str())]);
 }
 
 /// A repair note, or a stored round from another route, another server or in a shape the chat
@@ -366,4 +423,68 @@ fn kumo_never_quotes_a_local_tasks_history() {
             .expect("json")
             .contains("secret")
     );
+}
+
+/// A local round is stored only as its calls, each answered once and in order, since that is
+/// the only shape its encoder sends back; anything else writes nothing.
+#[test]
+fn a_local_round_is_stored_only_as_its_calls_answered_in_order() {
+    let call = |id: &str| {
+        Opaque::new(
+            format!(
+                r#"{{"id":"{id}","type":"function","function":{{"name":"draw","arguments":"{{}}"}}}}"#
+            )
+            .into_bytes(),
+        )
+        .expect("small")
+    };
+    let answer = |id: &str| {
+        (
+            CallId::new(id).expect("call"),
+            ToolOutput::Text("drawn".to_owned()),
+        )
+    };
+    let not_a_call = Opaque::new(br#"{"type":"message"}"#.to_vec()).expect("small");
+    let rows = [
+        (
+            "in order",
+            vec![call("a"), call("b")],
+            vec![answer("a"), answer("b")],
+            true,
+        ),
+        (
+            "reversed",
+            vec![call("a"), call("b")],
+            vec![answer("b"), answer("a")],
+            false,
+        ),
+        ("unanswered", vec![call("a")], Vec::new(), false),
+        ("stray", Vec::new(), vec![answer("a")], false),
+        ("not a call", vec![not_a_call], Vec::new(), false),
+    ];
+    for (row, items, results, kept) in rows {
+        let mut world = world("ctx-local-writer");
+        let (task, _) = world.run(None, "ask", None);
+        on_local(&mut world, task);
+        let (_, high) = world.store.high_water().expect("ids");
+        let run = RunId(high.0 + 1);
+        world
+            .store
+            .begin_turn(task, None, run, "draw")
+            .expect("turn");
+        let written = world.store.append_round(
+            (task, run),
+            Route {
+                kind: ConnectionKind::LocalChat,
+                tag: ConnectionTag(7),
+            },
+            None,
+            &items,
+            &results,
+        );
+        assert_eq!(written.is_ok(), kept, "{row}");
+        if !kept {
+            assert!(matches!(written, Err(StoreError::RoundRecord)), "{row}");
+        }
+    }
 }
