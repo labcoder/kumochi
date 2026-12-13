@@ -330,12 +330,16 @@ pub(super) use connected_shell::register_shell;
 pub(crate) const DATA_ROOT_ERROR: &str = "the local application data folder is unavailable";
 #[cfg(target_os = "macos")]
 pub(crate) const DATA_ROOT_ERROR: &str = "macOS Application Support folder is unavailable";
+#[cfg(unix)]
+pub(crate) use fs::publish_file;
 #[cfg(not(any(windows, target_os = "macos")))]
 pub use fs::{config_dir, data_dir};
 #[cfg(not(windows))]
 pub use fs::{free_space, links_unsupported, model_free_space, replace_file};
 #[cfg(unix)]
 pub use unix::product_folder;
+#[cfg(windows)]
+pub(crate) use windows::publish_file;
 #[cfg(target_os = "macos")]
 #[path = "macos/folders.rs"]
 mod folders;

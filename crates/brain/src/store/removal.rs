@@ -94,7 +94,7 @@ fn remove_content(tx: &Transaction<'_>, thread: i64) -> Result<(), StoreError> {
     tx.execute("DELETE FROM runs WHERE thread = ?1", [thread])?;
     tx.execute("DELETE FROM summaries WHERE thread = ?1", [thread])?;
     tx.execute("DELETE FROM actions WHERE thread = ?1", [thread])?;
-    tx.execute("INSERT OR IGNORE INTO purge_owed (id) VALUES (1)", [])?;
+    tx.execute("INSERT OR IGNORE INTO purge_pending (id) VALUES (1)", [])?;
     Ok(())
 }
 

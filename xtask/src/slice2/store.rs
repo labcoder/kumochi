@@ -28,7 +28,7 @@ pub(super) fn outcome(conn: &Connection, run: u64) -> Result<Option<(String, Opt
 
 /// A purge is still owed.
 pub(super) fn purge_pending(conn: &Connection) -> Result<bool> {
-    let owed: i64 = conn.query_row("SELECT count(*) FROM purge_owed", [], |row| row.get(0))?;
+    let owed: i64 = conn.query_row("SELECT count(*) FROM purge_pending", [], |row| row.get(0))?;
     Ok(owed > 0)
 }
 

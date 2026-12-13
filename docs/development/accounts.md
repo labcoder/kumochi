@@ -1027,7 +1027,7 @@ file lives: on Unix, a child spawned at that moment shares the open file until i
 lent by macOS custody still releases only at close.
 `platform::session_lock_path()` uses the Dev data folder in debug builds.
 
-The lock is the profile's one writer lock, for the store (`kumochi.db`) and the credential
+The lock is the profile's one writer lock, for the store (`history.db`) and the credential
 authority alike. The brain takes it after its pipes and before it opens the store, and holds it
 for its whole run. The store thread and the credentials thread each keep a reference to that same
 lock: the store thread until its last close and purge cleanup end, past any wait the brain gave up

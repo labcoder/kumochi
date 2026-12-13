@@ -11,7 +11,8 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use kumochi_protocol::constants::{
-    AUTHORITY_FILE, CLAUDE_CODE_LOCK, CONFIG_FILE, DATA_DIR, LOGS_DIR, SESSION_LOCK, STORE_FILE,
+    AUTHORITY_FILE, CLAUDE_CODE_LOCK, CONFIG_FILE, DATA_DIR, LEGACY_STORE_FILE, LOGS_DIR,
+    SESSION_LOCK, STORE_FILE,
 };
 
 use super::folders::{AppDataError, Pair};
@@ -60,7 +61,7 @@ fn admit(pair: &Pair) -> Result<Admitted, AppDataError> {
     for folder in [&local, &roaming, &logs] {
         held.push(owner_only_product_dir(folder).map_err(refused)?);
     }
-    let mut leaves: Vec<PathBuf> = [STORE_FILE, AUTHORITY_FILE]
+    let mut leaves: Vec<PathBuf> = [STORE_FILE, LEGACY_STORE_FILE, AUTHORITY_FILE]
         .into_iter()
         .flat_map(|db| SQLITE_FILES.map(|suffix| local.join(format!("{db}{suffix}"))))
         .collect();

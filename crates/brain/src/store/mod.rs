@@ -12,6 +12,7 @@ mod actions;
 mod actions_tests;
 #[cfg(test)]
 mod admission_tests;
+mod adopt;
 mod calls;
 #[cfg(test)]
 mod calls_tests;
@@ -150,6 +151,14 @@ pub enum StoreError {
     /// A purge's copy of the store couldn't be written, moved or removed.
     #[error("a purge file couldn't be written, moved or removed")]
     Purge(#[source] io::Error),
+    /// The volume has no room for the copy that moves the store to its own name; the old file
+    /// stays as it was.
+    #[error("no room to move the store to its new name")]
+    AdoptNoRoom,
+    /// The copy that moves the store to its own name couldn't be written or published; the old
+    /// file stays as it was.
+    #[error("the store couldn't be moved to its new name")]
+    Adopt(#[source] io::Error),
     /// SQLite failed.
     #[error("{}", SqlDiagnostic(.0))]
     Sql(rusqlite::Error),
@@ -189,6 +198,8 @@ impl std::fmt::Debug for StoreError {
             Self::Issue => "Issue",
             Self::Closed => "Closed",
             Self::Purge(_) => "Purge",
+            Self::AdoptNoRoom => "AdoptNoRoom",
+            Self::Adopt(_) => "Adopt",
             Self::Sql(_) => return std::fmt::Display::fmt(self, f),
             Self::SceneRow(_) => "SceneRow",
             Self::RoundRecord => "RoundRecord",
@@ -379,7 +390,7 @@ pub struct Store {
     conn: Connection,
     issue_scope: Option<crate::issues::WriteScope>,
     path: PathBuf,
-    /// Mirrors the `purge_owed` row, read only from an open file.
+    /// Mirrors the `purge_pending` row, read only from an open file.
     purge_pending: bool,
     /// False after a swap's reopen failed, until [`Store::reconnect`] opens the file again.
     serving: bool,
@@ -863,6 +874,7 @@ fn connect(path: &Path, create: OpenFlags) -> Result<Connection, StoreError> {
 
 /// The serving connection and whether a purge is owed, migrating first when the file is older.
 fn admit(path: &Path, create: OpenFlags) -> Result<(Connection, bool), StoreError> {
+    adopt::adopt(path)?;
     let mut conn = connect(path, create)?;
     if schema::pending(&conn)? {
         drop(conn);
@@ -876,17 +888,12 @@ fn admit(path: &Path, create: OpenFlags) -> Result<(Connection, bool), StoreErro
 
 /// Migrates the file on a connection that takes SQLite's exclusive lock at its first access and
 /// keeps it, so the migration is refused while any other connection, in any process or session,
-/// holds the file: a brain from before the profile's writer lock can't keep writing beside it.
-/// While alone it also reserves the name such a build's paused swap moves over the store, unless
-/// the file is new and so never had one attached.
+/// holds the file, such as a SQLite tool.
 fn migrate_alone(path: &Path) -> Result<(), StoreError> {
     let conn = open_file(path, OpenFlags::empty())?;
     conn.busy_timeout(Duration::ZERO)?;
     conn.execute_batch("PRAGMA locking_mode = EXCLUSIVE;")?;
     let mut conn = configured(conn)?;
-    if schema::version(&conn)? > 0 {
-        purge::reserve_legacy(path)?;
-    }
     schema::migrate(&mut conn)
 }
 
@@ -932,7 +939,7 @@ fn retired(path: &Path) -> bool {
 /// Whether the file records an owed purge.
 fn owes(conn: &Connection) -> Result<bool, StoreError> {
     Ok(conn
-        .query_row("SELECT 1 FROM purge_owed", [], |_| Ok(()))
+        .query_row("SELECT 1 FROM purge_pending", [], |_| Ok(()))
         .optional()?
         .is_some())
 }

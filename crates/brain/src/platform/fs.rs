@@ -25,6 +25,18 @@ pub fn config_dir() -> Option<PathBuf> {
     None
 }
 
+/// Renames a flushed sibling to the missing `to` and syncs their folder, so the new name outlasts a
+/// crash.
+///
+/// # Errors
+/// Fails when `to` has no folder, or the rename or the folder's sync fails.
+#[cfg(unix)]
+pub(crate) fn publish_file(from: &Path, to: &Path) -> io::Result<()> {
+    let folder = File::open(to.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+    std::fs::rename(from, to)?;
+    rustix::fs::fsync(&folder).map_err(io::Error::from)
+}
+
 /// Replaces a file at an explicit sibling path in an isolated Unix scratch test.
 ///
 /// # Errors

@@ -177,7 +177,7 @@ pub(super) fn check(
     let empty = db.query_row(
         "SELECT (SELECT count(*) FROM threads) = 1 AND EXISTS(SELECT 1 FROM threads WHERE kind = 'main' AND state = 'live' AND model IS NULL)
           AND NOT EXISTS(SELECT 1 FROM runs) AND NOT EXISTS(SELECT 1 FROM events) AND NOT EXISTS(SELECT 1 FROM summaries)
-          AND NOT EXISTS(SELECT 1 FROM actions) AND NOT EXISTS(SELECT 1 FROM purge_owed)",
+          AND NOT EXISTS(SELECT 1 FROM actions) AND NOT EXISTS(SELECT 1 FROM purge_pending)",
         [], |row| row.get::<_, bool>(0),
     ).map_err(|_| anyhow!("cannot verify the disposable store"))?;
     ensure!(empty, "the profile has history or a pending store action");

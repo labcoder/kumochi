@@ -20,7 +20,7 @@ pub fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 /// Moves a flushed sibling into an empty destination without replacement or a copy fallback.
-pub(in crate::platform) fn publish_file(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn publish_file(from: &Path, to: &Path) -> io::Result<()> {
     move_file(from, to, 0)
 }
 

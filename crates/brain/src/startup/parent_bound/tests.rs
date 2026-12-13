@@ -964,7 +964,8 @@ mod first_light {
     use std::sync::OnceLock;
 
     use kumochi_protocol::constants::{
-        AUTHORITY_FILE, CONFIG_FILE, DATA_DIR, FIXTURE_ENV, LOGS_DIR, SHELL_LOCK, STORE_FILE,
+        AUTHORITY_FILE, CONFIG_FILE, DATA_DIR, FIXTURE_ENV, LEGACY_STORE_FILE, LOGS_DIR,
+        SHELL_LOCK, STORE_FILE,
     };
     use objc2_security::{errSecInteractionNotAllowed, errSecItemNotFound, errSecSuccess};
 
@@ -1567,14 +1568,16 @@ mod first_light {
             CONFIG_FILE.to_owned(),
             format!("{CONFIG_FILE}.tmp"),
             format!("{STORE_FILE}.purge-old"),
+            format!("{LEGACY_STORE_FILE}.purge-old"),
         ];
         for db in [
             STORE_FILE.to_owned(),
+            LEGACY_STORE_FILE.to_owned(),
             AUTHORITY_FILE.to_owned(),
             format!("{STORE_FILE}.purge-snapshot"),
-            format!("{STORE_FILE}.purge-snap"),
-            format!("{STORE_FILE}.purge-copy"),
             format!("{STORE_FILE}.purge-clean"),
+            format!("{LEGACY_STORE_FILE}.purge-snapshot"),
+            format!("{LEGACY_STORE_FILE}.purge-clean"),
         ] {
             names.extend(["", "-wal", "-shm", "-journal"].map(|suffix| format!("{db}{suffix}")));
         }

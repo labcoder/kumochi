@@ -55,8 +55,6 @@ fn profile_in_use(name: &str) -> Fixture {
     ] {
         fs::write(local.join(file), b"sentinel").expect("planted file");
     }
-    // The folder an upgrade leaves at a pre-lock build's copy name.
-    fs::create_dir(local.join("kumochi.db.purge-clean")).expect("the reserved folder");
     let config = local.join(CLAUDE_CODE_DIR).join("config");
     fs::create_dir_all(&config).expect("claude folder");
     fs::write(config.join(".credentials.json"), b"x").expect("sign-in file");

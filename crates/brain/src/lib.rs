@@ -405,7 +405,8 @@ fn open_history(
         Err(error) => Err(BrainError::Store(store::StoreError::Folder(error))),
     };
     let has_authority = present(authority)?;
-    // A missing store is created unless a purge's old copy shows it's mid-swap (`Retired`).
+    // A missing store is copied from its old name or created, unless a purge's old copy shows it's
+    // mid-swap (`Retired`).
     let store = if present(path)? {
         store::Store::open_existing(path)
     } else {
@@ -589,7 +590,7 @@ fn a_brain_refused_the_profile_never_opens_the_store() {
 mod profile_files {
     use std::path::Path;
 
-    use kumochi_protocol::constants::AUTHORITY_FILE;
+    use kumochi_protocol::constants::{AUTHORITY_FILE, LEGACY_STORE_FILE};
     use rusqlite::Connection;
 
     use super::{BrainError, open_profile, store};
@@ -619,10 +620,10 @@ mod profile_files {
         std::fs::create_dir_all(scratch.dir()).expect("scratch folder");
         let authority = scratch.db().with_file_name(AUTHORITY_FILE);
         drop(open_profile(&scratch.db()).expect("a first start"));
-        assert_eq!(version(&scratch.db()), 20);
+        assert_eq!(version(&scratch.db()), 19);
         assert_eq!(version(&authority), FRESH_AUTHORITY_VERSION);
         drop(open_profile(&scratch.db()).expect("the next start opens both"));
-        assert_eq!(version(&scratch.db()), 20);
+        assert_eq!(version(&scratch.db()), 19);
     }
 
     #[test]
@@ -638,7 +639,7 @@ mod profile_files {
         std::fs::rename(&built, scratch.db()).expect("the store's name");
         let authority = scratch.db().with_file_name(AUTHORITY_FILE);
         drop(open_profile(&scratch.db()).expect("the start goes on"));
-        assert_eq!(version(&scratch.db()), 20);
+        assert_eq!(version(&scratch.db()), 19);
         assert_eq!(version(&authority), FRESH_AUTHORITY_VERSION);
         assert_eq!(generations(&authority), 0, "signed out");
         let title: String = Connection::open(scratch.db())
@@ -654,9 +655,10 @@ mod profile_files {
     fn history_another_connection_holds_refuses_the_start_as_busy() {
         let scratch = Scratch::new("profile-shared-history");
         let built = store::tests::store_at(scratch.dir(), 12);
-        std::fs::rename(&built, scratch.db()).expect("the store's name");
+        let legacy = scratch.db().with_file_name(LEGACY_STORE_FILE);
+        std::fs::rename(&built, &legacy).expect("the store's old name");
         // A pre-lock brain in another session: a connection that used the file and stays open.
-        let old = Connection::open(scratch.db()).expect("the old brain's connection");
+        let old = Connection::open(&legacy).expect("the old brain's connection");
         old.execute(
             "INSERT INTO threads (title, created_ms, updated_ms) VALUES ('a', 1, 1)",
             [],
@@ -666,10 +668,11 @@ mod profile_files {
             open_profile(&scratch.db()),
             Err(BrainError::ProfileBusy)
         ));
-        assert_eq!(version(&scratch.db()), 12);
+        assert_eq!(version(&legacy), 12);
+        assert!(!scratch.db().exists());
         drop(old);
         drop(open_profile(&scratch.db()).expect("alone, the start goes on"));
-        assert_eq!(version(&scratch.db()), 20);
+        assert_eq!(version(&scratch.db()), 19);
     }
 
     #[test]
@@ -681,7 +684,7 @@ mod profile_files {
         std::fs::remove_file(scratch.db()).expect("the store goes");
         let before = std::fs::read(&authority).expect("the authority");
         drop(open_profile(&scratch.db()).expect("the start goes on"));
-        assert_eq!(version(&scratch.db()), 20);
+        assert_eq!(version(&scratch.db()), 19);
         assert_eq!(std::fs::read(&authority).expect("the authority"), before);
     }
 

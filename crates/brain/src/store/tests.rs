@@ -246,7 +246,7 @@ fn a_newer_schema_is_refused() {
         Store::open(&scratch.db()),
         Err(StoreError::NewerSchema {
             found: 99,
-            known: 20
+            known: 19
         })
     ));
 }
@@ -263,7 +263,7 @@ fn a_v11_store_moves_past_every_version_a_pre_lock_build_knows() {
     let scratch = Scratch::new("schema-v11");
     let db = store_at(scratch.dir(), 11);
     drop(Store::open_existing(&db).expect("the existing store"));
-    assert_eq!(user_version(&db), 20);
+    assert_eq!(user_version(&db), 19);
     let cutoffs: i64 = Connection::open(&db)
         .expect("raw open")
         .query_row("SELECT count(*) FROM chatgpt_recovery_context", [], |row| {
@@ -311,7 +311,7 @@ fn a_recovered_v12_store_keeps_its_cutoff_at_v13() {
         )
         .expect("a store the recovery operation took to v12");
     let store = Store::open_existing(&db).expect("the recovered store");
-    assert_eq!(user_version(&db), 20);
+    assert_eq!(user_version(&db), 19);
     let row: (Vec<u8>, i64, i64) = store
         .conn
         .query_row("SELECT * FROM chatgpt_recovery_context", [], |row| {
@@ -340,26 +340,7 @@ fn a_store_another_connection_holds_is_not_migrated() {
     assert!(matches!(opened, Err(StoreError::Shared)));
     drop(old);
     drop(Store::open_existing(&db).expect("alone, the store opens"));
-    assert_eq!(user_version(&db), 20);
-}
-
-#[test]
-fn a_pre_lock_reattach_fails_on_the_current_store() {
-    let scratch = Scratch::new("schema-pre-lock-reattach");
-    let db = store_at(scratch.dir(), 19);
-    Connection::open(&db)
-        .expect("raw open")
-        .execute("INSERT INTO purge_pending (id) VALUES (1)", [])
-        .expect("a purge a V19 store owes");
-    let store = Store::open_existing(&db).expect("the store");
-    assert!(store.purge_pending(), "the upgrade keeps the owed purge");
-    drop(store);
-    let conn = Connection::open(&db).expect("raw open");
-    // The first statement every pre-lock build runs when it reopens after a purge swap.
-    let Err(error) = conn.prepare("SELECT 1 FROM purge_pending") else {
-        panic!("a pre-lock reopen must not find its table");
-    };
-    assert_eq!(error.to_string(), "no such table: purge_pending");
+    assert_eq!(user_version(&db), 19);
 }
 
 #[test]
@@ -368,7 +349,7 @@ fn a_swap_that_lands_another_format_leaves_the_store_unavailable() {
     let mut store = Store::open(&scratch.db()).expect("store");
     owed_purge(&mut store);
     let copied = clean_copy(&store);
-    Connection::open(beside(&scratch.db(), ".purge-copy"))
+    Connection::open(beside(&scratch.db(), ".purge-clean"))
         .expect("the clean copy")
         .pragma_update(None, "user_version", 12)
         .expect("a pre-lock format");
@@ -376,93 +357,125 @@ fn a_swap_that_lands_another_format_leaves_the_store_unavailable() {
     assert!(matches!(store.reconnect(), Err(StoreError::Replaced)));
 }
 
-/// A pre-lock brain paused inside its swap, after closing the store and before its move, can
-/// resume after this brain closed, and a second one already compacting can then write its copy at
-/// the same fixed name. The first moves whatever is there over the store.
-#[test]
-fn a_legacy_copy_and_move_after_close_cannot_publish_a_stale_copy() {
-    let scratch = Scratch::new("legacy-move");
-    let db = store_at(scratch.dir(), 12);
-    let legacy = beside(&db, ".purge-clean");
-    std::fs::copy(&db, &legacy).expect("the pre-lock brain's finished copy");
-    let mut store = Store::open_existing(&db).expect("alone, the store migrates");
-    owed_purge(&mut store);
-    let _copied = clean_copy(&store);
-    let (later, run) = turn(&mut store, Err("written after the copy"), "later");
-    store.end_run(later, run, &[], RunEnd::Done).expect("ended");
-    drop(store);
-    // The second brain's compaction, as it ran: `VACUUM INTO` its fixed name.
-    let late = Connection::open_in_memory()
-        .expect("the second brain's snapshot")
-        .execute("VACUUM INTO ?1", [legacy.to_str().expect("a UTF-8 path")]);
-    assert!(late.is_err(), "no copy can be written at the old name");
-    // The first brain's swap, as it ran: a second name for the store, then the move.
-    std::fs::hard_link(&db, beside(&db, ".purge-old")).expect("the old brain's link");
-    let moved = crate::platform::replace_file(&legacy, &db);
-    assert!(
-        moved.is_err(),
-        "nothing at the old name moves over the store"
-    );
-    // Its cleanup, as it ran after its failed reopen.
-    assert!(
-        std::fs::remove_file(&legacy).is_err(),
-        "the reservation stays"
-    );
-    std::fs::remove_file(beside(&db, ".purge-old")).expect("only its own link goes");
-    let store = Store::open_existing(&db).expect("the store");
-    let title: String = store
-        .conn
-        .query_row(
-            "SELECT title FROM threads WHERE id = ?1",
-            [super::sql_id(later.0, StoreError::NoThread).expect("id")],
-            |row| row.get(0),
+/// A store at `version` under the old name beside `dir`'s `x.db`, holding one task titled `title`.
+fn legacy_at(dir: &Path, version: usize, title: &str) -> PathBuf {
+    let db = store_at(dir, version);
+    Connection::open(&db)
+        .expect("raw open")
+        .execute(
+            "INSERT INTO threads (title, created_ms, updated_ms) VALUES (?1, 1, 1)",
+            [title],
         )
-        .expect("the write after the copy is kept");
-    assert_eq!(title, "written after the copy");
+        .expect("a task");
+    let old = super::adopt::legacy(&db);
+    std::fs::rename(&db, &old).expect("under the old name");
+    old
 }
 
-/// A pre-lock brain's cleanup runs after its failed reopen, whenever it's scheduled, and unlinks
-/// its snapshot's fixed name; here between the clean and the compaction.
-#[test]
-fn a_legacy_cleanup_inside_a_copy_cannot_blank_the_store() {
-    let scratch = Scratch::new("legacy-cleanup");
-    let db = scratch.db();
-    let mut store = Store::open(&db).expect("store");
-    owed_purge(&mut store);
-    let owed = store.owed().expect("owed").expect("a purge is owed");
-    let (reached, reaching) = std::sync::mpsc::channel();
-    let (releasing, release) = std::sync::mpsc::channel();
-    let cancel = Arc::new(Cancel::pausing(super::Pauses {
-        at: std::sync::Mutex::new(vec![super::Pause {
-            at: super::Point::Compact,
-            reached,
-            release,
-        }]),
-        waiting: None,
-    }));
-    let copied = std::thread::scope(|scope| {
-        let copy = scope.spawn(|| owed.copy(&cancel));
-        reaching.recv().expect("the copy reached its compaction");
-        match std::fs::remove_file(beside(&db, ".purge-snapshot")) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            removed => removed.expect("the old brain's unlink"),
-        }
-        releasing.send(()).expect("released");
-        copy.join().expect("the copy's thread")
-    });
-    let copied = copied.expect("copy").expect("nothing stopped it");
-    assert!(matches!(store.swap(&copied), Ok(Swap::Done)));
-    drop(store);
-    let store = Store::open_existing(&db).expect("the store");
-    let kept: i64 = store
+fn titles(store: &Store) -> Vec<String> {
+    store
         .conn
-        .query_row(
-            "SELECT count(*) FROM threads WHERE title = 'kept'",
+        .prepare("SELECT title FROM threads ORDER BY id")
+        .expect("query")
+        .query_map([], |row| row.get(0))
+        .expect("rows")
+        .collect::<Result<_, _>>()
+        .expect("titles")
+}
+
+/// The store under its old name is copied once to its own and never read again: whatever a build
+/// from before the move does there later changes nothing, and each start removes it.
+#[test]
+fn a_store_under_the_old_name_is_adopted_once_and_swept_at_each_start() {
+    let scratch = Scratch::new("adopt");
+    let old = legacy_at(scratch.dir(), 12, "kept");
+    let db = scratch.dir().join("x.db");
+    let store = Store::open(&db).expect("the adopted store");
+    assert_eq!(titles(&store), ["kept"]);
+    assert_eq!(user_version(&db), 19);
+    store.leftovers().remove().expect("the old file goes");
+    assert!(!old.exists());
+    drop(store);
+    // A build from before the move, resumed: a stale copy moved over the old name, and its debris.
+    Connection::open(&old)
+        .expect("the old build's file")
+        .execute_batch("CREATE TABLE threads (title TEXT); INSERT INTO threads VALUES ('stale');")
+        .expect("its writes");
+    std::fs::write(beside(&old, ".purge-old"), b"old copy").expect("its old copy");
+    let store = Store::open(&db).expect("the store");
+    assert_eq!(titles(&store), ["kept"]);
+    assert!(store.leftovers().exist());
+    store.leftovers().remove().expect("removed again");
+    assert!(!old.exists() && !beside(&old, ".purge-old").exists());
+}
+
+/// Until the copy is published, every failure or crash leaves the old file as it was, and the
+/// next start copies again; a full volume is its own refusal. Once published, the old file is only
+/// debris, even before it's removed.
+#[test]
+fn an_interrupted_adoption_starts_over_from_the_untouched_old_file() {
+    let scratch = Scratch::new("adopt-interrupted");
+    let old = legacy_at(scratch.dir(), 12, "kept");
+    let db = scratch.dir().join("x.db");
+    let staged = beside(&db, ".adopting");
+    let bytes = std::fs::read(&old).expect("the old file");
+    let full = super::adopt::adopt_with(&db, |_, staged| {
+        std::fs::write(staged, b"partial").expect("part of the copy");
+        Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_FULL),
+            None,
+        ))
+    });
+    assert!(matches!(full, Err(StoreError::AdoptNoRoom)), "{full:?}");
+    assert!(!db.exists() && !staged.exists());
+    assert_eq!(std::fs::read(&old).expect("the old file"), bytes);
+    // A crash inside the copy leaves part of it.
+    std::fs::write(&staged, b"partial").expect("part of the copy");
+    let store = Store::open(&db).expect("copied again");
+    assert_eq!(titles(&store), ["kept"]);
+    assert!(!staged.exists());
+    drop(store);
+    Connection::open(&old)
+        .expect("raw open")
+        .execute(
+            "INSERT INTO threads (title, created_ms, updated_ms) VALUES ('later', 2, 2)",
             [],
-            |row| row.get(0),
         )
-        .expect("count");
-    assert_eq!(kept, 1, "the history the purge kept is still there");
+        .expect("a write to the old file after the copy");
+    let store = Store::open(&db).expect("the store");
+    assert_eq!(titles(&store), ["kept"]);
+}
+
+/// The copy takes the old file's exclusive lock, so it's refused while a build from before the
+/// profile's writer lock, or anything else, holds the file.
+#[test]
+fn an_old_file_another_connection_holds_is_not_adopted() {
+    let scratch = Scratch::new("adopt-shared");
+    let old = legacy_at(scratch.dir(), 12, "kept");
+    let db = scratch.dir().join("x.db");
+    let holder = Connection::open(&old).expect("another connection");
+    holder
+        .query_row("SELECT count(*) FROM threads", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .expect("a read");
+    assert!(matches!(Store::open(&db), Err(StoreError::Shared)));
+    assert!(!db.exists());
+    drop(holder);
+    assert_eq!(titles(&Store::open(&db).expect("alone")), ["kept"]);
+}
+
+/// An old build's purge left mid-swap: its old copy may be the only one, so nothing is created.
+#[test]
+fn an_old_file_mid_swap_refuses_the_start() {
+    let scratch = Scratch::new("adopt-retired");
+    std::fs::create_dir_all(scratch.dir()).expect("folder");
+    let db = scratch.dir().join("x.db");
+    let kept = beside(&super::adopt::legacy(&db), ".purge-old");
+    std::fs::write(&kept, b"old copy").expect("the old build's old copy");
+    assert!(matches!(Store::open(&db), Err(StoreError::Retired)));
+    assert!(!db.exists());
+    assert_eq!(std::fs::read(&kept).expect("kept"), b"old copy");
 }
 
 /// A connection in exclusive locking mode blocks even the first read, so the open never reaches
@@ -926,10 +939,10 @@ fn a_copy_that_cant_replace_the_file_keeps_the_old_store_serving() {
     let copied = clean_copy(&store);
     assert!(matches!(store.swap(&copied), Err(StoreError::Purge(_))));
     assert!(store.purge_pending());
-    assert_eq!(rows(&store.conn, "purge_owed"), 1);
+    assert_eq!(rows(&store.conn, "purge_pending"), 1);
     assert_eq!(
         purge_files(&scratch.db()),
-        vec![beside(&scratch.db(), ".purge-copy")]
+        vec![beside(&scratch.db(), ".purge-clean")]
     );
     let (thread, run) = turn(&mut store, Err("served"), "still served");
     store
@@ -1069,7 +1082,7 @@ fn a_write_after_the_snapshot_keeps_the_old_file_and_the_purge_owed() {
     assert_eq!(store.swap(&copied).expect("swap"), Swap::Stale);
     assert_eq!(
         purge_files(&scratch.db()),
-        vec![beside(&scratch.db(), ".purge-copy")]
+        vec![beside(&scratch.db(), ".purge-clean")]
     );
     assert!(store.purge_pending());
     assert!(contains_marker(&scratch.db()), "the old file stays");
@@ -1111,7 +1124,7 @@ fn a_failed_copy_leaves_nothing_and_a_retry_finishes() {
     store
         .conn
         .execute_batch(
-            "CREATE TRIGGER keep_owed BEFORE DELETE ON purge_owed BEGIN
+            "CREATE TRIGGER keep_owed BEFORE DELETE ON purge_pending BEGIN
                  SELECT RAISE(ABORT, 'kept');
              END;",
         )
@@ -1127,7 +1140,7 @@ fn a_failed_copy_leaves_nothing_and_a_retry_finishes() {
         1,
         "the deleted rows stay gone"
     );
-    assert_eq!(rows(&store.conn, "purge_owed"), 1);
+    assert_eq!(rows(&store.conn, "purge_pending"), 1);
     assert!(store.purge_pending());
 
     store
@@ -1167,9 +1180,9 @@ fn a_failed_swap_restores_the_busy_timeout_and_a_retry_finishes() {
     assert_eq!(wait, 1234);
     assert_eq!(
         purge_files(&scratch.db()),
-        vec![beside(&scratch.db(), ".purge-copy")]
+        vec![beside(&scratch.db(), ".purge-clean")]
     );
-    assert_eq!(rows(&store.conn, "purge_owed"), 1);
+    assert_eq!(rows(&store.conn, "purge_pending"), 1);
     assert!(store.purge_pending());
     assert!(contains_marker(&scratch.db()), "the old file stays");
 
@@ -1190,7 +1203,7 @@ fn a_copy_left_by_a_crash_is_never_swapped_in_and_the_next_copy_replaces_it() {
     // The brain dies before the swap, with only the clean copy left.
     assert_eq!(
         purge_files(&scratch.db()),
-        vec![beside(&scratch.db(), ".purge-copy")]
+        vec![beside(&scratch.db(), ".purge-clean")]
     );
     drop((copied, store));
 
@@ -1199,7 +1212,7 @@ fn a_copy_left_by_a_crash_is_never_swapped_in_and_the_next_copy_replaces_it() {
     assert!(store.purge_pending());
     assert_eq!(purge(&mut store), Swap::Done);
     assert_eq!(purge_files(&scratch.db()), Vec::<PathBuf>::new());
-    assert_eq!(rows(&store.conn, "purge_owed"), 0);
+    assert_eq!(rows(&store.conn, "purge_pending"), 0);
 }
 
 #[test]
@@ -1313,10 +1326,10 @@ fn a_link_that_fails_otherwise_keeps_the_old_store() {
     });
     assert!(matches!(swapped, Err(StoreError::Purge(_))));
     assert!(store.purge_pending());
-    assert_eq!(rows(&store.conn, "purge_owed"), 1, "the old file serves");
+    assert_eq!(rows(&store.conn, "purge_pending"), 1, "the old file serves");
     assert_eq!(
         purge_files(&scratch.db()),
-        vec![beside(&scratch.db(), ".purge-copy")]
+        vec![beside(&scratch.db(), ".purge-clean")]
     );
 }
 
@@ -1333,12 +1346,12 @@ fn a_move_that_fails_after_the_link_keeps_the_old_store_under_one_name() {
     let holder = std::fs::OpenOptions::new()
         .read(true)
         .share_mode(FILE_SHARE_READ)
-        .open(beside(&scratch.db(), ".purge-copy"))
+        .open(beside(&scratch.db(), ".purge-clean"))
         .expect("held");
     assert!(matches!(store.swap(&copied), Err(StoreError::Purge(_))));
     assert_eq!(
         purge_files(&scratch.db()),
-        vec![beside(&scratch.db(), ".purge-copy")],
+        vec![beside(&scratch.db(), ".purge-clean")],
         "the old store's second name is gone"
     );
     assert!(store.purge_pending());
@@ -1398,7 +1411,7 @@ fn a_leftover_that_cant_be_removed_doesnt_stop_the_start() {
     drop(store);
     // A folder in the copy's place can't be removed as a file.
     let mut clean = scratch.db().into_os_string();
-    clean.push(".purge-copy");
+    clean.push(".purge-clean");
     std::fs::create_dir(&clean).expect("in the way");
 
     let store = Store::open(&scratch.db()).expect("the store still opens");

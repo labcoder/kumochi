@@ -98,7 +98,7 @@ pub(super) fn run(folder: &Path) -> Result<Row> {
     let detail = format!(
         "marker in T's title, user text, assistant text (upper case) and step label; delete \
          answered {outcome:?}, brain killed and restarted; the purge's whole result (no row, no \
-         purge_owed, no purge file) after {attempts} start(s); marker found in 0 of {} files \
+         purge_pending, no purge file) after {attempts} start(s); marker found in 0 of {} files \
          while running and 0 of {files} after quitting (.db, -wal, -shm, logs; UTF-8, any case), \
          0 of {} values in {} tables, 0 FTS matches; the kept thread's marker was found in {} \
          files, {} values and {} FTS matches. Retrieval, summaries and Claude Code (slices 3 and \
@@ -118,7 +118,7 @@ pub(super) fn run(folder: &Path) -> Result<Row> {
 }
 
 /// Starts the brain until its purge's whole result is in: no row of the thread, no
-/// `purge_owed` and no purge file. Returns the starts it took, and the files read and the
+/// `purge_pending` and no purge file. Returns the starts it took, and the files read and the
 /// marker's hits while the last brain ran.
 fn purge(
     case: &Case,

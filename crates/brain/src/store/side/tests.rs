@@ -203,7 +203,7 @@ fn a_swap_holds_both_side_connections_until_the_store_is_back() {
             let reading = &control;
             workers.spawn(move || {
                 read.send(side.read_until::<i64, StoreError>(reading, |conn, _| {
-                    Ok(conn.query_row("SELECT count(*) FROM purge_owed", [], |row| row.get(0))?)
+                    Ok(conn.query_row("SELECT count(*) FROM purge_pending", [], |row| row.get(0))?)
                 }))
                 .expect("reader result");
             });
