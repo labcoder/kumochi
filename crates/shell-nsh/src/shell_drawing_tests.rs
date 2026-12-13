@@ -1101,6 +1101,34 @@ fn from_welcome_esc_stops_then_clears_a_drawing_before_it_closes_welcome() {
     );
 }
 
+#[test]
+fn off_welcome_the_app_windows_esc_leaves_a_drawing_and_the_page_alone() {
+    use crate::platform::erase::{Page, Press};
+
+    for page in [Page::Refused, Page::Maintenance] {
+        let jobs = Jobs::default();
+        let (mut shell, heard, _stage) = presented(&jobs);
+        let mut fresh =
+            super::tests::settings_at(1, kumochi_protocol::message::DockPosition::Center);
+        let LinkEvent::Settings { view, .. } = &mut fresh else {
+            unreachable!("the fixture sends settings")
+        };
+        view.onboarded = false;
+        let _ = shell.apply(fresh);
+        shell.erase_screen();
+        assert!(matches!(shell.screen.page, Page::Welcome(_)));
+        shell.show(page);
+        let window = shell.window;
+        drop(controls(&heard));
+        shell.native(
+            NativeEvent::Erase(Press::WelcomeEscape { window }),
+            Instant::now(),
+        );
+        shell.erase_screen();
+        assert_eq!(controls(&heard), [], "{page:?}: Esc stops nothing");
+    }
+}
+
 /// A drawing shell whose scene A is prepared, opened and presented.
 pub(super) fn presented(jobs: &Jobs) -> (Shell, Receiver<ControlToBrain>, fixture::Stage) {
     presented_with(jobs, WIRED)

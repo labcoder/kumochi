@@ -2,6 +2,7 @@
 //! the maintenance window that holds the profile, and the restart that ends the shell once.
 
 use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use async_channel::Receiver;
@@ -18,7 +19,10 @@ use kumochi_shell_core::runs::{EraseStatus, Maintenance, Models, Notice};
 use kumochi_shell_core::settings::{AppearanceChange, Update};
 use kumochi_shell_core::strings::Strings;
 use nsh_core::element::{Component, IntoElement, NoEvent, Root, Scope};
-use nsh_core::{ApproxTextEngine, Core, MountItem, Points, Size};
+use nsh_core::{
+    AccessibilityRole, ApproxTextEngine, Core, EventKind, EventPayload, KeyEvent, MountItem,
+    NodeId, Points, PressEvent, ROOT_ID, Size,
+};
 
 use super::tests::settings_at;
 use super::{
@@ -173,6 +177,7 @@ fn welcome_and_privacy_agree_on_whether_a_talk_hold_can_share_the_screen() {
                     settings,
                     |_| {},
                     |_, _, _, _| {},
+                    Rc::default(),
                 ))
                 .child(settings_view::content(
                     settings,
@@ -2318,4 +2323,224 @@ fn maintenance_holds_the_profile_until_the_new_one_opens() {
         "the ordinary profile opened"
     );
     assert_eq!(shell.screen.status, EraseStatus::Available);
+}
+
+thread_local! {
+    static ESCAPES: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The app window's real content for Welcome's `step`, mounted as the shell mounts it, with the
+/// window's id; every Esc it tells the shell lands in `ESCAPES`, and Finish later moves the page to
+/// the Greeting step, as a brain-driven step change would.
+fn mounted_welcome(step: Welcome) -> (Core<ApproxTextEngine>, Vec<MountItem>, u64) {
+    use nsh_core::element::view;
+
+    thread_local! {
+        static SCREEN: RefCell<Option<Screen>> = const { RefCell::new(None) };
+    }
+
+    struct AppPage;
+
+    impl Component for AppPage {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            let screen = SCREEN.take().expect("the pump's screen");
+            let window = screen.window;
+            let settings = Settings::new(|| view().into_element());
+            settings.screen.set(screen);
+            crate::platform::erase::content(
+                window,
+                settings,
+                move |press| match press {
+                    Press::WelcomeEscape { window } => {
+                        ESCAPES.with_borrow_mut(|escapes| escapes.push(window));
+                    }
+                    Press::FinishLater { .. } => {
+                        let mut next = settings.screen.get_untracked();
+                        next.page = Page::Welcome(Welcome::Greeting);
+                        settings.screen.set(next);
+                    }
+                    _ => {}
+                },
+                |_, _, _, _| {},
+                |_| {},
+            )
+        }
+    }
+
+    let mut shell = Shell::new(LinkHandle::detached());
+    shell.show(Page::Welcome(step));
+    shell.erase_screen();
+    let window = shell.screen.window;
+    SCREEN.set(Some(shell.screen));
+    ESCAPES.take();
+    let mut core = Core::new(ApproxTextEngine, Size::new(Points(440.0), Points(620.0)));
+    core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
+    core.mount_root(&Root::new::<AppPage>(|| ()));
+    let items = core.commit().expect("the app page mounted").items;
+    (core, items, window)
+}
+
+/// An Esc the way the engine hands one to the app: to every enabled view on the path from `from`
+/// up to its window's root, `from` being the focused view or, with nothing focused, the root.
+fn escape_along(core: &mut Core<ApproxTextEngine>, from: NodeId, edit: impl Fn(&mut KeyEvent)) {
+    let mut path = Vec::new();
+    core.key_path(from, &mut path);
+    for node in path {
+        let mut key = KeyEvent::default();
+        key.key = "Escape".into();
+        edit(&mut key);
+        core.component_event(node, EventKind::KeyDown, &EventPayload::Key(key));
+    }
+}
+
+#[test]
+fn welcome_escape_reaches_the_app_window_with_nothing_focused() {
+    let (mut core, items, window) = mounted_welcome(Welcome::Shortcut);
+    let finish_later = items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Text { id, text, .. } if &*text.text == "Finish later" => Some(*id),
+            _ => None,
+        })
+        .expect("Finish later is mounted");
+
+    escape_along(&mut core, ROOT_ID, |_| {});
+    assert_eq!(
+        ESCAPES.take(),
+        [window],
+        "an Esc with nothing focused closes Welcome once"
+    );
+
+    escape_along(&mut core, finish_later, |_| {});
+    assert_eq!(
+        ESCAPES.take(),
+        [window],
+        "an Esc from a focused control closes it once, not twice"
+    );
+
+    escape_along(&mut core, finish_later, |key| key.modifiers.shift = true);
+    escape_along(&mut core, finish_later, |key| key.default_prevented = true);
+    escape_along(&mut core, finish_later, |key| key.repeat = true);
+    escape_along(&mut core, ROOT_ID, |key| key.default_prevented = true);
+    assert_eq!(
+        ESCAPES.take(),
+        Vec::<u64>::new(),
+        "Shift+Esc, a consumed Esc and a held key are not Welcome's"
+    );
+}
+
+#[test]
+fn welcome_escape_waits_while_the_language_list_is_open() {
+    let (mut core, items, window) = mounted_welcome(Welcome::Language);
+    let list = items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::ViewProps { id, props }
+                if props.accessibility.label.as_deref() == Some("Language") =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .expect("the language dropdown");
+    let toggle = |core: &mut Core<ApproxTextEngine>| {
+        assert!(
+            core.component_event(
+                list,
+                EventKind::Press,
+                &EventPayload::Press(PressEvent::default())
+            ),
+            "the language dropdown takes the press"
+        );
+    };
+
+    toggle(&mut core);
+    escape_along(&mut core, list, |_| {});
+    assert_eq!(
+        ESCAPES.take(),
+        Vec::<u64>::new(),
+        "a raw Esc while the list reports open is not Welcome's"
+    );
+
+    toggle(&mut core);
+    escape_along(&mut core, list, |_| {});
+    assert_eq!(
+        ESCAPES.take(),
+        [window],
+        "the next Esc closes Welcome once the list is closed"
+    );
+}
+
+#[test]
+fn a_new_welcome_step_clears_the_open_list_veto() {
+    let (mut core, items, window) = mounted_welcome(Welcome::Language);
+    let list = items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::ViewProps { id, props }
+                if props.accessibility.label.as_deref() == Some("Language") =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .expect("the language dropdown");
+    assert!(
+        core.component_event(
+            list,
+            EventKind::Press,
+            &EventPayload::Press(PressEvent::default())
+        ),
+        "the language dropdown takes the press"
+    );
+    escape_along(&mut core, list, |_| {});
+    assert_eq!(
+        ESCAPES.take(),
+        Vec::<u64>::new(),
+        "the open list vetoes the Esc"
+    );
+
+    let text = items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Text { id, text, .. } if &*text.text == "Finish later" => Some(*id),
+            _ => None,
+        })
+        .expect("Finish later is mounted");
+    let parent = |child: NodeId| {
+        items.iter().find_map(|item| match item {
+            MountItem::Insert {
+                parent, child: of, ..
+            } if *of == child => Some(*parent),
+            _ => None,
+        })
+    };
+    let finish_later = std::iter::successors(Some(text), |node| parent(*node))
+        .find(|node| {
+            items.iter().any(|item| {
+                matches!(item, MountItem::ViewProps { id, props } if id == node
+                    && props.accessibility.role == AccessibilityRole::Button)
+            })
+        })
+        .expect("Finish later is in a button");
+    assert!(
+        core.component_event(
+            finish_later,
+            EventKind::Press,
+            &EventPayload::Press(PressEvent::default())
+        ),
+        "Finish later takes the press"
+    );
+    core.commit().expect("the next step mounted");
+    escape_along(&mut core, ROOT_ID, |_| {});
+    assert_eq!(
+        ESCAPES.take(),
+        [window],
+        "the step that replaced the open list hears Esc"
+    );
 }

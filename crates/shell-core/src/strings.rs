@@ -549,6 +549,7 @@ texts! {
     SettingsUserNameHint => "settings-user-name-hint",
     SettingsBarPosition => "settings-bar-position",
     SettingsBarPositionHelp => "settings-bar-position-help",
+    SettingsBarPositionCustom => "settings-bar-position-custom",
     UserName => "settings-user-name",
     UserNameHelp => "settings-user-name-help",
     SettingsSaving => "settings-saving",
@@ -784,8 +785,10 @@ texts! {
     AnthropicTitle => "anthropic-title",
     AnthropicIntro => "anthropic-intro",
     AnthropicDisclosure => "anthropic-check-disclosure",
+    AnthropicSavedKeyDisclosure => "anthropic-saved-key-check-disclosure",
     AnthropicBilling => "anthropic-billing",
     AnthropicPaste => "anthropic-paste",
+    AnthropicPasteUnavailable => "anthropic-paste-unavailable",
     AnthropicReplaceNote => "anthropic-replace-note",
     AnthropicMissing => "anthropic-missing",
     AnthropicSaving => "anthropic-saving",
@@ -812,6 +815,10 @@ texts! {
     AnthropicAdminKey => "error-anthropic-key-admin-key",
     AnthropicWorkspaceRequired => "error-anthropic-key-workspace-required",
     AnthropicRefused => "error-anthropic-key-rejected",
+    AnthropicSubscriptionTokenReason => "anthropic-subscription-token-reason",
+    AnthropicAdminKeyReason => "anthropic-admin-key-reason",
+    AnthropicWorkspaceRequiredReason => "anthropic-workspace-required-reason",
+    AnthropicRefusedReason => "anthropic-refused-reason",
 
     // Claude Code
     ClaudeProvider => "claude-provider",
@@ -1206,6 +1213,12 @@ impl Strings {
         let mut args = FluentArgs::new();
         args.set("task", task);
         self.format(text.id(), Some(&args))
+    }
+
+    pub fn nearest_dock_preset(&self, position: Text) -> String {
+        let mut args = FluentArgs::new();
+        args.set("position", self.get(position));
+        self.format("settings-bar-position-nearest", Some(&args))
     }
 
     /// A text that quotes what the user searched for.

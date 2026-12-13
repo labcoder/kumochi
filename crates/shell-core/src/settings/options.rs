@@ -4,6 +4,12 @@ use super::Settings;
 use crate::presence::geometry::Position;
 use crate::strings::{Strings, Text};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DockPositionPicker {
+    Named(usize),
+    Custom { nearest: Text },
+}
+
 impl Settings {
     /// The picker rows (connection, slug, label) and checked index. A default absent from the
     /// catalogs comes first, named by its slug.
@@ -67,6 +73,17 @@ impl Settings {
     /// The dock position cells in grid order, with their caption tokens.
     pub fn dock_position_options() -> impl Iterator<Item = (DockPosition, Text)> {
         DockPosition::ALL.into_iter().zip(Text::POSITIONS)
+    }
+
+    pub fn dock_position_picker(&self) -> Option<DockPositionPicker> {
+        let choice = self.dock_position_choice()?;
+        let index = Position::from(choice).standard_index();
+        if matches!(choice, DockPosition::Along { .. }) {
+            let nearest = *Text::POSITIONS.get(index)?;
+            Some(DockPositionPicker::Custom { nearest })
+        } else {
+            Some(DockPositionPicker::Named(index))
+        }
     }
 
     /// The checked dock position cell, using the nearest named position for an along-edge choice.

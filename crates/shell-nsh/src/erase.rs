@@ -2,7 +2,7 @@
 //! host shows, and the app window's maintenance page. What each says is a plain projection of shell-core's
 //! erase status and the link's state, tested without `NativeShell`; the views only lay it out.
 
-use std::{fmt, sync::Arc};
+use std::{cell::Cell, fmt, rc::Rc, sync::Arc};
 
 use kumochi_protocol::constants::{ERASE_CONNECTIONS_GUIDE_URL, ERASE_OLD_GUIDE_URL};
 use kumochi_protocol::message::Category;
@@ -15,9 +15,10 @@ use nsh_base::{checkbox, theme};
 use nsh_core::LiveRegion;
 use nsh_core::element::{
     AccessibilityRole, Accessible, AnyElement, ComponentBuilder, Element, ElementTarget,
-    IntoElement, ParentElement, Signal, Styled, computed, dynamic, effect, element_ref, open_url,
-    px, scroll, signal, spawn, text, view, when,
+    Interactive, IntoElement, KeyEvent, ParentElement, Signal, Styled, computed, dynamic, effect,
+    element_ref, open_url, px, scroll, signal, spawn, text, view, when,
 };
+use nsh_core::keymap::Modifiers;
 
 use super::settings_view::{
     AboutDisplay, GeneralDisplay, PrivacyDisplay, Settings, VoiceDisplay, VoicePress,
@@ -387,9 +388,22 @@ pub(crate) fn content(
         })
     });
     let pad = || px(length(Size::PadWindow, 28.0));
+    let list_open = Rc::new(Cell::new(false));
+    let escape_open = Rc::clone(&list_open);
+    let escape = tell.clone();
     view()
         .size_full()
         .bg(|| theme().background)
+        .on_key_down(move |event: &KeyEvent| {
+            if event.key == "Escape"
+                && !event.repeat
+                && !event.default_prevented
+                && event.modifiers == Modifiers::default()
+                && !escape_open.get()
+            {
+                escape(Press::WelcomeEscape { window });
+            }
+        })
         .child(dynamic(move || {
             let tell = tell.clone();
             match page.get() {
@@ -401,12 +415,22 @@ pub(crate) fn content(
                             .child(maintenance_page(screen, tell, retry.clone())),
                     )
                     .into_element(),
-                Page::Welcome(step) => view()
-                    .key(step.recorded().progress().to_string())
-                    .size_full()
-                    .p(pad)
-                    .child(welcome(step, window, settings, tell, onboard.clone()))
-                    .into_element(),
+                Page::Welcome(step) => {
+                    list_open.set(false);
+                    view()
+                        .key(step.recorded().progress().to_string())
+                        .size_full()
+                        .p(pad)
+                        .child(welcome(
+                            step,
+                            window,
+                            settings,
+                            tell,
+                            onboard.clone(),
+                            Rc::clone(&list_open),
+                        ))
+                        .into_element()
+                }
                 Page::Refused => scroll()
                     .size_full()
                     .child(view().p(pad).child(refused_page(screen, move || {

@@ -413,6 +413,21 @@ fn the_search_field_says_search_and_is_named_for_tasks() {
     assert_eq!(label.as_deref(), Some("Search tasks"));
 }
 
+impl TasksState {
+    pub(in crate::platform) fn reopen_reply(self, thread: ThreadId) {
+        if self.answering.get_untracked() != Some(thread) {
+            self.toggle(thread);
+        }
+    }
+
+    pub(in crate::platform) fn with_reply(thread: ThreadId, words: &str) -> Self {
+        let state = Self::new();
+        state.toggle(thread);
+        state.edit_reply(words);
+        state
+    }
+}
+
 #[test]
 fn a_reply_keeps_its_words_until_sent_as_they_read_and_then_its_field_closes() {
     let runtime = Runtime::default();
@@ -425,17 +440,22 @@ fn a_reply_keeps_its_words_until_sent_as_they_read_and_then_its_field_closes() {
         submission,
         to: kumochi_shell_core::runs::Target::Task(ThreadId(2)),
     };
-    state.answered(ThreadId(2), told(Submission::Refused(Text::TurnBusy)));
+    let draft = state.draft_stamp(ThreadId(2));
+    state.answered(
+        ThreadId(2),
+        &draft,
+        told(Submission::Refused(Text::TurnBusy)),
+    );
     assert_eq!(state.reply.get_untracked(), "21 to 25");
     assert_eq!(state.notice.get_untracked(), Some(Text::TurnBusy));
     assert_eq!(state.answering.get_untracked(), Some(ThreadId(2)));
-    state.answered(ThreadId(3), told(Submission::Sent));
+    state.answered(ThreadId(3), &draft, told(Submission::Sent));
     assert_eq!(
         state.reply.get_untracked(),
         "21 to 25",
         "another card's answer leaves this field"
     );
-    state.answered(ThreadId(2), told(Submission::Sent));
+    state.answered(ThreadId(2), &draft, told(Submission::Sent));
     assert_eq!(state.reply.get_untracked(), "");
     assert_eq!(state.notice.get_untracked(), None);
     assert_eq!(state.answering.get_untracked(), None);
@@ -450,6 +470,7 @@ fn a_refused_reply_keeps_its_words_when_its_card_closes_and_opens_again() {
     state.reply.set("21 to 25".into());
     state.answered(
         ThreadId(2),
+        &state.draft_stamp(ThreadId(2)),
         Told::Answered {
             sent: "21 to 25".into(),
             submission: Submission::Refused(Text::TurnBusy),
@@ -477,6 +498,7 @@ fn a_reply_closed_before_its_answer_still_settles_its_words() {
     state.toggle(ThreadId(2));
     state.answered(
         ThreadId(2),
+        &state.draft_stamp(ThreadId(2)),
         Told::Answered {
             sent: "21 to 25".into(),
             submission: Submission::Sent,
@@ -492,7 +514,7 @@ fn a_reply_closed_before_its_answer_still_settles_its_words() {
 }
 
 thread_local! {
-    static REPLIED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    static REPLIED: RefCell<Vec<TasksInput>> = const { RefCell::new(Vec::new()) };
 }
 
 struct Replying;
@@ -509,9 +531,7 @@ impl Component for Replying {
             state,
             || false,
             |input| match input {
-                TasksInput::Answer { thread, words } => {
-                    REPLIED.with_borrow_mut(|all| all.push(format!("{}: {words}", thread.0)));
-                }
+                TasksInput::Answer { .. } => REPLIED.with_borrow_mut(|all| all.push(input)),
                 other => CLOSED.with_borrow_mut(|all| all.push(other)),
             },
         )
@@ -558,10 +578,34 @@ fn an_open_reply_field_is_named_for_its_task_and_sends_its_words_there() {
         core.component_event(field, EventKind::ChangeText, &typed);
         core.component_event(field, EventKind::SubmitEditing, &typed);
     }
+    drop(core.commit());
+    let send = pressable(&core, &items, "Send");
+    assert!(core.component_event(
+        send,
+        EventKind::Press,
+        &EventPayload::Press(nsh_core::PressEvent::default())
+    ));
+    let replies = REPLIED.take();
+    let [
+        TasksInput::Answer {
+            thread: ThreadId(2),
+            draft,
+            words,
+        },
+        pressed,
+    ] = replies.as_slice()
+    else {
+        panic!("expected a post from nonblank Enter and one from Send, got {replies:?}");
+    };
+    assert_eq!(words, "21 to 25");
     assert_eq!(
-        REPLIED.with_borrow(Clone::clone),
-        ["2: 21 to 25"],
-        "Enter on blank words sends nothing, as Send can't"
+        pressed,
+        &TasksInput::Answer {
+            thread: ThreadId(2),
+            draft: draft.clone(),
+            words: "21 to 25".into(),
+        },
+        "both gestures captured the same draft"
     );
 }
 

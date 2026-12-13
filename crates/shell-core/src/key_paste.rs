@@ -14,11 +14,29 @@ use zeroize::Zeroizing;
 
 use crate::platform::clipboard::{
     ClipboardRefusal, KeyClipboardRead, KeyClipboardResult, MAX_KEY_CLIPBOARD_BYTES,
+    key_paste_admitted,
 };
 use crate::platform::credential::{PastedAnthropicKey, StageError, StagePermit, write_key_stage};
 use crate::strings::Text;
 
 const PASTE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Whether this build offers the key row's Paste; see [`key_paste_admitted`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PasteAdmission {
+    Admitted,
+    Unavailable,
+}
+
+impl Default for PasteAdmission {
+    fn default() -> Self {
+        if key_paste_admitted() {
+            Self::Admitted
+        } else {
+            Self::Unavailable
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Attempt {
@@ -694,8 +712,12 @@ impl KeyPaste {
         .then_some(Text::AnthropicSaved)
     }
 
-    /// Why the last paste or removal failed, beyond [`Self::status_text`].
+    /// Why the last check, paste or removal failed, beyond [`Self::status_text`].
     pub fn notice(&self) -> Option<Text> {
+        self.notice_for_build(PasteAdmission::Admitted)
+    }
+
+    pub(crate) fn notice_for_build(&self, paste: PasteAdmission) -> Option<Text> {
         match self.failure {
             Some(PasteFailure::Clipboard) => Some(Text::AnthropicClipboardInvalid),
             Some(PasteFailure::TooLong) => Some(Text::AnthropicClipboardTooLong),
@@ -703,23 +725,29 @@ impl KeyPaste {
             Some(PasteFailure::Unconfirmed) => None,
             Some(PasteFailure::Offline) => Some(Text::AccountSendFailed),
             Some(PasteFailure::RemovalChanged) => Some(Text::AnthropicRemoveChanged),
-            Some(PasteFailure::Rejected(reason)) => Some(rejection(reason)),
+            Some(PasteFailure::Rejected(reason)) => Some(rejection(reason, paste)),
             None => match self.view {
-                Some(KeyView::Rejected(reason)) => Some(rejection(reason)),
+                Some(KeyView::Rejected(reason)) => Some(rejection(reason, paste)),
                 _ => None,
             },
         }
     }
 }
 
-fn rejection(reason: KeyRejection) -> Text {
-    match reason {
-        KeyRejection::Format => Text::AnthropicFormat,
-        KeyRejection::SubscriptionToken => Text::AnthropicSubscriptionToken,
-        KeyRejection::AdminKey => Text::AnthropicAdminKey,
-        KeyRejection::WorkspaceRequired => Text::AnthropicWorkspaceRequired,
-        KeyRejection::Refused => Text::AnthropicRefused,
-        KeyRejection::Credit | KeyRejection::RateLimited => Text::AnthropicUnconfirmed,
+fn rejection(reason: KeyRejection, paste: PasteAdmission) -> Text {
+    use PasteAdmission::{Admitted, Unavailable};
+
+    match (reason, paste) {
+        (KeyRejection::Format, _) => Text::AnthropicFormat,
+        (KeyRejection::SubscriptionToken, Admitted) => Text::AnthropicSubscriptionToken,
+        (KeyRejection::SubscriptionToken, Unavailable) => Text::AnthropicSubscriptionTokenReason,
+        (KeyRejection::AdminKey, Admitted) => Text::AnthropicAdminKey,
+        (KeyRejection::AdminKey, Unavailable) => Text::AnthropicAdminKeyReason,
+        (KeyRejection::WorkspaceRequired, Admitted) => Text::AnthropicWorkspaceRequired,
+        (KeyRejection::WorkspaceRequired, Unavailable) => Text::AnthropicWorkspaceRequiredReason,
+        (KeyRejection::Refused, Admitted) => Text::AnthropicRefused,
+        (KeyRejection::Refused, Unavailable) => Text::AnthropicRefusedReason,
+        (KeyRejection::Credit | KeyRejection::RateLimited, _) => Text::AnthropicUnconfirmed,
     }
 }
 

@@ -58,9 +58,12 @@ answers before it keeps a turn; their run's thread was never made, so a New targ
 again once no turn sent to that thread still waits for an answer. A run stopped before the
 refusal still gets the key, so New returns without the stopped text or a notice. The typing view restores it only into an empty
 input; even whitespace is a newer draft. No frame resends a turn automatically. General
-account errors and ordinary turn refusals cannot restore text. A pre-run refusal of a
+account errors and ordinary composer turn refusals cannot restore text. A pre-run refusal of a
 confirmed task replacement can return its draft once, while that submission still owns
-the composer at the same selection and no newer turn or edit has replaced it.
+the composer at the same selection and no newer turn or edit has replaced it. A Tasks card
+reply, plain or confirmed, can likewise return its text if its exact receipt matches and Runs
+still owns the words. The shell stores only the card's routing identity alongside the receipt;
+the card's shared draft must still match to show the text again.
 Esc, a new submit attempt, a target change, disconnect, a new brain incarnation, confirmed
 deletion, success or interruption discard the recovery content. Duplicate terminal states
 cannot offer it again. Recovery carriers redact their text in Debug output.

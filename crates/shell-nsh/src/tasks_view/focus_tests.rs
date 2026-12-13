@@ -195,6 +195,7 @@ impl Component for Replying {
             .child(button().accessibility_label("Answer").on_press(move || {
                 state.answered(
                     ThreadId(2),
+                    &state.draft_stamp(ThreadId(2)),
                     Told::Answered {
                         sent: "21 to 25".into(),
                         submission: Submission::Sent,

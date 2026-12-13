@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::fmt;
 use std::rc::Rc;
 
@@ -8,11 +9,10 @@ use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::{SelectEvent, theme};
 use nsh_core::LiveRegion;
 use nsh_core::element::{
-    AccessibilityRole, Accessible, ComponentBuilder, Element, Interactive, IntoElement, KeyEvent,
+    AccessibilityRole, Accessible, ComponentBuilder, Element, Interactive, IntoElement,
     ParentElement, Signal, Styled, computed, dynamic, element_ref, px, scroll, signal, view,
 };
 use nsh_core::geometry::{Bounds, Points};
-use nsh_core::keymap::Modifiers;
 
 use super::erase::{Press, Screen};
 use super::settings_view::Settings;
@@ -58,6 +58,7 @@ pub(super) fn welcome(
     settings: Settings,
     tell: impl Fn(Press) + Clone + 'static,
     onboard: impl Fn(u64, u64, Welcome, WelcomeInput) + Clone + 'static,
+    list_open: Rc<Cell<bool>>,
 ) -> impl IntoElement {
     let screen = settings.screen;
     let strings = Rc::new(Strings::english());
@@ -74,30 +75,18 @@ pub(super) fn welcome(
     let voice = tell.clone();
     let escape_tell = tell.clone();
     let finish_later = move || tell(Press::FinishLater { window });
-    let escape = move || escape_tell(Press::WelcomeEscape { window });
-    let field_escape = escape.clone();
-    let dropdown_open = signal(false);
+    let field_escape = move || escape_tell(Press::WelcomeEscape { window });
     let notice = computed(move || screen.with(|s| s.welcome.notice)).get();
     view()
         .flex_1()
         .min_h(px(0.0))
         .gap(|| px(length(Size::GapGroup, 20.0)))
-        .on_key_down(move |event: &KeyEvent| {
-            if event.key == "Escape"
-                && !event.repeat
-                && !event.default_prevented
-                && event.modifiers == Modifiers::default()
-                && !dropdown_open.get_untracked()
-            {
-                escape();
-            }
-        })
         .child(progress_dots(step, &strings))
         .children((step != Welcome::Language).then(|| face(step, settings)))
         .child(title(step, screen, Rc::clone(&strings)))
         .child(
             scroll().flex_1().min_h(px(0.0)).child(match step {
-                Welcome::Language => language(&strings, notice, dropdown_open).into_element(),
+                Welcome::Language => language(&strings, notice, list_open).into_element(),
                 Welcome::Greeting | Welcome::YourName => {
                     name_field(&strings, screen, step, send.clone(), field_escape).into_element()
                 }
@@ -327,7 +316,7 @@ fn receipt_text(notice: Notice) -> Text {
     }
 }
 
-fn language(strings: &Strings, notice: Option<Notice>, open: Signal<bool>) -> impl IntoElement {
+fn language(strings: &Strings, notice: Option<Notice>, open: Rc<Cell<bool>>) -> impl IntoElement {
     let label = strings.get(Text::OnboardingLanguage);
     let english = strings.get(Text::OnboardingEnglish);
     let lines = notice.map(|notice| {
