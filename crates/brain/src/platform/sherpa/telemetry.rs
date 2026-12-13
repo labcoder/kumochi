@@ -1,6 +1,6 @@
 //! Turns off ONNX Runtime's Windows telemetry events through its C API, before sherpa-onnx can
-//! create an `OrtEnv`. Microsoft's build registers its event provider in the Windows diagnostic
-//! data group, on by default; see `docs/development/voice-natives.md`, "Telemetry".
+//! create an `OrtEnv`. The pinned build's event provider joins no ETW group, so this is defence in
+//! depth; see `docs/development/voice-natives.md`, "Telemetry".
 
 use std::ffi::c_void;
 use std::mem;

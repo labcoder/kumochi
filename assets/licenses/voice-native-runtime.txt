@@ -1,0 +1,16 @@
+sherpa-onnx 2.0.1 C API (Apache-2.0) and ONNX Runtime 1.28.2 (MIT).
+Only sherpa-onnx-c-api.dll and onnxruntime.dll from the pinned sherpa-onnx archive ship.
+That archive's onnxruntime.dll is ONNX Runtime 1.28.2 built from Microsoft's source
+(microsoft/onnxruntime v1.28.2, commit 33ca9628233dc8f002435e868d4c2e9f82766ca1) by
+csukuangfj/onnxruntime-libs, byte-identical to onnxruntime-win-x64-MD-Release-1.28.2.tar.bz2
+(SHA-256 cdb3c68e317db991f85504e0f0ce5959528fba2c240b6c22e93366e80b3d2d58); it is not
+Microsoft's own binary. The license texts of sherpa-onnx's bundled utf8proc (with its
+Unicode data notice), hclust-cpp and nlohmann/json follow, then ONNX Runtime's license
+and its full retained notice, which also covers optional components not compiled into
+this CPU build. Neither is an exact-build SBOM; docs/development/voice-natives.md lists
+what the builds compile in.
+MPL-2.0 applies to Eigen, compiled in from
+https://github.com/eigen-mirror/eigen/tree/1d8b82b0740839c0de7f1242a3585e3390ff5f33
+with ONNX Runtime v1.28.2's cmake/patches/eigen/s390x-build.patch and
+s390x-build-werror.patch applied. Boost's header-only mp11 (BSL-1.0) is compiled in.
+Neither admits GPL-family code.
