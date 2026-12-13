@@ -1,3 +1,4 @@
+use std::rc::Rc;
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
@@ -175,6 +176,7 @@ impl Component for Greeting {
             },
             |_| {},
             |_, _, _, _| {},
+            Rc::default(),
         )
     }
 }
