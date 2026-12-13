@@ -1499,6 +1499,35 @@ fn a_rename_during_a_page_read_waits_then_rereads_after_the_op() {
 }
 
 #[test]
+fn a_notice_still_rereads_the_offpage_task_after_conflicting_renames() {
+    let mut state = with_second_page();
+    state.renamed(ThreadId(1), "different title");
+    state.renamed(ThreadId(1), "private title 1");
+    let read = state.requests().remove(0);
+    state.apply(reply(request_id(&read), &[1, 0], None));
+    state.changed();
+    assert_eq!(
+        state.requests(),
+        [DataToBrain::PageRequest {
+            request: 4,
+            page: PageOf::Threads {
+                search: None,
+                after: Some(ThreadCursor {
+                    updated_ms: 2,
+                    id: ThreadId(2),
+                    rank_bits: 0,
+                }),
+            },
+        }]
+    );
+    state.select(Some(ThreadId(2)));
+    assert!(matches!(
+        state.prepare_rename(ThreadId(2), "private title 2"),
+        Ok(Rename::Close)
+    ));
+}
+
+#[test]
 fn a_delete_during_a_rename_rereads_the_offpage_title_without_resurrecting_the_deleted_row() {
     let mut state = with_second_page();
     state.renamed(ThreadId(1), "confirmed new title");

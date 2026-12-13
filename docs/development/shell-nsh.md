@@ -2133,6 +2133,10 @@ waiting in Tasks." with **Carry on** (`Chat::stopped_row`, drawn by `chat_view/r
 Nothing new crosses the pipe: the pump drives the brain's existing `DeleteThread`,
 `ThreadDeleted` and `ThreadOp::Rename` through the rules shell-core already keeps (`shell/chat/edits.rs`).
 
+`Threads::renamed` records a task rename only once the link queues it and leaves the displayed
+title unchanged until a list reply. When a page ends that record, and why a Save on an
+unconfirmed task is always sent, is in [Labels and inline rename](panels.md#labels-and-inline-rename).
+
 | State | Owner |
 |---|---|
 | Delete slots, the fence on a deleted task's runs, input leaving it | `Runs` |
