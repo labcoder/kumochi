@@ -1174,18 +1174,38 @@ fn the_quit_holds_its_proof_until_the_retire_answers_and_opens_nothing_after() {
 }
 
 #[test]
-fn only_an_admitted_build_whose_platform_wires_the_stage_draws() {
+fn a_build_draws_where_its_stage_hosts_or_for_an_admitted_replay() {
+    use StartMode::{Draw, Normal};
     let staged = Roles::wired(&[Role::Surfaces, Role::Drawing]);
     let unstaged = Roles::wired(&[Role::Surfaces, Role::Keys, Role::Pointer]);
-    assert!(draws(StartMode::Draw, staged));
-    assert!(!draws(StartMode::Draw, unstaged), "no stage, no drawings");
-    assert!(!draws(StartMode::Normal, staged), "not admitted");
+    assert!(
+        draws(staged, true, Normal),
+        "a hosting stage draws without the replay"
+    );
+    assert!(
+        !draws(staged, false, Normal),
+        "a dormant host never sees a stored drawing"
+    );
+    assert!(draws(staged, false, Draw), "the replay's fresh profile");
+    assert!(!draws(unstaged, true, Draw), "no stage, no drawings");
     let (natives, _heard) = async_channel::unbounded();
-    for (mode, expected) in [(StartMode::Draw, Some(true)), (StartMode::Normal, None)] {
-        let started =
-            Drawings::started(mode, staged, system_dark, &natives).map(|started| started.is_ok());
-        assert_eq!(started, expected, "{mode:?}");
-    }
+    assert!(Drawings::started(system_dark, &natives).is_ok());
+}
+
+#[test]
+fn a_closed_renderer_is_no_started_owner() {
+    let mut closed = fixture::closed();
+    closed.want_tick();
+    assert!(closed.closed(), "the stage refused the tick");
+    let started = Drawings::ready(
+        closed,
+        || panic!("a closed renderer starts no preparation thread"),
+        system_dark,
+    );
+    assert_eq!(
+        started.err().map(|refused| refused.to_string()),
+        Some("the renderer is closed".to_owned())
+    );
 }
 
 #[path = "drawing_place_tests.rs"]

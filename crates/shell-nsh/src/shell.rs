@@ -735,9 +735,10 @@ pub(crate) struct Verdict {
 
 /// What the shell does with scene traffic.
 enum Scenes {
-    /// No drawing surface: each frame's credit, and a refusal of the scene a call draws on.
+    /// No drawing surface, only where the platform wires no Drawing role: each frame's credit, and
+    /// a refusal of the scene a call draws on.
     Refused(Refuser),
-    /// The drawing owner, which only a Gate build starts until drawings are switched on.
+    /// The drawing owner, which every platform wiring the Drawing role starts before it links.
     Drawn(Box<Drawings>),
 }
 
@@ -2840,6 +2841,23 @@ pub(crate) async fn retired<B: Future>(
         }
     }
     let _ran = before(pin!(barrier()), deadline.as_mut()).await;
+}
+
+/// The drawing owner and the link the root starts beside it, from `drawing`, the owner's start
+/// where the platform draws: `start` links, told whether the shell draws. An owner that didn't
+/// start leaves no link, so the pump asks the quit before any scene reaches a refusal, whose
+/// `SceneFailed` would end a retained scene and its stored copy.
+pub(crate) fn linked<D>(
+    drawing: Option<std::io::Result<D>>,
+    start: impl FnOnce(bool) -> (Option<LinkHandle>, Receiver<LinkEvent>),
+) -> (Option<D>, Option<LinkHandle>, Receiver<LinkEvent>) {
+    let drawing = match drawing {
+        Some(Err(_)) => return (None, None, async_channel::unbounded().1),
+        Some(Ok(drawing)) => Some(drawing),
+        None => None,
+    };
+    let (link, events) = start(drawing.is_some());
+    (drawing, link, events)
 }
 
 /// Starts the scene dropper, then the backend's link with the ordinary queued speaker, which

@@ -27,7 +27,7 @@ mod tests;
 /// Whether this build may open a host panel. None does until first light's checklist
 /// (docs/development/render.md) has run on the window server; until then every open answers
 /// `Window`, with nothing made and nothing posted to main.
-const HOSTING: bool = false;
+pub(crate) const HOSTING: bool = false;
 
 /// No panel was made, or none is left.
 const WINDOW: OpenFailure = OpenFailure {

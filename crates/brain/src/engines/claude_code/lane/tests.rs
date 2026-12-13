@@ -20,8 +20,8 @@ use windows_sys::Win32::Security::{CONTAINER_INHERIT_ACE, OBJECT_INHERIT_ACE};
 use windows_sys::Win32::Storage::FileSystem::FILE_ALL_ACCESS;
 
 use super::{
-    DEADLINE, Done, Failure, Host, LANE_QUEUE, Lane, Outcome, Program, STATUS_CAP, STDERR_CAP,
-    VERSION_CAP, Work,
+    DEADLINE, Done, Failure, Host, LANE_QUEUE, Lane, Outcome, PIPE_GRACE, Program, STATUS_CAP,
+    STDERR_CAP, VERSION_CAP, Work, end_call,
 };
 use crate::engines::claude_code::auth::StatusFailure;
 use crate::engines::claude_code::install::FindError;
@@ -1409,6 +1409,46 @@ async fn a_marker_that_cant_be_written_signs_nothing_out_and_deletes_nothing() {
     assert!(base.owned().join("config").exists());
     assert_no_recovery(&base, &base.owned().join("config")).await;
 }
+fn terminate_fails(_: &Job) -> io::Result<()> {
+    Err(io::ErrorKind::Other.into())
+}
+
+/// The next job deletes the folder the root works in, so a call ends by waiting for the root's
+/// exit once its job is empty; a root that won't exit in the grace leaves the lane open, and a job
+/// that can't be confirmed empty doesn't wait at all.
+#[tokio::test]
+async fn ending_a_call_waits_for_its_root_but_only_a_job_that_wont_empty_sticks_the_lane() {
+    let base = Base::new("end-call");
+    let (mut host, _switches) = host(&base, "out");
+    let job = Job::new().expect("a job");
+    let mut waited = None;
+    assert_eq!(
+        end_call(&host, &job, |wait| {
+            waited = Some(wait);
+            Ok(false)
+        })
+        .map_err(|error| error.kind()),
+        Ok(()),
+        "a root still closing after the grace isn't a stuck lane"
+    );
+    assert_eq!(waited, Some(PIPE_GRACE));
+    assert_eq!(
+        end_call(&host, &job, |_| Err(io::ErrorKind::Other.into())).map_err(|error| error.kind()),
+        Ok(()),
+        "a failed wait is no more than a missed one"
+    );
+    host.terminate = terminate_fails;
+    waited = None;
+    assert!(
+        end_call(&host, &job, |wait| {
+            waited = Some(wait);
+            Ok(true)
+        })
+        .is_err()
+    );
+    assert_eq!(waited, None, "an unconfirmed job's root isn't waited for");
+}
+
 #[tokio::test]
 async fn a_newer_generation_ends_a_running_sign_in() {
     let base = Base::new("login-fenced");
