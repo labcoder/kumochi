@@ -181,7 +181,7 @@ impl Shell {
             Press::WelcomeEscape { window } => {
                 if self.window == window
                     && matches!(self.page, Page::Welcome(_))
-                    && self.escape(EscapePanel::Onboarding)
+                    && self.escape(EscapePanel::Onboarding, now)
                 {
                     self.finish_later(window);
                 }
