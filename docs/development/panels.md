@@ -142,15 +142,21 @@ send even if the view hasn't refreshed yet. Validation errors stay inline:
 A sent task rename is not a confirmed title. The shell rereads the authoritative list page and
 updates the displayed title only from that page; a send or an older in-flight read isn't a
 save acknowledgement. Kumo's displayed name changes only on the next `SettingsView`.
-The reread can beat the rename across the two pipes. In the plain list, `ThreadsChanged`
-requests another read and revisits tracked rename pages, even offpage. A read already in
-flight at enqueue or marked stale by a notice cannot clear a pending rename. A later
-matching page restores unchanged-Save suppression only for a single known target.
-If two queued titles differ, the same row could predate both writes. A generic notice
-cannot distinguish them. Keep the page cursor for refreshes but discard the target.
-Leaving the panel or changing search drops pending words and cursors, not the uncertain
-IDs. Neither a matching reply nor a new submission resolves these ambiguous IDs; an
-explicit Save stays retryable until deletion or disconnect.
+The reread can beat the rename across the two pipes, so a page that shows the sent title is
+not a receipt. In the plain list, `ThreadsChanged` requests another read and rereads the page
+of each active rename, even offpage. A read already in flight when the rename was queued, or
+marked stale by a notice, never ends it. A later page showing the sent title ends it only
+while every queued submission for that task agrees on one title. After two different titles
+the same row could predate both writes, and a notice can come from any writer, so the task
+stays unconfirmed until it is deleted or the connection ends.
+
+While a task is unconfirmed its Save is always sent, even when it equals the displayed title:
+that can be a rename back, and a failed write isn't acknowledged. A task never renamed on
+this connection still skips an unchanged Save. Leaving the panel or changing the search drops
+the words and cursors but keeps those task IDs. At most `MAX_PAGE_ROWS` (50) renames hold a
+cursor and are reread; one queued beyond that is kept without one. Nothing resends a rename
+automatically, and an extra explicit Save is a real user-title write: it can pin unchanged
+first words so a later model title no longer replaces them.
 If a delete invalidates an in-flight rename reread, its original page cursor is queued again
 before the first-page repair, so an offpage renamed task still gets refreshed without reviving
 the deleted row. A search change, refresh or hide discards these old-query rereads.

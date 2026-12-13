@@ -47,8 +47,7 @@ impl Threads {
             NameError::TooLong => Text::RenameTooLong,
             NameError::NotOneLine => Text::RenameOneLine,
         })?;
-        let pending = row.kind == ThreadKind::Thread
-            && (self.rename_overflow || self.unconfirmed.contains_key(&thread));
+        let pending = row.kind == ThreadKind::Thread && self.unconfirmed.contains_key(&thread);
         let unchanged = !pending && text.trim() == row_label(row, self.settings.as_ref());
         Ok(if unchanged {
             Rename::Close

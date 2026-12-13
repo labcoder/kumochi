@@ -184,7 +184,7 @@ struct Pending {
     thread: Option<ThreadId>,
     revision: u64,
     read: Read,
-    /// A run or title notice arrived while this list read was in flight.
+    /// A run state or `ThreadsChanged` arrived while this list read was in flight.
     stale: bool,
     /// The run states heard when this read was sent.
     heard: u64,
@@ -277,11 +277,12 @@ pub struct Threads {
     run_states: u64,
     pages: HashMap<ThreadId, Option<ThreadCursor>>,
     reread: VecDeque<Option<ThreadCursor>>,
-    /// One page of unconfirmed task IDs. Leaving the query drops the words and cursor (`None`),
-    /// not the uncertainty about whether the cached title is still current.
+    /// Task IDs whose cached title may not be current. At most `MAX_PAGE_ROWS` are active: they
+    /// hold a page cursor and cost a reread per notice. Any other ID is kept bare (`None`), as is
+    /// every ID once the query changes or the view is left: the words and cursor go, not the
+    /// uncertainty. A bare ID costs no reads, and the IDs are bounded by the renamed live tasks
+    /// whose rows `cached` already keeps; `deleted` and `disconnected` clear them.
     unconfirmed: HashMap<ThreadId, Option<PendingRename>>,
-    /// Once an ID no longer fits, a cached title alone can't suppress a Save on this pair.
-    rename_overflow: bool,
 }
 
 impl std::fmt::Debug for Threads {
@@ -576,23 +577,18 @@ impl Threads {
     pub fn renamed(&mut self, thread: ThreadId, title: &str) {
         let after = self.pages.get(&thread).copied().flatten();
         let previous = self.unconfirmed.remove(&thread);
-        if self.unconfirmed.len() == MAX_PAGE_ROWS {
-            self.rename_overflow = true;
-            self.unconfirmed.retain(|_, rename| rename.is_some());
-        }
-        if self.unconfirmed.len() < MAX_PAGE_ROWS {
-            let pending = self.shown.then(|| PendingRename {
-                after,
-                single_target: match previous {
-                    None => Some(title.to_owned()),
-                    Some(active) => active
-                        .and_then(|rename| rename.single_target)
-                        .filter(|known| known == title),
-                },
-                prior_request: self.list_pending.map(|pending| pending.request),
-            });
-            self.unconfirmed.insert(thread, pending);
-        }
+        let holding = self.unconfirmed.values().flatten().count();
+        let pending = (self.shown && holding < MAX_PAGE_ROWS).then(|| PendingRename {
+            after,
+            single_target: match previous {
+                None => Some(title.to_owned()),
+                Some(active) => active
+                    .and_then(|rename| rename.single_target)
+                    .filter(|known| known == title),
+            },
+            prior_request: self.list_pending.map(|pending| pending.request),
+        });
+        self.unconfirmed.insert(thread, pending);
         if self.shown && !self.reread.contains(&after) {
             self.reread.push_back(after);
         }
@@ -714,12 +710,8 @@ impl Threads {
     }
 
     fn forget_rename_pages(&mut self) {
-        if self.rename_overflow {
-            self.unconfirmed.clear();
-        } else {
-            for rename in self.unconfirmed.values_mut() {
-                *rename = None;
-            }
+        for rename in self.unconfirmed.values_mut() {
+            *rename = None;
         }
     }
 
@@ -764,7 +756,6 @@ impl Threads {
         self.deferred_search = None;
         self.reread.clear();
         self.unconfirmed.clear();
-        self.rename_overflow = false;
     }
 
     pub fn refresh(&mut self) {
@@ -993,9 +984,10 @@ impl Threads {
         }
     }
 
-    /// The brain committed a thread's title: the list is read again, or the read in flight earns
-    /// one more, and so is the page of every rename no page has confirmed, since its earlier
-    /// reread may have beaten the commit.
+    /// The brain announced a committed change, whoever wrote it: the list is read again, or the
+    /// read in flight earns one more, and so is the page of every active rename no page has
+    /// confirmed, since its earlier reread may have beaten the commit. A rename that can't be
+    /// confirmed (two different titles were queued) is read again on every notice while shown.
     pub fn changed(&mut self) {
         if self.searching() {
             return;
