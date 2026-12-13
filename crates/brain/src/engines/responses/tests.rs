@@ -780,79 +780,10 @@ fn completed() -> Value {
     json!({ "type": "response.completed", "response": { "status": "completed" } })
 }
 
-/// No recorded stream carries `usage`, so these completions are synthetic, in the shape of the
-/// public Responses reference: `input_tokens` counts the cached ones too.
-#[test]
-fn a_completed_responses_usage_is_its_one_requests_counts_and_bad_counts_give_none() {
-    let max = u64::from(u32::MAX);
-    let counts = |input, output, cache_read| {
-        let whole = Tokens {
-            input,
-            output,
-            cache_read,
-            cache_write: 0,
-        };
-        vec![TurnEvent::Usage(Usage {
-            whole,
-            first_request: Some(whole),
-        })]
-    };
-    for (case, usage, expected) in [
-        (
-            "cached and reasoning",
-            json!({"input_tokens":1500, "input_tokens_details":{"cached_tokens":1280},
-                "output_tokens":40, "output_tokens_details":{"reasoning_tokens":12}, "total_tokens":1540}),
-            counts(220, 40, 1280),
-        ),
-        (
-            "all cached",
-            json!({"input_tokens":9, "input_tokens_details":{"cached_tokens":9}, "output_tokens":0}),
-            counts(0, 0, 9),
-        ),
-        (
-            "no details",
-            json!({"input_tokens":9, "output_tokens":3}),
-            counts(9, 3, 0),
-        ),
-        (
-            "the largest counts",
-            json!({"input_tokens":max, "input_tokens_details":{"cached_tokens":max}, "output_tokens":max}),
-            counts(0, u32::MAX, u32::MAX),
-        ),
-        (
-            "input one over",
-            json!({"input_tokens":max + 1, "output_tokens":3}),
-            Vec::new(),
-        ),
-        (
-            "output one over",
-            json!({"input_tokens":9, "output_tokens":max + 1}),
-            Vec::new(),
-        ),
-        (
-            "cached one over",
-            json!({"input_tokens":9, "input_tokens_details":{"cached_tokens":max + 1}, "output_tokens":3}),
-            Vec::new(),
-        ),
-        (
-            "more cached than input",
-            json!({"input_tokens":9, "input_tokens_details":{"cached_tokens":10}, "output_tokens":3}),
-            Vec::new(),
-        ),
-        (
-            "negative",
-            json!({"input_tokens":-1, "output_tokens":3}),
-            Vec::new(),
-        ),
-        (
-            "mistyped",
-            json!({"input_tokens":"9", "output_tokens":3}),
-            Vec::new(),
-        ),
-        ("no output", json!({"input_tokens":9}), Vec::new()),
-        ("empty", json!({}), Vec::new()),
-        ("null", Value::Null, Vec::new()),
-    ] {
+/// Plays a text delta and a completion carrying each case's `usage`, expecting its events between
+/// the text and the completion.
+fn plays_usage(cases: Vec<(&str, Value, Vec<TurnEvent>)>) {
+    for (case, usage, expected) in cases {
         let mut done = completed();
         done["response"]["usage"] = usage;
         let mut want = vec![text("Hi")];
@@ -863,6 +794,161 @@ fn a_completed_responses_usage_is_its_one_requests_counts_and_bad_counts_give_no
             assert_eq!(play(&stream, chunk), want, "{case}, {chunk}-byte reads");
         }
     }
+}
+
+/// No recorded stream carries `usage`, so these completions are synthetic, in the shape of the
+/// public Responses reference: `input_tokens` counts the cache reads and writes too.
+#[test]
+fn a_completed_responses_usage_is_its_one_requests_counts() {
+    let max = u64::from(u32::MAX);
+    let counts = |input, output, cache_read, cache_write| {
+        let whole = Tokens {
+            input,
+            output,
+            cache_read,
+            cache_write,
+        };
+        vec![TurnEvent::Usage(Usage {
+            whole,
+            first_request: Some(whole),
+        })]
+    };
+    plays_usage(vec![
+        (
+            "the guide's reads and writes",
+            json!({"input_tokens":12_000, "input_tokens_details":{"cached_tokens":4_000,
+                "cache_write_tokens":7_000}, "output_tokens":40,
+                "output_tokens_details":{"reasoning_tokens":12}, "total_tokens":12_040}),
+            counts(1_000, 40, 4_000, 7_000),
+        ),
+        (
+            "explicit zero writes",
+            json!({"input_tokens":1500, "input_tokens_details":{"cached_tokens":1280,
+                "cache_write_tokens":0}, "output_tokens":40}),
+            counts(220, 40, 1280, 0),
+        ),
+        (
+            "no write count",
+            json!({"input_tokens":1500, "input_tokens_details":{"cached_tokens":1280},
+                "output_tokens":40}),
+            counts(220, 40, 1280, 0),
+        ),
+        (
+            "explicit zero reads",
+            json!({"input_tokens":9, "input_tokens_details":{"cached_tokens":0}, "output_tokens":3}),
+            counts(9, 3, 0, 0),
+        ),
+        (
+            "all cached",
+            json!({"input_tokens":9, "input_tokens_details":{"cached_tokens":9}, "output_tokens":0}),
+            counts(0, 0, 9, 0),
+        ),
+        (
+            "reads and writes are all input",
+            json!({"input_tokens":9, "input_tokens_details":{"cached_tokens":4,
+                "cache_write_tokens":5}, "output_tokens":3}),
+            counts(0, 3, 4, 5),
+        ),
+        (
+            "the largest reads",
+            json!({"input_tokens":max, "input_tokens_details":{"cached_tokens":max}, "output_tokens":max}),
+            counts(0, u32::MAX, u32::MAX, 0),
+        ),
+        (
+            "the largest writes",
+            json!({"input_tokens":max, "input_tokens_details":{"cached_tokens":0,
+                "cache_write_tokens":max}, "output_tokens":3}),
+            counts(0, 3, 0, u32::MAX),
+        ),
+    ]);
+}
+
+/// An unknown count is never a zero: usage that is missing, malformed or over its bounds sends no
+/// `Usage`, and the round still completes.
+#[test]
+fn a_completed_responses_unknown_or_bad_usage_gives_none() {
+    let max = u64::from(u32::MAX);
+    plays_usage(
+        [
+        (
+            "no details",
+            json!({"input_tokens":9, "output_tokens":3}),
+        ),
+        (
+            "null details",
+            json!({"input_tokens":9, "input_tokens_details":null, "output_tokens":3}),
+        ),
+        (
+            "details not an object",
+            json!({"input_tokens":9, "input_tokens_details":"unknown", "output_tokens":3}),
+        ),
+        (
+            "details a list",
+            json!({"input_tokens":9, "input_tokens_details":[], "output_tokens":3}),
+        ),
+        (
+            "empty details",
+            json!({"input_tokens":9, "input_tokens_details":{}, "output_tokens":3}),
+        ),
+        (
+            "null reads",
+            json!({"input_tokens":9, "input_tokens_details":{"cached_tokens":null}, "output_tokens":3}),
+        ),
+        (
+            "null writes",
+            json!({"input_tokens":9, "input_tokens_details":{"cached_tokens":0,
+                "cache_write_tokens":null}, "output_tokens":3}),
+        ),
+        (
+            "mistyped writes",
+            json!({"input_tokens":9, "input_tokens_details":{"cached_tokens":0,
+                "cache_write_tokens":"5"}, "output_tokens":3}),
+        ),
+        (
+            "writes one over",
+            json!({"input_tokens":9, "input_tokens_details":{"cached_tokens":0,
+                "cache_write_tokens":max + 1}, "output_tokens":3}),
+        ),
+        (
+            "reads and writes one over input",
+            json!({"input_tokens":9, "input_tokens_details":{"cached_tokens":5,
+                "cache_write_tokens":5}, "output_tokens":3}),
+        ),
+        (
+            "input one over",
+            json!({"input_tokens":max + 1, "input_tokens_details":{"cached_tokens":0}, "output_tokens":3}),
+        ),
+        (
+            "output one over",
+            json!({"input_tokens":9, "input_tokens_details":{"cached_tokens":0}, "output_tokens":max + 1}),
+        ),
+        (
+            "reads one over",
+            json!({"input_tokens":9, "input_tokens_details":{"cached_tokens":max + 1}, "output_tokens":3}),
+        ),
+        (
+            "more cached than input",
+            json!({"input_tokens":9, "input_tokens_details":{"cached_tokens":10}, "output_tokens":3}),
+        ),
+        (
+            "negative",
+            json!({"input_tokens":-1, "input_tokens_details":{"cached_tokens":0}, "output_tokens":3}),
+        ),
+        (
+            "mistyped",
+            json!({"input_tokens":"9", "input_tokens_details":{"cached_tokens":0}, "output_tokens":3}),
+        ),
+        (
+            "no output",
+            json!({"input_tokens":9, "input_tokens_details":{"cached_tokens":0}}),
+        ),
+        ("empty", json!({})),
+        ("null", Value::Null),
+        ]
+        .into_iter()
+        .map(|(case, usage)| (case, usage, Vec::new()))
+        .collect(),
+    );
 }
 
 fn started(call: &str) -> TurnEvent {
