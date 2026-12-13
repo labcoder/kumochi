@@ -420,6 +420,10 @@ impl Runs {
         }
     }
 
+    pub fn pending_hold_cancel(&self) -> Option<GestureId> {
+        self.hold_cancel
+    }
+
     pub fn take_hold_cancel(&mut self) -> Option<ControlToBrain> {
         self.hold_cancel
             .take()

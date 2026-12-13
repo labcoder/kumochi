@@ -2015,7 +2015,13 @@ Release rules, in `tasks_settle` (`Model::follow_intent`):
   `TasksInput::DetailEntered` with that pane and the box's visit. Bare Chat Enter is never an
   entry. The pump acts only on the current Tasks visit, box visit and pane, and only while the
   question still stands, so a late or stale entry changes nothing. A question already answered by
-  Send and stop it keeps its turn.
+  Send and stop it keeps its turn. Only `Pump::show` writes the intent; readers use `Pump::open`.
+- The box sends only from the pane its view entered. The entry records the Tasks visit, the box
+  visit and the pane, and `Model::route` gives a box on that host the pane while it is current, or
+  Chat while no Tasks visit shows there. A Send or Resend made before the view showed the current
+  pane (queued behind Open, Next or All tasks) is ignored, so its words stay in the box instead of
+  reaching the next target. A send held for its pair or for a speech drain (`CutSend`) keeps its
+  route and comes back only while that route is still current.
 
 Enter and Send capture the same shared card draft until the words change. Enqueue spends that
 draft once, even if the loan ends and the old card becomes eligible again before another posted
@@ -2075,6 +2081,11 @@ that moved the target (a new task named on its first `RunState`, a refusal back 
 intent with it, and Browse's `select` runs only when the open thread changes. Neither runs while
 the target is lent (`Model::lent`: a card's reply, or Carry on from Kumo's chat); its release
 applies the intent.
+
+`Shell::retarget` finishes a selection's newly owed gesture cancel after releasing the chat
+borrow. It revokes only that gesture and ends its voice owner before a card or Carry on can
+send on the original pair. If the cancel cannot queue, the pair closes. A refused open leaves
+the hold alone. A stale card reply for the already selected task is busy, not a new selection.
 
 ```mermaid
 stateDiagram-v2

@@ -335,7 +335,7 @@ impl Model {
         if self.lent.is_some() {
             return;
         }
-        let open = task_intent::apply(tab, self.overview.open, &mut self.runs, &mut self.browse);
+        let open = task_intent::apply(tab, self.overview.open(), &mut self.runs, &mut self.browse);
         self.overview.show(open);
         self.overview.acknowledge = tab == Tab::Tasks;
         self.overview.named = false;
@@ -641,34 +641,35 @@ impl Chat {
         }
         m.refresh();
     }
+}
 
+impl Model {
     /// Returns when a typed search is due to be read.
-    fn tasks_input(&self, visit: Visit, input: TasksInput, now: Instant) -> Option<Instant> {
-        let mut m = self.0.borrow_mut();
+    fn tasks_input(&mut self, visit: Visit, input: TasksInput, now: Instant) -> Option<Instant> {
         let mut due = None;
         match input {
             TasksInput::Enter(words) => {
-                m.tasks = Some(visit);
-                m.browse.show();
-                m.requests = true;
-                m.overview.entered();
+                self.tasks = Some(visit);
+                self.browse.show();
+                self.requests = true;
+                self.overview.entered();
                 // A field's edit while no visit was current never reached Browse.
-                let asked = m.overview.search_at.as_ref().map_or_else(
-                    || m.browse.query().unwrap_or_default(),
+                let asked = self.overview.search_at.as_ref().map_or_else(
+                    || self.browse.query().unwrap_or_default(),
                     |(_, pending)| pending.trim(),
                 ) != words.trim();
                 if asked {
-                    due = Some(m.overview.search_later(words, now));
+                    due = Some(self.overview.search_later(words, now));
                 }
-                m.intend(Tab::Tasks);
+                self.intend(Tab::Tasks);
             }
-            _ if m.tasks.as_ref() != Some(&visit) => return None,
-            TasksInput::Leave => m.leave_tasks(),
-            TasksInput::Search(words) => due = Some(m.overview.search_later(words, now)),
-            TasksInput::Sleeping(sleeping) => m.overview.sleeping = sleeping,
+            _ if self.tasks.as_ref() != Some(&visit) => return None,
+            TasksInput::Leave => self.leave_tasks(),
+            TasksInput::Search(words) => due = Some(self.overview.search_later(words, now)),
+            TasksInput::Sleeping(sleeping) => self.overview.sleeping = sleeping,
             TasksInput::Open(open) => {
-                m.overview.show(open);
-                m.intend(Tab::Tasks);
+                self.overview.show(open);
+                self.intend(Tab::Tasks);
             }
             // The Shell answers these, since they send on the pair.
             TasksInput::Answer { .. }
@@ -681,10 +682,12 @@ impl Chat {
                 return None;
             }
         }
-        m.overview.dirty = true;
+        self.overview.dirty = true;
         due
     }
+}
 
+impl Chat {
     /// The brain cleared Kumo's chat: both history views drop it and read it again.
     pub(super) fn main_cleared(&self, main: ThreadId) {
         let mut m = self.0.borrow_mut();
@@ -861,6 +864,38 @@ impl Shell {
         }
     }
 
+    fn retarget<T>(&mut self, edit: impl FnOnce(&mut Model) -> T) -> T {
+        let mut model = self.chat.0.borrow_mut();
+        let before = model.runs.pending_hold_cancel();
+        let result = edit(&mut model);
+        let after = model.runs.pending_hold_cancel();
+        drop(model);
+        if let (None, Some(gesture)) = (before, after) {
+            self.retire_selected_hold(gesture);
+        }
+        result
+    }
+
+    fn lend_task(&mut self, thread: ThreadId, session: &Session) -> bool {
+        if !session.open() {
+            return false;
+        }
+        let lent = self.retarget(|m| {
+            if m.lent.is_some()
+                || m.runs.target() == Target::Task(thread)
+                || !m.runs.select_thread(Some(thread))
+            {
+                return false;
+            }
+            m.lent = Some(thread);
+            true
+        });
+        lent && self
+            .session
+            .as_ref()
+            .is_some_and(|current| current.generation() == session.generation() && current.open())
+    }
+
     pub(super) fn tasks_input(&mut self, visit: Visit, input: TasksInput, now: Instant) {
         if input != TasksInput::Leave && !self.admits_chat(visit.host()) {
             return;
@@ -886,7 +921,7 @@ impl Shell {
                 }
             }
             input => {
-                if let Some(at) = self.chat.tasks_input(visit, input, now) {
+                if let Some(at) = self.retarget(|m| m.tasks_input(visit, input, now)) {
                     self.owed.push(Owed::Next(Next::Wake(at)));
                 }
             }
@@ -905,13 +940,13 @@ impl Shell {
             [&m.visit, &m.tasks].map(|visit| visit.as_ref().map(Visit::host))
         };
         let [chat, tasks] = hosts.map(|host| host.map(|host| self.admits_chat(host)));
-        let mut model = self.chat.0.borrow_mut();
         if chat == Some(false) {
-            model.visit = None;
+            self.chat.0.borrow_mut().visit = None;
         }
         if tasks == Some(false) {
-            model.leave_tasks();
+            self.retarget(Model::leave_tasks);
         }
+        let mut model = self.chat.0.borrow_mut();
         let chat = chat == Some(true) && model.threads.open.is_some();
         let tasks = tasks == Some(true);
         let Some(session) = self.session.as_ref().filter(|s| s.open()) else {

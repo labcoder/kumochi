@@ -259,9 +259,11 @@ pub(super) struct Pump {
     asked: Option<Question>,
     card_turn: Option<CardTurn>,
     /// The Tasks tab's intent; input's target is Runs' alone. Set it with [`Self::show`].
-    pub(super) open: Open,
+    open: Open,
     /// Advances with each change of `open`: the pane a detail entry must name.
     pane: u64,
+    /// The Tasks and box visits whose view last entered a pane, and that pane.
+    entry: Option<(Visit, Visit, u64)>,
     /// The intent was applied on the Tasks tab, so an open Done task is acknowledged.
     pub(super) acknowledge: bool,
     /// Each task's latest run acknowledged. Run ids only grow, so an older row is stale and each
@@ -310,6 +312,16 @@ impl Pump {
         at
     }
 
+    pub(super) fn open(&self) -> Open {
+        self.open
+    }
+
+    /// The current pane, while `tasks`' view last entered it with the box `composer`.
+    pub(super) fn entered_pane(&self, tasks: &Visit, composer: &Visit) -> Option<u64> {
+        let (entered, boxed, pane) = self.entry.as_ref()?;
+        (entered == tasks && boxed == composer && *pane == self.pane).then_some(*pane)
+    }
+
     /// The tab's intent is `open` now; a change is a new pane.
     pub(super) fn show(&mut self, open: Open) {
         if self.open != open {
@@ -330,7 +342,7 @@ impl Shell {
     /// Only a link event other than streamed data, a list reply or a Tasks input projects again.
     pub(super) fn tasks_settle(&mut self, now: Instant) {
         self.deletes_due(now);
-        let done = self.chat.0.borrow_mut().follow_intent();
+        let done = self.retarget(super::Model::follow_intent);
         if let Some(row) = done {
             self.acknowledge(&row);
         }
@@ -582,48 +594,49 @@ impl Shell {
     ) {
         let session = self.open_session();
         let admission = typing::admit(&self.link, session.as_ref());
-        let submission = {
-            let mut m = self.chat.0.borrow_mut();
-            let m = &mut *m;
+        let Some(busy) = self.retarget(|m| {
             if m.tasks.as_ref() != Some(visit)
                 || m.overview.open != Open::Overview
                 || !m.overview.told.needs_you(thread)
                 || !draft.available()
             {
-                return;
+                return None;
             }
             if m.overview.asked.is_some() {
                 if m.lent == Some(thread) {
-                    return;
+                    return None;
                 }
                 // Another card's question outlived its field: it closes before this reply goes.
                 m.not_now();
             }
-            let submission = if m.lent.is_some() {
-                Submission::Refused(Text::TurnBusy)
-            } else if let Some(early) = answered_early(admission, &words) {
-                early
-            } else if !m.runs.select_thread(Some(thread)) {
-                Submission::Refused(Text::TurnBusy)
-            } else {
-                m.lent = Some(thread);
-                match typing::decide(&m.runs, admission, &words) {
-                    Decision::Now => {
-                        typing::submit(&mut m.runs, &self.link, session.as_ref(), &words)
-                    }
-                    Decision::Refused(text) => Submission::Refused(text),
-                    Decision::Ask(offer) => {
-                        m.overview.asked = Some(Question {
-                            visit: visit.clone(),
-                            offer,
-                            draft,
-                        });
-                        m.overview.dirty = true;
-                        return;
-                    }
-                    Decision::Wait => Submission::Refused(Text::TurnBusy),
-                    Decision::Ignore => Submission::Blank,
+            Some(m.lent.is_some())
+        }) else {
+            return;
+        };
+        let submission = if busy {
+            Submission::Refused(Text::TurnBusy)
+        } else if let Some(early) = answered_early(admission, &words) {
+            early
+        } else if session
+            .as_ref()
+            .is_some_and(|pair| self.lend_task(thread, pair))
+        {
+            let mut m = self.chat.0.borrow_mut();
+            let m = &mut *m;
+            let submission = match typing::decide(&m.runs, admission, &words) {
+                Decision::Now => typing::submit(&mut m.runs, &self.link, session.as_ref(), &words),
+                Decision::Refused(text) => Submission::Refused(text),
+                Decision::Ask(offer) => {
+                    m.overview.asked = Some(Question {
+                        visit: visit.clone(),
+                        offer,
+                        draft,
+                    });
+                    m.overview.dirty = true;
+                    return;
                 }
+                Decision::Wait => Submission::Refused(Text::TurnBusy),
+                Decision::Ignore => Submission::Blank,
             };
             if submission == Submission::Sent
                 && let Some(session) = &session
@@ -632,6 +645,8 @@ impl Shell {
                     .sent(session, m.runs.newest_submission(), thread, &draft);
             }
             submission
+        } else {
+            Submission::Refused(Text::TurnBusy)
         };
         self.owed.push(Owed::Next(Next::Answered(
             thread,
@@ -649,34 +664,41 @@ impl Shell {
     /// A card's Not now, or its field closing on the question: the question closes, the reply keeps
     /// its words, and input returns to Kumo. Another card's question stays.
     pub(super) fn answer_not_now(&mut self, visit: &Visit, thread: ThreadId) {
-        let mut m = self.chat.0.borrow_mut();
-        if m.lent == Some(thread)
-            && m.overview
-                .asked
-                .as_ref()
-                .is_some_and(|asked| &asked.visit == visit)
-        {
-            m.not_now();
-        }
+        self.retarget(|m| {
+            if m.lent == Some(thread)
+                && m.overview
+                    .asked
+                    .as_ref()
+                    .is_some_and(|asked| &asked.visit == visit)
+            {
+                m.not_now();
+            }
+        });
     }
 
-    /// The detail's message box shows pane `pane` on `visit`'s host. A card question still
-    /// unanswered on that visit closes as Not now does, so input follows the detail. A late
-    /// entry, for another pane or visit, changes nothing; an accepted reply keeps its turn.
+    /// The detail's message box shows pane `pane` on `visit`'s host, so the box's sends go there
+    /// from now on. A card question still unanswered on that visit closes as Not now does, so
+    /// input follows the detail. A late entry, for another pane or visit, changes nothing; an
+    /// accepted reply keeps its turn.
     pub(super) fn detail_entered(&mut self, visit: &Visit, composer: &Visit, pane: u64) {
-        let mut m = self.chat.0.borrow_mut();
-        if m.tasks.as_ref() == Some(visit)
-            && m.visit.as_ref() == Some(composer)
-            && composer.host() == visit.host()
-            && m.overview.pane == pane
-            && m.overview.open != Open::Overview
-            && m.overview
+        self.retarget(|m| {
+            if m.tasks.as_ref() != Some(visit)
+                || m.visit.as_ref() != Some(composer)
+                || composer.host() != visit.host()
+                || m.overview.pane != pane
+                || m.overview.open == Open::Overview
+            {
+                return;
+            }
+            m.overview.entry = Some((visit.clone(), composer.clone(), pane));
+            if m.overview
                 .asked
                 .as_ref()
                 .is_some_and(|asked| &asked.visit == visit)
-        {
-            m.not_now();
-        }
+            {
+                m.not_now();
+            }
+        });
     }
 
     /// A card's Send and stop it: spends its question once, with the reply's words now.
