@@ -390,6 +390,7 @@ impl Header {
                 .with(|c| caught_up(addressed(navigation.get().tab(), &c.open), &c.open, reads))
         });
         let listing = computed(move || navigation.get().tab() == Tab::Tasks);
+        let cards = tasks.cards;
         // Read on each admission, never memoized: a host's cells change with no signal.
         let host = Rc::new(host);
         let on = move |shows: Memo<bool>| {
@@ -415,6 +416,22 @@ impl Header {
                 chat::TasksInput::Leave
             };
             NativeEvent::Tasks(visit, input)
+        });
+        // Both visits are current only while the Tasks tab shows a task or New, so this reads no
+        // tab: another reader of it would reorder the visits' Leave and Enter. Told once per pane
+        // and visit pair, never by a Chat entry alone.
+        let entered = computed(move || {
+            let (tasks, composer) = (tasks.get()?, visit.get()?);
+            let pane = cards
+                .with(|c| matches!(c.open, Opened::New | Opened::Task { .. }).then_some(c.pane))?;
+            Some((tasks, composer, pane))
+        });
+        let told = natives.clone();
+        effect(move || {
+            if let Some((tasks, composer, pane)) = entered.get() {
+                let input = chat::TasksInput::DetailEntered { composer, pane };
+                drop(told.try_send(NativeEvent::Tasks(tasks, input)));
+            }
         });
         ChatMount {
             conversation,

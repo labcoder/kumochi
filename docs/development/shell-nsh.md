@@ -1997,7 +1997,7 @@ sequenceDiagram
     P->>R: turn_owed() is false, so back_to_kumo()
 ```
 
-Release rules, in `tasks_settle`:
+Release rules, in `tasks_settle` (`Model::follow_intent`):
 
 - Once `Runs::turn_owed` is false (the run was named, the turn refused, nothing was sent, or the
   pair dropped), the tab's intent is applied again (see A task open): the target returns to Kumo
@@ -2009,6 +2009,13 @@ Release rules, in `tasks_settle`:
   the overview is open. If Open takes the user to a task or New first, the pump ignores the queued
   card reply without changing the question, lending input or posting an answer to the field.
   The draft stays intact for a fresh Send on the overview. The detail composer sends separately.
+- Entering a task or New closes a card's unanswered question as Not now does, so the detail's box
+  gets input back. Each change of the tab's intent stamps a new pane (`Pump::show`, `Cards.pane`).
+  Once a task or New shows on the Tasks tab with both visits current, `Header::chat_mount` sends
+  `TasksInput::DetailEntered` with that pane and the box's visit. Bare Chat Enter is never an
+  entry. The pump acts only on the current Tasks visit, box visit and pane, and only while the
+  question still stands, so a late or stale entry changes nothing. A question already answered by
+  Send and stop it keeps its turn.
 
 Enter and Send capture the same shared card draft until the words change. Enqueue spends that
 draft once, even if the loan ends and the old card becomes eligible again before another posted

@@ -1179,6 +1179,19 @@ fn reply_to_3(words: &str) -> TasksInput {
     }
 }
 
+impl Shell {
+    pub(crate) fn card_panel() -> (Self, Receiver<DataToBrain>, Receiver<ControlToBrain>) {
+        let (mut shell, _, sent) = answerable_over_task_4();
+        let controls = shell.link.record_controls();
+        (shell, sent, controls)
+    }
+
+    pub(crate) fn card_panel_input(&mut self, event: NativeEvent, mut post: impl FnMut(Next)) {
+        assert!(self.native(event, Instant::now()).is_none());
+        settle(self, &mut |_| {}, &mut post);
+    }
+}
+
 /// While another task works, a card's reply asks the box's question, naming that task, and keeps
 /// its own task the target meanwhile; Not now sends nothing and gives input back to Kumo.
 /// Mutations: refuse the reply as before, or release the target while the question is open.
@@ -1854,6 +1867,58 @@ fn a_hidden_card_reply_cannot_take_another_cards_question() {
         (vec![], Some(None))
     );
     assert_eq!(target(&shell), Target::Task(ThreadId(5)));
+    assert_eq!(typed(&sent), []);
+}
+
+/// A detail entry closes a card's unanswered question only for the pane and composer current now:
+/// task 5 again after the overview is another pane, and an older pane's entry or another box's
+/// leaves the question. The current one hands input to task 5, and the old confirmation then sends
+/// nothing. Mutations: drop the pane or the composer check.
+#[test]
+fn only_an_entry_into_the_current_pane_closes_a_cards_question() {
+    let (mut shell, visit, sent) = answerable_over_task_4();
+    drop(card_told(&mut shell, &visit, reply_to_3("21 to 25")));
+    let selected = revision(&shell);
+    let pane = |shell: &mut Shell, open| {
+        let _ = shell.native(
+            NativeEvent::Tasks(visit.clone(), TasksInput::Open(open)),
+            Instant::now(),
+        );
+        let posted = cards_posted(shell, Instant::now()).pop();
+        posted.expect("the open changed").pane
+    };
+    let old = pane(&mut shell, Open::Task(ThreadId(5)));
+    let _ = pane(&mut shell, Open::Overview);
+    let current = pane(&mut shell, Open::Task(ThreadId(5)));
+    assert_ne!(old, current, "the same task again is another pane");
+    let composer = Visit::new(Host::Panel(1));
+    let _ = shell.native(
+        NativeEvent::Chat(composer.clone(), chat::Input::Enter),
+        Instant::now(),
+    );
+    drop(cards_posted(&mut shell, Instant::now()));
+    let entered = |composer: &Visit, pane| TasksInput::DetailEntered {
+        composer: composer.clone(),
+        pane,
+    };
+    for late in [
+        entered(&composer, old),
+        entered(&Visit::new(Host::Panel(1)), current),
+    ] {
+        assert_eq!(card_told(&mut shell, &visit, late), (vec![], None));
+        assert_eq!(target(&shell), Target::Task(ThreadId(3)));
+    }
+    assert_eq!(
+        card_told(&mut shell, &visit, entered(&composer, current)),
+        (vec![], Some(None))
+    );
+    assert_eq!(target(&shell), Target::Task(ThreadId(5)));
+    assert_eq!(revision(&shell), selected + 1, "one switch, to the detail");
+    let replace = TasksInput::Replace {
+        thread: ThreadId(3),
+        words: "21 to 25".into(),
+    };
+    assert_eq!(card_told(&mut shell, &visit, replace), (vec![], None));
     assert_eq!(typed(&sent), []);
 }
 

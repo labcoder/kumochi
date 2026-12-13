@@ -136,6 +136,12 @@ pub(crate) enum TasksInput {
     },
     /// The open task's Carry on.
     CarryOn,
+    /// The host shows projected pane `pane`, a task or a new one, with `composer` its message
+    /// box: the detail is entered, so a card's unanswered question gives input back to it.
+    DetailEntered {
+        composer: Visit,
+        pane: u64,
+    },
 }
 
 impl fmt::Debug for TasksInput {
@@ -164,6 +170,10 @@ impl fmt::Debug for TasksInput {
                 .field("len", &title.len())
                 .finish(),
             Self::CarryOn => f.write_str("CarryOn"),
+            Self::DetailEntered { pane, .. } => f
+                .debug_struct("DetailEntered")
+                .field("pane", pane)
+                .finish_non_exhaustive(),
         }
     }
 }
@@ -325,8 +335,8 @@ impl Model {
         if self.lent.is_some() {
             return;
         }
-        self.overview.open =
-            task_intent::apply(tab, self.overview.open, &mut self.runs, &mut self.browse);
+        let open = task_intent::apply(tab, self.overview.open, &mut self.runs, &mut self.browse);
+        self.overview.show(open);
         self.overview.acknowledge = tab == Tab::Tasks;
         self.overview.named = false;
         self.overview.dirty = true;
@@ -657,7 +667,7 @@ impl Chat {
             TasksInput::Search(words) => due = Some(m.overview.search_later(words, now)),
             TasksInput::Sleeping(sleeping) => m.overview.sleeping = sleeping,
             TasksInput::Open(open) => {
-                m.overview.open = open;
+                m.overview.show(open);
                 m.intend(Tab::Tasks);
             }
             // The Shell answers these, since they send on the pair.
@@ -666,7 +676,8 @@ impl Chat {
             | TasksInput::Replace { .. }
             | TasksInput::Delete(_)
             | TasksInput::Rename { .. }
-            | TasksInput::CarryOn => {
+            | TasksInput::CarryOn
+            | TasksInput::DetailEntered { .. } => {
                 return None;
             }
         }
@@ -866,6 +877,9 @@ impl Shell {
             TasksInput::Replace { thread, words } => self.answer_replacing(&visit, thread, words),
             TasksInput::Delete(thread) => self.task_delete(&visit, thread, now),
             TasksInput::Rename { thread, title } => self.task_rename(&visit, thread, &title),
+            TasksInput::DetailEntered { composer, pane } => {
+                self.detail_entered(&visit, &composer, pane);
+            }
             TasksInput::CarryOn => {
                 if self.chat.0.borrow().tasks.as_ref() == Some(&visit) {
                     self.carry_on();
