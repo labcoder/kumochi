@@ -65,7 +65,8 @@ impl Policy {
         );
         let mut texts = Store::new();
         for allowed in allow.iter().chain(exceptions.values().flatten()) {
-            // shortcut: no notice text for WITH expressions, add it when a shipped crate needs one.
+            // shortcut: a WITH license's own text is never identified in a package, so its notice
+            // is the canonical text; teach the store the WITH text to prefer a package's own.
             if allowed.as_ref().addition.is_some() {
                 continue;
             }
@@ -341,9 +342,18 @@ fn mpl_source(name: &str, version: &str, source: &serde_json::Value) -> Result<S
 }
 
 fn canonical(name: &str, license: &str) -> Result<String> {
-    let text = spdx::license_id(license)
-        .with_context(|| format!("{name} has no canonical SPDX text for {license}"))?
-        .text();
+    let refused = || format!("{name} has no canonical SPDX text for {license}");
+    let text = match license.split_once(" WITH ") {
+        Some((base, exception)) => format!(
+            "{}\n\n{}",
+            spdx::license_id(base).with_context(refused)?.text(),
+            spdx::exception_id(exception).with_context(refused)?.text()
+        ),
+        None => spdx::license_id(license)
+            .with_context(refused)?
+            .text()
+            .to_owned(),
+    };
     Ok(format!(
         "Selected {license} from the crate's declared license expression; canonical SPDX text (selected text not identified in package).\n\n{text}"
     ))
@@ -501,7 +511,7 @@ mod tests {
     }
 
     #[test]
-    fn a_with_exception_reads_but_a_package_that_needs_it_is_refused() {
+    fn a_with_exception_is_noticed_with_the_license_and_the_exceptions_canonical_texts() {
         let dir = crate::scratch::dir("notice-with-policy");
         fs::write(
             dir.join("deny.toml"),
@@ -513,15 +523,14 @@ mod tests {
         let package_dir = crate::scratch::dir("notice-with-package");
         let package = serde_json::json!({
             "name":"fixture", "version":"1.0.0", "manifest_path":package_dir.join("Cargo.toml"),
-            "license":"Apache-2.0 WITH LLVM-exception"
+            "license":"Apache-2.0 WITH LLVM-exception", "repository":"https://example.test/fixture"
         });
-        let error = policy
-            .package(&package)
-            .expect_err("no notice text for WITH");
-        assert_eq!(
-            error.to_string(),
-            "fixture has no canonical SPDX text for Apache-2.0 WITH LLVM-exception"
-        );
+        let notices = policy.package(&package).unwrap();
+        let (license, text) = &notices[0];
+        assert_eq!(license, "Apache-2.0 WITH LLVM-exception");
+        assert!(text.contains("Apache License") && text.contains("Version 2.0, January 2004"));
+        assert!(text.contains("LLVM Exceptions to the Apache 2.0 License"));
+        assert!(canonical("fixture", "Apache-2.0 WITH No-Such-Exception").is_err());
     }
 
     #[test]

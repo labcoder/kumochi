@@ -2,6 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::notices::SHIPPED_PACKAGES;
 use anyhow::{Context as _, Result, bail, ensure};
 use kumochi_protocol::constants::{
     BRAIN_EXE, DISPLAY_NAME, DOCUMENTS, GATE_EDITION, ProductIdentity, SHELL_EXE,
@@ -44,19 +45,13 @@ fn package(root: &Path, output: &Path) -> Result<u64> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let status = Command::new(cargo)
         .current_dir(root)
-        .args([
-            "build",
-            "--locked",
-            "--release",
-            "--target",
-            TARGET,
-            "--package",
-            "kumochi-shell",
-            "--package",
-            "kumochi-brain",
-            "--bins",
-            "--target-dir",
-        ])
+        .args(["build", "--locked", "--release", "--target", TARGET])
+        .args(
+            SHIPPED_PACKAGES
+                .into_iter()
+                .flat_map(|name| ["--package", name]),
+        )
+        .args(["--bins", "--target-dir"])
         .arg(&cache)
         .status()
         .context("running the Windows release build")?;

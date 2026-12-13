@@ -50,7 +50,8 @@ or if the generated file is missing or stale. This is a source-package notice, n
 complete audit of the linked product. Before any distribution, packaging must audit
 the actual linked installer and bundled files and close any remaining notice gaps.
 
-The Windows closure starts at `kumochi-shell` and `kumochi-brain`, with their shipped
+The Windows closure starts at `kumochi-shell` and `kumochi-brain` (`SHIPPED_PACKAGES` in `notices.rs`, which
+`package-windows` builds too, so cut-over changes one line), with their shipped
 default features. Locked, platform-filtered Cargo metadata supplies package identities
 and license paths. `cargo tree --locked --target x86_64-pc-windows-msvc -p kumochi-shell
 -p kumochi-brain --edges normal` supplies the production-root selection: workspace
@@ -60,11 +61,24 @@ normal-edge graph deliberately keeps proc-macro crates and their host dependenci
 since code expanded by those macros ships. Ambiguous name/version identities fail
 rather than guessing a package source.
 
+The file is the same on every host. `cargo tree` resolves a proc-macro's own dependencies
+for the machine it runs on, so a Mac or Linux host drops the ones gated on `cfg(windows)`
+(`windows-sys` 0.48, for one). The generator adds them back: a second tree without
+proc-macros names the target-side packages, and the Windows-filtered metadata, whose
+edges Cargo evaluates for Windows on any host, supplies the cfg-gated edges of the
+host-side rest and everything those reach. Because that metadata unifies features across
+the whole workspace, only gated edges are followed from the tree's own packages. Two
+limits remain, and `cargo xtask notices --check` on macOS and Windows shows either one. A
+dependency of a proc-macro that only a non-Windows host would add isn't removed. A package
+on both the target side and the host side keeps only its target-side gated edges, so a
+`cfg(windows)` optional dependency that only its host-side features turn on is missed
+on a non-Windows host.
+
 The generator reads `deny.toml`'s license allow list, named exceptions and confidence
 threshold. SPDX expressions select one permitted OR branch and every required AND
 part, preferring license texts found in the package's files. If text for a permitted
-choice is missing, the output names the choice and uses canonical SPDX text. A required
-`WITH` in a package's declared expression has no canonical text here, so it fails generation. It
+choice is missing, the output names the choice and uses canonical SPDX text. A selected
+`WITH` expression takes the canonical text of its license and of its exception. It
 preserves actual copyright notices, including continuations and scope, from the
 package rather than turning them into a list of guessed holders. Where the published
 legal files and source headers have no copyright line, it labels attribution from

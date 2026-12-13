@@ -17,6 +17,10 @@ use serde_json::Value;
 
 use licenses::Policy;
 
+/// The packages the Windows installer is built from and its third-party notices start at: cut-over
+/// (OSC-874) swaps the shell here once, so the package and its notices cannot name different shells.
+pub(crate) const SHIPPED_PACKAGES: [&str; 2] = ["kumochi-shell", "kumochi-brain"];
+
 pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     let args: Vec<_> = args.collect();
     ensure!(
