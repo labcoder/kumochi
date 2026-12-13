@@ -18,7 +18,7 @@ use nsh_core::{LiveRegion, SubmitBehavior};
 
 use crate::platform::shell::chat::TasksInput;
 use crate::platform::shell::chat::compose::Told;
-use crate::platform::shell::chat::tasks::{Card, CardLine, Cards, Opened};
+use crate::platform::shell::chat::tasks::{Card, CardLine, Cards, Draft, Opened};
 use crate::platform::typing_view::replace_question;
 use crate::ui::button::{Kind, action, action_button, compact};
 use crate::ui::control::{Pressable, clear};
@@ -35,8 +35,9 @@ pub(crate) struct TasksState {
     /// The Needs you card whose reply field is open.
     pub(crate) answering: Signal<Option<ThreadId>>,
     pub(crate) reply: Signal<String>,
-    /// The card `reply`'s words were typed for: reopening it keeps them.
-    replying: Signal<Option<ThreadId>>,
+    /// The card `reply`'s words were typed for, so reopening it keeps them, with the stamp a
+    /// press took of exactly those words.
+    replying: Signal<Option<(ThreadId, Option<Draft>)>>,
     /// Why the last reply wasn't sent.
     pub(crate) notice: Signal<Option<Text>>,
     /// The task whose Delete… question shows; each host asks its own.
@@ -87,35 +88,82 @@ impl TasksState {
             return;
         }
         self.answering.set(Some(thread));
-        if self.replying.get_untracked() != Some(thread) {
-            self.replying.set(Some(thread));
+        if self
+            .replying
+            .with_untracked(|replying| replying.as_ref().map(|(on, _)| *on))
+            != Some(thread)
+        {
+            self.retire_draft();
+            self.replying.set(Some((thread, None)));
             self.reply.set(String::new());
             self.notice.set(None);
         }
     }
 
-    /// The pump's answer to a card's reply, settled even once its field closed, kept as the message
-    /// box keeps its words ([`typing::settle`]): a reply sent as it still reads closes the field.
-    pub(crate) fn answered(self, thread: ThreadId, told: Told) {
-        // The pump answers a card only with `Answered`.
-        let Told::Answered {
-            sent, submission, ..
-        } = told
-        else {
-            return;
-        };
-        if self.replying.get_untracked() != Some(thread) {
+    fn retire_draft(self) {
+        self.replying.update(|replying| {
+            if let Some(draft) = replying.as_mut().and_then(|(_, draft)| draft.take()) {
+                draft.retire();
+            }
+        });
+    }
+
+    pub(in crate::platform) fn edit_reply(self, words: &str) {
+        if self.reply.with_untracked(|reply| reply != words) {
+            self.retire_draft();
+            self.reply.set(words.to_owned());
+        }
+        self.notice.set(None);
+    }
+
+    /// A press's stamp, kept with `thread`'s words; any other press gets one no answer matches.
+    fn draft_stamp(self, thread: ThreadId) -> Draft {
+        let mut stamp = None;
+        self.replying.update(|replying| {
+            if let Some((on, draft)) = replying
+                && *on == thread
+            {
+                stamp = Some(draft.get_or_insert_default().clone());
+            }
+        });
+        stamp.unwrap_or_default()
+    }
+
+    pub(in crate::platform) fn answer(self, thread: ThreadId, words: String) -> TasksInput {
+        TasksInput::Answer {
+            thread,
+            draft: self.draft_stamp(thread),
+            words,
+        }
+    }
+
+    pub(crate) fn answered(self, thread: ThreadId, draft: &Draft, told: Told) {
+        if !self.replying.with_untracked(|replying| {
+            matches!(replying, Some((on, Some(current))) if *on == thread && current == draft)
+        }) {
             return;
         }
-        let mut reply = self.reply.get_untracked();
-        typing::settle(&mut reply, &sent, submission);
-        let mut notice = self.notice.get_untracked();
-        submission.update_notice(&mut None::<()>, &mut notice);
-        self.notice.set(notice);
-        if reply.is_empty() {
-            self.answering.set(None);
+        match told {
+            Told::Answered {
+                sent, submission, ..
+            } => {
+                let mut reply = self.reply.get_untracked();
+                typing::settle(&mut reply, &sent, submission);
+                let mut notice = self.notice.get_untracked();
+                submission.update_notice(&mut None::<()>, &mut notice);
+                self.notice.set(notice);
+                if reply.is_empty() {
+                    self.answering.set(None);
+                }
+                self.reply.set(reply);
+            }
+            Told::Restore { words, .. } => {
+                self.edit_reply(words.as_str());
+                self.answering.set(Some(thread));
+                self.notice.set(Some(Text::TurnNotSent));
+            }
+            Told::Ready(_) => {}
         }
-        self.reply.set(reply);
     }
 
     /// The tab's number: the brain's count of tasks that need you.
@@ -714,9 +762,11 @@ fn reply(
     } = state;
     let (thread, hint) =
         card.with_untracked(|card| (card.id, strings.with_task(Text::TasksReply, &card.title)));
-    let answer = move |words: String| TasksInput::Answer { thread, words };
-    let sendable =
-        move || reply.with(|words| !words.trim().is_empty()) && cards.with(|c| c.asking.is_none());
+    let sendable = move || {
+        state.answering.get() == Some(thread)
+            && reply.with(|words| !words.trim().is_empty())
+            && cards.with(|c| c.asking.is_none())
+    };
     let (submitted, opened, asked, edited) =
         (send.clone(), send.clone(), send.clone(), send.clone());
     let open_label = strings.get(Text::TasksOpenTask);
@@ -746,8 +796,10 @@ fn reply(
                         .value(reply)
                         .submit_behavior(SubmitBehavior::Submit)
                         .on_change(move |words: &str| {
-                            reply.set(words.to_owned());
-                            notice.set(None);
+                            if state.answering.get_untracked() != Some(thread) {
+                                return;
+                            }
+                            state.edit_reply(words);
                             // The question asked about the words as they were, so an edit takes it back.
                             if cards.with_untracked(|c| {
                                 c.asking.as_ref().is_some_and(|(on, _)| *on == thread)
@@ -756,8 +808,8 @@ fn reply(
                             }
                         })
                         .on_submit(move |words: &str| {
-                            if sendable() {
-                                submitted(answer(words.to_owned()));
+                            if sendable() && reply.with_untracked(|reply| reply == words) {
+                                submitted(state.answer(thread, words.to_owned()));
                             }
                         })
                         .flex_1()
@@ -772,7 +824,7 @@ fn reply(
                     })
                     .on_press(move || {
                         if sendable() {
-                            send(answer(reply.get_untracked()));
+                            send(state.answer(thread, reply.get_untracked()));
                         }
                     }),
                 ),

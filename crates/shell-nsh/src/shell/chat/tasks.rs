@@ -3,12 +3,14 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use kumochi_protocol::constants::DEFAULT_ASSISTANT_NAME;
 use kumochi_protocol::message::{
-    ControlToBrain, Deleted, Phase, RunId, TaskCounts, TaskRunOutcome, ThreadId, ThreadOp,
-    ThreadRow,
+    ControlToBrain, Deleted, Phase, RunId, RunOrigin, TaskCounts, TaskRunOutcome, ThreadId,
+    ThreadOp, ThreadRow,
 };
 use kumochi_shell_core::link::{LinkEvent, Session};
 use kumochi_shell_core::presence::typing::{self, Admission, Decision, Submission};
@@ -23,6 +25,40 @@ use super::compose::{Asking, Told};
 
 /// How long typing rests before a search is read.
 pub(crate) const SEARCH_DELAY: Duration = Duration::from_millis(150);
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Draft(Arc<AtomicBool>);
+
+impl Draft {
+    pub(crate) fn available(&self) -> bool {
+        !self.0.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn retire(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+impl PartialEq for Draft {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for Draft {}
+
+struct Question {
+    visit: Visit,
+    offer: TaskReplacement,
+    draft: Draft,
+}
+
+struct CardTurn {
+    generation: u64,
+    turn: u32,
+    thread: ThreadId,
+    draft: Draft,
+}
 
 /// What the Tasks tab shows, as the pump last projected it. Its Debug prints no task's words.
 #[derive(Clone, PartialEq)]
@@ -215,7 +251,8 @@ pub(super) struct Pump {
     pub(super) search_at: Option<(Instant, String)>,
     /// A card reply's one-use question while another task works, as the card asks it; the reply
     /// lends input's target to the card's task meanwhile.
-    asked: Option<(Visit, TaskReplacement)>,
+    asked: Option<Question>,
+    card_turn: Option<CardTurn>,
     /// The Tasks tab's intent; input's target is Runs' alone.
     pub(super) open: Open,
     /// The intent was applied on the Tasks tab, so an open Done task is acknowledged.
@@ -234,6 +271,31 @@ pub(super) struct Pump {
 }
 
 impl Pump {
+    pub(super) fn disconnected(&mut self) {
+        self.card_turn = None;
+    }
+
+    pub(super) fn refused(
+        &mut self,
+        generation: u64,
+        turn: u32,
+        thread: ThreadId,
+    ) -> Option<Draft> {
+        self.card_turn
+            .take_if(|card| (card.generation, card.turn, card.thread) == (generation, turn, thread))
+            .map(|card| card.draft)
+    }
+
+    fn sent(&mut self, session: &Session, turn: u32, thread: ThreadId, draft: &Draft) {
+        draft.retire();
+        self.card_turn = Some(CardTurn {
+            generation: session.generation(),
+            turn,
+            thread,
+            draft: draft.clone(),
+        });
+    }
+
     /// Reads `words` once typing rests, keeping the list until then; returns when.
     pub(super) fn search_later(&mut self, words: String, now: Instant) -> Instant {
         let at = now + SEARCH_DELAY;
@@ -257,12 +319,7 @@ impl Shell {
             let mut m = self.chat.0.borrow_mut();
             // Named, refused, unsent or dropped with the pair: input follows the tab's intent
             // again, which compares the target first, so a move made meanwhile stays.
-            // shortcut: a brain that refuses its run after naming it restores nothing, since the
-            // target is Kumo's by then, so the reply's words are lost; keep them with the card if
-            // replies restore.
-            let stands = m.overview.asked.as_ref().is_some_and(|(visit, offer)| {
-                m.tasks.as_ref() == Some(visit) && m.runs.replacement_stands(offer)
-            });
+            let stands = m.question_stands();
             if !stands && m.overview.asked.take().is_some() {
                 m.overview.dirty = true;
             }
@@ -387,9 +444,18 @@ impl super::Model {
 
     /// The card whose reply asks the one-task question, with the working task it would stop.
     fn asking(&self) -> Option<(ThreadId, Asking)> {
-        let ((_, offer), thread) = self.overview.asked.as_ref().zip(self.lent)?;
-        let task = self.working_name(offer.working()).map(str::to_owned);
+        let (asked, thread) = self.overview.asked.as_ref().zip(self.lent)?;
+        let task = self.working_name(asked.offer.working()).map(str::to_owned);
         Some((thread, Asking { task }))
+    }
+
+    /// The reply's question still shows on its visit, its draft is unspent, and Runs would send it.
+    fn question_stands(&self) -> bool {
+        self.overview.asked.as_ref().is_some_and(|asked| {
+            self.tasks.as_ref() == Some(&asked.visit)
+                && asked.draft.available()
+                && self.runs.replacement_stands(&asked.offer)
+        })
     }
 
     /// Closes the reply's question unanswered: nothing was sent, so input follows the tab again.
@@ -406,6 +472,21 @@ impl Shell {
     pub(in crate::platform::shell) fn tasks_heard(&mut self, event: &LinkEvent) {
         let done = {
             let mut m = self.chat.0.borrow_mut();
+            let _ = m.overview.card_turn.take_if(|card| match event {
+                LinkEvent::RunState {
+                    generation,
+                    thread,
+                    origin: Some(RunOrigin::Typed { turn }),
+                    ..
+                } => (card.generation, card.turn, card.thread) == (*generation, *turn, *thread),
+                LinkEvent::ThreadDeleted {
+                    generation,
+                    thread,
+                    outcome: Deleted::Hidden | Deleted::Removed,
+                    ..
+                } => (card.generation, card.thread) == (*generation, *thread),
+                _ => false,
+            });
             match event {
                 LinkEvent::ThreadDeleted {
                     thread,
@@ -474,7 +555,13 @@ impl Shell {
 impl Shell {
     /// Sends a Needs you card's reply to its task without opening it, lending input's target to
     /// the task until the brain answers it.
-    pub(super) fn answer_in_place(&mut self, visit: &Visit, thread: ThreadId, words: String) {
+    pub(super) fn answer_in_place(
+        &mut self,
+        visit: &Visit,
+        thread: ThreadId,
+        draft: Draft,
+        words: String,
+    ) {
         let session = self.open_session();
         let admission = typing::admit(&self.link, session.as_ref());
         let submission = {
@@ -483,6 +570,7 @@ impl Shell {
             if m.tasks.as_ref() != Some(visit)
                 || m.overview.open != Open::Overview
                 || !m.overview.told.needs_you(thread)
+                || !draft.available()
             {
                 return;
             }
@@ -493,7 +581,7 @@ impl Shell {
                 // Another card's question outlived its field: it closes before this reply goes.
                 m.not_now();
             }
-            if m.lent.is_some() {
+            let submission = if m.lent.is_some() {
                 Submission::Refused(Text::TurnBusy)
             } else if let Some(early) = answered_early(admission, &words) {
                 early
@@ -507,17 +595,29 @@ impl Shell {
                     }
                     Decision::Refused(text) => Submission::Refused(text),
                     Decision::Ask(offer) => {
-                        m.overview.asked = Some((visit.clone(), offer));
+                        m.overview.asked = Some(Question {
+                            visit: visit.clone(),
+                            offer,
+                            draft,
+                        });
                         m.overview.dirty = true;
                         return;
                     }
                     Decision::Wait => Submission::Refused(Text::TurnBusy),
                     Decision::Ignore => Submission::Blank,
                 }
+            };
+            if submission == Submission::Sent
+                && let Some(session) = &session
+            {
+                m.overview
+                    .sent(session, m.runs.newest_submission(), thread, &draft);
             }
+            submission
         };
         self.owed.push(Owed::Next(Next::Answered(
             thread,
+            draft,
             Told::Answered {
                 sent: words,
                 submission,
@@ -536,7 +636,7 @@ impl Shell {
             && m.overview
                 .asked
                 .as_ref()
-                .is_some_and(|(asked, _)| asked == visit)
+                .is_some_and(|asked| &asked.visit == visit)
         {
             m.not_now();
         }
@@ -546,27 +646,44 @@ impl Shell {
     pub(super) fn answer_replacing(&mut self, visit: &Visit, thread: ThreadId, words: String) {
         let session = self.open_session();
         let audio = self.link.audio_session();
-        let result = {
+        let (draft, submission) = {
             let mut m = self.chat.0.borrow_mut();
+            let m = &mut *m;
             if m.lent != Some(thread) {
                 return;
             }
-            let Some((_, offer)) = m.overview.asked.take_if(|(asked, _)| asked == visit) else {
+            let Some(Question { offer, draft, .. }) =
+                m.overview.asked.take_if(|asked| &asked.visit == visit)
+            else {
                 return;
             };
             m.overview.dirty = true;
-            m.runs
-                .confirm_task_replacement(offer, &words, audio, |turn| {
-                    session
-                        .as_ref()
-                        .is_some_and(|session| self.link.send_data(session, turn))
-                })
+            if !draft.available() {
+                return;
+            }
+            let submission =
+                Submission::from(
+                    m.runs
+                        .confirm_task_replacement(offer, &words, audio, |turn| {
+                            session
+                                .as_ref()
+                                .is_some_and(|session| self.link.send_data(session, turn))
+                        }),
+                );
+            if submission == Submission::Sent
+                && let Some(session) = &session
+            {
+                m.overview
+                    .sent(session, m.runs.newest_submission(), thread, &draft);
+            }
+            (draft, submission)
         };
         self.owed.push(Owed::Next(Next::Answered(
             thread,
+            draft,
             Told::Answered {
                 sent: words,
-                submission: result.into(),
+                submission,
                 to: Target::Task(thread),
             },
         )));

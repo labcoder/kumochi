@@ -88,8 +88,8 @@ impl ViewState {
         self.tasks.cards.set(cards);
     }
 
-    pub(super) fn answered(self, thread: kumochi_protocol::message::ThreadId, told: Told) {
-        self.tasks.answered(thread, told);
+    pub(super) fn answered(self, thread: ThreadId, draft: &chat::tasks::Draft, told: Told) {
+        self.tasks.answered(thread, draft, told);
     }
 
     pub(super) fn renamed(self, thread: ThreadId, notice: Option<Text>) {

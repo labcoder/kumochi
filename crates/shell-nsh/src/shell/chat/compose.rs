@@ -734,7 +734,20 @@ impl Shell {
                 .is_some_and(|s| s.generation() == generation) =>
             {
                 let mut m = self.chat.0.borrow_mut();
-                if let Some(text) = m.runs.refused(turn, thread) {
+                if let Some(thread) = thread
+                    && let Some(draft) = m.overview.refused(generation, turn, thread)
+                {
+                    if let Some(words) = m.runs.refused_card(turn, thread) {
+                        self.owed.push(Owed::Next(Next::Answered(
+                            thread,
+                            draft,
+                            Told::Restore {
+                                words,
+                                to: Target::Task(thread),
+                            },
+                        )));
+                    }
+                } else if let Some(text) = m.runs.refused(turn, thread) {
                     let to = m.runs.target();
                     m.compose.restore(text, to);
                 }
