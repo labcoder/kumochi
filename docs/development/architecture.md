@@ -329,6 +329,45 @@ GPUI; the shell is the crate that does. `cargo xtask check-core` holds that in C
 direct dependencies are a list in `xtask/src/check_core.rs`, so a new one is a reviewed line,
 and the whole tree is searched for a framework's name.
 
+`shell-core::attach` is the file-to-JPEG boundary for chat attachments. It takes bytes, not
+paths, and belongs on a worker, never the UI thread. It admits PNG, JPEG, GIF and WebP by
+content, checks the 25 MiB input limit, then the 8192-pixel side limit and the 16-million-pixel
+area limit on the canvas the header declares, before decoding pixels, and takes only the first
+frame. It composites transparency onto white, applies orientation and fits within 1568 pixels
+per side (1280×720 for the Claude Code seed). It re-encodes at quality 85, with one
+lower-quality retry if needed to fit 2 MiB. The result is a new JPEG in a zeroizing buffer:
+source metadata (EXIF, GPS, XMP, comments) and decoder diagnostics do not leave this boundary,
+and an embedded ICC profile is dropped, so the pixels are read as sRGB. No composer or
+transport calls it yet.
+
+What this layer does not guarantee. It is in-process decoding with best-effort limits, not
+isolation:
+
+- **WebP lossless is not bounded by our limits.** `image-webp` builds every Huffman group an
+  entropy image names, and the allocation limit does not reach it. A small file can allocate
+  far beyond the limits above (an estimate from reading the source, not a measurement: about
+  10 MiB of input for several GB). The same decoder runs for lossy WebP alpha. The WebP
+  preflight checks only the coded VP8 sizes against the frame.
+- **A codec panic or failed allocation ends the shell.** Release builds use `panic = "abort"`,
+  so `catch_unwind` cannot contain a panic in the codecs, and an allocation that fails aborts
+  the process. Memory safety rests on the codecs, including `zune-jpeg`'s `unsafe` SIMD code.
+- **Only the output is zeroized.** The decoder's copy of the input (with its EXIF), the decoded
+  pixels and the resize buffers are freed without zeroing. There is no dump exclusion for them.
+- **The transient memory peak is larger than the 160 MiB allocation limit.** That limit reaches
+  PNG and GIF only, and PNG keeps its own 160 MiB budget besides. A 16-million-pixel 16-bit
+  RGBA PNG holds the 25 MiB input, up to 160 MiB of PNG buffers and the 128 MiB decoded image,
+  then an 8-bit copy, the flattened RGB copy and the resize buffers. Expect roughly 0.3 to
+  0.45 GiB at the peak. This is an estimate from the codec sources, not a measurement.
+- **A GIF's first frame is bounded by the allocation limit, not the area limit.** The limits
+  apply to the logical screen; a first frame larger than the screen is refused only when its
+  buffer exceeds the remaining allocation budget (roughly 40 million pixels).
+- **A truncated JPEG is sealed as a partial picture.** The decoder runs in non-strict mode, so
+  a file cut short comes out with the missing part gray instead of being refused.
+
+Before OSC-857's activation PR (part 4) turns sealing on, it must run in a memory-capped,
+killable worker, so a codec abort or a memory bomb takes down only that worker. The
+`shortcut:` comment on `seal_to_fit` names this gate.
+
 `kumochi-storage` groups its non-Windows code by OS family. `platform/unix/` holds POSIX
 helpers the macOS adapter shares: descriptor-relative opens and looks that never follow links,
 and the owner, mode and link-count checks. `platform/macos/` keeps what only Darwin has (ACLs,
