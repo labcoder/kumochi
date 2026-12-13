@@ -303,3 +303,84 @@ fn a_full_store_shows_its_own_state_and_waits_for_retry() {
     assert!(link.begin_quit());
     link.finish_quit();
 }
+
+/// Stop's revoke can land after the writer encodes a PCM frame and before its final check: that
+/// frame never reaches the wire and the writer moves on. Mutations: drop the final input check;
+/// check input before the writer's last call.
+#[test]
+fn a_revoke_after_encoding_drops_the_held_pcm_and_the_writer_moves_on() {
+    use std::cell::Cell;
+    use std::sync::Weak;
+    use std::sync::atomic::AtomicU32;
+
+    use kumochi_protocol::frame::{self, Pipe};
+    use kumochi_protocol::message::{DataToBrain, GestureId, MicPcm, PageOf};
+
+    use super::{DataOut, SessionIo, ShellTuning, write_data};
+
+    let gesture = GestureId(41);
+    let pcm = |seq| {
+        DataToBrain::MicPcm(MicPcm {
+            gesture,
+            rate: 16_000,
+            seq,
+            last: seq == 1,
+            samples: vec![173, -19],
+        })
+    };
+    let marker = DataToBrain::PageRequest {
+        request: 37,
+        page: PageOf::Threads {
+            search: None,
+            after: None,
+        },
+    };
+    let queued = SessionIo {
+        link: Weak::new(),
+        tuning: ShellTuning::default(),
+        queued: true,
+        narrated: None,
+        control: None,
+        playback_stop: Arc::default(),
+        speaking: Arc::default(),
+        bytes: AtomicU32::new(0),
+        wake: async_channel::bounded(1).0.downgrade(),
+        drawing_font_family: None,
+    };
+    let run = |revoke_at: Option<u32>| {
+        let link = LinkHandle::detached();
+        link.track_input(gesture);
+        let (send, queue) = async_channel::unbounded();
+        for message in [pcm(0), pcm(1), marker.clone()] {
+            send.try_send(DataOut::Submit(message)).expect("queued");
+        }
+        drop(send);
+        let checks = Cell::new(0);
+        let mut wire = Vec::new();
+        write_data(&mut wire, &queue, &queued, &link.shared, || {
+            checks.set(checks.get() + 1);
+            if Some(checks.get()) == revoke_at {
+                assert!(
+                    link.revoke_input_of(gesture),
+                    "Stop revokes the tracked gesture"
+                );
+            }
+            true
+        });
+        let mut read = wire.as_slice();
+        std::iter::from_fn(|| {
+            frame::read::<DataToBrain>(&mut read, Pipe::Data).expect("whole frames")
+        })
+        .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        run(None),
+        [pcm(0), pcm(1), marker.clone()],
+        "the writer admits live PCM"
+    );
+    assert_eq!(
+        run(Some(2)),
+        [pcm(0), marker],
+        "the frame encoded before Stop never crosses"
+    );
+}
