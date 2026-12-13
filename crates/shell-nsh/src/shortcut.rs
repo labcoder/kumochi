@@ -106,7 +106,12 @@ pub(crate) struct Section {
 
 impl Default for Section {
     fn default() -> Self {
-        Self::from(&Binding::default())
+        let pending = Self::from(&Binding::default());
+        if keys_wired() {
+            pending
+        } else {
+            pending.unwired()
+        }
     }
 }
 
@@ -308,6 +313,9 @@ impl Section {
 
     pub(super) fn description(self) -> String {
         let strings = Strings::english();
+        if self.unwired && self.saved.is_none() {
+            return strings.with_app(Text::ShortcutUnwired);
+        }
         let chord = match self.saved {
             Some(ShortcutView::Default | ShortcutView::Invalid) => Some(ShortcutChord::DEFAULT),
             Some(ShortcutView::Custom(chord)) => Some(chord),
@@ -322,6 +330,10 @@ impl Section {
             line.push_str(&strings.get(Text::ShortcutUnsaved));
             line.push(' ');
             line.push_str(&shortcut_name(&strings, candidate));
+            if candidate != ShortcutChord::DEFAULT {
+                line.push('\n');
+                line.push_str(&strings.get(Text::ShortcutSavePracticeOnly));
+            }
         }
         let detail = if self.unwired && chord.is_some() {
             Some(Text::ShortcutUnwired)
@@ -404,7 +416,7 @@ mod tests {
         let listener_gone = Section {
             saved: Some(ShortcutView::Default),
             feedback: Some(Feedback::ListenerUnavailable),
-            ..Section::default()
+            ..Section::from(&Binding::default())
         };
         assert!(
             listener_gone
@@ -427,7 +439,7 @@ mod tests {
             section(
                 signal(Section {
                     saved: Some(ShortcutView::Default),
-                    ..Section::default()
+                    ..Section::from(&Binding::default())
                 }),
                 element_ref(),
                 |_, action| ACTIONS.with_borrow_mut(|actions| actions.push(action)),
@@ -613,6 +625,30 @@ mod tests {
         assert_eq!(
             press_focused(custom, "Restore default"),
             [(5, Action::Restore)]
+        );
+    }
+
+    #[test]
+    fn a_non_default_candidate_explains_the_cost_of_saving_before_the_write() {
+        let candidate = Section {
+            saved: Some(ShortcutView::Default),
+            candidate: Some(ShortcutChord::new(1, Some(6)).unwrap()),
+            ..Section::from(&Binding::default())
+        };
+        assert!(candidate.can_press(Action::Save));
+        assert_eq!(
+            candidate.description(),
+            "Left Ctrl + Left Alt\nNot saved: Left Ctrl + F6\n\
+             Saving this turns off the default shortcut. The new shortcut is for Try it here only. \
+             Choose Restore default to use the default shortcut again."
+        );
+        assert_eq!(
+            Section {
+                candidate: Some(ShortcutChord::DEFAULT),
+                ..candidate
+            }
+            .description(),
+            "Left Ctrl + Left Alt\nNot saved: Left Ctrl + Left Alt"
         );
     }
 

@@ -1230,7 +1230,12 @@ fn mounted_dusk_shortcut() -> Vec<MountItem> {
 fn shortcut_editor_status_uses_the_dusk_foreground() {
     use kumochi_shell_core::strings::{Strings, Text};
 
-    let status = Strings::english().get(Text::ShortcutUnverified);
+    let strings = Strings::english();
+    let status = if cfg!(windows) {
+        strings.get(Text::ShortcutUnverified)
+    } else {
+        strings.with_app(Text::ShortcutUnwired)
+    };
     let items = mounted_dusk_shortcut();
     let text = items
         .iter()
@@ -1244,13 +1249,28 @@ fn shortcut_editor_status_uses_the_dusk_foreground() {
 
 #[test]
 fn shortcut_editor_exposes_the_focusable_pad_as_a_named_group() {
-    assert!(mounted_dusk_shortcut().iter().any(|item| matches!(
-        item,
-        MountItem::ViewProps { props, .. }
-            if props.accessibility.role == AccessibilityRole::Group
-                && props.accessibility.label.as_deref() == Some("Shortcut")
-                && props.focus_stop(false)
-    )));
+    let items = mounted_dusk_shortcut();
+    let pad = items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::ViewProps { props, .. }
+                if props.accessibility.role == AccessibilityRole::Group
+                    && props.accessibility.label.as_deref() == Some("Shortcut") =>
+            {
+                Some(props)
+            }
+            _ => None,
+        })
+        .expect("named shortcut pad before a Settings reply");
+    assert_eq!(pad.focus_stop(false), cfg!(windows));
+    assert_eq!(
+        items.iter().any(|item| matches!(
+            item,
+            MountItem::Text { text, .. } if text.text == "Other apps can still respond to these keys."
+        )),
+        cfg!(windows)
+    );
 }
 
 #[test]
@@ -2677,8 +2697,6 @@ fn an_unadmitted_quit_warning_shows_the_saved_value_without_dispatching() {
 
 #[test]
 fn privacy_describes_what_the_screen_switch_can_do_on_this_host() {
-    use crate::platform::{Host as _, Os as Backend};
-    use kumochi_shell_core::presence::role::{Capability, Role};
     use kumochi_shell_core::strings::{Strings, Text};
 
     let (_core, items) = mount::<OfferedPrivacy>();
@@ -2701,13 +2719,7 @@ fn privacy_describes_what_the_screen_switch_can_do_on_this_host() {
         })
         .collect();
     let strings = Strings::english();
-    let expected = match Backend::REPORT.get(Role::Keys) {
-        Capability::Available => strings.with_app(Text::ShowScreenHelp),
-        Capability::Unavailable(_) => format!(
-            "In this build of {}, this switch only saves your choice. It doesn’t take or send screenshots.",
-            kumochi_protocol::constants::DISPLAY_NAME
-        ),
-    };
+    let expected = "The shortcut can’t take or send screenshots in this session. The setting saves your choice, which may apply after a restart.";
     assert_eq!(described, [expected]);
     items_text(&items, &strings.with_app(Text::PrivacyLeavesHelp));
     items_text(&items, &strings.with_app(Text::PrivacyStaysHelp));

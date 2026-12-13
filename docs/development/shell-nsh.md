@@ -2797,9 +2797,13 @@ all stays here, What leaves and No tracking, then "Your data". The switch reads 
 built from the shared settings and saves `Save::ShowScreen` through `Shell::privacy_pressed`, one
 save at a time, under the settings view it was pressed on; a refusal returns it to the saved
 choice with the reason. The save's revoke and refresh steps aren't run: no notice or marks show
-here, and a hold's `Begin` and release read the choice in flight. When the host has no `Keys`
-backend, the switch's visible and accessible description says it only saves the choice. Wired
-hosts keep the general screen-sharing help. The privacy disclosures are the same on both.
+here, and a hold's `Begin` and release read the choice in flight. The visible and accessible
+switch description and Welcome's shortcut step read the same disclosure from `PrivacyDisplay`.
+The pump checks for an admitted drawing owner and a wired input counter, not merely a wired
+keyboard or a live screen offer. Without both, no shortcut screenshot can be taken or sent in
+this session; the saved choice may apply after a restart. With both, the copy describes what an
+eligible default hold may send and notes that the local Claude Code process may keep a copy.
+This does not grant capture: the hold still needs its setting, recipient, cover and watch checks.
 Paper's Your files row with Open folder isn't drawn: no shell has a way to open the profile's
 folder yet. "Your data" holds Clear Kumo's chat, then Delete everything.
 
@@ -3129,9 +3133,10 @@ doesn't launch through the `nsh` CLI, which checks a Rust app's pin against its 
 ## Shared shortcut section
 
 The Settings sidebar and Welcome mount the same `platform::shortcut_section`. Each mount
-gets its own opening. With no `Keys` backend, the pump keeps the section disabled across binding
-updates, including a custom chord whose route is `Off` and has no listener feedback. On wired
-hosts `app.rs` hands each press to the system's `Keys::press` on the UI thread.
+gets its own opening. Its initial projection reads the host's `REPORT` without waiting for
+Settings or the pump's first update. With no `Keys` backend, the pad is not a Tab stop and
+the controls stay disabled across binding updates, including for a saved custom chord. On
+wired hosts `app.rs` hands each press to the system's `Keys::press` on the UI thread.
 Leaving panel Settings unmounts the editor rather than
 only hiding it. The app-wide projection lets separately opened windows read Settings without
 inheriting context from the dock. The root owns the checked Raw Input route;
@@ -3140,6 +3145,9 @@ editing attempt. Save and Restore read the route when pressed and stay mounted a
 change: a remounted, focused Save would leave the section and retire the attempt its own check
 needs. A confirmed save may still settle, but it cannot reopen or refocus the editor.
 On wired hosts custom shortcuts are available for local practice, not global recognition.
+The editor's live description warns before saving a non-default candidate that saving turns
+off the default, and points to Restore default. Welcome distinguishes practice from a real hold
+and points to Settings → Privacy to turn screen sharing off.
 An enclosing window's Escape handler must ignore already handled or modified Escape; the section's
 named, focusable pad claims plain Escape during an attempt, but NativeShell still bubbles the
 notification to Rust handlers.

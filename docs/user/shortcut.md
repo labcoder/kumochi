@@ -1,11 +1,16 @@
 # The shortcut
 
-Kumochi listens for **left Ctrl + left Alt**, from any app, without taking those keys from it.
+The macOS first-light build doesn’t listen for shortcuts. You can’t change or practice a
+shortcut in Settings or Welcome. To type, choose **Open Kumochi** from the menu bar item.
+
+On Windows, the default shortcut is **left Ctrl + left Alt**. Kumochi listens from any app
+without taking those keys from it.
 
 - **Press and hold** both keys. After about 300 ms, Kumochi prepares speech input. Wait for
   **Listening** and the dock's accent line before speaking, then release either key to send.
   Speech is transcribed locally and sent once to the model and connection chosen for your
-  [input target](tasks.md), like an ordinary chat message. This hold does not take a screenshot.
+  [input target](tasks.md), like an ordinary chat message. A hold can include a screenshot
+  when supported and enabled in [Privacy](settings.md).
   [Speech input](voice.md) must already be installed; the shortcut never downloads a model.
   You also need an [account](accounts.md) that is ready to answer; without one, Kumochi says
   **No account is ready to answer. Open Settings → Accounts to check or connect one.**
@@ -21,3 +26,7 @@ app. AltGr, used for characters like @ or € on many keyboard layouts, never tr
 The right Ctrl and Alt keys don't either.
 
 Locking the screen, Ctrl+Alt+Del, sleep and unplugging the keyboard cancel a press in progress.
+
+In NativeShell on Windows, saving a non-default shortcut turns off the default shortcut. The new
+combination is for **Try it here** only; practice doesn't open chat, record audio or take
+a screenshot. Choose **Restore default** in Settings → Shortcut to use the default again.

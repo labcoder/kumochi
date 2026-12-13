@@ -859,6 +859,8 @@ impl Shell {
     }
 
     fn with_chat(link: LinkHandle, chat: chat::Chat, cuts: CutView) -> Self {
+        let prefs = Settings::default();
+        let shortcut = ShortcutSection::from(&prefs.shortcut);
         Self {
             link,
             pulls: pointer::PullTarget::default(),
@@ -876,8 +878,8 @@ impl Shell {
             asked: None,
             decided: None,
             ended: false,
-            prefs: Settings::default(),
-            shortcut: ShortcutSection::default(),
+            prefs,
+            shortcut,
             attention: Attention::default(),
             copy: copy::Key::default(),
             voice: announce::PeekVoice::default(),

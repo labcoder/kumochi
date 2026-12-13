@@ -1,5 +1,7 @@
 //! Settings → Privacy: whether Kumo sees your screen, what stays and what leaves, then Your data.
 
+use std::rc::Rc;
+
 use kumochi_shell_core::link::LinkState;
 use kumochi_shell_core::runs::Runs;
 use kumochi_shell_core::settings::{Settings as Prefs, VoicePreference};
@@ -22,6 +24,7 @@ use crate::ui::theme::{Size, length};
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct PrivacyDisplay {
     pub(crate) show_screen: Preference<bool>,
+    pub(crate) screen_hold_wired: bool,
     /// A Clear of Kumo's chat waits for the brain's answer.
     pub(crate) clearing: bool,
     /// What the last Clear came to, until the next Settings visit.
@@ -38,9 +41,18 @@ impl PrivacyDisplay {
                 send_error: None,
             }
             .into(),
+            screen_hold_wired: false,
             clearing: runs.unconfirmed_main_chat_clear().is_some(),
             clear_said,
         }
+    }
+
+    pub(crate) fn screen_help(&self, strings: &Strings) -> String {
+        strings.get(if self.screen_hold_wired {
+            Text::NshShowScreenHelp
+        } else {
+            Text::ShowScreenSaveOnly
+        })
     }
 }
 
@@ -113,16 +125,11 @@ pub(super) fn content(
     press: impl Fn(PrivacyPress) + 'static,
     (clear, delete): (impl Fn() + 'static, impl Fn() + 'static),
 ) -> impl IntoElement {
-    let strings = Strings::english();
+    let strings = Rc::new(Strings::english());
     let assistant = screen.with(|screen| screen.assistant.clone());
     let show_screen = move || screen.with(|screen| screen.privacy.show_screen.clone());
-    // shortcut: this shell offers no screen hold yet, so the help can't name Claude Code's
-    // variant; read the offer once screen holds are admitted (OSC-953).
-    let help = strings.with_app(if crate::platform::shortcut::keys_wired() {
-        Text::show_screen_help(None)
-    } else {
-        Text::ShowScreenSaveOnly
-    });
+    let help_strings = Rc::clone(&strings);
+    let help = move || screen.with(|screen| screen.privacy.screen_help(&help_strings));
     let said = |label, help| {
         setting::row(strings.get(label), caption(strings.with_app(help)), |_| {
             view()
