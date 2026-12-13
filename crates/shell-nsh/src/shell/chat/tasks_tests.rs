@@ -1263,6 +1263,139 @@ fn a_completion_while_the_tab_is_hidden_is_not_acknowledged() {
 }
 
 #[test]
+fn a_queued_card_reply_cannot_reselect_its_open_task() {
+    use kumochi_shell_core::presence::typing;
+
+    let (mut shell, visit, sent, heard) = openable();
+    let task = ThreadId(3);
+    let words = "21 to 25";
+    let open = NativeEvent::Tasks(visit.clone(), TasksInput::Open(Open::Task(task)));
+    let reply = NativeEvent::Tasks(visit.clone(), reply_to_3(words));
+    let _ = shell.native(open, Instant::now());
+    let mut opened = None;
+    settle(&mut shell, &mut |_| {}, &mut |next| {
+        if let Next::Tasks(cards) = next {
+            opened = Some(cards.open);
+        }
+    });
+    assert!(matches!(
+        opened,
+        Some(Opened::Task { id, group: Some(Group::NeedsYou), .. }) if id == task
+    ));
+    assert_eq!(target(&shell), Target::Task(task));
+    let session = shell.open_session().expect("the recording pair is open");
+    assert_eq!(
+        typing::admit(&shell.link, Some(&session)),
+        Admission::Proceed
+    );
+    let selected = revision(&shell);
+    drop(controls(&heard));
+    drop(reads(&sent));
+
+    let _ = shell.native(reply, Instant::now());
+    let mut answered = false;
+    settle(&mut shell, &mut |_| {}, &mut |next| {
+        answered |= matches!(next, Next::Answered(..));
+    });
+    assert_eq!(shell.chat.runs_mut().take_hold_cancel(), None);
+    assert_eq!(
+        revision(&shell),
+        selected,
+        "Open already selected this task"
+    );
+    assert_eq!(target(&shell), Target::Task(task));
+    assert_eq!(shell.chat.read(|threads, _, _| threads.open), Some(task));
+    assert!(
+        !answered,
+        "no draft settlement or notice for the hidden card"
+    );
+    assert_eq!(controls(&heard), []);
+    assert_eq!(reads(&sent), []);
+    assert!(!shell.chat.runs().turn_owed());
+
+    assert_eq!(
+        intend(&mut shell, &visit, TasksInput::Open(Open::Overview)),
+        Some(Opened::Overview)
+    );
+    assert_eq!(typed(&sent), []);
+    assert_eq!(
+        answer(&mut shell, &visit, 3, words),
+        [(task, Submission::Sent)]
+    );
+    assert_eq!(
+        typed(&sent),
+        [DataToBrain::TextSubmit {
+            turn: 1,
+            thread: Some(task),
+            screen: ScreenChoice::None,
+            text: words.into(),
+        }]
+    );
+}
+
+#[test]
+fn a_hidden_card_reply_leaves_the_detail_composer_its_target() {
+    for (open, thread) in [
+        (Open::Task(ThreadId(3)), Some(ThreadId(3))),
+        (Open::Task(ThreadId(4)), Some(ThreadId(4))),
+        (Open::New, None),
+    ] {
+        let (mut shell, visit, sent, _) = openable();
+        let _ = intend(&mut shell, &visit, TasksInput::Open(open));
+        assert_eq!(shell.chat.runs().thread(), thread);
+        let selected = revision(&shell);
+        assert_eq!(answer(&mut shell, &visit, 3, "old reply"), []);
+        assert_eq!(revision(&shell), selected);
+        assert_eq!(typed(&sent), []);
+        typed_in_box(&mut shell, "fresh message");
+        assert_eq!(box_told(&mut shell).0, [Submission::Sent]);
+        assert_eq!(
+            typed(&sent),
+            [DataToBrain::TextSubmit {
+                turn: 1,
+                thread,
+                screen: ScreenChoice::None,
+                text: "fresh message".into(),
+            }]
+        );
+    }
+}
+
+#[test]
+fn a_hidden_card_reply_cannot_take_another_cards_question() {
+    let (mut shell, visit, sent) = answerable_over_task_4();
+    let question = compose::Asking {
+        task: Some("task 4".into()),
+    };
+    assert_eq!(
+        card_told(&mut shell, &visit, reply_to_3("21 to 25")),
+        (vec![], Some(Some((ThreadId(3), question))))
+    );
+    let selected = revision(&shell);
+    let opened = intend(
+        &mut shell,
+        &visit,
+        TasksInput::Open(Open::Task(ThreadId(5))),
+    );
+    assert!(matches!(
+        opened,
+        Some(Opened::Task {
+            id: ThreadId(5),
+            ..
+        })
+    ));
+    assert_eq!(answer(&mut shell, &visit, 5, "old reply"), []);
+    assert_eq!(revision(&shell), selected);
+    assert_eq!(target(&shell), Target::Task(ThreadId(3)));
+    assert_eq!(
+        card_told(&mut shell, &visit, TasksInput::NotNow(ThreadId(3))),
+        (vec![], Some(None))
+    );
+    assert_eq!(target(&shell), Target::Task(ThreadId(5)));
+    assert_eq!(typed(&sent), []);
+}
+
+#[test]
 fn a_reply_whose_task_is_opened_meanwhile_keeps_it_the_target_once_answered() {
     let (mut shell, visit, _sent, _) = openable();
     let before = revision(&shell);

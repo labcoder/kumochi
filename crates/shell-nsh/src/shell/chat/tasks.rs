@@ -480,7 +480,10 @@ impl Shell {
         let submission = {
             let mut m = self.chat.0.borrow_mut();
             let m = &mut *m;
-            if m.tasks.as_ref() != Some(visit) || !m.overview.told.needs_you(thread) {
+            if m.tasks.as_ref() != Some(visit)
+                || m.overview.open != Open::Overview
+                || !m.overview.told.needs_you(thread)
+            {
                 return;
             }
             if m.overview.asked.is_some() {
