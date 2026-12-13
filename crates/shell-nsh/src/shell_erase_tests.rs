@@ -144,6 +144,98 @@ fn welcome_input(shell: &mut Shell, generation: u64, input: WelcomeInput) {
     shell.erase_screen();
 }
 
+#[test]
+fn welcome_and_privacy_agree_on_whether_a_talk_hold_can_share_the_screen() {
+    use nsh_core::element::{ParentElement, px, view};
+
+    use crate::drawing::tests::{staged, system_dark};
+    use crate::platform::{settings_view, welcome_view};
+
+    thread_local! {
+        static SCREEN: RefCell<Option<Screen>> = const { RefCell::new(None) };
+    }
+
+    struct Disclosures;
+
+    impl Component for Disclosures {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            let screen = SCREEN.take().expect("the pump's screen");
+            let settings = Settings::new(|| view().into_element());
+            let window = screen.window;
+            settings.screen.set(screen);
+            view()
+                .child(welcome_view::welcome(
+                    Welcome::Shortcut,
+                    window,
+                    settings,
+                    |_| {},
+                    |_, _, _, _| {},
+                ))
+                .child(settings_view::content(
+                    settings,
+                    || kumochi_shell_core::presence::navigation::Section::Privacy,
+                    (px(160.0), settings_view::section_refs()),
+                    |_| {},
+                    |_, _| {},
+                    |_, _| {},
+                    (|| true, |_| {}),
+                ))
+        }
+    }
+
+    let capable = "With screen sharing on, releasing the default talk shortcut can send one screenshot of the display under your pointer with your words to your selected model, if it supports screenshots. If you use Claude Code, its local process handles the image and may keep a copy. The image isn’t saved in chat history.";
+    let save_only = "The shortcut can’t take or send screenshots in this session. The setting saves your choice, which may apply after a restart.";
+    for (drawing, counter, expected) in [
+        (false, false, save_only),
+        (false, true, save_only),
+        (true, false, save_only),
+        (true, true, capable),
+    ] {
+        let (link, heard) = recording();
+        let mut shell = if drawing {
+            let (painter, _stage) = kumochi_render::fixture::painter();
+            Shell::drawing(
+                link,
+                super::Drawings::new(staged(), painter, Box::new(|_| {}), system_dark),
+            )
+        } else {
+            Shell::new(link)
+        };
+        shell.counter = counter.then_some::<fn() -> i64>(|| 0);
+        shell.show(Page::Welcome(Welcome::Shortcut));
+        shell.erase_screen();
+        SCREEN.set(Some(shell.screen));
+
+        let mut core = Core::new(ApproxTextEngine, Size::new(Points(620.0), Points(900.0)));
+        core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
+        core.mount_root(&Root::new::<Disclosures>(|| ()));
+        let items = core.commit().expect("disclosures mounted").items;
+        let texts: Vec<_> = items
+            .iter()
+            .filter_map(|item| match item {
+                MountItem::Text { text, .. } => Some(text.text.as_str()),
+                _ => None,
+            })
+            .collect();
+        let copy: Vec<_> = texts
+            .iter()
+            .copied()
+            .filter(|text| *text == capable || *text == save_only)
+            .collect();
+        assert_eq!(
+            copy,
+            [expected, expected],
+            "drawing={drawing}, counter={counter}"
+        );
+        assert!(texts.contains(&"You can turn screen sharing off in Settings → Privacy."));
+        assert!(!texts.iter().any(|text| text.contains("Try it here")));
+        assert_eq!(sent(&heard), []);
+    }
+}
+
 const COMPLETE: &str = "This profile’s local data was deleted.";
 
 fn mounted_erase_receipt(screen: &Screen) -> Vec<String> {

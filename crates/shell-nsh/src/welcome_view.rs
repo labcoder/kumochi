@@ -123,15 +123,7 @@ pub(super) fn welcome(
                 Welcome::Shortcut => view()
                     .gap(|| px(length(Size::GapGroupHeader, 8.0)))
                     .child((settings.shortcut)())
-                    .child(
-                        view()
-                            .gap(|| px(length(Size::GapCard, 6.0)))
-                            .p(|| px(length(Size::PadPanel, 20.0)))
-                            .rounded(|| px(length(Size::RadiusCard, 12.0)))
-                            .bg(|| theme().muted)
-                            .child(body(strings.get(Text::OnboardingScreenNotice)))
-                            .child(muted(strings.get(Text::OnboardingScreenUnavailable))),
-                    )
+                    .child(screen_disclosure(screen, &strings))
                     .into_element(),
                 Welcome::Voice => {
                     voice_page(Rc::clone(&strings), screen, window, voice).into_element()
@@ -158,6 +150,20 @@ pub(super) fn welcome(
             finish_later,
             &strings,
         ))
+}
+
+fn screen_disclosure(screen: Signal<Screen>, strings: &Rc<Strings>) -> nsh_core::element::View {
+    view()
+        .gap(|| px(length(Size::GapCard, 6.0)))
+        .p(|| px(length(Size::PadPanel, 20.0)))
+        .rounded(|| px(length(Size::RadiusCard, 12.0)))
+        .bg(|| theme().muted)
+        .child(body(strings.get(Text::OnboardingScreenNotice)))
+        .child(muted({
+            let strings = Rc::clone(strings);
+            move || screen.with(|s| s.privacy.screen_help(&strings))
+        }))
+        .child(muted(strings.get(Text::OnboardingScreenPrivacy)))
 }
 
 /// Kumo above the step: on Voice, listening while the microphone check does.
