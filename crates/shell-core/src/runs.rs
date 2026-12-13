@@ -637,7 +637,7 @@ impl Runs {
         if self.connection.is_none() || self.main.is_none() {
             return Err(Refused::Offline);
         }
-        if self.write_blocked() {
+        if self.write_blocked() || self.hold.is_some() || self.hold_cancel.is_some() {
             return Err(Refused::Busy);
         }
         if self.target == Target::New && self.turn_owed()
@@ -1109,7 +1109,7 @@ impl Runs {
     }
 
     /// Whether `text` would be accepted as the next turn now, without sending or changing
-    /// anything; only a voice hold's cancel, which the send makes first, isn't read here.
+    /// anything.
     ///
     /// # Errors
     /// [`Refused`] says why it wouldn't be sent.
@@ -1192,16 +1192,13 @@ impl Runs {
         screen: ScreenChoice,
         send: impl FnOnce(DataToBrain) -> bool,
     ) -> Result<(), Refused> {
-        if working.is_none() {
-            self.cancel_hold();
-            if audio == AudioSession::Legacy {
-                self.forget_texts(|_| true);
+        if working.is_none() && audio == AudioSession::Legacy {
+            if self.hold.is_some_and(|hold| hold.run.is_none()) {
+                self.cancel_hold();
             }
+            self.forget_texts(|_| true);
         }
         let turn = self.next_turn_with(text, overhead(&screen))?;
-        if self.hold_cancel.is_some() {
-            return Err(Refused::Busy);
-        }
         let target = self.thread();
         let pictured = !matches!(screen, ScreenChoice::None);
         let message = if let Some(working) = working {

@@ -85,6 +85,11 @@ The answer opens in the existing chat panel without taking focus from your app. 
 creates no message. Recognized words become ordinary deletable chat history; raw audio is not
 saved.
 
+In NativeShell Chat, if you press Enter in the message box while Kumo is still **Thinking…**
+about what you said, Chat asks you to try again. It keeps your draft and doesn't cancel your
+voice request. Press Enter again once Kumo starts answering or after you cancel the request.
+If Kumo is already reading an answer aloud, sending a message can interrupt the speech.
+
 ## Showing your screen
 
 While **Kumo can see what you see** is on in **Settings → Privacy** (the checkbox carries your
@@ -157,8 +162,9 @@ already sent to the model. Other platforms without these sources skip desktop ma
 
 Not checked yet: displays at different scales, multiple monitors, HDR and exclusive fullscreen.
 
-Esc, a target/model/connection change, deletion or a new typed submission cancels pending
-voice input. Another key cancels while the shortcut is held, not arbitrary typing after release.
+Esc, a target/model/connection change or deletion cancels pending voice input. The GPUI app
+also cancels it before trying to send a typed message. Another key cancels while the shortcut
+is held, not arbitrary typing after release.
 Changing foreground apps alone does not cancel a global hold. Release
 before Listening cancels rather than submitting startup audio. The status panel
 warns after 55 seconds if you're still holding; the microphone stops at 60 seconds.

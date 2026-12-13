@@ -128,10 +128,10 @@ impl Runs {
             (_, None) => Err(RepeatRefusal::Busy),
             _ if revision != self.revision => Err(RepeatRefusal::Busy),
             _ if offered(event) != Some(how) => Err(RepeatRefusal::Unrepeatable),
-            (_, Some(thread)) => match self.next_slot() {
-                Ok(turn) if self.hold_cancel.is_none() => Ok((turn, thread)),
-                _ => Err(RepeatRefusal::Busy),
-            },
+            (_, Some(thread)) => self
+                .next_slot()
+                .map(|turn| (turn, thread))
+                .map_err(|_| RepeatRefusal::Busy),
         };
         let checked = match (checked, self.hold_warning()) {
             (Ok(_), Some(working)) if confirmed.is_none() => return RepeatDecision::Ask(working),
@@ -142,9 +142,6 @@ impl Runs {
             Ok(go) => go,
             Err(why) => return self.refuse_repeat(event, why),
         };
-        if confirmed.is_none() {
-            self.cancel_hold();
-        }
         let message = DataToBrain::Repeat {
             turn,
             thread,
