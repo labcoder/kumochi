@@ -182,6 +182,75 @@ fn checked_quit_needs_the_confirmed_setting_and_a_new_connection_uses_it() {
 }
 
 #[test]
+fn a_pending_quit_question_still_allows_general_from_the_confirmed_peek() {
+    use super::{DockGeometry, PeekEvent, Position, TypingAsk, Visibility};
+
+    let now = Instant::now();
+    let (mut shell, heard) = super::erase_tests::placed_with_a_profile(now);
+    working(&mut shell);
+    let ticket = question(&mut shell, now);
+    shell.native(NativeEvent::Pointer(PeekEvent::HoverEntered), now);
+    assert!(shell.owed.iter().any(|owed| matches!(
+        owed,
+        Owed::Next(Next::Present(want)) if want.peek == Some(Visibility::Open)
+    )));
+    shell.native(NativeEvent::PeekClicked, now);
+    assert!(
+        shell.panel().is_none(),
+        "the requested mask isn't confirmed"
+    );
+    assert!(
+        !shell
+            .owed
+            .iter()
+            .any(|owed| matches!(owed, Owed::Next(Next::Typing(_))))
+    );
+    let open = DockGeometry::new(
+        Position::Center,
+        [0, 0, 1440, 900],
+        1.0,
+        Some(Visibility::Open),
+    );
+    shell.native(NativeEvent::DockPlaced(open), now);
+    shell.native(NativeEvent::PeekClicked, now);
+    assert!(shell.owed.iter().any(|owed| matches!(
+        owed,
+        Owed::Next(Next::Typing(TypingAsk::Open {
+            opening: 1,
+            position: Position::Center
+        }))
+    )));
+    shell.native(NativeEvent::Typing(TypingEvent::Shown(1)), now);
+    let change = |shell: &mut Shell| {
+        shell.native(
+            NativeEvent::Typing(TypingEvent::Settings(
+                1,
+                SettingsPress::General {
+                    generation: 1,
+                    press: GeneralPress::WarnOnWorkingQuit(false),
+                },
+            )),
+            now,
+        );
+    };
+    change(&mut shell);
+    assert!(heard.is_empty(), "shown alone does not admit General");
+    shell.native(NativeEvent::Typing(TypingEvent::Activated(1)), now);
+    change(&mut shell);
+    assert_eq!(
+        heard.try_recv(),
+        Ok(ControlToBrain::Settings(SettingsOp::SetWarnOnWorkingQuit(
+            false
+        )))
+    );
+    saved_choice(&mut shell, 1, Update::Answer);
+    assert_eq!(asks(&mut shell), []);
+    assert!(!shell.quit);
+    answer(&mut shell, ticket, Decision::Cancel, now);
+    assert_eq!(asks(&mut shell), [Ask::Dismiss(ticket)]);
+}
+
+#[test]
 fn general_restores_the_working_quit_question_only_after_the_setting_is_saved() {
     let now = Instant::now();
     let (mut shell, heard) = active_panel(now);
@@ -412,4 +481,469 @@ fn an_unproved_withdrawal_keeps_capture_fenced_without_disabling_tray_quit() {
     assert!(shell.tray.blocks_capture());
     answer(&mut shell, current, Decision::Quit { suppress: false }, now);
     assert!(shell.quit);
+}
+
+thread_local! {
+    static GENERAL_PRESSES: std::cell::RefCell<Vec<SettingsPress>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn mounted_general(
+    shell: &mut Shell,
+) -> (
+    nsh_core::Core<nsh_core::ApproxTextEngine>,
+    async_channel::Sender<super::Screen>,
+) {
+    use crate::platform::erase::Screen;
+    use crate::platform::settings_view::Settings;
+    use crate::platform::surface_view::{Header, Mount, ViewPress, ViewState};
+    use kumochi_shell_core::presence::navigation::{Navigation, Section, SettingsTarget};
+    use nsh_core::element::{
+        Component, Environment, IntoElement, NoEvent, Root, Scope, element_ref, spawn,
+    };
+    use nsh_core::{ApproxTextEngine, Core, Points, Size};
+
+    type Initial = (Screen, async_channel::Receiver<Screen>, bool);
+    thread_local! {
+        static SCREEN: std::cell::Cell<Option<Initial>> = const { std::cell::Cell::new(None) };
+    }
+    struct General;
+    impl Component for General {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            let settings = Settings::new(crate::platform::shortcut_section);
+            let (first, screens, window) = SCREEN.take().expect("the pump's screen");
+            settings.screen.set(first);
+            spawn(async move {
+                while let Ok(screen) = screens.recv().await {
+                    settings.screen.set(screen);
+                }
+            });
+            let mut navigation = Navigation::default();
+            navigation.settings(Some(SettingsTarget::Section(Section::General)));
+            let header = Header::mounted(navigation);
+            header.admitted.set(true);
+            Mount {
+                header,
+                field: element_ref(),
+                state: ViewState::new(),
+                mood: None,
+                settings: Some(settings),
+                window: window.then(nsh_core::element::desktop::current_window),
+                chat: None,
+            }
+            .bodies(
+                |press| {
+                    if let ViewPress::Settings(press) = press {
+                        GENERAL_PRESSES.with_borrow_mut(|all| all.push(press));
+                    }
+                },
+                |_| {},
+                || {},
+                || {},
+            )
+        }
+    }
+    let window = shell
+        .popout()
+        .is_some_and(|w| shell.window_admitted(w.generation));
+    assert!(window || shell.panel().is_some_and(|p| p.activated));
+    shell.erase_screen();
+    let (send, screens) = async_channel::unbounded();
+    SCREEN.set(Some((shell.screen.clone(), screens, window)));
+    let mut core = Core::new(ApproxTextEngine, Size::new(Points(520.0), Points(600.0)));
+    core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
+    core.set_environment(Environment {
+        os: nsh_core::platform::Os::MacOs,
+        ..Environment::default()
+    });
+    core.mount_root(&Root::of::<General>());
+    (core, send)
+}
+
+fn general_button(items: &[nsh_core::MountItem], label: &str) -> Option<nsh_core::NodeId> {
+    use nsh_core::{AccessibilityRole, MountItem};
+    let mut node = items.iter().rev().find_map(|item| match item {
+        MountItem::Text { id, text, .. } if text.text == label => Some(*id),
+        _ => None,
+    })?;
+    loop {
+        if let Some(access) = items.iter().rev().find_map(|item| match item {
+            MountItem::ViewProps { id, props } if *id == node => Some(&props.accessibility),
+            _ => None,
+        }) && access.role == AccessibilityRole::Button
+        {
+            return (!access.state.disabled).then_some(node);
+        }
+        node = items.iter().rev().find_map(|item| match item {
+            MountItem::Insert { parent, child, .. } if *child == node => Some(*parent),
+            _ => None,
+        })?;
+    }
+}
+
+fn press_general_button(
+    core: &mut nsh_core::Core<nsh_core::ApproxTextEngine>,
+    items: &[nsh_core::MountItem],
+    label: &str,
+) -> (nsh_core::NodeId, SettingsPress) {
+    use nsh_core::{EventKind, EventPayload, PressEvent};
+
+    let node = general_button(items, label).unwrap_or_else(|| panic!("General is missing {label}"));
+    assert!(core.component_event(
+        node,
+        EventKind::Press,
+        &EventPayload::Press(PressEvent {
+            clicks: 1,
+            ..PressEvent::default()
+        })
+    ));
+    let [press]: [SettingsPress; 1] = GENERAL_PRESSES
+        .take()
+        .try_into()
+        .expect("one Settings press");
+    (node, press)
+}
+
+fn mounted_general_button(shell: &mut Shell, label: &str) -> SettingsPress {
+    assert!(
+        shell
+            .panel()
+            .is_some_and(|p| p.activated && p.opening.id() == 1)
+    );
+    let (mut core, _screens) = mounted_general(shell);
+    let items = core.commit().expect("mounted General").items;
+    press_general_button(&mut core, &items, label).1
+}
+
+#[test]
+fn general_cancels_only_the_quit_ticket_its_current_host_showed() {
+    use kumochi_shell_core::strings::{Strings, Text};
+
+    let now = Instant::now();
+    let (mut shell, heard) = active_panel(now);
+    working(&mut shell);
+    let send = |shell: &mut Shell, opening, press| {
+        shell.native(
+            NativeEvent::Typing(TypingEvent::Settings(opening, press)),
+            now,
+        );
+    };
+    let quit = mounted_general_button(&mut shell, &Strings::english().with_app(Text::QuitApp));
+    send(&mut shell, 1, quit);
+    let [Ask::Question(old)] = asks(&mut shell)[..] else {
+        panic!("General asks the question");
+    };
+    let stale = mounted_general_button(&mut shell, "Cancel Quit");
+    answer(&mut shell, old, Decision::Cancel, now);
+    assert_eq!(asks(&mut shell), [Ask::Dismiss(old)]);
+    shell.native(NativeEvent::Tray(Reply::QuestionClosed(old)), now);
+    let current = question(&mut shell, now);
+    assert_ne!(current, old);
+    answer(&mut shell, current, Decision::Quit { suppress: true }, now);
+    assert_eq!(asks(&mut shell), [Ask::Saving(current)]);
+    assert_eq!(
+        heard.try_recv(),
+        Ok(ControlToBrain::Settings(SettingsOp::SetWarnOnWorkingQuit(
+            false
+        )))
+    );
+
+    let cancel = mounted_general_button(&mut shell, "Cancel Quit");
+    let SettingsPress::General {
+        generation: 1,
+        press,
+    } = cancel.clone()
+    else {
+        panic!("the displayed Settings generation");
+    };
+    send(&mut shell, 1, stale);
+    send(&mut shell, 2, cancel.clone());
+    send(
+        &mut shell,
+        1,
+        SettingsPress::General {
+            generation: 2,
+            press,
+        },
+    );
+    assert_eq!(
+        asks(&mut shell),
+        [],
+        "stale ticket, opening or settings view"
+    );
+    send(&mut shell, 1, cancel.clone());
+    assert_eq!(asks(&mut shell), [Ask::Dismiss(current)]);
+    send(&mut shell, 1, cancel.clone());
+    assert_eq!(asks(&mut shell), [], "no duplicate dismissal");
+    saved_choice(&mut shell, 1, Update::Answer);
+    assert!(shell.tray.blocks_capture());
+    assert_eq!(
+        shell.prefs.view().map(|v| v.warn_on_working_quit),
+        Some(false)
+    );
+    shell.native(NativeEvent::Tray(Reply::QuestionClosed(current)), now);
+    send(&mut shell, 1, cancel);
+    assert_eq!(asks(&mut shell), []);
+    assert!(!shell.tray.blocks_capture());
+    assert!(!shell.quit);
+    assert!(heard.is_empty());
+}
+
+#[test]
+fn a_general_cancel_delivered_after_the_save_won_cannot_undo_quit() {
+    let now = Instant::now();
+    let (mut shell, _heard) = active_panel(now);
+    working(&mut shell);
+    let current = question(&mut shell, now);
+    let cancel = mounted_general_button(&mut shell, "Cancel Quit");
+    answer(
+        &mut shell,
+        current,
+        Decision::Quit { suppress: true },
+        Instant::now(),
+    );
+    assert_eq!(asks(&mut shell), [Ask::Saving(current)]);
+    saved_choice(&mut shell, 1, Update::Answer);
+    assert!(shell.quit);
+    assert_eq!(asks(&mut shell), [Ask::Dismiss(current)]);
+    shell.native(
+        NativeEvent::Typing(TypingEvent::Settings(1, cancel)),
+        Instant::now(),
+    );
+    assert!(shell.quit);
+    assert_eq!(asks(&mut shell), []);
+}
+
+#[test]
+fn mounted_general_offers_cancel_only_until_the_question_starts_closing() {
+    use kumochi_shell_core::strings::{Strings, Text};
+    use nsh_core::{EventKind, MountItem};
+
+    let now = Instant::now();
+    let (mut shell, _heard) = active_panel(now);
+    working(&mut shell);
+    super::settle(&mut shell, &mut |_| {}, &mut |_| {});
+    let (mut core, screens) = mounted_general(&mut shell);
+    let mut items = core.commit().expect("mounted General").items;
+    let cancel_label = |item: &MountItem| {
+        matches!(item,
+        MountItem::Text { text, .. } if text.text == "Cancel Quit")
+    };
+    assert!(!items.iter().any(cancel_label));
+    let deliver = |shell: &mut Shell, press| {
+        shell.native(NativeEvent::Typing(TypingEvent::Settings(1, press)), now);
+        let mut requests = Vec::new();
+        let mut updated = false;
+        super::settle(
+            shell,
+            &mut |act| assert!(!matches!(act, Act::Quit)),
+            &mut |next| match next {
+                Next::Screen(screen) => {
+                    screens.try_send(screen).expect("General is still mounted");
+                    updated = true;
+                }
+                Next::Tray(ask) => requests.push(ask),
+                _ => {}
+            },
+        );
+        assert!(updated, "the pump must publish the changed General screen");
+        requests
+    };
+    let quit = Strings::english().with_app(Text::QuitApp);
+    let (_, press) = press_general_button(&mut core, &items, &quit);
+    let [Ask::Question(ticket)] = deliver(&mut shell, press)[..] else {
+        panic!("General opens one question");
+    };
+    core.run_component_tasks();
+    items.extend(core.commit().expect("General updates on Open").items);
+    let (button, cancel) = press_general_button(&mut core, &items, "Cancel Quit");
+    assert_eq!(deliver(&mut shell, cancel), [Ask::Dismiss(ticket)]);
+    core.run_component_tasks();
+    items.extend(core.commit().expect("General updates on Closing").items);
+    assert!(
+        general_button(&items, "Cancel Quit")
+            .is_none_or(|id| id == button && !core.listens(id, EventKind::Press)),
+        "Closing must remove or disable Cancel"
+    );
+    assert!(shell.tray.blocks_capture());
+    assert!(!shell.quit);
+}
+
+#[test]
+fn general_quit_actions_hand_keyboard_focus_to_the_selected_section_only_on_activation() {
+    use kumochi_shell_core::strings::{Strings, Text};
+    use nsh_core::desktop::WindowState;
+    use nsh_core::element::Environment;
+    use nsh_core::platform::{InputModality, Os};
+    use nsh_core::tailwind::state::FOCUSED;
+    use nsh_core::{AccessibilityRole, Command, EventKind, EventPayload, MountItem};
+
+    #[derive(Debug)]
+    enum Focus {
+        SameTurn,
+        Committed,
+        Elsewhere,
+        Blurred,
+    }
+
+    let now = Instant::now();
+    let quit = Strings::english().with_app(Text::QuitApp);
+    for (window_focused, order, handoff) in [
+        (true, Focus::SameTurn, true),
+        (true, Focus::Committed, true),
+        (false, Focus::Committed, false),
+        (true, Focus::Elsewhere, false),
+        (true, Focus::Blurred, false),
+    ] {
+        let (mut shell, _heard) = active_panel(now);
+        working(&mut shell);
+        let (mut core, screens) = mounted_general(&mut shell);
+        let mut window = WindowState::default();
+        window.visible = true;
+        window.focused = window_focused;
+        core.set_environment(Environment {
+            os: Os::MacOs,
+            window_state: Some(window),
+            ..Environment::default()
+        });
+        let mut items = core.commit().expect("mounted General").items;
+        let tab = items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::ViewProps { id, props }
+                    if props.accessibility.role == AccessibilityRole::Tab
+                        && props.accessibility.label.as_deref() == Some("General")
+                        && props.accessibility.state.selected
+                        && props.focus_stop(true) =>
+                {
+                    Some(*id)
+                }
+                _ => None,
+            })
+            .expect("the selected General tab takes focus");
+        let focus = |items: &[MountItem]| {
+            items
+                .iter()
+                .filter_map(|item| match item {
+                    MountItem::Command {
+                        id,
+                        command: Command::Focus,
+                    } => Some(*id),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        for label in [quit.as_str(), "Cancel Quit"] {
+            let button = general_button(&items, label).expect("enabled action");
+            core.set_input_modality(InputModality::Keyboard);
+            let target = match order {
+                Focus::Elsewhere => tab,
+                _ => button,
+            };
+            core.set_states(target, FOCUSED);
+            core.component_event(target, EventKind::Focus, &EventPayload::None);
+            if !matches!(order, Focus::SameTurn) {
+                drop(core.commit());
+            }
+            if matches!(order, Focus::Blurred) {
+                core.set_states(button, 0);
+                core.component_event(button, EventKind::Blur, &EventPayload::None);
+            }
+            assert!(core.component_event(button, EventKind::Press, &EventPayload::None));
+            let immediate = core.commit().map_or_else(Vec::new, |batch| batch.items);
+            let expected = handoff.then_some(tab);
+            assert_eq!(focus(&immediate), expected.as_slice(), "{label}: {order:?}");
+            let [press]: [SettingsPress; 1] = GENERAL_PRESSES.take().try_into().expect("one press");
+            shell.native(NativeEvent::Typing(TypingEvent::Settings(1, press)), now);
+            shell.erase_screen();
+            screens.try_send(shell.screen.clone()).expect("live host");
+            core.run_component_tasks();
+            let mut update = core.commit().expect("the action changes").items;
+            core.run_frame(nsh_core::time::now());
+            core.run_component_tasks();
+            update.extend(core.commit().map_or_else(Vec::new, |batch| batch.items));
+            assert!(focus(&update).is_empty(), "no handoff on a screen update");
+            assert!(!core.listens(button, EventKind::Press));
+            items.extend(update);
+        }
+    }
+}
+
+#[test]
+fn only_the_live_popout_and_current_settings_can_cancel_the_same_question() {
+    use super::{LinkState, Session, Tab, WindowEvent, WindowReport};
+    use kumochi_protocol::message::Incarnation;
+
+    let now = Instant::now();
+    let (mut shell, heard) = active_panel(now);
+    working(&mut shell);
+    let ticket = question(&mut shell, now);
+    let from_panel = mounted_general_button(&mut shell, "Cancel Quit");
+    let window = |shell: &mut Shell, event| {
+        shell.native(NativeEvent::Window(event), now);
+    };
+    let rendered = |shell: &mut Shell| {
+        let (mut core, _screens) = mounted_general(shell);
+        let items = core.commit().expect("mounted pop-out General").items;
+        press_general_button(&mut core, &items, "Cancel Quit").1
+    };
+    window(&mut shell, WindowEvent::Open(1, Tab::Settings));
+    let first = shell.popout().expect("opening pop-out").generation;
+    window(&mut shell, WindowEvent::Settings(first, from_panel.clone()));
+    assert_eq!(asks(&mut shell), [], "not shown yet");
+    window(&mut shell, WindowEvent::Report(first, WindowReport::Shown));
+    assert!(shell.window_admitted(first));
+    shell.native(NativeEvent::Typing(TypingEvent::Hidden(1)), now);
+    let retired = rendered(&mut shell);
+
+    window(&mut shell, WindowEvent::Back(first, Tab::Settings));
+    let next = shell.panel().expect("Back asked for a panel").opening.id();
+    assert_ne!(next, 1);
+    shell.native(NativeEvent::Typing(TypingEvent::Shown(next)), now);
+    shell.native(NativeEvent::Typing(TypingEvent::Activated(next)), now);
+    window(&mut shell, WindowEvent::Report(first, WindowReport::Closed));
+    assert!(
+        shell
+            .panel()
+            .is_some_and(|p| p.activated && p.opening.id() == next)
+    );
+    shell.native(
+        NativeEvent::Typing(TypingEvent::Settings(1, from_panel)),
+        now,
+    );
+    assert_eq!(asks(&mut shell), [], "the first panel has retired");
+    window(&mut shell, WindowEvent::Open(next, Tab::Settings));
+    let current = shell.popout().expect("new pop-out").generation;
+    assert_ne!(first, current);
+    window(
+        &mut shell,
+        WindowEvent::Report(current, WindowReport::Shown),
+    );
+    assert!(shell.window_admitted(current));
+    window(&mut shell, WindowEvent::Settings(first, retired));
+    assert_eq!(asks(&mut shell), [], "the first pop-out has retired");
+
+    let old_view = rendered(&mut shell);
+    assert!(matches!(
+        old_view,
+        SettingsPress::General { generation: 1, .. }
+    ));
+    shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    shell.apply(LinkEvent::Connected(Session::detached(2, Incarnation(1))));
+    shell.apply(settings_at(2, DockPosition::Center));
+    assert!(shell.window_admitted(current));
+    window(&mut shell, WindowEvent::Settings(current, old_view));
+    assert_eq!(asks(&mut shell), [], "the first settings view has retired");
+    let fresh = rendered(&mut shell);
+    assert!(matches!(
+        fresh,
+        SettingsPress::General { generation: 2, .. }
+    ));
+    window(&mut shell, WindowEvent::Settings(current, fresh));
+    assert_eq!(asks(&mut shell), [Ask::Dismiss(ticket)]);
+    assert!(!shell.quit);
+    assert!(heard.is_empty());
 }

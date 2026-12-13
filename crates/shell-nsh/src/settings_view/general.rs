@@ -9,14 +9,16 @@ use nsh_base::theme;
 use nsh_core::LiveRegion;
 use nsh_core::element::{
     Accessible, ElementTarget, Interactive, IntoElement, ParentElement, Signal, Styled, computed,
-    px, view,
+    dynamic, input_modality, px, view,
 };
 use nsh_core::geometry::Length;
+use nsh_core::platform::InputModality;
 
 use super::super::erase::Screen;
 use super::PreferencePress;
 use super::voice::{Preference, feedback};
-use crate::ui::button::{Kind, action};
+use crate::platform::shell::tray::{QuitAction, Ticket};
+use crate::ui::button::{Kind, action, action_with_focus};
 use crate::ui::control::focus_ring;
 use crate::ui::dropdown::dropdown;
 use crate::ui::setting::{row, title};
@@ -33,6 +35,7 @@ pub(crate) struct GeneralDisplay {
     pub(crate) nearest_position: Option<Text>,
     pub(crate) position_notice: Option<Text>,
     pub(crate) quit_warning: Preference<bool>,
+    pub(crate) quit_action: QuitAction,
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -45,7 +48,7 @@ pub(crate) struct NameDisplay {
 }
 
 impl GeneralDisplay {
-    pub(crate) fn new(prefs: &Prefs) -> Self {
+    pub(crate) fn new(prefs: &Prefs, quit_action: QuitAction) -> Self {
         let name = |field| {
             let (saving, error) = prefs.field_status(field, &Strings::english());
             NameDisplay {
@@ -65,6 +68,7 @@ impl GeneralDisplay {
             position,
             nearest_position,
             position_notice: prefs.dock_notice(),
+            quit_action,
             quit_warning: Preference {
                 choice: prefs.view().map(|view| view.warn_on_working_quit),
                 pending: prefs.quit_warning_pending(),
@@ -100,6 +104,7 @@ pub(crate) enum GeneralPress {
     Name(Field, NameInput),
     Position(DockPosition),
     Quit,
+    CancelQuit(Ticket),
     WarnOnWorkingQuit(bool),
 }
 
@@ -121,6 +126,7 @@ impl fmt::Debug for GeneralPress {
             Self::Name(field, NameInput::Save) => write!(f, "Name({field:?}, Save)"),
             Self::Position(position) => write!(f, "Position({position:?})"),
             Self::Quit => f.write_str("Quit"),
+            Self::CancelQuit(_) => f.write_str("CancelQuit"),
             Self::WarnOnWorkingQuit(on) => write!(f, "WarnOnWorkingQuit({on})"),
         }
     }
@@ -132,6 +138,7 @@ pub(super) fn content(
     appearance: LiveAppearance,
     generation: Option<u64>,
     preference: impl Fn(u64, PreferencePress) + Clone + 'static,
+    focus_general: impl Fn() + Clone + 'static,
 ) -> impl IntoElement {
     let strings = Strings::english();
     let save = {
@@ -147,7 +154,9 @@ pub(super) fn content(
             preference(generation, PreferencePress::General(press));
         }
     };
-    let quit = press.clone();
+    let quit = strings.with_app(Text::QuitApp);
+    let cancel = strings.get(Text::SettingsCancelQuit);
+    let offered = computed(move || screen.with(|s| s.general.quit_action));
     view()
         .child(title(strings.get(Text::General)))
         .child(name(screen, Field::Assistant, press.clone()))
@@ -155,13 +164,34 @@ pub(super) fn content(
         .child(language())
         .child(position(screen, press.clone()))
         .child(super::frame_rate(screen, appearance, save))
-        .child(quit_warning(screen, press))
-        .child(view().pt(px(16.0)).items_end().child(action(
-            strings.with_app(Text::QuitApp),
-            Kind::Secondary,
-            || false,
-            move || quit(GeneralPress::Quit),
-        )))
+        .child(quit_warning(screen, press.clone()))
+        .child(view().pt(px(16.0)).items_end().child(dynamic(move || {
+            let shown = offered.get();
+            let (label, intent) = match shown {
+                QuitAction::Quit => (quit.clone(), GeneralPress::Quit),
+                QuitAction::Cancel(ticket) => (cancel.clone(), GeneralPress::CancelQuit(ticket)),
+                QuitAction::Pending => {
+                    return action(quit.clone(), Kind::Secondary, || true, || {});
+                }
+            };
+            let Some(generation) = generation else {
+                return action(label, Kind::Secondary, || true, || {});
+            };
+            let press = press.clone();
+            let focus_general = focus_general.clone();
+            action_with_focus(label, Kind::Secondary, move |focused| {
+                if focused
+                    && input_modality() == Some(InputModality::Keyboard)
+                    && screen.with(|s| {
+                        s.appearance_generation == Some(generation)
+                            && s.general.quit_action == shown
+                    })
+                {
+                    focus_general();
+                }
+                press(intent.clone());
+            })
+        })))
 }
 
 fn name(

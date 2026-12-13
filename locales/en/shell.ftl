@@ -685,6 +685,7 @@ settings-models-not-listed = No models listed yet. Connect an account to choose 
 settings-saving = Saving…
 settings-working-quit-warning = Ask before quitting during a task
 settings-working-quit-warning-help = Quitting interrupts the task.
+settings-cancel-quit = Cancel Quit
 settings-choose = Choose one
 settings-offline = Reconnect to change settings.
 rename-busy = The assistant's name is still saving. Try again in a moment.

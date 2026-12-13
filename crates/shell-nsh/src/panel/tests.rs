@@ -24,6 +24,7 @@ use crate::platform::settings_view::{
     Document, GeneralDisplay, GeneralPress, NameDisplay, NameInput, Preference, PrivacyDisplay,
     PrivacyPress,
 };
+use crate::platform::shell::tray::QuitAction;
 
 #[test]
 fn a_queued_shortcut_open_loses_authority_before_it_can_take_focus() {
@@ -591,7 +592,7 @@ fn drive_bare_position(screen: Signal<Screen>, mut prefs: Prefs) {
                         assistant: std::mem::take(&mut general.assistant),
                         user: std::mem::take(&mut general.user),
                         quit_warning: std::mem::take(&mut general.quit_warning),
-                        ..GeneralDisplay::new(&prefs)
+                        ..GeneralDisplay::new(&prefs, QuitAction::Quit)
                     };
                 });
             }
@@ -631,7 +632,7 @@ impl<const OFFLINE: bool, const GENERAL: bool, const WARNING: bool, const CUSTOM
                     },
                     ..Default::default()
                 },
-                ..GeneralDisplay::new(&prefs)
+                ..GeneralDisplay::new(&prefs, QuitAction::Quit)
             }),
             ..Screen::default()
         });
@@ -2733,11 +2734,14 @@ fn a_refused_preset_save_restores_the_custom_projection() {
         assert_eq!(op, SettingsOp::SetDockPosition(DockPosition::TopLeft));
         true
     }));
-    assert_eq!(GeneralDisplay::new(&prefs).position, Some(0));
+    assert_eq!(
+        GeneralDisplay::new(&prefs, QuitAction::Quit).position,
+        Some(0)
+    );
     prefs.error(ErrorKey::SettingsRefused.into());
     prefs.set_view(view, Update::Answer);
 
-    let restored = GeneralDisplay::new(&prefs);
+    let restored = GeneralDisplay::new(&prefs, QuitAction::Quit);
     assert_eq!(prefs.dock_position_choice(), Some(custom));
     assert_eq!(restored.position_notice, Some(Text::DockError));
     assert_eq!(restored.position, None);

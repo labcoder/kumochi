@@ -555,6 +555,7 @@ texts! {
     SettingsSaving => "settings-saving",
     SettingsWorkingQuitWarning => "settings-working-quit-warning",
     SettingsWorkingQuitWarningHelp => "settings-working-quit-warning-help",
+    SettingsCancelQuit => "settings-cancel-quit",
     SettingsChoose => "settings-choose",
     SettingsOffline => "settings-offline",
     RenameBusy => "rename-busy",
