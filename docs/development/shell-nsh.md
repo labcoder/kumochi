@@ -1951,7 +1951,10 @@ Release rules, in `tasks_settle`:
   already made, such as a confirmed delete, stays, since `apply` compares the target first.
 - Until then, and while the card's question is open, a hold goes to the task, not Kumo; Kumo's
   box and a second reply are refused as busy rather than sent to the task.
-- Only a card the pump last posted under Needs you, on the Tasks visit that shows it, answers.
+- Only a card last posted under Needs you on the current Tasks visit can answer, and only while
+  the overview is open. If Open takes the user to a task or New first, the pump ignores the queued
+  card reply without changing the question, lending input or posting an answer to the field.
+  The draft stays intact for a fresh Send on the overview. The detail composer sends separately.
 
 The view keeps the reply's words as the message box keeps its own (`typing::settle`): a refusal
 keeps them with its notice under the field, and a reply sent as it still reads closes the field.
