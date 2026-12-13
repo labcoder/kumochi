@@ -3828,7 +3828,7 @@ fn assert_silent_speech_refused(label: &str, at: SilentSpeechAt) {
                 "the local Stop reaches the peer"
             );
             assert_eq!(
-                link.handle.output().stop(session.generation(), run),
+                offered_stop(link.handle.output(), session.generation(), run),
                 Ok(()),
                 "local Stop fences the run without waiting for RunEnd"
             );
@@ -5957,7 +5957,7 @@ fn stopped_narrated_run_drains_only_its_valid_late_announcement() {
     )
     .unwrap();
     assert!(matches!(next(&events), LinkEvent::SceneData { .. }));
-    assert!(link.handle.output().stop(session.generation(), run).is_ok());
+    assert!(offered_stop(link.handle.output(), session.generation(), run).is_ok());
     let mut announcement = DataToShell::SegmentQueued {
         run,
         segment,
@@ -6296,7 +6296,10 @@ fn an_in_flight_old_promise_drains_only_once_after_the_next_named_run() {
                 revealed: Vec::new(),
             };
             assert!(link.handle.send_control(&session, stop.clone()));
-            assert_eq!(link.handle.output().stop(session.generation(), run), Ok(()));
+            assert_eq!(
+                offered_stop(link.handle.output(), session.generation(), run),
+                Ok(())
+            );
             assert_eq!(
                 frame::read::<ControlToBrain>(&mut &link.control, Pipe::Control).unwrap(),
                 Some(stop)
