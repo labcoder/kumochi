@@ -462,6 +462,47 @@ fn the_root_s_drawing_owner_draws_through_serve_in_place_of_the_refuser() {
     assert_eq!(failed, 0, "the refuser would fail the scene");
 }
 
+/// The same root on a platform that draws, its preparation threads refused: it links nothing, so
+/// no scene, retained or drawn on, reaches the refuser, whose `SceneFailed` would end a retained
+/// scene and its stored copy; nothing is credited or shown, and the pump asks the quit.
+#[test]
+fn a_root_whose_preparations_did_not_start_links_nothing_and_quits() {
+    let refused = Some(Err::<NoDrawing, _>(std::io::Error::other("no thread")));
+    let (drawing, link, link_events) = linked(refused, |_| {
+        panic!("a shell that must draw links only once its presenter started")
+    });
+    assert!(drawing.is_none());
+    assert!(link.is_none());
+    assert!(link_events.is_closed(), "no scene traffic can arrive");
+    let (_natives, native_events) = async_channel::unbounded();
+    let acts = RefCell::new(Vec::new());
+    let running = serve(
+        link,
+        chat::Chat::default(),
+        CutView::default(),
+        link_events,
+        native_events,
+        drawing,
+        Report::wired(&[Role::Drawing]),
+        |act| acts.borrow_mut().push(format!("{act:?}")),
+        |_| {},
+    );
+    assert_eq!(poll(pin!(running)), Poll::Ready(()));
+    assert_eq!(acts.into_inner(), ["Quit"]);
+}
+
+#[test]
+fn a_root_links_once_its_presenter_started_and_without_drawing_where_the_platform_has_none() {
+    let mut told = Vec::new();
+    let mut start = |draws| {
+        told.push(draws);
+        (None, async_channel::unbounded().1)
+    };
+    assert!(linked(Some(Ok(())), &mut start).0.is_some());
+    assert!(linked(None::<std::io::Result<()>>, &mut start).0.is_none());
+    assert_eq!(told, [true, false]);
+}
+
 #[test]
 fn each_route_takes_one_turn_a_poll_with_the_stage_attached() {
     let (rig, running) = pump();

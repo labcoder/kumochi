@@ -10,11 +10,14 @@ use nsh_core::{Core, MountItem, NativeProps, Points, Size, WebSource};
 
 use super::*;
 
-/// A Windows Gate shell draws, flag or not; Mac first light's Dev debug shell only with it.
+/// The replay follows each system's shell rows: a Windows Gate shell and Mac first light's Dev
+/// debug shell replay only with the flag, and a Windows release shell never. The live presenter
+/// follows the platform's Drawing role alone, so a release shell's normal app draws too.
 #[test]
 fn the_launch_s_mode_follows_each_system_s_shell_rows() {
     use constants::{ProductIdentity, Side, StartMode, draw_admission};
     use kumochi_protocol::platform::Os;
+    use kumochi_shell_core::presence::role::{Report, Role};
 
     let windows_gate = |asked| {
         draw_admission(
@@ -38,10 +41,37 @@ fn the_launch_s_mode_follows_each_system_s_shell_rows() {
             asked,
         )
     };
+    let windows_release = |asked| {
+        draw_admission(
+            Side::Shell,
+            Os::Windows,
+            ProductIdentity::RELEASE,
+            false,
+            false,
+            false,
+            asked,
+        )
+    };
     assert_eq!(mode_for(Some(&()), windows_gate), StartMode::Draw);
-    assert_eq!(mode_for(None, windows_gate), StartMode::Draw);
+    assert_eq!(mode_for(None, windows_gate), StartMode::Normal);
     assert_eq!(mode_for(Some(&()), mac_first_light), StartMode::Draw);
     assert_eq!(mode_for(None, mac_first_light), StartMode::Normal);
+    assert_eq!(mode_for(Some(&()), windows_release), StartMode::Normal);
+    assert_eq!(
+        mode_for(None, windows_release),
+        StartMode::Normal,
+        "no replay"
+    );
+    let (natives, _heard) = async_channel::unbounded();
+    let started = |roles: &[Role]| Drawings::started(Report::wired(roles), || false, &natives);
+    assert!(
+        matches!(started(&[Role::Drawing]), Some(Ok(_))),
+        "the normal app gets a presenter"
+    );
+    assert!(
+        started(&[Role::Surfaces]).is_none(),
+        "no stage, no presenter"
+    );
 }
 
 #[test]

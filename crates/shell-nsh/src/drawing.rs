@@ -1,7 +1,7 @@
 //! The drawing owner for this shell: shell-core's sequences over the link, its session and
 //! settings as the reducer holds them, the presenter and the renderer's painter beside them, and
-//! what the pump owes them after each event. Only a Gate build starts it until drawings are
-//! switched on, so every other build still refuses every drawing (docs/development/shell-nsh.md).
+//! what the pump owes them after each event. Every build whose platform wires the Drawing role
+//! starts it; a platform without the role refuses every drawing (docs/development/shell-nsh.md).
 
 use std::fmt;
 use std::io;
@@ -13,7 +13,6 @@ use std::task::{Context, Poll};
 use async_channel::{RecvError, Sender, TryRecvError};
 use atomic_waker::AtomicWaker;
 use concurrent_queue::{ConcurrentQueue, PopError, PushError};
-use kumochi_protocol::constants::StartMode;
 use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect, WindowRef};
 use kumochi_protocol::message::{GestureId, Look};
 use kumochi_render::limits::{PICTURES, ROUND_POINTS, SINK_EVENTS};
@@ -73,12 +72,10 @@ pub(crate) struct Watchdog {
 // both before drawings are switched on (OSC-1359).
 const SCALE_WAIT: Duration = Duration::from_secs(2);
 
-/// Whether a build draws: its platform wires the drawing stage, and the shell's drawing admission
-/// ([`crate::launch::draw_admission`]) admitted the launch to `Draw`.
-// shortcut: admitted builds only (Windows' Gate builds, Mac first light given `--draw-timing`), so
-// the stage can be timed before every build draws; the switch drops the admission (OSC-956).
-fn draws(mode: StartMode, report: Roles) -> bool {
-    mode == StartMode::Draw && report.get(Role::Drawing) == Capability::Available
+/// Whether a build draws: its platform wires the drawing stage. Only the offline replay follows the
+/// shell's drawing admission (`app::start_mode`), so a build that may not replay still draws.
+fn draws(report: Roles) -> bool {
+    report.get(Role::Drawing) == Capability::Available
 }
 
 /// The stage thread's route to the pump: a lock-free queue as deep as [`SINK_EVENTS`], which the
@@ -332,18 +329,18 @@ impl Drawings {
         self.painter.warm();
     }
 
-    /// The drawing owner and its stage route when a build admitted to `mode` with `report` draws
-    /// ([`draws`]), its preparations' completions posted to `natives`; none when it doesn't.
+    /// The drawing owner and its stage route when a platform with `report` draws ([`draws`]), its
+    /// preparations' completions posted to `natives`; none when it doesn't.
     ///
     /// # Errors
-    /// The OS refused a preparation thread, so drawings are refused.
+    /// The OS refused a preparation thread: the shell must draw and can't, so it links nothing
+    /// (`shell::linked`).
     pub(crate) fn started(
-        mode: StartMode,
         report: Roles,
         system_dark: fn() -> bool,
         natives: &Sender<NativeEvent>,
     ) -> Option<io::Result<(Self, Events)>> {
-        if !draws(mode, report) {
+        if !draws(report) {
             return None;
         }
         let natives = natives.clone();

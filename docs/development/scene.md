@@ -2346,8 +2346,9 @@ For the open connection each frame's wire bytes come back once, for the caller t
 stale generation or a closed connection gets nothing. `ScenesV1` and legacy `Scenes` are
 control lists: they owe nothing and never reach the refuser, so connecting alone makes it
 clear no stored drawing. `SceneFailed` ends the brain's whole scene, so a call that draws onto a
-retained scene clears it; only Dev and Gate data can see that, because `kumochi-nsh` refuses
-the release identity. Refusals are remembered until retirement, at most 64 (the presenter's
+retained scene clears it, so `kumochi-nsh` keeps the refuser only on a platform that wires no
+Drawing role; one that draws links only once its presenter started
+([shell-nsh.md](shell-nsh.md#the-link-and-the-pump)). Refusals are remembered until retirement, at most 64 (the presenter's
 tombstone count); a late repeat for a forgotten scene is inert, since the brain ignores
 `SceneFailed` for a scene it no longer holds. `SceneFailed` takes no outbox lock on either
 audio mode, so a UI thread can send it. `true` from `send_control` means the mailbox took the

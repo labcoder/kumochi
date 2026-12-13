@@ -1174,17 +1174,16 @@ fn the_quit_holds_its_proof_until_the_retire_answers_and_opens_nothing_after() {
 }
 
 #[test]
-fn only_an_admitted_build_whose_platform_wires_the_stage_draws() {
+fn every_build_whose_platform_wires_the_stage_draws() {
     let staged = Roles::wired(&[Role::Surfaces, Role::Drawing]);
     let unstaged = Roles::wired(&[Role::Surfaces, Role::Keys, Role::Pointer]);
-    assert!(draws(StartMode::Draw, staged));
-    assert!(!draws(StartMode::Draw, unstaged), "no stage, no drawings");
-    assert!(!draws(StartMode::Normal, staged), "not admitted");
+    assert!(draws(staged));
+    assert!(!draws(unstaged), "no stage, no drawings");
     let (natives, _heard) = async_channel::unbounded();
-    for (mode, expected) in [(StartMode::Draw, Some(true)), (StartMode::Normal, None)] {
+    for (report, expected) in [(staged, Some(true)), (unstaged, None)] {
         let started =
-            Drawings::started(mode, staged, system_dark, &natives).map(|started| started.is_ok());
-        assert_eq!(started, expected, "{mode:?}");
+            Drawings::started(report, system_dark, &natives).map(|started| started.is_ok());
+        assert_eq!(started, expected);
     }
 }
 
