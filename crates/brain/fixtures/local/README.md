@@ -2,8 +2,8 @@
 
 - `synthetic-llama-server-text.sse` is written by hand in the shape llama-server documents.
   It's not a recording.
-- `synthetic-documented-tool-call.sse` is written by hand in the streamed tool-call shape LM Studio
-  documents: the first delta carries the call's index, id, type, name and empty arguments, later
+- `synthetic-documented-tool-call.sse` is written by hand after LM Studio's streamed tool-call
+  example: the first delta carries the call's index, id, type, name and empty arguments, later
   deltas its index and argument pieces with the rest null, then `finish_reason: "tool_calls"`.
   `synthetic-whole-tool-call.sse` is the same call whole in one delta. Neither is a recording.
 - `llama-server-b12774-text.sse` was recorded from llama.cpp's `llama-server` b12774 (CPU build)

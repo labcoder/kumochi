@@ -57,16 +57,28 @@ enum Got {
 
 /// Each piece fed in order, then the body's end: what was handed out and how it ended.
 fn pieces(stream: &[&[u8]]) -> (Vec<Got>, Result<End, Broken>) {
+    refusing(stream, |_| false)
+}
+
+/// As [`pieces`], to a consumer that breaks at each piece `refuse` names.
+fn refusing(stream: &[&[u8]], refuse: impl Fn(&Got) -> bool) -> (Vec<Got>, Result<End, Broken>) {
     let mut reader = Reader::default();
     let mut got = Vec::new();
     let mut on = |piece: Piece<'_>| {
-        got.push(match piece {
+        let piece = match piece {
             Piece::Text(text) => Got::Text(text.to_owned()),
             Piece::CallStarted { index, id, name } => {
                 Got::Started(index, id.to_owned(), name.to_owned())
             }
             Piece::CallArguments { index, delta } => Got::Arguments(index, delta.to_owned()),
-        });
+        };
+        let flow = if refuse(&piece) {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        };
+        got.push(piece);
+        flow
     };
     for piece in stream {
         if let Err(broken) = reader.feed(piece, &mut on) {
@@ -214,7 +226,7 @@ fn a_stream_finishes_on_stop_with_no_call_or_on_tool_calls_with_one() {
         finish("content_filter"),
         finish("length"),
     );
-    let rows: [(&str, &[&str], Result<End, Broken>); 11] = [
+    let rows: [(&str, &[&str], Result<End, Broken>); 13] = [
         ("stop", &[&delta("Hi"), STOP, DONE], Ok(End::Stop)),
         ("tool_calls", &[&call, CALLED, DONE], Ok(End::ToolCalls)),
         (
@@ -246,6 +258,16 @@ fn a_stream_finishes_on_stop_with_no_call_or_on_tool_calls_with_one() {
         (
             "a second finish",
             &[&call, CALLED, CALLED, DONE],
+            Err(Broken::Protocol),
+        ),
+        (
+            "length after tool_calls",
+            &[&call, CALLED, &length, DONE],
+            Err(Broken::Protocol),
+        ),
+        (
+            "length after stop",
+            &[&delta("Hi"), STOP, &length, DONE],
             Err(Broken::Protocol),
         ),
         (
@@ -364,13 +386,16 @@ fn a_call_that_breaks_its_shape_fails_the_stream_and_stays_failed() {
     for (row, bad) in streams {
         let mut reader = Reader::default();
         assert_eq!(
-            reader.feed(bad.as_bytes(), &mut |_| {}),
+            reader.feed(bad.as_bytes(), &mut |_| ControlFlow::Continue(())),
             Err(Broken::Protocol),
             "{row}"
         );
         let mut later = Vec::new();
         assert_eq!(
-            reader.feed(TEXT, &mut |piece| later.push(format!("{piece:?}"))),
+            reader.feed(TEXT, &mut |piece| {
+                later.push(format!("{piece:?}"));
+                ControlFlow::Continue(())
+            }),
             Err(Broken::Protocol),
             "{row}"
         );
@@ -379,6 +404,53 @@ fn a_call_that_breaks_its_shape_fails_the_stream_and_stays_failed() {
             (0, Err(Broken::Protocol)),
             "{row}"
         );
+    }
+}
+
+/// A consumer that takes no calls fails the stream at the first one, so what follows it, an error
+/// or the length limit included, can't change the outcome, wherever the reads split.
+#[test]
+fn a_piece_the_consumer_refuses_fails_the_stream_there_however_it_is_split() {
+    let call = |finish: &str| {
+        chunk(&format!(
+            "{{\"index\":0,\"delta\":{{\"tool_calls\":[{}]}},\"finish_reason\":{finish}}}",
+            start(0, "a", "draw")
+        ))
+    };
+    let error = "data: {\"error\":{\"message\":\"x\"}}\n\n";
+    let rows = [
+        (
+            "then an error",
+            [delta("Hi"), call("null"), error.to_owned()].concat(),
+        ),
+        (
+            "with the length limit in its choice",
+            [delta("Hi"), call("\"length\"")].concat(),
+        ),
+        (
+            "then text and its finish",
+            [
+                delta("Hi"),
+                call("null"),
+                delta("late"),
+                CALLED.to_owned(),
+                DONE.to_owned(),
+            ]
+            .concat(),
+        ),
+    ];
+    for (row, stream) in rows {
+        for cut in 0..=stream.len() {
+            let (head, tail) = stream.as_bytes().split_at(cut);
+            assert_eq!(
+                refusing(&[head, tail], |got| !matches!(got, Got::Text(_))),
+                (
+                    vec![Got::Text("Hi".to_owned()), started(0, "a")],
+                    Err(Broken::Protocol)
+                ),
+                "{row}, cut at {cut}"
+            );
+        }
     }
 }
 
@@ -543,6 +615,24 @@ fn data_after_done_fails_in_the_same_read_or_a_later_one() {
     );
     let quiet = [hi.as_str(), STOP, DONE, ": keep-alive\n\n"].concat();
     assert_eq!(read(&[quiet.as_bytes()]), ("Hi".to_owned(), Ok(End::Stop)));
+    let called = [calls(&start(0, "a", "draw")).as_str(), CALLED, DONE].concat();
+    for (row, after, end) in [
+        ("a cut comment", ": keep", Ok(End::ToolCalls)),
+        (
+            "a cut data line",
+            "data: {\"choices\"",
+            Err(Broken::Protocol),
+        ),
+        (
+            "a data line with no blank line",
+            "data: {}\n",
+            Err(Broken::Protocol),
+        ),
+        ("a cut field name", "da", Err(Broken::Protocol)),
+    ] {
+        let stream = [called.as_str(), after].concat();
+        assert_eq!(self::pieces(&[stream.as_bytes()]).1, end, "{row}");
+    }
 }
 
 #[test]
@@ -573,6 +663,7 @@ fn a_failure_stays_failed_after_valid_bytes() {
         if let Piece::Text(delta) = piece {
             text.push_str(delta);
         }
+        ControlFlow::Continue(())
     };
     let bad = "data: {\"choices\":[]}\n\n";
     assert_eq!(reader.feed(bad.as_bytes(), &mut on), Err(Broken::Protocol));
@@ -611,11 +702,12 @@ fn debug_and_errors_carry_no_stream_text_or_arguments() {
     reader
         .feed([delta(MARK), call].concat().as_bytes(), &mut |piece| {
             printed.push(format!("{piece:?}"));
+            ControlFlow::Continue(())
         })
         .expect("text and a call");
     assert_eq!(printed.len(), 3, "a text piece, a start and its arguments");
     let failure = reader
-        .feed(error.as_bytes(), &mut |_| {})
+        .feed(error.as_bytes(), &mut |_| ControlFlow::Continue(()))
         .expect_err("error");
     let bytes = format!("{:?}", MARK.as_bytes());
     let list = bytes.trim_matches(['[', ']']);
@@ -646,6 +738,7 @@ fn replaying_the_recorded_streams() {
                     if let Piece::Text(text) = piece {
                         bytes += text.len();
                     }
+                    ControlFlow::Continue(())
                 })
                 .expect("a recording reads");
             assert_eq!(reader.finish(), Ok(End::Stop));

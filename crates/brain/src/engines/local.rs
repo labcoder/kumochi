@@ -103,7 +103,6 @@ async fn round(
     let out = Pending {
         text: pending,
         events,
-        called: false,
     };
     match local::stream(
         engine.endpoint,
@@ -177,24 +176,22 @@ async fn deliver(
 struct Pending<'a> {
     text: &'a mut String,
     events: &'a mpsc::Sender<TurnEvent>,
-    /// The model made a call, which this engine doesn't run: the round ends unreadable, keeping
-    /// only the text before it.
-    called: bool,
 }
 
 impl Sink for Pending<'_> {
-    fn piece(&mut self, piece: Piece<'_>) {
+    /// Takes text; refuses a call, which this engine doesn't run, so the round ends unreadable
+    /// at the call, keeping only the text before it.
+    fn piece(&mut self, piece: Piece<'_>) -> ControlFlow<()> {
         match piece {
-            Piece::Text(text) if !self.called => self.text.push_str(text),
-            Piece::Text(_) => {}
-            Piece::CallStarted { .. } | Piece::CallArguments { .. } => self.called = true,
+            Piece::Text(text) => {
+                self.text.push_str(text);
+                ControlFlow::Continue(())
+            }
+            Piece::CallStarted { .. } | Piece::CallArguments { .. } => ControlFlow::Break(()),
         }
     }
 
     async fn taken(&mut self, by: Instant) -> ControlFlow<()> {
-        if self.called {
-            return ControlFlow::Break(());
-        }
         let Ok(room) = self.events.reserve().await else {
             return ControlFlow::Break(());
         };

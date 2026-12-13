@@ -714,18 +714,20 @@ Anthropic route uses, holding exactly one choice at index 0 with a `delta` objec
   `tool_calls` with at least one, then `[DONE]`, then the end of the body with no data event after
   it.
 
-This is OpenAI's streamed shape, which LM Studio documents field for field. Neither `llama-server`
-nor Ollama documents a streamed call on `/v1`, so their recordings decide whether either needs a
+This matches the streamed examples OpenAI and LM Studio publish. LM Studio also describes a name
+that arrives in pieces; a name on a later entry is `Protocol` here until a recording shows a
+server sends one. Neither `llama-server` nor Ollama documents a streamed call on `/v1`, so their recordings decide whether either needs a
 difference; until then there are no per-server flags. These fail as `Broken`, and a failure
 stays failed:
 
 | What arrives | `Broken` |
 |---|---|
-| `finish_reason: "length"`, with or without a call | `Incomplete` |
+| `finish_reason: "length"` as the stream's first finish, with or without a call | `Incomplete` |
 | an `error` chunk | `Provider`, with none of its text |
-| `stop` with a call, `tool_calls` with none, any other finish reason, a second finish | `Protocol` |
+| `stop` with a call, `tool_calls` with none, any other finish reason, a second finish (`length` included) | `Protocol` |
 | a call entry with no id, an empty, over-long, non-ASCII or repeated id, no name or an over-long one, an id, type or name on a later entry, an index out of order, a 65th call, a mistyped `index` or `arguments`, a `type` other than `function`, any other non-null member, a legacy `function_call` | `Protocol` |
-| a role other than `assistant`, any other non-null delta field, empty or extra choices, text or a call after the finish, `[DONE]` before it, data after `[DONE]`, bad JSON, a cap | `Protocol` |
+| a role other than `assistant`, any other non-null delta field, empty or extra choices, text or a call after the finish, `[DONE]` before it, data after `[DONE]` (an unfinished event at the body's end included; a comment isn't data), bad JSON, a cap | `Protocol` |
+| a piece the consumer refuses | `Protocol`, at that piece: nothing after it is read |
 | the body ending before `[DONE]`, anywhere inside a call or after it | `Truncated` |
 
 The transport maps each to the `Failure` of the same name, and a refused body to `Request`.
@@ -856,8 +858,9 @@ too. The engine sends only when the request's choice is the local kind and the e
 model; it never changes endpoint or model. Its encoder takes the instructions as `system` and
 each user or assistant message as itself, with no picture and no calls; a `Developer` message,
 any other item, a tool offer or a request that doesn't end with a user message fails the round as
-`Request` before the gate is asked. It runs no call yet: a call in the stream ends the round as
-`Protocol`, after the text before it and with none of the text after it.
+`Request` before the gate is asked. It runs no call yet: its sink refuses the first call piece, so the round
+ends as `Protocol` right there, after the text before it, whatever follows and however the reads
+split.
 
 **Bound to one server.** The runtime holds at most one local server (`runtime/local.rs`): its
 endpoint, model, a generation tag and a fence. Its tag is the local route's `ConnectionTag`, so a

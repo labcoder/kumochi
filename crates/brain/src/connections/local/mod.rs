@@ -154,8 +154,9 @@ impl From<Refused> for Failure {
 /// Where a round's pieces go: each in order, then, after each read, a wait until that read's
 /// pieces are taken, which can stop the round.
 pub(crate) trait Sink {
-    /// The next piece of the stream.
-    fn piece(&mut self, piece: Piece<'_>);
+    /// The next piece of the stream; `Break` refuses it, ending the round there with
+    /// [`Failure::Protocol`] before any later byte is read.
+    fn piece(&mut self, piece: Piece<'_>) -> ControlFlow<()>;
 
     /// Waits until the pieces so far are taken, handing nothing on once `by` has passed; `Break`
     /// ends the round with [`Failure::Protocol`].
@@ -163,8 +164,9 @@ pub(crate) trait Sink {
 }
 
 impl<F: FnMut(Piece<'_>)> Sink for F {
-    fn piece(&mut self, piece: Piece<'_>) {
+    fn piece(&mut self, piece: Piece<'_>) -> ControlFlow<()> {
         self(piece);
+        ControlFlow::Continue(())
     }
 
     fn taken(&mut self, _: Instant) -> impl Future<Output = ControlFlow<()>> + Send {
@@ -303,7 +305,7 @@ async fn round<L: Lease>(
         let mut emitted = false;
         let fed = reader.feed(&conn.buf[..length], &mut |piece| {
             emitted = true;
-            out.piece(piece);
+            out.piece(piece)
         });
         conn.buf.drain(..length);
         // Pieces parsed past the round's deadline are cut with it, even beside a parse failure.

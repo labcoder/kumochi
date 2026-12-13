@@ -125,14 +125,15 @@ impl fmt::Debug for Reader {
 }
 
 impl Reader {
-    /// Reads the stream's next bytes, handing each piece to `on` in order.
+    /// Reads the stream's next bytes, handing each piece to `on` in order. A piece `on` breaks at
+    /// fails the stream there as [`Broken::Protocol`], before anything after it is read.
     ///
     /// # Errors
     /// The first failure, for this call and every later one.
     pub(crate) fn feed(
         &mut self,
         bytes: &[u8],
-        on: &mut impl FnMut(Piece<'_>),
+        on: &mut impl FnMut(Piece<'_>) -> ControlFlow<()>,
     ) -> Result<(), Broken> {
         if let State::Failed(broken) = self.round.state {
             return Err(broken);
@@ -149,9 +150,11 @@ impl Reader {
     /// How the stream ended, once its body has ended.
     ///
     /// # Errors
-    /// [`Broken::Truncated`] unless `[DONE]` followed the finish, or the failure already seen.
+    /// [`Broken::Truncated`] unless `[DONE]` followed the finish, [`Broken::Protocol`] when part
+    /// of an event follows `[DONE]`, or the failure already seen.
     pub(crate) fn finish(&self) -> Result<End, Broken> {
         match self.round.state {
+            State::Done(_) if self.framer.pending() => Err(Broken::Protocol),
             State::Done(end) => Ok(end),
             State::Failed(broken) => Err(broken),
             State::Open | State::Finished(_) => Err(Broken::Truncated),
@@ -166,7 +169,7 @@ impl Round {
     fn event(
         &mut self,
         data: &[u8],
-        on: &mut impl FnMut(Piece<'_>),
+        on: &mut impl FnMut(Piece<'_>) -> ControlFlow<()>,
     ) -> Result<ControlFlow<()>, Broken> {
         if matches!(self.state, State::Done(_)) {
             return Err(Broken::Protocol);
@@ -211,7 +214,7 @@ impl Round {
                 if self.text > MAX_TEXT_BYTES {
                     return Err(Broken::Protocol);
                 }
-                on(Piece::Text(content));
+                hand(on, Piece::Text(content))?;
             }
             _ => return Err(Broken::Protocol),
         }
@@ -227,7 +230,7 @@ impl Round {
         }
         match &choice["finish_reason"] {
             Value::Null => {}
-            Value::String(reason) if reason == "length" => return Err(Broken::Incomplete),
+            Value::String(reason) if open && reason == "length" => return Err(Broken::Incomplete),
             Value::String(reason) if open => {
                 self.state = State::Finished(match (reason.as_str(), self.calls.is_empty()) {
                     ("stop", true) => End::Stop,
@@ -245,7 +248,7 @@ impl Round {
     fn call(
         &mut self,
         entry: &Map<String, Value>,
-        on: &mut impl FnMut(Piece<'_>),
+        on: &mut impl FnMut(Piece<'_>) -> ControlFlow<()>,
     ) -> Result<(), Broken> {
         let function = match entry.get("function") {
             None | Some(Value::Null) => None,
@@ -280,7 +283,7 @@ impl Round {
             let call = CallId::new(id).map_err(|_| Broken::Protocol)?;
             self.charge(id.len() + name.len())?;
             self.calls.push(call);
-            on(Piece::CallStarted { index, id, name });
+            hand(on, Piece::CallStarted { index, id, name })?;
         } else if index > self.calls.len() || !id.is_null() || !kind.is_null() || !name.is_null() {
             return Err(Broken::Protocol);
         }
@@ -289,7 +292,7 @@ impl Round {
             Value::String(delta) if delta.is_empty() => {}
             Value::String(delta) => {
                 self.charge(delta.len())?;
-                on(Piece::CallArguments { index, delta });
+                hand(on, Piece::CallArguments { index, delta })?;
             }
             _ => return Err(Broken::Protocol),
         }
@@ -303,6 +306,14 @@ impl Round {
             return Err(Broken::Protocol);
         }
         Ok(())
+    }
+}
+
+/// Hands `piece` to `on`; one it breaks at is `Protocol`.
+fn hand(on: &mut impl FnMut(Piece<'_>) -> ControlFlow<()>, piece: Piece<'_>) -> Result<(), Broken> {
+    match on(piece) {
+        ControlFlow::Continue(()) => Ok(()),
+        ControlFlow::Break(()) => Err(Broken::Protocol),
     }
 }
 

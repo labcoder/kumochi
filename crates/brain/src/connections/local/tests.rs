@@ -337,7 +337,9 @@ async fn a_grant_ready_only_after_the_deadline_spends_nothing() {
 struct Stalled(Arc<AtomicBool>);
 
 impl Sink for Stalled {
-    fn piece(&mut self, _: Piece<'_>) {}
+    fn piece(&mut self, _: Piece<'_>) -> ControlFlow<()> {
+        ControlFlow::Continue(())
+    }
 
     fn taken(&mut self, _: Instant) -> impl Future<Output = ControlFlow<()>> + Send {
         self.0.store(true, Ordering::SeqCst);
