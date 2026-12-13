@@ -25,11 +25,11 @@ pub fn config_dir() -> Option<PathBuf> {
     None
 }
 
-/// Renames a flushed sibling to `to`, never over a file already there, and confirms it with
-/// [`confirm_file`].
+/// Renames a flushed sibling to `to`, never over a file already there; [`confirm_file`] makes it
+/// durable.
 ///
 /// # Errors
-/// Fails with `AlreadyExists` when `to` exists, or when the rename or the confirmation fails.
+/// Fails with `AlreadyExists` when `to` exists, or when the rename fails.
 #[cfg(unix)]
 pub(crate) fn publish_file(from: &Path, to: &Path) -> io::Result<()> {
     rustix::fs::renameat_with(
@@ -38,8 +38,8 @@ pub(crate) fn publish_file(from: &Path, to: &Path) -> io::Result<()> {
         rustix::fs::CWD,
         to,
         rustix::fs::RenameFlags::NOREPLACE,
-    )?;
-    confirm_file(to)
+    )
+    .map_err(io::Error::from)
 }
 
 /// Makes a published file's name and contents durable: syncs its folder, then the file itself,

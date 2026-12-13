@@ -698,6 +698,43 @@ fn an_old_file_that_cant_be_removed_keeps_its_wal() {
     assert!(!old.exists() && !beside(&old, "-wal").exists());
 }
 
+/// A WAL left beside a missing store, after the store was deleted by hand, is never replayed into
+/// the store a start publishes there, fresh or adopted.
+#[test]
+fn a_wal_beside_a_missing_store_is_not_replayed_into_the_published_one() {
+    let scratch = Scratch::new("adopt-stray-wal");
+    let other = scratch.dir().join("other");
+    std::fs::create_dir_all(&other).expect("another store's folder");
+    let source = other.join("x.db");
+    // Another store, whole in its WAL, as a killed brain leaves it.
+    let mut live = Connection::open(&source).expect("another store's connection");
+    let mode: String = live
+        .query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))
+        .expect("WAL");
+    assert_eq!(mode, "wal");
+    live.execute_batch("PRAGMA wal_autocheckpoint = 0;")
+        .expect("no checkpoint");
+    super::schema::migrate_to(&mut live, 19).expect("migrations");
+    live.execute(
+        "INSERT INTO threads (title, created_ms, updated_ms) VALUES ('stray', 1, 1)",
+        [],
+    )
+    .expect("a commit left in its WAL");
+    for (case, expected) in [("fresh", vec![]), ("adopted", vec!["kept".to_owned()])] {
+        let dir = scratch.dir().join(case);
+        let db = if case == "fresh" {
+            std::fs::create_dir_all(&dir).expect("folder");
+            dir.join(STORE_FILE)
+        } else {
+            legacy_at(&dir, 12, "kept")
+        };
+        std::fs::copy(beside(&source, "-wal"), beside(&db, "-wal")).expect("a stray WAL");
+        let read = Store::open(&db).map(|store| titles(&store));
+        assert_eq!(read.ok(), Some(expected), "{case}");
+    }
+    drop(live);
+}
+
 /// An old build's purge left mid-swap: its old copy may be the only one, so nothing is created.
 #[test]
 fn an_old_file_mid_swap_refuses_the_start() {

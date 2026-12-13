@@ -75,7 +75,9 @@ pub(super) fn adopt_with(
     protect_restore(&old)?;
     let staged = staged(db);
     // An interrupted adoption's copy; the old file still holds everything.
-    discard(&staged)?;
+    discard(&staged, &DATABASE)?;
+    // A journal or WAL left beside a store deleted by hand would be replayed into the copy.
+    discard(db, &DATABASE[1..])?;
     // A missing old file is created empty and locked like a found one, so a build from before the
     // lock can't create and commit to it between this check and the publication: whatever it
     // wrote first is copied, and anything later finds the file busy until the store is published.
@@ -108,7 +110,7 @@ pub(super) fn adopt_with(
                 .map_err(failed)
         });
     if copied.is_err()
-        && let Err(error) = discard(&staged)
+        && let Err(error) = discard(&staged, &DATABASE)
     {
         tracing::warn!(
             ?error,
@@ -126,10 +128,10 @@ fn failed(error: io::Error) -> StoreError {
     }
 }
 
-/// Removes the staged copy and what SQLite left beside it.
-fn discard(staged: &Path) -> Result<(), StoreError> {
-    for suffix in DATABASE {
-        match fs::remove_file(sidecar(staged, suffix)) {
+/// Removes the files named `main` with each of `suffixes`.
+fn discard(main: &Path, suffixes: &[&str]) -> Result<(), StoreError> {
+    for suffix in suffixes {
+        match fs::remove_file(sidecar(main, suffix)) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => {
                 return Err(StoreError::Adopt(error));
             }

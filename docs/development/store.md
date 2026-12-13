@@ -134,7 +134,8 @@ a name no such build knows, and the old names are never read again:
   file's.
 - **Every interruption starts over, and nothing is swept unconfirmed.** Until the rename the old
   file is unchanged and the next start copies again, first removing any partial
-  `history.db.adopting`. `SQLITE_FULL` during the copy, or a full volume while flushing or
+  `history.db.adopting` and any `-journal`, `-wal` or `-shm` left beside the missing `history.db`,
+  which SQLite would otherwise replay into the published copy. `SQLITE_FULL` during the copy, or a full volume while flushing or
   publishing it, refuses as `AdoptNoRoom`; any other failure as `Adopt` or the SQLite error, each
   leaving the old file as it was. A failure, or a crash, after the rename can leave `history.db`
   in place but unproven on disk, so every start that finds both `history.db` and `kumochi.db`
