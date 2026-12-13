@@ -111,7 +111,8 @@ go to the input method. Your words stay in the box until Kumo takes them: closin
 switching tabs, opening it as a window or losing the connection keeps them. If a message can't
 be sent, a line above the box says why and your words stay. While Kumochi isn't connected,
 **Send** is unavailable and you can still edit your draft. If there isn't a send refusal,
-the line above the conversation explains why you can't send.
+the line above the conversation explains why you can't send. It is in the normal text colour,
+not the red of a refused send, because being offline isn't a mistake.
 
 While Kumo answers you here, **Stop** replaces **Send**. Esc stops him too; a second Esc closes the
 panel. What he already wrote stays. While Kumo's question about a working task is up, Esc closes
