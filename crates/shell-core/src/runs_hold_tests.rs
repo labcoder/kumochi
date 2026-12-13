@@ -560,6 +560,10 @@ fn typed_supersession_requires_cancellation_to_be_drained_before_send() {
         Err(Refused::Busy)
     );
     assert_eq!(runs.turns_sent, 0);
+    assert_eq!(
+        runs.submit("newer", |_| panic!("the owed cancel still blocks the send")),
+        Err(Refused::Busy)
+    );
     assert_eq!(runs.take_hold_cancel(), cancel(1));
     let mut sent = None;
     assert_eq!(
@@ -632,6 +636,120 @@ fn busy_new_typed_target_and_gesture_high_water_are_preserved() {
         runs.begin_screen_hold(GestureId(u32::MAX), 0, ScreenTarget::Unsettled, None),
         Err(Refused::Busy)
     );
+}
+
+#[test]
+fn queued_enter_does_not_supersede_an_unadopted_hold() {
+    let mut runs = ready();
+    recognized(&mut runs, 1);
+    assert_eq!(
+        runs.submit_with_audio("newer", AudioSession::QueuedRequired, |_| {
+            panic!("the hold owns the queued turn slot")
+        }),
+        Err(Refused::Busy)
+    );
+    assert_eq!(
+        runs.take_hold_cancel(),
+        None,
+        "no queued gesture was cancelled"
+    );
+    assert_eq!(
+        state(&mut runs, 5, 1, 1, Phase::Thinking).hold,
+        Some(HoldState::Adopted(GestureId(1)))
+    );
+}
+
+#[test]
+fn a_refused_enter_preserves_the_thinking_holds_stop_and_answering() {
+    refused_turn_keeps_thinking_hold(CompetingTurn::Enter);
+}
+
+#[test]
+fn a_refused_repeat_preserves_the_thinking_holds_stop_and_answering() {
+    refused_turn_keeps_thinking_hold(CompetingTurn::Repeat);
+}
+
+#[derive(Clone, Copy)]
+enum CompetingTurn {
+    Enter,
+    Repeat,
+}
+
+fn refused_turn_keeps_thinking_hold(other: CompetingTurn) {
+    use crate::presence::typing::Admission;
+    use kumochi_protocol::message::{EventId, RepeatHow};
+
+    let gesture = GestureId(1);
+    let run = RunId(5);
+    let thread = ThreadId(1);
+    for stop_it in [true, false] {
+        let mut runs = ready();
+        recognized(&mut runs, gesture.0);
+        let thinking = state(&mut runs, run.0, thread.0, gesture.0, Phase::Thinking);
+        assert_eq!(thinking.hold, Some(HoldState::Adopted(gesture)));
+        assert_eq!(runs.stoppable(), Some(run));
+        let mut attempted = false;
+        let send = |_| {
+            attempted = true;
+            false
+        };
+        let busy = match other {
+            CompetingTurn::Enter => {
+                runs.submit_with_audio("competing draft", AudioSession::QueuedRequired, send)
+                    == Err(Refused::Busy)
+            }
+            CompetingTurn::Repeat => {
+                let event = EventId(7);
+                assert!(
+                    runs.ask_repeat(event, RepeatHow::TryAgain),
+                    "the row was offered"
+                );
+                runs.decide_repeat(
+                    Admission::Proceed,
+                    |offered| (offered == event).then_some(RepeatHow::TryAgain),
+                    None,
+                    send,
+                ) == RepeatDecision::Refused(RepeatRefusal::Busy)
+            }
+        };
+        assert_eq!(
+            runs.stoppable(),
+            Some(run),
+            "refusal must not fence the held run"
+        );
+        assert_eq!(
+            runs.take_hold_cancel(),
+            None,
+            "refusal owes no gesture cancel"
+        );
+        assert!(
+            busy && !attempted,
+            "the hold owns admission before any send"
+        );
+        assert_eq!(runs.newest_submission(), 0);
+
+        if stop_it {
+            assert_eq!(
+                runs.stop_owned(RunTail {
+                    run,
+                    thread,
+                    control_closed: false,
+                    data_ended: false,
+                }),
+                stop(run.0)
+            );
+            runs.cancel_hold();
+            assert_eq!(runs.take_hold_cancel(), cancel(gesture.0));
+        } else {
+            let answering = runs
+                .apply_run_state(run, thread, Phase::Answering, None, None)
+                .0;
+            assert_eq!(answering.hold, Some(HoldState::Ended(gesture)));
+            assert!(answering.visible, "the hold's answer reaches ordinary Runs");
+            assert_eq!(runs.stop().run, stop(run.0));
+        }
+        assert_eq!(runs.take_hold_cancel(), None);
+    }
 }
 
 #[test]

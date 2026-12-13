@@ -1707,7 +1707,7 @@ transcript store or retry queue.
 Deferred native typing and Escape retain their original input owner. Superseded typing
 cannot open over a newer hold, and an old native Escape can cancel only its captured gesture.
 A raw Escape without a hotkey loses that captured owner at key-up; focused-panel Escape
-and explicit typing still act on the current input immediately.
+still acts on the current input immediately.
 
 Preparing/loading, Listening, stopping, transcribing and thinking reuse the existing dock,
 status and text views, with localized accessible status text. Only matching live Admitted
@@ -1738,10 +1738,20 @@ The 300 ms hold deadline is a native one-shot timer. On Windows that is `WM_TIME
 priority message, so a busy UI thread can delay it past the release. Shared gesture code also
 schedules the same deadline on GPUI's timer, whose wake is a posted message; whichever arrives
 first recognises the hold and the other finds nothing due. Auto-repeat of a held chord key also
-advances the gesture, as a backstop that comes only after the keyboard's repeat delay. Explicit typed input cancels and drains the pending hold before its
-first submit attempt. Cancellation keeps a recording owner until true completion; an
-unconfirmed source remains unavailable, through a repeated cancel too, rather than claiming
-stopped or allowing replacement.
+advances the gesture, as a backstop that comes only after the keyboard's repeat delay.
+
+In NativeShell Chat, Enter goes through `typing::decide` before a speech cut or a send.
+While an adopted Thinking hold is pending, `Runs::next_slot` returns `Busy`. Chat keeps
+the draft without cancelling the hold or scheduling a retry. After Answering takes over or
+the hold is cancelled, a fresh Enter checks admission again and can interrupt speech
+already playing. GPUI's `send_draft` calls `cancel_voice` to cancel the hold and drain
+any owed gesture cancel before `typing::submit`. This is separate from the legacy rule
+in [Runs](runs.md#the-shells-input-target): a typed submit can supersede an unadopted
+hold but must wait for its cancel to drain.
+
+Cancellation keeps a recording owner until true completion; an unconfirmed source remains
+unavailable, through a repeated cancel too, rather than claiming stopped or allowing
+replacement.
 No-Running start failures take their notice from the true stop result, not a manufactured
 user cancellation. Confirmed unavailable/unsupported microphones have a dedicated notice;
 only unconfirmed source cleanup uses the microphone-active restart warning.

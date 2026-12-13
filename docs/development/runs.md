@@ -134,6 +134,12 @@ ends its matching pending hold and owes one gesture cancel, even if the run is a
 fenced and needs no further Stop. Source admission and transcription remain in the
 [voice owner](voice.md#voice-only-held-turns).
 
+`Runs::next_slot` returns `Busy` for a competing Enter or Repeat while a hold or its
+cancel is pending. This check neither cancels the hold nor fences its run, so Stop and
+the handoff at Answering remain available. A host can explicitly cancel a hold or select
+a target before this check. A legacy typed submit can supersede an unadopted hold, but
+cannot send until its exact cancel is drained.
+
 ## Typed drawing admission
 
 `drawing/` is a deterministic reducer beside the coordinator. Direct complete calls and
