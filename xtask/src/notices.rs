@@ -11,7 +11,8 @@ use std::path::Path;
 
 use anyhow::{Context as _, Result, ensure};
 use kumochi_protocol::voice::{
-    GPU_NATIVE_ARCHIVE, GPU_NATIVE_FILES, MODEL_FILES, NATIVE_ARCHIVE_URL, NATIVE_FILES,
+    GPU_NATIVE_ARCHIVE, GPU_NATIVE_FILES, MODEL_FILES, NATIVE_FILES, ORT_ARCHIVE_URL,
+    SHERPA_ARCHIVE_URL,
 };
 use serde_json::Value;
 
@@ -136,11 +137,11 @@ fn assets(root: &Path, policy: &Policy, packages: &[Value]) -> Result<String> {
             } else if let Some(pin) = file.strip_prefix("native:") {
                 let cpu = NATIVE_FILES
                     .iter()
-                    .any(|n| format!("{}:{}", n.name, n.sha256) == pin);
-                let archive = if cpu {
-                    NATIVE_ARCHIVE_URL
-                } else {
-                    GPU_NATIVE_ARCHIVE.url
+                    .find(|n| format!("{}:{}", n.name, n.sha256) == pin);
+                let archive = match cpu.map(|n| n.name) {
+                    Some("onnxruntime.dll") => ORT_ARCHIVE_URL,
+                    Some(_) => SHERPA_ARCHIVE_URL,
+                    None => GPU_NATIVE_ARCHIVE.url,
                 };
                 ensure!(
                     source == archive,
@@ -278,9 +279,9 @@ mod tests {
         fs::write(licenses.join("fixture.txt"), "Fixture notice").unwrap();
         let file = &NATIVE_FILES[0];
         let partial = serde_json::json!([{
-            "name": "voice-native-runtime",
+            "name": "sherpa-onnx",
             "license": "MIT",
-            "source": NATIVE_ARCHIVE_URL,
+            "source": SHERPA_ARCHIVE_URL,
             "files": [format!("native:{}:{}", file.name, file.sha256)],
             "notices": ["fixture.txt"]
         }]);

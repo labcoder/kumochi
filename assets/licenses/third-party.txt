@@ -223,12 +223,12 @@ Kumochi downloads these only when the user installs voice. Pins and provenance a
 - **sherpa-onnx** 2.0.1 (`sherpa-onnx-c-api.dll`), Apache-2.0, from
   [k2-fsa/sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx). It includes kaldi-native-fbank,
   kaldi-decoder, kaldifst, OpenFst and simple-sentencepiece, each Apache-2.0.
-- **ONNX Runtime** 1.28.2 (`onnxruntime.dll`), MIT, from
-  [microsoft/onnxruntime](https://github.com/microsoft/onnxruntime). It includes protobuf, re2,
-  abseil, flatbuffers, cpuinfo, ONNX, Eigen (MPL-2.0; source at
-  [gitlab.com/libeigen/eigen](https://gitlab.com/libeigen/eigen)) and Boost (BSL-1.0), among the
-  components its `ThirdPartyNotices.txt` lists. This is a summary: that file and the other upstream
-  license and NOTICE texts ship beside the DLLs.
+- **ONNX Runtime** 1.28.2 (`onnxruntime.dll`), MIT, Microsoft's official build from
+  [microsoft/onnxruntime v1.28.2](https://github.com/microsoft/onnxruntime/releases/tag/v1.28.2).
+  It includes protobuf, re2, abseil, flatbuffers, cpuinfo, ONNX, Eigen (MPL-2.0; source at
+  [libeigen/eigen@1d8b82b0](https://gitlab.com/libeigen/eigen/-/tree/1d8b82b0740839c0de7f1242a3585e3390ff5f33))
+  and Boost (BSL-1.0), among the components its `ThirdPartyNotices.txt` lists. This is a summary:
+  that file and the other upstream license and NOTICE texts ship beside the DLLs.
 
 ## Voice GPU runtime (downloaded on request, not in the repo)
 
@@ -1125,19 +1125,17 @@ The voice bytes are unchanged.
    See the License for the specific language governing permissions and
    limitations under the License.
 
-## voice-native-runtime
+## sherpa-onnx
 
-License: Apache-2.0 AND MIT AND BSD-2-Clause AND BSD-3-Clause AND MPL-2.0 AND BSL-1.0
+License: Apache-2.0 AND MIT AND BSD-2-Clause
 Source: https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.1/sherpa-onnx-v2.0.1-win-x64-shared-MD-Release-lib.tar.bz2
 
-sherpa-onnx 2.0.1 C API (Apache-2.0) and ONNX Runtime 1.28.2 (MIT).
-Only sherpa-onnx-c-api.dll and onnxruntime.dll from the pinned CPU archive ship.
-The full retained ONNX Runtime notice follows, including notices for optional
-components not necessarily compiled into that CPU build. It is not an exact-build
-SBOM. Eigen source-version and exact-build closure evidence remain packaging
-prerequisites documented in docs/development/voice-natives.md.
-BSL-1.0 is the accepted Boost exception from the 2026-11-04 owner decision;
-MPL-2.0 applies to Eigen. Neither exception admits GPL-family code.
+sherpa-onnx 2.0.1 C API (Apache-2.0): sherpa-onnx-c-api.dll from
+sherpa-onnx-v2.0.1-win-x64-shared-MD-Release-lib.tar.bz2. Only that DLL ships from
+the archive. Its build links kaldi-native-fbank, kaldi-decoder, OpenFst and
+simple-sentencepiece (Apache-2.0), utf8proc and nlohmann/json (MIT) and
+hclust-cpp (BSD-2-Clause), inferred from upstream's build files rather than the
+binary; docs/development/voice-natives.md records it.
 
                                  Apache License
                            Version 2.0, January 2004
@@ -1340,6 +1338,22 @@ MPL-2.0 applies to Eigen. Neither exception admits GPL-family code.
    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
    See the License for the specific language governing permissions and
    limitations under the License.
+
+## onnxruntime
+
+License: MIT AND BSD-2-Clause AND BSD-3-Clause AND Apache-2.0 AND MPL-2.0 AND BSL-1.0
+Source: https://github.com/microsoft/onnxruntime/releases/download/v1.28.2/onnxruntime-win-x64-1.28.2.zip
+
+ONNX Runtime 1.28.2 (MIT): onnxruntime.dll from Microsoft's official
+onnxruntime-win-x64-1.28.2.zip, built by Microsoft from microsoft/onnxruntime
+v1.28.2 (commit 33ca9628233dc8f002435e868d4c2e9f82766ca1). Only onnxruntime.dll ships.
+The full ONNX Runtime notice from that archive follows, including notices for
+optional components not necessarily compiled into this CPU build. It is not an
+exact-build SBOM; docs/development/voice-natives.md lists what the build compiles in.
+MPL-2.0 applies to Eigen, compiled in unmodified from
+https://gitlab.com/libeigen/eigen/-/tree/1d8b82b0740839c0de7f1242a3585e3390ff5f33
+Boost's header-only mp11 and config (BSL-1.0) are compiled in. Neither admits
+GPL-family code.
 MIT License
 
 Copyright (c) Microsoft Corporation

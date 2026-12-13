@@ -171,8 +171,9 @@ pub struct NativeFile {
     pub sha256: &'static str,
 }
 
-/// The CPU runtime's whole import closure beyond Windows and the VC runtime, from
-/// [`NATIVE_ARCHIVE_URL`]'s `lib` folder. The audit is in `docs/development/voice-natives.md`.
+/// The CPU runtime's whole import closure beyond Windows and the VC runtime: sherpa-onnx's C API
+/// from [`SHERPA_ARCHIVE_URL`]'s `lib` folder, and Microsoft's ONNX Runtime from
+/// [`ORT_ARCHIVE_URL`]'s. The audit is in `docs/development/voice-natives.md`.
 pub const NATIVE_FILES: &[NativeFile] = &[
     NativeFile {
         name: "sherpa-onnx-c-api.dll",
@@ -181,17 +182,25 @@ pub const NATIVE_FILES: &[NativeFile] = &[
     },
     NativeFile {
         name: "onnxruntime.dll",
-        bytes: 17_136_128,
-        sha256: "422d776ab0e3218260f7f628fcb84606aaa5c21116f720c8619a6da5e0b2e0f9",
+        bytes: 15_818_040,
+        sha256: "1becbd71adbf49609d33195e29c9214969db3c3de69c81425bebe5a4b69aef97",
     },
 ];
 
-/// The release archive [`NATIVE_FILES`] come from, which nothing downloads at run time.
-pub const NATIVE_ARCHIVE_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.1/sherpa-onnx-v2.0.1-win-x64-shared-MD-Release-lib.tar.bz2";
+/// The sherpa-onnx release archive `sherpa-onnx-c-api.dll` comes from. Nothing downloads either
+/// archive at run time.
+pub const SHERPA_ARCHIVE_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.1/sherpa-onnx-v2.0.1-win-x64-shared-MD-Release-lib.tar.bz2";
 
-/// [`NATIVE_ARCHIVE_URL`]'s SHA-256, as GitHub's release page lists it.
-pub const NATIVE_ARCHIVE_SHA256: &str =
+/// [`SHERPA_ARCHIVE_URL`]'s SHA-256, as GitHub's release page lists it.
+pub const SHERPA_ARCHIVE_SHA256: &str =
     "c3c78220db8bebf97d5f932496165bb3897b163410427d7c021013439c80f183";
+
+/// Microsoft's ONNX Runtime release archive `onnxruntime.dll` comes from.
+pub const ORT_ARCHIVE_URL: &str = "https://github.com/microsoft/onnxruntime/releases/download/v1.28.2/onnxruntime-win-x64-1.28.2.zip";
+
+/// [`ORT_ARCHIVE_URL`]'s SHA-256, as GitHub's release page lists it.
+pub const ORT_ARCHIVE_SHA256: &str =
+    "c4eedd29489d5feca21866d054638416f3655bf6b18851b3b6b85c8313e95c35";
 
 /// The llama.cpp release archive the GPU voice's natives come from. It's downloaded with that
 /// part's weights, checked by size and hash, and deleted once [`GPU_NATIVE_FILES`] are out of it.
@@ -318,8 +327,8 @@ mod tests {
     use std::collections::HashSet;
 
     use super::{
-        GPU_NATIVE_ARCHIVE, GPU_NATIVE_FILES, MODEL_FILES, NATIVE_ARCHIVE_SHA256, NATIVE_FILES,
-        NativeFile, VoicePart,
+        GPU_NATIVE_ARCHIVE, GPU_NATIVE_FILES, MODEL_FILES, NATIVE_FILES, NativeFile,
+        ORT_ARCHIVE_SHA256, SHERPA_ARCHIVE_SHA256, VoicePart,
     };
 
     fn is_sha256(hex: &str) -> bool {
@@ -423,7 +432,8 @@ mod tests {
     fn every_native_file_is_pinned_by_size_and_hash() {
         check_natives(NATIVE_FILES);
         check_natives(GPU_NATIVE_FILES);
-        assert!(is_sha256(NATIVE_ARCHIVE_SHA256), "archive hash");
+        assert!(is_sha256(SHERPA_ARCHIVE_SHA256), "sherpa-onnx archive hash");
+        assert!(is_sha256(ORT_ARCHIVE_SHA256), "ONNX Runtime archive hash");
     }
 
     fn check_natives(files: &[NativeFile]) {

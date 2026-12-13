@@ -1,0 +1,6 @@
+sherpa-onnx 2.0.1 C API (Apache-2.0): sherpa-onnx-c-api.dll from
+sherpa-onnx-v2.0.1-win-x64-shared-MD-Release-lib.tar.bz2. Only that DLL ships from
+the archive. Its build links kaldi-native-fbank, kaldi-decoder, OpenFst and
+simple-sentencepiece (Apache-2.0), utf8proc and nlohmann/json (MIT) and
+hclust-cpp (BSD-2-Clause), inferred from upstream's build files rather than the
+binary; docs/development/voice-natives.md records it.

@@ -63,6 +63,9 @@ pub enum NativeError {
     /// The model folder or a model file isn't an ordinary trusted local path.
     #[error("the speech model path is unsafe")]
     ModelPath,
+    /// ONNX Runtime's telemetry couldn't be turned off, so nothing may create its environment.
+    #[error("ONNX Runtime's telemetry couldn't be turned off")]
+    Telemetry,
 }
 
 /// Why speech input didn't answer. No native text and no paths cross this boundary.

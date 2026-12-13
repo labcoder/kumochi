@@ -223,12 +223,12 @@ Kumochi downloads these only when the user installs voice. Pins and provenance a
 - **sherpa-onnx** 2.0.1 (`sherpa-onnx-c-api.dll`), Apache-2.0, from
   [k2-fsa/sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx). It includes kaldi-native-fbank,
   kaldi-decoder, kaldifst, OpenFst and simple-sentencepiece, each Apache-2.0.
-- **ONNX Runtime** 1.28.2 (`onnxruntime.dll`), MIT, from
-  [microsoft/onnxruntime](https://github.com/microsoft/onnxruntime). It includes protobuf, re2,
-  abseil, flatbuffers, cpuinfo, ONNX, Eigen (MPL-2.0; source at
-  [gitlab.com/libeigen/eigen](https://gitlab.com/libeigen/eigen)) and Boost (BSL-1.0), among the
-  components its `ThirdPartyNotices.txt` lists. This is a summary: that file and the other upstream
-  license and NOTICE texts ship beside the DLLs.
+- **ONNX Runtime** 1.28.2 (`onnxruntime.dll`), MIT, Microsoft's official build from
+  [microsoft/onnxruntime v1.28.2](https://github.com/microsoft/onnxruntime/releases/tag/v1.28.2).
+  It includes protobuf, re2, abseil, flatbuffers, cpuinfo, ONNX, Eigen (MPL-2.0; source at
+  [libeigen/eigen@1d8b82b0](https://gitlab.com/libeigen/eigen/-/tree/1d8b82b0740839c0de7f1242a3585e3390ff5f33))
+  and Boost (BSL-1.0), among the components its `ThirdPartyNotices.txt` lists. This is a summary:
+  that file and the other upstream license and NOTICE texts ship beside the DLLs.
 
 ## Voice GPU runtime (downloaded on request, not in the repo)
 

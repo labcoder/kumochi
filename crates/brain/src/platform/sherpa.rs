@@ -6,6 +6,7 @@
 //! checker keeps the native destroy order: result, stream, recognizer, sherpa-onnx, ONNX Runtime.
 
 mod abi;
+mod telemetry;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -170,10 +171,10 @@ pub(crate) struct Sherpa {
 impl Sherpa {
     /// Loads both pinned DLLs, staged from `source` into `root` (see [`stage`]). In order,
     /// stopping at the first failure: refuses if any module of their import closure is already
-    /// loaded from an unexpected folder; stages and holds them; loads ONNX Runtime, then sherpa-onnx,
-    /// by full path with imports from the system folder only, while every folder above them and
-    /// their verified handles stay held; checks that every new module is a pin or a system module;
-    /// then resolves the exports and checks the release.
+    /// loaded from an unexpected folder; stages and holds them; loads ONNX Runtime and turns its
+    /// telemetry off, then loads sherpa-onnx, by full path with imports from the system folder
+    /// only, while every folder above them and their verified handles stay held; checks that every
+    /// new module is a pin or a system module; then resolves the exports and checks the release.
     pub(crate) fn load(source: &Path, root: &Path) -> Result<Self, NativeError> {
         let system = system_dir().map_err(|_| NativeError::Load)?;
         let before = modules().map_err(|_| NativeError::Load)?;
@@ -183,6 +184,8 @@ impl Sherpa {
         check_closure(&before, &system, &natives)?;
         let staged = stage(source, root, NATIVE_FILES)?;
         let ort = staged.load(ORT)?;
+        // Before sherpa-onnx loads, so before anything can create an `OrtEnv`.
+        telemetry::disable(&ort)?;
         let sherpa = staged.load(SHERPA)?;
         drop(staged);
         let after = modules().map_err(|_| NativeError::Unexpected)?;

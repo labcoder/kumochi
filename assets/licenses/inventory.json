@@ -41,16 +41,26 @@
     ]
   },
   {
-    "name": "voice-native-runtime",
-    "license": "Apache-2.0 AND MIT AND BSD-2-Clause AND BSD-3-Clause AND MPL-2.0 AND BSL-1.0",
+    "name": "sherpa-onnx",
+    "license": "Apache-2.0 AND MIT AND BSD-2-Clause",
     "source": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.1/sherpa-onnx-v2.0.1-win-x64-shared-MD-Release-lib.tar.bz2",
     "files": [
-      "native:sherpa-onnx-c-api.dll:cf49e9ab5bac5e2d177fe14ae070cc4f52c791490333252150a745f9d03c1111",
-      "native:onnxruntime.dll:422d776ab0e3218260f7f628fcb84606aaa5c21116f720c8619a6da5e0b2e0f9"
+      "native:sherpa-onnx-c-api.dll:cf49e9ab5bac5e2d177fe14ae070cc4f52c791490333252150a745f9d03c1111"
     ],
     "notices": [
-      "voice-native-runtime.txt",
-      "sherpa-LICENSE.txt",
+      "sherpa-onnx.txt",
+      "sherpa-LICENSE.txt"
+    ]
+  },
+  {
+    "name": "onnxruntime",
+    "license": "MIT AND BSD-2-Clause AND BSD-3-Clause AND Apache-2.0 AND MPL-2.0 AND BSL-1.0",
+    "source": "https://github.com/microsoft/onnxruntime/releases/download/v1.28.2/onnxruntime-win-x64-1.28.2.zip",
+    "files": [
+      "native:onnxruntime.dll:1becbd71adbf49609d33195e29c9214969db3c3de69c81425bebe5a4b69aef97"
+    ],
+    "notices": [
+      "onnxruntime.txt",
       "onnxruntime-LICENSE.txt",
       "onnxruntime-ThirdPartyNotices.txt"
     ]
