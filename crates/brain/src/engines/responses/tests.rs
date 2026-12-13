@@ -7,7 +7,9 @@ use super::{BodyError, MAX_TEXT_ID, ROUND_BYTES, ROUND_ITEMS, Round, body, wipe_
 use crate::connections::model::error::{Code, Failure, ProviderError};
 use crate::connections::model::sse::Reader;
 use crate::context::{BODY_CEILING, BOUND, InputItem, Jpeg, ModelRequest, Role, ToolSchema};
-use crate::engines::{CallId, EngineFailure, Finish, Opaque, TextPhase, ToolName, TurnEvent};
+use crate::engines::{
+    CallId, EngineFailure, Finish, Opaque, TextPhase, Tokens, ToolName, TurnEvent, Usage,
+};
 
 const TOOL_ROUND: &[u8] = include_bytes!("../../../fixtures/responses/tool_round.sse");
 const FAILED: &[u8] = include_bytes!("../../../fixtures/responses/failed_usage_limit.sse");
@@ -776,6 +778,91 @@ fn text_closes_for_at_most_round_items_open_messages() {
 
 fn completed() -> Value {
     json!({ "type": "response.completed", "response": { "status": "completed" } })
+}
+
+/// No recorded stream carries `usage`, so these completions are synthetic, in the shape of the
+/// public Responses reference: `input_tokens` counts the cached ones too.
+#[test]
+fn a_completed_responses_usage_is_its_one_requests_counts_and_bad_counts_give_none() {
+    let max = u64::from(u32::MAX);
+    let counts = |input, output, cache_read| {
+        let whole = Tokens {
+            input,
+            output,
+            cache_read,
+            cache_write: 0,
+        };
+        vec![TurnEvent::Usage(Usage {
+            whole,
+            first_request: Some(whole),
+        })]
+    };
+    for (case, usage, expected) in [
+        (
+            "cached and reasoning",
+            json!({"input_tokens":1500, "input_tokens_details":{"cached_tokens":1280},
+                "output_tokens":40, "output_tokens_details":{"reasoning_tokens":12}, "total_tokens":1540}),
+            counts(220, 40, 1280),
+        ),
+        (
+            "all cached",
+            json!({"input_tokens":9, "input_tokens_details":{"cached_tokens":9}, "output_tokens":0}),
+            counts(0, 0, 9),
+        ),
+        (
+            "no details",
+            json!({"input_tokens":9, "output_tokens":3}),
+            counts(9, 3, 0),
+        ),
+        (
+            "the largest counts",
+            json!({"input_tokens":max, "input_tokens_details":{"cached_tokens":max}, "output_tokens":max}),
+            counts(0, u32::MAX, u32::MAX),
+        ),
+        (
+            "input one over",
+            json!({"input_tokens":max + 1, "output_tokens":3}),
+            Vec::new(),
+        ),
+        (
+            "output one over",
+            json!({"input_tokens":9, "output_tokens":max + 1}),
+            Vec::new(),
+        ),
+        (
+            "cached one over",
+            json!({"input_tokens":9, "input_tokens_details":{"cached_tokens":max + 1}, "output_tokens":3}),
+            Vec::new(),
+        ),
+        (
+            "more cached than input",
+            json!({"input_tokens":9, "input_tokens_details":{"cached_tokens":10}, "output_tokens":3}),
+            Vec::new(),
+        ),
+        (
+            "negative",
+            json!({"input_tokens":-1, "output_tokens":3}),
+            Vec::new(),
+        ),
+        (
+            "mistyped",
+            json!({"input_tokens":"9", "output_tokens":3}),
+            Vec::new(),
+        ),
+        ("no output", json!({"input_tokens":9}), Vec::new()),
+        ("empty", json!({}), Vec::new()),
+        ("null", Value::Null, Vec::new()),
+    ] {
+        let mut done = completed();
+        done["response"]["usage"] = usage;
+        let mut want = vec![text("Hi")];
+        want.extend(expected);
+        want.push(finished(Finish::Completed));
+        let stream = sse(&[text_of(None, "Hi"), done]);
+        for chunk in [1, usize::MAX] {
+            assert_eq!(play(&stream, chunk), want, "{case}, {chunk}-byte reads");
+        }
+    }
 }
 
 fn started(call: &str) -> TurnEvent {

@@ -566,7 +566,7 @@ is pinned byte for byte by a test.
 | `response.function_call_arguments.delta` | `ToolArgsDelta`, tagged with the call id |
 | `response.function_call_arguments.done` | nothing; its arguments must equal the deltas |
 | `response.output_item.done` | for a call, `ToolCallReady` once; for a message whose id is open, `TextClosed` when it was the last open one and the round isn't loose (a message without an id marks it loose); then, for every item, `OutputItem` with its `output_index`, for replay |
-| `response.completed` | `Finished(Completed)` |
+| `response.completed` | `Usage` with its `usage` counts, then `Finished(Completed)`. `input_tokens` includes `input_tokens_details.cached_tokens`, so uncached input is the difference and the cached part is `cache_read`; the provider reports no cache writes. No `usage`, or a count that is missing, mistyped, over `u32` or more cached than input, sends no `Usage` and fails nothing. No recorded stream carries `usage` yet, so its tests use the public reference's shape |
 | `response.failed`, `response.incomplete`, `error`, a reader cap | `Finished(Failed(Stream(…)))` with the error ledger's meaning |
 
 These fail the round as `Failed(Stream(Protocol))`: a delta or done for an item that wasn't

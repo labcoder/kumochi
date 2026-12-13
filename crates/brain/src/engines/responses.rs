@@ -19,7 +19,7 @@ use kumochi_protocol::message::Effort;
 use serde_json::{Map, Value, json};
 use zeroize::Zeroize as _;
 
-use super::{CallId, EngineFailure, Finish, Opaque, TextPhase, ToolName, TurnEvent};
+use super::{CallId, EngineFailure, Finish, Opaque, TextPhase, Tokens, ToolName, TurnEvent, Usage};
 use crate::connections::model::error::Failure;
 use crate::connections::model::serialized_len;
 use crate::connections::model::sse::{Progress, SseEvent};
@@ -308,6 +308,15 @@ impl Round {
                 }
             }
             "response.output_item.done" => self.done(value)?,
+            "response.completed" => {
+                self.events
+                    .extend(usage(&value["response"]["usage"]).map(|whole| {
+                        TurnEvent::Usage(Usage {
+                            whole,
+                            first_request: Some(whole),
+                        })
+                    }));
+            }
             _ => {}
         }
         Ok(())
@@ -418,4 +427,20 @@ impl Round {
 
 fn text(value: &Value) -> Result<&str, Broken> {
     value.as_str().ok_or(Broken)
+}
+
+/// A completed response's counts, whose `input_tokens` include the cached ones. Missing or
+/// mistyped counts give none and never fail the round: they only measure it.
+fn usage(usage: &Value) -> Option<Tokens> {
+    let count = |value: &Value| value.as_u64().and_then(|count| u32::try_from(count).ok());
+    let cache_read = match &usage["input_tokens_details"]["cached_tokens"] {
+        Value::Null => 0,
+        cached => count(cached)?,
+    };
+    Some(Tokens {
+        input: count(&usage["input_tokens"])?.checked_sub(cache_read)?,
+        output: count(&usage["output_tokens"])?,
+        cache_read,
+        cache_write: 0,
+    })
 }

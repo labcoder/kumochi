@@ -11,7 +11,7 @@ use super::{
 };
 use crate::connections::model::error::Failure as Stream;
 use crate::coordinator::{Effect, Input, Stale};
-use crate::engines::{EngineFailure, Finish, Opaque, TurnEvent};
+use crate::engines::{EngineFailure, Finish, Opaque, Tokens, TurnEvent, Usage};
 use crate::store::{Failure, Interruption, RunEnd};
 
 fn args(delta: &str) -> TurnEvent {
@@ -263,4 +263,53 @@ fn arguments_for_a_call_never_started_fail_the_run() {
         core.handle(engine(super::engine_key(&core, R), delta("a"))),
         Ok(ends_failed(Failure::Engine))
     );
+}
+
+/// OSC-722: a round's usage is one debug line of its run, its round and its counts, changes
+/// nothing else, and carries none of the round's text.
+#[test]
+fn a_rounds_usage_is_logged_as_counts_only() {
+    const SENTINEL: &str = "zqxprivateusage";
+    let logs = crate::test_support::Captured::default();
+    let _logging = logs.install();
+    let mut core = started();
+    core.handle(engine(
+        super::engine_key(&core, R),
+        TurnEvent::TextDelta(SENTINEL.to_owned()),
+    ))
+    .expect("current");
+    let usage = TurnEvent::Usage(Usage {
+        whole: Tokens {
+            input: 11,
+            output: 7,
+            cache_read: 1200,
+            cache_write: 3,
+        },
+        first_request: Some(Tokens {
+            input: 5,
+            output: 2,
+            cache_read: 600,
+            cache_write: 1,
+        }),
+    });
+    assert_eq!(
+        core.handle(engine(super::engine_key(&core, R), usage)),
+        Ok(Vec::new())
+    );
+    let text = logs.text();
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains("round usage"))
+        .filter_map(|line| line.split_once(' '))
+        .map(|(_, line)| line.trim_start())
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "DEBUG kumochi_brain::coordinator::run: round usage run=10 round=1 input=11 output=7 \
+             cache_read=1200 cache_write=3 first_input=5 first_output=2 first_cache_read=600 \
+             first_cache_write=1"
+        ]
+    );
+    crate::test_support::assert_no_preview(&text, SENTINEL);
 }
