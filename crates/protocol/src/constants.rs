@@ -276,6 +276,10 @@ pub const BRAIN_EXIT_STORE_FULL: u8 = 77;
 /// crash backoff and no drawing clear.
 pub const SHELL_EXIT_RESTART: u8 = 76;
 
+/// The shell's exit code when it refused to start before linking, since it must draw and its
+/// drawing owner didn't start: the brain counts no crash, clears no drawing and relaunches nothing.
+pub const SHELL_EXIT_REFUSED: u8 = 71;
+
 /// The pipe Claude Code's MCP bridge connects back on, after [`OBJECT_PREFIX`], the session and a
 /// dash, and before the launch's value.
 pub const BRIDGE_PIPE: &str = "claude-bridge";

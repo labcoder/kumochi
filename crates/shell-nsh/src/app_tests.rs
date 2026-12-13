@@ -79,6 +79,50 @@ fn the_launch_s_mode_follows_each_system_s_shell_rows() {
     );
 }
 
+/// The events logged while [`Logged`] is the default, and how many there were when the refusal
+/// ended the process.
+static LOGGED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static ENDED: std::sync::Mutex<Vec<(u8, usize)>> = std::sync::Mutex::new(Vec::new());
+
+/// Counts every event in [`LOGGED`].
+struct Logged;
+
+impl tracing::Subscriber for Logged {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, _: &tracing::Event<'_>) {
+        LOGGED.fetch_add(1, Ordering::SeqCst);
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// A refused start ends with the code the brain reads as no crash before it does anything else,
+/// a log write included, which could stall until the backstop's 124.
+#[test]
+fn a_refused_start_ends_with_the_refusal_code_before_anything_else() {
+    fn end(code: u8) {
+        let logged = LOGGED.load(Ordering::SeqCst);
+        ENDED.lock().expect("unpoisoned").push((code, logged));
+    }
+    tracing::subscriber::with_default(Logged, || {
+        tracing::info!("the subscriber counts");
+        assert_eq!(LOGGED.load(Ordering::SeqCst), 1);
+        refuse(end);
+    });
+    assert_eq!(
+        *ENDED.lock().expect("unpoisoned"),
+        [(constants::SHELL_EXIT_REFUSED, 1)],
+        "nothing logged before the exit"
+    );
+}
+
 #[test]
 fn the_dock_window_is_a_click_through_overlay_that_never_takes_focus() {
     let a = dock_window_attributes();

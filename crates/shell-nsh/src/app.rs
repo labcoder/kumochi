@@ -247,13 +247,12 @@ impl Component for EmptyApp {
         let (natives, heard) = async_channel::unbounded();
         let system_dark = Os::system_dark;
         let draws = crate::drawing::draws(Os::REPORT, kumochi_render::HOSTS, start_mode());
-        let started = draws.then(|| {
-            // The engine thread writes no log; a refusal is noted off it.
-            let started = Drawings::started(system_dark, &natives).inspect_err(|_| {
-                note_failure(|| {
-                    tracing::warn!("the drawing owner didn't start; the shell can't draw");
-                });
-            });
+        let started = draws.then(|| Drawings::started(system_dark, &natives));
+        if matches!(started, Some(Err(_))) {
+            refuse(end_process);
+            return nsh_core::element::view().into_element();
+        }
+        let started = started.map(|started| {
             started.map(|(mut drawings, events)| {
                 drop(blocking(|| {
                     if system_family().is_none() {
@@ -493,7 +492,7 @@ impl Component for EmptyApp {
                 })),
             },
         ));
-        window()
+        let dock = window()
             .id("main")
             .attributes(dock_window_attributes())
             .on_close_press(move |_| close())
@@ -512,7 +511,8 @@ impl Component for EmptyApp {
                     (hold_level, spoken.clone()),
                     chords,
                 )
-            })
+            });
+        dock.into_element()
     }
 }
 
@@ -624,6 +624,20 @@ fn show_app(
             }
         })
     });
+}
+
+/// Ends a start whose drawing owner didn't start, though the shell must draw, the moment that is
+/// known: before any other root work, and with nothing (a log write, a release, a thread) that
+/// could hold the exit back until the backstop's 124, which the brain counts as a crash. `end`
+/// exits with `SHELL_EXIT_REFUSED`, whose receipt the brain logs; Windows' release is a no-op and
+/// the Mac's first touch hasn't run yet.
+fn refuse(end: fn(u8)) {
+    end(constants::SHELL_EXIT_REFUSED);
+}
+
+/// Ends the process with `code`, not `run_app`'s own.
+fn end_process(code: u8) {
+    std::process::exit(i32::from(code));
 }
 
 /// Writes a startup failure's log line on a thread of its own, or drops it when the OS refuses one:
