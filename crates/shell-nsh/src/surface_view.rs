@@ -417,17 +417,14 @@ impl Header {
             };
             NativeEvent::Tasks(visit, input)
         });
-        // A task or New shows with both visits current: told once per pane, visit pair and host,
-        // never by a Chat entry alone.
+        // Both visits are current only while the Tasks tab shows a task or New, so this reads no
+        // tab: another reader of it would reorder the visits' Leave and Enter. Told once per pane
+        // and visit pair, never by a Chat entry alone.
         let entered = computed(move || {
-            let pane = cards.with(|c| {
-                matches!(
-                    addressed(navigation.get().tab(), &c.open),
-                    Some(Target::New | Target::Task(_))
-                )
-                .then_some(c.pane)
-            })?;
-            Some((tasks.get()?, visit.get()?, pane))
+            let (tasks, composer) = (tasks.get()?, visit.get()?);
+            let pane = cards
+                .with(|c| matches!(c.open, Opened::New | Opened::Task { .. }).then_some(c.pane))?;
+            Some((tasks, composer, pane))
         });
         let told = natives.clone();
         effect(move || {
