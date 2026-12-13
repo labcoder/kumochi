@@ -367,7 +367,7 @@ pub(super) fn require_current(conn: &Connection) -> Result<(), StoreError> {
     }
 }
 
-fn version(conn: &Connection) -> Result<usize, StoreError> {
+pub(super) fn version(conn: &Connection) -> Result<usize, StoreError> {
     let found: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     let known = ORDINARY_VERSION;
     usize::try_from(found)

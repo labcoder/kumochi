@@ -1572,6 +1572,7 @@ mod first_light {
             STORE_FILE.to_owned(),
             AUTHORITY_FILE.to_owned(),
             format!("{STORE_FILE}.purge-snapshot"),
+            format!("{STORE_FILE}.purge-snap"),
             format!("{STORE_FILE}.purge-copy"),
             format!("{STORE_FILE}.purge-clean"),
         ] {

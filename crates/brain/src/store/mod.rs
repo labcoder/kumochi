@@ -877,13 +877,16 @@ fn admit(path: &Path, create: OpenFlags) -> Result<(Connection, bool), StoreErro
 /// Migrates the file on a connection that takes SQLite's exclusive lock at its first access and
 /// keeps it, so the migration is refused while any other connection, in any process or session,
 /// holds the file: a brain from before the profile's writer lock can't keep writing beside it.
-/// While alone it also retires that build's finished purge copy.
+/// While alone it also reserves the name such a build's paused swap moves over the store, unless
+/// the file is new and so never had one attached.
 fn migrate_alone(path: &Path) -> Result<(), StoreError> {
     let conn = open_file(path, OpenFlags::empty())?;
     conn.busy_timeout(Duration::ZERO)?;
     conn.execute_batch("PRAGMA locking_mode = EXCLUSIVE;")?;
     let mut conn = configured(conn)?;
-    purge::retire_legacy(path)?;
+    if schema::version(&conn)? > 0 {
+        purge::reserve_legacy(path)?;
+    }
     schema::migrate(&mut conn)
 }
 

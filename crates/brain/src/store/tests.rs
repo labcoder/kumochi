@@ -377,28 +377,38 @@ fn a_swap_that_lands_another_format_leaves_the_store_unavailable() {
 }
 
 /// A pre-lock brain paused inside its swap, after closing the store and before its move, can
-/// resume after this brain closed. It moves whatever is at its copy's name over the store.
+/// resume after this brain closed, and a second one already compacting can then write its copy at
+/// the same fixed name. The first moves whatever is there over the store.
 #[test]
-fn a_legacy_move_resumed_after_close_cannot_publish_a_stale_copy() {
+fn a_legacy_copy_and_move_after_close_cannot_publish_a_stale_copy() {
     let scratch = Scratch::new("legacy-move");
     let db = store_at(scratch.dir(), 12);
     let legacy = beside(&db, ".purge-clean");
     std::fs::copy(&db, &legacy).expect("the pre-lock brain's finished copy");
     let mut store = Store::open_existing(&db).expect("alone, the store migrates");
-    assert!(
-        !legacy.exists(),
-        "the upgrade retires the pre-lock brain's copy"
-    );
     owed_purge(&mut store);
     let _copied = clean_copy(&store);
     let (later, run) = turn(&mut store, Err("written after the copy"), "later");
     store.end_run(later, run, &[], RunEnd::Done).expect("ended");
     drop(store);
-    let resumed = std::fs::rename(&legacy, &db);
-    assert_eq!(
-        resumed.map_err(|error| error.kind()),
-        Err(std::io::ErrorKind::NotFound)
+    // The second brain's compaction, as it ran: `VACUUM INTO` its fixed name.
+    let late = Connection::open_in_memory()
+        .expect("the second brain's snapshot")
+        .execute("VACUUM INTO ?1", [legacy.to_str().expect("a UTF-8 path")]);
+    assert!(late.is_err(), "no copy can be written at the old name");
+    // The first brain's swap, as it ran: a second name for the store, then the move.
+    std::fs::hard_link(&db, beside(&db, ".purge-old")).expect("the old brain's link");
+    let moved = crate::platform::replace_file(&legacy, &db);
+    assert!(
+        moved.is_err(),
+        "nothing at the old name moves over the store"
     );
+    // Its cleanup, as it ran after its failed reopen.
+    assert!(
+        std::fs::remove_file(&legacy).is_err(),
+        "the reservation stays"
+    );
+    std::fs::remove_file(beside(&db, ".purge-old")).expect("only its own link goes");
     let store = Store::open_existing(&db).expect("the store");
     let title: String = store
         .conn
@@ -409,6 +419,50 @@ fn a_legacy_move_resumed_after_close_cannot_publish_a_stale_copy() {
         )
         .expect("the write after the copy is kept");
     assert_eq!(title, "written after the copy");
+}
+
+/// A pre-lock brain's cleanup runs after its failed reopen, whenever it's scheduled, and unlinks
+/// its snapshot's fixed name; here between the clean and the compaction.
+#[test]
+fn a_legacy_cleanup_inside_a_copy_cannot_blank_the_store() {
+    let scratch = Scratch::new("legacy-cleanup");
+    let db = scratch.db();
+    let mut store = Store::open(&db).expect("store");
+    owed_purge(&mut store);
+    let owed = store.owed().expect("owed").expect("a purge is owed");
+    let (reached, reaching) = std::sync::mpsc::channel();
+    let (releasing, release) = std::sync::mpsc::channel();
+    let cancel = Arc::new(Cancel::pausing(super::Pauses {
+        at: std::sync::Mutex::new(vec![super::Pause {
+            at: super::Point::Compact,
+            reached,
+            release,
+        }]),
+        waiting: None,
+    }));
+    let copied = std::thread::scope(|scope| {
+        let copy = scope.spawn(|| owed.copy(&cancel));
+        reaching.recv().expect("the copy reached its compaction");
+        match std::fs::remove_file(beside(&db, ".purge-snapshot")) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            removed => removed.expect("the old brain's unlink"),
+        }
+        releasing.send(()).expect("released");
+        copy.join().expect("the copy's thread")
+    });
+    let copied = copied.expect("copy").expect("nothing stopped it");
+    assert!(matches!(store.swap(&copied), Ok(Swap::Done)));
+    drop(store);
+    let store = Store::open_existing(&db).expect("the store");
+    let kept: i64 = store
+        .conn
+        .query_row(
+            "SELECT count(*) FROM threads WHERE title = 'kept'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count");
+    assert_eq!(kept, 1, "the history the purge kept is still there");
 }
 
 /// A connection in exclusive locking mode blocks even the first read, so the open never reaches

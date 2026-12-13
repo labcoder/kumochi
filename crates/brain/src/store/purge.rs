@@ -22,14 +22,22 @@ use super::{Side, Store, StoreError, checkpoint_now};
 use crate::platform;
 
 /// The snapshot, with the deleted rows' leftovers still in it.
-const SNAPSHOT: &str = ".purge-snapshot";
+const SNAPSHOT: &str = ".purge-snap";
 /// The clean copy that replaces the store.
 const CLEAN: &str = ".purge-copy";
-/// Where builds from before the profile's writer lock put their clean copy. One paused inside its
-/// swap still moves this name over the store when it resumes, so no copy is ever made here again.
-const LEGACY_CLEAN: &str = ".purge-clean";
-/// The replaced store, deleted rows' leftovers included, until it's removed. Never opened.
+/// The replaced store, deleted rows' leftovers included, until it's removed. Never opened. Builds
+/// from before the profile's writer lock use it too, harmlessly: their cleanup removes it only
+/// beside a store that's there, and their link to it fails while it's there.
 const OLD: &str = ".purge-old";
+/// Where builds from before the profile's writer lock take their snapshot. Their cleanup removes
+/// this name whenever it runs, so no copy is made here.
+const LEGACY_SNAPSHOT: &str = ".purge-snapshot";
+/// Where those builds put their clean copy. One paused inside its swap still moves this name over
+/// the store when it resumes, so an upgraded store keeps a folder here, which none of them can
+/// write a copy into, remove or move over a file.
+const LEGACY_CLEAN: &str = ".purge-clean";
+/// What SQLite may leave beside a database.
+const SIDECARS: [&str; 3] = ["-journal", "-wal", "-shm"];
 
 /// An owed purge, ready to copy the store on another thread.
 #[derive(Debug)]
@@ -114,6 +122,8 @@ pub(crate) enum Point {
     InSnapshot,
     /// After it let go of the live store.
     Clean,
+    /// Between the clean and the compaction, with no connection open to the snapshot.
+    Compact,
     /// Before it removes what a stopped or failed copy left.
     Cleanup,
 }
@@ -362,7 +372,7 @@ impl Leftovers {
     /// Whether any is left. One that can't be checked counts as left.
     #[must_use]
     pub fn exist(&self) -> bool {
-        files(&self.db).any(|path| !missing(&path))
+        leftovers(&self.db).any(|path| !missing(&path))
     }
 
     /// Removes them all, trying each even after one fails, and succeeds only once none is left.
@@ -381,7 +391,7 @@ impl Leftovers {
     /// [`Leftovers::remove`], removing each file with `unlink`.
     pub(super) fn remove_with(&self, unlink: impl Fn(&Path) -> io::Result<()>) -> io::Result<()> {
         let mut first = None;
-        for path in files(&self.db) {
+        for path in leftovers(&self.db) {
             let removed = if path == old(&self.db) && missing(&self.db) {
                 Err(io::Error::other(
                     "the store is missing, so its old copy stays",
@@ -405,31 +415,42 @@ impl Leftovers {
     }
 }
 
-/// Every file a purge may leave beside `db`, the old store first.
+/// Every name a purge, this build's or a pre-lock build's, may leave beside `db`: its
+/// [`leftovers`], then the reserved folder, so a store that has one isn't untouched.
 pub(crate) fn files(db: &Path) -> impl Iterator<Item = PathBuf> + '_ {
-    [sidecar(db, OLD)]
-        .into_iter()
-        .chain(
-            [SNAPSHOT, CLEAN, LEGACY_CLEAN]
-                .into_iter()
-                .flat_map(move |copy| {
-                    ["", "-journal", "-wal", "-shm"]
-                        .into_iter()
-                        .map(move |suffix| sidecar(&sidecar(db, copy), suffix))
-                }),
-        )
+    leftovers(db).chain([sidecar(db, LEGACY_CLEAN)])
 }
 
-/// Removes a pre-lock build's finished copy, the one file its paused swap can still move over the
-/// store. Called only while this brain is the store's one connection, so no such build is
-/// attached to make another.
+/// What a purge may leave beside `db` for removal, the old store first; never the reserved folder.
+fn leftovers(db: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    let copies = [SNAPSHOT, CLEAN, LEGACY_SNAPSHOT]
+        .into_iter()
+        .flat_map(move |copy| {
+            [""].into_iter()
+                .chain(SIDECARS)
+                .map(move |suffix| sidecar(&sidecar(db, copy), suffix))
+        });
+    let reserved = SIDECARS
+        .into_iter()
+        .map(move |suffix| sidecar(&sidecar(db, LEGACY_CLEAN), suffix));
+    [sidecar(db, OLD)].into_iter().chain(copies).chain(reserved)
+}
+
+/// Puts a folder at a pre-lock build's copy name, where its paused swap could still find a file
+/// to move over the store. No such build can write a copy into a folder, remove it, or move it
+/// over a file, so the folder stays for the profile's life. Called while this brain is the store's
+/// one connection, before its upgrade commits.
 ///
 /// # Errors
-/// Fails when the copy is there and can't be removed; the store must not open then.
-pub(super) fn retire_legacy(db: &Path) -> Result<(), StoreError> {
-    match fs::remove_file(sidecar(db, LEGACY_CLEAN)) {
+/// Fails when the name can't be made a folder; the store must not open then.
+pub(super) fn reserve_legacy(db: &Path) -> Result<(), StoreError> {
+    let reserved = sidecar(db, LEGACY_CLEAN);
+    if fs::symlink_metadata(&reserved).is_ok_and(|meta| meta.is_dir()) {
+        return Ok(());
+    }
+    match fs::remove_file(&reserved) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(StoreError::Purge(error)),
-        _ => Ok(()),
+        _ => fs::create_dir(&reserved).map_err(StoreError::Purge),
     }
 }
 
@@ -523,6 +544,8 @@ fn clean(db: &Path, cancel: &Arc<Cancel>) -> Result<bool, StoreError> {
 /// Writes the snapshot into fresh pages, so no gap the rebuild left survives, removes the
 /// snapshot and syncs the result.
 fn compact(db: &Path, cancel: &Arc<Cancel>) -> Result<bool, StoreError> {
+    #[cfg(test)]
+    cancel.pauses.reach(Point::Compact);
     // Checked before each step too: a short statement may never call the progress handler.
     if cancel.stopped() {
         return Ok(false);

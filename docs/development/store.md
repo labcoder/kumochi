@@ -126,11 +126,24 @@ new Brain's commits. So the open migrates only while no other connection holds t
 - Version 20 renames `purge_pending` to `purge_owed`. Every pre-lock build reopens the file
   after a purge swap by reading `purge_pending` without checking the version, so such a reopen
   fails and that build never serves again.
-- A pre-lock build paused inside its swap, after closing the store and before its move, holds
-  no lock and resumes by moving whatever is at `kumochi.db.purge-clean` over the store, even
-  after this brain has exited. So while it is alone, the migration removes that file (the open
-  fails if it can't), and this build makes its copy at `kumochi.db.purge-copy` instead, never
-  at the old name. Leftover removal and erase cover both names.
+- A pre-lock build that already got past its store, such as one paused inside its swap or a
+  second one still compacting, holds no lock and can resume at any time, even after this brain
+  has exited. It only ever acts on fixed names, so each is made harmless rather than raced:
+  - `kumochi.db.purge-clean`, the name its swap moves over the store, becomes a folder. While
+    it is alone, the migration of a file that existed before replaces whatever is there with an
+    empty folder, and the open fails if it can't. That build creates the name only with
+    `VACUUM INTO`, which can't open a folder; deletes it only as a file, which fails on a
+    folder; and publishes it only with `MoveFileExW(MOVEFILE_REPLACE_EXISTING)`, which refuses a
+    folder as the source, as `rename` refuses a folder over a file. So it can never again put a
+    copy over the store, and its cleanup, which logs a failure and retries later, never removes
+    the folder. Leftover removal keeps it; erase removes it with the rest of the history, and the
+    first-light untouched check counts it.
+  - Its snapshot, `kumochi.db.purge-snapshot`, is a name its cleanup deletes whenever it runs, so
+    this build takes its snapshot at `kumochi.db.purge-snap` and its copy at
+    `kumochi.db.purge-copy`. Leftover removal covers the old names too.
+  - `kumochi.db.purge-old` stays shared: that build's cleanup removes it only beside a store that
+    is there, when it's never the only copy, and its link to that name fails while it exists.
+  - A pre-lock build that starts later refuses the store (`NewerSchema`).
 - Every later attach checks the version: a swap's reopen and `reconnect` refuse an older file
   (`Replaced`) or a newer one (`NewerSchema`), and the store stays unavailable, as after a
   failed reopen.
@@ -484,7 +497,7 @@ sequenceDiagram
   S->>DB: tx 2: delete events (and FTS rows), tool_calls, runs, summaries, thread; purge_owed=1
   Note over S: no live thread's run active, no op for 200 ms
   S->>H: copy
-  H->>DB: read-only: VACUUM INTO kumochi.db.purge-snapshot
+  H->>DB: read-only: VACUUM INTO kumochi.db.purge-snap
   H->>H: on the snapshot: purge_owed=0, FTS rebuild, optimize
   H->>H: VACUUM INTO kumochi.db.purge-copy, remove the snapshot, sync
   H-->>S: copied
@@ -515,7 +528,7 @@ clean copy, built off the store's thread so turns and runs don't wait for it:
    waiting on the writer or holding it up, so the swap's checkpoint later finds little to copy.
    The drain must copy all of it before the copy goes on: a reader still holding part of the WAL
    makes the attempt stop and back off, so a long reader defers the purge. Then it opens the file
-   read-only and runs `VACUUM INTO` into `kumochi.db.purge-snapshot`. A WAL reader never holds
+   read-only and runs `VACUUM INTO` into `kumochi.db.purge-snap`. A WAL reader never holds
    the writer, so the store keeps serving.
 2. **Clean.** On the snapshot it clears the `purge_owed` row, runs FTS `rebuild`, which
    rewrites the index from the remaining events and so drops the deleted terms' separator keys,
@@ -587,7 +600,8 @@ The purge is cleanup that can be retried:
 - **It's retried at start.** The row survives a crash, and so do the purge's files, which count as
   owed even when the row is gone: a crash after the move leaves the clean store and
   `purge-old`. The store thread removes them on its helper as soon as it starts, before any copy;
-  opening the store never deletes anything. A `purge-old` beside a missing `kumochi.db` stops
+  opening the store never deletes anything but a pre-lock build's copy, which the upgrade
+  replaces with a folder (see above). A `purge-old` beside a missing `kumochi.db` stops
   the start instead of creating an empty store. Recovery only reports an owed purge. Closing the
   store stops a running copy without waiting for it.
 - **It costs disk, not memory.** `VACUUM INTO` writes straight to its file, with no in-memory
