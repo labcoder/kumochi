@@ -120,6 +120,30 @@ fn the_gate_identity_shares_no_stored_name_with_the_real_ones() {
 }
 
 #[test]
+fn host_anchors_are_separate_from_every_edition_folder() {
+    let identities = [
+        ProductIdentity::RELEASE,
+        ProductIdentity::DEV,
+        ProductIdentity::GATE,
+    ];
+    assert_eq!(
+        identities.map(|identity| identity.host_anchor_dir),
+        [
+            "Kumochi Host Anchor",
+            "Kumochi Dev Host Anchor",
+            "Kumochi Gate Host Anchor",
+        ]
+    );
+    let folders: BTreeSet<_> = identities
+        .into_iter()
+        .flat_map(|identity| [identity.data_dir, identity.host_anchor_dir])
+        .map(str::to_ascii_lowercase)
+        .collect();
+    assert_eq!(folders.len(), 6);
+    assert_eq!(HOST_ANCHOR_DIR, ProductIdentity::ACTIVE.host_anchor_dir);
+}
+
+#[test]
 fn each_edition_has_its_own_shell_app_id() {
     assert_eq!(
         [
