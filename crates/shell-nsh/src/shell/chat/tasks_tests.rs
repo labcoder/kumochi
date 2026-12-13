@@ -2100,6 +2100,39 @@ fn a_held_send_comes_back_only_to_the_pane_it_was_typed_on() {
     assert_eq!(typed(&sent), []);
 }
 
+/// Words the pair's readiness gave back to task 3's box go again only from there: resent after
+/// the box moved to Kumo's chat, they go nowhere and stay in the box; resent on task 3's pane,
+/// they go once. Mutation: route a resend by the pane the box shows now.
+#[test]
+fn a_resend_goes_only_where_its_words_were_first_sent() {
+    for moved in [true, false] {
+        let (mut shell, visit, composer, sent) = box_on_task_3();
+        shell.hold_send(composer.clone(), 1, "yes");
+        let _ = shell.apply(LinkEvent::TextReady { generation: 1 });
+        if moved {
+            let _ = shell.native(NativeEvent::Tasks(visit, TasksInput::Leave), Instant::now());
+        }
+        let resend = compose::Input::Resend("yes".into());
+        let _ = shell.native(NativeEvent::Compose(composer, resend), Instant::now());
+        let sent_now = typed(&sent);
+        if moved {
+            assert_eq!(box_told(&mut shell).0, []);
+            assert_eq!(sent_now, []);
+        } else {
+            assert_eq!(box_told(&mut shell).0, [Submission::Sent]);
+            assert_eq!(
+                sent_now,
+                [DataToBrain::TextSubmit {
+                    turn: 1,
+                    screen: ScreenChoice::None,
+                    thread: Some(ThreadId(3)),
+                    text: "yes".into(),
+                }]
+            );
+        }
+    }
+}
+
 fn reply_now(shell: &mut Shell, visit: Visit) -> Vec<(ThreadId, Submission)> {
     let _ = shell.native(
         NativeEvent::Tasks(visit, reply_to_3("next")),

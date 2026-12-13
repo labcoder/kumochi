@@ -1710,6 +1710,28 @@ mod tests {
         assert_eq!(ASKED.with_borrow(Clone::clone), ["Send(hello)"]);
     }
 
+    /// Enter whose words aren't the box's draft, as a late native submit of the words another
+    /// pane showed, asks nothing; Enter on the draft asks to send it. Mutation: send the submit's
+    /// own words.
+    #[test]
+    fn enter_with_words_the_box_no_longer_shows_asks_nothing() {
+        use nsh_core::{EventKind, EventPayload};
+
+        DRAFT.set(Some("for task 4".into()));
+        let (mut core, input, _) = sending(compose::Composer {
+            online: true,
+            ..compose::Composer::default()
+        });
+        for words in ["for task 3", "for task 4"] {
+            let submit = EventPayload::Text {
+                text: words.into(),
+                count: 1,
+            };
+            core.component_event(input, EventKind::SubmitEditing, &submit);
+        }
+        assert_eq!(ASKED.with_borrow(Clone::clone), ["Send(for task 4)"]);
+    }
+
     #[test]
     fn words_held_for_the_pair_go_once_it_opens() {
         REPLAY.set(Some("hello".into()));
