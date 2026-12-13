@@ -257,6 +257,7 @@ impl Runs {
         if self.hold_warning() != working
             || self.hold.is_some()
             || self.hold_cancel.is_some()
+            || self.retiring.is_some()
             || (self.target == Target::New
                 && self.submitted.iter().any(|s| s.revision == self.revision))
         {

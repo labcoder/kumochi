@@ -317,6 +317,9 @@ pub struct Runs {
     hold: Option<Hold>,
     hold_high: u32,
     hold_cancel: Option<GestureId>,
+    /// A task's run whose hold a selection retired. Its cancel may still be on its way, so the
+    /// brain still owns its slot until the run ends, and typed input waits for that.
+    retiring: Option<RunId>,
     /// What the brain last said of screen holds on this connection.
     screen_holds: Option<kumochi_protocol::message::ScreenHolds>,
     turns_sent: u32,
@@ -455,7 +458,14 @@ impl Runs {
         if thread.is_some_and(|thread| self.holds(thread)) {
             return false;
         }
+        // shortcut: a released hold the brain hasn't named yet leaves nothing to wait for, so a turn
+        // typed in that moment can still be refused; bind its gesture's first run if that is seen.
+        let retiring = self
+            .hold
+            .filter(|hold| hold.thread != self.main)
+            .and_then(|hold| hold.run);
         self.cancel_hold();
+        self.retiring = retiring.or(self.retiring);
         if self.thread() != thread {
             self.selected_admission = self
                 .live
@@ -637,7 +647,11 @@ impl Runs {
         if self.connection.is_none() || self.main.is_none() {
             return Err(Refused::Offline);
         }
-        if self.write_blocked() || self.hold.is_some() || self.hold_cancel.is_some() {
+        if self.write_blocked()
+            || self.hold.is_some()
+            || self.hold_cancel.is_some()
+            || self.retiring.is_some()
+        {
             return Err(Refused::Busy);
         }
         if self.target == Target::New && self.turn_owed()
@@ -1257,6 +1271,7 @@ impl Runs {
         }
         self.cancel_hold();
         self.hold_cancel = None;
+        self.retiring = None;
         self.detach_preview();
         self.answered = RunId(0);
         self.selected_admission = None;
@@ -1431,6 +1446,7 @@ impl Runs {
         self.choice.disconnected();
         self.cancel_hold();
         self.hold_cancel = None;
+        self.retiring = None;
         self.connection = None;
         self.expression = None;
         if let Some(main) = self.unconfirmed_main_chat_clear() {
@@ -1506,6 +1522,9 @@ impl Runs {
         origin: Option<RunOrigin>,
         now: impl FnOnce() -> Instant,
     ) -> Applied {
+        if matches!(phase, Phase::Done | Phase::Interrupted | Phase::Failed) {
+            self.retiring = self.retiring.filter(|retiring| *retiring != run);
+        }
         if self.main_run_cleared(run, thread) {
             return Applied::default();
         }

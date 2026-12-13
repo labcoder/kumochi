@@ -213,6 +213,8 @@ impl Question {
 pub(super) struct Compose {
     asking: Option<(Visit, Question)>,
     held: Option<CutSend>,
+    /// The send whose words went back to its box: the box's resend goes only on it.
+    ready: Option<CutSend>,
     /// The visit whose repeat waits for its pair's `TextReady`.
     repeat_held: Option<Visit>,
     pub(super) told: Vec<Told>,
@@ -279,8 +281,12 @@ impl Shell {
             }
             m.route(&visit)
         };
-        // Words sent before the view showed the current pane were typed for another: they stay in
-        // the box.
+        let route = match &input {
+            Input::Resend(words) => self.ready_route(&visit, words),
+            _ => route,
+        };
+        // Words sent before the view showed the current pane were typed for another, and a resend
+        // goes only where its words were first sent: they stay in the box.
         if route.is_none() && matches!(input, Input::Send(_) | Input::Resend(_)) {
             return;
         }
@@ -429,11 +435,27 @@ impl Shell {
             && (self.open_session()).is_some_and(|session| session.generation() == send.pair)
     }
 
+    /// The route of the send whose words `visit`'s box resends, while that send is still current.
+    fn ready_route(&mut self, visit: &Visit, words: &str) -> Option<Route> {
+        let ready = self.chat.0.borrow_mut().compose.ready.take()?;
+        (ready.visit == *visit && ready.words == words && self.typed_current(&ready))
+            .then_some(ready.route)
+    }
+
+    /// Gives `send`'s words back to its box, which may send them again only on this receipt.
+    fn give_back(&mut self, send: CutSend) {
+        let told = self.replayed(send.words.clone());
+        let mut m = self.chat.0.borrow_mut();
+        if matches!(told, Told::Ready(_)) {
+            m.compose.ready = Some(send);
+        }
+        m.compose.told.push(told);
+    }
+
     /// The pair takes the waiting send: its box sends it again while it holds exactly it.
     pub(in crate::platform::shell) fn typed_ready(&mut self, send: CutSend) {
         if self.typed_current(&send) {
-            let told = self.replayed(send.words);
-            self.chat.0.borrow_mut().compose.told.push(told);
+            self.give_back(send);
         }
     }
 
@@ -762,8 +784,7 @@ impl Shell {
                     && send.pair == generation
                     && self.typed_current(&send)
                 {
-                    let told = self.replayed(send.words);
-                    self.chat.0.borrow_mut().compose.told.push(told);
+                    self.give_back(send);
                 }
             }
             LinkEvent::TurnRefused {

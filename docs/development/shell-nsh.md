@@ -2009,19 +2009,25 @@ Release rules, in `tasks_settle` (`Model::follow_intent`):
   the overview is open. If Open takes the user to a task or New first, the pump ignores the queued
   card reply without changing the question, lending input or posting an answer to the field.
   The draft stays intact for a fresh Send on the overview. The detail composer sends separately.
-- Entering a task or New closes a card's unanswered question as Not now does, so the detail's box
-  gets input back. Each change of the tab's intent stamps a new pane (`Pump::show`, `Cards.pane`).
-  Once a task or New shows on the Tasks tab with both visits current, `Header::chat_mount` sends
-  `TasksInput::DetailEntered` with that pane and the box's visit. Bare Chat Enter is never an
-  entry. The pump acts only on the current Tasks visit, box visit and pane, and only while the
-  question still stands, so a late or stale entry changes nothing. A question already answered by
-  Send and stop it keeps its turn. Only `Pump::show` writes the intent; readers use `Pump::open`.
+- Each change of the tab's intent stamps a new pane (`Pump::show`, `Cards.pane`). Only
+  `Pump::show` writes the intent; readers use `Pump::open`. Once a task or New shows on the Tasks
+  tab with both visits current, `Header::chat_mount` sends `TasksInput::DetailEntered` with that
+  pane and the box's visit. Bare Chat Enter is never an entry. The pump takes an entry only for
+  the current Tasks visit, box visit and pane, so a late or stale one changes nothing. A taken
+  entry records the box's route (below). If a card's question is still unanswered on that visit,
+  it also closes the question as Not now does, so the detail's box gets input back. A question
+  already answered by Send and stop it keeps its turn.
 - The box sends only from the pane its view entered. The entry records the Tasks visit, the box
   visit and the pane, and `Model::route` gives a box on that host the pane while it is current, or
   Chat while no Tasks visit shows there. A Send or Resend made before the view showed the current
   pane (queued behind Open, Next or All tasks) is ignored, so its words stay in the box instead of
   reaching the next target. A send held for its pair or for a speech drain (`CutSend`) keeps its
-  route and comes back only while that route is still current.
+  route and comes back only while that route is still current. The send whose words come back
+  (`Told::Ready`) stays with the pump (`Compose.ready`), and the box's `Resend` goes only if
+  it matches that send's box visit, words, route and pair, still current. Otherwise the words stay
+  in the box.
+- The box sends only the words it shows. A native Enter whose words differ from the draft, such as
+  a late submit from the field before it took the new pane's words, asks nothing.
 
 Enter and Send capture the same shared card draft until the words change. Enqueue spends that
 draft once, even if the loan ends and the old card becomes eligible again before another posted
@@ -2085,7 +2091,12 @@ applies the intent.
 `Shell::retarget` finishes a selection's newly owed gesture cancel after releasing the chat
 borrow. It revokes only that gesture and ends its voice owner before a card or Carry on can
 send on the original pair. If the cancel cannot queue, the pair closes. A refused open leaves
-the hold alone. A stale card reply for the already selected task is busy, not a new selection.
+the hold alone. The gesture's input goes at once, but a hold that was still recording stays
+owned until its microphone receipt, so its key-up can't send. A card reply while a detail is open
+is ignored (the overview is closed). After the overview admits a reply, `lend_task` refuses as
+busy a loan to the task already selected, as a defensive check. A task's run that the retired
+hold had started keeps typed input busy until that run ends (`Runs::select_thread`), since its
+cancel may reach the brain after a new turn would.
 
 ```mermaid
 stateDiagram-v2
