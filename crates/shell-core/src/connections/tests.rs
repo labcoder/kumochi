@@ -1127,6 +1127,75 @@ fn key_lines(model: &Connections, now: Instant) -> (Vec<Text>, Option<Text>) {
 }
 
 #[test]
+fn the_key_row_explains_when_the_build_cannot_paste() {
+    let now = Instant::now();
+    for view in [KeyView::Missing, KeyView::Ready] {
+        let mut model = opened();
+        model.receive(&claude(CURRENT, CLAUDE_OUT, view), now, unexpected);
+        let notes = vec![
+            Text::AnthropicPasteUnavailable,
+            Text::AnthropicSavedKeyDisclosure,
+            Text::AnthropicBilling,
+        ];
+        assert_eq!(key_lines(&model, now), (notes, None), "{view:?}");
+    }
+}
+
+#[test]
+fn saved_key_rejection_explains_the_reason_with_recovery_the_build_can_offer() {
+    let now = Instant::now();
+    for (reason, without_paste, with_paste) in [
+        (
+            KeyRejection::Refused,
+            Text::AnthropicRefusedReason,
+            Text::AnthropicRefused,
+        ),
+        (
+            KeyRejection::WorkspaceRequired,
+            Text::AnthropicWorkspaceRequiredReason,
+            Text::AnthropicWorkspaceRequired,
+        ),
+        (
+            KeyRejection::SubscriptionToken,
+            Text::AnthropicSubscriptionTokenReason,
+            Text::AnthropicSubscriptionToken,
+        ),
+        (
+            KeyRejection::AdminKey,
+            Text::AnthropicAdminKeyReason,
+            Text::AnthropicAdminKey,
+        ),
+    ] {
+        let view = KeyView::Rejected(reason);
+        let mut model = opened();
+        model.receive(&claude(CURRENT, CLAUDE_OUT, view), now, unexpected);
+        let notes = vec![
+            Text::AnthropicPasteUnavailable,
+            Text::AnthropicSavedKeyDisclosure,
+            Text::AnthropicBilling,
+        ];
+        assert_eq!(
+            key_lines(&model, now),
+            (notes, Some(without_paste)),
+            "{reason:?} without Paste"
+        );
+
+        let model = pasting(now, view);
+        let notes = vec![
+            Text::AnthropicIntro,
+            Text::AnthropicDisclosure,
+            Text::AnthropicBilling,
+            Text::AnthropicReplaceNote,
+        ];
+        assert_eq!(
+            key_lines(&model, now),
+            (notes, Some(with_paste)),
+            "{reason:?} with Paste"
+        );
+    }
+}
+
+#[test]
 fn the_key_row_warns_before_a_paste_replaces_a_saved_key_and_names_each_failure() {
     let now = Instant::now();
     let notes = [
@@ -1137,13 +1206,12 @@ fn the_key_row_warns_before_a_paste_replaces_a_saved_key_and_names_each_failure(
     let mut warned = notes.to_vec();
     warned.push(Text::AnthropicReplaceNote);
 
-    let mut model = opened();
-    model.receive(
-        &claude(CURRENT, CLAUDE_OUT, KeyView::Ready),
-        now,
-        unexpected,
+    let model = pasting(now, KeyView::Checking);
+    assert_eq!(
+        key_lines(&model, now),
+        (notes.to_vec(), None),
+        "waiting for key status in a Paste-enabled build"
     );
-    assert_eq!(key_lines(&model, now), (notes.to_vec(), None), "no Paste");
     let model = pasting(now, KeyView::Ready);
     assert_eq!(key_lines(&model, now), (warned.clone(), None), "saved key");
 

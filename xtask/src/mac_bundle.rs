@@ -187,7 +187,8 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     let (team, prefix) = (&shell.profile.team, &shell.profile.prefix);
 
     std::fs::create_dir(&args.out).context("creating the output folder, which must not exist")?;
-    let built = build(args.shell, args.features())?;
+    let features = args.features();
+    let built = build(args.shell, features)?;
     let shell_app = args
         .out
         .join(format!("{}.app", ProductIdentity::DEV.data_dir));
@@ -223,6 +224,9 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     }
     let mut brain_run = Command::new(brain_app.join(format!("Contents/MacOS/{BRAIN_EXE}")));
     launch(&mut brain_run, LAUNCH_WAIT)?;
+    if let Some(summary) = first_light_paste_summary(features) {
+        println!("{summary}");
+    }
     println!("signed, verified and launched the bundle in the output folder");
     Ok(())
 }
@@ -337,6 +341,14 @@ impl Args {
             (true, false) => Some(FIRST_LIGHT),
             (false, _) => None,
         }
+    }
+}
+
+fn first_light_paste_summary(features: Option<&str>) -> Option<&'static str> {
+    match features {
+        Some(FIRST_LIGHT_KEY_PASTE) => Some("first-light API-key paste: enabled"),
+        Some(FIRST_LIGHT) => Some("first-light API-key paste: disabled"),
+        _ => None,
     }
 }
 

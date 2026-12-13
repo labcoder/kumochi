@@ -12,10 +12,11 @@ use crate::accounts::{Accounts, StatusLine};
 use crate::claude_accounts::ClaudeAccounts;
 use crate::github_connections::GitHubConnections;
 use crate::key_paste::{
-    Attempt, ClipboardAttempt, KeyPaste, KeyWriteJob, KeyWriteResult, Removal, RemovalConfirmation,
+    Attempt, ClipboardAttempt, KeyPaste, KeyWriteJob, KeyWriteResult, PasteAdmission, Removal,
+    RemovalConfirmation,
 };
 use crate::link::LinkEvent;
-use crate::platform::clipboard::{KeyClipboardResult, key_paste_admitted};
+use crate::platform::clipboard::KeyClipboardResult;
 use crate::sign_in_mark::SignInMark;
 use crate::strings::Text;
 use github::GitHubAdmission;
@@ -186,15 +187,6 @@ enum Intent {
     RetryKeyRemoval,
     RemoveKey(RemovalConfirmation),
     GitHub(GitHubOp),
-}
-
-/// Whether this build offers the key row's Paste; see [`key_paste_admitted`].
-struct PasteAdmission(bool);
-
-impl Default for PasteAdmission {
-    fn default() -> Self {
-        Self(key_paste_admitted())
-    }
 }
 
 /// The section's account projections and visit lifecycle. No network, credential or clipboard I/O.
@@ -380,14 +372,23 @@ impl Connections {
                         .iter()
                         .any(|action| action.kind == ActionKind::PasteKey);
                     (
-                        if offered {
+                        if self.paste == PasteAdmission::Unavailable {
+                            &[
+                                Text::AnthropicPasteUnavailable,
+                                Text::AnthropicSavedKeyDisclosure,
+                                Text::AnthropicBilling,
+                            ]
+                        } else if offered {
                             &KEY_NOTES
                         } else {
                             &KeyPaste::NOTES
                         },
                         self.key.saved_line(),
-                        (status == Status::Failed)
-                            .then(|| self.key.notice().unwrap_or_else(|| self.key.status_text())),
+                        (status == Status::Failed).then(|| {
+                            self.key
+                                .notice_for_build(self.paste)
+                                .unwrap_or_else(|| self.key.status_text())
+                        }),
                     )
                 }
                 Provider::GitHub => (&[], None, self.github_notice(status)),
@@ -587,19 +588,19 @@ impl Connections {
     }
 
     fn pastes(&self) -> bool {
-        self.paste.0 && self.key.can_paste()
+        self.paste == PasteAdmission::Admitted && self.key.can_paste()
     }
 
     /// Offer Paste in a test whatever the build's gate says.
     #[cfg(any(test, feature = "test-support"))]
     pub fn admit_key_paste(&mut self) {
-        self.paste.0 = true;
+        self.paste = PasteAdmission::Admitted;
     }
 
     /// Refuse Paste in a test whatever the build's gate says.
     #[cfg(any(test, feature = "test-support"))]
     pub fn refuse_key_paste(&mut self) {
-        self.paste.0 = false;
+        self.paste = PasteAdmission::Unavailable;
     }
 
     fn current(&self, action: &Action) -> bool {
