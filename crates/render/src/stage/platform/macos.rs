@@ -16,7 +16,7 @@ pub(crate) use self::raster::Raster;
 pub(crate) use self::text::Shaper;
 pub(crate) use self::wake::{Signal, Timer, wait};
 pub(crate) use self::watch::Watch;
-pub(crate) use self::window::{Visual, Window, configure, surface};
+pub(crate) use self::window::{HOSTING, Visual, Window, configure, surface};
 
 /// Metal, the one backend render opens a device on here.
 pub(crate) const BACKEND: wgpu::Backends = wgpu::Backends::METAL;

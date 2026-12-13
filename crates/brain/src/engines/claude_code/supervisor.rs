@@ -1019,10 +1019,6 @@ impl Running {
         }
         // Nothing the launch started can send any more.
         drop(send);
-        // The job reads empty before the child's handles close; a failed wait shows as FolderLeft.
-        if let Some(child) = &self.child {
-            child.exits_within(PIPE_GRACE).ok();
-        }
         drop(self.held);
         let Some(dir) = self.dir.as_deref() else {
             return Teardown::Done;
@@ -1060,7 +1056,12 @@ impl Running {
         #[cfg(test)]
         tests::pause_picture(&self.control, |hooks| hooks.terminate.take());
         if let Some(job) = &self.job
-            && (host.terminate)(job).is_err()
+            && super::lane::end_call(host, job, |wait| {
+                self.child
+                    .as_ref()
+                    .map_or(Ok(true), |child| child.exits_within(wait))
+            })
+            .is_err()
         {
             tracing::warn!("a claude launch's processes didn't end; Claude Code stays closed");
             return false;

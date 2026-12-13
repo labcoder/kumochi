@@ -276,9 +276,11 @@ sequenceDiagram
   Whatever sign-in the user
   chose in Claude Code's own window counts: `authMethod` and `apiProvider` aren't judged, and the
   Connect text steers to the subscription.
-- **One job per process,** nested in the brain job. A call ends only when its root has exited, its
-  job is terminated and confirmed empty, and both pipes have ended. If the job can't be confirmed
-  empty the lane is stuck: it refuses everything, never lets the lock go, and shows `Unavailable`,
+- **One job per process,** nested in the brain job. A call ends only when its job is terminated and
+  confirmed empty, its root has finished exiting (up to `PIPE_GRACE`, 1 s, so its handles on its
+  working folder are closed before the next job can delete the folder), and both pipes have ended.
+  A root still closing after that grace doesn't stick the lane, since an empty job runs nothing.
+  If the job can't be confirmed empty the lane is stuck: it refuses everything, never lets the lock go, and shows `Unavailable`,
   whose reason is `ClaudeCodeUnavailable` with Open Settings. A question a stuck or closing lane
   refuses fails with that reason too.
 - **Bounds.** The queue holds 4 jobs and refuses more without waiting. A job it refuses leaves
@@ -531,14 +533,14 @@ stateDiagram-v2
 ```
 
 Stopping always goes in this order: revoke, abort the listener and wait up to `PIPE_GRACE` (1 s)
-for its task to end, terminate the run job and confirm it empty, then wait up to `PIPE_GRACE` for
-each pump. A pump still running after that gets the round's stdout let go and up to `PIPE_GRACE`
+for its task to end, terminate the run job and confirm it empty, wait up to `PIPE_GRACE` for
+Claude Code's own process to finish exiting (the same step a lane call ends with), then wait up
+to `PIPE_GRACE` for each pump. A pump still running after that gets the round's stdout let go and up to `PIPE_GRACE`
 again, so each pump can take up to two graces. A failed termination, a pump that doesn't end or a
 listener task that didn't end is `Stuck`: the job is still terminated, but the lane goes stuck,
 keeps the lock and the folder, and refuses the next call. Only a settled launch drops its
-folder's handles and deletes it, after waiting up to `PIPE_GRACE` more for Claude Code's own
-process to finish exiting: Windows counts a process out of its job before it closes the process's
-handles, its working folder among them, so a deletion in between would fail. A delete that fails
+folder's handles and deletes it. Windows counts a process out of its job before it closes the
+process's handles, its working folder among them, which is why the exit is waited for first. A delete that fails
 with an I/O error, as on a file still in use, is retried every 20 ms until one more `PIPE_GRACE`
 has passed, and none starts after it, since another process the launch started, such as the
 bridge, may close its handles after Claude Code; any other failure, or one that lasts past that

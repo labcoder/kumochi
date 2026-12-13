@@ -44,9 +44,10 @@ pub struct Disposal {
 /// delivered: a pipe that ends first can still drop it, and the connection is ending then anyway.
 ///
 /// The brain's `SceneFailed` ends the whole scene, so a call that draws onto a retained scene
-/// loses that stored drawing with it. That is acceptable only because `kumochi-nsh` refuses the
-/// release identity: only Dev and Gate data can be affected. Retained chunks alone are credited
-/// and left alone. Route B's real presenter (RB-8) replaces this type.
+/// loses that stored drawing with it. That is acceptable only because `kumochi-nsh` refuses
+/// scenes only on a platform that wires no Drawing role; one that draws links only once its
+/// presenter started. Retained chunks alone are credited and left alone. Route B's real presenter
+/// (RB-8) replaces this type.
 ///
 /// Refusals are remembered until their scene retires, at most [`CLEARED_KEPT`] of them; past that
 /// the oldest is forgotten. A later draw on a forgotten scene is refused again, which is harmless:

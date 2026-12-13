@@ -40,13 +40,14 @@ pub(crate) const STATUS_CAP: usize = 64 * 1024;
 /// stderr is read and dropped, up to this.
 pub(crate) const STDERR_CAP: usize = 64 * 1024;
 /// How long a call may run before it's ended [guess]. Ending it then takes up to the job's own
-/// bound to confirm empty, and up to [`PIPE_GRACE`] for each pipe.
+/// bound to confirm empty, up to [`PIPE_GRACE`] for the root to finish exiting, and up to
+/// [`PIPE_GRACE`] for each pipe.
 pub(crate) const DEADLINE: Duration = Duration::from_secs(10);
 /// How long Claude Code's own sign-in may hold the lane.
 pub(crate) const LOGIN_DEADLINE: Duration = Duration::from_mins(5);
 /// How often a running call looks at its deadline and at closing.
 pub(super) const POLL: Duration = Duration::from_millis(20);
-/// How long the pipes get to end once the call's job is empty.
+/// How long the pipes, and the root's own exit, get once the call's job is empty.
 pub(super) const PIPE_GRACE: Duration = Duration::from_secs(1);
 /// Where Claude Code keeps its sign-in under `CLAUDE_CONFIG_DIR` on Windows and Linux, as its
 /// authentication docs say.
@@ -624,7 +625,7 @@ impl Worker {
         };
         let exit = exited.then(|| spawned.process.exit_code().ok()).flatten();
         // Whatever the root left running ends here, and nothing else starts until it has.
-        if (self.host.terminate)(&job).is_err() {
+        if end_call(&self.host, &job, |wait| spawned.process.exits_within(wait)).is_err() {
             self.stuck = true;
             tracing::warn!("a claude call's processes didn't end; Claude Code stays closed");
             return Err(Failure::Refused);
@@ -646,6 +647,20 @@ impl Worker {
         let exit = exit.ok_or(Failure::Deadline)?;
         Ok((exit, output(stdout, stderr)?))
     }
+}
+
+/// Ends a call or launch: terminates its job and confirms it empty, then waits up to
+/// [`PIPE_GRACE`] for the root's own exit. An empty job runs nothing, so a root still closing its
+/// handles is no reason to stick the lane; the wait only lets those handles, its working folder
+/// among them, close before the next job deletes the folder.
+pub(super) fn end_call(
+    host: &Host,
+    job: &Job,
+    root_exits: impl FnOnce(Duration) -> io::Result<bool>,
+) -> io::Result<()> {
+    (host.terminate)(job)?;
+    root_exits(PIPE_GRACE).ok();
+    Ok(())
 }
 
 /// How one call runs.

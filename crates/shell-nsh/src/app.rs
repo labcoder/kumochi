@@ -197,24 +197,21 @@ static KUMO: OnceLock<Preset> = OnceLock::new();
 /// Set when an admitted launch asked to time a drawing ([`Launch::draw_timing`]).
 static DRAW_TIMING: OnceLock<()> = OnceLock::new();
 
-/// What the shell's drawing admission admits this launch to: on the Mac, `Draw` only for one given
-/// `--draw-timing`, so first light without it draws nothing.
+/// Whether this launch asks the brain's offline replay: `Draw` only for a `--draw-timing` the
+/// shell's drawing admission took. The live presenter is the platform's (`drawing::draws`).
 pub(crate) fn start_mode() -> constants::StartMode {
     mode_for(DRAW_TIMING.get(), crate::launch::draw_admission)
 }
 
-/// What `admit` admits a launch to, `flag` set when it took `--draw-timing`. A refusal can't come
-/// back: the flag is taken only where the admission answers `Draw`.
+/// The replay `admit` admits a launch to, `flag` set when it took `--draw-timing`; without it,
+/// none. A refusal can't come back: the flag is taken only where the admission answers `Draw`.
 fn mode_for(
     flag: Option<&()>,
     admit: impl FnOnce(constants::StartMode) -> Result<constants::StartMode, constants::DrawRefusal>,
 ) -> constants::StartMode {
-    let asked = if flag.is_some() {
-        constants::StartMode::Draw
-    } else {
-        constants::StartMode::Normal
-    };
-    admit(asked).unwrap_or(constants::StartMode::Normal)
+    flag.map_or(constants::StartMode::Normal, |()| {
+        admit(constants::StartMode::Draw).unwrap_or(constants::StartMode::Normal)
+    })
 }
 
 /// What a draw-timing launch asks; the brain's offline replay answers with its recorded drawing.
@@ -249,41 +246,39 @@ impl Component for EmptyApp {
         let root = Owner::current();
         let (natives, heard) = async_channel::unbounded();
         let system_dark = Os::system_dark;
-        let started = Drawings::started(start_mode(), Os::REPORT, system_dark, &natives).and_then(
-            |started| {
-                // The engine thread writes no log; a refused thread is noted from the blocking pool.
-                started
-                    .inspect_err(|_| {
-                        drop(blocking(|| {
-                            tracing::warn!(
-                                "a preparation thread didn't start; drawings are refused"
-                            );
-                        }));
-                    })
-                    .ok()
-            },
-        );
-        let drawing = started.map(|(mut drawings, events)| {
-            drop(blocking(|| {
-                if system_family().is_none() {
-                    tracing::warn!("the system names no UI font family; every drawn label fails");
+        let draws = crate::drawing::draws(Os::REPORT, kumochi_render::HOSTS, start_mode());
+        let started = draws.then(|| {
+            // The engine thread writes no log; a refusal is noted off it.
+            let started = Drawings::started(system_dark, &natives).inspect_err(|_| {
+                note_failure(|| {
+                    tracing::warn!("the drawing owner didn't start; the shell can't draw");
+                });
+            });
+            started.map(|(mut drawings, events)| {
+                drop(blocking(|| {
+                    if system_family().is_none() {
+                        tracing::warn!(
+                            "the system names no UI font family; every drawn label fails"
+                        );
+                    }
+                }));
+                if KUMO.get().is_some_and(|preset| preset.look.is_some()) {
+                    drawings.hold_shown_look();
                 }
-            }));
-            if KUMO.get().is_some_and(|preset| preset.look.is_some()) {
-                drawings.hold_shown_look();
-            }
-            let stage = shell::Stage {
-                events,
-                timer: timer_until,
-            };
-            let fixture = DRAW_TIMING.get().map(|()| DRAW_FIXTURE);
-            shell::Drawing {
-                drawings,
-                stage,
-                fixture,
-            }
+                let stage = shell::Stage {
+                    events,
+                    timer: timer_until,
+                };
+                let fixture = (start_mode() == constants::StartMode::Draw).then_some(DRAW_FIXTURE);
+                shell::Drawing {
+                    drawings,
+                    stage,
+                    fixture,
+                }
+            })
         });
-        let (link, events) = shell::started(drawing.is_some().then(text_profiles));
+        let (drawing, link, events) =
+            shell::linked(started, |draws| shell::started(draws.then(text_profiles)));
         let cuts = CutView::default();
         let cleanups = watch_platform(link.clone(), natives.clone(), cuts.clone());
         let shortcut = global::<ShortcutSection>();
@@ -631,13 +626,24 @@ fn show_app(
     });
 }
 
+/// Writes a startup failure's log line on a thread of its own, or drops it when the OS refuses one:
+/// the runtime's blocking pool panics on that refusal, and a shell short of threads must still
+/// reach its quit.
+fn note_failure(log: fn()) {
+    drop(
+        std::thread::Builder::new()
+            .name("kumochi-note".into())
+            .spawn(log),
+    );
+}
+
 fn watch_platform(
     link: Option<LinkHandle>,
     route: Sender<NativeEvent>,
     cuts: CutView,
 ) -> Receiver<()> {
     if link.is_none() {
-        drop(blocking(|| tracing::error!("can't start the link")));
+        note_failure(|| tracing::error!("can't start the link"));
     }
     let (reports, cleanups) = async_channel::unbounded::<<Os as Dock>::CleanupFailure>();
     let (done, logged) = async_channel::bounded(1);

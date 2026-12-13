@@ -10,11 +10,15 @@ use nsh_core::{Core, MountItem, NativeProps, Points, Size, WebSource};
 
 use super::*;
 
-/// A Windows Gate shell draws, flag or not; Mac first light's Dev debug shell only with it.
+/// The replay follows each system's shell rows: a Windows Gate shell and Mac first light's Dev
+/// debug shell replay only with the flag, and a Windows release shell never. The live presenter
+/// follows a stage that hosts, so a release shell's normal app draws too, and Mac first light's
+/// dormant host draws only for the replay.
 #[test]
 fn the_launch_s_mode_follows_each_system_s_shell_rows() {
     use constants::{ProductIdentity, Side, StartMode, draw_admission};
     use kumochi_protocol::platform::Os;
+    use kumochi_shell_core::presence::role::{Report, Role};
 
     let windows_gate = |asked| {
         draw_admission(
@@ -38,10 +42,41 @@ fn the_launch_s_mode_follows_each_system_s_shell_rows() {
             asked,
         )
     };
+    let windows_release = |asked| {
+        draw_admission(
+            Side::Shell,
+            Os::Windows,
+            ProductIdentity::RELEASE,
+            false,
+            false,
+            false,
+            asked,
+        )
+    };
     assert_eq!(mode_for(Some(&()), windows_gate), StartMode::Draw);
-    assert_eq!(mode_for(None, windows_gate), StartMode::Draw);
+    assert_eq!(mode_for(None, windows_gate), StartMode::Normal);
     assert_eq!(mode_for(Some(&()), mac_first_light), StartMode::Draw);
     assert_eq!(mode_for(None, mac_first_light), StartMode::Normal);
+    assert_eq!(mode_for(Some(&()), windows_release), StartMode::Normal);
+    assert_eq!(
+        mode_for(None, windows_release),
+        StartMode::Normal,
+        "no replay"
+    );
+    let windows = Report::wired(&[Role::Drawing]);
+    let mac = Report::wired(&[Role::Surfaces, Role::Escape, Role::Drawing]);
+    assert!(
+        crate::drawing::draws(windows, true, mode_for(None, windows_release)),
+        "the normal app gets a presenter"
+    );
+    assert!(
+        !crate::drawing::draws(mac, false, mode_for(None, mac_first_light)),
+        "normal first light's dormant host gets none"
+    );
+    assert!(
+        crate::drawing::draws(mac, false, mode_for(Some(&()), mac_first_light)),
+        "first light's replay does"
+    );
 }
 
 #[test]

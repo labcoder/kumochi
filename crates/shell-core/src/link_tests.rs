@@ -3828,7 +3828,7 @@ fn assert_silent_speech_refused(label: &str, at: SilentSpeechAt) {
                 "the local Stop reaches the peer"
             );
             assert_eq!(
-                link.handle.output().stop(session.generation(), run),
+                offered_stop(link.handle.output(), session.generation(), run),
                 Ok(()),
                 "local Stop fences the run without waiting for RunEnd"
             );
@@ -3928,6 +3928,22 @@ fn a_local_queued_stop_the_speaker_cannot_take_leaves_the_pair_open() {
     teardown.join().unwrap();
 }
 
+/// The stop the speaker's owner answers, offered again while another thread holds the owner:
+/// `Busy` is that contention, never the answer.
+fn offered_stop(
+    output: &super::output::OutputOwner,
+    session: u64,
+    run: RunId,
+) -> Result<(), super::output::Denied> {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        match output.stop(session, run) {
+            Err(super::output::Denied::Busy) if Instant::now() < deadline => thread::yield_now(),
+            answer => return answer,
+        }
+    }
+}
+
 #[test]
 fn refused_queued_stop_closes_admission_before_background_pair_teardown() {
     use super::output::Denied;
@@ -3940,8 +3956,10 @@ fn refused_queued_stop_closes_admission_before_background_pair_teardown() {
         queued_registration(&link.control, &link.handle.shared),
     );
     assert!(link.handle.admits_text(Some(&session)));
+    let output = link.handle.output();
+    output.refuse(1);
     assert_eq!(
-        link.handle.output().stop(session.generation(), RunId(42)),
+        offered_stop(output, session.generation(), RunId(42)),
         Err(Denied::Lost),
     );
     assert!(!session.open(), "the old pair cannot accept another send");
@@ -5939,7 +5957,7 @@ fn stopped_narrated_run_drains_only_its_valid_late_announcement() {
     )
     .unwrap();
     assert!(matches!(next(&events), LinkEvent::SceneData { .. }));
-    assert!(link.handle.output().stop(session.generation(), run).is_ok());
+    assert!(offered_stop(link.handle.output(), session.generation(), run).is_ok());
     let mut announcement = DataToShell::SegmentQueued {
         run,
         segment,
@@ -6278,7 +6296,10 @@ fn an_in_flight_old_promise_drains_only_once_after_the_next_named_run() {
                 revealed: Vec::new(),
             };
             assert!(link.handle.send_control(&session, stop.clone()));
-            assert_eq!(link.handle.output().stop(session.generation(), run), Ok(()));
+            assert_eq!(
+                offered_stop(link.handle.output(), session.generation(), run),
+                Ok(())
+            );
             assert_eq!(
                 frame::read::<ControlToBrain>(&mut &link.control, Pipe::Control).unwrap(),
                 Some(stop)
