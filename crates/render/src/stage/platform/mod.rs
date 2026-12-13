@@ -25,6 +25,17 @@ mod windows;
 )]
 mod macos;
 
+/// Whether this system's stage opens a host for a drawing: Windows' does.
+#[cfg(windows)]
+pub const HOSTS: bool = true;
+/// Whether this system's stage opens a host for a drawing: the Mac's only once first light's
+/// checklist turns `HOSTING` on.
+#[cfg(target_os = "macos")]
+pub const HOSTS: bool = self::macos::HOSTING;
+/// Whether this system's stage opens a host for a drawing: no other system has one.
+#[cfg(not(any(windows, target_os = "macos")))]
+pub const HOSTS: bool = false;
+
 #[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) use self::host::Window;
 #[cfg(not(windows))]

@@ -102,8 +102,8 @@ impl Launch {
 }
 
 /// This shell's drawing admission when a launch asks for `asked` (`Draw` with `--draw-timing`):
-/// the shared predicate's shell rows, given this build's switches. On Windows a Gate build draws,
-/// flag or not; on the Mac only a `first-light` Dev debug build given the flag.
+/// the shared predicate's shell rows, given this build's switches. On Windows only a Gate build
+/// takes the flag; on the Mac only a `first-light` Dev debug build.
 pub(crate) fn draw_admission(asked: StartMode) -> Result<StartMode, DrawRefusal> {
     constants::draw_admission(
         Side::Shell,
