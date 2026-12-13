@@ -3,7 +3,7 @@
 use std::fmt;
 
 use kumochi_protocol::message::DockPosition;
-use kumochi_shell_core::settings::{Field, Settings as Prefs};
+use kumochi_shell_core::settings::{DockPositionPicker, Field, Settings as Prefs};
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::theme;
 use nsh_core::LiveRegion;
@@ -29,8 +29,8 @@ use crate::ui::theme::{LiveAppearance, text_input};
 pub(crate) struct GeneralDisplay {
     pub(crate) assistant: NameDisplay,
     pub(crate) user: NameDisplay,
-    /// The bar's named position in Paper's order; an along-edge choice reads as its nearest.
     pub(crate) position: Option<usize>,
+    pub(crate) nearest_position: Option<Text>,
     pub(crate) position_notice: Option<Text>,
     pub(crate) quit_warning: Preference<bool>,
 }
@@ -54,10 +54,16 @@ impl GeneralDisplay {
                 status: saving.or(error),
             }
         };
+        let (position, nearest_position) = match prefs.dock_position_picker() {
+            Some(DockPositionPicker::Named(index)) => (Some(index), None),
+            Some(DockPositionPicker::Custom { nearest }) => (None, Some(nearest)),
+            None => (None, None),
+        };
         Self {
             assistant: name(Field::Assistant),
             user: name(Field::User),
-            position: prefs.dock_position_index(),
+            position,
+            nearest_position,
             position_notice: prefs.dock_notice(),
             quit_warning: Preference {
                 choice: prefs.view().map(|view| view.warn_on_working_quit),
@@ -83,6 +89,7 @@ impl fmt::Debug for GeneralDisplay {
             .field("assistant_len", &self.assistant.value.len())
             .field("user_len", &self.user.value.len())
             .field("position", &self.position)
+            .field("nearest_position", &self.nearest_position)
             .field("position_notice", &self.position_notice)
             .finish_non_exhaustive()
     }
@@ -221,10 +228,18 @@ fn language() -> impl IntoElement {
 fn position(screen: Signal<Screen>, press: impl Fn(GeneralPress) + 'static) -> impl IntoElement {
     let strings = Strings::english();
     let label = strings.get(Text::SettingsBarPosition);
+    let custom = strings.get(Text::SettingsBarPositionCustom);
     let options: Vec<_> = Prefs::dock_position_options().collect();
     let titles = options.iter().map(|(_, text)| strings.get(*text)).collect();
     let notes = view()
         .child(caption(strings.get(Text::SettingsBarPositionHelp)))
+        .child(super::line(move || {
+            screen.with(|s| {
+                s.general
+                    .nearest_position
+                    .map(|position| strings.nearest_dock_preset(position))
+            })
+        }))
         .child(
             view()
                 .accessibility_live_region(|| LiveRegion::Polite)
@@ -240,7 +255,7 @@ fn position(screen: Signal<Screen>, press: impl Fn(GeneralPress) + 'static) -> i
         dropdown(
             label,
             titles,
-            None,
+            computed(move || screen.with(|s| s.general.nearest_position.map(|_| custom.clone()))),
             move || screen.with(|s| s.general.position),
             move || screen.with(|s| s.appearance_generation.is_none()),
             move |place| {
