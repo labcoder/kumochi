@@ -1477,6 +1477,366 @@ fn a_handed_off_turn_rekeys_each_live_row_to_the_stored_row_in_its_place() {
     }
 }
 
+fn draw_turn(a: &str, b: &str) -> Shown {
+    turn(vec![
+        Ok(a),
+        Err(draw(0)),
+        Ok(b),
+        Err(ended(0, CallOutcome::Done)),
+    ])
+}
+
+fn drawing_text(run: RunId, id: u64, text: &str) -> PageEvent {
+    PageEvent {
+        text: text.into(),
+        ..of_run(run, id, PageEventKind::AssistantText)
+    }
+}
+
+fn prove_drawing_turn(
+    shown: &Shown,
+    stored: Vec<PageEvent>,
+    next: Option<u64>,
+    stored_keys: &[u64],
+) -> Option<AnswerHandoff> {
+    let mut threads = open();
+    let mut chat = ChatRows::default();
+    let (id, _) = request(&mut threads);
+    page(&mut threads, id, events(1..=1), None);
+    let run = shown.run;
+    let preview = |answer| RunPreview {
+        answer: Some(LiveAnswer {
+            thread: MAIN,
+            run,
+            created_ms: DAY_MS,
+            answer,
+        }),
+        clearing: None,
+        shown: Some(shown),
+    };
+    let facts = |_| MineFacts::default();
+    assert_eq!(
+        chat.update(&threads, preview(Answer::Writing), day, facts),
+        None
+    );
+    assert_eq!(
+        keys(&chat)[2..],
+        [
+            RowKey::Answer(run),
+            RowKey::Work(run, 0),
+            RowKey::AnswerAfter(run, 0),
+        ]
+    );
+    threads.settled(MAIN, run);
+    threads.run_state(MAIN);
+    let (proving, _) = request(&mut threads);
+    page(&mut threads, proving, stored, next);
+    let handoff = chat.update(&threads, preview(Answer::Done), day, facts);
+    assert_eq!(threads.proven, Some(run));
+    let stored_keys: Vec<_> = stored_keys
+        .iter()
+        .map(|&id| RowKey::Event(EventId(id)))
+        .collect();
+    assert_eq!(&keys(&chat)[1..], stored_keys.as_slice());
+    handoff
+}
+
+#[test]
+fn drawing_handoff_keeps_equal_prose_at_distinct_event_ids() {
+    let shown = draw_turn("Again.", "Again.");
+    let run = shown.run;
+    let handoff = prove_drawing_turn(
+        &shown,
+        vec![
+            of_run(run, 6, drawn(0, CallOutcome::Done)),
+            drawing_text(run, 5, "Again."),
+            drawing_text(run, 4, "Again."),
+            of_run(run, 3, PageEventKind::SceneStep),
+        ],
+        None,
+        &[1, 3, 4, 5, 6],
+    )
+    .expect("a stored counterpart for each live row");
+    let a = RowKey::Answer(run);
+    let b = RowKey::AnswerAfter(run, 0);
+    let work = RowKey::Work(run, 0);
+    let event = |id| RowKey::Event(EventId(id));
+    assert_eq!(
+        [handoff.stored(a), handoff.stored(b), handoff.stored(work)],
+        [event(4), event(5), event(6)]
+    );
+    assert_eq!(
+        [
+            handoff.live(event(3)),
+            handoff.live(event(4)),
+            handoff.live(event(5)),
+            handoff.live(event(6)),
+        ],
+        [event(3), a, b, work]
+    );
+}
+
+#[test]
+fn drawing_handoff_uses_the_last_visible_utf8_byte_not_the_unseen_event() {
+    let mut shown = draw_turn("A", "\n\né猫");
+    let kept = "A\n\né".len();
+    shown
+        .text
+        .truncate(shown.text.floor_char_boundary(kept + 1));
+    shown.cut = true;
+    assert_eq!(shown.part(1), ("\n\né", true));
+    let run = shown.run;
+    let handoff = prove_drawing_turn(
+        &shown,
+        vec![
+            of_run(run, 7, drawn(0, CallOutcome::Done)),
+            drawing_text(run, 6, "猫"),
+            drawing_text(run, 5, "\n\né"),
+            drawing_text(run, 4, "A"),
+            of_run(run, 3, PageEventKind::SceneStep),
+        ],
+        None,
+        &[1, 3, 4, 5, 6, 7],
+    )
+    .expect("full stored history proves the visible prefix");
+    let a = RowKey::Answer(run);
+    let b = RowKey::AnswerAfter(run, 0);
+    let event = |id| RowKey::Event(EventId(id));
+    assert_eq!([handoff.stored(a), handoff.stored(b)], [event(4), event(5)]);
+    assert_eq!(
+        handoff.live(event(6)),
+        event(6),
+        "unseen narration has its own key"
+    );
+}
+
+#[test]
+fn drawing_handoff_does_not_guess_from_a_cut_utf8_tail() {
+    let mut shown = draw_turn("café", "café猫");
+    shown.text.truncate("cafécafé".len());
+    shown.cut = true;
+    assert_eq!(shown.part(1), ("café", true));
+    let run = shown.run;
+    let handoff = prove_drawing_turn(
+        &shown,
+        vec![PageEvent {
+            cut: true,
+            ..drawing_text(run, 5, "café")
+        }],
+        Some(5),
+        &[5],
+    );
+    assert_eq!(
+        handoff, None,
+        "a newest page can prove takeover without proving an alias"
+    );
+}
+
+fn assert_draw_aliases(
+    handoff: &AnswerHandoff,
+    [a, b]: [Option<u64>; 2],
+    call: u64,
+    unaliased: &[u64],
+) {
+    let run = handoff.run;
+    let event = |id| RowKey::Event(EventId(id));
+    for (live, target) in [
+        (RowKey::Answer(run), a),
+        (RowKey::AnswerAfter(run, 0), b),
+        (RowKey::Work(run, 0), Some(call)),
+    ] {
+        assert_eq!(handoff.stored(live), target.map_or(live, event), "{live:?}");
+        if let Some(id) = target {
+            assert_eq!(handoff.live(event(id)), live, "stored event {id}");
+        }
+    }
+    for &id in unaliased {
+        assert_eq!(handoff.live(event(id)), event(id), "stored event {id}");
+    }
+}
+
+fn repeated_says_handoff(visible: &str, target: u64, unaliased: &[u64]) {
+    const A: &str = "Look.";
+    const SAY: &str = "\n\nMême.";
+    const MIDDLE: &str = "\n\nBetween.";
+    let mut shown = turn(vec![
+        Ok(A),
+        Err(draw(0)),
+        Ok(SAY),
+        Ok(MIDDLE),
+        Ok(SAY),
+        Err(ended(0, CallOutcome::Done)),
+    ]);
+    let kept = A.len() + visible.len();
+    let cut = kept < shown.text.len();
+    shown.text.truncate(kept);
+    shown.cut = cut;
+    assert_eq!(shown.part(1), (visible, cut));
+    let run = shown.run;
+    let handoff = prove_drawing_turn(
+        &shown,
+        vec![
+            of_run(run, 8, drawn(0, CallOutcome::Done)),
+            drawing_text(run, 7, SAY),
+            drawing_text(run, 6, MIDDLE),
+            drawing_text(run, 5, SAY),
+            drawing_text(run, 4, A),
+            of_run(run, 3, PageEventKind::SceneStep),
+        ],
+        None,
+        &[1, 3, 4, 5, 6, 7, 8],
+    )
+    .expect("complete stored reply with a matching drawing call");
+    assert_draw_aliases(&handoff, [Some(4), Some(target)], 8, unaliased);
+}
+
+#[test]
+fn drawing_handoff_with_repeated_says_uses_the_last_visible_occurrence() {
+    repeated_says_handoff("\n\nMême.\n\nBetween.\n\nMême.", 7, &[3, 5, 6]);
+}
+
+#[test]
+fn drawing_handoff_with_repeated_says_stops_at_the_visible_prefix() {
+    repeated_says_handoff("\n\nMême.", 5, &[3, 6, 7]);
+}
+
+#[test]
+fn drawing_handoff_does_not_use_an_uncut_suffix_as_the_reply_origin() {
+    let shown = draw_turn("Again.", "Again.");
+    let run = shown.run;
+    let handoff = prove_drawing_turn(
+        &shown,
+        vec![
+            of_run(run, 6, drawn(0, CallOutcome::Done)),
+            drawing_text(run, 5, "Again."),
+        ],
+        Some(5),
+        &[5, 6],
+    )
+    .expect("the call matches even without the missing prose");
+    assert_draw_aliases(&handoff, [None, None], 6, &[5]);
+}
+
+#[test]
+fn drawing_handoff_leaves_both_parts_unaliased_when_they_share_a_target() {
+    let shown = draw_turn("Before.", " After.");
+    let run = shown.run;
+    let handoff = prove_drawing_turn(
+        &shown,
+        vec![
+            of_run(run, 6, drawn(0, CallOutcome::Done)),
+            drawing_text(run, 5, "Before. After."),
+            of_run(run, 3, PageEventKind::SceneStep),
+        ],
+        None,
+        &[1, 3, 5, 6],
+    )
+    .expect("the call matches even when both prose endpoints share event 5");
+    assert_draw_aliases(&handoff, [None, None], 6, &[3, 5]);
+}
+
+#[test]
+fn drawing_handoff_keeps_the_proven_prefix_before_a_later_cut() {
+    const A: &str = "Start.";
+    const B: &str = "βeta, continue.";
+    const KEPT: &str = "βeta, ";
+    let mut shown = turn(vec![
+        Ok(A),
+        Err(draw(0)),
+        Err(ended(0, CallOutcome::Done)),
+        Ok(B),
+        Err(draw(1)),
+        Err(ended(1, CallOutcome::Done)),
+        Ok("Fin."),
+    ]);
+    shown.text.truncate(A.len() + KEPT.len());
+    shown.cut = true;
+    assert_eq!(shown.part(1), (KEPT, true));
+    let run = shown.run;
+    let mut threads = open();
+    let (id, _) = request(&mut threads);
+    let call = |id, call| of_run(run, id, drawn(call, CallOutcome::Done));
+    page(&mut threads, id, vec![call(5, 1)], Some(5));
+    threads.older_events();
+    let (id, _) = request(&mut threads);
+    page(
+        &mut threads,
+        id,
+        vec![PageEvent {
+            cut: true,
+            ..drawing_text(run, 4, "βeta")
+        }],
+        Some(4),
+    );
+    threads.older_events();
+    let (id, _) = request(&mut threads);
+    page(
+        &mut threads,
+        id,
+        vec![
+            call(3, 0),
+            drawing_text(run, 2, A),
+            PageEvent {
+                run: Some(run),
+                ..event(1, 1)
+            },
+        ],
+        None,
+    );
+    let mut chat = ChatRows::default();
+    let preview = |answer| RunPreview {
+        answer: Some(LiveAnswer {
+            thread: MAIN,
+            run,
+            created_ms: DAY_MS,
+            answer,
+        }),
+        clearing: None,
+        shown: Some(&shown),
+    };
+    assert_eq!(
+        chat.update(&threads, preview(Answer::Writing), day, |_| {
+            MineFacts::default()
+        }),
+        None
+    );
+    let a = RowKey::Answer(run);
+    let b = RowKey::AnswerAfter(run, 0);
+    let work_a = RowKey::Work(run, 0);
+    let work_b = RowKey::Work(run, 1);
+    assert_eq!(keys(&chat)[2..], [a, work_a, b, work_b]);
+
+    threads.settled(MAIN, run);
+    threads.run_state(MAIN);
+    let (id, _) = request(&mut threads);
+    page(
+        &mut threads,
+        id,
+        vec![drawing_text(run, 6, "Fin."), call(5, 1)],
+        Some(5),
+    );
+    let handoff = chat
+        .update(&threads, preview(Answer::Done), day, |_| {
+            MineFacts::default()
+        })
+        .expect("both stored calls match");
+    assert_eq!(threads.proven, Some(run));
+    assert_eq!(
+        message_keys(&chat),
+        (1..=6).map(EventId).collect::<Vec<_>>()
+    );
+    let stored = |id| RowKey::Event(EventId(id));
+    assert_eq!(handoff.stored(b), b, "B would cross the unknown bytes");
+    assert_eq!(handoff.live(stored(4)), stored(4));
+    assert_eq!(handoff.live(stored(6)), stored(6));
+    assert_eq!(
+        *handoff.keys,
+        [(work_b, stored(5)), (work_a, stored(3)), (a, stored(2))]
+    );
+    assert_eq!(handoff.stored(a), stored(2));
+    assert_eq!(handoff.live(stored(2)), a);
+}
+
 #[test]
 fn an_older_page_never_rekeys_a_later_work_row() {
     let mut threads = open();
