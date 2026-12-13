@@ -19,7 +19,7 @@ use kumochi_protocol::message::Effort;
 use serde_json::{Map, Value, json};
 use zeroize::Zeroize as _;
 
-use super::{CallId, EngineFailure, Finish, Opaque, TextPhase, ToolName, TurnEvent};
+use super::{CallId, EngineFailure, Finish, Opaque, TextPhase, Tokens, ToolName, TurnEvent, Usage};
 use crate::connections::model::error::Failure;
 use crate::connections::model::serialized_len;
 use crate::connections::model::sse::{Progress, SseEvent};
@@ -308,6 +308,15 @@ impl Round {
                 }
             }
             "response.output_item.done" => self.done(value)?,
+            "response.completed" => {
+                self.events
+                    .extend(usage(&value["response"]["usage"]).map(|whole| {
+                        TurnEvent::Usage(Usage {
+                            whole,
+                            first_request: Some(whole),
+                        })
+                    }));
+            }
             _ => {}
         }
         Ok(())
@@ -418,4 +427,26 @@ impl Round {
 
 fn text(value: &Value) -> Result<&str, Broken> {
     value.as_str().ok_or(Broken)
+}
+
+/// A completed response's counts, whose `input_tokens` include its cache reads and writes. A
+/// missing, null or mistyped count, or missing details, gives none, since an unknown isn't a
+/// zero; none never fails the round, which the counts only measure.
+fn usage(usage: &Value) -> Option<Tokens> {
+    let count = |value: Option<&Value>| value?.as_u64().and_then(|count| u32::try_from(count).ok());
+    let details = usage.get("input_tokens_details")?.as_object()?;
+    let cache_read = count(details.get("cached_tokens"))?;
+    // An absent write count is taken as none written: streams that predate the field omit it.
+    let cache_write = match details.get("cache_write_tokens") {
+        None => 0,
+        written => count(written)?,
+    };
+    Some(Tokens {
+        input: count(usage.get("input_tokens"))?
+            .checked_sub(cache_read)?
+            .checked_sub(cache_write)?,
+        output: count(usage.get("output_tokens"))?,
+        cache_read,
+        cache_write,
+    })
 }

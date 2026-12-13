@@ -16,7 +16,7 @@ use super::{
     admission, run_state,
 };
 use crate::drawing::{HeldReply, TextEnd};
-use crate::engines::{CallId, Finish, TextPhase, ToolName, TurnEvent};
+use crate::engines::{CallId, Finish, TextPhase, ToolName, TurnEvent, Usage};
 use crate::store::{Failure, Interruption, RunEnd, SceneTarget};
 
 #[derive(Clone, Copy)]
@@ -212,8 +212,22 @@ impl Coordinator {
                     self.fail(run, Failure::Budget, effects)?;
                 }
             }
-            // Nothing records usage yet.
-            TurnEvent::Usage(_) => {}
+            TurnEvent::Usage(Usage {
+                whole,
+                first_request: first,
+            }) => tracing::debug!(
+                run = run.0,
+                round = key.round,
+                input = whole.input,
+                output = whole.output,
+                cache_read = whole.cache_read,
+                cache_write = whole.cache_write,
+                first_input = first.map(|first| first.input),
+                first_output = first.map(|first| first.output),
+                first_cache_read = first.map(|first| first.cache_read),
+                first_cache_write = first.map(|first| first.cache_write),
+                "round usage"
+            ),
             TurnEvent::Finished(Finish::Completed) if !current.tools.all_ready() => {
                 self.fail(run, Failure::Engine, effects)?;
             }

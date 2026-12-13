@@ -596,7 +596,9 @@ An engine (`crates/brain/src/engines/`) implements one trait: `Engine::start` ta
 `TextClosed` each time the last open text item closes, so a round can send it more than once,
 `ToolCallStarted { call, name }` (always before the call's first argument delta),
 `ToolArgsDelta`, `ToolCallReady` with the whole arguments, `OutputItem` with its output index for
-native items kept for replay, and `Finished` with `Completed`, `Truncated`, `Failed` or `Interrupted`. Call ids are the
+native items kept for replay, `Usage` with the round's token counts, and `Finished` with `Completed`, `Truncated`, `Failed` or `Interrupted`. A run's `Usage` is
+one debug log line of its run, round and counts, and nothing else; a compaction round's and a
+background job's are dropped. Call ids are the
 provider's, ASCII and at most 64 bytes, refused rather than cut. `Debug` prints only the sizes of
 text, arguments, turns and items.
 
