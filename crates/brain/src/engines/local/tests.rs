@@ -280,6 +280,35 @@ async fn text_beside_a_failure_arrives_before_it() {
         .expect("server");
 }
 
+/// The engine runs no call yet: one fails the round as unreadable, after the text before it and
+/// with none of the text after it.
+#[tokio::test]
+async fn a_call_in_the_stream_fails_the_round_after_its_earlier_text() {
+    const CALL: &[u8] = concat!(
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hi\"},\"finish_reason\":null}]}\n\n",
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"a\",\"type\":\"function\",\"function\":{\"name\":\"draw\",\"arguments\":\"{}\"}}]},\"finish_reason\":null}]}\n\n",
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\" late\"},\"finish_reason\":\"tool_calls\"}]}\n\n",
+        "data: [DONE]\n\n",
+    )
+    .as_bytes();
+    let (listener, endpoint) = listener().await;
+    let server = serve(listener, CALL);
+    let request = request(vec![message(Role::User, "Hi")]);
+    let gate = granting(&request);
+    let events = played(&engine(endpoint), request, gate, Duration::ZERO).await;
+    assert_eq!(
+        events,
+        vec![
+            TurnEvent::TextDelta("Hi".to_owned()),
+            failed(Failure::Protocol)
+        ]
+    );
+    timeout(BOUND, server)
+        .await
+        .expect("served")
+        .expect("server");
+}
+
 #[tokio::test]
 async fn a_consumer_that_never_takes_gets_nothing_late() {
     let (events_tx, mut events) = mpsc::channel(1);
@@ -337,6 +366,7 @@ async fn room_that_opens_as_a_reads_wait_ends_takes_nothing() {
             let mut out = super::Pending {
                 text: &mut text,
                 events: &sender,
+                called: false,
             };
             let taken = crate::connections::local::taken_within(&mut out, wait, by).await;
             (taken, text)

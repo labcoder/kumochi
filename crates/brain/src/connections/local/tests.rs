@@ -12,8 +12,8 @@ use tokio::sync::{Notify, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
-use super::request::{ChatMessage, Role};
 use super::*;
+use crate::connections::chat::request::Message;
 
 const TEXT: &[u8] = include_bytes!("../../../fixtures/local/synthetic-llama-server-text.sse");
 const EVENTS: &str =
@@ -26,12 +26,22 @@ const BOUND: Duration = Duration::from_secs(10);
 fn body() -> ChatBody {
     ChatBody::new(
         &ModelSlug::new("local-model").expect("slug"),
-        &[ChatMessage {
-            role: Role::User,
+        &[Message::User {
             text: "Hi",
+            picture: None,
         }],
+        &[],
     )
     .expect("body")
+}
+
+/// The pieces' text alone.
+fn texts(text: &mut String) -> impl FnMut(Piece<'_>) + '_ {
+    |piece| {
+        if let Piece::Text(delta) = piece {
+            text.push_str(delta);
+        }
+    }
 }
 
 async fn listener() -> (TcpListener, LoopbackEndpoint) {
@@ -94,7 +104,7 @@ async fn run(endpoint: LoopbackEndpoint) -> (String, Result<(), Failure>) {
         &body(),
         async { Some(()) },
         &Budget::default(),
-        |delta: &str| text.push_str(delta),
+        texts(&mut text),
     )
     .await;
     (text, end)
@@ -244,7 +254,7 @@ async fn no_grant_or_no_budget_connects_to_nothing() {
         &body(),
         async { None::<()> },
         &budget,
-        |_: &str| {},
+        |_: Piece<'_>| {},
     )
     .await;
     assert_eq!(refused, Err(Failure::Rebuild));
@@ -256,7 +266,7 @@ async fn no_grant_or_no_budget_connects_to_nothing() {
         &body(),
         async { Some(()) },
         &spent,
-        |_: &str| {},
+        |_: Piece<'_>| {},
     )
     .await;
     assert_eq!(refused, Err(Failure::Spent));
@@ -291,7 +301,7 @@ async fn a_lease_that_admits_no_write_sends_no_byte() {
         &body(),
         async { Some(Closed) },
         &Budget::default(),
-        |_: &str| {},
+        |_: Piece<'_>| {},
     )
     .await;
     assert_eq!(ended, Err(Failure::Rebuild));
@@ -304,7 +314,14 @@ async fn a_grant_ready_only_after_the_deadline_spends_nothing() {
     let budget = Budget::limited(Some(1));
     let (grant, granted) = oneshot::channel::<()>();
     let (body, ask, fence) = (body(), async { granted.await.ok() }, Fence::default());
-    let mut round = std::pin::pin!(stream(endpoint, &fence, &body, ask, &budget, |_: &str| {}));
+    let mut round = std::pin::pin!(stream(
+        endpoint,
+        &fence,
+        &body,
+        ask,
+        &budget,
+        |_: Piece<'_>| {}
+    ));
     poll_fn(|cx| {
         assert!(round.as_mut().poll(cx).is_pending());
         Poll::Ready(())
@@ -320,7 +337,7 @@ async fn a_grant_ready_only_after_the_deadline_spends_nothing() {
 struct Stalled(Arc<AtomicBool>);
 
 impl Sink for Stalled {
-    fn text(&mut self, _: &str) {}
+    fn piece(&mut self, _: Piece<'_>) {}
 
     fn taken(&mut self, _: Instant) -> impl Future<Output = ControlFlow<()>> + Send {
         self.0.store(true, Ordering::SeqCst);
@@ -387,7 +404,7 @@ async fn no_write_is_admitted_once_the_send_cutoff_has_passed() {
     let mut conn = ModelConn::new(client);
     let past = Instant::now();
     tokio::time::sleep(Duration::from_millis(1)).await;
-    let request = body().request(LoopbackEndpoint::for_tests("127.0.0.1:8080"));
+    let request = request(LoopbackEndpoint::for_tests("127.0.0.1:8080"), &body());
     let uploaded = upload(&mut conn, &request, Some(&()), past).await;
     assert_eq!(uploaded, Err(Failure::Transport));
     drop(conn);
@@ -435,7 +452,7 @@ async fn stopping_a_round_closes_its_connection_after_its_request_was_written() 
         &body,
         async { Some(probe) },
         &budget,
-        |_: &str| {},
+        |_: Piece<'_>| {},
     );
     tokio::select! {
         ended = round => panic!("the round ended on its own: {ended:?}"),
@@ -462,14 +479,114 @@ async fn text_parsed_past_the_deadline_ends_the_round_by_it() {
         &body(),
         async { Some(()) },
         &Budget::default(),
-        |delta: &str| {
+        |piece: Piece<'_>| {
             // The round's deadline was set before this call, so it has passed once this returns.
             std::thread::sleep(deadline);
-            text.push_str(delta);
+            texts(&mut text)(piece);
         },
         deadline,
     )
     .await;
     assert_eq!((text.as_str(), ended), ("Hi", Err(Failure::Deadline)));
     join(server).await;
+}
+
+#[test]
+fn the_request_is_fixed_text_the_endpoint_authority_and_the_json() {
+    let body = ChatBody::new(
+        &ModelSlug::new("qwen3-4b").expect("slug"),
+        &[
+            Message::System("Be brief."),
+            Message::User {
+                text: "Hi \"there\"\r\nHost: evil",
+                picture: None,
+            },
+        ],
+        &[],
+    )
+    .expect("body");
+    let json = br#"{"model":"qwen3-4b","messages":[{"role":"system","content":"Be brief."},{"role":"user","content":"Hi \"there\"\r\nHost: evil"}],"stream":true}"#;
+    for (endpoint, host) in [
+        ("127.0.0.1:8080", "127.0.0.1:8080"),
+        ("[::1]:1234", "[::1]:1234"),
+    ] {
+        let mut expected = format!(
+            "POST /v1/chat/completions HTTP/1.1\r\nHost: {host}\r\n\
+             Content-Type: application/json\r\nAccept: text/event-stream\r\n\
+             Accept-Encoding: identity\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+            json.len()
+        )
+        .into_bytes();
+        expected.extend_from_slice(json);
+        assert_eq!(
+            *request(LoopbackEndpoint::for_tests(endpoint), &body),
+            expected
+        );
+    }
+}
+
+/// A lease the coordinator granted a picture, or didn't.
+struct Pictured(bool);
+
+impl Lease for Pictured {
+    type Write = ();
+
+    fn admit(&self) -> Option<()> {
+        Some(())
+    }
+
+    fn wrote(&mut self) {}
+
+    fn carries_picture(&self) -> bool {
+        self.0
+    }
+}
+
+#[tokio::test]
+async fn a_pictured_body_under_a_lease_without_a_picture_connects_to_nothing() {
+    let picture = crate::context::Jpeg::sealed(
+        Zeroizing::new(vec![0xFF, 0xD8, 0xFF]),
+        [1, 1],
+        #[cfg(windows)]
+        None,
+    );
+    let body = ChatBody::new(
+        &ModelSlug::new("local-model").expect("slug"),
+        &[Message::User {
+            text: "Look",
+            picture: Some(&picture),
+        }],
+        &[],
+    )
+    .expect("body");
+    let (listener, endpoint) = listener().await;
+    let budget = Budget::limited(Some(1));
+    let refused = stream(
+        endpoint,
+        &Fence::default(),
+        &body,
+        async { Some(Pictured(false)) },
+        &budget,
+        |_: Piece<'_>| {},
+    )
+    .await;
+    assert_eq!(refused, Err(Failure::Request));
+    assert_eq!(budget.spent(), 0);
+    assert!(no_connection(&listener).await);
+    let server = serve(listener, events(TEXT));
+    let mut text = String::new();
+    let sent = stream(
+        endpoint,
+        &Fence::default(),
+        &body,
+        async { Some(Pictured(true)) },
+        &Budget::default(),
+        texts(&mut text),
+    )
+    .await;
+    assert_eq!((text.as_str(), sent), ("Hello from loopback.", Ok(())));
+    assert!(
+        join(server).await.ends_with(body.json()),
+        "the pictured body went under the picture grant"
+    );
 }

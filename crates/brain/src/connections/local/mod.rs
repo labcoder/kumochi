@@ -1,14 +1,12 @@
-//! A model server on this machine that speaks `OpenAI`'s Chat Completions: one streamed text request
-//! to a loopback port, with no credential, over the model transport the other routes share. No
-//! user can reach it while [`LOCAL_CHAT`] is off. See docs/development/engines.md, "The local
-//! Chat Completions transport".
+//! A model server on this machine that speaks `OpenAI`'s Chat Completions: one streamed request
+//! of the [`chat`](super::chat) wire to a loopback port, with no credential, over the model
+//! transport the other routes share. No user can reach it while [`LOCAL_CHAT`] is off. See
+//! docs/development/engines.md, "The local Chat Completions transport".
 //!
 //! [`LOCAL_CHAT`]: kumochi_protocol::constants::LOCAL_CHAT
 
 pub(crate) mod catalog;
 pub mod endpoint;
-pub(super) mod reader;
-pub mod request;
 
 #[cfg(test)]
 mod tests;
@@ -23,11 +21,12 @@ use kumochi_protocol::message::{ErrorKey, UserError};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio::time::{Instant, sleep_until, timeout_at};
+use zeroize::Zeroizing;
 
 use self::endpoint::LoopbackEndpoint;
-use self::reader::Reader;
-use self::request::ChatBody;
 use crate::config::tuning::ModelTuning;
+use crate::connections::chat::reader::{Broken, Piece, Reader};
+use crate::connections::chat::request::{ChatBody, Refused};
 use crate::connections::model::budget::Budget;
 use crate::connections::model::conn::{ModelConn, Upload};
 use crate::connections::model::fence::{Fence, Fenced};
@@ -48,7 +47,8 @@ pub enum Failure {
     /// The configured endpoint isn't a loopback address and port; nothing was sent.
     #[error("the local endpoint isn't a loopback address and port")]
     Endpoint,
-    /// The request is empty or too large; nothing was sent.
+    /// The request is one the wire can't carry, or the send's lease can't carry its picture;
+    /// nothing was sent.
     #[error("the request body was refused")]
     Request,
     /// The coordinator answered Rebuild, or is gone; nothing was sent.
@@ -76,7 +76,7 @@ pub enum Failure {
     /// The server reported an error inside the stream.
     #[error("the local server reported an error")]
     Provider,
-    /// Bytes that aren't a text-only Chat Completions stream, a redirect, or a cap passed.
+    /// Bytes that aren't a Chat Completions stream this route takes, a redirect, or a cap passed.
     #[error("the local stream couldn't be read")]
     Protocol,
     /// The stream ended before `[DONE]`, or the body before its framing did.
@@ -134,20 +134,37 @@ impl From<error::Failure> for Failure {
     }
 }
 
-/// Where a round's text goes: each piece in order, then, after each read, a wait until that
-/// read's text is taken, which can stop the round.
-pub trait Sink {
-    /// The next piece of text.
-    fn text(&mut self, text: &str);
+impl From<Broken> for Failure {
+    fn from(broken: Broken) -> Self {
+        match broken {
+            Broken::Protocol => Self::Protocol,
+            Broken::Provider => Self::Provider,
+            Broken::Incomplete => Self::Incomplete,
+            Broken::Truncated => Self::Truncated,
+        }
+    }
+}
 
-    /// Waits until the text so far is taken, handing nothing on once `by` has passed; `Break`
+impl From<Refused> for Failure {
+    fn from(_: Refused) -> Self {
+        Self::Request
+    }
+}
+
+/// Where a round's pieces go: each in order, then, after each read, a wait until that read's
+/// pieces are taken, which can stop the round.
+pub(crate) trait Sink {
+    /// The next piece of the stream.
+    fn piece(&mut self, piece: Piece<'_>);
+
+    /// Waits until the pieces so far are taken, handing nothing on once `by` has passed; `Break`
     /// ends the round with [`Failure::Protocol`].
     fn taken(&mut self, by: Instant) -> impl Future<Output = ControlFlow<()>> + Send;
 }
 
-impl<F: FnMut(&str)> Sink for F {
-    fn text(&mut self, text: &str) {
-        self(text);
+impl<F: FnMut(Piece<'_>)> Sink for F {
+    fn piece(&mut self, piece: Piece<'_>) {
+        self(piece);
     }
 
     fn taken(&mut self, _: Instant) -> impl Future<Output = ControlFlow<()>> + Send {
@@ -174,14 +191,15 @@ impl<L: Lease> Drop for Attempt<L> {
     }
 }
 
-/// Sends `body` to `endpoint` once `ask` grants a lease, and hands its text to `out`. One
+/// Sends `body` to `endpoint` once `ask` grants a lease, and hands its pieces to `out`. One
 /// absolute [`ROUND_DEADLINE`] covers the grant, the connection, the upload, the response and
 /// every wait on `out`. Dropping the future closes the connection before the lease settles;
 /// nothing is retried or resent.
 ///
 /// # Errors
-/// Why the round didn't complete; see [`Failure`]. Text handed out before a failure stays
-/// handed out, and never counts as a completed answer.
+/// Why the round didn't complete; see [`Failure`]. A pictured body under a lease without a
+/// picture grant is `Request`, with nothing connected. Pieces handed out before a failure stay
+/// handed out, and never count as a completed answer.
 pub(crate) async fn stream<L: Lease>(
     endpoint: LoopbackEndpoint,
     fence: &Fence,
@@ -222,8 +240,12 @@ async fn round<L: Lease>(
     mut out: impl Sink,
     by: Instant,
 ) -> Result<(), Failure> {
-    let request = body.request(endpoint);
+    let request = request(endpoint, body);
     let lease = ask.await.ok_or(Failure::Rebuild)?;
+    // A picture goes only under the coordinator's grant for it, which each write rechecks.
+    if body.pictured() && !lease.carries_picture() {
+        return Err(Failure::Request);
+    }
     if Instant::now() >= by {
         return Err(Failure::Deadline);
     }
@@ -279,25 +301,43 @@ async fn round<L: Lease>(
     let mut reader = Reader::default();
     while let Some(length) = conn.next(&mut body, tuning.idle).await? {
         let mut emitted = false;
-        let fed = reader.feed(&conn.buf[..length], &mut |text| {
+        let fed = reader.feed(&conn.buf[..length], &mut |piece| {
             emitted = true;
-            out.text(text);
+            out.piece(piece);
         });
         conn.buf.drain(..length);
-        // Text parsed past the round's deadline is cut with it, even beside a parse failure.
+        // Pieces parsed past the round's deadline are cut with it, even beside a parse failure.
         if Instant::now() >= by {
             return Err(Failure::Deadline);
         }
-        // The sink already holds this read's text, so a failure in it needs no wait.
+        // The sink already holds this read's pieces, so a failure in it needs no wait.
         fed?;
         if emitted {
             taken_within(&mut out, tuning.backpressure, by).await?;
         }
     }
-    reader.finish()
+    reader.finish()?;
+    Ok(())
 }
 
-/// Waits for `out` to take its text within `wait`, and never past the round's `deadline`; the
+/// The whole request to `endpoint`: fixed text, the endpoint's own authority and the body. It
+/// has no credential of any kind.
+fn request(endpoint: LoopbackEndpoint, body: &ChatBody) -> Zeroizing<Vec<u8>> {
+    let json = body.json();
+    let head = format!(
+        "POST /v1/chat/completions HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\n\
+         Accept: text/event-stream\r\nAccept-Encoding: identity\r\nConnection: close\r\n\
+         Content-Length: {}\r\n\r\n",
+        endpoint.authority(),
+        json.len()
+    );
+    let mut bytes = Zeroizing::new(Vec::with_capacity(head.len() + json.len()));
+    bytes.extend_from_slice(head.as_bytes());
+    bytes.extend_from_slice(json);
+    bytes
+}
+
+/// Waits for `out` to take its pieces within `wait`, and never past the round's `deadline`; the
 /// sink hands nothing on past the earlier cutoff, even when room opens on the same poll.
 pub(crate) async fn taken_within(
     out: &mut impl Sink,

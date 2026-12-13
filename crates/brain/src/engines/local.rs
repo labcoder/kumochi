@@ -14,8 +14,9 @@ use tokio::time::{Instant, timeout_at};
 
 use super::{Answer, Engine, EngineFailure, Finish, Round, RunRequest, SendGate, TurnEvent};
 use crate::config::tuning::ModelTuning;
+use crate::connections::chat::reader::Piece;
+use crate::connections::chat::request::{ChatBody, Message};
 use crate::connections::local::endpoint::LoopbackEndpoint;
-use crate::connections::local::request::{ChatBody, ChatMessage, Role as Wire};
 use crate::connections::local::{self, Failure, Sink};
 use crate::connections::model::budget::Budget;
 use crate::connections::model::fence::Fence;
@@ -102,6 +103,7 @@ async fn round(
     let out = Pending {
         text: pending,
         events,
+        called: false,
     };
     match local::stream(
         engine.endpoint,
@@ -125,22 +127,21 @@ fn encode(model: &ModelSlug, request: &ModelRequest) -> Result<ChatBody, Failure
     if !request.tools.is_empty() {
         return Err(Failure::Request);
     }
-    let mut messages = vec![ChatMessage {
-        role: Wire::System,
-        text: &request.instructions,
-    }];
+    let mut messages = vec![Message::System(&request.instructions)];
     for item in &request.input {
         let InputItem::Message { role, text } = item else {
             return Err(Failure::Request);
         };
-        let role = match role {
-            Role::User => Wire::User,
-            Role::Assistant => Wire::Assistant,
+        messages.push(match role {
+            Role::User => Message::User {
+                text,
+                picture: None,
+            },
+            Role::Assistant => Message::Assistant { text, calls: &[] },
             Role::Developer => return Err(Failure::Request),
-        };
-        messages.push(ChatMessage { role, text });
+        });
     }
-    ChatBody::new(model, &messages)
+    Ok(ChatBody::new(model, &messages, &[])?)
 }
 
 /// Text the last read left, then the round's outcome, all within one `wait` for room. Text
@@ -176,14 +177,24 @@ async fn deliver(
 struct Pending<'a> {
     text: &'a mut String,
     events: &'a mpsc::Sender<TurnEvent>,
+    /// The model made a call, which this engine doesn't run: the round ends unreadable, keeping
+    /// only the text before it.
+    called: bool,
 }
 
 impl Sink for Pending<'_> {
-    fn text(&mut self, text: &str) {
-        self.text.push_str(text);
+    fn piece(&mut self, piece: Piece<'_>) {
+        match piece {
+            Piece::Text(text) if !self.called => self.text.push_str(text),
+            Piece::Text(_) => {}
+            Piece::CallStarted { .. } | Piece::CallArguments { .. } => self.called = true,
+        }
     }
 
     async fn taken(&mut self, by: Instant) -> ControlFlow<()> {
+        if self.called {
+            return ControlFlow::Break(());
+        }
         let Ok(room) = self.events.reserve().await else {
             return ControlFlow::Break(());
         };
