@@ -50,9 +50,9 @@ or if the generated file is missing or stale. This is a source-package notice, n
 complete audit of the linked product. Before any distribution, packaging must audit
 the actual linked installer and bundled files and close any remaining notice gaps.
 
-The Windows closure starts at `kumochi-shell` and `kumochi-brain`, with their shipped
+The Windows closure starts at `kumochi-shell-nsh` and `kumochi-brain`, with their shipped
 default features. Locked, platform-filtered Cargo metadata supplies package identities
-and license paths. `cargo tree --locked --target x86_64-pc-windows-msvc -p kumochi-shell
+and license paths. `cargo tree --locked --target x86_64-pc-windows-msvc -p kumochi-shell-nsh
 -p kumochi-brain --edges normal` supplies the production-root selection: workspace
 metadata alone unifies development features and otherwise includes test-only optional
 dependencies. Build/dev edges and workspace-owned packages are not included. The
@@ -60,11 +60,21 @@ normal-edge graph deliberately keeps proc-macro crates and their host dependenci
 since code expanded by those macros ships. Ambiguous name/version identities fail
 rather than guessing a package source.
 
+The file is the same on every host. `cargo tree` resolves a proc-macro's own dependencies
+for the machine it runs on, so a Mac or Linux host drops the ones gated on `cfg(windows)`
+(`windows-sys` 0.48, for one). The generator adds them back: a second tree without
+proc-macros names the target-side packages, and the Windows-filtered metadata, whose
+edges Cargo evaluates for Windows on any host, supplies the cfg-gated edges of the
+host-side rest and everything those reach. Because that metadata unifies features across
+the whole workspace, only gated edges are followed from the tree's own packages. A
+dependency of a proc-macro that only a non-Windows host would add isn't removed;
+`cargo xtask notices --check` on macOS and Windows is what shows one.
+
 The generator reads `deny.toml`'s license allow list, named exceptions and confidence
 threshold. SPDX expressions select one permitted OR branch and every required AND
 part, preferring license texts found in the package's files. If text for a permitted
-choice is missing, the output names the choice and uses canonical SPDX text. A required
-`WITH` in a package's declared expression has no canonical text here, so it fails generation. It
+choice is missing, the output names the choice and uses canonical SPDX text. A selected
+`WITH` expression takes the canonical text of its license and of its exception. It
 preserves actual copyright notices, including continuations and scope, from the
 package rather than turning them into a list of guessed holders. Where the published
 legal files and source headers have no copyright line, it labels attribution from
@@ -98,8 +108,9 @@ cannot silently reuse one version's text for a new version.
 `assets/licenses/inventory.json` separately pins model files, native libraries and
 embedded Lucide/Feather icons. It records sources, licenses and required notice texts.
 Every current voice-manifest file must be covered exactly once with its hash and source;
-the icon package revision must match. The pinned native GPUI asset bundle contains icons,
-not its web-story fonts. New embedded fonts or a new asset license require review.
+the icon package revision must match. The icons are the Lucide chevrons compiled into
+`nsh-base`; its KaTeX fonts ship only with its `math` feature, which Kumochi leaves off.
+A new embedded font or a new asset license requires review.
 
 Parakeet's CC-BY-4.0 model attribution includes its ONNX/int8 conversion.
 Phonon and Juniper notices use the retained Gradium Phonon Apache-2.0 grant, not

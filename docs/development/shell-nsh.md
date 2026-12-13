@@ -7,8 +7,9 @@ state in a NativeShell app with a hidden window, which it binds by role. It draw
 nothing.
 
 It is not the app that ships. Kumochi's shell binary stays `kumochi`, built from the GPUI
-shell. The Mac Dev bundle (`cargo xtask mac-bundle`) and the third-party notices both select
-`-p kumochi-shell -p kumochi-brain`, so neither includes this crate. This crate builds a
+shell. The Mac Dev bundle (`cargo xtask mac-bundle`) selects `-p kumochi-shell -p kumochi-brain`,
+so it does not include this crate. The third-party notices select `-p kumochi-shell-nsh -p
+kumochi-brain`, the shell Windows installs will carry at cut-over. This crate builds a
 separate binary, `kumochi-nsh`, so both shells can share one target folder. It is a workspace
 member but not a default member: at the workspace root, a plain `cargo build` or `cargo test`
 leaves it out, and `-p kumochi-shell-nsh` or `--workspace` includes it.

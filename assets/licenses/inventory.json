@@ -103,10 +103,10 @@
   {
     "name": "lucide",
     "license": "ISC AND MIT",
-    "source": "https://github.com/longbridge/gpui-kit/tree/99576db58ec8103417c41a092e891b4022d24e7e/crates/assets",
-    "revision": "99576db58ec8103417c41a092e891b4022d24e7e",
+    "source": "https://github.com/longbridge/nsh/tree/24aaed6cad66d4456cbaae5145694dd9c1aafae0/crates/nsh-base",
+    "revision": "24aaed6cad66d4456cbaae5145694dd9c1aafae0",
     "files": [
-      "icons:gpui-kit-assets"
+      "icons:nsh-base"
     ],
     "notices": [
       "LICENSE-LUCIDE.txt"

@@ -22,11 +22,6 @@ const EXCLUDED: &[(&str, &str, &str)] = &[
         "XML conformance fixtures",
     ),
     (
-        "qoi 0.4.1",
-        "ext/qoi",
-        "standalone C tools; no native build target",
-    ),
-    (
         "xn 0.2.13",
         "third_party/kleidiai",
         "Arm kernels not built for x86-64 Windows",
@@ -308,9 +303,9 @@ mod tests {
     #[test]
     fn native_headers_require_a_build_target_and_reasons_exclude_standalone_tools() {
         let dir = crate::scratch::dir("native-notice-scope");
-        fs::create_dir_all(dir.join("ext/qoi")).unwrap();
+        fs::create_dir_all(dir.join("src/spin")).unwrap();
         fs::write(
-            dir.join("ext/qoi/qoiconv.c"),
+            dir.join("src/spin/spin.c"),
             "// Copyright 2026 Fixture Tool\n",
         )
         .unwrap();
@@ -322,7 +317,7 @@ mod tests {
             BTreeSet::new()
         );
         assert_eq!(
-            notices(&dir, "qoi 0.4.1", &native).unwrap(),
+            notices(&dir, "tracing-core 0.1.36", &native).unwrap(),
             BTreeSet::from([(
                 "published source notices".to_owned(),
                 "Copyright 2026 Fixture Library".to_owned()
