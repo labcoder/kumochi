@@ -576,6 +576,7 @@ impl<const OFFLINE: bool, const GENERAL: bool, const WARNING: bool> Component
                 },
                 position: Some(1),
                 position_notice: None,
+                quit_action: crate::platform::shell::tray::QuitAction::Quit,
                 quit_warning: Preference {
                     choice: if WARNING {
                         Some(OFFLINE)

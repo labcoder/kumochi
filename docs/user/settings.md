@@ -24,7 +24,10 @@ save when you press Enter or leave the field. Esc puts the saved name back, and 
 closes the panel. **Language** offers
 English. **Bar position** moves the bar to one of nine places, as the tray's positions do; you can
 also drag the bar along any edge. **Quit Kumochi** quits as the tray's **Quit** does, asking first
-if a task is still running and the warning is on. If you chose **Don’t show this again**, turn
+if a task is still running and the warning is on. If you can reach **General** while the question
+is pending, **Cancel Quit** lets you stay. The tray menu can't open Settings during the
+question, and **Cancel Quit** can't undo an accepted quit.
+If you chose **Don’t show this again**, turn
 on **Ask before quitting during a task** in **General** to bring the warning back. **Kumo’s
 frame rate** offers **Balanced**
 (up to 60 FPS when Kumo has your attention, up to 30 otherwise) or **Uncapped** (the display's

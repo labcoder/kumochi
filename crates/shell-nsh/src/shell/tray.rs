@@ -29,6 +29,14 @@ pub(crate) enum Decision {
     Quit { suppress: bool },
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum QuitAction {
+    #[default]
+    Quit,
+    Cancel(Ticket),
+    Pending,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Reply {
     MenuClosed(Ticket, Option<Pick>),
@@ -85,6 +93,17 @@ impl Tray {
     pub(super) fn blocks_capture(&self) -> bool {
         self.pending.is_some() || self.unproved
     }
+
+    pub(super) fn quit_action(&self) -> QuitAction {
+        match self.pending {
+            Some((
+                ticket,
+                Flow::Quit(Question::Open | Question::Saving { .. } | Question::SaveFailed),
+            )) => QuitAction::Cancel(ticket),
+            Some((_, Flow::Quit(Question::Waiting | Question::Closing))) => QuitAction::Pending,
+            Some((_, Flow::Menu(_))) | None => QuitAction::Quit,
+        }
+    }
 }
 
 impl Shell {
@@ -123,10 +142,9 @@ impl Shell {
                 self.tray.unproved = true;
                 None
             }
-            (
-                Reply::Answer(ticket, Decision::Cancel),
-                Flow::Quit(Question::Open | Question::Saving { .. } | Question::SaveFailed),
-            ) if current == ticket => {
+            (Reply::Answer(ticket, Decision::Cancel), _)
+                if self.tray.quit_action() == QuitAction::Cancel(ticket) =>
+            {
                 self.tray.pending = Some((ticket, Flow::Quit(Question::Closing)));
                 self.owed.push(Owed::Next(Next::Tray(Ask::Dismiss(ticket))));
                 None

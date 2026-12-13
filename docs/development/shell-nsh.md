@@ -442,7 +442,7 @@ Code names a token and never writes a raw colour, length or timing:
   undamped) and a damping ratio, made by NativeShell's `Spring::new(response).damping_ratio(ratio)`.
 
 Views build their controls from the same layer: `ui::button` (`Kind`, `action`, `action_button`,
-`compact`; see [buttons.md](buttons.md)),
+`action_with_focus`, `compact`; see [buttons.md](buttons.md)),
 `ui::text` (`body`, `muted`, `caption`, `heading`), `ui::keycap` (a key drawn inline in body text) and
 `ui::theme::length`, which reads a size token.
 Settings is drawn as Paper lays it out, from five more:
@@ -507,6 +507,17 @@ General also shows **Ask before quitting during a task** just above Quit. It is 
 the panel and pop-out and reads the confirmed [working quit warning](settings.md#working-quit-warning).
 Changing it never quits the app or cancels a question already waiting for capture retirement.
 A fresh Quit uses the latest confirmed setting.
+
+While a working-task quit question can still be canceled, General replaces Quit with
+**Cancel Quit**. The button belongs to the displayed question ticket and settings generation.
+The button's root reports Focus and Blur in event order: a press can follow either before
+the next commit. With keyboard as the last input, pressing the focused action queues focus
+for General's selected sidebar tab only in the still-active Settings host whose window reports
+focus. Screen updates never request that handoff. Native execution doesn't recheck the source.
+The pump checks the active panel opening or live pop-out generation, the settings generation
+and that same ticket before taking the dialog's Cancel path. Quit is disabled while waiting for
+capture retirement or dismissal. This neither raises the question nor opens a menu. It needs
+a reachable Settings host; a status-item click alone cannot cancel.
 
 Buttons draw Buttons v2 ([buttons.md](buttons.md)). Every other pressable control takes its
 states from `ui::control::Pressable`, set once there:
