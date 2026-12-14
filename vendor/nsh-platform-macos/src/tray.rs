@@ -8,7 +8,8 @@
 //! - Without an `onClick`, the item owns its menu and AppKit opens it at any
 //!   click. With one, a primary click is reported with the item's frame on
 //!   the screen (its button's window), and a secondary click (or Control and
-//!   a primary one, as everywhere on macOS) opens the menu.
+//!   a primary one, as everywhere on macOS) opens the menu; without a menu it
+//!   is reported as a primary one ([`opens_menu`]).
 //! - A context menu the app opens without a place while the mouse is on the
 //!   item, as from its `onClick`, opens under the item ([`under_item`]), as
 //!   the item's own menu does: a menu bar click is none of the root's pointer
@@ -97,7 +98,8 @@ define_class!(
                 matches!(e.r#type(), NSEventType::RightMouseUp | NSEventType::RightMouseDown)
                     || e.modifierFlags().contains(NSEventModifierFlags::Control)
             });
-            if secondary {
+            let has_menu = ITEM.with(|i| i.borrow().as_ref().is_some_and(|i| i.menu.is_some()));
+            if opens_menu(secondary, has_menu) {
                 open_menu(mtm);
             } else {
                 report_click(mtm);
@@ -346,6 +348,13 @@ fn report_click(mtm: MainThreadMarker) {
     }
 }
 
+/// Whether a click opens the item's menu rather than being reported: a
+/// secondary one does, unless there is no menu to open, which would leave the
+/// click unheard.
+fn opens_menu(secondary: bool, has_menu: bool) -> bool {
+    secondary && has_menu
+}
+
 /// The item's frame in screen points: its button's window, which the menu
 /// bar sizes to the item.
 fn bounds(status: &NSStatusItem, mtm: MainThreadMarker) -> Option<Bounds<Points>> {
@@ -432,6 +441,16 @@ mod tests {
             TrayTitleRun::new(" new"),
         ];
         assert_eq!(plain_title(&colored), None);
+    }
+
+    /// A secondary click opens the item's menu only when it has one; without,
+    /// it is reported as a primary click is.
+    #[test]
+    fn a_secondary_click_without_a_menu_is_reported() {
+        assert!(opens_menu(true, true));
+        assert!(!opens_menu(true, false));
+        assert!(!opens_menu(false, true));
+        assert!(!opens_menu(false, false));
     }
 
     /// A menu opened while the mouse is on the item, its top edge included,
