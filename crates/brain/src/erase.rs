@@ -425,13 +425,13 @@ fn sweep_local(local: &Path, rules: &Rules<'_>, pass: &mut Pass) {
         } else if is(&name, MODELS_DIR) {
             match rules.kept {
                 None => {}
-                Some([]) => pass.remove(&path, category, model_remover(&path)),
+                Some([]) => pass.remove(&path, category, platform::remove_model_entry),
                 Some(kept) => keep_only(&path, kept, pass),
             }
         } else {
             // A log another process still writes loses its name at once, as a model does.
             let remove: Remover = if is(&name, LOGS_DIR) {
-                model_remover(&path)
+                platform::remove_model_entry
             } else {
                 platform::remove_tree
             };
@@ -461,7 +461,7 @@ fn keep_only(models: &Path, kept: &[VoicePart], pass: &mut Pass) {
             .iter()
             .find(|kept| name.to_str().is_some_and(|name| is(name, kept.dir())))
         else {
-            pass.remove(&path, Category::Models, model_remover(&path));
+            pass.remove(&path, Category::Models, platform::remove_model_entry);
             continue;
         };
         let manifest: Vec<&str> = kept
@@ -487,20 +487,9 @@ fn keep_only(models: &Path, kept: &[VoicePart], pass: &mut Pass) {
                 .to_str()
                 .is_some_and(|name| manifest.iter().any(|kept| is(name, kept)))
             {
-                let path = file.path();
-                pass.remove(&path, Category::Models, model_remover(&path));
+                pass.remove(&file.path(), Category::Models, platform::remove_model_entry);
             }
         }
-    }
-}
-
-/// A folder goes as a tree and anything else as one file, since each removal refuses the other
-/// kind on both platforms.
-fn model_remover(path: &Path) -> Remover {
-    if std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir()) {
-        platform::remove_model_tree
-    } else {
-        platform::remove_model_file
     }
 }
 

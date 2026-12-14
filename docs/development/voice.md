@@ -636,9 +636,10 @@ the held handle guards the name; the Mac forward re-checks the seal and the name
 folder and file flush. `discard_model` takes a final file and `discard_model_partial` consumes a
 partial's owner; on the Mac both check the held parent, the name and the file's identity before
 deleting. `remove_model_file` deletes one model file and refuses a folder, and `remove_model_tree`
-deletes a folder and refuses a file, on both platforms. So the erase picks each entry's removal by
-its kind: a leftover file in a kept part, such as an unfinished `.part`, goes as a file, and a
-folder as a tree. `model_free_space` measures the held models
+deletes a folder and refuses a file, on both platforms. So the brain's `remove_model_entry` picks
+by kind for every model name it removes: the erase's entries, the models and logs folders, and a
+voice part's Remove. A leftover file in a kept part, such as an unfinished `.part`, goes as a file,
+and a file where a part's folder belongs goes too, so Remove never stays refused over it. `model_free_space` measures the held models
 folder: by path on Windows, through the descriptor (`fstatfs`) on the Mac. Once activated, the
 Mac refuses a hard-linked final. A sealed `.part` left by a stopped publish opens read-only and
 locked in the installer's preflight, and `resume_model_write` unseals it only after every final
