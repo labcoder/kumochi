@@ -272,14 +272,21 @@ through each system's decoder and expects the same decisions.
   and says nothing when it stops hearing. Carbon's `RegisterEventHotKey` sees presses only, so it
   can't time a hold; it serves only the talk Esc and plain Esc.
 - **Lost, not unwired.** Without the grant the tap isn't made: the keys tell the pump
-  `KeysLost`, the peek says Kumochi can't hear the shortcut, and the shortcut editor is disabled
-  with the Unavailable line, as on Windows when its listener is lost. A revoke later, a tap the
-  system won't enable again, or one that can't be made do the same. Only a build whose `REPORT`
-  lacks `Keys` is `Unwired`, which is no failure. Nothing asks for the grant yet: the user adds
-  Kumochi under Privacy & Security, Input Monitoring, and opens it again.
+  `KeysLost(KeysLoss::NotGranted)`, the peek says Kumochi needs Input Monitoring, and the
+  disabled shortcut editor says to turn Kumochi on there and reopen it. A later revoke does the
+  same. A tap the system won't enable again, or one that can't be made, is `KeysLoss::Failed`:
+  the peek says Kumochi can't hear the shortcut, and the editor gets the Unavailable line, as on
+  Windows, whose keys only ever fail that way. Only a build whose `REPORT` lacks `Keys` is
+  `Unwired`, which is no failure.
 
-- **No prompt.** `arm` reads Input Monitoring with `CGPreflightListenEventAccess` and, without
-  the grant, returns `NotGranted` before anything is made. It never asks for the grant.
+- **No prompt but the user's.** `arm` reads Input Monitoring with `CGPreflightListenEventAccess`
+  and, without the grant, returns `NotGranted` before anything is made. Only the shortcut
+  section's **Allow Input Monitoring…**, shown for `NotGranted` alone, asks, through
+  `<Os as Keys>::ask` (`keys::ask` in shell-core). It reads the answer with `IOHIDCheckAccess`,
+  which never prompts. While the user hasn't answered, it calls `CGRequestListenEventAccess`,
+  which prompts once. Once they have, it opens System Settings at Privacy & Security, Input
+  Monitoring, since macOS doesn't prompt again. A grant takes effect when Kumochi is reopened:
+  `KeysLost` stays final for the process.
 - **Common modes.** The tap's source and its one timer run in `kCFRunLoopCommonModes`, so a menu
   being tracked doesn't stall a chord edge or a deadline.
 - **The flags start as the keyboard's.** `prev` is seeded from `CGEventSourceFlagsState` at arm,

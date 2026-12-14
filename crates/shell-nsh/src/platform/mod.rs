@@ -232,6 +232,10 @@ pub(crate) trait Keys {
         action: Action,
         live: Option<Arc<AtomicBool>>,
     );
+
+    /// Asks the system for the permission keys lost as `KeysLoss::NotGranted` need, on the UI
+    /// thread, only from the user's press. Keys that need none are never lost for one.
+    fn ask() {}
 }
 
 /// Something a backend reports from the UI thread, which writes no log: the root writes it from

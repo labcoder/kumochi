@@ -23,7 +23,7 @@ use nsh_platform_macos::objc2::MainThreadMarker;
 
 use super::Mac;
 use crate::platform::keys::{ChordKeys, Hold, Legacy};
-use crate::platform::shell::NativeEvent;
+use crate::platform::shell::{KeysLoss, NativeEvent};
 use crate::platform::{Host, Watch};
 
 /// What the Mac's keys lend the hold.
@@ -151,10 +151,13 @@ fn deliver_event<K: ChordKeys>(
     delivered.deadline
 }
 
-/// The keys can't be heard: the pump fails them for good.
+/// The keys can't be heard: the pump fails them for good, told whether a grant would help.
 fn lose<K: ChordKeys>(hold: &Hold<K>, why: KeysRefused) {
     tracing::warn!(%why, "the dock's keys can't be heard");
-    hold.send(NativeEvent::KeysLost);
+    hold.send(NativeEvent::KeysLost(match why {
+        KeysRefused::NotGranted => KeysLoss::NotGranted,
+        KeysRefused::Tap | KeysRefused::Disabled => KeysLoss::Failed,
+    }));
     hold.lose();
 }
 

@@ -16,14 +16,14 @@ use nsh_core::element::desktop::current_window;
 use nsh_core::{
     LiveRegion,
     element::{
-        AccessibilityRole, Accessible, Element, ElementRef, Interactive, IntoElement,
+        AccessibilityRole, Accessible, Element, ElementRef, If, Interactive, IntoElement,
         ParentElement, Signal, Styled, cleanup, element_ref, global, px, signal, text, view, when,
     },
     keyboard::KeyCapture,
     keymap::{Key, Keystroke, Modifiers},
 };
 
-use crate::platform::shell::KeysState;
+use crate::platform::shell::{KeysLoss, KeysState};
 use crate::platform::{Host as _, Os};
 use crate::ui::button::{Kind, action_button};
 use crate::ui::control::focus_ring;
@@ -57,7 +57,8 @@ pub(crate) fn lose_keys_later() {
     LOSING.set(Some(lose));
     drop(nsh_core::element::spawn(async move {
         if losing.recv().await.is_ok() {
-            global::<Section>().set(Section::project(&Binding::default(), KeysState::Lost));
+            let gone = KeysState::Lost(KeysLoss::Failed);
+            global::<Section>().set(Section::project(&Binding::default(), gone));
         }
     }));
 }
@@ -167,10 +168,13 @@ impl Default for Section {
     }
 }
 
+/// The shortcut editor over `model`: `press` hands on an editor action, and `ask` asks the
+/// system for the permission keys lost for want of one need, only ever from the user's press.
 pub(crate) fn section(
     model: Signal<Section>,
     area: ElementRef,
     press: impl Fn(u64, Action) + Clone + 'static,
+    ask: impl Fn() + Clone + 'static,
 ) -> impl IntoElement {
     let strings = Strings::english();
     let label = strings.get(Text::ShortcutSection);
@@ -271,6 +275,16 @@ pub(crate) fn section(
             move || model.get().can_listen(),
             move || text(pass_through.clone()).text_color(|| theme().muted_foreground),
         ))
+        .child(allow(model, &strings, ask))
+}
+
+/// The button that asks for the permission keys lost for want of one need, shown only then.
+fn allow(model: Signal<Section>, strings: &Strings, ask: impl Fn() + Clone + 'static) -> If {
+    let label = strings.get(Text::ShortcutAllow);
+    when(
+        move || model.get().role == KeysState::Lost(KeysLoss::NotGranted),
+        move || action_button(label.clone(), Kind::Primary, || false).on_press(ask.clone()),
+    )
 }
 
 fn pad_view(
@@ -357,7 +371,7 @@ impl Section {
         if self.saved.is_none() {
             match self.role {
                 KeysState::Unwired => return strings.with_app(Text::ShortcutUnwired),
-                KeysState::Lost => return strings.get(Text::ShortcutUnavailable),
+                KeysState::Lost(loss) => return lost_line(&strings, loss),
                 KeysState::Armed => {}
             }
         }
@@ -384,7 +398,7 @@ impl Section {
             Some(Text::ShortcutUnwired)
         } else if self.saving {
             Some(Text::ShortcutSaving)
-        } else if self.role == KeysState::Lost {
+        } else if matches!(self.role, KeysState::Lost(_)) {
             (self.feedback == Some(Feedback::SaveFailed)).then_some(Text::ShortcutNotSaved)
         } else {
             match (self.route.target, self.feedback) {
@@ -411,9 +425,9 @@ impl Section {
                 strings.get(detail)
             });
         }
-        if self.role == KeysState::Lost {
+        if let KeysState::Lost(loss) = self.role {
             line.push('\n');
-            line.push_str(&strings.get(Text::ShortcutUnavailable));
+            line.push_str(&lost_line(&strings, loss));
         }
         if let Some(note) = match self.saved {
             Some(ShortcutView::Custom(_)) if self.can_listen() => {
@@ -426,6 +440,14 @@ impl Section {
             line.push_str(&strings.get(note));
         }
         line
+    }
+}
+
+/// What a section says of lost keys: the permission to turn on, or that they can't be heard.
+fn lost_line(strings: &Strings, loss: KeysLoss) -> String {
+    match loss {
+        KeysLoss::NotGranted => strings.with_app(Text::ShortcutNotGranted),
+        KeysLoss::Failed => strings.get(Text::ShortcutUnavailable),
     }
 }
 
@@ -518,7 +540,7 @@ pub(super) mod tests {
         let listener_gone = Section {
             saved: Some(ShortcutView::Default),
             feedback: Some(Feedback::ListenerUnavailable),
-            ..Section::project(&Binding::default(), KeysState::Lost)
+            ..Section::project(&Binding::default(), KeysState::Lost(KeysLoss::Failed))
         };
         assert!(
             listener_gone
@@ -552,6 +574,7 @@ pub(super) mod tests {
                 }),
                 element_ref(),
                 |_, action| ACTIONS.with_borrow_mut(|actions| actions.push(action)),
+                || {},
             )
         }
     }
@@ -560,6 +583,7 @@ pub(super) mod tests {
         static START: RefCell<Option<Section>> = const { RefCell::new(None) };
         static PRESSES: RefCell<Vec<(u64, Action)>> = const { RefCell::new(Vec::new()) };
         static UPDATES: RefCell<Option<async_channel::Receiver<Section>>> = const { RefCell::new(None) };
+        static ASKS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     }
 
     struct Writes;
@@ -578,27 +602,33 @@ pub(super) mod tests {
                     }
                 });
             }
-            section(model, element_ref(), move |serial, action| {
-                PRESSES.with_borrow_mut(|presses| presses.push((serial, action)));
-                // The binding's answer to a write: its Check route, saving.
-                if matches!(action, Action::Save | Action::Restore) {
-                    model.set(Section {
-                        route: Route {
-                            serial: start.route.serial + 1,
-                            target: Target::Check(1, ShortcutChord::DEFAULT),
-                        },
-                        candidate: None,
-                        saving: true,
-                        ..start
-                    });
-                }
-            })
+            section(
+                model,
+                element_ref(),
+                move |serial, action| {
+                    PRESSES.with_borrow_mut(|presses| presses.push((serial, action)));
+                    // The binding's answer to a write: its Check route, saving.
+                    if matches!(action, Action::Save | Action::Restore) {
+                        model.set(Section {
+                            route: Route {
+                                serial: start.route.serial + 1,
+                                target: Target::Check(1, ShortcutChord::DEFAULT),
+                            },
+                            candidate: None,
+                            saving: true,
+                            ..start
+                        });
+                    }
+                },
+                || ASKS.set(ASKS.get() + 1),
+            )
         }
     }
 
     fn mount(start: Section) -> (Core<ApproxTextEngine>, Vec<MountItem>) {
         START.set(Some(start));
         PRESSES.take();
+        ASKS.set(0);
         let mut core = Core::new(ApproxTextEngine, Size::new(Points(440.0), Points(500.0)));
         core.mount_root(&Root::new::<Writes>(|| ()));
         let items = core.commit().expect("section mounted").items;
@@ -620,6 +650,32 @@ pub(super) mod tests {
                 _ => None,
             })
             .expect("control")
+    }
+
+    /// Only keys lost for want of the grant offer to ask for it, and only its press asks, once,
+    /// with no editor action. Mutations: offer it for any loss; ask on mount.
+    #[test]
+    fn only_keys_lost_for_the_grant_offer_the_ask_and_only_its_press_asks() {
+        let allow = "Allow Input Monitoring…";
+        for role in [
+            KeysState::Armed,
+            KeysState::Unwired,
+            KeysState::Lost(KeysLoss::Failed),
+        ] {
+            let (_, items) = mount(Section::project(&Binding::default(), role));
+            let offered = items
+                .iter()
+                .any(|item| matches!(item, MountItem::Text { text, .. } if text.text == allow));
+            assert!(!offered, "{role:?}");
+            assert_eq!(ASKS.get(), 0, "{role:?}");
+        }
+        let lost = Section::project(&Binding::default(), KeysState::Lost(KeysLoss::NotGranted));
+        let (mut core, items) = mount(lost);
+        assert_eq!(ASKS.get(), 0, "mounting asks nothing");
+        let button = control(&items, allow);
+        assert!(core.component_event(button, EventKind::Press, &EventPayload::None));
+        assert_eq!(ASKS.get(), 1);
+        assert_eq!(PRESSES.take(), [], "no editor action");
     }
 
     pub(in crate::platform) fn mounted_practice(

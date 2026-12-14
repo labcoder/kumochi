@@ -773,7 +773,10 @@ fn lost_keys_end_a_pending_hold_and_give_its_escape_back() {
     warm(&mut shell, G1, now);
     recognize(&mut shell, G1, None, now);
     assert!(shell.hold.state.pending.is_some(), "the hold was begun");
-    shell.native(NativeEvent::KeysLost, now);
+    shell.native(
+        NativeEvent::KeysLost(crate::platform::shell::KeysLoss::Failed),
+        now,
+    );
     assert!(shell.hold.state.pending.is_none(), "the hold ended");
     assert_eq!(shell.hold.state.status, Some(Text::HoldCancelled));
     assert_eq!(drained(&mut shell).0, [G1], "its Esc goes back");

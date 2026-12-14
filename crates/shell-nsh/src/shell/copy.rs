@@ -10,7 +10,7 @@ use kumochi_shell_core::presence::geometry::peek::Action;
 use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::strings::{Strings, Text};
 
-use super::{KeysRole, KeysState, LinkState, Offer, Session, Settings};
+use super::{KeysLoss, KeysRole, KeysState, LinkState, Offer, Session, Settings};
 
 thread_local! {
     pub(super) static WORDS: Strings = Strings::english();
@@ -252,8 +252,11 @@ impl<'a> Key<'a> {
                 key.second = Some(Text::Retry);
                 key.action = Some(Action::Retry(id));
             }
-        } else if keys.state == KeysState::Lost {
-            key.first = Text::PeekShortcutFailed;
+        } else if let KeysState::Lost(loss) = keys.state {
+            key.first = match loss {
+                KeysLoss::NotGranted => Text::PeekShortcutNotGranted,
+                KeysLoss::Failed => Text::PeekShortcutFailed,
+            };
             key.second = Some(Text::PeekCheckShortcut);
             key.destructive = true;
         } else {
@@ -359,7 +362,10 @@ impl<'a> Key<'a> {
     }
 
     fn status_in(&self, words: &Strings) -> String {
-        if self.first == Text::PeekShortcutFailed {
+        if matches!(
+            self.first,
+            Text::PeekShortcutFailed | Text::PeekShortcutNotGranted
+        ) {
             words.with_app(self.first)
         } else {
             words.get(self.first)
@@ -645,7 +651,7 @@ mod tests {
         assert_eq!(lines(&mut shell), None);
         shell.native(key(KeyEffect::Ended(GestureId(7))), now);
         assert_lines(&mut shell, "Working", "", None, false);
-        shell.native(NativeEvent::KeysLost, now);
+        shell.native(NativeEvent::KeysLost(KeysLoss::Failed), now);
         assert_lines(
             &mut shell,
             "Kumochi can’t hear your shortcut.",

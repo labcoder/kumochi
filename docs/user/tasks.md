@@ -22,8 +22,8 @@ Earlier under Done and each column's count on top; **Show sleeping** adds Sleepi
 column. Pressing any card there opens its task, which brings in a sidebar listing every task by
 state, with **Overview** on top to go back. A narrower window shows Tasks as the panel does.
 
-To continue the task you're reading, choose **Switch to this task**. Double-tap left Ctrl +
-left Alt to type; the typing panel names the task you're in. **Back to Kumo** returns input to
+To continue the task you're reading, choose **Switch to this task**. Double-tap the
+[shortcut](shortcut.md) to type; the typing panel names the task you're in. **Back to Kumo** returns input to
 the assistant's conversation and shows its history. **New task** opens
 the typing panel for a separate conversation, created only when you send its first message.
 Closing the tasks panel doesn't erase anything or change where input goes. A switch affects

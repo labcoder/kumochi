@@ -1708,7 +1708,7 @@ fn a_failed_plain_escape_ignores_its_leases_press() {
     let jobs = Jobs::default();
     let (mut shell, heard, _stage) = presented(&jobs);
     assert_eq!(escape_asks(&mut shell), [EscapeAsk::Hold]);
-    shell.native(NativeEvent::KeysLost, Instant::now());
+    shell.native(NativeEvent::KeysLost(KeysLoss::Failed), Instant::now());
     assert_eq!(escape_asks(&mut shell), [EscapeAsk::Release]);
     leased(&mut shell, KeyEffect::Escape(OUTSIDE));
     assert_eq!(controls(&heard), [], "the press does nothing");
@@ -1724,7 +1724,7 @@ fn failed_keys_and_a_refused_plain_escape_put_the_shortcut_first_and_stop_below(
     let (mut shell, _heard, _stage) = presented_with(&jobs, report);
     shell.plain_escape.source = EscapeSource::Own;
     assert_eq!(escape_asks(&mut shell), [EscapeAsk::Hold]);
-    shell.native(NativeEvent::KeysLost, Instant::now());
+    shell.native(NativeEvent::KeysLost(KeysLoss::Failed), Instant::now());
     shell.native(
         NativeEvent::PlainEscape(KeyEffect::EscapeRefused(true)),
         Instant::now(),
@@ -1781,7 +1781,7 @@ fn a_lost_chord_and_newer_keys_leave_the_own_plain_escape_lease_working() {
         },
         Instant::now(),
     );
-    shell.native(NativeEvent::KeysLost, Instant::now());
+    shell.native(NativeEvent::KeysLost(KeysLoss::Failed), Instant::now());
     assert_eq!(
         shell.escape_control(Instant::now()),
         Some(Escape::Stop),
@@ -1833,7 +1833,7 @@ fn lost_keys_lose_plain_escape_too() {
     let jobs = Jobs::default();
     let (mut shell, heard, _stage) = presented(&jobs);
     assert_eq!(escape_asks(&mut shell), [EscapeAsk::Hold]);
-    shell.native(NativeEvent::KeysLost, Instant::now());
+    shell.native(NativeEvent::KeysLost(KeysLoss::Failed), Instant::now());
     assert_eq!(escape_asks(&mut shell), [EscapeAsk::Release], "given back");
     key_escape(&mut shell, OUTSIDE);
     assert_eq!(controls(&heard), [], "a late press does nothing");
@@ -2113,7 +2113,7 @@ fn keys_that_cannot_hold_escape_put_esc_on_the_peek_too() {
     let jobs = Jobs::default();
     let (mut shell, heard, _stage) = presented(&jobs);
     assert_eq!(escape_asks(&mut shell), [EscapeAsk::Hold]);
-    shell.native(NativeEvent::KeysLost, Instant::now());
+    shell.native(NativeEvent::KeysLost(KeysLoss::Failed), Instant::now());
     let copy = peek_copy(&mut shell).expect("the lost keys' copy");
     let failed = kumochi_shell_core::strings::Strings::english()
         .with_app(kumochi_shell_core::strings::Text::PeekShortcutFailed);

@@ -2464,7 +2464,11 @@ fn an_older_dispatchers_or_another_holds_end_leaves_the_current_hold() {
 fn keys_that_failed_or_arent_wired_open_nothing_for_good() {
     let now = Instant::now();
     let (mut shell, _) = placed(LinkHandle::detached(), now);
-    assert!(shell.native(NativeEvent::KeysLost, now).is_none());
+    assert!(
+        shell
+            .native(NativeEvent::KeysLost(KeysLoss::Failed), now)
+            .is_none()
+    );
     keyed(&mut shell, 2, KeyEffect::OpenInput);
     assert!(owed(&mut shell).is_empty(), "not even a newer dispatcher's");
     let mut unwired = Shell::new(LinkHandle::detached());
@@ -2628,7 +2632,7 @@ fn permanent_keys_loss_disables_the_mounted_custom_shortcut() {
     assert_eq!(disabled, [false; 3]);
     assert_eq!(status.lines().nth(1), Some("Double tap detected."));
 
-    shell.native(NativeEvent::KeysLost, now);
+    shell.native(NativeEvent::KeysLost(KeysLoss::Failed), now);
     let (disabled, status) = mounted(next_section(&mut shell));
     assert_eq!(disabled, [true; 3]);
     assert_eq!(
@@ -2651,8 +2655,8 @@ fn the_systems_report_arms_the_editor_and_lost_keys_leave_it_unavailable() {
     shell.apply(settings_at(1, DockPosition::TopCenter));
     assert_eq!(shell.keys.state, KeysState::Armed);
     assert_eq!(shell.shortcut.description(), DEFAULT);
-    shell.native(NativeEvent::KeysLost, now);
-    assert_eq!(shell.keys.state, KeysState::Lost);
+    shell.native(NativeEvent::KeysLost(KeysLoss::Failed), now);
+    assert_eq!(shell.keys.state, KeysState::Lost(KeysLoss::Failed));
     assert_eq!(
         shell.shortcut.description(),
         format!("{DEFAULT}\nThe shortcut listener is unavailable.")
@@ -2707,7 +2711,7 @@ fn keys_loss_keeps_an_issued_shortcut_save_until_its_answer() {
         let writing = shell.shortcut.route;
         assert_eq!(writing.target, ShortcutTarget::Off);
 
-        shell.native(NativeEvent::KeysLost, now);
+        shell.native(NativeEvent::KeysLost(KeysLoss::Failed), now);
         assert_eq!(shell.shortcut.route, writing);
         assert_eq!(
             shell.shortcut.description(),
@@ -2735,6 +2739,39 @@ fn keys_loss_keeps_an_issued_shortcut_save_until_its_answer() {
     }
 }
 
+/// Keys lost for want of the grant name Input Monitoring, in the peek and in the editor, where
+/// any other loss keeps its words. Mutations: tell the grant's loss as any other, in the peek; in
+/// the editor.
+#[test]
+fn keys_lost_for_the_grant_name_input_monitoring_in_the_peek_and_the_editor() {
+    let (lost, section) = first_light_peek(
+        WIRED,
+        Some(NativeEvent::KeysLost(KeysLoss::NotGranted)),
+        ShortcutView::Default,
+    );
+    assert_eq!(
+        (
+            lost.first.as_str(),
+            lost.second.as_str(),
+            lost.destructive,
+            lost.hint
+        ),
+        (
+            "Kumochi needs Input Monitoring to hear your shortcut.",
+            "Check your shortcut settings.",
+            true,
+            None
+        )
+    );
+    assert_eq!(
+        section.description(),
+        format!(
+            "{DEFAULT}\nTurn on Kumochi in Privacy & Security › Input Monitoring, then reopen \
+             Kumochi."
+        )
+    );
+}
+
 /// Windows wires the keys, so keys it then loses still fail the shortcut, and keys it keeps still
 /// show the hint. Mutations: let a lost wired report read as unwired; drop the hint's gate.
 #[test]
@@ -2746,8 +2783,11 @@ fn wired_keys_show_their_hint_until_lost_and_then_the_failure() {
         format!("Double tap {TALK} to write")
     );
     assert_eq!(section.description(), DEFAULT);
-    let (lost, section) =
-        first_light_peek(WIRED, Some(NativeEvent::KeysLost), ShortcutView::Default);
+    let (lost, section) = first_light_peek(
+        WIRED,
+        Some(NativeEvent::KeysLost(KeysLoss::Failed)),
+        ShortcutView::Default,
+    );
     assert_eq!(
         (lost.first.as_str(), lost.destructive, lost.hint),
         ("Kumochi can’t hear your shortcut.", true, None)

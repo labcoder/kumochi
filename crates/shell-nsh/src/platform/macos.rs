@@ -89,6 +89,11 @@ impl Keys for Mac {
     ) {
         shortcut::press(opening, serial, action);
     }
+
+    /// The system's Input Monitoring prompt, or its list once the prompt was answered.
+    fn ask() {
+        kumochi_shell_core::platform::macos::keys::ask();
+    }
 }
 
 /// Nothing to hold: macOS timers are taken to fire on time (assumed, unmeasured).
