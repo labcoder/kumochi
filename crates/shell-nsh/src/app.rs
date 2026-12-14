@@ -452,6 +452,7 @@ impl Component for EmptyApp {
                 }
                 Next::Microphone(work) => Os::microphones(&poster, work),
                 Next::Document(document) => open_document(root, document, &poster),
+                Next::ProfileFolder => open_profile_folder(root, &poster),
                 Next::Shortcut(next) => {
                     if shortcut::advance(next.route.serial) {
                         Os::route(next.route);
@@ -995,6 +996,23 @@ pub(crate) fn run(launch: &Launch, deadline: Option<Instant>, backstop: Backstop
 #[cfg(test)]
 #[path = "app_tests.rs"]
 mod tests;
+
+/// Opens the profile's folder in the system's file manager, telling `natives` if it wasn't there
+/// to open or didn't open. Only the platform's profile folder is ever opened.
+fn open_profile_folder(root: Owner, natives: &Sender<NativeEvent>) {
+    let failed = natives.clone();
+    root.run(|| {
+        drop(spawn(async move {
+            let opened = match blocking(kumochi_shell_core::platform::profile_folder).await {
+                Ok(Some(folder)) => open_path(folder).await.is_ok(),
+                Ok(None) | Err(_) => false,
+            };
+            if !opened {
+                drop(failed.try_send(NativeEvent::ProfileFolderFailed));
+            }
+        }));
+    });
+}
 
 /// Opens `document` from beside the executable in the system's viewer, telling `natives` if it
 /// couldn't. Only a `Document` names what opens.

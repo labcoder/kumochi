@@ -7,8 +7,8 @@ use kumochi_shell_core::runs::{ClearChatUpdate, Refused};
 use kumochi_shell_core::settings::Save;
 use kumochi_shell_core::strings::Text;
 
-use super::Shell;
 use super::voice_settings::{Admission, SettingsHost};
+use super::{Next, Owed, Shell};
 use crate::platform::settings_view::PrivacyPress;
 
 impl Shell {
@@ -31,6 +31,10 @@ impl Shell {
                 self.prefs.apply_save(Save::ShowScreen(on), pair);
             }
             PrivacyPress::ClearChat { opening } => self.confirm_clear(opening),
+            PrivacyPress::OpenFolder => {
+                self.folder_failed = false;
+                self.owed.push(Owed::Next(Next::ProfileFolder));
+            }
         }
     }
 

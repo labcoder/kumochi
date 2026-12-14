@@ -90,6 +90,20 @@ pub use windows::{data_dir, keyboard_ticks, session_id};
 #[cfg(target_os = "macos")]
 pub(crate) use macos::keyboard_ticks;
 
+#[cfg(target_os = "macos")]
+pub use macos::profile_folder;
+/// The profile's folder, for the system's file manager to open: this edition's product folder in
+/// the per-user data root, only while it's there and admitted. Reads the file system, so never on
+/// the UI thread.
+#[cfg(windows)]
+pub use windows::profile_folder;
+
+/// No system here keeps a profile folder the shell knows.
+#[cfg(not(any(windows, target_os = "macos")))]
+pub const fn profile_folder() -> Option<std::path::PathBuf> {
+    None
+}
+
 #[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) const fn keyboard_ticks() -> u64 {
     0

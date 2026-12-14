@@ -2961,8 +2961,16 @@ keyboard or a live screen offer. Without both, no shortcut screenshot can be tak
 this session; the saved choice may apply after a restart. With both, the copy describes what an
 eligible default hold may send and notes that the local Claude Code process may keep a copy.
 This does not grant capture: the hold still needs its setting, recipient, cover and watch checks.
-Paper's Your files row with Open folder isn't drawn: no shell has a way to open the profile's
-folder yet. "Your data" holds Clear Kumo's chat, then Delete everything.
+"Your data" holds Clear Kumo's chat, then Delete everything. Privacy ends with Your files: its
+Open folder sends `PrivacyPress::OpenFolder`, which the pump admits like the switch and turns
+into `Next::ProfileFolder`. The root asks shell-core's `platform::profile_folder` on the blocking
+pool for this edition's product folder in the per-user data root (`%LOCALAPPDATA%` on Windows,
+Application Support on the Mac). It answers only while that folder exists and is admitted as the
+storage layer admits it: the user's own, through plain names, and no junction or link out of the
+profile. It never creates the folder. The root then opens that one path with NativeShell's
+`open_path`, so Explorer or Finder shows it. Nothing else can be named, and the path isn't logged.
+If the folder isn't there or the system refuses, `NativeEvent::ProfileFolderFailed` puts a fixed
+line under the row until the next press or Settings visit.
 
 - Both ask first through `ui::question`: a solid alert dialog with Cancel first, which takes the
   focus, and the destructive answer last. Escape and Cancel close it; the backdrop does nothing.
