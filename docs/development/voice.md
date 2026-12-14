@@ -1484,7 +1484,8 @@ the cut. They are that chord's alone: the next chord, even one inside a tap's
 double-tap window, reads the pair afresh at its own key-down. A tap, and the chord's `Warm`, take
 no inhibit and stop nothing. Only recognition, or an Enter whose draft the runs model would accept
 (`Runs::check_draft`, which builds no message: blank, size, offline, a New target's first turn,
-turn capacity), can stop the run. A recognized hold is refused before it stops anything, takes
+turn capacity; for a custody box `Runs::check_claimed`, which also takes a confirmed replacement),
+can stop the run. A recognized hold is refused before it stops anything, takes
 Esc or replaces a waiting input when its stamp, input or generation went stale, or when an
 ordinary hold would be refused for something outside its pair (`hold_refusal`): hold-to-talk off
 or its model unavailable, though an unloaded model still takes holds; a screen change; or a stop

@@ -76,18 +76,21 @@ fn parse(args: impl Iterator<Item = String>) -> Result<(Shell, PathBuf)> {
 }
 
 fn package(root: &Path, output: &Path, shell: Shell) -> Result<u64> {
+    let mut args = vec!["build", "--locked", "--release", "--target", TARGET];
+    args.extend(
+        shell
+            .packages()
+            .into_iter()
+            .flat_map(|name| ["--package", name]),
+    );
+    args.push("--bins");
+    let shipped = crate::check_core::shipped::Shipped::check(root, args)?;
     let cache = root.join("target/package-windows-build");
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let status = Command::new(cargo)
         .current_dir(root)
-        .args(["build", "--locked", "--release", "--target", TARGET])
-        .args(
-            shell
-                .packages()
-                .into_iter()
-                .flat_map(|name| ["--package", name]),
-        )
-        .args(["--bins", "--target-dir"])
+        .args(shipped.args())
+        .arg("--target-dir")
         .arg(&cache)
         .status()
         .context("running the Windows release build")?;

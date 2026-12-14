@@ -98,8 +98,9 @@ struct Reserved {
     pair: u64,
     source: Source,
     kind: Kind,
-    /// The pressing field's words, when it left at exactly the pressed source.
-    left: Option<Content>,
+    /// The pressing field's words, when it left at exactly the pressed source, with the
+    /// generation the leave left the slot at: they refill the field only while it stands.
+    left: Option<(Content, Gen)>,
 }
 
 #[derive(Clone)]
@@ -309,6 +310,7 @@ impl Slot {
         self.writer = None;
         let mut sent = self.holds_sent(source);
         let mut at = source;
+        let mut left = None;
         let words = match self.out.take() {
             // Answers come before a leave, so an unanswered takeover never reached the field.
             Some(out) if out.purpose == Purpose::Take => {
@@ -345,11 +347,11 @@ impl Slot {
             }
             out => {
                 sent |= out.is_some_and(|out| out.purpose == Purpose::Clear);
-                match &mut self.reserved {
+                match &self.reserved {
                     Some(reserved)
                         if reserved.source == source && reserved.kind != Kind::Canned =>
                     {
-                        reserved.left = Some(words);
+                        left = Some(words);
                         sent = false;
                         Content::default()
                     }
@@ -360,6 +362,9 @@ impl Slot {
         if at.edits > 0 || at.basis != self.generation {
             let (_, generation) = fresh();
             self.generation = generation;
+        }
+        if let (Some(words), Some(reserved)) = (left, &mut self.reserved) {
+            reserved.left = Some((words, self.generation));
         }
         self.seen = 0;
         self.parked = words;
@@ -405,7 +410,10 @@ impl Slot {
         let Some(reserved) = self.reserved.take() else {
             return (None, self.generation);
         };
-        if reserved.kind == Kind::Canned || reserved.left.is_some() {
+        if let Some((_, spent)) = reserved.left {
+            return (None, spent);
+        }
+        if reserved.kind == Kind::Canned {
             return (None, self.generation);
         }
         let clearable = self.writer == Some(reserved.source.editor)
@@ -429,8 +437,8 @@ impl Slot {
 
     /// Link refused the permit's frame: the words stay, or come back if their field left.
     pub(super) fn release(&mut self, fresh: impl FnOnce() -> (WriteId, Gen)) -> Option<Write> {
-        let words = self.reserved.take()?.left?;
-        self.home(self.generation, Why::NotSent, words, fresh)
+        let (words, spent) = self.reserved.take()?.left?;
+        self.home(spent, Why::NotSent, words, fresh)
     }
 
     fn offer(

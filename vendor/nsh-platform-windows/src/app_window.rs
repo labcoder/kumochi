@@ -1,4 +1,4 @@
-// Modified for Kumochi: Windows shader recovery (docs/development/shell-nsh.md).
+// Modified for Kumochi: Windows shader recovery and partial frames of composing windows (docs/development/shell-nsh.md).
 //! The app's own windows besides its main one (`<Window>`, `window()`,
 //! `Window.open`): each shows a dialog root (a `modal` node, anywhere in
 //! the tree) of the same engine in a top-level window of its own instead of
@@ -3155,5 +3155,221 @@ mod tests {
         close_all(surface);
         // SAFETY: destroying the test app host window.
         let _ = unsafe { DestroyWindow(app.hwnd()) };
+    }
+
+    /// An item that counts the frames that draw it, or, given a visual,
+    /// one the window composes.
+    struct Probe {
+        draws: Cell<u32>,
+        visual: Option<windows::Win32::Graphics::DirectComposition::IDCompositionVisual2>,
+    }
+
+    impl Hosted for Probe {
+        fn draw(&self, _cx: &mut crate::render::DrawCx<'_>, _size: (f32, f32)) {
+            self.draws.set(self.draws.get() + 1);
+        }
+        fn clips_to_bounds(&self) -> bool {
+            true
+        }
+        fn composed(&self) -> bool {
+            self.visual.is_some()
+        }
+        fn visual(
+            &self,
+        ) -> Option<windows::Win32::Graphics::DirectComposition::IDCompositionVisual2> {
+            self.visual.clone()
+        }
+    }
+
+    /// A shown 200×140 app window with a composition of its own, a probe
+    /// at its left that only a whole frame draws, and a view at its right
+    /// whose changes are the damage.
+    struct ComposingWindow {
+        app: Rc<crate::app::AppView>,
+        window: Rc<AppWindow>,
+        composition: Rc<Composition>,
+        probe: Rc<Probe>,
+        changing: NshView,
+    }
+
+    impl ComposingWindow {
+        fn new() -> Option<ComposingWindow> {
+            use windows::Win32::UI::WindowsAndMessaging::{SW_SHOWNOACTIVATE, ShowWindow};
+
+            crate::gfx::get().ok()?;
+            let app = crate::app::AppView::new(None, Default::default()).unwrap();
+            let surface = app.surface().clone();
+            let hwnd = open_test_window(&surface, 96, None);
+            let window = get(&surface, 96).expect("test app window");
+            window.show_state.set(ShowState::Opened);
+            window.positioned.set(true);
+            window.pixels.set((200, 140));
+            window.view.state_mut().frame = bounds(0.0, 0.0, 200.0, 140.0);
+            let composition = Composition::new(hwnd).unwrap();
+            *window.web.borrow_mut() = Rc::downgrade(&composition);
+            let probe = Rc::new(Probe {
+                draws: Cell::new(0),
+                visual: None,
+            });
+            let host = NshView::new(97, ViewKind::View);
+            host.insert_before(&window.view, None);
+            host.state_mut().frame = bounds(10.0, 10.0, 40.0, 40.0);
+            // A partial frame leaves out a clipping view outside its damage.
+            host.state_mut().style.overflow_hidden = true;
+            let item: Rc<dyn Hosted> = probe.clone();
+            host.set_native(&item, bounds(0.0, 0.0, 40.0, 40.0));
+            let changing = NshView::new(98, ViewKind::View);
+            changing.insert_before(&window.view, None);
+            changing.state_mut().frame = bounds(140.0, 10.0, 40.0, 40.0);
+            changing.state_mut().style.background_color = Color(0x2244_88ff);
+            // SAFETY: shows the test window without stealing focus.
+            let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+            Some(ComposingWindow {
+                app,
+                window,
+                composition,
+                probe,
+                changing,
+            })
+        }
+
+        /// A composed item in a view inserted before `before` (`None`: on
+        /// top), not yet damaged.
+        fn composed_item(&self, id: NodeId, before: Option<&NshView>) -> NshView {
+            // SAFETY: a plain call on the composition's live device.
+            let visual = unsafe { self.composition.device().CreateVisual() }.unwrap();
+            let item: Rc<dyn Hosted> = Rc::new(Probe {
+                draws: Cell::new(0),
+                visual: Some(visual),
+            });
+            let host = NshView::new(id, ViewKind::View);
+            host.insert_before(&self.window.view, before);
+            host.state_mut().frame = bounds(140.0, 80.0, 40.0, 40.0);
+            host.set_native(&item, bounds(0.0, 0.0, 40.0, 40.0));
+            host
+        }
+
+        /// Draws the window once its last frame is shown.
+        fn paint(&self) {
+            if let Some(chain) = self.window.swap.borrow().as_ref() {
+                let _ = chain.wait_ready();
+            }
+            paint(self.app.surface(), &self.window);
+        }
+
+        /// Changes the view at the right and draws.
+        fn change(&self, color: u32) {
+            self.changing.state_mut().style.background_color = Color(color);
+            self.window.damage.view(&self.changing);
+            self.paint();
+        }
+
+        /// Two frames, so the next one may be partial: the back buffer holds
+        /// the frame of two presents ago. The probe's draws so far.
+        fn settle(&self) -> u32 {
+            self.window.damage.whole();
+            self.paint();
+            self.change(0x22ee_22ff);
+            let drawn = self.probe.draws.get();
+            assert!(drawn >= 2, "both frames were drawn whole");
+            drawn
+        }
+    }
+
+    impl Drop for ComposingWindow {
+        fn drop(&mut self) {
+            close_all(self.app.surface());
+            // SAFETY: destroying the test app host window.
+            let _ = unsafe { DestroyWindow(self.app.hwnd()) };
+        }
+    }
+
+    fn bounds(x: f32, y: f32, w: f32, h: f32) -> Bounds<Points> {
+        Bounds::new(
+            nsh_core::Point::new(Points(x), Points(y)),
+            Size::new(Points(w), Points(h)),
+        )
+    }
+
+    /// A window with a composition whose last frame composed nothing draws
+    /// only what changed: the composition alone no longer makes it whole.
+    #[test]
+    fn a_composing_window_that_placed_nothing_draws_only_what_changed() {
+        let Some(w) = ComposingWindow::new() else {
+            return;
+        };
+        let drawn = w.settle();
+        w.change(0xee22_22ff);
+        assert_eq!(
+            w.probe.draws.get(),
+            drawn,
+            "the probe is outside the damage"
+        );
+    }
+
+    /// While the last frame placed a composed item, frames stay whole: a
+    /// partial one would leave the item's visual and its layers out.
+    #[test]
+    fn a_window_whose_last_frame_placed_an_item_draws_whole() {
+        let Some(w) = ComposingWindow::new() else {
+            return;
+        };
+        let _item = w.composed_item(99, None);
+        let drawn = w.settle();
+        assert_eq!(w.window.composed.borrow().len(), 1, "the item was placed");
+        w.change(0xee22_22ff);
+        assert_eq!(
+            w.probe.draws.get(),
+            drawn + 1,
+            "the frame drew the whole window"
+        );
+    }
+
+    /// A partial frame may be the first to place an item: what it left
+    /// outside the damage is in the base, under the item, so it asks for
+    /// another frame, which is whole because this one placed an item.
+    #[test]
+    fn the_first_frame_to_place_an_item_asks_for_a_whole_one() {
+        use windows::Win32::Graphics::Gdi::{GetUpdateRect, ValidateRect};
+
+        let Some(w) = ComposingWindow::new() else {
+            return;
+        };
+        let drawn = w.settle();
+        let item = w.composed_item(99, None);
+        w.window.damage.view(&item);
+        // SAFETY: plain calls on the test's own window.
+        let _ = unsafe { ValidateRect(Some(w.window.hwnd), None) };
+        w.paint();
+        assert_eq!(w.probe.draws.get(), drawn, "the frame was partial");
+        assert_eq!(w.window.composed.borrow().len(), 1, "it placed the item");
+        // SAFETY: as above.
+        let asked = unsafe { GetUpdateRect(w.window.hwnd, None, false) }.as_bool();
+        assert!(asked, "it asked for another frame");
+        w.paint();
+        assert_eq!(w.probe.draws.get(), drawn + 1, "the next frame is whole");
+    }
+
+    /// The layers' swap chains go with the last composed item, not with
+    /// the window: each holds two window-sized buffers.
+    #[test]
+    fn the_layers_go_with_the_last_composed_item() {
+        let Some(w) = ComposingWindow::new() else {
+            return;
+        };
+        // Under the view at the right, which then draws on a layer above it.
+        let item = w.composed_item(99, Some(&w.changing));
+        w.settle();
+        assert!(
+            w.composition
+                .layer_state_for_test(0)
+                .is_some_and(|(_, swap)| swap.is_some()),
+            "the view drawn after the item is on a layer"
+        );
+        item.unparent();
+        w.window.damage.whole();
+        w.paint();
+        assert!(w.window.composed.borrow().is_empty(), "nothing is placed");
+        assert_eq!(w.composition.layer_state_for_test(0), Some((false, None)));
     }
 }

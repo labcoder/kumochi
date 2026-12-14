@@ -1769,3 +1769,78 @@ fn only_the_open_pair_keeps_its_claims_whatever_order_the_close_was_heard_in() {
     assert_eq!(parked(&c, SlotKey::Kumo), "one");
     assert_eq!(c.paired(None).0, NOTHING, "lost once");
 }
+
+#[test]
+fn a_new_pair_loses_the_old_pairs_reservation_pending_press_promotion_and_hold() {
+    let other = Some(PAIR + 1);
+    let mut c = Custody::default();
+    let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+    let waits = permit(c.press(kumo, Kind::Plain, &facts()));
+    assert_eq!(c.leave(kumo, "draining".into()), None);
+    assert_eq!(
+        c.paired(other).0,
+        [Told::Home {
+            slot: SlotKey::Kumo,
+            why: Why::NotSent,
+            write: None
+        }],
+        "a reservation"
+    );
+    assert_eq!(c.unsent(waits), None, "released once");
+
+    let mut c = Custody::default();
+    let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+    let wait = Facts {
+        admission: Admission::Wait,
+        ..facts()
+    };
+    assert_eq!(c.press(kumo, Kind::Plain, &wait), Pressed::Waiting);
+    let _ = c.paired(other);
+    assert_eq!(
+        c.heard(Heard::Ready { pair: PAIR }),
+        NOTHING,
+        "a pending press"
+    );
+
+    let mut c = Custody::default();
+    let new = c.new_draft();
+    show(&mut c, Shown::Detail(new));
+    let _none = c.hold(G, PAIR).expect("admitted");
+    c.opened(G, PAIR);
+    c.released(G, PAIR);
+    let _ = c.adopted(G, PAIR, tail_in(9, T));
+    let ended = c.end(G, PAIR);
+    let _ = c.published(ended, Enqueued::Accepted);
+    assert_eq!(
+        c.paired(other).0,
+        [moved(SlotKey::Task(T), new)],
+        "a provisional promotion, its hold and claim gone"
+    );
+
+    let mut c = holding(1);
+    assert_eq!(c.paired(other).1.gesture(), Some(G), "a hold");
+}
+
+/// F6: words a permit held after their field left refill the draft only while nobody edited it
+/// since that leave; once a later box typed in it and emptied it, a refused permit or frame
+/// brings them back as the unsent item. Mutation: home them at the generation the refusal finds.
+#[test]
+fn a_left_press_s_words_never_refill_a_draft_edited_since() {
+    for wire in [false, true] {
+        let mut c = Custody::default();
+        let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+        let sends = permit(c.press(kumo, Kind::Plain, &facts()));
+        assert_eq!(c.leave(kumo, "pic".into()), None);
+        let (second, draft) = mount(&mut c, 2, PANEL, Field::Box, SlotKey::Kumo);
+        assert_eq!(draft, "");
+        assert_eq!(c.leave(typed(second, 2), Content::default()), None);
+        if wire {
+            let _ = c.sent(sends, 1, "pic".into());
+            let _ = c.heard(refused(PAIR, 1, Some(MAIN)));
+        } else {
+            assert_eq!(c.unsent(sends), None);
+        }
+        assert_eq!(parked(&c, SlotKey::Kumo), "", "wire: {wire}");
+        assert_eq!(c.held(SlotKey::Kumo), Some(Why::NotSent), "wire: {wire}");
+    }
+}

@@ -742,11 +742,11 @@ index af2d434..ae2d432 100644
      /// as a browser does, and showing it again brings them back.
      #[test]
 diff --git a/src/app_window.rs b/src/app_window.rs
-index dd30890..463792e 100644
+index dd30890..d1a9458 100644
 --- a/src/app_window.rs
 +++ b/src/app_window.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: Windows shader recovery (docs/development/shell-nsh.md).
++// Modified for Kumochi: Windows shader recovery and partial frames of composing windows (docs/development/shell-nsh.md).
  //! The app's own windows besides its main one (`<Window>`, `window()`,
  //! `Window.open`): each shows a dialog root (a `modal` node, anywhere in
  //! the tree) of the same engine in a top-level window of its own instead of
@@ -922,6 +922,227 @@ index dd30890..463792e 100644
      release_owner(surface, window);
      // SAFETY: cancelling any pending timers on the window being destroyed.
      unsafe {
+@@ -3090,4 +3156,220 @@ mod tests {
+         // SAFETY: destroying the test app host window.
+         let _ = unsafe { DestroyWindow(app.hwnd()) };
+     }
++
++    /// An item that counts the frames that draw it, or, given a visual,
++    /// one the window composes.
++    struct Probe {
++        draws: Cell<u32>,
++        visual: Option<windows::Win32::Graphics::DirectComposition::IDCompositionVisual2>,
++    }
++
++    impl Hosted for Probe {
++        fn draw(&self, _cx: &mut crate::render::DrawCx<'_>, _size: (f32, f32)) {
++            self.draws.set(self.draws.get() + 1);
++        }
++        fn clips_to_bounds(&self) -> bool {
++            true
++        }
++        fn composed(&self) -> bool {
++            self.visual.is_some()
++        }
++        fn visual(
++            &self,
++        ) -> Option<windows::Win32::Graphics::DirectComposition::IDCompositionVisual2> {
++            self.visual.clone()
++        }
++    }
++
++    /// A shown 200×140 app window with a composition of its own, a probe
++    /// at its left that only a whole frame draws, and a view at its right
++    /// whose changes are the damage.
++    struct ComposingWindow {
++        app: Rc<crate::app::AppView>,
++        window: Rc<AppWindow>,
++        composition: Rc<Composition>,
++        probe: Rc<Probe>,
++        changing: NshView,
++    }
++
++    impl ComposingWindow {
++        fn new() -> Option<ComposingWindow> {
++            use windows::Win32::UI::WindowsAndMessaging::{SW_SHOWNOACTIVATE, ShowWindow};
++
++            crate::gfx::get().ok()?;
++            let app = crate::app::AppView::new(None, Default::default()).unwrap();
++            let surface = app.surface().clone();
++            let hwnd = open_test_window(&surface, 96, None);
++            let window = get(&surface, 96).expect("test app window");
++            window.show_state.set(ShowState::Opened);
++            window.positioned.set(true);
++            window.pixels.set((200, 140));
++            window.view.state_mut().frame = bounds(0.0, 0.0, 200.0, 140.0);
++            let composition = Composition::new(hwnd).unwrap();
++            *window.web.borrow_mut() = Rc::downgrade(&composition);
++            let probe = Rc::new(Probe {
++                draws: Cell::new(0),
++                visual: None,
++            });
++            let host = NshView::new(97, ViewKind::View);
++            host.insert_before(&window.view, None);
++            host.state_mut().frame = bounds(10.0, 10.0, 40.0, 40.0);
++            // A partial frame leaves out a clipping view outside its damage.
++            host.state_mut().style.overflow_hidden = true;
++            let item: Rc<dyn Hosted> = probe.clone();
++            host.set_native(&item, bounds(0.0, 0.0, 40.0, 40.0));
++            let changing = NshView::new(98, ViewKind::View);
++            changing.insert_before(&window.view, None);
++            changing.state_mut().frame = bounds(140.0, 10.0, 40.0, 40.0);
++            changing.state_mut().style.background_color = Color(0x2244_88ff);
++            // SAFETY: shows the test window without stealing focus.
++            let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
++            Some(ComposingWindow {
++                app,
++                window,
++                composition,
++                probe,
++                changing,
++            })
++        }
++
++        /// A composed item in a view inserted before `before` (`None`: on
++        /// top), not yet damaged.
++        fn composed_item(&self, id: NodeId, before: Option<&NshView>) -> NshView {
++            // SAFETY: a plain call on the composition's live device.
++            let visual = unsafe { self.composition.device().CreateVisual() }.unwrap();
++            let item: Rc<dyn Hosted> = Rc::new(Probe {
++                draws: Cell::new(0),
++                visual: Some(visual),
++            });
++            let host = NshView::new(id, ViewKind::View);
++            host.insert_before(&self.window.view, before);
++            host.state_mut().frame = bounds(140.0, 80.0, 40.0, 40.0);
++            host.set_native(&item, bounds(0.0, 0.0, 40.0, 40.0));
++            host
++        }
++
++        /// Draws the window once its last frame is shown.
++        fn paint(&self) {
++            if let Some(chain) = self.window.swap.borrow().as_ref() {
++                let _ = chain.wait_ready();
++            }
++            paint(self.app.surface(), &self.window);
++        }
++
++        /// Changes the view at the right and draws.
++        fn change(&self, color: u32) {
++            self.changing.state_mut().style.background_color = Color(color);
++            self.window.damage.view(&self.changing);
++            self.paint();
++        }
++
++        /// Two frames, so the next one may be partial: the back buffer holds
++        /// the frame of two presents ago. The probe's draws so far.
++        fn settle(&self) -> u32 {
++            self.window.damage.whole();
++            self.paint();
++            self.change(0x22ee_22ff);
++            let drawn = self.probe.draws.get();
++            assert!(drawn >= 2, "both frames were drawn whole");
++            drawn
++        }
++    }
++
++    impl Drop for ComposingWindow {
++        fn drop(&mut self) {
++            close_all(self.app.surface());
++            // SAFETY: destroying the test app host window.
++            let _ = unsafe { DestroyWindow(self.app.hwnd()) };
++        }
++    }
++
++    fn bounds(x: f32, y: f32, w: f32, h: f32) -> Bounds<Points> {
++        Bounds::new(
++            nsh_core::Point::new(Points(x), Points(y)),
++            Size::new(Points(w), Points(h)),
++        )
++    }
++
++    /// A window with a composition whose last frame composed nothing draws
++    /// only what changed: the composition alone no longer makes it whole.
++    #[test]
++    fn a_composing_window_that_placed_nothing_draws_only_what_changed() {
++        let Some(w) = ComposingWindow::new() else {
++            return;
++        };
++        let drawn = w.settle();
++        w.change(0xee22_22ff);
++        assert_eq!(
++            w.probe.draws.get(),
++            drawn,
++            "the probe is outside the damage"
++        );
++    }
++
++    /// While the last frame placed a composed item, frames stay whole: a
++    /// partial one would leave the item's visual and its layers out.
++    #[test]
++    fn a_window_whose_last_frame_placed_an_item_draws_whole() {
++        let Some(w) = ComposingWindow::new() else {
++            return;
++        };
++        let _item = w.composed_item(99, None);
++        let drawn = w.settle();
++        assert_eq!(w.window.composed.borrow().len(), 1, "the item was placed");
++        w.change(0xee22_22ff);
++        assert_eq!(
++            w.probe.draws.get(),
++            drawn + 1,
++            "the frame drew the whole window"
++        );
++    }
++
++    /// A partial frame may be the first to place an item: what it left
++    /// outside the damage is in the base, under the item, so it asks for
++    /// another frame, which is whole because this one placed an item.
++    #[test]
++    fn the_first_frame_to_place_an_item_asks_for_a_whole_one() {
++        use windows::Win32::Graphics::Gdi::{GetUpdateRect, ValidateRect};
++
++        let Some(w) = ComposingWindow::new() else {
++            return;
++        };
++        let drawn = w.settle();
++        let item = w.composed_item(99, None);
++        w.window.damage.view(&item);
++        // SAFETY: plain calls on the test's own window.
++        let _ = unsafe { ValidateRect(Some(w.window.hwnd), None) };
++        w.paint();
++        assert_eq!(w.probe.draws.get(), drawn, "the frame was partial");
++        assert_eq!(w.window.composed.borrow().len(), 1, "it placed the item");
++        // SAFETY: as above.
++        let asked = unsafe { GetUpdateRect(w.window.hwnd, None, false) }.as_bool();
++        assert!(asked, "it asked for another frame");
++        w.paint();
++        assert_eq!(w.probe.draws.get(), drawn + 1, "the next frame is whole");
++    }
++
++    /// The layers' swap chains go with the last composed item, not with
++    /// the window: each holds two window-sized buffers.
++    #[test]
++    fn the_layers_go_with_the_last_composed_item() {
++        let Some(w) = ComposingWindow::new() else {
++            return;
++        };
++        // Under the view at the right, which then draws on a layer above it.
++        let item = w.composed_item(99, Some(&w.changing));
++        w.settle();
++        assert!(
++            w.composition
++                .layer_state_for_test(0)
++                .is_some_and(|(_, swap)| swap.is_some()),
++            "the view drawn after the item is on a layer"
++        );
++        item.unparent();
++        w.window.damage.whole();
++        w.paint();
++        assert!(w.window.composed.borrow().is_empty(), "nothing is placed");
++        assert_eq!(w.composition.layer_state_for_test(0), Some((false, None)));
++    }
+ }
 diff --git a/src/chrome.rs b/src/chrome.rs
 index 23028ed..b65640f 100644
 --- a/src/chrome.rs
@@ -960,6 +1181,64 @@ index 23028ed..b65640f 100644
              None => choose(surface, hwnd, entry.id, entry.role, area.as_ref()),
          }
      }
+diff --git a/src/compose.rs b/src/compose.rs
+index 7f4d9f7..9e7f358 100644
+--- a/src/compose.rs
++++ b/src/compose.rs
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: partial frames of composing windows and layer release (docs/development/shell-nsh.md).
+ //! Window composition: web views, and native components that bring a
+ //! visual of their own (`crate::native`), between the content nsh draws
+ //! below them and the content it draws above them. A component's visual
+@@ -26,7 +27,8 @@
+ //! reaches a web view it records where the view goes ([`Placement`]) and
+ //! the next thing it draws switches the context to the next layer
+ //! ([`crate::render::DrawCx::realize`]). A layer nothing is drawn into is
+-//! neither drawn, presented nor shown. The web views' visuals are clipped
++//! neither drawn, presented nor shown, and the layers' swap chains go once
++//! the window composes nothing ([`Composition::release_layers`]). The web views' visuals are clipped
+ //! to their clipping ancestors (window pixels) and their own rounded
+ //! corners, transformed like their views (any affine transform) and faded
+ //! with their opacity; the root is arranged again only when the order of
+@@ -498,6 +500,26 @@ impl Composition {
+             let _ = unsafe { base.SetContent(None) };
+             changed = true;
+         }
++        changed |= self.drop_layers();
++        if changed {
++            // SAFETY: a plain call on the live device.
++            let _ = unsafe { self.device.Commit() };
++        }
++    }
++
++    /// Drops the layers' swap chains once the window composes nothing:
++    /// each holds two window-sized buffers, and no layer is drawn until an
++    /// item comes back ([`Composition::layer_target`] makes them again).
++    pub(crate) fn release_layers(&self) {
++        if self.drop_layers() {
++            // SAFETY: a plain call on the live device.
++            let _ = unsafe { self.device.Commit() };
++        }
++    }
++
++    /// Detaches and drops the layers' swap chains; true when one had any.
++    fn drop_layers(&self) -> bool {
++        let mut changed = false;
+         for layer in self.layers.borrow_mut().iter_mut() {
+             let had_target = layer.target.take().is_some();
+             let had_swap = layer.swap.take().is_some();
+@@ -507,10 +529,7 @@ impl Composition {
+                 changed = true;
+             }
+         }
+-        if changed {
+-            // SAFETY: a plain call on the live device.
+-            let _ = unsafe { self.device.Commit() };
+-        }
++        changed
+     }
+ 
+     #[cfg(test)]
 diff --git a/src/dev.rs b/src/dev.rs
 index 0016a9c..1b5dd9f 100644
 --- a/src/dev.rs
@@ -1808,10 +2087,15 @@ index 64f0e21..1d17e80 100644
  }
  
 diff --git a/src/render.rs b/src/render.rs
-index 81580bb..08cf05f 100644
+index 81580bb..680025e 100644
 --- a/src/render.rs
 +++ b/src/render.rs
-@@ -342,7 +342,7 @@ impl<'a> DrawCx<'a> {
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: partial frames of composing windows (docs/development/shell-nsh.md).
+ //! Drawing a surface's view tree with Direct2D.
+ //!
+ //! [`frame`] draws the whole tree of a surface into its window's swap
+@@ -342,7 +343,7 @@ impl<'a> DrawCx<'a> {
  
      /// What the window and the clips pushed so far leave visible (DIPs of
      /// the window), in the window's pass.
@@ -1820,7 +2104,75 @@ index 81580bb..08cf05f 100644
          let window = self.window?;
          let clip = self.clip_bounds();
          Some(D2D_RECT_F {
-@@ -2854,7 +2854,7 @@ pub(crate) fn snapshot(
+@@ -1928,8 +1929,8 @@ pub(crate) fn frame(surface: &Rc<Surface>) -> bool {
+     // without one the frame is the one swap chain, drawn and presented as
+     // always.
+     let composition = surface.composition();
+-    // What changed, in pixels (`None`: everything). A window with a
+-    // composition draws its layers whole.
++    // What changed, in pixels (`None`: everything). A window whose last
++    // frame placed a composed item draws its layers whole.
+     let damage = surface.take_damage();
+     // So does one that shows backdrops: a frame finds where they go by
+     // drawing their views.
+@@ -1939,7 +1940,7 @@ pub(crate) fn frame(surface: &Rc<Surface>) -> bool {
+         .as_ref()
+         .is_some_and(|b| b.has_backdrops());
+     let changed = damage
+-        .filter(|_| composition.is_none() && !backdrops)
++        .filter(|_| surface.composes_nothing() && !backdrops)
+         .map(|rects| merged(pixel_rects(&rects, scale, size)));
+     // All of it outside the window (an animation scrolled away): the window
+     // already shows this frame, and drawing it whole would cost every frame.
+@@ -2003,7 +2004,11 @@ pub(crate) fn frame(surface: &Rc<Surface>) -> bool {
+             }
+             drop(swap);
+             surface.items_placed(drawn.items, redraw.as_deref());
+-            surface.composed_placed(composition.as_deref(), drawn.composed, &drawn.layers);
++            if surface.composed_placed(composition.as_deref(), drawn.composed, &drawn.layers)
++                && redraw.is_some()
++            {
++                surface.redraw_whole();
++            }
+             if let Some(base) = surface.base.borrow().as_deref() {
+                 base.backdrops_placed(&drawn.backdrops);
+             }
+@@ -2356,11 +2361,12 @@ pub(crate) fn window_frame(surface: &Rc<Surface>, frame: WindowFrame<'_>) -> boo
+         }
+     };
+     // What changed, in pixels (`None`: everything), as the main window's
+-    // ([`frame`]): a window with web views or backdrops draws whole.
++    // ([`frame`]): a window whose last frame placed a composed item, or
++    // that shows backdrops, draws whole.
+     let backdrops = base.is_some_and(Composition::has_backdrops);
+     let changed = damage
+         .take_for(root)
+-        .filter(|_| !resized && composition.is_none() && !backdrops)
++        .filter(|_| !resized && composed.borrow().is_empty() && !backdrops)
+         .map(|rects| merged(pixel_rects(&rects, scale, size)));
+     if changed.as_ref().is_some_and(Vec::is_empty) && chain.shows_a_frame() {
+         return false;
+@@ -2421,13 +2427,17 @@ pub(crate) fn window_frame(surface: &Rc<Surface>, frame: WindowFrame<'_>) -> boo
+             }
+             drop(swap);
+             crate::surface::items_placed(hwnd, placed, drawn.items, redraw.as_deref());
+-            crate::surface::composed_placed(
++            if crate::surface::composed_placed(
+                 hwnd,
+                 composed,
+                 composition,
+                 drawn.composed,
+                 &drawn.layers,
+-            );
++            ) && redraw.is_some()
++            {
++                damage.whole();
++                crate::window::invalidate(hwnd);
++            }
+             if let Some(base) = base {
+                 base.backdrops_placed(&drawn.backdrops);
+             }
+@@ -2854,7 +2864,7 @@ pub(crate) fn snapshot(
  }
  
  #[cfg(test)]
@@ -1829,7 +2181,7 @@ index 81580bb..08cf05f 100644
      use nsh_core::{BoxShadow, Edges, Effects, NodeId, TransformKind};
  
      use super::*;
-@@ -2935,7 +2935,7 @@ mod tests {
+@@ -2935,7 +2945,7 @@ mod tests {
      }
  
      /// A target bitmap of `size` pixels and a way to read it back.
@@ -1838,7 +2190,7 @@ index 81580bb..08cf05f 100644
          let props = D2D1_BITMAP_PROPERTIES1 {
              pixelFormat: D2D1_PIXEL_FORMAT {
                  format: DXGI_FORMAT_B8G8R8A8_UNORM,
-@@ -2954,7 +2954,7 @@ mod tests {
+@@ -2954,7 +2964,7 @@ mod tests {
          unsafe { gfx.dc.CreateBitmap(size, None, 0, &props) }.unwrap()
      }
  
@@ -1847,7 +2199,7 @@ index 81580bb..08cf05f 100644
          let props = D2D1_BITMAP_PROPERTIES1 {
              pixelFormat: D2D1_PIXEL_FORMAT {
                  format: DXGI_FORMAT_B8G8R8A8_UNORM,
-@@ -5470,19 +5470,6 @@ mod tests {
+@@ -5470,19 +5480,6 @@ mod tests {
          (text, layout, measured)
      }
  
@@ -1867,7 +2219,7 @@ index 81580bb..08cf05f 100644
      #[test]
      fn translating_subtree_caches_and_skips_descendant_draws() {
          let Ok(gfx) = gfx::get() else {
-@@ -5575,12 +5562,11 @@ mod tests {
+@@ -5575,12 +5572,11 @@ mod tests {
      }
  
      #[test]
@@ -1882,7 +2234,7 @@ index 81580bb..08cf05f 100644
          let white = Color::rgba(255, 255, 255, 255);
  
          for scale in [1.0f32, 1.25, 1.5, 2.0] {
-@@ -5664,7 +5650,7 @@ mod tests {
+@@ -5664,7 +5660,7 @@ mod tests {
                  let got = read_opaque(&gfx, &cached_bmp, size);
                  let want = read_opaque(&gfx, &uncached_bmp, size);
  
@@ -1891,7 +2243,7 @@ index 81580bb..08cf05f 100644
                  let x0 = ((40.0 + 12.0) * scale).floor() as u32;
                  let x1 = ((40.0 + 12.0 + measured.width.0) * scale)
                      .ceil()
-@@ -5698,19 +5684,17 @@ mod tests {
+@@ -5698,19 +5694,17 @@ mod tests {
                      "scale {scale} tier_self_bg {tier_self_bg}: cached text differed from uncached"
                  );
                  assert!(ink > 0, "expected rendered text ink at scale {scale}");
@@ -1916,7 +2268,7 @@ index 81580bb..08cf05f 100644
          let Ok(gfx) = gfx::get() else {
              return;
          };
-@@ -5742,7 +5726,7 @@ mod tests {
+@@ -5742,7 +5736,7 @@ mod tests {
          );
          pane.state_mut().style.background_color = Color::TRANSPARENT;
  
@@ -1925,7 +2277,7 @@ index 81580bb..08cf05f 100644
          let tv = view(
              Some(&pane),
              8,
-@@ -5781,7 +5765,7 @@ mod tests {
+@@ -5781,7 +5775,7 @@ mod tests {
              None,
          )
          .unwrap();
@@ -1934,7 +2286,7 @@ index 81580bb..08cf05f 100644
          assert_eq!(motion_cache_bytes_for_test(), 0);
  
          let direct = opaque_target(&gfx, size);
-@@ -5790,24 +5774,26 @@ mod tests {
+@@ -5790,24 +5784,26 @@ mod tests {
          let want = read_opaque(&gfx, &direct, size);
          assert_eq!(got, want);
  
@@ -2446,11 +2798,11 @@ index f0545e4..4d42d9e 100644
              .state()
              .shader
 diff --git a/src/surface.rs b/src/surface.rs
-index ad903ef..39f0c1d 100644
+index ad903ef..97cfa42 100644
 --- a/src/surface.rs
 +++ b/src/surface.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: Windows shader recovery, idle device release and reader scroll samples (docs/development/shell-nsh.md).
++// Modified for Kumochi: Windows shader recovery, idle device release, reader scroll samples and partial frames of composing windows (docs/development/shell-nsh.md).
  //! One surface: an engine thread and the views it mounts on the window's
  //! (main) thread.
  //!
@@ -2882,7 +3234,39 @@ index ad903ef..39f0c1d 100644
          self.invalid.set(false);
          let deferred = {
              self.painting.set(true);
-@@ -1339,6 +1558,7 @@ impl Surface {
+@@ -1290,14 +1509,28 @@ impl Surface {
+ 
+     /// The composed items the frame just shown drew, where they go, and
+     /// the layers it drew (how many items are below each): tells them, and
+-    /// the ones no longer drawn, and stacks them.
++    /// the ones no longer drawn, and stacks them. True when it placed the
++    /// window's first ([`composed_placed`]).
+     pub(crate) fn composed_placed(
+         &self,
+         composition: Option<&crate::compose::Composition>,
+         composed: Vec<crate::render::Composed>,
+         layers: &[usize],
+-    ) {
+-        composed_placed(self.hwnd(), &self.composed, composition, composed, layers);
++    ) -> bool {
++        composed_placed(self.hwnd(), &self.composed, composition, composed, layers)
++    }
++
++    /// Whether the last frame placed no composed item: only then may a
++    /// frame draw just what changed ([`crate::render::frame`]).
++    pub(crate) fn composes_nothing(&self) -> bool {
++        self.composed.borrow().is_empty()
++    }
++
++    /// Asks for the next frame to draw the whole window, for nothing that
++    /// changed in it (unlike [`Surface::invalidate`]).
++    pub(crate) fn redraw_whole(&self) {
++        self.damage.whole();
++        self.request_paint();
+     }
+ 
+     /// Applies what the engine sent (`WM_NSH_WAKE`).
+@@ -1339,6 +1572,7 @@ impl Surface {
              .as_ref()
              .map(|_| std::time::Instant::now());
          self.pending.borrow().store(false, Ordering::Release);
@@ -2890,7 +3274,7 @@ index ad903ef..39f0c1d 100644
          let messages: Vec<Message> = match &*self.rx.borrow() {
              Some(rx) => rx.try_iter().collect(),
              None => return,
-@@ -1367,6 +1587,9 @@ impl Surface {
+@@ -1367,6 +1601,9 @@ impl Surface {
      /// Handles what the engine sent; true when it applied a batch.
      fn handle(self: &Rc<Self>, message: Message) -> bool {
          match message {
@@ -2900,7 +3284,7 @@ index ad903ef..39f0c1d 100644
              Message::Batch(batch) => {
                  self.apply(&batch);
                  return true;
-@@ -1699,6 +1922,7 @@ impl Surface {
+@@ -1699,6 +1936,7 @@ impl Surface {
          if self.mounter.try_borrow_mut().is_err() {
              return;
          }
@@ -2908,7 +3292,48 @@ index ad903ef..39f0c1d 100644
          let started = self
              .fps
              .borrow()
-@@ -2195,6 +2419,66 @@ mod tests {
+@@ -1809,20 +2047,25 @@ pub(crate) fn items_placed(
+ /// The composed items a window's frame drew (`last`: what its last frame
+ /// drew), where they go, and its layers: tells them, and the ones no
+ /// longer drawn, and stacks them in `composition`
+-/// ([`Surface::composed_placed`]).
++/// ([`Surface::composed_placed`]); the layers go with the last item.
++///
++/// True when the frame placed the window's first item. Its last frame
++/// placed none, so this one may have drawn only what changed, leaving what
++/// is painted after the item elsewhere in the base, below it: the next
++/// frame must be whole.
+ pub(crate) fn composed_placed(
+     owner: HWND,
+     last: &RefCell<Vec<Rc<dyn Hosted>>>,
+     composition: Option<&crate::compose::Composition>,
+     composed: Vec<crate::render::Composed>,
+     layers: &[usize],
+-) {
++) -> bool {
+     let old = std::mem::replace(
+         &mut *last.borrow_mut(),
+         composed.iter().map(|c| c.item.clone()).collect(),
+     );
+     if old.is_empty() && composed.is_empty() {
+-        return;
++        return false;
+     }
+     for item in &old {
+         if !composed.iter().any(|c| Rc::ptr_eq(&c.item, item)) {
+@@ -1836,7 +2079,11 @@ pub(crate) fn composed_placed(
+     }
+     if let Some(composition) = composition {
+         composition.arrange(&visuals, layers);
++        if composed.is_empty() {
++            composition.release_layers();
++        }
+     }
++    old.is_empty()
+ }
+ 
+ /// What changed in a window since its last frame: the main window's
+@@ -2195,6 +2442,66 @@ mod tests {
          assert!(!surface.wants_frames());
      }
  
@@ -2975,7 +3400,7 @@ index ad903ef..39f0c1d 100644
      #[test]
      fn a_sent_shader_wake_returns_to_the_loop_before_installing() {
          let surface = Surface::new(Environment::default());
-@@ -2288,6 +2572,18 @@ mod tests {
+@@ -2288,6 +2595,18 @@ mod tests {
              *surface.shader_device.borrow(),
              ShaderDevice::Unopened
          ));
@@ -2994,7 +3419,7 @@ index ad903ef..39f0c1d 100644
      }
  
      #[test]
-@@ -2653,6 +2949,79 @@ mod tests {
+@@ -2653,6 +2972,79 @@ mod tests {
          nsh_core::prelude::view()
      }
  

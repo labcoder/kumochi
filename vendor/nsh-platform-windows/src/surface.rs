@@ -1,4 +1,4 @@
-// Modified for Kumochi: Windows shader recovery, idle device release and reader scroll samples (docs/development/shell-nsh.md).
+// Modified for Kumochi: Windows shader recovery, idle device release, reader scroll samples and partial frames of composing windows (docs/development/shell-nsh.md).
 //! One surface: an engine thread and the views it mounts on the window's
 //! (main) thread.
 //!
@@ -1509,14 +1509,28 @@ impl Surface {
 
     /// The composed items the frame just shown drew, where they go, and
     /// the layers it drew (how many items are below each): tells them, and
-    /// the ones no longer drawn, and stacks them.
+    /// the ones no longer drawn, and stacks them. True when it placed the
+    /// window's first ([`composed_placed`]).
     pub(crate) fn composed_placed(
         &self,
         composition: Option<&crate::compose::Composition>,
         composed: Vec<crate::render::Composed>,
         layers: &[usize],
-    ) {
-        composed_placed(self.hwnd(), &self.composed, composition, composed, layers);
+    ) -> bool {
+        composed_placed(self.hwnd(), &self.composed, composition, composed, layers)
+    }
+
+    /// Whether the last frame placed no composed item: only then may a
+    /// frame draw just what changed ([`crate::render::frame`]).
+    pub(crate) fn composes_nothing(&self) -> bool {
+        self.composed.borrow().is_empty()
+    }
+
+    /// Asks for the next frame to draw the whole window, for nothing that
+    /// changed in it (unlike [`Surface::invalidate`]).
+    pub(crate) fn redraw_whole(&self) {
+        self.damage.whole();
+        self.request_paint();
     }
 
     /// Applies what the engine sent (`WM_NSH_WAKE`).
@@ -2033,20 +2047,25 @@ pub(crate) fn items_placed(
 /// The composed items a window's frame drew (`last`: what its last frame
 /// drew), where they go, and its layers: tells them, and the ones no
 /// longer drawn, and stacks them in `composition`
-/// ([`Surface::composed_placed`]).
+/// ([`Surface::composed_placed`]); the layers go with the last item.
+///
+/// True when the frame placed the window's first item. Its last frame
+/// placed none, so this one may have drawn only what changed, leaving what
+/// is painted after the item elsewhere in the base, below it: the next
+/// frame must be whole.
 pub(crate) fn composed_placed(
     owner: HWND,
     last: &RefCell<Vec<Rc<dyn Hosted>>>,
     composition: Option<&crate::compose::Composition>,
     composed: Vec<crate::render::Composed>,
     layers: &[usize],
-) {
+) -> bool {
     let old = std::mem::replace(
         &mut *last.borrow_mut(),
         composed.iter().map(|c| c.item.clone()).collect(),
     );
     if old.is_empty() && composed.is_empty() {
-        return;
+        return false;
     }
     for item in &old {
         if !composed.iter().any(|c| Rc::ptr_eq(&c.item, item)) {
@@ -2060,7 +2079,11 @@ pub(crate) fn composed_placed(
     }
     if let Some(composition) = composition {
         composition.arrange(&visuals, layers);
+        if composed.is_empty() {
+            composition.release_layers();
+        }
     }
+    old.is_empty()
 }
 
 /// What changed in a window since its last frame: the main window's

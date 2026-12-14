@@ -2266,6 +2266,124 @@ fn a_ticked_send_that_would_stop_a_task_is_refused_without_a_lease() {
     ));
 }
 
+/// A custody box on Kumo's slot, entered and answered, with the check ticked; and the source a
+/// press after one edit comes from.
+fn ticked_box(now: Instant) -> (Typed, kumochi_shell_core::custody::Source) {
+    use chat::boxed::BoxInput;
+    use kumochi_shell_core::custody::{EditorId, Entered, SlotKey, Source};
+
+    let mut typed = typed_ready(now);
+    let editor = EditorId(1);
+    let pane = typed.shell.chat.box_pane_for_tests();
+    let enter = BoxInput::Enter {
+        editor,
+        slot: SlotKey::Kumo,
+        pane,
+    };
+    typed.ask(chat::compose::Input::Box(enter), now);
+    let told = typed.told_box(now);
+    let [
+        chat::compose::Told::Box(chat::boxed::BoxTold::Entered {
+            entered: Entered::Took { write, .. },
+            ..
+        }),
+    ] = told.as_slice()
+    else {
+        panic!("the box takes Kumo's slot: {told:?}");
+    };
+    let at = Source {
+        editor,
+        basis: write.generation,
+        edits: 0,
+    };
+    let answer = kumochi_shell_core::custody::Answer::Applied(at);
+    let id = write.id;
+    typed.ask(
+        chat::compose::Input::Box(BoxInput::Answered { id, answer }),
+        now,
+    );
+    typed.ask(chat::compose::Input::ScreenCheck(true), now);
+    assert!(typed.checked());
+    (typed, Source { edits: 1, ..at })
+}
+
+/// C1, F3: custody decides a ticked box press first, so one that would stop a working task is
+/// refused, never asked plain. Mutation: refuse it before custody reads the press.
+#[test]
+fn a_ticked_box_press_that_would_stop_a_task_is_refused() {
+    let now = Instant::now();
+    let (mut typed, source) = ticked_box(now);
+    (typed.shell.chat.runs_mut()).apply_state(RunId(9), ThreadId(8), Phase::Thinking, None);
+    let words = WORDS.into();
+    let press = chat::boxed::BoxInput::Press { source, words };
+    typed.ask(chat::compose::Input::Box(press), now);
+    assert!(refused_with(
+        &typed.told_box(now),
+        WORDS,
+        Text::TypedScreenWorking
+    ));
+    assert!(!typed.shell.asking(), "custody never asked");
+}
+
+/// F3: a ticked press custody sends goes pictured, covered first, as one screen turn. Mutation:
+/// press custody plain whatever the check.
+#[test]
+fn a_ticked_box_press_custody_sends_goes_pictured() {
+    let now = Instant::now();
+    let (mut typed, source) = ticked_box(now);
+    let words = WORDS.into();
+    let press = chat::boxed::BoxInput::Press { source, words };
+    typed.ask(chat::compose::Input::Box(press), now);
+    assert_eq!(typed.turns(), [], "nothing goes before the cover");
+    let lease = typed.covered(now);
+    watch_started(&mut typed.shell, lease, now);
+    assert!(
+        matches!(
+            typed.turns().as_slice(),
+            [DataToBrain::TextSubmit { screen: ScreenChoice::Screen(_), text, .. }] if text == WORDS
+        ),
+        "one pictured turn"
+    );
+    assert!(!typed.checked(), "the check was used");
+}
+
+/// F3: a ticked press from a box that already left is stale to custody and sends nothing.
+/// Mutation: take the pictured path before custody.
+#[test]
+fn a_ticked_press_from_a_box_that_left_sends_nothing() {
+    use chat::boxed::BoxInput;
+    let now = Instant::now();
+    let (mut typed, source) = ticked_box(now);
+    let leave = BoxInput::Leave {
+        source,
+        words: WORDS.into(),
+    };
+    typed.ask(chat::compose::Input::Box(leave), now);
+    let words = WORDS.into();
+    typed.ask(
+        chat::compose::Input::Box(BoxInput::Press { source, words }),
+        now,
+    );
+    assert!(!typed.shell.covering(), "nothing is covered");
+    assert_eq!(typed.turns(), []);
+    assert!(typed.checked(), "the check stands");
+}
+
+/// F3: a ticked press over Kumo's speech waits on the drain with its check standing and nothing
+/// covered. Mutation: take the pictured path before custody.
+#[test]
+fn a_ticked_box_press_over_speech_keeps_its_check_while_it_drains() {
+    let now = Instant::now();
+    let (mut typed, source) = ticked_box(now);
+    speech_keeps_out(&typed.shell, TurnBlock::Speech, now);
+    let words = WORDS.into();
+    let press = chat::boxed::BoxInput::Press { source, words };
+    typed.ask(chat::compose::Input::Box(press), now);
+    assert!(typed.checked(), "the check waits with the press");
+    assert!(!typed.shell.covering(), "nothing is covered");
+    assert_eq!(typed.turns(), []);
+}
+
 /// Words too long for a pictured frame are refused before anything is covered. Mutation: read
 /// the plain limit before the cover.
 #[test]

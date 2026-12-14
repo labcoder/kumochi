@@ -44,10 +44,15 @@ fn chat_open() -> Opened {
 
 /// Kumo's chat open on the shell `make` builds over a recording link.
 fn chat_open_with(make: impl FnOnce(LinkHandle) -> Shell) -> Opened {
+    chat_open_on(make, session(1))
+}
+
+/// Kumo's chat open on `pair`.
+fn chat_open_on(make: impl FnOnce(LinkHandle) -> Shell, pair: Session) -> Opened {
     let (mut link, sent) = LinkHandle::recording();
     let controls = link.record_controls();
     let (mut shell, _) = place(make(link), Instant::now());
-    let _ = shell.apply(LinkEvent::Connected(session(1)));
+    let _ = shell.apply(LinkEvent::Connected(pair));
     let _ = shell.apply(settings_at(1, DockPosition::Center));
     open(&mut shell);
     active(&mut shell, 1);

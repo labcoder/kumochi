@@ -418,7 +418,9 @@ Storage's test support can't fail safe that way: its pause hooks stall a protect
 and the Mac's model anchor moves where models live. So `kumochi-storage` refuses to compile
 `test-support` without debug assertions, and no release build can carry them, whatever targets
 it selects: `cargo build --release --all-targets` fails to compile, while plain release builds,
-packaging and release clippy (`--lib --bins`) select no test targets.
+packaging and release clippy (`--lib --bins`) select no test targets. A profile override could
+turn debug assertions back on for storage alone, so `package-windows` and `mac-bundle` also read
+the resolved features of what they build first, and refuse when storage's `test-support` is on.
 
 Tests that need files use the shared scratch guard in `tests/support/scratch.rs`. It creates
 a new child of Temp (or of an existing trusted root for fixtures that need one), skips

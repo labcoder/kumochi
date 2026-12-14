@@ -1794,7 +1794,10 @@ sequenceDiagram
   `HoldFailed` (a successor run's speech, a blocker that isn't speech, speech not proven, the
   queue no longer holding the run, a stop that came back stale or refused): `TurnNotSent`, "Not
   sent. Try again.", since none of them says why. The pump never hears edits, so an edit doesn't end the wait; the box
-  simply doesn't send changed words.
+  simply doesn't send changed words. A custody box's press waits on the same drain as a
+  `DrainSend`, which carries its permit and the pressed words, so those words go when the pair
+  takes turns even after an edit; only the field's clear is conditional ([custody.md](custody.md),
+  "The pump").
 - **Notice.** The refusal `typing::notice` picks stays above the box. Otherwise, while offline, a
   line above the conversation explains why Send can't be pressed. Both are polite live regions;
   editing clears a refusal, and Send's accessible name carries the offline reason too.
@@ -3225,6 +3228,14 @@ motion-cache text tests assert no colour fringes; upstream's versions skip that 
 host. CI doesn't run the vendored tests: `cargo test -p nsh-platform-windows --lib` does, with
 NativeShell's `examples/gallery` fonts and animations copied to `examples/gallery` at the
 repository root.
+
+A window with a DirectComposition tree draws only what changed unless its last frame placed a
+composed item (a web view or a component's visual). Upstream draws such a window whole for as
+long as the composition lives, and a transparent window's composition lives as long as the window.
+The frame that first places an item may be partial, so it asks for a whole frame after it: what it
+left outside the damage is in the base, under the item. The layers' swap chains, two
+window-sized buffers each, go with the last composed item instead of staying until the window
+hides. Shader views on their own visual (OSC-1683) build on this.
 
 The shared scroll owner distinguishes actual reader movement, including the continuation
 of a wheel, drag or key animation, from scroll commands and layout clamps. On Windows a
