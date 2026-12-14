@@ -78,6 +78,10 @@ impl std::fmt::Debug for Chord {
 }
 
 /// The chord the tap hears: the one the talk key answers outside Settings.
+#[cfg_attr(
+    not(target_os = "macos"),
+    expect(dead_code, reason = "only the Mac's tap and talk Esc read it")
+)]
 pub(crate) const TALK: Chord = Chord::of(HEARD).expect("the heard chord is two modifiers alone");
 
 /// What the event tap hands over. `posted` marks an event another process posted rather than the
