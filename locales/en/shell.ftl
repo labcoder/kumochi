@@ -705,6 +705,7 @@ settings-working-quit-warning-help = Quitting interrupts the task.
 settings-open-at-login = Open when Windows starts
 settings-login-refused = Windows said no to that one.
 settings-login-startup-apps = Turned off in Task Manager's Startup apps. Turn it back on there.
+settings-login-unread = Couldn't read this from Windows.
 settings-cancel-quit = Cancel Quit
 settings-choose = Choose one
 settings-offline = Reconnect to change settings.

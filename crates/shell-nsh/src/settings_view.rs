@@ -157,6 +157,20 @@ pub(super) fn content(
             );
         }
     });
+    let login_offered = computed(move || screen.with(|s| s.general.login.offered));
+    let read_login = preference.clone();
+    effect(move || {
+        if visible()
+            && section() == Section::General
+            && login_offered.get()
+            && let Some(generation) = displayed_generation.get()
+        {
+            read_login(
+                generation,
+                PreferencePress::General(GeneralPress::ReadLogin),
+            );
+        }
+    });
     view()
         .flex_1()
         .min_h(px(0.0))

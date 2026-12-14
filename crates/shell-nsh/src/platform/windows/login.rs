@@ -58,8 +58,9 @@ impl Entry {
         Some(login_state(run.as_deref(), command, approved))
     }
 
-    /// Writes or removes the value. A record the user turned off in Startup apps is theirs: no
-    /// value is written for the system to ignore, and the record is never touched.
+    /// Writes or removes the value. An entry the user turned off in Startup apps is theirs: on
+    /// is refused, and the record is never touched. A disabled record without a value reads off,
+    /// so on writes the value for Task Manager to list.
     fn set(&self, to: LoginState, command: &str) -> bool {
         if to != LoginState::On {
             // SAFETY: the key and value names are live NUL-terminated wide strings.

@@ -575,6 +575,7 @@ texts! {
     SettingsOpenAtLogin => "settings-open-at-login",
     SettingsLoginRefused => "settings-login-refused",
     SettingsLoginStartupApps => "settings-login-startup-apps",
+    SettingsLoginUnread => "settings-login-unread",
     SettingsCancelQuit => "settings-cancel-quit",
     SettingsChoose => "settings-choose",
     SettingsOffline => "settings-offline",

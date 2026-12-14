@@ -41,7 +41,7 @@ pub(crate) struct GeneralDisplay {
 }
 
 /// Open when Windows starts: the system's entry as last read, the one read or change in flight,
-/// and whether the system refused the last change.
+/// whether the system refused the last change, and whether the last read failed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct LoginDisplay {
     /// Whether this system keeps the entry, so the row shows.
@@ -49,6 +49,7 @@ pub(crate) struct LoginDisplay {
     pub(crate) state: Option<LoginState>,
     pub(crate) busy: Option<LoginBusy>,
     pub(crate) refused: bool,
+    pub(crate) unread: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,10 +65,12 @@ impl LoginDisplay {
             choice: self.state.map(|state| state == LoginState::On),
             read_only: self.state != Some(LoginState::On) && self.state != Some(LoginState::Off),
             pending: self.busy == Some(LoginBusy::Changing),
-            send_error: if self.refused {
-                Some(Text::SettingsLoginRefused)
-            } else if self.state == Some(LoginState::OffInStartupApps) {
+            send_error: if self.state == Some(LoginState::OffInStartupApps) {
                 Some(Text::SettingsLoginStartupApps)
+            } else if self.refused {
+                Some(Text::SettingsLoginRefused)
+            } else if self.unread {
+                Some(Text::SettingsLoginUnread)
             } else {
                 None
             },
@@ -146,6 +149,8 @@ pub(crate) enum GeneralPress {
     CancelQuit(Ticket),
     WarnOnWorkingQuit(bool),
     OpenAtLogin(bool),
+    /// General shows: read the system's sign-in entry again, since Startup apps can change it.
+    ReadLogin,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -169,6 +174,7 @@ impl fmt::Debug for GeneralPress {
             Self::CancelQuit(_) => f.write_str("CancelQuit"),
             Self::WarnOnWorkingQuit(on) => write!(f, "WarnOnWorkingQuit({on})"),
             Self::OpenAtLogin(on) => write!(f, "OpenAtLogin({on})"),
+            Self::ReadLogin => f.write_str("ReadLogin"),
         }
     }
 }
@@ -422,8 +428,9 @@ mod tests {
     use super::*;
 
     /// The switch shows the entry read back: inert until it's read and while Startup apps holds
-    /// it off, Saving… only while a change is out, and why under it. Mutations: let a Startup
-    /// apps choice be switched; show Saving… while reading.
+    /// it off, Saving… only while a change is out, and why under it, Startup apps' reason first.
+    /// Mutations: let a Startup apps choice be switched; show Saving… while reading; put the
+    /// refusal before Startup apps; say nothing for a failed read.
     #[test]
     fn the_sign_in_switch_shows_the_entry_read_back() {
         let shown = |state, busy, refused| {
@@ -432,6 +439,7 @@ mod tests {
                 state,
                 busy,
                 refused,
+                unread: false,
             };
             let shown = login.preference();
             (
@@ -462,6 +470,17 @@ mod tests {
         assert_eq!(
             shown(held, None, false),
             (Some(false), true, false, startup)
+        );
+        assert_eq!(shown(held, None, true), (Some(false), true, false, startup));
+        let unread = LoginDisplay {
+            offered: true,
+            unread: true,
+            ..LoginDisplay::default()
+        }
+        .preference();
+        assert_eq!(
+            (unread.choice, unread.read_only, unread.send_error),
+            (None, true, Some(Text::SettingsLoginUnread))
         );
     }
 

@@ -1,14 +1,16 @@
 //! The adapter against scratch keys of its own under the user's hive: never the real Run key.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicU32, Ordering};
 
-use windows::Win32::System::Registry::{REG_BINARY, RegDeleteTreeW};
+use windows::Win32::System::Registry::{REG_BINARY, RegDeleteKeyW, RegDeleteTreeW};
 
 use super::*;
 
 const COMMAND: &str = r#""C:\Programs\Kumochi\kumochi.exe""#;
 
-/// A scratch Run key and Startup apps key, removed with their parent when dropped.
+const TESTS: &str = r"Software\Kumochi Tests";
+
+/// A scratch Run key and Startup apps key, removed with their parents when dropped.
 struct Scratch {
     parent: HSTRING,
     entry: Entry,
@@ -16,13 +18,11 @@ struct Scratch {
 
 impl Scratch {
     fn new() -> Self {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("after the epoch")
-            .as_nanos();
+        static NEXT: AtomicU32 = AtomicU32::new(0);
         let parent = format!(
-            r"Software\Kumochi Tests\login-{}-{nanos}",
-            std::process::id()
+            r"{TESTS}\login-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
         );
         Self {
             entry: Entry {
@@ -74,6 +74,9 @@ impl Drop for Scratch {
     fn drop(&mut self) {
         // SAFETY: the scratch parent's name is a live NUL-terminated wide string.
         let removed = unsafe { RegDeleteTreeW(self.entry.root, &self.parent) };
+        // SAFETY: the tests' key name is a live NUL-terminated wide string.
+        // Another test's scratch keys may still be under it; the last one out removes it.
+        let _others_remain = unsafe { RegDeleteKeyW(self.entry.root, &HSTRING::from(TESTS)) };
         assert!(
             removed.is_ok() || std::thread::panicking(),
             "removed the scratch keys"
@@ -130,4 +133,16 @@ fn a_startup_apps_choice_is_the_user_s() {
     scratch.approve(2);
     assert!(entry.set(LoginState::On, COMMAND), "turned back on there");
     assert_eq!(entry.state(COMMAND), Some(LoginState::On));
+}
+
+/// The value names this executable by its whole path in quotes, so a path with spaces opens it.
+/// Mutation: write the path unquoted.
+#[test]
+fn the_command_is_this_executable_quoted() {
+    let exe = std::env::current_exe().expect("this test's executable");
+    let command = command().expect("a command");
+    assert_eq!(
+        command.strip_prefix('"').and_then(|c| c.strip_suffix('"')),
+        exe.to_str()
+    );
 }

@@ -7,6 +7,7 @@ use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::navigation::{Intent, Section, SettingsTarget};
 use kumochi_shell_core::runs::Models;
 use kumochi_shell_core::settings::{AppearanceChange, Settings as Prefs, Update};
+use kumochi_shell_core::strings::Strings;
 #[cfg(windows)]
 use nsh_core::element::JsEvent;
 use nsh_core::element::{Component, Environment, NoEvent, Root, Runtime, Scope};
@@ -21,8 +22,8 @@ use super::*;
 use crate::platform::TextEngine;
 use crate::platform::erase::Screen;
 use crate::platform::settings_view::{
-    Document, GeneralDisplay, GeneralPress, NameDisplay, NameInput, Preference, PrivacyDisplay,
-    PrivacyPress,
+    Document, GeneralDisplay, GeneralPress, LoginDisplay, NameDisplay, NameInput, Preference,
+    PrivacyDisplay, PrivacyPress,
 };
 use crate::platform::shell::tray::QuitAction;
 
@@ -594,6 +595,7 @@ struct BareSettings<
     const GENERAL: bool = false,
     const WARNING: bool = false,
     const CUSTOM_POSITION: bool = false,
+    const LOGIN: bool = false,
 >;
 
 type PositionUpdate = Box<dyn FnOnce(&mut Prefs)>;
@@ -627,8 +629,6 @@ fn bare_position_prefs<const CUSTOM_POSITION: bool>() -> Prefs {
 }
 
 fn drive_bare_position(screen: Signal<Screen>, mut prefs: Prefs) {
-    use kumochi_shell_core::strings::Strings;
-
     if let Some(updates) = POSITION_UPDATES.take() {
         spawn(async move {
             while let Ok(update) = updates.recv().await {
@@ -647,15 +647,19 @@ fn drive_bare_position(screen: Signal<Screen>, mut prefs: Prefs) {
     }
 }
 
-impl<const OFFLINE: bool, const GENERAL: bool, const WARNING: bool, const CUSTOM_POSITION: bool>
-    Component for BareSettings<OFFLINE, GENERAL, WARNING, CUSTOM_POSITION>
+impl<
+    const OFFLINE: bool,
+    const GENERAL: bool,
+    const WARNING: bool,
+    const CUSTOM_POSITION: bool,
+    const LOGIN: bool,
+> Component for BareSettings<OFFLINE, GENERAL, WARNING, CUSTOM_POSITION, LOGIN>
 {
     type Props = ();
     type Event = NoEvent;
 
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
         use crate::platform::settings_view::{self, PreferencePress};
-        use kumochi_shell_core::strings::Strings;
 
         let prefs = bare_position_prefs::<CUSTOM_POSITION>();
         let screen = signal(Screen {
@@ -679,6 +683,10 @@ impl<const OFFLINE: bool, const GENERAL: bool, const WARNING: bool, const CUSTOM
                         (!OFFLINE).then_some(false)
                     },
                     ..Default::default()
+                },
+                login: LoginDisplay {
+                    offered: LOGIN,
+                    ..LoginDisplay::default()
                 },
                 ..GeneralDisplay::new(&prefs, &Strings::english(), QuitAction::Quit)
             }),
@@ -2965,6 +2973,17 @@ fn general_offers_an_accessible_switch_to_restore_the_working_quit_warning() {
         GENERAL_PRESSES.take(),
         [(1, GeneralPress::WarnOnWorkingQuit(true))]
     );
+}
+
+/// General showing reads the system's sign-in entry again, once per settings view, and only
+/// where the system keeps one. Mutations: drop the read; read where no entry is kept.
+#[test]
+fn general_reads_the_sign_in_entry_only_where_one_is_kept() {
+    GENERAL_PRESSES.with(|all| all.borrow_mut().clear());
+    drop(mount::<BareSettings<false, true, false, false, true>>());
+    assert_eq!(GENERAL_PRESSES.take(), [(1, GeneralPress::ReadLogin)]);
+    drop(mount::<BareSettings<false, true>>());
+    assert_eq!(GENERAL_PRESSES.take(), []);
 }
 
 #[test]

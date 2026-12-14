@@ -13,9 +13,7 @@ use kumochi_shell_core::settings::{AppearanceChange, Field, Save, VoiceHost};
 
 use super::{Act, Next, Offer, Owed, Scenes, Shell, copy};
 use crate::platform::erase::{Page, Press, Screen};
-use crate::platform::settings_view::{
-    GeneralDisplay, LoginBusy, PrivacyDisplay, VoiceDisplay, VoicePress,
-};
+use crate::platform::settings_view::{GeneralDisplay, PrivacyDisplay, VoiceDisplay, VoicePress};
 use crate::platform::welcome_view::Detail;
 use crate::ui::theme::Backdrop;
 
@@ -73,14 +71,10 @@ impl Shell {
     }
 
     /// A Settings host's visit began: a dialog made in an earlier visit, in any host, confirms
-    /// nothing now, and the sign-in entry is read again, since Startup apps can change it meanwhile.
+    /// nothing now.
     pub(super) fn host_visited(&mut self) {
         if self.opening.is_some() && !self.inert() {
             self.issue_opening();
-        }
-        if self.login.offered && self.login.busy.is_none() {
-            self.login.busy = Some(LoginBusy::Reading);
-            self.owed.push(Owed::Next(Next::Login(None)));
         }
     }
 

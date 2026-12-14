@@ -225,73 +225,89 @@ fn login_asks(shell: &mut Shell) -> Vec<Option<LoginState>> {
     asks.collect()
 }
 
-/// Open when Windows starts reads the system's entry on each Settings visit and changes it only
-/// once it's read, from the settings view it was pressed on, one system call at a time. The entry
-/// read back is the row's state: a refusal returns it with the reason, and a Startup apps choice
-/// can't be switched either way. A system that keeps no entry asks nothing. Mutations: ask while
-/// busy; skip the admission; change from a Startup apps choice; keep the refusal through a new
-/// change; skip the visit's read.
+/// Open when Windows starts reads the system's entry when General shows and changes it only once
+/// it's read, from the settings view it was pressed on, one system call at a time. The entry read
+/// back is the row's state: a refusal returns it with the reason, a failed read says so, and a
+/// Startup apps choice can't be switched either way. A system that keeps no entry asks nothing.
+/// Mutations: ask while busy; skip the admission; change from a Startup apps choice; keep the
+/// refusal through a new change; keep a failed read through a good one.
 #[test]
 fn open_at_login_follows_the_system_s_entry() {
     let now = Instant::now();
     let (mut shell, _heard) = active_panel(now);
-    let visit = |shell: &mut Shell| {
-        shell.native(NativeEvent::Typing(TypingEvent::Activated(1)), now);
+    let press = |shell: &mut Shell, generation, press| {
+        panel_press(shell, generation, press, now);
         login_asks(shell)
     };
-    let press = |shell: &mut Shell, generation, on| {
-        panel_press(shell, generation, GeneralPress::OpenAtLogin(on), now);
-        login_asks(shell)
-    };
+    let read = GeneralPress::ReadLogin;
+    let on = GeneralPress::OpenAtLogin(true);
+    let off = GeneralPress::OpenAtLogin(false);
     let read_back = |shell: &mut Shell, state, refused| {
-        shell.native(NativeEvent::Login(Some(state), refused), now);
+        shell.native(NativeEvent::Login(state, refused), now);
         shell.erase_screen();
         shell.screen.general.login
     };
     shell.login.offered = false;
-    assert_eq!(visit(&mut shell), [], "no entry here");
-    read_back(&mut shell, LoginState::Off, false);
-    assert_eq!(press(&mut shell, 1, true), [], "no entry here");
+    assert_eq!(press(&mut shell, 1, read.clone()), [], "no entry here");
+    read_back(&mut shell, Some(LoginState::Off), false);
+    assert_eq!(press(&mut shell, 1, on.clone()), [], "no entry here");
 
     shell.login = LoginDisplay {
         offered: true,
         ..LoginDisplay::default()
     };
-    assert_eq!(press(&mut shell, 1, true), [], "not read yet");
-    assert_eq!(visit(&mut shell), [None]);
-    assert_eq!(visit(&mut shell), [], "one system call at a time");
-    assert_eq!(press(&mut shell, 1, true), [], "still reading");
-    assert_eq!(shell.screen.general.login.busy, Some(LoginBusy::Reading));
-    let shown = read_back(&mut shell, LoginState::Off, false);
-    assert_eq!((shown.state, shown.busy), (Some(LoginState::Off), None));
+    assert_eq!(press(&mut shell, 1, on.clone()), [], "not read yet");
+    assert_eq!(press(&mut shell, 1, read.clone()), [None]);
+    assert_eq!(press(&mut shell, 1, read.clone()), [], "one read at a time");
+    let shown = read_back(&mut shell, None, false);
+    assert_eq!((shown.state, shown.busy, shown.unread), (None, None, true));
+    assert_eq!(press(&mut shell, 1, read.clone()), [None], "read again");
+    let shown = read_back(&mut shell, Some(LoginState::Off), false);
+    assert_eq!(
+        (shown.state, shown.busy, shown.unread),
+        (Some(LoginState::Off), None, false)
+    );
 
-    assert_eq!(press(&mut shell, 2, true), [], "another settings view");
-    assert_eq!(press(&mut shell, 1, false), [], "already off");
-    assert_eq!(press(&mut shell, 1, true), [Some(LoginState::On)]);
+    assert_eq!(press(&mut shell, 1, read.clone()), [None]);
+    assert_eq!(press(&mut shell, 1, on.clone()), [], "still reading");
+    assert_eq!(shell.screen.general.login.busy, Some(LoginBusy::Reading));
+    read_back(&mut shell, Some(LoginState::Off), false);
+
+    assert_eq!(
+        press(&mut shell, 2, on.clone()),
+        [],
+        "another settings view"
+    );
+    assert_eq!(press(&mut shell, 1, off.clone()), [], "already off");
+    assert_eq!(press(&mut shell, 1, on.clone()), [Some(LoginState::On)]);
     assert_eq!(shell.screen.general.login.busy, Some(LoginBusy::Changing));
-    assert_eq!(press(&mut shell, 1, true), [], "one change at a time");
-    assert_eq!(visit(&mut shell), [], "nor a read during one");
-    let shown = read_back(&mut shell, LoginState::Off, true);
+    assert_eq!(press(&mut shell, 1, on.clone()), [], "one change at a time");
+    assert_eq!(
+        press(&mut shell, 1, read.clone()),
+        [],
+        "nor a read during one"
+    );
+    let shown = read_back(&mut shell, Some(LoginState::Off), true);
     assert_eq!(
         (shown.state, shown.busy, shown.refused),
         (Some(LoginState::Off), None, true),
         "back to the entry, with the reason"
     );
-    assert_eq!(press(&mut shell, 1, true), [Some(LoginState::On)]);
+    assert_eq!(press(&mut shell, 1, on.clone()), [Some(LoginState::On)]);
     assert!(!shell.screen.general.login.refused, "a new try");
-    let shown = read_back(&mut shell, LoginState::On, false);
+    let shown = read_back(&mut shell, Some(LoginState::On), false);
     assert_eq!((shown.state, shown.refused), (Some(LoginState::On), false));
 
     assert_eq!(
-        visit(&mut shell),
+        press(&mut shell, 1, read),
         [None],
         "Startup apps may have changed it"
     );
-    read_back(&mut shell, LoginState::OffInStartupApps, false);
+    read_back(&mut shell, Some(LoginState::OffInStartupApps), false);
     assert_eq!(
-        press(&mut shell, 1, true),
+        press(&mut shell, 1, on),
         [],
         "only the user turns it back on there"
     );
-    assert_eq!(press(&mut shell, 1, false), [], "nor off: it is off");
+    assert_eq!(press(&mut shell, 1, off), [], "nor off: it is off");
 }

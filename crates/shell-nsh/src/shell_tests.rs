@@ -705,8 +705,8 @@ pub(super) fn place_with(mut shell: Shell, report: Report, now: Instant) -> (She
 }
 
 /// What the events so far owed the root beyond their answers, in order. Kumo's facts go beside
-/// these and have their own tests, which read them with [`told`]; the Tasks overview has its own
-/// tests too.
+/// these and have their own tests, which read them with [`told`]; the Tasks overview and the
+/// sign-in entry have their own tests too.
 pub(super) fn owed(shell: &mut Shell) -> Vec<String> {
     shell
         .owed
@@ -723,6 +723,7 @@ pub(super) fn owed(shell: &mut Shell) -> Vec<String> {
                         | Next::Shortcut(_)
                         | Next::Appearance(_)
                         | Next::Tasks(_)
+                        | Next::Login(_)
                 )
             )
         })

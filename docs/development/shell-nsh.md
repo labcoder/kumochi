@@ -531,14 +531,18 @@ nothing is saved beside it, so a choice the user made in Task Manager is what th
   Manager's Startup apps record of it (`login_state`). The Mac's `SMAppService` status is the
   same contract, but its backend is dormant: `LOGIN` is false, nothing asks the system, and the
   row isn't drawn.
-- Each Settings visit (`host_visited`) reads the entry again, since Startup apps can change it
-  meanwhile; a switch press asks `OpenAtLogin` under the settings view it was pressed on. The
-  pump keeps one read or change out at a time (`LoginDisplay::busy`) and owes `Next::Login`,
-  which the root runs on the blocking pool: change, then read back. `NativeEvent::Login` brings the entry read back, which is the row's
-  state, and whether the change was refused ("Windows said no to that one.").
+- General showing asks `GeneralPress::ReadLogin` where the system keeps an entry (as Voice asks
+  for its microphones), since Startup apps can change it meanwhile; a switch press asks
+  `OpenAtLogin` under the settings view it was pressed on. The pump keeps one read or change out
+  at a time (`LoginDisplay::busy`) and owes `Next::Login`, which the root runs on the blocking
+  pool: change, then read back. `NativeEvent::Login` brings the entry read back, which is the
+  row's state, whether the change was refused ("Windows said no to that one.") and whether the
+  read failed ("Couldn't read this from Windows.").
 - A user's Startup apps choice is theirs. The entry reads `OffInStartupApps`, the switch is
-  inert and says to turn it back on there, the adapter writes no Run value the system would
-  ignore, and nothing ever touches that record. A Run value opening another path reads Off, and
+  inert and says to turn it back on there, the adapter refuses to write over it, and nothing ever
+  touches that record. A disabled record left without a Run value reads Off, since Task Manager
+  lists no entry to turn back on; turning on writes the value, the read-back shows the Startup
+  apps line, and Task Manager now lists it. A Run value opening another path reads Off, and
   turning on takes it over for this executable.
 - The installer doesn't remove the Run value yet: uninstalling leaves it pointing at a removed
   executable, which Windows skips.

@@ -1159,6 +1159,7 @@ impl Shell {
                 self.login.state = state;
                 self.login.busy = None;
                 self.login.refused = refused;
+                self.login.unread = state.is_none();
                 None
             }
             NativeEvent::ProfileFolderFailed => {
