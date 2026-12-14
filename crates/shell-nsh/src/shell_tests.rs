@@ -2967,6 +2967,13 @@ fn press(shell: &mut Shell, press: Press, at: Instant) {
         }
         Press::Hold(gesture) => {
             hold_tests::warm(shell, gesture, at);
+            assert!(
+                !shell
+                    .owed
+                    .iter()
+                    .any(|owed| matches!(owed, Owed::Next(Next::ChordDown))),
+                "the chord's key-down asks no peek"
+            );
             hold_tests::recognize(shell, gesture, None, at);
         }
     }
@@ -2993,6 +3000,13 @@ fn a_stopped_link_arms_only_retry_and_quit() {
         Press::Native(Box::new(NativeEvent::Keys {
             stamp: 1,
             effect: KeyEffect::OpenInput,
+        })),
+        Press::Native(Box::new(NativeEvent::Keys {
+            stamp: 1,
+            effect: KeyEffect::CheckedOpen(ShortcutLease {
+                serial: 1,
+                epoch: 1,
+            }),
         })),
         Press::Native(Box::new(NativeEvent::OpenTyping)),
         Press::Native(Box::new(NativeEvent::PeekClicked)),

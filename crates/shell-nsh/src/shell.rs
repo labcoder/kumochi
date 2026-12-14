@@ -1630,6 +1630,10 @@ impl Shell {
         }
         match effect {
             KeyEffect::OpenInput => self.surface(SurfaceEvent::DoubleTap, now),
+            // A stopped link has no session to check the lease against; the press shows its line.
+            KeyEffect::CheckedOpen(_) if self.link_stopped() => {
+                self.surface(SurfaceEvent::DoubleTap, now);
+            }
             KeyEffect::CheckedOpen(serial) if self.shortcut_current(serial) => {
                 self.surface_from_shortcut(SurfaceEvent::DoubleTap, now, Some(serial));
             }
