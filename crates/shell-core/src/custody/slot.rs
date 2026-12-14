@@ -192,6 +192,27 @@ impl Slot {
         current
     }
 
+    /// The unsent item, once no write is still carrying it into a field.
+    pub(super) fn held(&self) -> Option<Why> {
+        let carrying = self
+            .out
+            .as_ref()
+            .is_some_and(|out| out.purpose == Purpose::Carry);
+        self.unsent
+            .as_ref()
+            .filter(|_| !carrying)
+            .map(|item| item.why)
+    }
+
+    /// No editor, draft, item or permit: nothing of the slot's would be lost if it stopped showing.
+    pub(super) fn idle(&self) -> bool {
+        self.writer.is_none()
+            && self.waiting.is_empty()
+            && self.parked.is_empty()
+            && self.unsent.is_none()
+            && self.reserved.is_none()
+    }
+
     /// The field still holds words already sent, untouched since its clear was declined.
     pub(super) fn holds_sent(&self, source: Source) -> bool {
         self.sent_in_field == Some((source.basis, source.edits))
@@ -276,6 +297,14 @@ impl Slot {
             // Answers come before a leave, so an unanswered takeover never reached the field.
             Some(out) if out.purpose == Purpose::Take => {
                 sent |= self.sent_in_field.is_some();
+                // A field that never had the takeover hands back nothing, so the draft is unchanged.
+                if words.is_empty() {
+                    at = Source {
+                        basis: out.generation,
+                        edits: 0,
+                        ..source
+                    };
+                }
                 join(out.words, &words)
             }
             Some(out) if source.basis == out.generation || source == out.cond => {

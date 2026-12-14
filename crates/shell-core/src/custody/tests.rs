@@ -1661,3 +1661,68 @@ fn a_spoken_turn_from_a_new_box_promotes_it_like_a_typed_one() {
         "never stored, the task goes back to its New draft"
     );
 }
+
+#[test]
+fn a_refused_turn_refills_a_draft_whose_taker_unmounted_before_its_takeover_landed() {
+    let mut c = Custody::default();
+    let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+    let cleared = send(&mut c, kumo, 1);
+    assert_eq!(c.leave(cleared, Content::default()), None);
+    for id in [2, 3] {
+        let Entered::Took { source, .. } =
+            c.enter(EditorId(id), PANEL, Field::Box, SlotKey::Kumo, c.pane())
+        else {
+            panic!("the box is free");
+        };
+        assert_eq!(c.leave(source, Content::default()), None);
+    }
+    assert_eq!(
+        home_write(c.heard(refused(PAIR, 1, Some(MAIN)), words("one"))),
+        None
+    );
+    assert_eq!(c.held(SlotKey::Kumo), None);
+    assert_eq!(mount(&mut c, 4, PANEL, Field::Box, SlotKey::Kumo).1, "one");
+}
+
+#[test]
+fn an_item_is_held_only_once_no_write_carries_it_into_the_field() {
+    let mut c = Custody::default();
+    let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+    let cleared = send(&mut c, kumo, 1);
+    let carry = home_write(c.heard(refused(PAIR, 1, Some(MAIN)), words("one")))
+        .expect("the untouched field takes its words back");
+    assert_eq!(c.held(SlotKey::Kumo), None);
+    assert_eq!(
+        c.answered(carry.id, Answer::Declined(typed(cleared, 1))),
+        None
+    );
+    assert_eq!(c.held(SlotKey::Kumo), Some(Why::NotSent));
+}
+
+#[test]
+fn a_slot_is_idle_only_with_no_editor_draft_item_permit_or_claim() {
+    let mut c = Custody::default();
+    let new = c.new_draft();
+    assert!(c.idle(new), "a slot never entered holds nothing");
+    show(&mut c, Shown::Detail(new));
+    let Entered::Took { write, .. } = c.enter(EditorId(1), PANEL, Field::Box, new, c.pane()) else {
+        panic!("the new box is free");
+    };
+    assert!(!c.idle(new), "an editor writes it");
+    let source = typed(apply(&mut c, &write), 1);
+    let waits = permit(c.press(source, Kind::Pictured, &facts()));
+    assert_eq!(c.leave(source, "pic".into()), None);
+    assert!(!c.idle(new), "a permit holds its words");
+    assert_eq!(c.unsent(waits).map(|w| w.words), None);
+    assert_eq!(parked(&c, new), "pic");
+    assert!(!c.idle(new), "the refused frame's words are parked");
+    let other = c.new_draft();
+    assert!(c.idle(other));
+    assert!(c.idle(SlotKey::Task(A)), "a slot nobody made is idle");
+
+    show(&mut c, Shown::Chat);
+    let kumo = typed(boxed(&mut c, 2, SlotKey::Kumo), 1);
+    let cleared = send(&mut c, kumo, 1);
+    assert_eq!(c.leave(cleared, Content::default()), None);
+    assert!(!c.idle(SlotKey::Kumo), "a sent turn may still come home");
+}

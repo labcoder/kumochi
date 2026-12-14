@@ -46,6 +46,8 @@ in flight, and until its answer nothing the writer sends is current.
 A takeover's words stay the slot's until it is applied. An editor that unmounts before its takeover reaches
 it leaves with the `source` its `Entered` gave it and never answers that write; a takeover still unanswered
 at the leave, or declined, never reached the field, so the leave parks its words ahead of the snapshot.
+Such a leave hands back an empty field and changes no draft, so it moves no generation: a refused turn
+from that slot still finds it untouched and refills it.
 
 ~~~mermaid
 sequenceDiagram
@@ -151,7 +153,10 @@ another slot's claim.
 **Home** is one rule. If the slot is still at the generation the send spent, untouched, with no item, no
 write in flight and nothing parked: with no editor mounted the words are parked; with one, they are offered
 as a `Write` conditioned on that editor being untouched at the spent generation, and held as the slot's
-item until its answer. Otherwise they become the slot's one unsent item, shown with Restore.
+item until its answer; `held(slot)` reports the item only once no write carries it, so the notice doesn't
+flash for that round trip. Otherwise they become the slot's one unsent item, shown with Restore.
+`idle(slot)` says a slot holds nothing at all (no editor, draft, item, permit or sent turn), so the pump
+can stop showing it without losing words.
 `restore(source, field)` offers the item's words, then a blank line, then the field's words, and the item
 stays reserved until the answer. Nothing evicts an item: a press is refused while one is held and a slot has
 at most one claim. Canned words (Carry on, Repeat) never come home.

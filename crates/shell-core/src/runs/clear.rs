@@ -137,6 +137,7 @@ impl Runs {
             ClearChatOutcome::CleanupPending { last_run } => {
                 self.clear.cleanup = receipt;
                 let credit = self.invalidate_main_runs(thread, last_run);
+                self.claimed_dropped(thread);
                 ClearChatUpdate::CleanupPending { thread, credit }
             }
             ClearChatOutcome::Complete => return None,

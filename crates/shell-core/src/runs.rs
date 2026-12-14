@@ -12,6 +12,7 @@ use std::fmt;
 use std::time::Instant;
 
 mod choice;
+mod claimed;
 mod clear;
 mod erase;
 pub use choice::{Choice, MODEL_READ_RETRY, MODEL_READ_TIME, MODEL_WRITE_TIME};
@@ -346,6 +347,8 @@ pub struct Runs {
     submitted: VecDeque<Submitted>,
     /// The newest named run's submission, until that run's first terminal `RunState`.
     named: Option<(RunId, Submitted)>,
+    /// Sent turns whose words custody may still bring home.
+    claimed: Vec<claimed::Claimed>,
     recovery: Option<(RunId, Submitted)>,
     /// How many of the oldest submitted turns Esc cancelled.
     cancelled: usize,
@@ -389,6 +392,7 @@ impl fmt::Debug for Runs {
             .field("answered", &self.answered)
             .field("submitted", &self.submitted)
             .field("named", &self.named)
+            .field("claimed", &self.claimed)
             .field("recovery", &self.recovery)
             .field("cancelled", &self.cancelled)
             .field("held", &self.held.len())
@@ -1059,6 +1063,7 @@ impl Runs {
             });
         self.cancel_hold();
         self.forget_texts(|_| true);
+        self.claimed.clear();
         self.cancelled = self.submitted.len();
         let run = run.map(|run| {
             self.fence = run;
@@ -1325,6 +1330,7 @@ impl Runs {
         if outcome == Deleted::NotHidden {
             return 0;
         }
+        self.claimed_dropped(thread);
         self.pending_stops.retain(|_, pending| {
             pending.control_closed |= pending.thread == Some(thread);
             !pending.control_closed || !pending.data_ended
@@ -1418,6 +1424,7 @@ impl Runs {
         self.choice.connected(generation);
         self.expression = None;
         self.connection = Some(generation);
+        self.claimed.clear();
         self.clear.connected(generation);
         self.erase.connected(generation);
         self.screen_holds = None;
@@ -1454,6 +1461,7 @@ impl Runs {
         self.main = None;
         self.submitted.clear();
         self.named = None;
+        self.claimed.clear();
         self.recovery = None;
         self.repeating = None;
         self.cancelled = 0;
@@ -1528,6 +1536,9 @@ impl Runs {
                 self.fence = self.fence.max(run);
             }
             let mut typed = None;
+            if let Some(RunOrigin::Typed { turn }) = origin {
+                self.claimed_named(turn, run);
+            }
             if let Some(RunOrigin::Typed { turn }) = origin
                 && let Some(at) = self.submitted.iter().position(|submitted| {
                     submitted.turn == turn && submitted.thread.is_none_or(|owner| owner == thread)
@@ -1587,6 +1598,12 @@ impl Runs {
             self.admit_expression(run, thread);
         }
         self.expression_phase(run, phase, now);
+        if matches!(
+            phase,
+            Phase::Answering | Phase::Done | Phase::Interrupted | Phase::Failed
+        ) {
+            self.claimed_settled(run);
+        }
         if phase == Phase::Answering
             && let Some((_, submitted)) = self.named.as_mut().filter(|(named, _)| *named == run)
         {
@@ -1919,6 +1936,9 @@ fn keep_end(text: &mut String, max: usize) -> bool {
 
 #[cfg(test)]
 mod choice_tests;
+
+#[cfg(test)]
+mod claimed_tests;
 
 #[cfg(test)]
 mod delete_tests;

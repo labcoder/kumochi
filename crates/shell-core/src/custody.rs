@@ -379,9 +379,14 @@ impl Custody {
         Pane(self.pane)
     }
 
-    /// The unsent item `slot` holds, if any.
+    /// The unsent item `slot` holds, once no write is still carrying it into a field.
     pub fn held(&self, slot: SlotKey) -> Option<Why> {
-        self.slot(slot)?.unsent.as_ref().map(|item| item.why)
+        self.slot(slot)?.held()
+    }
+
+    /// Whether `slot` holds nothing at all: no editor, draft, item, permit or sent turn.
+    pub fn idle(&self, slot: SlotKey) -> bool {
+        self.slot(slot).is_none_or(Slot::idle) && !self.claims.iter().any(|c| c.slot == slot)
     }
 
     fn box_slot(&self) -> Option<SlotKey> {
