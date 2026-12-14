@@ -835,6 +835,28 @@ fn a_drained_press_goes_nowhere_once_input_left_its_target() {
     );
 }
 
+/// An entry posted for a visit that already ended is answered as stale, so its box never waits
+/// on it. Mutation: drop an entry for a visit that isn't current, unanswered.
+#[test]
+fn an_entry_for_an_ended_visit_is_answered_stale() {
+    let mut chat = chat_open();
+    let (slot, pane) = chat.projected().expect("a box shows");
+    let leave = NativeEvent::Chat(chat.visit.clone(), chat::Input::Leave);
+    assert!(chat.shell.native(leave, Instant::now()).is_none());
+    let editor = EditorId(1);
+    let told = chat.boxed(BoxInput::Enter { editor, slot, pane });
+    assert!(
+        matches!(
+            told.as_slice(),
+            [BoxTold::Entered {
+                editor: EditorId(1),
+                entered: Entered::Stale
+            }]
+        ),
+        "{told:?}"
+    );
+}
+
 /// Holds pair 1 before its registration receipt, so a press waits for `TextReady`, or lets it go.
 fn registering(chat: &Opened, on: bool) {
     (chat.shell.link.output()).speech_for_tests(|speech| speech.registering = on.then_some(1));

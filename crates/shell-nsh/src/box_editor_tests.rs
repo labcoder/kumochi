@@ -6,10 +6,10 @@ use std::rc::Rc;
 
 use kumochi_protocol::message::ThreadId;
 use kumochi_shell_core::custody::{
-    Custody, Facts, Field, Heard, Host, Kind, Pressed, Shown, SlotKey, Told,
+    Answer, Custody, Facts, Field, Heard, Host, Kind, Pressed, Shown, SlotKey, Told, Why,
 };
 use kumochi_shell_core::presence::typing::Admission;
-use nsh_core::element::Runtime;
+use nsh_core::element::{Runtime, cleanup, create_root};
 
 use super::*;
 
@@ -156,14 +156,16 @@ fn a_handover_between_hosts_moves_the_words_once() {
 }
 
 /// A sent press's clear lands as B8 says: on a field untouched since the press it empties it; on
-/// one typed on after the sent words it keeps only what was typed; on one changed otherwise it
-/// changes nothing. Each answers once. Mutation: apply a conditional clear whatever the field.
+/// one typed on after the sent words it keeps only what was typed, as one edit; on one changed
+/// otherwise it changes nothing. Each answers once, with where the field stands. Mutation: apply a
+/// conditional clear whatever the field, or count what it keeps as no edit.
 #[test]
 fn a_clear_takes_only_the_sent_words_off_the_field() {
-    for (typed, left) in [
-        (None, ""),
-        (Some("hello there"), "there"),
-        (Some("bye"), "bye"),
+    for (typed, left, edits) in [
+        (None, "", Some(0)),
+        (Some("hello there"), "there", Some(1)),
+        (Some("hello  "), "", Some(0)),
+        (Some("bye"), "bye", None),
     ] {
         let runtime = Runtime::default();
         let _entered = runtime.enter();
@@ -187,8 +189,20 @@ fn a_clear_takes_only_the_sent_words_off_the_field() {
         };
         assert_eq!(desk.editors.told(told), None);
         assert_eq!(field.draft.get_untracked(), left, "{typed:?}");
-        let answers = desk.posted.borrow().len();
-        assert_eq!(answers, 1, "{typed:?}: one answer");
+        let answered: Vec<_> = (desk.posted.borrow().iter())
+            .map(|input| match input {
+                BoxInput::Answered {
+                    answer: Answer::Applied(at),
+                    ..
+                } => Some(at.edits),
+                BoxInput::Answered {
+                    answer: Answer::Declined(_),
+                    ..
+                } => None,
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(answered, [edits], "{typed:?}: one answer");
         desk.settle();
     }
 }
@@ -335,4 +349,92 @@ fn a_stale_entry_leaves_the_box_read_only_until_the_next_projection() {
     desk.show(field, 0);
     assert_eq!(field.phase.get_untracked(), Phase::Writes);
     assert!(field.edited("words"));
+}
+
+/// A box made under its host's content and torn down with it still leaves with its words, so
+/// the next box on the slot writes them. Mutation: make the editor's state under the content.
+#[test]
+fn a_box_torn_down_with_its_content_leaves_its_words_to_the_next() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let mut desk = Desk::new();
+    let (content, field) = create_root(|| {
+        let field = desk.mount();
+        cleanup(move || field.unmount());
+        field
+    });
+    desk.show(field, 0);
+    assert!(field.edited("draft"));
+    content.dispose();
+    desk.settle();
+    let again = desk.mount();
+    desk.show(again, 0);
+    assert_eq!(again.phase.get_untracked(), Phase::Writes);
+    assert_eq!(again.draft.get_untracked(), "draft");
+}
+
+/// An entry no route could carry is answered as stale: the box is read-only, and the next
+/// projection of the same slot enters it again. Mutation: leave an unrouted entry unanswered.
+#[test]
+fn an_unrouted_entry_is_answered_and_the_box_enters_again() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let mut desk = Desk::new();
+    let field = desk.mount();
+    let slot = Some((SlotKey::Kumo, desk.custody.pane()));
+    field.follow(slot);
+    let Some(BoxInput::Enter { editor, .. }) = desk.posted.borrow_mut().pop() else {
+        panic!("the box entered");
+    };
+    desk.editors.unrouted(editor);
+    assert_eq!(field.phase.get_untracked(), Phase::Gone);
+    assert!(!field.edited("early"));
+    field.follow(slot);
+    desk.settle();
+    assert_eq!(field.phase.get_untracked(), Phase::Writes);
+    assert!(field.edited("words"));
+}
+
+/// Words a refusal brings home refill only a field untouched since its clear: one typed on since
+/// declines, keeps what was typed, and the words become the slot's unsent item. Mutation: apply a
+/// conditional write to a field that moved on.
+#[test]
+fn a_refill_declines_a_field_typed_on_since_its_clear() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let mut desk = Desk::new();
+    let field = desk.mount();
+    desk.show(field, 0);
+    assert!(field.edited("hello"));
+    field.press();
+    desk.settle();
+    let Pressed::Send(permit) = desk.decide(Admission::Proceed) else {
+        panic!("the press sends");
+    };
+    let clear = desk.custody.sent(permit, 1, "hello".into()).clear;
+    let told = BoxTold::Clear {
+        write: clear.expect("the field is cleared"),
+        sent: "hello".into(),
+    };
+    assert_eq!(desk.editors.told(told), None);
+    desk.settle();
+    assert!(field.edited("new words"));
+    let refused = Heard::Refused {
+        pair: PAIR,
+        turn: 1,
+        target: Some(ThreadId(1)),
+    };
+    let home = desk.custody.heard(refused);
+    let [
+        Told::Home {
+            write: Some(write), ..
+        },
+    ] = home.as_slice()
+    else {
+        panic!("the words come home through the field: {home:?}");
+    };
+    assert_eq!(desk.editors.told(BoxTold::Write(write.clone())), None);
+    assert_eq!(field.draft.get_untracked(), "new words");
+    desk.settle();
+    assert_eq!(desk.custody.held(SlotKey::Kumo), Some(Why::NotSent));
 }

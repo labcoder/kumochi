@@ -307,7 +307,7 @@ pub(crate) struct BoxState {
 #[cfg(test)]
 impl BoxState {
     /// An online box with no question or refusal, already writing `draft`.
-    pub(crate) fn fixture(draft: Signal<String>, admitted: Signal<bool>) -> Self {
+    pub(crate) fn fixture(draft: &str, admitted: Signal<bool>) -> Self {
         use kumochi_shell_core::custody::{Custody, EditorId, Entered, Field, Host, SlotKey};
 
         let mut custody = Custody::default();
@@ -400,7 +400,7 @@ pub(crate) fn field(
             untracked(|| editor.follow(slot));
         }
     });
-    cleanup(move || editor.leave());
+    cleanup(move || editor.unmount());
     view()
         .size_full()
         .flex_col()
@@ -1045,7 +1045,7 @@ mod tests {
                 },
                 field(
                     element_ref(),
-                    BoxState::fixture(signal(String::new()), signal(true)),
+                    BoxState::fixture("", signal(true)),
                     || false,
                     (),
                     quiet(),
@@ -1130,7 +1130,7 @@ mod tests {
                 },
                 field(
                     element_ref(),
-                    BoxState::fixture(signal("Ag".into()), signal(true)),
+                    BoxState::fixture("Ag", signal(true)),
                     || false,
                     (),
                     quiet(),
@@ -1362,7 +1362,7 @@ mod tests {
             let state = BoxState {
                 composer: signal(SHOWN.take()),
                 ..BoxState::fixture(
-                    signal(DRAFT.take().unwrap_or_else(|| "hello".into())),
+                    &DRAFT.take().unwrap_or_else(|| "hello".into()),
                     signal(true),
                 )
             };
@@ -1723,7 +1723,7 @@ mod tests {
             });
             let state = BoxState {
                 composer,
-                ..BoxState::fixture(signal("hello".into()), signal(true))
+                ..BoxState::fixture("hello", signal(true))
             };
             view()
                 .size_full()
@@ -1917,7 +1917,7 @@ mod tests {
         type Event = NoEvent;
 
         fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
-            let state = BoxState::fixture(signal("kept draft".into()), signal(true));
+            let state = BoxState::fixture("kept draft", signal(true));
             let updates = NOTICE_UPDATES.take().expect("one projection feed");
             nsh_core::element::spawn(async move {
                 while let Ok((online, refusal)) = updates.recv().await {
@@ -2084,5 +2084,73 @@ mod tests {
                 "{asked}"
             );
         }
+    }
+
+    thread_local! {
+        static GONE: std::cell::Cell<Option<async_channel::Sender<()>>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// A box whose host content goes away, as a discarded panel's or a closed window's does.
+    struct Unmounting;
+
+    impl Component for Unmounting {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            let shows = signal(true);
+            let (go, going) = async_channel::bounded(1);
+            GONE.set(Some(go));
+            drop(nsh_core::element::spawn(async move {
+                if going.recv().await.is_ok() {
+                    shows.set(false);
+                }
+            }));
+            view().size_full().child(when(
+                move || shows.get(),
+                move || {
+                    let events = BoxEvents {
+                        changed: |_: &str| {},
+                        focused: || {},
+                        dismiss: || {},
+                        compose: |input| {
+                            ASKED.with_borrow_mut(|all| all.push(format!("{input:?}")));
+                        },
+                    };
+                    let state = BoxState::fixture("draft", signal(true));
+                    field(element_ref(), state, || false, (), events)
+                },
+            ))
+        }
+    }
+
+    /// The box's host content going away takes the field with it, and the box leaves with its
+    /// words on the way out. Mutation: make the editor's state under the field's owner.
+    #[test]
+    fn a_box_whose_content_goes_leaves_with_its_words() {
+        ASKED.with_borrow_mut(Vec::clear);
+        let mut core = Core::new(
+            TextEngine::default(),
+            Extent::new(Points(520.0), Points(600.0)),
+        );
+        core.set_tokens(palette::tokens().expect("the product theme"));
+        core.mount_root(&Root::new::<Unmounting>(|| ()));
+        drop(core.commit().expect("the box mounted"));
+        ASKED.with_borrow_mut(Vec::clear);
+        GONE.take()
+            .expect("mounted")
+            .try_send(())
+            .expect("the view waits");
+        core.run_component_tasks();
+        let gone = core.commit().expect("the box went").items;
+        assert!(gone.iter().any(|i| matches!(i, MountItem::Delete { .. })));
+        let asked = ASKED.with_borrow(Clone::clone);
+        let [left] = asked.as_slice() else {
+            panic!("one post: {asked:?}");
+        };
+        assert!(
+            left.starts_with("Box(Leave {") && left.ends_with("len: 5 })"),
+            "{left}"
+        );
     }
 }

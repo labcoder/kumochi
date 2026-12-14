@@ -103,7 +103,8 @@ stateDiagram-v2
 
 - Answer every write a mounted editor gets once, in order, before any later event from that editor.
 - Post `leave` with the field's final snapshot whenever an editor stops writing: on unmount, and when asked
-  to hand over. `Entered::Deferred { writer, source }` names the editor to ask; if it stays mounted it
+  to hand over. NativeShell disposes what a view made before its cleanups run, so the box keeps its editor's
+  state under its own owner and lets it go only after leaving (`BoxEditor::unmount`). `Entered::Deferred { writer, source }` names the editor to ask; if it stays mounted it
   enters again and waits behind the newer one. Several waiting editors take over newest first, so none is
   orphaned. An editor that just took a slot, or waits for one, is read-only until its takeover write
   arrives, and leaves with its `Entered` source if it unmounts first.
@@ -115,6 +116,9 @@ stateDiagram-v2
   field typed on since the press while it still begins with the sent words: it takes those off and keeps
   the rest. Otherwise the field declines.
 - Post a `Resume` for a `Ticket` only from the editor that pressed, with its current source and words.
+- Every `enter` is answered. The pump answers one for a visit that isn't current as `Stale`, and the view
+  answers one it has no visit to post with the same way; a refused box enters again as its host's next visit
+  begins.
 - Restore posts the field's words with its source; custody puts the item first and the field after it.
   NativeShell shows the item's notice and Restore under the box (`typing::held_row`).
 

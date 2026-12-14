@@ -518,6 +518,11 @@ impl Shell {
                 let write = custody.answered(id, answer);
                 m.box_write(write);
             }
+            // Every entry is answered, so a box never waits on one the pump dropped.
+            BoxInput::Enter { editor, .. } if !current => {
+                let entered = Entered::Stale;
+                m.tell(BoxTold::Entered { editor, entered });
+            }
             _ if !current => {}
             BoxInput::Enter { editor, slot, pane } => {
                 let host = match visit.host() {

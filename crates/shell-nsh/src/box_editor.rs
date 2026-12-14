@@ -9,7 +9,7 @@ use kumochi_shell_core::custody::{Answer, EditorId, Entered, Pane, SlotKey, Sour
 use kumochi_shell_core::presence::typing::{self, Submission};
 use kumochi_shell_core::runs::Target;
 use kumochi_shell_core::strings::Text;
-use nsh_core::element::{Signal, Stored, signal, stored, untracked};
+use nsh_core::element::{Owner, Signal, Stored, create_root, signal, stored, untracked};
 
 use crate::platform::shell::chat::boxed::{BoxInput, BoxTold};
 use crate::platform::shell::chat::compose;
@@ -26,7 +26,8 @@ pub(crate) enum Phase {
     Gone,
 }
 
-/// One host's box: what its field shows and the source custody knows it at.
+/// One host's box: what its field shows and the source custody knows it at. Its state lives
+/// under its own owner, so it outlives the field that shows it long enough to leave (`unmount`).
 #[derive(Clone, Copy)]
 pub(crate) struct BoxEditor {
     pub(crate) draft: Signal<String>,
@@ -38,6 +39,7 @@ pub(crate) struct BoxEditor {
     entered: Stored<Option<(SlotKey, Pane)>>,
     post: Stored<Option<Post>>,
     editors: Editors,
+    owner: Owner,
 }
 
 /// The boxes mounted now, by editor: a tell reaches its box whichever host shows it.
@@ -53,6 +55,8 @@ struct Mounted {
     id: EditorId,
     /// Gone before its `Entered` came: it leaves as soon as custody names its source.
     left: bool,
+    /// Where its leave goes, which outlives an editor already unmounted.
+    post: Option<Post>,
     editor: BoxEditor,
 }
 
@@ -103,36 +107,43 @@ impl Editors {
     }
 
     fn entered(self, id: EditorId, entered: Entered) {
-        let left = self
-            .mounted
-            .with(|all| all.iter().find(|m| m.id == id).map(|m| (m.left, m.editor)));
-        let Some((left, editor)) = left else {
+        let found = self.mounted.with(|all| {
+            (all.iter().find(|m| m.id == id)).map(|m| (m.left.then(|| m.post.clone()), m.editor))
+        });
+        let Some((left, editor)) = found else {
             return;
         };
+        if let Some(post) = left {
+            self.forget(id);
+            if let (Entered::Took { source, .. } | Entered::Deferred { source, .. }, Some(post)) =
+                (entered, post)
+            {
+                let words = Content::default();
+                post(compose::Input::Box(BoxInput::Leave { source, words }));
+            }
+            return;
+        }
         match entered {
             Entered::Took { write, source } => {
                 editor.at.replace(Some(source));
-                if left {
-                    editor.leave_as(id, source, Content::default());
-                } else {
-                    editor.apply(&write, None);
-                }
+                editor.apply(&write, None);
             }
             Entered::Deferred { writer, source } => {
                 editor.at.replace(Some(source));
-                if left {
-                    editor.leave_as(id, source, Content::default());
-                } else if let Some(writer) = self.find(writer) {
+                if let Some(writer) = self.find(writer) {
                     writer.hand_over();
                 }
             }
             Entered::Stale => {
                 self.forget(id);
-                if !left {
-                    editor.phase.set(Phase::Gone);
-                }
+                editor.phase.set(Phase::Gone);
             }
         }
+    }
+
+    /// An `Enter` no route could carry, answered as custody answers a stale one.
+    pub(crate) fn unrouted(self, editor: EditorId) {
+        self.entered(editor, Entered::Stale);
     }
 
     /// A send's answer from the pump's own path (the pictured send, a Carry on): the box that
@@ -192,7 +203,7 @@ impl Editors {
 
     fn rewrite(self, to: Target, change: impl FnOnce(&mut String)) {
         let shown = self.mounted.with(|all| {
-            all.iter()
+            (all.iter().filter(|m| !m.left))
                 .map(|m| m.editor)
                 .find(|e| e.phase.get_untracked() == Phase::Writes && e.shows(to))
         });
@@ -206,25 +217,37 @@ impl Editors {
 
 impl BoxEditor {
     pub(crate) fn new(editors: Editors) -> Self {
+        let (owner, make) = create_root(|| {
+            (
+                signal(String::new()),
+                signal(Phase::Gone),
+                stored(None),
+                stored(None),
+                stored(None),
+                stored(None),
+            )
+        });
+        let (draft, phase, id, at, entered, post) = make;
         Self {
-            draft: signal(String::new()),
-            phase: signal(Phase::Gone),
-            id: stored(None),
-            at: stored(None),
-            entered: stored(None),
-            post: stored(None),
+            draft,
+            phase,
+            id,
+            at,
+            entered,
+            post,
             editors,
+            owner,
         }
     }
 
     /// A box that already writes `draft`, as editor 1 at a takeover custody never sent.
     #[cfg(test)]
-    pub(crate) fn fixture(draft: Signal<String>, at: Source) -> Self {
-        let editor = Self {
-            draft,
-            phase: signal(Phase::Writes),
-            ..Self::new(Editors::new())
-        };
+    pub(crate) fn fixture(draft: &str, at: Source) -> Self {
+        // As the view state's, the boxes outlive the field.
+        let (_, editors) = create_root(Editors::new);
+        let editor = Self::new(editors);
+        editor.draft.set(draft.to_owned());
+        editor.phase.set(Phase::Writes);
         editor.id.replace(Some(at.editor));
         editor.at.replace(Some(at));
         editor
@@ -279,10 +302,12 @@ impl BoxEditor {
         self.at.replace(None);
         self.draft.set(String::new());
         self.phase.set(Phase::Waiting);
+        let post = self.post.with(|post| post.clone());
         self.editors.mounted.with(|all| {
             all.push(Mounted {
                 id,
                 left: false,
+                post,
                 editor: self,
             });
         });
@@ -315,6 +340,13 @@ impl BoxEditor {
             }),
         }
         self.phase.try_set(Phase::Gone);
+    }
+
+    /// The field that shows the box is torn down: it leaves while its state still lives, then
+    /// lets that state go.
+    pub(crate) fn unmount(self) {
+        self.leave();
+        self.owner.dispose();
     }
 
     fn leave_as(self, id: EditorId, source: Source, words: Content) {

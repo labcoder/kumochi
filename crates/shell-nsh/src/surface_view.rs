@@ -1,5 +1,6 @@
 //! The same content and focus targets mounted in the panel and in the normal window.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use async_channel::Sender;
@@ -16,7 +17,7 @@ use nsh_core::element::desktop::WindowRef;
 use nsh_core::element::{
     Accessible, ElementRef, Interactive, IntoElement, Memo, Owner, ParentElement, Signal, Styled,
     View, cleanup, computed, effect, element_ref, on_key, provide_context, px,
-    request_animation_frame, signal, stored, untracked, view, when,
+    request_animation_frame, signal, untracked, view, when,
 };
 
 use super::tasks_view::{self, TasksState};
@@ -274,23 +275,34 @@ impl ChatMount {
 
     /// The box's asks for the visit this host shows. A leave and a write's answer go with the
     /// last visit it showed when none shows now: custody counts them whatever the visit (B3).
-    fn composing(mount: Option<&Self>) -> impl Fn(compose::Input) + Clone + 'static {
-        let route = mount.map(|m| (m.visit, m.natives.clone(), stored(None::<chat::Visit>)));
+    /// That visit is plain memory, so a box leaving after its host's content went still reaches it.
+    /// An entry with no visit to go with is answered as a stale one, so its box asks again.
+    fn composing(
+        mount: Option<&Self>,
+        editors: Editors,
+    ) -> impl Fn(compose::Input) + Clone + 'static {
+        let route = mount.map(|m| (m.visit, m.natives.clone(), Rc::new(RefCell::new(None))));
         move |input| {
             let Some((visit, natives, last)) = &route else {
                 return;
             };
             let now = untracked(|| visit.try_get()).flatten();
             if now.is_some() {
-                last.try_with(|last| last.clone_from(&now));
+                last.borrow_mut().clone_from(&now);
             }
             let any = matches!(
                 input,
                 compose::Input::Box(BoxInput::Leave { .. } | BoxInput::Answered { .. })
             );
-            let to = now.or_else(|| any.then(|| last.try_with(|last| last.clone()).flatten())?);
-            if let Some(visit) = to {
-                drop(natives.try_send(NativeEvent::Compose(visit, input)));
+            let to = now.or_else(|| any.then(|| last.borrow().clone())?);
+            match (to, input) {
+                (Some(visit), input) => {
+                    drop(natives.try_send(NativeEvent::Compose(visit, input)));
+                }
+                (None, compose::Input::Box(BoxInput::Enter { editor, .. })) => {
+                    editors.unrouted(editor);
+                }
+                (None, _) => {}
             }
         }
     }
@@ -608,7 +620,16 @@ impl Mount {
                 .is_some_and(|s| tasks::wide(s.content_bounds.size.width.0))
         });
         let (move_host, mount) = (press.clone(), chat.as_ref());
-        let compose = ChatMount::composing(mount);
+        let compose = ChatMount::composing(mount, state.editors);
+        let boxed = state.box_state(admitted);
+        // A box whose last entry was refused enters again as its host's visit begins.
+        let visit = mount.map(|m| m.visit);
+        effect(move || {
+            if visit.is_some_and(|visit| visit.with(Option::is_some)) {
+                let slot = boxed.composer.with_untracked(|c| c.slot);
+                untracked(|| boxed.editor.follow(slot));
+            }
+        });
         let route = ChatMount::route(mount, |m| m.tasks, NativeEvent::Tasks);
         // New task hands the box the focus once it shows, as Chat's Composer focus does.
         let starting = signal(false);
@@ -710,7 +731,7 @@ impl Mount {
                                     .child(
                                         view().flex_1().min_h(px(0.0)).child(typing_view::field(
                                             field,
-                                            state.box_state(admitted),
+                                            boxed,
                                             wide,
                                             view()
                                                 .size_full()
