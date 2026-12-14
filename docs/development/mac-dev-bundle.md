@@ -9,12 +9,40 @@ It carries the GPUI shell unless `--shell nsh` asks for the NativeShell shell
 ([shell-nsh.md](shell-nsh.md)). With `--first-light` it builds the Dev bundle with the brain's and
 the NativeShell shell's default-off `first-light` features; that flag is for first light only,
 needs `--shell nsh`, and is refused with `--beta`. `--key-paste`, only with `--first-light`, also
-turns on the NativeShell shell's `key-paste-acceptance`, so the owner's acceptance run can paste a key
-on the Anthropic key row ([accounts.md](accounts.md#anthropic-api-key)).
+turns on the NativeShell shell's `key-paste-acceptance`.
 
 ```text
 cargo xtask mac-bundle [--beta | --first-light [--key-paste]] [--shell nsh] --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>
 ```
+
+## First-light Anthropic API key check
+
+**Use all three flags.** Without `--key-paste` you can't add or replace a key. On a fresh
+profile that leaves no way to connect Claude: first light has no [Claude Code subscription
+host](claude-code.md). The flag doesn't control other accounts or checks of an already saved key.
+
+```sh
+cargo xtask mac-bundle --shell nsh --first-light --key-paste \
+  --identity "$IDENTITY" --shell-profile "$SHELL_PROFILE" \
+  --brain-profile "$BRAIN_PROFILE" --out "$NEW_DIR"
+```
+
+1. Require a successful build that prints `first-light API-key paste: enabled`. If it says
+   `disabled`, rebuild in a new output directory before testing. The line confirms the build
+   features, not Keychain access or provider acceptance.
+2. Launch that signed Dev bundle. In **Settings → Connections → Anthropic API key**, wait for
+   **No key saved**. **Paste and check key** replaces any saved key *before* the provider
+   checks it. Only the person doing the check should paste a workspace-scoped key. **Key saved**
+   can appear while checking; wait for **Anthropic accepted the key**.
+   The [Keychain adapter](accounts.md#anthropic-api-key)
+   requests no UI: stop on a runtime Keychain prompt. A build-time signing prompt is separate.
+3. Quit and relaunch the same bundle and profile. Verify the key is accepted without pasting
+   again. To check inference, select an Anthropic model and send one approved typed turn
+   (first light allows one model request per launch).
+4. Choose **Remove key… → Remove key**. Confirm **No key saved** now and after a second
+   relaunch. This disconnects the key locally, not at the provider.
+
+## How the bundle is built
 
 ```mermaid
 flowchart LR
