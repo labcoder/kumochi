@@ -1071,6 +1071,19 @@ fn in_sight_on(surface: &Surface, view: &NshView) -> bool {
     hwnd.is_invalid() || (crate::system::window_shown(hwnd) && crate::presence::screen_seen())
 }
 
+/// A fill whose window hid while its frames went to a visual ([`host`]):
+/// one frame goes to shared textures now and is collected as the fill comes
+/// back into sight ([`reveal`]), so the window's first frame then draws it.
+fn hid(shader: &mut ShaderState, id: NodeId) {
+    if let Some(renderer) = shader.renderer.clone() {
+        shader.view.render(&renderer, Instant::now());
+    }
+    if !shader.hidden {
+        shader.hidden = true;
+        HIDDEN.with(|h| h.borrow_mut().push((shader.surface.clone(), id)));
+    }
+}
+
 /// Starts the shader views that came into sight (before every frame of a
 /// window is drawn), and sends those whose shared texture could not be
 /// opened back to reading their frames back.
@@ -1121,6 +1134,11 @@ pub(crate) fn reveal() {
     for view in shown {
         if let Some(s) = view.state_mut().shader.as_mut() {
             s.hidden = false;
+            // A frame that came back while it was out of sight shows in the
+            // window frame drawn next, before its ticker runs.
+            if let Some(renderer) = s.renderer.clone() {
+                s.view.collect_frame(&renderer);
+            }
         }
         tick(&view);
     }

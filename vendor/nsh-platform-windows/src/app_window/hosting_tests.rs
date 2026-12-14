@@ -324,6 +324,29 @@ fn a_hidden_window_ends_its_fills_hosting() {
     assert!(!visual_shown_for_test(&w.fill), "no visual shows it");
 }
 
+/// A window hidden while its fill is hosted draws the fill in its first
+/// frame once shown again, before the fill's ticker renders another.
+#[test]
+#[ignore = "requires a GPU and its shader device; run cargo test -p nsh-platform-windows --lib a_window_shown_again_draws_its_fill_in_its_first_frame -- --ignored"]
+fn a_window_shown_again_draws_its_fill_in_its_first_frame() {
+    let w = Hosting::new(MOVING).expect("a GPU and its shader device");
+    let _ = w.run_until("hosted");
+    assert_eq!(w.host(), "hosted");
+    release_surface(&w.window);
+    assert_eq!(w.host(), "drawn");
+    // The GPU finishes what was rendered as it hid.
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    w.surface().visibility_changed();
+    w.window.damage.whole();
+    let drawn = bitmaps_for_test();
+    w.paint();
+    assert_eq!(
+        bitmaps_for_test(),
+        drawn + 1,
+        "its first frame draws the fill"
+    );
+}
+
 /// A hosted fill its window no longer draws (out of the frame) leaves the
 /// composition and is drawn when it comes back.
 #[test]
