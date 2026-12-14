@@ -55,7 +55,7 @@ use nsh_core::{
 };
 use rustc_hash::FxHashMap;
 
-use crate::frames::{FrameTarget, Submission, Upload, Uploads, texture_format};
+use crate::frames::{FrameTarget, Submission, Uploads, texture_format};
 #[cfg(windows)]
 mod dx12;
 #[cfg(windows)]
@@ -1527,7 +1527,7 @@ impl ShaderView {
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         // Copied ahead of the draw by the frame's own commands, wherever it is submitted.
-        let upload = write_changed(
+        write_changed(
             &mut self.uploads,
             &renderer.device,
             &mut encoder,
@@ -1561,7 +1561,6 @@ impl ShaderView {
             Some(&|frame| renderer.submit(frame)),
             destination,
             encoder,
-            upload,
         );
         self.dirty = false;
         let revision = layer.source_revision;
@@ -1737,8 +1736,7 @@ const BUILTIN_BYTES: u64 = 32;
 
 /// Copies the built-ins `nsh` and the uniforms `words` that differ from what
 /// `bindings`' buffers hold into them, through one of `uploads`, ahead of
-/// the draw `encoder` goes on to encode. The upload, to map again once the
-/// frame is submitted, or `None` when nothing changed.
+/// the draw `encoder` goes on to encode.
 fn write_changed(
     uploads: &mut Uploads,
     device: &wgpu::Device,
@@ -1746,31 +1744,33 @@ fn write_changed(
     bindings: &mut Bindings,
     nsh: &[u32; 8],
     words: &[u32],
-) -> Option<Upload> {
+) {
     let builtins = bindings.builtins_written.as_ref() != Some(nsh);
     let uniforms = bindings.uniforms.is_some()
         && !words.is_empty()
         && bindings.uniforms_written.as_deref() != Some(words);
     if !builtins && !uniforms {
-        return None;
+        return;
     }
     let len = std::mem::size_of_val(words) as u64;
-    let upload = uploads.fill(device, BUILTIN_BYTES + len, |bytes| {
+    // Without staging, nothing is copied or recorded: the next frame tries again.
+    let Some(upload) = uploads.fill(device, encoder, BUILTIN_BYTES + len, |bytes| {
         let (head, tail) = bytes.split_at_mut(BUILTIN_BYTES as usize);
         write_words(head, nsh);
         write_words(tail, words);
-    });
+    }) else {
+        return;
+    };
     if builtins {
-        encoder.copy_buffer_to_buffer(upload.buffer(), 0, &bindings.builtins, 0, BUILTIN_BYTES);
+        encoder.copy_buffer_to_buffer(upload, 0, &bindings.builtins, 0, BUILTIN_BYTES);
         bindings.builtins_written = Some(*nsh);
     }
     if let Some(buffer) = bindings.uniforms.as_ref().filter(|_| uniforms) {
-        encoder.copy_buffer_to_buffer(upload.buffer(), BUILTIN_BYTES, buffer, 0, len);
+        encoder.copy_buffer_to_buffer(upload, BUILTIN_BYTES, buffer, 0, len);
         let written = bindings.uniforms_written.get_or_insert_with(Vec::new);
         written.clear();
         written.extend_from_slice(words);
     }
-    Some(upload)
 }
 
 /// How many words a slot of `kind` writes ([`ShaderLayer::write_slot`]).
@@ -2057,6 +2057,30 @@ mod tests {
         let (w, h, p) = shown(&mut view, 1.0);
         assert_eq!((w, h), (4, 4));
         assert!(near(p, [255, 64, 128, 255]), "{p:?}");
+    }
+
+    #[test]
+    fn staging_that_cannot_be_made_copies_nothing_and_is_tried_again() {
+        let Some(renderer) = Renderer::new(PixelFormat::Rgba) else {
+            eprintln!("no GPU: skipped");
+            return;
+        };
+        let device = &renderer.device;
+        let encoder =
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        let mut uploads = Uploads::default();
+        let too_big = (device.limits().max_buffer_size + 4).next_multiple_of(4);
+        assert!(
+            uploads
+                .fill(device, &encoder, too_big, |_| unreachable!())
+                .is_none()
+        );
+        assert_eq!(uploads.len(), 0);
+        let filled = uploads.fill(device, &encoder, 4, |bytes| {
+            bytes.copy_from_slice(&[1, 2, 3, 4])
+        });
+        assert_eq!(filled.map(wgpu::Buffer::size), Some(4));
+        assert_eq!(uploads.len(), 1);
     }
 
     #[test]
@@ -3206,6 +3230,19 @@ mod tests {
         texture_frame(&mut view, &renderer);
         assert_eq!(view.frame().serial, 2);
         assert_eq!(view.frame().width, 0, "nothing is read back");
+        // Frames the backend has shown hand their staging back.
+        for i in 0..30 {
+            let shown = view.surface().expect("a shared texture").value;
+            view.frames.signal_surfaces(shown);
+            view.set_layer(Some(red(if i % 2 == 0 { 0.25 } else { 0.75 })));
+            texture_frame(&mut view, &renderer);
+        }
+        assert_eq!(view.frame().serial, 32);
+        assert!(
+            view.uploads.len() <= 3,
+            "{} staging buffers",
+            view.uploads.len()
+        );
     }
 
     #[cfg(windows)]
