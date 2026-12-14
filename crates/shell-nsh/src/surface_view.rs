@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use async_channel::Sender;
 use kumochi_protocol::message::ThreadId;
+use kumochi_shell_core::custody::Field;
 use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::presence::navigation::{
     Focus, Intent, Navigation, Section, SettingsTarget,
@@ -56,14 +57,15 @@ impl ViewState {
     }
 
     fn make(chat: Option<Conversation>) -> Self {
+        let editors = Editors::new();
         Self {
             navigation: signal(Navigation::default()),
             writer: signal(0),
             chat,
             composer: signal(Composer::default()),
             refusal: signal(None),
-            editors: Editors::new(),
-            tasks: TasksState::new(),
+            editors,
+            tasks: TasksState::new(editors),
         }
     }
 
@@ -74,10 +76,6 @@ impl ViewState {
 
     pub(super) fn show_tasks(self, cards: chat::tasks::Cards) {
         self.tasks.cards.set(cards);
-    }
-
-    pub(super) fn answered(self, thread: ThreadId, draft: &chat::tasks::Draft, told: Told) {
-        self.tasks.answered(thread, draft, told);
     }
 
     pub(super) fn renamed(self, thread: ThreadId, notice: Option<Text>) {
@@ -116,8 +114,8 @@ impl ViewState {
         self.composer.set(composer);
     }
 
-    /// The pump's tells for the box: custody's for one editor, and the answers its own path
-    /// still gives (a pictured send, Carry on), for the box that shows their target.
+    /// The pump's tells for the box and the cards' reply fields: custody's for one editor, and
+    /// the answers its own path still gives (Carry on), for the box that shows their target.
     pub(super) fn told(self, told: Told) {
         let refusal = match told {
             Told::Answered {
@@ -137,6 +135,9 @@ impl ViewState {
             // An accepted send takes the last refusal with it, as an edit does.
             Told::Box(told) => {
                 let sent = matches!(told, chat::boxed::BoxTold::Clear { .. });
+                if self.editors.field(&told) == Field::Card {
+                    return self.tasks.told(told);
+                }
                 match self.editors.told(told) {
                     Some(text) => Some(text),
                     None if sent => None,

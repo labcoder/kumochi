@@ -6,6 +6,7 @@ use kumochi_protocol::message::{
 use kumochi_shell_core::tasks::{Group, List, Open, Pending, Sleeping};
 
 use kumochi_protocol::message::{RunOrigin, ScreenChoice};
+use kumochi_shell_core::custody::{Answer, EditorId, Entered, SlotKey, Source, Write};
 use kumochi_shell_core::presence::typing::{Admission, Submission};
 use kumochi_shell_core::runs::Target;
 use kumochi_shell_core::strings::Text;
@@ -14,7 +15,7 @@ use super::*;
 use crate::platform::shell::chat::boxed::{BoxInput, BoxTold};
 use crate::platform::shell::chat::compose::{self, Told};
 use crate::platform::shell::chat::tasks::{
-    Card, CardLine, Cards, Draft, Opened, SEARCH_DELAY, Stopped, StoppedBy, answered_early,
+    Card, CardLine, Cards, Opened, SEARCH_DELAY, Stopped, StoppedBy,
 };
 use crate::platform::shell::chat::{self, Host, TasksInput, Visit};
 
@@ -425,39 +426,26 @@ fn the_overview_and_a_search_carry_no_words_into_debug() {
         },
         ..Cards::default()
     };
-    let answered = Told::Answered {
-        sent: MARK.into(),
-        submission: Submission::Sent,
-        to: Target::Task(ThreadId(2)),
+    let mut custody = kumochi_shell_core::custody::Custody::default();
+    let pane = custody.pane();
+    let field = kumochi_shell_core::custody::Field::Box;
+    let host = kumochi_shell_core::custody::Host(0);
+    let Entered::Took { source, .. } = custody.enter(EditorId(1), host, field, SlotKey::Kumo, pane)
+    else {
+        panic!("an idle slot takes a box");
     };
-    let answer = TasksInput::Answer {
-        thread: ThreadId(2),
-        draft: Draft::default(),
-        words: MARK.into(),
+    let answer = || {
+        let words = MARK.into();
+        TasksInput::Card(ThreadId(2), BoxInput::Press { source, words })
     };
     let shown = [
-        format!("{answer:?}"),
+        format!("{:?}", answer()),
         format!("{:?}", Next::Tasks(cards)),
         format!("{:?}", TasksInput::Search(MARK.into())),
         format!("{:?}", TasksInput::Enter(MARK.into())),
         format!(
             "{:?}",
-            Next::Answered(ThreadId(2), Draft::default(), answered)
-        ),
-        format!(
-            "{:?}",
-            Next::Answered(
-                ThreadId(2),
-                Draft::default(),
-                Told::Restore {
-                    words: MARK.into(),
-                    to: Target::Task(ThreadId(2)),
-                }
-            )
-        ),
-        format!(
-            "{:?}",
-            NativeEvent::Tasks(Visit::new(Host::Panel(1)), answer)
+            NativeEvent::Tasks(Visit::new(Host::Panel(1)), answer())
         ),
     ];
     for shown in shown {
@@ -540,30 +528,15 @@ fn answerable() -> (Shell, Visit, Receiver<DataToBrain>) {
     (shell, visit, sent)
 }
 
-/// A card's reply of `words` to `thread`, and what the pump answered the card.
+/// A card's reply of `words` to `thread`, and what the pump told the card: `Sent` for its clear,
+/// `Refused` for a kept press.
 fn answer(
     shell: &mut Shell,
     visit: &Visit,
     thread: u64,
     words: &str,
 ) -> Vec<(ThreadId, Submission)> {
-    let input = TasksInput::Answer {
-        thread: ThreadId(thread),
-        draft: Draft::default(),
-        words: words.into(),
-    };
-    let _ = shell.native(NativeEvent::Tasks(visit.clone(), input), Instant::now());
-    shell.chat_settle(Instant::now());
-    shell
-        .owed
-        .drain(..)
-        .filter_map(|owed| match owed {
-            Owed::Next(Next::Answered(thread, _, Told::Answered { submission, .. })) => {
-                Some((thread, submission))
-            }
-            _ => None,
-        })
-        .collect()
+    card_told(shell, visit, Does::Press(thread, words)).0
 }
 
 fn typed(sent: &Receiver<DataToBrain>) -> Vec<DataToBrain> {
@@ -624,10 +597,7 @@ fn a_refused_or_blank_reply_returns_input_to_kumo() {
     });
     shell.chat_settle(Instant::now());
     assert_eq!(target(&shell), Target::Kumo);
-    assert_eq!(
-        answer(&mut shell, &visit, 3, "  "),
-        [(ThreadId(3), Submission::Blank)]
-    );
+    assert_eq!(answer(&mut shell, &visit, 3, "  "), []);
     assert_eq!(target(&shell), Target::Kumo, "nothing sent holds nothing");
 }
 
@@ -666,18 +636,11 @@ fn a_peer_refusal_keeps_the_cards_exact_words_without_resending() {
         Some(Opened::Overview)
     );
 
-    let runtime = nsh_core::element::Runtime::default();
-    let _entered = runtime.enter();
     let words = "  keep café  ";
-    let state = crate::platform::tasks_view::TasksState::with_reply(ThreadId(3), words);
-    let mut post = |next| {
-        if let Next::Answered(thread, draft, told) = next {
-            state.answered(thread, &draft, told);
-        }
-    };
-    let input = state.answer(ThreadId(3), state.reply.get_untracked());
-    let _ = shell.native(NativeEvent::Tasks(visit, input), Instant::now());
-    settle(&mut shell, &mut |_| {}, &mut post);
+    assert_eq!(
+        answer(&mut shell, &visit, 3, words),
+        [(ThreadId(3), Submission::Sent)]
+    );
     assert_eq!(
         typed(&sent),
         [text_submit(1, 4, "first"), text_submit(2, 3, words)]
@@ -691,22 +654,100 @@ fn a_peer_refusal_keeps_the_cards_exact_words_without_resending() {
         },
     ] {
         let _ = shell.apply(event);
-        settle(&mut shell, &mut |_| {}, &mut post);
+        assert_eq!(card_told(&mut shell, &visit, Does::Settle).0, []);
     }
     assert_eq!(target(&shell), Target::Kumo);
     assert_eq!(typed(&sent), []);
-    assert_eq!(state.reply.get_untracked(), words);
+    assert_eq!(
+        card_words(3),
+        words,
+        "the untouched card gets its words back"
+    );
+}
+
+/// `thread`'s card field leaves, handing custody the words it shows, which it returns.
+fn card_leaves(shell: &mut Shell, visit: &Visit, thread: ThreadId) -> String {
+    let (source, words) = card_field(shell, visit, thread).expect("the card writes");
+    let leave = BoxInput::Leave {
+        source,
+        words: words.as_str().into(),
+    };
+    let event = NativeEvent::Tasks(visit.clone(), TasksInput::Card(thread, leave));
+    let _ = shell.native(event, Instant::now());
+    FIELDS.with_borrow_mut(|all| all.retain(|(t, ..)| *t != thread));
+    words
+}
+
+/// A card's reply the brain refuses after its field closed comes home through custody: the
+/// card's field, opened again, shows the words, and nothing is sent again. Mutation: don't hear
+/// a refused turn into custody, or keep words for a card no field shows.
+#[test]
+fn a_refused_card_turn_whose_field_closed_comes_home_through_custody() {
+    let (mut shell, visit, sent) = answerable();
+    assert_eq!(
+        answer(&mut shell, &visit, 3, "21 to 25"),
+        [(ThreadId(3), Submission::Sent)]
+    );
+    assert_eq!(
+        card_leaves(&mut shell, &visit, ThreadId(3)),
+        "",
+        "the sent words left the field"
+    );
+    let _ = shell.apply(LinkEvent::TurnRefused {
+        generation: 1,
+        turn: 1,
+        thread: Some(ThreadId(3)),
+    });
+    shell.chat_settle(Instant::now());
+    assert_eq!(target(&shell), Target::Kumo);
+    let (_, words) = card_field(&mut shell, &visit, ThreadId(3)).expect("the card writes again");
+    assert_eq!(words, "21 to 25");
+    assert_eq!(typed(&sent), [text_submit(1, 3, "21 to 25")]);
+}
+
+/// A card's reply holds its task until the brain names the run, so the task's own box, opened
+/// meanwhile, waits too: Busy, and nothing more is sent. The lent target and custody's claim on
+/// the task each hold it, so the mutation is both: let a box press while a card lends the target,
+/// and drop custody's reservation of a claimed slot.
+#[test]
+fn a_card_reply_holds_its_task_so_the_tasks_box_is_busy() {
+    let (mut shell, visit, sent, _) = openable();
+    assert_eq!(
+        answer(&mut shell, &visit, 3, "21 to 25"),
+        [(ThreadId(3), Submission::Sent)]
+    );
+    // The overview's card hands the task's slot over to the task's box.
+    drop(card_leaves(&mut shell, &visit, ThreadId(3)));
+    let _ = intend(
+        &mut shell,
+        &visit,
+        TasksInput::Open(Open::Task(ThreadId(3))),
+    );
+    let composer = Visit::new(Host::Panel(1));
+    let _ = shell.native(
+        NativeEvent::Chat(composer.clone(), chat::Input::Enter),
+        Instant::now(),
+    );
+    shell.enter_shown_pane(&composer);
+    box_press(&mut shell, &composer, "and a seat");
+    assert_eq!(
+        box_told(&mut shell).0,
+        [Submission::Refused(Text::TurnBusy)]
+    );
+    assert_eq!(typed(&sent), [text_submit(1, 3, "21 to 25")]);
 }
 
 #[test]
 fn two_posted_replies_to_one_draft_send_once_even_if_the_run_finishes_between_them() {
-    let (shell, visit, sent) = answerable();
+    let (mut shell, visit, sent) = answerable();
     let (native, natives) = async_channel::unbounded();
     let (link, links) = async_channel::unbounded();
-    let reply = reply_to_3("21 to 25");
-    for input in [reply.clone(), reply] {
+    let source = card_typed(&mut shell, &visit, ThreadId(3), "21 to 25").expect("the card writes");
+    for _ in 0..2 {
+        let words = "21 to 25".into();
+        let reply = TasksInput::Card(ThreadId(3), BoxInput::Press { source, words });
         native
-            .try_send(NativeEvent::Tasks(visit.clone(), input))
+            .try_send(NativeEvent::Tasks(visit.clone(), reply))
             .expect("unbounded");
     }
     let mut pump = pin!(run(
@@ -717,7 +758,8 @@ fn two_posted_replies_to_one_draft_send_once_even_if_the_run_finishes_between_th
         WIRED,
         |_| {},
         |next| {
-            if matches!(next, Next::Answered(..)) && native.len() == 1 {
+            if matches!(next, Next::Compose(Told::Box(BoxTold::Clear { .. }))) && native.len() == 1
+            {
                 for phase in [Phase::Thinking, Phase::Answering, Phase::Done] {
                     link.try_send(first_turn_on(3, phase)).expect("unbounded");
                 }
@@ -737,342 +779,6 @@ fn two_posted_replies_to_one_draft_send_once_even_if_the_run_finishes_between_th
     assert_eq!(typed(&sent), [text_submit(1, 3, "21 to 25")]);
 }
 
-mod draft {
-    use super::*;
-    use crate::platform::surface_view::ViewState;
-    use kumochi_shell_core::presence::wanted::Tab;
-    use nsh_core::element::Runtime;
-
-    const CARD: ThreadId = ThreadId(3);
-    const WORDS: &str = "  keep café  ";
-
-    fn turns(sent: &Receiver<DataToBrain>) -> Vec<DataToBrain> {
-        reads(sent)
-            .into_iter()
-            .filter(|frame| !matches!(frame, DataToBrain::PageRequest { .. }))
-            .collect()
-    }
-
-    fn writes(heard: &Receiver<ControlToBrain>) -> Vec<ControlToBrain> {
-        controls(heard)
-            .into_iter()
-            .filter(|frame| !matches!(frame, ControlToBrain::ReadModel { .. }))
-            .collect()
-    }
-
-    fn draft() -> ViewState {
-        let view = ViewState::new();
-        let _ = view.selected(Tab::Tasks);
-        view.tasks().reopen_reply(CARD);
-        view.tasks().edit_reply(WORDS);
-        view
-    }
-
-    fn deliver(shell: &mut Shell, view: ViewState) -> usize {
-        let mut restores = 0;
-        settle(shell, &mut |_| {}, &mut |next| match next {
-            Next::Tasks(cards) => view.show_tasks(cards),
-            Next::Answered(thread, draft, told) => {
-                restores += usize::from(matches!(told, Told::Restore { .. }));
-                view.answered(thread, &draft, told);
-            }
-            Next::Compose(_) => panic!("a card response reached the composer"),
-            _ => {}
-        });
-        restores
-    }
-
-    fn send(shell: &mut Shell, visit: &Visit, view: ViewState) -> TasksInput {
-        let card = view.tasks();
-        assert_eq!(card.answering.get_untracked(), Some(CARD));
-        let input = card.answer(CARD, card.reply.get_untracked());
-        let event = NativeEvent::Tasks(visit.clone(), input.clone());
-        assert!(shell.native(event, Instant::now()).is_none());
-        assert!(shell.owed.iter().any(|owed| matches!(
-            owed,
-            Owed::Next(Next::Answered(CARD, _, Told::Answered {
-                sent,
-                submission: Submission::Sent,
-                to: Target::Task(CARD),
-            })) if *sent == card.reply.get_untracked()
-        )));
-        deliver(shell, view);
-        assert_eq!(card.reply.get_untracked(), "");
-        assert_eq!(card.answering.get_untracked(), None);
-        assert_eq!(card.notice.get_untracked(), None);
-        assert_eq!(target(shell), Target::Task(CARD));
-        input
-    }
-
-    fn finish(shell: &mut Shell, view: ViewState) {
-        for phase in [Phase::Thinking, Phase::Answering, Phase::Done] {
-            let _ = shell.apply(first_turn_on(3, phase));
-            deliver(shell, view);
-        }
-        assert_eq!(target(shell), Target::Kumo);
-    }
-
-    fn refusal(generation: u64, turn: u32, thread: ThreadId) -> LinkEvent {
-        LinkEvent::TurnRefused {
-            generation,
-            turn,
-            thread: Some(thread),
-        }
-    }
-
-    #[test]
-    fn a_refused_card_turn_stays_discarded_after_escape_or_delete() {
-        let runtime = Runtime::default();
-        let _entered = runtime.enter();
-        for deleting in [false, true] {
-            let (mut shell, visit, sent, heard) = openable();
-            let view = draft();
-            let _ = shell.apply(LinkEvent::ScenesV1 {
-                generation: 1,
-                scenes: Bounded::default(),
-            });
-            send(&mut shell, &visit, view);
-            assert_eq!(turns(&sent), [text_submit(1, 3, WORDS)]);
-            let cancel = if deleting {
-                NativeEvent::Tasks(visit, TasksInput::Delete(CARD))
-            } else {
-                NativeEvent::Typing(TypingEvent::Escape(1))
-            };
-            assert!(shell.native(cancel, Instant::now()).is_none());
-            deliver(&mut shell, view);
-            if deleting {
-                assert_eq!(
-                    view.tasks().cards.get_untracked().pending(CARD),
-                    Pending::Deleting
-                );
-                assert!(matches!(
-                    writes(&heard).as_slice(),
-                    [ControlToBrain::DeleteThread {
-                        thread: CARD,
-                        resend: false,
-                        ..
-                    }]
-                ));
-            } else {
-                assert!(
-                    !shell.chat.runs_mut().working(),
-                    "Escape cancelled the unnamed turn"
-                );
-                assert_eq!(writes(&heard), []);
-            }
-
-            let _ = shell.apply(refusal(1, 1, CARD));
-            assert_eq!(deliver(&mut shell, view), 0);
-            assert_eq!(target(&shell), Target::Kumo);
-            assert!(!shell.chat.runs_mut().turn_owed());
-            assert_eq!(turns(&sent), []);
-            assert_eq!(writes(&heard), []);
-            let card = view.tasks();
-            assert_eq!(
-                card.reply.get_untracked(),
-                "",
-                "the refused turn was discarded"
-            );
-            assert_eq!(card.answering.get_untracked(), None);
-            assert_eq!(card.notice.get_untracked(), None);
-        }
-    }
-
-    #[test]
-    fn a_refused_confirmed_replacement_returns_only_to_its_card() {
-        let runtime = Runtime::default();
-        let _entered = runtime.enter();
-        let (mut shell, visit, sent) = answerable_over_task_4();
-        let heard = shell.link.record_controls();
-        let view = draft();
-        let card = view.tasks();
-        let answer = card.answer(CARD, card.reply.get_untracked());
-        assert!(
-            shell
-                .native(NativeEvent::Tasks(visit.clone(), answer), Instant::now())
-                .is_none()
-        );
-        deliver(&mut shell, view);
-        assert_eq!(
-            card.cards.get_untracked().asking,
-            Some((
-                CARD,
-                compose::Asking {
-                    task: Some("task 4".into())
-                }
-            ))
-        );
-        assert_eq!(turns(&sent), []);
-        let confirmed = TasksInput::Replace {
-            thread: CARD,
-            words: card.reply.get_untracked(),
-        };
-        assert!(
-            shell
-                .native(NativeEvent::Tasks(visit, confirmed), Instant::now())
-                .is_none()
-        );
-        deliver(&mut shell, view);
-        assert_eq!(card.reply.get_untracked(), "");
-        assert_eq!(card.answering.get_untracked(), None);
-        assert_eq!(
-            turns(&sent),
-            [DataToBrain::ReplaceTask {
-                turn: 1,
-                target: Some(CARD),
-                working: kumochi_protocol::message::WorkingTask {
-                    thread: ThreadId(4),
-                    run: RunId(4)
-                },
-                text: WORDS.into(),
-            }]
-        );
-        let _ = shell.apply(refusal(1, 1, CARD));
-        assert_eq!(deliver(&mut shell, view), 1);
-        assert_eq!(card.reply.get_untracked(), WORDS);
-        assert_eq!(card.answering.get_untracked(), Some(CARD));
-        assert_eq!(card.notice.get_untracked(), Some(Text::TurnNotSent));
-        assert_eq!(target(&shell), Target::Kumo);
-        assert!(!shell.chat.runs_mut().turn_owed());
-        let _ = shell.apply(refusal(1, 1, CARD));
-        assert_eq!(deliver(&mut shell, view), 0);
-        assert_eq!(turns(&sent), []);
-        assert_eq!(writes(&heard), []);
-    }
-
-    #[test]
-    fn a_new_draft_can_send_the_same_words_once_after_completion() {
-        let runtime = Runtime::default();
-        let _entered = runtime.enter();
-        let (mut shell, visit, sent, heard) = openable();
-        let view = draft();
-        send(&mut shell, &visit, view);
-        assert_eq!(turns(&sent), [text_submit(1, 3, WORDS)]);
-        finish(&mut shell, view);
-        view.tasks().reopen_reply(CARD);
-        view.tasks().edit_reply(WORDS);
-        assert_eq!(turns(&sent), []);
-        send(&mut shell, &visit, view);
-        assert_eq!(turns(&sent), [text_submit(2, 3, WORDS)]);
-        assert_eq!(writes(&heard), []);
-    }
-
-    #[test]
-    fn only_a_fresh_press_can_retry_the_restored_reply() {
-        let runtime = Runtime::default();
-        let _entered = runtime.enter();
-        let (mut shell, visit, sent, heard) = openable();
-        let view = draft();
-        let old = send(&mut shell, &visit, view);
-        assert_eq!(turns(&sent), [text_submit(1, 3, WORDS)]);
-        let _ = shell.apply(refusal(1, 1, CARD));
-        assert_eq!(deliver(&mut shell, view), 1);
-        assert_eq!(target(&shell), Target::Kumo);
-        assert_eq!(turns(&sent), []);
-        let card = view.tasks();
-        assert_eq!(card.reply.get_untracked(), WORDS);
-        assert_eq!(card.answering.get_untracked(), Some(CARD));
-        assert_eq!(card.notice.get_untracked(), Some(Text::TurnNotSent));
-        let _ = shell.native(NativeEvent::Tasks(visit.clone(), old), Instant::now());
-        assert_eq!(deliver(&mut shell, view), 0);
-        assert_eq!(turns(&sent), []);
-        assert_eq!(target(&shell), Target::Kumo);
-        assert_eq!(card.reply.get_untracked(), WORDS);
-        assert_eq!(card.answering.get_untracked(), Some(CARD));
-        assert_eq!(card.notice.get_untracked(), Some(Text::TurnNotSent));
-        send(&mut shell, &visit, view);
-        assert_eq!(turns(&sent), [text_submit(2, 3, WORDS)]);
-        assert_eq!(writes(&heard), []);
-    }
-
-    #[test]
-    fn a_spent_callback_cannot_take_a_new_draft_even_when_the_words_match() {
-        let runtime = Runtime::default();
-        let _entered = runtime.enter();
-        let (mut shell, visit, sent, heard) = openable();
-        let view = draft();
-        let old = send(&mut shell, &visit, view);
-        assert_eq!(turns(&sent), [text_submit(1, 3, WORDS)]);
-        finish(&mut shell, view);
-        let card = view.tasks();
-        card.reopen_reply(CARD);
-        card.edit_reply("another draft");
-        card.edit_reply(WORDS);
-        let _ = shell.native(NativeEvent::Tasks(visit, old), Instant::now());
-        deliver(&mut shell, view);
-        assert_eq!(card.reply.get_untracked(), WORDS);
-        assert_eq!(card.answering.get_untracked(), Some(CARD));
-        assert_eq!(card.notice.get_untracked(), None);
-        assert_eq!(target(&shell), Target::Kumo);
-        assert_eq!(turns(&sent), []);
-        assert_eq!(writes(&heard), []);
-    }
-
-    #[test]
-    fn an_old_refusal_cannot_mark_or_refill_a_reedited_card() {
-        let runtime = Runtime::default();
-        let _entered = runtime.enter();
-        for newer in [WORDS, ""] {
-            let (mut shell, visit, sent, heard) = openable();
-            let view = draft();
-            send(&mut shell, &visit, view);
-            let card = view.tasks();
-            card.reopen_reply(CARD);
-            card.edit_reply("edited");
-            card.edit_reply(newer);
-            let _ = shell.apply(refusal(1, 1, CARD));
-            deliver(&mut shell, view);
-            assert_eq!(card.answering.get_untracked(), Some(CARD));
-            assert_eq!(card.reply.get_untracked(), newer);
-            assert_eq!(card.notice.get_untracked(), None);
-            assert_eq!(target(&shell), Target::Kumo);
-            assert_eq!(turns(&sent), [text_submit(1, 3, WORDS)]);
-            assert_eq!(writes(&heard), []);
-        }
-    }
-
-    #[test]
-    fn a_refusal_cannot_overwrite_an_edit_or_release_its_later_turn() {
-        let runtime = Runtime::default();
-        let _entered = runtime.enter();
-        let (mut shell, visit, sent, heard) = openable();
-        let view = draft();
-        send(&mut shell, &visit, view);
-        assert_eq!(turns(&sent), [text_submit(1, 3, WORDS)]);
-        let card = view.tasks();
-        card.reopen_reply(CARD);
-        card.edit_reply("new words");
-        let _ = shell.apply(refusal(1, 1, CARD));
-        deliver(&mut shell, view);
-        assert_eq!(card.reply.get_untracked(), "new words");
-        assert_eq!(card.notice.get_untracked(), None);
-        assert_eq!(target(&shell), Target::Kumo);
-        send(&mut shell, &visit, view);
-        assert_eq!(turns(&sent), [text_submit(2, 3, "new words")]);
-        for event in [
-            refusal(1, 1, CARD),
-            refusal(1, 2, ThreadId(4)),
-            refusal(2, 2, CARD),
-        ] {
-            let _ = shell.apply(event);
-            assert_eq!(deliver(&mut shell, view), 0);
-            assert_eq!(target(&shell), Target::Task(CARD));
-            assert!(shell.chat.runs_mut().turn_owed());
-            assert_eq!(card.reply.get_untracked(), "");
-            assert_eq!(card.notice.get_untracked(), None);
-        }
-        let _ = shell.apply(refusal(1, 2, CARD));
-        assert_eq!(deliver(&mut shell, view), 1);
-        assert_eq!(card.reply.get_untracked(), "new words");
-        assert_eq!(card.answering.get_untracked(), Some(CARD));
-        assert_eq!(card.notice.get_untracked(), Some(Text::TurnNotSent));
-        assert_eq!(target(&shell), Target::Kumo);
-        assert!(!shell.chat.runs_mut().turn_owed());
-        assert_eq!(turns(&sent), []);
-        assert_eq!(writes(&heard), []);
-    }
-}
-
 fn revision(shell: &Shell) -> u64 {
     shell.chat.runs_mut().revision()
 }
@@ -1081,65 +787,181 @@ fn revision(shell: &Shell) -> u64 {
 fn a_blank_reply_never_moves_the_target() {
     let (mut shell, visit, sent) = answerable();
     let before = revision(&shell);
-    assert_eq!(
-        answer(&mut shell, &visit, 3, "  "),
-        [(ThreadId(3), Submission::Blank)]
-    );
+    assert_eq!(answer(&mut shell, &visit, 3, "  "), []);
     assert_eq!(typed(&sent), []);
     assert_eq!(target(&shell), Target::Kumo);
     assert_eq!(revision(&shell), before, "no switch to the task and back");
 }
 
-#[test]
-fn a_reply_the_pair_cant_take_is_answered_before_its_task_is_selected() {
-    let early = |admission| answered_early(admission, "21 to 25");
-    assert_eq!(early(Admission::Ignore), Some(Submission::Blank));
-    assert_eq!(
-        early(Admission::Wait),
-        Some(Submission::Refused(Text::TurnBusy))
-    );
-    assert_eq!(
-        early(Admission::Refused(Text::TurnOffline)),
-        Some(Submission::Refused(Text::TurnOffline))
-    );
-    assert_eq!(
-        early(Admission::Proceed),
-        None,
-        "only this selects the task"
-    );
-    assert_eq!(
-        answered_early(Admission::Proceed, " "),
-        Some(Submission::Blank)
-    );
-}
-
 /// The card whose reply asks the one-task question, with what it asks.
 type Question = Option<(ThreadId, compose::Asking)>;
 
-/// What the pump told card replies after `input`, and the question the overview, if posted again,
-/// shows.
+thread_local! {
+    /// The card reply fields a test mounted, by task: the source custody knows each at, and its
+    /// words.
+    static FIELDS: std::cell::RefCell<Vec<(ThreadId, Source, String)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// What a card's reply field does, or another input of the tab.
+enum Does<'a> {
+    /// Its words, typed if they changed, then Enter.
+    Press(u64, &'a str),
+    NotNow(u64),
+    /// Send and stop it, with the field's words now.
+    Confirm(u64, &'a str),
+    Tasks(TasksInput),
+    /// Nothing more: what the last link events told.
+    Settle,
+}
+
+/// `thread`'s card reply field on `visit`: entered on first use and given its takeover, at its
+/// source and words; none while custody refuses it.
+fn card_field(shell: &mut Shell, visit: &Visit, thread: ThreadId) -> Option<(Source, String)> {
+    let known = FIELDS.with_borrow(|all| {
+        (all.iter().find(|(t, ..)| *t == thread)).map(|(_, at, words)| (*at, words.clone()))
+    });
+    if known.is_some() {
+        return known;
+    }
+    let editor = EditorId(100 + thread.0);
+    let pane = shell.chat.box_pane_for_tests();
+    let slot = SlotKey::Task(thread);
+    let enter = BoxInput::Enter { editor, slot, pane };
+    let event = NativeEvent::Tasks(visit.clone(), TasksInput::Card(thread, enter));
+    let _ = shell.native(event, Instant::now());
+    shell.chat_settle(Instant::now());
+    let mut took = None;
+    shell.owed.retain(|owed| match owed {
+        Owed::Next(Next::Compose(Told::Box(BoxTold::Entered { editor: e, entered })))
+            if *e == editor =>
+        {
+            if let Entered::Took { write, .. } = entered {
+                took = Some(write.clone());
+            }
+            false
+        }
+        _ => true,
+    });
+    let write = took?;
+    Some((
+        card_applied(shell, visit, thread, &write),
+        write.words.as_str().to_owned(),
+    ))
+}
+
+/// `thread`'s field applies custody's `write` and stands at its fresh source.
+fn card_applied(shell: &mut Shell, visit: &Visit, thread: ThreadId, write: &Write) -> Source {
+    let at = Source {
+        editor: write.editor,
+        basis: write.generation,
+        edits: 0,
+    };
+    let answered = BoxInput::Answered {
+        id: write.id,
+        answer: Answer::Applied(at),
+    };
+    let event = NativeEvent::Tasks(visit.clone(), TasksInput::Card(thread, answered));
+    let _ = shell.native(event, Instant::now());
+    card_stands(thread, at, write.words.as_str());
+    at
+}
+
+fn card_stands(thread: ThreadId, at: Source, words: &str) {
+    FIELDS.with_borrow_mut(|all| {
+        all.retain(|(t, ..)| *t != thread);
+        all.push((thread, at, words.to_owned()));
+    });
+}
+
+/// `thread`'s field typed to `words`, at the source the typing left it at.
+fn card_typed(shell: &mut Shell, visit: &Visit, thread: ThreadId, words: &str) -> Option<Source> {
+    let (at, now) = card_field(shell, visit, thread)?;
+    let at = if now == words {
+        at
+    } else {
+        Source {
+            edits: at.edits + 1,
+            ..at
+        }
+    };
+    card_stands(thread, at, words);
+    Some(at)
+}
+
+/// The words `thread`'s card field shows.
+fn card_words(thread: u64) -> String {
+    FIELDS.with_borrow(|all| {
+        (all.iter().find(|(t, ..)| *t == ThreadId(thread)))
+            .map_or_else(String::new, |(.., w)| w.clone())
+    })
+}
+
+/// What the pump told card replies after `does`, each field applying custody's writes, and the
+/// question the overview, if posted again, shows.
 fn card_told(
     shell: &mut Shell,
     visit: &Visit,
-    input: TasksInput,
+    does: Does<'_>,
 ) -> (Vec<(ThreadId, Submission)>, Option<Question>) {
-    let _ = shell.native(NativeEvent::Tasks(visit.clone(), input), Instant::now());
+    let input = match does {
+        Does::Press(thread, words) => {
+            let thread = ThreadId(thread);
+            card_typed(shell, visit, thread, words).map(|source| {
+                let words = words.into();
+                TasksInput::Card(thread, BoxInput::Press { source, words })
+            })
+        }
+        Does::NotNow(thread) => {
+            let thread = ThreadId(thread);
+            card_field(shell, visit, thread)
+                .map(|(source, _)| TasksInput::Card(thread, BoxInput::NotNow { source }))
+        }
+        Does::Confirm(thread, words) => {
+            let thread = ThreadId(thread);
+            card_typed(shell, visit, thread, words).map(|source| {
+                let words = words.into();
+                TasksInput::Card(thread, BoxInput::Confirm { source, words })
+            })
+        }
+        Does::Tasks(input) => Some(input),
+        Does::Settle => None,
+    };
+    if let Some(input) = input {
+        let _ = shell.native(NativeEvent::Tasks(visit.clone(), input), Instant::now());
+    }
     shell.chat_settle(Instant::now());
     let mut asking = None;
-    let told = shell
+    let mut told = Vec::new();
+    let mut writes = Vec::new();
+    for owed in std::mem::take(&mut shell.owed) {
+        match owed {
+            Owed::Next(Next::Compose(Told::Box(BoxTold::Clear { write, .. })))
+                if write.editor.0 > 100 =>
+            {
+                let thread = ThreadId(write.editor.0 - 100);
+                told.push((thread, Submission::Sent));
+                writes.push((thread, write));
+            }
+            Owed::Next(Next::Compose(Told::Box(BoxTold::Write(write)))) if write.editor.0 > 100 => {
+                writes.push((ThreadId(write.editor.0 - 100), write));
+            }
+            Owed::Next(Next::Compose(Told::Box(BoxTold::Kept { editor, text })))
+                if editor.0 > 100 =>
+            {
+                told.push((ThreadId(editor.0 - 100), Submission::Refused(text)));
+            }
+            Owed::Next(Next::Tasks(cards)) => asking = Some(cards.asking),
+            owed => shell.owed.push(owed),
+        }
+    }
+    for (thread, write) in writes {
+        let _ = card_applied(shell, visit, thread, &write);
+    }
+    shell.chat_settle(Instant::now());
+    shell
         .owed
-        .drain(..)
-        .filter_map(|owed| match owed {
-            Owed::Next(Next::Answered(thread, _, Told::Answered { submission, .. })) => {
-                Some((thread, submission))
-            }
-            Owed::Next(Next::Tasks(cards)) => {
-                asking = Some(cards.asking);
-                None
-            }
-            _ => None,
-        })
-        .collect();
+        .retain(|owed| !matches!(owed, Owed::Next(Next::Compose(Told::Box(_)))));
     (told, asking)
 }
 
@@ -1170,14 +992,6 @@ fn answerable_over_task_4() -> (Shell, Visit, Receiver<DataToBrain>) {
     (shell, visit, sent)
 }
 
-fn reply_to_3(words: &str) -> TasksInput {
-    TasksInput::Answer {
-        thread: ThreadId(3),
-        draft: Draft::default(),
-        words: words.into(),
-    }
-}
-
 impl Shell {
     pub(crate) fn card_panel() -> (Self, Receiver<DataToBrain>, Receiver<ControlToBrain>) {
         let (mut shell, _, sent) = answerable_over_task_4();
@@ -1201,12 +1015,12 @@ fn a_reply_while_another_task_works_asks_first_and_not_now_sends_nothing() {
         task: Some("task 4".into()),
     };
     assert_eq!(
-        card_told(&mut shell, &visit, reply_to_3("21 to 25")),
+        card_told(&mut shell, &visit, Does::Press(3, "21 to 25")),
         (vec![], Some(Some((ThreadId(3), asking))))
     );
     assert_eq!(target(&shell), Target::Task(ThreadId(3)));
     assert_eq!(
-        card_told(&mut shell, &visit, TasksInput::NotNow(ThreadId(3))),
+        card_told(&mut shell, &visit, Does::NotNow(3)),
         (vec![], Some(None))
     );
     assert_eq!(typed(&sent), []);
@@ -1222,28 +1036,42 @@ fn another_cards_reply_closes_a_question_its_field_left() {
     let asking = || compose::Asking {
         task: Some("task 4".into()),
     };
-    drop(card_told(&mut shell, &visit, reply_to_3("21 to 25")));
-    let reply_to_5 = TasksInput::Answer {
-        thread: ThreadId(5),
-        draft: Draft::default(),
-        words: "yes".into(),
-    };
+    drop(card_told(&mut shell, &visit, Does::Press(3, "21 to 25")));
     assert_eq!(
-        card_told(&mut shell, &visit, reply_to_5),
+        card_told(&mut shell, &visit, Does::Press(5, "yes")),
         (vec![], Some(Some((ThreadId(5), asking()))))
     );
     assert_eq!(target(&shell), Target::Task(ThreadId(5)));
     assert_eq!(
-        card_told(&mut shell, &visit, TasksInput::NotNow(ThreadId(3))),
+        card_told(&mut shell, &visit, Does::NotNow(3)),
         (vec![], None),
         "card 3's closing leaves card 5's question"
     );
     assert_eq!(
-        card_told(&mut shell, &visit, TasksInput::NotNow(ThreadId(5))),
+        card_told(&mut shell, &visit, Does::NotNow(5)),
         (vec![], Some(None))
     );
     assert_eq!(typed(&sent), []);
     assert_eq!(target(&shell), Target::Kumo);
+}
+
+/// A card's field that leaves while its question shows closes the question as Not now does, so
+/// the pump keeps no question no field answers, and the words stay the task's. Mutation: drop the
+/// leave's close.
+#[test]
+fn a_card_field_leaving_on_its_question_closes_it() {
+    let (mut shell, visit, sent) = answerable_over_task_4();
+    drop(card_told(&mut shell, &visit, Does::Press(3, "21 to 25")));
+    assert_eq!(target(&shell), Target::Task(ThreadId(3)));
+    assert_eq!(card_leaves(&mut shell, &visit, ThreadId(3)), "21 to 25");
+    assert_eq!(
+        card_told(&mut shell, &visit, Does::Settle),
+        (vec![], Some(None))
+    );
+    assert_eq!(target(&shell), Target::Kumo);
+    assert_eq!(typed(&sent), []);
+    let (_, words) = card_field(&mut shell, &visit, ThreadId(3)).expect("the card writes again");
+    assert_eq!(words, "21 to 25");
 }
 
 /// Send and stop it spends the card's question once: the reply as it reads now replaces the
@@ -1252,20 +1080,14 @@ fn another_cards_reply_closes_a_question_its_field_left() {
 #[test]
 fn a_cards_send_and_stop_it_replaces_the_working_task_once() {
     let (mut shell, visit, sent) = answerable_over_task_4();
-    drop(card_told(&mut shell, &visit, reply_to_3("21 to 25")));
-    let replace = || TasksInput::Replace {
-        thread: ThreadId(3),
-        words: "21 to 26".into(),
-    };
+    drop(card_told(&mut shell, &visit, Does::Press(3, "21 to 25")));
+    let replace = || Does::Confirm(3, "21 to 26");
     assert_eq!(
         card_told(&mut shell, &visit, replace()),
-        (
-            vec![(ThreadId(3), Submission::Refused(Text::TurnBusy))],
-            Some(None)
-        ),
+        (vec![], Some(None)),
         "consent was given to other words"
     );
-    drop(card_told(&mut shell, &visit, reply_to_3("21 to 26")));
+    drop(card_told(&mut shell, &visit, Does::Press(3, "21 to 26")));
     assert_eq!(
         card_told(&mut shell, &visit, replace()),
         (vec![(ThreadId(3), Submission::Sent)], Some(None))
@@ -1301,7 +1123,7 @@ fn a_cards_question_closes_once_the_working_task_ends() {
         task: Some("task 4".into()),
     };
     assert_eq!(
-        card_told(&mut shell, &visit, reply_to_3("21 to 25")),
+        card_told(&mut shell, &visit, Does::Press(3, "21 to 25")),
         (vec![], Some(Some((ThreadId(3), asking))))
     );
     let _ = shell.apply(LinkEvent::RunState {
@@ -1319,10 +1141,7 @@ fn a_cards_question_closes_once_the_working_task_ends() {
         Some(None)
     );
     assert_eq!(target(&shell), Target::Kumo);
-    let replace = TasksInput::Replace {
-        thread: ThreadId(3),
-        words: "21 to 25".into(),
-    };
+    let replace = Does::Confirm(3, "21 to 25");
     assert_eq!(card_told(&mut shell, &visit, replace), (vec![], None));
     assert_eq!(typed(&sent), []);
     assert_eq!(
@@ -1736,7 +1555,6 @@ fn a_queued_card_reply_cannot_reselect_its_open_task() {
     let task = ThreadId(3);
     let words = "21 to 25";
     let open = NativeEvent::Tasks(visit.clone(), TasksInput::Open(Open::Task(task)));
-    let reply = NativeEvent::Tasks(visit.clone(), reply_to_3(words));
     let _ = shell.native(open, Instant::now());
     let mut opened = None;
     settle(&mut shell, &mut |_| {}, &mut |next| {
@@ -1758,11 +1576,9 @@ fn a_queued_card_reply_cannot_reselect_its_open_task() {
     drop(controls(&heard));
     drop(reads(&sent));
 
-    let _ = shell.native(reply, Instant::now());
-    let mut answered = false;
-    settle(&mut shell, &mut |_| {}, &mut |next| {
-        answered |= matches!(next, Next::Answered(..));
-    });
+    let answered = !card_told(&mut shell, &visit, Does::Press(3, words))
+        .0
+        .is_empty();
     assert_eq!(shell.chat.runs_mut().take_hold_cancel(), None);
     assert_eq!(
         revision(&shell),
@@ -1834,7 +1650,7 @@ fn a_hidden_card_reply_cannot_take_another_cards_question() {
         task: Some("task 4".into()),
     };
     assert_eq!(
-        card_told(&mut shell, &visit, reply_to_3("21 to 25")),
+        card_told(&mut shell, &visit, Does::Press(3, "21 to 25")),
         (vec![], Some(Some((ThreadId(3), question))))
     );
     let selected = revision(&shell);
@@ -1854,7 +1670,7 @@ fn a_hidden_card_reply_cannot_take_another_cards_question() {
     assert_eq!(revision(&shell), selected);
     assert_eq!(target(&shell), Target::Task(ThreadId(3)));
     assert_eq!(
-        card_told(&mut shell, &visit, TasksInput::NotNow(ThreadId(3))),
+        card_told(&mut shell, &visit, Does::NotNow(3)),
         (vec![], Some(None))
     );
     assert_eq!(target(&shell), Target::Task(ThreadId(5)));
@@ -1868,7 +1684,7 @@ fn a_hidden_card_reply_cannot_take_another_cards_question() {
 #[test]
 fn only_an_entry_into_the_current_pane_closes_a_cards_question() {
     let (mut shell, visit, sent) = answerable_over_task_4();
-    drop(card_told(&mut shell, &visit, reply_to_3("21 to 25")));
+    drop(card_told(&mut shell, &visit, Does::Press(3, "21 to 25")));
     let selected = revision(&shell);
     let pane = |shell: &mut Shell, open| {
         let _ = shell.native(
@@ -1896,19 +1712,19 @@ fn only_an_entry_into_the_current_pane_closes_a_cards_question() {
         entered(&composer, old),
         entered(&Visit::new(Host::Panel(1)), current),
     ] {
-        assert_eq!(card_told(&mut shell, &visit, late), (vec![], None));
+        assert_eq!(
+            card_told(&mut shell, &visit, Does::Tasks(late)),
+            (vec![], None)
+        );
         assert_eq!(target(&shell), Target::Task(ThreadId(3)));
     }
     assert_eq!(
-        card_told(&mut shell, &visit, entered(&composer, current)),
+        card_told(&mut shell, &visit, Does::Tasks(entered(&composer, current))),
         (vec![], Some(None))
     );
     assert_eq!(target(&shell), Target::Task(ThreadId(5)));
     assert_eq!(revision(&shell), selected + 1, "one switch, to the detail");
-    let replace = TasksInput::Replace {
-        thread: ThreadId(3),
-        words: "21 to 25".into(),
-    };
+    let replace = Does::Confirm(3, "21 to 25");
     assert_eq!(card_told(&mut shell, &visit, replace), (vec![], None));
     assert_eq!(typed(&sent), []);
 }

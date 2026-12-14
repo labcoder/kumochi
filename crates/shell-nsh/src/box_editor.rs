@@ -5,7 +5,7 @@
 use std::rc::Rc;
 
 use kumochi_protocol::message::Content;
-use kumochi_shell_core::custody::{Answer, EditorId, Entered, Pane, SlotKey, Source, Write};
+use kumochi_shell_core::custody::{Answer, EditorId, Entered, Field, Pane, SlotKey, Source, Write};
 use kumochi_shell_core::presence::typing::{self, Submission};
 use kumochi_shell_core::runs::Target;
 use kumochi_shell_core::strings::Text;
@@ -40,6 +40,8 @@ pub(crate) struct BoxEditor {
     post: Stored<Option<Post>>,
     editors: Editors,
     owner: Owner,
+    /// A host's message box, or a Needs you card's reply field.
+    field: Field,
 }
 
 /// The boxes mounted now, by editor: a tell reaches its box whichever host shows it.
@@ -76,6 +78,26 @@ impl Editors {
 
     fn forget(self, id: EditorId) {
         self.mounted.with(|all| all.retain(|m| m.id != id));
+    }
+
+    /// Which field a tell is for: a card's reply, or the box's, also once its editor is gone.
+    pub(crate) fn field(self, told: &BoxTold) -> Field {
+        let editor = match told {
+            BoxTold::Entered { editor, .. } | BoxTold::Kept { editor, .. } => Some(*editor),
+            BoxTold::Write(write) | BoxTold::Clear { write, .. } => Some(write.editor),
+            BoxTold::Resume(_) => self.pressed.get(),
+        };
+        self.mounted.with(|all| {
+            (all.iter())
+                .find(|m| Some(m.id) == editor)
+                .map_or(Field::Box, |m| m.editor.field)
+        })
+    }
+
+    /// Whether `editor`'s field holds nothing.
+    pub(crate) fn emptied(self, editor: EditorId) -> bool {
+        self.find(editor)
+            .is_some_and(|editor| editor.draft.with_untracked(String::is_empty))
     }
 
     /// The pump's tell for one box; the refusal the boxes show, if it says one.
@@ -146,8 +168,8 @@ impl Editors {
         self.entered(editor, Entered::Stale);
     }
 
-    /// A send's answer from the pump's own path (the pictured send, a Carry on): the box that
-    /// shows `to` settles it as today's box did, which counts as an edit.
+    /// A Carry on's answer, from the pump's own path: the box that shows `to` settles it as
+    /// today's box did, which counts as an edit.
     pub(crate) fn answered(self, to: Target, sent: &str, submission: Submission) {
         self.rewrite(to, |draft| typing::settle(draft, sent, submission));
     }
@@ -164,10 +186,18 @@ impl Editors {
     /// The words of the box that writes now, as a person reads them; empty when none writes.
     #[cfg(test)]
     pub(crate) fn shown_for_tests(self) -> String {
+        self.writing_for_tests(Field::Box)
+            .map_or_else(String::new, |(_, words)| words)
+    }
+
+    /// Where the newest `field` that writes now stands, and its words.
+    #[cfg(test)]
+    pub(crate) fn writing_for_tests(self, field: Field) -> Option<(Source, String)> {
         self.mounted.with(|all| {
             (all.iter().rev())
-                .find(|m| !m.left && m.editor.phase.get_untracked() == Phase::Writes)
-                .map_or_else(String::new, |m| m.editor.draft.get_untracked())
+                .map(|m| m.editor)
+                .filter(|e| e.field == field && e.phase.get_untracked() == Phase::Writes)
+                .find_map(|e| Some((e.at.get()?, e.draft.get_untracked())))
         })
     }
 
@@ -217,6 +247,15 @@ impl Editors {
 
 impl BoxEditor {
     pub(crate) fn new(editors: Editors) -> Self {
+        Self::of(editors, Field::Box)
+    }
+
+    /// A Needs you card's reply field, whose refusals its card shows.
+    pub(crate) fn card(editors: Editors) -> Self {
+        Self::of(editors, Field::Card)
+    }
+
+    fn of(editors: Editors, field: Field) -> Self {
         let (owner, make) = create_root(|| {
             (
                 signal(String::new()),
@@ -237,6 +276,7 @@ impl BoxEditor {
             post,
             editors,
             owner,
+            field,
         }
     }
 

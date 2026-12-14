@@ -1,12 +1,16 @@
 use std::cell::RefCell;
 
 use kumochi_protocol::message::{TaskCounts, ThreadId};
-use kumochi_shell_core::presence::typing::Submission;
+use kumochi_shell_core::custody::{
+    Answer, Custody, EditorId, Entered, Facts, Field, Host, Kind, Pressed, Shown, Source,
+};
+use kumochi_shell_core::presence::typing::{Admission, Submission};
 use nsh_core::element::{Component, NoEvent, Root, Runtime, Scope};
 use nsh_core::{Core, EventKind, EventPayload, MountItem, Points, Size as Extent};
 
 use super::*;
 use crate::platform::TextEngine;
+use crate::platform::shell::chat::boxed::BoxInput;
 use crate::platform::shell::chat::compose::Asking;
 use crate::platform::shell::chat::tasks::{Stopped, StoppedBy};
 use crate::ui::theme as palette;
@@ -93,7 +97,7 @@ impl Component for Overview {
     type Event = NoEvent;
 
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
-        let state = TasksState::new();
+        let state = TasksState::fixture();
         state.cards.set(shown());
         content(state, || false, |_| {})
     }
@@ -206,7 +210,7 @@ impl Component for Given {
     type Event = NoEvent;
 
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
-        let state = TasksState::new();
+        let state = TasksState::fixture();
         state
             .cards
             .set(GIVEN.take().expect("cards for the overview"));
@@ -413,102 +417,197 @@ fn the_search_field_says_search_and_is_named_for_tasks() {
     assert_eq!(label.as_deref(), Some("Search tasks"));
 }
 
-impl TasksState {
-    pub(in crate::platform) fn reopen_reply(self, thread: ThreadId) {
-        if self.answering.get_untracked() != Some(thread) {
-            self.toggle(thread);
+/// Custody where the pump would be, for the card reply fields a test mounts: each post is decided
+/// as it comes, and what custody doesn't answer on its own goes to `kept`.
+#[derive(Clone)]
+pub(super) struct CardDesk(Rc<RefCell<Desk>>);
+
+struct Desk {
+    custody: Custody,
+    queue: Vec<TasksInput>,
+    draining: bool,
+    kept: Rc<dyn Fn(TasksInput)>,
+    state: TasksState,
+}
+
+/// What a card's press reads: task 2 needs you, and the pair takes turns.
+fn card_facts() -> Facts<'static> {
+    Facts {
+        pair: Some(1),
+        admission: Admission::Proceed,
+        main: Some(ThreadId(1)),
+        turn: 1,
+        working: None,
+        needs_you: &[ThreadId(2)],
+    }
+}
+
+impl CardDesk {
+    /// Custody showing the overview, `state`'s cards projected under its pane.
+    pub(super) fn new(state: TasksState, kept: impl Fn(TasksInput) + 'static) -> Self {
+        let mut custody = Custody::default();
+        let _ = custody.intent(Shown::Overview);
+        let pane = custody.pane();
+        state.cards.update(|cards| cards.reply_pane = Some(pane));
+        Self(Rc::new(RefCell::new(Desk {
+            custody,
+            queue: Vec::new(),
+            draining: false,
+            kept: Rc::new(kept),
+            state,
+        })))
+    }
+
+    /// Where the view sends what its cards post.
+    pub(super) fn send(&self) -> impl Fn(TasksInput) + Clone + use<> {
+        let desk = self.clone();
+        move |input| desk.post(input)
+    }
+
+    fn post(&self, input: TasksInput) {
+        let mut desk = self.0.borrow_mut();
+        desk.queue.push(input);
+        if std::mem::replace(&mut desk.draining, true) {
+            return;
+        }
+        drop(desk);
+        loop {
+            let mut desk = self.0.borrow_mut();
+            if desk.queue.is_empty() {
+                desk.draining = false;
+                return;
+            }
+            let input = desk.queue.remove(0);
+            let Desk {
+                custody,
+                state,
+                kept,
+                ..
+            } = &mut *desk;
+            let (state, kept) = (*state, Rc::clone(kept));
+            let told = match input {
+                TasksInput::Card(_, BoxInput::Enter { editor, slot, pane }) => {
+                    let entered = custody.enter(editor, Host(0), Field::Card, slot, pane);
+                    Some(BoxTold::Entered { editor, entered })
+                }
+                TasksInput::Card(_, BoxInput::Answered { id, answer }) => {
+                    custody.answered(id, answer).map(BoxTold::Write)
+                }
+                TasksInput::Card(_, BoxInput::Leave { source, words }) => {
+                    custody.leave(source, words).map(BoxTold::Write)
+                }
+                other => {
+                    drop(desk);
+                    kept(other);
+                    continue;
+                }
+            };
+            drop(desk);
+            if let Some(told) = told {
+                state.told(told);
+            }
         }
     }
 
-    pub(in crate::platform) fn with_reply(thread: ThreadId, words: &str) -> Self {
-        let state = Self::new();
-        state.toggle(thread);
-        state.edit_reply(words);
-        state
+    /// Leaves `words` in `thread`'s draft, as a field that typed them and closed does.
+    pub(super) fn parked(self, thread: ThreadId, words: &str) -> Self {
+        let mut desk = self.0.borrow_mut();
+        let custody = &mut desk.custody;
+        let (editor, slot, pane) = (EditorId(u64::MAX), SlotKey::Task(thread), custody.pane());
+        let Entered::Took { write, .. } = custody.enter(editor, Host(0), Field::Card, slot, pane)
+        else {
+            panic!("an idle task slot takes its card");
+        };
+        let at = Source {
+            editor,
+            basis: write.generation,
+            edits: 0,
+        };
+        assert_eq!(custody.answered(write.id, Answer::Applied(at)), None);
+        assert_eq!(custody.leave(Source { edits: 1, ..at }, words.into()), None);
+        drop(desk);
+        self
+    }
+
+    /// Decides `source`'s press now.
+    fn press(&self, source: Source) -> Pressed {
+        (self.0.borrow_mut().custody).press(source, Kind::Plain, &card_facts())
     }
 }
 
+/// A refused reply keeps its words and says why under its card; the clear of a sent one empties
+/// the field and closes it, and the words don't come back when the card opens again. Mutation:
+/// drop the close or the notice in `TasksState::told`.
 #[test]
-fn a_reply_keeps_its_words_until_sent_as_they_read_and_then_its_field_closes() {
+fn a_cards_refusal_shows_under_it_and_its_sent_reply_closes_it() {
     let runtime = Runtime::default();
     let _entered = runtime.enter();
-    let state = TasksState::new();
+    let state = TasksState::fixture();
+    state.cards.set(shown());
+    let pressed: Rc<RefCell<Vec<TasksInput>>> = Rc::default();
+    let desk = CardDesk::new(state, {
+        let pressed = Rc::clone(&pressed);
+        move |input| pressed.borrow_mut().push(input)
+    });
+    let field = BoxEditor::card(state.editors);
+    let send = desk.send();
+    field.connect(move |input| {
+        if let compose::Input::Box(input) = input {
+            send(TasksInput::Card(ThreadId(2), input));
+        }
+    });
     state.toggle(ThreadId(2));
-    state.reply.set("21 to 25".into());
-    let told = |submission| Told::Answered {
-        sent: "21 to 25".into(),
-        submission,
-        to: kumochi_shell_core::runs::Target::Task(ThreadId(2)),
+    let pane = state.cards.with_untracked(|cards| cards.reply_pane);
+    field.follow(pane.map(|pane| (SlotKey::Task(ThreadId(2)), pane)));
+    assert!(field.edited("21 to 25"));
+    field.press();
+    let [TasksInput::Card(ThreadId(2), BoxInput::Press { source, words })] = &pressed.take()[..]
+    else {
+        panic!("the field pressed once");
     };
-    let draft = state.draft_stamp(ThreadId(2));
-    state.answered(
-        ThreadId(2),
-        &draft,
-        told(Submission::Refused(Text::TurnBusy)),
-    );
-    assert_eq!(state.reply.get_untracked(), "21 to 25");
-    assert_eq!(state.notice.get_untracked(), Some(Text::TurnBusy));
-    assert_eq!(state.answering.get_untracked(), Some(ThreadId(2)));
-    state.answered(ThreadId(3), &draft, told(Submission::Sent));
+    assert_eq!(words, "21 to 25");
+    state.told(BoxTold::Kept {
+        editor: source.editor,
+        text: Text::TurnBusy,
+    });
+    let shows = |state: TasksState| {
+        (
+            field.draft.get_untracked(),
+            state.notice.get_untracked(),
+            state.answering.get_untracked(),
+        )
+    };
     assert_eq!(
-        state.reply.get_untracked(),
-        "21 to 25",
-        "another card's answer leaves this field"
+        shows(state),
+        ("21 to 25".into(), Some(Text::TurnBusy), Some(ThreadId(2)))
     );
-    state.answered(ThreadId(2), &draft, told(Submission::Sent));
-    assert_eq!(state.reply.get_untracked(), "");
-    assert_eq!(state.notice.get_untracked(), None);
-    assert_eq!(state.answering.get_untracked(), None);
-}
-
-#[test]
-fn a_refused_reply_keeps_its_words_when_its_card_closes_and_opens_again() {
-    let runtime = Runtime::default();
-    let _entered = runtime.enter();
-    let state = TasksState::new();
+    let Pressed::Send(permit) = desk.press(*source) else {
+        panic!("the reply goes to its task");
+    };
+    let sent = desk
+        .0
+        .borrow_mut()
+        .custody
+        .sent(permit, 1, "21 to 25".into());
+    state.told(BoxTold::Clear {
+        write: sent.clear.expect("the field is cleared"),
+        sent: "21 to 25".into(),
+    });
+    assert_eq!(shows(state), (String::new(), None, None));
+    field.unmount();
     state.toggle(ThreadId(2));
-    state.reply.set("21 to 25".into());
-    state.answered(
-        ThreadId(2),
-        &state.draft_stamp(ThreadId(2)),
-        Told::Answered {
-            sent: "21 to 25".into(),
-            submission: Submission::Refused(Text::TurnBusy),
-            to: kumochi_shell_core::runs::Target::Task(ThreadId(2)),
-        },
-    );
-    state.toggle(ThreadId(2));
-    assert_eq!(state.answering.get_untracked(), None);
-    state.toggle(ThreadId(2));
+    let field = BoxEditor::card(state.editors);
+    let send = desk.send();
+    field.connect(move |input| {
+        if let compose::Input::Box(input) = input {
+            send(TasksInput::Card(ThreadId(2), input));
+        }
+    });
+    field.follow(pane.map(|pane| (SlotKey::Task(ThreadId(2)), pane)));
+    assert_eq!(field.phase.get_untracked(), Writing::Writes);
     assert_eq!(
-        (state.reply.get_untracked(), state.notice.get_untracked()),
-        ("21 to 25".to_owned(), Some(Text::TurnBusy))
-    );
-    state.toggle(ThreadId(3));
-    assert_eq!(state.reply.get_untracked(), "", "another card starts empty");
-}
-
-#[test]
-fn a_reply_closed_before_its_answer_still_settles_its_words() {
-    let runtime = Runtime::default();
-    let _entered = runtime.enter();
-    let state = TasksState::new();
-    state.toggle(ThreadId(2));
-    state.reply.set("21 to 25".into());
-    state.toggle(ThreadId(2));
-    state.answered(
-        ThreadId(2),
-        &state.draft_stamp(ThreadId(2)),
-        Told::Answered {
-            sent: "21 to 25".into(),
-            submission: Submission::Sent,
-            to: kumochi_shell_core::runs::Target::Task(ThreadId(2)),
-        },
-    );
-    state.toggle(ThreadId(2));
-    assert_eq!(
-        (state.reply.get_untracked(), state.notice.get_untracked()),
-        (String::new(), None),
+        field.draft.get_untracked(),
+        "",
         "sent words don't come back"
     );
 }
@@ -524,17 +623,14 @@ impl Component for Replying {
     type Event = NoEvent;
 
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
-        let state = TasksState::new();
+        let state = TasksState::fixture();
         state.cards.set(shown());
+        let send = CardDesk::new(state, |input| {
+            REPLIED.with_borrow_mut(|all| all.push(input))
+        })
+        .send();
         state.toggle(ThreadId(2));
-        content(
-            state,
-            || false,
-            |input| match input {
-                TasksInput::Answer { .. } => REPLIED.with_borrow_mut(|all| all.push(input)),
-                other => CLOSED.with_borrow_mut(|all| all.push(other)),
-            },
-        )
+        content(state, || false, send)
     }
 }
 
@@ -587,25 +683,24 @@ fn an_open_reply_field_is_named_for_its_task_and_sends_its_words_there() {
     ));
     let replies = REPLIED.take();
     let [
-        TasksInput::Answer {
-            thread: ThreadId(2),
-            draft,
-            words,
-        },
+        TasksInput::Card(ThreadId(2), BoxInput::Press { source, words }),
         pressed,
     ] = replies.as_slice()
     else {
-        panic!("expected a post from nonblank Enter and one from Send, got {replies:?}");
+        panic!("expected a press from nonblank Enter and one from Send, got {replies:?}");
     };
     assert_eq!(words, "21 to 25");
+    assert_eq!(source.edits, 2, "the blank words and then the reply");
     assert_eq!(
         pressed,
-        &TasksInput::Answer {
-            thread: ThreadId(2),
-            draft: draft.clone(),
-            words: "21 to 25".into(),
-        },
-        "both gestures captured the same draft"
+        &TasksInput::Card(
+            ThreadId(2),
+            BoxInput::Press {
+                source: *source,
+                words: "21 to 25".into(),
+            }
+        ),
+        "both gestures pressed the same words at the same source"
     );
 }
 
@@ -621,7 +716,7 @@ impl Component for Questioned {
     type Event = NoEvent;
 
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
-        let state = TasksState::new();
+        let state = TasksState::fixture();
         state.cards.set(Cards {
             asking: Some((
                 ThreadId(2),
@@ -631,19 +726,47 @@ impl Component for Questioned {
             )),
             ..shown()
         });
+        let send =
+            CardDesk::new(state, |input| CLOSED.with_borrow_mut(|all| all.push(input))).send();
         state.toggle(ThreadId(2));
-        content(
-            state,
-            || false,
-            |input| {
-                CLOSED.with_borrow_mut(|all| all.push(input));
-            },
-        )
+        content(state, || false, send)
     }
 }
 
-/// A card collapsed on its question answers Not now for it, so the pump keeps no question that no
-/// card shows. Mutation: drop the question's cleanup.
+/// Not now for task 2's card from its field, at `edits` edits since custody's takeover.
+fn not_now(edits: u32) -> TasksInput {
+    TasksInput::Card(
+        ThreadId(2),
+        BoxInput::NotNow {
+            source: card_source(edits),
+        },
+    )
+}
+
+/// Where task 2's field stands `edits` edits after a fresh desk's takeover: the first editor, at
+/// the slot's first written generation.
+fn card_source(edits: u32) -> Source {
+    let mut custody = Custody::default();
+    let _ = custody.intent(Shown::Overview);
+    let pane = custody.pane();
+    let Entered::Took { write, .. } = custody.enter(
+        EditorId(1),
+        Host(0),
+        Field::Card,
+        SlotKey::Task(ThreadId(2)),
+        pane,
+    ) else {
+        panic!("an idle task slot takes its card");
+    };
+    Source {
+        editor: EditorId(1),
+        basis: write.generation,
+        edits,
+    }
+}
+
+/// A card collapsed on its question answers Not now for it, then hands custody its words, so the
+/// pump keeps no question that no card shows. Mutation: drop the question's cleanup.
 #[test]
 fn a_card_collapsed_on_its_question_answers_not_now() {
     let mut core = Core::new(
@@ -665,7 +788,7 @@ fn a_card_collapsed_on_its_question_answers_not_now() {
         &EventPayload::Press(nsh_core::PressEvent::default())
     ));
     drop(core.commit());
-    assert_eq!(CLOSED.take(), [TasksInput::NotNow(ThreadId(2))]);
+    assert_eq!(CLOSED.take(), [not_now(0)]);
 }
 
 /// Task 2's reply field, the second editor after Search.
@@ -688,10 +811,7 @@ fn reply_field(items: &[MountItem]) -> nsh_core::NodeId {
 /// reply's `on_change`, or close without the question.
 #[test]
 fn editing_a_reply_closes_the_question_that_shows_and_only_that() {
-    for (question, closed) in [
-        (true, vec![TasksInput::NotNow(ThreadId(2))]),
-        (false, Vec::new()),
-    ] {
+    for (question, closed) in [(true, vec![not_now(1)]), (false, Vec::new())] {
         CLOSED.take();
         let mut core = Core::new(
             TextEngine::default(),
@@ -730,7 +850,7 @@ impl Component for Opening {
                 OPENED.with_borrow_mut(|all| all.push(open));
             }
         };
-        let (head, overview) = (TasksState::new(), TasksState::new());
+        let (head, overview) = (TasksState::fixture(), TasksState::fixture());
         head.cards.set(Cards {
             open: Opened::Task {
                 id: ThreadId(4),
@@ -824,7 +944,7 @@ impl Component for Headed {
     type Event = NoEvent;
 
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
-        let state = TasksState::new();
+        let state = TasksState::fixture();
         state.cards.set(Cards {
             open: Opened::Task {
                 id: ThreadId(4),
@@ -951,7 +1071,7 @@ impl Component for StoppedOpen {
     type Event = NoEvent;
 
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
-        let state = TasksState::new();
+        let state = TasksState::fixture();
         state.cards.set(Cards {
             open: Opened::Task {
                 id: ThreadId(4),
@@ -1137,6 +1257,9 @@ mod detail {
     use nsh_core::NodeId;
     use nsh_core::element::spawn;
 
+    use crate::platform::shell::chat::boxed::BoxTold;
+    use crate::platform::shell::chat::compose::Told;
+
     const CARD: ThreadId = ThreadId(3);
 
     struct Panel {
@@ -1145,7 +1268,6 @@ mod detail {
         controls: Receiver<ControlToBrain>,
         events: Receiver<NativeEvent>,
         posts: Sender<Next>,
-        answers: Vec<(ThreadId, Submission)>,
         asking: Option<ThreadId>,
         /// Events a pump read but left for the next one.
         held: Vec<NativeEvent>,
@@ -1154,9 +1276,22 @@ mod detail {
     thread_local! {
         static PANEL: RefCell<Option<Panel>> = const { RefCell::new(None) };
         static WORDS: RefCell<(String, String, Option<Text>)> = const { RefCell::new((String::new(), String::new(), None)) };
+        /// What the pump told the card's field, and where the field stood when it last wrote.
+        static CARD_FIELD: RefCell<(Vec<Submission>, Option<Source>)> = const { RefCell::new((Vec::new(), None)) };
     }
 
-    /// The card's reply, the words of the box that writes now, and the card's notice.
+    /// What the pump told the card's reply field: `Sent` for its clear, `Refused` for a kept press.
+    fn answers() -> Vec<Submission> {
+        CARD_FIELD.with_borrow(|(told, _)| told.clone())
+    }
+
+    /// Where the card's field stood when it last wrote.
+    fn card_at() -> Source {
+        CARD_FIELD.with_borrow(|(_, at)| at.expect("the card's field wrote"))
+    }
+
+    /// The words of the card's reply field while it writes (also kept mounted under another pane),
+    /// of the box that writes now, and the card's notice.
     fn words() -> (String, String, Option<Text>) {
         WORDS.with_borrow(Clone::clone)
     }
@@ -1195,21 +1330,40 @@ mod detail {
             );
             header.admitted.set(true);
             effect(move || {
-                let (reply, notice) = (tasks.reply.get(), tasks.notice.get());
-                WORDS.with_borrow_mut(|words| (words.0, words.2) = (reply, notice));
+                let notice = tasks.notice.get();
+                WORDS.with_borrow_mut(|words| words.2 = notice);
             });
             spawn(async move {
                 while let Ok(next) = updates.recv().await {
                     match next {
                         Next::ChatChanged => conversation.changed(),
                         Next::Tasks(cards) => state.show_tasks(cards),
-                        Next::Answered(thread, draft, told) => state.answered(thread, &draft, told),
                         Next::Composer(composer) => state.composer(composer),
-                        Next::Compose(told) => state.told(told),
+                        Next::Compose(told) => {
+                            if let Told::Box(told) = &told
+                                && state.editors.field(told) == Field::Card
+                            {
+                                let answer = match told {
+                                    BoxTold::Clear { .. } => Some(Submission::Sent),
+                                    BoxTold::Kept { text, .. } => Some(Submission::Refused(*text)),
+                                    _ => None,
+                                };
+                                CARD_FIELD.with_borrow_mut(|(all, _)| all.extend(answer));
+                            }
+                            state.told(told);
+                        }
                         _ => {}
                     }
                     // The box's words as the pump left them; read here, where signals run.
                     WORDS.with_borrow_mut(|words| words.1 = state.editors.shown_for_tests());
+                    // The card's words while its field writes; none while no card shows.
+                    let card = state.editors.writing_for_tests(Field::Card);
+                    if let Some((at, _)) = card {
+                        CARD_FIELD.with_borrow_mut(|(_, was)| *was = Some(at));
+                    }
+                    WORDS.with_borrow_mut(|words| {
+                        words.0 = card.map(|(_, w)| w).unwrap_or_default()
+                    });
                 }
             });
             PANEL.replace(Some(Panel {
@@ -1218,7 +1372,6 @@ mod detail {
                 controls,
                 events,
                 posts,
-                answers: vec![],
                 asking: None,
                 held: Vec::new(),
             }));
@@ -1236,8 +1389,8 @@ mod detail {
     }
 
     impl Panel {
-        /// A round of what the view posted, then rounds of only the box traffic custody answers,
-        /// so a box's enter, takeover and answers land within the pump that caused them. Other
+        /// A round of what the view posted, then rounds of only the box and card traffic custody
+        /// answers, so a field's enter, takeover and answers land within the pump that caused them. Other
         /// events wait for the next pump.
         fn pump(&mut self, core: &mut Core<TextEngine>) -> Vec<MountItem> {
             let mut events = std::mem::take(&mut self.held);
@@ -1246,7 +1399,11 @@ mod detail {
             loop {
                 let (boxed, rest): (Vec<_>, Vec<_>) =
                     std::iter::from_fn(|| self.events.try_recv().ok()).partition(|event| {
-                        matches!(event, NativeEvent::Compose(_, chat::compose::Input::Box(_)))
+                        matches!(
+                            event,
+                            NativeEvent::Compose(_, chat::compose::Input::Box(_))
+                                | NativeEvent::Tasks(_, TasksInput::Card(..))
+                        )
                     });
                 self.held.extend(rest);
                 if boxed.is_empty() {
@@ -1273,9 +1430,6 @@ mod detail {
                     _ => {}
                 }
                 self.shell.card_panel_input(event, |next| {
-                    if let Next::Answered(thread, _, Told::Answered { submission, .. }) = &next {
-                        self.answers.push((*thread, *submission));
-                    }
                     if let Next::Tasks(cards) = &next {
                         self.asking = cards.asking.as_ref().map(|(id, _)| *id);
                     }
@@ -1348,7 +1502,7 @@ mod detail {
         );
         assert_eq!(words().0, "card words");
         assert_eq!(panel.asking, Some(CARD));
-        assert_eq!(panel.answers, []);
+        assert_eq!(answers(), []);
         assert_eq!(panel.turns(), []);
         (panel, core, items, revision)
     }
@@ -1395,7 +1549,7 @@ mod detail {
             panel.shell.chat.card_owner(),
             (Target::Task(CARD), revision, Some(CARD), true)
         );
-        assert_eq!(panel.answers, [(CARD, Submission::Sent)]);
+        assert_eq!(answers(), [Submission::Sent]);
         assert_eq!(take_words(), (String::new(), String::new(), None));
         assert_eq!(
             panel.turns(),
@@ -1420,7 +1574,7 @@ mod detail {
             take_words(),
             ("card words".into(), "box words".into(), None)
         );
-        assert_eq!(panel.answers, []);
+        assert_eq!(answers(), []);
         assert_eq!(panel.turns(), []);
         assert_eq!(
             panel.shell.chat.card_owner(),
@@ -1443,7 +1597,7 @@ mod detail {
         let quiet = |panel: &mut Panel, event| {
             let posts = panel.posts.clone();
             panel.shell.card_panel_input(event, |next| {
-                assert!(!matches!(next, Next::Answered(..) | Next::Compose(_)));
+                assert!(!matches!(next, Next::Compose(_)));
                 posts.try_send(next).expect("mounted view");
             });
         };
@@ -1456,10 +1610,13 @@ mod detail {
             &mut panel,
             NativeEvent::Tasks(
                 chat::Visit::new(tasks.host()),
-                TasksInput::Replace {
-                    thread: CARD,
-                    words: "card words".into(),
-                },
+                TasksInput::Card(
+                    CARD,
+                    BoxInput::Confirm {
+                        source: card_at(),
+                        words: "card words".into(),
+                    },
+                ),
             ),
         );
         assert!(chat.card_route() == (Some(tasks.clone()), None, Open::New));
@@ -1526,8 +1683,8 @@ mod detail {
             if current != tasks && visit == entered && current.host() == visit.host())
         );
         assert_eq!(chat.card_owner(), (Target::New, revision + 2, None, false));
-        assert_eq!(take_words(), ("card words".into(), String::new(), None));
-        assert_eq!(panel.answers, []);
+        assert_eq!(take_words(), (String::new(), String::new(), None));
+        assert_eq!(answers(), []);
         assert_eq!(panel.turns(), []);
     }
 
@@ -1555,6 +1712,11 @@ mod detail {
         drop(panel.pump(&mut core));
         drop(panel.pump(&mut core));
         assert!(chat.card_route() == (Some(tasks.clone()), None, Open::Overview));
+        assert_eq!(
+            words().0,
+            "task words",
+            "the card shows its task's one draft, as the task's box left it"
+        );
         press(&mut core, open);
         let again = panel.pump(&mut core);
         assert_eq!(labelled_input(&again, "Message task 3"), field);
@@ -1564,23 +1726,20 @@ mod detail {
         assert!(
             chat.card_route() == (Some(tasks.clone()), Some(current.clone()), Open::Task(CARD))
         );
-        assert_eq!(words(), ("card words".into(), "task words".into(), None));
+        assert_eq!(words(), (String::new(), "task words".into(), None));
         press(&mut core, labelled_input(&items, "Chat"));
         drop(panel.pump(&mut core));
         assert!(chat.card_route() == (None, Some(current.clone()), Open::Task(CARD)));
-        assert_eq!(words(), ("card words".into(), "Kumo words".into(), None));
+        assert_eq!(words(), (String::new(), "Kumo words".into(), None));
         press(&mut core, labelled_input(&items, "Tasks"));
         drop(panel.pump(&mut core));
         assert!(
             matches!(chat.card_route(), (Some(entered), Some(visit), Open::Task(CARD))
             if entered != tasks && visit == current && entered.host() == visit.host())
         );
-        assert_eq!(
-            take_words(),
-            ("card words".into(), "task words".into(), None)
-        );
+        assert_eq!(take_words(), (String::new(), "task words".into(), None));
         assert_eq!(chat.card_owner().0, Target::Task(CARD));
-        assert_eq!(panel.answers, []);
+        assert_eq!(answers(), []);
         assert_eq!(panel.turns(), []);
         assert_eq!(first_owner, (Target::Task(CARD), revision, None, false));
     }

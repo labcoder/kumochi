@@ -228,8 +228,8 @@ NativeShell's chat model (`shell/chat/boxed.rs`) wires custody in and decides no
   calls `paired(open)` with the open session's generation: whatever custody holds on any other pair comes
   home as delivery unknown, so the order a close and a new `Connected` are heard in doesn't matter.
 - A permit's frame goes only while `Runs` still targets the permit's thread on the permit's pair, through
-  `Runs::submit_claimed`; then `sent` takes the words. A refused frame and a press while a card's reply
-  holds the target give the permit back through `unsent`, which frees the slot. A permit waiting on the
+  `Runs::submit_claimed`; then `sent` takes the words. A refused frame and a box's press while a card's
+  reply holds the target give the permit back through `unsent`, which frees the slot. A permit waiting on the
   drain is carried as an `OwedPermit`: one dropped without being sent or given back is given back at the
   next settle, and fails a debug build there.
 - With the screen check ticked, custody decides the press as `Kind::Pictured`, so a stale source, a held
@@ -252,7 +252,13 @@ NativeShell's chat model (`shell/chat/boxed.rs`) wires custody in and decides no
 - A press waits while a question or a pictured cover stands. Not now and Confirm
   find the editor's question at any later source; Confirm then answers the offer only from the source it
   asked at, so after an edit it just closes the question and sends nothing.
-- On `TurnRefused` a card's reply settles first, then `Runs::refused`, then `heard(Refused)`. Esc, main
+- A Needs you card's reply field is an editor too (`Field::Card`) on its task's slot, entered while the
+  overview shows. The pump lets its press on only from a card under Needs you on the current Tasks visit,
+  lending the target to the task (`Model::card_ready`); custody then decides it as the box's, against the
+  overview with the task under Needs you. Its question is the overview's, answered with `confirm` and
+  closed with `decline`, also when its field leaves.
+- On `TurnRefused`, `Runs::refused`, then `heard(Refused)`; a card's reply is a claimed turn like the
+  box's, so its words come home the same way. Esc, main
   clear, erase and a hiding delete are `veto`es; Esc ends the claims whether or not anything moved.
   Esc, Stop and a committed main clear also take back a press waiting on the drain: its permit goes
   back through `unsent`, so nothing is sent after the cancel.

@@ -40,7 +40,7 @@ impl Component for Tab {
 
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
         let (cards, width, part) = MOUNT.take().expect("what to mount");
-        let state = TasksState::new();
+        let state = TasksState::fixture();
         state.cards.set(cards);
         let laid = move || wide(width);
         let send = |input| SENT.with_borrow_mut(|all| all.push(input));

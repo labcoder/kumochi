@@ -760,7 +760,6 @@ pub(super) fn owed(shell: &mut Shell) -> Vec<String> {
             Owed::Next(Next::Connections(_)) => "connections".to_owned(),
             Owed::Next(Next::ChatChanged) => "chat changed".to_owned(),
             Owed::Next(Next::Tasks(_)) => "tasks".to_owned(),
-            Owed::Next(Next::Answered(..)) => "answered".to_owned(),
             Owed::Next(Next::Renamed(..)) => "renamed".to_owned(),
             Owed::Next(Next::Compose(_)) => "compose".to_owned(),
             Owed::Next(Next::Composer(_)) => "composer".to_owned(),

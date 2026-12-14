@@ -31,7 +31,7 @@ impl Component for Tab {
     type Event = NoEvent;
 
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
-        let state = TasksState::new();
+        let state = TasksState::fixture();
         state.cards.set(CARDS.take().expect("cards for the tab"));
         view()
             .size_full()
@@ -279,13 +279,13 @@ fn rename_edits_in_place_shows_the_pumps_refusal_and_gives_the_focus_back() {
     let _typed = settled(&mut core, &mut items);
     assert!(press_on(&mut core, &items, "Save"));
     core.component_event(name, EventKind::SubmitEditing, &typed);
-    let words = TasksInput::Rename {
+    let words = || TasksInput::Rename {
         thread: ThreadId(4),
         title: "Trip".into(),
     };
     assert_eq!(
         POSTED.take(),
-        [words.clone(), words],
+        [words(), words()],
         "Save and Enter each send the words"
     );
     let edit = EventPayload::Text {

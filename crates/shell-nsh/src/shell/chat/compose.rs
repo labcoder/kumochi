@@ -253,7 +253,7 @@ impl Shell {
 
     pub(crate) fn compose(&mut self, visit: &Visit, input: Input, now: Instant) {
         if let Input::Box(input) = input {
-            return self.box_input(visit, input, now);
+            return self.box_input(visit, input, super::boxed::Route::Box, now);
         }
         if !self.admits_chat(visit.host()) || self.chat.0.borrow().visit.as_ref() != Some(visit) {
             return;
@@ -572,32 +572,17 @@ impl Shell {
                 .is_some_and(|s| s.generation() == generation) =>
             {
                 let mut m = self.chat.0.borrow_mut();
-                if let Some(thread) = thread
-                    && let Some(draft) = m.overview.refused(generation, turn, thread)
-                {
-                    if let Some(words) = m.runs.refused_card(turn, thread) {
-                        self.owed.push(Owed::Next(Next::Answered(
-                            thread,
-                            draft,
-                            Told::Restore {
-                                words,
-                                to: Target::Task(thread),
-                            },
-                        )));
-                    }
-                } else {
-                    // `Runs` settles its ledger and gives nothing back for a claimed turn, whose
-                    // words custody brings home.
-                    if let Some(text) = m.runs.refused(turn, thread) {
-                        let to = m.runs.target();
-                        m.compose.restore(text, to);
-                    }
-                    m.box_heard(Some(Heard::Refused {
-                        pair: generation,
-                        turn,
-                        target: thread,
-                    }));
+                // `Runs` settles its ledger and gives nothing back for a claimed turn, whose
+                // words custody brings home.
+                if let Some(text) = m.runs.refused(turn, thread) {
+                    let to = m.runs.target();
+                    m.compose.restore(text, to);
                 }
+                m.box_heard(Some(Heard::Refused {
+                    pair: generation,
+                    turn,
+                    target: thread,
+                }));
                 let pictured = (m.compose.pictured).take_if(|p| (p.0, p.1) == (generation, turn));
                 if let Some((_, _, editor)) = pictured {
                     let text = Text::TypedScreenFailed;

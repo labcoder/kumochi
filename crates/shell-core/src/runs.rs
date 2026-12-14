@@ -1354,14 +1354,6 @@ impl Runs {
             .text
     }
 
-    /// Settles the exact refusal of a Tasks reply, including a plain send. The card supplies
-    /// the receipt; only this owner can return text it has not discarded.
-    pub fn refused_card(&mut self, turn: u32, thread: ThreadId) -> Option<Content> {
-        self.refused_turn(turn, Some(thread))
-            .filter(|submitted| !submitted.claimed)?
-            .text
-    }
-
     /// Settles a refusal, returning its submission only while it still owns the input.
     fn refused_turn(&mut self, turn: u32, thread: Option<ThreadId>) -> Option<Submitted> {
         let at = self
