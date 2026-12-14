@@ -115,7 +115,8 @@ impl Policy {
                     || matches!(
                         (name, req.to_string().as_str()),
                         ("parakeet", "CC-BY-4.0")
-                            | ("voice-native-runtime", "MPL-2.0" | "BSL-1.0")
+                            | ("voice-native-runtime", "MPL-2.0")
+                            | ("voice-native-runtime" | "llama-cpp-vulkan", "BSL-1.0")
                             | ("lfm3-audio", "LicenseRef-LFM-Open-License-1.0")
                             | ("llama-cpp-vulkan", "Apache-2.0 WITH LLVM-exception")
                     )
@@ -558,6 +559,7 @@ mod tests {
                 .is_ok()
         );
         for (name, expression) in [
+            ("parakeet", "BSL-1.0"),
             ("unapproved-model", "CC-BY-4.0"),
             ("other", "MIT AND OFL-1.1"),
         ] {
