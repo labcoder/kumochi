@@ -269,6 +269,9 @@ impl Component for EmptyApp {
                     timer: timer_until,
                 };
                 let fixture = (start_mode() == constants::StartMode::Draw).then_some(DRAW_FIXTURE);
+                if fixture.is_some() {
+                    drawings.stamp_paints();
+                }
                 shell::Drawing {
                     drawings,
                     stage,
