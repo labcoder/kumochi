@@ -442,7 +442,10 @@ impl World {
     fn homes(&mut self, told: Vec<Told>, expected: &[(SlotKey, Why)]) {
         let mut got = Vec::new();
         for told in told {
-            if let Told::Home { slot, why, write } = told {
+            if let Told::Home {
+                slot, why, write, ..
+            } = told
+            {
                 got.push((slot, why));
                 self.writes.extend(write);
             }
@@ -454,6 +457,7 @@ impl World {
         let permit = Permit {
             id: waiting.id,
             kind: waiting.kind,
+            field: Field::Box,
             pair: waiting.pair,
             target: waiting.target,
             replaces: None,
@@ -667,6 +671,7 @@ impl World {
                     let permit = Permit {
                         id: waiting.id,
                         kind: waiting.kind,
+                        field: Field::Box,
                         pair: waiting.pair,
                         target: waiting.target,
                         replaces: None,
@@ -973,7 +978,10 @@ impl World {
         self.moves(&told, &moves);
         let mut got = Vec::new();
         for told in told {
-            if let Told::Home { slot, why, write } = told {
+            if let Told::Home {
+                slot, why, write, ..
+            } = told
+            {
                 got.push((slot, why));
                 self.writes.extend(write);
             }

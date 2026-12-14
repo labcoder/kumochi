@@ -4,14 +4,12 @@
 use std::cell::Cell;
 
 use kumochi_protocol::message::ThreadId;
-use kumochi_shell_core::presence::typing::Submission;
-use kumochi_shell_core::runs::Target;
 use nsh_core::element::{Component, NoEvent, Root, Scope, provide_context};
 use nsh_core::tailwind::state::FOCUSED;
 use nsh_core::{Core, MountItem, NodeId, Points, Size as Extent};
 
 use super::edits_tests::{field, focused, press, settled};
-use super::tests::{pressable, shown};
+use super::tests::{CardDesk, pressable, shown};
 use super::*;
 use crate::platform::TextEngine;
 use crate::platform::shell::chat::compose::Asking;
@@ -113,7 +111,7 @@ impl Component for Crossing {
     type Event = NoEvent;
 
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
-        let state = TasksState::new();
+        let state = TasksState::fixture();
         state.cards.set(Cards {
             open: Opened::Task {
                 id: ThreadId(4),
@@ -175,7 +173,7 @@ fn crossing_720_moves_the_focus_to_the_tab_only_from_the_part_that_went() {
     }
 }
 
-/// Task 2's reply open, its words typed, and "Answer" telling it they were sent.
+/// Task 2's reply open on its words, and "Answer" closing it as the clear of a sent reply does.
 struct Replying;
 
 impl Component for Replying {
@@ -183,27 +181,21 @@ impl Component for Replying {
     type Event = NoEvent;
 
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
-        let state = TasksState::new();
+        let state = TasksState::fixture();
         state.cards.set(shown());
+        let send = CardDesk::new(state, |_| {})
+            .parked(ThreadId(2), "21 to 25")
+            .send();
         state.toggle(ThreadId(2));
-        state.reply.set("21 to 25".into());
         let tab = element_ref();
         provide_context(Home(tab));
         view()
             .size_full()
             .child(button().accessibility_label("Tasks tab").element_ref(&tab))
             .child(button().accessibility_label("Answer").on_press(move || {
-                state.answered(
-                    ThreadId(2),
-                    &state.draft_stamp(ThreadId(2)),
-                    Told::Answered {
-                        sent: "21 to 25".into(),
-                        submission: Submission::Sent,
-                        to: Target::Task(ThreadId(2)),
-                    },
-                );
+                state.answering.set(None);
             }))
-            .child(content(state, || false, |_| {}))
+            .child(content(state, || false, send))
     }
 }
 
@@ -231,7 +223,7 @@ impl Component for Withdrawn {
     type Event = NoEvent;
 
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
-        let state = TasksState::new();
+        let state = TasksState::fixture();
         state.cards.set(Cards {
             asking: Some((
                 ThreadId(2),

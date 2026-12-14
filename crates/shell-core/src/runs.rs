@@ -662,12 +662,17 @@ impl Runs {
     /// The working task a hold at the current target would stop. A host must warn about this
     /// exact task before opting in to a replacement hold.
     pub fn hold_warning(&self) -> Option<WorkingTask> {
+        self.working_beside(self.thread())
+    }
+
+    /// The working task a send to `thread` would stop, read before input targets it.
+    pub fn working_beside(&self, thread: Option<ThreadId>) -> Option<WorkingTask> {
         let live = self.live.filter(|live| {
             !live.state_ended
                 && live.run > self.fence
                 && self.owned_disposition(live.run) == RunDisposition::Live
                 && Some(live.thread) != self.main
-                && Some(live.thread) != self.thread()
+                && Some(live.thread) != thread
         })?;
         Some(WorkingTask {
             thread: live.thread,
@@ -1351,14 +1356,6 @@ impl Runs {
             .filter(|submitted| {
                 !submitted.claimed && (submitted.replaces.is_some() || submitted.pictured)
             })?
-            .text
-    }
-
-    /// Settles the exact refusal of a Tasks reply, including a plain send. The card supplies
-    /// the receipt; only this owner can return text it has not discarded.
-    pub fn refused_card(&mut self, turn: u32, thread: ThreadId) -> Option<Content> {
-        self.refused_turn(turn, Some(thread))
-            .filter(|submitted| !submitted.claimed)?
             .text
     }
 

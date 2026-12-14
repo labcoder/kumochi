@@ -4,21 +4,23 @@
 use std::rc::Rc;
 
 use kumochi_protocol::message::{Phase, ThreadId};
-use kumochi_shell_core::presence::typing;
+use kumochi_shell_core::custody::SlotKey;
 use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::tasks::{Ago, Group, List, Open, Pending, Sleeping, ago};
 use nsh_base::{button, theme};
 use nsh_core::element::{
     Accessible, AdaptiveColor, Element, ElementRef, FontWeight, IntoElement, IntoReactive,
     ParentElement, ReadSignal, SharedString, Signal, StyleRefinement, Styled, cleanup, computed,
-    each, effect, element_ref, px, request_animation_frame, scroll, signal, stored, text, view,
-    when,
+    each, effect, element_ref, px, request_animation_frame, scroll, signal, stored, text,
+    untracked, view, when,
 };
 use nsh_core::{LiveRegion, SubmitBehavior};
 
+use crate::platform::box_editor::{BoxEditor, Editors, Phase as Writing};
 use crate::platform::shell::chat::TasksInput;
-use crate::platform::shell::chat::compose::Told;
-use crate::platform::shell::chat::tasks::{Card, CardLine, Cards, Draft, Opened};
+use crate::platform::shell::chat::boxed::BoxTold;
+use crate::platform::shell::chat::compose;
+use crate::platform::shell::chat::tasks::{Card, CardLine, Cards, Opened};
 use crate::platform::typing_view::replace_question;
 use crate::ui::button::{Kind, action, action_button, compact};
 use crate::ui::control::{Pressable, clear};
@@ -32,14 +34,13 @@ use crate::ui::theme::{Size, Tone, length, text_input};
 pub(crate) struct TasksState {
     pub(crate) cards: Signal<Cards>,
     pub(crate) search: Signal<String>,
-    /// The Needs you card whose reply field is open.
+    /// The Needs you card whose reply field is open: a custody editor on its task's slot, so
+    /// its words are that task's draft.
     pub(crate) answering: Signal<Option<ThreadId>>,
-    pub(crate) reply: Signal<String>,
-    /// The card `reply`'s words were typed for, so reopening it keeps them, with the stamp a
-    /// press took of exactly those words.
-    replying: Signal<Option<(ThreadId, Option<Draft>)>>,
-    /// Why the last reply wasn't sent.
-    pub(crate) notice: Signal<Option<Text>>,
+    /// The boxes and reply fields mounted now, by editor.
+    pub(crate) editors: Editors,
+    /// Why a card's last reply wasn't sent, under that card whether or not its field is open.
+    pub(crate) notice: Signal<Option<(ThreadId, Text)>>,
     /// The task whose Delete… question shows; each host asks its own.
     pub(crate) asking: Signal<Option<ThreadId>>,
     /// The open task whose name is being edited, with why the last words weren't sent.
@@ -49,18 +50,23 @@ pub(crate) struct TasksState {
 }
 
 impl TasksState {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(editors: Editors) -> Self {
         Self {
             cards: signal(Cards::default()),
             search: signal(String::new()),
             answering: signal(None),
-            reply: signal(String::new()),
-            replying: signal(None),
+            editors,
             notice: signal(None),
             asking: signal(None),
             renaming: signal(None),
             name: signal(String::new()),
         }
+    }
+
+    /// A host's state over boxes of its own.
+    #[cfg(test)]
+    pub(crate) fn fixture() -> Self {
+        Self::new(Editors::new())
     }
 
     /// This host's copy, with its own Delete… question, so only the window that asked shows it.
@@ -81,6 +87,37 @@ impl TasksState {
         }
     }
 
+    /// Custody's tell for a card's reply field: a refusal, or a reply that came back unsent,
+    /// shows under its card, so one whose sent field closed still says so; a sent reply that
+    /// leaves its field empty closes it.
+    pub(crate) fn told(self, told: BoxTold) {
+        let to = match &told {
+            BoxTold::Unsent { thread, .. } => Some(*thread),
+            _ => self.answering.get_untracked(),
+        };
+        let cleared = match &told {
+            BoxTold::Clear { write, .. } => Some(write.editor),
+            _ => None,
+        };
+        if let Some((text, thread)) = self.editors.told(told).zip(to) {
+            self.notice.set(Some((thread, text)));
+        } else if cleared.is_some()
+            && let Some(thread) = to
+        {
+            self.unsay(thread);
+        }
+        if cleared.is_some_and(|editor| self.editors.emptied(editor)) {
+            self.answering.set(None);
+        }
+    }
+
+    /// Takes `thread`'s notice away, leaving another card's.
+    fn unsay(self, thread: ThreadId) {
+        if (self.notice).with_untracked(|notice| notice.is_some_and(|(on, _)| on == thread)) {
+            self.notice.set(None);
+        }
+    }
+
     /// Opens a Needs you card's reply field, closing any other, or closes its own.
     fn toggle(self, thread: ThreadId) {
         if self.answering.get_untracked() == Some(thread) {
@@ -88,82 +125,7 @@ impl TasksState {
             return;
         }
         self.answering.set(Some(thread));
-        if self
-            .replying
-            .with_untracked(|replying| replying.as_ref().map(|(on, _)| *on))
-            != Some(thread)
-        {
-            self.retire_draft();
-            self.replying.set(Some((thread, None)));
-            self.reply.set(String::new());
-            self.notice.set(None);
-        }
-    }
-
-    fn retire_draft(self) {
-        self.replying.update(|replying| {
-            if let Some(draft) = replying.as_mut().and_then(|(_, draft)| draft.take()) {
-                draft.retire();
-            }
-        });
-    }
-
-    pub(in crate::platform) fn edit_reply(self, words: &str) {
-        if self.reply.with_untracked(|reply| reply != words) {
-            self.retire_draft();
-            self.reply.set(words.to_owned());
-        }
-        self.notice.set(None);
-    }
-
-    /// A press's stamp, kept with `thread`'s words; any other press gets one no answer matches.
-    fn draft_stamp(self, thread: ThreadId) -> Draft {
-        let mut stamp = None;
-        self.replying.update(|replying| {
-            if let Some((on, draft)) = replying
-                && *on == thread
-            {
-                stamp = Some(draft.get_or_insert_default().clone());
-            }
-        });
-        stamp.unwrap_or_default()
-    }
-
-    pub(in crate::platform) fn answer(self, thread: ThreadId, words: String) -> TasksInput {
-        TasksInput::Answer {
-            thread,
-            draft: self.draft_stamp(thread),
-            words,
-        }
-    }
-
-    pub(crate) fn answered(self, thread: ThreadId, draft: &Draft, told: Told) {
-        if !self.replying.with_untracked(|replying| {
-            matches!(replying, Some((on, Some(current))) if *on == thread && current == draft)
-        }) {
-            return;
-        }
-        match told {
-            Told::Answered {
-                sent, submission, ..
-            } => {
-                let mut reply = self.reply.get_untracked();
-                typing::settle(&mut reply, &sent, submission);
-                let mut notice = self.notice.get_untracked();
-                submission.update_notice(&mut None::<()>, &mut notice);
-                self.notice.set(notice);
-                if reply.is_empty() {
-                    self.answering.set(None);
-                }
-                self.reply.set(reply);
-            }
-            Told::Restore { words, .. } => {
-                self.edit_reply(words.as_str());
-                self.answering.set(Some(thread));
-                self.notice.set(Some(Text::TurnNotSent));
-            }
-            Told::Box(_) => {}
-        }
+        self.unsay(thread);
     }
 
     /// The tab's number: the brain's count of tasks that need you.
@@ -652,6 +614,7 @@ fn card_view(
     let part = element_ref();
     keep_focus(part, open, focus::home());
     let (replied, named) = (Rc::clone(&strings), Rc::clone(&strings));
+    let notice = notice_line(state, id, &strings);
     let opens = send.clone();
     let aside = move || {
         let shown_ms = state.cards.with(|c| c.shown_ms);
@@ -740,35 +703,80 @@ fn card_view(
         .child(head)
         .child(edits::pending_line(state, id, pending))
         .child(when(open, move || {
-            reply(state, card, Rc::clone(&replied), send.clone(), part)
+            reply(state, card, &replied, send.clone(), part)
         }))
+        .child(notice)
 }
 
-/// A Needs you card's reply field, focused as it opens: Enter or Send sends its words to the task,
-/// and the line under it says why a reply wasn't sent. One that would stop another task's run asks
-/// the box's question first, whose Not now takes the focus and whose answer leaves the words.
-fn reply(
+/// Why `thread`'s last reply wasn't sent, under its card whether or not its field is open.
+pub(super) fn notice_line(
+    state: TasksState,
+    thread: ThreadId,
+    strings: &Rc<Strings>,
+) -> impl IntoElement + use<> {
+    let strings = Rc::clone(strings);
+    let said = move || {
+        (state.notice).with(|notice| notice.filter(|(on, _)| *on == thread).map(|(_, text)| text))
+    };
+    when(
+        move || said().is_some(),
+        move || {
+            let strings = Rc::clone(&strings);
+            caption(move || said().map_or_default(|text| strings.get(text)))
+                .pl(px(24.0))
+                .accessibility_live_region(|| LiveRegion::Polite)
+                .text_color(|| theme().destructive)
+        },
+    )
+}
+
+/// The custody editor of `thread`'s reply field, sending what it tells the pump as the card's.
+/// It enters the task's slot under custody's projection, again under a new one, and leaves with
+/// the field.
+fn card_editor(
+    editors: Editors,
+    cards: Signal<Cards>,
+    thread: ThreadId,
+    send: impl Fn(TasksInput) + 'static,
+) -> BoxEditor {
+    let editor = BoxEditor::card(editors);
+    editor.connect(move |input| {
+        if let compose::Input::Box(input) = input {
+            send(TasksInput::Card(thread, input));
+        }
+    });
+    effect(move || {
+        let pane = cards.with(|c| c.reply_pane);
+        untracked(|| editor.follow(pane.map(|pane| (SlotKey::Task(thread), pane))));
+    });
+    cleanup(move || editor.unmount());
+    editor
+}
+
+/// A Needs you card's reply field, focused as it opens: a custody editor on the card's task, so
+/// its words are that task's draft. Enter or Send sends them to the task, and its card says why
+/// a reply wasn't sent. One that would stop another task's run asks the box's question
+/// first, whose Not now takes the focus and whose answer leaves the words.
+fn reply<S: Fn(TasksInput) + Clone + 'static>(
     state: TasksState,
     card: ReadSignal<Card>,
-    strings: Rc<Strings>,
-    send: impl Fn(TasksInput) + Clone + 'static,
+    strings: &Strings,
+    send: S,
     part: ElementRef,
-) -> impl IntoElement {
-    let TasksState {
-        reply,
-        notice,
-        cards,
-        ..
-    } = state;
+) -> impl IntoElement + use<S> {
+    let TasksState { cards, editors, .. } = state;
     let (thread, hint) =
         card.with_untracked(|card| (card.id, strings.with_task(Text::TasksReply, &card.title)));
+    let editor = card_editor(editors, cards, thread, send.clone());
+    let draft = editor.draft;
+    let writes = move || editor.phase.get() == Writing::Writes;
     let sendable = move || {
         state.answering.get() == Some(thread)
-            && reply.with(|words| !words.trim().is_empty())
+            && writes()
+            && draft.with(|words| !words.trim().is_empty())
             && cards.with(|c| c.asking.is_none())
     };
-    let (submitted, opened, asked, edited) =
-        (send.clone(), send.clone(), send.clone(), send.clone());
+    let opened = send;
     let open_label = strings.get(Text::TasksOpenTask);
     let field = element_ref();
     drop(request_animation_frame(move |_| field.focus()));
@@ -793,23 +801,25 @@ fn reply(
                         .element_ref(&field)
                         .label(hint.clone())
                         .placeholder(hint)
-                        .value(reply)
+                        .value(draft)
+                        // Until custody's takeover lands, the field holds nothing it may change.
+                        .readonly(move || !writes())
                         .submit_behavior(SubmitBehavior::Submit)
                         .on_change(move |words: &str| {
-                            if state.answering.get_untracked() != Some(thread) {
+                            if !editor.edited(words) {
                                 return;
                             }
-                            state.edit_reply(words);
+                            state.unsay(thread);
                             // The question asked about the words as they were, so an edit takes it back.
                             if cards.with_untracked(|c| {
                                 c.asking.as_ref().is_some_and(|(on, _)| *on == thread)
                             }) {
-                                edited(TasksInput::NotNow(thread));
+                                editor.not_now();
                             }
                         })
-                        .on_submit(move |words: &str| {
-                            if sendable() && reply.with_untracked(|reply| reply == words) {
-                                submitted(state.answer(thread, words.to_owned()));
+                        .on_submit(move |_: &str| {
+                            if sendable() {
+                                editor.press();
                             }
                         })
                         .flex_1()
@@ -824,23 +834,18 @@ fn reply(
                     })
                     .on_press(move || {
                         if sendable() {
-                            send(state.answer(thread, reply.get_untracked()));
+                            editor.press();
                         }
                     }),
                 ),
         )
-        .child(question(cards, thread, reply, field, asked))
+        .child(question(cards, thread, editor, field))
         .child(view().flex_row().child(action(
             open_label,
             Kind::Link,
             || false,
             move || opened(TasksInput::Open(Open::Task(thread))),
         )))
-        .child(
-            caption(move || notice.get().map_or_default(|text| strings.get(text)))
-                .accessibility_live_region(|| LiveRegion::Polite)
-                .text_color(|| theme().destructive),
-        )
 }
 
 /// The box's one-task question under `thread`'s reply, open while that reply would stop another
@@ -849,9 +854,8 @@ fn reply(
 fn question(
     cards: Signal<Cards>,
     thread: ThreadId,
-    reply: Signal<String>,
+    editor: BoxEditor,
     field: ElementRef,
-    send: impl Fn(TasksInput) + Clone + 'static,
 ) -> impl IntoElement {
     let asked =
         computed(move || cards.with(|c| c.asking.as_ref().is_some_and(|(on, _)| *on == thread)));
@@ -867,8 +871,7 @@ fn question(
     let row = element_ref();
     keep_focus(row, move || asked.get(), move || field.focus());
     when(asked, move || {
-        let (declined, confirmed, closed) = (send.clone(), send.clone(), send.clone());
-        cleanup(move || closed(TasksInput::NotNow(thread)));
+        cleanup(move || editor.not_now());
         replace_question(
             move || {
                 cards.with(|c| {
@@ -879,13 +882,8 @@ fn question(
             },
             || false,
             not_now,
-            move || declined(TasksInput::NotNow(thread)),
-            move || {
-                confirmed(TasksInput::Replace {
-                    thread,
-                    words: reply.get_untracked(),
-                });
-            },
+            move || editor.not_now(),
+            move || editor.confirm(),
         )
         .element_ref(&row)
     })

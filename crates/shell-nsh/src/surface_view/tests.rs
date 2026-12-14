@@ -297,7 +297,7 @@ fn a_sent_press_clears_the_last_refusal() {
     let state = ViewState::new();
     let mut custody = Custody::default();
     let posted = Rc::new(std::cell::RefCell::new(Vec::new()));
-    let field = BoxEditor::new(state.editors);
+    let field = BoxEditor::new(state.editors());
     field.connect({
         let posted = Rc::clone(&posted);
         move |input| {
@@ -374,8 +374,8 @@ fn the_boxs_route_answers_every_entry_and_outlives_its_content() {
             move || state.owns(stamp).then_some(chat::Host::Panel(1)),
             natives,
         );
-        let editor = BoxEditor::new(state.editors);
-        editor.connect(ChatMount::composing(Some(&mount), state.editors));
+        let editor = BoxEditor::new(state.editors());
+        editor.connect(ChatMount::composing(Some(&mount), state.editors()));
         editor
     });
     let pane = Custody::default().pane();
@@ -401,7 +401,7 @@ fn the_boxs_route_answers_every_entry_and_outlives_its_content() {
     let entered = custody.enter(id, Host(0), Field::Box, SlotKey::Kumo, pane);
     assert!(matches!(entered, Entered::Took { .. }));
     assert_eq!(
-        state.editors.told(chat::boxed::BoxTold::Entered {
+        state.editors().told(chat::boxed::BoxTold::Entered {
             editor: id,
             entered
         }),
@@ -423,5 +423,94 @@ fn the_boxs_route_answers_every_entry_and_outlives_its_content() {
     assert!(matches!(
         reports.try_recv(),
         Ok(NativeEvent::Compose(left, compose::Input::Box(BoxInput::Leave { .. }))) if left == visit
+    ));
+}
+
+/// A card's reply field routes as the box does, over the Tasks visit: an entry made while no
+/// visit shows is answered as stale, the field enters again with the visit, and its write answer
+/// and its leave after the host's content went still reach the pump with that visit. Mutation:
+/// route a card's events with the overview's other asks.
+#[test]
+fn a_cards_route_answers_every_entry_and_outlives_its_content() {
+    use kumochi_protocol::message::ThreadId;
+    use kumochi_shell_core::custody::{Custody, Entered, Field, Host, Shown, SlotKey};
+
+    use crate::platform::box_editor::Phase;
+
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let (natives, reports) = async_channel::unbounded();
+    let state = ViewState::with_chat(Conversation::new(chat::Chat::default()));
+    let header = Header {
+        navigation: signal(state.selected(Tab::Tasks)),
+        admitted: signal(false),
+        targets: None,
+    };
+    let stamp = state.claim();
+    let (content, editor) = create_root(|| {
+        let mount = header.chat_mount(
+            state.chat.expect("a chat"),
+            state.tasks(),
+            move || state.owns(stamp).then_some(chat::Host::Panel(1)),
+            natives,
+        );
+        let editor = BoxEditor::card(state.editors());
+        let reply = ChatMount::replying(Some(&mount), state.editors());
+        editor.connect(move |input| {
+            if let compose::Input::Box(input) = input {
+                reply((ThreadId(3), input));
+            }
+        });
+        editor
+    });
+    let mut custody = Custody::default();
+    let _ = custody.intent(Shown::Overview);
+    let (slot, pane) = (SlotKey::Task(ThreadId(3)), custody.pane());
+    editor.follow(Some((slot, pane)));
+    assert!(reports.is_empty(), "no visit, nothing posted");
+    assert_eq!(
+        editor.phase.get_untracked(),
+        Phase::Gone,
+        "the entry was answered"
+    );
+    header.admitted.set(true);
+    let Ok(NativeEvent::Tasks(visit, chat::TasksInput::Enter(_))) = reports.try_recv() else {
+        panic!("the admitted host entered Tasks");
+    };
+    editor.follow(Some((slot, pane)));
+    let Ok(NativeEvent::Tasks(
+        asked,
+        chat::TasksInput::Card(ThreadId(3), BoxInput::Enter { editor: id, .. }),
+    )) = reports.try_recv()
+    else {
+        panic!("the card asked again");
+    };
+    assert!(asked == visit, "the entry goes with the visit");
+    let entered = custody.enter(id, Host(0), Field::Card, slot, pane);
+    assert!(matches!(entered, Entered::Took { .. }));
+    assert_eq!(
+        state.editors().told(chat::boxed::BoxTold::Entered {
+            editor: id,
+            entered
+        }),
+        None
+    );
+    assert!(matches!(
+        reports.try_recv(),
+        Ok(NativeEvent::Tasks(
+            _,
+            chat::TasksInput::Card(ThreadId(3), BoxInput::Answered { .. })
+        ))
+    ));
+    content.dispose();
+    assert!(matches!(
+        reports.try_recv(),
+        Ok(NativeEvent::Tasks(left, chat::TasksInput::Leave)) if left == visit
+    ));
+    editor.unmount();
+    assert!(matches!(
+        reports.try_recv(),
+        Ok(NativeEvent::Tasks(left, chat::TasksInput::Card(ThreadId(3), BoxInput::Leave { .. })))
+            if left == visit
     ));
 }

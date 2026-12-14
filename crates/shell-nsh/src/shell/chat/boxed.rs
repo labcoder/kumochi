@@ -7,7 +7,7 @@ use std::fmt;
 use std::rc::Rc;
 use std::time::Instant;
 
-use kumochi_protocol::message::{Content, RunId};
+use kumochi_protocol::message::{Content, RunId, ThreadId};
 use kumochi_shell_core::custody::{
     self, Answer, Custody, EditorId, Entered, Field, Heard, Kind, Pane, Permit, Pressed, Shown,
     SlotKey, Source, Ticket, Veto, Write, WriteId,
@@ -28,7 +28,16 @@ use super::{Host, Model, Shell, Visit};
 const PANEL: custody::Host = custody::Host(0);
 const WINDOW: custody::Host = custody::Host(1);
 
-/// What a mounted box tells the pump.
+/// Whose field an event came from: a host's message box, or the reply field of a Needs you
+/// card on the overview, for its task.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Route {
+    Box,
+    Card(ThreadId),
+}
+
+/// What a mounted box or card field tells the pump.
+#[derive(PartialEq, Eq)]
 pub(crate) enum BoxInput {
     /// Mounted on `slot`, as the pump projected it under `pane`.
     Enter {
@@ -138,6 +147,11 @@ pub(crate) enum BoxTold {
         editor: EditorId,
         text: Text,
     },
+    /// A card's sent reply came back unsent, and why: its card says so, open or closed.
+    Unsent {
+        thread: ThreadId,
+        text: Text,
+    },
 }
 
 impl fmt::Debug for BoxTold {
@@ -158,6 +172,11 @@ impl fmt::Debug for BoxTold {
             Self::Kept { editor, text } => f
                 .debug_struct("Kept")
                 .field("editor", editor)
+                .field("text", text)
+                .finish(),
+            Self::Unsent { thread, text } => f
+                .debug_struct("Unsent")
+                .field("thread", thread)
                 .field("text", text)
                 .finish(),
         }
@@ -275,7 +294,21 @@ impl Model {
             match told {
                 custody::Told::Resume(ticket) => self.tell(BoxTold::Resume(ticket)),
                 custody::Told::Moved { from, to } => self.compose.boxes.moved(from, to),
-                custody::Told::Home { write, .. } => self.box_write(write),
+                custody::Told::Home {
+                    slot,
+                    why,
+                    write,
+                    from,
+                } => {
+                    self.box_write(write);
+                    if let (Field::Card, SlotKey::Task(thread)) = (from, slot) {
+                        let text = match why {
+                            custody::Why::NotSent => Text::TurnUnsentKept,
+                            custody::Why::DeliveryUnknown => Text::TurnDeliveryUnknown,
+                        };
+                        self.tell(BoxTold::Unsent { thread, text });
+                    }
+                }
             }
         }
     }
@@ -349,6 +382,7 @@ impl Model {
             source,
             words,
             consent,
+            route,
         } = press;
         let editor = source.editor;
         match pressed {
@@ -384,7 +418,7 @@ impl Model {
                     None => self.box_send(shell, send, screen),
                 }
             }
-            Pressed::Asked(offer) if self.compose.screen.is_some() => {
+            Pressed::Asked(offer) if route == Route::Box && self.compose.screen.is_some() => {
                 // A replacement carries no screen, so a ticked press that would ask is refused.
                 self.compose.boxes.custody.decline(source, &offer);
                 self.compose.screen = None;
@@ -394,6 +428,9 @@ impl Model {
             }
             Pressed::Asked(offer) => {
                 match self.runs.offer_task_replacement(&words) {
+                    Ok(Some(replacement)) if route != Route::Box => {
+                        self.overview.ask(visit, source, offer, replacement);
+                    }
                     Ok(Some(replacement)) => {
                         let question = Question::Boxed(source, offer, replacement);
                         self.compose.asking = Some((visit, question));
@@ -530,15 +567,23 @@ fn kept(keep: custody::Keep) -> Text {
 impl Shell {
     /// A box's event. Leaves and write answers count whatever the visit, so no words are lost
     /// with it; custody ignores a stale one itself.
-    pub(super) fn box_input(&mut self, visit: &Visit, input: BoxInput, now: Instant) {
-        let current =
-            self.admits_chat(visit.host()) && self.chat.0.borrow().visit.as_ref() == Some(visit);
+    pub(super) fn box_input(&mut self, visit: &Visit, input: BoxInput, route: Route, now: Instant) {
+        let current = self.admits_chat(visit.host()) && {
+            let m = self.chat.0.borrow();
+            match route {
+                Route::Box => m.visit.as_ref() == Some(visit),
+                Route::Card(_) => m.tasks.as_ref() == Some(visit),
+            }
+        };
         let mut m = self.chat.0.borrow_mut();
         let custody = &mut m.compose.boxes.custody;
         match input {
             BoxInput::Leave { source, words } => {
                 let write = custody.leave(source, words);
                 m.box_write(write);
+                if let Route::Card(_) = route {
+                    m.card_not_now(visit, source.editor);
+                }
             }
             BoxInput::Answered { id, answer } => {
                 let write = custody.answered(id, answer);
@@ -555,8 +600,15 @@ impl Shell {
                     Host::Panel(_) => PANEL,
                     Host::Window(_) => WINDOW,
                 };
-                let entered = custody.enter(editor, host, Field::Box, slot, pane);
+                let field = match route {
+                    Route::Box => Field::Box,
+                    Route::Card(_) => Field::Card,
+                };
+                let entered = custody.enter(editor, host, field, slot, pane);
                 m.tell(BoxTold::Entered { editor, entered });
+            }
+            BoxInput::NotNow { source } if route != Route::Box => {
+                m.card_not_now(visit, source.editor);
             }
             BoxInput::NotNow { source } => {
                 if matches!(&m.compose.asking, Some((asked, question)) if asked == visit && question.answered_by(source.editor))
@@ -570,7 +622,7 @@ impl Shell {
             }
             BoxInput::Press { source, words } => {
                 drop(m);
-                self.box_press(visit, source, words, How::Fresh, now);
+                self.box_press(visit, (source, words), How::Fresh, route, now);
             }
             BoxInput::Resume {
                 source,
@@ -578,13 +630,14 @@ impl Shell {
                 words,
             } => {
                 drop(m);
-                self.box_press(visit, source, words, How::Resume(ticket), now);
+                self.box_press(visit, (source, words), How::Resume(ticket), route, now);
             }
             BoxInput::Confirm { source, words } => {
-                let boxed = matches!(&m.compose.asking, Some((_, Question::Boxed(..))));
+                let boxed = route != Route::Box
+                    || matches!(&m.compose.asking, Some((_, Question::Boxed(..))));
                 drop(m);
                 if boxed {
-                    self.box_press(visit, source, words, How::Confirm, now);
+                    self.box_press(visit, (source, words), How::Confirm, route, now);
                 } else {
                     self.confirm_asked(visit);
                 }
@@ -592,8 +645,15 @@ impl Shell {
         }
     }
 
-    fn box_press(&mut self, visit: &Visit, source: Source, words: String, how: How, now: Instant) {
-        let decided = self.box_decide(visit, source, words, how);
+    fn box_press(
+        &mut self,
+        visit: &Visit,
+        (source, words): (Source, String),
+        how: How,
+        route: Route,
+        now: Instant,
+    ) {
+        let decided = self.box_decide(visit, source, words, how, route);
         self.box_went(decided, now);
     }
 
@@ -637,29 +697,67 @@ impl Shell {
     }
 
     /// Decides a press, then writes its frame or hands it to the pictured path or the drain.
-    fn box_decide(&self, visit: &Visit, source: Source, words: String, how: How) -> Decided {
+    fn box_decide(
+        &self,
+        visit: &Visit,
+        source: Source,
+        words: String,
+        how: How,
+        route: Route,
+    ) -> Decided {
         let session = self.open_session();
         let confirm = matches!(how, How::Confirm);
         let screen = self.screen_now();
         let mut m = self.chat.0.borrow_mut();
         let m = &mut *m;
-        let (cut, admission) = self.box_admission(m, session.as_ref());
+        let (cut, admission) = match route {
+            Route::Box => self.box_admission(m, session.as_ref()),
+            // A card's reply cuts no speech, as a lent target doesn't.
+            Route::Card(thread) => {
+                let admission = typing::admit(&self.link, session.as_ref());
+                if !confirm && let Err(text) = m.card_ready(visit, thread, &words) {
+                    if let Some(text) = text {
+                        m.tell(BoxTold::Kept {
+                            editor: source.editor,
+                            text,
+                        });
+                    }
+                    return Decided::Nothing;
+                }
+                (None, admission)
+            }
+        };
         // A press waits for the open question or cover, as today's send does; Confirm answers it.
         if !confirm && !m.compose.free() {
             return Decided::Nothing;
         }
         // A ticked check presses pictured, so custody decides it like any press and a resume once
         // a settle dropped the check is `Unpictured`, never plain.
-        let kind = if m.compose.screen.is_some() {
+        let kind = if route == Route::Box && m.compose.screen.is_some() {
             Kind::Pictured
         } else {
             Kind::Plain
         };
-        let facts = m.runs.facts(admission, &[]);
+        let needs_you: &[ThreadId] = match route {
+            Route::Card(thread) if m.overview.needs_you(thread) => &[thread],
+            _ => &[],
+        };
+        let mut facts = m.runs.facts(admission, needs_you);
+        if let Route::Card(thread) = route {
+            // Read as input will target the card's task, which it lends only once custody decides.
+            facts.working = m.runs.working_beside(Some(thread));
+        }
         let custody = &mut m.compose.boxes.custody;
         let (pressed, consent) = match how {
             How::Fresh => (custody.press(source, kind, &facts), None),
             How::Resume(ticket) => (custody.resume(source, ticket, kind, &facts), None),
+            How::Confirm if route != Route::Box => {
+                let Some((offer, replacement)) = m.overview.answer(visit, source.editor) else {
+                    return Decided::Nothing;
+                };
+                let custody = &mut m.compose.boxes.custody;
+                (custody.confirm(source, &offer, &facts), Some(replacement))
+            }
             How::Confirm => {
                 let asked = m.compose.asking.take_if(|(asked, question)| {
                     asked == visit
@@ -671,16 +769,23 @@ impl Shell {
                 (custody.confirm(source, &offer, &facts), Some(replacement))
             }
         };
-        // A lent target stays on its task until the brain answers the turn sent there.
-        // shortcut: a lent target refuses a press after custody decided it; a card's reply moves
-        // onto custody with PR 3 and deletes this.
+        // A lent target stays on its task until the brain answers the turn sent there, so only
+        // the card that lent it presses meanwhile. A card lends it only once custody lets its
+        // reply go or ask, so a reply custody keeps moves nothing.
+        let busy = match route {
+            Route::Box => m.lent.is_some(),
+            Route::Card(thread) => {
+                matches!(pressed, Pressed::Send(_) | Pressed::Asked(_)) && !m.card_lend(thread)
+            }
+        };
+        let custody = &mut m.compose.boxes.custody;
         let pressed = match pressed {
-            Pressed::Send(permit) if m.lent.is_some() => {
+            Pressed::Send(permit) if busy => {
                 let write = custody.unsent(permit);
                 m.box_write(write);
                 Pressed::Kept(custody::Keep::Busy)
             }
-            Pressed::Asked(offer) if m.lent.is_some() => {
+            Pressed::Asked(offer) if busy => {
                 custody.decline(source, &offer);
                 Pressed::Kept(custody::Keep::Busy)
             }
@@ -691,6 +796,7 @@ impl Shell {
             source,
             words,
             consent,
+            route,
         };
         m.box_dispatch(self, pressed, press, cut, screen)
     }
@@ -737,6 +843,7 @@ struct Pressing {
     source: Source,
     words: String,
     consent: Option<TaskReplacement>,
+    route: Route,
 }
 
 /// A pictured press custody let go, on its way to its cover. No `Debug`: it carries the words.

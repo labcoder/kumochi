@@ -61,9 +61,7 @@ input; even whitespace is a newer draft. No frame resends a turn automatically. 
 account errors and ordinary composer turn refusals cannot restore text. A pre-run refusal of a
 confirmed task replacement can return its draft once, while that submission still owns
 the composer at the same selection and no newer turn or edit has replaced it. A Tasks card
-reply, plain or confirmed, can likewise return its text if its exact receipt matches and Runs
-still owns the words. The shell stores only the card's routing identity alongside the receipt;
-the card's shared draft must still match to show the text again.
+reply is a claimed turn, so its words come back only through custody (see Claimed turns).
 Esc, a new submit attempt, a target change, disconnect, a new brain incarnation, confirmed
 deletion, success or interruption discard the recovery content. Duplicate terminal states
 cannot offer it again. Recovery carriers redact their text in Debug output.
@@ -73,7 +71,7 @@ cannot offer it again. Recovery carriers redact their text in Debug output.
 turn with the link's audio session, plain or as a confirmed replacement, and marks its submission
 claimed: neither `refused` nor `Applied::restore` gives a claimed turn's words back, so they come
 back only once, through custody. A claimed turn's words stay in `Runs` for Retry alone.
-`refused_card` gives none back either. `Runs::heard` turns a run state into custody's `Heard`, and
+`Runs::heard` turns a run state into custody's `Heard`, and
 `Runs::facts` gives custody the input target, the busy run and the admission a press is decided on.
 
 Otherwise, a named failure declaring Retry can transfer its submitted snapshot to one

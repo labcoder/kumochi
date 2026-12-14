@@ -132,6 +132,8 @@ pub enum Pressed {
 pub struct Permit {
     id: u64,
     kind: Kind,
+    /// The field that pressed, whose words a refusal brings home.
+    field: Field,
     pair: u64,
     target: Option<ThreadId>,
     replaces: Option<WorkingTask>,
@@ -282,6 +284,8 @@ pub enum Told {
         slot: SlotKey,
         why: Why,
         write: Option<Write>,
+        /// The field that sent them, which says they came back.
+        from: Field,
     },
 }
 
@@ -572,6 +576,12 @@ impl Custody {
         self.close_pending(|intent| intent.id == offer.id && intent.source == source);
     }
 
+    /// The user took back a press waiting for its pair (Esc, a clear): it never resumes, and its
+    /// words stay where they are. A question's intent waits for its own answer.
+    pub fn withdraw(&mut self) {
+        self.close_pending(|intent| intent.asking.is_none());
+    }
+
     /// The editor posted back `ticket`: decided as a press, with today's facts.
     #[expect(
         clippy::needless_pass_by_value,
@@ -634,6 +644,9 @@ impl Custody {
         {
             return Pressed::Kept(Keep::Busy);
         }
+        let field = (self.editors.iter())
+            .find(|m| m.editor == source.editor)
+            .map_or(Field::Box, |m| m.field);
         let mut intent = Intent {
             id: self.mint(),
             slot: key,
@@ -662,11 +675,12 @@ impl Custody {
             }
             (Admission::Proceed, _) => {
                 if let Some(slot) = self.slot_mut(key) {
-                    slot.reserve(intent.id, pair, source, kind);
+                    slot.reserve(intent.id, pair, source, kind, field);
                 }
                 Pressed::Send(Permit {
                     id: intent.id,
                     kind,
+                    field,
                     pair,
                     target,
                     replaces: working,
@@ -705,6 +719,7 @@ impl Custody {
             target: permit.target,
             spent,
             kind: permit.kind,
+            field: permit.field,
             run: None,
             words,
         });

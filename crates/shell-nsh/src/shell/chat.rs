@@ -106,7 +106,7 @@ pub(crate) enum Input {
 
 /// The Tasks tab's visit: Browse lists tasks only while a tab shows it. Its Debug prints no
 /// searched words.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub(crate) enum TasksInput {
     /// A tab shows the overview, with the search field's words as they stand.
     Enter(String),
@@ -115,19 +115,8 @@ pub(crate) enum TasksInput {
     Search(String),
     /// Show sleeping or Hide.
     Sleeping(Sleeping),
-    /// A Needs you card's reply.
-    Answer {
-        thread: ThreadId,
-        draft: tasks::Draft,
-        words: String,
-    },
-    /// "Not now" to a card's reply that would stop a working task, also sent as its field closes.
-    NotNow(ThreadId),
-    /// "Send and stop it", with the card's reply as it reads now.
-    Replace {
-        thread: ThreadId,
-        words: String,
-    },
+    /// What a Needs you card's reply field tells the pump, as a custody editor on its task.
+    Card(ThreadId, boxed::BoxInput),
     /// A card, a reply's Open the task, All tasks, Next or New task.
     Open(Open),
     /// The answer to a task's Delete… question.
@@ -154,17 +143,7 @@ impl fmt::Debug for TasksInput {
             Self::Leave => f.write_str("Leave"),
             Self::Search(words) => f.debug_struct("Search").field("len", &words.len()).finish(),
             Self::Sleeping(sleeping) => f.debug_tuple("Sleeping").field(sleeping).finish(),
-            Self::Answer { thread, words, .. } => f
-                .debug_struct("Answer")
-                .field("thread", thread)
-                .field("len", &words.len())
-                .finish(),
-            Self::NotNow(thread) => f.debug_tuple("NotNow").field(thread).finish(),
-            Self::Replace { thread, words } => f
-                .debug_struct("Replace")
-                .field("thread", thread)
-                .field("len", &words.len())
-                .finish(),
+            Self::Card(thread, input) => f.debug_tuple("Card").field(thread).field(input).finish(),
             Self::Open(open) => f.debug_tuple("Open").field(open).finish(),
             Self::Delete(thread) => f.debug_tuple("Delete").field(thread).finish(),
             Self::Rename { thread, title } => f
@@ -391,7 +370,6 @@ impl Model {
         self.threads.select(None);
         self.threads.settings = None;
         self.phase = None;
-        self.overview.disconnected();
         self.handoff = None;
         self.retry_at = None;
         if had_history {
@@ -605,6 +583,11 @@ impl Chat {
         self.0.borrow_mut().veto(veto);
     }
 
+    /// A press waiting for its pair never resumes: a box's or a card's, whichever slot.
+    pub(super) fn withdraw(&self) {
+        self.0.borrow_mut().compose.boxes.custody.withdraw();
+    }
+
     pub(super) fn take_change(&self) -> bool {
         std::mem::take(&mut self.0.borrow_mut().changed)
     }
@@ -678,9 +661,7 @@ impl Chat {
                 m.intend(Tab::Tasks);
             }
             // The Shell answers these, since they send on the pair.
-            TasksInput::Answer { .. }
-            | TasksInput::NotNow(_)
-            | TasksInput::Replace { .. }
+            TasksInput::Card(..)
             | TasksInput::Delete(_)
             | TasksInput::Rename { .. }
             | TasksInput::CarryOn
@@ -902,19 +883,16 @@ impl Shell {
     }
 
     pub(super) fn tasks_input(&mut self, visit: Visit, input: TasksInput, now: Instant) {
-        if input != TasksInput::Leave && !self.admits_chat(visit.host()) {
+        // A card's field is a custody editor: its leave and write answers count whatever the
+        // host, as the box's do, and `box_input` admits the rest itself.
+        if let TasksInput::Card(thread, input) = input {
+            return self.box_input(&visit, input, boxed::Route::Card(thread), now);
+        }
+        if !matches!(input, TasksInput::Leave) && !self.admits_chat(visit.host()) {
             return;
         }
         match input {
-            TasksInput::Answer {
-                thread,
-                draft,
-                words,
-            } => {
-                self.answer_in_place(&visit, thread, draft, words);
-            }
-            TasksInput::NotNow(thread) => self.answer_not_now(&visit, thread),
-            TasksInput::Replace { thread, words } => self.answer_replacing(&visit, thread, words),
+            TasksInput::Card(..) => {}
             TasksInput::Delete(thread) => self.task_delete(&visit, thread, now),
             TasksInput::Rename { thread, title } => self.task_rename(&visit, thread, &title),
             TasksInput::DetailEntered { composer, pane } => {

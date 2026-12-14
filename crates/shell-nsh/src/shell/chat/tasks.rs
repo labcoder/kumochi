@@ -3,17 +3,15 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use kumochi_protocol::constants::DEFAULT_ASSISTANT_NAME;
 use kumochi_protocol::message::{
-    ControlToBrain, Deleted, Phase, RunId, RunOrigin, TaskCounts, TaskRunOutcome, ThreadId,
-    ThreadOp, ThreadRow,
+    ControlToBrain, Deleted, Phase, RunId, TaskCounts, TaskRunOutcome, ThreadId, ThreadOp,
+    ThreadRow,
 };
+use kumochi_shell_core::custody::{EditorId, Offer, Pane, Source};
 use kumochi_shell_core::link::{LinkEvent, Session};
-use kumochi_shell_core::presence::typing::{self, Admission, Decision, Submission};
 use kumochi_shell_core::presence::wanted::Tab;
 use kumochi_shell_core::runs::{Target, TaskReplacement};
 use kumochi_shell_core::strings::Text;
@@ -21,43 +19,18 @@ use kumochi_shell_core::tasks::{self, Group, Line, List, Open, Overview, Pending
 
 use super::super::{Next, Owed, Shell};
 use super::Visit;
-use super::compose::{Asking, Told};
+use super::compose::Asking;
 
 /// How long typing rests before a search is read.
 pub(crate) const SEARCH_DELAY: Duration = Duration::from_millis(150);
 
-#[derive(Clone, Debug, Default)]
-pub(crate) struct Draft(Arc<AtomicBool>);
-
-impl Draft {
-    pub(crate) fn available(&self) -> bool {
-        !self.0.load(Ordering::Relaxed)
-    }
-
-    pub(crate) fn retire(&self) {
-        self.0.store(true, Ordering::Relaxed);
-    }
-}
-
-impl PartialEq for Draft {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
-}
-
-impl Eq for Draft {}
-
-struct Question {
+/// A card's one-task question: custody's offer to the press made at `source`, and the
+/// replacement Send and stop it confirms.
+pub(super) struct Question {
     visit: Visit,
-    offer: TaskReplacement,
-    draft: Draft,
-}
-
-struct CardTurn {
-    generation: u64,
-    turn: u32,
-    thread: ThreadId,
-    draft: Draft,
+    source: Source,
+    offer: Offer,
+    replacement: TaskReplacement,
 }
 
 /// What the Tasks tab shows, as the pump last projected it. Its Debug prints no task's words.
@@ -90,6 +63,8 @@ pub(crate) struct Cards {
     /// The pump's stamp for `open`, new each time it changes, so a detail entry names the pane
     /// it saw: Task A, the overview, then Task A again is another pane.
     pub(crate) pane: u64,
+    /// Custody's projection a card's reply field enters its task's slot under.
+    pub(crate) reply_pane: Option<Pane>,
 }
 
 impl Default for Cards {
@@ -109,6 +84,7 @@ impl Default for Cards {
             assistant: DEFAULT_ASSISTANT_NAME.to_owned(),
             asking: None,
             pane: 0,
+            reply_pane: None,
         }
     }
 }
@@ -131,6 +107,7 @@ impl fmt::Debug for Cards {
             .field("assistant_len", &self.assistant.len())
             .field("asking", &self.asking)
             .field("pane", &self.pane)
+            .field("reply_pane", &self.reply_pane)
             .finish()
     }
 }
@@ -257,7 +234,6 @@ pub(super) struct Pump {
     /// A card reply's one-use question while another task works, as the card asks it; the reply
     /// lends input's target to the card's task meanwhile.
     asked: Option<Question>,
-    card_turn: Option<CardTurn>,
     /// The Tasks tab's intent; input's target is Runs' alone. Set it with [`Self::show`].
     open: Open,
     /// Advances with each change of `open`: the pane a detail entry must name.
@@ -278,29 +254,38 @@ pub(super) struct Pump {
 }
 
 impl Pump {
-    pub(super) fn disconnected(&mut self) {
-        self.card_turn = None;
+    /// Whether `thread`'s card shows under Needs you, where its reply answers in place.
+    pub(super) fn needs_you(&self, thread: ThreadId) -> bool {
+        self.told.needs_you(thread)
     }
 
-    pub(super) fn refused(
+    /// The card press made at `source` asks before stopping another task's run.
+    pub(super) fn ask(
         &mut self,
-        generation: u64,
-        turn: u32,
-        thread: ThreadId,
-    ) -> Option<Draft> {
-        self.card_turn
-            .take_if(|card| (card.generation, card.turn, card.thread) == (generation, turn, thread))
-            .map(|card| card.draft)
+        visit: Visit,
+        source: Source,
+        offer: Offer,
+        replacement: TaskReplacement,
+    ) {
+        self.asked = Some(Question {
+            visit,
+            source,
+            offer,
+            replacement,
+        });
+        self.dirty = true;
     }
 
-    fn sent(&mut self, session: &Session, turn: u32, thread: ThreadId, draft: &Draft) {
-        draft.retire();
-        self.card_turn = Some(CardTurn {
-            generation: session.generation(),
-            turn,
-            thread,
-            draft: draft.clone(),
-        });
+    /// Takes the question `editor` asked on `visit`, for its answer.
+    pub(super) fn answer(
+        &mut self,
+        visit: &Visit,
+        editor: EditorId,
+    ) -> Option<(Offer, TaskReplacement)> {
+        let asked =
+            (self.asked).take_if(|asked| &asked.visit == visit && asked.source.editor == editor)?;
+        self.dirty = true;
+        Some((asked.offer, asked.replacement))
     }
 
     /// Reads `words` once typing rests, keeping the list until then; returns when.
@@ -380,6 +365,13 @@ impl Shell {
             deletes_full: !m.runs.can_delete(),
             asking: m.asking(),
             pane: m.overview.pane,
+            // Custody's pane changes only as what it shows does, so away from the overview the
+            // cards keep the one they had and leaving posts nothing new.
+            reply_pane: if m.tasks.is_some() && m.overview.open() == Open::Overview {
+                Some(m.compose.boxes.custody.pane())
+            } else {
+                m.overview.told.reply_pane
+            },
             assistant: m.threads.settings.as_ref().map_or_else(
                 || DEFAULT_ASSISTANT_NAME.to_owned(),
                 |settings| settings.assistant_name.as_str().to_owned(),
@@ -424,7 +416,9 @@ impl super::Model {
     /// The card whose reply asks the one-task question, with the working task it would stop.
     fn asking(&self) -> Option<(ThreadId, Asking)> {
         let (asked, thread) = self.overview.asked.as_ref().zip(self.lent)?;
-        let task = self.working_name(asked.offer.working()).map(str::to_owned);
+        let task = self
+            .working_name(asked.replacement.working())
+            .map(str::to_owned);
         Some((thread, Asking { task }))
     }
 
@@ -432,8 +426,7 @@ impl super::Model {
     fn question_stands(&self) -> bool {
         self.overview.asked.as_ref().is_some_and(|asked| {
             self.tasks.as_ref() == Some(&asked.visit)
-                && asked.draft.available()
-                && self.runs.replacement_stands(&asked.offer)
+                && self.runs.replacement_stands(&asked.replacement)
         })
     }
 
@@ -482,9 +475,38 @@ impl super::Model {
 
     /// Closes the reply's question unanswered: nothing was sent, so input follows the tab again.
     fn not_now(&mut self) {
-        self.overview.asked = None;
+        if let Some(asked) = self.overview.asked.take() {
+            self.compose
+                .boxes
+                .custody
+                .decline(asked.source, &asked.offer);
+        }
         self.lent = None;
         self.intend(Tab::Tasks);
+    }
+
+    /// A card's reply asks its one-task question, which Esc closes before it stops anything.
+    pub(super) fn card_asks(&self) -> bool {
+        self.overview.asked.is_some()
+    }
+
+    /// Esc on a card's question: it closes as its Not now does. False when none was open.
+    pub(super) fn close_card_question(&mut self) -> bool {
+        let asks = self.card_asks();
+        if asks {
+            self.not_now();
+        }
+        asks
+    }
+
+    /// A card's Not now, its field closing on the question, or its editor leaving: the question
+    /// closes, the reply keeps its words, and input returns to Kumo.
+    pub(super) fn card_not_now(&mut self, visit: &Visit, editor: EditorId) {
+        let asks = (self.overview.asked.as_ref())
+            .is_some_and(|asked| &asked.visit == visit && asked.source.editor == editor);
+        if asks {
+            self.not_now();
+        }
     }
 }
 
@@ -494,21 +516,6 @@ impl Shell {
     pub(in crate::platform::shell) fn tasks_heard(&mut self, event: &LinkEvent) {
         let done = {
             let mut m = self.chat.0.borrow_mut();
-            let _ = m.overview.card_turn.take_if(|card| match event {
-                LinkEvent::RunState {
-                    generation,
-                    thread,
-                    origin: Some(RunOrigin::Typed { turn }),
-                    ..
-                } => (card.generation, card.turn, card.thread) == (*generation, *turn, *thread),
-                LinkEvent::ThreadDeleted {
-                    generation,
-                    thread,
-                    outcome: Deleted::Hidden | Deleted::Removed,
-                    ..
-                } => (card.generation, card.thread) == (*generation, *thread),
-                _ => false,
-            });
             match event {
                 LinkEvent::ThreadDeleted {
                     thread,
@@ -574,96 +581,52 @@ impl Shell {
     }
 }
 
-impl Shell {
-    /// Sends a Needs you card's reply to its task without opening it, lending input's target to
-    /// the task until the brain answers it.
-    pub(super) fn answer_in_place(
+impl super::Model {
+    /// Whether a card's press goes on to custody: only from a Needs you card on the overview
+    /// `visit` shows, with words. Otherwise why it goes nothing further: busy while another
+    /// reply holds input's target, and nothing to say while its own question waits. It moves
+    /// nothing; [`Self::card_lend`] does once custody lets it go.
+    pub(super) fn card_ready(
         &mut self,
         visit: &Visit,
         thread: ThreadId,
-        draft: Draft,
-        words: String,
-    ) {
-        let session = self.open_session();
-        let admission = typing::admit(&self.link, session.as_ref());
-        let submission = {
-            let mut m = self.chat.0.borrow_mut();
-            let m = &mut *m;
-            if m.tasks.as_ref() != Some(visit)
-                || m.overview.open != Open::Overview
-                || !m.overview.told.needs_you(thread)
-                || !draft.available()
-            {
-                return;
+        words: &str,
+    ) -> Result<(), Option<Text>> {
+        let shown = self.tasks.as_ref() == Some(visit)
+            && self.overview.open == Open::Overview
+            && self.overview.needs_you(thread);
+        if !shown || words.trim().is_empty() {
+            return Err(None);
+        }
+        if self.overview.asked.is_some() {
+            if self.lent == Some(thread) {
+                return Err(None);
             }
-            if m.overview.asked.is_some() {
-                if m.lent == Some(thread) {
-                    return;
-                }
-                // Another card's question outlived its field: it closes before this reply goes.
-                m.not_now();
-            }
-            let submission = if m.lent.is_some() {
-                Submission::Refused(Text::TurnBusy)
-            } else if let Some(early) = answered_early(admission, &words) {
-                early
-            } else if !m.runs.select_thread(Some(thread)) {
-                Submission::Refused(Text::TurnBusy)
-            } else {
-                m.lent = Some(thread);
-                match typing::decide(&m.runs, admission, &words) {
-                    Decision::Now => {
-                        typing::submit(&mut m.runs, &self.link, session.as_ref(), &words)
-                    }
-                    Decision::Refused(text) => Submission::Refused(text),
-                    Decision::Ask(offer) => {
-                        m.overview.asked = Some(Question {
-                            visit: visit.clone(),
-                            offer,
-                            draft,
-                        });
-                        m.overview.dirty = true;
-                        return;
-                    }
-                    Decision::Wait => Submission::Refused(Text::TurnBusy),
-                    Decision::Ignore => Submission::Blank,
-                }
-            };
-            if submission == Submission::Sent
-                && let Some(session) = &session
-            {
-                m.overview
-                    .sent(session, m.runs.newest_submission(), thread, &draft);
-            }
-            submission
-        };
-        self.owed.push(Owed::Next(Next::Answered(
-            thread,
-            draft,
-            Told::Answered {
-                sent: words,
-                submission,
-                to: Target::Task(thread),
-            },
-        )));
+            // Another card's question outlived its field: it closes before this reply goes.
+            self.not_now();
+        }
+        if self.lent.is_some_and(|lent| lent != thread) {
+            return Err(Some(Text::TurnBusy));
+        }
+        Ok(())
+    }
+
+    /// A card's reply custody let go or asks about lends input's target to its task until the
+    /// brain answers the turn, so the turn keeps its thread; a settle gives it back once nothing
+    /// holds it. False when the task can't be targeted.
+    pub(super) fn card_lend(&mut self, thread: ThreadId) -> bool {
+        if self.lent == Some(thread) {
+            return true;
+        }
+        let lends = self.lent.is_none() && self.runs.select_thread(Some(thread));
+        if lends {
+            self.lent = Some(thread);
+        }
+        lends
     }
 }
 
 impl Shell {
-    /// A card's Not now, or its field closing on the question: the question closes, the reply keeps
-    /// its words, and input returns to Kumo. Another card's question stays.
-    pub(super) fn answer_not_now(&mut self, visit: &Visit, thread: ThreadId) {
-        let mut m = self.chat.0.borrow_mut();
-        if m.lent == Some(thread)
-            && m.overview
-                .asked
-                .as_ref()
-                .is_some_and(|asked| &asked.visit == visit)
-        {
-            m.not_now();
-        }
-    }
-
     /// The detail's message box shows pane `pane` on `visit`'s host. A card question still
     /// unanswered on that visit closes as Not now does, so input follows the detail. A late
     /// entry, for another pane or visit, changes nothing; an accepted reply keeps its turn.
@@ -684,65 +647,6 @@ impl Shell {
         {
             m.not_now();
         }
-    }
-
-    /// A card's Send and stop it: spends its question once, with the reply's words now.
-    pub(super) fn answer_replacing(&mut self, visit: &Visit, thread: ThreadId, words: String) {
-        let session = self.open_session();
-        let audio = self.link.audio_session();
-        let (draft, submission) = {
-            let mut m = self.chat.0.borrow_mut();
-            let m = &mut *m;
-            if m.lent != Some(thread) {
-                return;
-            }
-            let Some(Question { offer, draft, .. }) =
-                m.overview.asked.take_if(|asked| &asked.visit == visit)
-            else {
-                return;
-            };
-            m.overview.dirty = true;
-            if !draft.available() {
-                return;
-            }
-            let submission =
-                Submission::from(
-                    m.runs
-                        .confirm_task_replacement(offer, &words, audio, |turn| {
-                            session
-                                .as_ref()
-                                .is_some_and(|session| self.link.send_data(session, turn))
-                        }),
-                );
-            if submission == Submission::Sent
-                && let Some(session) = &session
-            {
-                m.overview
-                    .sent(session, m.runs.newest_submission(), thread, &draft);
-            }
-            (draft, submission)
-        };
-        self.owed.push(Owed::Next(Next::Answered(
-            thread,
-            draft,
-            Told::Answered {
-                sent: words,
-                submission,
-                to: Target::Task(thread),
-            },
-        )));
-    }
-}
-
-/// A reply's answer when it is known before its task is selected: each switch of the target
-/// cancels a hold and forgets held texts, so a reply that can't go moves nothing.
-pub(crate) fn answered_early(admission: Admission, words: &str) -> Option<Submission> {
-    match admission {
-        _ if words.trim().is_empty() => Some(Submission::Blank),
-        Admission::Proceed => None,
-        Admission::Ignore => Some(Submission::Blank),
-        Admission::Wait => Some(Submission::Refused(Text::TurnBusy)),
-        Admission::Refused(text) => Some(Submission::Refused(text)),
     }
 }
 

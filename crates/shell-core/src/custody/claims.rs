@@ -169,6 +169,7 @@ impl Custody {
             slot: claim.slot,
             why,
             write,
+            from: claim.field,
         });
     }
 
@@ -211,7 +212,7 @@ impl Custody {
         // Link can't send a permit of a closed pair, so its slot may send again.
         let mint = &mut self.next;
         for slot in &mut self.slots {
-            let Some(held) = slot.reserved_on(pair) else {
+            let Some((held, from)) = slot.reserved_on(pair) else {
                 continue;
             };
             let write = slot.release(|| mint.write());
@@ -220,6 +221,7 @@ impl Custody {
                     slot: slot.key,
                     why: Why::NotSent,
                     write,
+                    from,
                 });
             }
         }

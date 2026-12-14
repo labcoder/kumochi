@@ -1,6 +1,6 @@
 //! The message box's pump: the open question, the composer it shows, and what its turns answer.
-//! A box's press is input custody's ([`super::boxed`]); a card's reply and Carry on still answer
-//! with [`Told::Answered`] until they move onto custody too.
+//! A box's press and a card's reply are input custody's ([`super::boxed`]); Carry on still answers
+//! with [`Told::Answered`] until it moves onto custody too.
 
 use std::fmt;
 use std::time::Instant;
@@ -253,7 +253,7 @@ impl Shell {
 
     pub(crate) fn compose(&mut self, visit: &Visit, input: Input, now: Instant) {
         if let Input::Box(input) = input {
-            return self.box_input(visit, input, now);
+            return self.box_input(visit, input, super::boxed::Route::Box, now);
         }
         if !self.admits_chat(visit.host()) || self.chat.0.borrow().visit.as_ref() != Some(visit) {
             return;
@@ -473,11 +473,14 @@ impl Shell {
     /// none is open.
     /// An open question, which Esc closes ahead of anything else.
     pub(crate) fn asking(&self) -> bool {
-        self.chat.0.borrow().compose.asking.is_some()
+        let m = self.chat.0.borrow();
+        m.compose.asking.is_some() || m.card_asks()
     }
 
+    /// The box's question, or a card's, which closes as its Not now does.
     pub(crate) fn close_question(&mut self) -> bool {
-        self.chat.0.borrow_mut().close_question()
+        let mut m = self.chat.0.borrow_mut();
+        m.close_card_question() | m.close_question()
     }
 
     /// The one stop of Esc and Stop: cancels the turns sent and not answered and fences the moving
@@ -572,32 +575,17 @@ impl Shell {
                 .is_some_and(|s| s.generation() == generation) =>
             {
                 let mut m = self.chat.0.borrow_mut();
-                if let Some(thread) = thread
-                    && let Some(draft) = m.overview.refused(generation, turn, thread)
-                {
-                    if let Some(words) = m.runs.refused_card(turn, thread) {
-                        self.owed.push(Owed::Next(Next::Answered(
-                            thread,
-                            draft,
-                            Told::Restore {
-                                words,
-                                to: Target::Task(thread),
-                            },
-                        )));
-                    }
-                } else {
-                    // `Runs` settles its ledger and gives nothing back for a claimed turn, whose
-                    // words custody brings home.
-                    if let Some(text) = m.runs.refused(turn, thread) {
-                        let to = m.runs.target();
-                        m.compose.restore(text, to);
-                    }
-                    m.box_heard(Some(Heard::Refused {
-                        pair: generation,
-                        turn,
-                        target: thread,
-                    }));
+                // `Runs` settles its ledger and gives nothing back for a claimed turn, whose
+                // words custody brings home.
+                if let Some(text) = m.runs.refused(turn, thread) {
+                    let to = m.runs.target();
+                    m.compose.restore(text, to);
                 }
+                m.box_heard(Some(Heard::Refused {
+                    pair: generation,
+                    turn,
+                    target: thread,
+                }));
                 let pictured = (m.compose.pictured).take_if(|p| (p.0, p.1) == (generation, turn));
                 if let Some((_, _, editor)) = pictured {
                     let text = Text::TypedScreenFailed;
