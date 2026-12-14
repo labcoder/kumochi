@@ -3173,8 +3173,8 @@ removal-safe wgpu-core used by the drawing renderer (see [render.md](render.md#t
 An ordinary build with `shader` alone does not opt into automatic teardown and replacement.
 
 The engine's patch also pins the shader renderer's Direct3D 12 compiler to Windows' FXC
-(`d3dcompiler_47.dll`). Both instances it opens, the first device's and a recovery replacement's,
-come from one descriptor (`shader_instance_descriptor`). wgpu's default, `Auto`, takes DXC
+(`d3dcompiler_47.dll`). Every instance it opens, the first device's, a recovery replacement's and
+the GPU views' (which Kumochi doesn't mount), comes from one descriptor (`shader_instance_descriptor`). wgpu's default, `Auto`, takes DXC
 whenever a `dxcompiler.dll` is on the DLL search path (a Windows SDK's folder on PATH holds one),
 so the machine chose the compiler, and one that loaded but failed stopped Direct3D 12 from
 starting. FXC needs nothing installed beside the app; DXC's NCSA licence is outside `deny.toml`'s list. Other back ends

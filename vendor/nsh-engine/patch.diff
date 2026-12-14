@@ -322,6 +322,29 @@ index bcbde23..6899e02 100644
              );
              queued.into_inner().unwrap()
          };
+diff --git a/src/gpu.rs b/src/gpu.rs
+index 5f356aa053..d138d3c357 100644
+--- a/src/gpu.rs
++++ b/src/gpu.rs
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: the FXC pin (docs/development/shell-nsh.md).
+ //! GPU views' runtime (feature `shader`): the renderers apps write with
+ //! wgpu (`nsh_gpu::GpuRenderer`) run on a render thread of the surface's,
+ //! and the platform shows their frames under the views' children as it
+@@ -61,10 +62,10 @@ fn open_device() -> Option<Device> {
+     let order = crate::shader::backend_order();
+     let mut last = None;
+     for (i, &backends) in order.iter().enumerate() {
+-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
++        let instance = wgpu::Instance::new(crate::shader::shader_instance_descriptor(
+             backends,
+-            ..wgpu::InstanceDescriptor::new_without_display_handle()
+-        });
++            wgpu::InstanceFlags::default(),
++        ));
+         let adapter =
+             match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                 power_preference: wgpu::PowerPreference::HighPerformance,
 diff --git a/src/lib.rs b/src/lib.rs
 index 43bac73..48f1b6b 100644
 --- a/src/lib.rs
@@ -677,11 +700,11 @@ index 0000000000..36598c1dc4
 +    copied
 +}
 diff --git a/src/shader.rs b/src/shader.rs
-index f78dae3d9f..f0c2b3ba5b 100644
+index f78dae3d9f..2dc9e225f5 100644
 --- a/src/shader.rs
 +++ b/src/shader.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: Windows shader recovery and reused uploads (docs/development/shell-nsh.md).
++// Modified for Kumochi: Windows shader recovery, reused uploads and the FXC pin (docs/development/shell-nsh.md).
  //! The native backends' shader renderer (feature `shader`): what a shader view
  //! ([`nsh_core::shader`]) draws, rendered with wgpu into pixels the backend
  //! shows the way it shows a canvas' raster.
@@ -709,7 +732,7 @@ index f78dae3d9f..f0c2b3ba5b 100644
          && adapter.name.contains("PowerVR Rogue GE8")
  }
 
-+fn shader_instance_descriptor(
++pub(crate) fn shader_instance_descriptor(
 +    backends: wgpu::Backends,
 +    flags: wgpu::InstanceFlags,
 +) -> wgpu::InstanceDescriptor {

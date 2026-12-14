@@ -1,4 +1,4 @@
-// Modified for Kumochi: Windows shader recovery and reused uploads (docs/development/shell-nsh.md).
+// Modified for Kumochi: Windows shader recovery, reused uploads and the FXC pin (docs/development/shell-nsh.md).
 //! The native backends' shader renderer (feature `shader`): what a shader view
 //! ([`nsh_core::shader`]) draws, rendered with wgpu into pixels the backend
 //! shows the way it shows a canvas' raster.
@@ -228,7 +228,7 @@ fn broken_vulkan(adapter: &wgpu::AdapterInfo) -> bool {
         && adapter.name.contains("PowerVR Rogue GE8")
 }
 
-fn shader_instance_descriptor(
+pub(crate) fn shader_instance_descriptor(
     backends: wgpu::Backends,
     flags: wgpu::InstanceFlags,
 ) -> wgpu::InstanceDescriptor {
