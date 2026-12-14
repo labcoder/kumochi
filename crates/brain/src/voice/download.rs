@@ -678,7 +678,13 @@ async fn extract(
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| DownloadError::Io)?;
     let cancel = cancel.clone();
+    #[cfg(all(test, windows))]
+    let first = partials.first().map(|(path, _)| path.clone());
     tokio::task::spawn_blocking(move || {
+        #[cfg(all(test, windows))]
+        if let Some(first) = &first {
+            crate::platform::paused(first);
+        }
         archive::extract(
             &mut reader,
             (archive.bytes, archive.sha256),
