@@ -7,7 +7,7 @@ use std::mem;
 
 use kumochi_protocol::message::{Content, RunId, ThreadId};
 
-use super::{Answer, EditorId, Gen, Kind, SlotKey, Source, Write, WriteId};
+use super::{Answer, EditorId, Field, Gen, Kind, SlotKey, Source, Write, WriteId};
 
 /// Why words came back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,6 +39,7 @@ pub(super) struct Claim {
     /// The generation the send left the slot at; words refill the field only while it stands.
     pub(super) spent: Gen,
     pub(super) kind: Kind,
+    pub(super) field: Field,
     pub(super) run: Option<RunId>,
     pub(super) words: Content,
 }
@@ -52,6 +53,7 @@ impl fmt::Debug for Claim {
             .field("target", &self.target)
             .field("spent", &self.spent)
             .field("kind", &self.kind)
+            .field("field", &self.field)
             .field("run", &self.run)
             .field("len", &self.words.len())
             .finish()
@@ -98,6 +100,7 @@ struct Reserved {
     pair: u64,
     source: Source,
     kind: Kind,
+    field: Field,
     /// The pressing field's words, when it left at exactly the pressed source, with the
     /// generation the leave left the slot at: they refill the field only while it stands.
     left: Option<(Content, Gen)>,
@@ -375,12 +378,13 @@ impl Slot {
     }
 
     /// Reserves the slot for a permit made at `source`.
-    pub(super) fn reserve(&mut self, id: u64, pair: u64, source: Source, kind: Kind) {
+    pub(super) fn reserve(&mut self, id: u64, pair: u64, source: Source, kind: Kind, field: Field) {
         self.reserved = Some(Reserved {
             id,
             pair,
             source,
             kind,
+            field,
             left: None,
         });
     }
@@ -394,12 +398,13 @@ impl Slot {
         self.reserved.as_ref().map(|r| r.pair)
     }
 
-    /// Whether a permit on `pair` reserves the slot, and if so whether it holds a left field's words.
-    pub(super) fn reserved_on(&self, pair: u64) -> Option<bool> {
+    /// Whether a permit on `pair` reserves the slot, and if so whether it holds a left field's
+    /// words, and the field that pressed.
+    pub(super) fn reserved_on(&self, pair: u64) -> Option<(bool, Field)> {
         self.reserved
             .as_ref()
             .filter(|r| r.pair == pair)
-            .map(|r| r.left.is_some())
+            .map(|r| (r.left.is_some(), r.field))
     }
 
     /// Link took the permit's frame: spends the generation it was pressed at, returning the write

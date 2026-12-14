@@ -1,6 +1,6 @@
 //! The message box's pump: the open question, the composer it shows, and what its turns answer.
-//! A box's press is input custody's ([`super::boxed`]); a card's reply and Carry on still answer
-//! with [`Told::Answered`] until they move onto custody too.
+//! A box's press and a card's reply are input custody's ([`super::boxed`]); Carry on still answers
+//! with [`Told::Answered`] until it moves onto custody too.
 
 use std::fmt;
 use std::time::Instant;
@@ -473,11 +473,14 @@ impl Shell {
     /// none is open.
     /// An open question, which Esc closes ahead of anything else.
     pub(crate) fn asking(&self) -> bool {
-        self.chat.0.borrow().compose.asking.is_some()
+        let m = self.chat.0.borrow();
+        m.compose.asking.is_some() || m.card_asks()
     }
 
+    /// The box's question, or a card's, which closes as its Not now does.
     pub(crate) fn close_question(&mut self) -> bool {
-        self.chat.0.borrow_mut().close_question()
+        let mut m = self.chat.0.borrow_mut();
+        m.close_card_question() | m.close_question()
     }
 
     /// The one stop of Esc and Stop: cancels the turns sent and not answered and fences the moving

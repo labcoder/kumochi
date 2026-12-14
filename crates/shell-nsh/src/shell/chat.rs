@@ -583,6 +583,11 @@ impl Chat {
         self.0.borrow_mut().veto(veto);
     }
 
+    /// A press waiting for its pair never resumes: a box's or a card's, whichever slot.
+    pub(super) fn withdraw(&self) {
+        self.0.borrow_mut().compose.boxes.custody.withdraw();
+    }
+
     pub(super) fn take_change(&self) -> bool {
         std::mem::take(&mut self.0.borrow_mut().changed)
     }
@@ -878,13 +883,16 @@ impl Shell {
     }
 
     pub(super) fn tasks_input(&mut self, visit: Visit, input: TasksInput, now: Instant) {
+        // A card's field is a custody editor: its leave and write answers count whatever the
+        // host, as the box's do, and `box_input` admits the rest itself.
+        if let TasksInput::Card(thread, input) = input {
+            return self.box_input(&visit, input, boxed::Route::Card(thread), now);
+        }
         if !matches!(input, TasksInput::Leave) && !self.admits_chat(visit.host()) {
             return;
         }
         match input {
-            TasksInput::Card(thread, input) => {
-                self.box_input(&visit, input, boxed::Route::Card(thread), now);
-            }
+            TasksInput::Card(..) => {}
             TasksInput::Delete(thread) => self.task_delete(&visit, thread, now),
             TasksInput::Rename { thread, title } => self.task_rename(&visit, thread, &title),
             TasksInput::DetailEntered { composer, pane } => {

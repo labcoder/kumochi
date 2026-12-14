@@ -579,7 +579,11 @@ fn a_cards_refusal_shows_under_it_and_its_sent_reply_closes_it() {
     };
     assert_eq!(
         shows(state),
-        ("21 to 25".into(), Some(Text::TurnBusy), Some(ThreadId(2)))
+        (
+            "21 to 25".into(),
+            Some((ThreadId(2), Text::TurnBusy)),
+            Some(ThreadId(2))
+        )
     );
     let Pressed::Send(permit) = desk.press(*source) else {
         panic!("the reply goes to its task");
@@ -1330,7 +1334,7 @@ mod detail {
             );
             header.admitted.set(true);
             effect(move || {
-                let notice = tasks.notice.get();
+                let notice = tasks.notice.get().map(|(_, text)| text);
                 WORDS.with_borrow_mut(|words| words.2 = notice);
             });
             spawn(async move {
@@ -1819,4 +1823,30 @@ mod detail {
         drop(panel.pump(&mut core));
         assert_eq!(words().1, "task words");
     }
+}
+
+/// A card's reply that came back unsent says so under that card only, without opening its field:
+/// another card opening leaves the line, and its own card opening takes it. Mutation: tie the
+/// notice to the open field.
+#[test]
+fn an_unsent_reply_says_so_under_its_own_card() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let state = TasksState::fixture();
+    let text = Text::TurnUnsentKept;
+    state.told(BoxTold::Unsent {
+        thread: ThreadId(2),
+        text,
+    });
+    let shows = || {
+        (
+            state.notice.get_untracked(),
+            state.answering.get_untracked(),
+        )
+    };
+    assert_eq!(shows(), (Some((ThreadId(2), text)), None));
+    state.toggle(ThreadId(5));
+    assert_eq!(shows(), (Some((ThreadId(2), text)), Some(ThreadId(5))));
+    state.toggle(ThreadId(2));
+    assert_eq!(shows(), (None, Some(ThreadId(2))));
 }

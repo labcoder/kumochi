@@ -102,9 +102,11 @@ impl Shell {
         (self.hold.barge.press()).is_some_and(|press| press.session == pair)
     }
 
-    /// The send waiting on the drain gives its place up, unsent and quietly: to an accepted send,
-    /// or to Esc, Stop or a committed main clear, a cancel the user sees that no send may follow.
+    /// The send waiting on the drain, and a press waiting for its pair, give their place up,
+    /// unsent and quietly: to an accepted send, or to Esc, Stop or a committed main clear, a
+    /// cancel the user sees that no send may follow.
     pub(in crate::platform::shell) fn typed_gave_way(&mut self, now: Instant) {
+        self.chat.withdraw();
         let steps = self.hold.barge.drop_typed(&self.hold.gates);
         self.apply_barge(steps, now);
     }

@@ -12,7 +12,6 @@ use kumochi_protocol::message::{
 };
 use kumochi_shell_core::custody::{EditorId, Offer, Pane, Source};
 use kumochi_shell_core::link::{LinkEvent, Session};
-use kumochi_shell_core::presence::typing::Admission;
 use kumochi_shell_core::presence::wanted::Tab;
 use kumochi_shell_core::runs::{Target, TaskReplacement};
 use kumochi_shell_core::strings::Text;
@@ -486,6 +485,20 @@ impl super::Model {
         self.intend(Tab::Tasks);
     }
 
+    /// A card's reply asks its one-task question, which Esc closes before it stops anything.
+    pub(super) fn card_asks(&self) -> bool {
+        self.overview.asked.is_some()
+    }
+
+    /// Esc on a card's question: it closes as its Not now does. False when none was open.
+    pub(super) fn close_card_question(&mut self) -> bool {
+        let asks = self.card_asks();
+        if asks {
+            self.not_now();
+        }
+        asks
+    }
+
     /// A card's Not now, its field closing on the question, or its editor leaving: the question
     /// closes, the reply keeps its words, and input returns to Kumo.
     pub(super) fn card_not_now(&mut self, visit: &Visit, editor: EditorId) {
@@ -569,18 +582,15 @@ impl Shell {
 }
 
 impl super::Model {
-    /// Whether a card's press goes on to custody, as its reply did before custody: only from a
-    /// Needs you card on the overview `visit` shows, with words. One the pair would take lends
-    /// input's target to the card's task until the brain answers the turn, so the turn keeps its
-    /// thread; a settle gives it back once nothing holds it. Otherwise why it goes nothing
-    /// further: busy while another reply holds the target, and nothing to say while its own
-    /// question waits.
+    /// Whether a card's press goes on to custody: only from a Needs you card on the overview
+    /// `visit` shows, with words. Otherwise why it goes nothing further: busy while another
+    /// reply holds input's target, and nothing to say while its own question waits. It moves
+    /// nothing; [`Self::card_lend`] does once custody lets it go.
     pub(super) fn card_ready(
         &mut self,
         visit: &Visit,
         thread: ThreadId,
         words: &str,
-        admission: Admission,
     ) -> Result<(), Option<Text>> {
         let shown = self.tasks.as_ref() == Some(visit)
             && self.overview.open == Open::Overview
@@ -595,14 +605,24 @@ impl super::Model {
             // Another card's question outlived its field: it closes before this reply goes.
             self.not_now();
         }
-        if admission != Admission::Proceed || self.lent == Some(thread) {
-            return Ok(());
+        if self.lent.is_some_and(|lent| lent != thread) {
+            return Err(Some(Text::TurnBusy));
         }
-        if self.lent.is_none() && self.runs.select_thread(Some(thread)) {
+        Ok(())
+    }
+
+    /// A card's reply custody let go or asks about lends input's target to its task until the
+    /// brain answers the turn, so the turn keeps its thread; a settle gives it back once nothing
+    /// holds it. False when the task can't be targeted.
+    pub(super) fn card_lend(&mut self, thread: ThreadId) -> bool {
+        if self.lent == Some(thread) {
+            return true;
+        }
+        let lends = self.lent.is_none() && self.runs.select_thread(Some(thread));
+        if lends {
             self.lent = Some(thread);
-            return Ok(());
         }
-        Err(Some(Text::TurnBusy))
+        lends
     }
 }
 

@@ -39,8 +39,8 @@ pub(crate) struct TasksState {
     pub(crate) answering: Signal<Option<ThreadId>>,
     /// The boxes and reply fields mounted now, by editor.
     pub(crate) editors: Editors,
-    /// Why the last reply wasn't sent.
-    pub(crate) notice: Signal<Option<Text>>,
+    /// Why a card's last reply wasn't sent, under that card whether or not its field is open.
+    pub(crate) notice: Signal<Option<(ThreadId, Text)>>,
     /// The task whose Delete… question shows; each host asks its own.
     pub(crate) asking: Signal<Option<ThreadId>>,
     /// The open task whose name is being edited, with why the last words weren't sent.
@@ -87,19 +87,34 @@ impl TasksState {
         }
     }
 
-    /// Custody's tell for a card's reply field: a refusal shows under the card, and a sent reply
-    /// that leaves its field empty closes it.
+    /// Custody's tell for a card's reply field: a refusal, or a reply that came back unsent,
+    /// shows under its card, so one whose sent field closed still says so; a sent reply that
+    /// leaves its field empty closes it.
     pub(crate) fn told(self, told: BoxTold) {
+        let to = match &told {
+            BoxTold::Unsent { thread, .. } => Some(*thread),
+            _ => self.answering.get_untracked(),
+        };
         let cleared = match &told {
             BoxTold::Clear { write, .. } => Some(write.editor),
             _ => None,
         };
-        let text = self.editors.told(told);
-        if text.is_some() || cleared.is_some() {
-            self.notice.set(text);
+        if let Some((text, thread)) = self.editors.told(told).zip(to) {
+            self.notice.set(Some((thread, text)));
+        } else if cleared.is_some()
+            && let Some(thread) = to
+        {
+            self.unsay(thread);
         }
         if cleared.is_some_and(|editor| self.editors.emptied(editor)) {
             self.answering.set(None);
+        }
+    }
+
+    /// Takes `thread`'s notice away, leaving another card's.
+    fn unsay(self, thread: ThreadId) {
+        if (self.notice).with_untracked(|notice| notice.is_some_and(|(on, _)| on == thread)) {
+            self.notice.set(None);
         }
     }
 
@@ -110,7 +125,7 @@ impl TasksState {
             return;
         }
         self.answering.set(Some(thread));
-        self.notice.set(None);
+        self.unsay(thread);
     }
 
     /// The tab's number: the brain's count of tasks that need you.
@@ -599,6 +614,7 @@ fn card_view(
     let part = element_ref();
     keep_focus(part, open, focus::home());
     let (replied, named) = (Rc::clone(&strings), Rc::clone(&strings));
+    let notice = notice_line(state, id, &strings);
     let opens = send.clone();
     let aside = move || {
         let shown_ms = state.cards.with(|c| c.shown_ms);
@@ -687,8 +703,31 @@ fn card_view(
         .child(head)
         .child(edits::pending_line(state, id, pending))
         .child(when(open, move || {
-            reply(state, card, Rc::clone(&replied), send.clone(), part)
+            reply(state, card, &replied, send.clone(), part)
         }))
+        .child(notice)
+}
+
+/// Why `thread`'s last reply wasn't sent, under its card whether or not its field is open.
+pub(super) fn notice_line(
+    state: TasksState,
+    thread: ThreadId,
+    strings: &Rc<Strings>,
+) -> impl IntoElement + use<> {
+    let strings = Rc::clone(strings);
+    let said = move || {
+        (state.notice).with(|notice| notice.filter(|(on, _)| *on == thread).map(|(_, text)| text))
+    };
+    when(
+        move || said().is_some(),
+        move || {
+            let strings = Rc::clone(&strings);
+            caption(move || said().map_or_default(|text| strings.get(text)))
+                .pl(px(24.0))
+                .accessibility_live_region(|| LiveRegion::Polite)
+                .text_color(|| theme().destructive)
+        },
+    )
 }
 
 /// The custody editor of `thread`'s reply field, sending what it tells the pump as the card's.
@@ -715,22 +754,17 @@ fn card_editor(
 }
 
 /// A Needs you card's reply field, focused as it opens: a custody editor on the card's task, so
-/// its words are that task's draft. Enter or Send sends them to the task, and the line under it
-/// says why a reply wasn't sent. One that would stop another task's run asks the box's question
+/// its words are that task's draft. Enter or Send sends them to the task, and its card says why
+/// a reply wasn't sent. One that would stop another task's run asks the box's question
 /// first, whose Not now takes the focus and whose answer leaves the words.
-fn reply(
+fn reply<S: Fn(TasksInput) + Clone + 'static>(
     state: TasksState,
     card: ReadSignal<Card>,
-    strings: Rc<Strings>,
-    send: impl Fn(TasksInput) + Clone + 'static,
+    strings: &Strings,
+    send: S,
     part: ElementRef,
-) -> impl IntoElement {
-    let TasksState {
-        notice,
-        cards,
-        editors,
-        ..
-    } = state;
+) -> impl IntoElement + use<S> {
+    let TasksState { cards, editors, .. } = state;
     let (thread, hint) =
         card.with_untracked(|card| (card.id, strings.with_task(Text::TasksReply, &card.title)));
     let editor = card_editor(editors, cards, thread, send.clone());
@@ -775,7 +809,7 @@ fn reply(
                             if !editor.edited(words) {
                                 return;
                             }
-                            notice.set(None);
+                            state.unsay(thread);
                             // The question asked about the words as they were, so an edit takes it back.
                             if cards.with_untracked(|c| {
                                 c.asking.as_ref().is_some_and(|(on, _)| *on == thread)
@@ -812,11 +846,6 @@ fn reply(
             || false,
             move || opened(TasksInput::Open(Open::Task(thread))),
         )))
-        .child(
-            caption(move || notice.get().map_or_default(|text| strings.get(text)))
-                .accessibility_live_region(|| LiveRegion::Polite)
-                .text_color(|| theme().destructive),
-        )
 }
 
 /// The box's one-task question under `thread`'s reply, open while that reply would stop another

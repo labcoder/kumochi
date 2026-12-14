@@ -86,6 +86,7 @@ impl Editors {
             BoxTold::Entered { editor, .. } | BoxTold::Kept { editor, .. } => Some(*editor),
             BoxTold::Write(write) | BoxTold::Clear { write, .. } => Some(write.editor),
             BoxTold::Resume(_) => self.pressed.get(),
+            BoxTold::Unsent { .. } => return Field::Card,
         };
         self.mounted.with(|all| {
             (all.iter())
@@ -123,7 +124,7 @@ impl Editors {
                     });
                 }
             }
-            BoxTold::Kept { text, .. } => return Some(text),
+            BoxTold::Kept { text, .. } | BoxTold::Unsent { text, .. } => return Some(text),
         }
         None
     }

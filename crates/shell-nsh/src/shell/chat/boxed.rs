@@ -147,6 +147,11 @@ pub(crate) enum BoxTold {
         editor: EditorId,
         text: Text,
     },
+    /// A card's sent reply came back unsent, and why: its card says so, open or closed.
+    Unsent {
+        thread: ThreadId,
+        text: Text,
+    },
 }
 
 impl fmt::Debug for BoxTold {
@@ -167,6 +172,11 @@ impl fmt::Debug for BoxTold {
             Self::Kept { editor, text } => f
                 .debug_struct("Kept")
                 .field("editor", editor)
+                .field("text", text)
+                .finish(),
+            Self::Unsent { thread, text } => f
+                .debug_struct("Unsent")
+                .field("thread", thread)
                 .field("text", text)
                 .finish(),
         }
@@ -284,7 +294,21 @@ impl Model {
             match told {
                 custody::Told::Resume(ticket) => self.tell(BoxTold::Resume(ticket)),
                 custody::Told::Moved { from, to } => self.compose.boxes.moved(from, to),
-                custody::Told::Home { write, .. } => self.box_write(write),
+                custody::Told::Home {
+                    slot,
+                    why,
+                    write,
+                    from,
+                } => {
+                    self.box_write(write);
+                    if let (Field::Card, SlotKey::Task(thread)) = (from, slot) {
+                        let text = match why {
+                            custody::Why::NotSent => Text::TurnUnsentKept,
+                            custody::Why::DeliveryUnknown => Text::TurnDeliveryUnknown,
+                        };
+                        self.tell(BoxTold::Unsent { thread, text });
+                    }
+                }
             }
         }
     }
@@ -691,7 +715,7 @@ impl Shell {
             // A card's reply cuts no speech, as a lent target doesn't.
             Route::Card(thread) => {
                 let admission = typing::admit(&self.link, session.as_ref());
-                if !confirm && let Err(text) = m.card_ready(visit, thread, &words, admission) {
+                if !confirm && let Err(text) = m.card_ready(visit, thread, &words) {
                     if let Some(text) = text {
                         m.tell(BoxTold::Kept {
                             editor: source.editor,
@@ -718,7 +742,11 @@ impl Shell {
             Route::Card(thread) if m.overview.needs_you(thread) => &[thread],
             _ => &[],
         };
-        let facts = m.runs.facts(admission, needs_you);
+        let mut facts = m.runs.facts(admission, needs_you);
+        if let Route::Card(thread) = route {
+            // Read as input will target the card's task, which it lends only once custody decides.
+            facts.working = m.runs.working_beside(Some(thread));
+        }
         let custody = &mut m.compose.boxes.custody;
         let (pressed, consent) = match how {
             How::Fresh => (custody.press(source, kind, &facts), None),
@@ -742,16 +770,22 @@ impl Shell {
             }
         };
         // A lent target stays on its task until the brain answers the turn sent there, so only
-        // the card that lent it presses meanwhile.
+        // the card that lent it presses meanwhile. A card lends it only once custody lets its
+        // reply go or ask, so a reply custody keeps moves nothing.
+        let busy = match route {
+            Route::Box => m.lent.is_some(),
+            Route::Card(thread) => {
+                matches!(pressed, Pressed::Send(_) | Pressed::Asked(_)) && !m.card_lend(thread)
+            }
+        };
         let custody = &mut m.compose.boxes.custody;
-        let lent = route == Route::Box && m.lent.is_some();
         let pressed = match pressed {
-            Pressed::Send(permit) if lent => {
+            Pressed::Send(permit) if busy => {
                 let write = custody.unsent(permit);
                 m.box_write(write);
                 Pressed::Kept(custody::Keep::Busy)
             }
-            Pressed::Asked(offer) if lent => {
+            Pressed::Asked(offer) if busy => {
                 custody.decline(source, &offer);
                 Pressed::Kept(custody::Keep::Busy)
             }

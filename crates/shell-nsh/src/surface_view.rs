@@ -275,15 +275,51 @@ impl ChatMount {
         }
     }
 
-    /// The box's asks for the visit this host shows. A leave and a write's answer go with the
-    /// last visit it showed when none shows now: custody counts them whatever the visit (B3).
-    /// That visit is plain memory, so a box leaving after its host's content went still reaches it.
-    /// An entry with no visit to go with is answered as a stale one, so its box asks again.
+    /// The box's asks for the visit this host shows, as `editing` routes them.
     fn composing(
         mount: Option<&Self>,
         editors: Editors,
     ) -> impl Fn(compose::Input) + Clone + 'static {
-        let route = mount.map(|m| (m.visit, m.natives.clone(), Rc::new(RefCell::new(None))));
+        fn boxed(input: &compose::Input) -> Option<&BoxInput> {
+            match input {
+                compose::Input::Box(input) => Some(input),
+                _ => None,
+            }
+        }
+        Self::editing(mount, |m| m.visit, editors, boxed, NativeEvent::Compose)
+    }
+
+    /// A Needs you card's reply field's asks for the Tasks visit, as `editing` routes them.
+    fn replying(
+        mount: Option<&Self>,
+        editors: Editors,
+    ) -> impl Fn((ThreadId, BoxInput)) + Clone + 'static {
+        #[expect(
+            clippy::unnecessary_wraps,
+            reason = "editing's projection is optional, since most of the box's asks are no editor's"
+        )]
+        fn boxed((_, input): &(ThreadId, BoxInput)) -> Option<&BoxInput> {
+            Some(input)
+        }
+        let card = |visit, (thread, input)| {
+            NativeEvent::Tasks(visit, chat::TasksInput::Card(thread, input))
+        };
+        Self::editing(mount, |m| m.tasks, editors, boxed, card)
+    }
+
+    /// A custody editor's asks for the visit this host shows. A leave and a write's answer go
+    /// with the last visit it showed when none shows now: custody counts them whatever the visit
+    /// (B3). That visit is plain memory, so an editor leaving after its host's content went still
+    /// reaches it. An entry with no visit to go with is answered as a stale one, so its editor
+    /// asks again once the visit's next projection reaches it.
+    fn editing<T: 'static>(
+        mount: Option<&Self>,
+        visit: fn(&Self) -> Signal<Option<chat::Visit>>,
+        editors: Editors,
+        boxed: fn(&T) -> Option<&BoxInput>,
+        event: fn(chat::Visit, T) -> NativeEvent,
+    ) -> impl Fn(T) + Clone + 'static {
+        let route = mount.map(|m| (visit(m), m.natives.clone(), Rc::new(RefCell::new(None))));
         move |input| {
             let Some((visit, natives, last)) = &route else {
                 return;
@@ -293,18 +329,16 @@ impl ChatMount {
                 last.borrow_mut().clone_from(&now);
             }
             let any = matches!(
-                input,
-                compose::Input::Box(BoxInput::Leave { .. } | BoxInput::Answered { .. })
+                boxed(&input),
+                Some(BoxInput::Leave { .. } | BoxInput::Answered { .. })
             );
-            let to = now.or_else(|| any.then(|| last.borrow().clone())?);
-            match (to, input) {
-                (Some(visit), input) => {
-                    drop(natives.try_send(NativeEvent::Compose(visit, input)));
+            match now.or_else(|| any.then(|| last.borrow().clone())?) {
+                Some(visit) => drop(natives.try_send(event(visit, input))),
+                None => {
+                    if let Some(BoxInput::Enter { editor, .. }) = boxed(&input) {
+                        editors.unrouted(*editor);
+                    }
                 }
-                (None, compose::Input::Box(BoxInput::Enter { editor, .. })) => {
-                    editors.unrouted(editor);
-                }
-                (None, _) => {}
             }
         }
     }
@@ -633,9 +667,14 @@ impl Mount {
             }
         });
         let route = ChatMount::route(mount, |m| m.tasks, NativeEvent::Tasks);
+        // A card's field is a custody editor whose leave may come after this content is gone.
+        let reply = ChatMount::replying(mount, state.editors());
         // New task hands the box the focus once it shows, as Chat's Composer focus does.
         let starting = signal(false);
         let overview = move |input: chat::TasksInput| {
+            if let chat::TasksInput::Card(thread, input) = input {
+                return reply((thread, input));
+            }
             starting.set(matches!(input, chat::TasksInput::Open(Open::New)));
             route(input);
         };
