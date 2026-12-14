@@ -1453,9 +1453,10 @@ mod detail {
         let returned = core
             .commit()
             .expect("the retained pane shows before another pump turn");
-        assert_eq!(
+        assert_ne!(
             labelled_input(&returned.items, "Start a task"),
-            labelled_input(&items, "Message Kumo")
+            labelled_input(&items, "Message Kumo"),
+            "New has a field of its own"
         );
         drop(panel.pump(&mut core));
         assert!(
@@ -1526,5 +1527,80 @@ mod detail {
         assert_eq!(panel.answers, []);
         assert_eq!(panel.turns(), []);
         assert_eq!(first_owner, (Target::Task(CARD), revision, None, false));
+    }
+
+    /// Task 3's focused field, left for Kumo's chat, delivers an edit and an Enter late: Kumo's
+    /// words stay Kumo's, nothing is sent, and task 3 keeps its own words. Kumo's own field takes
+    /// the focus, then edits and sends as before. Mutation: mount one field for every address, or
+    /// make it without the old one's focus.
+    #[test]
+    fn an_old_fields_change_and_submit_touch_only_its_own_draft() {
+        let (mut panel, mut core, items, _) = questioned();
+        let open = pressable(&core, &items, "Open the task");
+        press(&mut core, open);
+        let first = panel.pump(&mut core);
+        let old = labelled_input(&first, "Message task 3");
+        drop(panel.pump(&mut core));
+        core.input_changed(old, "task words", 1);
+        let edit = EventPayload::Text {
+            text: "task words".into(),
+            count: 1,
+        };
+        assert!(core.component_event(old, EventKind::ChangeText, &edit));
+        core.set_states(old, nsh_core::tailwind::state::FOCUSED);
+        drop(core.commit());
+        press(&mut core, labelled_input(&items, "Chat"));
+        let late = EventPayload::Text {
+            text: "task words, late".into(),
+            count: 2,
+        };
+        // Queued behind the press in the same turn, before the commit that removes the field: the
+        // node still hears them, and its replaced listeners write nobody's draft.
+        core.input_changed(old, "task words, late", 2);
+        assert!(core.component_event(old, EventKind::ChangeText, &late));
+        assert!(core.component_event(old, EventKind::SubmitEditing, &late));
+        let kumo = panel.pump(&mut core);
+        let field = labelled_input(&kumo, "Message Kumo");
+        assert_ne!(field, old, "Kumo's field is made again");
+        // The task's field had the focus, so the one made for Kumo carries it.
+        let made = kumo.iter().find_map(|item| match item {
+            MountItem::Input { id, config } if *id == field => Some(config.auto_focus),
+            _ => None,
+        });
+        assert_eq!(made, Some(true), "Kumo's field carries the focus");
+        let shows = kumo.iter().find_map(|item| match item {
+            MountItem::InputValue { id, text, .. } if *id == field => Some(text.as_str()),
+            _ => None,
+        });
+        assert_eq!(shows, Some("Kumo words"));
+        drop(panel.pump(&mut core));
+        assert_eq!(WORDS.with_borrow(|words| words.1.clone()), "Kumo words");
+        assert_eq!(panel.turns(), []);
+
+        // After the commit, the old field is gone: its late events reach no node.
+        core.input_changed(old, "task words, later", 3);
+        let later = EventPayload::Text {
+            text: "task words, later".into(),
+            count: 3,
+        };
+        assert!(!core.component_event(old, EventKind::ChangeText, &later));
+        assert!(!core.component_event(old, EventKind::SubmitEditing, &later));
+        drop(panel.pump(&mut core));
+        assert_eq!(WORDS.with_borrow(|words| words.1.clone()), "Kumo words");
+        assert_eq!(panel.turns(), []);
+        assert!(!panel.shell.asking());
+
+        type_and_submit(&mut core, field, "for Kumo");
+        drop(panel.pump(&mut core));
+        assert_eq!(WORDS.with_borrow(|words| words.1.clone()), "for Kumo");
+        assert!(
+            panel.shell.asking(),
+            "Kumo's own field asks about its words"
+        );
+
+        press(&mut core, labelled_input(&items, "Tasks"));
+        drop(panel.pump(&mut core));
+        drop(panel.pump(&mut core));
+        assert_eq!(WORDS.with_borrow(|words| words.1.clone()), "task words");
     }
 }

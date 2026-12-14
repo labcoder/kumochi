@@ -1,6 +1,7 @@
 //! The local engine: one Chat Completions round per start to the model server on this computer,
-//! carrying only the app's instructions and a local task's plain text (docs/development/engines.md,
-//! "The local engine"). Nothing builds it while [`LOCAL_CHAT`] is off.
+//! carrying the app's instructions, a local task's turns, answers and stored rounds, and its tool
+//! offer (docs/development/engines.md, "The local engine"). Nothing builds it while
+//! [`LOCAL_CHAT`] is off.
 //!
 //! [`LOCAL_CHAT`]: kumochi_protocol::constants::LOCAL_CHAT
 
@@ -12,15 +13,15 @@ use kumochi_protocol::message::{ConnectionKind, ModelSlug};
 use tokio::sync::mpsc;
 use tokio::time::{Instant, timeout_at};
 
+use super::chat::{Mapper, encode};
 use super::{Answer, Engine, EngineFailure, Finish, Round, RunRequest, SendGate, TurnEvent};
 use crate::config::tuning::ModelTuning;
 use crate::connections::chat::reader::Piece;
-use crate::connections::chat::request::{ChatBody, Message};
 use crate::connections::local::endpoint::LoopbackEndpoint;
 use crate::connections::local::{self, Failure, Sink};
 use crate::connections::model::budget::Budget;
 use crate::connections::model::fence::Fence;
-use crate::context::{InputItem, ModelRequest, Role};
+use crate::context::ModelRequest;
 
 /// Answers a local task's runs on one endpoint and model, which never change, while the server's
 /// `fence` is open: replacing or removing the server revokes it.
@@ -60,11 +61,11 @@ impl Engine for LocalEngine {
     fn start(&self, request: RunRequest, events: mpsc::Sender<TurnEvent>, gate: SendGate) -> Round {
         let engine = self.clone();
         Box::pin(async move {
-            let mut pending = String::new();
-            let finish = round(&engine, &request.request, &events, gate, &mut pending).await;
+            let mut mapper = Mapper::new(&request.request);
+            let finish = round(&engine, &request.request, &events, gate, &mut mapper).await;
             deliver(
                 &events,
-                pending,
+                &mut mapper,
                 finish,
                 ModelTuning::default().backpressure,
             )
@@ -80,7 +81,7 @@ async fn round(
     request: &ModelRequest,
     events: &mpsc::Sender<TurnEvent>,
     gate: SendGate,
-    pending: &mut String,
+    mapper: &mut Mapper,
 ) -> Finish {
     let model = &engine.model;
     let failed = |failure| Finish::Failed(EngineFailure::Local(failure));
@@ -90,9 +91,8 @@ async fn round(
     if !pinned {
         return failed(Failure::Request);
     }
-    let body = match encode(model, request) {
-        Ok(body) => body,
-        Err(failure) => return failed(failure),
+    let Ok(body) = encode(model, request) else {
+        return failed(Failure::Request);
     };
     let ask = async {
         match gate.ask().await {
@@ -101,10 +101,10 @@ async fn round(
         }
     };
     let out = Pending {
-        text: pending,
+        mapper: &mut *mapper,
         events,
     };
-    match local::stream(
+    let end = match local::stream(
         engine.endpoint,
         &engine.fence,
         &body,
@@ -114,41 +114,22 @@ async fn round(
     )
     .await
     {
+        Ok(end) => end,
+        Err(Failure::Rebuild) => return Finish::ReceiptOrdered,
+        Err(failure) => return failed(failure),
+    };
+    match mapper.end(end) {
         Ok(()) => Finish::Completed,
-        Err(Failure::Rebuild) => Finish::ReceiptOrdered,
-        Err(failure) => failed(failure),
+        Err(broken) => failed(broken.into()),
     }
 }
 
-/// The app's instructions, then the task's turns and answers. Anything else, a tool offer
-/// included, refuses the request before any connection.
-fn encode(model: &ModelSlug, request: &ModelRequest) -> Result<ChatBody, Failure> {
-    if !request.tools.is_empty() {
-        return Err(Failure::Request);
-    }
-    let mut messages = vec![Message::System(&request.instructions)];
-    for item in &request.input {
-        let InputItem::Message { role, text } = item else {
-            return Err(Failure::Request);
-        };
-        messages.push(match role {
-            Role::User => Message::User {
-                text,
-                picture: None,
-            },
-            Role::Assistant => Message::Assistant { text, calls: &[] },
-            Role::Developer => return Err(Failure::Request),
-        });
-    }
-    Ok(ChatBody::new(model, &messages, &[])?)
-}
-
-/// Text the last read left, then the round's outcome, all within one `wait` for room. Text
-/// before a failure arrives before it; nothing arrives late, and text whose wait for room was cut,
-/// by its own cutoff or the round's deadline, never gets a second.
+/// The events the last read left, then the round's outcome, all within one `wait` for room.
+/// Events before a failure arrive before it; nothing arrives late, and events whose wait for room
+/// was cut, by their own cutoff or the round's deadline, never get a second.
 async fn deliver(
     events: &mpsc::Sender<TurnEvent>,
-    pending: String,
+    pending: &mut Mapper,
     finish: Finish,
     wait: Duration,
 ) {
@@ -159,8 +140,8 @@ async fn deliver(
             Failure::Backpressure | Failure::Deadline | Failure::Retired
         ))
     );
-    let text = (!pending.is_empty() && !cut).then_some(TurnEvent::TextDelta(pending));
-    for event in text.into_iter().chain([TurnEvent::Finished(finish)]) {
+    let left = std::iter::from_fn(|| pending.pop()).filter(|_| !cut);
+    for event in left.chain([TurnEvent::Finished(finish)]) {
         // A round whose outcome can't be told is reported by its pump as unfinished.
         let Ok(Ok(room)) = timeout_at(by, events.reserve()).await else {
             return;
@@ -172,34 +153,30 @@ async fn deliver(
     }
 }
 
-/// A read's text, handed on only once the round's channel has room for it.
+/// A read's events, each handed on only once the round's channel has room for it.
 struct Pending<'a> {
-    text: &'a mut String,
+    mapper: &'a mut Mapper,
     events: &'a mpsc::Sender<TurnEvent>,
 }
 
 impl Sink for Pending<'_> {
-    /// Takes text; refuses a call, which this engine doesn't run, so the round ends unreadable
-    /// at the call, keeping only the text before it.
     fn piece(&mut self, piece: Piece<'_>) -> ControlFlow<()> {
-        match piece {
-            Piece::Text(text) => {
-                self.text.push_str(text);
-                ControlFlow::Continue(())
-            }
-            Piece::CallStarted { .. } | Piece::CallArguments { .. } => ControlFlow::Break(()),
-        }
+        self.mapper.piece(piece)
     }
 
     async fn taken(&mut self, by: Instant) -> ControlFlow<()> {
-        let Ok(room) = self.events.reserve().await else {
-            return ControlFlow::Break(());
-        };
-        // Room found as the cutoff passed takes nothing: the caller's wait reports it.
-        if Instant::now() >= by {
-            return std::future::pending().await;
+        while self.mapper.holds() {
+            let Ok(room) = self.events.reserve().await else {
+                return ControlFlow::Break(());
+            };
+            // Room found as the cutoff passed takes nothing: the caller's wait reports it.
+            if Instant::now() >= by {
+                return std::future::pending().await;
+            }
+            if let Some(event) = self.mapper.pop() {
+                room.send(event);
+            }
         }
-        room.send(TurnEvent::TextDelta(std::mem::take(self.text)));
         ControlFlow::Continue(())
     }
 }

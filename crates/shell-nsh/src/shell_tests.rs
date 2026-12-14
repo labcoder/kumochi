@@ -2556,6 +2556,162 @@ fn a_saved_custom_shortcut_still_reports_the_missing_backend() {
     );
 }
 
+#[test]
+fn permanent_keys_loss_disables_the_mounted_custom_shortcut() {
+    use crate::platform::shortcut::tests::mounted_practice;
+    use kumochi_protocol::message::ShortcutChord;
+    use kumochi_shell_core::input::shortcut::{Practiced, binding::Action};
+
+    let now = Instant::now();
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    shell.apply(LinkEvent::Connected(session(1)));
+    let mut settings = settings_at(1, DockPosition::TopCenter);
+    let LinkEvent::Settings { view, .. } = &mut settings else {
+        unreachable!()
+    };
+    let chord = ShortcutChord::new(1, Some(6)).unwrap();
+    view.shortcut = ShortcutView::Custom(chord);
+    shell.apply(settings);
+    let next_section = |shell: &mut Shell| {
+        shell.owed.drain(..).rev().find_map(|owed| match owed {
+            Owed::Next(Next::Shortcut(section)) => Some(section),
+            _ => None,
+        })
+    };
+    let start = next_section(&mut shell).expect("saved shortcut was posted");
+    assert_eq!(start.route.target, ShortcutTarget::Off);
+    let mut mounted = mounted_practice(start);
+    assert_eq!(mounted(None).0, [false; 3]);
+
+    let try_here = |shell: &mut Shell| {
+        shell.native(
+            NativeEvent::Shortcut(ShortcutEvent::Act {
+                owner: 1,
+                serial: shell.shortcut.route.serial,
+                action: Action::Try,
+            }),
+            now,
+        );
+        assert_eq!(
+            shell.shortcut.route.target,
+            ShortcutTarget::Practice(1, chord)
+        );
+        shell.shortcut.route.serial
+    };
+    let check = |shell: &mut Shell, serial, listener| {
+        shell.native(
+            NativeEvent::Shortcut(ShortcutEvent::Checked(serial, listener)),
+            now,
+        );
+    };
+    let serial = try_here(&mut shell);
+    check(&mut shell, serial, Listener::Unavailable);
+    let refused = next_section(&mut shell).expect("the temporary refusal was posted");
+    assert_eq!(refused.route.target, ShortcutTarget::Off);
+    let (disabled, status) = mounted(Some(refused));
+    assert_eq!(disabled, [false; 3]);
+    assert_eq!(
+        status.lines().nth(1),
+        Some("The shortcut listener is unavailable.")
+    );
+
+    let serial = try_here(&mut shell);
+    check(&mut shell, serial, Listener::Ready);
+    shell.native(
+        NativeEvent::Shortcut(ShortcutEvent::Practiced(serial, Practiced::DoubleTap)),
+        now,
+    );
+    let practiced = next_section(&mut shell).expect("successful practice was posted");
+    assert_eq!(practiced.route.target, ShortcutTarget::Off);
+    let (disabled, status) = mounted(Some(practiced));
+    assert_eq!(disabled, [false; 3]);
+    assert_eq!(status.lines().nth(1), Some("Double tap detected."));
+
+    shell.native(NativeEvent::KeysLost, now);
+    let (disabled, status) = mounted(next_section(&mut shell));
+    assert_eq!(disabled, [true; 3]);
+    assert_eq!(
+        status,
+        "Left Ctrl + F6\nThe shortcut listener is unavailable."
+    );
+}
+
+#[test]
+fn keys_loss_keeps_an_issued_shortcut_save_until_its_answer() {
+    use kumochi_protocol::message::ShortcutChord;
+    use kumochi_shell_core::input::shortcut::{binding::Action, capture::Outcome};
+
+    let now = Instant::now();
+    let chord = ShortcutChord::new(1, Some(6)).unwrap();
+    let event = |shell: &mut Shell, event| {
+        shell.native(NativeEvent::Shortcut(event), now);
+    };
+    let act = |shell: &mut Shell, action| {
+        let serial = shell.shortcut.route.serial;
+        event(
+            shell,
+            ShortcutEvent::Act {
+                owner: 1,
+                serial,
+                action,
+            },
+        );
+    };
+    for refused in [false, true] {
+        let (link, heard) = recording();
+        let (mut shell, _) = placed(link, now);
+        shell.apply(LinkEvent::Connected(session(1)));
+        let settings = || settings_at(1, DockPosition::TopCenter);
+        shell.apply(settings());
+        act(&mut shell, Action::Capture);
+        let capture = shell.shortcut.route.serial;
+        event(&mut shell, ShortcutEvent::Checked(capture, Listener::Ready));
+        event(
+            &mut shell,
+            ShortcutEvent::Captured(capture, Outcome::Accepted(chord)),
+        );
+        act(&mut shell, Action::Save);
+        let check = shell.shortcut.route.serial;
+        event(&mut shell, ShortcutEvent::Checked(check, Listener::Ready));
+        let writes: Vec<_> = controls(&heard)
+            .into_iter()
+            .filter_map(|op| match op {
+                ControlToBrain::Settings(SettingsOp::SetShortcut(value)) => Some(value),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(writes, [Some(chord)]);
+        let writing = shell.shortcut.route;
+        assert_eq!(writing.target, ShortcutTarget::Off);
+
+        shell.native(NativeEvent::KeysLost, now);
+        assert_eq!(shell.shortcut.route, writing);
+        assert_eq!(
+            shell.shortcut.description(),
+            "Left Ctrl + Left Alt\nSaving shortcut…\nThe shortcut listener is unavailable."
+        );
+
+        let mut reply = settings();
+        let LinkEvent::Settings { view, answer, .. } = &mut reply else {
+            unreachable!()
+        };
+        *answer = true;
+        let status = if refused {
+            shell.apply(LinkEvent::Error {
+                generation: 1,
+                error: ErrorKey::SettingsRefused.into(),
+            });
+            "Left Ctrl + Left Alt\nThe shortcut wasn’t saved.\nThe shortcut listener is unavailable."
+        } else {
+            view.shortcut = ShortcutView::Custom(chord);
+            "Left Ctrl + F6\nThe shortcut listener is unavailable."
+        };
+        shell.apply(reply);
+        assert_eq!(shell.shortcut.route.target, ShortcutTarget::Off);
+        assert_eq!(shell.shortcut.description(), status);
+    }
+}
+
 /// Windows wires the keys, so keys it then loses still fail the shortcut, and keys it keeps still
 /// show the hint. Mutations: let a lost wired report read as unwired; drop the hint's gate.
 #[test]

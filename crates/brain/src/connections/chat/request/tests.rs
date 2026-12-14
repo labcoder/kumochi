@@ -284,3 +284,77 @@ fn debug_never_prints_text_arguments_results_or_picture_bytes() {
         );
     }
 }
+
+/// A call is stored as its `tool_calls` entry, and only an entry of exactly that shape, in any
+/// member order, reads back as a call the encoder sends again.
+#[test]
+fn a_written_call_reads_back_and_nothing_else_does() {
+    let written = Call {
+        id: "call_0",
+        name: "draw",
+        arguments: r#"{"shapes":[]}"#,
+    }
+    .written();
+    assert_eq!(
+        written,
+        r#"{"id":"call_0","type":"function","function":{"name":"draw","arguments":"{\"shapes\":[]}"}}"#
+    );
+    let reordered =
+        r#"{"function":{"arguments":"{}","name":"draw"},"id":"call_0","type":"function"}"#;
+    for entry in [written.as_str(), reordered] {
+        let read = Call::stored(entry.as_bytes()).expect("a call");
+        assert_eq!(read.id(), "call_0", "{entry}");
+    }
+    let entry = |id: &str, kind: &str, name: &str, arguments: &str| {
+        format!(
+            r#"{{"id":"{id}","type":"{kind}","function":{{"name":"{name}","arguments":"{arguments}"}}}}"#
+        )
+    };
+    let longest = "n".repeat(MAX_NAME_BYTES);
+    let id = "i".repeat(64);
+    let read =
+        Call::stored(entry(&id, "function", &longest, "{}").as_bytes()).expect("at the caps");
+    let read = read.call();
+    assert_eq!(
+        (read.id, read.name, read.arguments),
+        (id.as_str(), longest.as_str(), "{}")
+    );
+    for (row, refused) in [
+        ("empty id", entry("", "function", "draw", "{}")),
+        ("long id", entry(&"i".repeat(65), "function", "draw", "{}")),
+        ("non-ASCII id", entry("cäll", "function", "draw", "{}")),
+        ("empty name", entry("call_0", "function", "", "{}")),
+        (
+            "long name",
+            entry("call_0", "function", &format!("{longest}n"), "{}"),
+        ),
+        ("another type", entry("call_0", "tool", "draw", "{}")),
+        ("array arguments", entry("call_0", "function", "draw", "[]")),
+        (
+            "repeated argument",
+            entry("call_0", "function", "draw", r#"{\"a\":1,\"a\":2}"#),
+        ),
+        (
+            "no type",
+            r#"{"id":"call_0","function":{"name":"draw","arguments":"{}"}}"#.to_owned(),
+        ),
+        (
+            "an extra member",
+            r#"{"id":"call_0","type":"function","index":0,"function":{"name":"draw","arguments":"{}"}}"#.to_owned(),
+        ),
+        (
+            "an extra function member",
+            r#"{"id":"call_0","type":"function","function":{"name":"draw","arguments":"{}","strict":true}}"#.to_owned(),
+        ),
+        (
+            "parsed arguments",
+            r#"{"id":"call_0","type":"function","function":{"name":"draw","arguments":{}}}"#.to_owned(),
+        ),
+        (
+            "a repeated member",
+            r#"{"id":"call_0","id":"call_1","type":"function","function":{"name":"draw","arguments":"{}"}}"#.to_owned(),
+        ),
+    ] {
+        assert!(Call::stored(refused.as_bytes()).is_none(), "{row}");
+    }
+}

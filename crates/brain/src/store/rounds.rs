@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use super::{EventKind, NewEvent, Store, StoreError};
 use crate::connections::anthropic::request::{literal, members};
+use crate::connections::chat::request::Call;
 use crate::connections::facts;
 use crate::context::{Body, ConnectionTag, Route};
 use crate::dispatch::ToolOutput;
@@ -59,14 +60,32 @@ impl Store {
         if connection.kind == ConnectionKind::AnthropicKey {
             return Err(StoreError::RoundRecord);
         }
+        let mut calls = Vec::new();
         let natives = items
             .iter()
             .map(|item| {
                 let body = native_body(connection, item, picture_model)?;
-                native(&body)?;
+                if let Body::Native {
+                    kind: Some(ConnectionKind::LocalChat),
+                    item,
+                    ..
+                } = native(&body)?
+                {
+                    calls.extend(Call::stored(item.bytes()).map(|call| call.id().to_owned()));
+                }
                 Ok(body)
             })
             .collect::<Result<Vec<_>, StoreError>>()?;
+        // A local round is only its calls, each answered once, in order, as its encoder sends it.
+        if connection.kind == ConnectionKind::LocalChat
+            && (calls.len() != items.len()
+                || !calls
+                    .iter()
+                    .map(String::as_str)
+                    .eq(results.iter().map(|(id, _)| id.as_str())))
+        {
+            return Err(StoreError::RoundRecord);
+        }
         self.write_round(ids, text, &natives, results)
     }
 
@@ -244,6 +263,10 @@ pub(super) fn native(body: &str) -> Result<Body, StoreError> {
     } else {
         serde_json::to_vec(&item).map_err(|_| StoreError::RoundRecord)?
     };
+    // A local row that isn't a call the chat encoder takes back reads as no route, like the key's.
+    if kind == Some(ConnectionKind::LocalChat) && Call::stored(&bytes).is_none() {
+        kind = None;
+    }
     Ok(Body::Native {
         kind,
         connection: ConnectionTag(connection),
@@ -293,6 +316,12 @@ pub(super) fn result(body: &str) -> Result<Body, StoreError> {
                 let selection =
                     crate::recall::Selection::decode_round(body).ok_or(StoreError::RoundRecord)?;
                 return Ok(Body::Recall { call, selection });
+            }
+            Some(quoted @ ToolOutput::History(_)) => {
+                return Ok(Body::Quoted {
+                    call,
+                    output: quoted.stored(),
+                });
             }
             // shortcut: history replays as its references' JSON, not the re-read ranges, until
             // the first history tool (PR 15) builds them into native rounds.

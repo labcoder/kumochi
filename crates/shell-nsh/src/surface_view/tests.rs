@@ -389,25 +389,40 @@ fn each_target_keeps_its_own_words_and_a_named_new_task_keeps_its() {
         group: None,
         stopped: None,
     };
+    // Each move to another address makes the field again (its seat advances); New and the
+    // task it was named as, and a pass through the overview, keep it.
+    let seat = state.box_state(signal(true)).seat;
+    let seat = move || seat.get_untracked();
     state.draft.set("for kumo".into());
+    assert_eq!(seat(), 0);
     open(task(4));
     let _ = state.selected(Tab::Tasks);
     assert_eq!(state.draft.get_untracked(), "", "a task's box starts empty");
+    assert_eq!(seat(), 1);
     state.draft.set("for the task".into());
     let _ = state.selected(Tab::Chat);
     assert_eq!(state.draft.get_untracked(), "for kumo");
+    assert_eq!(seat(), 2);
     let _ = state.selected(Tab::Tasks);
     assert_eq!(state.draft.get_untracked(), "for the task");
+    assert_eq!(seat(), 3);
     open(Opened::Overview);
+    assert_eq!(seat(), 3, "the overview shows no field");
     open(task(5));
     assert_eq!(
         state.draft.get_untracked(),
         "",
         "another task's box is its own"
     );
+    assert_eq!(seat(), 4);
+    open(Opened::Overview);
+    assert_eq!(seat(), 4);
+    open(task(5));
+    assert_eq!(seat(), 4, "back through the overview to the same task");
     open(Opened::Overview);
     open(Opened::New);
     assert_eq!(state.draft.get_untracked(), "");
+    assert_eq!(seat(), 5);
     state.draft.set("more about it".into());
     open(task(9));
     assert_eq!(
@@ -415,9 +430,11 @@ fn each_target_keeps_its_own_words_and_a_named_new_task_keeps_its() {
         "",
         "a task the pump didn't name is another target"
     );
+    assert_eq!(seat(), 6);
     open(Opened::Overview);
     open(Opened::New);
     assert_eq!(state.draft.get_untracked(), "more about it");
+    assert_eq!(seat(), 7);
     let named = |open| {
         state.tasks.cards.set(Cards {
             open,
@@ -431,14 +448,17 @@ fn each_target_keeps_its_own_words_and_a_named_new_task_keeps_its() {
         "more about it",
         "named, the same task"
     );
+    assert_eq!(seat(), 7, "named, the same field");
     named(Opened::New);
     assert_eq!(
         state.draft.get_untracked(),
         "more about it",
         "refused back to New"
     );
+    assert_eq!(seat(), 7, "refused back, the same field");
     let _ = state.selected(Tab::Chat);
     assert_eq!(state.draft.get_untracked(), "for kumo");
+    assert_eq!(seat(), 8);
 }
 
 /// Words a refusal gives back go to the box they were typed in, even while another shows.

@@ -168,6 +168,11 @@ pub(crate) enum Body {
         call: CallId,
         output: String,
     },
+    /// A native call's history result, replayed as its references' JSON: it names other threads.
+    Quoted {
+        call: CallId,
+        output: String,
+    },
     Recall {
         call: CallId,
         selection: crate::recall::Selection,
@@ -203,6 +208,11 @@ impl fmt::Debug for Body {
                 .finish(),
             Self::Result { call, output } => f
                 .debug_struct("Result")
+                .field("call", call)
+                .field("output_bytes", &output.len())
+                .finish(),
+            Self::Quoted { call, output } => f
+                .debug_struct("Quoted")
                 .field("call", call)
                 .field("output_bytes", &output.len())
                 .finish(),
