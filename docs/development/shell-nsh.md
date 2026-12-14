@@ -3222,6 +3222,14 @@ host. CI doesn't run the vendored tests: `cargo test -p nsh-platform-windows --l
 NativeShell's `examples/gallery` fonts and animations copied to `examples/gallery` at the
 repository root.
 
+A window with a DirectComposition tree draws only what changed unless its last frame placed a
+composed item (a web view or a component's visual). Upstream draws such a window whole for as
+long as the composition lives, and a transparent window's composition lives as long as the window.
+The frame that first places an item may be partial, so it asks for a whole frame after it: what it
+left outside the damage is in the base, under the item. The layers' swap chains, two
+window-sized buffers each, go with the last composed item instead of staying until the window
+hides. Shader views on their own visual (OSC-1683) build on this.
+
 The shared scroll owner distinguishes actual reader movement, including the continuation
 of a wheel, drag or key animation, from scroll commands and layout clamps. On Windows a
 named viewport can opt in with `on_reader_scroll`. Its receipt carries the mounted host

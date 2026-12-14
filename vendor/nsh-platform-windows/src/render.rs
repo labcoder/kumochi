@@ -1,3 +1,4 @@
+// Modified for Kumochi: partial frames of composing windows (docs/development/shell-nsh.md).
 //! Drawing a surface's view tree with Direct2D.
 //!
 //! [`frame`] draws the whole tree of a surface into its window's swap
@@ -1928,8 +1929,8 @@ pub(crate) fn frame(surface: &Rc<Surface>) -> bool {
     // without one the frame is the one swap chain, drawn and presented as
     // always.
     let composition = surface.composition();
-    // What changed, in pixels (`None`: everything). A window with a
-    // composition draws its layers whole.
+    // What changed, in pixels (`None`: everything). A window whose last
+    // frame placed a composed item draws its layers whole.
     let damage = surface.take_damage();
     // So does one that shows backdrops: a frame finds where they go by
     // drawing their views.
@@ -1939,7 +1940,7 @@ pub(crate) fn frame(surface: &Rc<Surface>) -> bool {
         .as_ref()
         .is_some_and(|b| b.has_backdrops());
     let changed = damage
-        .filter(|_| composition.is_none() && !backdrops)
+        .filter(|_| surface.composes_nothing() && !backdrops)
         .map(|rects| merged(pixel_rects(&rects, scale, size)));
     // All of it outside the window (an animation scrolled away): the window
     // already shows this frame, and drawing it whole would cost every frame.
@@ -2003,7 +2004,11 @@ pub(crate) fn frame(surface: &Rc<Surface>) -> bool {
             }
             drop(swap);
             surface.items_placed(drawn.items, redraw.as_deref());
-            surface.composed_placed(composition.as_deref(), drawn.composed, &drawn.layers);
+            if surface.composed_placed(composition.as_deref(), drawn.composed, &drawn.layers)
+                && redraw.is_some()
+            {
+                surface.redraw_whole();
+            }
             if let Some(base) = surface.base.borrow().as_deref() {
                 base.backdrops_placed(&drawn.backdrops);
             }
@@ -2356,11 +2361,12 @@ pub(crate) fn window_frame(surface: &Rc<Surface>, frame: WindowFrame<'_>) -> boo
         }
     };
     // What changed, in pixels (`None`: everything), as the main window's
-    // ([`frame`]): a window with web views or backdrops draws whole.
+    // ([`frame`]): a window whose last frame placed a composed item, or
+    // that shows backdrops, draws whole.
     let backdrops = base.is_some_and(Composition::has_backdrops);
     let changed = damage
         .take_for(root)
-        .filter(|_| !resized && composition.is_none() && !backdrops)
+        .filter(|_| !resized && composed.borrow().is_empty() && !backdrops)
         .map(|rects| merged(pixel_rects(&rects, scale, size)));
     if changed.as_ref().is_some_and(Vec::is_empty) && chain.shows_a_frame() {
         return false;
@@ -2421,13 +2427,17 @@ pub(crate) fn window_frame(surface: &Rc<Surface>, frame: WindowFrame<'_>) -> boo
             }
             drop(swap);
             crate::surface::items_placed(hwnd, placed, drawn.items, redraw.as_deref());
-            crate::surface::composed_placed(
+            if crate::surface::composed_placed(
                 hwnd,
                 composed,
                 composition,
                 drawn.composed,
                 &drawn.layers,
-            );
+            ) && redraw.is_some()
+            {
+                damage.whole();
+                crate::window::invalidate(hwnd);
+            }
             if let Some(base) = base {
                 base.backdrops_placed(&drawn.backdrops);
             }

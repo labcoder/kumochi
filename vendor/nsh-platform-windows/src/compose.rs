@@ -1,3 +1,4 @@
+// Modified for Kumochi: partial frames of composing windows and layer release (docs/development/shell-nsh.md).
 //! Window composition: web views, and native components that bring a
 //! visual of their own (`crate::native`), between the content nsh draws
 //! below them and the content it draws above them. A component's visual
@@ -26,7 +27,8 @@
 //! reaches a web view it records where the view goes ([`Placement`]) and
 //! the next thing it draws switches the context to the next layer
 //! ([`crate::render::DrawCx::realize`]). A layer nothing is drawn into is
-//! neither drawn, presented nor shown. The web views' visuals are clipped
+//! neither drawn, presented nor shown, and the layers' swap chains go once
+//! the window composes nothing ([`Composition::release_layers`]). The web views' visuals are clipped
 //! to their clipping ancestors (window pixels) and their own rounded
 //! corners, transformed like their views (any affine transform) and faded
 //! with their opacity; the root is arranged again only when the order of
@@ -498,6 +500,26 @@ impl Composition {
             let _ = unsafe { base.SetContent(None) };
             changed = true;
         }
+        changed |= self.drop_layers();
+        if changed {
+            // SAFETY: a plain call on the live device.
+            let _ = unsafe { self.device.Commit() };
+        }
+    }
+
+    /// Drops the layers' swap chains once the window composes nothing:
+    /// each holds two window-sized buffers, and no layer is drawn until an
+    /// item comes back ([`Composition::layer_target`] makes them again).
+    pub(crate) fn release_layers(&self) {
+        if self.drop_layers() {
+            // SAFETY: a plain call on the live device.
+            let _ = unsafe { self.device.Commit() };
+        }
+    }
+
+    /// Detaches and drops the layers' swap chains; true when one had any.
+    fn drop_layers(&self) -> bool {
+        let mut changed = false;
         for layer in self.layers.borrow_mut().iter_mut() {
             let had_target = layer.target.take().is_some();
             let had_swap = layer.swap.take().is_some();
@@ -507,10 +529,7 @@ impl Composition {
                 changed = true;
             }
         }
-        if changed {
-            // SAFETY: a plain call on the live device.
-            let _ = unsafe { self.device.Commit() };
-        }
+        changed
     }
 
     #[cfg(test)]
