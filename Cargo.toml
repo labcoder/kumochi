@@ -135,3 +135,4 @@ wgpu-core = { path = "vendor/wgpu-core" }
 nsh-core = { path = "vendor/nsh-core" }
 nsh-engine = { path = "vendor/nsh-engine" }
 nsh-platform-windows = { path = "vendor/nsh-platform-windows" }
+nsh-platform-macos = { path = "vendor/nsh-platform-macos" }
