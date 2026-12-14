@@ -25,6 +25,7 @@ use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
 use super::{binding, shortcut};
 use crate::platform::keys::{ChordKeys, Hold, Legacy};
+use crate::platform::listener::Continuity;
 use crate::platform::shell::{EscapeAsk, KeyEffect, KeysLoss, NativeEvent};
 
 /// Posted to the dock's proxy for the rebuild a current hold made wait; after the tray's
@@ -285,10 +286,12 @@ impl KeysUi {
         }
         let before = self.keys.shortcut_epoch();
         let handled = self.keys.on_message(hwnd, message, wparam, lparam);
-        if self.keys.shortcut_epoch() != before {
-            shortcut::invalidate();
-        }
-        shortcut::observe_neutral(&self.keys);
+        let continuity = if self.keys.shortcut_epoch() == before {
+            Continuity::Kept
+        } else {
+            Continuity::Broke
+        };
+        shortcut::heard(continuity, &self.keys);
         handled
     }
 
@@ -1012,6 +1015,48 @@ pub(super) mod tests {
             ],
             "the released hold's stale end goes along, and the press is still told"
         );
+    }
+
+    /// A message ends the default's lease exactly when it moves the keys' shortcut epoch, as
+    /// before the router took the fact, and does so with no delivery armed. Mutations: end the
+    /// lease on every message; never end it.
+    #[test]
+    fn a_message_ends_the_lease_only_when_it_moves_the_keys_epoch() {
+        use std::sync::atomic::Ordering;
+
+        use kumochi_shell_core::input::shortcut::binding::{Route, Target};
+        use windows::Win32::UI::WindowsAndMessaging::WM_USER;
+
+        use crate::platform::shortcut::tests::Ratchet;
+        use crate::platform::shortcut::{ACTIVE, CLOSED_THROUGH};
+
+        let _told = wired(ready());
+        let _ratchet = Ratchet::at(7, 0);
+        CLOSED_THROUGH.store(0, Ordering::SeqCst);
+        let (route, _events) = async_channel::unbounded();
+        shortcut::wire(route);
+        shortcut::install(Route {
+            serial: 7,
+            target: Target::Default,
+        });
+        ACTIVE.store(u64::MAX - 1, Ordering::SeqCst);
+        let shortcut::Legacy::Active(lease) = shortcut::legacy() else {
+            panic!("the default's lease");
+        };
+        let keys = KeysUi::new().expect("wired");
+        let window = Window::top_level();
+        let epoch = keys.keys.shortcut_epoch();
+
+        assert!(!keys.on_message(window.0, WM_USER, WPARAM(0), LPARAM(0)));
+        assert_eq!(keys.keys.shortcut_epoch(), epoch);
+        assert!(
+            lease.current(),
+            "a message that moves no epoch keeps the lease"
+        );
+
+        assert!(!keys.on_message(window.0, WM_INPUTLANGCHANGE, WPARAM(0), LPARAM(0)));
+        assert_eq!(keys.keys.shortcut_epoch(), epoch + 1);
+        assert!(!lease.current(), "a layout change's reset ends it");
     }
 
     #[test]
