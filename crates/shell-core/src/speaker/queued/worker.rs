@@ -431,12 +431,7 @@ impl Worker {
             {
                 route.transport.control().record_presented_prefix(through);
             }
-            self.speech.reached(crate::speaker::Frontier {
-                run: self.engine.queue.run,
-                started: self.engine.started,
-                finished: self.engine.finished(),
-                silent: self.virtual_route,
-            });
+            self.speech.reached(self.frontier(port));
             if again.is_none() || !receipts.publish(&self.engine, now, &mut report) {
                 port.closed.store(true, Ordering::Release);
                 let now = origin.elapsed();
@@ -792,6 +787,17 @@ impl Worker {
             self.engine.require_recovery(route.generation);
             self.retired_route = Some(route.generation);
             route.retire(now);
+        }
+    }
+
+    /// How far this run's playback has got, as its speech publishes it.
+    fn frontier(&self, port: &Port) -> crate::speaker::Frontier {
+        crate::speaker::Frontier {
+            run: self.engine.queue.run,
+            started: self.engine.started,
+            finished: self.engine.finished(),
+            silent: self.virtual_route,
+            heard: self.engine.heard_all() && !port.stop.load(Ordering::Acquire),
         }
     }
 

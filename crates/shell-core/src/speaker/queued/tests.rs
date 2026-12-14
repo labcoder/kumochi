@@ -233,6 +233,47 @@ fn audible_virtual_audible_stop_cannot_bridge_the_heard_gap() {
     assert!(engine.queue.segments.is_empty());
 }
 
+/// Heard means every admitted sample came due on a device: a lost route's virtual time retires
+/// samples unheard, and later audible ones never make the run heard again. Mutation: compare the
+/// consumed count, not the heard one.
+#[test]
+fn a_run_with_unheard_samples_is_never_heard_again() {
+    let mut engine = Engine::new(RUN, LOGICAL);
+    engine.expect(ms(0));
+    let a = engine.request(ms(0)).unwrap();
+    assert!(engine.opened(a, Opened::Physical, ms(0)));
+    assert!(!engine.heard_all(), "nothing admitted");
+    let offered = engine.offer(segment(0, 480), ms(0));
+    assert!(matches!(offered, Ok(Admission::Return(_))));
+    engine.staged(480);
+    assert!(!engine.heard_all(), "admitted, not presented");
+    let seen = engine.observe(presented(a, 0, 0, 480, 20));
+    assert_eq!(seen, Observation::Accepted);
+    assert_eq!(engine.tick(ms(20)), Ok(None));
+    assert!(engine.heard_all(), "every admitted sample came due");
+
+    assert!(engine.lost(a, 480, ms(20)));
+    let offered = engine.offer(segment(1, 480), ms(20));
+    assert!(matches!(offered, Ok(Admission::Return(_))));
+    assert_eq!(engine.tick(ms(40)), Ok(None));
+    assert_eq!(
+        engine.progress.consumed, 960,
+        "virtual time retired segment 1"
+    );
+    assert!(!engine.heard_all());
+
+    let c = engine.request(ms(1020)).unwrap();
+    assert!(engine.opened(c, Opened::Physical, ms(1020)));
+    let offered = engine.offer(segment(2, 480), ms(1020));
+    assert!(matches!(offered, Ok(Admission::Return(_))));
+    engine.staged(1440);
+    let seen = engine.observe(presented(c, 2, 960, 1440, 1040));
+    assert_eq!(seen, Observation::Accepted);
+    assert_eq!(engine.tick(ms(1040)), Ok(None));
+    assert_eq!(engine.progress.consumed, 1440);
+    assert!(!engine.heard_all(), "a later sound can't bridge the gap");
+}
+
 #[test]
 fn virtual_clock_retires_full_queue_and_rebases_after_matching_resume() {
     let mut engine = Engine::new(RUN, LOGICAL);
@@ -1134,6 +1175,7 @@ fn the_frontier_wakes_the_shell_only_when_it_moves_and_silence_stays() {
         started: started.map(SegmentId),
         finished: finished.map(SegmentId),
         silent,
+        heard: false,
     };
     assert_eq!(speech.frontier(RUN), level(None, None, false));
     speech.reached(level(Some(0), None, false));
@@ -1148,6 +1190,16 @@ fn the_frontier_wakes_the_shell_only_when_it_moves_and_silence_stays() {
     speech.silenced();
     speech.reached(level(Some(255), Some(255), false));
     assert_eq!(speech.frontier(RUN), level(Some(255), Some(255), true));
+    let heard = |silent| Frontier {
+        heard: true,
+        ..level(Some(255), Some(255), silent)
+    };
+    speech.reached(heard(false));
+    assert_eq!(
+        speech.frontier(RUN),
+        heard(true),
+        "heard packs beside the last ids"
+    );
 }
 
 #[test]

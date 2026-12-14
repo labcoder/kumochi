@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 
 use kumochi_protocol::geometry::{PhysicalPoint, ReleasePointer};
 use kumochi_protocol::message::{
-    ControlToBrain, DockPosition, GestureId, HoldStatus, Incarnation, PartState, ThreadId,
-    VoiceView,
+    ControlToBrain, DockPosition, GestureId, HoldStatus, Incarnation, PartState, Phase, RunId,
+    RunOrigin, SegmentId, ThreadId, VoiceView,
 };
 use kumochi_shell_core::input::TalkHeld;
 use kumochi_shell_core::link::policy::Sent;
@@ -17,6 +17,7 @@ use kumochi_shell_core::platform::microphone::{
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::Visibility;
 use kumochi_shell_core::presence::wanted::FAILED_LINGER;
+use kumochi_shell_core::speaker::Frontier;
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::voice::Stamp;
 use kumochi_shell_core::voice::gates::{After, RECHECK};
@@ -675,6 +676,148 @@ fn a_busy_claim_wakes_the_pump_to_check_again() {
     assert_eq!(wakes.collect::<Vec<_>>(), [at]);
     shell.native(NativeEvent::Tick, at);
     assert_eq!(shell.hold.state.status, Some(Text::HoldListening));
+}
+
+/// The run the brain answers G1 with.
+const ANSWER: RunId = RunId(2);
+
+/// [`placed_ready`], then G1 listens and is released: its device joins and its key-up goes, so
+/// the brain may answer it.
+fn released(now: Instant) -> (Shell, async_channel::Receiver<ControlToBrain>) {
+    let (mut shell, heard) = placed_ready(now);
+    let Join { mut mic, token, .. } = listening(&mut shell, G1, now);
+    shell.link.microphone_gate().release(G1);
+    let end = HoldKey::End {
+        gesture: G1,
+        cancelled: false,
+        qpc: 3,
+        pointer: None,
+        held: TalkHeld::default(),
+        continuous: true,
+    };
+    key(&mut shell, end, now);
+    assert!(joined(&mut mic).is_ok(), "its device joined");
+    shell.native(NativeEvent::Mic(MicEvent::Received(token)), now);
+    let receipt = MicEvent::Receipt {
+        gesture: G1,
+        receipt: Ok(Finalization::Released { packets: 2 }),
+        count: 2,
+        stopped: None,
+    };
+    shell.native(NativeEvent::Mic(receipt), now);
+    shell.owed.clear();
+    (shell, heard)
+}
+
+/// G1's run reaches `phase`.
+fn answer(shell: &mut Shell, phase: Phase) {
+    shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: ANSWER,
+        thread: ThreadId(1),
+        phase,
+        error: None,
+        origin: Some(RunOrigin::Hold { gesture: G1 }),
+    });
+}
+
+/// The answer's playback: its one segment started, and finished once `heard`.
+fn played(heard: bool, silent: bool) -> Frontier {
+    Frontier {
+        run: ANSWER,
+        started: Some(SegmentId(0)),
+        finished: heard.then_some(SegmentId(0)),
+        silent,
+        heard,
+    }
+}
+
+/// The peek's visibility as the pump told it at `at`, if it changed.
+fn peek_at(shell: &mut Shell, at: Instant) -> Vec<Option<Visibility>> {
+    shell.native(NativeEvent::Tick, at);
+    drained(shell).2
+}
+
+/// A hold whose run answers keeps the peek's turn while the answer's speech plays, past its end
+/// and the pair's close, and lingers 1.5 s once the run is done with all of it heard. Mutation:
+/// end the answered turn at the answer, as before.
+#[test]
+fn an_answered_hold_lingers_spoken_once_its_whole_answer_was_heard() {
+    let now = Instant::now();
+    let (mut shell, _heard) = released(now);
+    let speak = (shell.session.as_ref().expect("connected")).speak_for_tests(ANSWER);
+    answer(&mut shell, Phase::Answering);
+    assert!(
+        shell.hold.state.pending.is_none(),
+        "the run took the hold over"
+    );
+    assert_eq!(peek_at(&mut shell, now), [], "the answer keeps the turn");
+    speak(played(false, false));
+    assert_eq!(peek_at(&mut shell, now), [], "so does its speech");
+    speak(played(true, true));
+    assert_eq!(
+        peek_at(&mut shell, now),
+        [],
+        "and its end, until the run is done"
+    );
+    let before = Instant::now();
+    answer(&mut shell, Phase::Done);
+    let after = Instant::now();
+    let linger = Duration::from_millis(1500);
+    let almost = before + linger - Duration::from_millis(1);
+    assert_eq!(peek_at(&mut shell, almost), [], "lingering");
+    assert_eq!(
+        peek_at(&mut shell, after + linger),
+        [Some(Visibility::Rest)]
+    );
+}
+
+/// An answered hold whose speech can't end heard drops the turn with no linger: talk-back off, a
+/// stop, a run done before all of it played, or a lost pair. Mutations: linger `Spoken` without
+/// reading `heard`; keep waiting on a silenced frontier.
+#[test]
+fn an_answered_hold_whose_answer_was_not_all_heard_drops_its_turn() {
+    type Case = (
+        &'static str,
+        Option<Frontier>,
+        fn(&mut Shell, &dyn Fn(Frontier)),
+    );
+    let cases: [Case; 4] = [
+        ("talk-back off", Some(played(false, true)), |_, _| {}),
+        ("stopped", Some(played(false, false)), |_, speak| {
+            speak(played(false, true));
+        }),
+        ("done unheard", Some(played(false, false)), |shell, _| {
+            answer(shell, Phase::Done);
+        }),
+        ("pair lost", Some(played(false, false)), |shell, _| {
+            shell.apply(LinkEvent::State(LinkState::Reconnecting));
+        }),
+    ];
+    for (name, bound, then) in cases {
+        let now = Instant::now();
+        let (mut shell, _heard) = released(now);
+        let speak = (shell.session.as_ref().expect("connected")).speak_for_tests(ANSWER);
+        if let Some(level) = bound {
+            speak(level);
+        }
+        answer(&mut shell, Phase::Answering);
+        if name != "talk-back off" {
+            assert_eq!(
+                peek_at(&mut shell, now),
+                [],
+                "{name}: the answer keeps the turn"
+            );
+        }
+        then(&mut shell, &speak);
+        let at = Instant::now();
+        let told = peek_at(&mut shell, at);
+        assert_eq!(
+            (name, told),
+            (name, vec![Some(Visibility::Rest)]),
+            "no linger"
+        );
+    }
 }
 
 /// The root's `VoiceHoldStopped` the brain's queue refused on the open pair: the pump ends that

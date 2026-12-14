@@ -674,7 +674,7 @@ impl Presence {
                     self.refusal = None;
                 }
                 // The dock's Kumo follows the notice, not the turn.
-                Step::TurnEnded => {}
+                Step::TurnEnded(_) => {}
                 Step::Dock => self.refresh_dock(cx),
                 Step::ShowAnswer => {
                     if self.show_voice_answer(cx).is_err() {

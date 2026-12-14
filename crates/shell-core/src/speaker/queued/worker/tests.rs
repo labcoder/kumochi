@@ -224,6 +224,34 @@ fn speech_lease_starts_at_due_nonzero_pcm_and_silence_does_not_extend_it() {
     );
 }
 
+/// The frontier is heard once the whole segment came due on the device, and not once a stop was
+/// asked, though every sample played. Mutation: publish heard without reading the stop.
+#[test]
+fn a_played_run_is_heard_until_its_stop_is_asked() {
+    static OCCUPIED: AtomicBool = AtomicBool::new(false);
+    let (mut worker, input, port, requests, replies) = fake();
+    let (mut playback, _) =
+        stage_receipts(&mut worker, &input, &port, &requests, &replies, &OCCUPIED);
+    let ms = Duration::from_millis;
+    let step = |worker: &mut Worker, now| {
+        worker.step(&port, &mut [0; 480], &mut |_| {}, now).unwrap();
+    };
+    assert!(!worker.frontier(&port).heard, "nothing played yet");
+    playback.fill(&mut [0.0; 240], INSTANT);
+    step(&mut worker, ms(20));
+    assert_eq!(worker.engine.progress.heard, 240);
+    assert!(!worker.frontier(&port).heard, "half the segment played");
+    playback.fill(&mut [0.0; 240], ms(10));
+    step(&mut worker, ms(40));
+    assert_eq!(worker.engine.progress.heard, 480);
+    let level = worker.frontier(&port);
+    assert_eq!((level.finished, level.heard), (Some(SegmentId(0)), true));
+    assert!(input.stop());
+    assert!(!worker.frontier(&port).heard, "a stop was asked");
+    step(&mut worker, ms(60));
+    assert!(!worker.frontier(&port).heard, "and stays asked");
+}
+
 fn long_callback(nonzero: &[usize], prefilled: usize, occupied: &'static AtomicBool) -> Physical {
     use crate::platform::speaker_cpal::Presented;
 

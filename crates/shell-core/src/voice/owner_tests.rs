@@ -111,7 +111,7 @@ fn a_recognition_that_replaces_a_pending_hold_fits_its_steps_in_order() {
                 release: true,
                 text: Text::HoldCancelled,
             },
-            Step::TurnEnded,
+            Step::TurnEnded(None),
             Step::Dismiss(ticket),
         ],
     ) = <[Step; 5]>::try_from(steps.into_iter().collect::<Vec<_>>())
@@ -348,11 +348,19 @@ fn every_path_that_clears_the_pending_hold_ends_its_turn_once() {
             runs: &mut runs,
         };
         let steps = path(&mut owner, &mut cx);
-        let ended = steps
+        let ended: Vec<_> = steps
             .iter()
-            .filter(|step| matches!(step, Step::TurnEnded))
-            .count();
-        assert_eq!((name, ended, state.pending.is_none()), (name, 1, true));
+            .filter_map(|step| match step {
+                Step::TurnEnded(answered) => Some(*answered),
+                _ => None,
+            })
+            .collect();
+        // Only the run that took the hold over is named, as the one whose speech may follow.
+        let answered = (name == "run answered").then_some(RunId(1));
+        assert_eq!(
+            (name, ended, state.pending.is_none()),
+            (name, vec![answered], true)
+        );
         let also = match name {
             "run before stop" => steps.iter().any(|step| matches!(step, Step::EndSession(_))),
             "run answered" => steps.iter().any(|step| matches!(step, Step::Dock)),

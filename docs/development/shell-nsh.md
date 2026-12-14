@@ -2839,7 +2839,12 @@ applies each call's steps at once.
   hold's at its recognition, so a newer hold refused at recognition leaves an older hold's tail to
   cross.
 - **Peek.** The turn begins at Listening (`PeekEvent::TurnBegan`) and ends with the hold
-  (`TurnEnded`, its ending from the last notice). While Listening, Kumo listens and line one says
+  (`TurnEnded`, its ending from the last notice). A run that takes the hold over (`Answering`
+  or `Done`) still releases its input there, but when its speech is bound on the open pair and
+  can sound, the turn stays with that run: it ends `Spoken`, the 1.5 s linger, once the run is
+  `Done` with its frontier `heard`; `Dropped` once the run fails or stops, its speech stops or
+  can't sound, another run takes the pair's output, or the pair goes. A newer hold takes the turn
+  over without ending it. While Listening, Kumo listens and line one says
   so over the glance row. A notice whose turn ends `Failed` (`owner::ending`) opens the peek for
   the failure's linger (`PeekEvent::Failed`); until it passes, or a newer hold begins, Kumo's run
   is failed and line one is the notice's sentence in the destructive colour. A cancel, or a hold

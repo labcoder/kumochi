@@ -40,8 +40,9 @@ pub enum Step {
     StartLine(GestureId, PhysicalPoint),
     /// A hold began: the chat's notice and the last error clear.
     TurnBegan,
-    /// The hold left: exactly one per hold that began.
-    TurnEnded,
+    /// The hold left: exactly one per hold that began, naming the run that took it over, if one
+    /// did. That run's answer is not its speech, which may still come.
+    TurnEnded(Option<RunId>),
     /// The dock refreshes.
     Dock,
     /// The hold's run is thinking: its answer shows.
@@ -468,7 +469,7 @@ impl Owner<'_> {
         drain(cx, covered.into_iter().chain(&deferred));
         steps.push(self.notice(ended.notice));
         if ended.gesture.is_some() && self.state.pending.is_none() {
-            steps.push(Step::TurnEnded);
+            steps.push(Step::TurnEnded(None));
         }
     }
 
@@ -520,7 +521,7 @@ impl Owner<'_> {
         cx.runs.cancel_hold();
         let _cancel = cx.runs.take_hold_cancel();
         if pending {
-            steps.push(Step::TurnEnded);
+            steps.push(Step::TurnEnded(None));
         }
         steps
     }
@@ -569,7 +570,7 @@ impl Owner<'_> {
                 cx.link.microphone_gate().cancel(gesture);
                 cx.link.clear_input(gesture);
                 steps.push(Step::Dock);
-                steps.push(Step::TurnEnded);
+                steps.push(Step::TurnEnded(Some(run)));
             }
         }
         steps
