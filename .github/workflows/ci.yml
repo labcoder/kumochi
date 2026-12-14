@@ -163,6 +163,9 @@ jobs:
           key: ${{ hashFiles('Cargo.toml') }}
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # xtask's offline `cargo tree` tests read shell-nsh's graph, which a cold cache lacks.
+      - run: cargo fetch --locked
+        if: *lane_has_tests
       - run: cargo test --workspace --exclude kumochi-shell-nsh --locked
         if: matrix.lane != 'variants' && steps.select.outputs.full == 'true'
         env:
