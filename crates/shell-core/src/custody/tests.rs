@@ -49,7 +49,7 @@ fn typed(source: Source, edits: u32) -> Source {
 fn mount(c: &mut Custody, id: u64, host: Host, field: Field, slot: SlotKey) -> (Source, String) {
     let editor = EditorId(id);
     match c.enter(editor, host, field, slot, c.pane()) {
-        Entered::Took(write) => (apply(c, &write), write.words.into_string()),
+        Entered::Took { write, .. } => (apply(c, &write), write.words.into_string()),
         other => panic!("{id} didn't take {slot:?}: {other:?}"),
     }
 }
@@ -780,15 +780,17 @@ fn a_deferred_editor_takes_over_when_its_writer_hands_over_and_a_third_waits_its
         c.enter(first.editor, PANEL, Field::Box, SlotKey::Kumo, pane),
         Entered::Deferred { writer, .. } if writer == EditorId(3)
     ));
+    let applied = apply(&mut c, &third);
     let back = c
-        .leave(typed(at(EditorId(3), &third), 1), "one two".into())
+        .leave(typed(applied, 1), "one two".into())
         .expect("the first takes over again");
     assert_eq!(
         (back.editor, back.words.as_str()),
         (first.editor, "one two")
     );
+    let applied = apply(&mut c, &back);
     let second = c
-        .leave(typed(at(first.editor, &back), 0), "one two".into())
+        .leave(applied, "one two".into())
         .expect("the second was never orphaned");
     assert_eq!(
         (second.editor, second.words.as_str()),
@@ -1236,6 +1238,76 @@ fn a_waiting_editor_that_unmounts_before_its_takeover_lands_leaves_the_words_par
     assert_eq!(c.leave(unapplied, Content::default()), None);
     assert_eq!(c.answered(takeover.id, Answer::Declined(unapplied)), None);
     assert_eq!(parked(&c, SlotKey::Kumo), "one");
+}
+
+/// Parks "draft" in Kumo's box and enters a second editor there, before its takeover lands.
+fn entering(c: &mut Custody) -> (Write, Source) {
+    let first = typed(boxed(c, 1, SlotKey::Kumo), 1);
+    assert_eq!(c.leave(first, "draft".into()), None);
+    let Entered::Took { write, source } =
+        c.enter(EditorId(2), PANEL, Field::Box, SlotKey::Kumo, c.pane())
+    else {
+        panic!("the box is free");
+    };
+    (write, source)
+}
+
+#[test]
+fn an_editor_that_unmounts_before_its_first_write_reaches_it_leaves_the_words_parked() {
+    let mut c = Custody::default();
+    let (_, unapplied) = entering(&mut c);
+    assert_eq!(c.leave(unapplied, Content::default()), None);
+    assert_eq!(parked(&c, SlotKey::Kumo), "draft");
+    let (_, draft) = mount(&mut c, 3, PANEL, Field::Box, SlotKey::Kumo);
+    assert_eq!(draft, "draft", "no editor still writes the box");
+}
+
+#[test]
+fn an_unanswered_takeover_leaves_its_words_parked_at_the_writes_own_source() {
+    let mut c = Custody::default();
+    let (take, _) = entering(&mut c);
+    assert_eq!(c.leave(at(EditorId(2), &take), Content::default()), None);
+    assert_eq!(parked(&c, SlotKey::Kumo), "draft");
+}
+
+#[test]
+fn a_declined_takeover_stays_in_flight_and_its_words_go_back_with_the_leave() {
+    let mut c = Custody::default();
+    let (take, unapplied) = entering(&mut c);
+    assert_eq!(c.answered(take.id, Answer::Declined(unapplied)), None);
+    assert_eq!(c.press(unapplied, Kind::Plain, &facts()), Pressed::Stale);
+    assert_eq!(c.leave(unapplied, "typed".into()), None);
+    assert_eq!(parked(&c, SlotKey::Kumo), "draft\n\ntyped");
+}
+
+#[test]
+fn an_applied_takeover_leaves_with_the_fields_snapshot() {
+    let mut c = Custody::default();
+    let (take, _) = entering(&mut c);
+    let applied = apply(&mut c, &take);
+    assert_eq!(c.leave(applied, "draft".into()), None);
+    assert_eq!(parked(&c, SlotKey::Kumo), "draft");
+}
+
+#[test]
+fn parked_sent_words_stay_marked_when_their_taker_unmounts_before_the_takeover_lands() {
+    let mut c = Custody::default();
+    let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+    let sends = permit(c.press(kumo, Kind::Pictured, &facts()));
+    assert_eq!(c.leave(typed(kumo, 1), "pic x".into()), None);
+    assert_eq!(c.sent(sends, 1).clear, None);
+    let Entered::Took { source, .. } =
+        c.enter(EditorId(2), PANEL, Field::Box, SlotKey::Kumo, c.pane())
+    else {
+        panic!("the box is free");
+    };
+    assert_eq!(c.leave(source, Content::default()), None);
+    let (again, draft) = mount(&mut c, 3, PANEL, Field::Box, SlotKey::Kumo);
+    assert_eq!(draft, "pic x");
+    assert_eq!(
+        c.press(again, Kind::Plain, &facts()),
+        Pressed::Kept(Keep::Sent)
+    );
 }
 
 #[test]

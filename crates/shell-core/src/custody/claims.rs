@@ -8,6 +8,7 @@ use super::{Custody, End, Heard, Kind, Provisional, Retirement, SlotKey, Ticket,
 
 impl Custody {
     /// Settles one event; `words` reads a sent turn's text from `Runs`' ledger by pair and turn.
+    #[must_use]
     pub fn heard(
         &mut self,
         event: Heard,

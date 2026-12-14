@@ -49,6 +49,8 @@ enum Step {
     Take,
     Bounce,
     Leave(Ed),
+    /// The newest editor whose takeover hasn't reached it unmounts.
+    Unmount,
     Restore(Ed),
     Enter(SlotKey),
     /// A Needs-you card for task A on the overview.
@@ -284,11 +286,15 @@ impl World {
             .collect();
         let source = editor.source;
         // A write replaces the field: what it held and the write doesn't bring back is gone.
-        let gone: Vec<u32> = old
-            .into_iter()
-            .filter(|word| !self.editors[i].field.contains(word))
-            .collect();
-        self.drop_copies(&gone);
+        for word in old {
+            if self.editors[i].field.contains(&word) || self.withdrawn.contains(&word) {
+                continue;
+            }
+            let at = self.shown_twice.iter().position(|&w| w == word);
+            let at =
+                at.unwrap_or_else(|| panic!("a write overwrote word {word}, held nowhere else"));
+            self.shown_twice.remove(at);
+        }
         self.shown_twice.extend(&landed);
         self.answers.push(Answered {
             id: write.id,
@@ -296,6 +302,32 @@ impl World {
             answer: Answer::Applied(source),
             landed,
         });
+    }
+
+    /// Editor `i` unmounts and posts its leave; writes still on their way to it are dropped.
+    fn leave(&mut self, i: usize) {
+        self.flush();
+        let editor = self.editors[i].clone();
+        let source = editor.source;
+        let clear_missed = self.writes.iter().any(|w| {
+            w.editor == editor.id && self.clears.contains(&w.id) && w.if_at != Some(source)
+        });
+        let permit_holds = self
+            .waiting
+            .iter()
+            .any(|w| w.source == source && w.kind != Kind::Canned);
+        // An editor whose takeover never reached it leaves the slot's parked words as they were.
+        if editor.ready {
+            self.sent_parked.retain(|&k| k != editor.slot);
+            if !editor.field.is_empty() && (editor.kept_sent || clear_missed) && !permit_holds {
+                self.sent_parked.push(editor.slot);
+            }
+        }
+        self.editors[i].mounted = false;
+        self.writes
+            .retain(|w| w.editor != editor.id || w.if_at.is_some());
+        let words = text(&std::mem::take(&mut self.editors[i].field));
+        self.writes.extend(self.c.leave(source, words));
     }
 
     fn unpark_sent(&mut self, slot: SlotKey) -> bool {
@@ -654,24 +686,14 @@ impl World {
                 }
             }
             Step::Leave(which) => {
-                self.flush();
-                let Some(i) = self.editor(which) else { return };
-                let editor = self.editors[i].clone();
-                let source = editor.source;
-                let clear_missed = self.writes.iter().any(|w| {
-                    w.editor == editor.id && self.clears.contains(&w.id) && w.if_at != Some(source)
-                });
-                let permit_holds = self
-                    .waiting
-                    .iter()
-                    .any(|w| w.source == source && w.kind != Kind::Canned);
-                self.sent_parked.retain(|&k| k != editor.slot);
-                if !editor.field.is_empty() && (editor.kept_sent || clear_missed) && !permit_holds {
-                    self.sent_parked.push(editor.slot);
+                if let Some(i) = self.editor(which) {
+                    self.leave(i);
                 }
-                self.editors[i].mounted = false;
-                let words = text(&std::mem::take(&mut self.editors[i].field));
-                self.writes.extend(self.c.leave(source, words));
+            }
+            Step::Unmount => {
+                if let Some(i) = self.editors.iter().rposition(|e| e.mounted && !e.ready) {
+                    self.leave(i);
+                }
             }
             Step::Restore(which) => {
                 self.flush();
@@ -843,22 +865,11 @@ impl World {
             .rev()
             .find(|e| e.mounted && e.ready && e.slot == slot)
             .map(|e| e.id);
-        let mut kept_sent = false;
-        let (mounted, ready, basis, words) = match entered {
-            Entered::Took(write) => {
-                kept_sent = self.unpark_sent(slot);
+        let (mounted, basis) = match entered {
+            Entered::Took { write, source } => {
                 assert_eq!(writer, None, "took a slot another editor writes");
-                self.answers.push(Answered {
-                    id: write.id,
-                    editor: id,
-                    answer: Answer::Applied(Source {
-                        editor: id,
-                        basis: write.generation,
-                        edits: 0,
-                    }),
-                    landed: Vec::new(),
-                });
-                (true, true, write.generation, parse(&write.words))
+                self.writes.push(write);
+                (true, source.basis)
             }
             Entered::Deferred {
                 writer: named,
@@ -868,9 +879,9 @@ impl World {
                     writer.is_none() || writer == Some(named),
                     "deferred behind {named:?}, not the writer"
                 );
-                (true, false, source.basis, Vec::new())
+                (true, source.basis)
             }
-            Entered::Stale => (false, false, Gen::UNWRITTEN, Vec::new()),
+            Entered::Stale => (false, Gen::UNWRITTEN),
         };
         if mounted && !self.keys.contains(&slot) {
             self.keys.push(slot);
@@ -883,10 +894,10 @@ impl World {
                 basis,
                 edits: 0,
             },
-            kept_sent,
-            field: words,
+            kept_sent: false,
+            field: Vec::new(),
             mounted,
-            ready,
+            ready: false,
         });
     }
 
@@ -1118,8 +1129,9 @@ fn seeded(prefix: &[Step]) -> World {
     world
 }
 
-const TYPED_KUMO: [Step; 3] = [
+const TYPED_KUMO: [Step; 4] = [
     Step::Enter(SlotKey::Kumo),
+    Step::Deliver,
     Step::Type(Ed::First),
     Step::Press(Ed::First),
 ];
@@ -1137,6 +1149,7 @@ fn an_unnamed_claim_survives_every_short_order() {
         Step::Press(Ed::Latest),
         Step::Leave(Ed::Latest),
         Step::Enter(SlotKey::Kumo),
+        Step::Unmount,
         Step::Show(Shown::Overview),
         Step::Veto(Veto::Stop),
         Step::Veto(Veto::ClearMain),
@@ -1205,6 +1218,7 @@ fn a_new_tasks_claim_survives_every_short_order() {
     let prefix = [
         Step::Show(Shown::Detail(new)),
         Step::Enter(new),
+        Step::Deliver,
         Step::Type(Ed::First),
         Step::Press(Ed::First),
     ];
@@ -1230,6 +1244,7 @@ fn a_new_tasks_claim_survives_every_short_order() {
 fn a_waiting_permit_survives_every_short_order() {
     let prefix = [
         Step::Enter(SlotKey::Kumo),
+        Step::Deliver,
         Step::Type(Ed::First),
         Step::Picture(Ed::First),
     ];
@@ -1241,6 +1256,7 @@ fn a_waiting_permit_survives_every_short_order() {
         Step::Canned(Ed::Latest),
         Step::Leave(Ed::Latest),
         Step::Enter(SlotKey::Kumo),
+        Step::Unmount,
         Step::Deliver,
         Step::Answer,
         Step::Refuse,
@@ -1257,6 +1273,7 @@ fn a_cards_offer_survives_every_short_order() {
     let prefix = [
         Step::Show(Shown::Overview),
         Step::Card,
+        Step::Deliver,
         Step::Type(Ed::First),
         Step::Ask(Ed::First),
     ];
@@ -1292,6 +1309,7 @@ fn pinned(steps: &[Step]) -> World {
 fn pinned_edit_clear_refusal_then_restore_and_press() {
     let mut world = pinned(&[
         Step::Enter(SlotKey::Kumo),
+        Step::Deliver,
         Step::Type(Ed::First),
         Step::Press(Ed::First),
         Step::Deliver,
@@ -1328,6 +1346,7 @@ fn pinned_edit_clear_refusal_then_restore_and_press() {
 fn pinned_reconnect_with_a_reused_turn_number() {
     let world = pinned(&[
         Step::Enter(SlotKey::Kumo),
+        Step::Deliver,
         Step::Type(Ed::First),
         Step::Press(Ed::First),
         Step::Deliver,
@@ -1353,15 +1372,18 @@ fn pinned_reconnect_with_a_reused_turn_number() {
 fn pinned_a_to_b_to_a_with_a_late_event_from_as_first_editor() {
     let world = pinned(&[
         Step::Enter(SlotKey::Kumo),
+        Step::Deliver,
         Step::Type(Ed::First),
         Step::Show(Shown::Detail(SlotKey::Task(A))),
         Step::Press(Ed::First),
         Step::Leave(Ed::First),
         Step::Enter(SlotKey::Task(A)),
+        Step::Deliver,
         Step::Type(Ed::Latest),
         Step::Leave(Ed::Latest),
         Step::Show(Shown::Chat),
         Step::Enter(SlotKey::Kumo),
+        Step::Deliver,
         Step::Press(Ed::Latest),
     ]);
     assert_eq!(world.ledger.len(), 1, "only the remounted editor sent");
@@ -1375,6 +1397,7 @@ fn pinned_new_one_sent_new_two_opened_new_one_refused() {
     let world = pinned(&[
         Step::Show(Shown::Detail(first)),
         Step::Enter(first),
+        Step::Deliver,
         Step::Type(Ed::First),
         Step::Press(Ed::First),
         Step::Deliver,
@@ -1382,6 +1405,7 @@ fn pinned_new_one_sent_new_two_opened_new_one_refused() {
         Step::Leave(Ed::First),
         Step::Show(Shown::Detail(second)),
         Step::Enter(second),
+        Step::Deliver,
         Step::Type(Ed::Latest),
         Step::Refuse,
     ]);
@@ -1395,6 +1419,7 @@ fn pinned_card_confirmed_into_new_then_the_task_detail_mounts() {
     let world = pinned(&[
         Step::Show(Shown::Overview),
         Step::Card,
+        Step::Deliver,
         Step::Type(Ed::First),
         Step::Ask(Ed::First),
         Step::Show(Shown::Detail(new)),

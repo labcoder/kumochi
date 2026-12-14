@@ -46,7 +46,7 @@ pub struct Host(pub u64);
 pub struct Gen(u64);
 
 impl Gen {
-    /// A waiting editor's, before any write reached it; never minted.
+    /// An entering editor's, before its takeover is applied; never minted.
     const UNWRITTEN: Self = Self(0);
 }
 
@@ -221,7 +221,11 @@ pub enum Answer {
 #[must_use]
 #[derive(Debug, PartialEq, Eq)]
 pub enum Entered {
-    Took(Write),
+    /// The takeover write. Until the editor applies it, `source` is what it leaves with.
+    Took {
+        write: Write,
+        source: Source,
+    },
     /// `writer` still writes this slot. The view asks it to hand over: it posts its `leave`, and
     /// re-enters if it stays mounted. The takeover follows that `leave`; until it is applied this
     /// editor is read-only, and `source` is what it leaves with.
@@ -462,22 +466,24 @@ impl Custody {
         let Some((slot, mint)) = self.minting(slot) else {
             return Entered::Stale;
         };
+        let source = Source {
+            editor,
+            basis: Gen::UNWRITTEN,
+            edits: 0,
+        };
         if let Some(writer) = slot.writer {
             slot.waiting.push(editor);
-            return Entered::Deferred {
-                writer,
-                source: Source {
-                    editor,
-                    basis: Gen::UNWRITTEN,
-                    edits: 0,
-                },
-            };
+            return Entered::Deferred { writer, source };
         }
-        Entered::Took(slot.take(editor, mint.write().0))
+        Entered::Took {
+            write: slot.take(editor, mint.write().0),
+            source,
+        }
     }
 
     /// The editor hands back its field's final snapshot and stops writing. Returns the takeover
     /// for the newest editor whose entry waited on it. A late or unknown editor changes nothing.
+    #[must_use]
     pub fn leave(&mut self, source: Source, words: Content) -> Option<Write> {
         let at = self
             .editors
@@ -491,6 +497,7 @@ impl Custody {
 
     /// The editor's answer to write `id`. An applied write that a veto withdrew is answered with
     /// a write that puts back what it replaced.
+    #[must_use]
     pub fn answered(&mut self, id: WriteId, answer: Answer) -> Option<Write> {
         let (Answer::Applied(source) | Answer::Declined(source)) = answer;
         let key = self
@@ -704,6 +711,7 @@ impl Custody {
         clippy::needless_pass_by_value,
         reason = "a one-use token is taken so it can't be presented twice"
     )]
+    #[must_use]
     pub fn unsent(&mut self, permit: Permit) -> Option<Write> {
         let mint = &mut self.next;
         self.slots
@@ -713,6 +721,7 @@ impl Custody {
     }
 
     /// Puts the slot's unsent item first in the field, then a blank line, then `field`.
+    #[must_use]
     pub fn restore(&mut self, source: Source, field: &str) -> Option<Write> {
         let mounted = self.live(source)?;
         let (slot, mint) = self.minting(mounted.slot)?;

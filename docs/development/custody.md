@@ -15,7 +15,7 @@ field stood when it was made.
 |---|---|---|
 | `SlotKey` (`Kumo`, `Task(thread)`, `New(NewId)`) | the pump, `new_draft` | One per conversation. Selection never changes it; only a run's name (`New` → `Task`) or its rollback does, and custody reports each as `Told::Moved`. |
 | `EditorId` | the view, at mount | One mounted editor: a host's box, or one card's reply field. |
-| `Gen` | custody | A slot's draft generation: a handoff that counted edits and every applied write mint one. |
+| `Gen` | custody | A slot's draft generation: a handoff that counted edits and every write but a takeover mint one; a takeover keeps the slot's. |
 | `WriteId` | custody | One write to one field, answered once. |
 | `Source { editor, basis, edits }` | the view, when the event is made | Every press, confirmation, restore, answer and handoff carries it. An event whose editor no longer writes the slot, whose basis isn't the generation it last answered for, or which counts fewer edits than one already seen is stale. |
 | `Pane` | custody, when the intent changes and on delete | A mount projected under an older pane is stale. |
@@ -30,19 +30,22 @@ One holder at a time:
 
 | Move | Transition |
 |---|---|
-| parked → editor | `enter` returns `Entered::Took(Write)` with the parked words |
+| parked → editor | `enter` returns `Entered::Took { write, source }`, the takeover with the parked words |
 | editor → parked | `leave(source, words)`: the field's final snapshot, always kept; with `source.edits > 0` the generation moves, even for an empty snapshot |
-| editor → editor | `enter` while another editor writes returns `Deferred { writer }`; that editor's `leave` returns the takeover `Write` |
+| editor → editor | `enter` while another editor writes returns `Deferred { writer, source }`; that editor's `leave` returns the takeover `Write` |
 | editor → ledger | `press` returns a `Permit`; `sent(permit, turn)` once Link accepted the frame returns the clear |
 | ledger → home | `heard` and `lost`, through the home rule below |
 
 ### The write handshake
 
-Every `Write` has an id. Without `if_at` (a takeover) the editor applies it, and its words stay the slot's
-until the answer, so a waiting editor that unmounts first leaves them parked; with `if_at: Some(source)`
+Every `Write` has an id. Without `if_at` (a takeover) the editor applies it; with `if_at: Some(source)`
 only while its field is still exactly at that source. Either way it answers `answered(id, Applied(source))`
 or `answered(id, Declined(source))` once, before any later event of its own. A slot has at most one write
 in flight, and until its answer nothing the writer sends is current.
+
+A takeover's words stay the slot's until it is applied. An editor that unmounts before its takeover reaches
+it leaves with the `source` its `Entered` gave it and never answers that write; a takeover still unanswered
+at the leave, or declined, never reached the field, so the leave parks its words ahead of the snapshot.
 
 ~~~mermaid
 sequenceDiagram
@@ -60,12 +63,15 @@ sequenceDiagram
   clear parks nothing (the ledger holds those words) and leaves any returned item where it is; a carrying
   write parks the item's words. At exactly a waiting permit's source, the snapshot is the words being sent:
   the permit holds them, `sent` spends them and `unsent` brings them home.
-- **A withdrawn write is put back.** Main clear and erase drop an item even while a write carries it to a
-  field. If that write lands anyway, its `Applied` answer returns a resync write that puts back what the
-  field held before. Declined, nothing changes.
-- **A declined clear never doubles a send.** A key typed between Enter and the clear's arrival makes the
-  field decline it, so the sent words stay in the field. Until the user edits past them, a press there is
-  `Kept(Sent)` and Restore waits; this follows the words into another editor through `leave`. A pictured
+- **A withdrawn write is put back.** Main clear drops an item even while a write carries it to a field. If
+  that write lands anyway, its `Applied` answer returns a resync write that puts back what the field held
+  before. Declined, nothing changes. Erase and a delete instead forget every editor on what they clear, so
+  no answer is heard; the view mounts again, and the takeover replaces the field.
+- **A declined clear blocks an immediate resend.** A key typed between Enter and the clear's arrival makes
+  the field decline it, so the sent words stay in the field. Until the user's next edit, a press there is
+  `Kept(Sent)` and Restore waits; this follows the words into another editor through `leave`. The field
+  still shows the sent words, so a send after that edit repeats them (shortcut: PR 2's view clears its own
+  field at press time, and the clear only confirms it). A pictured
   send works the same way: when Link takes the frame the clear goes to the pressing field even if it was
   typed in meanwhile, and its answer decides. Where no clear can go (the field left, or another write is
   in flight), whatever the slot holds is marked as holding sent words. Custody can't see the text, so a
@@ -90,11 +96,12 @@ stateDiagram-v2
 
 ### The view's duties
 
-- Answer every write once, in order, before any later event from that editor.
+- Answer every write a mounted editor gets once, in order, before any later event from that editor.
 - Post `leave` with the field's final snapshot whenever an editor stops writing: on unmount, and when asked
-  to hand over. `Entered::Deferred { writer }` names the editor to ask; if it stays mounted it enters again
-  and waits behind the newer one. Several waiting editors take over newest first, so none is orphaned. A
-  waiting editor is read-only until its takeover write arrives.
+  to hand over. `Entered::Deferred { writer, source }` names the editor to ask; if it stays mounted it
+  enters again and waits behind the newer one. Several waiting editors take over newest first, so none is
+  orphaned. An editor that just took a slot, or waits for one, is read-only until its takeover write
+  arrives, and leaves with its `Entered` source if it unmounts first.
 - Return every `Permit` through `sent` (Link took the frame) or `unsent` (Link refused it); the slot can't
   start another send until then. A lost pair releases its permits as refused, and a later `sent` or
   `unsent` for one changes nothing.
@@ -116,8 +123,8 @@ A press is decided once, from the editor's own slot and fresh `Facts`:
 | otherwise | `Send(Permit)` |
 
 One pending intent exists in the whole shell. A fresh press, its editor's `leave`, another editor entering
-its slot or its host, and a lost pair end it; so does an edit, since a confirmation or resume needs the
-exact source the intent was made at. `intent(shown)` doesn't: an offer outlives a move of the intent (Open
+its slot or its host, and a lost pair end it. An edit doesn't end it, but leaves it unusable: a
+confirmation or resume needs the exact source the intent was made at, so its ticket is `Stale`. `intent(shown)` doesn't: an offer outlives a move of the intent (Open
 New, then confirm the still-visible card question), and a resume rechecks where it goes. A waiting pictured
 send whose screen check is gone is `Kept(Unpictured)`, never sent plain.
 
