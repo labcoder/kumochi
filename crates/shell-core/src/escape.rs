@@ -630,9 +630,10 @@ mod tests {
     use super::{
         Activity, AfterClear, AfterPull, Edit, Escape, EscapeHold, Interrupt, Lead, MarkedAnswer,
         MovingStop, Panel, PlainEscape, PlainMatch, Press, RunStop, SpeechEscapeOwner, SpeechPress,
-        SpeechRoute, SpeechStop, TalkEscape, TalkEscapeRefused, clear, decide, moving_run,
-        run_stop, stop_drawing, stop_moving,
+        SpeechRoute, SpeechStop, TalkEscape, TalkEscapeRefused, clear, decide, local_decision,
+        moving_run, run_stop, stop_drawing, stop_moving,
     };
+    use crate::drawing::Chunk;
     use crate::link::output::ActiveRun;
     use crate::presenter::fixture::{begin, commit_as, live, presenter, rect};
     use crate::runs::Runs;
@@ -713,6 +714,45 @@ mod tests {
         };
         assert_eq!(scene_ids, vec![MARKED]);
         assert!(!runs.drawing());
+    }
+
+    /// The open typing panel's decision, as the shell builds it from the runs and the presenter.
+    fn typing_panel_decision(runs: &Runs, presenter: &super::Presenter) -> Escape {
+        let activity = Activity {
+            drawing: runs.drawing(),
+            ..Activity::default()
+        };
+        local_decision(activity, Panel::Open, presenter)
+    }
+
+    #[test]
+    fn one_esc_dismisses_the_typing_panel_on_a_connection_with_nothing_to_recover() {
+        let mut runs = Runs::default();
+        let presenter = presenter();
+        runs.connected(1);
+        assert_eq!(typing_panel_decision(&runs, &presenter), Escape::Dismiss);
+    }
+
+    #[test]
+    fn a_recovery_held_for_its_scenes_takes_the_first_esc_and_the_next_dismisses() {
+        let mut runs = Runs::default();
+        let presenter = presenter();
+        runs.connected(1);
+        let held = Chunk {
+            scene: MARKED,
+            revision: 1,
+            steps: vec![Step {
+                label: "held".into(),
+            }],
+            last: true,
+            bytes: 40,
+        };
+        assert_eq!(runs.apply_snapshot(1, held), Ok(0), "held for Scenes");
+        assert_eq!(typing_panel_decision(&runs, &presenter), Escape::Clear);
+        let cleared = clear(&mut runs, &presenter);
+        assert_eq!(cleared.credit, 40, "the held chunk's withheld credit");
+        assert!(matches!(cleared.then, AfterClear::Tell(None)));
+        assert_eq!(typing_panel_decision(&runs, &presenter), Escape::Dismiss);
     }
 
     #[test]

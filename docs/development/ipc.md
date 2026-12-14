@@ -1065,7 +1065,8 @@ stateDiagram-v2
   as already activated, and installing sends nothing.
 - **Esc during recovery.** While awaiting, Esc drops the held chunks, granting their credit, and
   keeps a clear intent through disconnects and Retry: the next complete `Scenes` clears every id
-  it names in one `ClearDrawing`. Once `Scenes` has arrived, Esc clears the shown and recovering
+  it names in one `ClearDrawing`. A connection still awaiting with nothing held or shown has
+  nothing to recover yet, so it doesn't count as a drawing and the press goes to the panel. Once `Scenes` has arrived, Esc clears the shown and recovering
   scenes at once and leaves no intent, so a later scene is never cleared by it.
 - **Cleared ids.** The shell remembers the newest 64 cleared ids [guess]. One that `Scenes` lists
   again, after a clear the brain never got, is sent again and never shown.
