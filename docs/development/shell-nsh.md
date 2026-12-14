@@ -2020,9 +2020,9 @@ or a pair that closed before the brain answered, brings the words home through c
 box's, also when the field has closed. Custody's `Told::Home` names the field that sent them, so
 the pump tells that card (`BoxTold::Unsent`): "Not sent. Your message is kept." or "Delivery
 unknown; check history." shows under it whether or not its field is open, without opening it or
-taking the focus, until the field is edited, sends, or is opened again. The notice is keyed by
-task, so another card's field never shows it. Esc on the card's question declines it as Not now
-does; only the next Esc stops what moves.
+taking the focus, until the field is edited, sends, or is opened again, or the card leaves the
+list (`TasksState::show`). The notice is keyed by task, so another card's field never shows it.
+Esc on the card's question declines it as Not now does; only the next Esc stops what moves.
 `Runs` keeps one target, so the reply selects the card's task, and the task stays the target until
 the brain answers that turn: one `select_thread` there and one `back_to_kumo` back, since each
 forgets held texts.

@@ -1852,3 +1852,23 @@ fn an_unsent_reply_says_so_under_its_own_card() {
     state.toggle(ThreadId(2));
     assert_eq!(shows(), (None, Some(ThreadId(2))));
 }
+
+/// A notice goes with its card: a list without the card takes it, so the card coming back says
+/// nothing, while a list that keeps the card keeps it. Mutation: keep every notice in
+/// `TasksState::show`.
+#[test]
+fn a_notice_leaves_with_its_card() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let state = TasksState::fixture();
+    let text = Text::TurnUnsentKept;
+    state.told(BoxTold::Unsent {
+        thread: ThreadId(2),
+        text,
+    });
+    state.show(shown());
+    assert_eq!(state.notice.get_untracked(), Some((ThreadId(2), text)));
+    state.show(ready(Vec::new(), 0));
+    state.show(shown());
+    assert_eq!(state.notice.get_untracked(), None);
+}

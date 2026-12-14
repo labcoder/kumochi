@@ -76,7 +76,7 @@ impl ViewState {
     }
 
     pub(super) fn show_tasks(self, cards: chat::tasks::Cards) {
-        self.tasks.cards.set(cards);
+        self.tasks.show(cards);
     }
 
     pub(super) fn renamed(self, thread: ThreadId, notice: Option<Text>) {

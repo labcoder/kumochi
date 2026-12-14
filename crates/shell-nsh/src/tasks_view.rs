@@ -77,6 +77,19 @@ impl TasksState {
         }
     }
 
+    /// The pump's cards. A notice goes with its card, so one whose card left the list doesn't
+    /// show again if the card comes back.
+    pub(crate) fn show(self, cards: Cards) {
+        let listed = |thread| {
+            (cards.groups.iter()).any(|(_, group)| group.iter().any(|card| card.id == thread))
+        };
+        if (self.notice).with_untracked(|notice| notice.is_some_and(|(thread, _)| !listed(thread)))
+        {
+            self.notice.set(None);
+        }
+        self.cards.set(cards);
+    }
+
     /// The pump's answer to a rename: none closes the editor; a reason keeps it open under it.
     pub(crate) fn renamed(self, thread: ThreadId, notice: Option<Text>) {
         if self
