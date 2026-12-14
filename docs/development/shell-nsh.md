@@ -118,9 +118,9 @@ tap is refused tell the pump `KeysLost` with whether a grant would help (`KeysLo
 Input Monitoring, the peek says Kumochi needs it, and Welcome and Settings' shared editor is
 disabled. The editor says to turn Kumochi on there, and offers **Allow Input Monitoring…**, which
 asks through `Keys::ask` (input.md). Any other refusal reads as on Windows: Kumochi can't hear
-the shortcut, and the editor has the Unavailable line. With the grant the editor is armed, but the Mac has no focused listener yet:
-Press to set, Try it here and Restore default's check are answered `Unavailable`
-(`macos/shortcut.rs`), and the editor says the listener is unavailable.
+the shortcut, and the editor has the Unavailable line. With the grant the editor is armed, and
+the shared shortcut router focuses the event tap on its window for Press to set, Try it here and
+Restore default's check (`macos/shortcut.rs`; input.md, "The Mac's focused listener").
 `run_app`'s window is
 an invisible host, and the root's dock window is its own `NSWindow`, which NativeShell moves the
 root's views into before the bind's task runs. So `macos/binding.rs`'s marker is an empty `NSView`
@@ -270,8 +270,9 @@ from the root's mount, while the link is still starting.
   shell-core's `MacKeys` feeds the shared `Hold` (see [the dock's keys](#the-docks-keys)), whose talk Esc is a Carbon hot key on
   Control+Option+Esc (`MacEscape::register_talk`); its press ends the gesture with a `Reset`. A
   refused or lost tap tells the pump `KeysLost` and loses the hold, and a lost hold drops the tap.
-  Plain Esc stays the pointer's own lease (`EscapeSource::Own`). No route checks the default
-  chord, so the talk shortcut reads `Legacy::Unwired` and its holds and opens go unchecked.
+  Plain Esc stays the pointer's own lease (`EscapeSource::Own`). The tap is also the shortcut
+  router's listener (`macos/shortcut.rs`), so the default chord counts only on the router's
+  lease, taken at a proven neutral, as on Windows.
 - **Every other role** answers dormant (below).
 
 **One lock and one log.** It uses the GPUI shell's `SHELL_LOCK` and `SHELL_LOG` on purpose: the

@@ -19,6 +19,14 @@ mod keys_conformance_tests;
 pub(crate) mod logging;
 #[cfg_attr(
     not(any(test, target_os = "macos")),
+    expect(
+        dead_code,
+        reason = "only the Mac's event tap reads a focused editor's keys through it"
+    )
+)]
+mod mac_focused;
+#[cfg_attr(
+    not(any(test, target_os = "macos")),
     expect(dead_code, reason = "only the Mac's event tap decodes through it")
 )]
 mod mac_keys;

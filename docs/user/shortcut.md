@@ -11,8 +11,9 @@ asked before, the button can show its request; otherwise it opens Input Monitori
 only when you press it. Input Monitoring lets an app see the keys you press. Kumochi
 uses only when left Control and left Option go down and up, and whether another key was pressed
 with them; it keeps nothing you type and sends none of it anywhere. To stop it listening, turn
-Kumochi off in Input Monitoring. You can't change or practice a shortcut in Settings or Welcome on
-a Mac yet. You can also type by choosing **Open Kumochi** from the menu bar item.
+Kumochi off in Input Monitoring. You can change and practice a shortcut in Settings or Welcome
+(below); the Command keys count as their own modifiers. You can also type by choosing **Open
+Kumochi** from the menu bar item.
 
 - **Press and hold** both keys. After about 300 ms, Kumochi prepares speech input. Wait for
   **Listening** and the dock's accent line before speaking, then release either key to send.
@@ -36,6 +37,6 @@ and the shortcut doesn't start while a password field or Secure Keyboard Entry i
 
 Locking the screen, Ctrl+Alt+Del, sleep and unplugging the keyboard cancel a press in progress.
 
-In NativeShell on Windows, saving a non-default shortcut turns off the default shortcut. The new
+In NativeShell on Windows and on a Mac, saving a non-default shortcut turns off the default shortcut. The new
 combination is for **Try it here** only; practice doesn't open chat, record audio or take
 a screenshot. Choose **Restore default** in Settings → Shortcut to use the default again.

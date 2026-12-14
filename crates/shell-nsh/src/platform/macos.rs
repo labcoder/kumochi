@@ -53,7 +53,7 @@ pub(crate) struct Mac;
 impl Dormant for Mac {}
 
 /// The dock keys, behind an event tap; plain Esc is the pointer's one lease, shared with the bar's
-/// drag. The shortcut editor has no focused listener here yet.
+/// drag. The shortcut editor's focused listener is the same tap.
 impl Keys for Mac {
     const PLAIN_ESCAPE: EscapeSource = EscapeSource::Own;
 
@@ -65,8 +65,6 @@ impl Keys for Mac {
         shortcut::wire(route);
     }
 
-    /// No lease becomes current here, so shortcut opens are refused; a route that needs a focused
-    /// listener is answered unavailable.
     fn route(to: Route) {
         shortcut::route(to);
     }
@@ -79,15 +77,14 @@ impl Keys for Mac {
         keys::release_talk(gesture);
     }
 
-    /// Handed to the pump, which hears no focused listener's answer here but `Unavailable`.
     fn press(
         opening: u64,
-        _node: Option<NodeId>,
+        node: Option<NodeId>,
         serial: u64,
         action: Action,
-        _live: Option<Arc<AtomicBool>>,
+        live: Option<Arc<AtomicBool>>,
     ) {
-        shortcut::press(opening, serial, action);
+        shortcut::press(opening, node, serial, action, live);
     }
 
     /// The system's Input Monitoring prompt, or its list once the prompt was answered.

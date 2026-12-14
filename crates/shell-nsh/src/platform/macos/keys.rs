@@ -1,8 +1,9 @@
 //! The dock's keys on the Mac: shell-core's event tap feeding the shared [`Hold`], whose talk Esc
 //! is a Carbon hot key on Control+Option+Esc. Plain Esc is the pointer's own lease, which the keys
-//! never hold. `REPORT` wires `Keys`, so `watch` makes the tap once. A refused tap, as without
-//! Input Monitoring, or a lost one tells the pump `KeysLost` and loses the hold, and a lost hold
-//! drops the tap.
+//! never hold. `REPORT` wires `Keys`, so `watch` makes the tap once, and the shortcut router uses
+//! it as its listener: the default chord counts only on the router's lease. A refused tap, as
+//! without Input Monitoring, or a lost one tells the pump `KeysLost` and loses the hold, and a
+//! lost hold drops the tap.
 
 use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
@@ -21,7 +22,7 @@ use kumochi_shell_core::presence::role::{Capability, Role};
 use kumochi_shell_core::voice::gates::CutView;
 use nsh_platform_macos::objc2::MainThreadMarker;
 
-use super::Mac;
+use super::{Mac, shortcut};
 use crate::platform::keys::{ChordKeys, Hold, Legacy};
 use crate::platform::shell::{KeysLoss, NativeEvent};
 use crate::platform::{Host, Watch};
@@ -43,9 +44,8 @@ impl ChordKeys for Chord {
         escape::talk_trusted()
     }
 
-    /// No shortcut listener here yet, so the default route has nothing to check.
     fn legacy() -> Legacy {
-        Legacy::Unwired
+        shortcut::legacy()
     }
 
     fn pointer() -> Option<ReleasePointer> {
@@ -97,9 +97,13 @@ fn watch_with(
     let keys = (keys == Capability::Available)
         .then(|| arm(&hold, Chord, make))
         .flatten();
+    let keys = keys.map(Rc::new);
+    if let Some(keys) = &keys {
+        shortcut::armed(keys);
+    }
     let dock = Dock {
         hold,
-        keys: RefCell::new(keys.map(Rc::new)),
+        keys: RefCell::new(keys),
     };
     DOCK.with(|cell| cell.set(dock)).ok();
 }
@@ -124,7 +128,11 @@ fn arm<K: ChordKeys + 'static, T>(
     let delivering = Rc::downgrade(hold);
     let deliver: Deliver = Box::new(move |event, at| {
         let hold = delivering.upgrade()?;
-        deliver_event(&hold, &chord, stamp, event, at)
+        let deadline = deliver_event(&hold, &chord, stamp, event, at);
+        if let Some(keys) = dock_keys() {
+            shortcut::observe_neutral(&keys);
+        }
+        deadline
     });
     let losing = Rc::downgrade(hold);
     let lost: Lost = Box::new(move |why| {
@@ -161,16 +169,21 @@ fn lose<K: ChordKeys>(hold: &Hold<K>, why: KeysRefused) {
     hold.lose();
 }
 
-/// The hold was lost: the tap stops hearing the keyboard.
+/// The hold was lost: the router lets go of the tap, which stops hearing the keyboard.
 fn drop_keys() {
+    shortcut::disarm();
     let keys = DOCK.with(|cell| cell.get().and_then(|dock| dock.keys.borrow_mut().take()));
     drop(keys);
 }
 
+/// The dock's tap, while it hears the keys.
+fn dock_keys() -> Option<Rc<MacKeys>> {
+    DOCK.with(|cell| cell.get().and_then(|dock| dock.keys.borrow().clone()))
+}
+
 /// The talk Esc was pressed: the gesture ends with a `Reset`, as Windows' talk Esc ends it.
 fn talk_pressed() {
-    let keys = DOCK.with(|cell| cell.get().and_then(|dock| dock.keys.borrow().clone()));
-    if let Some(keys) = keys {
+    if let Some(keys) = dock_keys() {
         keys.reset();
     }
 }
