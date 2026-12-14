@@ -74,9 +74,11 @@ flowchart LR
 - **Same order, live and stored.** The brain holds a call's place in the unstored reply from
   its `CallStarted` and writes its `ToolCall` event there when it ends, so text heard after a
   call's start (a draw's unspoken `say`) stays after its row. A call still open when the
-  reply is written keeps its place at the start of what follows. The store writes a drawing's steps as they commit, ahead of the round's text,
-  so a run's row of steps alone joins the next row of that run that holds a draw call. The saved
-  rows then stand where the live rows stood, and only the work row's count changes.
+  reply is written keeps its place at the start of what follows. The store writes a drawing's
+  steps as they commit, ahead of the round's text and calls, so whenever a row gains a draw
+  call, the nearest row of steps alone of the same run before it (past text and other calls,
+  never past the user's message) joins that row. The saved rows then stand where the live
+  rows stood, and only the work row's count changes.
 - **Handoff.** When the saved reply covers the delivered bytes and matches the retained
   prefix, each live text part hands its key to the event containing its last visible byte.
   Identical wording can belong to different events. If two parts point to one event,

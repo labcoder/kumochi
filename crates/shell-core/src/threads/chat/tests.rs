@@ -1520,7 +1520,7 @@ fn prove_drawing_turn(
         None
     );
     assert_eq!(
-        keys(&chat)[2..],
+        keys(&chat)[2..5],
         [
             RowKey::Answer(run),
             RowKey::Work(run, 0),
@@ -1544,7 +1544,7 @@ fn prove_drawing_turn(
 /// The saved rows take the live rows' places one for one: the draw call's row keeps its place
 /// between the texts and takes in the steps the store wrote before them, so nothing moves.
 #[test]
-fn a_drawing_turn_s_saved_rows_take_the_live_rows_places() {
+fn a_drawing_turn_saved_rows_take_the_live_rows_places() {
     let shown = draw_turn("First.", "Look here.");
     let run = shown.run;
     let handoff = prove_drawing_turn(
@@ -1570,6 +1570,96 @@ fn a_drawing_turn_s_saved_rows_take_the_live_rows_places() {
     );
 }
 
+fn search(call: u32) -> Work {
+    Work::CallStarted {
+        call,
+        tool: Tool::SearchHistory,
+    }
+}
+
+const SEARCHED: PageEventKind = PageEventKind::ToolCall {
+    call: 0,
+    tool: Tool::SearchHistory,
+    outcome: CallOutcome::Done,
+};
+
+/// A drawing call that joins the call before it still takes in the steps the store wrote ahead
+/// of the text.
+#[test]
+fn a_drawing_call_joining_another_call_takes_the_steps_written_before_the_text() {
+    let shown = turn(vec![
+        Ok("First."),
+        Err(search(0)),
+        Err(ended(0, CallOutcome::Done)),
+        Err(draw(1)),
+        Ok("Look here."),
+        Err(ended(1, CallOutcome::Done)),
+    ]);
+    let run = shown.run;
+    let handoff = prove_drawing_turn(
+        &shown,
+        vec![
+            drawing_text(run, 7, "Look here."),
+            of_run(run, 6, drawn(1, CallOutcome::Done)),
+            of_run(run, 5, SEARCHED),
+            drawing_text(run, 4, "First."),
+            of_run(run, 3, PageEventKind::SceneStep),
+        ],
+        None,
+        &[1, 4, 6, 7],
+    )
+    .expect("a stored counterpart for each live row");
+    let event = |id| RowKey::Event(EventId(id));
+    assert_eq!(
+        *handoff.keys,
+        [
+            (RowKey::AnswerAfter(run, 0), event(7)),
+            (RowKey::Work(run, 0), event(6)),
+            (RowKey::Answer(run), event(4)),
+        ]
+    );
+}
+
+/// A drawing call heard after more text takes in the steps the store wrote ahead of all of it,
+/// past the other call's row.
+#[test]
+fn a_drawing_call_after_more_text_takes_the_steps_written_before_it() {
+    let shown = turn(vec![
+        Ok("First."),
+        Err(search(0)),
+        Err(ended(0, CallOutcome::Done)),
+        Ok("Then."),
+        Err(draw(1)),
+        Err(ended(1, CallOutcome::Done)),
+    ]);
+    let run = shown.run;
+    let handoff = prove_drawing_turn(
+        &shown,
+        vec![
+            of_run(run, 7, drawn(1, CallOutcome::Done)),
+            drawing_text(run, 6, "Then."),
+            of_run(run, 5, SEARCHED),
+            drawing_text(run, 4, "First."),
+            of_run(run, 3, PageEventKind::SceneStep),
+        ],
+        None,
+        &[1, 4, 5, 6, 7],
+    )
+    .expect("a stored counterpart for each live row");
+    let event = |id| RowKey::Event(EventId(id));
+    assert_eq!(
+        *handoff.keys,
+        [
+            (RowKey::Work(run, 1), event(7)),
+            (RowKey::AnswerAfter(run, 0), event(6)),
+            (RowKey::Work(run, 0), event(5)),
+            (RowKey::Answer(run), event(4)),
+        ]
+    );
+}
+
+// The `drawing_handoff_*` fixtures below store a drawing turn in the order written before
+// OSC-1206 (steps, then every text, then the call), so they stand for that older history.
 #[test]
 fn drawing_handoff_keeps_equal_prose_at_distinct_event_ids() {
     let shown = draw_turn("Again.", "Again.");
@@ -1596,12 +1686,11 @@ fn drawing_handoff_keeps_equal_prose_at_distinct_event_ids() {
     );
     assert_eq!(
         [
-            handoff.live(event(3)),
             handoff.live(event(4)),
             handoff.live(event(5)),
             handoff.live(event(6)),
         ],
-        [event(3), a, b, work]
+        [a, b, work]
     );
 }
 
@@ -1721,12 +1810,12 @@ fn repeated_says_handoff(visible: &str, target: u64, unaliased: &[u64]) {
 
 #[test]
 fn drawing_handoff_with_repeated_says_uses_the_last_visible_occurrence() {
-    repeated_says_handoff("\n\nMême.\n\nBetween.\n\nMême.", 7, &[3, 5, 6]);
+    repeated_says_handoff("\n\nMême.\n\nBetween.\n\nMême.", 7, &[5, 6]);
 }
 
 #[test]
 fn drawing_handoff_with_repeated_says_stops_at_the_visible_prefix() {
-    repeated_says_handoff("\n\nMême.", 5, &[3, 6, 7]);
+    repeated_says_handoff("\n\nMême.", 5, &[6, 7]);
 }
 
 #[test]
@@ -1761,7 +1850,7 @@ fn drawing_handoff_leaves_both_parts_unaliased_when_they_share_a_target() {
         &[1, 5, 6],
     )
     .expect("the call matches even when both prose endpoints share event 5");
-    assert_draw_aliases(&handoff, [None, None], 6, &[3, 5]);
+    assert_draw_aliases(&handoff, [None, None], 6, &[5]);
 }
 
 #[test]
