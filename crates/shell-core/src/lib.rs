@@ -34,6 +34,7 @@ pub mod chat_notice;
 pub mod claude_accounts;
 pub mod connections;
 pub mod credential;
+pub mod custody;
 pub mod drawing;
 pub mod escape;
 pub mod github_connections;
