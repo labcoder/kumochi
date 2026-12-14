@@ -722,23 +722,31 @@ fn answer(shell: &mut Shell, phase: Phase) {
     });
 }
 
-/// G1's run shows its reply's first text, its speech announced before it if `announced`.
-fn reply(shell: &mut Shell, announced: bool) {
-    let data = |message| LinkEvent::Data {
+/// G1's run tells `message` on the pair.
+fn tell(shell: &mut Shell, message: DataToShell) {
+    shell.apply(LinkEvent::Data {
         generation: 1,
         message,
         bytes: 8,
-    };
-    if announced {
-        shell.apply(data(DataToShell::ReplySpeech {
+    });
+}
+
+/// G1's run shows its reply's first text.
+fn reply(shell: &mut Shell) {
+    let delta = "Yes.".into();
+    tell(shell, DataToShell::AssistantText { run: ANSWER, delta });
+}
+
+/// G1's run says its reply speaks, then shows its first text.
+fn spoken_reply(shell: &mut Shell) {
+    tell(
+        shell,
+        DataToShell::ReplySpeech {
             run: ANSWER,
             spoken: true,
-        }));
-    }
-    shell.apply(data(DataToShell::AssistantText {
-        run: ANSWER,
-        delta: "Yes.".into(),
-    }));
+        },
+    );
+    reply(shell);
 }
 
 /// The answer's one segment playing.
@@ -782,7 +790,7 @@ fn an_answered_hold_lingers_spoken_once_its_whole_answer_was_heard() {
         "the run took the hold over"
     );
     assert_eq!(peek_at(&mut shell, now), [], "the answer keeps the turn");
-    reply(&mut shell, true);
+    spoken_reply(&mut shell);
     assert_eq!(peek_at(&mut shell, now), [], "so does its announced reply");
     speak(PLAYING);
     assert_eq!(peek_at(&mut shell, now), [], "so does its speech");
@@ -819,7 +827,7 @@ fn an_answered_hold_whose_answer_was_not_all_heard_drops_its_turn() {
     let cases: [Case; 8] = [
         ("talk-back off", Some(SILENCED), |_, _| {}),
         ("not announced", Some(PLAYING), |shell, _| {
-            reply(shell, false)
+            reply(shell);
         }),
         ("another run speaks", Some(PLAYING), |shell, _| {
             let other = RunId(3);
@@ -830,7 +838,7 @@ fn an_answered_hold_whose_answer_was_not_all_heard_drops_its_turn() {
             });
         }),
         ("failed", Some(PLAYING), |shell, _| {
-            answer(shell, Phase::Failed)
+            answer(shell, Phase::Failed);
         }),
         ("interrupted", Some(PLAYING), |shell, _| {
             answer(shell, Phase::Interrupted);
@@ -884,7 +892,7 @@ fn a_newer_hold_keeps_its_turn_when_the_older_answer_ends() {
     let speak = (shell.session.as_ref().expect("connected")).speak_for_tests(ANSWER);
     speak(PLAYING);
     answer(&mut shell, Phase::Answering);
-    reply(&mut shell, true);
+    spoken_reply(&mut shell);
     assert_eq!(peek_at(&mut shell, now), [], "the answer keeps the turn");
     shell.apply_hold([Step::TurnBegan], now);
     speak(HEARD);
