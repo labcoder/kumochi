@@ -2658,8 +2658,10 @@ under the current offer; a settle drops it once the offer goes or its target, pa
 moves, and a send that would go now or later, decided in a moved context, is refused rather than
 sent plain; so is one whose context moved while it was covered. A ticked send that waits for its
 pair, while it registers or Kumo's speech drains, comes back refused if a settle drops the check
-meanwhile. While a send is covered the box ignores another, and Esc takes it back with nothing
-written, gives the lease back and leaves the words and the check in the box. The lease is
+meanwhile. A covered send keeps its custody permit, so its slot takes no other press until it
+goes; then custody clears the field it was pressed at, and a refusal brings its words back with
+one notice. Esc takes it back with nothing written, gives the lease and the permit back and leaves
+the words and the check in the box. The lease is
 requested as `Admission::Typed`, whose watch starts with no held talk keys. That is safe: the
 Windows watch counts only key-downs in a foreign foreground, and `held` only suppresses repeats of
 talk keys, so an empty `held` can only end the watch sooner, and typing into the box never counts.

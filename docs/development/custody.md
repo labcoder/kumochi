@@ -234,12 +234,17 @@ NativeShell's chat model (`shell/chat/boxed.rs`) wires custody in and decides no
   next settle, and fails a debug build there.
 - With the screen check ticked, custody decides the press as `Kind::Pictured`, so a stale source, a held
   item or a busy slot stops it there and a resume that lost its check is `Unpictured`, never plain. A
-  `Send` it decides then takes today's pictured path, which claims nothing; one that would ask is refused
+  `Send` it decides carries its permit through the screen's cover as an `OwedPermit`, so the slot stays
+  reserved until the frame goes as `Claimed::Pictured` through `Runs::submit_claimed`, and then `sent`
+  takes the words. Every end before the write gives the permit back once through `unsent`: Esc quietly,
+  a failed cover, watch or re-check with `Kept(TypedScreenFailed)`. A refusal after the write brings the
+  words home through custody with that one notice. A ticked press that would ask is refused
   (`Working`). While a card's reply holds the target, a `Send` or an offer gives way `Busy`.
 - Speech admits a press the pair refuses (`Proceed`) only when a run's speech is read now or a drain
   already stands on the pair; any other block refuses it as today. A `Send` so admitted cuts the speech
-  only when `Runs::check_claimed` would take its words (blank, size, offline, turn capacity, a working task
-  unless confirmed); otherwise the permit goes back and the box keeps its words with that refusal. It then
+  only when `Runs::check_claimed` would take its words as the frame it would send (blank, size, with a
+  pictured press read against the pictured limit, offline, turn capacity, a working task unless
+  confirmed); otherwise the permit goes back and the box keeps its words with that refusal. It then
   waits on the drain as a `DrainSend`, the permit still reserving the slot, with a confirmed replacement's
   consent, so the drain doesn't refuse it for the task it stops and a queued pair gets its `ReplaceTask`
   only once it takes turns. At each wake the press goes only while the pair and target are still the

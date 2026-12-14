@@ -9,7 +9,7 @@ use kumochi_protocol::message::{
     RunId, RunOrigin, ScreenChoice, ThreadId, TypedRelease,
 };
 
-use super::{PICTURED_OVERHEAD, Refused, Runs, Stopped};
+use super::{Claimed, PICTURED_OVERHEAD, Refused, Runs, Stopped};
 use crate::presence::typing::Pictured;
 
 #[test]
@@ -35,19 +35,22 @@ fn a_pictured_turn_s_longest_text_fills_a_data_frame_and_one_byte_more_is_too_lo
     let mut runs = connected();
     let over = "x".repeat(limit + 1);
     assert_eq!(
-        runs.submit_pictured(&over, AudioSession::Legacy, Pictured(release()), |_| {
-            panic!("a pictured turn over its limit must not send")
-        }),
+        runs.submit_claimed(
+            &over,
+            AudioSession::Legacy,
+            Claimed::Pictured(Pictured(release())),
+            |_| { panic!("a pictured turn over its limit must not send") }
+        ),
         Err(Refused::TooLong)
     );
     runs.submit(&over, |_| true)
         .expect("a plain turn keeps its own limit");
     let at_limit = "x".repeat(limit);
     let mut sent = None;
-    runs.submit_pictured(
+    runs.submit_claimed(
         &at_limit,
         AudioSession::Legacy,
-        Pictured(release()),
+        Claimed::Pictured(Pictured(release())),
         |turn| {
             sent = Some(turn);
             true
@@ -91,36 +94,15 @@ fn a_pictured_turn_is_numbered_before_its_cover_under_its_own_limit() {
     );
 }
 
+/// A pictured turn is claimed: its refusal gives nothing back through `Runs`, so only custody
+/// brings its words home. Mutation: give a claimed turn's words back.
 #[test]
-fn a_refused_pictured_turn_gives_its_words_back_once_unless_edited_and_a_plain_one_never() {
+fn a_refused_pictured_turn_gives_nothing_back_through_runs() {
     let mut runs = connected();
-    runs.submit("plain words", |_| true).expect("sent");
+    let pictured = Claimed::Pictured(Pictured(release()));
+    runs.submit_claimed("look at this", AudioSession::Legacy, pictured, |_| true)
+        .expect("sent");
     assert_eq!(runs.refused(1, Some(ThreadId(1))), None);
-    runs.submit_pictured(
-        "look at this",
-        AudioSession::Legacy,
-        Pictured(release()),
-        |_| true,
-    )
-    .expect("sent");
-    assert_eq!(
-        runs.refused(2, Some(ThreadId(1))).as_deref(),
-        Some("look at this")
-    );
-    assert_eq!(runs.refused(2, Some(ThreadId(1))), None, "once");
-    runs.submit_pictured(
-        "look again",
-        AudioSession::Legacy,
-        Pictured(release()),
-        |_| true,
-    )
-    .expect("sent");
-    runs.draft_edited();
-    assert_eq!(
-        runs.refused(3, Some(ThreadId(1))),
-        None,
-        "an edit after the send keeps its words gone"
-    );
 }
 
 #[test]
@@ -134,8 +116,13 @@ fn esc_cancels_the_picture_only_of_a_pictured_turn_whose_run_isnt_named() {
             pictured: None
         }
     );
-    runs.submit_pictured("look", AudioSession::Legacy, Pictured(release()), |_| true)
-        .expect("sent");
+    runs.submit_claimed(
+        "look",
+        AudioSession::Legacy,
+        Claimed::Pictured(Pictured(release())),
+        |_| true,
+    )
+    .expect("sent");
     runs.submit("then this", |_| true).expect("sent");
     assert_eq!(
         runs.stop(),
@@ -154,8 +141,13 @@ fn esc_cancels_the_picture_only_of_a_pictured_turn_whose_run_isnt_named() {
     );
 
     let mut runs = connected();
-    runs.submit_pictured("look", AudioSession::Legacy, Pictured(release()), |_| true)
-        .expect("sent");
+    runs.submit_claimed(
+        "look",
+        AudioSession::Legacy,
+        Claimed::Pictured(Pictured(release())),
+        |_| true,
+    )
+    .expect("sent");
     runs.apply_state(
         RunId(4),
         ThreadId(1),
@@ -181,13 +173,13 @@ fn a_pictured_turn_s_words_and_pointer_never_reach_debug() {
     let mut runs = connected();
     let pointer = ReleasePointer(PhysicalPoint([914_273_605, -803_517_229]));
     let mut sent = None;
-    runs.submit_pictured(
+    runs.submit_claimed(
         MARK,
         AudioSession::Legacy,
-        Pictured(TypedRelease {
+        Claimed::Pictured(Pictured(TypedRelease {
             pointer,
             ..release()
-        }),
+        })),
         |turn| {
             sent = Some(turn);
             true

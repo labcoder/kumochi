@@ -6,7 +6,7 @@ use kumochi_protocol::message::{
     ThreadId, UserError, WorkingTask,
 };
 
-use super::{Refused, Runs};
+use super::{Claimed, Refused, Runs};
 
 const MAIN: ThreadId = ThreadId(1);
 
@@ -20,7 +20,7 @@ fn connected() -> Runs {
 }
 
 fn claimed(runs: &mut Runs, text: &str) -> u32 {
-    runs.submit_claimed(text, AudioSession::QueuedRequired, None, |_| true)
+    runs.submit_claimed(text, AudioSession::QueuedRequired, Claimed::Plain, |_| true)
         .expect("sent")
 }
 
@@ -54,7 +54,7 @@ fn a_refused_send_and_stop_it_gives_its_words_back_only_unclaimed() {
         let audio = AudioSession::QueuedRequired;
         if claim {
             assert_eq!(
-                runs.submit_claimed("stop it", audio, Some(offer), send),
+                runs.submit_claimed("stop it", audio, Claimed::Replacing(offer), send),
                 Ok(1)
             );
         } else {
@@ -114,7 +114,9 @@ fn a_refused_claimed_send_keeps_the_older_recovery_and_its_turn() {
     let typed = Some(RunOrigin::Typed { turn: 1 });
     runs.apply_run_state(RunId(1), MAIN, Phase::Thinking, None, typed);
     assert_eq!(
-        runs.submit_claimed("new", AudioSession::QueuedRequired, None, |_| false),
+        runs.submit_claimed("new", AudioSession::QueuedRequired, Claimed::Plain, |_| {
+            false
+        }),
         Err(Refused::Offline)
     );
     assert_eq!(

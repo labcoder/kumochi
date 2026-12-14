@@ -2,17 +2,27 @@
 //! them. `Runs` keeps only what Retry needs.
 
 use kumochi_protocol::message::{
-    AudioSession, DataToBrain, Phase, RunId, RunOrigin, ThreadId, UserError,
+    AudioSession, DataToBrain, Phase, RunId, RunOrigin, ScreenChoice, ThreadId, UserError,
 };
 
 use super::{RECONNECT, Refused, Runs, TaskReplacement, UNKEPT};
-use crate::custody::{End, Facts, Heard};
-use crate::presence::typing::Admission;
+use crate::custody::{End, Facts, Heard, Kind};
+use crate::presence::typing::{Admission, Pictured};
+
+/// The frame a box's claimed turn goes as.
+#[derive(Debug)]
+pub enum Claimed {
+    Plain,
+    /// The replacement the user confirmed.
+    Replacing(TaskReplacement),
+    /// With the screen its cover released.
+    Pictured(Pictured),
+}
 
 impl Runs {
-    /// Sends `text` as [`Runs::submit_with_audio`] does, or as the replacement `consent`
-    /// confirms, and returns its turn. Custody holds the words from here: a refusal or an unkept
-    /// end gives nothing back through [`Runs::refused`] or `Applied::restore`.
+    /// Sends `text` as `frame` says, and returns its turn. Custody holds the words from here: a
+    /// refusal or an unkept end gives nothing back through [`Runs::refused`] or
+    /// `Applied::restore`.
     ///
     /// # Errors
     /// [`Refused`] says why the turn wasn't sent.
@@ -20,12 +30,16 @@ impl Runs {
         &mut self,
         text: &str,
         audio: AudioSession,
-        consent: Option<TaskReplacement>,
+        frame: Claimed,
         send: impl FnOnce(DataToBrain) -> bool,
     ) -> Result<u32, Refused> {
-        match consent {
-            Some(offer) => self.confirm_task_replacement(offer, text, audio, send)?,
-            None => self.submit_with_audio(text, audio, send)?,
+        match frame {
+            Claimed::Plain => self.submit_with_audio(text, audio, send)?,
+            Claimed::Replacing(offer) => self.confirm_task_replacement(offer, text, audio, send)?,
+            Claimed::Pictured(Pictured(release)) => {
+                let screen = ScreenChoice::Screen(Box::new(release));
+                self.submit_typed(text, audio, screen, send)?;
+            }
         }
         if let Some(sent) = self.submitted.back_mut() {
             sent.claimed = true;
@@ -33,19 +47,23 @@ impl Runs {
         Ok(self.turns_sent)
     }
 
-    /// Whether [`Runs::submit_claimed`] would send `text` now, as the replacement `consent`
-    /// confirms when given, changing nothing. Read before a send cuts speech, so a refused one
-    /// stops none.
+    /// Whether [`Runs::submit_claimed`] would send `text` now as a `kind` press's frame, or as the
+    /// replacement `consent` confirms when given, changing nothing. Read before a send cuts
+    /// speech, so a refused one stops none.
     ///
     /// # Errors
     /// [`Refused`] says why the turn wouldn't be sent.
     pub fn check_claimed(
         &self,
         text: &str,
+        kind: Kind,
         consent: Option<&TaskReplacement>,
     ) -> Result<(), Refused> {
         let Some(offer) = consent else {
-            return self.check_draft(text);
+            return match kind {
+                Kind::Pictured => self.pictured_turn(text).map(drop),
+                Kind::Plain | Kind::Canned => self.check_draft(text),
+            };
         };
         if !self.replacement_matches(offer)
             || offer.draft.as_str() != text

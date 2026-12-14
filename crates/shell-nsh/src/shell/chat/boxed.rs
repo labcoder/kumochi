@@ -16,7 +16,7 @@ use kumochi_shell_core::link::Session;
 use kumochi_shell_core::presence::typing::{
     self, Admission, Decision, ScreenCheck, Submission, Ticked, Unpictured,
 };
-use kumochi_shell_core::runs::{Refused, Target, TaskReplacement};
+use kumochi_shell_core::runs::{Claimed, Refused, Target, TaskReplacement};
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::tasks::Open;
 
@@ -184,7 +184,7 @@ pub(crate) struct OwedPermit {
 }
 
 impl OwedPermit {
-    fn take(mut self) -> Permit {
+    pub(super) fn take(mut self) -> Permit {
         self.permit.take().expect("an owed permit is taken once")
     }
 }
@@ -314,8 +314,17 @@ impl Model {
         debug_assert_eq!(lost, 0, "every owed permit is sent or unsent");
     }
 
-    fn tell(&mut self, told: BoxTold) {
+    pub(super) fn tell(&mut self, told: BoxTold) {
         self.compose.told.push(Told::Box(told));
+    }
+
+    /// A send that won't go: its permit goes back, and the box says why unless `text` is none.
+    pub(super) fn unsent(&mut self, owed: OwedPermit, editor: EditorId, text: Option<Text>) {
+        let write = self.compose.boxes.custody.unsent(owed.take());
+        self.box_write(write);
+        if let Some(text) = text {
+            self.tell(BoxTold::Kept { editor, text });
+        }
     }
 
     fn box_write(&mut self, write: Option<Write>) {
@@ -344,9 +353,12 @@ impl Model {
         let editor = source.editor;
         match pressed {
             Pressed::Send(permit) => {
-                // shortcut: reads the plain frame's limit, not a pictured one's; PR 3 moves typed
-                // screen onto custody and reads the pictured limit here.
-                let check = || self.runs.check_claimed(&words, consent.as_ref()).err();
+                let kind = permit.kind();
+                let check = || {
+                    self.runs
+                        .check_claimed(&words, kind, consent.as_ref())
+                        .err()
+                };
                 if let Some(refused) = cut.and_then(|_| check()) {
                     let write = self.compose.boxes.custody.unsent(permit);
                     self.box_write(write);
@@ -376,8 +388,9 @@ impl Model {
                 // A replacement carries no screen, so a ticked press that would ask is refused.
                 self.compose.boxes.custody.decline(source, &offer);
                 self.compose.screen = None;
-                let to = self.runs.target();
-                Decided::Pictured(words, to, Err(Unpictured::Working), visit)
+                let text = Text::TypedScreenWorking;
+                self.tell(BoxTold::Kept { editor, text });
+                Decided::Nothing
             }
             Pressed::Asked(offer) => {
                 match self.runs.offer_task_replacement(&words) {
@@ -404,9 +417,8 @@ impl Model {
         }
     }
 
-    /// A decided send goes: a pictured one on today's pictured path, which claims nothing, so its
-    /// slot frees at once; any other as its frame. Either only while input still targets the
-    /// permit's thread (D1).
+    /// A decided send goes: a pictured one to its cover with its permit, any other as its frame.
+    /// Either only while input still targets the permit's thread (D1).
     fn box_send(&mut self, shell: &Shell, send: DrainSend, screen: Option<ScreenCheck>) -> Decided {
         let DrainSend {
             owed,
@@ -416,27 +428,40 @@ impl Model {
             consent,
             ..
         } = send;
-        let permit = owed.take();
-        if permit.kind() != Kind::Pictured {
-            return if self.write_permit(shell, permit, source, words, consent) {
+        let (kind, target) = (owed.permit.as_ref())
+            .map(|permit| (permit.kind(), permit.target()))
+            .expect("a drained send holds its permit");
+        if kind != Kind::Pictured {
+            return if self.write_permit(shell, owed.take(), source, words, consent) {
                 Decided::Sent
             } else {
                 Decided::Nothing
             };
         }
-        let current = self.runs.thread() == permit.target();
-        let write = self.compose.boxes.custody.unsent(permit);
-        self.box_write(write);
-        if !current {
-            self.tell(BoxTold::Kept {
-                editor: source.editor,
-                text: Text::TurnNotSent,
-            });
+        let editor = source.editor;
+        if self.runs.thread() != target {
+            self.unsent(owed, editor, Some(Text::TurnNotSent));
             return Decided::Nothing;
         }
         let taken = super::screen_send::taken(&mut self.compose.screen, screen, &Decision::Now);
-        let to = self.runs.target();
-        Decided::Pictured(words, to, taken.unwrap_or(Err(Unpictured::Moved)), visit)
+        match taken.unwrap_or(Err(Unpictured::Moved)) {
+            Ok((ticked, check)) => Decided::Pictured(Covering {
+                visit,
+                source,
+                words,
+                owed,
+                ticked,
+                check,
+            }),
+            Err(unpictured) => {
+                let text = match unpictured {
+                    Unpictured::Working => Text::TypedScreenWorking,
+                    Unpictured::Moved => Text::TypedScreenFailed,
+                };
+                self.unsent(owed, editor, Some(text));
+                Decided::Nothing
+            }
+        }
     }
 
     /// Sends the one frame `permit` allows, only while input still goes where it was pressed and
@@ -450,11 +475,12 @@ impl Model {
         consent: Option<TaskReplacement>,
     ) -> bool {
         let session = (shell.open_session()).filter(|s| s.generation() == permit.pair());
+        let frame = consent.map_or(Claimed::Plain, Claimed::Replacing);
         let sent = match &session {
             Some(session) if self.runs.thread() == permit.target() => self
                 .runs
-                .submit_claimed(&words, shell.link.audio_session(), consent, |frame| {
-                    shell.link.send_data(session, frame)
+                .submit_claimed(&words, shell.link.audio_session(), frame, |message| {
+                    shell.link.send_data(session, message)
                 })
                 .map_err(refusal),
             _ => Err(Some(Text::TurnNotSent)),
@@ -484,7 +510,7 @@ impl Model {
 }
 
 /// What a refused send says; a blank one says nothing.
-fn refusal(refused: Refused) -> Option<Text> {
+pub(super) fn refusal(refused: Refused) -> Option<Text> {
     match Submission::from(Err(refused)) {
         Submission::Refused(text) => Some(text),
         _ => None,
@@ -575,9 +601,7 @@ impl Shell {
         match decided {
             // A frame sent is the newest explicit input.
             Decided::Sent => self.typed_gave_way(now),
-            Decided::Pictured(words, to, taken, visit) => {
-                self.typed_screen_send(visit, words, to, taken, now);
-            }
+            Decided::Pictured(covering) => self.typed_screen_send(covering, now),
             Decided::Drains(send, run) => {
                 let editor = send.source.editor;
                 if !self.typed_wait(send, run, now) {
@@ -702,15 +726,8 @@ impl Shell {
             Some(Text::HoldFailed) => Some(Text::TurnNotSent),
             Some(_) => Some(Text::TurnBusy),
         };
-        let mut m = self.chat.0.borrow_mut();
-        let write = m.compose.boxes.custody.unsent(send.owed.take());
-        m.box_write(write);
-        if let Some(text) = text {
-            m.tell(BoxTold::Kept {
-                editor: send.source.editor,
-                text,
-            });
-        }
+        let editor = send.source.editor;
+        self.chat.0.borrow_mut().unsent(send.owed, editor, text);
     }
 }
 
@@ -722,15 +739,20 @@ struct Pressing {
     consent: Option<TaskReplacement>,
 }
 
+/// A pictured press custody let go, on its way to its cover. No `Debug`: it carries the words.
+pub(super) struct Covering {
+    pub(super) visit: Visit,
+    pub(super) source: Source,
+    pub(super) words: String,
+    pub(super) owed: OwedPermit,
+    pub(super) ticked: Ticked,
+    pub(super) check: ScreenCheck,
+}
+
 /// Where a press went.
 enum Decided {
     Sent,
-    Pictured(
-        String,
-        Target,
-        Result<(Ticked, ScreenCheck), Unpictured>,
-        Visit,
-    ),
+    Pictured(Covering),
     Drains(DrainSend, Option<(RunId, bool)>),
     Nothing,
 }

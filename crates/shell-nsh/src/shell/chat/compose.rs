@@ -204,8 +204,8 @@ pub(super) struct Compose {
     pub(super) screen: Option<ScreenCheck>,
     /// A pictured send waiting for its cover and the screen watch.
     pub(super) covering: Option<super::screen_send::ScreenSend>,
-    /// The pair and turn of the newest pictured send written, whose refusal says so.
-    pub(super) pictured: Option<(u64, u32)>,
+    /// The pair, turn and pressing box of the newest pictured send written, whose refusal says so.
+    pub(super) pictured: Option<(u64, u32, custody::EditorId)>,
     /// What the box was last told, while a visit shows it.
     shown: Option<Composer>,
     /// The model picker while it's open, and what its chip edited when it opened.
@@ -598,14 +598,10 @@ impl Shell {
                         target: thread,
                     }));
                 }
-                if (m.compose.pictured)
-                    .take_if(|p| *p == (generation, turn))
-                    .is_some()
-                {
-                    let to = m.runs.target();
-                    m.compose
-                        .told
-                        .push(super::screen_send::refusal(String::new(), to));
+                let pictured = (m.compose.pictured).take_if(|p| (p.0, p.1) == (generation, turn));
+                if let Some((_, _, editor)) = pictured {
+                    let text = Text::TypedScreenFailed;
+                    m.tell(super::boxed::BoxTold::Kept { editor, text });
                 }
                 m.refresh();
             }

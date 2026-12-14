@@ -23,7 +23,6 @@ use kumochi_shell_core::input::{Edge, Event, TalkHeld};
 use kumochi_shell_core::link::output::{ActiveRun, PairForTests, TurnBlock};
 use kumochi_shell_core::link::{LinkEvent, LinkState};
 use kumochi_shell_core::platform::microphone::Finalization;
-use kumochi_shell_core::presence::typing::Submission;
 use kumochi_shell_core::runs::ScreenNotice;
 use kumochi_shell_core::voice::barge::RECHECK;
 
@@ -1983,12 +1982,33 @@ impl Typed {
             .into_iter()
             .partition::<Vec<_>, _>(|owed| matches!(owed, Owed::Next(Next::Compose(_))));
         self.shell.owed = kept;
-        told.into_iter()
+        let told: Vec<_> = (told.into_iter())
             .filter_map(|owed| match owed {
                 Owed::Next(Next::Compose(told)) => Some(told),
                 _ => None,
             })
-            .collect()
+            .collect();
+        for told in &told {
+            if let chat::compose::Told::Box(chat::boxed::BoxTold::Clear { write, .. }) = told {
+                self.apply(write, now);
+            }
+        }
+        told
+    }
+
+    /// The box applies `write`, as an editor does, and stands at its fresh source.
+    fn apply(&mut self, write: &kumochi_shell_core::custody::Write, now: Instant) {
+        use kumochi_shell_core::custody::{Answer, Source};
+
+        let at = Source {
+            editor: write.editor,
+            basis: write.generation,
+            edits: 0,
+        };
+        let (id, answer) = (write.id, Answer::Applied(at));
+        let answered = chat::boxed::BoxInput::Answered { id, answer };
+        self.ask(chat::compose::Input::Box(answered), now);
+        self.at = Some(at);
     }
 
     /// The windows' excludes land and the drawing's is answered: the cover is granted, and the
@@ -2006,29 +2026,27 @@ impl Typed {
     }
 }
 
-/// Whether `told` is the one refusal a pictured send gives, keeping `words`.
-fn refused_with(told: &[chat::compose::Told], words: &str, text: Text) -> bool {
+/// Whether `told` is the one refusal a pictured send gives: the box keeps its words, as custody
+/// writes nothing to a field that still holds them, and shows `text`.
+fn refused_with(told: &[chat::compose::Told], text: Text) -> bool {
     matches!(
         told,
-        [chat::compose::Told::Answered {
-            sent,
-            submission: Submission::Refused(refusal),
-            ..
-        }] if sent == words && *refusal == text
+        [chat::compose::Told::Box(chat::boxed::BoxTold::Kept { text: said, .. })] if *said == text
     )
 }
 
 /// A pictured send is covered first: nothing is written while the windows and the drawing are
 /// excluded, nor until the watch starts; then exactly one `TextSubmit { Screen }` goes, stamped
-/// at the press and after the last exclude, at the pointer. A second Enter while it is covered
-/// sends nothing. Mutations: stamp the exclude with the press's count; drop the covering guard
-/// from Enter.
+/// at the press and after the last exclude, at the pointer, and custody clears just the field it
+/// was pressed at. A second Enter while it is covered sends nothing. Mutations: stamp the exclude
+/// with the press's count; drop the covering guard from Enter; claim nothing at the write.
 #[test]
 fn a_pictured_send_goes_once_after_its_last_exclude_and_the_watch_start() {
     let now = Instant::now();
     let mut typed = typed_ready(now);
     let notice = typed.shell.current_offer().expect("offered").revision;
     typed.send_pictured(WORDS, now);
+    let pressed = typed.at;
     typed.press(WORDS, now);
     assert_eq!(typed.turns(), [], "nothing goes before the cover");
     let lease = typed.covered(now);
@@ -2051,20 +2069,20 @@ fn a_pictured_send_goes_once_after_its_last_exclude_and_the_watch_start() {
             text: WORDS.into(),
         }]
     );
-    assert!(matches!(
-        &typed.told_box(now)[..],
-        [chat::compose::Told::Answered {
-            submission: Submission::Sent,
-            ..
-        }]
-    ));
+    let told = typed.told_box(now);
+    let [chat::compose::Told::Box(chat::boxed::BoxTold::Clear { write, sent })] = &told[..] else {
+        panic!("custody clears the pressed field: {told:?}");
+    };
+    assert_eq!((write.if_at, sent.as_str()), (pressed, WORDS));
     assert!(!typed.checked(), "the check was used");
 }
 
 /// Esc while a pictured send is covered writes nothing, even once the cover answers; the watch
-/// never starts, the lease goes back and the box keeps its words and its check, whether the box's
-/// Stop or the panel's Esc stops it. Mutations: drop the cover's cancel from the stop; drop the
-/// cover from Esc's `working`.
+/// never starts, the lease goes back and the box keeps its words and its check, quietly, whether
+/// the box's Stop or the panel's Esc stops it; the slot is free, so the words go plain once the
+/// check is unticked.
+/// Mutations: drop the cover's cancel from the stop; drop the cover from Esc's `working`; keep
+/// the permit after Esc.
 #[test]
 fn esc_while_a_pictured_send_is_covered_writes_nothing_and_keeps_its_words_and_check() {
     let now = Instant::now();
@@ -2088,18 +2106,19 @@ fn esc_while_a_pictured_send_is_covered_writes_nothing_and_keeps_its_words_and_c
             "{:?}",
             typed.shell.capture.stand()
         );
+        let told = typed.told_box(now);
+        assert!(told.is_empty(), "panel: {panel}: {told:?}");
+        assert!(typed.checked(), "the check stays");
+        typed.ask(chat::compose::Input::ScreenCheck(false), now);
+        typed.press(WORDS, now);
+        let turns = typed.turns();
         assert!(
             matches!(
-                &typed.told_box(now)[..],
-                [chat::compose::Told::Answered {
-                    sent,
-                    submission: Submission::Blank,
-                    ..
-                }] if sent == WORDS
+                &turns[..],
+                [DataToBrain::TextSubmit { screen: ScreenChoice::None, text, .. }] if text == WORDS
             ),
-            "panel: {panel}"
+            "panel: {panel}: the slot is free for a plain send: {turns:?}"
         );
-        assert!(typed.checked(), "the check stays");
     }
 }
 
@@ -2116,11 +2135,7 @@ fn a_pictured_send_whose_target_moved_while_covered_is_refused() {
     assert!(typed.shell.chat.runs_mut().select_thread(None));
     watch_started(&mut typed.shell, lease, now);
     assert_eq!(typed.turns(), []);
-    assert!(refused_with(
-        &typed.told_box(now),
-        WORDS,
-        Text::TypedScreenFailed
-    ));
+    assert!(refused_with(&typed.told_box(now), Text::TypedScreenFailed));
     assert!(
         given_back(&typed.shell),
         "{:?}",
@@ -2146,7 +2161,8 @@ enum Unsent {
 
 /// A pictured send that can't be covered, stamped or watched is refused once and frees the box:
 /// one notice, no lease, nothing written, and the next send goes. Mutation per road: drop its
-/// refusal (the refused request's, the watch exit's, the unread counter's; write when unready).
+/// refusal (the refused request's, the watch exit's, the unread counter's; write when unready);
+/// keep the permit of an uncovered or a refused send.
 #[test]
 fn a_pictured_send_that_fails_before_its_write_is_refused_once_and_frees_the_box() {
     let now = Instant::now();
@@ -2208,7 +2224,7 @@ fn a_pictured_send_that_fails_before_its_write_is_refused_once_and_frees_the_box
         }
         assert_eq!(typed.turns(), [], "{unsent:?}");
         assert!(
-            refused_with(&typed.told_box(now), WORDS, Text::TypedScreenFailed),
+            refused_with(&typed.told_box(now), Text::TypedScreenFailed),
             "{unsent:?}"
         );
         assert!(given_back(&typed.shell), "{unsent:?}");
@@ -2233,11 +2249,7 @@ fn a_pictured_send_whose_turn_moved_while_covered_is_refused() {
     drop(typed.turns());
     watch_started(&mut typed.shell, lease, now);
     assert_eq!(typed.turns(), []);
-    assert!(refused_with(
-        &typed.told_box(now),
-        WORDS,
-        Text::TypedScreenFailed
-    ));
+    assert!(refused_with(&typed.told_box(now), Text::TypedScreenFailed));
     assert!(
         given_back(&typed.shell),
         "{:?}",
@@ -2307,22 +2319,14 @@ fn a_ticked_send_that_would_stop_a_task_is_refused_without_a_lease() {
     typed.ask(chat::compose::Input::ScreenCheck(true), now);
     (typed.shell.chat.runs_mut()).apply_state(RunId(9), ThreadId(8), Phase::Thinking, None);
     typed.press(WORDS, now);
-    assert!(refused_with(
-        &typed.told_box(now),
-        WORDS,
-        Text::TypedScreenWorking
-    ));
+    assert!(refused_with(&typed.told_box(now), Text::TypedScreenWorking));
     assert!(given_back(&typed.shell));
     assert_eq!(exclusions(&mut typed.shell), []);
     typed.ask(chat::compose::Input::ScreenCheck(true), now);
     assert!(typed.checked());
     typed.shell.counter = None;
     typed.press(WORDS, now);
-    assert!(refused_with(
-        &typed.told_box(now),
-        WORDS,
-        Text::TypedScreenWorking
-    ));
+    assert!(refused_with(&typed.told_box(now), Text::TypedScreenWorking));
     assert!(!typed.shell.asking(), "never asked plain");
 }
 
@@ -2347,11 +2351,7 @@ fn a_ticked_box_press_that_would_stop_a_task_is_refused() {
     let words = WORDS.into();
     let press = chat::boxed::BoxInput::Press { source, words };
     typed.ask(chat::compose::Input::Box(press), now);
-    assert!(refused_with(
-        &typed.told_box(now),
-        WORDS,
-        Text::TypedScreenWorking
-    ));
+    assert!(refused_with(&typed.told_box(now), Text::TypedScreenWorking));
     assert!(!typed.shell.asking(), "custody never asked");
 }
 
@@ -2422,13 +2422,7 @@ fn a_pictured_draft_over_its_limit_is_refused_before_any_cover() {
     let mut typed = typed_ready(now);
     let over = "x".repeat(kumochi_protocol::frame::Pipe::Data.max_payload() - 65);
     typed.send_pictured(&over, now);
-    assert!(matches!(
-        &typed.told_box(now)[..],
-        [chat::compose::Told::Answered {
-            submission: Submission::Refused(Text::TurnTooLong),
-            ..
-        }]
-    ));
+    assert!(refused_with(&typed.told_box(now), Text::TurnTooLong));
     assert_eq!(exclusions(&mut typed.shell), []);
     assert_eq!(typed.turns(), []);
 }
@@ -2460,16 +2454,24 @@ fn a_moved_target_refuses_a_send_that_saw_the_check_and_a_settle_clears_it() {
     assert!(!typed.checked(), "a settle clears it");
 }
 
-/// The brain refusing a pictured turn gives its words back with the one notice. Mutation: drop
-/// the notice.
+/// The brain refusing a pictured turn brings its words home once, through custody, into the field
+/// its clear emptied, with the one notice. Mutations: drop the notice; let `Runs` give a claimed
+/// turn's words back too.
 #[test]
 fn a_refused_pictured_turn_gives_its_words_back_with_its_notice() {
+    use chat::boxed::BoxTold;
+
     let now = Instant::now();
     let mut typed = typed_ready(now);
     typed.send_pictured(WORDS, now);
     let lease = typed.covered(now);
     watch_started(&mut typed.shell, lease, now);
-    typed.told_box(now);
+    let told = typed.told_box(now);
+    assert!(
+        matches!(&told[..], [chat::compose::Told::Box(BoxTold::Clear { .. })]),
+        "the field is cleared: {told:?}"
+    );
+    let at = typed.at.expect("the clear applied");
     typed.shell.apply(LinkEvent::TurnRefused {
         generation: 1,
         turn: 1,
@@ -2477,16 +2479,16 @@ fn a_refused_pictured_turn_gives_its_words_back_with_its_notice() {
     });
     let told = typed.told_box(now);
     let [
-        chat::compose::Told::Restore { words, .. },
-        chat::compose::Told::Answered {
-            submission: Submission::Refused(Text::TypedScreenFailed),
+        chat::compose::Told::Box(BoxTold::Write(refill)),
+        chat::compose::Told::Box(BoxTold::Kept {
+            text: Text::TypedScreenFailed,
             ..
-        },
+        }),
     ] = &told[..]
     else {
         panic!("the words back, then the notice: {told:?}");
     };
-    assert_eq!(words.as_str(), WORDS);
+    assert_eq!((refill.words.as_str(), refill.if_at), (WORDS, Some(at)));
 }
 
 /// A ticked press that waits for the pair's registration resumes when the pair is ready; a settle
@@ -2581,18 +2583,14 @@ fn a_deferred_send_whose_check_was_dropped_comes_back_refused() {
             .native(NativeEvent::Tick, now + RECHECK)
             .is_none()
     );
-    assert!(refused_with(
-        &typed.told_box(now),
-        WORDS,
-        Text::TypedScreenFailed
-    ));
+    assert!(refused_with(&typed.told_box(now), Text::TypedScreenFailed));
     assert_eq!(typed.turns(), []);
     typed.press(WORDS, now + RECHECK);
     assert_eq!(typed.turns().len(), 1, "the next Enter sends");
 }
 
-/// A plain turn's refusal after a pictured one went shows no screen notice; a plain turn keeps no
-/// words to give back. Mutation: any refusal takes the pictured turn's notice.
+/// A plain turn's refusal after a pictured one went shows no screen notice. Mutation: any refusal
+/// takes the pictured turn's notice.
 #[test]
 fn a_plain_refusal_after_a_pictured_send_shows_no_screen_notice() {
     let now = Instant::now();
@@ -2600,6 +2598,16 @@ fn a_plain_refusal_after_a_pictured_send_shows_no_screen_notice() {
     typed.send_pictured(WORDS, now);
     let lease = typed.covered(now);
     watch_started(&mut typed.shell, lease, now);
+    // The pictured turn's run is named, so the slot takes another press.
+    typed.shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RunId(4),
+        thread: ThreadId(1),
+        phase: Phase::Thinking,
+        error: None,
+        origin: Some(RunOrigin::Typed { turn: 1 }),
+    });
+    drop(typed.told_box(now));
     typed.press("plain words", now);
     assert_eq!(typed.turns().len(), 2);
     typed.told_box(now);
@@ -2609,5 +2617,104 @@ fn a_plain_refusal_after_a_pictured_send_shows_no_screen_notice() {
         thread: Some(ThreadId(1)),
     });
     let told = typed.told_box(now);
-    assert!(told.is_empty(), "no screen notice: {told:?}");
+    let notice = told.iter().any(|told| {
+        matches!(
+            told,
+            chat::compose::Told::Box(chat::boxed::BoxTold::Kept {
+                text: Text::TypedScreenFailed,
+                ..
+            })
+        )
+    });
+    assert!(!notice, "no screen notice: {told:?}");
+}
+
+/// N2: a ticked press over speech is checked against the pictured frame before it cuts: one byte
+/// over the pictured limit (though within the plain one) is kept too long and stops no speech,
+/// and at the limit it cuts and waits. Mutation: check the plain frame.
+#[test]
+fn a_ticked_press_over_speech_reads_the_pictured_limit_before_it_cuts() {
+    let limit = kumochi_protocol::frame::Pipe::Data.max_payload() - 66;
+    for (len, cuts) in [(limit + 1, false), (limit, true)] {
+        let now = Instant::now();
+        let (mut typed, source) = ticked_box(now);
+        speech_keeps_out(&typed.shell, TurnBlock::Speech, now);
+        let words = "x".repeat(len);
+        let press = chat::boxed::BoxInput::Press { source, words };
+        typed.ask(chat::compose::Input::Box(press), now);
+        let stops = (typed.shell.link.output())
+            .speech_for_tests(|speech| std::mem::take(&mut speech.stops));
+        assert_eq!(!stops.is_empty(), cuts, "{len}: {stops:?}");
+        let told = typed.told_box(now);
+        if cuts {
+            assert!(told.is_empty(), "{len}: it waits: {told:?}");
+        } else {
+            assert!(refused_with(&told, Text::TurnTooLong), "{len}: {told:?}");
+        }
+        assert_eq!(typed.turns(), []);
+    }
+}
+
+/// While a pictured send is covered its permit reserves the slot: a second press there is busy to
+/// custody itself, not only to the cover's guard. Mutation: give the permit back at the cover.
+#[test]
+fn a_covered_pictured_send_holds_its_slot() {
+    let now = Instant::now();
+    let mut typed = typed_ready(now);
+    typed.send_pictured(WORDS, now);
+    assert!(typed.shell.covering());
+    drop(typed.told_box(now));
+    let at = typed.at.expect("pressed");
+    let source = kumochi_shell_core::custody::Source {
+        edits: at.edits + 1,
+        ..at
+    };
+    let words = "more".into();
+    let press = chat::compose::Input::Box(chat::boxed::BoxInput::Press { source, words });
+    let event = NativeEvent::Compose(typed.visit.clone(), press);
+    typed
+        .shell
+        .without_cover_for_tests(|shell| assert!(shell.native(event, now).is_none()));
+    assert!(refused_with(&typed.told_box(now), Text::TurnBusy));
+    assert_eq!(typed.turns(), []);
+}
+
+/// A box that leaves while its pictured send is covered parks its words with custody; once the
+/// send goes, a fresh box on the slot shows nothing of them. Mutation: claim nothing at the write.
+#[test]
+fn a_box_gone_mid_cover_comes_back_without_the_sent_words() {
+    use chat::boxed::{BoxInput, BoxTold};
+    use kumochi_shell_core::custody::{EditorId, Entered, SlotKey};
+
+    let now = Instant::now();
+    let mut typed = typed_ready(now);
+    typed.send_pictured(WORDS, now);
+    let source = typed.at.expect("pressed");
+    let words = WORDS.into();
+    typed.ask(
+        chat::compose::Input::Box(BoxInput::Leave { source, words }),
+        now,
+    );
+    let lease = typed.covered(now);
+    watch_started(&mut typed.shell, lease, now);
+    assert_eq!(typed.turns().len(), 1, "the send goes");
+    drop(typed.told_box(now));
+    let pane = typed.shell.chat.box_pane_for_tests();
+    let enter = BoxInput::Enter {
+        editor: EditorId(2),
+        slot: SlotKey::Kumo,
+        pane,
+    };
+    typed.ask(chat::compose::Input::Box(enter), now);
+    let told = typed.told_box(now);
+    let [
+        chat::compose::Told::Box(BoxTold::Entered {
+            entered: Entered::Took { write, .. },
+            ..
+        }),
+    ] = &told[..]
+    else {
+        panic!("a fresh box takes the slot: {told:?}");
+    };
+    assert_eq!(write.words.as_str(), "");
 }

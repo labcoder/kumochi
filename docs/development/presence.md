@@ -183,8 +183,8 @@ events and dock clicks leave it alone and the status panel stays hidden. Shell C
 `ScreenCheck` is a typed send's one-shot screen check, used only through `ScreenCheck::take` at a
 decided send. Another target, pair or link choice clears it, and so does `Refused`. `Now` takes
 it as a `Ticked` under the offer it was ticked under, the only way to the `Pictured` release
-`Runs::submit_pictured` sends, or refuses it locally (`Moved`) when that offer moved. `Ask`
-refuses it locally (`Working`): a task replacement carries no screen. `Wait` and `Ignore` keep
+`Runs::submit_claimed` sends as `Claimed::Pictured`, or refuses it locally (`Moved`) when that
+offer moved. `Ask` refuses it locally (`Working`): a task replacement carries no screen. `Wait` and `Ignore` keep
 it for the next press.
 The shell's `presence/text.rs` owns the window, retained draft and GPUI activation subscription.
 The Win32 foreground calls are Shell Core's, for every shell: `platform::windows::presence::focus`
