@@ -4,6 +4,8 @@
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 
+use crate::unlock::UnlockOnDrop;
+
 #[cfg(test)]
 pub(crate) mod conformance;
 
@@ -11,28 +13,7 @@ pub(crate) mod conformance;
 /// the original descriptor keeps the lock even when resume needs a separate writer.
 pub struct PartialFile {
     pub(crate) writer: Option<File>,
-    pub(crate) lock: Locked,
-}
-
-/// The locked descriptor, present until a publish hands it on as the final's handle.
-pub(crate) struct Locked(pub(crate) Option<File>);
-
-impl Locked {
-    pub(crate) fn file(&self) -> &File {
-        self.0
-            .as_ref()
-            .expect("a lock holds its file until it's released")
-    }
-}
-
-impl Drop for Locked {
-    /// A passive copy shares this lock and can outlive us. If unlock fails, last close releases it.
-    fn drop(&mut self) {
-        if let Some(file) = &self.0 {
-            // shortcut: a failed unlock is dropped and only the last close frees the lock; report it when the three unlock-before-close Drops become one.
-            let _ = file.unlock();
-        }
-    }
+    pub(crate) lock: UnlockOnDrop,
 }
 
 impl std::fmt::Debug for PartialFile {
@@ -46,7 +27,7 @@ impl PartialFile {
         file.try_lock().map_err(|_| crate::Untrusted::Io)?;
         Ok(Self {
             writer: None,
-            lock: Locked(Some(file)),
+            lock: UnlockOnDrop::new(file),
         })
     }
 

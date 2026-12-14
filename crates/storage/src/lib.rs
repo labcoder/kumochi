@@ -13,6 +13,7 @@ mod platform;
     reason = "the shared fixture serves several crates and reports cleanup failures during unwind"
 )]
 mod scratch;
+mod unlock;
 
 pub use partial::{Left, PartialFile, PublishRefused};
 pub use platform::Untrusted;

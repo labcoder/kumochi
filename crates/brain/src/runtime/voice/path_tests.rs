@@ -79,3 +79,22 @@ fn model_paths_startup_refuses_a_link_in_each_constructor_file_set() {
         assert_eq!(whole(scratch.dir(), part), Ok(false));
     }
 }
+
+#[test]
+fn a_file_at_a_parts_name_is_removed_as_a_file() {
+    let scratch = Scratch::trusted("voice-part-file");
+    let models = scratch.dir().join("models");
+    std::fs::create_dir_all(&models).unwrap();
+    let part = models.join(VoicePart::SpeechInput.dir());
+    std::fs::write(&part, b"stray").unwrap();
+    let profile = crate::platform::SessionLock::try_acquire(&scratch.dir().join("profile.lock"))
+        .expect("profile lock");
+    assert_eq!(
+        delete(&models, VoicePart::SpeechInput, Arc::new(profile)),
+        Folder::Missing
+    );
+    assert_eq!(
+        std::fs::symlink_metadata(&part).unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+}

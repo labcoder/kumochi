@@ -321,6 +321,7 @@ fn dropping_the_lock_owner_releases_it_while_a_copy_of_the_descriptor_lives() {
     owner.try_lock().expect("the owner holds it");
     let child_copy = owner
         .file
+        .file()
         .try_clone()
         .expect("a descriptor a child would inherit");
 

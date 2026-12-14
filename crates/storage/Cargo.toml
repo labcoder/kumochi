@@ -10,6 +10,7 @@ publish.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 kumochi-protocol.workspace = true
 thiserror.workspace = true
+tracing.workspace = true
 libc = "0.2.191"
 objc2-core-foundation = { version = "=0.3.2", default-features = false, features = [
     "std",
@@ -34,6 +35,7 @@ sha2 = "0.11"
 [target.'cfg(windows)'.dependencies]
 kumochi-protocol.workspace = true
 thiserror.workspace = true
+tracing.workspace = true
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",

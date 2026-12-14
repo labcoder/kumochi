@@ -181,9 +181,10 @@ pub fn discard_model_partial(file: PartialFile, _: &File, _: &Path) -> Result<()
     Ok(())
 }
 
-/// Deletes a model tree after checking every entry; a missing tree is already gone.
+/// Deletes a model tree after checking every entry; a file is refused and a missing tree is
+/// already gone.
 pub fn remove_model_tree(path: &Path) -> Result<(), Untrusted> {
-    remove_model(path, None)
+    remove_model(path, Some(Kind::Folder))
 }
 
 /// Deletes one model file after the check a tree's file gets; a folder is refused and a missing
@@ -263,8 +264,7 @@ fn into_final(partial: PartialFile) -> File {
         .0
         .take()
         .expect("a lock holds its file until a publish hands it on");
-    // shortcut: a failed unlock is dropped and only the close frees the lock; report it when the three unlock-before-close Drops become one.
-    let _ = file.unlock();
+    crate::unlock::unlock(&file);
     file
 }
 
@@ -397,6 +397,8 @@ mod tests {
 
         assert_eq!(remove_model_file(&inner), Err(Untrusted::Unsafe));
         assert_eq!(std::fs::read(inner.join("kept.bin")).unwrap(), b"kept");
+        assert_eq!(remove_model_tree(&left), Err(Untrusted::Unsafe));
+        assert_eq!(std::fs::read(&left).unwrap(), b"partial");
         assert_eq!(remove_model_file(&left), Ok(()));
         assert_eq!(
             std::fs::symlink_metadata(&left).unwrap_err().kind(),

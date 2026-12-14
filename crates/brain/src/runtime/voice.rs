@@ -234,7 +234,7 @@ pub(super) fn delete(
     let deleted = match platform::validate_model_path(models)
         .and_then(|()| platform::hold_model_chain(models))
     {
-        Ok(_held) => platform::remove_model_tree(&models.join(part.dir())),
+        Ok(_held) => platform::remove_model_entry(&models.join(part.dir())),
         Err(Untrusted::Missing) => Ok(()),
         Err(error) => Err(error),
     };

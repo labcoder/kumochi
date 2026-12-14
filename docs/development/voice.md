@@ -607,7 +607,10 @@ not its name, so the Mac guarantee comes from somewhere else:
   creation, while it still has one link and the name still gives it. `PartialFile` keeps the
   original descriptor locked through resume, publication or discard, including rollback and
   flushes. It unlocks before closing so an inherited copy can't prolong the lock on normal
-  release. If unlocking fails, release depends on the last close.
+  release. If unlocking fails, the failure is logged by its kind and release depends on the last
+  close. Storage's `UnlockOnDrop` is this rule's one owner for the partial and the Mac's admitted
+  locks; the brain's session and Claude Code locks share its own copy, since storage builds only
+  for the Mac and Windows.
 - **Sealed finals.** `seal_and_publish` seals the partial (0400 for a model, 0500 for a staged native
   library) and flushes it, so its bytes and seal are durable before it's visible, then renames it
   with `RENAME_EXCL`, so an arrival at the final name is kept. It then flushes the folder and the
@@ -635,9 +638,11 @@ chain there. `keep_model_final` keeps a final that hashed valid: it does nothing
 the held handle guards the name; the Mac forward re-checks the seal and the name and redoes the
 folder and file flush. `discard_model` takes a final file and `discard_model_partial` consumes a
 partial's owner; on the Mac both check the held parent, the name and the file's identity before
-deleting. `remove_model_file` deletes one model file and refuses a folder: an erase that keeps
-models removes a leftover file in a kept part, such as an unfinished `.part`, with it, and
-everything else with `remove_model_tree`. `model_free_space` measures the held models
+deleting. `remove_model_file` deletes one model file and refuses a folder, and `remove_model_tree`
+deletes a folder and refuses a file, on both platforms. So the brain's `remove_model_entry` picks
+by kind for every model name it removes: the erase's entries, the models and logs folders, and a
+voice part's Remove. A leftover file in a kept part, such as an unfinished `.part`, goes as a file,
+and a file where a part's folder belongs goes too, so Remove never stays refused over it. `model_free_space` measures the held models
 folder: by path on Windows, through the descriptor (`fstatfs`) on the Mac. Once activated, the
 Mac refuses a hard-linked final. A sealed `.part` left by a stopped publish opens read-only and
 locked in the installer's preflight, and `resume_model_write` unseals it only after every final
