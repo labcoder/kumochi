@@ -1,4 +1,4 @@
-//! How fast Kumochi animates: the user's cap fitted to the display's refresh, so every frame
+//! How fast Kumochi animates: a cap or a floor fitted to the display's refresh, so every frame
 //! waits the same whole number of refreshes. How it's paced: docs/development/frame-rate.md.
 
 use std::time::{Duration, Instant};
@@ -25,13 +25,47 @@ pub fn effective(cap: MaxFrameRate, refresh: Option<Duration>) -> f64 {
     }
 }
 
-/// How soon after a drawn frame the next may draw: the effective interval less half a refresh,
+/// What a paced loop keeps to: a user's cap, or the floor of Kumo's Balanced rate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Pace {
+    /// At most this rate ([`effective`]).
+    Cap(MaxFrameRate),
+    /// At least this rate: the refresh divided by the largest whole number that keeps it there,
+    /// so 60 is 72 at 144 Hz, not 48. A display slower than it, or one that reports no refresh,
+    /// draws on every callback.
+    AtLeast(u16),
+}
+
+impl From<MaxFrameRate> for Pace {
+    fn from(cap: MaxFrameRate) -> Self {
+        Self::Cap(cap)
+    }
+}
+
+/// The rate `pace` draws at on `refresh`. With no known refresh, its own rate.
+fn rate(pace: Pace, refresh: Option<Duration>) -> f64 {
+    match pace {
+        Pace::Cap(cap) => effective(cap, refresh),
+        Pace::AtLeast(fps) => {
+            let fps = f64::from(fps);
+            hertz(refresh).map_or(fps, |hz| hz / (hz / fps).floor().max(1.0))
+        }
+    }
+}
+
+/// How soon after a drawn frame the next may draw: the paced interval less half a refresh,
 /// so a late or early vsync never adds or drops a refresh. With no known refresh, the whole
-/// interval, so callbacks at any rate never draw faster than the cap.
-pub(crate) fn min_gap(cap: MaxFrameRate, refresh: Option<Duration>) -> Duration {
-    let interval = 1.0 / effective(cap, refresh);
-    let slack = hertz(refresh).map_or(0.0, |hz| 0.5 / hz);
-    Duration::from_secs_f64(interval - slack)
+/// interval for a cap, so callbacks at any rate never beat it, and none for a floor.
+pub(crate) fn min_gap(pace: impl Into<Pace>, refresh: Option<Duration>) -> Duration {
+    let pace = pace.into();
+    let interval = 1.0 / rate(pace, refresh);
+    match (hertz(refresh), pace) {
+        (Some(hz), _) => Duration::from_secs_f64(interval - 0.5 / hz),
+        // Callbacks that can't be placed could come at any rate, and waiting a floor's whole
+        // interval between them would fall below it.
+        (None, Pace::AtLeast(_)) => Duration::ZERO,
+        (None, Pace::Cap(_)) => Duration::from_secs_f64(interval),
+    }
 }
 
 /// The refresh in hertz, if it's a real one. Windows reports whole hertz, so rounding gives
@@ -51,15 +85,14 @@ pub enum Focus {
     Ambient,
 }
 
-/// The cap Kumo paces to, or `None` to draw every callback. These are ceilings: on a
-/// 144 Hz screen 60 and 30 fit as 48 and 28.8.
-pub(crate) fn kumo_cap(rate: KumoRate, focus: Focus) -> Option<MaxFrameRate> {
-    let fps = match (rate, focus) {
-        (KumoRate::Uncapped, _) => return None,
-        (KumoRate::Balanced, Focus::Main) => 60,
-        (KumoRate::Balanced, Focus::Ambient) => 30,
-    };
-    Some(MaxFrameRate::cap(fps).expect("60 and 30 are frame rate caps"))
+/// The pace Kumo keeps, or `None` to draw every callback. Balanced's rates are floors: on a
+/// 144 Hz screen 60 and 30 fit as 72 and 36.
+pub(crate) fn kumo_pace(rate: KumoRate, focus: Focus) -> Option<Pace> {
+    match (rate, focus) {
+        (KumoRate::Uncapped, _) => None,
+        (KumoRate::Balanced, Focus::Main) => Some(Pace::AtLeast(60)),
+        (KumoRate::Balanced, Focus::Ambient) => Some(Pace::AtLeast(30)),
+    }
 }
 
 /// Presence's one source of animation frames: the pacer, and whether a frame callback is armed.
@@ -91,6 +124,16 @@ impl FrameLoop {
         self.pacer.frame(now, cap, refresh)
     }
 
+    /// [`FrameLoop::frame`] at Kumo's `pace`.
+    pub(crate) fn paced_frame(
+        &mut self,
+        now: Instant,
+        pace: Pace,
+        refresh: Option<Duration>,
+    ) -> Option<f64> {
+        self.pacer.frame(now, pace, refresh)
+    }
+
     pub(crate) fn uncapped_frame(&mut self, now: Instant, refresh: Option<Duration>) {
         self.pacer.observe_refresh(refresh);
         self.pacer.drawn_at(now);
@@ -99,6 +142,11 @@ impl FrameLoop {
     /// When the loop asks for its next callback at `cap` ([`Pacer::request_at`]).
     pub fn request_at(&self, cap: MaxFrameRate) -> Option<Instant> {
         self.pacer.request_at(cap)
+    }
+
+    /// [`FrameLoop::request_at`] at Kumo's `pace`.
+    pub(crate) fn paced_request_at(&self, pace: Pace) -> Option<Instant> {
+        self.pacer.request_at(pace)
     }
 
     /// No client wants frames: the next want arms a callback again.
@@ -136,15 +184,15 @@ impl Pacer {
         self.drawn = false;
     }
 
-    /// When a paced loop asks for its next callback: a refresh and a half before the one `cap`
-    /// draws, so only the refresh before it, which the cap drops, also wakes the loop. The margin
+    /// When a paced loop asks for its next callback: a refresh and a half before the one `pace`
+    /// draws, so only the refresh before it, which the pace drops, also wakes the loop. The margin
     /// covers a frame stamped after its refresh and a late timer. `None` asks at once: before the
-    /// first frame, with no known refresh, whose callbacks can't be placed, and when the cap draws
+    /// first frame, with no known refresh, whose callbacks can't be placed, and when the pace draws
     /// every first or second refresh, where waiting would skip none.
-    pub(crate) fn request_at(&self, cap: MaxFrameRate) -> Option<Instant> {
+    pub(crate) fn request_at(&self, pace: impl Into<Pace>) -> Option<Instant> {
         let refresh = self.refresh?;
         let last = self.last.filter(|_| self.drawn)?;
-        let wait = min_gap(cap, self.refresh).saturating_sub(refresh);
+        let wait = min_gap(pace, self.refresh).saturating_sub(refresh);
         (wait > refresh).then(|| last + wait)
     }
 
@@ -152,21 +200,22 @@ impl Pacer {
     pub(crate) fn frame(
         &mut self,
         now: Instant,
-        cap: MaxFrameRate,
+        pace: impl Into<Pace>,
         refresh: Option<Duration>,
     ) -> Option<f64> {
+        let pace = pace.into();
         self.observe_refresh(refresh);
         let since = self
             .last
             .map_or(Duration::ZERO, |last| now.saturating_duration_since(last));
-        if self.drawn && since < min_gap(cap, self.refresh) {
+        if self.drawn && since < min_gap(pace, self.refresh) {
             return None;
         }
         self.drawn_at(now);
         Some(
             since
                 .as_secs_f64()
-                .min(MAX_STEP_FRAMES / effective(cap, self.refresh)),
+                .min(MAX_STEP_FRAMES / rate(pace, self.refresh)),
         )
     }
 }
@@ -177,7 +226,7 @@ mod tests {
 
     use kumochi_protocol::message::MaxFrameRate;
 
-    use super::{Focus, KumoRate, Pacer, effective, kumo_cap, min_gap};
+    use super::{Focus, KumoRate, Pace, Pacer, effective, kumo_pace, min_gap, rate};
 
     fn hz(hz: f64) -> Duration {
         Duration::from_secs_f64(1.0 / hz)
@@ -192,14 +241,14 @@ mod tests {
     }
 
     /// Frames drawn in two seconds of callbacks at 144 Hz, each reporting `refresh`.
-    fn drawn_in_two_seconds(cap: MaxFrameRate, refresh: Option<Duration>) -> usize {
+    fn drawn_in_two_seconds(pace: impl Into<Pace> + Copy, refresh: Option<Duration>) -> usize {
         let start = Instant::now();
         let mut pacer = Pacer::default();
         pacer.start(start);
         (1..=288)
             .filter(|&n| {
                 let at = start + Duration::from_nanos(6_944_444 * n);
-                pacer.frame(at, cap, refresh).is_some()
+                pacer.frame(at, pace, refresh).is_some()
             })
             .count()
     }
@@ -349,19 +398,57 @@ mod tests {
     }
 
     #[test]
-    fn kumo_draws_at_sixty_in_focus_thirty_ambient_and_every_refresh_uncapped() {
+    fn kumo_keeps_at_least_sixty_in_focus_thirty_ambient_and_every_refresh_uncapped() {
         let refresh = Some(hz(144.0));
         let drawn = |rate: KumoRate, focus| {
-            kumo_cap(rate, focus).map_or(288, |cap| drawn_in_two_seconds(cap, refresh))
+            kumo_pace(rate, focus).map_or(288, |pace| drawn_in_two_seconds(pace, refresh))
         };
         assert_eq!(KumoRate::default(), KumoRate::Balanced);
-        assert_eq!(kumo_cap(KumoRate::Balanced, Focus::Main), Some(cap(60)));
-        assert_eq!(kumo_cap(KumoRate::Balanced, Focus::Ambient), Some(cap(30)));
-        // The caps land on 48 and 28.8 a second at 144 Hz.
-        assert_eq!(drawn(KumoRate::Balanced, Focus::Main), 96);
-        assert_eq!(drawn(KumoRate::Balanced, Focus::Ambient), 58);
-        assert_eq!(kumo_cap(KumoRate::Uncapped, Focus::Main), None);
-        assert_eq!(kumo_cap(KumoRate::Uncapped, Focus::Ambient), None);
+        assert_eq!(
+            kumo_pace(KumoRate::Balanced, Focus::Main),
+            Some(Pace::AtLeast(60))
+        );
+        assert_eq!(
+            kumo_pace(KumoRate::Balanced, Focus::Ambient),
+            Some(Pace::AtLeast(30))
+        );
+        // The floors land on 72 and 36 a second at 144 Hz.
+        assert_eq!(drawn(KumoRate::Balanced, Focus::Main), 144);
+        assert_eq!(drawn(KumoRate::Balanced, Focus::Ambient), 72);
+        assert_eq!(kumo_pace(KumoRate::Uncapped, Focus::Main), None);
+        assert_eq!(kumo_pace(KumoRate::Uncapped, Focus::Ambient), None);
+    }
+
+    #[test]
+    fn a_floor_takes_the_fewest_refreshes_that_still_reach_it() {
+        let at_least = |fps, refresh| rate(Pace::AtLeast(fps), Some(hz(refresh)));
+        for (refresh, main, ambient) in [
+            (50.0, 50.0, 50.0),
+            (60.0, 60.0, 30.0),
+            (75.0, 75.0, 37.5),
+            (120.0, 60.0, 30.0),
+            (144.0, 72.0, 36.0),
+            (165.0, 82.5, 33.0),
+            (240.0, 60.0, 30.0),
+        ] {
+            assert_eq!(at_least(60, refresh), main, "60 at {refresh} Hz");
+            assert_eq!(at_least(30, refresh), ambient, "30 at {refresh} Hz");
+        }
+        assert_eq!(rate(Pace::AtLeast(60), None), 60.0);
+        assert_eq!(rate(Pace::AtLeast(60), Some(Duration::ZERO)), 60.0);
+        assert_eq!(min_gap(Pace::AtLeast(60), None), Duration::ZERO);
+        assert_eq!(
+            min_gap(Pace::AtLeast(30), Some(Duration::ZERO)),
+            Duration::ZERO
+        );
+        assert_eq!(
+            min_gap(Pace::AtLeast(60), Some(hz(144.0))).as_micros(),
+            10_416
+        );
+        assert_eq!(
+            min_gap(Pace::AtLeast(30), Some(hz(144.0))).as_micros(),
+            24_305
+        );
     }
 
     #[test]

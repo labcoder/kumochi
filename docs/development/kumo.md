@@ -281,9 +281,9 @@ pose has settled keeps bobbing; and a Kumo that starts in Listening blinks.
 
 `Presenter` runs on an absolute clock. What an instant shows is a function of the seconds since
 the last change of state and of each state's own clock. It isn't a sum of the frames that
-happened to be drawn, so the 60 and 30 caps, which a 144 Hz display fits to 48 and 28.8 frames a
+happened to be drawn, so Balanced's paces, which a 144 Hz display fits to 72 and 36 frames a
 second, show the same pose at the same instant as every refresh would, and land at the same
-time. The presenter owns the pacing too: `admits` says which display frames the cap for Kumo's
+time. The presenter owns the pacing too: `admits` says which display frames the pace for Kumo's
 focus lets through ([frame-rate.md](frame-rate.md#kumos-rate)), and a presentation that asks
 for a frame arms it. The face's delta-stepped `Animator` sits inside, out of reach, so the two
 clocks can't mix: one pose table and one `FrameState` serve both.
@@ -316,7 +316,7 @@ clocks can't mix: one pose table and one `FrameState` serve both.
 Tests drive the presenter at 48 a second:
 - Each accent and the face start from the pose on screen, are exactly one frame's ease along
   after a frame, and land exactly; a still state then draws nothing new.
-- At 48, 28.8 and 144 a second, every refresh all three present shows the same pose, and each
+- At 72, 36 and 144 a second, every refresh all three present shows the same pose, and each
   pace rests on the same pose: Thinking turning Working between the slower paces' frames, a hop
   running out into Ready, a hop told what follows it, and a failure's motion ending, with the
   deadlines falling between refreshes. Work told just after a hop ran out shows the same accent
@@ -444,7 +444,7 @@ flowchart LR
 - **Panel.** The same overlay carries Kumo from the peek's 64-point perch to the
   40-point header pose. Its three puffs stay between the bar and the panel.
   A direct open travels from the bar without displaying the peek copy.
-- **Rate.** Kumo steps at most 60 times a second in focus and 30 ambient (including the docked panel), or on every refresh
+- **Rate.** Kumo steps at least 60 times a second in focus and 30 ambient (including the docked panel), or on every refresh
   uncapped
   ([frame-rate.md](frame-rate.md#kumos-rate)).
 - **A hop's end.** A completion's hop ends with no event. The pump tells the hop's facts together
@@ -496,14 +496,16 @@ flowchart LR
   sizes that nothing in this shell reaches yet. Kumo's rate always comes from the last
   confirmed Settings view, including while a Gate preset supplies the pose.
 
-Under **General → Kumo’s frame rate**, Balanced caps Kumo at 60 in focus or 30 when ambient;
+Under **General → Kumo’s frame rate**, Balanced keeps Kumo at 60 or more in focus and 30 or more
+when ambient, on the fewest refreshes that do;
 Uncapped steps on every display callback while an animation wants frames. Changing it
 updates the mounted stage's pacing policy without replacing or stepping its presenter. The
 Balanced interval starts at the last admitted callback, even if that callback ran uncapped.
 The existing Ready wake and reduced-motion/settled rules stay in effect.
 
-Measured on the reference machine (a Gate release build of 7c53d2a0, 2,560 by 1,440 at 144 Hz and
-100%, on a quiet machine, 2026-12-03; two 38-second launches a case, the last 30 seconds counted):
+Measured with the former caps, which fit 144 Hz as 48 and 28.8, on the reference machine (a Gate
+release build of 7c53d2a0, 2,560 by 1,440 at 144 Hz and 100%, on a quiet machine, 2026-12-03; two
+38-second launches a case, the last 30 seconds counted):
 
 | Kumo on the peek | Presents a second | Longest gap | GPU 3D engine, this process |
 | --- | --- | --- | --- |

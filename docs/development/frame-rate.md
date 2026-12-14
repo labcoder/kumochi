@@ -71,11 +71,21 @@ the cap. They're short or occasional, so they're left until a profile shows them
 ## Kumo's rate
 
 The NativeShell shell's Kumo ([kumo.md](kumo.md#the-shader-kumo)) has a rate of its own,
-`KumoRate`: Balanced steps it at most 60 times a second where Kumo is what the person looks at
-(`Focus::Main`: the peek, onboarding, About) and at most 30 where it's small beside other
-content (`Focus::Ambient`), and Uncapped steps it on every refresh. Both numbers are caps.
-`kumo_cap` gives the same `Pacer` its cap, so the divisor rule above holds: at 144 Hz,
-Balanced draws 48 a second in focus and 28.8 ambient. The brain's confirmed settings
+`KumoRate`: Balanced steps it at least 60 times a second where Kumo is what the person looks at
+(`Focus::Main`: the peek, onboarding, About) and at least 30 where it's small beside other
+content (`Focus::Ambient`), and Uncapped steps it on every refresh. Both numbers are floors, not
+caps. `kumo_pace` gives the same `Pacer` a `Pace::AtLeast`, which divides the refresh by the
+largest whole number that still keeps the floor, so every frame still waits the same whole
+number of refreshes. A display slower than the floor draws on every refresh, and so does one
+that reports no refresh, since waiting a floor's whole interval between callbacks that can't be
+placed would fall below it.
+
+| Refresh | 50 | 60 | 75 | 90 | 120 | 144 | 165 | 180 | 240 |
+|---|---|---|---|---|---|---|---|---|---|
+| In focus (at least 60) | 50 | 60 | 75 | 90 | 60 | 72 | 82.5 | 60 | 60 |
+| Ambient (at least 30) | 50 | 30 | 37.5 | 30 | 30 | 36 | 33 | 30 | 30 |
+
+ The brain's confirmed settings
 choose the rate; an uncapped callback still records when it drew and the last valid reported
 refresh. A switch back to Balanced starts from that frame and uses the current display's
 last known interval even if its next callback has no refresh report. At rest Kumo asks for no frame.
@@ -85,13 +95,13 @@ and eases on an absolute clock, so a capped pace shows the same pose at the same
 every refresh would, apart from a face still easing from a pose only some paces drew
 ([kumo.md](kumo.md#the-presenters-clock)).
 
-A capped Kumo asks for its next callback at `Pacer::request_at`, a refresh and a half before the
-one the cap draws, so only that refresh and the one before it, which the cap drops, wake
+A paced Kumo asks for its next callback at `Pacer::request_at`, a refresh and a half before the
+one the pace draws, so only that refresh and the one before it, which the pace drops, wake
 NativeShell's frame ticker and the engine: two callbacks a drawn frame, where asking on every
-refresh took five at 28.8 fps on 144 Hz and three at 48. The margin covers a frame stamped after
+refresh took four at 36 fps on 144 Hz. The margin covers a frame stamped after
 its refresh and a timer that wakes late. Before the first frame, uncapped, with no known
-refresh, or when the cap draws every first or second refresh (60 fps at 120 Hz, 30 at 60 Hz),
-where waiting would skip none, it asks at once and the cap drops what comes early, as before. Windows wakes timers on
+refresh, or when the pace draws every first or second refresh (72 fps at 144 Hz, 60 at 120 Hz,
+30 at 60 Hz), where waiting would skip none, it asks at once and the pace drops what comes early. Windows wakes timers on
 its 15.6 ms tick, which would land that ask a refresh or more late, so the wait holds a 1 ms
 timer period (`Timers::fine`, `timeBeginPeriod`) for its own length only, never while Kumo rests;
 macOS timers are taken to need nothing (unmeasured).
