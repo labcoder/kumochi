@@ -2266,6 +2266,60 @@ fn a_ticked_send_that_would_stop_a_task_is_refused_without_a_lease() {
     ));
 }
 
+/// C1: a custody box's press with the check ticked takes the pictured path before custody, so a
+/// send that would stop a working task is refused there, never asked plain. Mutation: press
+/// custody first.
+#[test]
+fn a_ticked_box_press_goes_pictured_before_custody() {
+    use chat::boxed::BoxInput;
+    use kumochi_shell_core::custody::{EditorId, Entered, SlotKey, Source};
+
+    let now = Instant::now();
+    let mut typed = typed_ready(now);
+    let editor = EditorId(1);
+    let pane = typed.shell.chat.box_pane_for_tests();
+    let enter = BoxInput::Enter {
+        editor,
+        slot: SlotKey::Kumo,
+        pane,
+    };
+    typed.ask(chat::compose::Input::Box(enter), now);
+    let told = typed.told_box(now);
+    let [
+        chat::compose::Told::Box(chat::boxed::BoxTold::Entered {
+            entered: Entered::Took { write, .. },
+            ..
+        }),
+    ] = told.as_slice()
+    else {
+        panic!("the box takes Kumo's slot: {told:?}");
+    };
+    let at = Source {
+        editor,
+        basis: write.generation,
+        edits: 0,
+    };
+    let answer = kumochi_shell_core::custody::Answer::Applied(at);
+    let id = write.id;
+    typed.ask(
+        chat::compose::Input::Box(BoxInput::Answered { id, answer }),
+        now,
+    );
+    typed.ask(chat::compose::Input::ScreenCheck(true), now);
+    (typed.shell.chat.runs_mut()).apply_state(RunId(9), ThreadId(8), Phase::Thinking, None);
+    let press = BoxInput::Press {
+        source: Source { edits: 1, ..at },
+        words: WORDS.into(),
+    };
+    typed.ask(chat::compose::Input::Box(press), now);
+    assert!(refused_with(
+        &typed.told_box(now),
+        WORDS,
+        Text::TypedScreenWorking
+    ));
+    assert!(!typed.shell.asking(), "custody never asked");
+}
+
 /// Words too long for a pictured frame are refused before anything is covered. Mutation: read
 /// the plain limit before the cover.
 #[test]
