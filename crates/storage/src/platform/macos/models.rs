@@ -354,13 +354,31 @@ pub fn discard_entry(
 /// folder with an ACL before deleting anything. `Io` for anything that vanishes or changes after
 /// the first look, a failed listing, a bound, or a failed unlink or flush.
 pub fn remove_private_tree(support: &Path, path: &Path) -> Result<(), Untrusted> {
-    let (held, name) = parent_of(support, path)?;
+    remove_checked(parent_of(support, path)?, libc::S_IFDIR)
+}
+
+/// Deletes the file `path` once it passes the check [`remove_private_tree`] gives each file in
+/// a tree, then flushes its private folder. A file already gone flushes its folder and counts as
+/// deleted.
+///
+/// # Errors
+/// Refuses a file directly in the anchor, a folder, a link and anything a tree's file would be
+/// refused for, deleting nothing; `Io` as in [`remove_private_tree`].
+pub fn remove_private_file(support: &Path, path: &Path) -> Result<(), Untrusted> {
+    remove_checked(file_parent(support, path)?, libc::S_IFREG)
+}
+
+/// The two-pass removal of `name` in the last held folder, which must be of type `expected`.
+fn remove_checked(
+    (held, name): (Directories, CString),
+    expected: libc::mode_t,
+) -> Result<(), Untrusted> {
     let folder = held.last()?;
     let seen = match look(folder, &name) {
         Err(Untrusted::Missing) => return sync(folder),
         seen => seen?,
     };
-    kind(&seen, libc::S_IFDIR)?;
+    kind(&seen, expected)?;
     let mut tree = Tree {
         user: held.user(),
         device: stat(folder.as_raw_fd())?.st_dev,

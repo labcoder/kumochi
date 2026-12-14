@@ -616,15 +616,19 @@ not its name, so the Mac guarantee comes from somewhere else:
   private folders, files this user owns at 0400, 0500 or 0600, one volume, within 32 levels and
   65,536 entries. It then deletes leaves first, each once its name still gives what the first pass
   saw, and flushes the folder above. A missing part folder counts as removed only if its parent
-  chain passes inspection and the parent folder flush succeeds.
+  chain passes inspection and the parent folder flush succeeds. `remove_private_file` runs the
+  same two passes on one file in a private folder, and refuses a folder; `remove_private_tree`
+  refuses a file.
 
 Three shared calls exist for this contract. `hold_model_chain` holds the folders the model calls
 work in: `hold_chain` on Windows, and once the Mac forwards are activated, the anchored private
 chain there. `keep_model_final` keeps a final that hashed valid: it does nothing on Windows, where
 the held handle guards the name; the Mac forward re-checks the seal and the name and redoes the
 folder and file flush. `discard_model` takes the held part folder and the entry's path, so the Mac
-can delete by name only after checking identity. `model_free_space` measures the held models
-folder: by path on Windows, through the descriptor (`fstatfs`) on the Mac. Once activated, the
+can delete by name only after checking identity. `remove_model_file` deletes one model file and
+refuses a folder: an erase that keeps models removes a leftover file in a kept part, such as an
+unfinished `.part`, with it, and everything else with `remove_model_tree`. `model_free_space`
+measures the held models folder: by path on Windows, through the descriptor (`fstatfs`) on the Mac. Once activated, the
 Mac refuses a hard-linked final. A sealed `.part` left by a stopped publish opens read-only and
 locked in the installer's preflight, and `resume_model_write` unseals it only after every final
 and partial is checked and every missing partial is created. So a refusal in the preflight or

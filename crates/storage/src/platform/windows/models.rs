@@ -176,8 +176,19 @@ pub fn discard_model(file: File, _: &File, _: &Path) -> Result<(), Untrusted> {
 
 /// Deletes a model tree after checking every entry; a missing tree is already gone.
 pub fn remove_model_tree(path: &Path) -> Result<(), Untrusted> {
+    remove_model(path, None)
+}
+
+/// Deletes one model file after the check a tree's file gets; a folder is refused and a missing
+/// file is already gone.
+pub fn remove_model_file(path: &Path) -> Result<(), Untrusted> {
+    remove_model(path, Some(Kind::File))
+}
+
+/// Deletes `path`, which must be of kind `top` when one is given, and everything under it.
+fn remove_model(path: &Path, top: Option<Kind>) -> Result<(), Untrusted> {
     let mut held = Vec::new();
-    match collect_model_tree(path, &Trusted::new()?, &mut held) {
+    match collect_model_tree(path, top, &Trusted::new()?, &mut held) {
         Ok(()) => {}
         Err(Untrusted::Missing) => return Ok(()),
         Err(error) => return Err(error),
@@ -191,6 +202,7 @@ pub fn remove_model_tree(path: &Path) -> Result<(), Untrusted> {
 
 fn collect_model_tree(
     path: &Path,
+    top: Option<Kind>,
     trusted: &Trusted,
     held: &mut Vec<File>,
 ) -> Result<(), Untrusted> {
@@ -204,10 +216,13 @@ fn collect_model_tree(
     } else {
         Kind::File
     };
+    if top.is_some_and(|top| top != kind) {
+        return Err(Untrusted::Unsafe);
+    }
     check(&entry, path, kind, trusted)?;
     if kind == Kind::Folder {
         for name in names(&entry)? {
-            match collect_model_tree(&path.join(name), trusted, held) {
+            match collect_model_tree(&path.join(name), None, trusted, held) {
                 Ok(()) | Err(Untrusted::Missing) => {}
                 Err(error) => return Err(error),
             }
@@ -304,6 +319,26 @@ mod tests {
             std::io::ErrorKind::NotFound
         );
         drop(scan);
+    }
+
+    #[test]
+    fn a_model_file_is_removed_where_a_folder_at_its_name_is_refused() {
+        let (_scratch, case) = trusted("model-file-remove");
+        let part = case.join("part");
+        let inner = part.join("inner");
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::write(inner.join("kept.bin"), b"kept").unwrap();
+        let left = part.join("left.part");
+        std::fs::write(&left, b"partial").unwrap();
+
+        assert_eq!(remove_model_file(&inner), Err(Untrusted::Unsafe));
+        assert_eq!(std::fs::read(inner.join("kept.bin")).unwrap(), b"kept");
+        assert_eq!(remove_model_file(&left), Ok(()));
+        assert_eq!(
+            std::fs::symlink_metadata(&left).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
+        assert_eq!(remove_model_file(&left), Ok(()), "a missing file is gone");
     }
 
     #[test]

@@ -6,8 +6,8 @@ pub(crate) use kumochi_storage::{
     Untrusted, check_model_final, create_model_dir, create_model_write, discard_model, hold_chain,
     hold_chain as hold_model_chain, hold_model_creation, hold_or_create_plain, hold_plain,
     keep_model_final, mark, mark_len, marker, model_file, model_final, open_model_write,
-    owner_only_dir, private_dir, publish_model, remove_model_tree, remove_tree, resume_model_write,
-    unmark, validate_model_path,
+    owner_only_dir, private_dir, publish_model, remove_model_file, remove_model_tree, remove_tree,
+    resume_model_write, unmark, validate_model_path,
 };
 
 /// Why a path can't be trusted. It carries no path.
@@ -169,6 +169,10 @@ mod unsupported {
         Err(Untrusted::Unsupported)
     }
 
+    pub(crate) fn remove_model_file(_: &Path) -> Result<(), Untrusted> {
+        Err(Untrusted::Unsupported)
+    }
+
     pub(crate) fn create_model_dir(_: &Path) -> Result<Vec<File>, Untrusted> {
         Err(Untrusted::Unsupported)
     }
@@ -264,6 +268,7 @@ mod unsupported {
                 discard_model(file(), &parent, &kept),
                 keep_model_final(&file(), &kept),
                 remove_model_tree(root.path()),
+                remove_model_file(&kept),
                 remove_tree(root.path()),
             ] {
                 assert_eq!(result, Err(Untrusted::Unsupported));
@@ -279,8 +284,8 @@ mod unsupported {
 pub(crate) use unsupported::{
     check_model_final, create_model_dir, create_model_write, discard_model, hold_model_chain,
     hold_model_creation, hold_or_create_plain, hold_plain, keep_model_final, mark, mark_len,
-    marker, model_file, model_final, open_model_write, publish_model, remove_model_tree,
-    remove_tree, resume_model_write, unmark, validate_model_path,
+    marker, model_file, model_final, open_model_write, publish_model, remove_model_file,
+    remove_model_tree, remove_tree, resume_model_write, unmark, validate_model_path,
 };
 
 #[cfg(not(any(windows, target_os = "macos")))]

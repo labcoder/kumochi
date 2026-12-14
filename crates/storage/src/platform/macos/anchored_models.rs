@@ -139,5 +139,14 @@ pub fn remove_model_tree(path: &Path) -> Result<(), Untrusted> {
     models::remove_private_tree(&anchor()?, path)
 }
 
+/// Deletes one model file, checked as a file in [`remove_model_tree`]'s tree. A missing file
+/// counts as removed only if its folder chain is admitted and the folder flush succeeds.
+///
+/// # Errors
+/// Refuses a folder, a link or an untrusted file as in [`crate::remove_private_file`].
+pub fn remove_model_file(path: &Path) -> Result<(), Untrusted> {
+    models::remove_private_file(&anchor()?, path)
+}
+
 #[cfg(test)]
 mod tests;
