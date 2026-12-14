@@ -368,4 +368,30 @@ mod tests {
             assert!(!links_unsupported(&io::Error::from_raw_os_error(code)));
         }
     }
+
+    #[test]
+    fn confirming_a_bare_name_syncs_the_working_folder() {
+        super::confirm_file(Path::new("kumochi-confirm-bare-name.db"))
+            .expect("a single-component path's folder is the working folder");
+    }
+
+    /// Closing any descriptor of a file drops every POSIX lock this process holds on it, SQLite's
+    /// included; Darwin's `flock` sees those locks.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn confirming_keeps_this_process_s_sqlite_lock() {
+        let scratch = crate::scratch::dir("confirm-keeps-lock");
+        let db = scratch.join("history.db");
+        let conn = rusqlite::Connection::open(&db).expect("store");
+        conn.execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT;")
+            .expect("exclusive lock");
+        super::confirm_file(&db).expect("confirmed");
+        let probe = fs::File::open(&db).expect("probe");
+        assert_eq!(
+            rustix::fs::flock(&probe, rustix::fs::FlockOperation::NonBlockingLockExclusive),
+            Err(rustix::io::Errno::WOULDBLOCK),
+            "the store's lock outlived the confirmation"
+        );
+        drop(conn);
+    }
 }

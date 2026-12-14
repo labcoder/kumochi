@@ -88,3 +88,59 @@ pub fn links_unsupported(error: &io::Error) -> bool {
 fn wide(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain(Some(0)).collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use std::fs::{self, File, OpenOptions};
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use std::path::Path;
+    use std::thread;
+    use std::time::Duration;
+
+    use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+    use super::publish_file;
+
+    /// Opens `path` the way a scanner does, so it can't be moved until the handle drops.
+    fn hold(path: &Path) -> File {
+        OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(path)
+            .expect("held")
+    }
+
+    #[test]
+    fn a_publication_waits_out_a_brief_hold_on_the_new_file() {
+        let scratch = crate::scratch::dir("publish-brief-hold");
+        let (from, to) = (scratch.join("next"), scratch.join("current"));
+        fs::write(&from, b"copy").expect("staged");
+        let held = hold(&from);
+        let release = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(200));
+            drop(held);
+        });
+        let published = publish_file(&from, &to);
+        release.join().expect("released");
+        published.expect("published once the hold ended");
+        assert_eq!(fs::read(&to).expect("published"), b"copy");
+        assert!(!from.exists(), "moved, not copied");
+    }
+
+    #[test]
+    fn a_publication_held_past_its_retries_moves_nothing() {
+        let scratch = crate::scratch::dir("publish-held");
+        let (from, to) = (scratch.join("next"), scratch.join("current"));
+        fs::write(&from, b"copy").expect("staged");
+        let held = hold(&from);
+        let error = publish_file(&from, &to).expect_err("still held");
+        drop(held);
+        assert_eq!(
+            error.raw_os_error(),
+            Some(ERROR_SHARING_VIOLATION.cast_signed())
+        );
+        assert_eq!(fs::read(&from).expect("staged copy kept"), b"copy");
+        assert!(!to.exists(), "nothing published");
+    }
+}
