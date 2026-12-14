@@ -23,8 +23,9 @@ use nsh_base::{tab, tabs, theme};
 use nsh_core::desktop::{WindowAttributes, WindowFrameStyle};
 use nsh_core::element::{
     Accessible, ComponentBuilder, Element, ElementRef, FontWeight, Interactive, IntoElement,
-    IntoElements, Memo, ParentElement, SharedString, Signal, Styled, View, color, computed, effect,
-    element_ref, px, reduce_motion, request_animation_frame, stored, text, view, when,
+    IntoElements, Memo, ParentElement, SharedString, Signal, Styled, View, color, computed,
+    dynamic, effect, element_ref, px, reduce_motion, request_animation_frame, stored, text, view,
+    when,
 };
 use nsh_core::overlay::Placement;
 use nsh_core::{LiveRegion, PressEvent, SubmitBehavior};
@@ -289,6 +290,9 @@ pub(crate) struct BoxState {
     pub(crate) composer: Signal<Composer>,
     pub(crate) refusal: Signal<Option<Text>>,
     pub(crate) replay: Signal<Option<String>>,
+    /// Advances when the box addresses another conversation: the field is made again, so a late
+    /// edit or Enter from the old field reaches no one.
+    pub(crate) seat: Signal<u64>,
     /// The box's name and placeholder: who it addresses.
     pub(crate) hint: Memo<String>,
 }
@@ -306,6 +310,7 @@ impl BoxState {
             }),
             refusal: nsh_core::element::signal(None),
             replay: nsh_core::element::signal(None),
+            seat: nsh_core::element::signal(0),
             hint: computed(|| Strings::english().get(Text::MessageHint)),
         }
     }
@@ -346,6 +351,7 @@ pub(crate) fn field(
         admitted,
         composer,
         replay,
+        seat,
         hint,
         ..
     } = state;
@@ -366,8 +372,19 @@ pub(crate) fn field(
     let leading = || px(crate::ui::theme::length(Size::LeadingBody, 20.0));
     let field_min = move || leading() * nsh_core::element::font_scale() + px(2.0 * FIELD_PAD);
     let submit = compose.clone();
-    let changed = closing_on_edit(composer, compose.clone(), changed);
+    let changed = Rc::new(closing_on_edit(composer, compose.clone(), changed));
+    let (focused, dismiss) = (Rc::new(focused), Rc::new(dismiss));
     resend_held(replay, admitted, compose.clone());
+    // The field made again for another address takes the focus the old one had.
+    let had_focus = Rc::new(std::cell::Cell::new(false));
+    field.on_focus_in({
+        let had_focus = Rc::clone(&had_focus);
+        move || had_focus.set(true)
+    });
+    field.on_focus_out({
+        let had_focus = Rc::clone(&had_focus);
+        move || had_focus.set(false)
+    });
     view()
         .size_full()
         .flex_col()
@@ -396,9 +413,12 @@ pub(crate) fn field(
                         .outline_offset(px(2.0))
                         .outline_color(|| theme().primary)
                 })
-                .child(
+                .child(dynamic(move || {
                     text_input()
+                        // A late edit or Enter from the field of another address reaches no one.
+                        .key(seat.get().to_string())
                         .element_ref(&field)
+                        .auto_focus(had_focus.get())
                         // The name a screen reader says as Chat opens and focuses it.
                         .label(move || SharedString::from(hint.get()))
                         .placeholder(move || hint.get())
@@ -406,24 +426,37 @@ pub(crate) fn field(
                         .readonly(move || !admitted.get())
                         .multiline(true)
                         .submit_behavior(SubmitBehavior::Submit)
-                        .on_change(changed)
-                        .on_focus(focused)
-                        // shortcut: a late native Enter can carry words the box showed before, so
-                        // it sends only the words shown now; equal words in two panes still pass
-                        // until the field is keyed by what it addresses (OSC-1670).
-                        .on_submit(move |words: &str| {
-                            if admitted.get_untracked() && draft.with_untracked(|d| d == words) {
-                                submit(compose::Input::Send(words.to_owned()));
+                        .on_change({
+                            let changed = Rc::clone(&changed);
+                            move |text: &str| changed(text)
+                        })
+                        .on_focus({
+                            let focused = Rc::clone(&focused);
+                            move || focused()
+                        })
+                        // shortcut: a late native Enter in this field can carry words it showed
+                        // before, so it sends only the words shown now; input custody (OSC-1670)
+                        // puts the field's seat on the press and deletes this.
+                        .on_submit({
+                            let submit = submit.clone();
+                            move |words: &str| {
+                                if admitted.get_untracked() && draft.with_untracked(|d| d == words)
+                                {
+                                    submit(compose::Input::Send(words.to_owned()));
+                                }
                             }
                         })
-                        .on_key_press(move |key: &str| {
-                            if key == "Escape" {
-                                // An Esc that stops keeps the panel, but navigation still takes the
-                                // focus from the field, so the field takes it back.
-                                let stops = composer.with_untracked(|c| c.stops);
-                                dismiss();
-                                if stops {
-                                    drop(request_animation_frame(move |_| field.focus()));
+                        .on_key_press({
+                            let dismiss = Rc::clone(&dismiss);
+                            move |key: &str| {
+                                if key == "Escape" {
+                                    // An Esc that stops keeps the panel, but navigation still takes the
+                                    // focus from the field, so the field takes it back.
+                                    let stops = composer.with_untracked(|c| c.stops);
+                                    dismiss();
+                                    if stops {
+                                        drop(request_animation_frame(move |_| field.focus()));
+                                    }
                                 }
                             }
                         })
@@ -435,8 +468,8 @@ pub(crate) fn field(
                         .line_height(leading)
                         // Muted text falls under 4.5:1 on Dusk glass over a light desktop; three quarters of the ink holds it.
                         .placeholder_color(|| color(theme().foreground.opacity(0.75)))
-                        .rounded(px(16.0)),
-                )
+                        .rounded(px(16.0))
+                }))
                 .child(send_row(state, field, compose))
                 .child(view().h(px(8.0)).min_h(px(ACTION_GAP_MIN)).flex_shrink(1.0)),
         )

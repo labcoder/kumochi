@@ -42,6 +42,9 @@ pub(super) struct ViewState {
     replay: Signal<Option<String>>,
     tasks: TasksState,
     held: Stored<Held>,
+    /// Advances each time the box comes to address another conversation, so its field is made
+    /// again for it.
+    seat: Signal<u64>,
 }
 
 /// What the box addresses, and each other target's words while it doesn't show.
@@ -74,8 +77,9 @@ impl ViewState {
             replay: signal(None),
             tasks: TasksState::new(),
             held: stored((Some(Target::Kumo), Vec::new())),
+            seat: signal(0),
         };
-        keep_drafts(state.navigation, state.tasks.cards, state.draft, state.held);
+        keep_drafts(state);
         state
     }
 
@@ -105,6 +109,7 @@ impl ViewState {
             composer: self.composer,
             refusal: self.refusal,
             replay: self.replay,
+            seat: self.seat,
             hint: computed(move || {
                 cards.with(
                     |c| match (addressed(navigation.get().tab(), &c.open), &c.open) {
@@ -472,15 +477,26 @@ fn caught_up(to: Option<Target>, open: &Opened, reads: Option<ThreadId>) -> bool
 
 /// Keeps the box's words with what it addresses (M4): each target's words are parked while
 /// another shows, so words typed to Kumo never reach a task. A new task the pump names, or refuses
-/// back to New, keeps its words.
-fn keep_drafts(
-    navigation: Signal<Navigation>,
-    cards: Signal<Cards>,
-    draft: Signal<String>,
-    held: Stored<Held>,
-) {
+/// back to New, keeps its words and its field; any other address gets a field of its own (`seat`).
+fn keep_drafts(state: ViewState) {
+    let ViewState {
+        navigation,
+        draft,
+        held,
+        seat,
+        ..
+    } = state;
+    let cards = state.tasks.cards;
+    let shown = std::cell::Cell::new(None::<Target>);
     effect(move || {
         let (to, named) = cards.with(|c| (addressed(navigation.get().tab(), &c.open), c.named));
+        if let Some(to) = to
+            && let Some(last) = shown.replace(Some(to))
+            && last != to
+            && !(named && new_and_its_task(Some(last), Some(to)))
+        {
+            seat.update(|seat| *seat += 1);
+        }
         held.with(|(from, parked)| {
             if *from == to {
                 return;
