@@ -28,8 +28,8 @@ pub fn config_dir() -> Option<PathBuf> {
 /// Renames a flushed sibling to `to`, never over a file already there; [`confirm_file`] makes it
 /// durable.
 ///
-/// shortcut: volumes without a no-replace rename (SMB, FAT, exFAT, NFS) refuse; add a hard-link
-/// fallback if a supported data folder can live on one.
+/// shortcut: volumes without a no-replace rename (SMB, NFS, FAT, exFAT) refuse; a hard-link
+/// fallback would cover only NFS, so add it if a supported data folder can live there.
 ///
 /// # Errors
 /// Fails with `AlreadyExists` when `to` exists, or when the rename fails.

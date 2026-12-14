@@ -3,15 +3,17 @@
 use std::fs::File;
 use std::io;
 use std::os::windows::ffi::OsStrExt as _;
+use std::os::windows::fs::OpenOptionsExt as _;
 use std::path::Path;
 use std::thread;
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{
-    ERROR_INVALID_FUNCTION, ERROR_LOCK_VIOLATION, ERROR_NOT_SUPPORTED, ERROR_SHARING_VIOLATION,
+    ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED, ERROR_SHARING_VIOLATION,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    GetDiskFreeSpaceExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+    FILE_FLAG_BACKUP_SEMANTICS, GetDiskFreeSpaceExW, MOVEFILE_REPLACE_EXISTING,
+    MOVEFILE_WRITE_THROUGH, MoveFileExW,
 };
 
 /// Moves `from` over `to` and returns only once the move is on disk. Unlike `std::fs::rename`,
@@ -30,12 +32,18 @@ pub(crate) fn publish_file(from: &Path, to: &Path) -> io::Result<()> {
     waiting_out_holds(|| move_file(from, to, 0), || thread::sleep(HOLD_PAUSE))
 }
 
-/// Flushes a just-written file's contents and metadata to disk.
+/// Flushes a just-written file's contents and metadata to disk, waiting out a scanner's hold as
+/// [`publish_file`] does.
 pub(crate) fn flush_file(path: &Path) -> io::Result<()> {
-    std::fs::OpenOptions::new()
-        .write(true)
-        .open(path)?
-        .sync_all()
+    waiting_out_holds(
+        || {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(path)?
+                .sync_all()
+        },
+        || thread::sleep(HOLD_PAUSE),
+    )
 }
 
 const HOLD_ATTEMPTS: u32 = 20;
@@ -56,20 +64,24 @@ fn waiting_out_holds<T>(
     op()
 }
 
-/// Whether another handle on the file briefly blocks the operation.
+/// Whether another handle on the file, opened without the sharing this one needs, blocks it.
 fn held(error: &io::Error) -> bool {
-    error.raw_os_error().is_some_and(|code| {
-        [ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION]
-            .iter()
-            .any(|held| held.cast_signed() == code)
-    })
+    error.raw_os_error() == Some(ERROR_SHARING_VIOLATION.cast_signed())
 }
 
-/// Flushes a published file and its metadata to disk.
+/// Makes a published file's name durable by flushing its folder. Its contents were flushed before
+/// the move, and the file itself isn't opened, which a scanner reading it could refuse.
 pub(crate) fn confirm_file(path: &Path) -> io::Result<()> {
+    let folder = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let folder = if folder.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        folder
+    };
     std::fs::OpenOptions::new()
         .write(true)
-        .open(path)?
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(folder)?
         .sync_all()
 }
 
