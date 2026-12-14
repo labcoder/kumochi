@@ -2636,6 +2636,28 @@ fn permanent_keys_loss_disables_the_mounted_custom_shortcut() {
     );
 }
 
+/// Each system's own report starts the shortcut editor armed, and keys lost at their first watch,
+/// as the Mac's tap refused for want of Input Monitoring is, leave it with the Unavailable copy.
+/// Mutation: leave `Keys` out of the Mac's `REPORT`.
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn the_systems_report_arms_the_editor_and_lost_keys_leave_it_unavailable() {
+    use crate::platform::{Host as _, Os};
+
+    let now = Instant::now();
+    let (mut shell, _) = place_with(Shell::new(LinkHandle::detached()), Os::REPORT, now);
+    shell.apply(LinkEvent::Connected(session(1)));
+    shell.apply(settings_at(1, DockPosition::TopCenter));
+    assert_eq!(shell.keys.state, KeysState::Armed);
+    assert_eq!(shell.shortcut.description(), "Left Ctrl + Left Alt");
+    shell.native(NativeEvent::KeysLost, now);
+    assert_eq!(shell.keys.state, KeysState::Lost);
+    assert_eq!(
+        shell.shortcut.description(),
+        "Left Ctrl + Left Alt\nThe shortcut listener is unavailable."
+    );
+}
+
 #[test]
 fn keys_loss_keeps_an_issued_shortcut_save_until_its_answer() {
     use kumochi_protocol::message::ShortcutChord;

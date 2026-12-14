@@ -1,9 +1,9 @@
 //! The Mac's backend, for first light's Dev build only. The shell is its brain's parent, so the
 //! lock and log come after the brain's READY, in the link's first touch, and this backend holds
 //! them in its slot until the one quit's last step. It binds, places and presents the dock's window,
-//! takes the dock's hover and clicks, shows the menu bar item and serves the typing panel, and has
-//! dock keys that stay unarmed until `REPORT` wires them; every other role answers dormant until
-//! its own step.
+//! takes the dock's hover and clicks, shows the menu bar item and serves the typing panel, and
+//! hears the dock's keys through an event tap once Input Monitoring is granted; every other role
+//! answers dormant until its own step.
 
 use std::io::Write as _;
 use std::process::ExitCode;
@@ -39,6 +39,7 @@ mod binding;
 mod dock;
 mod keys;
 mod pointer;
+mod shortcut;
 mod tray;
 mod typing;
 
@@ -51,8 +52,8 @@ pub(crate) struct Mac;
 
 impl Dormant for Mac {}
 
-/// The dock keys, unarmed until `REPORT` wires them; plain Esc is the pointer's one lease, shared
-/// with the bar's drag. No shortcut listener yet.
+/// The dock keys, behind an event tap; plain Esc is the pointer's one lease, shared with the bar's
+/// drag. The shortcut editor has no focused listener here yet.
 impl Keys for Mac {
     const PLAIN_ESCAPE: EscapeSource = EscapeSource::Own;
 
@@ -60,11 +61,15 @@ impl Keys for Mac {
         keys::watch(link, route, cuts);
     }
 
-    /// Nothing listens for shortcuts, so nothing is wired.
-    fn wire(_route: Sender<NativeEvent>) {}
+    fn wire(route: Sender<NativeEvent>) {
+        shortcut::wire(route);
+    }
 
-    /// No lease becomes current here, so shortcut opens are refused.
-    fn route(_to: Route) {}
+    /// No lease becomes current here, so shortcut opens are refused; a route that needs a focused
+    /// listener is answered unavailable.
+    fn route(to: Route) {
+        shortcut::route(to);
+    }
 
     fn escape(ask: EscapeAsk) {
         pointer::draw(ask);
@@ -74,14 +79,15 @@ impl Keys for Mac {
         keys::release_talk(gesture);
     }
 
-    /// Dropped: no key listener is wired here.
+    /// Handed to the pump, which hears no focused listener's answer here but `Unavailable`.
     fn press(
-        _opening: u64,
+        opening: u64,
         _node: Option<NodeId>,
-        _serial: u64,
-        _action: Action,
+        serial: u64,
+        action: Action,
         _live: Option<Arc<AtomicBool>>,
     ) {
+        shortcut::press(opening, serial, action);
     }
 }
 
@@ -111,9 +117,11 @@ impl Host for Mac {
     /// Off until the Mac brain's erase of the Keychain and Kumochi's folders exists; flip it with that.
     const DELETE_EVERYTHING: bool = false;
 
-    /// The dock's window, plain Esc and drawings, which only first light's Dev build reaches: `start`
-    /// refuses any other. The pump leaves keys unwired and fails the screen watch.
-    const REPORT: Report = Report::wired(&[Role::Surfaces, Role::Escape, Role::Drawing]);
+    /// The dock's window, plain Esc, drawings and the dock's keys, which only first light's Dev build
+    /// reaches: `start` refuses any other. Keys whose tap is refused, as without Input Monitoring,
+    /// tell the pump `KeysLost`. The pump fails the screen watch.
+    const REPORT: Report =
+        Report::wired(&[Role::Surfaces, Role::Escape, Role::Drawing, Role::Keys]);
 
     /// The slot, which first touch fills later.
     type Held = Hold;
@@ -388,20 +396,23 @@ mod tests {
     }
 
     #[test]
-    fn the_docks_window_plain_escape_and_drawings_are_wired_and_the_keys_are_not() {
+    fn the_docks_window_plain_escape_drawings_and_keys_are_wired_and_nothing_else() {
         use kumochi_shell_core::presence::role::{Capability, Reason};
-        let wired = [Role::Surfaces, Role::Escape, Role::Drawing, Role::Keys]
-            .map(|role| Mac::REPORT.get(role));
-        let none = Capability::Unavailable(Reason::NoBackend);
-        assert_eq!(
-            wired,
-            [
-                Capability::Available,
-                Capability::Available,
-                Capability::Available,
-                none
-            ]
+        let roles = [
+            Role::Surfaces,
+            Role::Escape,
+            Role::Drawing,
+            Role::Keys,
+            Role::Pointer,
+            Role::Dock,
+            Role::Tray,
+        ]
+        .map(|role| Mac::REPORT.get(role));
+        let (wired, none) = (
+            Capability::Available,
+            Capability::Unavailable(Reason::NoBackend),
         );
+        assert_eq!(roles, [wired, wired, wired, wired, none, none, none]);
     }
 
     #[test]

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::GestureId;
 
-use super::{Flags, KeysRefused, MacKeys, Raw, Tap, admit, exact, keyboard_ticks};
+use super::{Flags, KeysRefused, MacKeys, Port, Raw, Tap, admit, exact, keyboard_ticks};
 use crate::input::hold::{Fence, Intent};
 use crate::input::{Edge, Event, Gesture, Key};
 use crate::platform::delivery::{EventTime, Refusal};
@@ -108,6 +108,7 @@ fn logged(log: &Log) -> Rc<Tap> {
         }),
         Box::new(move |why| lost.borrow_mut().push(Err(why))),
         Flags(0),
+        Box::new(|| true),
     )
 }
 
@@ -166,6 +167,7 @@ fn keys_lost_by_a_delivery_deliver_nothing_more_of_that_event() {
         }),
         Box::new(|_| {}),
         Flags(0),
+        Box::new(|| true),
     );
     slot.set(Some(Rc::downgrade(&tap)));
     tap.hear(TYPED, None);
@@ -179,5 +181,138 @@ fn keys_lost_by_a_delivery_deliver_nothing_more_of_that_event() {
             Ok(Event::Reset)
         ],
         "the loss's Reset, then nothing of left Option or the key"
+    );
+}
+
+/// A port that comes back enabled when asked only if `reenables`, and keeps what it was asked.
+struct Fake {
+    enabled: Cell<bool>,
+    reenables: bool,
+    asked: Rc<RefCell<Vec<bool>>>,
+}
+
+impl Port for Fake {
+    fn enable(&self) {
+        self.asked.borrow_mut().push(true);
+        self.enabled.set(self.reenables);
+    }
+
+    fn disable(&self) {
+        self.asked.borrow_mut().push(false);
+        self.enabled.set(false);
+    }
+
+    fn enabled(&self) -> bool {
+        self.enabled.get()
+    }
+
+    fn invalidate(&self) {}
+}
+
+/// Keys on a port that is `enabled` now and `reenables` when asked, with the grant `granted`
+/// reads, logging to `log`; and what the port was asked.
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "the port's two states, as each test names them"
+)]
+fn on_port(
+    log: &Log,
+    granted: &Rc<Cell<bool>>,
+    enabled: bool,
+    reenables: bool,
+) -> (Rc<Tap>, Rc<RefCell<Vec<bool>>>) {
+    let (delivered, lost, grant) = (Rc::clone(log), Rc::clone(log), Rc::clone(granted));
+    let tap = Tap::new(
+        Box::new(move |event, _| {
+            delivered.borrow_mut().push(Ok(event));
+            None
+        }),
+        Box::new(move |why| lost.borrow_mut().push(Err(why))),
+        Flags(0),
+        Box::new(move || grant.get()),
+    );
+    let asked = Rc::default();
+    let port = Fake {
+        enabled: Cell::new(enabled),
+        reenables,
+        asked: Rc::clone(&asked),
+    };
+    assert!(tap.port.set(Box::new(port)).is_ok());
+    (tap, asked)
+}
+
+/// A tap the system disabled while the grant holds resets once and is enabled again; one that
+/// won't come back is lost as disabled. Mutations: don't re-enable; don't check it came back.
+#[test]
+fn a_disabled_tap_with_the_grant_resets_once_and_is_enabled_again_or_lost() {
+    let granted = Rc::new(Cell::new(true));
+    let log = Log::default();
+    let (tap, asked) = on_port(&log, &granted, false, true);
+    tap.take(Raw::TapDisabled, None);
+    assert_eq!(*log.borrow(), [Ok(Event::Reset)]);
+    assert_eq!(
+        (asked.borrow().clone(), tap.gone.get()),
+        (vec![true], false)
+    );
+
+    let log = Log::default();
+    let (tap, asked) = on_port(&log, &granted, false, false);
+    tap.take(Raw::TapDisabled, None);
+    assert_eq!(
+        *log.borrow(),
+        [
+            Ok(Event::Reset),
+            Ok(Event::Reset),
+            Err(KeysRefused::Disabled)
+        ]
+    );
+    assert_eq!(*asked.borrow(), [true]);
+}
+
+/// A tap disabled once the grant is gone isn't enabled again: the keys are lost, once, for want
+/// of the grant. Mutation: re-enable without reading the grant.
+#[test]
+fn a_disabled_tap_without_the_grant_is_lost_once_and_never_enabled() {
+    let granted = Rc::new(Cell::new(false));
+    let log = Log::default();
+    let (tap, asked) = on_port(&log, &granted, false, true);
+    tap.take(Raw::TapDisabled, None);
+    tap.take(Raw::TapDisabled, None);
+    assert_eq!(
+        *log.borrow(),
+        [
+            Ok(Event::Reset),
+            Ok(Event::Reset),
+            Err(KeysRefused::NotGranted)
+        ]
+    );
+    assert!(asked.borrow().is_empty(), "never enabled");
+}
+
+/// At a tick, a grant gone resets and loses the keys; with the grant held, a tap found disabled
+/// resets and is enabled again. Mutations: drop the grant check; drop the tap's own check.
+#[test]
+fn a_tick_loses_keys_without_the_grant_and_re_enables_a_disabled_tap() {
+    let granted = Rc::new(Cell::new(false));
+    let log = Log::default();
+    let (tap, _) = on_port(&log, &granted, true, true);
+    tap.fire();
+    tap.fire();
+    assert_eq!(
+        *log.borrow(),
+        [Ok(Event::Reset), Err(KeysRefused::NotGranted)]
+    );
+
+    granted.set(true);
+    let log = Log::default();
+    let (tap, asked) = on_port(&log, &granted, false, true);
+    tap.fire();
+    assert_eq!(*log.borrow(), [Ok(Event::Reset)]);
+    assert_eq!(*asked.borrow(), [true]);
+    tap.fire();
+    assert_eq!(
+        log.borrow().len(),
+        1,
+        "an enabled tap with the grant is left alone"
     );
 }

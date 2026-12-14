@@ -9,7 +9,6 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::rc::{Rc, Weak};
-use std::sync::OnceLock;
 use std::time::Instant;
 
 use objc2::MainThreadMarker;
@@ -35,21 +34,12 @@ use crate::platform::mac_keys::{self, Flags, Raw};
 unsafe extern "C" {
     /// libSystem's nanoseconds on `clock`, or 0 when it can't be read.
     fn clock_gettime_nsec_np(clock: libc::clockid_t) -> u64;
-    /// The ratio of mach absolute time to nanoseconds.
-    fn mach_timebase_info(info: *mut Timebase) -> libc::c_int;
 }
 
 #[link(name = "Carbon", kind = "framework")]
 unsafe extern "C" {
     /// Whether any process has secure keyboard entry on.
     fn IsSecureEventInputEnabled() -> u8;
-}
-
-#[repr(C)]
-#[derive(Default)]
-struct Timebase {
-    numer: u32,
-    denom: u32,
 }
 
 /// The tap's event mask: key down, key up and flags changed.
@@ -59,8 +49,9 @@ const LISTENED: u64 =
 const NEVER: f64 = 1.0e10;
 
 /// Nanoseconds since boot, not counting sleep: `CLOCK_UPTIME_RAW`, the clock `Instant` reads
-/// here and a key event's mach timestamp scales to. 0 when it can't be read, which no readiness
-/// check admits.
+/// here. A key event's `CGEventTimestamp` is taken to count the same nanoseconds, as
+/// `CGEventTypes.h` says, unscaled: were it mach ticks, a press would read as before the voice was
+/// ready and no hold would start. 0 when it can't be read, which no readiness check admits.
 pub(crate) fn keyboard_ticks() -> u64 {
     // SAFETY: takes a clock id by value and touches no memory of ours.
     unsafe { clock_gettime_nsec_np(libc::CLOCK_UPTIME_RAW) }
@@ -87,6 +78,36 @@ pub enum KeysRefused {
     Disabled,
 }
 
+/// The tap's mach port as the tap's checks and teardown use it, which a test can stand in for.
+pub(crate) trait Port {
+    /// Enables the tap.
+    fn enable(&self);
+    /// Disables the tap.
+    fn disable(&self);
+    /// Whether the tap is enabled.
+    fn enabled(&self) -> bool;
+    /// Ends the port: no event or check reaches the tap after it.
+    fn invalidate(&self);
+}
+
+impl Port for CFRetained<CFMachPort> {
+    fn enable(&self) {
+        CGEvent::tap_enable(self, true);
+    }
+
+    fn disable(&self) {
+        CGEvent::tap_enable(self, false);
+    }
+
+    fn enabled(&self) -> bool {
+        CGEvent::tap_is_enabled(self)
+    }
+
+    fn invalidate(&self) {
+        CFMachPort::invalidate(self);
+    }
+}
+
 /// The Mac's keyboard behind a listen-only session event tap on the main run loop, until it drops:
 /// that ends the gesture with a `Reset` and tears the tap down.
 pub struct MacKeys {
@@ -105,12 +126,14 @@ struct Tap {
     deliver: Deliver,
     /// Told once when the keys can no longer be heard; nothing is delivered after it.
     lost: Box<dyn Fn(KeysRefused)>,
+    /// Whether Input Monitoring is granted now.
+    granted: Box<dyn Fn() -> bool>,
     gone: Cell<bool>,
     /// The flags last seen, seeded from the keyboard's at arm, so a chord already down makes no
     /// press.
     prev: Cell<Flags>,
     deadline: Cell<Option<Instant>>,
-    port: OnceCell<CFRetained<CFMachPort>>,
+    port: OnceCell<Box<dyn Port>>,
     source: OnceCell<CFRetained<CFRunLoopSource>>,
     timer: OnceCell<CFRetained<CFRunLoopTimer>>,
     observers: RefCell<Vec<Observer>>,
@@ -136,14 +159,14 @@ impl MacKeys {
     #[cfg(any(test, feature = "test-support"))]
     pub fn portless(deliver: Deliver, lost: Box<dyn Fn(KeysRefused)>) -> Self {
         Self {
-            tap: Tap::new(deliver, lost, Flags::default()),
+            tap: Tap::new(deliver, lost, Flags::default(), Box::new(|| true)),
         }
     }
 
     fn make(deliver: Deliver, lost: Box<dyn Fn(KeysRefused)>) -> Result<Self, KeysRefused> {
         let flags = CGEventSource::flags_state(CGEventSourceStateID::HIDSystemState);
         let keys = Self {
-            tap: Tap::new(deliver, lost, Flags(flags.0)),
+            tap: Tap::new(deliver, lost, Flags(flags.0), Box::new(granted)),
         };
         let info = Rc::as_ptr(&keys.tap).cast_mut().cast::<c_void>();
         // SAFETY: `heard` reads `info` as the `Tap`, which outlives the port: teardown
@@ -159,9 +182,13 @@ impl MacKeys {
             )
         };
         let port = port.ok_or(KeysRefused::Tap)?;
-        let port = keys.tap.port.get_or_init(|| port);
+        let kept = keys.tap.port.get_or_init(|| Box::new(port.clone()));
+        // A tap revoked between the preflight and its making exists but hears nothing.
+        if !kept.enabled() {
+            return Err(KeysRefused::Tap);
+        }
         let source =
-            CFMachPort::new_run_loop_source(None, Some(port), 0).ok_or(KeysRefused::Tap)?;
+            CFMachPort::new_run_loop_source(None, Some(&port), 0).ok_or(KeysRefused::Tap)?;
         let source = keys.tap.source.get_or_init(|| source);
         let mut context = CFRunLoopTimerContext {
             version: 0,
@@ -200,7 +227,7 @@ impl Drop for MacKeys {
         tap.hear(Raw::Lifecycle, None);
         tap.gone.set(true);
         if let Some(port) = tap.port.get() {
-            CGEvent::tap_enable(port, false);
+            port.disable();
             port.invalidate();
         }
         if let Some(source) = tap.source.get()
@@ -218,12 +245,18 @@ impl Drop for MacKeys {
 }
 
 impl Tap {
-    /// Keys that deliver to `deliver` and tell `lost`, from the keyboard's `flags`, with no tap,
-    /// timer or observer yet.
-    fn new(deliver: Deliver, lost: Box<dyn Fn(KeysRefused)>, flags: Flags) -> Rc<Self> {
+    /// Keys that deliver to `deliver` and tell `lost`, from the keyboard's `flags`, reading the
+    /// grant through `granted`, with no tap, timer or observer yet.
+    fn new(
+        deliver: Deliver,
+        lost: Box<dyn Fn(KeysRefused)>,
+        flags: Flags,
+        granted: Box<dyn Fn() -> bool>,
+    ) -> Rc<Self> {
         Rc::new(Self {
             deliver,
             lost,
+            granted,
             gone: Cell::new(false),
             prev: Cell::new(flags),
             deadline: Cell::new(None),
@@ -235,7 +268,7 @@ impl Tap {
     }
 
     /// Watches sleep and the session resigning, which hide key-ups, and the app becoming active,
-    /// when a silently revoked grant is noticed.
+    /// when a silently revoked grant or a disabled tap is noticed.
     fn observe(self: &Rc<Self>) {
         let workspace = NSWorkspace::sharedWorkspace().notificationCenter();
         let mut observers = self.observers.borrow_mut();
@@ -258,33 +291,42 @@ impl Tap {
         let center = NSNotificationCenter::defaultCenter();
         observers.push(Observer::new(&center, active, move |_| {
             with(&tap, |tap| {
-                if !granted() {
-                    tap.lose(KeysRefused::NotGranted);
-                }
+                tap.check();
             });
         }));
     }
 
-    /// One event from the tap.
-    fn event(&self, kind: CGEventType, event: &CGEvent) {
-        let field = |field| CGEvent::integer_value_field(Some(event), field);
-        let raw = mac_keys::raw(
-            kind.0,
-            field(CGEventField::KeyboardEventKeycode),
-            field(CGEventField::KeyboardEventAutorepeat),
-            CGEvent::flags(Some(event)).0,
-            field(CGEventField::EventSourceStateID),
-        );
-        let Some(raw) = raw else { return };
-        self.hear(raw, Some(CGEvent::timestamp(Some(event))));
+    /// One event from the tap, whose fields are read only for a kind the tap listens for.
+    fn event(&self, kind: CGEventType, event: NonNull<CGEvent>) {
+        let mut stamp = None;
+        let raw = mac_keys::raw(kind.0, || {
+            // SAFETY: a listened kind's event is the tap's, alive for this call.
+            let event = unsafe { event.as_ref() };
+            stamp = Some(CGEvent::timestamp(Some(event)));
+            let field = |field| CGEvent::integer_value_field(Some(event), field);
+            (
+                field(CGEventField::KeyboardEventKeycode),
+                field(CGEventField::KeyboardEventAutorepeat),
+                CGEvent::flags(Some(event)).0,
+                field(CGEventField::EventSourceStateID),
+            )
+        });
+        if let Some(raw) = raw {
+            self.take(raw, stamp);
+        }
+    }
+
+    /// Hears `raw` as the tap gave it; a disabled tap is enabled again after its `Reset`.
+    fn take(&self, raw: Raw, stamp: Option<u64>) {
+        self.hear(raw, stamp);
         if raw == Raw::TapDisabled {
             self.enable();
         }
     }
 
-    /// Decodes `raw`, stamped `stamp` in mach time when the tap stamped it, delivers what it
-    /// means and sets the timer for the deadline delivery returns. Keys lost meanwhile, even by a
-    /// delivery, deliver nothing more.
+    /// Decodes `raw`, stamped `stamp` in the keyboard clock's nanoseconds when the tap stamped it,
+    /// delivers what it means and sets the timer for the deadline delivery returns. Keys lost
+    /// meanwhile, even by a delivery, deliver nothing more.
     fn hear(&self, raw: Raw, stamp: Option<u64>) {
         if self.gone.get() {
             return;
@@ -292,10 +334,7 @@ impl Tap {
         let at = Instant::now();
         let (events, flags) = mac_keys::decode(self.prev.get(), raw, secure_input());
         self.prev.set(flags);
-        let queued = stamp.map(|ticks| {
-            let (numer, denom) = timebase();
-            mac_keys::nanos(ticks, numer, denom)
-        });
+        let queued = stamp;
         let read: fn(Instant) -> Result<Instant, Refusal> = read_chord;
         let read = stamp.map(|_| read);
         for event in events.into_iter().flatten() {
@@ -320,27 +359,42 @@ impl Tap {
         }
     }
 
-    /// The timer fired: a revoked grant loses the keys; a due deadline is delivered.
+    /// The timer fired: keys that can't be heard are dealt with; a due deadline is delivered.
     fn fire(&self) {
-        if !granted() {
-            self.lose(KeysRefused::NotGranted);
-        } else if self.deadline.get().is_some_and(|due| due <= Instant::now()) {
+        if !self.check() {
+            return;
+        }
+        if self.deadline.get().is_some_and(|due| due <= Instant::now()) {
             self.hear(Raw::Deadline, None);
         } else {
             self.schedule();
         }
     }
 
+    /// Whether the keys can still be heard: a revoked grant loses them, and a tap found disabled
+    /// is heard as disabled, so it resets and is enabled again or lost. The tap's state is read
+    /// too, in case a revoke doesn't change the grant this process reads.
+    fn check(&self) -> bool {
+        if !(self.granted)() {
+            self.lose(KeysRefused::NotGranted);
+        } else if self.port.get().is_some_and(|port| !port.enabled()) {
+            self.take(Raw::TapDisabled, None);
+        }
+        !self.gone.get()
+    }
+
     /// The system disabled the tap, whose `Reset` is already delivered: it's enabled again while
     /// the grant holds.
     fn enable(&self) {
-        let Some(port) = self.port.get() else { return };
-        if !granted() {
+        let Some(port) = self.port.get().filter(|_| !self.gone.get()) else {
+            return;
+        };
+        if !(self.granted)() {
             self.lose(KeysRefused::NotGranted);
             return;
         }
-        CGEvent::tap_enable(port, true);
-        if !CGEvent::tap_is_enabled(port) {
+        port.enable();
+        if !port.enabled() {
             self.lose(KeysRefused::Disabled);
         }
     }
@@ -352,17 +406,6 @@ impl Tap {
             (self.lost)(why);
         }
     }
-}
-
-/// The mach timebase, read once: it never changes while the process runs.
-fn timebase() -> (u32, u32) {
-    static TIMEBASE: OnceLock<(u32, u32)> = OnceLock::new();
-    *TIMEBASE.get_or_init(|| {
-        let mut timebase = Timebase::default();
-        // SAFETY: `timebase` is a writable struct of the layout the call fills.
-        unsafe { mach_timebase_info(&raw mut timebase) };
-        (timebase.numer, timebase.denom)
-    })
 }
 
 /// Runs `then` on the keys while they live.
@@ -421,8 +464,7 @@ unsafe extern "C-unwind" fn heard(
 ) -> *mut CGEvent {
     // SAFETY: `info` is the `Tap` the port was made with, alive until the port is invalidated.
     let tap = unsafe { held(info) };
-    // SAFETY: the event is the tap's, alive for this call.
-    tap.event(kind, unsafe { event.as_ref() });
+    tap.event(kind, event);
     event.as_ptr()
 }
 

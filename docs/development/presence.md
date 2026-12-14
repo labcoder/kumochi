@@ -298,8 +298,9 @@ asks for none, while its hold chord needs Input Monitoring. A shell fixes a `Rep
 one `Capability` per role: `Available` when it has a backend for the role, which only means its
 requests can be asked, or `Unavailable(NoBackend)`. A role that isn't available refuses its
 requests before anything is asked. A shell that wires no `Keys` has no shortcut yet, which the
-peek doesn't show as a failure; keys that were wired and then lost are the failure. The Mac's `NotGranted` and a `Refused` reason come with
-their first consumer.
+peek doesn't show as a failure; keys that were wired and then lost are the failure. The Mac's
+keys without Input Monitoring are such a loss: its `REPORT` wires `Keys`, and the refused tap
+tells the pump `KeysLost`.
 
 `presence::surface` is a surface's binding to its native window as requests and receipts. A
 `SurfaceId` is one of the exclusion's eight slots and a life its owner never reuses. A

@@ -8,8 +8,15 @@ use crate::input::{Edge, Event, Key, PhysicalKey, TalkHeld};
 use crate::platform::delivery::{EventTime, Refusal};
 
 /// The device-dependent modifier word a Mac key event carries (`CGEventFlags`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Flags(pub(crate) u64);
+
+// Shows no modifiers: which keys are down is typing.
+impl std::fmt::Debug for Flags {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Flags(..)")
+    }
+}
 
 /// `NX_DEVICELCTLKEYMASK` and `NX_DEVICELALTKEYMASK`: the chord's two keys.
 const LEFT_CONTROL: u64 = 0x1;
@@ -51,7 +58,7 @@ const OTHER_MODIFIERS: [(u16, u64); 7] = [
 /// keyboard: the tap is to set it when the event's `kCGEventSourceStateID` isn't the HID system
 /// state's. Posted events (a clipboard manager's Cmd+V, dictation) are reported by other apps to
 /// carry no device-dependent bits; unverified here.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Raw {
     FlagsChanged {
         keycode: u16,
@@ -75,6 +82,20 @@ pub(crate) enum Raw {
     Lifecycle,
     /// The gesture's one-shot deadline.
     Deadline,
+}
+
+// Shows only the kind: a keycode and its flags are typing.
+impl std::fmt::Debug for Raw {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::FlagsChanged { .. } => "FlagsChanged(..)",
+            Self::KeyDown { .. } => "KeyDown(..)",
+            Self::KeyUp { .. } => "KeyUp(..)",
+            Self::TapDisabled => "TapDisabled",
+            Self::Lifecycle => "Lifecycle",
+            Self::Deadline => "Deadline",
+        })
+    }
 }
 
 /// The gesture events `raw` means, in order, given the flags last seen and whether secure input is
@@ -201,19 +222,17 @@ fn key(keycode: u16, edge: Edge, posted: bool) -> Option<Event> {
     Some(Event::Key { key, edge })
 }
 
-/// What the tap's event of `kind` is, from its keycode, autorepeat, flags and source state fields;
-/// none for a kind the tap doesn't listen for. An event whose source isn't the HID system's was
-/// posted by another process.
-pub(crate) fn raw(
-    kind: u32,
-    keycode: i64,
-    autorepeat: i64,
-    flags: u64,
-    source: i64,
-) -> Option<Raw> {
+/// What the tap's event of `kind` is; none for a kind the tap doesn't listen for. Only a listened
+/// kind's event is read, through `fields`: its keycode, autorepeat, flags and source state. An
+/// event whose source isn't the HID system's was posted by another process.
+pub(crate) fn raw(kind: u32, fields: impl FnOnce() -> (i64, i64, u64, i64)) -> Option<Raw> {
     if matches!(kind, DISABLED_BY_TIMEOUT | DISABLED_BY_USER_INPUT) {
         return Some(Raw::TapDisabled);
     }
+    if !matches!(kind, KEY_DOWN | KEY_UP | FLAGS_CHANGED) {
+        return None;
+    }
+    let (keycode, autorepeat, flags, source) = fields();
     let keycode = u16::try_from(keycode).ok()?;
     let (flags, posted) = (Flags(flags), source != HID_SYSTEM_STATE);
     match kind {
@@ -235,16 +254,6 @@ pub(crate) fn raw(
         }),
         _ => None,
     }
-}
-
-/// Mach absolute time, as a key event is stamped, in nanoseconds under the timebase
-/// `numer / denom`; 0 for a timebase that can't be read, which no readiness check admits.
-pub(crate) fn nanos(ticks: u64, numer: u32, denom: u32) -> u64 {
-    let nanos = u128::from(ticks) * u128::from(numer);
-    nanos
-        .checked_div(u128::from(denom))
-        .and_then(|nanos| u64::try_from(nanos).ok())
-        .unwrap_or(0)
 }
 
 /// When the tap's timer fires next: at the gesture's deadline, and while a chord key is down in
