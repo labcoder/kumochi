@@ -29,6 +29,8 @@ pub(crate) struct PrivacyDisplay {
     pub(crate) clearing: bool,
     /// What the last Clear came to, until the next Settings visit.
     pub(crate) clear_said: Option<Text>,
+    /// The profile's folder didn't open, until the next press or Settings visit.
+    pub(crate) folder_failed: bool,
 }
 
 impl PrivacyDisplay {
@@ -42,6 +44,7 @@ impl PrivacyDisplay {
             }
             .into(),
             screen_hold_wired: false,
+            folder_failed: false,
             clearing: runs.unconfirmed_main_chat_clear().is_some(),
             clear_said,
         }
@@ -63,6 +66,8 @@ pub(crate) enum PrivacyPress {
     ClearChat {
         opening: u64,
     },
+    /// Your files' Open folder.
+    OpenFolder,
 }
 
 /// Clear asks first in the Settings host where Clear… was pressed, as Delete everything does: the
@@ -126,6 +131,8 @@ pub(super) fn content(
     (clear, delete): (impl Fn() + 'static, impl Fn() + 'static),
 ) -> impl IntoElement {
     let strings = Rc::new(Strings::english());
+    let press = Rc::new(press);
+    let open_folder = Rc::clone(&press);
     let assistant = screen.with(|screen| screen.assistant.clone());
     let show_screen = move || screen.with(|screen| screen.privacy.show_screen.clone());
     let help_strings = Rc::clone(&strings);
@@ -151,6 +158,26 @@ pub(super) fn content(
                 .child(said(Text::PrivacyTracking, Text::PrivacyTrackingHelp)),
         )
         .child(your_data(screen, &assistant, clear, delete))
+        .child(your_files(screen, move || {
+            open_folder(PrivacyPress::OpenFolder);
+        }))
+}
+
+/// Your files: the profile's folder opens in the system's file manager.
+fn your_files(screen: Signal<Screen>, open: impl Fn() + 'static) -> impl IntoElement {
+    let strings = Strings::english();
+    let failed = screen.with(|screen| screen.privacy.folder_failed);
+    let title = strings.get(Text::PrivacyFiles);
+    let under = if failed {
+        erase::status_line(erase::Line::Problem(Text::PrivacyFolderFailed))
+    } else {
+        muted(strings.with_app(Text::PrivacyFilesHelp)).into_element()
+    };
+    let open_label = strings.get(Text::PrivacyOpenFolder);
+    let button = action(open_label.clone(), Kind::Secondary, || false, open)
+        .accessibility_label(format!("{title}, {open_label}"))
+        .into_element();
+    erase::erase_row(title, under, Some(button))
 }
 
 /// Your data: Clear Kumo's chat, then Delete everything.

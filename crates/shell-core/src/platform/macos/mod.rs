@@ -88,6 +88,7 @@ mod wipes;
 
 pub(crate) use child::{NotStarted, start_brain};
 pub(crate) use core_dumps::limit_core_dumps;
+pub use instance::profile_folder;
 pub(crate) use instance::{read_instance, try_acquire_existing_lock, try_acquire_instance_lock};
 pub(crate) use keys::keyboard_ticks;
 pub use kumochi_storage::application_support_dir as support_dir;
