@@ -130,10 +130,10 @@ impl Eq for PairedLease {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(
-    not(any(windows, test)),
+    not(any(windows, target_os = "macos", test)),
     expect(
         dead_code,
-        reason = "only Windows captures and rehearses a shortcut outside tests"
+        reason = "only Windows and the Mac capture and rehearse a shortcut outside tests"
     )
 )]
 pub(crate) enum Event {

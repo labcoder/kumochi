@@ -28,7 +28,9 @@ use objc2_core_graphics::{
 use objc2_foundation::{NSNotificationCenter, NSString, NSURL};
 
 use super::desktop::Observer;
+use crate::input::shortcut;
 use crate::platform::delivery::{Deliver, Refusal};
+use crate::platform::mac_focused::{self, Focused, Seen};
 use crate::platform::mac_keys::{self, Flags, Raw};
 
 unsafe extern "C" {
@@ -186,6 +188,15 @@ struct Tap {
     source: OnceCell<CFRetained<CFRunLoopSource>>,
     timer: OnceCell<CFRetained<CFRunLoopTimer>>,
     observers: RefCell<Vec<Observer>>,
+    /// A focused shortcut editor's attempt, while one reads the keys.
+    scope: RefCell<Option<Scope>>,
+}
+
+/// A focused shortcut editor reading the keys while `front` says its window is key.
+struct Scope {
+    focused: Focused,
+    front: Box<dyn Fn() -> bool>,
+    tell: Box<dyn Fn(shortcut::Event, Instant)>,
 }
 
 impl MacKeys {
@@ -267,6 +278,48 @@ impl MacKeys {
     pub fn reset(&self) {
         self.tap.hear(Raw::Lifecycle, None);
     }
+
+    /// Whether a focused shortcut editor could read the keys now: they're heard and secure input
+    /// is off. Observes nothing.
+    #[must_use]
+    pub fn can_focus_shortcut(&self) -> bool {
+        !self.tap.gone.get() && !secure_input()
+    }
+
+    /// Reads the keys for a focused shortcut editor while `front` says its window is key: each
+    /// observation goes to `tell`, from `Neutral` once every key is up. The callback gets no
+    /// typed text. False, starting nothing, when the keys can't be read.
+    pub fn focus_shortcut(
+        &self,
+        front: impl Fn() -> bool + 'static,
+        tell: impl Fn(shortcut::Event, Instant) + 'static,
+    ) -> bool {
+        if !self.can_focus_shortcut() || !front() {
+            return false;
+        }
+        let (focused, told) = Focused::start(keyboard_ticks(), keyboard_neutral);
+        if let Some(event) = told {
+            tell(event, Instant::now());
+        }
+        self.tap.scope.replace(Some(Scope {
+            focused,
+            front: Box::new(front),
+            tell: Box::new(tell),
+        }));
+        true
+    }
+
+    /// Ends any focused attempt, then the gesture with a `Reset`.
+    pub fn reset_shortcut(&self) {
+        self.tap.scope.take();
+        self.reset();
+    }
+
+    /// Whether the keys are heard and every key is up, as the default chord's lease needs.
+    #[must_use]
+    pub fn shortcut_neutral(&self) -> bool {
+        self.can_focus_shortcut() && keyboard_neutral()
+    }
 }
 
 impl Drop for MacKeys {
@@ -315,6 +368,7 @@ impl Tap {
             source: OnceCell::new(),
             timer: OnceCell::new(),
             observers: RefCell::default(),
+            scope: RefCell::default(),
         })
     }
 
@@ -383,6 +437,7 @@ impl Tap {
             return;
         }
         let at = Instant::now();
+        self.read_focused(raw, stamp, at);
         let (events, flags) = mac_keys::decode(self.prev.get(), raw, secure_input());
         self.prev.set(flags);
         let queued = stamp;
@@ -396,6 +451,25 @@ impl Tap {
             self.deadline.set((self.deliver)(event, time));
         }
         self.schedule();
+    }
+
+    /// Tells a focused editor what `raw`, stamped `stamp`, means to it, at the time it happened.
+    fn read_focused(&self, raw: Raw, stamp: Option<u64>, at: Instant) {
+        let mut scope = self.scope.borrow_mut();
+        let Some(scope) = scope.as_mut() else {
+            return;
+        };
+        let now = keyboard_ticks();
+        let seen = Seen {
+            front: (scope.front)(),
+            secure: secure_input(),
+            stamp,
+            now,
+        };
+        if let Some(event) = scope.focused.read(raw, seen, keyboard_neutral, key_down) {
+            let age = stamp.and_then(|stamp| mac_focused::age(stamp, now));
+            (scope.tell)(event, age.and_then(|age| at.checked_sub(age)).unwrap_or(at));
+        }
     }
 
     /// Sets the timer for the deadline, or the grant tick while a chord key is down; else never.
@@ -498,6 +572,17 @@ fn granted() -> bool {
 fn secure_input() -> bool {
     // SAFETY: a plain query with no arguments.
     unsafe { IsSecureEventInputEnabled() != 0 }
+}
+
+/// Whether `keycode` is down on the keyboard now.
+fn key_down(keycode: u16) -> bool {
+    CGEventSource::key_state(CGEventSourceStateID::HIDSystemState, keycode)
+}
+
+/// Whether every key is up on the keyboard now.
+fn keyboard_neutral() -> bool {
+    let flags = CGEventSource::flags_state(CGEventSourceStateID::HIDSystemState);
+    mac_focused::neutral(Flags(flags.0), key_down)
 }
 
 /// The exact chord read a re-arm runs: the keyboard's own key states and flags.

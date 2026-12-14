@@ -329,6 +329,39 @@ through each system's decoder and expects the same decisions.
   give-back Carbon refuses marks the talk Esc untrusted for the process, and an untrusted
   give-back makes no later end continuous.
 
+### The Mac's focused listener
+
+The shortcut router's listener on the Mac is the same event tap (`macos/shortcut.rs`), so
+Settings and Welcome read a chord only while their window is key and Kumochi is the active app.
+`MacKeys::focus_shortcut` keeps one attempt beside the tap and hands each event to
+`mac_focused::Focused` (shell-core, pure, tested on every system) first:
+
+- **Keys.** Each sided modifier is read by its keycode (Control 59/62, Option 58/61, Shift 56/60,
+  Command 55/54) and its device bit. Command is the chord's Win bits, as the Mac's key names
+  already call them Command. F1–F20 are read by their keycodes, and any other key is `Other`.
+- **Proof.** A key's `held` is the sided modifiers the event's own device flags say are down,
+  plus the function keys `CGEventSourceKeyState` reads down, never the attempt's own record. More
+  than four keys down is distrusted.
+- **Neutral first.** No key counts until `CGEventSourceFlagsState` and every keycode's state are
+  up (Caps Lock's latch aside). The event that finds them so tells `Neutral`, so Esc held on
+  entry may still go up.
+- **`Uncertain`, once.** Once the attempt reads, it ends with `Uncertain` on any of these:
+  - Esc, which the focused control owns;
+  - right Option, which sits where AltGr does;
+  - another process's event;
+  - a key event the keyboard stamped more than 50 ms before the tap read it, at or before the
+    attempt started reading (its start, then the neutral proof), or not at all;
+  - secure input;
+  - the window no longer key or Kumochi no longer active;
+  - a disabled, sleeping or resigned tap.
+
+  Before neutral, only the last three of those end it.
+- **The default chord's lease.** The dock's keys hand each delivered event to the router's
+  `heard`: a `Reset` or Esc ends the lease, as Windows' shortcut epoch does, and the next neutral
+  proof takes it again. `ChordKeys::legacy` reads the router, so the talk chord counts only on a
+  lease taken at a proven neutral, as on Windows. Each route install resets the tap's gesture
+  first.
+
 ## What each effect does
 
 | Effect | Current shell action |

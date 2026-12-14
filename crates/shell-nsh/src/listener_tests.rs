@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use async_channel::Receiver;
 use kumochi_protocol::message::ShortcutChord;
+use kumochi_shell_core::input;
 use kumochi_shell_core::input::shortcut::{
     self as keys, Practiced,
     binding::{Action, Listener, Route, Target},
@@ -282,6 +283,34 @@ fn the_default_route_leases_the_chord_once_on_neutral() {
     router.observe_neutral(&keys);
     assert!(matches!(router.legacy(), Legacy::Suspended));
     assert_eq!(heard(&told), [Event::Checked(6, Listener::Unavailable)]);
+}
+
+/// A `Reset` or Esc ends the default's lease, and only the next neutral proof takes a new one;
+/// any other event leaves it. Mutations: keep the lease on a `Reset`; on an Esc.
+#[test]
+fn a_reset_or_esc_ends_the_lease_until_the_next_neutral() {
+    let (_ratchet, router, told) = wired(5);
+    let keys = Rc::new(Keys::default());
+    keys.neutral.set(true);
+    router.armed(&keys, ());
+    router.install(Route {
+        serial: 5,
+        target: Target::Default,
+    });
+    assert!(matches!(router.legacy(), Legacy::Active(_)));
+    for event in [input::Event::Reset, input::Event::Escape] {
+        keys.neutral.set(false);
+        router.heard(input::Event::Deadline, &keys);
+        assert!(matches!(router.legacy(), Legacy::Active(_)), "{event:?}");
+        router.heard(event, &keys);
+        assert!(matches!(router.legacy(), Legacy::Suspended), "{event:?}");
+        router.heard(input::Event::Deadline, &keys);
+        assert!(matches!(router.legacy(), Legacy::Suspended), "{event:?}");
+        keys.neutral.set(true);
+        router.heard(input::Event::Deadline, &keys);
+        assert!(matches!(router.legacy(), Legacy::Active(_)), "{event:?}");
+    }
+    assert_eq!(heard(&told), [Event::Checked(5, Listener::Ready); 3]);
 }
 
 #[test]
