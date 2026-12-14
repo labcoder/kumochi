@@ -4,11 +4,15 @@ use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
 use std::path::Path;
 
-/// Held for the shell's whole life; closing the file releases the lock.
+/// Held for the shell's whole life; dropping it releases the lock.
 #[derive(Debug)]
 #[must_use = "dropping the guard lets another shell start"]
 pub struct InstanceLock {
-    _held: Held,
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "held only for its drop, which releases the lock")
+    )]
+    held: Held,
     #[cfg(target_os = "macos")]
     storage: Option<kumochi_storage::ShellStorage>,
 }
@@ -16,12 +20,27 @@ pub struct InstanceLock {
 #[derive(Debug)]
 enum Held {
     File {
-        _file: File,
+        file: File,
     },
     #[cfg(target_os = "macos")]
     Admitted {
         _lock: kumochi_storage::AdmittedLock,
     },
+}
+
+impl Drop for Held {
+    /// Another handle to the lock file, such as a child sharing it on Unix until its exec, would
+    /// keep the lock past our close, so it ends first.
+    fn drop(&mut self) {
+        if let Self::File { file } = self
+            && let Err(error) = file.unlock()
+        {
+            tracing::warn!(
+                kind = ?error.kind(),
+                "unlocking the shell's instance lock failed; its close releases it"
+            );
+        }
+    }
 }
 
 /// Why first touch refused a root the brain made, by kind only.
@@ -72,7 +91,7 @@ impl InstanceLock {
         {
             let lock = crate::platform::macos::try_acquire_instance_lock()?;
             Ok(lock.map(|(lock, storage)| Self {
-                _held: Held::Admitted { _lock: lock },
+                held: Held::Admitted { _lock: lock },
                 storage: Some(storage),
             }))
         }
@@ -112,7 +131,7 @@ impl InstanceLock {
             .open(path)?;
         match file.try_lock() {
             Ok(()) => Ok(Some(Self {
-                _held: Held::File { _file: file },
+                held: Held::File { file },
                 #[cfg(target_os = "macos")]
                 storage: None,
             })),
@@ -135,7 +154,7 @@ impl InstanceLock {
     pub fn try_acquire_existing(support: &Path) -> Result<Self, FirstTouchError> {
         let (lock, storage) = crate::platform::macos::try_acquire_existing_lock(support)?;
         Ok(Self {
-            _held: Held::Admitted { _lock: lock },
+            held: Held::Admitted { _lock: lock },
             storage,
         })
     }
@@ -179,6 +198,27 @@ mod tests {
         let _second = InstanceLock::try_acquire(&path)
             .expect("the lock opens")
             .expect("dropping the guard releases the lock");
+    }
+
+    #[test]
+    fn the_lock_is_free_once_dropped_while_another_handle_shares_its_file() {
+        let dir = scratch::dir("instance-shared");
+        let path = dir.join("shell-1.lock");
+        let first = InstanceLock::try_acquire(&path)
+            .expect("the lock opens")
+            .expect("the first shell holds it");
+        // On Unix a child spawned meanwhile shares the open file until its exec; on Windows a
+        // duplicated handle stands in for it.
+        let shared = match &first.held {
+            super::Held::File { file } => file.try_clone().expect("a second handle to the file"),
+            #[cfg(target_os = "macos")]
+            super::Held::Admitted { .. } => panic!("a path lock holds its own file"),
+        };
+        drop(first);
+        let _second = InstanceLock::try_acquire(&path)
+            .expect("the lock opens")
+            .expect("the release is complete at the drop");
+        drop(shared);
     }
 
     #[test]
