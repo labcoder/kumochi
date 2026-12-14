@@ -1,6 +1,6 @@
 //! The model-partial contract both adapters meet, run by each platform's tests with its own model
-//! folder: one owner at a time, opening never truncates, discard takes only the held object and
-//! publish never replaces an arrival.
+//! folder: one owner at a time, opening never truncates, resume keeps the owner, discard deletes
+//! the held partial and publish never replaces an arrival.
 
 use std::fs;
 use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
@@ -8,7 +8,7 @@ use std::path::Path;
 
 use crate::{
     PartialFile, Untrusted, create_model_dir, create_model_write, discard_model_partial,
-    open_model_write, publish_model,
+    open_model_write, publish_model, resume_model_write,
 };
 
 fn absent(path: &Path) -> bool {
@@ -63,6 +63,32 @@ pub(crate) fn one_owner_at_a_time(part: &Path) {
         Some(Untrusted::Missing),
         "nothing is left to open"
     );
+}
+
+/// Resume returns the same owner, writable, with the bytes it had; it stays the only owner.
+pub(crate) fn resume_keeps_the_one_owner(part: &Path) {
+    let held = create_model_dir(part).expect("the model folder");
+    let parent = held.last().expect("the part folder");
+    let path = part.join("model.bin.part");
+    let mut first = create_model_write(&path).expect("an exclusive partial");
+    first.write_all(b"bytes").expect("partial bytes");
+    first.sync_all().expect("partial flush");
+    drop(first);
+    let opened = open_model_write(&path).expect("the stopped partial");
+    let mut resumed = resume_model_write(opened, &path).expect("resumed");
+    resumed.seek(SeekFrom::End(0)).expect("seek to the end");
+    resumed.write_all(b"+").expect("writable once resumed");
+    assert_eq!(
+        resumed.len().expect("the length"),
+        6,
+        "the earlier bytes and one more"
+    );
+    assert_eq!(
+        open_model_write(&path).err(),
+        Some(Untrusted::Io),
+        "the resumed owner still holds the lock"
+    );
+    assert_eq!(discard_model_partial(resumed, parent, &path), Ok(()));
 }
 
 /// A publish refused by an arrival at the final name leaves the arrival's bytes.

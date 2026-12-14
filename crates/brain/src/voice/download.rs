@@ -360,8 +360,9 @@ impl Downloader {
                 Ok(None) => create_model_write(&path).map_err(path_error),
                 Err(error) => Err(error),
             };
-            match opened.and_then(|file| {
+            match opened.and_then(|mut file| {
                 file.set_len(0)
+                    .and_then(|()| file.rewind())
                     .map(|()| file)
                     .map_err(|_| DownloadError::Io)
             }) {
@@ -682,12 +683,13 @@ async fn extract(
         );
     };
     let cancel = cancel.clone();
+    // Keyed on the archive's name, which nothing else in an unpack pauses on.
     #[cfg(all(test, windows))]
-    let first = paths.first().cloned();
+    let gate = paths.first().map(|path| path.with_file_name(archive.name));
     let worked = tokio::task::spawn_blocking(move || {
         #[cfg(all(test, windows))]
-        if let Some(first) = &first {
-            crate::platform::paused(first);
+        if let Some(gate) = &gate {
+            crate::platform::paused(gate);
         }
         let result = archive::extract(
             &mut reader,

@@ -233,6 +233,57 @@ fn a_partial_owner_writes_reads_seeks_and_truncates_through_one_descriptor() {
     );
 }
 
+/// The tree's look at one file in a temporary folder: what the removal would admit, deleting
+/// nothing.
+fn gathered(folder: &File, name: &CStr) -> Result<(), Untrusted> {
+    let seen = look(folder, name)?;
+    let mut tree = Tree {
+        // SAFETY: getuid has no arguments or ownership effects.
+        user: unsafe { libc::getuid() },
+        device: stat(folder.as_raw_fd())?.st_dev,
+        nodes: Vec::new(),
+        listed: 0,
+    };
+    tree.gather(folder, None, name.to_owned(), &seen, 0)
+}
+
+#[test]
+fn a_removal_takes_any_permission_bits_but_never_an_acl_or_a_second_name() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let scratch = TempScratch::new();
+    let folder = File::open(scratch.join("")).expect("the scratch folder");
+    for (name, mode) in [(c"store", 0o644), (c"open", 0o777), (c"sealed", 0o400)] {
+        let path = scratch.join(name.to_str().expect("an ASCII name"));
+        fs::write(&path, b"x").expect("a fixture file");
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode)).expect("its mode");
+        assert_eq!(gathered(&folder, name), Ok(()), "{name:?} at {mode:o}");
+        assert_eq!(
+            no_acl_at(&folder, name, &look(&folder, name).expect("the look")),
+            Ok(())
+        );
+    }
+    fs::set_permissions(scratch.join("sealed"), fs::Permissions::from_mode(0o600))
+        .expect("removable again");
+
+    let acl = scratch.join("acl");
+    fs::write(&acl, b"x").expect("a fixture file");
+    install_acl(&File::open(&acl).expect("the file"), DENY).expect("an ACL on a file");
+    assert_eq!(gathered(&folder, c"acl"), Err(Untrusted::Unsafe));
+
+    let mut stale = look(&folder, c"store").expect("the look");
+    stale.st_mode ^= 0o100;
+    assert_eq!(
+        no_acl_at(&folder, c"store", &stale),
+        Err(Untrusted::Io),
+        "a file changed since its look"
+    );
+    std::os::unix::fs::symlink(scratch.join("store"), scratch.join("link")).expect("a link");
+    assert_eq!(gathered(&folder, c"link"), Err(Untrusted::Reparse));
+    fs::hard_link(scratch.join("store"), scratch.join("second")).expect("a second name");
+    assert_eq!(gathered(&folder, c"store"), Err(Untrusted::Unsafe));
+}
+
 #[test]
 fn seals_have_exact_modes() {
     assert_eq!(
@@ -837,7 +888,10 @@ fn native_removal_checks_the_whole_tree_before_deleting_anything() {
 }
 
 #[test]
-#[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
+#[ignore = "requires a private empty 0700 APFS parent: STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" \
+            cargo test --locked --offline -p kumochi-storage --lib -- --ignored --exact \
+            platform::macos::models::tests::native_removal_refuses_an_acl_child_or_file_and_takes_a_foreign_mode \
+            --test-threads=1"]
 fn native_removal_refuses_an_acl_child_or_file_and_takes_a_foreign_mode() {
     let scratch = Scratch::new();
     let support = anchor(&scratch);

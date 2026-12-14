@@ -344,6 +344,12 @@ mod tests {
     }
 
     #[test]
+    fn conformance_resume_keeps_the_one_owner() {
+        let (_scratch, case) = trusted("model-partial-resume");
+        crate::partial::conformance::resume_keeps_the_one_owner(&case.join("part"));
+    }
+
+    #[test]
     fn conformance_publish_keeps_an_arrival() {
         let (_scratch, case) = trusted("model-partial-arrival");
         crate::partial::conformance::publish_keeps_an_arrival(&case.join("part"));

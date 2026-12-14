@@ -1834,7 +1834,7 @@ async fn a_dropped_unpack_leaves_its_partials_with_the_worker_until_it_ends() {
     let (open, wait) = mpsc::channel();
     let gate = Gate(Some(open));
     crate::platform::pause_after_check(
-        partial.clone(),
+        dir.join(zip.name),
         Box::new(move || {
             let _ = reached.send(());
             let _ = wait.recv_timeout(std::time::Duration::from_secs(30));
@@ -1847,6 +1847,11 @@ async fn a_dropped_unpack_leaves_its_partials_with_the_worker_until_it_ends() {
         at = at_gate => at.expect("the worker reached its gate"),
     }
 
+    assert_eq!(
+        fs::metadata(&partial).expect("valid voice fixture").len(),
+        0,
+        "the worker is held before its first write"
+    );
     assert_eq!(
         open_model_write(&partial).err(),
         Some(Untrusted::Io),

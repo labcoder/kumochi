@@ -618,11 +618,11 @@ not its name, so the Mac guarantee comes from somewhere else:
 - **Two-pass removal.** `remove_private_tree` checks the whole tree before it unlinks anything:
   private folders, files this user owns with one name and no ACL, one volume, within 32 levels and
   65,536 entries. A file's permission bits don't matter here, since the private folder governs its
-  deletion, so Finder's 0644 `.DS_Store` doesn't hold an erase back. It then deletes leaves first, each once its name still gives what the first pass
-  saw, and flushes the folder above. A missing part folder counts as removed only if its parent
-  chain passes inspection and the parent folder flush succeeds. `remove_private_file` runs the
-  same two passes on one file in a private folder, and refuses a folder; `remove_private_tree`
-  refuses a file.
+  deletion, so Finder's 0644 `.DS_Store` doesn't hold an erase back. It then deletes leaves first,
+  each once its name still gives what the first pass saw, and flushes the folder above. A missing
+  part folder counts as removed only if its parent chain passes inspection and the parent folder
+  flush succeeds. `remove_private_file` runs the same two passes on one file in a private folder,
+  and refuses a folder; `remove_private_tree` refuses a file.
 
 `hold_model_chain` holds the folders the model calls work in: `hold_chain` on Windows, and once
 the Mac forwards are activated, the anchored private
@@ -646,14 +646,15 @@ its bytes unchanged.
 Both adapters hand out a partial as `kumochi_storage::PartialFile`, one type in
 `crates/storage/src/partial.rs`. It takes the lock once and releases it before its close. It
 exposes `Read`, `Seek`, `Write`, `len`, `set_len` and `sync_all`, never the raw descriptor, so
-nothing can copy it. `crates/storage/src/partial/conformance.rs` checks the shared rows below.
-Windows runs it in CI. On the Mac, the operations case runs on a temporary file and the rest are
-native.
+nothing can copy it. `crates/storage/src/partial/conformance.rs` checks each row below, and for
+discards that the held partial is deleted. Windows runs it in CI. On the Mac, the operations case
+runs on a temporary file and the rest are native. That a Mac discard refuses a replaced name is
+`native_discard_deletes_only_the_object_it_holds`; Windows can't replace a held partial's name.
 
 | Call | Contract on both platforms |
 |---|---|
-| `create_model_write` | Exclusive: an existing name or a lost lock is `Io`, and the loser deletes nothing |
-| `open_model_write` | Locked: an owned partial is `Io`, a missing one `Missing`; it never truncates |
+| `create_model_write` | Exclusive: a taken name or lock is `Io`; the loser deletes nothing |
+| `open_model_write` | Locked: an owned partial is `Io`, a missing one `Missing`; no truncation |
 | `resume_model_write` | Returns the same owner, writable |
 | dropping the owner | Frees the lock, keeps the bytes, deletes nothing |
 | `publish_model` | Never replaces an arrival at the final name (`Io`) |
@@ -664,7 +665,7 @@ What stays different, and why:
 - The `.part` name rule is storage's on the Mac, where a sealed `.part` marks a stopped publish, and
   the caller's on Windows.
 - The cursor after a resume is unspecified, since the Mac may add a separate writer. Callers seek
-  first, as the downloader's hash does.
+  first, as the downloader's hash and its unpack do.
 - A held final blocks replacement on Windows. The Mac checks identity when it discards one.
 - Removal: on Windows a missing component anywhere counts as removed, a hard-linked file is
   deleted by its one name, and a read-only file is refused (`Io`). On the Mac the parent chain must
