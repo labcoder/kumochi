@@ -434,7 +434,7 @@ mod tests {
     use crate::platform::shell::{
         KeyEffect, LinkEvent, LinkHandle, NativeEvent, Next, Owed, Pick, Shell, tests::settings_at,
     };
-    use crate::platform::shortcut::names::{ALT, CTRL, TALK};
+    use crate::platform::shortcut::names::{CTRL, SECOND, TALK};
 
     #[cfg(windows)]
     impl PeekCopy {
@@ -777,7 +777,7 @@ mod tests {
             (rest.before.as_str(), rest.keys, rest.after.as_str()),
             (
                 "Hold",
-                vec![CTRL.to_owned(), ALT.to_owned()],
+                vec![CTRL.to_owned(), SECOND.to_owned()],
                 "to speak, double tap to write"
             )
         );
@@ -791,9 +791,9 @@ mod tests {
         let three = ShortcutChord::new(2 | 64, Some(9)).unwrap();
         assert_eq!(
             [
-                hint_line(Some(Text::PeekVoiceConfigured), ShortcutChord::DEFAULT),
+                hint_line(Some(Text::PeekVoiceConfigured), shortcut::DEFAULT),
                 hint_line(Some(Text::PeekVoiceConfigured), three),
-                hint_line(Some(Text::PeekVoiceNotInstalled), ShortcutChord::DEFAULT),
+                hint_line(Some(Text::PeekVoiceNotInstalled), shortcut::DEFAULT),
             ],
             [Text::PeekHint, Text::PeekHintHold, Text::PeekHintWrite]
         );

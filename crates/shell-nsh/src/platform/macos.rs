@@ -58,6 +58,7 @@ impl Keys for Mac {
     const PLAIN_ESCAPE: EscapeSource = EscapeSource::Own;
 
     fn watch(link: LinkHandle, route: Sender<NativeEvent>, cuts: CutView) {
+        shortcut::watch_voice_over(route.clone());
         keys::watch(link, route, cuts);
     }
 

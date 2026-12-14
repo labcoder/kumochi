@@ -1,5 +1,6 @@
 //! The same content and focus targets mounted in the panel and in the normal window.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use async_channel::Sender;
@@ -14,43 +15,34 @@ use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::tasks::{self, Open};
 use nsh_core::element::desktop::WindowRef;
 use nsh_core::element::{
-    Accessible, ElementRef, Interactive, IntoElement, Memo, Owner, ParentElement, Signal, Stored,
-    Styled, View, cleanup, computed, effect, element_ref, on_key, provide_context, px,
-    request_animation_frame, signal, stored, view, when,
+    Accessible, ElementRef, Interactive, IntoElement, Memo, Owner, ParentElement, Signal, Styled,
+    View, cleanup, computed, effect, element_ref, on_key, provide_context, px,
+    request_animation_frame, signal, untracked, view, when,
 };
 
 use super::tasks_view::{self, TasksState};
 use super::typing_view;
+use crate::platform::box_editor::{BoxEditor, Editors};
 use crate::platform::chat_view::{self, Conversation};
 use crate::platform::settings_view::{self, Settings};
-use crate::platform::shell::chat::compose::{Composer, Told};
+use crate::platform::shell::chat::boxed::BoxInput;
+use crate::platform::shell::chat::compose::{self, Composer, Told};
 use crate::platform::shell::chat::tasks::{Cards, Opened};
 use crate::platform::shell::{NativeEvent, SettingsPress, chat, connections};
 use crate::ui::button::{Kind, compact};
 use crate::ui::focus;
-use kumochi_shell_core::presence::typing;
 
 #[derive(Clone, Copy)]
 pub(super) struct ViewState {
     navigation: Signal<Navigation>,
-    pub(super) draft: Signal<String>,
-    writer: Signal<Writer>,
+    /// The newest admitted host's stamp: only it reaches the pump's visit.
+    writer: Signal<u64>,
     pub(super) chat: Option<Conversation>,
     composer: Signal<Composer>,
     refusal: Signal<Option<Text>>,
-    /// Words the box sends again once the pair opens, while it still holds exactly them.
-    replay: Signal<Option<String>>,
+    /// Each host's box, as custody's editors.
+    pub(super) editors: Editors,
     tasks: TasksState,
-    held: Stored<Held>,
-}
-
-/// What the box addresses, and each other target's words while it doesn't show.
-type Held = (Option<Target>, Vec<(Target, String)>);
-
-#[derive(Clone, Copy, Default, PartialEq)]
-struct Writer {
-    stamp: u64,
-    edited: bool,
 }
 
 impl ViewState {
@@ -64,19 +56,15 @@ impl ViewState {
     }
 
     fn make(chat: Option<Conversation>) -> Self {
-        let state = Self {
+        Self {
             navigation: signal(Navigation::default()),
-            draft: signal(String::new()),
-            writer: signal(Writer::default()),
+            writer: signal(0),
             chat,
             composer: signal(Composer::default()),
             refusal: signal(None),
-            replay: signal(None),
+            editors: Editors::new(),
             tasks: TasksState::new(),
-            held: stored((Some(Target::Kumo), Vec::new())),
-        };
-        keep_drafts(state.navigation, state.tasks.cards, state.draft, state.held);
-        state
+        }
     }
 
     /// The Tasks tab's state, which both hosts share.
@@ -100,11 +88,10 @@ impl ViewState {
         let (navigation, cards) = (self.navigation, self.tasks.cards);
         let strings = Strings::english();
         typing_view::BoxState {
-            draft: self.draft,
+            editor: BoxEditor::new(self.editors),
             admitted,
             composer: self.composer,
             refusal: self.refusal,
-            replay: self.replay,
             seat: seat(navigation, cards),
             hint: computed(move || {
                 cards.with(
@@ -129,61 +116,41 @@ impl ViewState {
         self.composer.set(composer);
     }
 
-    /// The pump's answer to a send, or words it gives back, kept by [`typing::settle`] and
-    /// [`typing::restore`].
+    /// The pump's tells for the box: custody's for one editor, and the answers its own path
+    /// still gives (a pictured send, Carry on), for the box that shows their target.
     pub(super) fn told(self, told: Told) {
-        match told {
+        let refusal = match told {
             Told::Answered {
                 sent,
                 submission,
                 to,
             } => {
-                // An answer that lands after a switch settles the words parked for its target.
-                let moved = self.held.with(|(now, parked)| {
-                    let moved = *now != Some(to);
-                    if moved {
-                        for (_, words) in parked.iter_mut().filter(|(key, _)| *key == to) {
-                            typing::settle(words, &sent, submission);
-                        }
-                        parked.retain(|(_, words)| !words.is_empty());
-                    }
-                    moved
-                });
-                let mut draft = self.draft.get_untracked();
-                typing::settle(&mut draft, &sent, submission);
-                if !moved && self.draft.with_untracked(|old| *old != draft) {
-                    self.draft.set(draft);
-                }
+                self.editors.answered(to, &sent, submission);
                 let mut refusal = self.refusal.get_untracked();
                 submission.update_notice(&mut None::<()>, &mut refusal);
-                self.refusal.set(refusal);
-            }
-            Told::Ready(sent) => {
-                if self.draft.with_untracked(|draft| *draft == sent) {
-                    self.replay.set(Some(sent));
-                }
+                refusal
             }
             Told::Restore { words, to } => {
-                // Words given back while another target shows wait parked for theirs.
-                let named = self.tasks.cards.with_untracked(|c| c.named);
-                let words = self.held.with(|(now, parked)| {
-                    if *now == Some(to) || named && new_and_its_task(*now, Some(to)) {
-                        return Some(words);
-                    }
-                    if !parked.iter().any(|(key, _)| *key == to) {
-                        parked.push((to, words.as_str().to_owned()));
-                    }
-                    None
-                });
-                if let Some(words) =
-                    words.and_then(|words| typing::restore(&self.draft.get_untracked(), words))
-                {
-                    self.draft.set(words.as_str().to_owned());
+                self.editors.restore(to, words);
+                return;
+            }
+            // An accepted send takes the last refusal with it, as an edit does.
+            Told::Box(told) => {
+                let sent = matches!(told, chat::boxed::BoxTold::Clear { .. });
+                match self.editors.told(told) {
+                    Some(text) => Some(text),
+                    None if sent => None,
+                    None => return,
                 }
             }
-            // shortcut: no box mounts as a custody editor yet, so none is told; the box view
-            // moving over (OSC-1670) handles these.
-            Told::Box(_) => {}
+        };
+        self.refusal.set(refusal);
+    }
+
+    /// An edit clears the last refusal.
+    fn edited(self) {
+        if self.refusal.with_untracked(Option::is_some) {
+            self.refusal.set(None);
         }
     }
 
@@ -195,35 +162,13 @@ impl ViewState {
     }
 
     pub(super) fn claim(self) -> u64 {
-        let stamp = self.writer.get_untracked().stamp.wrapping_add(1);
-        self.writer.set(Writer {
-            stamp,
-            edited: false,
-        });
+        let stamp = self.writer.get_untracked().wrapping_add(1);
+        self.writer.set(stamp);
         stamp
     }
 
     pub(super) fn owns(self, stamp: u64) -> bool {
-        self.writer.with(|writer| writer.stamp == stamp)
-    }
-
-    pub(super) fn edit(self, stamp: u64, text: &str) {
-        let writer = self.writer.get_untracked();
-        let current = writer.stamp == stamp;
-        if (current || !writer.edited && writer.stamp == stamp.wrapping_add(1))
-            && self.draft.with_untracked(|draft| draft != text)
-        {
-            if current && !writer.edited {
-                self.writer.set(Writer {
-                    edited: true,
-                    ..writer
-                });
-            }
-            self.draft.set(text.to_owned());
-            if self.refusal.with_untracked(Option::is_some) {
-                self.refusal.set(None);
-            }
-        }
+        self.writer.with(|writer| *writer == stamp)
     }
 }
 
@@ -324,6 +269,40 @@ impl ChatMount {
                 && let Some(visit) = visit.get_untracked()
             {
                 drop(natives.try_send(event(visit, input)));
+            }
+        }
+    }
+
+    /// The box's asks for the visit this host shows. A leave and a write's answer go with the
+    /// last visit it showed when none shows now: custody counts them whatever the visit (B3).
+    /// That visit is plain memory, so a box leaving after its host's content went still reaches it.
+    /// An entry with no visit to go with is answered as a stale one, so its box asks again.
+    fn composing(
+        mount: Option<&Self>,
+        editors: Editors,
+    ) -> impl Fn(compose::Input) + Clone + 'static {
+        let route = mount.map(|m| (m.visit, m.natives.clone(), Rc::new(RefCell::new(None))));
+        move |input| {
+            let Some((visit, natives, last)) = &route else {
+                return;
+            };
+            let now = untracked(|| visit.try_get()).flatten();
+            if now.is_some() {
+                last.borrow_mut().clone_from(&now);
+            }
+            let any = matches!(
+                input,
+                compose::Input::Box(BoxInput::Leave { .. } | BoxInput::Answered { .. })
+            );
+            let to = now.or_else(|| any.then(|| last.borrow().clone())?);
+            match (to, input) {
+                (Some(visit), input) => {
+                    drop(natives.try_send(NativeEvent::Compose(visit, input)));
+                }
+                (None, compose::Input::Box(BoxInput::Enter { editor, .. })) => {
+                    editors.unrouted(editor);
+                }
+                (None, _) => {}
             }
         }
     }
@@ -474,43 +453,9 @@ fn caught_up(to: Option<Target>, open: &Opened, reads: Option<ThreadId>) -> bool
     }
 }
 
-/// Keeps the box's words with what it addresses (M4): each target's words are parked while
-/// another shows, so words typed to Kumo never reach a task. A new task the pump names, or refuses
-/// back to New, keeps its words.
-fn keep_drafts(
-    navigation: Signal<Navigation>,
-    cards: Signal<Cards>,
-    draft: Signal<String>,
-    held: Stored<Held>,
-) {
-    effect(move || {
-        let (to, named) = cards.with(|c| (addressed(navigation.get().tab(), &c.open), c.named));
-        held.with(|(from, parked)| {
-            if *from == to {
-                return;
-            }
-            if !(named && new_and_its_task(*from, to)) {
-                if let Some(from) = *from {
-                    parked.retain(|(key, _)| *key != from);
-                    let words = draft.get_untracked();
-                    if !words.is_empty() {
-                        parked.push((from, words));
-                    }
-                }
-                if let Some(to) = to {
-                    let at = parked.iter().position(|(key, _)| *key == to);
-                    draft.set(at.map_or_else(String::new, |at| parked.swap_remove(at).1));
-                }
-            }
-            *from = to;
-        });
-    });
-}
-
 /// Advances each time the box comes to address another conversation, so its field is made again
-/// for it. New and the task the pump named from it, or refused back to New, keep one seat, as they
-/// keep their words; a pass through the overview back to the same target keeps it too.
-/// shortcut: restates `keep_drafts`' "same box" rule, until custody row 2 replaces both.
+/// for it. New and the task the pump named from it, or refused back to New, keep one seat, as
+/// custody keeps one slot; a pass through the overview back to the same target keeps it too.
 fn seat(navigation: Signal<Navigation>, cards: Signal<Cards>) -> Memo<u64> {
     let shown = std::cell::Cell::new((None::<Target>, 0));
     computed(move || {
@@ -619,7 +564,6 @@ impl Mount {
     pub(super) fn bodies(
         self,
         press: impl Fn(ViewPress) + Clone + 'static,
-        edited: impl Fn(&str) + 'static,
         focused: impl Fn() + 'static,
         dismiss: impl Fn() + 'static,
     ) -> impl IntoElement {
@@ -676,7 +620,16 @@ impl Mount {
                 .is_some_and(|s| tasks::wide(s.content_bounds.size.width.0))
         });
         let (move_host, mount) = (press.clone(), chat.as_ref());
-        let compose = ChatMount::route(mount, |m| m.visit, NativeEvent::Compose);
+        let compose = ChatMount::composing(mount, state.editors);
+        let boxed = state.box_state(admitted);
+        // A box whose last entry was refused enters again as its host's visit begins.
+        let visit = mount.map(|m| m.visit);
+        effect(move || {
+            if visit.is_some_and(|visit| visit.with(Option::is_some)) {
+                let slot = boxed.composer.with_untracked(|c| c.slot);
+                untracked(|| boxed.editor.follow(slot));
+            }
+        });
         let route = ChatMount::route(mount, |m| m.tasks, NativeEvent::Tasks);
         // New task hands the box the focus once it shows, as Chat's Composer focus does.
         let starting = signal(false);
@@ -778,7 +731,7 @@ impl Mount {
                                     .child(
                                         view().flex_1().min_h(px(0.0)).child(typing_view::field(
                                             field,
-                                            state.box_state(admitted),
+                                            boxed,
                                             wide,
                                             view()
                                                 .size_full()
@@ -798,7 +751,7 @@ impl Mount {
                                                     tasks_view::new_prompt,
                                                 )),
                                             typing_view::BoxEvents {
-                                                changed: edited,
+                                                changed: move |_: &str| state.edited(),
                                                 focused,
                                                 dismiss,
                                                 compose,

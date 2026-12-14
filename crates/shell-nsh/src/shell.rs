@@ -260,6 +260,12 @@ pub(crate) enum NativeEvent {
     /// What the root heard of Welcome's microphone check.
     Check(CheckEvent),
     Shortcut(ShortcutEvent),
+    /// Whether `VoiceOver` is running, which only the Mac reports: at its watch, then each change.
+    #[cfg_attr(
+        not(any(target_os = "macos", test)),
+        expect(dead_code, reason = "only the Mac reports VoiceOver")
+    )]
+    VoiceOver(bool),
     /// The UI thread's answer to one of the capture exclusion's asks.
     Exclusion(Answer),
     Display(Changed),
@@ -325,6 +331,7 @@ impl fmt::Debug for NativeEvent {
             Self::Mic(_) => "Mic",
             Self::Check(_) => "Check",
             Self::Shortcut(_) => "Shortcut",
+            Self::VoiceOver(_) => "VoiceOver",
             Self::Exclusion(_) => "Exclusion",
             Self::Display(_) => "Display",
             Self::WatchStarted { .. } => "WatchStarted",
@@ -801,6 +808,8 @@ pub(crate) struct Shell {
     /// The brain's settings as the shell last heard them, and the position saves it sent.
     prefs: Settings,
     shortcut: ShortcutSection,
+    /// `VoiceOver` is running, as the Mac last said.
+    voice_over: bool,
     attention: Attention,
     copy: copy::Key<'static>,
     /// Whether the view's peek is open, so each opening is announced once.
@@ -894,6 +903,7 @@ impl Shell {
             ended: false,
             prefs,
             shortcut,
+            voice_over: false,
             attention: Attention::default(),
             copy: copy::Key::default(),
             voice: announce::PeekVoice::default(),
@@ -1036,7 +1046,8 @@ impl Shell {
     pub(crate) fn start(&mut self, report: Report, now: Instant) -> Option<Post> {
         if !keys_wired_for(report) {
             self.keys.state = KeysState::Unwired;
-            self.shortcut = ShortcutSection::project(&self.prefs.shortcut, self.keys.state);
+            self.shortcut = ShortcutSection::project(&self.prefs.shortcut, self.keys.state)
+                .voicing(self.voice_over);
         }
         self.plain_escape.failed |= report.get(Role::Escape) != Capability::Available;
         self.watch_failed |= report.get(Role::Pointer) != Capability::Available;
@@ -1094,7 +1105,7 @@ impl Shell {
                 None
             }
             NativeEvent::Compose(visit, input) => {
-                self.compose(visit, input, now);
+                self.compose(&visit, input, now);
                 None
             }
             NativeEvent::Erase(press) => {
@@ -1135,6 +1146,10 @@ impl Shell {
             }
             NativeEvent::Shortcut(event) => {
                 self.shortcut_heard(event);
+                None
+            }
+            NativeEvent::VoiceOver(running) => {
+                self.voice_over = running;
                 None
             }
             NativeEvent::Welcome {
@@ -1677,7 +1692,8 @@ impl Shell {
             self.prefs
                 .check_shortcut(serial, Listener::Unavailable, |_, _| false);
         }
-        let section = ShortcutSection::project(&self.prefs.shortcut, self.keys.state);
+        let section = ShortcutSection::project(&self.prefs.shortcut, self.keys.state)
+            .voicing(self.voice_over);
         if section != self.shortcut {
             if section.route != self.shortcut.route {
                 ShortcutLease::retire(self.shortcut.route.serial);

@@ -106,7 +106,7 @@ fn without_the_grant_the_tap_is_never_made() {
 /// Mutation: refuse as unread.
 #[test]
 fn the_re_arm_read_refuses_anything_but_the_exact_chord_as_the_chord() {
-    let chord = Flags(0x21);
+    let chord = Flags(0x9);
     assert!(exact(|_| false, chord).is_ok());
     assert_eq!(exact(|keycode| keycode == 0, chord), Err(Refusal::Chord));
     assert_eq!(exact(|_| false, Flags(0x1)), Err(Refusal::Chord));
@@ -130,11 +130,11 @@ fn logged(log: &Log) -> Rc<Tap> {
     )
 }
 
-/// A key typed with the chord's flags: left Control and left Option go down before it.
+/// A key typed with the talk chord's flags: left Control and left Command go down before it.
 const TYPED: Raw = Raw::KeyDown {
     keycode: 0,
     repeat: false,
-    flags: Flags(0x21),
+    flags: Flags(0x9),
     posted: false,
 };
 

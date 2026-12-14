@@ -13,6 +13,7 @@ use kumochi_shell_core::input::shortcut::{
     binding::{Action, Route},
 };
 use kumochi_shell_core::platform::macos::keys::MacKeys;
+use kumochi_shell_core::platform::macos::voice_over::VoiceOverWatch;
 use nsh_core::NodeId;
 use nsh_core::element::run_on_main_thread;
 use nsh_platform_macos::native_view;
@@ -27,6 +28,7 @@ use crate::platform::shell::NativeEvent;
 
 thread_local! {
     static ROUTER: Router<Mac> = const { Router::new() };
+    static VOICE_OVER: std::cell::OnceCell<VoiceOverWatch> = const { std::cell::OnceCell::new() };
 }
 
 impl Listen for Mac {
@@ -72,6 +74,25 @@ fn in_front(window: &NSWindow) -> bool {
 
 pub(super) fn wire(tell: Sender<NativeEvent>) {
     ROUTER.with(|router| router.wire(tell));
+}
+
+/// Tells the pump whether `VoiceOver` runs, now and at each change, for the UI thread's life:
+/// the shortcut section names its clash with a Control + Option chord.
+pub(super) fn watch_voice_over(tell: Sender<NativeEvent>) {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    VOICE_OVER.with(|watch| {
+        watch.get_or_init(|| {
+            VoiceOverWatch::new(
+                move |running| {
+                    // A closed pump is quitting, and has no section left to tell.
+                    tell.try_send(NativeEvent::VoiceOver(running)).ok();
+                },
+                mtm,
+            )
+        });
+    });
 }
 
 /// Installs `to` on the UI thread, unless a newer route came first.

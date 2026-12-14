@@ -2561,6 +2561,38 @@ fn a_saved_custom_shortcut_still_reports_the_missing_backend() {
     );
 }
 
+/// The Mac's `VoiceOver` report reaches the published section at once, either way, as every
+/// native event republishes it. Mutation: ignore the report.
+#[test]
+fn voice_over_s_report_republishes_the_shortcut_section() {
+    use crate::platform::shortcut::tests::voice_over_line;
+    use kumochi_protocol::message::ShortcutChord;
+
+    let now = Instant::now();
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    shell.apply(LinkEvent::Connected(session(1)));
+    let mut settings = settings_at(1, DockPosition::TopCenter);
+    let LinkEvent::Settings { view, .. } = &mut settings else {
+        unreachable!()
+    };
+    view.shortcut = ShortcutView::Custom(ShortcutChord::new(1 | 4, None).unwrap());
+    shell.apply(settings);
+    let told = |shell: &mut Shell, running| {
+        shell.owed.clear();
+        shell.native(NativeEvent::VoiceOver(running), now);
+        shell
+            .owed
+            .drain(..)
+            .find_map(|owed| match owed {
+                Owed::Next(Next::Shortcut(section)) => Some(section.description()),
+                _ => None,
+            })
+            .expect("the section was published")
+    };
+    assert!(told(&mut shell, true).ends_with(&voice_over_line()));
+    assert!(!told(&mut shell, false).contains("VoiceOver"));
+}
+
 #[test]
 fn permanent_keys_loss_disables_the_mounted_custom_shortcut() {
     use crate::platform::shortcut::tests::mounted_practice;

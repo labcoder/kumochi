@@ -78,6 +78,11 @@ pub(crate) mod permission;
     reason = "the ring's slots are shared with the CoreAudio IO thread"
 )]
 mod ring;
+#[expect(
+    unsafe_code,
+    reason = "observes the shared workspace's VoiceOver state by key-value observing"
+)]
+pub mod voice_over;
 #[cfg(any(test, feature = "test-support"))]
 mod wipes;
 

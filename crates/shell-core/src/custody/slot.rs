@@ -280,8 +280,8 @@ impl Slot {
                     if out.purpose == Purpose::Clear {
                         // shortcut: this blocks only an immediate resend; the field still shows the
                         // sent words, so a resend after an edit repeats them, and a field emptied
-                        // before it declined still counts as holding them until one more key. PR 2's
-                        // view clears its own field at press time, and the clear only confirms it.
+                        // before it declined still counts as holding them until one more key. The
+                        // box declines only for an edit inside or before the sent words.
                         self.sent_in_field = Some((source.basis, source.edits));
                     }
                 }
