@@ -27,8 +27,8 @@ use super::protected::{
     Kind, Security, Trusted, attributes, check, hold_chain, no_untrusted_heirs, open,
     owner_only_dir, same_final_path,
 };
-use crate::PartialFile;
 use crate::platform::Untrusted;
+use crate::{PartialFile, PublishRefused};
 
 /// Refuses a model path that isn't absolute and normalized on a local drive.
 pub fn validate_model_path(path: &Path) -> Result<(), Untrusted> {
@@ -241,9 +241,22 @@ fn collect_model_tree(
     Ok(())
 }
 
-/// Renames the held partial to `target`, never replacing an arrival. `parent` names the folder the
-/// caller holds; a parent whose final path isn't `target`'s folder is refused.
-pub fn publish_model(file: PartialFile, parent: &File, target: &Path) -> Result<(), Untrusted> {
+/// Renames the held partial to `target`, never replacing an arrival, and returns its handle, which
+/// keeps anything from replacing the final while it's held. `parent` names the folder the caller
+/// holds; a parent whose final path isn't `target`'s folder is refused. A refusal hands the owner
+/// back, since nothing is renamed.
+pub fn publish_model(
+    file: PartialFile,
+    parent: &File,
+    target: &Path,
+) -> Result<File, PublishRefused> {
+    match rename_held(file.file(), parent, target) {
+        Ok(()) => Ok(file.into_final()),
+        Err(why) => Err(PublishRefused::partial(why, file)),
+    }
+}
+
+fn rename_held(file: &File, parent: &File, target: &Path) -> Result<(), Untrusted> {
     validate_model_path(target)?;
     if !same_final_path(parent, target.parent().ok_or(Untrusted::Unsafe)?)? {
         return Err(Untrusted::Reparse);
@@ -280,7 +293,7 @@ pub fn publish_model(file: PartialFile, parent: &File, target: &Path) -> Result<
     // SAFETY: the live buffer holds the sized rename record; both handles remain open.
     let renamed = unsafe {
         SetFileInformationByHandle(
-            file.file().as_raw_handle(),
+            file.as_raw_handle(),
             FileRenameInfo,
             buffer.as_ptr().cast(),
             size,
@@ -289,7 +302,6 @@ pub fn publish_model(file: PartialFile, parent: &File, target: &Path) -> Result<
     if renamed == 0 {
         return Err(Untrusted::Io);
     }
-    drop(file);
     Ok(())
 }
 
@@ -347,6 +359,12 @@ mod tests {
     fn conformance_resume_keeps_the_one_owner() {
         let (_scratch, case) = trusted("model-partial-resume");
         crate::partial::conformance::resume_keeps_the_one_owner(&case.join("part"));
+    }
+
+    #[test]
+    fn conformance_publish_returns_the_final() {
+        let (_scratch, case) = trusted("model-partial-published");
+        crate::partial::conformance::publish_returns_the_final(&case.join("part"));
     }
 
     #[test]
@@ -478,10 +496,12 @@ mod tests {
         );
         let other = case.join("other");
         std::fs::create_dir(&other).unwrap();
-        assert_eq!(
-            publish_model(file, parent, &other.join("fixture.bin")),
-            Err(Untrusted::Reparse)
-        );
+        let refused = publish_model(file, parent, &other.join("fixture.bin")).unwrap_err();
+        assert_eq!(refused.why, Untrusted::Reparse);
+        let crate::Left::Partial(file) = refused.left else {
+            panic!("a refusal before the rename hands the owner back");
+        };
+        drop(file);
         assert_eq!(std::fs::read(&source).unwrap(), b"verified");
         assert_eq!(
             std::fs::symlink_metadata(other.join("fixture.bin"))
@@ -491,18 +511,30 @@ mod tests {
         );
         let file = open_model_write(&source).unwrap();
         std::fs::write(&target, b"arrival").unwrap();
-        assert_eq!(publish_model(file, parent, &target), Err(Untrusted::Io));
+        let refused = publish_model(file, parent, &target).unwrap_err();
+        assert_eq!(refused.why, Untrusted::Io);
+        assert!(matches!(refused.left, crate::Left::Partial(_)));
+        drop(refused);
         assert_eq!(std::fs::read(&target).unwrap(), b"arrival");
         assert_eq!(std::fs::read(&source).unwrap(), b"verified");
         std::fs::remove_file(&target).unwrap();
         let file = open_model_write(&source).unwrap();
+        let published = publish_model(file, parent, &target).unwrap_or_else(|refused| {
+            panic!(
+                "publication refused {:?}, OS code {:?}",
+                refused.why,
+                std::io::Error::last_os_error().raw_os_error()
+            )
+        });
+        assert_eq!(std::fs::read(&target).unwrap(), b"verified");
+        let arrival = case.join("arrival.bin");
+        std::fs::write(&arrival, b"arrival").unwrap();
         assert_eq!(
-            publish_model(file, parent, &target),
-            Ok(()),
-            "publication OS code: {:?}",
-            std::io::Error::last_os_error().raw_os_error(),
+            std::fs::rename(&arrival, &target).map_err(|error| error.raw_os_error()),
+            Err(Some(32)),
+            "the published final's handle refuses a replacement"
         );
-        assert_eq!(std::fs::read(target).unwrap(), b"verified");
+        drop(published);
         assert_eq!(
             std::fs::symlink_metadata(source).unwrap_err().kind(),
             std::io::ErrorKind::NotFound

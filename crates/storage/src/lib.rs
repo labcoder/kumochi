@@ -14,7 +14,7 @@ mod platform;
 )]
 mod scratch;
 
-pub use partial::PartialFile;
+pub use partial::{Left, PartialFile, PublishRefused};
 pub use platform::Untrusted;
 #[cfg(target_os = "macos")]
 pub use platform::macos::{

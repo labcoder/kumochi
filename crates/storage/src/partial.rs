@@ -14,13 +14,36 @@ pub struct PartialFile {
     pub(crate) lock: Locked,
 }
 
-pub(crate) struct Locked(pub(crate) File);
+/// The locked descriptor, present until [`Locked::release`] hands it on.
+pub(crate) struct Locked(Option<File>);
+
+impl Locked {
+    pub(crate) fn file(&self) -> &File {
+        self.0
+            .as_ref()
+            .expect("a lock holds its file until it's released")
+    }
+
+    /// Unlocks and hands on the descriptor, as a published final's handle.
+    #[cfg(windows)]
+    fn release(mut self) -> File {
+        let file = self
+            .0
+            .take()
+            .expect("a lock holds its file until it's released");
+        // shortcut: a failed unlock is dropped and only the close frees the lock; report it when the three unlock-before-close Drops become one.
+        let _ = file.unlock();
+        file
+    }
+}
 
 impl Drop for Locked {
     /// A passive copy shares this lock and can outlive us. If unlock fails, last close releases it.
     fn drop(&mut self) {
-        // shortcut: a failed unlock is dropped and only the last close frees the lock; report it when the three unlock-before-close Drops become one.
-        let _ = self.0.unlock();
+        if let Some(file) = &self.0 {
+            // shortcut: a failed unlock is dropped and only the last close frees the lock; report it when the three unlock-before-close Drops become one.
+            let _ = file.unlock();
+        }
     }
 }
 
@@ -35,12 +58,18 @@ impl PartialFile {
         file.try_lock().map_err(|_| crate::Untrusted::Io)?;
         Ok(Self {
             writer: None,
-            lock: Locked(file),
+            lock: Locked(Some(file)),
         })
     }
 
     pub(crate) fn file(&self) -> &File {
-        self.writer.as_ref().unwrap_or(&self.lock.0)
+        self.writer.as_ref().unwrap_or_else(|| self.lock.file())
+    }
+
+    /// The descriptor, unlocked, kept as the handle of the final it was published as.
+    #[cfg(windows)]
+    pub(crate) fn into_final(self) -> File {
+        self.lock.release()
     }
 
     /// The partial's length in bytes.
@@ -69,6 +98,33 @@ impl PartialFile {
     /// Returns the underlying file's flush error.
     pub fn sync_all(&self) -> io::Result<()> {
         self.file().sync_all()
+    }
+}
+
+/// A publish that was refused, and what it left for the caller to discard.
+#[derive(Debug)]
+pub struct PublishRefused {
+    /// Why it was refused.
+    pub why: crate::Untrusted,
+    /// The object the refusal left, held so only it can be discarded.
+    pub left: Left,
+}
+
+/// What a refused publish left.
+#[derive(Debug)]
+pub enum Left {
+    /// The partial's owner: nothing was renamed.
+    Partial(PartialFile),
+    /// A handle to the published final, for a refusal after the rename. Only the Mac builds it.
+    Final(File),
+}
+
+impl PublishRefused {
+    pub(crate) fn partial(why: crate::Untrusted, partial: PartialFile) -> Self {
+        Self {
+            why,
+            left: Left::Partial(partial),
+        }
     }
 }
 

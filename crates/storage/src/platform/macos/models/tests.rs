@@ -32,6 +32,11 @@ fn read_all(mut file: &File) -> Vec<u8> {
     bytes
 }
 
+/// A publish's result by its error alone, dropping whatever it handed back.
+fn published(result: Result<File, PublishRefused>) -> Result<(), Untrusted> {
+    result.map(drop).map_err(|refused| refused.why)
+}
+
 /// A partial with `bytes` in it, made through the adapter.
 fn partial(support: &Path, path: &Path, bytes: &[u8]) -> PartialFile {
     let mut file = create_private_file(support, path).expect("exclusive partial");
@@ -77,7 +82,11 @@ fn blocked(contender: &File) {
 }
 
 fn witnesses(partial: &PartialFile, path: &Path) -> (File, File) {
-    let passive = partial.lock.0.try_clone().expect("an inherited descriptor");
+    let passive = partial
+        .lock
+        .file()
+        .try_clone()
+        .expect("an inherited descriptor");
     let contender = File::open(path).expect("independent open");
     assert!(same_object(
         &stat(passive.as_raw_fd()).expect("owner"),
@@ -208,7 +217,7 @@ fn a_partial_owner_excludes_others_and_its_drop_frees_the_lock_despite_a_copy() 
     let open = || File::options().write(true).open(&path).expect("the file");
 
     let owner = PartialFile::acquire(open()).expect("the first lock");
-    let copy = owner.lock.0.try_clone().expect("a passive copy");
+    let copy = owner.lock.file().try_clone().expect("a passive copy");
     assert_eq!(
         PartialFile::acquire(open()).err(),
         Some(Untrusted::Io),
@@ -304,11 +313,15 @@ fn native_dropping_a_partial_releases_its_lock_despite_a_passive_copy() {
     let folder = scratch.directory(c"models");
     let path = support.join("models/voice.part");
     let owner = create_private_file(&support, &path).expect("exclusive locked partial");
-    let passive = owner.lock.0.try_clone().expect("an inherited descriptor");
+    let passive = owner
+        .lock
+        .file()
+        .try_clone()
+        .expect("an inherited descriptor");
     let (held, name) = file_parent(&support, &path).expect("held parent");
     let contender = existing(&held, &name, WRITE_FLAGS, PARTIAL).expect("independent open");
     assert!(same_object(
-        &stat(owner.lock.0.as_raw_fd()).expect("owner"),
+        &stat(owner.lock.file().as_raw_fd()).expect("owner"),
         &stat(contender.as_raw_fd()).expect("contender"),
     ));
     scratch.record(&folder, &name).expect("record the partial");
@@ -374,7 +387,7 @@ fn native_resume_keeps_the_original_lock_for_both_seals() {
         blocked(&contender);
         let mut resumed = resume_private_write(&support, resumed, &path).expect("resume again");
         assert_eq!(
-            writable(&resumed.lock.0),
+            writable(resumed.lock.file()),
             Ok(false),
             "the read-only lock remains"
         );
@@ -395,6 +408,10 @@ fn native_resume_keeps_the_original_lock_for_both_seals() {
 
 #[test]
 #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one publish's whole sequence, from the arrival it keeps to the final it seals"
+)]
 fn native_a_partial_is_published_sealed_and_an_arrival_is_kept() {
     let scratch = Scratch::new();
     let support = anchor(&scratch);
@@ -422,7 +439,14 @@ fn native_a_partial_is_published_sealed_and_an_arrival_is_kept() {
     fs::write(&target, b"arrival").expect("an unexpected arrival");
     let released = watch_settlement(&file, &source);
     assert_eq!(
-        seal_and_publish(&support, file, parent, &source, &target, Seal::ReadOnly),
+        published(seal_and_publish(
+            &support,
+            file,
+            parent,
+            &source,
+            &target,
+            Seal::ReadOnly
+        )),
         Err(Untrusted::Io)
     );
     released();
@@ -438,26 +462,26 @@ fn native_a_partial_is_published_sealed_and_an_arrival_is_kept() {
     let elsewhere = create_private_dir(&support, &other).expect("another folder");
     let file = open_private_write(&support, &source).expect("resume the partial");
     assert_eq!(
-        seal_and_publish(
+        published(seal_and_publish(
             &support,
             file,
             elsewhere.last().expect("other folder"),
             &source,
             &target,
             Seal::ReadOnly
-        ),
+        )),
         Err(Untrusted::Reparse)
     );
     let file = open_private_write(&support, &source).expect("resume the partial");
     assert_eq!(
-        seal_and_publish(
+        published(seal_and_publish(
             &support,
             file,
             parent,
             &source,
             &other.join("model.bin"),
             Seal::ReadOnly
-        ),
+        )),
         Err(Untrusted::Unsafe),
         "names in different folders"
     );
@@ -465,7 +489,14 @@ fn native_a_partial_is_published_sealed_and_an_arrival_is_kept() {
     let file = open_private_write(&support, &source).expect("resume the partial");
     let released = watch_settlement(&file, &source);
     assert_eq!(
-        seal_and_publish(&support, file, parent, &source, &target, Seal::ReadOnly),
+        published(seal_and_publish(
+            &support,
+            file,
+            parent,
+            &source,
+            &target,
+            Seal::ReadOnly
+        )),
         Ok(())
     );
     released();
@@ -545,14 +576,14 @@ fn native_only_a_partial_name_is_published_and_only_to_a_final_name() {
     for name in ["final.part", "final.PART"] {
         let file = open_private_write(&support, &source).expect("resume the partial");
         assert_eq!(
-            seal_and_publish(
+            published(seal_and_publish(
                 &support,
                 file,
                 parent,
                 &source,
                 &part.join(name),
                 Seal::ReadOnly
-            ),
+            )),
             Err(Untrusted::Unsafe),
             "a published name never ends like a partial's: {name}"
         );
@@ -562,7 +593,14 @@ fn native_only_a_partial_name_is_published_and_only_to_a_final_name() {
     let unstaged = part.join("model.tmp");
     fs::rename(&source, &unstaged).expect("a partial at a name that isn't a partial's");
     assert_eq!(
-        seal_and_publish(&support, file, parent, &unstaged, &target, Seal::ReadOnly),
+        published(seal_and_publish(
+            &support,
+            file,
+            parent,
+            &unstaged,
+            &target,
+            Seal::ReadOnly
+        )),
         Err(Untrusted::Unsafe),
         "only a partial's name is published, so a stop after its seal is resumable"
     );
@@ -982,14 +1020,14 @@ fn native_a_file_at_the_removed_folder_survives_and_keep_needs_the_seal() {
     assert_eq!(mode(&source), (0o600, 1));
     let target = part.join("model.bin");
     assert_eq!(
-        seal_and_publish(
+        published(seal_and_publish(
             &support,
             resumed,
             held_part.last().expect("part"),
             &source,
             &target,
             Seal::ReadOnly
-        ),
+        )),
         Ok(())
     );
     assert_eq!(mode(&target), (0o400, 1));

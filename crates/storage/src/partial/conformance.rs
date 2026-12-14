@@ -1,14 +1,14 @@
 //! The model-partial contract both adapters meet, run by each platform's tests with its own model
 //! folder: one owner at a time, opening never truncates, resume keeps the owner, discard deletes
-//! the held partial and publish never replaces an arrival.
+//! the held partial, and publish never replaces an arrival and hands back what it left or made.
 
 use std::fs;
 use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::Path;
 
 use crate::{
-    PartialFile, Untrusted, create_model_dir, create_model_write, discard_model_partial,
-    open_model_write, publish_model, resume_model_write,
+    Left, PartialFile, Untrusted, create_model_dir, create_model_write, discard_model,
+    discard_model_partial, open_model_write, publish_model, resume_model_write,
 };
 
 fn absent(path: &Path) -> bool {
@@ -101,6 +101,36 @@ pub(crate) fn publish_keeps_an_arrival(part: &Path) {
     file.write_all(b"verified").expect("partial bytes");
     file.sync_all().expect("partial flush");
     fs::write(&target, b"arrival").expect("an arrival");
-    assert_eq!(publish_model(file, parent, &target), Err(Untrusted::Io));
+    let refused = publish_model(file, parent, &target).expect_err("an arrival is never replaced");
+    assert_eq!(refused.why, Untrusted::Io);
+    let Left::Partial(owner) = refused.left else {
+        panic!("a refusal before the rename hands the owner back");
+    };
+    assert_eq!(discard_model_partial(owner, parent, &path), Ok(()));
+    assert!(absent(&path), "the handed-back partial is discarded");
     assert_eq!(fs::read(&target).expect("the arrival"), b"arrival");
+}
+
+/// A publish returns a handle to the final it made, which reads its bytes and discards it.
+pub(crate) fn publish_returns_the_final(part: &Path) {
+    let held = create_model_dir(part).expect("the model folder");
+    let parent = held.last().expect("the part folder");
+    let path = part.join("model.bin.part");
+    let target = part.join("model.bin");
+    let mut file = create_model_write(&path).expect("an exclusive partial");
+    file.write_all(b"verified").expect("partial bytes");
+    file.sync_all().expect("partial flush");
+    let mut published = match publish_model(file, parent, &target) {
+        Ok(published) => published,
+        Err(refused) => panic!("publication refused: {:?}", refused.why),
+    };
+    published
+        .seek(SeekFrom::Start(0))
+        .expect("seek to the start");
+    let mut read = Vec::new();
+    published.read_to_end(&mut read).expect("read the final");
+    assert_eq!(read, b"verified", "the handle is the published final");
+    assert!(absent(&path), "the partial's name is gone");
+    assert_eq!(discard_model(published, parent, &target), Ok(()));
+    assert!(absent(&target), "the held final is discarded");
 }
