@@ -672,6 +672,11 @@ What stays different, and why:
 - The cursor after a resume is unspecified, since the Mac may add a separate writer. Callers seek
   first, as the downloader's hash and its unpack do.
 - A held final blocks replacement on Windows. The Mac checks identity when it discards one.
+- The final's handle that `publish_model` returns exists only for a discard. On Windows it's the
+  partial's own descriptor, unlocked, with write and delete access and read-only sharing, so while
+  it's held nothing can replace the final or load it. On the Mac it's a fresh read-only
+  descriptor, opened through the `.part` name and shown to be the partial. Only the Mac returns
+  `Left::Final`, for a flush that fails after the rename; every Windows refusal comes before it.
 - Removal: on Windows a missing component anywhere counts as removed, a hard-linked file is
   deleted by its one name, and a read-only file is refused (`Io`). On the Mac the parent chain must
   be admitted, a file with another name or any ACL is refused, and permission bits don't matter.

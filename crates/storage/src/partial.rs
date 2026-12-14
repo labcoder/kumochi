@@ -84,7 +84,6 @@ impl PartialFile {
 }
 
 /// A publish that was refused, and what it left for the caller to discard.
-#[derive(Debug)]
 pub struct PublishRefused {
     /// Why it was refused.
     pub why: crate::Untrusted,
@@ -93,12 +92,30 @@ pub struct PublishRefused {
 }
 
 /// What a refused publish left.
-#[derive(Debug)]
 pub enum Left {
     /// The partial's owner: nothing was renamed.
     Partial(PartialFile),
     /// A handle to the published final, for a refusal after the rename. Only the Mac builds it.
     Final(File),
+}
+
+/// The reason and the kind left, never a path: a `File`'s own Debug names its path.
+impl std::fmt::Debug for PublishRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PublishRefused")
+            .field("why", &self.why)
+            .field("left", &self.left)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for Left {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Partial(_) => "Partial",
+            Self::Final(_) => "Final",
+        })
+    }
 }
 
 impl PublishRefused {
@@ -129,5 +146,26 @@ impl Write for PartialFile {
 
     fn flush(&mut self) -> io::Result<()> {
         self.file().flush()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::File;
+
+    use super::{Left, PublishRefused};
+    use crate::Untrusted;
+
+    #[test]
+    fn a_refusal_prints_its_kinds_and_never_its_file() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
+        let refused = PublishRefused {
+            why: Untrusted::Io,
+            left: Left::Final(File::open(path).expect("the crate's manifest")),
+        };
+        assert_eq!(
+            format!("{refused:?}"),
+            "PublishRefused { why: Io, left: Final }"
+        );
     }
 }

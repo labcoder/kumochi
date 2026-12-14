@@ -548,6 +548,12 @@ mod tests {
         );
         drop(published);
         assert_eq!(
+            std::fs::rename(&arrival, &target).map_err(|error| error.raw_os_error()),
+            Ok(()),
+            "once the handle is dropped, nothing refuses the replacement"
+        );
+        assert_eq!(std::fs::read(&target).unwrap(), b"arrival");
+        assert_eq!(
             std::fs::symlink_metadata(source).unwrap_err().kind(),
             std::io::ErrorKind::NotFound
         );

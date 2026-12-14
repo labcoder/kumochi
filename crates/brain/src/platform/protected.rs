@@ -143,14 +143,12 @@ mod unsupported {
     }
 
     /// A refused publish and what it left, as storage reports one.
-    #[derive(Debug)]
     pub(crate) struct PublishRefused {
         pub(crate) why: Untrusted,
         pub(crate) left: Left,
     }
 
     /// What a refused publish left, as in storage.
-    #[derive(Debug)]
     pub(crate) enum Left {
         Partial(PartialFile),
         #[expect(
