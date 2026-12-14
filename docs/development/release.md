@@ -22,9 +22,9 @@ them, then writes `kumochi.exe`, `kumochid.exe`, `LICENSE.txt`, `third-party.txt
 failed command can leave an incomplete output directory; it never reuses one.
 
 It prints three sizes in bytes, which track how lean Kumochi stays: the Setup download, the
-installed core (every file Setup installs), and the voice-input add-on (the pinned sherpa-onnx
-and ONNX Runtime pair speech input loads, which Setup doesn't carry). The owner's targets for
-the download are about 15 MB for the beta and, long-term, smaller than comparable desktop
+installed core (every file Setup copies; its uninstaller and install record come on top), and
+the voice-input add-on Setup doesn't carry, split into its pinned natives (the sherpa-onnx and
+ONNX Runtime pair) and its Parakeet models. Targets for the download are about 15 MB for the beta and, long-term, smaller than comparable desktop
 assistants; no build fails on them yet. Setup is one solid bzip2 block: on the GPUI release at
 the time of writing that was 15,342,367 bytes, against 16,714,606 with zlib.
 
@@ -154,7 +154,9 @@ not its web-story fonts. New embedded fonts or a new asset license require revie
 Parakeet's CC-BY-4.0 model attribution includes its ONNX/int8 conversion.
 Phonon and Juniper notices use the retained Gradium Phonon Apache-2.0 grant, not
 GPUI's separately attributed Apache text. The native
-runtime's Eigen MPL-2.0 exception and the allowed Boost BSL-1.0 (third-party native binaries only, listed in the notices) do not broaden crate policy.
+runtime's Eigen MPL-2.0 exception, the allowed Boost BSL-1.0 (third-party native binaries only, listed in the notices)
+and the named `nsis` exception for NSIS's bzip2 module (Setup's compressor only) do not broaden crate policy.
+The `nsis` notice is NSIS 3.13's COPYING without upstream's LZMA/CPL-1.0 section, since Setup doesn't use LZMA.
 The full retained ONNX Runtime notice includes optional components; carrying that notice
 does not establish their presence or an exact-build SBOM. The additional prerequisites
 in [voice-natives.md](voice-natives.md) still apply before packaging the DLLs.

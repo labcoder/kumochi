@@ -7,7 +7,7 @@ use anyhow::{Context as _, Result, bail, ensure};
 use kumochi_protocol::constants::{
     BRAIN_EXE, DISPLAY_NAME, DOCUMENTS, GATE_EDITION, NSH_SHELL_EXE, ProductIdentity, SHELL_EXE,
 };
-use kumochi_protocol::voice::NATIVE_FILES;
+use kumochi_protocol::voice::{NATIVE_FILES, VoicePart};
 
 const TARGET: &str = "x86_64-pc-windows-msvc";
 const NSIS_VERSION: &[u8] = b"v3.13";
@@ -64,20 +64,22 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     println!("{}:", output.display());
     println!("  Setup download     {:>11} bytes", sizes.setup);
     println!("  installed core     {:>11} bytes", sizes.installed);
-    println!("  voice-input add-on {:>11} bytes", sizes.voice_input);
+    println!(
+        "  voice-input add-on {:>11} bytes",
+        sizes.voice_natives + sizes.voice_models
+    );
+    println!("    natives          {:>11} bytes", sizes.voice_natives);
+    println!("    models           {:>11} bytes", sizes.voice_models);
     Ok(())
 }
 
-/// What a package costs a user, in bytes: the Setup they download, the files it installs, and the
-/// pinned natives speech input loads, which Setup doesn't carry.
+/// What a package costs a user, in bytes: the Setup they download, the files it copies, and the
+/// pinned natives and models speech input adds, which Setup doesn't carry.
 struct Sizes {
     setup: u64,
     installed: u64,
-    voice_input: u64,
-}
-
-fn voice_input() -> u64 {
-    NATIVE_FILES.iter().map(|file| file.bytes).sum()
+    voice_natives: u64,
+    voice_models: u64,
 }
 
 /// `[--shell nsh] <new-output-dir>`.
@@ -128,7 +130,8 @@ fn package(root: &Path, output: &Path, shell: Shell) -> Result<Sizes> {
     Ok(Sizes {
         setup: fs::metadata(output.join(installer))?.len(),
         installed: staged,
-        voice_input: voice_input(),
+        voice_natives: NATIVE_FILES.iter().map(|file| file.bytes).sum(),
+        voice_models: VoicePart::SpeechInput.files().map(|file| file.bytes).sum(),
     })
 }
 
@@ -167,10 +170,7 @@ fn is_release(bytes: &[u8]) -> bool {
 mod tests {
     use std::path::PathBuf;
 
-    use super::{
-        BRAIN_EXE, DOCUMENTS, NSH_SHELL_EXE, SHELL_EXE, Shell, is_release, parse, stage,
-        voice_input,
-    };
+    use super::{BRAIN_EXE, DOCUMENTS, NSH_SHELL_EXE, SHELL_EXE, Shell, is_release, parse, stage};
 
     fn parsed(args: &[&str]) -> Result<(Shell, PathBuf), String> {
         parse(args.iter().map(ToString::to_string)).map_err(|error| error.to_string())
@@ -249,12 +249,6 @@ mod tests {
         std::fs::remove_dir_all(&scratch).expect("the scratch folder");
         assert_eq!(installed.expect("staged"), 22 + 16 + documents);
         assert_eq!(staged, 22 + 16 + documents);
-    }
-
-    /// The voice-input add-on is the pinned pair: sherpa-onnx's C API and ONNX Runtime.
-    #[test]
-    fn the_voice_input_add_on_is_the_pinned_native_pair() {
-        assert_eq!(voice_input(), 3_925_504 + 17_136_128);
     }
 
     #[test]

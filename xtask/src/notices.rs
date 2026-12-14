@@ -151,9 +151,7 @@ fn assets(root: &Path, policy: &Policy, packages: &[Value]) -> Result<String> {
                 );
             } else if file == INSTALLER {
                 ensure!(
-                    include_str!("../windows/installer.nsi")
-                        .lines()
-                        .any(|line| line.trim_end() == "SetCompressor /FINAL /SOLID bzip2"),
+                    compresses_with_solid_bzip2(include_str!("../windows/installer.nsi")),
                     "Setup's compressor changed: its NSIS notice needs a new license review"
                 );
             } else {
@@ -208,6 +206,13 @@ fn assets(root: &Path, policy: &Policy, packages: &[Value]) -> Result<String> {
         "a model, native runtime or embedded asset lacks an inventory entry"
     );
     Ok(output)
+}
+
+/// Whether an NSIS `script` compresses with solid bzip2, the compressor its notice covers.
+fn compresses_with_solid_bzip2(script: &str) -> bool {
+    script
+        .lines()
+        .any(|line| line.trim_end() == "SetCompressor /FINAL /SOLID bzip2")
 }
 
 fn check_icons(dir: &Path) -> Result<()> {
@@ -275,6 +280,24 @@ mod tests {
             assert!(block.contains(apache.trim_end()));
             assert!(!block.contains("Zed Industries"));
             assert!(!block.to_ascii_lowercase().contains("gpui"));
+        }
+    }
+
+    /// Any other compressor line fails the NSIS notice's check, which then asks for a license
+    /// review; line endings don't matter.
+    #[test]
+    fn only_solid_bzip2_passes_the_installer_notice() {
+        let shipped = include_str!("../windows/installer.nsi");
+        assert!(compresses_with_solid_bzip2(shipped));
+        assert!(compresses_with_solid_bzip2(&shipped.replace('\n', "\r\n")));
+        for other in [
+            "SetCompressor /FINAL zlib",
+            "SetCompressor /FINAL /SOLID lzma",
+            "SetCompressor /FINAL bzip2",
+            "; SetCompressor /FINAL /SOLID bzip2",
+        ] {
+            let changed = shipped.replace("SetCompressor /FINAL /SOLID bzip2", other);
+            assert!(!compresses_with_solid_bzip2(&changed), "{other}");
         }
     }
 
