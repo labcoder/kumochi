@@ -23,9 +23,9 @@ use nsh_base::{tab, tabs, theme};
 use nsh_core::desktop::{WindowAttributes, WindowFrameStyle};
 use nsh_core::element::{
     Accessible, ComponentBuilder, Element, ElementRef, FontWeight, Interactive, IntoElement,
-    IntoElements, Memo, ParentElement, SharedString, Signal, Styled, View, color, computed,
-    dynamic, effect, element_ref, px, reduce_motion, request_animation_frame, stored, text, view,
-    when,
+    IntoElements, Memo, ParentElement, SharedString, Signal, Styled, View, after_render, color,
+    computed, dynamic, effect, element_ref, px, reduce_motion, request_animation_frame, stored,
+    text, view, when,
 };
 use nsh_core::overlay::Placement;
 use nsh_core::{LiveRegion, PressEvent, SubmitBehavior};
@@ -273,6 +273,12 @@ pub(crate) fn tab_ref(refs: [ElementRef; 3], tab: Tab) -> Option<ElementRef> {
         .zip(refs)
         .find(|((t, _), _)| *t == tab)
         .map(|(_, control)| control)
+}
+
+/// Focuses the message box once this update has rendered: a move to another address makes the
+/// field again (`editor`), and a focus asked of the field it takes down would go with it.
+pub(crate) fn focus_box(field: ElementRef) {
+    after_render(move || field.focus());
 }
 
 pub(crate) fn focus_tab(refs: [ElementRef; 3], tab: Tab) {

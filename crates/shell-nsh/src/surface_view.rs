@@ -263,7 +263,7 @@ impl Header {
         state.navigation.set(navigation);
         self.navigation.set(navigation);
         match focus {
-            Focus::Composer => field.iter().for_each(ElementRef::focus),
+            Focus::Composer => field.into_iter().for_each(typing_view::focus_box),
             Focus::Tabs => {
                 if let Some(targets) = self.targets {
                     typing_view::focus_tab(targets.tabs, navigation.tab());
@@ -687,9 +687,8 @@ impl Mount {
                 && starting.get_untracked()
             {
                 starting.set(false);
-                // The field made for New mounts in this commit, so the focus waits for the frame.
                 if to == Target::New {
-                    drop(request_animation_frame(move |_| field.focus()));
+                    typing_view::focus_box(field);
                 }
             }
         });
