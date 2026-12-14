@@ -256,8 +256,9 @@ from the root's mount, while the link is still starting.
   of the item's own opens (see [the NativeShell pin](#the-nativeshell-pin)). The click's point is
   unused. The pick goes
   back as `MenuClosed` once the menu closes, chosen or dismissed. The Mac
-  never sends `TrayClicked`, so a click only ever asks for the menu. A secondary click does
-  nothing yet: NativeShell sends it to the item's own menu, which it doesn't have (OSC-1433).
+  never sends `TrayClicked`, so a click only ever asks for the menu. A secondary click (or a
+  Control-click) asks too: the vendored backend reports one like a primary click when the item
+  has no menu of its own, where upstream sends it to that menu and so drops it (OSC-1433).
 - **Rows.** The rows match Windows' tray menu: the peek's Stop or Clear and an enabled Retry
   first, Open, Open as window, Settings, the dock positions with the placed one checked, then a
   disabled Retry and Quit.
@@ -3265,8 +3266,10 @@ gallery and compatibility fixtures live.
 The macOS backend's patch opens a context menu given no place under the menu bar item while the
 mouse is on it (`tray::under_item`, OSC-1468). Upstream places such a menu where the backend last
 saw a pointer event in one of the app's windows, and a menu bar click isn't one, so the menu bar
-item's menu could open over the dock. The patch is upstream-shaped: a later pin that has it
-retires it. The patch also drops the package's dev-dependencies, which only its integration tests
+item's menu could open over the dock. It also reports a secondary click on an item with no menu
+of its own like a primary one (`tray::opens_menu`, OSC-1433); upstream sends it to that menu, so
+Kumochi's item, which has none, never heard it. The patch is upstream-shaped: a later pin that has
+it retires it. The patch also drops the package's dev-dependencies, which only its integration tests
 use, so Cargo runs its unit tests from the workspace. The `under` test runs only on a Mac:
 `cargo test -p nsh-platform-macos --lib under`.
 

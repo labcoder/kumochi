@@ -37,10 +37,9 @@ fn shown() -> MutexGuard<'static, Shown> {
     SHOWN.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-// shortcut: NativeShell sends a secondary click to the item's own menu, which it doesn't have, so
-// only a primary click asks; route both once NativeShell reports it (OSC-1433).
-/// Sets the item with `text` as its tooltip, on the engine thread. A click asks the pump for the
-/// menu; the point is unused, since the menu opens under the item.
+/// Sets the item with `text` as its tooltip, on the engine thread. A click, primary or secondary
+/// (the vendored backend reports a secondary one, since the item has no menu of its own), asks the
+/// pump for the menu; the point is unused, since the menu opens under the item.
 pub(super) fn tooltip(text: String, natives: &Sender<NativeEvent>) {
     let natives = natives.clone();
     set_tray(tray().tooltip(text).on_click(move |_| {
