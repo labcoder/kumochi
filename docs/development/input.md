@@ -94,7 +94,12 @@ One router in shell-nsh (`listener.rs`) decides, for every system, whether the a
 the focused section or the default chord. An editor's press passes only from the route that
 rendered it, from a window in front, and while it's the editor's newest press. Capture, practice
 and the save check then focus the keys on that window; the default route leases the chord to a
-new epoch only once the keys prove neutral. The router holds the keys weakly, and a system lends
+new epoch only once the keys prove neutral. After the keys hear anything, a system tells the
+router's `heard` whether their input stayed continuous (`Continuity`); a break ends the lease
+until the next neutral proof. Windows says so when a message moved its keys' shortcut epoch, which
+`Event::breaks_continuity` advances before the event is delivered; the Mac says so from that same
+rule on the event its tap delivered. Both tell the router after delivery, so the event that broke
+continuity still sees the lease it ends. The router holds the keys weakly, and a system lends
 it only its windows and its keys' focused scope through `Listen`.
 
 On Windows, the focused section reuses the dock's single Raw Input registration and physical
@@ -356,9 +361,9 @@ Settings and Welcome read a chord only while their window is key and Kumochi is 
   - a disabled, sleeping or resigned tap.
 
   Before neutral, only the last three of those end it.
-- **The default chord's lease.** The dock's keys hand each delivered event to the router's
-  `heard`: a `Reset` or Esc ends the lease, as Windows' shortcut epoch does, and the next neutral
-  proof takes it again. `ChordKeys::legacy` reads the router, so the talk chord counts only on a
+- **The default chord's lease.** After each delivered event the dock's keys tell the router's
+  `heard` whether their continuity broke (`Event::breaks_continuity`: a `Reset` or Esc), and
+  the router ends the lease until the next neutral proof. `ChordKeys::legacy` reads the router, so the talk chord counts only on a
   lease taken at a proven neutral, as on Windows. Each route install resets the tap's gesture
   first.
 

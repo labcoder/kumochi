@@ -196,9 +196,8 @@ mod tests {
 pub(super) fn independent(old: &ID3D12Device, format: PixelFormat) -> Option<Renderer> {
     // SAFETY: a read-only query on our retained device, even after removal.
     let luid = unsafe { old.GetAdapterLuid() };
-    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-    desc.backends = wgpu::Backends::DX12;
-    desc.flags = wgpu::InstanceFlags::empty();
+    let mut desc =
+        super::shader_instance_descriptor(wgpu::Backends::DX12, wgpu::InstanceFlags::empty());
     desc.backend_options.dx12.agility_sdk = Some(system_sdk()?);
     no_present_wait(&mut desc);
     let instance = wgpu::Instance::new(desc);

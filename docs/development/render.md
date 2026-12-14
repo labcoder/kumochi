@@ -152,6 +152,10 @@ dormant: no Mac build opens a host or draws yet, and only its tests open one.
   spins. A device lost while opening answers `NoDevice` too, and so does a pipeline that fails to
   link: wgpu reports that as an internal error, which neither the validation scope nor the
   out-of-memory scope catches, so it reaches the uncaptured-error handler and sets the flag.
+- **Compiler.** Every instance comes from `instance_descriptor`, which pins Direct3D 12's shader
+  compiler to Windows' FXC. wgpu's default takes DXC whenever a `dxcompiler.dll` is on the DLL
+  search path, so the machine would choose; NativeShell's shader renderer pins FXC too
+  ([shell-nsh.md](shell-nsh.md)). Metal ignores the setting.
 - **Memory blocks.** The device asks wgpu for its small memory blocks
   (`MemoryHints::MemoryUsage`: 8 MiB for device memory and 4 MiB for host memory, growing to 64
   and 32). wgpu's default reserves a 128 MiB and a 64 MiB block at the first allocation, before
