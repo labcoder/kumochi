@@ -1,4 +1,4 @@
-// Modified for Kumochi: Windows shader recovery (docs/development/shell-nsh.md).
+// Modified for Kumochi: Windows shader recovery and reused uploads (docs/development/shell-nsh.md).
 //! Where a view's GPU frames go and how the backend gets them: rendered into
 //! a texture and read back into a [`Frame`] the backend draws, or, on Apple
 //! platforms and Windows, rendered into surfaces the backend shows as they
@@ -11,38 +11,109 @@
 
 use std::sync::{
     Arc,
-    atomic::{AtomicU8, Ordering},
+    atomic::{AtomicBool, AtomicU8, Ordering},
 };
 
 #[cfg(windows)]
 use crate::shader_frame::SharedTexture;
 use crate::shader_frame::{Frame, PixelFormat};
 
-/// Bytes to write into buffers just before a frame's commands run: a
-/// shader's built-ins and uniforms. They go with the frame, so they are
-/// written in the order the frames are submitted, on whichever thread
-/// submits them, and each frame keeps the bytes it was encoded with.
+/// A view's staging memory for the bytes its frames copy into its buffers
+/// (a shader's built-ins and uniforms): buffers filled on the thread that
+/// encodes a frame and copied from by the frame's own commands, so each
+/// frame keeps the bytes it was encoded with, and mapped again once the GPU
+/// ran it. A frame takes a free one, so frames make and free no buffers;
+/// there are about as many as frames on their way, which
+/// [`FrameTarget::destination`] bounds.
 #[derive(Default)]
-pub(crate) struct Writes {
-    /// The built-ins, inline: new with every frame.
-    pub(crate) builtins: Option<(wgpu::Buffer, [u8; 32])>,
-    /// The uniforms, shared with the frames before while they are the same.
-    pub(crate) uniforms: Option<(wgpu::Buffer, Arc<[u8]>)>,
+pub(crate) struct Uploads {
+    /// The size of each buffer.
+    size: u64,
+    buffers: Vec<Upload>,
+    /// The next upload's bytes, before they are copied into its buffer.
+    bytes: Vec<u8>,
 }
 
-/// Writes `writes` into their buffers.
-fn write(queue: &wgpu::Queue, writes: Writes) {
-    if let Some((buffer, bytes)) = &writes.builtins {
-        queue.write_buffer(buffer, 0, bytes);
+/// One of [`Uploads`]' buffers.
+#[derive(Clone)]
+pub(crate) struct Upload {
+    buffer: wgpu::Buffer,
+    /// Mapped and not taken: free to fill.
+    mapped: Arc<AtomicBool>,
+}
+
+impl Uploads {
+    /// A buffer of `size` bytes filled by `fill`, ready to copy from: a
+    /// free one, else a new one (all new for another size).
+    pub(crate) fn fill(
+        &mut self,
+        device: &wgpu::Device,
+        size: u64,
+        fill: impl FnOnce(&mut [u8]),
+    ) -> Upload {
+        if self.size != size {
+            self.buffers.clear();
+            self.size = size;
+            self.bytes = vec![0; size as usize];
+        }
+        let free = self
+            .buffers
+            .iter()
+            .find(|u| u.mapped.swap(false, Ordering::AcqRel))
+            .cloned();
+        let upload = free.unwrap_or_else(|| {
+            let upload = Upload {
+                buffer: device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("nsh shader upload"),
+                    size,
+                    usage: wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC,
+                    mapped_at_creation: true,
+                }),
+                mapped: Arc::new(AtomicBool::new(false)),
+            };
+            self.buffers.push(upload.clone());
+            upload
+        });
+        fill(&mut self.bytes);
+        upload
+            .buffer
+            .slice(..)
+            .get_mapped_range_mut()
+            .copy_from_slice(&self.bytes);
+        upload.buffer.unmap();
+        upload
     }
-    if let Some((buffer, bytes)) = &writes.uniforms {
-        queue.write_buffer(buffer, 0, bytes);
+
+    /// How many buffers it holds.
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.buffers.len()
+    }
+}
+
+impl Upload {
+    pub(crate) fn buffer(&self) -> &wgpu::Buffer {
+        &self.buffer
+    }
+
+    /// Maps it again, once the GPU ran the commands submitted so far: it is
+    /// free for a later frame then.
+    fn remap(self) {
+        let mapped = self.mapped;
+        self.buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Write, move |result| {
+                if result.is_ok() {
+                    mapped.store(true, Ordering::Release);
+                }
+            });
     }
 }
 
 /// A draw or texture transfer, to finish and submit in order.
 pub(crate) struct Submission {
-    writes: Writes,
+    /// The staging buffer its commands copy from, mapped again once submitted.
+    upload: Option<Upload>,
     encoder: wgpu::CommandEncoder,
     completion: Completion,
 }
@@ -59,16 +130,18 @@ impl Submission {
     #[cfg(any(target_vendor = "apple", windows))]
     pub(crate) fn transfer(encoder: wgpu::CommandEncoder) -> Self {
         Self {
-            writes: Writes::default(),
+            upload: None,
             encoder,
             completion: Completion::Transfer,
         }
     }
 
-    /// Writes its bytes, finishes and submits its commands.
+    /// Finishes and submits its commands.
     pub(crate) fn run(self, queue: &wgpu::Queue) {
-        write(queue, self.writes);
         queue.submit([self.encoder.finish()]);
+        if let Some(upload) = self.upload {
+            upload.remap();
+        }
         match self.completion {
             #[cfg(any(target_vendor = "apple", windows))]
             Completion::Transfer => {}
@@ -513,10 +586,10 @@ impl FrameTarget {
         destination: Destination,
         encoder: wgpu::CommandEncoder,
     ) {
-        self.submit_on(queue, None, destination, encoder, Writes::default());
+        self.submit_on(queue, None, destination, encoder, None);
     }
 
-    /// As [`Self::submit`], after writing `writes`. When using `send`, the
+    /// As [`Self::submit`], for commands that copy from `upload`. When using `send`, the
     /// destination is busy as soon as the frame is queued, before the
     /// submitting thread finishes the encoder and sends it to the GPU.
     pub(crate) fn submit_on(
@@ -525,7 +598,7 @@ impl FrameTarget {
         send: Option<&dyn Fn(Submission)>,
         destination: Destination,
         mut encoder: wgpu::CommandEncoder,
-        writes: Writes,
+        upload: Option<Upload>,
     ) {
         self.serial += 1;
         let completion = match destination {
@@ -538,8 +611,10 @@ impl FrameTarget {
             ),
             #[cfg(windows)]
             Destination::Surface(i) => {
-                write(queue, writes);
                 queue.submit([encoder.finish()]);
+                if let Some(upload) = upload {
+                    upload.remap();
+                }
                 self.surfaces
                     .as_mut()
                     .expect("surfaces")
@@ -554,8 +629,10 @@ impl FrameTarget {
                 let window = self.window.as_mut().expect("window");
                 let (texture, view) = window.current.take().expect("an acquired texture");
                 drop(view);
-                write(queue, writes);
                 queue.submit([encoder.finish()]);
+                if let Some(upload) = upload {
+                    upload.remap();
+                }
                 texture.present();
                 window.presented = true;
                 self.frame.serial = self.serial;
@@ -592,7 +669,7 @@ impl FrameTarget {
             }
         };
         let submission = Submission {
-            writes,
+            upload,
             encoder,
             completion,
         };
@@ -800,7 +877,7 @@ pub(crate) mod tests {
                 Some(&|submission| queued.set(Some(submission))),
                 destination,
                 encoder,
-                Writes::default(),
+                None,
             );
             queued.into_inner().unwrap()
         };
