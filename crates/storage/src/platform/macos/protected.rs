@@ -1,4 +1,4 @@
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::fs::File;
 use std::os::fd::{AsRawFd, RawFd};
 use std::path::Path;
@@ -328,8 +328,8 @@ fn inspect_present_acl(fd: RawFd, expected: &libc::stat) -> Result<(), Untrusted
     classify_present_acl(result, &buffer.0, expected)
 }
 
-pub(super) fn query_present_acl(fd: RawFd) -> (libc::c_int, AttributeBuffer) {
-    let mut attributes = libc::attrlist {
+fn acl_request() -> libc::attrlist {
+    libc::attrlist {
         bitmapcount: 5,
         reserved: 0,
         commonattr: PRESENT_ACL_ATTRIBUTES,
@@ -337,7 +337,35 @@ pub(super) fn query_present_acl(fd: RawFd) -> (libc::c_int, AttributeBuffer) {
         dirattr: 0,
         fileattr: 0,
         forkattr: 0,
+    }
+}
+
+/// Checks that the entry `name` in the held `folder`, which a look found as `expected`, has no ACL
+/// at all, without opening or following it.
+pub(super) fn no_acl_at(
+    folder: &File,
+    name: &CStr,
+    expected: &libc::stat,
+) -> Result<(), Untrusted> {
+    let mut attributes = acl_request();
+    let mut buffer = AttributeBuffer([0; 4096]);
+    // SAFETY: folder is borrowed and name a validated component; the request and the aligned,
+    // bounded output buffer stay live, and the entry isn't followed.
+    let result = unsafe {
+        libc::getattrlistat(
+            folder.as_raw_fd(),
+            name.as_ptr(),
+            (&raw mut attributes).cast(),
+            buffer.0.as_mut_ptr().cast(),
+            buffer.0.len(),
+            libc::c_ulong::from(libc::FSOPT_NOFOLLOW | libc::FSOPT_REPORT_FULLSIZE),
+        )
     };
+    classify_absent_acl(result, &buffer.0, expected)
+}
+
+pub(super) fn query_present_acl(fd: RawFd) -> (libc::c_int, AttributeBuffer) {
+    let mut attributes = acl_request();
     let mut buffer = AttributeBuffer([0; 4096]);
     // SAFETY: fd is borrowed; the request and aligned bounded output buffer remain live.
     let result = unsafe {

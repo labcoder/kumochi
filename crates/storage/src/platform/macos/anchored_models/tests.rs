@@ -308,3 +308,42 @@ fn native_a_bad_final_and_a_bad_partial_are_discarded_by_name_and_identity() {
     drop(held);
     anchor.finish();
 }
+
+#[test]
+#[ignore = "requires exact-head review and a bounded native run with P set to a newly \
+            commissioned canonical, private, empty 0700 APFS fixture parent: \
+            `STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test --locked --offline \
+            -p kumochi-storage --lib platform::macos::anchored_models::tests::\
+            native_conformance_one_owner_at_a_time \
+            -- --ignored --exact --test-threads=1`"]
+fn native_conformance_one_owner_at_a_time() {
+    let anchor = Anchor::new();
+    crate::partial::conformance::one_owner_at_a_time(&anchor.part());
+    anchor.finish();
+}
+
+#[test]
+#[ignore = "requires exact-head review and a bounded native run with P set to a newly \
+            commissioned canonical, private, empty 0700 APFS fixture parent: \
+            `STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test --locked --offline \
+            -p kumochi-storage --lib platform::macos::anchored_models::tests::\
+            native_conformance_publish_keeps_an_arrival \
+            -- --ignored --exact --test-threads=1`"]
+fn native_conformance_publish_keeps_an_arrival() {
+    let anchor = Anchor::new();
+    crate::partial::conformance::publish_keeps_an_arrival(&anchor.part());
+    anchor.finish();
+}
+
+#[test]
+#[ignore = "requires exact-head review and a bounded native run with P set to a newly \
+            commissioned canonical, private, empty 0700 APFS fixture parent: \
+            `STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test --locked --offline \
+            -p kumochi-storage --lib platform::macos::anchored_models::tests::\
+            native_conformance_resume_keeps_the_one_owner \
+            -- --ignored --exact --test-threads=1`"]
+fn native_conformance_resume_keeps_the_one_owner() {
+    let anchor = Anchor::new();
+    crate::partial::conformance::resume_keeps_the_one_owner(&anchor.part());
+    anchor.finish();
+}

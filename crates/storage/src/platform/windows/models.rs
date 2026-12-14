@@ -27,6 +27,7 @@ use super::protected::{
     Kind, Security, Trusted, attributes, check, hold_chain, no_untrusted_heirs, open,
     owner_only_dir, same_final_path,
 };
+use crate::PartialFile;
 use crate::platform::Untrusted;
 
 /// Refuses a model path that isn't absolute and normalized on a local drive.
@@ -110,11 +111,10 @@ pub fn hold_model_creation(path: &Path) -> Result<File, Untrusted> {
 }
 
 /// Reopens a partial for writing, locked.
-pub fn open_model_write(path: &Path) -> Result<File, Untrusted> {
+pub fn open_model_write(path: &Path) -> Result<PartialFile, Untrusted> {
     let file = open(path, Kind::File, FILE_GENERIC_WRITE | DELETE)?;
     check_marker(&file, path)?;
-    file.try_lock().map_err(|_| Untrusted::Io)?;
-    Ok(file)
+    PartialFile::acquire(file)
 }
 
 /// A published final, held so it can be deleted.
@@ -140,12 +140,12 @@ pub fn keep_model_final(_: &File, _: &Path) -> Result<(), Untrusted> {
 
 /// An opened partial is already writable: Windows opens it so, and a stopped publish leaves
 /// nothing sealed. Fallible like the macOS adapter, which unseals a stopped publish's partial.
-pub fn resume_model_write(file: File, _: &Path) -> Result<File, Untrusted> {
+pub fn resume_model_write(file: PartialFile, _: &Path) -> Result<PartialFile, Untrusted> {
     Ok(file)
 }
 
 /// Creates a new partial for writing, locked, and removes it again if its check refuses.
-pub fn create_model_write(path: &Path) -> Result<File, Untrusted> {
+pub fn create_model_write(path: &Path) -> Result<PartialFile, Untrusted> {
     let file = File::options()
         .write(true)
         .access_mode(
@@ -160,16 +160,23 @@ pub fn create_model_write(path: &Path) -> Result<File, Untrusted> {
     super::files::paused(path);
     // Removal happens only under this handle's own lock, the rule macOS keeps too: a partial
     // another holder locked first is left where it is.
-    file.try_lock().map_err(|_| Untrusted::Io)?;
-    match check_marker(&file, path) {
-        Ok(()) => Ok(file),
-        Err(refused) => unlink_on_close(&file).and(Err(refused)),
+    let partial = PartialFile::acquire(file)?;
+    match check_marker(partial.file(), path) {
+        Ok(()) => Ok(partial),
+        Err(refused) => unlink_on_close(partial.file()).and(Err(refused)),
     }
 }
 
 /// Deletes through the held handle, which already guards the name, so the parent and name go unused.
 pub fn discard_model(file: File, _: &File, _: &Path) -> Result<(), Untrusted> {
     unlink_on_close(&file)?;
+    drop(file);
+    Ok(())
+}
+
+/// Deletes a partial through its held owner, as [`discard_model`] deletes a final.
+pub fn discard_model_partial(file: PartialFile, _: &File, _: &Path) -> Result<(), Untrusted> {
+    unlink_on_close(file.file())?;
     drop(file);
     Ok(())
 }
@@ -236,7 +243,7 @@ fn collect_model_tree(
 
 /// Renames the held partial to `target`, never replacing an arrival. `parent` names the folder the
 /// caller holds; a parent whose final path isn't `target`'s folder is refused.
-pub fn publish_model(file: File, parent: &File, target: &Path) -> Result<(), Untrusted> {
+pub fn publish_model(file: PartialFile, parent: &File, target: &Path) -> Result<(), Untrusted> {
     validate_model_path(target)?;
     if !same_final_path(parent, target.parent().ok_or(Untrusted::Unsafe)?)? {
         return Err(Untrusted::Reparse);
@@ -273,7 +280,7 @@ pub fn publish_model(file: File, parent: &File, target: &Path) -> Result<(), Unt
     // SAFETY: the live buffer holds the sized rename record; both handles remain open.
     let renamed = unsafe {
         SetFileInformationByHandle(
-            file.as_raw_handle(),
+            file.file().as_raw_handle(),
             FileRenameInfo,
             buffer.as_ptr().cast(),
             size,
@@ -319,6 +326,33 @@ mod tests {
             std::io::ErrorKind::NotFound
         );
         drop(scan);
+    }
+
+    #[test]
+    fn conformance_operations_go_through_the_owner() {
+        let (_scratch, case) = trusted("model-partial-operations");
+        create_model_dir(&case).unwrap();
+        crate::partial::conformance::operations_go_through_the_owner(
+            create_model_write(&case.join("model.bin.part")).unwrap(),
+        );
+    }
+
+    #[test]
+    fn conformance_one_owner_at_a_time() {
+        let (_scratch, case) = trusted("model-partial-owner");
+        crate::partial::conformance::one_owner_at_a_time(&case.join("part"));
+    }
+
+    #[test]
+    fn conformance_resume_keeps_the_one_owner() {
+        let (_scratch, case) = trusted("model-partial-resume");
+        crate::partial::conformance::resume_keeps_the_one_owner(&case.join("part"));
+    }
+
+    #[test]
+    fn conformance_publish_keeps_an_arrival() {
+        let (_scratch, case) = trusted("model-partial-arrival");
+        crate::partial::conformance::publish_keeps_an_arrival(&case.join("part"));
     }
 
     #[test]
