@@ -1,0 +1,459 @@
+// Modified for Kumochi: shader views on visuals (docs/development/shell-nsh.md).
+//! Fill shaders a window composes instead of drawing. A fill that stays
+//! where a window of the app's own puts it for [`SETTLE`] of its frames
+//! presents its frames to a DirectComposition visual of its own
+//! ([`ShaderView::show_on_visual`]), which the window places like a web
+//! view's ([`crate::compose`]): a frame where only the shader changed then
+//! draws nothing of the window. Any frame that finds it moved, or no longer
+//! [`eligible`], draws it again.
+//!
+//! Every switch is made before the old path breaks, so each frame of the
+//! window shows the fill one way or the other:
+//!
+//! - promoting: the window composes the visual and still draws the fill's
+//!   shared frame under it (a whole frame); only once that frame placed the
+//!   visual do the fill's frames go to it, and once it shows one the next
+//!   window frame stops drawing the fill;
+//! - leaving: frames go back to shared textures, and the visual stays
+//!   placed until one of them can be drawn; that frame drops it.
+//!
+//! The pass only reads the view, so what it decides is asked
+//! ([`Ask`]) and done once the window's frame is presented
+//! ([`window_drawn`]).
+
+use std::{
+    cell::{Cell, RefCell},
+    rc::{Rc, Weak},
+};
+
+use nsh_core::NodeId;
+use windows::{
+    Win32::{Foundation::HWND, Graphics::DirectComposition::IDCompositionVisual2},
+    core::Interface,
+};
+
+use super::ShaderState;
+use crate::{
+    compose::{Placement, Portal},
+    render::DrawCx,
+    surface::Surface,
+    view::{Hosted, NshView, ViewState},
+};
+
+/// The new frames of its own a fill shows in a row, staying put, before it
+/// is hosted: one that renders once (a warm-up), stays still or moves never
+/// is.
+pub(crate) const SETTLE: u8 = 2;
+
+/// How a fill's frames reach its window.
+#[derive(Default)]
+pub(crate) enum Host {
+    /// Drawn by the window, from shared textures or read back.
+    #[default]
+    Drawn,
+    /// Composed, and still drawn until the visual shows a frame.
+    Promoting(Rc<HostedShader>),
+    /// Composed only: its frames ask nothing of the window.
+    Hosted(Rc<HostedShader>),
+    /// Frames on shared textures again, composed until one can be drawn.
+    Leaving(Rc<HostedShader>),
+}
+
+/// What a window's frame asks of a fill's hosting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ask {
+    Promote,
+    /// A window frame placed the visual: the fill's frames go to it.
+    Show,
+    Leave,
+    Drop,
+}
+
+thread_local! {
+    /// What the window's frame asked, done once it is presented.
+    static ASKED: RefCell<Vec<(Weak<Surface>, NodeId, Ask)>> = const { RefCell::new(Vec::new()) };
+}
+
+fn ask(surface: &Weak<Surface>, id: NodeId, what: Ask) {
+    ASKED.with(|a| a.borrow_mut().push((surface.clone(), id, what)));
+}
+
+/// A fill's visual in its window's composition.
+pub(crate) struct HostedShader {
+    portal: Portal,
+    surface: Weak<Surface>,
+    id: NodeId,
+    /// The fill's frames go to the visual.
+    shown_on: Cell<bool>,
+}
+
+impl Hosted for HostedShader {
+    fn draw(&self, _cx: &mut DrawCx<'_>, _size: (f32, f32)) {}
+
+    fn hit(&self, _x: f32, _y: f32, _size: (f32, f32)) -> bool {
+        false
+    }
+
+    fn composed(&self) -> bool {
+        true
+    }
+
+    fn visual(&self) -> Option<IDCompositionVisual2> {
+        Some(self.portal.visual().clone())
+    }
+
+    fn compose_at_in(&self, _owner: HWND, at: Option<&Placement>) -> bool {
+        match at {
+            Some(at) => {
+                self.portal.place(at);
+                true
+            }
+            None => {
+                // Not drawn: out of the tree, and its frames stop.
+                self.portal.hidden();
+                ask(&self.surface, self.id, Ask::Drop);
+                false
+            }
+        }
+    }
+
+    fn released(&self) {
+        let Some(view) = self.surface.upgrade().and_then(|s| s.view(self.id)) else {
+            return;
+        };
+        if let Some(mut state) = view.try_state_mut()
+            && let Some(shader) = state.shader.as_mut()
+        {
+            end(shader);
+        }
+    }
+}
+
+/// Draws a fill (`state`'s, of `size` points) in the window's pass, or
+/// composes its visual there; `draw` draws its last frame and says whether
+/// there was one.
+pub(super) fn fill(
+    cx: &mut DrawCx<'_>,
+    view: &NshView,
+    state: &ViewState,
+    shader: &ShaderState,
+    size: (f32, f32),
+    draw: impl FnOnce(&mut DrawCx<'_>) -> bool,
+) {
+    if !cx.hosts {
+        // Not a pass that may compose it (a snapshot, a picture drawn
+        // offscreen, a window that cannot): it decides nothing. A hosted fill
+        // has no frame in a texture; looking for one forgets the frame it had
+        // opened, so the window's next frame finds it ineligible and leaves
+        // hosting the usual way, its visual kept until a frame can be drawn.
+        // shortcut: snapshots (`nsh test --attach`, popup pictures, synth
+        // screenshots) miss a hosted fill; copy its last presented buffer into
+        // a shared texture when one asks, if they need it.
+        draw(cx);
+        return;
+    }
+    let at = cx.placement(cx.transform, size, state.radii());
+    let hostable = at.filter(|at| eligible(cx, view, state, shader, at));
+    let serial = shader.view.frame().serial;
+    let (last, last_serial, still) = shader.settle.get();
+    let at_rest = hostable.filter(|p| last == Some(*p));
+    let still = match at_rest {
+        Some(_) if serial != last_serial => still.saturating_add(1),
+        Some(_) => still,
+        None => 0,
+    };
+    shader.settle.set((hostable, serial, still));
+    #[cfg(test)]
+    let draw = |cx: &mut DrawCx<'_>| {
+        let drawn = draw(cx);
+        BITMAPS.with(|b| b.set(b.get() + u32::from(drawn)));
+        drawn
+    };
+    match &shader.host {
+        Host::Drawn => {
+            if draw(cx) && still >= SETTLE && !shader.host_refused {
+                ask(&shader.surface, state.id, Ask::Promote);
+            }
+        }
+        Host::Promoting(item) if !shader.view.visual_shown() => {
+            draw(cx);
+            match at_rest.filter(|_| cx.composes_in(item.portal.composition())) {
+                Some(at) => {
+                    cx.compose_at(&(item.clone() as Rc<dyn Hosted>), at);
+                    if !item.shown_on.get() {
+                        ask(&shader.surface, state.id, Ask::Show);
+                    }
+                }
+                None => ask(&shader.surface, state.id, Ask::Drop),
+            }
+        }
+        // A promoting fill whose visual shows its frames (the ticker names it
+        // hosted at its next frame) has none left to draw: composed only.
+        Host::Promoting(item) | Host::Hosted(item) => {
+            let composes = cx.composes_in(item.portal.composition());
+            if let Some(at) = at_rest.filter(|_| composes) {
+                cx.compose_at(&(item.clone() as Rc<dyn Hosted>), at);
+                return;
+            }
+            ask(&shader.surface, state.id, Ask::Leave);
+            // Where the view is now, until a frame can be drawn.
+            if let Some(at) = at.filter(|_| composes) {
+                cx.compose_at(&(item.clone() as Rc<dyn Hosted>), at);
+            }
+        }
+        Host::Leaving(item) => {
+            if draw(cx) {
+                ask(&shader.surface, state.id, Ask::Drop);
+            } else if let Some(at) = at.filter(|_| cx.composes_in(item.portal.composition())) {
+                cx.compose_at(&(item.clone() as Rc<dyn Hosted>), at);
+            }
+        }
+    }
+}
+
+/// Whether the window may compose the fill at `at` rather than draw it:
+/// its frames are shared with the window's device, it draws nothing else
+/// (no content, children, items, border or overflow), its frames have the
+/// placement's pixels, the clips around it are rectangles its visual can
+/// take, it is not turned, and nothing reads what is behind it.
+fn eligible(
+    cx: &DrawCx<'_>,
+    view: &NshView,
+    state: &ViewState,
+    shader: &ShaderState,
+    at: &Placement,
+) -> bool {
+    let pixels = u32::try_from(at.size.0)
+        .ok()
+        .zip(u32::try_from(at.size.1).ok());
+    cx.clips_are_rects()
+        && at.matrix.M12 == 0.0
+        && at.matrix.M21 == 0.0
+        && shader.renderer.is_some()
+        && shader.opened.borrow().is_some()
+        && shader.view.overflow().0 == 0.0
+        && shader.view.pixel_size() == pixels
+        && state.text.is_none()
+        && state.image.is_none()
+        && state.canvas.is_none()
+        && state.input.is_none()
+        && state.scroll.is_none()
+        && state.natives.is_empty()
+        && !state.borders().is_visible()
+        && !state.style.outline.is_visible()
+        && view.with_children(<[NshView]>::is_empty)
+        && shader.surface.upgrade().is_some_and(|s| {
+            !s.backdrop_readers
+                .borrow()
+                .iter()
+                .any(crate::view::WeakView::is_alive)
+        })
+}
+
+/// After a frame of a window of the app's own: does what its pass asked
+/// of its fills' hosting.
+pub(crate) fn window_drawn() {
+    if ASKED.with(|a| a.borrow().is_empty()) {
+        return;
+    }
+    let asked = ASKED.with(|a| std::mem::take(&mut *a.borrow_mut()));
+    for (surface, id, what) in asked {
+        let Some(surface) = surface.upgrade() else {
+            continue;
+        };
+        let Some(view) = surface.view(id) else {
+            continue;
+        };
+        apply(&surface, &view, what);
+        super::tick(&view);
+    }
+}
+
+fn apply(surface: &Rc<Surface>, view: &NshView, what: Ask) {
+    let drawn = view
+        .state()
+        .shader
+        .as_ref()
+        .is_some_and(|s| matches!(s.host, Host::Drawn));
+    if what == Ask::Promote {
+        if drawn {
+            promote(surface, view);
+        }
+        return;
+    }
+    let mut state = view.state_mut();
+    let Some(shader) = state.shader.as_mut() else {
+        return;
+    };
+    match what {
+        Ask::Show => show(shader),
+        Ask::Leave => leave(shader),
+        Ask::Drop => end(shader),
+        Ask::Promote => {}
+    }
+}
+
+/// Gives the fill of `view` a visual in its window's composition, which
+/// its next window frame places; a window that cannot leaves it drawn.
+fn promote(surface: &Rc<Surface>, view: &NshView) {
+    let composition = crate::app_window::hosting_composition(surface, view);
+    let mut state = view.state_mut();
+    let id = state.id;
+    let Some(shader) = state.shader.as_mut() else {
+        return;
+    };
+    if shader.renderer.is_none() {
+        return;
+    }
+    let portal = composition.map(Portal::new);
+    let Some(Ok(portal)) = portal else {
+        shader.host_refused = true;
+        return;
+    };
+    let item = Rc::new(HostedShader {
+        portal,
+        surface: Rc::downgrade(surface),
+        id,
+        shown_on: Cell::new(false),
+    });
+    shader.host = Host::Promoting(item);
+}
+
+/// The promoting fill's visual is placed: its frames go to it from now; a
+/// device that cannot present to it leaves the fill drawn.
+fn show(shader: &mut ShaderState) {
+    let Host::Promoting(item) = &shader.host else {
+        return;
+    };
+    let item = item.clone();
+    let Some(renderer) = shader.renderer.clone() else {
+        return;
+    };
+    let target = std::ptr::NonNull::new(item.portal.target().as_raw());
+    // SAFETY: the portal's live visual; the surface wgpu makes on it holds
+    // a reference of its own.
+    if target.is_some_and(|t| unsafe { shader.view.show_on_visual(&renderer, Some(t)) }) {
+        item.shown_on.set(true);
+    } else {
+        end(shader);
+        shader.host_refused = true;
+    }
+}
+
+/// Sends a hosted fill's frames back to shared textures; its visual keeps
+/// the last one until a window frame can draw one of them.
+fn leave(shader: &mut ShaderState) {
+    let (Host::Promoting(item) | Host::Hosted(item)) = &shader.host else {
+        return;
+    };
+    let Some(renderer) = shader.renderer.clone() else {
+        return;
+    };
+    let item = item.clone();
+    // SAFETY: no visual is given.
+    unsafe { shader.view.show_on_visual(&renderer, None) };
+    shader.host = Host::Leaving(item);
+}
+
+/// Ends a fill's hosting at once: drawn from its next frame. Its visual
+/// lets go of the swap chain before the surface goes.
+pub(super) fn end(shader: &mut ShaderState) {
+    let (Host::Promoting(item) | Host::Hosted(item) | Host::Leaving(item)) =
+        std::mem::take(&mut shader.host)
+    else {
+        return;
+    };
+    item.portal.clear();
+    shader.view.drop_visual();
+    shader.settle.set((None, 0, 0));
+}
+
+/// Before a window's pass: what an earlier pass asked whose frame was not
+/// presented is forgotten (the next pass asks again).
+pub(crate) fn pass_begins() {
+    ASKED.with(|a| a.borrow_mut().clear());
+}
+
+/// After the ticker rendered a fill: `true` when its new frame needs no
+/// window frame (its visual shows it). The first frame the visual shows
+/// asks for one more, the one that stops drawing the shared frame.
+pub(super) fn presented(shader: &mut ShaderState) -> bool {
+    match &shader.host {
+        Host::Promoting(item) | Host::Hosted(item)
+            if item.shown_on.get() && !shader.view.on_visual() =>
+        {
+            // The visual took no configuration: drawn from now.
+            end(shader);
+            shader.host_refused = true;
+            false
+        }
+        Host::Promoting(item) if shader.view.visual_shown() => {
+            shader.host = Host::Hosted(item.clone());
+            false
+        }
+        Host::Hosted(_) => true,
+        _ => false,
+    }
+}
+
+/// Its size changed: a hosted fill is drawn again rather than its swap
+/// chain made again at the new size.
+pub(super) fn resized(shader: &mut ShaderState) {
+    leave(shader);
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The fills' frames drawn by their windows (tests only).
+    static BITMAPS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// How many fill frames windows drew on this thread (tests only).
+#[cfg(test)]
+pub(crate) fn bitmaps_for_test() -> u32 {
+    BITMAPS.with(std::cell::Cell::get)
+}
+
+/// The serial of the last frame `view`'s fill showed (tests only).
+#[cfg(test)]
+pub(crate) fn serial_for_test(view: &NshView) -> u64 {
+    view.state()
+        .shader
+        .as_ref()
+        .map_or(0, |s| s.view.frame().serial)
+}
+
+/// Whether the visual `view`'s fill is presented to shows a frame of it
+/// (tests only).
+#[cfg(test)]
+pub(crate) fn visual_shown_for_test(view: &NshView) -> bool {
+    view.state()
+        .shader
+        .as_ref()
+        .is_some_and(|s| s.view.visual_shown())
+}
+
+/// Names a hosted fill promoting again (tests only): where the ticker
+/// presented its first frame to the visual and left the switch to hosted
+/// for its next frame.
+#[cfg(test)]
+pub(crate) fn promoting_for_test(view: &NshView) {
+    let mut state = view.state_mut();
+    let shader = state.shader.as_mut().expect("a fill");
+    if let Host::Hosted(item) = &shader.host {
+        shader.host = Host::Promoting(item.clone());
+    }
+}
+
+/// How `view`'s fill reaches its window (tests only): drawn, promoting,
+/// hosted or leaving, and the item when composed.
+#[cfg(test)]
+pub(crate) fn host_for_test(view: &NshView) -> (&'static str, Option<Rc<dyn Hosted>>) {
+    let state = view.state();
+    match state.shader.as_ref().map(|s| &s.host) {
+        Some(Host::Promoting(i)) => ("promoting", Some(i.clone())),
+        Some(Host::Hosted(i)) => ("hosted", Some(i.clone())),
+        Some(Host::Leaving(i)) => ("leaving", Some(i.clone())),
+        _ => ("drawn", None),
+    }
+}

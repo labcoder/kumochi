@@ -3245,6 +3245,34 @@ hides. An item inside a subtree drawn with perspective is not shown, since a vis
 perspective, and starts no layer: upstream still started one, which the release would drop in the
 frame that drew it. Shader views on their own visual (OSC-1683) build on this.
 
+A fill shader in a see-through window of the app's own, such as Kumo's cloud in the dock, can
+present its frames to a DirectComposition visual of its own (`shader/host.rs`). It does so once
+it has shown two new frames in a row without moving. The window composes the visual where the
+view is, as it would a web view, and a frame where only the shader changed draws nothing of the
+window: no Direct2D pass, `EndDraw` or `Present1`. The window's pass decides, from what it
+already knows: the fill draws nothing else (no content, children, border or overflow), its
+frames have the placement's pixels, the clips around it are rectangles and it isn't turned,
+no view reads what is behind it, and its frames are shared with the window's device. The main
+window never hosts. A frame that finds it moved, resized or no longer eligible sends its frames
+back to shared textures. The visual stays placed until one of them can be drawn, and that frame
+drops it. Promoting draws a whole window frame that places the visual and still draws the
+fill's shared frame under it. Only after that frame do the fill's frames go to the visual, and
+the window frame after the visual shows one stops drawing the fill; a frame that finds the
+visual already showing composes it without drawing. Acquiring a frame never waits: the renderer's
+instance tells wgpu not to wait on the swap chain's latency waitable, and the view polls it
+itself, skipping a frame while the last one is on its way. A visual that takes no swap chain at
+its configuration (a refused one, a lost device) or fails to give a texture three frames in a
+row is dropped, and the fill is drawn again; an opaque window never asks to host. Hiding or
+closing the window, removing the layer and replacing the Direct3D 12 device end hosting at once:
+the visual's content is cleared and committed before the surface goes, so a hidden dock holds no
+swap chain. Snapshots draw fills only from textures, so they miss a hosted one (a `shortcut:`
+in `host.rs`). The hosting tests (`app_window/hosting_tests.rs`) need a GPU and run with the
+vendored crate's own tests, locally, not in CI. Two of them are `#[ignore]`d and run by name
+with `--ignored`, on a desktop nobody is using: one keeps a hosting window out of capture, as
+the dock is for a screen hold, and checks that a display capture of its rectangle reads only a
+solid backdrop of its own (the pixels stay in the test); the other removes the fill's Direct3D
+12 device in a process of its own and checks that hosting ends and resumes on the replacement.
+
 The shared scroll owner distinguishes actual reader movement, including the continuation
 of a wheel, drag or key animation, from scroll commands and layout clamps. On Windows a
 named viewport can opt in with `on_reader_scroll`. Its receipt carries the mounted host

@@ -1,5 +1,5 @@
 diff --git a/Cargo.toml b/Cargo.toml
-index 7a12838..9693f9f 100644
+index 7a12838..0daafac 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -1,3 +1,4 @@
@@ -49,6 +49,25 @@ index 7a12838..9693f9f 100644
  version = "0.9.0"
  features = ["agent"]
  optional = true
+@@ -173,6 +185,9 @@ features = [
+     "std",
+     "Data_Xml_Dom",
+     "Foundation_Numerics",
++    "Graphics_Capture",
++    "Graphics_DirectX",
++    "Graphics_DirectX_Direct3D11",
+     "System",
+     "UI_Composition",
+     "UI_Composition_Desktop",
+@@ -211,6 +226,8 @@ features = [
+     "Win32_System_Variant",
+     "Win32_System_WinRT",
+     "Win32_System_WinRT_Composition",
++    "Win32_System_WinRT_Direct3D11",
++    "Win32_System_WinRT_Graphics_Capture",
+     "Win32_UI_Accessibility",
+     "Win32_UI_Controls",
+     "Win32_UI_Controls_RichEdit",
 diff --git a/src/access/uia.rs b/src/access/uia.rs
 index e3ad235..ff2380b 100644
 --- a/src/access/uia.rs
@@ -742,11 +761,11 @@ index af2d434..ae2d432 100644
      /// as a browser does, and showing it again brings them back.
      #[test]
 diff --git a/src/app_window.rs b/src/app_window.rs
-index dd30890..7062083 100644
+index dd30890..05c9bfd 100644
 --- a/src/app_window.rs
 +++ b/src/app_window.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: Windows shader recovery and partial frames of composing windows (docs/development/shell-nsh.md).
++// Modified for Kumochi: Windows shader recovery, partial frames of composing windows and shader views on visuals (docs/development/shell-nsh.md).
  //! The app's own windows besides its main one (`<Window>`, `window()`,
  //! `Window.open`): each shows a dialog root (a `modal` node, anywhere in
  //! the tree) of the same engine in a top-level window of its own instead of
@@ -824,7 +843,45 @@ index dd30890..7062083 100644
  }
  
  /// The window showing dialog root `id`.
-@@ -393,7 +461,7 @@ pub(crate) fn command(
+@@ -355,6 +423,37 @@ pub(crate) fn compose(
+     Ok((window.hwnd, c))
+ }
+ 
++/// Whether the window of the app's own `id` composes what a fill shader
++/// presents: see-through, and not the main window.
++pub(crate) fn composes(surface: &Surface, id: NodeId) -> bool {
++    id != ROOT_ID && get(surface, id).is_some_and(|w| w.composition.is_some())
++}
++
++/// The see-through composition of the window of the app's own that `view`
++/// shows in, where a fill shader's frames may be presented to a visual of
++/// their own (`crate::shader::host`): its composed items go there from now,
++/// and its next frame is drawn whole. `None` in the main window (never
++/// hosting) and in an opaque one.
++pub(crate) fn hosting_composition(surface: &Surface, view: &NshView) -> Option<Rc<Composition>> {
++    let id = window_of(surface, view);
++    if id == ROOT_ID {
++        return None;
++    }
++    let window = get(surface, id)?;
++    let composition = window.composition.clone()?;
++    if window
++        .web
++        .borrow()
++        .upgrade()
++        .is_some_and(|web| !Rc::ptr_eq(&web, &composition))
++    {
++        return None;
++    }
++    *window.web.borrow_mut() = Rc::downgrade(&composition);
++    invalidate(&window);
++    Some(composition)
++}
++
+ /// The native window of window `id` (`ROOT_ID`: the main one).
+ fn window_hwnd(surface: &Surface, id: NodeId) -> Option<HWND> {
+     if id == ROOT_ID {
+@@ -393,7 +492,7 @@ pub(crate) fn command(
              WindowRequest::Close => closed(surface, id, WindowCloseCause::ClosePress),
              WindowRequest::Hide => {
                  // Asked before its first show: it opens hidden.
@@ -833,7 +890,7 @@ index dd30890..7062083 100644
                  window.set_deferred_focus(false);
                  release_owner(surface, &window);
                  // SAFETY: a plain call on the window, alive while listed.
-@@ -482,32 +550,13 @@ fn open(surface: &Rc<Surface>, view: &NshView, open: &OpenWindow) {
+@@ -482,32 +581,13 @@ fn open(surface: &Rc<Surface>, view: &NshView, open: &OpenWindow) {
      } else {
          None
      };
@@ -870,7 +927,31 @@ index dd30890..7062083 100644
      let weak = Rc::downgrade(&window);
      view.set_invalidate(Rc::new(move |target| {
          if let Some(window) = weak.upgrade() {
-@@ -993,6 +1042,7 @@ fn paint(surface: &Rc<Surface>, window: &AppWindow) {
+@@ -803,6 +883,15 @@ pub(crate) fn sync_visibility(surface: &Surface) {
+     }
+ }
+ 
++/// Tells the composed items of `window`'s last frame that it releases its
++/// surfaces.
++fn release_composed(window: &AppWindow) {
++    let items = window.composed.borrow().clone();
++    for item in items {
++        item.released();
++    }
++}
++
+ /// Drops `window`'s swap chain and detaches its composition surfaces while it
+ /// is hidden or minimized. Defers transactionally when a frame currently owns
+ /// the swap chain.
+@@ -817,6 +906,7 @@ fn release_surface(window: &AppWindow) {
+     };
+     swap.take();
+     drop(swap);
++    release_composed(window);
+     if let Some(c) = window.composition.as_ref() {
+         c.release_surfaces();
+     }
+@@ -993,6 +1083,7 @@ fn paint(surface: &Rc<Surface>, window: &AppWindow) {
      if window.painting.get() {
          return;
      }
@@ -878,7 +959,7 @@ index dd30890..7062083 100644
      window.invalid.set(false);
      let deferred = {
          window.painting.set(true);
-@@ -1077,6 +1127,7 @@ pub(crate) fn closed(surface: &Surface, id: NodeId, cause: WindowCloseCause) {
+@@ -1077,6 +1168,7 @@ pub(crate) fn closed(surface: &Surface, id: NodeId, cause: WindowCloseCause) {
      if window.closed.replace(true) {
          return;
      }
@@ -886,7 +967,7 @@ index dd30890..7062083 100644
      release_children(surface, window.hwnd, true);
      release_owner(surface, &window);
      // SAFETY: a plain call on the window, alive while listed.
-@@ -1408,11 +1459,25 @@ pub(crate) fn handle(
+@@ -1408,11 +1500,25 @@ pub(crate) fn handle(
  /// While the window showing dialog root `id` handles input, the surface's
  /// input picks views in its root.
  pub(crate) fn enter(surface: &Surface, id: NodeId) -> Option<InputRoot<'_>> {
@@ -914,7 +995,7 @@ index dd30890..7062083 100644
  /// Restores the surface's input root when dropped ([`enter`]).
  pub(crate) struct InputRoot<'a> {
      surface: &'a Surface,
-@@ -1467,6 +1532,7 @@ pub(crate) fn close_all(surface: &Surface) {
+@@ -1467,6 +1573,7 @@ pub(crate) fn close_all(surface: &Surface) {
  
  fn destroy(surface: &Surface, window: &AppWindow) {
      window.closed.set(true);
@@ -922,7 +1003,25 @@ index dd30890..7062083 100644
      release_owner(surface, window);
      // SAFETY: cancelling any pending timers on the window being destroyed.
      unsafe {
-@@ -3090,4 +3156,270 @@ mod tests {
+@@ -1483,6 +1590,7 @@ fn destroy(surface: &Surface, window: &AppWindow) {
+     // components' windows go back to the main window, hidden.
+     crate::native::window_closing(surface, window.hwnd);
+     window.placed.borrow_mut().clear();
++    release_composed(window);
+     window.composed.borrow_mut().clear();
+     release_surface(window);
+     crate::file_drop::window_closing(surface, window.hwnd);
+@@ -1496,6 +1604,9 @@ fn destroy(surface: &Surface, window: &AppWindow) {
+     }
+ }
+ 
++#[cfg(test)]
++mod hosting_tests;
++
+ #[cfg(test)]
+ mod tests {
+     use nsh_core::{
+@@ -3090,4 +3201,270 @@ mod tests {
          // SAFETY: destroying the test app host window.
          let _ = unsafe { DestroyWindow(app.hwnd()) };
      }
@@ -1193,6 +1292,848 @@ index dd30890..7062083 100644
 +        );
 +    }
  }
+diff --git a/src/app_window/hosting_tests.rs b/src/app_window/hosting_tests.rs
+new file mode 100644
+index 0000000..2850a6b
+--- /dev/null
++++ b/src/app_window/hosting_tests.rs
+@@ -0,0 +1,836 @@
++// Modified for Kumochi: shader views on visuals (docs/development/shell-nsh.md).
++//! A fill shader in a see-through window of the app's own: hosted on a
++//! visual of its own once it settles, drawn again when it moves, and shown
++//! by every window frame in between (`crate::shader::host`).
++
++use std::sync::Arc;
++
++use nsh_core::{
++    Bounds, Command, MountItem, Point, ROOT_ID, Size, ViewKind,
++    desktop::{WindowAttributes, WindowKind, WindowOptions},
++    shader::{Shader, ShaderLayer},
++};
++
++use super::*;
++use crate::shader::host::{
++    bitmaps_for_test, host_for_test, promoting_for_test, serial_for_test, visual_shown_for_test,
++};
++
++const WINDOW: NodeId = 96;
++const FILL: NodeId = 100;
++const CARD: NodeId = 101;
++
++/// A shown 200×140 see-through window with a fill shader (`FILL`) and a
++/// card (`CARD`) painted after it, over part of it.
++struct Hosting {
++    app: Rc<crate::app::AppView>,
++    window: Rc<AppWindow>,
++    fill: NshView,
++}
++
++fn bounds(x: f32, y: f32, w: f32, h: f32) -> Bounds<Points> {
++    Bounds::new(
++        Point::new(Points(x), Points(y)),
++        Size::new(Points(w), Points(h)),
++    )
++}
++
++impl Hosting {
++    /// `None` without a device to draw or render with; `shader` is the
++    /// fill's WGSL.
++    fn new(shader: &str) -> Option<Hosting> {
++        crate::gfx::get().ok()?;
++        Self::on(
++            crate::app::AppView::new(None, Default::default()).unwrap(),
++            shader,
++        )
++    }
++
++    /// As [`Hosting::new`], in `app`.
++    fn on(app: Rc<crate::app::AppView>, shader: &str) -> Option<Hosting> {
++        use windows::Win32::UI::WindowsAndMessaging::{SW_SHOWNOACTIVATE, ShowWindow};
++
++        let surface = app.surface().clone();
++        let mut open = OpenWindow::default();
++        open.options = WindowOptions::new("hosting");
++        open.options.kind = WindowKind::Normal;
++        open.options.attributes = WindowAttributes::for_kind(WindowKind::Normal);
++        open.options.attributes.transparent = Some(true);
++        let layer = Arc::new(ShaderLayer::new(
++            Shader::compile(shader).expect("a valid shader"),
++            &[],
++            &mut Vec::new(),
++        ));
++        {
++            let mut m = surface.mounter.borrow_mut();
++            for item in [
++                MountItem::Create {
++                    id: WINDOW,
++                    kind: ViewKind::Modal,
++                },
++                MountItem::Insert {
++                    parent: ROOT_ID,
++                    child: WINDOW,
++                    before: None,
++                },
++                MountItem::Command {
++                    id: WINDOW,
++                    command: Command::Desktop(Box::new(DesktopCommand::OpenWindow(Box::new(open)))),
++                },
++                MountItem::Create {
++                    id: FILL,
++                    kind: ViewKind::View,
++                },
++                MountItem::Insert {
++                    parent: WINDOW,
++                    child: FILL,
++                    before: None,
++                },
++                MountItem::Shader {
++                    id: FILL,
++                    layer: Some(layer),
++                },
++                MountItem::Create {
++                    id: CARD,
++                    kind: ViewKind::View,
++                },
++                MountItem::Insert {
++                    parent: WINDOW,
++                    child: CARD,
++                    before: None,
++                },
++            ] {
++                m.apply(&surface, &item);
++            }
++            m.end_batch(&surface);
++        }
++        let window = get(&surface, WINDOW).expect("the window");
++        assert!(
++            window.composition.is_some(),
++            "a see-through window composes"
++        );
++        window.show_state.set(ShowState::Opened);
++        window.positioned.set(true);
++        window.pixels.set((200, 140));
++        window.view.state_mut().frame = bounds(0.0, 0.0, 200.0, 140.0);
++        let fill = surface.view(FILL).expect("the fill");
++        fill.state_mut().frame = bounds(20.0, 20.0, 80.0, 60.0);
++        crate::shader::resized(&fill);
++        let card = surface.view(CARD).expect("the card");
++        card.state_mut().frame = bounds(60.0, 60.0, 100.0, 50.0);
++        card.state_mut().style.background_color = Color(0x2244_88ff);
++        // SAFETY: shows the test window without stealing focus.
++        let _ = unsafe { ShowWindow(window.hwnd, SW_SHOWNOACTIVATE) };
++        if !surface.wait_for_shader_renderer() {
++            return None;
++        }
++        Some(Hosting { app, window, fill })
++    }
++
++    fn surface(&self) -> &Rc<Surface> {
++        self.app.surface()
++    }
++
++    fn host(&self) -> &'static str {
++        host_for_test(&self.fill).0
++    }
++
++    /// Whether the window's last frame placed the fill's visual.
++    fn composed(&self) -> bool {
++        let Some(item) = host_for_test(&self.fill).1 else {
++            return false;
++        };
++        self.window
++            .composed
++            .borrow()
++            .iter()
++            .any(|c| Rc::ptr_eq(c, &item))
++    }
++
++    /// Draws the window once its last frame is shown; whether the frame
++    /// showed the fill: drew it, or composed a visual showing it.
++    fn paint(&self) -> bool {
++        if let Some(chain) = self.window.swap.borrow().as_ref() {
++            let _ = chain.wait_ready();
++        }
++        let drawn = bitmaps_for_test();
++        paint(self.surface(), &self.window);
++        bitmaps_for_test() > drawn || (self.composed() && visual_shown_for_test(&self.fill))
++    }
++
++    /// One frame of the fill's ticker, after a while for the GPU.
++    fn tick(&self) {
++        std::thread::sleep(std::time::Duration::from_millis(4));
++        let _ = crate::shader::frame_for_test(self.surface(), &self.fill);
++    }
++
++    /// Draws the window while it asks (before the fill's next frame) and
++    /// ticks, until `host` is reached or 400 rounds passed: whether every
++    /// frame drawn meanwhile showed the fill once one had, and how many
++    /// were drawn while it was promoting.
++    fn run_until(&self, host: &str) -> (bool, u32) {
++        let mut shown = false;
++        let mut always = true;
++        let mut promoting = 0;
++        for _ in 0..400 {
++            for _ in 0..3 {
++                if !self.window.invalid.get() {
++                    break;
++                }
++                promoting += u32::from(self.host() == "promoting");
++                let showed = self.paint();
++                always &= showed || !shown;
++                shown |= showed;
++            }
++            if self.host() == host {
++                break;
++            }
++            self.tick();
++        }
++        (always, promoting)
++    }
++}
++
++impl Drop for Hosting {
++    fn drop(&mut self) {
++        // The textures it opened on the window's device go while the
++        // device does.
++        drop(self.fill.state_mut().shader.take());
++        close_all(self.app.surface());
++        // SAFETY: destroying the test app host window.
++        let _ = unsafe { DestroyWindow(self.app.hwnd()) };
++    }
++}
++
++const MOVING: &str =
++    "fn shade(uv: vec2f) -> vec4f {\n    return vec4f(uv, sin(nsh.time) * 0.5 + 0.5, 1.0);\n}\n";
++
++/// Once the fill stays put for a few of its frames, the window composes its
++/// visual (below the card's layer) and stops drawing it, and its frames ask
++/// for no window frame; every window frame shows it on the way there.
++#[test]
++fn a_settled_fill_is_composed_and_its_frames_ask_for_no_window_frame() {
++    let Some(w) = Hosting::new(MOVING) else {
++        return;
++    };
++    let (shown, promoting) = w.run_until("hosted");
++    assert_eq!(w.host(), "hosted");
++    assert!(promoting > 0, "a window frame was drawn while promoting");
++    assert!(shown, "every window frame showed the fill");
++    w.paint();
++    assert!(w.composed(), "the window composes its visual");
++    assert_eq!(
++        w.window
++            .composition
++            .as_ref()
++            .and_then(|c| c.layer_state_for_test(0))
++            .map(|(target, _)| target),
++        Some(true),
++        "the card is drawn into a layer above the visual"
++    );
++    let serial = serial_for_test(&w.fill);
++    w.window.invalid.set(false);
++    for _ in 0..20 {
++        w.tick();
++    }
++    assert_ne!(
++        serial_for_test(&w.fill),
++        serial,
++        "the visual was presented new frames"
++    );
++    assert!(!w.window.invalid.get(), "no window frame was asked for");
++    // Back to back, faster than the display: frames whose swap chain still
++    // holds the last one are skipped rather than waited for.
++    let serial = serial_for_test(&w.fill);
++    for _ in 0..10 {
++        let _ = crate::shader::frame_for_test(w.surface(), &w.fill);
++    }
++    assert!(
++        serial_for_test(&w.fill) < serial + 10,
++        "a frame on its way skips the next"
++    );
++}
++
++/// A promoted fill's frames go to its visual only once a window frame that
++/// still drew it placed the visual: frames it renders before that stay
++/// drawn by the window.
++#[test]
++fn a_promoted_fill_is_drawn_until_its_window_places_its_visual() {
++    let Some(w) = Hosting::new(MOVING) else {
++        return;
++    };
++    for _ in 0..400 {
++        if w.window.invalid.get() {
++            w.paint();
++        }
++        if w.host() == "promoting" {
++            break;
++        }
++        w.tick();
++    }
++    assert_eq!(w.host(), "promoting");
++    assert!(!w.composed(), "no window frame placed the visual yet");
++    for _ in 0..5 {
++        w.tick();
++    }
++    assert!(
++        !visual_shown_for_test(&w.fill),
++        "unplaced, the visual gets no frame"
++    );
++    assert_eq!(w.host(), "promoting");
++    let drawn = bitmaps_for_test();
++    w.paint();
++    assert_eq!(bitmaps_for_test(), drawn + 1, "the placing frame draws it");
++    assert!(w.composed(), "and places the visual");
++    w.tick();
++    assert_eq!(w.host(), "hosted");
++}
++
++/// A promoting fill whose visual already shows its frames (the ticker names
++/// it hosted only at its next frame) has no shared frame left: the window
++/// composes it without looking for one, so it stays hosted, and a move
++/// leaves with the visual kept where the fill now is.
++#[test]
++fn a_promoting_fill_its_visual_shows_is_composed_not_drawn() {
++    let Some(w) = Hosting::new(MOVING) else {
++        return;
++    };
++    let _ = w.run_until("hosted");
++    promoting_for_test(&w.fill);
++    let drawn = bitmaps_for_test();
++    for _ in 0..2 {
++        w.window.damage.whole();
++        assert!(w.paint(), "the frame shows it");
++        assert_eq!(bitmaps_for_test(), drawn, "nothing left to draw");
++        assert!(w.composed(), "its visual is composed");
++        assert_ne!(w.host(), "drawn", "it stays on its visual");
++    }
++    promoting_for_test(&w.fill);
++    w.fill.state_mut().frame = bounds(30.0, 20.0, 80.0, 60.0);
++    w.window.damage.whole();
++    assert!(w.paint(), "the frame that found it moved shows it");
++    assert_eq!(w.host(), "leaving");
++}
++
++/// Hiding the window ends its fill's hosting: drawn again, and its visual
++/// lets go of the frames.
++#[test]
++fn a_hidden_window_ends_its_fills_hosting() {
++    let Some(w) = Hosting::new(MOVING) else {
++        return;
++    };
++    let _ = w.run_until("hosted");
++    release_surface(&w.window);
++    assert_eq!(w.host(), "drawn");
++    assert!(!visual_shown_for_test(&w.fill), "no visual shows it");
++}
++
++/// A hosted fill its window no longer draws (out of the frame) leaves the
++/// composition and is drawn when it comes back.
++#[test]
++fn a_hosted_fill_the_window_stops_drawing_is_dropped() {
++    let Some(w) = Hosting::new(MOVING) else {
++        return;
++    };
++    let _ = w.run_until("hosted");
++    w.fill.state_mut().frame = bounds(20.0, 20.0, 0.0, 60.0);
++    w.window.damage.whole();
++    w.paint();
++    assert_eq!(w.host(), "drawn");
++    assert!(!w.composed(), "its visual is out of the tree");
++}
++
++/// A fill that moves is drawn again by its window, and every window frame
++/// shows it while it leaves its visual.
++#[test]
++fn a_moved_fill_is_drawn_again_and_shown_on_the_way() {
++    let Some(w) = Hosting::new(MOVING) else {
++        return;
++    };
++    let _ = w.run_until("hosted");
++    assert_eq!(w.host(), "hosted");
++    w.fill.state_mut().frame = bounds(30.0, 20.0, 80.0, 60.0);
++    w.window.damage.whole();
++    assert!(w.paint(), "the frame that found it moved shows it");
++    assert_eq!(w.host(), "leaving");
++    let (always, _) = w.run_until("drawn");
++    assert_eq!(w.host(), "drawn");
++    assert!(always, "every window frame showed the fill");
++    w.window.damage.whole();
++    assert!(w.paint());
++    assert!(!w.composed(), "its visual is out of the tree");
++}
++
++/// A fill whose frames do not change (it reads no clock) renders once and
++/// is never hosted, however many window frames it stays put for.
++#[test]
++fn a_fill_that_renders_once_is_never_hosted() {
++    let still = "fn shade(uv: vec2f) -> vec4f {\n    return vec4f(uv, 0.0, 1.0);\n}\n";
++    let Some(w) = Hosting::new(still) else {
++        return;
++    };
++    for _ in 0..40 {
++        w.tick();
++        w.window.damage.whole();
++        w.paint();
++    }
++    assert_eq!(w.host(), "drawn");
++}
++
++/// What keeps a settled fill drawn, one case each: its frames' pixels are
++/// not the window's (another scale), it has a child, a border, an outline,
++/// a turn, a clipping ancestor with rounded corners, a view reads what is
++/// behind it.
++#[test]
++fn a_fill_the_window_cannot_compose_stays_drawn() {
++    /// Makes the case; what it returns lives as long as the window.
++    type Case = fn(&Hosting) -> Option<NshView>;
++    let cases: [(&str, Case); 7] = [
++        ("another scale", |w| {
++            w.window.scale.set(1.5);
++            None
++        }),
++        ("a child", |w| {
++            let child = NshView::new(110, ViewKind::View);
++            child.insert_before(&w.fill, None);
++            child.state_mut().frame = bounds(0.0, 0.0, 10.0, 10.0);
++            Some(child)
++        }),
++        ("a border", |w| {
++            let mut s = w.fill.state_mut();
++            s.style.borders.widths = nsh_core::geometry::Edges::all(Points(2.0));
++            s.style.borders.colors = [Color(0xff00_00ff); 4];
++            None
++        }),
++        ("an outline", |w| {
++            let mut s = w.fill.state_mut();
++            s.style.outline.width = Points(2.0);
++            s.style.outline.color = Color(0xff00_00ff);
++            None
++        }),
++        ("a turn", |w| {
++            w.fill
++                .state_mut()
++                .style
++                .transform
++                .push(nsh_core::TransformKind::Rotate, 30.0);
++            None
++        }),
++        ("a rounded clip", |w| {
++            let mut s = w.window.view.state_mut();
++            s.style.overflow_hidden = true;
++            s.style.border_radius = Points(12.0);
++            None
++        }),
++        ("a backdrop reader", |w| {
++            let reader = NshView::new(111, ViewKind::View);
++            w.surface()
++                .backdrop_readers
++                .borrow_mut()
++                .push(reader.downgrade());
++            Some(reader)
++        }),
++    ];
++    for (case, make) in cases {
++        let Some(w) = Hosting::new(MOVING) else {
++            return;
++        };
++        let _kept = make(&w);
++        for _ in 0..60 {
++            w.tick();
++            w.window.damage.whole();
++            w.paint();
++        }
++        assert_eq!(w.host(), "drawn", "{case}");
++    }
++}
++
++/// Whether this is the test's own process; otherwise runs `name` alone in
++/// one and asserts it passed. A process has one DX12 replacement, and its
++/// hardware device is the one every test in it would share.
++#[cfg(feature = "dx12-shader-recovery")]
++fn alone(name: &str) -> bool {
++    let args = ["--ignored", "--exact", name];
++    if std::env::args().skip(1).eq(args.iter().copied()) {
++        return true;
++    }
++    let status = std::process::Command::new(std::env::current_exe().expect("the test binary"))
++        .args(args)
++        .status()
++        .expect("the test's own process");
++    assert!(status.success(), "alone: {status}");
++    false
++}
++
++/// A Rust root that sends nothing after its first frame: the engine a
++/// replacement device's fallback goes through.
++#[cfg(feature = "dx12-shader-recovery")]
++#[nsh_core::prelude::component]
++fn Still() -> impl nsh_core::prelude::IntoElement {
++    nsh_core::prelude::view()
++}
++
++/// A driver reset while a fill is hosted: its window takes it back and its
++/// visual lets go of the removed device's frames; on the replacement device
++/// it settles onto a visual again, which is presented new frames. Its device
++/// is one apart from the process's own, as nsh-engine's removal tests do.
++#[cfg(feature = "dx12-shader-recovery")]
++#[test]
++#[ignore = "requires a GPU supporting independent DX12 devices and a process of its own; run a_removed_device_ends_hosting_and_its_replacement_hosts_again --ignored"]
++fn a_removed_device_ends_hosting_and_its_replacement_hosts_again() {
++    if !alone(
++        "app_window::hosting_tests::a_removed_device_ends_hosting_and_its_replacement_hosts_again",
++    ) {
++        return;
++    }
++    let app = crate::app::AppView::new(None, Default::default()).unwrap();
++    // Before the window: starting an engine closes the surface's windows.
++    app.surface()
++        .start(nsh_engine::EngineConfig::new(nsh_engine::App::Rust(
++            nsh_core::element::Root::new::<Still>(|| ()),
++        )));
++    let surface = app.surface().clone();
++    assert!(surface.wait_for_shader_renderer(), "a shader device");
++    // The fill renders on a device apart from the process's own, which a
++    // removal would leave nothing to be replaced beside.
++    let apart = surface
++        .shader_renderer()
++        .and_then(|d| d.independent_for_test())
++        .expect("a device apart");
++    surface.set_shader_renderer_for_test(apart);
++    let w = Hosting::on(app, MOVING).expect("a shader device");
++    w.surface().drain();
++    let _ = w.run_until("hosted");
++    assert_eq!(w.host(), "hosted");
++    let old = w.surface().shader_renderer().expect("the device");
++    assert!(old.remove_dx12_for_test(), "a DX12 device, removed");
++    w.tick();
++    w.window.damage.whole();
++    // Nothing renders on a removed device: the frame that finds it ends the hosting, so no
++    // visual of it stays over the window.
++    w.paint();
++    assert_eq!(w.host(), "drawn");
++    assert!(!w.composed(), "its visual is out of the tree");
++    assert!(!visual_shown_for_test(&w.fill), "its visual lets go");
++    drop(old);
++    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
++    let new = loop {
++        w.surface().drain();
++        if let Some(new) = w.surface().shader_renderer() {
++            break new;
++        }
++        assert!(std::time::Instant::now() < end, "no replacement device");
++        std::thread::sleep(std::time::Duration::from_millis(2));
++    };
++    assert!(!new.dx12_lost(), "the replacement is live");
++    drop(new);
++    let (shown, _) = w.run_until("hosted");
++    assert_eq!(w.host(), "hosted", "hosted again on the replacement");
++    assert!(shown, "every window frame showed the fill");
++    let serial = serial_for_test(&w.fill);
++    for _ in 0..20 {
++        w.tick();
++    }
++    assert_ne!(
++        serial_for_test(&w.fill),
++        serial,
++        "its visual is presented new frames"
++    );
++    w.surface().stop();
++}
++
++/// The backdrop behind a captured window: a solid window of the test's own
++/// in Windows' topmost band, under the test window.
++struct Backdrop(HWND);
++
++/// Its color, BGRA as captured.
++const BACKDROP: [u8; 4] = [0, 0xff, 0, 0xff];
++
++impl Backdrop {
++    /// Covers `window` and a margin, and puts `window` on top of it.
++    fn under(window: HWND) -> Backdrop {
++        use windows::{
++            Win32::{
++                Foundation::COLORREF,
++                Graphics::Gdi::{CreateSolidBrush, UpdateWindow},
++                System::LibraryLoader::GetModuleHandleW,
++            },
++            core::w,
++        };
++
++        // SAFETY: this module's own handle.
++        let module = unsafe { GetModuleHandleW(None) }.expect("the module");
++        let class = WNDCLASSW {
++            lpfnWndProc: Some(backdrop_proc),
++            hInstance: module.into(),
++            // SAFETY: a solid brush the class keeps for the process's life.
++            hbrBackground: unsafe { CreateSolidBrush(COLORREF(0x0000_ff00)) },
++            lpszClassName: w!("NshHostingBackdrop"),
++            ..Default::default()
++        };
++        // SAFETY: a class of static strings and a live module; a second registration fails harmlessly.
++        let _ = unsafe { RegisterClassW(&raw const class) };
++        let mut rect = RECT::default();
++        // SAFETY: reads the test window's live bounds into a local.
++        unsafe { GetWindowRect(window, &raw mut rect) }.expect("the window's bounds");
++        let margin = 40;
++        // SAFETY: a popup of the class above, owned by this thread.
++        let backdrop = unsafe {
++            CreateWindowExW(
++                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
++                w!("NshHostingBackdrop"),
++                w!("backdrop"),
++                WS_POPUP | WS_VISIBLE,
++                rect.left - margin,
++                rect.top - margin,
++                rect.right - rect.left + 2 * margin,
++                rect.bottom - rect.top + 2 * margin,
++                None,
++                None,
++                Some(module.into()),
++                None,
++            )
++        }
++        .expect("the backdrop");
++        // SAFETY: paints the class brush now; nothing pumps the backdrop's messages.
++        let _ = unsafe { UpdateWindow(backdrop) };
++        // SAFETY: raises the test's own window above the backdrop, unactivated.
++        unsafe {
++            SetWindowPos(
++                window,
++                Some(HWND_TOPMOST),
++                0,
++                0,
++                0,
++                0,
++                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
++            )
++        }
++        .expect("the window on top");
++        Backdrop(backdrop)
++    }
++}
++
++extern "system" fn backdrop_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
++    // SAFETY: the default handling of a message to the backdrop.
++    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
++}
++
++impl Drop for Backdrop {
++    fn drop(&mut self) {
++        // SAFETY: destroys the test's own backdrop.
++        let _ = unsafe { DestroyWindow(self.0) };
++    }
++}
++
++/// `rect` (screen pixels) of one frame of its display, captured as the
++/// brain does (Windows Graphics Capture of the monitor, the cursor left
++/// out): only `rect` is copied off the GPU, and its pixels stay here.
++fn capture(rect: RECT) -> Vec<[u8; 4]> {
++    use std::time::{Duration, Instant};
++
++    use windows::{
++        Graphics::{
++            Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem},
++            DirectX::{Direct3D11::IDirect3DDevice, DirectXPixelFormat},
++        },
++        Win32::{
++            Graphics::{
++                Direct3D11::{
++                    D3D11_BOX, D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE,
++                    D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING, ID3D11Texture2D,
++                },
++                Dxgi::IDXGIDevice,
++                Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromRect},
++            },
++            System::WinRT::{
++                Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess},
++                Graphics::Capture::IGraphicsCaptureItemInterop,
++            },
++        },
++        core::Interface,
++    };
++
++    let gfx = crate::gfx::get().expect("the thread's devices");
++    let dxgi: IDXGIDevice = gfx.d3d.cast().expect("a DXGI device");
++    // SAFETY: wraps the thread's live device for WinRT.
++    let winrt: IDirect3DDevice = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi) }
++        .and_then(|d| d.cast())
++        .expect("a WinRT device");
++    // SAFETY: `rect` is a readable local; asks which monitor holds it.
++    let monitor = unsafe { MonitorFromRect(&raw const rect, MONITOR_DEFAULTTONULL) };
++    let mut info = MONITORINFO {
++        cbSize: u32::try_from(size_of::<MONITORINFO>()).expect("a small struct"),
++        ..Default::default()
++    };
++    // SAFETY: `info` is writable and sized.
++    assert!(
++        unsafe { GetMonitorInfoW(monitor, &raw mut info) }.as_bool(),
++        "a display holds the window"
++    );
++    let display = info.rcMonitor;
++    assert!(
++        rect.left >= display.left
++            && rect.top >= display.top
++            && rect.right <= display.right
++            && rect.bottom <= display.bottom,
++        "the window lies on one display"
++    );
++    let interop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()
++        .expect("capture");
++    // SAFETY: `monitor` came from MonitorFromRect just now.
++    let item: GraphicsCaptureItem =
++        unsafe { interop.CreateForMonitor(monitor) }.expect("the display's item");
++    let size = item.Size().expect("its size");
++    let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
++        &winrt,
++        DirectXPixelFormat::B8G8R8A8UIntNormalized,
++        1,
++        size,
++    )
++    .expect("a frame pool");
++    let session = pool.CreateCaptureSession(&item).expect("a session");
++    // Without borderless access Windows draws its border on screen, never in the frame.
++    let _ = session.SetIsBorderRequired(false);
++    session
++        .SetIsCursorCaptureEnabled(false)
++        .expect("the cursor left out");
++    session.StartCapture().expect("capturing");
++    let end = Instant::now() + Duration::from_secs(2);
++    let frame = loop {
++        match pool.TryGetNextFrame() {
++            Ok(frame) => break frame,
++            Err(error) if error.code().is_ok() => {
++                assert!(Instant::now() < end, "no display frame");
++                std::thread::sleep(Duration::from_millis(1));
++            }
++            Err(error) => panic!("a display frame: {error}"),
++        }
++    };
++    let access: IDirect3DDxgiInterfaceAccess = frame
++        .Surface()
++        .and_then(|s| s.cast())
++        .expect("the frame's surface");
++    // SAFETY: WGC exposes the frame's live texture through this documented interface.
++    let source: ID3D11Texture2D = unsafe { access.GetInterface() }.expect("its texture");
++    let mut desc = D3D11_TEXTURE2D_DESC::default();
++    // SAFETY: `source` is live and `desc` writable.
++    unsafe { source.GetDesc(&raw mut desc) };
++    let width = u32::try_from(rect.right - rect.left).expect("a width");
++    let height = u32::try_from(rect.bottom - rect.top).expect("a height");
++    desc.Width = width;
++    desc.Height = height;
++    desc.MipLevels = 1;
++    desc.ArraySize = 1;
++    desc.Usage = D3D11_USAGE_STAGING;
++    desc.BindFlags = 0;
++    desc.CPUAccessFlags = u32::try_from(D3D11_CPU_ACCESS_READ.0).expect("a flag");
++    desc.MiscFlags = 0;
++    let mut staging = None;
++    // SAFETY: a CPU-readable texture of the source's format and the rectangle's size.
++    unsafe {
++        gfx.d3d
++            .CreateTexture2D(&raw const desc, None, Some(&raw mut staging))
++    }
++    .expect("a staging texture");
++    let staging = staging.expect("a staging texture");
++    let left = u32::try_from(rect.left - display.left).expect("inside the display");
++    let top = u32::try_from(rect.top - display.top).expect("inside the display");
++    let region = D3D11_BOX {
++        left,
++        top,
++        right: left + width,
++        bottom: top + height,
++        front: 0,
++        back: 1,
++    };
++    // SAFETY: the thread's own immediate context.
++    let context = unsafe { gfx.d3d.GetImmediateContext() }.expect("a context");
++    // SAFETY: the box lies inside the display's texture and fits the staging one; one format.
++    unsafe {
++        context.CopySubresourceRegion(&staging, 0, 0, 0, 0, &source, 0, Some(&raw const region));
++    }
++    frame.Close().expect("the frame released");
++    session.Close().expect("the session closed");
++    pool.Close().expect("the pool closed");
++    let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
++    // SAFETY: subresource zero exists and is not mapped; `mapped` is writable.
++    unsafe { context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&raw mut mapped)) }
++        .expect("the copy mapped");
++    let pitch = usize::try_from(mapped.RowPitch).expect("a pitch");
++    let (columns, rows) = (
++        usize::try_from(width).expect("a width"),
++        usize::try_from(height).expect("a height"),
++    );
++    let mut pixels = Vec::with_capacity(columns * rows);
++    for y in 0..rows {
++        // SAFETY: a mapped staging texture spans RowPitch bytes for each of its rows, at
++        // least a row of pixels; nothing writes it while mapped.
++        let bytes = unsafe {
++            std::slice::from_raw_parts(mapped.pData.cast::<u8>().add(y * pitch), columns * 4)
++        };
++        pixels.extend(bytes.chunks_exact(4).map(|p| [p[0], p[1], p[2], p[3]]));
++    }
++    // SAFETY: mapped above.
++    unsafe { context.Unmap(&staging, 0) };
++    pixels
++}
++
++/// A fill that stays orange (red full, no blue) while it reads the clock.
++const ORANGE: &str = "fn shade(uv: vec2f) -> vec4f {\n    return vec4f(1.0, 0.5 + 0.25 * sin(nsh.time), 0.0, 1.0);\n}\n";
++
++/// Kept out of capture as the dock is for a screen hold, a window whose fill
++/// is hosted shows none of it, its visual included: a display capture of
++/// its rectangle reads only the solid backdrop behind it. Before that, the
++/// same capture reads the fill there, so it does see the window.
++#[test]
++#[ignore = "requires a GPU, Windows 10 2004 or later and a desktop nobody is using (two windows go on top for a second); run a_hosted_fill_stays_out_of_a_capture_its_window_is_kept_out_of --ignored"]
++fn a_hosted_fill_stays_out_of_a_capture_its_window_is_kept_out_of() {
++    use windows::Win32::{Foundation::POINT, Graphics::Gdi::ClientToScreen};
++
++    let w = Hosting::new(ORANGE).expect("a shader device");
++    let _backdrop = Backdrop::under(w.window.hwnd);
++    let _ = w.run_until("hosted");
++    assert_eq!(w.host(), "hosted");
++    let settle = || {
++        for _ in 0..25 {
++            w.tick();
++        }
++    };
++    settle();
++    let mut origin = POINT::default();
++    // SAFETY: maps the test window's client origin into a local.
++    assert!(unsafe { ClientToScreen(w.window.hwnd, &raw mut origin) }.as_bool());
++    let scale = w.window.scale.get();
++    let px = |points: f32| (points * scale).round() as i32;
++    let width = px(200.0);
++    let rect = RECT {
++        left: origin.x,
++        top: origin.y,
++        right: origin.x + width,
++        bottom: origin.y + px(140.0),
++    };
++    let at = |pixels: &[[u8; 4]], x: f32, y: f32| {
++        pixels[usize::try_from(px(y) * width + px(x)).expect("inside")]
++    };
++    let shown = capture(rect);
++    // The fill alone at (40, 40) points; the card covers it only from (60, 60).
++    let fill = at(&shown, 40.0, 40.0);
++    assert!(
++        fill[2] >= 0xf0 && fill[0] <= 0x10,
++        "the capture reads the hosted fill"
++    );
++    assert_eq!(
++        at(&shown, 180.0, 10.0),
++        BACKDROP,
++        "and the backdrop around it"
++    );
++    // SAFETY: the test's own window, kept out of capture as Kumochi keeps the dock.
++    unsafe { SetWindowDisplayAffinity(w.window.hwnd, WDA_EXCLUDEFROMCAPTURE) }
++        .expect("kept out of capture");
++    settle();
++    assert_eq!(w.host(), "hosted", "still hosted while kept out");
++    let kept_out = capture(rect);
++    let seen = kept_out.iter().filter(|&&p| p != BACKDROP).count();
++    assert_eq!(seen, 0, "pixels of {} not the backdrop", kept_out.len());
++}
 diff --git a/src/chrome.rs b/src/chrome.rs
 index 23028ed..b65640f 100644
 --- a/src/chrome.rs
@@ -1232,11 +2173,11 @@ index 23028ed..b65640f 100644
          }
      }
 diff --git a/src/compose.rs b/src/compose.rs
-index 7f4d9f7..9e7f358 100644
+index 7f4d9f7..e76529a 100644
 --- a/src/compose.rs
 +++ b/src/compose.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: partial frames of composing windows and layer release (docs/development/shell-nsh.md).
++// Modified for Kumochi: partial frames of composing windows, layer release and shader views on visuals (docs/development/shell-nsh.md).
  //! Window composition: web views, and native components that bring a
  //! visual of their own (`crate::native`), between the content nsh draws
  //! below them and the content it draws above them. A component's visual
@@ -1289,6 +2230,54 @@ index 7f4d9f7..9e7f358 100644
      }
  
      #[cfg(test)]
+@@ -583,8 +602,8 @@ pub(crate) fn composition_swap_chain(
+ 
+ /// A web view's visuals: an outer one with its ancestors' clip (window
+ /// pixels) and its opacity, holding an inner one with its transform and
+-/// rounded corners, which WebView2 draws the page into.
+-#[cfg_attr(not(feature = "webview"), allow(dead_code))]
++/// rounded corners, which WebView2 draws the page into. A fill shader's
++/// frames are presented to one the same way (`crate::shader::host`).
+ pub(crate) struct Portal {
+     /// Kept while the web view lives: the window composes while it has one.
+     _composition: Rc<Composition>,
+@@ -595,7 +614,6 @@ pub(crate) struct Portal {
+     applied: Cell<Option<Placement>>,
+ }
+ 
+-#[cfg_attr(not(feature = "webview"), allow(dead_code))]
+ impl Portal {
+     /// Visuals in `composition` for a web view.
+     pub(crate) fn new(composition: Rc<Composition>) -> Result<Portal> {
+@@ -627,6 +645,11 @@ impl Portal {
+         &self.outer
+     }
+ 
++    /// The composition its visuals are in.
++    pub(crate) fn composition(&self) -> &Composition {
++        &self._composition
++    }
++
+     /// Commits the composition after WebView2 took the target
+     /// (`SetRootVisualTarget`): the page shows only once the device
+     /// commits, and a window that draws no new frame (a static page,
+@@ -668,6 +691,16 @@ impl Portal {
+         }
+     }
+ 
++    /// Takes the content presented to its visual out and commits, so the
++    /// composition holds none of it.
++    pub(crate) fn clear(&self) {
++        // SAFETY: a plain call on the live visual, on its thread.
++        if let Err(err) = unsafe { self.inner.SetContent(None) } {
++            log::warn!("compose: clearing a visual failed: {err}");
++        }
++        self.commit();
++    }
++
+     /// The web view was not drawn: its visual is out of the tree until it
+     /// is drawn again (the next arrangement leaves it out).
+     pub(crate) fn hidden(&self) {
 diff --git a/src/dev.rs b/src/dev.rs
 index 0016a9c..1b5dd9f 100644
 --- a/src/dev.rs
@@ -2137,15 +3126,34 @@ index 64f0e21..1d17e80 100644
  }
  
 diff --git a/src/render.rs b/src/render.rs
-index 81580bb..e48962b 100644
+index 81580bb..5427883 100644
 --- a/src/render.rs
 +++ b/src/render.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: partial frames of composing windows and dropped projected items (docs/development/shell-nsh.md).
++// Modified for Kumochi: partial frames of composing windows, dropped projected items and shader views on visuals (docs/development/shell-nsh.md).
  //! Drawing a surface's view tree with Direct2D.
  //!
  //! [`frame`] draws the whole tree of a surface into its window's swap
-@@ -342,7 +343,7 @@ impl<'a> DrawCx<'a> {
+@@ -206,6 +207,10 @@ pub(crate) struct DrawCx<'a> {
+     /// The pass draws the window's frame: views record where they were
+     /// painted (not in snapshots, which leave the screen as it is).
+     pub(crate) records: bool,
++    /// The pass draws the frame of a window of the app's own, which may
++    /// compose a fill shader's visual rather than draw it
++    /// (`crate::shader::host`); false in every other pass.
++    pub(crate) hosts: bool,
+     /// The views whose `backdropFilter` this pass drew: they read what is
+     /// behind them, so a partial frame that meets one draws all of it
+     /// ([`crate::shader::backdrop_areas_in`]).
+@@ -303,6 +308,7 @@ impl<'a> DrawCx<'a> {
+             clip_skip: 0,
+             group_area: None,
+             records: false,
++            hosts: false,
+             filter_readers: Vec::new(),
+             opaque_target: false,
+             translucent_layers: 0,
+@@ -342,7 +348,7 @@ impl<'a> DrawCx<'a> {
  
      /// What the window and the clips pushed so far leave visible (DIPs of
      /// the window), in the window's pass.
@@ -2154,7 +3162,69 @@ index 81580bb..e48962b 100644
          let window = self.window?;
          let clip = self.clip_bounds();
          Some(D2D_RECT_F {
-@@ -1642,13 +1643,14 @@ fn draw_projected(cx: &mut DrawCx<'_>, view: &NshView, world: Mat4, opacity: f32
+@@ -375,9 +381,14 @@ impl<'a> DrawCx<'a> {
+     /// drawn here: records where it goes, and what follows goes into the
+     /// next layer.
+     fn compose(&mut self, item: &Rc<dyn Hosted>, m: Mat4, size: (f32, f32), radii: [f32; 4]) {
+-        let Some(at) = self.placement(m, size, radii) else {
+-            return;
+-        };
++        if let Some(at) = self.placement(m, size, radii) {
++            self.compose_at(item, at);
++        }
++    }
++
++    /// A composed item goes at `at` ([`DrawCx::placement`]): what follows
++    /// goes into the next layer.
++    pub(crate) fn compose_at(&mut self, item: &Rc<dyn Hosted>, at: Placement) {
+         self.composed.push(Composed {
+             item: item.clone(),
+             at,
+@@ -387,9 +398,33 @@ impl<'a> DrawCx<'a> {
+         }
+     }
+ 
++    /// Whether the pass splits its drawing around the items of
++    /// `composition`: they can be composed in it.
++    pub(crate) fn composes_in(&self, composition: &Composition) -> bool {
++        self.split
++            .as_ref()
++            .is_some_and(|s| std::ptr::eq(s.composition, composition))
++    }
++
++    /// Whether every clip pushed is a rectangle (what a composed item's
++    /// [`Placement`] can hold): no rounded clip, mask or opacity brush.
++    pub(crate) fn clips_are_rects(&self) -> bool {
++        self.pushed.iter().all(|p| {
++            !matches!(
++                p,
++                Pushed::Layer { mask: Some(_), .. } | Pushed::Layer { brush: Some(_), .. }
++            )
++        })
++    }
++
+     /// Where something of `size` points with `radii`, at `m`, goes in the
+     /// window (pixels), or `None` when it is empty or clipped away.
+-    fn placement(&self, m: Mat4, size: (f32, f32), radii: [f32; 4]) -> Option<Placement> {
++    pub(crate) fn placement(
++        &self,
++        m: Mat4,
++        size: (f32, f32),
++        radii: [f32; 4],
++    ) -> Option<Placement> {
+         let s = self.scale;
+         let t = m.to_3x2();
+         // The page's pixels are the view's points times the scale: the
+@@ -1466,7 +1501,7 @@ pub(super) fn draw_content_inner(
+         } else {
+             crate::decor::draw_background(cx, &state);
+         }
+-        crate::shader::draw(cx, &state);
++        crate::shader::draw(cx, view, &state);
+     }
+     let clip = state.clips();
+     let (w, h) = (state.frame.size.width.0, state.frame.size.height.0);
+@@ -1642,13 +1677,14 @@ fn draw_projected(cx: &mut DrawCx<'_>, view: &NshView, world: Mat4, opacity: f32
      // is applied only to this render traversal so the live view tree's
      // projected transform stays intact for `view.to_window()` / IME queries.
      let base = Mat4::new().translate(-area.origin.x.0, -area.origin.y.0);
@@ -2175,7 +3245,7 @@ index 81580bb..e48962b 100644
      if !drawn {
          return;
      }
-@@ -1928,8 +1930,8 @@ pub(crate) fn frame(surface: &Rc<Surface>) -> bool {
+@@ -1928,8 +1964,8 @@ pub(crate) fn frame(surface: &Rc<Surface>) -> bool {
      // without one the frame is the one swap chain, drawn and presented as
      // always.
      let composition = surface.composition();
@@ -2186,7 +3256,7 @@ index 81580bb..e48962b 100644
      let damage = surface.take_damage();
      // So does one that shows backdrops: a frame finds where they go by
      // drawing their views.
-@@ -1939,7 +1941,7 @@ pub(crate) fn frame(surface: &Rc<Surface>) -> bool {
+@@ -1939,7 +1975,7 @@ pub(crate) fn frame(surface: &Rc<Surface>) -> bool {
          .as_ref()
          .is_some_and(|b| b.has_backdrops());
      let changed = damage
@@ -2195,7 +3265,7 @@ index 81580bb..e48962b 100644
          .map(|rects| merged(pixel_rects(&rects, scale, size)));
      // All of it outside the window (an animation scrolled away): the window
      // already shows this frame, and drawing it whole would cost every frame.
-@@ -2003,7 +2005,11 @@ pub(crate) fn frame(surface: &Rc<Surface>) -> bool {
+@@ -2003,7 +2039,11 @@ pub(crate) fn frame(surface: &Rc<Surface>) -> bool {
              }
              drop(swap);
              surface.items_placed(drawn.items, redraw.as_deref());
@@ -2208,7 +3278,7 @@ index 81580bb..e48962b 100644
              if let Some(base) = surface.base.borrow().as_deref() {
                  base.backdrops_placed(&drawn.backdrops);
              }
-@@ -2356,11 +2362,12 @@ pub(crate) fn window_frame(surface: &Rc<Surface>, frame: WindowFrame<'_>) -> boo
+@@ -2356,11 +2396,12 @@ pub(crate) fn window_frame(surface: &Rc<Surface>, frame: WindowFrame<'_>) -> boo
          }
      };
      // What changed, in pixels (`None`: everything), as the main window's
@@ -2223,7 +3293,15 @@ index 81580bb..e48962b 100644
          .map(|rects| merged(pixel_rects(&rects, scale, size)));
      if changed.as_ref().is_some_and(Vec::is_empty) && chain.shows_a_frame() {
          return false;
-@@ -2421,13 +2428,17 @@ pub(crate) fn window_frame(surface: &Rc<Surface>, frame: WindowFrame<'_>) -> boo
+@@ -2382,6 +2423,7 @@ pub(crate) fn window_frame(surface: &Rc<Surface>, frame: WindowFrame<'_>) -> boo
+     let window = Some((root, size));
+     let fps = surface.fps();
+     let started = fps.as_ref().map(|_| std::time::Instant::now());
++    crate::shader::pass_begins();
+     let drawn = draw_into(
+         surface,
+         &gfx,
+@@ -2421,13 +2463,18 @@ pub(crate) fn window_frame(surface: &Rc<Surface>, frame: WindowFrame<'_>) -> boo
              }
              drop(swap);
              crate::surface::items_placed(hwnd, placed, drawn.items, redraw.as_deref());
@@ -2240,10 +3318,20 @@ index 81580bb..e48962b 100644
 +                damage.whole();
 +                crate::window::invalidate(hwnd);
 +            }
++            crate::shader::window_drawn();
              if let Some(base) = base {
                  base.backdrops_placed(&drawn.backdrops);
              }
-@@ -2854,7 +2865,7 @@ pub(crate) fn snapshot(
+@@ -2705,6 +2752,8 @@ pub(crate) fn draw_into(
+     // Views record where the window's frame painted them (a window of the
+     // app's own draws its root alone, whose views are its own).
+     cx.records = !offscreen;
++    cx.hosts =
++        !offscreen && window.is_some_and(|root| crate::app_window::composes(surface, root.id()));
+     // A see-through window (it clears to transparent) shows the system's
+     // blur under its backdrop views.
+     if !offscreen && background.a <= 0.0 && crate::backdrop::supported() {
+@@ -2854,7 +2903,7 @@ pub(crate) fn snapshot(
  }
  
  #[cfg(test)]
@@ -2252,7 +3340,7 @@ index 81580bb..e48962b 100644
      use nsh_core::{BoxShadow, Edges, Effects, NodeId, TransformKind};
  
      use super::*;
-@@ -2935,7 +2946,7 @@ mod tests {
+@@ -2935,7 +2984,7 @@ mod tests {
      }
  
      /// A target bitmap of `size` pixels and a way to read it back.
@@ -2261,7 +3349,7 @@ index 81580bb..e48962b 100644
          let props = D2D1_BITMAP_PROPERTIES1 {
              pixelFormat: D2D1_PIXEL_FORMAT {
                  format: DXGI_FORMAT_B8G8R8A8_UNORM,
-@@ -2954,7 +2965,7 @@ mod tests {
+@@ -2954,7 +3003,7 @@ mod tests {
          unsafe { gfx.dc.CreateBitmap(size, None, 0, &props) }.unwrap()
      }
  
@@ -2270,7 +3358,7 @@ index 81580bb..e48962b 100644
          let props = D2D1_BITMAP_PROPERTIES1 {
              pixelFormat: D2D1_PIXEL_FORMAT {
                  format: DXGI_FORMAT_B8G8R8A8_UNORM,
-@@ -5470,19 +5481,6 @@ mod tests {
+@@ -5470,19 +5519,6 @@ mod tests {
          (text, layout, measured)
      }
  
@@ -2290,7 +3378,7 @@ index 81580bb..e48962b 100644
      #[test]
      fn translating_subtree_caches_and_skips_descendant_draws() {
          let Ok(gfx) = gfx::get() else {
-@@ -5575,12 +5573,11 @@ mod tests {
+@@ -5575,12 +5611,11 @@ mod tests {
      }
  
      #[test]
@@ -2305,7 +3393,7 @@ index 81580bb..e48962b 100644
          let white = Color::rgba(255, 255, 255, 255);
  
          for scale in [1.0f32, 1.25, 1.5, 2.0] {
-@@ -5664,7 +5661,7 @@ mod tests {
+@@ -5664,7 +5699,7 @@ mod tests {
                  let got = read_opaque(&gfx, &cached_bmp, size);
                  let want = read_opaque(&gfx, &uncached_bmp, size);
  
@@ -2314,7 +3402,7 @@ index 81580bb..e48962b 100644
                  let x0 = ((40.0 + 12.0) * scale).floor() as u32;
                  let x1 = ((40.0 + 12.0 + measured.width.0) * scale)
                      .ceil()
-@@ -5698,19 +5695,17 @@ mod tests {
+@@ -5698,19 +5733,17 @@ mod tests {
                      "scale {scale} tier_self_bg {tier_self_bg}: cached text differed from uncached"
                  );
                  assert!(ink > 0, "expected rendered text ink at scale {scale}");
@@ -2339,7 +3427,7 @@ index 81580bb..e48962b 100644
          let Ok(gfx) = gfx::get() else {
              return;
          };
-@@ -5742,7 +5737,7 @@ mod tests {
+@@ -5742,7 +5775,7 @@ mod tests {
          );
          pane.state_mut().style.background_color = Color::TRANSPARENT;
  
@@ -2348,7 +3436,7 @@ index 81580bb..e48962b 100644
          let tv = view(
              Some(&pane),
              8,
-@@ -5781,7 +5776,7 @@ mod tests {
+@@ -5781,7 +5814,7 @@ mod tests {
              None,
          )
          .unwrap();
@@ -2357,7 +3445,7 @@ index 81580bb..e48962b 100644
          assert_eq!(motion_cache_bytes_for_test(), 0);
  
          let direct = opaque_target(&gfx, size);
-@@ -5790,24 +5785,26 @@ mod tests {
+@@ -5790,24 +5823,26 @@ mod tests {
          let want = read_opaque(&gfx, &direct, size);
          assert_eq!(got, want);
  
@@ -2777,25 +3865,509 @@ index 0000000..cc99593
 +        assert_eq!(after_fallback(Some(3), &applied, now), None);
 +    }
 +}
+diff --git a/src/shader/host.rs b/src/shader/host.rs
+new file mode 100644
+index 0000000..1e2f85d
+--- /dev/null
++++ b/src/shader/host.rs
+@@ -0,0 +1,459 @@
++// Modified for Kumochi: shader views on visuals (docs/development/shell-nsh.md).
++//! Fill shaders a window composes instead of drawing. A fill that stays
++//! where a window of the app's own puts it for [`SETTLE`] of its frames
++//! presents its frames to a DirectComposition visual of its own
++//! ([`ShaderView::show_on_visual`]), which the window places like a web
++//! view's ([`crate::compose`]): a frame where only the shader changed then
++//! draws nothing of the window. Any frame that finds it moved, or no longer
++//! [`eligible`], draws it again.
++//!
++//! Every switch is made before the old path breaks, so each frame of the
++//! window shows the fill one way or the other:
++//!
++//! - promoting: the window composes the visual and still draws the fill's
++//!   shared frame under it (a whole frame); only once that frame placed the
++//!   visual do the fill's frames go to it, and once it shows one the next
++//!   window frame stops drawing the fill;
++//! - leaving: frames go back to shared textures, and the visual stays
++//!   placed until one of them can be drawn; that frame drops it.
++//!
++//! The pass only reads the view, so what it decides is asked
++//! ([`Ask`]) and done once the window's frame is presented
++//! ([`window_drawn`]).
++
++use std::{
++    cell::{Cell, RefCell},
++    rc::{Rc, Weak},
++};
++
++use nsh_core::NodeId;
++use windows::{
++    Win32::{Foundation::HWND, Graphics::DirectComposition::IDCompositionVisual2},
++    core::Interface,
++};
++
++use super::ShaderState;
++use crate::{
++    compose::{Placement, Portal},
++    render::DrawCx,
++    surface::Surface,
++    view::{Hosted, NshView, ViewState},
++};
++
++/// The new frames of its own a fill shows in a row, staying put, before it
++/// is hosted: one that renders once (a warm-up), stays still or moves never
++/// is.
++pub(crate) const SETTLE: u8 = 2;
++
++/// How a fill's frames reach its window.
++#[derive(Default)]
++pub(crate) enum Host {
++    /// Drawn by the window, from shared textures or read back.
++    #[default]
++    Drawn,
++    /// Composed, and still drawn until the visual shows a frame.
++    Promoting(Rc<HostedShader>),
++    /// Composed only: its frames ask nothing of the window.
++    Hosted(Rc<HostedShader>),
++    /// Frames on shared textures again, composed until one can be drawn.
++    Leaving(Rc<HostedShader>),
++}
++
++/// What a window's frame asks of a fill's hosting.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum Ask {
++    Promote,
++    /// A window frame placed the visual: the fill's frames go to it.
++    Show,
++    Leave,
++    Drop,
++}
++
++thread_local! {
++    /// What the window's frame asked, done once it is presented.
++    static ASKED: RefCell<Vec<(Weak<Surface>, NodeId, Ask)>> = const { RefCell::new(Vec::new()) };
++}
++
++fn ask(surface: &Weak<Surface>, id: NodeId, what: Ask) {
++    ASKED.with(|a| a.borrow_mut().push((surface.clone(), id, what)));
++}
++
++/// A fill's visual in its window's composition.
++pub(crate) struct HostedShader {
++    portal: Portal,
++    surface: Weak<Surface>,
++    id: NodeId,
++    /// The fill's frames go to the visual.
++    shown_on: Cell<bool>,
++}
++
++impl Hosted for HostedShader {
++    fn draw(&self, _cx: &mut DrawCx<'_>, _size: (f32, f32)) {}
++
++    fn hit(&self, _x: f32, _y: f32, _size: (f32, f32)) -> bool {
++        false
++    }
++
++    fn composed(&self) -> bool {
++        true
++    }
++
++    fn visual(&self) -> Option<IDCompositionVisual2> {
++        Some(self.portal.visual().clone())
++    }
++
++    fn compose_at_in(&self, _owner: HWND, at: Option<&Placement>) -> bool {
++        match at {
++            Some(at) => {
++                self.portal.place(at);
++                true
++            }
++            None => {
++                // Not drawn: out of the tree, and its frames stop.
++                self.portal.hidden();
++                ask(&self.surface, self.id, Ask::Drop);
++                false
++            }
++        }
++    }
++
++    fn released(&self) {
++        let Some(view) = self.surface.upgrade().and_then(|s| s.view(self.id)) else {
++            return;
++        };
++        if let Some(mut state) = view.try_state_mut()
++            && let Some(shader) = state.shader.as_mut()
++        {
++            end(shader);
++        }
++    }
++}
++
++/// Draws a fill (`state`'s, of `size` points) in the window's pass, or
++/// composes its visual there; `draw` draws its last frame and says whether
++/// there was one.
++pub(super) fn fill(
++    cx: &mut DrawCx<'_>,
++    view: &NshView,
++    state: &ViewState,
++    shader: &ShaderState,
++    size: (f32, f32),
++    draw: impl FnOnce(&mut DrawCx<'_>) -> bool,
++) {
++    if !cx.hosts {
++        // Not a pass that may compose it (a snapshot, a picture drawn
++        // offscreen, a window that cannot): it decides nothing. A hosted fill
++        // has no frame in a texture; looking for one forgets the frame it had
++        // opened, so the window's next frame finds it ineligible and leaves
++        // hosting the usual way, its visual kept until a frame can be drawn.
++        // shortcut: snapshots (`nsh test --attach`, popup pictures, synth
++        // screenshots) miss a hosted fill; copy its last presented buffer into
++        // a shared texture when one asks, if they need it.
++        draw(cx);
++        return;
++    }
++    let at = cx.placement(cx.transform, size, state.radii());
++    let hostable = at.filter(|at| eligible(cx, view, state, shader, at));
++    let serial = shader.view.frame().serial;
++    let (last, last_serial, still) = shader.settle.get();
++    let at_rest = hostable.filter(|p| last == Some(*p));
++    let still = match at_rest {
++        Some(_) if serial != last_serial => still.saturating_add(1),
++        Some(_) => still,
++        None => 0,
++    };
++    shader.settle.set((hostable, serial, still));
++    #[cfg(test)]
++    let draw = |cx: &mut DrawCx<'_>| {
++        let drawn = draw(cx);
++        BITMAPS.with(|b| b.set(b.get() + u32::from(drawn)));
++        drawn
++    };
++    match &shader.host {
++        Host::Drawn => {
++            if draw(cx) && still >= SETTLE && !shader.host_refused {
++                ask(&shader.surface, state.id, Ask::Promote);
++            }
++        }
++        Host::Promoting(item) if !shader.view.visual_shown() => {
++            draw(cx);
++            match at_rest.filter(|_| cx.composes_in(item.portal.composition())) {
++                Some(at) => {
++                    cx.compose_at(&(item.clone() as Rc<dyn Hosted>), at);
++                    if !item.shown_on.get() {
++                        ask(&shader.surface, state.id, Ask::Show);
++                    }
++                }
++                None => ask(&shader.surface, state.id, Ask::Drop),
++            }
++        }
++        // A promoting fill whose visual shows its frames (the ticker names it
++        // hosted at its next frame) has none left to draw: composed only.
++        Host::Promoting(item) | Host::Hosted(item) => {
++            let composes = cx.composes_in(item.portal.composition());
++            if let Some(at) = at_rest.filter(|_| composes) {
++                cx.compose_at(&(item.clone() as Rc<dyn Hosted>), at);
++                return;
++            }
++            ask(&shader.surface, state.id, Ask::Leave);
++            // Where the view is now, until a frame can be drawn.
++            if let Some(at) = at.filter(|_| composes) {
++                cx.compose_at(&(item.clone() as Rc<dyn Hosted>), at);
++            }
++        }
++        Host::Leaving(item) => {
++            if draw(cx) {
++                ask(&shader.surface, state.id, Ask::Drop);
++            } else if let Some(at) = at.filter(|_| cx.composes_in(item.portal.composition())) {
++                cx.compose_at(&(item.clone() as Rc<dyn Hosted>), at);
++            }
++        }
++    }
++}
++
++/// Whether the window may compose the fill at `at` rather than draw it:
++/// its frames are shared with the window's device, it draws nothing else
++/// (no content, children, items, border or overflow), its frames have the
++/// placement's pixels, the clips around it are rectangles its visual can
++/// take, it is not turned, and nothing reads what is behind it.
++fn eligible(
++    cx: &DrawCx<'_>,
++    view: &NshView,
++    state: &ViewState,
++    shader: &ShaderState,
++    at: &Placement,
++) -> bool {
++    let pixels = u32::try_from(at.size.0)
++        .ok()
++        .zip(u32::try_from(at.size.1).ok());
++    cx.clips_are_rects()
++        && at.matrix.M12 == 0.0
++        && at.matrix.M21 == 0.0
++        && shader.renderer.is_some()
++        && shader.opened.borrow().is_some()
++        && shader.view.overflow().0 == 0.0
++        && shader.view.pixel_size() == pixels
++        && state.text.is_none()
++        && state.image.is_none()
++        && state.canvas.is_none()
++        && state.input.is_none()
++        && state.scroll.is_none()
++        && state.natives.is_empty()
++        && !state.borders().is_visible()
++        && !state.style.outline.is_visible()
++        && view.with_children(<[NshView]>::is_empty)
++        && shader.surface.upgrade().is_some_and(|s| {
++            !s.backdrop_readers
++                .borrow()
++                .iter()
++                .any(crate::view::WeakView::is_alive)
++        })
++}
++
++/// After a frame of a window of the app's own: does what its pass asked
++/// of its fills' hosting.
++pub(crate) fn window_drawn() {
++    if ASKED.with(|a| a.borrow().is_empty()) {
++        return;
++    }
++    let asked = ASKED.with(|a| std::mem::take(&mut *a.borrow_mut()));
++    for (surface, id, what) in asked {
++        let Some(surface) = surface.upgrade() else {
++            continue;
++        };
++        let Some(view) = surface.view(id) else {
++            continue;
++        };
++        apply(&surface, &view, what);
++        super::tick(&view);
++    }
++}
++
++fn apply(surface: &Rc<Surface>, view: &NshView, what: Ask) {
++    let drawn = view
++        .state()
++        .shader
++        .as_ref()
++        .is_some_and(|s| matches!(s.host, Host::Drawn));
++    if what == Ask::Promote {
++        if drawn {
++            promote(surface, view);
++        }
++        return;
++    }
++    let mut state = view.state_mut();
++    let Some(shader) = state.shader.as_mut() else {
++        return;
++    };
++    match what {
++        Ask::Show => show(shader),
++        Ask::Leave => leave(shader),
++        Ask::Drop => end(shader),
++        Ask::Promote => {}
++    }
++}
++
++/// Gives the fill of `view` a visual in its window's composition, which
++/// its next window frame places; a window that cannot leaves it drawn.
++fn promote(surface: &Rc<Surface>, view: &NshView) {
++    let composition = crate::app_window::hosting_composition(surface, view);
++    let mut state = view.state_mut();
++    let id = state.id;
++    let Some(shader) = state.shader.as_mut() else {
++        return;
++    };
++    if shader.renderer.is_none() {
++        return;
++    }
++    let portal = composition.map(Portal::new);
++    let Some(Ok(portal)) = portal else {
++        shader.host_refused = true;
++        return;
++    };
++    let item = Rc::new(HostedShader {
++        portal,
++        surface: Rc::downgrade(surface),
++        id,
++        shown_on: Cell::new(false),
++    });
++    shader.host = Host::Promoting(item);
++}
++
++/// The promoting fill's visual is placed: its frames go to it from now; a
++/// device that cannot present to it leaves the fill drawn.
++fn show(shader: &mut ShaderState) {
++    let Host::Promoting(item) = &shader.host else {
++        return;
++    };
++    let item = item.clone();
++    let Some(renderer) = shader.renderer.clone() else {
++        return;
++    };
++    let target = std::ptr::NonNull::new(item.portal.target().as_raw());
++    // SAFETY: the portal's live visual; the surface wgpu makes on it holds
++    // a reference of its own.
++    if target.is_some_and(|t| unsafe { shader.view.show_on_visual(&renderer, Some(t)) }) {
++        item.shown_on.set(true);
++    } else {
++        end(shader);
++        shader.host_refused = true;
++    }
++}
++
++/// Sends a hosted fill's frames back to shared textures; its visual keeps
++/// the last one until a window frame can draw one of them.
++fn leave(shader: &mut ShaderState) {
++    let (Host::Promoting(item) | Host::Hosted(item)) = &shader.host else {
++        return;
++    };
++    let Some(renderer) = shader.renderer.clone() else {
++        return;
++    };
++    let item = item.clone();
++    // SAFETY: no visual is given.
++    unsafe { shader.view.show_on_visual(&renderer, None) };
++    shader.host = Host::Leaving(item);
++}
++
++/// Ends a fill's hosting at once: drawn from its next frame. Its visual
++/// lets go of the swap chain before the surface goes.
++pub(super) fn end(shader: &mut ShaderState) {
++    let (Host::Promoting(item) | Host::Hosted(item) | Host::Leaving(item)) =
++        std::mem::take(&mut shader.host)
++    else {
++        return;
++    };
++    item.portal.clear();
++    shader.view.drop_visual();
++    shader.settle.set((None, 0, 0));
++}
++
++/// Before a window's pass: what an earlier pass asked whose frame was not
++/// presented is forgotten (the next pass asks again).
++pub(crate) fn pass_begins() {
++    ASKED.with(|a| a.borrow_mut().clear());
++}
++
++/// After the ticker rendered a fill: `true` when its new frame needs no
++/// window frame (its visual shows it). The first frame the visual shows
++/// asks for one more, the one that stops drawing the shared frame.
++pub(super) fn presented(shader: &mut ShaderState) -> bool {
++    match &shader.host {
++        Host::Promoting(item) | Host::Hosted(item)
++            if item.shown_on.get() && !shader.view.on_visual() =>
++        {
++            // The visual took no configuration: drawn from now.
++            end(shader);
++            shader.host_refused = true;
++            false
++        }
++        Host::Promoting(item) if shader.view.visual_shown() => {
++            shader.host = Host::Hosted(item.clone());
++            false
++        }
++        Host::Hosted(_) => true,
++        _ => false,
++    }
++}
++
++/// Its size changed: a hosted fill is drawn again rather than its swap
++/// chain made again at the new size.
++pub(super) fn resized(shader: &mut ShaderState) {
++    leave(shader);
++}
++
++#[cfg(test)]
++thread_local! {
++    /// The fills' frames drawn by their windows (tests only).
++    static BITMAPS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
++}
++
++/// How many fill frames windows drew on this thread (tests only).
++#[cfg(test)]
++pub(crate) fn bitmaps_for_test() -> u32 {
++    BITMAPS.with(std::cell::Cell::get)
++}
++
++/// The serial of the last frame `view`'s fill showed (tests only).
++#[cfg(test)]
++pub(crate) fn serial_for_test(view: &NshView) -> u64 {
++    view.state()
++        .shader
++        .as_ref()
++        .map_or(0, |s| s.view.frame().serial)
++}
++
++/// Whether the visual `view`'s fill is presented to shows a frame of it
++/// (tests only).
++#[cfg(test)]
++pub(crate) fn visual_shown_for_test(view: &NshView) -> bool {
++    view.state()
++        .shader
++        .as_ref()
++        .is_some_and(|s| s.view.visual_shown())
++}
++
++/// Names a hosted fill promoting again (tests only): where the ticker
++/// presented its first frame to the visual and left the switch to hosted
++/// for its next frame.
++#[cfg(test)]
++pub(crate) fn promoting_for_test(view: &NshView) {
++    let mut state = view.state_mut();
++    let shader = state.shader.as_mut().expect("a fill");
++    if let Host::Hosted(item) = &shader.host {
++        shader.host = Host::Promoting(item.clone());
++    }
++}
++
++/// How `view`'s fill reaches its window (tests only): drawn, promoting,
++/// hosted or leaving, and the item when composed.
++#[cfg(test)]
++pub(crate) fn host_for_test(view: &NshView) -> (&'static str, Option<Rc<dyn Hosted>>) {
++    let state = view.state();
++    match state.shader.as_ref().map(|s| &s.host) {
++        Some(Host::Promoting(i)) => ("promoting", Some(i.clone())),
++        Some(Host::Hosted(i)) => ("hosted", Some(i.clone())),
++        Some(Host::Leaving(i)) => ("leaving", Some(i.clone())),
++        _ => ("drawn", None),
++    }
++}
 diff --git a/src/shader.rs b/src/shader.rs
-index f0545e4..4d42d9e 100644
+index f0545e4..e81068b 100644
 --- a/src/shader.rs
 +++ b/src/shader.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: Windows shader recovery (docs/development/shell-nsh.md).
++// Modified for Kumochi: Windows shader recovery and shader views on visuals (docs/development/shell-nsh.md).
  //! Shader views: the layer [`MountItem::Shader`](nsh_core::MountItem)
  //! mounts on a view, rendered by `nsh_engine::shader` and drawn as a bitmap.
  //!
-@@ -54,6 +55,8 @@
+@@ -54,6 +55,11 @@
  //! ([`set_args`]), so the views they start are queued and started once it
  //! is not ([`start_pending`]).
  
 +pub(crate) mod device;
++pub(crate) mod host;
++
++pub(crate) use host::{pass_begins, window_drawn};
 +
  use std::{
      cell::RefCell,
      hash::{Hash, Hasher},
-@@ -463,6 +466,43 @@ pub(crate) fn clear_thread_cache() {
+@@ -139,6 +145,15 @@ pub(crate) struct ShaderState {
+     /// Where what is behind it is read back, kept for the next, and the
+     /// picture of its box made of it.
+     backdrop: (Readback, Pixels),
++    /// How a fill's frames reach its window ([`host`]).
++    host: host::Host,
++    /// Where the window's last frame could compose a fill, the frame it
++    /// showed, and how many new frames in a row it showed there
++    /// ([`host::SETTLE`]).
++    settle: std::cell::Cell<(Option<crate::compose::Placement>, u64, u8)>,
++    /// Its frames could not be presented to a visual: drawn until its
++    /// layer changes.
++    host_refused: bool,
+ }
+ 
+ /// A frame as a Direct2D bitmap.
+@@ -463,6 +478,47 @@ pub(crate) fn clear_thread_cache() {
      let _ = SIGNALS.try_with(|s| s.borrow_mut().clear());
  }
  
@@ -2822,6 +4394,10 @@ index f0545e4..4d42d9e 100644
 +            shader.tick_gen += 1;
 +            shader.ticking = false;
 +            shader.view.reset_renderer();
++            // The reset dropped the visual's surface; its visual lets go of
++            // the swap chain, and the new device may host again.
++            host::end(shader);
++            shader.host_refused = false;
 +            // As `set` asked; the reset forgot it.
 +            shader.view.show_on_surfaces(true);
 +            *shader.opened.get_mut() = None;
@@ -2839,7 +4415,7 @@ index f0545e4..4d42d9e 100644
  fn is_screen(role: Option<ShaderRole>) -> bool {
      matches!(
          role,
-@@ -527,7 +567,12 @@ pub(crate) fn set(surface: &Rc<Surface>, view: &NshView, layer: Option<Arc<Shade
+@@ -527,7 +583,12 @@ pub(crate) fn set(surface: &Rc<Surface>, view: &NshView, layer: Option<Arc<Shade
              return;
          }
          let shader = state.shader.get_or_insert_with(Default::default);
@@ -2853,7 +4429,32 @@ index f0545e4..4d42d9e 100644
          if layer.is_some() && shader.renderer.is_none() {
              shader.renderer = surface.shader_renderer();
              // A texture on another adapter fails to open and sends the view
-@@ -834,10 +879,14 @@ fn tick(view: &NshView) {
+@@ -535,9 +596,11 @@ pub(crate) fn set(surface: &Rc<Surface>, view: &NshView, layer: Option<Arc<Shade
+             shader.view.show_on_surfaces(true);
+         }
+         if layer.is_none() {
++            host::end(shader);
+             *shader.drawn.get_mut() = None;
+             *shader.opened.get_mut() = None;
+             shader.start = None;
++            shader.host_refused = false;
+         }
+         shader.owner = (screen && layer.is_some()).then(|| view.id());
+         shader.given = [None; 4];
+@@ -633,9 +696,11 @@ pub(crate) fn resized(view: &NshView) {
+                 shader.pictured = None;
+                 true
+             }
+-            nsh_engine::shader::SizeChange::Resized | nsh_engine::shader::SizeChange::Unchanged => {
++            nsh_engine::shader::SizeChange::Resized => {
++                host::resized(shader);
+                 false
+             }
++            nsh_engine::shader::SizeChange::Unchanged => false,
+         }
+     };
+     if redraw {
+@@ -834,10 +899,14 @@ fn tick(view: &NshView) {
          (surface, initial_deadline, tick_gen)
      };
      let id = view.id();
@@ -2868,8 +4469,86 @@ index f0545e4..4d42d9e 100644
          let stale = view
              .state()
              .shader
+@@ -915,13 +984,14 @@ fn frame(surface: &Rc<Surface>, view: &NshView) -> crate::surface::Next {
+             return Next::Done;
+         };
+         let had_transition = shader.view.has_transition();
+-        let collapsed = matches!(
+-            shader.view.update_size(
+-                size(Points(frame_size.width.0), Points(frame_size.height.0)),
+-                scale,
+-            ),
+-            nsh_engine::shader::SizeChange::Collapsed
++        let change = shader.view.update_size(
++            size(Points(frame_size.width.0), Points(frame_size.height.0)),
++            scale,
+         );
++        let collapsed = matches!(change, nsh_engine::shader::SizeChange::Collapsed);
++        if matches!(change, nsh_engine::shader::SizeChange::Resized) {
++            host::resized(shader);
++        }
+         let now = Instant::now();
+         let new = shader
+             .view
+@@ -932,6 +1002,9 @@ fn frame(surface: &Rc<Surface>, view: &NshView) -> crate::surface::Next {
+             surface.control(|control| control.shader_first_frame(id, revision));
+         }
+         let ended = had_transition && !shader.view.has_transition();
++        // A frame its visual shows asks nothing of the window.
++        let hosted = host::presented(shader);
++        let new = new && !hosted;
+         if collapsed {
+             *shader.drawn.get_mut() = None;
+             *shader.opened.get_mut() = None;
+@@ -959,6 +1032,12 @@ fn frame(surface: &Rc<Surface>, view: &NshView) -> crate::surface::Next {
+     }
+ }
+ 
++/// One frame of `view`'s ticker (tests only).
++#[cfg(test)]
++pub(crate) fn frame_for_test(surface: &Rc<Surface>, view: &NshView) -> crate::surface::Next {
++    frame(surface, view)
++}
++
+ /// Whether `view` may show: attached to its surface, with neither it nor
+ /// an ancestor hidden or concealed (screens below the top one).
+ fn in_sight(view: &NshView) -> bool {
+@@ -1065,8 +1144,9 @@ fn draw_bitmap(cx: &DrawCx<'_>, bitmap: &ID2D1Bitmap1, frame: Size<Points>, o: f
+ 
+ /// Draws a fill's last frame over the view's box, inside its rounded
+ /// corners (under its content and children; an effect draws with its
+-/// children, [`draw_effect`]).
+-pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
++/// children, [`draw_effect`]), or composes the visual it is presented to
++/// ([`host`]).
++pub(crate) fn draw(cx: &mut DrawCx<'_>, view: &NshView, state: &ViewState) {
+     let Some(shader) = state.shader.as_ref() else {
+         return;
+     };
+@@ -1077,12 +1157,15 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
+     if w <= 0.0 || h <= 0.0 {
+         return;
+     }
+-    let Some(bitmap) = shader.bitmap(cx.dc, state.id) else {
+-        return;
+-    };
+-    cx.push_clip_rounded_shapes(crate::geom::rect(0.0, 0.0, w, h), state.radii());
+-    draw_bitmap(cx, &bitmap, state.frame.size, shader.view.overflow().0);
+-    cx.pop();
++    host::fill(cx, view, state, shader, (w, h), |cx| {
++        let Some(bitmap) = shader.bitmap(cx.dc, state.id) else {
++            return false;
++        };
++        cx.push_clip_rounded_shapes(crate::geom::rect(0.0, 0.0, w, h), state.radii());
++        draw_bitmap(cx, &bitmap, state.frame.size, shader.view.overflow().0);
++        cx.pop();
++        true
++    });
+ }
+ 
+ /// Whether `state` draws its children through its shader now
 diff --git a/src/surface.rs b/src/surface.rs
-index ad903ef..97cfa42 100644
+index ad903ef..980cd29 100644
 --- a/src/surface.rs
 +++ b/src/surface.rs
 @@ -1,3 +1,4 @@
@@ -3172,7 +4851,21 @@ index ad903ef..97cfa42 100644
      /// Settles [`Surface::shader_renderer`] as opened without a device, as
      /// on a machine with none (tests open no GPU device).
      #[cfg(test)]
-@@ -541,9 +718,11 @@ impl Surface {
+@@ -534,6 +711,13 @@ impl Surface {
+         *self.shader_device.borrow_mut() = ShaderDevice::Open(None);
+     }
+ 
++    /// Opens shaders from now on with `renderer` (tests only; no view holds
++    /// the device it replaces).
++    #[cfg(test)]
++    pub(crate) fn set_shader_renderer_for_test(&self, renderer: Renderer) {
++        *self.shader_device.borrow_mut() = ShaderDevice::Open(Some(Rc::new(renderer)));
++    }
++
+     /// A drawing fixture without a running message loop needs the settled
+     /// device, not the fallback used during startup.
+     #[cfg(test)]
+@@ -541,9 +725,11 @@ impl Surface {
          let _ = self.shader_renderer();
          let renderer = match &*self.shader_device.borrow() {
              ShaderDevice::Open(renderer) => return renderer.is_some(),
@@ -3187,7 +4880,7 @@ index ad903ef..97cfa42 100644
              ShaderDevice::Unopened => panic!("device open did not start"),
          };
          let available = renderer.is_some();
-@@ -704,6 +883,7 @@ impl Surface {
+@@ -704,6 +890,7 @@ impl Surface {
      /// Starts `config`'s app, replacing what ran.
      pub(crate) fn start(self: &Rc<Self>, mut config: EngineConfig) {
          self.stop();
@@ -3195,7 +4888,7 @@ index ad903ef..97cfa42 100644
          // The main window's state and the displays are known from the
          // first frame on (an embedded surface's window is the host's).
          let top_level = crate::window_state::top_level(self.hwnd());
-@@ -713,7 +893,7 @@ impl Surface {
+@@ -713,7 +900,7 @@ impl Surface {
          let displays = top_level.then(crate::window_state::displays);
          let env = self.environment.get();
          config.viewport = env.window;
@@ -3204,7 +4897,7 @@ index ad903ef..97cfa42 100644
          // A test session's app: the test's storage, network and trace.
          #[cfg(feature = "dev")]
          if let Some(model) = &*self.test_model.borrow() {
-@@ -726,6 +906,7 @@ impl Surface {
+@@ -726,6 +913,7 @@ impl Surface {
              tx,
              pending: pending.clone(),
          };
@@ -3212,7 +4905,7 @@ index ad903ef..97cfa42 100644
          *self.rx.borrow_mut() = Some(rx);
          *self.pending.borrow_mut() = pending;
          let family = crate::text::ui_family();
-@@ -735,6 +916,9 @@ impl Surface {
+@@ -735,6 +923,9 @@ impl Surface {
          let tokens = self.host_tokens.borrow().clone();
          let launch = self.launch_links.take();
          let setup = |control: &EngineControl| {
@@ -3222,7 +4915,7 @@ index ad903ef..97cfa42 100644
              if tokens.is_some() {
                  control.set_tokens(tokens);
              }
-@@ -784,9 +968,14 @@ impl Surface {
+@@ -784,9 +975,14 @@ impl Surface {
              return;
          }
          self.stop_deferred.set(false);
@@ -3239,7 +4932,7 @@ index ad903ef..97cfa42 100644
          crate::quit_request::stopped(self);
          // Dropping the engine joins its thread.
          self.control.borrow_mut().take();
-@@ -842,6 +1031,21 @@ impl Surface {
+@@ -842,6 +1038,21 @@ impl Surface {
          self.control(|c| c.dispatch_event(id, kind, payload));
      }
  
@@ -3261,7 +4954,7 @@ index ad903ef..97cfa42 100644
      /// A queue as an engine's ([`Surface::start`]'s sink) for a test
      /// without one: what it is sent wakes the window and is drained there.
      #[cfg(test)]
-@@ -896,11 +1100,25 @@ impl Surface {
+@@ -896,11 +1107,25 @@ impl Surface {
          // The embedding app's settings over the system's.
          self.host_environment.get().apply(&mut environment);
          if self.environment.replace(environment) != environment {
@@ -3288,7 +4981,7 @@ index ad903ef..97cfa42 100644
      /// Tells the engine the window size and scale the app sees
      /// (`windowSize()`, `pixelRatio()`, the size classes): its primary
      /// window's, the first of its own windows still open
-@@ -924,7 +1142,7 @@ impl Surface {
+@@ -924,7 +1149,7 @@ impl Surface {
          // (`set_environment` applies it again), which a live resize would
          // otherwise do on every step.
          self.environment.set(env);
@@ -3297,7 +4990,7 @@ index ad903ef..97cfa42 100644
      }
  
      /// The window's client area is `pixels` big at `scale` pixels per point.
-@@ -1193,6 +1411,7 @@ impl Surface {
+@@ -1193,6 +1418,7 @@ impl Surface {
                  self.0.set(false);
              }
          }
@@ -3305,7 +4998,7 @@ index ad903ef..97cfa42 100644
          self.invalid.set(false);
          let deferred = {
              self.painting.set(true);
-@@ -1290,14 +1509,28 @@ impl Surface {
+@@ -1290,14 +1516,28 @@ impl Surface {
  
      /// The composed items the frame just shown drew, where they go, and
      /// the layers it drew (how many items are below each): tells them, and
@@ -3337,7 +5030,7 @@ index ad903ef..97cfa42 100644
      }
  
      /// Applies what the engine sent (`WM_NSH_WAKE`).
-@@ -1339,6 +1572,7 @@ impl Surface {
+@@ -1339,6 +1579,7 @@ impl Surface {
              .as_ref()
              .map(|_| std::time::Instant::now());
          self.pending.borrow().store(false, Ordering::Release);
@@ -3345,7 +5038,7 @@ index ad903ef..97cfa42 100644
          let messages: Vec<Message> = match &*self.rx.borrow() {
              Some(rx) => rx.try_iter().collect(),
              None => return,
-@@ -1367,6 +1601,9 @@ impl Surface {
+@@ -1367,6 +1608,9 @@ impl Surface {
      /// Handles what the engine sent; true when it applied a batch.
      fn handle(self: &Rc<Self>, message: Message) -> bool {
          match message {
@@ -3355,7 +5048,7 @@ index ad903ef..97cfa42 100644
              Message::Batch(batch) => {
                  self.apply(&batch);
                  return true;
-@@ -1699,6 +1936,7 @@ impl Surface {
+@@ -1699,6 +1943,7 @@ impl Surface {
          if self.mounter.try_borrow_mut().is_err() {
              return;
          }
@@ -3363,7 +5056,7 @@ index ad903ef..97cfa42 100644
          let started = self
              .fps
              .borrow()
-@@ -1809,20 +2047,25 @@ pub(crate) fn items_placed(
+@@ -1809,20 +2054,25 @@ pub(crate) fn items_placed(
  /// The composed items a window's frame drew (`last`: what its last frame
  /// drew), where they go, and its layers: tells them, and the ones no
  /// longer drawn, and stacks them in `composition`
@@ -3392,7 +5085,7 @@ index ad903ef..97cfa42 100644
      }
      for item in &old {
          if !composed.iter().any(|c| Rc::ptr_eq(&c.item, item)) {
-@@ -1836,7 +2079,11 @@ pub(crate) fn composed_placed(
+@@ -1836,7 +2086,11 @@ pub(crate) fn composed_placed(
      }
      if let Some(composition) = composition {
          composition.arrange(&visuals, layers);
@@ -3404,7 +5097,7 @@ index ad903ef..97cfa42 100644
  }
  
  /// What changed in a window since its last frame: the main window's
-@@ -2195,6 +2442,66 @@ mod tests {
+@@ -2195,6 +2449,66 @@ mod tests {
          assert!(!surface.wants_frames());
      }
  
@@ -3471,7 +5164,7 @@ index ad903ef..97cfa42 100644
      #[test]
      fn a_sent_shader_wake_returns_to_the_loop_before_installing() {
          let surface = Surface::new(Environment::default());
-@@ -2288,6 +2595,18 @@ mod tests {
+@@ -2288,6 +2602,18 @@ mod tests {
              *surface.shader_device.borrow(),
              ShaderDevice::Unopened
          ));
@@ -3490,7 +5183,7 @@ index ad903ef..97cfa42 100644
      }
  
      #[test]
-@@ -2653,6 +2972,79 @@ mod tests {
+@@ -2653,6 +2979,79 @@ mod tests {
          nsh_core::prelude::view()
      }
  
@@ -5835,6 +7528,26 @@ index d0da5e7..5607197 100644
          let surface = Surface::new(Default::default());
          surface.resized((400, 200), 1.0);
          let (view, input, cfg) = make_input_with_family(&surface, 502, "Segoe UI", "alpha beta");
+diff --git a/src/view.rs b/src/view.rs
+index 5303d08..16ae28b 100644
+--- a/src/view.rs
++++ b/src/view.rs
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: shader views on visuals (docs/development/shell-nsh.md).
+ //! `NshView`: the retained view of one node.
+ //!
+ //! The core lays everything out, so a view never measures itself: it sits
+@@ -143,6 +144,10 @@ pub(crate) trait Hosted {
+         at.is_some()
+     }
+ 
++    /// The window that composed it released its surfaces (it is hidden or
++    /// closing): an item that presents frames of its own stops.
++    fn released(&self) {}
++
+     /// True when the item takes the pointer as it comes (every button,
+     /// every move while one is down, no presses or drags of its views): a
+     /// web view's page.
 diff --git a/src/window.rs b/src/window.rs
 index 92c5669..2cea81d 100644
 --- a/src/window.rs

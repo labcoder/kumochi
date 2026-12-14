@@ -1,4 +1,4 @@
-// Modified for Kumochi: partial frames of composing windows and dropped projected items (docs/development/shell-nsh.md).
+// Modified for Kumochi: partial frames of composing windows, dropped projected items and shader views on visuals (docs/development/shell-nsh.md).
 //! Drawing a surface's view tree with Direct2D.
 //!
 //! [`frame`] draws the whole tree of a surface into its window's swap
@@ -207,6 +207,10 @@ pub(crate) struct DrawCx<'a> {
     /// The pass draws the window's frame: views record where they were
     /// painted (not in snapshots, which leave the screen as it is).
     pub(crate) records: bool,
+    /// The pass draws the frame of a window of the app's own, which may
+    /// compose a fill shader's visual rather than draw it
+    /// (`crate::shader::host`); false in every other pass.
+    pub(crate) hosts: bool,
     /// The views whose `backdropFilter` this pass drew: they read what is
     /// behind them, so a partial frame that meets one draws all of it
     /// ([`crate::shader::backdrop_areas_in`]).
@@ -304,6 +308,7 @@ impl<'a> DrawCx<'a> {
             clip_skip: 0,
             group_area: None,
             records: false,
+            hosts: false,
             filter_readers: Vec::new(),
             opaque_target: false,
             translucent_layers: 0,
@@ -376,9 +381,14 @@ impl<'a> DrawCx<'a> {
     /// drawn here: records where it goes, and what follows goes into the
     /// next layer.
     fn compose(&mut self, item: &Rc<dyn Hosted>, m: Mat4, size: (f32, f32), radii: [f32; 4]) {
-        let Some(at) = self.placement(m, size, radii) else {
-            return;
-        };
+        if let Some(at) = self.placement(m, size, radii) {
+            self.compose_at(item, at);
+        }
+    }
+
+    /// A composed item goes at `at` ([`DrawCx::placement`]): what follows
+    /// goes into the next layer.
+    pub(crate) fn compose_at(&mut self, item: &Rc<dyn Hosted>, at: Placement) {
         self.composed.push(Composed {
             item: item.clone(),
             at,
@@ -388,9 +398,33 @@ impl<'a> DrawCx<'a> {
         }
     }
 
+    /// Whether the pass splits its drawing around the items of
+    /// `composition`: they can be composed in it.
+    pub(crate) fn composes_in(&self, composition: &Composition) -> bool {
+        self.split
+            .as_ref()
+            .is_some_and(|s| std::ptr::eq(s.composition, composition))
+    }
+
+    /// Whether every clip pushed is a rectangle (what a composed item's
+    /// [`Placement`] can hold): no rounded clip, mask or opacity brush.
+    pub(crate) fn clips_are_rects(&self) -> bool {
+        self.pushed.iter().all(|p| {
+            !matches!(
+                p,
+                Pushed::Layer { mask: Some(_), .. } | Pushed::Layer { brush: Some(_), .. }
+            )
+        })
+    }
+
     /// Where something of `size` points with `radii`, at `m`, goes in the
     /// window (pixels), or `None` when it is empty or clipped away.
-    fn placement(&self, m: Mat4, size: (f32, f32), radii: [f32; 4]) -> Option<Placement> {
+    pub(crate) fn placement(
+        &self,
+        m: Mat4,
+        size: (f32, f32),
+        radii: [f32; 4],
+    ) -> Option<Placement> {
         let s = self.scale;
         let t = m.to_3x2();
         // The page's pixels are the view's points times the scale: the
@@ -1467,7 +1501,7 @@ pub(super) fn draw_content_inner(
         } else {
             crate::decor::draw_background(cx, &state);
         }
-        crate::shader::draw(cx, &state);
+        crate::shader::draw(cx, view, &state);
     }
     let clip = state.clips();
     let (w, h) = (state.frame.size.width.0, state.frame.size.height.0);
@@ -2389,6 +2423,7 @@ pub(crate) fn window_frame(surface: &Rc<Surface>, frame: WindowFrame<'_>) -> boo
     let window = Some((root, size));
     let fps = surface.fps();
     let started = fps.as_ref().map(|_| std::time::Instant::now());
+    crate::shader::pass_begins();
     let drawn = draw_into(
         surface,
         &gfx,
@@ -2439,6 +2474,7 @@ pub(crate) fn window_frame(surface: &Rc<Surface>, frame: WindowFrame<'_>) -> boo
                 damage.whole();
                 crate::window::invalidate(hwnd);
             }
+            crate::shader::window_drawn();
             if let Some(base) = base {
                 base.backdrops_placed(&drawn.backdrops);
             }
@@ -2716,6 +2752,8 @@ pub(crate) fn draw_into(
     // Views record where the window's frame painted them (a window of the
     // app's own draws its root alone, whose views are its own).
     cx.records = !offscreen;
+    cx.hosts =
+        !offscreen && window.is_some_and(|root| crate::app_window::composes(surface, root.id()));
     // A see-through window (it clears to transparent) shows the system's
     // blur under its backdrop views.
     if !offscreen && background.a <= 0.0 && crate::backdrop::supported() {
