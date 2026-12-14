@@ -372,24 +372,8 @@ fn stage_faults(source: &str, forbidden: &[&str]) -> Vec<usize> {
         .collect()
 }
 
-/// Fails when building `selection` for `target` with no test targets, as packaging does, would
-/// compile storage's test hooks into what it ships. Storage's own guard keys on debug assertions,
-/// which a profile override can turn back on; this keys on the resolved features.
-pub(crate) fn refuse_storage_hooks(root: &Path, target: &str, selection: &[&str]) -> Result<()> {
-    let mut args = vec!["--edges", "features,normal,build"];
-    args.extend(selection);
-    let shipped = tree(root, target, &args)?;
-    ensure!(
-        !shipped.lines().any(carries_storage_hooks),
-        "kumochi-storage's test-support would ship in this build: only a dev-dependency may turn \
-         it on"
-    );
-    Ok(())
-}
-
-fn carries_storage_hooks(line: &str) -> bool {
-    line.starts_with("kumochi-storage feature \"test-support\"")
-}
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) mod shipped;
 
 /// `cargo tree`'s lines for a selection on `target` (`all` for every one), one per line.
 fn tree(root: &Path, target: &str, selection: &[&str]) -> Result<String> {
@@ -716,34 +700,6 @@ mod tests {
         assert!(names_gpu("naga v29.0.0"));
         assert!(!names_gpu("ashpd v0.11.0"));
         assert!(!names_gpu("metallic v1.0.0"));
-    }
-
-    /// Offline, so it reads only the host's packages, which this test build already fetched.
-    #[test]
-    #[cfg(any(windows, target_os = "macos"))]
-    fn packaging_passes_the_shipped_graph_and_would_catch_the_tests_one() {
-        use super::{MAC, WINDOWS, carries_storage_hooks, refuse_storage_hooks, tree};
-
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .expect("xtask lives inside the workspace");
-        let target = if cfg!(windows) { WINDOWS } else { MAC };
-        let shipped = ["--offline", "--package", "kumochi-brain"];
-        refuse_storage_hooks(root, target, &shipped).expect("no hooks in the shipped graph");
-        // The brain's tests turn the hooks on through a dev-dependency, so the check isn't vacuous.
-        let tests = tree(
-            root,
-            target,
-            &[
-                "--offline",
-                "--edges",
-                "features,normal,build,dev",
-                "--package",
-                "kumochi-brain",
-            ],
-        )
-        .expect("cargo tree");
-        assert!(tests.lines().any(carries_storage_hooks));
     }
 
     #[test]
