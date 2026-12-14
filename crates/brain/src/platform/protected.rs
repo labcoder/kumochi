@@ -3,11 +3,11 @@
 
 #[cfg(windows)]
 pub(crate) use kumochi_storage::{
-    Untrusted, check_model_final, create_model_dir, create_model_write, discard_model, hold_chain,
-    hold_chain as hold_model_chain, hold_model_creation, hold_or_create_plain, hold_plain,
-    keep_model_final, mark, mark_len, marker, model_file, model_final, open_model_write,
-    owner_only_dir, private_dir, publish_model, remove_model_file, remove_model_tree, remove_tree,
-    resume_model_write, unmark, validate_model_path,
+    PartialFile, Untrusted, check_model_final, create_model_dir, create_model_write, discard_model,
+    discard_model_partial, hold_chain, hold_chain as hold_model_chain, hold_model_creation,
+    hold_or_create_plain, hold_plain, keep_model_final, mark, mark_len, marker, model_file,
+    model_final, open_model_write, owner_only_dir, private_dir, publish_model, remove_model_file,
+    remove_model_tree, remove_tree, resume_model_write, unmark, validate_model_path,
 };
 
 /// Why a path can't be trusted. It carries no path.
@@ -92,9 +92,54 @@ mod unsupported {
     use std::path::Path;
 
     #[cfg(target_os = "macos")]
-    use kumochi_storage::Marker;
+    pub(crate) use kumochi_storage::{Marker, PartialFile};
 
     use super::Untrusted;
+
+    /// No partial is ever made where nothing can create one.
+    #[cfg(not(target_os = "macos"))]
+    #[derive(Debug)]
+    pub(crate) enum PartialFile {}
+
+    #[cfg(not(target_os = "macos"))]
+    impl PartialFile {
+        pub(crate) fn len(&self) -> std::io::Result<u64> {
+            match *self {}
+        }
+
+        pub(crate) fn set_len(&self, _: u64) -> std::io::Result<()> {
+            match *self {}
+        }
+
+        pub(crate) fn sync_all(&self) -> std::io::Result<()> {
+            match *self {}
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    impl std::io::Read for PartialFile {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            match *self {}
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    impl std::io::Seek for PartialFile {
+        fn seek(&mut self, _: std::io::SeekFrom) -> std::io::Result<u64> {
+            match *self {}
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    impl std::io::Write for PartialFile {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            match *self {}
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            match *self {}
+        }
+    }
 
     /// No marker is ever found where nothing can read one.
     #[cfg(not(target_os = "macos"))]
@@ -121,7 +166,7 @@ mod unsupported {
         Err(Untrusted::Unsupported)
     }
 
-    pub(crate) fn resume_model_write(_: File, _: &Path) -> Result<File, Untrusted> {
+    pub(crate) fn resume_model_write(_: PartialFile, _: &Path) -> Result<PartialFile, Untrusted> {
         Err(Untrusted::Unsupported)
     }
 
@@ -185,7 +230,7 @@ mod unsupported {
         Err(Untrusted::Unsupported)
     }
 
-    pub(crate) fn open_model_write(_: &Path) -> Result<File, Untrusted> {
+    pub(crate) fn open_model_write(_: &Path) -> Result<PartialFile, Untrusted> {
         Err(Untrusted::Unsupported)
     }
 
@@ -197,7 +242,7 @@ mod unsupported {
         Err(Untrusted::Unsupported)
     }
 
-    pub(crate) fn create_model_write(_: &Path) -> Result<File, Untrusted> {
+    pub(crate) fn create_model_write(_: &Path) -> Result<PartialFile, Untrusted> {
         Err(Untrusted::Unsupported)
     }
 
@@ -205,7 +250,15 @@ mod unsupported {
         Err(Untrusted::Unsupported)
     }
 
-    pub(crate) fn publish_model(_: File, _: &File, _: &Path) -> Result<(), Untrusted> {
+    pub(crate) fn discard_model_partial(
+        _: PartialFile,
+        _: &File,
+        _: &Path,
+    ) -> Result<(), Untrusted> {
+        Err(Untrusted::Unsupported)
+    }
+
+    pub(crate) fn publish_model(_: PartialFile, _: &File, _: &Path) -> Result<(), Untrusted> {
         Err(Untrusted::Unsupported)
     }
 
@@ -250,10 +303,6 @@ mod unsupported {
             );
             assert_eq!(open_model_write(&kept).err(), Some(Untrusted::Unsupported));
             assert_eq!(
-                resume_model_write(file(), &kept).err(),
-                Some(Untrusted::Unsupported)
-            );
-            assert_eq!(
                 create_model_write(&absent).err(),
                 Some(Untrusted::Unsupported)
             );
@@ -264,7 +313,6 @@ mod unsupported {
             for result in [
                 mark(&absent),
                 check_model_final(&file(), &kept),
-                publish_model(file(), &parent, &absent),
                 discard_model(file(), &parent, &kept),
                 keep_model_final(&file(), &kept),
                 remove_model_tree(root.path()),
@@ -282,10 +330,11 @@ mod unsupported {
 
 #[cfg(not(windows))]
 pub(crate) use unsupported::{
-    check_model_final, create_model_dir, create_model_write, discard_model, hold_model_chain,
-    hold_model_creation, hold_or_create_plain, hold_plain, keep_model_final, mark, mark_len,
-    marker, model_file, model_final, open_model_write, publish_model, remove_model_file,
-    remove_model_tree, remove_tree, resume_model_write, unmark, validate_model_path,
+    PartialFile, check_model_final, create_model_dir, create_model_write, discard_model,
+    discard_model_partial, hold_model_chain, hold_model_creation, hold_or_create_plain, hold_plain,
+    keep_model_final, mark, mark_len, marker, model_file, model_final, open_model_write,
+    publish_model, remove_model_file, remove_model_tree, remove_tree, resume_model_write, unmark,
+    validate_model_path,
 };
 
 #[cfg(not(any(windows, target_os = "macos")))]

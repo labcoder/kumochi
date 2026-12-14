@@ -220,6 +220,71 @@ fn a_partial_owner_excludes_others_and_its_drop_frees_the_lock_despite_a_copy() 
 }
 
 #[test]
+fn a_partial_owner_writes_reads_seeks_and_truncates_through_one_descriptor() {
+    let scratch = TempScratch::new();
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(scratch.join("model.bin.part"))
+        .expect("a fixture file");
+    crate::partial::conformance::operations_go_through_the_owner(
+        PartialFile::acquire(file).expect("the lock"),
+    );
+}
+
+/// The tree's look at one file in a temporary folder: what the removal would admit, deleting
+/// nothing.
+fn gathered(folder: &File, name: &CStr) -> Result<(), Untrusted> {
+    let seen = look(folder, name)?;
+    let mut tree = Tree {
+        // SAFETY: getuid has no arguments or ownership effects.
+        user: unsafe { libc::getuid() },
+        device: stat(folder.as_raw_fd())?.st_dev,
+        nodes: Vec::new(),
+        listed: 0,
+    };
+    tree.gather(folder, None, name.to_owned(), &seen, 0)
+}
+
+#[test]
+fn a_removal_takes_any_permission_bits_but_never_an_acl_or_a_second_name() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let scratch = TempScratch::new();
+    let folder = File::open(scratch.join("")).expect("the scratch folder");
+    for (name, mode) in [(c"store", 0o644), (c"open", 0o777), (c"sealed", 0o400)] {
+        let path = scratch.join(name.to_str().expect("an ASCII name"));
+        fs::write(&path, b"x").expect("a fixture file");
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode)).expect("its mode");
+        assert_eq!(gathered(&folder, name), Ok(()), "{name:?} at {mode:o}");
+        assert_eq!(
+            no_acl_at(&folder, name, &look(&folder, name).expect("the look")),
+            Ok(())
+        );
+    }
+    fs::set_permissions(scratch.join("sealed"), fs::Permissions::from_mode(0o600))
+        .expect("removable again");
+
+    let acl = scratch.join("acl");
+    fs::write(&acl, b"x").expect("a fixture file");
+    install_acl(&File::open(&acl).expect("the file"), DENY).expect("an ACL on a file");
+    assert_eq!(gathered(&folder, c"acl"), Err(Untrusted::Unsafe));
+
+    let mut stale = look(&folder, c"store").expect("the look");
+    stale.st_mode ^= 0o100;
+    assert_eq!(
+        no_acl_at(&folder, c"store", &stale),
+        Err(Untrusted::Io),
+        "a file changed since its look"
+    );
+    std::os::unix::fs::symlink(scratch.join("store"), scratch.join("link")).expect("a link");
+    assert_eq!(gathered(&folder, c"link"), Err(Untrusted::Reparse));
+    fs::hard_link(scratch.join("store"), scratch.join("second")).expect("a second name");
+    assert_eq!(gathered(&folder, c"store"), Err(Untrusted::Unsafe));
+}
+
+#[test]
 fn seals_have_exact_modes() {
     assert_eq!(
         (Seal::ReadOnly.mode(), Seal::ReadExecute.mode()),
@@ -515,7 +580,10 @@ fn native_only_a_partial_name_is_published_and_only_to_a_final_name() {
 }
 
 #[test]
-#[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
+#[ignore = "requires a private empty 0700 APFS parent: STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" \
+            cargo test --locked --offline -p kumochi-storage --lib -- --ignored --exact \
+            platform::macos::models::tests::native_a_file_removal_deletes_only_a_checked_file \
+            --test-threads=1"]
 fn native_a_file_removal_deletes_only_a_checked_file() {
     let scratch = Scratch::new();
     let support = anchor(&scratch);
@@ -539,9 +607,12 @@ fn native_a_file_removal_deletes_only_a_checked_file() {
     let link = part.join("link.part");
     std::os::unix::fs::symlink(&left, &link).expect("a link");
 
+    let acl = part.join("acl.bin");
+    fs::write(&acl, b"acl").expect("a file");
+    install_acl(&File::open(&acl).expect("the file"), DENY).expect("an ACL on a file");
     for (path, refused) in [
         (part.join("sub"), Untrusted::Unsafe),
-        (shared.clone(), Untrusted::Unsafe),
+        (acl.clone(), Untrusted::Unsafe),
         (linked.clone(), Untrusted::Unsafe),
         (link.clone(), Untrusted::Reparse),
     ] {
@@ -552,7 +623,7 @@ fn native_a_file_removal_deletes_only_a_checked_file() {
         );
     }
     assert_eq!(fs::read(part.join("sub/deep.part")).expect("kept"), b"deep");
-    assert_eq!(fs::read(&shared).expect("kept"), b"shared");
+    assert_eq!(fs::read(&acl).expect("kept"), b"acl");
     assert_eq!(fs::read(&linked).expect("kept"), b"sealed");
     assert_eq!(fs::read(&left).expect("kept"), b"partial");
     fs::remove_file(&linked).expect("drop the second name");
@@ -560,7 +631,12 @@ fn native_a_file_removal_deletes_only_a_checked_file() {
     let reader = open_sealed(&support, &target, Seal::ReadOnly).expect("a reader");
     assert_eq!(remove_private_file(&support, &left), Ok(()));
     assert_eq!(remove_private_file(&support, &target), Ok(()));
-    assert!(absent(&left) && absent(&target));
+    assert_eq!(
+        remove_private_file(&support, &shared),
+        Ok(()),
+        "permission bits don't gate removal"
+    );
+    assert!(absent(&left) && absent(&target) && absent(&shared));
     assert_eq!(
         read_all(&reader),
         b"sealed",
@@ -578,7 +654,7 @@ fn native_a_file_removal_deletes_only_a_checked_file() {
     );
 
     fs::remove_file(&link).expect("drop the link");
-    fs::remove_file(&shared).expect("drop the foreign file");
+    fs::remove_file(&acl).expect("drop the ACL file");
     drop((reader, held, sub));
     assert_eq!(
         remove_private_tree(&support, &support.join("product")),
@@ -812,8 +888,11 @@ fn native_removal_checks_the_whole_tree_before_deleting_anything() {
 }
 
 #[test]
-#[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
-fn native_removal_refuses_an_acl_child_and_a_foreign_mode_without_deleting() {
+#[ignore = "requires a private empty 0700 APFS parent: STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" \
+            cargo test --locked --offline -p kumochi-storage --lib -- --ignored --exact \
+            platform::macos::models::tests::native_removal_refuses_an_acl_child_or_file_and_takes_a_foreign_mode \
+            --test-threads=1"]
+fn native_removal_refuses_an_acl_child_or_file_and_takes_a_foreign_mode() {
     let scratch = Scratch::new();
     let support = anchor(&scratch);
     let part = support.join("product/part");
@@ -826,18 +905,23 @@ fn native_removal_refuses_an_acl_child_and_a_foreign_mode_without_deleting() {
     drop(child);
     fs::remove_dir(part.join("child")).expect("drop the ACL child");
 
+    let listed = part.join("listed.bin");
+    fs::write(&listed, b"acl").expect("a file");
+    install_acl(&File::open(&listed).expect("the file"), DENY).expect("an ACL on a file");
+    assert_eq!(remove_private_tree(&support, &part), Err(Untrusted::Unsafe));
+    assert_eq!(fs::read(part.join("kept.part")).expect("kept"), b"kept");
+    assert_eq!(fs::read(&listed).expect("kept"), b"acl");
+    fs::remove_file(&listed).expect("drop the ACL file");
+
+    // Finder's .DS_Store, at 0644, doesn't hold a removal back.
+    fs::write(part.join(".DS_Store"), b"finder").expect("a foreign mode");
     fs::set_permissions(
-        part.join("kept.part"),
+        part.join(".DS_Store"),
         std::os::unix::fs::PermissionsExt::from_mode(0o644),
     )
     .expect("a foreign mode");
-    assert_eq!(remove_private_tree(&support, &part), Err(Untrusted::Unsafe));
-    assert_eq!(fs::read(part.join("kept.part")).expect("kept"), b"kept");
-    fs::set_permissions(
-        part.join("kept.part"),
-        std::os::unix::fs::PermissionsExt::from_mode(0o600),
-    )
-    .expect("restore the mode");
+    assert_eq!(remove_private_tree(&support, &part), Ok(()));
+    assert!(absent(&part));
 
     drop(held);
     assert_eq!(

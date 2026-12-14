@@ -1793,6 +1793,88 @@ async fn natives_are_published_together_or_not_at_all_and_the_archive_always_goe
     }
 }
 
+/// Opens the worker's gate when dropped, so no exit path leaves a blocking task waiting.
+#[cfg(windows)]
+struct Gate(Option<mpsc::Sender<()>>);
+
+#[cfg(windows)]
+impl Drop for Gate {
+    fn drop(&mut self) {
+        if let Some(open) = self.0.take() {
+            let _ = open.send(());
+        }
+    }
+}
+
+/// A fetch dropped while its worker extracts leaves every partial with that worker: nothing else
+/// can take one until the worker has finished.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_dropped_unpack_leaves_its_partials_with_the_worker_until_it_ends() {
+    use super::archive::tests::{A, B, archive, entry, pin};
+
+    let bytes = archive(&[entry("a.dll", A), entry("b.dll", B)]);
+    let (reply, zip) = served_archive(&bytes);
+    let server = Server::start(vec![reply]);
+    let (_scratch, downloader) = server.downloader();
+    let natives: &'static [NativeFile] = Box::leak(Box::new([pin("a.dll", A), pin("b.dll", B)]));
+    let (_halt, cancel) = watch::channel(false);
+    let (progress, _) = watch::channel(Progress {
+        phase: FetchPhase::Verifying,
+        done: 0,
+        total: 0,
+    });
+    assert_eq!(
+        downloader.fetch_files(&[zip], 0, &progress, &cancel).await,
+        Ok(())
+    );
+    let dir = downloader.models.join(VoicePart::SpokenRepliesGpu.dir());
+    let partial = dir.join("a.dll.part");
+    let (reached, at_gate) = tokio::sync::oneshot::channel();
+    let (open, wait) = mpsc::channel();
+    let gate = Gate(Some(open));
+    crate::platform::pause_after_check(
+        dir.join(zip.name),
+        Box::new(move || {
+            let _ = reached.send(());
+            let _ = wait.recv_timeout(std::time::Duration::from_secs(30));
+        }),
+    );
+    tokio::select! {
+        result = downloader.unpack(zip, natives, &cancel) => {
+            panic!("the unpack finished past its gate: {result:?}");
+        }
+        at = at_gate => at.expect("the worker reached its gate"),
+    }
+
+    assert_eq!(
+        fs::metadata(&partial).expect("valid voice fixture").len(),
+        0,
+        "the worker is held before its first write"
+    );
+    assert_eq!(
+        open_model_write(&partial).err(),
+        Some(Untrusted::Io),
+        "the worker still holds the partial"
+    );
+    drop(gate);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        match open_model_write(&partial) {
+            Ok(file) => break drop(file),
+            Err(Untrusted::Io) if std::time::Instant::now() < deadline => {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            Err(error) => panic!("the partial never came free: {error:?}"),
+        }
+    }
+    assert_eq!(
+        fs::metadata(&partial).expect("valid voice fixture").len(),
+        u64::try_from(A.len()).expect("valid voice fixture"),
+        "the worker wrote the whole library before it let go"
+    );
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn a_publish_that_fails_partway_leaves_no_library_and_no_partial() {

@@ -616,19 +616,20 @@ not its name, so the Mac guarantee comes from somewhere else:
   adding a checked writer for the same file without transferring the lock.
   `open_sealed` accepts only the exact sealed mode with one link.
 - **Two-pass removal.** `remove_private_tree` checks the whole tree before it unlinks anything:
-  private folders, files this user owns at 0400, 0500 or 0600, one volume, within 32 levels and
-  65,536 entries. It then deletes leaves first, each once its name still gives what the first pass
-  saw, and flushes the folder above. A missing part folder counts as removed only if its parent
-  chain passes inspection and the parent folder flush succeeds. `remove_private_file` runs the
-  same two passes on one file in a private folder, and refuses a folder; `remove_private_tree`
-  refuses a file.
+  private folders, files this user owns with one name and no ACL, one volume, within 32 levels and
+  65,536 entries. A file's permission bits don't matter here, since the private folder governs its
+  deletion, so Finder's 0644 `.DS_Store` doesn't hold an erase back. It then deletes leaves first,
+  each once its name still gives what the first pass saw, and flushes the folder above. A missing
+  part folder counts as removed only if its parent chain passes inspection and the parent folder
+  flush succeeds. `remove_private_file` runs the same two passes on one file in a private folder,
+  and refuses a folder; `remove_private_tree` refuses a file.
 
 `hold_model_chain` holds the folders the model calls work in: `hold_chain` on Windows, and once
 the Mac forwards are activated, the anchored private
 chain there. `keep_model_final` keeps a final that hashed valid: it does nothing on Windows, where
 the held handle guards the name; the Mac forward re-checks the seal and the name and redoes the
-folder and file flush. On the Mac `discard_model` takes a final file and `discard_model_partial`
-consumes a locked partial. Both check the held parent, the name and the file's identity before
+folder and file flush. `discard_model` takes a final file and `discard_model_partial` consumes a
+partial's owner; on the Mac both check the held parent, the name and the file's identity before
 deleting. `remove_model_file` deletes one model file and refuses a folder: an erase that keeps
 models removes a leftover file in a kept part, such as an unfinished `.part`, with it, and
 everything else with `remove_model_tree`. `model_free_space` measures the held models
@@ -639,6 +640,44 @@ and partial is checked and every missing partial is created. So a refusal in the
 while acquiring partials unseals nothing, though a partial it just created stays. A resume that
 fails after its unseal, or a later one that fails, can leave a partial at 0600: still private,
 its bytes unchanged.
+
+### One partial owner
+
+Both adapters hand out a partial as `kumochi_storage::PartialFile`, one type in
+`crates/storage/src/partial.rs`. It takes the lock once and releases it before its close. It
+exposes `Read`, `Seek`, `Write`, `len`, `set_len` and `sync_all`, never the raw descriptor, so
+nothing can copy it. `crates/storage/src/partial/conformance.rs` checks each row below, and for
+discards that the held partial is deleted. Windows runs it in CI. On the Mac, the operations case
+runs on a temporary file and the rest are native. That a Mac discard refuses a replaced name is
+`native_discard_deletes_only_the_object_it_holds`; Windows can't replace a held partial's name.
+
+| Call | Contract on both platforms |
+|---|---|
+| `create_model_write` | Exclusive: a taken name or lock is `Io`; the loser deletes nothing |
+| `open_model_write` | Locked: an owned partial is `Io`, a missing one `Missing`; no truncation |
+| `resume_model_write` | Returns the same owner, writable |
+| dropping the owner | Frees the lock, keeps the bytes, deletes nothing |
+| `publish_model` | Never replaces an arrival at the final name (`Io`) |
+| `discard_model_partial`, `discard_model` | Delete only the held object |
+
+What stays different, and why:
+
+- The `.part` name rule is storage's on the Mac, where a sealed `.part` marks a stopped publish, and
+  the caller's on Windows.
+- The cursor after a resume is unspecified, since the Mac may add a separate writer. Callers seek
+  first, as the downloader's hash and its unpack do.
+- A held final blocks replacement on Windows. The Mac checks identity when it discards one.
+- Removal: on Windows a missing component anywhere counts as removed, a hard-linked file is
+  deleted by its one name, and a read-only file is refused (`Io`). On the Mac the parent chain must
+  be admitted, a file with another name or any ACL is refused, and permission bits don't matter.
+
+The installer's archive worker owns the partials it writes. `extract` moves them into the
+blocking task and gets them back with its result, so none is unlocked or deleted while it writes.
+If the worker panics (dev and test builds; release aborts), its unwind drops them after the last
+write. The caller then gets none back, returns `Io` and deletes nothing, and the next unpack
+truncates the leftover partials. The fetch future is dropped only by the runtime's shutdown just
+before the process ends, and quit cancels first. So the worker stops at its next chunk or ends
+with the process, no retry in the same process can meet it, and no abandonment guard is needed.
 
 This assumes one cooperating writer. A rename by this user between two calls isn't detected,
 and neither is a replacement made between a removal's last look and its unlink.

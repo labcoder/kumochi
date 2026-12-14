@@ -18,9 +18,10 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 
 use super::private::{LIMITS, kind, list, look, sync, unlink, vanished};
-use super::protected::{ObjectKind, inspect_private};
+use super::protected::{ObjectKind, inspect_private, no_acl_at};
 use super::shell_files::{Directories, admit_support};
 use crate::Untrusted;
+use crate::partial::PartialFile;
 use crate::platform::unix::{
     AcquisitionError, DIRECTORY_FLAGS, components, named, open_at, same_object, stat,
 };
@@ -49,61 +50,6 @@ impl Seal {
             Self::ReadOnly => 0o400,
             Self::ReadExecute => 0o500,
         }
-    }
-}
-
-/// An exclusively locked partial. A stopped publish is read-only until [`resume_private_write`].
-/// The original descriptor keeps the lock even when resume needs a separate writer.
-pub struct PartialFile {
-    writer: Option<File>,
-    lock: Locked,
-}
-
-struct Locked(File);
-
-impl Drop for Locked {
-    /// A passive copy shares this lock and can outlive us. If unlock fails, last close releases it.
-    fn drop(&mut self) {
-        // shortcut: a failed unlock is dropped and only the last close frees the lock; report it when the three unlock-before-close Drops become one.
-        let _ = self.0.unlock();
-    }
-}
-
-impl std::fmt::Debug for PartialFile {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("PartialFile")
-    }
-}
-
-impl PartialFile {
-    fn acquire(file: File) -> Result<Self, Untrusted> {
-        file.try_lock().map_err(|_| Untrusted::Io)?;
-        Ok(Self {
-            writer: None,
-            lock: Locked(file),
-        })
-    }
-
-    fn file(&self) -> &File {
-        self.writer.as_ref().unwrap_or(&self.lock.0)
-    }
-
-    /// Flushes the partial's bytes and metadata.
-    ///
-    /// # Errors
-    /// Returns the underlying file's flush error.
-    pub fn sync_all(&self) -> io::Result<()> {
-        self.file().sync_all()
-    }
-}
-
-impl io::Write for PartialFile {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.file().write(buf)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.file().flush()
     }
 }
 
@@ -429,13 +375,14 @@ fn discard(support: &Path, file: &File, parent: &File, path: &Path) -> Result<()
 
 /// Deletes the folder `path` and everything in it in two passes, then flushes the folder it was
 /// in. The first looks at the whole tree, opening only folders: `path` must be a folder, every
-/// folder private, every file this user's with one name at mode 0600, 0500 or 0400, all on one
-/// volume, within 32 levels and 65,536 entries. The second deletes leaves first, each once its name still gives what the first pass
-/// saw. A folder already gone flushes its folder and counts as deleted.
+/// folder private, every file this user's with one name and no ACL, whatever its permission bits,
+/// all on one volume, within 32 levels and 65,536 entries. The second deletes leaves first, each
+/// once its name still gives what the first pass saw. A folder already gone flushes its folder and
+/// counts as deleted.
 ///
 /// # Errors
-/// Refuses a link, any other object, a placeholder, a foreign owner, another mode or volume and a
-/// folder with an ACL before deleting anything. `Io` for anything that vanishes or changes after
+/// Refuses a link, any other object, a placeholder, a foreign owner, another volume and an ACL
+/// before deleting anything. `Io` for anything that vanishes or changes after
 /// the first look, a failed listing, a bound, or a failed unlink or flush.
 pub fn remove_private_tree(support: &Path, path: &Path) -> Result<(), Untrusted> {
     remove_checked(parent_of(support, path)?, libc::S_IFDIR)
@@ -524,9 +471,11 @@ impl Tree {
         let index = self.nodes.len();
         match seen.st_mode & libc::S_IFMT {
             libc::S_IFREG => {
-                if seen.st_nlink != 1 || !matches!(seen.st_mode & 0o7777, 0o400 | 0o500 | 0o600) {
+                // Permission bits don't gate a deletion, which the private folder governs.
+                if seen.st_nlink != 1 {
                     return Err(Untrusted::Unsafe);
                 }
+                no_acl_at(parent, &name, seen)?;
                 self.nodes.push(Node {
                     parent: at,
                     name,

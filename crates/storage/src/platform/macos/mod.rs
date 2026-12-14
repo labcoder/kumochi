@@ -24,9 +24,9 @@ pub use folders::{ApplicationSupportError, application_support_dir};
 pub use instance::{Added, INSTANCE_LEN, InstanceItem, InstanceWriter};
 pub use item::{ItemError, Role, instance_edition, wiped_view};
 pub use models::{
-    PartialFile, Seal, check_named, create_private_dir, create_private_file, discard_entry,
-    hold_private_chain, keep_sealed, open_private_write, open_sealed, remove_private_file,
-    remove_private_tree, resume_private_write, seal_and_publish, validate_private_path,
+    Seal, check_named, create_private_dir, create_private_file, discard_entry, hold_private_chain,
+    keep_sealed, open_private_write, open_sealed, remove_private_file, remove_private_tree,
+    resume_private_write, seal_and_publish, validate_private_path,
 };
 pub use private::{owner_only_dir, private_tree};
 pub use protected::{check_product_folder, hold_chain};

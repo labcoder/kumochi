@@ -20,9 +20,10 @@ use tokio::time::{self, Instant};
 use url::{Host, Url};
 
 use crate::platform::{
-    self, NativeTlsError, TrustDiagnostics, Untrusted, check_model_final, create_model_dir,
-    create_model_write, discard_model, hold_model_creation, keep_model_final, model_final,
-    open_model_write, publish_model, resume_model_write,
+    self, NativeTlsError, PartialFile, TrustDiagnostics, Untrusted, check_model_final,
+    create_model_dir, create_model_write, discard_model, discard_model_partial,
+    hold_model_creation, keep_model_final, model_final, open_model_write, publish_model,
+    resume_model_write,
 };
 
 const IDLE: Duration = Duration::from_secs(30);
@@ -359,8 +360,9 @@ impl Downloader {
                 Ok(None) => create_model_write(&path).map_err(path_error),
                 Err(error) => Err(error),
             };
-            match opened.and_then(|file| {
+            match opened.and_then(|mut file| {
                 file.set_len(0)
+                    .and_then(|()| file.rewind())
                     .map(|()| file)
                     .map_err(|_| DownloadError::Io)
             }) {
@@ -372,19 +374,16 @@ impl Downloader {
             }
         }
         drop(creation);
-        let ready = extract(file, archive, natives, &partials, cancel)
-            .await
-            .and_then(|()| {
-                natives.iter().try_for_each(|native| {
-                    let target = dir.join(native.name);
-                    match optional_file(model_final(&target))? {
-                        Some(old) => {
-                            discard_model(old, parent, &target).map_err(|_| DownloadError::Io)
-                        }
-                        None => Ok(()),
-                    }
-                })
-            });
+        let (extracted, partials) = extract(file, archive, natives, partials, cancel).await;
+        let ready = extracted.and_then(|()| {
+            natives.iter().try_for_each(|native| {
+                let target = dir.join(native.name);
+                match optional_file(model_final(&target))? {
+                    Some(old) => discard_model(old, parent, &target).map_err(|_| DownloadError::Io),
+                    None => Ok(()),
+                }
+            })
+        });
         if let Err(error) = ready {
             discard_all(partials, parent);
             return Err(error);
@@ -407,8 +406,10 @@ impl Downloader {
                 );
                 for done in &natives[..index] {
                     let done = dir.join(done.name);
-                    if let Ok(published) = model_final(&done) {
-                        discard_all(vec![(done, published)], parent);
+                    if let Ok(published) = model_final(&done)
+                        && discard_model(published, parent, &done).is_err()
+                    {
+                        tracing::warn!("a voice native file wasn't removed");
                     }
                 }
                 return Err(DownloadError::Io);
@@ -481,7 +482,7 @@ impl Downloader {
                 final_file = Some(file);
             }
             let length = if let Some(file) = &existing {
-                file.metadata().map_err(|_| DownloadError::Io)?.len()
+                file.len().map_err(|_| DownloadError::Io)?
             } else {
                 0
             };
@@ -525,7 +526,7 @@ impl Downloader {
             if let Err(error) = result {
                 if matches!(error, DownloadError::Size | DownloadError::Hash) {
                     let partial = dir.join(format!("{}.part", model.name));
-                    discard_model(file, parent, &partial).map_err(|_| DownloadError::Io)?;
+                    discard_model_partial(file, parent, &partial).map_err(|_| DownloadError::Io)?;
                 }
                 tracing::warn!(?error, "voice download stopped");
                 return Err(error);
@@ -561,11 +562,11 @@ impl Downloader {
     async fn fetch_file(
         &self,
         model: &ModelFile,
-        file: &mut File,
+        file: &mut PartialFile,
         report: &mut Reporter<'_>,
         cancel: &watch::Receiver<bool>,
     ) -> Result<(), DownloadError> {
-        if file.metadata().map_err(|_| DownloadError::Io)?.len() > model.bytes {
+        if file.len().map_err(|_| DownloadError::Io)? > model.bytes {
             file.set_len(0).map_err(|_| DownloadError::Io)?;
         }
         let (mut hash, mut offset) = hash_file(file, cancel).await?;
@@ -663,48 +664,65 @@ impl Downloader {
     }
 }
 
-/// Extracts off the async thread, through duplicates of the held handles.
+/// Extracts off the async thread. The worker owns every partial while it writes and hands them
+/// back with its result, so none is ever unlocked or deleted under it. A dropped future leaves them
+/// with the worker until it ends; a worker that panics drops them after its last write, and the
+/// caller, given none back, deletes nothing.
 async fn extract(
     file: &File,
     archive: &'static ModelFile,
     natives: &'static [NativeFile],
-    partials: &[(PathBuf, File)],
+    partials: Vec<(PathBuf, PartialFile)>,
     cancel: &watch::Receiver<bool>,
-) -> Result<(), DownloadError> {
-    let mut reader = file.try_clone().map_err(|_| DownloadError::Io)?;
-    let mut writers = partials
-        .iter()
-        .map(|(_, file)| file.try_clone())
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| DownloadError::Io)?;
+) -> (Result<(), DownloadError>, Vec<(PathBuf, PartialFile)>) {
+    let (paths, mut writers): (Vec<_>, Vec<_>) = partials.into_iter().unzip();
+    let Ok(mut reader) = file.try_clone() else {
+        return (
+            Err(DownloadError::Io),
+            paths.into_iter().zip(writers).collect(),
+        );
+    };
     let cancel = cancel.clone();
-    tokio::task::spawn_blocking(move || {
-        archive::extract(
+    // Keyed on the archive's name, which nothing else in an unpack pauses on.
+    #[cfg(all(test, windows))]
+    let gate = paths.first().map(|path| path.with_file_name(archive.name));
+    let worked = tokio::task::spawn_blocking(move || {
+        #[cfg(all(test, windows))]
+        if let Some(gate) = &gate {
+            crate::platform::paused(gate);
+        }
+        let result = archive::extract(
             &mut reader,
             (archive.bytes, archive.sha256),
             natives,
             &mut writers,
             &cancel,
-        )?;
-        writers
-            .iter()
-            .try_for_each(File::sync_all)
-            .map_err(|_| DownloadError::Io)
+        )
+        .and_then(|()| {
+            writers
+                .iter()
+                .try_for_each(PartialFile::sync_all)
+                .map_err(|_| DownloadError::Io)
+        });
+        (result, writers)
     })
-    .await
-    .unwrap_or(Err(DownloadError::Io))
+    .await;
+    match worked {
+        Ok((result, writers)) => (result, paths.into_iter().zip(writers).collect()),
+        Err(_) => (Err(DownloadError::Io), Vec::new()),
+    }
 }
 
 /// Deletes each partial, logging only that one stayed.
-fn discard_all(partials: Vec<(PathBuf, File)>, parent: &File) {
+fn discard_all(partials: Vec<(PathBuf, PartialFile)>, parent: &File) {
     for (path, file) in partials {
-        if discard_model(file, parent, &path).is_err() {
+        if discard_model_partial(file, parent, &path).is_err() {
             tracing::warn!("a voice native file wasn't removed");
         }
     }
 }
 
-fn optional_file(opened: Result<File, Untrusted>) -> Result<Option<File>, DownloadError> {
+fn optional_file<T>(opened: Result<T, Untrusted>) -> Result<Option<T>, DownloadError> {
     match opened {
         Ok(file) => Ok(Some(file)),
         Err(Untrusted::Missing) => Ok(None),
@@ -722,7 +740,7 @@ fn path_error(error: Untrusted) -> DownloadError {
 }
 
 async fn hash_file(
-    file: &mut File,
+    file: &mut (impl Read + Seek),
     cancel: &watch::Receiver<bool>,
 ) -> Result<(Sha256, u64), DownloadError> {
     file.rewind().map_err(|_| DownloadError::Io)?;

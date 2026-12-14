@@ -493,8 +493,8 @@ fn keep_only(models: &Path, kept: &[VoicePart], pass: &mut Pass) {
     }
 }
 
-/// A folder goes as a tree and anything else as one file; each refuses the other kind, so an
-/// entry swapped after the listing stays.
+/// A folder goes as a tree and anything else as one file. The file removal refuses a folder on
+/// both platforms; the tree removal refuses a file on the Mac but deletes one on Windows.
 fn model_remover(entry: &std::fs::DirEntry) -> Remover {
     if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
         platform::remove_model_tree
