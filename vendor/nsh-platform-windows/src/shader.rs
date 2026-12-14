@@ -1,4 +1,4 @@
-// Modified for Kumochi: Windows shader recovery (docs/development/shell-nsh.md).
+// Modified for Kumochi: Windows shader recovery and shader views on visuals (docs/development/shell-nsh.md).
 //! Shader views: the layer [`MountItem::Shader`](nsh_core::MountItem)
 //! mounts on a view, rendered by `nsh_engine::shader` and drawn as a bitmap.
 //!
@@ -56,6 +56,9 @@
 //! is not ([`start_pending`]).
 
 pub(crate) mod device;
+pub(crate) mod host;
+
+pub(crate) use host::window_drawn;
 
 use std::{
     cell::RefCell,
@@ -142,6 +145,15 @@ pub(crate) struct ShaderState {
     /// Where what is behind it is read back, kept for the next, and the
     /// picture of its box made of it.
     backdrop: (Readback, Pixels),
+    /// How a fill's frames reach its window ([`host`]).
+    host: host::Host,
+    /// Where the window's last frame could compose a fill, the frame it
+    /// showed, and how many new frames in a row it showed there
+    /// ([`host::SETTLE`]).
+    settle: std::cell::Cell<(Option<crate::compose::Placement>, u64, u8)>,
+    /// Its frames could not be presented to a visual: drawn until its
+    /// layer changes.
+    host_refused: bool,
 }
 
 /// A frame as a Direct2D bitmap.
@@ -489,6 +501,9 @@ pub(crate) fn detach_renderer(surface: &Rc<Surface>) {
             shader.tick_gen += 1;
             shader.ticking = false;
             shader.view.reset_renderer();
+            // The reset dropped the visual's surface with the frames.
+            shader.host = host::Host::Drawn;
+            shader.settle.set((None, 0, 0));
             // As `set` asked; the reset forgot it.
             shader.view.show_on_surfaces(true);
             *shader.opened.get_mut() = None;
@@ -580,10 +595,12 @@ pub(crate) fn set(surface: &Rc<Surface>, view: &NshView, layer: Option<Arc<Shade
             shader.view.show_on_surfaces(true);
         }
         if layer.is_none() {
+            host::end(shader);
             *shader.drawn.get_mut() = None;
             *shader.opened.get_mut() = None;
             shader.start = None;
         }
+        shader.host_refused = false;
         shader.owner = (screen && layer.is_some()).then(|| view.id());
         shader.given = [None; 4];
         shader.pictured = None;
@@ -678,9 +695,11 @@ pub(crate) fn resized(view: &NshView) {
                 shader.pictured = None;
                 true
             }
-            nsh_engine::shader::SizeChange::Resized | nsh_engine::shader::SizeChange::Unchanged => {
+            nsh_engine::shader::SizeChange::Resized => {
+                host::resized(shader);
                 false
             }
+            nsh_engine::shader::SizeChange::Unchanged => false,
         }
     };
     if redraw {
@@ -964,13 +983,14 @@ fn frame(surface: &Rc<Surface>, view: &NshView) -> crate::surface::Next {
             return Next::Done;
         };
         let had_transition = shader.view.has_transition();
-        let collapsed = matches!(
-            shader.view.update_size(
-                size(Points(frame_size.width.0), Points(frame_size.height.0)),
-                scale,
-            ),
-            nsh_engine::shader::SizeChange::Collapsed
+        let change = shader.view.update_size(
+            size(Points(frame_size.width.0), Points(frame_size.height.0)),
+            scale,
         );
+        let collapsed = matches!(change, nsh_engine::shader::SizeChange::Collapsed);
+        if matches!(change, nsh_engine::shader::SizeChange::Resized) {
+            host::resized(shader);
+        }
         let now = Instant::now();
         let new = shader
             .view
@@ -981,6 +1001,8 @@ fn frame(surface: &Rc<Surface>, view: &NshView) -> crate::surface::Next {
             surface.control(|control| control.shader_first_frame(id, revision));
         }
         let ended = had_transition && !shader.view.has_transition();
+        // A frame its visual shows asks nothing of the window.
+        let new = new && !host::presented(shader);
         if collapsed {
             *shader.drawn.get_mut() = None;
             *shader.opened.get_mut() = None;
@@ -1006,6 +1028,12 @@ fn frame(surface: &Rc<Surface>, view: &NshView) -> crate::surface::Next {
     } else {
         Next::Done
     }
+}
+
+/// One frame of `view`'s ticker (tests only).
+#[cfg(test)]
+pub(crate) fn frame_for_test(surface: &Rc<Surface>, view: &NshView) -> crate::surface::Next {
+    frame(surface, view)
 }
 
 /// Whether `view` may show: attached to its surface, with neither it nor
@@ -1114,8 +1142,9 @@ fn draw_bitmap(cx: &DrawCx<'_>, bitmap: &ID2D1Bitmap1, frame: Size<Points>, o: f
 
 /// Draws a fill's last frame over the view's box, inside its rounded
 /// corners (under its content and children; an effect draws with its
-/// children, [`draw_effect`]).
-pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
+/// children, [`draw_effect`]), or composes the visual it is presented to
+/// ([`host`]).
+pub(crate) fn draw(cx: &mut DrawCx<'_>, view: &NshView, state: &ViewState) {
     let Some(shader) = state.shader.as_ref() else {
         return;
     };
@@ -1126,12 +1155,15 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
     if w <= 0.0 || h <= 0.0 {
         return;
     }
-    let Some(bitmap) = shader.bitmap(cx.dc, state.id) else {
-        return;
-    };
-    cx.push_clip_rounded_shapes(crate::geom::rect(0.0, 0.0, w, h), state.radii());
-    draw_bitmap(cx, &bitmap, state.frame.size, shader.view.overflow().0);
-    cx.pop();
+    host::fill(cx, view, state, shader, (w, h), |cx| {
+        let Some(bitmap) = shader.bitmap(cx.dc, state.id) else {
+            return false;
+        };
+        cx.push_clip_rounded_shapes(crate::geom::rect(0.0, 0.0, w, h), state.radii());
+        draw_bitmap(cx, &bitmap, state.frame.size, shader.view.overflow().0);
+        cx.pop();
+        true
+    });
 }
 
 /// Whether `state` draws its children through its shader now

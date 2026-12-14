@@ -1,4 +1,4 @@
-// Modified for Kumochi: Windows shader recovery and reused uploads (docs/development/shell-nsh.md).
+// Modified for Kumochi: Windows shader recovery, reused uploads and frames on visuals (docs/development/shell-nsh.md).
 //! Where a view's GPU frames go and how the backend gets them: rendered into
 //! a texture and read back into a [`Frame`] the backend draws, or, on Apple
 //! platforms and Windows, rendered into surfaces the backend shows as they
@@ -255,6 +255,45 @@ pub(crate) enum Destination {
     /// submitted ([`FrameTarget::show_on_window`]).
     #[cfg(target_os = "android")]
     Window,
+    /// Windows: the texture acquired from the view's visual, presented once
+    /// submitted ([`FrameTarget::show_on_visual`]).
+    #[cfg(windows)]
+    Visual,
+}
+
+/// Windows: a DirectComposition visual a view's frames are presented to,
+/// with no shared texture: the window composes the visual and draws
+/// nothing of the view.
+#[cfg(windows)]
+struct Visual {
+    surface: wgpu::Surface<'static>,
+    /// Its configuration, once made for the current size.
+    config: Option<wgpu::SurfaceConfiguration>,
+    /// The swap chain's frame latency waitable, once configured (its
+    /// value: frames move between threads, a handle's pointer may not).
+    waitable: Option<usize>,
+    /// A wait on `waitable` succeeded for a frame not presented yet: the
+    /// next frame takes it instead of waiting again ([`gate`]).
+    token: bool,
+    /// The texture acquired for the frame being encoded.
+    current: Option<(wgpu::SurfaceTexture, wgpu::TextureView)>,
+    /// A frame was presented since the last [`FrameTarget::collect`].
+    presented: bool,
+    /// A frame was presented to it: it shows the view.
+    shown: bool,
+}
+
+/// Whether a frame may be acquired from a visual's swap chain: a wait that
+/// succeeded is held (`token`) until its frame is presented, otherwise the
+/// latency waitable is polled (`ready`, never a wait). With the frame
+/// latency at one, at most one frame is on its way, and the UI thread never
+/// blocks on the swap chain.
+#[cfg(windows)]
+fn gate(token: &mut bool, ready: impl FnOnce() -> bool) -> bool {
+    if !*token {
+        *token = ready();
+    }
+    *token
 }
 
 /// Android: a `TextureView`'s window that a view's frames are presented to,
@@ -278,7 +317,7 @@ struct Window {
 /// queue the UI thread could block on (`Mailbox` where offered; else `Fifo`
 /// with one frame in flight) and premultiplied alpha where offered. `None`
 /// when it offers no format.
-#[cfg(any(target_os = "android", test))]
+#[cfg(any(target_os = "android", windows, test))]
 pub(crate) fn window_config(
     caps: &wgpu::SurfaceCapabilities,
     width: u32,
@@ -340,6 +379,157 @@ pub(crate) struct FrameTarget {
     /// back ([`Self::show_on_window`]).
     #[cfg(target_os = "android")]
     window: Option<Window>,
+    /// Windows: the visual its frames are presented to while they do not go
+    /// to surfaces ([`Self::show_on_visual`]).
+    #[cfg(windows)]
+    visual: Option<Visual>,
+}
+
+#[cfg(windows)]
+impl FrameTarget {
+    /// Presents its frames to `visual` (an `IDCompositionVisual`) from the
+    /// next one, instead of shared textures; `false` when wgpu cannot make
+    /// a surface on it. The textures stay until its first frame is
+    /// presented: the window draws the last of them meanwhile.
+    ///
+    /// # Safety
+    ///
+    /// `visual` must be a live `IDCompositionVisual`; the surface holds a
+    /// reference on it.
+    pub(crate) unsafe fn show_on_visual(
+        &mut self,
+        instance: &wgpu::Instance,
+        visual: std::ptr::NonNull<std::ffi::c_void>,
+    ) -> bool {
+        self.visual = None;
+        let target = wgpu::SurfaceTargetUnsafe::CompositionVisual(visual.as_ptr());
+        // SAFETY: a live visual, as the caller promises.
+        match unsafe { instance.create_surface_unsafe(target) } {
+            Ok(surface) => {
+                self.visual = Some(Visual {
+                    surface,
+                    config: None,
+                    waitable: None,
+                    token: false,
+                    current: None,
+                    presented: false,
+                    shown: false,
+                });
+                self.on_surfaces = false;
+                true
+            }
+            Err(e) => {
+                log::debug!("shaders: no surface on the view's visual ({e}); frames stay shared");
+                false
+            }
+        }
+    }
+
+    /// Sends its frames back to shared textures; its visual keeps the last
+    /// frame presented until [`Self::drop_visual`].
+    pub(crate) fn leave_visual(&mut self) {
+        self.on_surfaces = true;
+    }
+
+    /// Drops its visual's surface and swap chain; its frames go to shared
+    /// textures.
+    pub(crate) fn drop_visual(&mut self) {
+        if self.visual.take().is_some() {
+            self.on_surfaces = true;
+        }
+    }
+
+    /// Whether its frames are presented to a visual now.
+    pub(crate) fn on_visual(&self) -> bool {
+        self.visual.is_some() && !self.on_surfaces
+    }
+
+    /// Whether its visual shows a frame of it.
+    pub(crate) fn visual_shown(&self) -> bool {
+        self.visual.as_ref().is_some_and(|v| v.shown)
+    }
+
+    /// Configures its visual for frames of `width` × `height` pixels when it
+    /// is not yet, in the format the shared textures use where offered; a
+    /// visual the adapter offers nothing for goes back to shared textures.
+    pub(crate) fn configure_visual(
+        &mut self,
+        adapter: &wgpu::Adapter,
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+    ) {
+        if self.on_surfaces {
+            return;
+        }
+        let Some(visual) = &mut self.visual else {
+            return;
+        };
+        if visual
+            .config
+            .as_ref()
+            .is_some_and(|c| (c.width, c.height) == (width, height))
+        {
+            return;
+        }
+        visual.current = None;
+        visual.token = false;
+        visual.waitable = None;
+        let caps = visual.surface.get_capabilities(adapter);
+        let Some(mut config) = window_config(&caps, width, height) else {
+            log::debug!("shaders: the view's visual offers no format; frames stay shared");
+            self.visual = None;
+            self.on_surfaces = true;
+            return;
+        };
+        // The pipelines the shared textures compiled draw it too.
+        if caps.formats.contains(&crate::shader_surfaces::FORMAT) {
+            config.format = crate::shader_surfaces::FORMAT;
+        }
+        visual.surface.configure(device, &config);
+        // SAFETY: the waitable of the swap chain just configured, used only
+        // while the surface keeps that swap chain.
+        visual.waitable = unsafe { visual.surface.as_hal::<wgpu::hal::api::Dx12>() }
+            .and_then(|s| unsafe { s.waitable_handle() })
+            .map(|h| h.0 as usize);
+        visual.config = Some(config);
+    }
+
+    /// The texture of its visual's next frame; `None` when the swap chain
+    /// still holds the last one (skipped) or must be configured again.
+    fn acquire_visual(&mut self) -> Option<Destination> {
+        use windows::Win32::{
+            Foundation::{HANDLE, WAIT_OBJECT_0},
+            System::Threading::WaitForSingleObject,
+        };
+
+        let visual = self.visual.as_mut()?;
+        visual.config.as_ref()?;
+        let waitable = visual.waitable;
+        let ready = || {
+            // SAFETY: the live swap chain's waitable, polled without waiting.
+            waitable
+                .is_none_or(|w| unsafe { WaitForSingleObject(HANDLE(w as _), 0) } == WAIT_OBJECT_0)
+        };
+        if !gate(&mut visual.token, ready) {
+            return None;
+        }
+        let texture = match visual.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(t)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
+            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+                return None;
+            }
+            _ => {
+                // Outdated or lost: configured again before the next one.
+                visual.config = None;
+                return None;
+            }
+        };
+        let view = texture.texture.create_view(&Default::default());
+        visual.current = Some((texture, view));
+        Some(Destination::Visual)
+    }
 }
 
 #[cfg(target_os = "android")]
@@ -525,6 +715,10 @@ impl FrameTarget {
         if let Some(config) = self.window.as_ref().and_then(|w| w.config.as_ref()) {
             return Some(config.format);
         }
+        #[cfg(windows)]
+        if let Some(config) = self.visual.as_ref().and_then(|v| v.config.as_ref()) {
+            return Some(config.format);
+        }
         #[cfg(not(any(target_vendor = "apple", windows)))]
         let _ = (device, width, height);
         Some(texture_format(format))
@@ -554,6 +748,10 @@ impl FrameTarget {
         if self.window.is_some() {
             return self.acquire();
         }
+        #[cfg(windows)]
+        if self.visual.is_some() {
+            return self.acquire_visual();
+        }
         if self
             .target
             .as_ref()
@@ -579,6 +777,11 @@ impl FrameTarget {
             Destination::Window => {
                 let window = self.window.as_ref().expect("window");
                 &window.current.as_ref().expect("an acquired texture").1
+            }
+            #[cfg(windows)]
+            Destination::Visual => {
+                let visual = self.visual.as_ref().expect("visual");
+                &visual.current.as_ref().expect("an acquired texture").1
             }
         }
     }
@@ -636,6 +839,22 @@ impl FrameTarget {
                 texture.present();
                 window.presented = true;
                 self.frame.serial = self.serial;
+                return;
+            }
+            #[cfg(windows)]
+            Destination::Visual => {
+                let visual = self.visual.as_mut().expect("visual");
+                let (texture, view) = visual.current.take().expect("an acquired texture");
+                drop(view);
+                queue.submit([encoder.finish()]);
+                texture.present();
+                visual.token = false;
+                visual.presented = true;
+                visual.shown = true;
+                self.frame.serial = self.serial;
+                // The visual shows its frames from now: the textures go.
+                self.surfaces = None;
+                self.previous = None;
                 return;
             }
             Destination::Readback(i) => {
@@ -728,6 +947,10 @@ impl FrameTarget {
         #[cfg(windows)]
         {
             self.previous = None;
+            if let Some(visual) = &mut self.visual {
+                visual.current = None;
+                visual.presented = false;
+            }
         }
         had
     }
@@ -776,6 +999,12 @@ impl FrameTarget {
         #[cfg(target_os = "android")]
         if let Some(window) = &mut self.window {
             return std::mem::take(&mut window.presented);
+        }
+        #[cfg(windows)]
+        if let Some(visual) = &mut self.visual
+            && !self.on_surfaces
+        {
+            return std::mem::take(&mut visual.presented);
         }
         self.target.as_ref().is_some_and(|target| {
             target

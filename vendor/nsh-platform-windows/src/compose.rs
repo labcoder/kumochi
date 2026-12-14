@@ -1,4 +1,4 @@
-// Modified for Kumochi: partial frames of composing windows and layer release (docs/development/shell-nsh.md).
+// Modified for Kumochi: partial frames of composing windows, layer release and shader views on visuals (docs/development/shell-nsh.md).
 //! Window composition: web views, and native components that bring a
 //! visual of their own (`crate::native`), between the content nsh draws
 //! below them and the content it draws above them. A component's visual
@@ -602,8 +602,8 @@ pub(crate) fn composition_swap_chain(
 
 /// A web view's visuals: an outer one with its ancestors' clip (window
 /// pixels) and its opacity, holding an inner one with its transform and
-/// rounded corners, which WebView2 draws the page into.
-#[cfg_attr(not(feature = "webview"), allow(dead_code))]
+/// rounded corners, which WebView2 draws the page into. A fill shader's
+/// frames are presented to one the same way (`crate::shader::host`).
 pub(crate) struct Portal {
     /// Kept while the web view lives: the window composes while it has one.
     _composition: Rc<Composition>,
@@ -614,7 +614,6 @@ pub(crate) struct Portal {
     applied: Cell<Option<Placement>>,
 }
 
-#[cfg_attr(not(feature = "webview"), allow(dead_code))]
 impl Portal {
     /// Visuals in `composition` for a web view.
     pub(crate) fn new(composition: Rc<Composition>) -> Result<Portal> {
@@ -646,10 +645,16 @@ impl Portal {
         &self.outer
     }
 
+    /// The composition its visuals are in.
+    pub(crate) fn composition(&self) -> &Composition {
+        &self._composition
+    }
+
     /// Commits the composition after WebView2 took the target
     /// (`SetRootVisualTarget`): the page shows only once the device
     /// commits, and a window that draws no new frame (a static page,
     /// nothing animating) would otherwise never commit it.
+    #[cfg_attr(not(feature = "webview"), allow(dead_code))]
     pub(crate) fn commit(&self) {
         // SAFETY: a plain call on the live device, on its thread.
         if let Err(err) = unsafe { self._composition.device.Commit() } {

@@ -1,4 +1,4 @@
-// Modified for Kumochi: Windows shader recovery (docs/development/shell-nsh.md).
+// Modified for Kumochi: Windows shader recovery and frames on visuals (docs/development/shell-nsh.md).
 //! Open a different device on the removed device's adapter. Never fall back to the singleton.
 
 use std::{
@@ -66,6 +66,14 @@ impl Admission {
 }
 
 static ADMISSION: Admission = Admission::new(cfg!(feature = "dx12-shader-recovery"));
+
+/// Acquiring a visual's frame never waits on its swap chain: a view that
+/// presents to a visual polls the latency waitable itself and skips a frame
+/// while the last one is on its way, so the UI thread never blocks.
+pub(super) fn no_present_wait(desc: &mut wgpu::InstanceDescriptor) {
+    desc.backend_options.dx12.latency_waitable_object =
+        wgpu::Dx12UseFrameLatencyWaitableObject::DontWait;
+}
 
 pub(super) fn initial_allowed() -> bool {
     ADMISSION.initial()
@@ -192,13 +200,14 @@ pub(super) fn independent(old: &ID3D12Device, format: PixelFormat) -> Option<Ren
     desc.backends = wgpu::Backends::DX12;
     desc.flags = wgpu::InstanceFlags::empty();
     desc.backend_options.dx12.agility_sdk = Some(system_sdk()?);
-    let adapters =
-        pollster::block_on(wgpu::Instance::new(desc).enumerate_adapters(wgpu::Backends::DX12));
+    no_present_wait(&mut desc);
+    let instance = wgpu::Instance::new(desc);
+    let adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::DX12));
     let adapter = adapters
         .into_iter()
         .find(|a| adapter_luid(a) == Some(luid))?;
     let (device, queue) = Renderer::request_device(&adapter).ok()?;
-    let renderer = Renderer::from_device(format, device, queue);
+    let renderer = Renderer::from_device(format, device, queue, instance, adapter);
     let new = &renderer.dx12.as_ref()?.raw;
     // SAFETY: a read-only identity query on the new device.
     if unsafe { new.GetAdapterLuid() } != luid

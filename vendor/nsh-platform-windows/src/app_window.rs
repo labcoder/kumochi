@@ -1,4 +1,4 @@
-// Modified for Kumochi: Windows shader recovery and partial frames of composing windows (docs/development/shell-nsh.md).
+// Modified for Kumochi: Windows shader recovery, partial frames of composing windows and shader views on visuals (docs/development/shell-nsh.md).
 //! The app's own windows besides its main one (`<Window>`, `window()`,
 //! `Window.open`): each shows a dialog root (a `modal` node, anywhere in
 //! the tree) of the same engine in a top-level window of its own instead of
@@ -421,6 +421,31 @@ pub(crate) fn compose(
     *window.web.borrow_mut() = Rc::downgrade(&c);
     invalidate(&window);
     Ok((window.hwnd, c))
+}
+
+/// The see-through composition of the window of the app's own that `view`
+/// shows in, where a fill shader's frames may be presented to a visual of
+/// their own (`crate::shader::host`): its composed items go there from now,
+/// and its next frame is drawn whole. `None` in the main window (never
+/// hosting) and in an opaque one.
+pub(crate) fn hosting_composition(surface: &Surface, view: &NshView) -> Option<Rc<Composition>> {
+    let id = window_of(surface, view);
+    if id == ROOT_ID {
+        return None;
+    }
+    let window = get(surface, id)?;
+    let composition = window.composition.clone()?;
+    if window
+        .web
+        .borrow()
+        .upgrade()
+        .is_some_and(|web| !Rc::ptr_eq(&web, &composition))
+    {
+        return None;
+    }
+    *window.web.borrow_mut() = Rc::downgrade(&composition);
+    invalidate(&window);
+    Some(composition)
 }
 
 /// The native window of window `id` (`ROOT_ID`: the main one).
@@ -855,6 +880,15 @@ pub(crate) fn sync_visibility(surface: &Surface) {
 /// Drops `window`'s swap chain and detaches its composition surfaces while it
 /// is hidden or minimized. Defers transactionally when a frame currently owns
 /// the swap chain.
+/// Tells the composed items of `window`'s last frame that it releases its
+/// surfaces.
+fn release_composed(window: &AppWindow) {
+    let items = window.composed.borrow().clone();
+    for item in items {
+        item.released();
+    }
+}
+
 fn release_surface(window: &AppWindow) {
     if window.painting.get() {
         window.pending_release.set(true);
@@ -866,6 +900,7 @@ fn release_surface(window: &AppWindow) {
     };
     swap.take();
     drop(swap);
+    release_composed(window);
     if let Some(c) = window.composition.as_ref() {
         c.release_surfaces();
     }
@@ -1549,6 +1584,7 @@ fn destroy(surface: &Surface, window: &AppWindow) {
     // components' windows go back to the main window, hidden.
     crate::native::window_closing(surface, window.hwnd);
     window.placed.borrow_mut().clear();
+    release_composed(window);
     window.composed.borrow_mut().clear();
     release_surface(window);
     crate::file_drop::window_closing(surface, window.hwnd);
@@ -1561,6 +1597,9 @@ fn destroy(surface: &Surface, window: &AppWindow) {
         }
     }
 }
+
+#[cfg(test)]
+mod hosting_tests;
 
 #[cfg(test)]
 mod tests {

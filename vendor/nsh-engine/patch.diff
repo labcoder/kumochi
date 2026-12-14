@@ -86,11 +86,11 @@ index 605cf1b..5aacf3e 100644
  optional = true
  
 diff --git a/src/frames.rs b/src/frames.rs
-index bcbde23..6899e02 100644
+index bcbde23..75f201e 100644
 --- a/src/frames.rs
 +++ b/src/frames.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: Windows shader recovery and reused uploads (docs/development/shell-nsh.md).
++// Modified for Kumochi: Windows shader recovery, reused uploads and frames on visuals (docs/development/shell-nsh.md).
  //! Where a view's GPU frames go and how the backend gets them: rendered into
  //! a texture and read back into a [`Frame`] the backend draws, or, on Apple
  //! platforms and Windows, rendered into surfaces the backend shows as they
@@ -185,9 +185,7 @@ index bcbde23..6899e02 100644
 +    #[cfg(test)]
 +    pub(crate) fn len(&self) -> usize {
 +        self.buffers.len()
-     }
--    if let Some((buffer, bytes)) = &writes.uniforms {
--        queue.write_buffer(buffer, 0, bytes);
++    }
 +}
 +
 +impl Upload {
@@ -213,7 +211,9 @@ index bcbde23..6899e02 100644
 +            .mapped
 +            .swap(false, Ordering::AcqRel)
 +            .then_some(upload)
-+    }
+     }
+-    if let Some((buffer, bytes)) = &writes.uniforms {
+-        queue.write_buffer(buffer, 0, bytes);
 +
 +    /// Marks it free once a map of it succeeds.
 +    fn on_mapped(&self) -> impl FnOnce(Result<(), wgpu::BufferAsyncError>) + Send + 'static {
@@ -249,7 +249,62 @@ index bcbde23..6899e02 100644
          queue.submit([self.encoder.finish()]);
          match self.completion {
              #[cfg(any(target_vendor = "apple", windows))]
-@@ -239,6 +320,8 @@ pub(crate) fn window_config(
+@@ -174,6 +255,45 @@ pub(crate) enum Destination {
+     /// submitted ([`FrameTarget::show_on_window`]).
+     #[cfg(target_os = "android")]
+     Window,
++    /// Windows: the texture acquired from the view's visual, presented once
++    /// submitted ([`FrameTarget::show_on_visual`]).
++    #[cfg(windows)]
++    Visual,
++}
++
++/// Windows: a DirectComposition visual a view's frames are presented to,
++/// with no shared texture: the window composes the visual and draws
++/// nothing of the view.
++#[cfg(windows)]
++struct Visual {
++    surface: wgpu::Surface<'static>,
++    /// Its configuration, once made for the current size.
++    config: Option<wgpu::SurfaceConfiguration>,
++    /// The swap chain's frame latency waitable, once configured (its
++    /// value: frames move between threads, a handle's pointer may not).
++    waitable: Option<usize>,
++    /// A wait on `waitable` succeeded for a frame not presented yet: the
++    /// next frame takes it instead of waiting again ([`gate`]).
++    token: bool,
++    /// The texture acquired for the frame being encoded.
++    current: Option<(wgpu::SurfaceTexture, wgpu::TextureView)>,
++    /// A frame was presented since the last [`FrameTarget::collect`].
++    presented: bool,
++    /// A frame was presented to it: it shows the view.
++    shown: bool,
++}
++
++/// Whether a frame may be acquired from a visual's swap chain: a wait that
++/// succeeded is held (`token`) until its frame is presented, otherwise the
++/// latency waitable is polled (`ready`, never a wait). With the frame
++/// latency at one, at most one frame is on its way, and the UI thread never
++/// blocks on the swap chain.
++#[cfg(windows)]
++fn gate(token: &mut bool, ready: impl FnOnce() -> bool) -> bool {
++    if !*token {
++        *token = ready();
++    }
++    *token
+ }
+ 
+ /// Android: a `TextureView`'s window that a view's frames are presented to,
+@@ -197,7 +317,7 @@ struct Window {
+ /// queue the UI thread could block on (`Mailbox` where offered; else `Fifo`
+ /// with one frame in flight) and premultiplied alpha where offered. `None`
+ /// when it offers no format.
+-#[cfg(any(target_os = "android", test))]
++#[cfg(any(target_os = "android", windows, test))]
+ pub(crate) fn window_config(
+     caps: &wgpu::SurfaceCapabilities,
+     width: u32,
+@@ -239,6 +359,8 @@ pub(crate) fn window_config(
  /// A view's frames: where they are rendered and the last one collected.
  #[derive(Default)]
  pub(crate) struct FrameTarget {
@@ -258,7 +313,165 @@ index bcbde23..6899e02 100644
      target: Option<Target>,
      serial: u64,
      frame: Frame,
-@@ -419,6 +502,10 @@ impl FrameTarget {
+@@ -257,6 +379,157 @@ pub(crate) struct FrameTarget {
+     /// back ([`Self::show_on_window`]).
+     #[cfg(target_os = "android")]
+     window: Option<Window>,
++    /// Windows: the visual its frames are presented to while they do not go
++    /// to surfaces ([`Self::show_on_visual`]).
++    #[cfg(windows)]
++    visual: Option<Visual>,
++}
++
++#[cfg(windows)]
++impl FrameTarget {
++    /// Presents its frames to `visual` (an `IDCompositionVisual`) from the
++    /// next one, instead of shared textures; `false` when wgpu cannot make
++    /// a surface on it. The textures stay until its first frame is
++    /// presented: the window draws the last of them meanwhile.
++    ///
++    /// # Safety
++    ///
++    /// `visual` must be a live `IDCompositionVisual`; the surface holds a
++    /// reference on it.
++    pub(crate) unsafe fn show_on_visual(
++        &mut self,
++        instance: &wgpu::Instance,
++        visual: std::ptr::NonNull<std::ffi::c_void>,
++    ) -> bool {
++        self.visual = None;
++        let target = wgpu::SurfaceTargetUnsafe::CompositionVisual(visual.as_ptr());
++        // SAFETY: a live visual, as the caller promises.
++        match unsafe { instance.create_surface_unsafe(target) } {
++            Ok(surface) => {
++                self.visual = Some(Visual {
++                    surface,
++                    config: None,
++                    waitable: None,
++                    token: false,
++                    current: None,
++                    presented: false,
++                    shown: false,
++                });
++                self.on_surfaces = false;
++                true
++            }
++            Err(e) => {
++                log::debug!("shaders: no surface on the view's visual ({e}); frames stay shared");
++                false
++            }
++        }
++    }
++
++    /// Sends its frames back to shared textures; its visual keeps the last
++    /// frame presented until [`Self::drop_visual`].
++    pub(crate) fn leave_visual(&mut self) {
++        self.on_surfaces = true;
++    }
++
++    /// Drops its visual's surface and swap chain; its frames go to shared
++    /// textures.
++    pub(crate) fn drop_visual(&mut self) {
++        if self.visual.take().is_some() {
++            self.on_surfaces = true;
++        }
++    }
++
++    /// Whether its frames are presented to a visual now.
++    pub(crate) fn on_visual(&self) -> bool {
++        self.visual.is_some() && !self.on_surfaces
++    }
++
++    /// Whether its visual shows a frame of it.
++    pub(crate) fn visual_shown(&self) -> bool {
++        self.visual.as_ref().is_some_and(|v| v.shown)
++    }
++
++    /// Configures its visual for frames of `width` × `height` pixels when it
++    /// is not yet, in the format the shared textures use where offered; a
++    /// visual the adapter offers nothing for goes back to shared textures.
++    pub(crate) fn configure_visual(
++        &mut self,
++        adapter: &wgpu::Adapter,
++        device: &wgpu::Device,
++        width: u32,
++        height: u32,
++    ) {
++        if self.on_surfaces {
++            return;
++        }
++        let Some(visual) = &mut self.visual else {
++            return;
++        };
++        if visual
++            .config
++            .as_ref()
++            .is_some_and(|c| (c.width, c.height) == (width, height))
++        {
++            return;
++        }
++        visual.current = None;
++        visual.token = false;
++        visual.waitable = None;
++        let caps = visual.surface.get_capabilities(adapter);
++        let Some(mut config) = window_config(&caps, width, height) else {
++            log::debug!("shaders: the view's visual offers no format; frames stay shared");
++            self.visual = None;
++            self.on_surfaces = true;
++            return;
++        };
++        // The pipelines the shared textures compiled draw it too.
++        if caps.formats.contains(&crate::shader_surfaces::FORMAT) {
++            config.format = crate::shader_surfaces::FORMAT;
++        }
++        visual.surface.configure(device, &config);
++        // SAFETY: the waitable of the swap chain just configured, used only
++        // while the surface keeps that swap chain.
++        visual.waitable = unsafe { visual.surface.as_hal::<wgpu::hal::api::Dx12>() }
++            .and_then(|s| unsafe { s.waitable_handle() })
++            .map(|h| h.0 as usize);
++        visual.config = Some(config);
++    }
++
++    /// The texture of its visual's next frame; `None` when the swap chain
++    /// still holds the last one (skipped) or must be configured again.
++    fn acquire_visual(&mut self) -> Option<Destination> {
++        use windows::Win32::{
++            Foundation::{HANDLE, WAIT_OBJECT_0},
++            System::Threading::WaitForSingleObject,
++        };
++
++        let visual = self.visual.as_mut()?;
++        visual.config.as_ref()?;
++        let waitable = visual.waitable;
++        let ready = || {
++            // SAFETY: the live swap chain's waitable, polled without waiting.
++            waitable
++                .is_none_or(|w| unsafe { WaitForSingleObject(HANDLE(w as _), 0) } == WAIT_OBJECT_0)
++        };
++        if !gate(&mut visual.token, ready) {
++            return None;
++        }
++        let texture = match visual.surface.get_current_texture() {
++            wgpu::CurrentSurfaceTexture::Success(t)
++            | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
++            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
++                return None;
++            }
++            _ => {
++                // Outdated or lost: configured again before the next one.
++                visual.config = None;
++                return None;
++            }
++        };
++        let view = texture.texture.create_view(&Default::default());
++        visual.current = Some((texture, view));
++        Some(Destination::Visual)
++    }
+ }
+ 
+ #[cfg(target_os = "android")]
+@@ -419,6 +692,10 @@ impl FrameTarget {
                      self.previous = Some(old);
                  }
                  self.surfaces = Some(crate::shader_surfaces::Surfaces::new(width, height));
@@ -269,7 +482,41 @@ index bcbde23..6899e02 100644
              }
              match self.surfaces.as_mut().expect("surfaces").free(device) {
                  Ok(Some(_)) => return Some(crate::shader_surfaces::FORMAT),
-@@ -506,10 +593,10 @@ impl FrameTarget {
+@@ -438,6 +715,10 @@ impl FrameTarget {
+         if let Some(config) = self.window.as_ref().and_then(|w| w.config.as_ref()) {
+             return Some(config.format);
+         }
++        #[cfg(windows)]
++        if let Some(config) = self.visual.as_ref().and_then(|v| v.config.as_ref()) {
++            return Some(config.format);
++        }
+         #[cfg(not(any(target_vendor = "apple", windows)))]
+         let _ = (device, width, height);
+         Some(texture_format(format))
+@@ -467,6 +748,10 @@ impl FrameTarget {
+         if self.window.is_some() {
+             return self.acquire();
+         }
++        #[cfg(windows)]
++        if self.visual.is_some() {
++            return self.acquire_visual();
++        }
+         if self
+             .target
+             .as_ref()
+@@ -493,6 +778,11 @@ impl FrameTarget {
+                 let window = self.window.as_ref().expect("window");
+                 &window.current.as_ref().expect("an acquired texture").1
+             }
++            #[cfg(windows)]
++            Destination::Visual => {
++                let visual = self.visual.as_ref().expect("visual");
++                &visual.current.as_ref().expect("an acquired texture").1
++            }
+         }
+     }
+ 
+@@ -506,10 +796,10 @@ impl FrameTarget {
          destination: Destination,
          encoder: wgpu::CommandEncoder,
      ) {
@@ -282,7 +529,7 @@ index bcbde23..6899e02 100644
      /// destination is busy as soon as the frame is queued, before the
      /// submitting thread finishes the encoder and sends it to the GPU.
      pub(crate) fn submit_on(
-@@ -518,7 +605,6 @@ impl FrameTarget {
+@@ -518,7 +808,6 @@ impl FrameTarget {
          send: Option<&dyn Fn(Submission)>,
          destination: Destination,
          mut encoder: wgpu::CommandEncoder,
@@ -290,7 +537,7 @@ index bcbde23..6899e02 100644
      ) {
          self.serial += 1;
          let completion = match destination {
-@@ -531,7 +617,6 @@ impl FrameTarget {
+@@ -531,7 +820,6 @@ impl FrameTarget {
              ),
              #[cfg(windows)]
              Destination::Surface(i) => {
@@ -298,7 +545,7 @@ index bcbde23..6899e02 100644
                  queue.submit([encoder.finish()]);
                  self.surfaces
                      .as_mut()
-@@ -547,7 +632,6 @@ impl FrameTarget {
+@@ -547,13 +835,28 @@ impl FrameTarget {
                  let window = self.window.as_mut().expect("window");
                  let (texture, view) = window.current.take().expect("an acquired texture");
                  drop(view);
@@ -306,7 +553,29 @@ index bcbde23..6899e02 100644
                  queue.submit([encoder.finish()]);
                  texture.present();
                  window.presented = true;
-@@ -585,7 +669,6 @@ impl FrameTarget {
+                 self.frame.serial = self.serial;
+                 return;
+             }
++            #[cfg(windows)]
++            Destination::Visual => {
++                let visual = self.visual.as_mut().expect("visual");
++                let (texture, view) = visual.current.take().expect("an acquired texture");
++                drop(view);
++                queue.submit([encoder.finish()]);
++                texture.present();
++                visual.token = false;
++                visual.presented = true;
++                visual.shown = true;
++                self.frame.serial = self.serial;
++                // The visual shows its frames from now: the textures go.
++                self.surfaces = None;
++                self.previous = None;
++                return;
++            }
+             Destination::Readback(i) => {
+                 let target = self.target.as_mut().expect("target");
+                 let (width, height, stride) = (target.width, target.height, target.stride);
+@@ -585,7 +888,6 @@ impl FrameTarget {
              }
          };
          let submission = Submission {
@@ -314,7 +583,31 @@ index bcbde23..6899e02 100644
              encoder,
              completion,
          };
-@@ -793,7 +876,6 @@ pub(crate) mod tests {
+@@ -645,6 +947,10 @@ impl FrameTarget {
+         #[cfg(windows)]
+         {
+             self.previous = None;
++            if let Some(visual) = &mut self.visual {
++                visual.current = None;
++                visual.presented = false;
++            }
+         }
+         had
+     }
+@@ -694,6 +1000,12 @@ impl FrameTarget {
+         if let Some(window) = &mut self.window {
+             return std::mem::take(&mut window.presented);
+         }
++        #[cfg(windows)]
++        if let Some(visual) = &mut self.visual
++            && !self.on_surfaces
++        {
++            return std::mem::take(&mut visual.presented);
++        }
+         self.target.as_ref().is_some_and(|target| {
+             target
+                 .newest_mapped()
+@@ -793,7 +1105,6 @@ pub(crate) mod tests {
                  Some(&|submission| queued.set(Some(submission))),
                  destination,
                  encoder,
@@ -380,11 +673,11 @@ index 43bac73..48f1b6b 100644
              let (x, y) = (offset.x.0, offset.y.0);
 diff --git a/src/shader/dx12.rs b/src/shader/dx12.rs
 new file mode 100644
-index 0000000..daf3cac
+index 0000000..cc44a5b
 --- /dev/null
 +++ b/src/shader/dx12.rs
-@@ -0,0 +1,293 @@
-+// Modified for Kumochi: Windows shader recovery (docs/development/shell-nsh.md).
+@@ -0,0 +1,302 @@
++// Modified for Kumochi: Windows shader recovery and frames on visuals (docs/development/shell-nsh.md).
 +//! Open a different device on the removed device's adapter. Never fall back to the singleton.
 +
 +use std::{
@@ -452,6 +745,14 @@ index 0000000..daf3cac
 +}
 +
 +static ADMISSION: Admission = Admission::new(cfg!(feature = "dx12-shader-recovery"));
++
++/// Acquiring a visual's frame never waits on its swap chain: a view that
++/// presents to a visual polls the latency waitable itself and skips a frame
++/// while the last one is on its way, so the UI thread never blocks.
++pub(super) fn no_present_wait(desc: &mut wgpu::InstanceDescriptor) {
++    desc.backend_options.dx12.latency_waitable_object =
++        wgpu::Dx12UseFrameLatencyWaitableObject::DontWait;
++}
 +
 +pub(super) fn initial_allowed() -> bool {
 +    ADMISSION.initial()
@@ -578,13 +879,14 @@ index 0000000..daf3cac
 +    desc.backends = wgpu::Backends::DX12;
 +    desc.flags = wgpu::InstanceFlags::empty();
 +    desc.backend_options.dx12.agility_sdk = Some(system_sdk()?);
-+    let adapters =
-+        pollster::block_on(wgpu::Instance::new(desc).enumerate_adapters(wgpu::Backends::DX12));
++    no_present_wait(&mut desc);
++    let instance = wgpu::Instance::new(desc);
++    let adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::DX12));
 +    let adapter = adapters
 +        .into_iter()
 +        .find(|a| adapter_luid(a) == Some(luid))?;
 +    let (device, queue) = Renderer::request_device(&adapter).ok()?;
-+    let renderer = Renderer::from_device(format, device, queue);
++    let renderer = Renderer::from_device(format, device, queue, instance, adapter);
 +    let new = &renderer.dx12.as_ref()?.raw;
 +    // SAFETY: a read-only identity query on the new device.
 +    if unsafe { new.GetAdapterLuid() } != luid
@@ -678,11 +980,11 @@ index 0000000..daf3cac
 +    copied
 +}
 diff --git a/src/shader.rs b/src/shader.rs
-index f78dae3..186b9a0 100644
+index f78dae3..45e0813 100644
 --- a/src/shader.rs
 +++ b/src/shader.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: Windows shader recovery and reused uploads (docs/development/shell-nsh.md).
++// Modified for Kumochi: Windows shader recovery, reused uploads and frames on visuals (docs/development/shell-nsh.md).
  //! The native backends' shader renderer (feature `shader`): what a shader view
  //! ([`nsh_core::shader`]) draws, rendered with wgpu into pixels the backend
  //! shows the way it shows a canvas' raster.
@@ -706,20 +1008,54 @@ index f78dae3..186b9a0 100644
      device: wgpu::Device,
      queue: wgpu::Queue,
      format: PixelFormat,
-@@ -235,6 +240,12 @@ impl Renderer {
+@@ -135,12 +140,13 @@ pub struct Renderer {
+     /// a later write cannot overtake a draw that samples the same texture.
+     #[cfg(target_vendor = "apple")]
+     submitter: OnceLock<Option<mpsc::Sender<Submit>>>,
+-    /// Android: the instance and adapter the device came from, which make
+-    /// and configure the surfaces of views shown on `TextureView`s
+-    /// ([`ShaderView::show_on_window`]).
+-    #[cfg(target_os = "android")]
++    /// Android and Windows: the instance and adapter the device came from,
++    /// which make and configure the surfaces of views shown on
++    /// `TextureView`s ([`ShaderView::show_on_window`]) or on visuals
++    /// ([`ShaderView::show_on_visual`]).
++    #[cfg(any(target_os = "android", windows))]
+     instance: wgpu::Instance,
+-    #[cfg(target_os = "android")]
++    #[cfg(any(target_os = "android", windows))]
+     adapter: wgpu::Adapter,
+ }
+ 
+@@ -235,7 +241,14 @@ impl Renderer {
          let mut last = None;
          let order = backend_order();
          for (i, &backends) in order.iter().enumerate() {
+-            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
 +            #[cfg(windows)]
 +            if backends.contains(wgpu::Backends::DX12) && !dx12::initial_allowed() {
 +                // Do not enumerate (DX12 enumeration creates native devices) or switch
 +                // adapters/backends to evade the process's spent recovery admission.
 +                return None;
 +            }
-             let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
++            #[cfg_attr(not(windows), expect(unused_mut, reason = "set on Windows"))]
++            let mut desc = wgpu::InstanceDescriptor {
                  backends,
                  // None, in debug builds as in release ones (wgpu's `WGPU_*`
-@@ -265,21 +276,11 @@ impl Renderer {
+                 // variables still turn them on). Shader views never draw or
+@@ -247,7 +260,10 @@ impl Renderer {
+                 // output logs the driver's performance notes as warnings.
+                 flags: wgpu::InstanceFlags::empty().with_env(),
+                 ..wgpu::InstanceDescriptor::new_without_display_handle()
+-            });
++            };
++            #[cfg(windows)]
++            dx12::no_present_wait(&mut desc);
++            let instance = wgpu::Instance::new(desc);
+             let adapter =
+                 match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                     power_preference: wgpu::PowerPreference::LowPower,
+@@ -265,21 +281,11 @@ impl Renderer {
                  );
                  continue;
              }
@@ -745,7 +1081,7 @@ index f78dae3..186b9a0 100644
                  Ok((device, queue)) => {
                      opened = Some((instance, adapter, device, queue));
                      break;
-@@ -294,16 +295,63 @@ impl Renderer {
+@@ -294,16 +300,63 @@ impl Renderer {
              }
          }
          let Some((_instance, adapter, device, queue)) = opened else {
@@ -759,16 +1095,16 @@ index f78dae3..186b9a0 100644
              return None;
          };
 +        log::debug!("shaders: {:?}", adapter.get_info());
-+        #[cfg(target_os = "android")]
++        #[cfg(windows)]
++        let on_dx12 = adapter.get_info().backend == wgpu::Backend::Dx12;
++        #[cfg(any(target_os = "android", windows))]
 +        let renderer = Self::from_device(format, device, queue, _instance, adapter);
-+        #[cfg(not(target_os = "android"))]
++        #[cfg(not(any(target_os = "android", windows)))]
 +        let renderer = Self::from_device(format, device, queue);
 +        #[cfg(windows)]
 +        if !renderer.initial_shader_allowed()
 +            || renderer.dx12_lost()
-+            || (cfg!(feature = "dx12-shader-recovery")
-+                && adapter.get_info().backend == wgpu::Backend::Dx12
-+                && renderer.dx12.is_none())
++            || (cfg!(feature = "dx12-shader-recovery") && on_dx12 && renderer.dx12.is_none())
 +        {
 +            return None;
 +        }
@@ -797,8 +1133,8 @@ index f78dae3..186b9a0 100644
 +        format: PixelFormat,
 +        device: wgpu::Device,
 +        queue: wgpu::Queue,
-+        #[cfg(target_os = "android")] instance: wgpu::Instance,
-+        #[cfg(target_os = "android")] adapter: wgpu::Adapter,
++        #[cfg(any(target_os = "android", windows))] instance: wgpu::Instance,
++        #[cfg(any(target_os = "android", windows))] adapter: wgpu::Adapter,
 +    ) -> Renderer {
 +        #[cfg(windows)]
 +        let dx12 = dx12::watch(&device);
@@ -810,7 +1146,7 @@ index f78dae3..186b9a0 100644
          let entry = |binding| wgpu::BindGroupLayoutEntry {
              binding,
              // The vertex stage reads `nsh.size` and `nsh.overflow`.
-@@ -363,7 +411,9 @@ impl Renderer {
+@@ -363,7 +416,9 @@ impl Renderer {
                  immediate_size: 0,
              })
          });
@@ -821,20 +1157,23 @@ index f78dae3..186b9a0 100644
              device,
              queue,
              format,
-@@ -376,10 +426,10 @@ impl Renderer {
+@@ -375,11 +430,11 @@ impl Renderer {
+             worker: OnceLock::new(),
              #[cfg(target_vendor = "apple")]
              submitter: OnceLock::new(),
-             #[cfg(target_os = "android")]
+-            #[cfg(target_os = "android")]
 -            instance: _instance,
+-            #[cfg(target_os = "android")]
++            #[cfg(any(target_os = "android", windows))]
 +            instance,
-             #[cfg(target_os = "android")]
++            #[cfg(any(target_os = "android", windows))]
              adapter,
 -        })
 +        }
      }
  
      /// Opens a GPU device as [`Self::new`] does, on a thread of its own,
-@@ -388,12 +438,19 @@ impl Renderer {
+@@ -388,12 +443,19 @@ impl Renderer {
      /// wait for. A backend sends the renderer back to its main thread;
      /// `done(None)` as [`Self::new`]'s `None` (also where no thread starts).
      pub fn open(format: PixelFormat, done: impl FnOnce(Option<Renderer>) + Send + 'static) {
@@ -855,7 +1194,7 @@ index f78dae3..186b9a0 100644
                  if let Some(done) = call.lock().unwrap_or_else(PoisonError::into_inner).take() {
                      done(renderer);
                  }
-@@ -826,6 +883,10 @@ struct Bindings {
+@@ -826,6 +888,10 @@ struct Bindings {
      layout: usize,
      /// The uniforms' size it was made for.
      size: u32,
@@ -866,7 +1205,7 @@ index f78dae3..186b9a0 100644
  }
  
  /// The clock of `nsh.time`: seconds while it runs, kept while it is paused.
-@@ -865,9 +926,8 @@ pub struct ShaderView {
+@@ -865,9 +931,8 @@ pub struct ShaderView {
      layer: Option<Arc<ShaderLayer>>,
      /// The uniforms with the animated slots written in.
      words: Vec<u32>,
@@ -878,7 +1217,7 @@ index f78dae3..186b9a0 100644
      /// `None` until the platform first supplies its geometry.
      layout: Option<(Size<Points>, f32)>,
      clock: Clock,
-@@ -897,6 +957,20 @@ pub struct ShaderView {
+@@ -897,6 +962,20 @@ pub struct ShaderView {
  }
  
  impl ShaderView {
@@ -899,7 +1238,7 @@ index f78dae3..186b9a0 100644
      /// Shows `layer` (`None`: nothing). The animated slots keep the values
      /// written into them while the program stays.
      pub fn set_layer(&mut self, layer: Option<Arc<ShaderLayer>>) {
-@@ -922,7 +996,6 @@ impl ShaderView {
+@@ -922,7 +1001,6 @@ impl ShaderView {
              Some(l) => self.words = l.uniforms.to_vec(),
              None => {
                  self.words.clear();
@@ -907,7 +1246,70 @@ index f78dae3..186b9a0 100644
                  self.frames.clear_frame();
                  self.compiling = false;
              }
-@@ -1353,6 +1426,10 @@ impl ShaderView {
+@@ -1326,6 +1404,62 @@ impl ShaderView {
+         self.frames.on_window()
+     }
+ 
++    /// Windows: presents its frames to `visual` (an `IDCompositionVisual`
++    /// the backend composes where the view is) from the next one, with no
++    /// shared texture; the textures of the last frame stay until the first
++    /// is presented. `false` when no surface could be made on it, which
++    /// leaves the frames on textures. `None` sends them back to textures
++    /// while the visual keeps showing its last frame, until
++    /// [`Self::drop_visual`]. The next [`Self::render`] renders.
++    ///
++    /// # Safety
++    ///
++    /// `visual` must be a live `IDCompositionVisual`.
++    #[cfg(windows)]
++    pub unsafe fn show_on_visual(
++        &mut self,
++        renderer: &Renderer,
++        visual: Option<std::ptr::NonNull<std::ffi::c_void>>,
++    ) -> bool {
++        self.dirty = true;
++        match visual {
++            // SAFETY: as the caller promises.
++            Some(visual) => unsafe { self.frames.show_on_visual(&renderer.instance, visual) },
++            None => {
++                self.frames.leave_visual();
++                true
++            }
++        }
++    }
++
++    /// Windows: drops the surface of the visual its frames went to; they
++    /// go to textures from the next [`Self::render`].
++    #[cfg(windows)]
++    pub fn drop_visual(&mut self) {
++        self.frames.drop_visual();
++        self.dirty = true;
++    }
++
++    /// Windows: whether the visual its frames go to shows one of them.
++    #[cfg(windows)]
++    pub fn visual_shown(&self) -> bool {
++        self.frames.visual_shown()
++    }
++
++    /// Windows: whether its frames are presented to a visual now
++    /// ([`Self::show_on_visual`]).
++    #[cfg(windows)]
++    pub fn on_visual(&self) -> bool {
++        self.frames.on_visual()
++    }
++
++    /// The size in pixels its frames are rendered at, once the platform
++    /// gave its geometry.
++    pub fn pixel_size(&self) -> Option<(u32, u32)> {
++        self.layout
++            .map(|(size, scale)| self.pixels_for(size, scale))
++    }
++
+     /// Windows: the texture of the last frame collected, while its frames go
+     /// to textures ([`Self::show_on_surfaces`]): premultiplied BGRA pixels,
+     /// the size of the box and its overflow. A new one each time
+@@ -1353,6 +1487,10 @@ impl ShaderView {
              return self.frames.clear_frame();
          }
          let _ = renderer.device.poll(wgpu::PollType::Poll);
@@ -918,7 +1320,7 @@ index f78dae3..186b9a0 100644
          self.frames.collect()
      }
  
-@@ -1385,6 +1462,15 @@ impl ShaderView {
+@@ -1385,6 +1523,15 @@ impl ShaderView {
              return self.frames.clear_frame();
          }
          let collected = self.collect_frame(renderer);
@@ -934,7 +1336,17 @@ index f78dae3..186b9a0 100644
          if !self.active() {
              self.dirty = false;
              self.compiling = false;
-@@ -1426,31 +1512,29 @@ impl ShaderView {
+@@ -1400,6 +1547,9 @@ impl ShaderView {
+         #[cfg(target_os = "android")]
+         self.frames
+             .configure_window(&renderer.adapter, &renderer.device, width, height);
++        #[cfg(windows)]
++        self.frames
++            .configure_visual(&renderer.adapter, &renderer.device, width, height);
+         let Some(format) =
+             self.frames
+                 .surface_format(&renderer.device, renderer.format, width, height)
+@@ -1426,31 +1576,29 @@ impl ShaderView {
          {
              self.bindings = Some(bindings(renderer, size, layout, &self.pictures));
          }
@@ -982,7 +1394,7 @@ index f78dae3..186b9a0 100644
          {
              let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                  label: Some("nsh shader"),
-@@ -1477,7 +1561,6 @@ impl ShaderView {
+@@ -1477,7 +1625,6 @@ impl ShaderView {
              Some(&|frame| renderer.submit(frame)),
              destination,
              encoder,
@@ -990,7 +1402,7 @@ index f78dae3..186b9a0 100644
          );
          self.dirty = false;
          let revision = layer.source_revision;
-@@ -1485,8 +1568,7 @@ impl ShaderView {
+@@ -1485,8 +1632,7 @@ impl ShaderView {
              self.drawn_revision = revision;
              self.first_frame = Some(revision);
          }
@@ -1000,7 +1412,7 @@ index f78dae3..186b9a0 100644
      }
  
      /// The source revision whose first frame [`Self::render`] drew since the
-@@ -1637,13 +1719,11 @@ fn bindings(
+@@ -1637,13 +1783,11 @@ fn bindings(
          group,
          layout,
          size,
@@ -1016,7 +1428,7 @@ index f78dae3..186b9a0 100644
  /// Writes `words` into `bytes`, four bytes each.
  fn write_words(bytes: &mut [u8], words: &[u32]) {
      for (to, word) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(words) {
-@@ -1651,37 +1731,46 @@ fn write_words(bytes: &mut [u8], words: &[u32]) {
+@@ -1651,37 +1795,46 @@ fn write_words(bytes: &mut [u8], words: &[u32]) {
      }
  }
  
@@ -1093,7 +1505,7 @@ index f78dae3..186b9a0 100644
  }
  
  /// How many words a slot of `kind` writes ([`ShaderLayer::write_slot`]).
-@@ -1752,31 +1841,6 @@ mod tests {
+@@ -1752,31 +1905,6 @@ mod tests {
          assert_eq!(lookup(&mut view, Pipeline::Refused), None);
      }
  
@@ -1125,7 +1537,7 @@ index f78dae3..186b9a0 100644
      #[test]
      fn an_animated_slot_dirties_the_view_only_when_its_words_change() {
          let mut view = ShaderView::default();
-@@ -1812,7 +1876,7 @@ mod tests {
+@@ -1812,7 +1940,7 @@ mod tests {
      /// An animated frame's main-thread work on its uniforms: a slot moved
      /// and the frame's writes, before (the uniforms copied to compare, a
      /// list of two writes with bytes of their own) and after (the slot's
@@ -1134,7 +1546,7 @@ index f78dae3..186b9a0 100644
      /// `cargo test --release -p nsh-engine --features shader --lib
      /// bench_animated_frame_writes -- --ignored --nocapture`.
      #[test]
-@@ -1844,6 +1908,8 @@ mod tests {
+@@ -1844,6 +1972,8 @@ mod tests {
                  Points::ZERO,
              )
          };
@@ -1143,7 +1555,7 @@ index f78dae3..186b9a0 100644
          let start = Instant::now();
          for i in 0..FRAMES {
              let before = view.words.clone();
-@@ -1854,12 +1920,14 @@ mod tests {
+@@ -1854,12 +1984,14 @@ mod tests {
              black_box((changed, writes));
          }
          let before = start.elapsed();
@@ -1161,7 +1573,7 @@ index f78dae3..186b9a0 100644
          }
          let after = start.elapsed();
          let each = |d: Duration| d.as_secs_f64() * 1e9 / f64::from(FRAMES);
-@@ -1939,6 +2007,82 @@ mod tests {
+@@ -1939,6 +2071,82 @@ mod tests {
          assert_eq!(pixel(&f, 3, 1), [0, 255, 0, 255]);
      }
  
@@ -1244,7 +1656,7 @@ index f78dae3..186b9a0 100644
      #[test]
      fn time_runs_and_pauses() {
          let Some(renderer) = Renderer::new(PixelFormat::Bgra) else {
-@@ -2842,6 +2986,185 @@ mod tests {
+@@ -2842,6 +3050,183 @@ mod tests {
          Some(renderer)
      }
  
@@ -1336,9 +1748,7 @@ index f78dae3..186b9a0 100644
 +            warp
 +        );
 +        let (device, queue) = Renderer::request_device(&adapter).expect("device");
-+        drop(adapter);
-+        drop(instance);
-+        let singleton = Renderer::from_device(PixelFormat::Bgra, device, queue);
++        let singleton = Renderer::from_device(PixelFormat::Bgra, device, queue, instance, adapter);
 +        let old = if warp {
 +            singleton
 +        } else {
@@ -1430,7 +1840,7 @@ index f78dae3..186b9a0 100644
      #[cfg(windows)]
      #[test]
      fn frames_on_shared_textures_have_the_pixels_read_back_ones_have() {
-@@ -2907,6 +3230,19 @@ mod tests {
+@@ -2907,6 +3292,19 @@ mod tests {
          texture_frame(&mut view, &renderer);
          assert_eq!(view.frame().serial, 2);
          assert_eq!(view.frame().width, 0, "nothing is read back");

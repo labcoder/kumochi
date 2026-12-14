@@ -1,4 +1,4 @@
-// Modified for Kumochi: Windows shader recovery and reused uploads (docs/development/shell-nsh.md).
+// Modified for Kumochi: Windows shader recovery, reused uploads and frames on visuals (docs/development/shell-nsh.md).
 //! The native backends' shader renderer (feature `shader`): what a shader view
 //! ([`nsh_core::shader`]) draws, rendered with wgpu into pixels the backend
 //! shows the way it shows a canvas' raster.
@@ -140,12 +140,13 @@ pub struct Renderer {
     /// a later write cannot overtake a draw that samples the same texture.
     #[cfg(target_vendor = "apple")]
     submitter: OnceLock<Option<mpsc::Sender<Submit>>>,
-    /// Android: the instance and adapter the device came from, which make
-    /// and configure the surfaces of views shown on `TextureView`s
-    /// ([`ShaderView::show_on_window`]).
-    #[cfg(target_os = "android")]
+    /// Android and Windows: the instance and adapter the device came from,
+    /// which make and configure the surfaces of views shown on
+    /// `TextureView`s ([`ShaderView::show_on_window`]) or on visuals
+    /// ([`ShaderView::show_on_visual`]).
+    #[cfg(any(target_os = "android", windows))]
     instance: wgpu::Instance,
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", windows))]
     adapter: wgpu::Adapter,
 }
 
@@ -246,7 +247,8 @@ impl Renderer {
                 // adapters/backends to evade the process's spent recovery admission.
                 return None;
             }
-            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            #[cfg_attr(not(windows), expect(unused_mut, reason = "set on Windows"))]
+            let mut desc = wgpu::InstanceDescriptor {
                 backends,
                 // None, in debug builds as in release ones (wgpu's `WGPU_*`
                 // variables still turn them on). Shader views never draw or
@@ -258,7 +260,10 @@ impl Renderer {
                 // output logs the driver's performance notes as warnings.
                 flags: wgpu::InstanceFlags::empty().with_env(),
                 ..wgpu::InstanceDescriptor::new_without_display_handle()
-            });
+            };
+            #[cfg(windows)]
+            dx12::no_present_wait(&mut desc);
+            let instance = wgpu::Instance::new(desc);
             let adapter =
                 match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
                     power_preference: wgpu::PowerPreference::LowPower,
@@ -305,16 +310,16 @@ impl Renderer {
             return None;
         };
         log::debug!("shaders: {:?}", adapter.get_info());
-        #[cfg(target_os = "android")]
+        #[cfg(windows)]
+        let on_dx12 = adapter.get_info().backend == wgpu::Backend::Dx12;
+        #[cfg(any(target_os = "android", windows))]
         let renderer = Self::from_device(format, device, queue, _instance, adapter);
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(any(target_os = "android", windows)))]
         let renderer = Self::from_device(format, device, queue);
         #[cfg(windows)]
         if !renderer.initial_shader_allowed()
             || renderer.dx12_lost()
-            || (cfg!(feature = "dx12-shader-recovery")
-                && adapter.get_info().backend == wgpu::Backend::Dx12
-                && renderer.dx12.is_none())
+            || (cfg!(feature = "dx12-shader-recovery") && on_dx12 && renderer.dx12.is_none())
         {
             return None;
         }
@@ -343,8 +348,8 @@ impl Renderer {
         format: PixelFormat,
         device: wgpu::Device,
         queue: wgpu::Queue,
-        #[cfg(target_os = "android")] instance: wgpu::Instance,
-        #[cfg(target_os = "android")] adapter: wgpu::Adapter,
+        #[cfg(any(target_os = "android", windows))] instance: wgpu::Instance,
+        #[cfg(any(target_os = "android", windows))] adapter: wgpu::Adapter,
     ) -> Renderer {
         #[cfg(windows)]
         let dx12 = dx12::watch(&device);
@@ -425,9 +430,9 @@ impl Renderer {
             worker: OnceLock::new(),
             #[cfg(target_vendor = "apple")]
             submitter: OnceLock::new(),
-            #[cfg(target_os = "android")]
+            #[cfg(any(target_os = "android", windows))]
             instance,
-            #[cfg(target_os = "android")]
+            #[cfg(any(target_os = "android", windows))]
             adapter,
         }
     }
@@ -1399,6 +1404,62 @@ impl ShaderView {
         self.frames.on_window()
     }
 
+    /// Windows: presents its frames to `visual` (an `IDCompositionVisual`
+    /// the backend composes where the view is) from the next one, with no
+    /// shared texture; the textures of the last frame stay until the first
+    /// is presented. `false` when no surface could be made on it, which
+    /// leaves the frames on textures. `None` sends them back to textures
+    /// while the visual keeps showing its last frame, until
+    /// [`Self::drop_visual`]. The next [`Self::render`] renders.
+    ///
+    /// # Safety
+    ///
+    /// `visual` must be a live `IDCompositionVisual`.
+    #[cfg(windows)]
+    pub unsafe fn show_on_visual(
+        &mut self,
+        renderer: &Renderer,
+        visual: Option<std::ptr::NonNull<std::ffi::c_void>>,
+    ) -> bool {
+        self.dirty = true;
+        match visual {
+            // SAFETY: as the caller promises.
+            Some(visual) => unsafe { self.frames.show_on_visual(&renderer.instance, visual) },
+            None => {
+                self.frames.leave_visual();
+                true
+            }
+        }
+    }
+
+    /// Windows: drops the surface of the visual its frames went to; they
+    /// go to textures from the next [`Self::render`].
+    #[cfg(windows)]
+    pub fn drop_visual(&mut self) {
+        self.frames.drop_visual();
+        self.dirty = true;
+    }
+
+    /// Windows: whether the visual its frames go to shows one of them.
+    #[cfg(windows)]
+    pub fn visual_shown(&self) -> bool {
+        self.frames.visual_shown()
+    }
+
+    /// Windows: whether its frames are presented to a visual now
+    /// ([`Self::show_on_visual`]).
+    #[cfg(windows)]
+    pub fn on_visual(&self) -> bool {
+        self.frames.on_visual()
+    }
+
+    /// The size in pixels its frames are rendered at, once the platform
+    /// gave its geometry.
+    pub fn pixel_size(&self) -> Option<(u32, u32)> {
+        self.layout
+            .map(|(size, scale)| self.pixels_for(size, scale))
+    }
+
     /// Windows: the texture of the last frame collected, while its frames go
     /// to textures ([`Self::show_on_surfaces`]): premultiplied BGRA pixels,
     /// the size of the box and its overflow. A new one each time
@@ -1486,6 +1547,9 @@ impl ShaderView {
         #[cfg(target_os = "android")]
         self.frames
             .configure_window(&renderer.adapter, &renderer.device, width, height);
+        #[cfg(windows)]
+        self.frames
+            .configure_visual(&renderer.adapter, &renderer.device, width, height);
         let Some(format) =
             self.frames
                 .surface_format(&renderer.device, renderer.format, width, height)
@@ -3074,9 +3138,7 @@ mod tests {
             warp
         );
         let (device, queue) = Renderer::request_device(&adapter).expect("device");
-        drop(adapter);
-        drop(instance);
-        let singleton = Renderer::from_device(PixelFormat::Bgra, device, queue);
+        let singleton = Renderer::from_device(PixelFormat::Bgra, device, queue, instance, adapter);
         let old = if warp {
             singleton
         } else {
