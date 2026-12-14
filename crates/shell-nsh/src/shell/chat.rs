@@ -10,6 +10,7 @@ use kumochi_protocol::message::{
     ConnectionKind, DataToShell, DraftId, EventId, ModelInfo, PageEventKind, Phase, RunId,
     SettingsView, TaskRun, TaskRunOutcome, ThreadId, ThreadRow, WorkingTask,
 };
+use kumochi_shell_core::custody::Veto;
 use kumochi_shell_core::link::{LinkEvent, PageSend, Session, policy};
 use kumochi_shell_core::presence::wanted::{Generation, Tab};
 use kumochi_shell_core::runs::{Applied, Runs, Shown, Target};
@@ -23,6 +24,8 @@ use kumochi_shell_core::threads::{HistoryEdge, MainHistoryInvalidation, Threads}
 
 use super::{Next, Owed, Page, Scenes, Shell};
 
+#[path = "chat/boxed.rs"]
+pub(crate) mod boxed;
 #[path = "chat/compose.rs"]
 pub(crate) mod compose;
 #[path = "chat/edits.rs"]
@@ -598,6 +601,10 @@ impl Chat {
         m.refresh();
     }
 
+    pub(super) fn veto(&self, veto: Veto) {
+        self.0.borrow_mut().veto(veto);
+    }
+
     pub(super) fn take_change(&self) -> bool {
         std::mem::take(&mut self.0.borrow_mut().changed)
     }
@@ -688,6 +695,7 @@ impl Chat {
     /// The brain cleared Kumo's chat: both history views drop it and read it again.
     pub(super) fn main_cleared(&self, main: ThreadId) {
         let mut m = self.0.borrow_mut();
+        m.veto(Veto::ClearMain);
         m.threads
             .invalidate_main_history(main, MainHistoryInvalidation::CommittedClear);
         m.browse
@@ -736,6 +744,11 @@ impl Chat {
         let mut m = self.0.borrow_mut();
         m.browse.rows = rows;
         m.browse.listed = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn box_pane_for_tests(&self) -> kumochi_shell_core::custody::Pane {
+        self.0.borrow().compose.boxes.custody.pane()
     }
 
     #[cfg(test)]

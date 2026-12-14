@@ -12,11 +12,14 @@ use kumochi_shell_core::link::{LinkEvent, Session};
 use kumochi_shell_core::picker::Picker;
 use kumochi_shell_core::presence::typing::{self, Admission, Decision, ScreenCheck, Submission};
 use kumochi_shell_core::presenter::owner::{self, Port};
-use kumochi_shell_core::runs::{CarryOn, Refused, RepeatDecision, Target, TaskReplacement};
+use kumochi_shell_core::runs::{CarryOn, Refused, RepeatDecision, Runs, Target, TaskReplacement};
 use kumochi_shell_core::strings::{Strings, Text};
+
+use kumochi_shell_core::custody::{self, Heard, Offer, Pane, SlotKey, Source, Veto, Why};
 
 use super::super::{Next, Owed, Scenes, Shell};
 use super::Visit;
+use super::boxed::{BoxInput, BoxTold, Boxes};
 use super::model::ChipTarget;
 use super::pick::{self, ChipShown, PickInput};
 
@@ -46,6 +49,15 @@ pub(crate) enum Input {
         )
     )]
     ScreenCheck(bool),
+    /// A box mounted as an input custody editor.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the box view moves onto input custody next (OSC-1670)"
+        )
+    )]
+    Box(BoxInput),
 }
 
 impl fmt::Debug for Input {
@@ -62,6 +74,7 @@ impl fmt::Debug for Input {
             Self::Stop => f.write_str("Stop"),
             Self::Pick(input) => f.debug_tuple("Pick").field(input).finish(),
             Self::ScreenCheck(on) => f.debug_tuple("ScreenCheck").field(on).finish(),
+            Self::Box(input) => f.debug_tuple("Box").field(input).finish(),
         }
     }
 }
@@ -78,6 +91,8 @@ pub(crate) enum Told {
     Restore { words: Content, to: Target },
     /// The pair opened to turns: the box sends `sent` again only if it still holds exactly it.
     Ready(String),
+    /// For one box's editor, through input custody.
+    Box(BoxTold),
 }
 
 impl fmt::Debug for Told {
@@ -99,6 +114,7 @@ impl fmt::Debug for Told {
                 .field("to", to)
                 .finish(),
             Self::Ready(sent) => f.debug_struct("Ready").field("len", &sent.len()).finish(),
+            Self::Box(told) => f.debug_tuple("Box").field(told).finish(),
         }
     }
 }
@@ -139,6 +155,10 @@ pub(crate) struct Composer {
     pub(crate) asking: Option<Asking>,
     /// The model chip and its picker.
     pub(crate) chip: ChipShown,
+    /// The slot a box mounting now enters, under its pane; none on the overview.
+    pub(crate) slot: Option<(SlotKey, Pane)>,
+    /// Why that slot holds an unsent item, shown with Restore.
+    pub(crate) held: Option<Why>,
 }
 
 /// What ends the message box's second row.
@@ -186,13 +206,18 @@ impl fmt::Debug for Composer {
             .field("stops", &self.stops)
             .field("asking", &self.asking)
             .field("chip", &self.chip)
+            .field("slot", &self.slot)
+            .field("held", &self.held)
             .finish()
     }
 }
 
 /// What the open question would send once a working task may be stopped.
-enum Question {
+pub(super) enum Question {
     Send(TaskReplacement),
+    /// A custody box's send: custody's question, at the source that asked it, and the frame
+    /// `Runs` builds once it is confirmed.
+    Boxed(Source, Offer, TaskReplacement),
     /// A message's repeat, which `Runs` holds.
     Repeat(WorkingTask),
     /// The open task's Carry on, spent with the question's answer.
@@ -202,7 +227,9 @@ enum Question {
 impl Question {
     fn working(&self) -> WorkingTask {
         match self {
-            Self::Send(offer) | Self::CarryOn(_, _, offer) => offer.working(),
+            Self::Send(offer) | Self::CarryOn(_, _, offer) | Self::Boxed(_, _, offer) => {
+                offer.working()
+            }
             Self::Repeat(working) => *working,
         }
     }
@@ -211,7 +238,8 @@ impl Question {
 /// The pump's half of the box: the open question, a send held for its pair, and what is owed.
 #[derive(Default)]
 pub(super) struct Compose {
-    asking: Option<(Visit, Question)>,
+    pub(super) asking: Option<(Visit, Question)>,
+    pub(super) boxes: Boxes,
     held: Option<CutSend>,
     /// The send whose words went back to its box: the box's resend goes only on it.
     ready: Option<CutSend>,
@@ -241,11 +269,17 @@ impl Compose {
 
 impl super::Model {
     /// Closes the open question; a repeat's ask goes with it. False when none was open.
-    fn close_question(&mut self) -> bool {
+    pub(super) fn close_question(&mut self) -> bool {
         let closed = self.compose.asking.take();
-        if matches!(closed, Some((_, Question::Repeat(_)))) {
-            self.runs.drop_repeat();
-            self.refresh();
+        match &closed {
+            Some((_, Question::Repeat(_))) => {
+                self.runs.drop_repeat();
+                self.refresh();
+            }
+            Some((_, Question::Boxed(source, offer, _))) => {
+                self.compose.boxes.custody.decline(*source, offer);
+            }
+            _ => {}
         }
         closed.is_some()
     }
@@ -276,6 +310,9 @@ impl Shell {
     }
 
     pub(crate) fn compose(&mut self, visit: Visit, input: Input, now: Instant) {
+        if let Input::Box(input) = input {
+            return self.box_input(&visit, input, now);
+        }
         let route = {
             let m = self.chat.0.borrow();
             if !self.admits_chat(visit.host()) || m.visit.as_ref() != Some(&visit) {
@@ -323,6 +360,7 @@ impl Shell {
             }
             Input::Pick(input) => self.pick(pick::PickAt::Chat, input),
             Input::ScreenCheck(on) => self.tick_screen(on),
+            Input::Box(_) => {}
         }
     }
 
@@ -494,6 +532,10 @@ impl Shell {
         };
         let offer = match question {
             Question::Send(offer) => offer,
+            Question::Boxed(source, offer, _) => {
+                m.compose.boxes.custody.decline(source, &offer);
+                return;
+            }
             Question::Repeat(working) => {
                 drop(m);
                 self.decide_repeat(visit.clone(), Some(working));
@@ -717,6 +759,7 @@ impl Shell {
         if self.cancel_cover() {
             return true;
         }
+        self.chat.0.borrow_mut().veto(Veto::Stop);
         let now = Instant::now();
         let (working, (stop, pictured)) = {
             let Scenes::Drawn(drawings) = &self.scenes else {
@@ -775,6 +818,7 @@ impl Shell {
     pub(crate) fn compose_heard(&mut self, event: &LinkEvent) {
         match *event {
             LinkEvent::TextReady { generation } => {
+                (self.chat.0.borrow_mut()).box_heard(Some(Heard::Ready { pair: generation }));
                 let repeat = self.chat.0.borrow_mut().compose.repeat_held.take();
                 if let Some(visit) = repeat {
                     self.decide_repeat(visit, None);
@@ -786,6 +830,20 @@ impl Shell {
                 {
                     self.give_back(send);
                 }
+            }
+            LinkEvent::RunState {
+                generation,
+                run,
+                thread,
+                phase,
+                ref error,
+                origin,
+            } if self
+                .open_session()
+                .is_some_and(|s| s.generation() == generation) =>
+            {
+                let heard = Runs::heard(generation, run, thread, phase, error.as_ref(), origin);
+                self.chat.0.borrow_mut().box_heard(heard);
             }
             LinkEvent::TurnRefused {
                 generation,
@@ -809,9 +867,18 @@ impl Shell {
                             },
                         )));
                     }
-                } else if let Some(text) = m.runs.refused(turn, thread) {
-                    let to = m.runs.target();
-                    m.compose.restore(text, to);
+                } else {
+                    // `Runs` settles its ledger and gives nothing back for a claimed turn, whose
+                    // words custody brings home.
+                    if let Some(text) = m.runs.refused(turn, thread) {
+                        let to = m.runs.target();
+                        m.compose.restore(text, to);
+                    }
+                    m.box_heard(Some(Heard::Refused {
+                        pair: generation,
+                        turn,
+                        target: thread,
+                    }));
                 }
                 if (m.compose.pictured)
                     .take_if(|p| *p == (generation, turn))
@@ -845,9 +912,9 @@ impl Shell {
             let asking = m.compose.asking.as_ref().is_some_and(|(visit, question)| {
                 current(visit)
                     && match question {
-                        Question::Send(offer) | Question::CarryOn(_, _, offer) => {
-                            m.runs.replacement_stands(offer)
-                        }
+                        Question::Send(offer)
+                        | Question::CarryOn(_, _, offer)
+                        | Question::Boxed(_, _, offer) => m.runs.replacement_stands(offer),
                         Question::Repeat(working) => {
                             m.runs.repeat_asked().is_some()
                                 && m.runs.hold_warning() == Some(*working)
@@ -875,6 +942,21 @@ impl Shell {
         if m.visit.is_none() {
             m.compose.picker = None;
         }
+        let open = self.open_session().map(|session| session.generation());
+        m.paired(open);
+        let boxed = m.box_shown();
+        let retired = m.compose.boxes.custody.intent(boxed);
+        debug_assert!(retired.gesture().is_none(), "custody holds no hold yet");
+        let slot = match boxed {
+            custody::Shown::Chat => Some(SlotKey::Kumo),
+            custody::Shown::Detail(slot) => Some(slot),
+            custody::Shown::Overview => None,
+        };
+        let custody = &m.compose.boxes.custody;
+        let (slot, held) = (
+            slot.map(|slot| (slot, custody.pane())),
+            slot.and_then(|slot| custody.held(slot)),
+        );
         let shown = Composer {
             online: online && !m.runs.maintenance_connection(),
             // Another task's run asks before it stops, so Send stays for it.
@@ -889,6 +971,8 @@ impl Shell {
                 target,
                 m.compose.picker.as_ref().map(|(_, picker)| picker),
             ),
+            slot,
+            held,
         };
         let told = std::mem::take(&mut m.compose.told);
         // Told again on each visit, so no box shows what was true before it was hidden.

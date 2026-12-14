@@ -8,6 +8,7 @@ use kumochi_protocol::message::{
     TaskRunOutcome, TaskState, ThreadId, ThreadKind, ThreadRow, WorkingTask,
 };
 use kumochi_render::{Report as StageReport, fixture as stage};
+use kumochi_shell_core::custody::{Pane, SlotKey};
 use kumochi_shell_core::link::output::{ActiveRun, PairForTests, TurnBlock};
 use kumochi_shell_core::presence::typing::Submission;
 use kumochi_shell_core::runs::Target;
@@ -20,6 +21,9 @@ use super::escape::{press, speak, speaker_stops, tick};
 use super::*;
 use crate::drawing::tests::{staged, system_dark};
 use crate::platform::shell::chat::compose::{Asking, Composer, Input, Told, Trailing};
+
+#[path = "boxed_tests.rs"]
+mod boxed;
 use crate::platform::shell::chat::pick::{ChipShown, ModelShown};
 use crate::platform::shell::chat::{self, Host, Visit};
 use kumochi_shell_core::escape::SpeechEscapeOwner;
@@ -75,6 +79,11 @@ fn kumo_checking() -> ChipShown {
         read_only: true,
         picker: None,
     }
+}
+
+/// Kumo's box as the pump projects it now.
+fn kumo_box(shell: &Shell) -> (SlotKey, Pane) {
+    (SlotKey::Kumo, shell.chat.box_pane_for_tests())
 }
 
 fn controls_of(heard: &Receiver<ControlToBrain>) -> Vec<ControlToBrain> {
@@ -191,7 +200,7 @@ fn answers(told: &[Told]) -> Vec<(&str, Submission)> {
             Told::Answered {
                 sent, submission, ..
             } => Some((sent.as_str(), *submission)),
-            Told::Restore { .. } | Told::Ready(_) => None,
+            Told::Restore { .. } | Told::Ready(_) | Told::Box(_) => None,
         })
         .collect()
 }
@@ -230,6 +239,8 @@ fn an_open_chat_shows_an_online_box_with_nothing_working() {
             stops: false,
             asking: None,
             chip: kumo_checking(),
+            slot: Some(kumo_box(&shell)),
+            held: None,
         })
     );
 }
@@ -574,6 +585,8 @@ fn another_tasks_run_keeps_send_so_a_send_can_ask() {
             stops: true,
             asking: None,
             chip: kumo_checking(),
+            slot: Some(kumo_box(&chat.shell)),
+            held: None,
         }),
         "the box still shows Send, and Esc would stop the task"
     );
@@ -629,6 +642,8 @@ fn what_the_box_is_told_never_prints_its_words() {
                 task: Some(MARK.into()),
             }),
             chip: ChipShown::default(),
+            slot: None,
+            held: None,
         }),
     ];
     for next in carried {

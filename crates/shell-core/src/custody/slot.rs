@@ -384,6 +384,11 @@ impl Slot {
         self.reserved.as_ref().map(|r| r.id)
     }
 
+    /// The pair of the permit that reserves the slot.
+    pub(super) fn reserved_pair(&self) -> Option<u64> {
+        self.reserved.as_ref().map(|r| r.pair)
+    }
+
     /// Whether a permit on `pair` reserves the slot, and if so whether it holds a left field's words.
     pub(super) fn reserved_on(&self, pair: u64) -> Option<bool> {
         self.reserved

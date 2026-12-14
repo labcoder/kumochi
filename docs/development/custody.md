@@ -2,7 +2,8 @@
 
 `kumochi_shell_core::custody` owns the user's unsent words: which conversation they are for, who holds
 them, and when a press may send them. It is plain state with no I/O and no UI type, so every rule is
-unit-tested. The NativeShell pump will keep one `Custody` beside `Runs`; until then nothing calls it.
+unit-tested. The NativeShell pump keeps one `Custody` beside `Runs` ("The pump" below); the message box
+view doesn't mount an editor on it yet.
 A sent turn's words live in its claim, so only custody's own rules decide whether they come home; `Runs`
 keeps a claimed turn's words for Retry alone (runs.md, "Claimed turns").
 
@@ -204,11 +205,31 @@ cancel.
 `adopted` from a New box promotes the box to the run's task as a typed name does: provisionally, reported
 as `Told::Moved`, and rolled back by the same rule.
 
+## The pump
+
+NativeShell's chat model (`shell/chat/boxed.rs`) wires custody in and decides nothing itself:
+
+- A run state for the open session becomes a `Heard` only through `Runs::heard`, the one owner of which
+  failure brings words home (`UNKEPT` as `Unkept`, `RECONNECT` as `SignIn`, any other end as `Other`).
+- Every settle calls `paired(open)` with the open session's generation: whatever custody holds on any other
+  pair comes home as delivery unknown, so the order a close and a new `Connected` are heard in doesn't matter.
+- A permit's frame goes only while `Runs` still targets the permit's thread on the permit's pair, through
+  `Runs::submit_claimed`; then `sent` takes the words. `sent` with no reservation drops them: only an erase
+  or a delete during a drain empties the slot, and those leave no home.
+- On `TurnRefused` a card's reply settles first, then `Runs::refused`, then `heard(Refused)`. Main clear,
+  erase and a hiding delete are `veto`es.
+- NativeShell has no turn Retry. One added later must be a custody press, so its refusal comes home;
+  `Runs::retry` sends unclaimed.
+
 ## Not here
 
 Native node reuse, real speaker quiet and pipe delivery are outside the reducer: the mounted and queued
 fixtures in the NativeShell PRs that wire it in cover them. The strings for the item and its notices land
 with the PR that shows them.
+
+shortcut: NativeShell can't read back what a native field holds, so an editor answers a write from what it
+set, not from what the field kept; an input method's open composition across a send and a tab switch is
+untested. Upgrade when the pinned NativeShell can read a field's value.
 
 The order tests walk every short order from a few seeds, with writes and answers as their own steps. Their
 oracle counts words, home slots and permit targets; it can't see what the view draws, and it has the user

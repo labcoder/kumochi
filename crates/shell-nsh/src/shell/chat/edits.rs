@@ -5,6 +5,7 @@
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::{ControlToBrain, Deleted, RunId, ThreadId, ThreadKind, ThreadOp};
+use kumochi_shell_core::custody::Veto;
 use kumochi_shell_core::link::{LinkEvent, Session};
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::tasks::Open;
@@ -106,6 +107,9 @@ impl Shell {
         {
             let mut m = self.chat.0.borrow_mut();
             let held = m.runs.deleting().contains(&thread);
+            if outcome != Deleted::NotHidden {
+                m.veto(Veto::Delete(thread));
+            }
             let credit = m.runs.deleted(thread, outcome, last_run);
             if credit != 0
                 && let Some(pair) = self

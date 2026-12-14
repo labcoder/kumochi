@@ -136,3 +136,89 @@ fn a_refused_claimed_send_keeps_the_older_recovery_and_its_turn() {
         "the refused send used no turn"
     );
 }
+
+#[test]
+fn custody_hears_unkept_and_sign_in_ends_as_their_own_and_any_other_as_the_runs() {
+    use crate::custody::{End, Heard};
+
+    let unkept = [ErrorKey::ConfigUnreadable, ErrorKey::LocalOff];
+    let sign_in = [
+        ErrorKey::SessionEnded,
+        ErrorKey::AccountRefused,
+        ErrorKey::SignInNeeded,
+        ErrorKey::ConnectionNeeded,
+        ErrorKey::ClaudeCodeSignedOut,
+        ErrorKey::AnthropicKeyRejected,
+        ErrorKey::RenewalUnconfirmed,
+    ];
+    let retry =
+        UserError::new(ErrorKey::AccountOffline, Vec::new(), vec![Action::Retry]).expect("bounded");
+    let ended = |error: Option<UserError>, phase| {
+        Runs::heard(1, RunId(5), MAIN, phase, error.as_ref(), None)
+    };
+    let end = |end| {
+        Some(Heard::Ended {
+            pair: 1,
+            run: RunId(5),
+            thread: MAIN,
+            end,
+        })
+    };
+    for key in unkept {
+        assert_eq!(
+            ended(Some(key.into()), Phase::Failed),
+            end(End::Unkept),
+            "{key:?}"
+        );
+    }
+    for key in sign_in {
+        assert_eq!(
+            ended(Some(key.into()), Phase::Failed),
+            end(End::SignIn),
+            "{key:?}"
+        );
+    }
+    assert_eq!(ended(Some(retry), Phase::Failed), end(End::Other));
+    assert_eq!(ended(None, Phase::Interrupted), end(End::Other));
+    assert_eq!(ended(None, Phase::Done), end(End::Done));
+    assert_eq!(
+        ended(None, Phase::Thinking),
+        None,
+        "an untyped run names no claim"
+    );
+    assert_eq!(
+        Runs::heard(
+            1,
+            RunId(5),
+            MAIN,
+            Phase::Thinking,
+            None,
+            Some(RunOrigin::Typed { turn: 3 })
+        ),
+        Some(Heard::Named {
+            pair: 1,
+            turn: 3,
+            run: RunId(5),
+            thread: MAIN,
+        })
+    );
+}
+
+#[test]
+fn a_card_receipt_never_returns_a_claimed_turns_words() {
+    for claim in [false, true] {
+        let mut runs = connected();
+        assert!(runs.select_thread(Some(ThreadId(3))));
+        if claim {
+            let _ = claimed(&mut runs, "words");
+        } else {
+            runs.submit("words", |_| true).expect("sent");
+        }
+        assert_eq!(
+            runs.refused_card(1, ThreadId(3))
+                .map(|t| t.as_str().to_owned()),
+            (!claim).then(|| "words".to_owned()),
+            "claimed: {claim}"
+        );
+    }
+}
