@@ -2217,3 +2217,27 @@ fn the_view_keeps_the_end_of_a_long_answer() {
     let expected = format!("{}é!", "a".repeat(TEXT_KEPT - 3));
     assert_eq!(shown_text(&runs), Some((RunId(1), expected.as_str())));
 }
+
+/// What the brain said of a reply's speech is kept only from before its first text or drawing
+/// step, which the data pipe orders after it. Mutations: record no announcement; keep waiting
+/// on a reply whose drawing came first.
+#[test]
+fn a_reply_speaks_only_if_its_speech_was_announced_before_it_showed() {
+    let spoken = |spoken| DataToShell::ReplySpeech {
+        run: RunId(5),
+        spoken,
+    };
+    for (name, first, then, want) in [
+        ("announced", spoken(true), text(5, "a"), Some(true)),
+        ("text first", text(5, "a"), spoken(true), Some(false)),
+        ("drawing first", step(5, 0), spoken(true), Some(false)),
+        ("hints stopped", spoken(true), spoken(false), Some(true)),
+        ("nothing shown", text(5, ""), spoken(false), None),
+    ] {
+        let mut runs = answering(5);
+        data(&mut runs, first);
+        data(&mut runs, then);
+        let speaks = runs.shown().map(|shown| shown.speaks);
+        assert_eq!((name, speaks), (name, Some(want)));
+    }
+}

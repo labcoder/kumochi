@@ -260,6 +260,7 @@ fn a_first_sentence_speech_reaches_after_its_work_arrived_changes_the_rows() {
         started: Some(SegmentId(0)),
         finished: None,
         silent: false,
+        heard: false,
     };
     shell
         .chat

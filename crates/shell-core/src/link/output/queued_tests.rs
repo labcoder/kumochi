@@ -684,6 +684,22 @@ fn a_hold_binds_through_brief_bridge_contention() {
     holder.join().expect("the holder finished");
 }
 
+/// A run bound with talk-back off says no sound is coming from the start, so no reader waits on its
+/// speech. Mutation: bind it without silencing its speech.
+#[test]
+fn a_run_bound_with_talk_back_off_is_silent_from_the_start() {
+    let owner = silent_owner();
+    let (out, _control) = async_channel::bounded(8);
+    let origin = RunOrigin::Hold {
+        gesture: GestureId(1),
+    };
+    assert!(owner.bind_queued(7, RunId(1), origin, &out, |_| {}, std::sync::Weak::new()));
+    let state = owner.lock();
+    let speaking = state.queued.as_ref().expect("the pair").speaking.load();
+    let (run, speech) = speaking.as_deref().expect("bound");
+    assert_eq!((*run, speech.frontier(*run).silent), (RunId(1), true));
+}
+
 #[test]
 fn a_typed_successor_keeps_the_stopped_runs_run_end_bound() {
     let (shared, _opened) = narrated_shared();

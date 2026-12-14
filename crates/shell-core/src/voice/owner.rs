@@ -19,6 +19,7 @@ use crate::platform::microphone::{Generation, MicError, Mode};
 use crate::presence::teardown::{cancel_tracked_input, drain_hold_cancel};
 use crate::presence::wanted::Ending;
 use crate::runs::{Applied, Runs, ScreenNotice, ScreenTarget};
+use crate::speaker::Frontier;
 use crate::strings::Text;
 
 /// The most steps one call returns: a replaced hold's end and the next refusal or ticket.
@@ -40,8 +41,9 @@ pub enum Step {
     StartLine(GestureId, PhysicalPoint),
     /// A hold began: the chat's notice and the last error clear.
     TurnBegan,
-    /// The hold left: exactly one per hold that began.
-    TurnEnded,
+    /// The hold left: exactly one per hold that began, naming the run that took it over, if one
+    /// did. That run's answer is not its speech, which may still come.
+    TurnEnded(Option<RunId>),
     /// The dock refreshes.
     Dock,
     /// The hold's run is thinking: its answer shows.
@@ -468,7 +470,7 @@ impl Owner<'_> {
         drain(cx, covered.into_iter().chain(&deferred));
         steps.push(self.notice(ended.notice));
         if ended.gesture.is_some() && self.state.pending.is_none() {
-            steps.push(Step::TurnEnded);
+            steps.push(Step::TurnEnded(None));
         }
     }
 
@@ -520,7 +522,7 @@ impl Owner<'_> {
         cx.runs.cancel_hold();
         let _cancel = cx.runs.take_hold_cancel();
         if pending {
-            steps.push(Step::TurnEnded);
+            steps.push(Step::TurnEnded(None));
         }
         steps
     }
@@ -569,7 +571,7 @@ impl Owner<'_> {
                 cx.link.microphone_gate().cancel(gesture);
                 cx.link.clear_input(gesture);
                 steps.push(Step::Dock);
-                steps.push(Step::TurnEnded);
+                steps.push(Step::TurnEnded(Some(run)));
             }
         }
         steps
@@ -640,6 +642,26 @@ pub fn ending(text: Text) -> Option<Ending> {
         | Text::VoiceLoading
         | Text::VoiceReady => Some(Ending::Dropped),
         _ => None,
+    }
+}
+
+/// How the peek's turn ends after a run took the hold over, or `None` while it waits on that
+/// run's speech. `level` is the run's playback on the open pair (`None` once the pair or its
+/// output went), `speaks` what the brain said of the reply's speech before its first text or
+/// drawing step (`Shown::speaks`), and `ended` the run's terminal phase, as it comes.
+pub fn answered_ending(
+    level: Option<Frontier>,
+    speaks: Option<bool>,
+    ended: Option<Phase>,
+) -> Option<Ending> {
+    let Some(level) = level else {
+        return Some(Ending::Dropped);
+    };
+    match ended {
+        Some(Phase::Done) if level.heard => Some(Ending::Spoken),
+        Some(_) => Some(Ending::Dropped),
+        None if speaks == Some(false) || (level.silent && !level.heard) => Some(Ending::Dropped),
+        None => None,
     }
 }
 

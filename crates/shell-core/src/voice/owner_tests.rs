@@ -111,7 +111,7 @@ fn a_recognition_that_replaces_a_pending_hold_fits_its_steps_in_order() {
                 release: true,
                 text: Text::HoldCancelled,
             },
-            Step::TurnEnded,
+            Step::TurnEnded(None),
             Step::Dismiss(ticket),
         ],
     ) = <[Step; 5]>::try_from(steps.into_iter().collect::<Vec<_>>())
@@ -348,16 +348,98 @@ fn every_path_that_clears_the_pending_hold_ends_its_turn_once() {
             runs: &mut runs,
         };
         let steps = path(&mut owner, &mut cx);
-        let ended = steps
+        let ended: Vec<_> = steps
             .iter()
-            .filter(|step| matches!(step, Step::TurnEnded))
-            .count();
-        assert_eq!((name, ended, state.pending.is_none()), (name, 1, true));
+            .filter_map(|step| match step {
+                Step::TurnEnded(answered) => Some(*answered),
+                _ => None,
+            })
+            .collect();
+        // Only the run that took the hold over is named, as the one whose speech may follow.
+        let answered = (name == "run answered").then_some(RunId(1));
+        assert_eq!(
+            (name, ended, state.pending.is_none()),
+            (name, vec![answered], true)
+        );
         let also = match name {
             "run before stop" => steps.iter().any(|step| matches!(step, Step::EndSession(_))),
             "run answered" => steps.iter().any(|step| matches!(step, Step::Dock)),
             _ => true,
         };
         assert!(also, "{name}'s own step");
+    }
+}
+
+/// An answered hold's peek waits only on speech its run has bound and was announced or may still
+/// be: a reply that showed before any speech was announced, stopped speech, a run that ended or a
+/// gone pair end it, `Spoken` only once done with all of it heard. Mutations: wait on a reply
+/// that announced no speech; linger `Spoken` without reading `heard`; wait past `Failed`.
+#[test]
+fn an_answered_hold_waits_only_on_speech_its_run_may_still_play() {
+    use crate::speaker::Frontier;
+    use kumochi_protocol::message::SegmentId;
+    let playing = Frontier {
+        run: RunId(2),
+        started: Some(SegmentId(0)),
+        finished: None,
+        silent: false,
+        heard: false,
+    };
+    let stopped = Frontier {
+        silent: true,
+        ..playing
+    };
+    let heard = Frontier {
+        heard: true,
+        ..stopped
+    };
+    let (done, failed) = (Some(Phase::Done), Some(Phase::Failed));
+    let dropped = Some(Ending::Dropped);
+    for (name, level, speaks, ended, want) in [
+        ("announced, playing", Some(playing), Some(true), None, None),
+        ("not shown yet", Some(playing), None, None, None),
+        ("all heard, not done", Some(heard), Some(true), None, None),
+        (
+            "shown unannounced",
+            Some(playing),
+            Some(false),
+            None,
+            dropped,
+        ),
+        ("stopped", Some(stopped), Some(true), None, dropped),
+        ("pair gone", None, Some(true), None, dropped),
+        (
+            "done, all heard",
+            Some(heard),
+            Some(true),
+            done,
+            Some(Ending::Spoken),
+        ),
+        (
+            "done, not all heard",
+            Some(playing),
+            Some(true),
+            done,
+            dropped,
+        ),
+        (
+            "failed, all heard",
+            Some(heard),
+            Some(true),
+            failed,
+            dropped,
+        ),
+        (
+            "interrupted",
+            Some(playing),
+            Some(true),
+            Some(Phase::Interrupted),
+            dropped,
+        ),
+    ] {
+        assert_eq!(
+            (name, super::answered_ending(level, speaks, ended)),
+            (name, want)
+        );
     }
 }

@@ -49,6 +49,8 @@ pub(super) struct HoldOwner {
     escape: Option<GestureId>,
     /// The last failure and when it was noticed: the peek's line one for its linger.
     failed: Option<(Instant, Text)>,
+    /// The run that took the last hold over, on its pair: its speech holds the peek's turn.
+    spoken: Option<(u64, RunId)>,
     /// The admitted hold's microphone until its running receipt is decided.
     mic: Option<Started>,
     /// Speaker stops for runs the brain took a stop of, offered in order; a hold's resume waits
@@ -458,7 +460,42 @@ impl Shell {
         applied: &Applied,
     ) {
         let steps = self.owner(|mut owner, mut cx| owner.run(&mut cx, run, thread, phase, applied));
-        self.apply_hold(steps, Instant::now());
+        let now = Instant::now();
+        self.apply_hold(steps, now);
+        self.spoken_settle(Some((run, phase)), now);
+    }
+
+    /// `run` on the open pair, if its speech is bound there.
+    fn speaks(&self, run: RunId) -> Option<(u64, RunId)> {
+        let session = self.session.as_ref().filter(|session| session.open())?;
+        session.frontier().filter(|level| level.run == run)?;
+        Some((session.generation(), run))
+    }
+
+    /// Ends the peek's turn an answered hold's speech holds, as `owner::answered_ending` decides
+    /// from its run's playback, what the brain said of its speech and `state`, the run state
+    /// just applied if any.
+    fn spoken_settle(&mut self, state: Option<(RunId, Phase)>, now: Instant) {
+        let Some((generation, run)) = self.hold.spoken else {
+            return;
+        };
+        let level = (self.session.as_ref())
+            .filter(|session| session.generation() == generation && session.open())
+            .and_then(Session::frontier)
+            .filter(|level| level.run == run);
+        let speaks = (self.chat.runs().shown())
+            .filter(|shown| shown.run == run)
+            .and_then(|shown| shown.speaks);
+        let ended = state
+            .filter(|(at, phase)| {
+                *at == run && matches!(phase, Phase::Done | Phase::Failed | Phase::Interrupted)
+            })
+            .map(|(_, phase)| phase);
+        let Some(ending) = owner::answered_ending(level, speaks, ended) else {
+            return;
+        };
+        self.hold.spoken = None;
+        self.surface(SurfaceEvent::Peek(PeekEvent::TurnEnded(ending)), now);
     }
 
     /// Any cancel: the pending hold ends, or a standing notice clears.
@@ -497,6 +534,7 @@ impl Shell {
     /// Steps the gates once something poked them or their deadline passed, and asks the pump to
     /// wake for the next.
     pub(super) fn hold_settle(&mut self, now: Instant) {
+        self.spoken_settle(None, now);
         self.drain_stops(now);
         self.hold_resume(now);
         self.hold_collect(now);
@@ -930,17 +968,23 @@ impl Shell {
                     }
                     self.hold_failed(text, now);
                 }
-                // A newer hold began: an older failure no longer leads the peek.
+                // A newer hold began: an older failure no longer leads the peek, nor does an
+                // older answer's speech end its turn.
                 Step::TurnBegan => {
                     self.hold.failed = None;
+                    self.hold.spoken = None;
                     self.wake_stage();
                 }
-                // shortcut: a hold's turn ends `Failed` or `Dropped` only, so the peek never takes
-                // the spoken linger after an answer; end it `Spoken` once it speaks (OSC-1503).
-                Step::TurnEnded => {
-                    let ending = self.hold.state.status.and_then(owner::ending);
-                    let ended = PeekEvent::TurnEnded(ending.unwrap_or(Ending::Dropped));
-                    self.surface(SurfaceEvent::Peek(ended), now);
+                Step::TurnEnded(answered) => {
+                    // The run that took the hold over keeps its turn while its speech is bound;
+                    // `spoken_settle` drops it at once if that speech can't sound.
+                    if let Some(spoken) = answered.and_then(|run| self.speaks(run)) {
+                        self.hold.spoken = Some(spoken);
+                    } else {
+                        let ending = self.hold.state.status.and_then(owner::ending);
+                        let ended = PeekEvent::TurnEnded(ending.unwrap_or(Ending::Dropped));
+                        self.surface(SurfaceEvent::Peek(ended), now);
+                    }
                 }
                 Step::Refresh => {
                     if let Some(text) = self.hold.state.status {

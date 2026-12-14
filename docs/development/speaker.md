@@ -139,7 +139,11 @@ The worker publishes how far one run's playback has got, for the shell to pace t
 (`speaker::Frontier`, read with `Session::frontier`). `started` is the latest segment whose
 presentation observation came due on a physical route, `finished` the latest segment that is
 over (played, empty or discarded), and `silent` says no sound is coming: the run plays on no
-physical route, or its playback stopped. All three only move forward. The worker packs them into
+physical route, its playback stopped, or the output bound it with talk-back off. These three only
+move forward. `heard` says every sample the run admitted so far was presented on a physical route,
+at least one was, and no stop was asked; lost, discarded or stopped audio clears it for good. Once
+the brain says the run is done, every segment has retired, so `heard` then means the whole reply
+played: NativeShell ends a hold's peek turn `Spoken` on it. The worker packs them into
 one atomic beside the speech evidence after each step and wakes the output owner's changes
 channel only when the value changed; the audio callback is untouched and nothing allocates.
 `started` is an observation after the fact: a reveal follows the first sound by the worker's
