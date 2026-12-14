@@ -3269,7 +3269,11 @@ closing the window, removing the layer and replacing the Direct3D 12 device end 
 the visual's content is cleared and committed before the surface goes, so a hidden dock holds no
 swap chain. Snapshots draw fills only from textures, so they miss a hosted one (a `shortcut:`
 in `host.rs`). The hosting tests (`app_window/hosting_tests.rs`) need a GPU and run with the
-vendored crate's own tests, locally, not in CI.
+vendored crate's own tests, locally, not in CI. Two of them are `#[ignore]`d and run by name
+with `--ignored`, on a desktop nobody is using: one keeps a hosting window out of capture, as
+the dock is for a screen hold, and checks that a display capture of its rectangle reads only a
+solid backdrop of its own (the pixels stay in the test); the other removes the fill's Direct3D
+12 device in a process of its own and checks that hosting ends and resumes on the replacement.
 
 The shared scroll owner distinguishes actual reader movement, including the continuation
 of a wheel, drag or key animation, from scroll commands and layout clamps. On Windows a

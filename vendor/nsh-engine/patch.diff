@@ -743,10 +743,10 @@ index 43bac73..48f1b6b 100644
              let (x, y) = (offset.x.0, offset.y.0);
 diff --git a/src/shader/dx12.rs b/src/shader/dx12.rs
 new file mode 100644
-index 0000000..5ce9099
+index 0000000..00b89e6
 --- /dev/null
 +++ b/src/shader/dx12.rs
-@@ -0,0 +1,301 @@
+@@ -0,0 +1,326 @@
 +// Modified for Kumochi: Windows shader recovery and frames on visuals (docs/development/shell-nsh.md).
 +//! Open a different device on the removed device's adapter. Never fall back to the singleton.
 +
@@ -874,6 +874,31 @@ index 0000000..5ce9099
 +            // SAFETY: a status query on our retained interface.
 +            unsafe { d.raw.GetDeviceRemovedReason() }.is_err()
 +        })
++    }
++
++    /// A proved device on this one's adapter, apart from it (as [`Renderer::replace_dx12`]
++    /// opens), for a test to remove without removing the process's own device.
++    #[doc(hidden)]
++    pub fn independent_for_test(&self) -> Option<Renderer> {
++        independent(&self.dx12.as_ref()?.raw, self.format)
++    }
++
++    /// Removes this DX12 device once its queue is at rest, as a driver reset would: only for
++    /// a test in a process of its own.
++    #[doc(hidden)]
++    pub fn remove_dx12_for_test(&self) -> bool {
++        use windows::Win32::Graphics::Direct3D12::ID3D12Device5;
++        let Some(dx12) = &self.dx12 else { return false };
++        let at_rest = self.device.poll(wgpu::PollType::wait_indefinitely());
++        let Ok(raw) = dx12.raw.cast::<ID3D12Device5>() else {
++            return false;
++        };
++        if at_rest.is_err() {
++            return false;
++        }
++        // SAFETY: removes our retained device with nothing in flight on its queue.
++        unsafe { raw.RemoveDevice() };
++        true
 +    }
 +
 +    /// Opens and proves an independent replacement on the same adapter, off the calling thread.

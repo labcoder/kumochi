@@ -39,10 +39,17 @@ impl Hosting {
     /// `None` without a device to draw or render with; `shader` is the
     /// fill's WGSL.
     fn new(shader: &str) -> Option<Hosting> {
+        crate::gfx::get().ok()?;
+        Self::on(
+            crate::app::AppView::new(None, Default::default()).unwrap(),
+            shader,
+        )
+    }
+
+    /// As [`Hosting::new`], in `app`.
+    fn on(app: Rc<crate::app::AppView>, shader: &str) -> Option<Hosting> {
         use windows::Win32::UI::WindowsAndMessaging::{SW_SHOWNOACTIVATE, ShowWindow};
 
-        crate::gfx::get().ok()?;
-        let app = crate::app::AppView::new(None, Default::default()).unwrap();
         let surface = app.surface().clone();
         let mut open = OpenWindow::default();
         open.options = WindowOptions::new("hosting");
@@ -436,4 +443,394 @@ fn a_fill_the_window_cannot_compose_stays_drawn() {
         }
         assert_eq!(w.host(), "drawn", "{case}");
     }
+}
+
+/// Whether this is the test's own process; otherwise runs `name` alone in
+/// one and asserts it passed. A process has one DX12 replacement, and its
+/// hardware device is the one every test in it would share.
+#[cfg(feature = "dx12-shader-recovery")]
+fn alone(name: &str) -> bool {
+    let args = ["--ignored", "--exact", name];
+    if std::env::args().skip(1).eq(args.iter().copied()) {
+        return true;
+    }
+    let status = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+        .args(args)
+        .status()
+        .expect("the test's own process");
+    assert!(status.success(), "alone: {status}");
+    false
+}
+
+/// A Rust root that sends nothing after its first frame: the engine a
+/// replacement device's fallback goes through.
+#[cfg(feature = "dx12-shader-recovery")]
+#[nsh_core::prelude::component]
+fn Still() -> impl nsh_core::prelude::IntoElement {
+    nsh_core::prelude::view()
+}
+
+/// A driver reset while a fill is hosted: its window takes it back and its
+/// visual lets go of the removed device's frames; on the replacement device
+/// it settles onto a visual again, which is presented new frames. Its device
+/// is one apart from the process's own, as nsh-engine's removal tests do.
+#[cfg(feature = "dx12-shader-recovery")]
+#[test]
+#[ignore = "requires a GPU supporting independent DX12 devices and a process of its own; run a_removed_device_ends_hosting_and_its_replacement_hosts_again --ignored"]
+fn a_removed_device_ends_hosting_and_its_replacement_hosts_again() {
+    if !alone(
+        "app_window::hosting_tests::a_removed_device_ends_hosting_and_its_replacement_hosts_again",
+    ) {
+        return;
+    }
+    let app = crate::app::AppView::new(None, Default::default()).unwrap();
+    // Before the window: starting an engine closes the surface's windows.
+    app.surface()
+        .start(nsh_engine::EngineConfig::new(nsh_engine::App::Rust(
+            nsh_core::element::Root::new::<Still>(|| ()),
+        )));
+    let surface = app.surface().clone();
+    assert!(surface.wait_for_shader_renderer(), "a shader device");
+    // The fill renders on a device apart from the process's own, which a
+    // removal would leave nothing to be replaced beside.
+    let apart = surface
+        .shader_renderer()
+        .and_then(|d| d.independent_for_test())
+        .expect("a device apart");
+    surface.set_shader_renderer_for_test(apart);
+    let w = Hosting::on(app, MOVING).expect("a shader device");
+    w.surface().drain();
+    let _ = w.run_until("hosted");
+    assert_eq!(w.host(), "hosted");
+    let old = w.surface().shader_renderer().expect("the device");
+    assert!(old.remove_dx12_for_test(), "a DX12 device, removed");
+    w.tick();
+    w.window.damage.whole();
+    // Nothing renders on a removed device: the frame that finds it ends the hosting, so no
+    // visual of it stays over the window.
+    w.paint();
+    assert_eq!(w.host(), "drawn");
+    assert!(!w.composed(), "its visual is out of the tree");
+    assert!(!visual_shown_for_test(&w.fill), "its visual lets go");
+    drop(old);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let new = loop {
+        w.surface().drain();
+        if let Some(new) = w.surface().shader_renderer() {
+            break new;
+        }
+        assert!(std::time::Instant::now() < end, "no replacement device");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    };
+    assert!(!new.dx12_lost(), "the replacement is live");
+    drop(new);
+    let (shown, _) = w.run_until("hosted");
+    assert_eq!(w.host(), "hosted", "hosted again on the replacement");
+    assert!(shown, "every window frame showed the fill");
+    let serial = serial_for_test(&w.fill);
+    for _ in 0..20 {
+        w.tick();
+    }
+    assert_ne!(
+        serial_for_test(&w.fill),
+        serial,
+        "its visual is presented new frames"
+    );
+    w.surface().stop();
+}
+
+/// The backdrop behind a captured window: a solid window of the test's own
+/// in Windows' topmost band, under the test window.
+struct Backdrop(HWND);
+
+/// Its color, BGRA as captured.
+const BACKDROP: [u8; 4] = [0, 0xff, 0, 0xff];
+
+impl Backdrop {
+    /// Covers `window` and a margin, and puts `window` on top of it.
+    fn under(window: HWND) -> Backdrop {
+        use windows::{
+            Win32::{
+                Foundation::COLORREF,
+                Graphics::Gdi::{CreateSolidBrush, UpdateWindow},
+                System::LibraryLoader::GetModuleHandleW,
+            },
+            core::w,
+        };
+
+        // SAFETY: this module's own handle.
+        let module = unsafe { GetModuleHandleW(None) }.expect("the module");
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(backdrop_proc),
+            hInstance: module.into(),
+            // SAFETY: a solid brush the class keeps for the process's life.
+            hbrBackground: unsafe { CreateSolidBrush(COLORREF(0x0000_ff00)) },
+            lpszClassName: w!("NshHostingBackdrop"),
+            ..Default::default()
+        };
+        // SAFETY: a class of static strings and a live module; a second registration fails harmlessly.
+        let _ = unsafe { RegisterClassW(&raw const class) };
+        let mut rect = RECT::default();
+        // SAFETY: reads the test window's live bounds into a local.
+        unsafe { GetWindowRect(window, &raw mut rect) }.expect("the window's bounds");
+        let margin = 40;
+        // SAFETY: a popup of the class above, owned by this thread.
+        let backdrop = unsafe {
+            CreateWindowExW(
+                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                w!("NshHostingBackdrop"),
+                w!("backdrop"),
+                WS_POPUP | WS_VISIBLE,
+                rect.left - margin,
+                rect.top - margin,
+                rect.right - rect.left + 2 * margin,
+                rect.bottom - rect.top + 2 * margin,
+                None,
+                None,
+                Some(module.into()),
+                None,
+            )
+        }
+        .expect("the backdrop");
+        // SAFETY: paints the class brush now; nothing pumps the backdrop's messages.
+        let _ = unsafe { UpdateWindow(backdrop) };
+        // SAFETY: raises the test's own window above the backdrop, unactivated.
+        unsafe {
+            SetWindowPos(
+                window,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            )
+        }
+        .expect("the window on top");
+        Backdrop(backdrop)
+    }
+}
+
+extern "system" fn backdrop_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    // SAFETY: the default handling of a message to the backdrop.
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+impl Drop for Backdrop {
+    fn drop(&mut self) {
+        // SAFETY: destroys the test's own backdrop.
+        let _ = unsafe { DestroyWindow(self.0) };
+    }
+}
+
+/// `rect` (screen pixels) of one frame of its display, captured as the
+/// brain does (Windows Graphics Capture of the monitor, the cursor left
+/// out): only `rect` is copied off the GPU, and its pixels stay here.
+fn capture(rect: RECT) -> Vec<[u8; 4]> {
+    use std::time::{Duration, Instant};
+
+    use windows::{
+        Graphics::{
+            Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem},
+            DirectX::{Direct3D11::IDirect3DDevice, DirectXPixelFormat},
+        },
+        Win32::{
+            Graphics::{
+                Direct3D11::{
+                    D3D11_BOX, D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE,
+                    D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING, ID3D11Texture2D,
+                },
+                Dxgi::IDXGIDevice,
+                Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromRect},
+            },
+            System::WinRT::{
+                Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess},
+                Graphics::Capture::IGraphicsCaptureItemInterop,
+            },
+        },
+        core::Interface,
+    };
+
+    let gfx = crate::gfx::get().expect("the thread's devices");
+    let dxgi: IDXGIDevice = gfx.d3d.cast().expect("a DXGI device");
+    // SAFETY: wraps the thread's live device for WinRT.
+    let winrt: IDirect3DDevice = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi) }
+        .and_then(|d| d.cast())
+        .expect("a WinRT device");
+    // SAFETY: `rect` is a readable local; asks which monitor holds it.
+    let monitor = unsafe { MonitorFromRect(&raw const rect, MONITOR_DEFAULTTONULL) };
+    let mut info = MONITORINFO {
+        cbSize: u32::try_from(size_of::<MONITORINFO>()).expect("a small struct"),
+        ..Default::default()
+    };
+    // SAFETY: `info` is writable and sized.
+    assert!(
+        unsafe { GetMonitorInfoW(monitor, &raw mut info) }.as_bool(),
+        "a display holds the window"
+    );
+    let display = info.rcMonitor;
+    assert!(
+        rect.left >= display.left
+            && rect.top >= display.top
+            && rect.right <= display.right
+            && rect.bottom <= display.bottom,
+        "the window lies on one display"
+    );
+    let interop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()
+        .expect("capture");
+    // SAFETY: `monitor` came from MonitorFromRect just now.
+    let item: GraphicsCaptureItem =
+        unsafe { interop.CreateForMonitor(monitor) }.expect("the display's item");
+    let size = item.Size().expect("its size");
+    let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
+        &winrt,
+        DirectXPixelFormat::B8G8R8A8UIntNormalized,
+        1,
+        size,
+    )
+    .expect("a frame pool");
+    let session = pool.CreateCaptureSession(&item).expect("a session");
+    // Without borderless access Windows draws its border on screen, never in the frame.
+    let _ = session.SetIsBorderRequired(false);
+    session
+        .SetIsCursorCaptureEnabled(false)
+        .expect("the cursor left out");
+    session.StartCapture().expect("capturing");
+    let end = Instant::now() + Duration::from_secs(2);
+    let frame = loop {
+        match pool.TryGetNextFrame() {
+            Ok(frame) => break frame,
+            Err(error) if error.code().is_ok() => {
+                assert!(Instant::now() < end, "no display frame");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Err(error) => panic!("a display frame: {error}"),
+        }
+    };
+    let access: IDirect3DDxgiInterfaceAccess = frame
+        .Surface()
+        .and_then(|s| s.cast())
+        .expect("the frame's surface");
+    // SAFETY: WGC exposes the frame's live texture through this documented interface.
+    let source: ID3D11Texture2D = unsafe { access.GetInterface() }.expect("its texture");
+    let mut desc = D3D11_TEXTURE2D_DESC::default();
+    // SAFETY: `source` is live and `desc` writable.
+    unsafe { source.GetDesc(&raw mut desc) };
+    let width = u32::try_from(rect.right - rect.left).expect("a width");
+    let height = u32::try_from(rect.bottom - rect.top).expect("a height");
+    desc.Width = width;
+    desc.Height = height;
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.BindFlags = 0;
+    desc.CPUAccessFlags = u32::try_from(D3D11_CPU_ACCESS_READ.0).expect("a flag");
+    desc.MiscFlags = 0;
+    let mut staging = None;
+    // SAFETY: a CPU-readable texture of the source's format and the rectangle's size.
+    unsafe {
+        gfx.d3d
+            .CreateTexture2D(&raw const desc, None, Some(&raw mut staging))
+    }
+    .expect("a staging texture");
+    let staging = staging.expect("a staging texture");
+    let left = u32::try_from(rect.left - display.left).expect("inside the display");
+    let top = u32::try_from(rect.top - display.top).expect("inside the display");
+    let region = D3D11_BOX {
+        left,
+        top,
+        right: left + width,
+        bottom: top + height,
+        front: 0,
+        back: 1,
+    };
+    // SAFETY: the thread's own immediate context.
+    let context = unsafe { gfx.d3d.GetImmediateContext() }.expect("a context");
+    // SAFETY: the box lies inside the display's texture and fits the staging one; one format.
+    unsafe {
+        context.CopySubresourceRegion(&staging, 0, 0, 0, 0, &source, 0, Some(&raw const region));
+    }
+    frame.Close().expect("the frame released");
+    session.Close().expect("the session closed");
+    pool.Close().expect("the pool closed");
+    let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+    // SAFETY: subresource zero exists and is not mapped; `mapped` is writable.
+    unsafe { context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&raw mut mapped)) }
+        .expect("the copy mapped");
+    let pitch = usize::try_from(mapped.RowPitch).expect("a pitch");
+    let (columns, rows) = (
+        usize::try_from(width).expect("a width"),
+        usize::try_from(height).expect("a height"),
+    );
+    let mut pixels = Vec::with_capacity(columns * rows);
+    for y in 0..rows {
+        // SAFETY: a mapped staging texture spans RowPitch bytes for each of its rows, at
+        // least a row of pixels; nothing writes it while mapped.
+        let bytes = unsafe {
+            std::slice::from_raw_parts(mapped.pData.cast::<u8>().add(y * pitch), columns * 4)
+        };
+        pixels.extend(bytes.chunks_exact(4).map(|p| [p[0], p[1], p[2], p[3]]));
+    }
+    // SAFETY: mapped above.
+    unsafe { context.Unmap(&staging, 0) };
+    pixels
+}
+
+/// A fill that stays orange (red full, no blue) while it reads the clock.
+const ORANGE: &str = "fn shade(uv: vec2f) -> vec4f {\n    return vec4f(1.0, 0.5 + 0.25 * sin(nsh.time), 0.0, 1.0);\n}\n";
+
+/// Kept out of capture as the dock is for a screen hold, a window whose fill
+/// is hosted shows none of it, its visual included: a display capture of
+/// its rectangle reads only the solid backdrop behind it. Before that, the
+/// same capture reads the fill there, so it does see the window.
+#[test]
+#[ignore = "requires a GPU, Windows 10 2004 or later and a desktop nobody is using (two windows go on top for a second); run a_hosted_fill_stays_out_of_a_capture_its_window_is_kept_out_of --ignored"]
+fn a_hosted_fill_stays_out_of_a_capture_its_window_is_kept_out_of() {
+    use windows::Win32::{Foundation::POINT, Graphics::Gdi::ClientToScreen};
+
+    let w = Hosting::new(ORANGE).expect("a shader device");
+    let _backdrop = Backdrop::under(w.window.hwnd);
+    let _ = w.run_until("hosted");
+    assert_eq!(w.host(), "hosted");
+    let settle = || {
+        for _ in 0..25 {
+            w.tick();
+        }
+    };
+    settle();
+    let mut origin = POINT::default();
+    // SAFETY: maps the test window's client origin into a local.
+    assert!(unsafe { ClientToScreen(w.window.hwnd, &raw mut origin) }.as_bool());
+    let scale = w.window.scale.get();
+    let px = |points: f32| (points * scale).round() as i32;
+    let width = px(200.0);
+    let rect = RECT {
+        left: origin.x,
+        top: origin.y,
+        right: origin.x + width,
+        bottom: origin.y + px(140.0),
+    };
+    let at = |pixels: &[[u8; 4]], x: f32, y: f32| {
+        pixels[usize::try_from(px(y) * width + px(x)).expect("inside")]
+    };
+    let shown = capture(rect);
+    // The fill alone at (40, 40) points; the card covers it only from (60, 60).
+    let fill = at(&shown, 40.0, 40.0);
+    assert!(
+        fill[2] >= 0xf0 && fill[0] <= 0x10,
+        "the capture reads the hosted fill"
+    );
+    assert_eq!(
+        at(&shown, 180.0, 10.0),
+        BACKDROP,
+        "and the backdrop around it"
+    );
+    // SAFETY: the test's own window, kept out of capture as Kumochi keeps the dock.
+    unsafe { SetWindowDisplayAffinity(w.window.hwnd, WDA_EXCLUDEFROMCAPTURE) }
+        .expect("kept out of capture");
+    settle();
+    assert_eq!(w.host(), "hosted", "still hosted while kept out");
+    let kept_out = capture(rect);
+    let seen = kept_out.iter().filter(|&&p| p != BACKDROP).count();
+    assert_eq!(seen, 0, "pixels of {} not the backdrop", kept_out.len());
 }

@@ -127,6 +127,31 @@ impl Renderer {
         })
     }
 
+    /// A proved device on this one's adapter, apart from it (as [`Renderer::replace_dx12`]
+    /// opens), for a test to remove without removing the process's own device.
+    #[doc(hidden)]
+    pub fn independent_for_test(&self) -> Option<Renderer> {
+        independent(&self.dx12.as_ref()?.raw, self.format)
+    }
+
+    /// Removes this DX12 device once its queue is at rest, as a driver reset would: only for
+    /// a test in a process of its own.
+    #[doc(hidden)]
+    pub fn remove_dx12_for_test(&self) -> bool {
+        use windows::Win32::Graphics::Direct3D12::ID3D12Device5;
+        let Some(dx12) = &self.dx12 else { return false };
+        let at_rest = self.device.poll(wgpu::PollType::wait_indefinitely());
+        let Ok(raw) = dx12.raw.cast::<ID3D12Device5>() else {
+            return false;
+        };
+        if at_rest.is_err() {
+            return false;
+        }
+        // SAFETY: removes our retained device with nothing in flight on its queue.
+        unsafe { raw.RemoveDevice() };
+        true
+    }
+
     /// Opens and proves an independent replacement on the same adapter, off the calling thread.
     /// `false` means no attempt was admitted and `done` was dropped. A refused attempt
     /// (`done(None)`) or loss of its replacement is terminal: all surfaces share one attempt.
