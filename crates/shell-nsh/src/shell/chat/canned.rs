@@ -1,7 +1,7 @@
 //! Carry on and a message's repeat: a control's own words, pressed through input custody as a
 //! canned press. A refusal shows on the control that pressed it, never in a box.
 
-use kumochi_protocol::message::{EventId, RepeatHow, ThreadId};
+use kumochi_protocol::message::{EventId, RepeatHow, RunId, ThreadId};
 use kumochi_shell_core::custody::{Offer, Pressed, SlotKey, Ticket};
 use kumochi_shell_core::presence::typing;
 use kumochi_shell_core::runs::{CarryOn, Claimed, Refused, RepeatRefusal, Target, TaskReplacement};
@@ -19,8 +19,8 @@ pub(crate) enum Issuer {
     Repeat(EventId),
     /// Kumo's note that a turn stopped a task.
     Note(EventId),
-    /// The stopped task's head in Tasks.
-    Head(ThreadId),
+    /// The stopped task's head in Tasks, for the stopped run it offered Carry on on.
+    Head(ThreadId, RunId),
 }
 
 /// What a canned press sends.
@@ -67,6 +67,14 @@ impl super::Model {
         self.refresh();
     }
 
+    /// Custody's one pending intent is the waiting press's own: Esc, Stop, a clear, a box's press
+    /// or a lost pair that ended it ends the pump's copy too, and a repeat's ask with it.
+    pub(super) fn canned_settle(&mut self) {
+        if self.compose.canned.is_some() && !self.compose.boxes.custody.waits_canned() {
+            self.drop_canned();
+        }
+    }
+
     /// The canned press waiting for its pair goes, as custody's pending intent did.
     pub(super) fn drop_canned(&mut self) {
         let dropped = (self.compose.canned.take()).or(self.compose.resumed.take().map(|(c, _)| c));
@@ -82,6 +90,19 @@ impl super::Model {
             (self.compose.carrying).take_if(|(on, sent, _)| (*on, *sent) == (pair, turn));
         if let Some((.., issuer)) = carrying {
             self.refuse_canned(issuer, Some(Text::TurnNotSent));
+        }
+    }
+
+    /// The brain named the run of turn `turn` on `pair`: a Carry on that went is settled, so a
+    /// refusal a press gave while it went leaves its control.
+    pub(super) fn carry_on_named(&mut self, pair: u64, turn: u32) {
+        let named = (self.compose.carrying).take_if(|(on, sent, _)| (*on, *sent) == (pair, turn));
+        if let Some((.., issuer)) = named
+            && self.compose.carried.is_some_and(|(on, _)| on == issuer)
+        {
+            self.compose.carried = None;
+            self.overview.dirty = true;
+            self.refresh();
         }
     }
 
@@ -101,7 +122,13 @@ impl Shell {
         let Target::Task(thread) = self.chat.0.borrow().runs.target() else {
             return;
         };
-        self.carry_on_in(visit, Issuer::Head(thread), thread);
+        // Only a head with a run has a stopped line, and so a Carry on.
+        let run = (self.chat.0.borrow().browse.row(thread))
+            .and_then(|row| row.task?.latest_run)
+            .map(|run| run.id);
+        if let Some(run) = run {
+            self.carry_on_in(visit, Issuer::Head(thread, run), thread);
+        }
     }
 
     /// Kumo's chat's Carry on, on its note `event` that the user's turn stopped a task: input's
@@ -284,6 +311,16 @@ impl Shell {
             Pressed::Kept(keep) => m.refuse_canned(issuer, Some(kept(keep))),
             Pressed::Stale => m.refuse_canned(issuer, Some(Text::TurnBusy)),
         }
+        m.refresh();
+    }
+}
+
+#[cfg(test)]
+impl super::Chat {
+    /// Kumo's note `event` says why its last Carry on wasn't sent.
+    pub(crate) fn note_refused_for_tests(&self, event: EventId, text: Text) {
+        let mut m = self.0.borrow_mut();
+        m.compose.carried = Some((Issuer::Note(event), text));
         m.refresh();
     }
 }

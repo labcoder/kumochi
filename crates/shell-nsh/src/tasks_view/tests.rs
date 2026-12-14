@@ -1948,3 +1948,27 @@ fn a_notice_leaves_with_its_card() {
     state.show(shown());
     assert_eq!(state.notice.get_untracked(), None);
 }
+
+/// A card that leaves with the pair keeps the notice that pair's loss gave it: the list goes
+/// offline, then loads, and the card comes back saying so. Mutation: drop a notice whatever the
+/// list's state in `TasksState::show`.
+#[test]
+fn a_notice_stays_while_the_list_is_not_ready() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let state = TasksState::fixture();
+    let text = Text::TurnDeliveryUnknown;
+    state.show(shown());
+    state.told(BoxTold::Unsent {
+        thread: ThreadId(2),
+        text,
+    });
+    for list in [List::Offline, List::Loading] {
+        state.show(Cards {
+            list,
+            ..Cards::default()
+        });
+    }
+    state.show(shown());
+    assert_eq!(state.notice.get_untracked(), Some((ThreadId(2), text)));
+}

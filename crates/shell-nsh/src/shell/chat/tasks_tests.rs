@@ -2179,8 +2179,8 @@ fn carry_on_told(shell: &mut Shell) -> (Option<Text>, usize) {
 }
 
 /// Carry on sends one new turn into the stopped task and tells no box; pressed again before the
-/// brain answers, nothing more goes and its head says why. Mutation: skip `offer_carry_on`'s
-/// check, or send to Kumo's thread.
+/// brain answers, nothing more goes and its head says why until the brain names the run.
+/// Mutation: skip `offer_carry_on`'s check, or send to Kumo's thread.
 #[test]
 fn carry_on_sends_one_turn_into_the_stopped_task() {
     let (mut shell, visit, sent) = stopped_open();
@@ -2200,6 +2200,15 @@ fn carry_on_sends_one_turn_into_the_stopped_task() {
             text: "Carry on.".into(),
         }]
     );
+    let _ = shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RunId(9),
+        thread: ThreadId(3),
+        phase: Phase::Thinking,
+        error: None,
+        origin: Some(RunOrigin::Typed { turn: 1 }),
+    });
+    assert_eq!(carry_on_told(&mut shell), (None, 0));
 }
 
 /// A Carry on holds its task's slot as a send does: the task's box pressed right after is kept
@@ -2260,6 +2269,22 @@ fn a_heads_carry_on_refusal_goes_with_its_task() {
         TasksInput::Open(Open::Task(ThreadId(3))),
     );
     assert_eq!(refused(three), None);
+}
+
+/// A head's Carry on refusal goes with the stopped run whose Carry on it refused: once the task
+/// stops on another run, its head says nothing. Mutation: key a head's refusal by its task alone.
+#[test]
+fn a_heads_carry_on_refusal_goes_with_its_stopped_run() {
+    let (mut shell, visit, sent) = stopped_open();
+    for _ in 0..2 {
+        let _ = shell.native(
+            NativeEvent::Tasks(visit.clone(), TasksInput::CarryOn),
+            Instant::now(),
+        );
+    }
+    assert_eq!(carry_on_told(&mut shell), (Some(Text::TurnBusy), 0));
+    relist(&mut shell, &sent, None, vec![stopped_task(7)]);
+    assert_eq!(carry_on_told(&mut shell), (None, 0));
 }
 
 /// A task whose latest run wasn't stopped has nothing to carry on, and with its stopped line

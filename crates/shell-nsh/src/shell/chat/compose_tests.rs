@@ -2012,7 +2012,8 @@ const UNNAMED: &str = "A task stopped so I could answer.";
 
 /// Kumo's chat reads no list until its history holds a stopped task's note, then names the task
 /// from its own list. While the task waits on that stop, Carry on lends it input's target, sends
-/// "Carry on." there once, and returns input to Kumo once the brain names the run.
+/// "Carry on." there once, and returns input to Kumo once the brain names the run; the second
+/// press's refusal leaves the note with it. Mutation: drop `carry_on_named`.
 #[test]
 fn carry_on_from_kumos_note_lends_the_task_once_and_returns_input_when_named() {
     let mut chat = chat_open();
@@ -2041,6 +2042,10 @@ fn carry_on_from_kumos_note_lends_the_task_once_and_returns_input_when_named() {
         "the second press sends nothing"
     );
     assert_eq!(
+        chat.note_refused().as_deref(),
+        Some("Still answering earlier messages. Try again in a moment.")
+    );
+    assert_eq!(
         chat.target(),
         Target::Task(STOPPED.0),
         "a hold before the brain answers goes to the task"
@@ -2060,11 +2065,13 @@ fn carry_on_from_kumos_note_lends_the_task_once_and_returns_input_when_named() {
         ("Pricing notes stopped so I could answer.".into(), false),
         "carried on, only the first sentence stays"
     );
+    assert_eq!(chat.note_refused(), None, "the press it refused went");
 }
 
 /// A Carry on from Kumo's note that can't go, pressed again while the first goes, says why on
-/// that note in its own words and tells no box. Mutation: keep the refusal for another control
-/// than the note that pressed.
+/// that note in its own words and tells no box, until the note stops offering Carry on.
+/// Mutations: keep the refusal for another control than the note that pressed; show it once the
+/// note no longer waits.
 #[test]
 fn a_refused_carry_on_from_kumos_note_says_so_on_the_note_alone() {
     let mut chat = chat_open();
@@ -2081,6 +2088,11 @@ fn a_refused_carry_on_from_kumos_note_says_so_on_the_note_alone() {
         Some("Still answering earlier messages. Try again in a moment.")
     );
     assert_eq!(chat.turns().len(), 1);
+    // The task moves on by a run no press named: the refusal goes with the note's Carry on.
+    let _ = chat.shell.apply(run_state(STOPPED.0.0, 9, Phase::Thinking));
+    chat.step();
+    assert!(!chat.note().1);
+    assert_eq!(chat.note_refused(), None);
 }
 
 /// With another task working, the note's Carry on asks first: Not now sends nothing and returns

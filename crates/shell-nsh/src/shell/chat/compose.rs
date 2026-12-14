@@ -5,7 +5,7 @@
 use std::fmt;
 use std::time::Instant;
 
-use kumochi_protocol::message::WorkingTask;
+use kumochi_protocol::message::{RunOrigin, WorkingTask};
 use kumochi_shell_core::escape::{self, MovingStop};
 use kumochi_shell_core::link::{LinkEvent, Session};
 use kumochi_shell_core::picker::Picker;
@@ -377,7 +377,11 @@ impl Shell {
                 .is_some_and(|s| s.generation() == generation) =>
             {
                 let heard = Runs::heard(generation, run, thread, phase, error.as_ref(), origin);
-                self.chat.0.borrow_mut().box_heard(heard);
+                let mut m = self.chat.0.borrow_mut();
+                m.box_heard(heard);
+                if let Some(RunOrigin::Typed { turn }) = origin {
+                    m.carry_on_named(generation, turn);
+                }
             }
             LinkEvent::TurnRefused {
                 generation,
@@ -446,6 +450,7 @@ impl Shell {
         }
         let open = self.open_session().map(|session| session.generation());
         m.box_settle(open);
+        m.canned_settle();
         let boxed = m.box_shown();
         let retired = m.compose.boxes.custody.intent(boxed);
         debug_assert!(retired.gesture().is_none(), "custody holds no hold yet");

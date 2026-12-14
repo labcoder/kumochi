@@ -294,10 +294,12 @@ impl Model {
     fn box_told(&mut self, told: Vec<custody::Told>) {
         for told in told {
             match told {
-                // Custody has one pending intent, so a waiting canned press is the one resumed.
+                // Custody has one pending intent: a canned one resumes the pump's waiting press.
                 custody::Told::Resume(ticket) => match self.compose.canned.take() {
-                    Some(canned) => self.compose.resumed = Some((canned, ticket)),
-                    None => self.tell(BoxTold::Resume(ticket)),
+                    Some(canned) if self.compose.boxes.custody.waits_canned() => {
+                        self.compose.resumed = Some((canned, ticket));
+                    }
+                    _ => self.tell(BoxTold::Resume(ticket)),
                 },
                 custody::Told::Moved { from, to } => self.compose.boxes.moved(from, to),
                 custody::Told::Home {
@@ -756,7 +758,6 @@ impl Shell {
             // Read as input will target the card's task, which it lends only once custody decides.
             facts.working = m.runs.working_beside(Some(thread));
         }
-        let fresh = matches!(how, How::Fresh);
         let custody = &mut m.compose.boxes.custody;
         let (pressed, consent) = match how {
             How::Fresh => (custody.press(source, kind, &facts), None),
@@ -801,10 +802,6 @@ impl Shell {
             }
             pressed => pressed,
         };
-        // A fresh press ends custody's one pending intent, a canned press's wait too.
-        if fresh && !matches!(pressed, Pressed::Stale) {
-            m.drop_canned();
-        }
         let press = Pressing {
             visit: visit.clone(),
             source,

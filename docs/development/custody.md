@@ -280,7 +280,13 @@ NativeShell's chat model (`shell/chat/boxed.rs`) wires custody in and decides no
   through its question and its wait; `heard(Ready)`'s ticket goes to that waiting press, not to a box.
   Their frames are `Claimed::CarryOn` and `Claimed::Repeat`. A refusal, before or after the frame
   (`TurnRefused`), shows only on that control: a repeat's row through `Runs`, a Carry on's under the
-  head or note, and nothing once that control is gone. No box is told.
+  head or note, and nothing once that control is gone. A Carry on's is keyed to the stopped run that
+  offered it (the note's run, or the head's `Issuer::Head(task, run)`), so it shows only while that
+  control still offers Carry on on that run, and it goes once the brain names the run of a Carry on that
+  went (`carry_on_named`). No box is told.
+- The pump's copy of a waiting canned press lives only while custody's one pending intent is still a
+  canned press (`waits_canned`): `canned_settle` drops it, and a repeat's ask with it, once Esc, Stop,
+  a clear, a delete, an erase, a lost pair or another press ended that intent.
 - NativeShell has no turn Retry. One added later must be a custody press, so its refusal comes home;
   `Runs::retry` sends unclaimed.
 

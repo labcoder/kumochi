@@ -2021,8 +2021,9 @@ or a pair that closed before the brain answered, brings the words home through c
 box's, also when the field has closed. Custody's `Told::Home` names the field that sent them, so
 the pump tells that card (`BoxTold::Unsent`): "Not sent. Your message is kept." or "Delivery
 unknown; check history." shows under it whether or not its field is open, without opening it or
-taking the focus, until the field is edited, sends, or is opened again, or the card leaves the
-list (`TasksState::show`). The notice is keyed by task, so another card's field never shows it.
+taking the focus, until the field is edited, sends, or is opened again, or the card leaves a
+ready list (`TasksState::show`). A list offline or loading keeps it, so the "Delivery unknown" a lost
+pair gave a card still shows when the card comes back on the new pair. The notice is keyed by task, so another card's field never shows it.
 A focused field's keys reach only that field, so the reply reports Esc itself, through the
 host's `focus::Escape`, as the box does. Esc on the card's question declines it as Not now
 does; only the next Esc stops what moves.
@@ -2221,7 +2222,8 @@ on the task's slot (`press_canned`), sending "Carry on." as a new turn in that t
 another task works, opening the box's question with the same `CarryOn` (`Question::Canned`), which
 Send and stop it spends. The slot stays reserved until the brain names the run, so the task's box
 pressed meanwhile is busy. A refusal, also one the brain gives after the frame ("Not sent. Try
-again."), shows under the line, politely, only while the head shows that task (`Stopped::refused`);
+again."), shows under the line, politely, only while the head shows that task stopped on the run that offered
+the press (`Stopped::refused`), and goes once the brain names the run of a Carry on that went;
 no box is told and nothing comes back to one: `Runs::carry_on` forgets the sent words. The button is spent once
 per projection and hands the focus to the box. The peek's warning goes as soon as the task it
 names stops working (`Chat::hold_stops` checks `hold_warning`).
@@ -2255,7 +2257,8 @@ waiting in Tasks." with **Carry on** (`Chat::stopped_row`, drawn by `chat_view/r
   take over. The lend ends in `tasks_settle` once no turn to the task is owed and no question
   about it is open, and input follows the tab again. A press once the task moved on sends nothing.
   A refusal, a press while the first one goes included, shows under the note
-  (`StoppedRow::refused`) and nowhere else.
+  (`StoppedRow::refused`) and nowhere else, only while the note still offers Carry on, and goes once
+  the brain names the run of the Carry on that went.
 
 #### Rename and delete
 

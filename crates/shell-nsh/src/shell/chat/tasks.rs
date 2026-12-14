@@ -337,7 +337,7 @@ impl Shell {
         let generation = self.session.as_ref().map_or(0, Session::generation);
         let m = &mut *m;
         // A head's Carry on refusal goes with the head's task.
-        if let Some((super::canned::Issuer::Head(thread), _)) = m.compose.carried
+        if let Some((super::canned::Issuer::Head(thread, _), _)) = m.compose.carried
             && m.overview.open != Open::Task(thread)
         {
             m.compose.carried = None;
@@ -418,7 +418,7 @@ impl super::Model {
                 .map_or(StoppedBy::Unknown, |row| StoppedBy::Task(row.title.clone())),
             Some(Target::New) | None => StoppedBy::Unknown,
         };
-        let refused = self.carried(super::canned::Issuer::Head(id));
+        let refused = self.carried(super::canned::Issuer::Head(id, run));
         Some(Stopped { run, by, refused })
     }
 

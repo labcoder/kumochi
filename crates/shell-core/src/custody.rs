@@ -629,6 +629,12 @@ impl Custody {
         self.close_pending(|intent| intent.asking.is_none());
     }
 
+    /// A canned press waits for its pair: the one pending intent has no field and asks nothing.
+    pub fn waits_canned(&self) -> bool {
+        self.pending
+            .is_some_and(|intent| intent.source.is_none() && intent.asking.is_none())
+    }
+
     /// The editor posted back `ticket`: decided as a press, with today's facts.
     #[expect(
         clippy::needless_pass_by_value,

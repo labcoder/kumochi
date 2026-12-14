@@ -443,11 +443,16 @@ impl Chat {
                 strings.get(Text::TaskCarryOn),
             ),
         };
+        let waiting = m.waiting(task, run);
+        // A refusal goes with the Carry on that it refused.
+        let refused = waiting
+            .then(|| m.carried(canned::Issuer::Note(event)))
+            .flatten();
         StoppedRow {
             line,
             label,
-            waiting: m.waiting(task, run),
-            refused: (m.carried(canned::Issuer::Note(event))).map(|text| strings.get(text)),
+            waiting,
+            refused: refused.map(|text| strings.get(text)),
         }
     }
 
@@ -590,9 +595,7 @@ impl Chat {
 
     /// A press waiting for its pair never resumes: a box's or a card's, whichever slot.
     pub(super) fn withdraw(&self) {
-        let mut m = self.0.borrow_mut();
-        m.compose.boxes.custody.withdraw();
-        m.drop_canned();
+        self.0.borrow_mut().compose.boxes.custody.withdraw();
     }
 
     pub(super) fn take_change(&self) -> bool {
