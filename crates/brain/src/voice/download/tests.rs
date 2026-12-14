@@ -1918,6 +1918,63 @@ async fn a_publish_that_fails_partway_leaves_no_library_and_no_partial() {
     assert!(dir.join("b.dll").is_dir());
 }
 
+/// Rollback deletes only what this unpack published: while a published library's handle is held,
+/// nothing can be put at its name, so the rollback can't delete an arrival.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_failed_publish_rolls_back_only_the_libraries_it_published() {
+    use super::archive::tests::{A, B, archive, entry, pin};
+
+    const C: &[u8] = b"third library";
+    let bytes = archive(&[entry("a.dll", A), entry("b.dll", B), entry("c.dll", C)]);
+    let (reply, zip) = served_archive(&bytes);
+    let server = Server::start(vec![reply]);
+    let (_scratch, downloader) = server.downloader();
+    let natives: &'static [NativeFile] = Box::leak(Box::new([
+        pin("a.dll", A),
+        pin("b.dll", B),
+        pin("c.dll", C),
+    ]));
+    let dir = downloader.models.join(VoicePart::SpokenRepliesGpu.dir());
+    let blocker = dir.join("b.dll");
+    let published = dir.join("a.dll");
+    let arrival = dir.join("arrival.dll");
+    let (replaced, replacement) = mpsc::channel();
+    crate::platform::pause_after_check(
+        blocker.clone(),
+        Box::new(move || {
+            fs::write(&arrival, b"someone else's library").expect("valid voice fixture");
+            let _ = replaced
+                .send(fs::rename(&arrival, &published).map_err(|error| error.raw_os_error()));
+            fs::create_dir(&blocker).expect("valid voice fixture");
+        }),
+    );
+    let (_halt, cancel) = watch::channel(false);
+    let (progress, _) = watch::channel(Progress {
+        phase: FetchPhase::Verifying,
+        done: 0,
+        total: 0,
+    });
+    assert_eq!(
+        downloader.fetch_files(&[zip], 0, &progress, &cancel).await,
+        Ok(())
+    );
+    assert_eq!(
+        downloader.unpack(zip, natives, &cancel).await,
+        Err(DownloadError::Io)
+    );
+    assert_eq!(
+        replacement.recv().expect("the hook ran"),
+        Err(Some(5)),
+        "the published library's held handle refuses a replacement (ERROR_ACCESS_DENIED)"
+    );
+    assert_eq!(
+        listed(&dir),
+        ["arrival.dll", "b.dll"],
+        "the refused arrival stays and only what the unpack published is gone"
+    );
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn a_repair_whose_archive_fails_keeps_the_published_set() {

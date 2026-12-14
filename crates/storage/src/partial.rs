@@ -14,13 +14,24 @@ pub struct PartialFile {
     pub(crate) lock: Locked,
 }
 
-pub(crate) struct Locked(pub(crate) File);
+/// The locked descriptor, present until a publish hands it on as the final's handle.
+pub(crate) struct Locked(pub(crate) Option<File>);
+
+impl Locked {
+    pub(crate) fn file(&self) -> &File {
+        self.0
+            .as_ref()
+            .expect("a lock holds its file until it's released")
+    }
+}
 
 impl Drop for Locked {
     /// A passive copy shares this lock and can outlive us. If unlock fails, last close releases it.
     fn drop(&mut self) {
-        // shortcut: a failed unlock is dropped and only the last close frees the lock; report it when the three unlock-before-close Drops become one.
-        let _ = self.0.unlock();
+        if let Some(file) = &self.0 {
+            // shortcut: a failed unlock is dropped and only the last close frees the lock; report it when the three unlock-before-close Drops become one.
+            let _ = file.unlock();
+        }
     }
 }
 
@@ -35,12 +46,12 @@ impl PartialFile {
         file.try_lock().map_err(|_| crate::Untrusted::Io)?;
         Ok(Self {
             writer: None,
-            lock: Locked(file),
+            lock: Locked(Some(file)),
         })
     }
 
     pub(crate) fn file(&self) -> &File {
-        self.writer.as_ref().unwrap_or(&self.lock.0)
+        self.writer.as_ref().unwrap_or_else(|| self.lock.file())
     }
 
     /// The partial's length in bytes.
@@ -72,6 +83,50 @@ impl PartialFile {
     }
 }
 
+/// A publish that was refused, and what it left for the caller to discard.
+pub struct PublishRefused {
+    /// Why it was refused.
+    pub why: crate::Untrusted,
+    /// The object the refusal left, held so only it can be discarded.
+    pub left: Left,
+}
+
+/// What a refused publish left.
+pub enum Left {
+    /// The partial's owner: nothing was renamed.
+    Partial(PartialFile),
+    /// A handle to the published final, for a refusal after the rename. Only the Mac builds it.
+    Final(File),
+}
+
+/// The reason and the kind left, never a path: a `File`'s own Debug names its path.
+impl std::fmt::Debug for PublishRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PublishRefused")
+            .field("why", &self.why)
+            .field("left", &self.left)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for Left {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Partial(_) => "Partial",
+            Self::Final(_) => "Final",
+        })
+    }
+}
+
+impl PublishRefused {
+    pub(crate) fn partial(why: crate::Untrusted, partial: PartialFile) -> Self {
+        Self {
+            why,
+            left: Left::Partial(partial),
+        }
+    }
+}
+
 impl Read for PartialFile {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         self.file().read(buf)
@@ -91,5 +146,26 @@ impl Write for PartialFile {
 
     fn flush(&mut self) -> io::Result<()> {
         self.file().flush()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::File;
+
+    use super::{Left, PublishRefused};
+    use crate::Untrusted;
+
+    #[test]
+    fn a_refusal_prints_its_kinds_and_never_its_file() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
+        let refused = PublishRefused {
+            why: Untrusted::Io,
+            left: Left::Final(File::open(path).expect("the crate's manifest")),
+        };
+        assert_eq!(
+            format!("{refused:?}"),
+            "PublishRefused { why: Io, left: Final }"
+        );
     }
 }

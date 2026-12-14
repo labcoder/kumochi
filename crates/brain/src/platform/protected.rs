@@ -3,11 +3,12 @@
 
 #[cfg(windows)]
 pub(crate) use kumochi_storage::{
-    PartialFile, Untrusted, check_model_final, create_model_dir, create_model_write, discard_model,
-    discard_model_partial, hold_chain, hold_chain as hold_model_chain, hold_model_creation,
-    hold_or_create_plain, hold_plain, keep_model_final, mark, mark_len, marker, model_file,
-    model_final, open_model_write, owner_only_dir, private_dir, publish_model, remove_model_file,
-    remove_model_tree, remove_tree, resume_model_write, unmark, validate_model_path,
+    Left, PartialFile, Untrusted, check_model_final, create_model_dir, create_model_write,
+    discard_model, discard_model_partial, hold_chain, hold_chain as hold_model_chain,
+    hold_model_creation, hold_or_create_plain, hold_plain, keep_model_final, mark, mark_len,
+    marker, model_file, model_final, open_model_write, owner_only_dir, private_dir, publish_model,
+    remove_model_file, remove_model_tree, remove_tree, resume_model_write, unmark,
+    validate_model_path,
 };
 
 /// Why a path can't be trusted. It carries no path.
@@ -141,6 +142,22 @@ mod unsupported {
         }
     }
 
+    /// A refused publish and what it left, as storage reports one.
+    pub(crate) struct PublishRefused {
+        pub(crate) why: Untrusted,
+        pub(crate) left: Left,
+    }
+
+    /// What a refused publish left, as in storage.
+    pub(crate) enum Left {
+        Partial(PartialFile),
+        #[expect(
+            dead_code,
+            reason = "only storage's publish leaves a final; activation forwards it"
+        )]
+        Final(File),
+    }
+
     /// No marker is ever found where nothing can read one.
     #[cfg(not(target_os = "macos"))]
     #[derive(Debug)]
@@ -258,8 +275,15 @@ mod unsupported {
         Err(Untrusted::Unsupported)
     }
 
-    pub(crate) fn publish_model(_: PartialFile, _: &File, _: &Path) -> Result<(), Untrusted> {
-        Err(Untrusted::Unsupported)
+    pub(crate) fn publish_model(
+        file: PartialFile,
+        _: &File,
+        _: &Path,
+    ) -> Result<File, PublishRefused> {
+        Err(PublishRefused {
+            why: Untrusted::Unsupported,
+            left: Left::Partial(file),
+        })
     }
 
     pub(crate) fn hold_plain(_: &Path) -> Result<Option<File>, Untrusted> {
@@ -330,7 +354,7 @@ mod unsupported {
 
 #[cfg(not(windows))]
 pub(crate) use unsupported::{
-    PartialFile, check_model_final, create_model_dir, create_model_write, discard_model,
+    Left, PartialFile, check_model_final, create_model_dir, create_model_write, discard_model,
     discard_model_partial, hold_model_chain, hold_model_creation, hold_or_create_plain, hold_plain,
     keep_model_final, mark, mark_len, marker, model_file, model_final, open_model_write,
     publish_model, remove_model_file, remove_model_tree, remove_tree, resume_model_write, unmark,
