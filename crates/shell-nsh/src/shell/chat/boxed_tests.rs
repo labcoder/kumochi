@@ -770,3 +770,276 @@ fn esc_on_a_drawing_shell_ends_the_claim_too() {
     assert!(told.is_empty(), "{told:?}");
     assert_eq!(composer.and_then(|c| c.held), None);
 }
+
+/// Kumo's box over run 7's queued speech, with "over speech" pressed at its first edit.
+fn pressed_over_speech(t0: Instant) -> (Opened, Source) {
+    let mut chat = speaking_box(t0);
+    let (field, _) = chat.mount(1);
+    let typed = Source { edits: 1, ..field };
+    chat.ask_at(
+        Input::Box(BoxInput::Press {
+            source: typed,
+            words: "over speech".into(),
+        }),
+        t0,
+    );
+    (chat, typed)
+}
+
+#[test]
+fn a_press_over_queued_speech_cuts_it_once_and_sends_when_the_pair_takes_turns() {
+    let t0 = Instant::now();
+    let (mut chat, typed) = pressed_over_speech(t0);
+    assert!(chat.box_told().is_empty(), "the words wait in the field");
+    assert_eq!(chat.turns(), []);
+    assert_eq!(speaker_stops(&chat.shell), [(RunId(7), true)]);
+    tick(&mut chat.shell, t0 + RECHECK);
+    assert!(chat.box_told().is_empty(), "its speech still keeps it out");
+    pair_reads(&chat, TurnBlock::Open, None);
+    tick(&mut chat.shell, t0 + RECHECK * 2);
+    let told = chat.box_told();
+    let [BoxTold::Clear { write, sent }] = told.as_slice() else {
+        panic!("{told:?}");
+    };
+    assert_eq!((sent.as_str(), write.if_at), ("over speech", Some(typed)));
+    assert_eq!(texts(&chat.turns()), [(1, "over speech")]);
+    assert_eq!(speaker_stops(&chat.shell), [], "stopped once");
+}
+
+#[test]
+fn a_drained_press_goes_nowhere_once_input_left_its_target() {
+    let t0 = Instant::now();
+    let (mut chat, typed) = pressed_over_speech(t0);
+    drop(chat.box_told());
+    assert!(chat.shell.chat.runs_mut().select_thread(Some(ThreadId(9))));
+    pair_reads(&chat, TurnBlock::Open, None);
+    tick(&mut chat.shell, t0 + RECHECK);
+    assert!(chat.box_told().is_empty(), "{:?}", chat.turns());
+    assert_eq!(chat.turns(), []);
+    assert!(chat.shell.chat.runs_mut().select_thread(Some(ThreadId(1))));
+    speak(&chat.shell, None);
+    assert!(
+        chat.box_told().is_empty(),
+        "nothing comes back to a field that kept its words"
+    );
+    let told = chat.boxed(BoxInput::Press {
+        source: typed,
+        words: "over speech".into(),
+    });
+    assert!(
+        matches!(told.as_slice(), [BoxTold::Clear { .. }]),
+        "the slot is free: {told:?}"
+    );
+}
+
+#[test]
+fn a_drained_press_refused_at_its_deadline_frees_the_slot_and_says_so() {
+    let t0 = Instant::now();
+    let (mut chat, typed) = pressed_over_speech(t0);
+    drop(chat.box_told());
+    tick(&mut chat.shell, t0 + WAIT);
+    let told = chat.box_told();
+    assert!(
+        matches!(
+            told.as_slice(),
+            [BoxTold::Kept {
+                text: Text::TurnBusy,
+                ..
+            }]
+        ),
+        "{told:?}"
+    );
+    speak(&chat.shell, None);
+    pair_reads(&chat, TurnBlock::Open, None);
+    let told = chat.boxed(BoxInput::Press {
+        source: typed,
+        words: "over speech".into(),
+    });
+    assert!(
+        matches!(told.as_slice(), [BoxTold::Clear { .. }]),
+        "{told:?}"
+    );
+}
+
+#[test]
+fn a_press_that_asks_over_speech_cuts_nothing() {
+    let t0 = Instant::now();
+    let mut chat = speaking_box(t0);
+    let (field, _) = chat.mount(1);
+    let _ = chat
+        .shell
+        .apply(run_state(TASK.thread.0, TASK.run.0, Phase::Thinking));
+    drop(chat.step());
+    chat.ask_at(
+        Input::Box(BoxInput::Press {
+            source: Source { edits: 1, ..field },
+            words: "stop it".into(),
+        }),
+        t0,
+    );
+    assert!(chat.shell.asking());
+    assert_eq!(speaker_stops(&chat.shell), []);
+    chat.ask_at(
+        Input::Box(BoxInput::Confirm {
+            source: Source { edits: 1, ..field },
+            words: "stop it".into(),
+        }),
+        t0,
+    );
+    assert!(
+        matches!(
+            chat.turns().as_slice(),
+            [DataToBrain::ReplaceTask { text, .. }] if text == "stop it"
+        ),
+        "a confirmed replacement goes over speech at once: {:?}",
+        chat.turns()
+    );
+    assert_eq!(speaker_stops(&chat.shell), []);
+}
+
+/// D2: a box press once the speech is gone but its pair still keeps turns out joins the drain
+/// already on its pair, as today's second Enter does, and goes when the pair takes turns.
+/// Mutation: admit it the ordinary way, which refuses it busy.
+#[test]
+fn a_press_while_stopped_speech_drains_joins_the_drain() {
+    let t0 = Instant::now();
+    let mut chat = speaking_box(t0);
+    let (field, _) = chat.mount(1);
+    chat.ask_at(Input::Send("first".into()), t0);
+    assert_eq!(speaker_stops(&chat.shell), [(RunId(7), true)]);
+    drop(chat.step());
+    speak(&chat.shell, None);
+    pair_reads(&chat, TurnBlock::Other, None);
+    let typed = Source { edits: 1, ..field };
+    let told = chat.boxed(BoxInput::Press {
+        source: typed,
+        words: "second".into(),
+    });
+    assert!(told.is_empty(), "the press waits on the drain: {told:?}");
+    pair_reads(&chat, TurnBlock::Open, None);
+    tick(&mut chat.shell, t0 + RECHECK);
+    let told = chat.box_told();
+    let [BoxTold::Clear { write, sent }] = told.as_slice() else {
+        panic!("{told:?}");
+    };
+    assert_eq!((sent.as_str(), write.if_at), ("second", Some(typed)));
+    assert_eq!(texts(&chat.turns()), [(1, "second")]);
+}
+
+#[test]
+fn a_drained_press_the_pump_forgot_frees_its_slot_at_the_next_settle_and_fails_in_debug() {
+    let t0 = Instant::now();
+    let (mut chat, typed) = pressed_over_speech(t0);
+    drop(chat.box_told());
+    chat.shell.forget_drain_for_tests();
+    let settled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| chat.step()));
+    assert_eq!(settled.is_err(), cfg!(debug_assertions));
+    chat.shell.owed.clear();
+    speak(&chat.shell, None);
+    pair_reads(&chat, TurnBlock::Open, None);
+    let told = chat.boxed(BoxInput::Press {
+        source: typed,
+        words: "over speech".into(),
+    });
+    assert!(
+        matches!(told.as_slice(), [BoxTold::Clear { .. }]),
+        "{told:?}"
+    );
+}
+
+/// R1: a New draft rolled back with nothing typed since shows its words when New opens again.
+#[test]
+fn a_rolled_back_new_draft_shows_again_when_new_holds_nothing() {
+    let mut chat = chat_open();
+    assert!(chat.shell.chat.runs_mut().select_thread(None));
+    let (field, _) = chat.mount(1);
+    let cleared = chat.sent(field, "first");
+    named(&mut chat, 5, 7, 1, None);
+    assert!(
+        chat.boxed(BoxInput::Leave {
+            source: cleared,
+            words: "".into(),
+        })
+        .is_empty()
+    );
+    named(&mut chat, 5, 7, 1, Some(ErrorKey::LocalOff));
+    assert!(chat.shell.chat.runs_mut().select_thread(None));
+    assert_eq!(chat.mount(2).1, "first");
+}
+
+/// R2: a press of words whose clear the field declined says they were already sent.
+#[test]
+fn a_press_of_words_already_sent_says_so() {
+    let mut chat = chat_open();
+    let (field, _) = chat.mount(1);
+    let typed = Source { edits: 1, ..field };
+    let told = chat.boxed(BoxInput::Press {
+        source: typed,
+        words: "once".into(),
+    });
+    let [BoxTold::Clear { write, .. }] = told.as_slice() else {
+        panic!("{told:?}");
+    };
+    let declined = chat.boxed(BoxInput::Answered {
+        id: write.id,
+        answer: Answer::Declined(Source { edits: 2, ..field }),
+    });
+    assert!(declined.is_empty(), "{declined:?}");
+    let told = chat.boxed(BoxInput::Press {
+        source: Source { edits: 2, ..field },
+        words: "once".into(),
+    });
+    assert!(
+        matches!(
+            told.as_slice(),
+            [BoxTold::Kept {
+                text: Text::TurnAlreadySent,
+                ..
+            }]
+        ),
+        "{told:?}"
+    );
+}
+
+/// R3: the box's question closes once the task it would stop stops on its own.
+#[test]
+fn the_boxs_question_closes_once_its_task_stops() {
+    let mut chat = chat_open();
+    let _ = asking(&mut chat, "one");
+    let _ = chat
+        .shell
+        .apply(run_state(TASK.thread.0, TASK.run.0, Phase::Done));
+    drop(chat.step());
+    assert!(!chat.shell.asking());
+}
+
+/// P3: while Carry on lends input's target to a stopped task, a box press that would ask to stop
+/// another working task is kept busy, and no question is left behind. Mutation: drop the lent
+/// check's `Asked` arm.
+#[test]
+fn a_press_that_would_ask_while_input_is_lent_is_kept_busy() {
+    let mut chat = chat_open();
+    chat.noted();
+    assert!(chat.listed(&[stopped_row("Pricing notes", STOPPED.1)]));
+    chat.carry_on();
+    let _ = chat
+        .shell
+        .apply(run_state(TASK.thread.0, TASK.run.0, Phase::Thinking));
+    let (field, _) = chat.mount(1);
+    let told = chat.boxed(BoxInput::Press {
+        source: Source { edits: 1, ..field },
+        words: "stop it".into(),
+    });
+    assert!(
+        matches!(
+            told.as_slice(),
+            [BoxTold::Kept {
+                text: Text::TurnBusy,
+                ..
+            }]
+        ),
+        "{told:?}"
+    );
+    assert!(!chat.shell.asking());
+    assert_eq!(texts(&chat.turns()), [(1, "Carry on.")]);
+}

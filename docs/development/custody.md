@@ -211,13 +211,23 @@ NativeShell's chat model (`shell/chat/boxed.rs`) wires custody in and decides no
 
 - A run state for the open session becomes a `Heard` only through `Runs::heard`, the one owner of which
   failure brings words home (`UNKEPT` as `Unkept`, `RECONNECT` as `SignIn`, any other end as `Other`).
-- Every settle calls `paired(open)` with the open session's generation: whatever custody holds on any other
-  pair comes home as delivery unknown, so the order a close and a new `Connected` are heard in doesn't matter.
+- Every settle calls `box_settle(open)`, which first gives back any permit the pump dropped untaken, then
+  calls `paired(open)` with the open session's generation: whatever custody holds on any other pair comes
+  home as delivery unknown, so the order a close and a new `Connected` are heard in doesn't matter.
 - A permit's frame goes only while `Runs` still targets the permit's thread on the permit's pair, through
   `Runs::submit_claimed`; then `sent` takes the words. A refused frame and a press while a card's reply
-  holds the target give the permit back through `unsent`, which frees the slot.
+  holds the target give the permit back through `unsent`, which frees the slot. A permit is carried as an
+  `OwedPermit`: one dropped without being sent or given back is given back at the next settle, and fails a
+  debug build there.
+- With the screen check ticked, a fresh or resumed press takes today's pictured path before custody, and nothing is
+  claimed.
+- A plain `Send` that only queued speech keeps out cuts that speech and waits on its drain as a `DrainSend`,
+  the permit still reserving the slot; custody decides it as `Proceed`. At each wake the press goes only
+  while the pair and target are still the permit's, and otherwise gives the permit back. The drain's refusal
+  gives it back with the drain's notice. A confirmed replacement goes over speech, as today's does.
 - A press waits while a question or a pictured cover stands, as today's send does. Not now and Confirm
-  answer the editor's question at any later source, and an edit closes it.
+  find the editor's question at any later source; Confirm then answers the offer only from the source it
+  asked at, so after an edit it just closes the question and sends nothing.
 - On `TurnRefused` a card's reply settles first, then `Runs::refused`, then `heard(Refused)`. Esc, main
   clear, erase and a hiding delete are `veto`es; Esc ends the claims whether or not anything moved.
 - NativeShell has no turn Retry. One added later must be a custody press, so its refusal comes home;

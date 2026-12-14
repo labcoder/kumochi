@@ -1769,3 +1769,54 @@ fn only_the_open_pair_keeps_its_claims_whatever_order_the_close_was_heard_in() {
     assert_eq!(parked(&c, SlotKey::Kumo), "one");
     assert_eq!(c.paired(None).0, NOTHING, "lost once");
 }
+
+#[test]
+fn a_new_pair_loses_the_old_pairs_reservation_pending_press_promotion_and_hold() {
+    let other = Some(PAIR + 1);
+    let mut c = Custody::default();
+    let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+    let waits = permit(c.press(kumo, Kind::Plain, &facts()));
+    assert_eq!(c.leave(kumo, "draining".into()), None);
+    assert_eq!(
+        c.paired(other).0,
+        [Told::Home {
+            slot: SlotKey::Kumo,
+            why: Why::NotSent,
+            write: None
+        }],
+        "a reservation"
+    );
+    assert_eq!(c.unsent(waits), None, "released once");
+
+    let mut c = Custody::default();
+    let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+    let wait = Facts {
+        admission: Admission::Wait,
+        ..facts()
+    };
+    assert_eq!(c.press(kumo, Kind::Plain, &wait), Pressed::Waiting);
+    let _ = c.paired(other);
+    assert_eq!(
+        c.heard(Heard::Ready { pair: PAIR }),
+        NOTHING,
+        "a pending press"
+    );
+
+    let mut c = Custody::default();
+    let new = c.new_draft();
+    show(&mut c, Shown::Detail(new));
+    let _none = c.hold(G, PAIR).expect("admitted");
+    c.opened(G, PAIR);
+    c.released(G, PAIR);
+    let _ = c.adopted(G, PAIR, tail_in(9, T));
+    let ended = c.end(G, PAIR);
+    let _ = c.published(ended, Enqueued::Accepted);
+    assert_eq!(
+        c.paired(other).0,
+        [moved(SlotKey::Task(T), new)],
+        "a provisional promotion, its hold and claim gone"
+    );
+
+    let mut c = holding(1);
+    assert_eq!(c.paired(other).1.gesture(), Some(G), "a hold");
+}
