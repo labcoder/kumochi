@@ -301,8 +301,7 @@ impl Shell {
         let appearance_saving = self.prefs.appearance_saving();
         let appearance_error = self.prefs.appearance_not_saved();
         let voice = self.voice_display();
-        let general = copy::WORDS
-            .with(|words| GeneralDisplay::new(&self.prefs, words, self.tray.quit_action()));
+        let general = self.general_display();
         let privacy = self.privacy_display();
         let old = &self.screen;
         if old.page == self.page
@@ -346,6 +345,13 @@ impl Shell {
         };
         self.screen = screen.clone();
         self.owed.push(Owed::Next(Next::Screen(screen)));
+    }
+
+    fn general_display(&self) -> GeneralDisplay {
+        copy::WORDS.with(|words| GeneralDisplay {
+            login: self.login,
+            ..GeneralDisplay::new(&self.prefs, words, self.tray.quit_action())
+        })
     }
 
     fn privacy_display(&self) -> PrivacyDisplay {

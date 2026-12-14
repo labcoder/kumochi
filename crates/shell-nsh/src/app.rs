@@ -53,7 +53,8 @@ use crate::platform::shell::{
 };
 use crate::platform::shortcut::{self, Section as ShortcutSection};
 use crate::platform::{
-    Aids as _, DOCK_MARKER, Dock, Host as _, Keys, Log as _, Os, Scheme as _, Surfaces, Watch as _,
+    Aids as _, DOCK_MARKER, Dock, Host as _, Keys, Log as _, Login as _, Os, Scheme as _, Surfaces,
+    Watch as _,
 };
 use crate::platform::{
     check_source, clipboard, dock_view, hold_source, panel, popout, surface_view,
@@ -452,6 +453,15 @@ impl Component for EmptyApp {
                 }
                 Next::Microphone(work) => Os::microphones(&poster, work),
                 Next::Document(document) => open_document(root, document, &poster),
+                Next::Login(change) => {
+                    let route = poster.clone();
+                    drop(blocking(move || {
+                        let refused = change.is_some_and(|to| !Os::set_login(to));
+                        route
+                            .try_send(NativeEvent::Login(Os::login(), refused))
+                            .ok();
+                    }));
+                }
                 Next::Shortcut(next) => {
                     if shortcut::advance(next.route.serial) {
                         Os::route(next.route);

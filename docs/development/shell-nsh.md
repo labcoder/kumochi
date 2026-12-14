@@ -521,8 +521,29 @@ points. A custom point shows **Custom position** and describes its nearest prese
 selecting it; only an explicit pick requests a save. The projection follows pending and refused
 saves through the existing Settings state. A `GeneralPress` carries a name's text, so Settings
 presses aren't `Copy`, and its Debug
-prints only lengths. Show in the taskbar and Open when Windows starts aren't drawn: NativeShell has
-no taskbar entry to show, and starting with the system waits on its own work. Kumo's frame rate is
+prints only lengths. Show in the taskbar isn't drawn: NativeShell has no taskbar entry to show.
+**Open when Windows starts** is a switch over the system's own sign-in entry, its only record:
+nothing is saved beside it, so a choice the user made in Task Manager is what the row reads.
+
+- The platform's `Login` trait owns the entry. On Windows (`platform/windows/login.rs`) it is the
+  per-user Run value, named for the edition (`ProductIdentity::display_name`, so a Dev build
+  never touches an installed Kumochi) and holding this executable's quoted path, read with Task
+  Manager's Startup apps record of it (`login_state`). The Mac's `SMAppService` status is the
+  same contract, but its backend is dormant: `LOGIN` is false, nothing asks the system, and the
+  row isn't drawn.
+- General showing asks `GeneralPress::ReadLogin`; a switch press asks `OpenAtLogin` under the
+  settings view it was pressed on. The pump keeps one read or change out at a time
+  (`LoginDisplay::busy`) and owes `Next::Login`, which the root runs on the blocking pool:
+  change, then read back. `NativeEvent::Login` brings the entry read back, which is the row's
+  state, and whether the change was refused ("Windows said no to that one.").
+- A user's Startup apps choice is theirs. The entry reads `OffInStartupApps`, the switch is
+  inert and says to turn it back on there, the adapter writes no Run value the system would
+  ignore, and nothing ever touches that record. A Run value opening another path reads Off, and
+  turning on takes it over for this executable.
+- The installer doesn't remove the Run value yet: uninstalling leaves it pointing at a removed
+  executable, which Windows skips.
+
+Kumo's frame rate is
 a dropdown row under General; it saves with the appearance and shows Saving… and a refusal in its
 notes. A voice model's row is one line, what it does, its
 status and its size (`Strings::voice_model_line`, from the catalog's `installed_bytes`); the
