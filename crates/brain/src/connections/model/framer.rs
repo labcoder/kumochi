@@ -89,6 +89,12 @@ impl Framer {
         Ok(ControlFlow::Continue(()))
     }
 
+    /// Whether part of an event is left at the body's end: data no blank line ended, or a cut line
+    /// that isn't a comment.
+    pub(in crate::connections) fn pending(&self) -> bool {
+        self.has_data || !(self.line.is_empty() || self.line.starts_with(b":"))
+    }
+
     /// Counts bytes read, so the stream cap doesn't depend on what follows the event that stops it.
     fn consume(&mut self, bytes: usize) -> Result<(), Limit> {
         self.received = self

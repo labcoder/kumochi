@@ -280,6 +280,50 @@ async fn text_beside_a_failure_arrives_before_it() {
         .expect("server");
 }
 
+/// The engine runs no call yet: one fails the round as unreadable at the call itself, after the
+/// text before it, whatever follows it: more text, the length limit or a server error.
+#[tokio::test]
+async fn a_call_in_the_stream_fails_the_round_after_its_earlier_text() {
+    const HI: &str = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hi\"},\"finish_reason\":null}]}\n\n";
+    const CALL: &str = "{\"index\":0,\"id\":\"a\",\"type\":\"function\",\"function\":{\"name\":\"draw\",\"arguments\":\"{}\"}}";
+    let started = format!(
+        "data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"tool_calls\":[{CALL}]}},\"finish_reason\":null}}]}}\n\n"
+    );
+    let rows = [
+        (
+            "more text",
+            [HI, &started, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\" late\"},\"finish_reason\":\"tool_calls\"}]}\n\n", "data: [DONE]\n\n"].concat(),
+        ),
+        (
+            "the length limit in the same choice",
+            [HI, &format!("data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"tool_calls\":[{CALL}]}},\"finish_reason\":\"length\"}}]}}\n\n")].concat(),
+        ),
+        (
+            "a server error",
+            [HI, &started, "data: {\"error\":{\"message\":\"x\"}}\n\n"].concat(),
+        ),
+    ];
+    for (row, stream) in rows {
+        let (listener, endpoint) = listener().await;
+        let server = serve(listener, stream.into_bytes().leak());
+        let request = request(vec![message(Role::User, "Hi")]);
+        let gate = granting(&request);
+        let events = played(&engine(endpoint), request, gate, Duration::ZERO).await;
+        assert_eq!(
+            events,
+            vec![
+                TurnEvent::TextDelta("Hi".to_owned()),
+                failed(Failure::Protocol)
+            ],
+            "{row}"
+        );
+        timeout(BOUND, server)
+            .await
+            .expect("served")
+            .expect("server");
+    }
+}
+
 #[tokio::test]
 async fn a_consumer_that_never_takes_gets_nothing_late() {
     let (events_tx, mut events) = mpsc::channel(1);
