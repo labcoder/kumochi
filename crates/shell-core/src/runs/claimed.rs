@@ -33,6 +33,29 @@ impl Runs {
         Ok(self.turns_sent)
     }
 
+    /// Whether [`Runs::submit_claimed`] would send `text` now, as the replacement `consent`
+    /// confirms when given, changing nothing. Read before a send cuts speech, so a refused one
+    /// stops none.
+    ///
+    /// # Errors
+    /// [`Refused`] says why the turn wouldn't be sent.
+    pub fn check_claimed(
+        &self,
+        text: &str,
+        consent: Option<&TaskReplacement>,
+    ) -> Result<(), Refused> {
+        let Some(offer) = consent else {
+            return self.check_draft(text);
+        };
+        if !self.replacement_matches(offer)
+            || offer.draft.as_str() != text
+            || self.next_turn(text)? != offer.turn
+        {
+            return Err(Refused::Busy);
+        }
+        Ok(())
+    }
+
     /// What a box press reads from `Runs` now, beside the pair's `admission` and the tasks whose
     /// card needs the user.
     pub fn facts<'a>(&self, admission: Admission, needs_you: &'a [ThreadId]) -> Facts<'a> {

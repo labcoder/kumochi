@@ -1820,3 +1820,27 @@ fn a_new_pair_loses_the_old_pairs_reservation_pending_press_promotion_and_hold()
     let mut c = holding(1);
     assert_eq!(c.paired(other).1.gesture(), Some(G), "a hold");
 }
+
+/// F6: words a permit held after their field left refill the draft only while nobody edited it
+/// since that leave; once a later box typed in it and emptied it, a refused permit or frame
+/// brings them back as the unsent item. Mutation: home them at the generation the refusal finds.
+#[test]
+fn a_left_press_s_words_never_refill_a_draft_edited_since() {
+    for wire in [false, true] {
+        let mut c = Custody::default();
+        let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+        let sends = permit(c.press(kumo, Kind::Plain, &facts()));
+        assert_eq!(c.leave(kumo, "pic".into()), None);
+        let (second, draft) = mount(&mut c, 2, PANEL, Field::Box, SlotKey::Kumo);
+        assert_eq!(draft, "");
+        assert_eq!(c.leave(typed(second, 2), Content::default()), None);
+        if wire {
+            let _ = c.sent(sends, 1, "pic".into());
+            let _ = c.heard(refused(PAIR, 1, Some(MAIN)));
+        } else {
+            assert_eq!(c.unsent(sends), None);
+        }
+        assert_eq!(parked(&c, SlotKey::Kumo), "", "wire: {wire}");
+        assert_eq!(c.held(SlotKey::Kumo), Some(Why::NotSent), "wire: {wire}");
+    }
+}

@@ -157,6 +157,8 @@ write in flight and nothing parked: with no editor mounted the words are parked;
 as a `Write` conditioned on that editor being untouched at the spent generation, and held as the slot's
 item until its answer; `held(slot)` reports the item only once no write carries it, so the notice doesn't
 flash for that round trip. Otherwise they become the slot's one unsent item, shown with Restore.
+Words a permit held after their field left spent the generation that leave left the slot at, so a later
+box that typed in the draft and emptied it gets them as the item, not refilled.
 `idle(slot)` says a slot holds nothing at all (no editor, draft, item, permit or sent turn), so the pump
 can stop showing it without losing words.
 `restore(source, field)` offers the item's words, then a blank line, then the field's words, and the item
@@ -216,15 +218,21 @@ NativeShell's chat model (`shell/chat/boxed.rs`) wires custody in and decides no
   home as delivery unknown, so the order a close and a new `Connected` are heard in doesn't matter.
 - A permit's frame goes only while `Runs` still targets the permit's thread on the permit's pair, through
   `Runs::submit_claimed`; then `sent` takes the words. A refused frame and a press while a card's reply
-  holds the target give the permit back through `unsent`, which frees the slot. A permit is carried as an
-  `OwedPermit`: one dropped without being sent or given back is given back at the next settle, and fails a
-  debug build there.
-- With the screen check ticked, a fresh or resumed press takes today's pictured path before custody, and nothing is
-  claimed.
-- A plain `Send` that only queued speech keeps out cuts that speech and waits on its drain as a `DrainSend`,
-  the permit still reserving the slot; custody decides it as `Proceed`. At each wake the press goes only
-  while the pair and target are still the permit's, and otherwise gives the permit back. The drain's refusal
-  gives it back with the drain's notice. A confirmed replacement goes over speech, as today's does.
+  holds the target give the permit back through `unsent`, which frees the slot. A permit waiting on the
+  drain is carried as an `OwedPermit`: one dropped without being sent or given back is given back at the
+  next settle, and fails a debug build there.
+- With the screen check ticked, custody decides the press as `Kind::Pictured`, so a stale source, a held
+  item or a busy slot stops it there and a resume that lost its check is `Unpictured`, never plain. A
+  `Send` it decides then takes today's pictured path, which claims nothing; one that would ask is refused
+  (`Working`). While a card's reply holds the target, a `Send` or an offer gives way `Busy`.
+- Speech admits a press the pair refuses (`Proceed`) only when a run's speech is read now or a drain
+  already stands on the pair; any other block refuses it as today. A `Send` so admitted cuts the speech
+  only when `Runs::check_claimed` would take its words (blank, size, offline, turn capacity, a working task
+  unless confirmed); otherwise the permit goes back and the box keeps its words with that refusal. It then
+  waits on the drain as a `DrainSend`, the permit still reserving the slot, with a confirmed replacement's
+  consent, so the drain doesn't refuse it for the task it stops and a queued pair gets its `ReplaceTask`
+  only once it takes turns. At each wake the press goes only while the pair and target are still the
+  permit's, and otherwise gives the permit back. The drain's refusal gives it back with the drain's notice.
 - A press waits while a question or a pictured cover stands, as today's send does. Not now and Confirm
   find the editor's question at any later source; Confirm then answers the offer only from the source it
   asked at, so after an edit it just closes the question and sends nothing.

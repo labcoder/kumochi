@@ -1794,8 +1794,9 @@ sequenceDiagram
   queue no longer holding the run, a stop that came back stale or refused): `TurnNotSent`, "Not
   sent. Try again.", since none of them says why. The pump never hears edits, so an edit doesn't end the wait; the box
   simply doesn't send changed words. A custody box's press waits on the same drain as a
-  `DrainSend`, which carries its permit, so the words go as a conditional write when the pair takes
-  turns ([custody.md](custody.md), "The pump").
+  `DrainSend`, which carries its permit and the pressed words, so those words go when the pair
+  takes turns even after an edit; only the field's clear is conditional ([custody.md](custody.md),
+  "The pump").
 - **Notice.** The refusal `typing::notice` picks stays above the box. Otherwise, while offline, a
   line above the conversation explains why Send can't be pressed. Both are polite live regions;
   editing clears a refusal, and Send's accessible name carries the offline reason too.
