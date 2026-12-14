@@ -464,9 +464,10 @@ fn only_a_chord_key_s_press_is_queued_and_its_release_says_what_is_held() {
     let held = time(edge(Key::LeftAlt, Edge::Up), CTRL).held;
     assert_eq!(held.0, [PhysicalKey::new(59), None]);
     assert_eq!(time(edge(other(0), Edge::Up), CTRL).held.0, [None, None]);
+    let read = time(Event::Deadline, 0).read_chord;
     assert_eq!(
-        time(Event::Deadline, 0).recovery_time(),
-        Ok(at),
+        read.map(|read| read(at)),
+        Some(Ok(at)),
         "the read rides along"
     );
 }
