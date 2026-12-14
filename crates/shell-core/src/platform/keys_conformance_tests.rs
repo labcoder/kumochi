@@ -5,7 +5,7 @@
 
 use std::time::{Duration, Instant};
 
-use crate::input::{Effect, Event, Gesture};
+use crate::input::{Edge, Effect, Event, Gesture};
 
 /// A key as the user's finger finds it, whatever the system calls it.
 #[derive(Clone, Copy)]
@@ -127,7 +127,7 @@ const CASES: [(&str, &[Step], &[Effect]); 7] = [
 
 /// One system's keys: the shared events its adapter decodes from a native key edge or its timer.
 trait Keyboard {
-    fn edge(&mut self, finger: Finger, down: bool) -> Vec<Event>;
+    fn edge(&mut self, finger: Finger, edge: Edge) -> Vec<Event>;
     fn deadline(&mut self) -> Vec<Event>;
 }
 
@@ -142,8 +142,8 @@ fn decisions(keyboard: &mut impl Keyboard, steps: &[Step]) -> Vec<Effect> {
     };
     for &step in steps {
         match step {
-            Down(finger) => feed(&mut gesture, keyboard.edge(finger, true), now),
-            Up(finger) => feed(&mut gesture, keyboard.edge(finger, false), now),
+            Down(finger) => feed(&mut gesture, keyboard.edge(finger, Edge::Down), now),
+            Up(finger) => feed(&mut gesture, keyboard.edge(finger, Edge::Up), now),
             At(ms) => {
                 now = start + Duration::from_millis(ms);
                 // A hold's threshold and a first tap's window: at most two deadlines in a step.
@@ -168,7 +168,7 @@ fn conforms<K: Keyboard>(new: impl Fn() -> K) {
 /// The Mac's event tap's fields, decoded by `mac_keys`.
 mod mac {
     use super::{Finger, Keyboard, conforms};
-    use crate::input::Event;
+    use crate::input::{Edge, Event};
     use crate::platform::mac_keys::{self, Flags, Raw};
 
     const KEY_DOWN: u32 = 10;
@@ -225,7 +225,8 @@ mod mac {
     }
 
     impl Keyboard for Mac {
-        fn edge(&mut self, finger: Finger, down: bool) -> Vec<Event> {
+        fn edge(&mut self, finger: Finger, edge: Edge) -> Vec<Event> {
+            let down = edge == Edge::Down;
             let kind = if let Some((device, _)) = bits(finger) {
                 self.device = if down {
                     self.device | device
@@ -263,7 +264,7 @@ mod windows {
     use ::windows::Win32::UI::WindowsAndMessaging::{RI_KEY_BREAK, RI_KEY_E0};
 
     use super::{Finger, Keyboard, conforms};
-    use crate::input::Event;
+    use crate::input::{Edge, Event};
     use crate::platform::windows::keys::physical::Physical;
     use crate::platform::windows::keys::raw::key_event;
 
@@ -284,15 +285,15 @@ mod windows {
     }
 
     impl Keyboard for Windows {
-        fn edge(&mut self, finger: Finger, down: bool) -> Vec<Event> {
+        fn edge(&mut self, finger: Finger, edge: Edge) -> Vec<Event> {
             let (make, e0) = make(finger);
-            let flags = [(!down, RI_KEY_BREAK), (e0, RI_KEY_E0)]
+            let flags = [(edge == Edge::Up, RI_KEY_BREAK), (e0, RI_KEY_E0)]
                 .into_iter()
                 .filter(|&(set, _)| set)
                 .fold(0, |flags, (_, bit)| flags | bit);
             let flags = u16::try_from(flags).expect("Raw Input's key flags fit 16 bits");
             let device = HANDLE(std::ptr::without_provenance_mut(1));
-            let slot = make | u16::from(e0) << 8;
+            let slot = make | (u16::from(e0) << 8);
             self.physical
                 .key(device, slot, key_event(make, flags), None, None)
                 .map(|(event, _, _)| event)
