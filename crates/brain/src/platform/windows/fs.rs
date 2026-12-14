@@ -3,7 +3,6 @@
 use std::fs::File;
 use std::io;
 use std::os::windows::ffi::OsStrExt as _;
-use std::os::windows::fs::OpenOptionsExt as _;
 use std::path::Path;
 use std::thread;
 use std::time::Duration;
@@ -12,8 +11,7 @@ use windows_sys::Win32::Foundation::{
     ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED, ERROR_SHARING_VIOLATION,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_FLAG_BACKUP_SEMANTICS, GetDiskFreeSpaceExW, MOVEFILE_REPLACE_EXISTING,
-    MOVEFILE_WRITE_THROUGH, MoveFileExW,
+    GetDiskFreeSpaceExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
 };
 
 /// Moves `from` over `to` and returns only once the move is on disk. Unlike `std::fs::rename`,
@@ -69,20 +67,12 @@ fn held(error: &io::Error) -> bool {
     error.raw_os_error() == Some(ERROR_SHARING_VIOLATION.cast_signed())
 }
 
-/// Makes a published file's name durable by flushing its folder. Its contents were flushed before
-/// the move, and the file itself isn't opened, which a scanner reading it could refuse.
+/// Makes a published file's name durable by flushing the file itself, waiting out a scanner's hold
+/// as [`flush_file`] does. Win32 documents a file's flush as what stores its metadata changes, and
+/// no folder flush. Unlike on Unix, closing this handle releases nothing SQLite holds: its
+/// `LockFileEx` locks belong to its own handle.
 pub(crate) fn confirm_file(path: &Path) -> io::Result<()> {
-    let folder = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
-    let folder = if folder.as_os_str().is_empty() {
-        Path::new(".")
-    } else {
-        folder
-    };
-    std::fs::OpenOptions::new()
-        .write(true)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-        .open(folder)?
-        .sync_all()
+    flush_file(path)
 }
 
 fn move_file(from: &Path, to: &Path, flags: u32) -> io::Result<()> {
