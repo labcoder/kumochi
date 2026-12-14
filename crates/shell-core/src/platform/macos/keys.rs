@@ -9,7 +9,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::rc::{Rc, Weak};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
@@ -297,7 +297,7 @@ impl MacKeys {
         if !self.can_focus_shortcut() || !front() {
             return false;
         }
-        let (focused, told) = Focused::start(keyboard_neutral);
+        let (focused, told) = Focused::start(keyboard_ticks(), keyboard_neutral);
         if let Some(event) = told {
             tell(event, Instant::now());
         }
@@ -459,13 +459,15 @@ impl Tap {
         let Some(scope) = scope.as_mut() else {
             return;
         };
-        let age = stamp.map(|stamp| Duration::from_nanos(keyboard_ticks().saturating_sub(stamp)));
+        let now = keyboard_ticks();
         let seen = Seen {
             front: (scope.front)(),
             secure: secure_input(),
-            age,
+            stamp,
+            now,
         };
         if let Some(event) = scope.focused.read(raw, seen, keyboard_neutral, key_down) {
+            let age = stamp.and_then(|stamp| mac_focused::age(stamp, now));
             (scope.tell)(event, age.and_then(|age| at.checked_sub(age)).unwrap_or(at));
         }
     }

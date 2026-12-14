@@ -38,8 +38,10 @@ pub(crate) struct Seen {
     pub(crate) front: bool,
     /// Secure input is on, under which keys may be hidden from the tap.
     pub(crate) secure: bool,
-    /// How long ago the keyboard stamped the event, when it did.
-    pub(crate) age: Option<Duration>,
+    /// The keyboard's stamp on the event, in its clock's nanoseconds, when it has one.
+    pub(crate) stamp: Option<u64>,
+    /// The keyboard clock as the tap read the event.
+    pub(crate) now: u64,
 }
 
 /// One focused attempt: nothing counts before the keys are proved neutral, and anything it can't
@@ -48,6 +50,9 @@ pub(crate) struct Seen {
 pub(crate) struct Focused {
     reading: bool,
     lost: bool,
+    /// The keyboard clock when the attempt started reading: a key stamped at or before it was
+    /// pressed for something else.
+    origin: u64,
 }
 
 /// What a key event is to the editor before the attempt's state is applied.
@@ -62,12 +67,14 @@ enum Meaning {
 }
 
 impl Focused {
-    /// An attempt that reads keys at once when `neutral` finds them so now, which it tells.
-    pub(crate) fn start(neutral: impl FnOnce() -> bool) -> (Self, Option<Event>) {
+    /// An attempt started at keyboard clock `now` that reads keys at once when `neutral` finds
+    /// them so, which it tells.
+    pub(crate) fn start(now: u64, neutral: impl FnOnce() -> bool) -> (Self, Option<Event>) {
         let neutral = neutral();
         let focused = Self {
             reading: neutral,
             lost: false,
+            origin: now,
         };
         (focused, neutral.then_some(Event::Neutral))
     }
@@ -95,18 +102,31 @@ impl Focused {
             // Before neutral only the proof counts: Esc held on entry may still go up.
             _ if !self.reading => {
                 self.reading = neutral();
+                self.origin = seen.now;
                 self.reading.then_some(Event::Neutral)
             }
-            Meaning::Distrusted => Some(self.lose()),
-            Meaning::Key(_) if seen.age.is_none_or(|age| age > COVERAGE) => Some(self.lose()),
-            Meaning::Key(event) => Some(event),
+            Meaning::Key(event) if self.covers(seen) => Some(event),
+            Meaning::Distrusted | Meaning::Key(_) => Some(self.lose()),
         }
+    }
+
+    /// Whether the keyboard stamped the event after the attempt started reading, and at most
+    /// `COVERAGE` before the tap read it.
+    fn covers(&self, seen: Seen) -> bool {
+        seen.stamp.is_some_and(|stamp| {
+            stamp > self.origin && age(stamp, seen.now).is_some_and(|age| age <= COVERAGE)
+        })
     }
 
     fn lose(&mut self) -> Event {
         self.lost = true;
         Event::Uncertain
     }
+}
+
+/// How long before `now` the keyboard stamped `stamp`; none for a stamp from the future.
+pub(crate) fn age(stamp: u64, now: u64) -> Option<Duration> {
+    now.checked_sub(stamp).map(Duration::from_nanos)
 }
 
 /// Whether no key is down: none of the modifiers a chord or the gesture can see in `flags`, and

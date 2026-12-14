@@ -130,7 +130,7 @@ fn arm<K: ChordKeys + 'static, T>(
         let hold = delivering.upgrade()?;
         let deadline = deliver_event(&hold, &chord, stamp, event, at);
         if let Some(keys) = dock_keys() {
-            shortcut::observe_neutral(&keys);
+            shortcut::heard(event, &keys);
         }
         deadline
     });

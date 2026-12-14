@@ -99,8 +99,10 @@ pub(super) fn disarm() {
     ROUTER.with(Router::disarm);
 }
 
-pub(super) fn observe_neutral(keys: &MacKeys) {
-    ROUTER.with(|router| router.observe_neutral(keys));
+/// The tap delivered `event`: the default's lease ends on a `Reset` or Esc, and is taken again
+/// once the keys prove neutral.
+pub(super) fn heard(event: kumochi_shell_core::input::Event, keys: &MacKeys) {
+    ROUTER.with(|router| router.heard(event, keys));
 }
 
 pub(super) fn legacy() -> Legacy {
