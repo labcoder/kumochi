@@ -245,9 +245,12 @@ pub(crate) fn run<S: CredentialStore>(
     let rules = Rules {
         proved,
         claude,
-        empty_claude_lock: claude_lock
-            .as_ref()
-            .is_some_and(|lock| lock.0.metadata().is_ok_and(|metadata| metadata.len() == 0)),
+        empty_claude_lock: claude_lock.as_ref().is_some_and(|lock| {
+            lock.0
+                .0
+                .metadata()
+                .is_ok_and(|metadata| metadata.len() == 0)
+        }),
         kept: kept.as_deref(),
     };
     let pass = settle(Instant::now() + SETTLE, || {
@@ -585,25 +588,14 @@ fn held_shell_lock(path: &Path, name: &str) -> bool {
 
 /// Claude Code's lock, held for this erase. Dropping unlocks it, so a handle another process
 /// inherited can't keep it held after the erase.
-struct ClaudeLock(File);
+struct ClaudeLock(platform::UnlockOnDrop);
 
 impl ClaudeLock {
     /// The lock file opened or made without following a link, locked without waiting.
     fn take(path: &Path) -> Option<Self> {
         let file = platform::hold_or_create_plain(path).ok()?;
         file.try_lock().ok()?;
-        Some(Self(file))
-    }
-}
-
-impl Drop for ClaudeLock {
-    fn drop(&mut self) {
-        if let Err(error) = self.0.unlock() {
-            tracing::warn!(
-                kind = ?error.kind(),
-                "unlocking Claude Code's lock failed; its close releases it"
-            );
-        }
+        Some(Self(platform::UnlockOnDrop(file)))
     }
 }
 

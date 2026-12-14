@@ -842,6 +842,7 @@ fn claude_codes_lock_is_released_while_a_duplicate_handle_lives() {
     let held = ClaudeLock::take(&path).expect("taken");
     let inherited = held
         .0
+        .0
         .try_clone()
         .expect("a handle another process could inherit");
     assert!(

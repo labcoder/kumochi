@@ -15,6 +15,7 @@ use crate::platform::unix::{
     self, AcquisitionError, DIRECTORY_FLAGS, basename, entry_stat, named, open_at,
     private_directory, same_object,
 };
+use crate::unlock::UnlockOnDrop;
 
 const SCAN_LIMIT: usize = 256;
 const DIRENT_NAME_OFFSET: usize = offset_of!(libc::dirent, d_name);
@@ -100,7 +101,7 @@ pub struct HeldFolder(Directory);
 /// An opaque private lock descriptor retaining its admitted ancestors until it closes.
 #[must_use = "dropping the owner releases its descriptor and any instance lock"]
 pub struct AdmittedLock {
-    file: File,
+    file: UnlockOnDrop,
     directories: Arc<Directories>,
 }
 
@@ -168,7 +169,7 @@ impl AdmittedLock {
     /// # Errors
     /// Returns `WouldBlock` for another holder, or the standard lock error.
     pub fn try_lock(&self) -> Result<(), TryLockError> {
-        self.file.try_lock()
+        self.file.file().try_lock()
     }
 
     /// Inspects the held chain again, each folder by its descriptor: still the same object, still
@@ -178,17 +179,6 @@ impl AdmittedLock {
     /// The first folder that no longer passes, or an inspection that fails.
     pub fn check(&self) -> Result<(), AcquisitionError> {
         self.directories.check()
-    }
-}
-
-impl Drop for AdmittedLock {
-    /// A `flock` belongs to the open file description, so a forked child holding a copy (until
-    /// its exec, the descriptor being close-on-exec) would keep it past this owner's close;
-    /// unlock first so the owner's end releases it.
-    fn drop(&mut self) {
-        // shortcut: storage has no logger, so a failed unlock falls back to the close's release;
-        // log it as SessionLock's drop does if storage gains tracing.
-        let _ = self.file.unlock();
     }
 }
 
@@ -353,7 +343,10 @@ impl Product {
     pub fn into_lock(self, name: &str) -> Result<AdmittedLock, AcquisitionError> {
         let directories = Arc::new(self.held);
         let file = directories.open_lock(name)?;
-        Ok(AdmittedLock { file, directories })
+        Ok(AdmittedLock {
+            file: UnlockOnDrop::new(file),
+            directories,
+        })
     }
 
     /// Takes the private lock basename `name` in this product folder without waiting, then
@@ -379,7 +372,7 @@ impl Product {
             .and_then(|()| directories.check());
         let directories = Arc::new(directories);
         let lock = AdmittedLock {
-            file,
+            file: UnlockOnDrop::new(file),
             directories: Arc::clone(&directories),
         };
         Ok(Some((lock, logs.ok().map(|()| ShellStorage(directories)))))
@@ -393,7 +386,7 @@ impl ShellStorage {
     /// Returns a stage-tagged creation/open or privacy/inspection refusal.
     pub fn open_instance_lock(&self, name: &str) -> Result<AdmittedLock, AcquisitionError> {
         Ok(AdmittedLock {
-            file: self.0.open_lock(name)?,
+            file: UnlockOnDrop::new(self.0.open_lock(name)?),
             directories: Arc::clone(&self.0),
         })
     }

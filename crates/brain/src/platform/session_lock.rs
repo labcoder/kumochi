@@ -25,6 +25,10 @@ pub enum SessionLockError {
 /// Keep this guard for the brain's whole session, including until all blocking vault work ends.
 #[must_use = "dropping the guard releases account-session ownership"]
 pub struct SessionLock {
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "held only for its drop, which releases the lock")
+    )]
     guard: Guard,
     /// The credential authority beside the locked file, fixed when the lock was taken.
     authority: PathBuf,
@@ -36,7 +40,7 @@ pub struct SessionLock {
     reason = "a lent guard is held only for its drop, which releases the lock"
 )]
 enum Guard {
-    File(File),
+    File(UnlockOnDrop),
     Lent(Arc<super::InstanceLock>),
 }
 
@@ -99,20 +103,22 @@ impl SessionLock {
             TryLockError::Error(error) => SessionLockError::Io(error),
         })?;
         Ok(Self {
-            guard: Guard::File(file),
+            guard: Guard::File(UnlockOnDrop(file)),
             authority,
         })
     }
 }
 
-impl Drop for SessionLock {
+/// A file that unlocks before it closes: another handle to it, such as a child sharing it on Unix
+/// until its exec, would otherwise keep the lock past the close. Taking the lock stays the owner's.
+pub(crate) struct UnlockOnDrop(pub(crate) File);
+
+impl Drop for UnlockOnDrop {
     fn drop(&mut self) {
-        if let Guard::File(file) = &self.guard
-            && let Err(error) = file.unlock()
-        {
+        if let Err(error) = self.0.unlock() {
             tracing::warn!(
                 kind = ?error.kind(),
-                "unlocking the session lock failed; its close releases it"
+                "unlocking a lock file failed; its close releases it"
             );
         }
     }
@@ -201,7 +207,7 @@ mod tests {
         let lock = SessionLock::try_acquire(&path).expect("lock");
         // On Unix a child spawned meanwhile shares the open file until its exec; Windows has no
         // such inheritance, so a duplicated handle stands in for it.
-        let Guard::File(file) = &lock.guard else {
+        let Guard::File(UnlockOnDrop(file)) = &lock.guard else {
             panic!("a taken lock holds its own file");
         };
         let shared = file.try_clone().expect("a second handle to the file");

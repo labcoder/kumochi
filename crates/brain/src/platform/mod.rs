@@ -368,6 +368,7 @@ pub(crate) use protected::{
 };
 pub use runtime_admission::{Mode, admits_parent_bound, supports};
 pub(crate) use runtime_admission::{require_mode, serve_speech, serve_voice};
+pub(crate) use session_lock::UnlockOnDrop;
 pub use session_lock::{SessionLock, SessionLockError};
 pub(crate) use tls_control::{
     ConnectCut, connect_owned_scope, connect_scope, connect_timeout_at, connect_with_cut,
