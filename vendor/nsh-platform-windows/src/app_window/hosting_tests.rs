@@ -212,10 +212,9 @@ const MOVING: &str =
 /// visual (below the card's layer) and stops drawing it, and its frames ask
 /// for no window frame; every window frame shows it on the way there.
 #[test]
+#[ignore = "requires a GPU and its shader device; run cargo test -p nsh-platform-windows --lib a_settled_fill_is_composed_and_its_frames_ask_for_no_window_frame -- --ignored"]
 fn a_settled_fill_is_composed_and_its_frames_ask_for_no_window_frame() {
-    let Some(w) = Hosting::new(MOVING) else {
-        return;
-    };
+    let w = Hosting::new(MOVING).expect("a GPU and its shader device");
     let (shown, promoting) = w.run_until("hosted");
     assert_eq!(w.host(), "hosted");
     assert!(promoting > 0, "a window frame was drawn while promoting");
@@ -258,10 +257,9 @@ fn a_settled_fill_is_composed_and_its_frames_ask_for_no_window_frame() {
 /// still drew it placed the visual: frames it renders before that stay
 /// drawn by the window.
 #[test]
+#[ignore = "requires a GPU and its shader device; run cargo test -p nsh-platform-windows --lib a_promoted_fill_is_drawn_until_its_window_places_its_visual -- --ignored"]
 fn a_promoted_fill_is_drawn_until_its_window_places_its_visual() {
-    let Some(w) = Hosting::new(MOVING) else {
-        return;
-    };
+    let w = Hosting::new(MOVING).expect("a GPU and its shader device");
     for _ in 0..400 {
         if w.window.invalid.get() {
             w.paint();
@@ -294,10 +292,9 @@ fn a_promoted_fill_is_drawn_until_its_window_places_its_visual() {
 /// composes it without looking for one, so it stays hosted, and a move
 /// leaves with the visual kept where the fill now is.
 #[test]
+#[ignore = "requires a GPU and its shader device; run cargo test -p nsh-platform-windows --lib a_promoting_fill_its_visual_shows_is_composed_not_drawn -- --ignored"]
 fn a_promoting_fill_its_visual_shows_is_composed_not_drawn() {
-    let Some(w) = Hosting::new(MOVING) else {
-        return;
-    };
+    let w = Hosting::new(MOVING).expect("a GPU and its shader device");
     let _ = w.run_until("hosted");
     promoting_for_test(&w.fill);
     let drawn = bitmaps_for_test();
@@ -318,10 +315,9 @@ fn a_promoting_fill_its_visual_shows_is_composed_not_drawn() {
 /// Hiding the window ends its fill's hosting: drawn again, and its visual
 /// lets go of the frames.
 #[test]
+#[ignore = "requires a GPU and its shader device; run cargo test -p nsh-platform-windows --lib a_hidden_window_ends_its_fills_hosting -- --ignored"]
 fn a_hidden_window_ends_its_fills_hosting() {
-    let Some(w) = Hosting::new(MOVING) else {
-        return;
-    };
+    let w = Hosting::new(MOVING).expect("a GPU and its shader device");
     let _ = w.run_until("hosted");
     release_surface(&w.window);
     assert_eq!(w.host(), "drawn");
@@ -331,10 +327,9 @@ fn a_hidden_window_ends_its_fills_hosting() {
 /// A hosted fill its window no longer draws (out of the frame) leaves the
 /// composition and is drawn when it comes back.
 #[test]
+#[ignore = "requires a GPU and its shader device; run cargo test -p nsh-platform-windows --lib a_hosted_fill_the_window_stops_drawing_is_dropped -- --ignored"]
 fn a_hosted_fill_the_window_stops_drawing_is_dropped() {
-    let Some(w) = Hosting::new(MOVING) else {
-        return;
-    };
+    let w = Hosting::new(MOVING).expect("a GPU and its shader device");
     let _ = w.run_until("hosted");
     w.fill.state_mut().frame = bounds(20.0, 20.0, 0.0, 60.0);
     w.window.damage.whole();
@@ -390,10 +385,9 @@ fn a_window_frame_never_presented_asks_nothing() {
 /// A fill that moves is drawn again by its window, and every window frame
 /// shows it while it leaves its visual.
 #[test]
+#[ignore = "requires a GPU and its shader device; run cargo test -p nsh-platform-windows --lib a_moved_fill_is_drawn_again_and_shown_on_the_way -- --ignored"]
 fn a_moved_fill_is_drawn_again_and_shown_on_the_way() {
-    let Some(w) = Hosting::new(MOVING) else {
-        return;
-    };
+    let w = Hosting::new(MOVING).expect("a GPU and its shader device");
     let _ = w.run_until("hosted");
     assert_eq!(w.host(), "hosted");
     w.fill.state_mut().frame = bounds(30.0, 20.0, 80.0, 60.0);
@@ -411,11 +405,10 @@ fn a_moved_fill_is_drawn_again_and_shown_on_the_way() {
 /// A fill whose frames do not change (it reads no clock) renders once and
 /// is never hosted, however many window frames it stays put for.
 #[test]
+#[ignore = "requires a GPU and its shader device; run cargo test -p nsh-platform-windows --lib a_fill_that_renders_once_is_never_hosted -- --ignored"]
 fn a_fill_that_renders_once_is_never_hosted() {
     let still = "fn shade(uv: vec2f) -> vec4f {\n    return vec4f(uv, 0.0, 1.0);\n}\n";
-    let Some(w) = Hosting::new(still) else {
-        return;
-    };
+    let w = Hosting::new(still).expect("a GPU and its shader device");
     for _ in 0..40 {
         w.tick();
         w.window.damage.whole();
@@ -429,6 +422,7 @@ fn a_fill_that_renders_once_is_never_hosted() {
 /// a turn, a clipping ancestor with rounded corners, a view reads what is
 /// behind it.
 #[test]
+#[ignore = "requires a GPU and its shader device; run cargo test -p nsh-platform-windows --lib a_fill_the_window_cannot_compose_stays_drawn -- --ignored"]
 fn a_fill_the_window_cannot_compose_stays_drawn() {
     /// Makes the case; what it returns lives as long as the window.
     type Case = fn(&Hosting) -> Option<NshView>;
@@ -479,9 +473,7 @@ fn a_fill_the_window_cannot_compose_stays_drawn() {
         }),
     ];
     for (case, make) in cases {
-        let Some(w) = Hosting::new(MOVING) else {
-            return;
-        };
+        let w = Hosting::new(MOVING).expect("a GPU and its shader device");
         let _kept = make(&w);
         for _ in 0..60 {
             w.tick();
