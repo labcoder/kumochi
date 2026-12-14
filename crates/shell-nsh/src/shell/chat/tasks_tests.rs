@@ -2049,8 +2049,8 @@ fn sent_to_4(words: &str) -> [DataToBrain; 1] {
 }
 
 /// Task 3's words, pressed after task 4's Open was queued and before task 4 showed, go nowhere:
-/// task 3's box keeps them, and task 4's box sends from its own slot. Mutation: write a permit
-/// whatever input targets now.
+/// task 3's box keeps them and says they weren't sent, and task 4's box sends from its own slot.
+/// Mutation: write a permit whatever input targets now.
 #[test]
 fn a_send_queued_behind_another_tasks_open_waits_for_its_pane() {
     let (mut shell, visit, composer, sent) = box_on_task_3();
@@ -2058,7 +2058,10 @@ fn a_send_queued_behind_another_tasks_open_waits_for_its_pane() {
     let open = TasksInput::Open(Open::Task(ThreadId(4)));
     let _ = shell.native(NativeEvent::Tasks(visit, open), Instant::now());
     box_press_at(&mut shell, &composer, three, "for task 3");
-    assert!(!box_told(&mut shell).0.contains(&Submission::Sent));
+    assert_eq!(
+        box_told(&mut shell).0,
+        [Submission::Refused(Text::TurnNotSent)]
+    );
     assert_eq!(target(&shell), Target::Task(ThreadId(4)));
     assert_eq!(typed(&sent), []);
 

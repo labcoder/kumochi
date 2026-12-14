@@ -2,8 +2,8 @@
 
 `kumochi_shell_core::custody` owns the user's unsent words: which conversation they are for, who holds
 them, and when a press may send them. It is plain state with no I/O and no UI type, so every rule is
-unit-tested. The NativeShell pump keeps one `Custody` beside `Runs` ("The pump" below); the message box
-view doesn't mount an editor on it yet.
+unit-tested. The NativeShell pump keeps one `Custody` beside `Runs` ("The pump" below); each host's message box
+is an editor on it (`BoxEditor`).
 A sent turn's words live in its claim, so only custody's own rules decide whether they come home; `Runs`
 keeps a claimed turn's words for Retry alone (runs.md, "Claimed turns").
 
@@ -71,11 +71,12 @@ sequenceDiagram
   that write lands anyway, its `Applied` answer returns a resync write that puts back what the field held
   before. Declined, nothing changes. Erase and a delete instead forget every editor on what they clear, so
   no answer is heard; the view mounts again, and the takeover replaces the field.
-- **A declined clear blocks an immediate resend.** A key typed between Enter and the clear's arrival makes
-  the field decline it, so the sent words stay in the field. Until the user's next edit, a press there is
-  `Kept(Sent)` and Restore waits; this follows the words into another editor through `leave`. The field
-  still shows the sent words, so a send after that edit repeats them (shortcut: PR 2's view clears its own
-  field at press time, and the clear only confirms it). A pictured
+- **A declined clear blocks an immediate resend.** The box's clear takes just the sent words off a field
+  typed on after them and keeps the rest, so it declines only when an edit went inside or before them
+  and the field no longer begins with them. Then the sent words stay in the field: until the user's next
+  edit, a press there is `Kept(Sent)` and Restore waits; this follows the words into another editor
+  through `leave`. The field still shows them, so a send after that edit repeats them (shortcut: custody
+  can't see the text; upgrade if a repeat after such an edit bites). A pictured
   send works the same way: when Link takes the frame the clear goes to the pressing field even if it was
   typed in meanwhile, and its answer decides. Where no clear can go (the field left, or another write is
   in flight), whatever the slot holds is marked as holding sent words. Custody can't see the text, so a
@@ -110,6 +111,12 @@ stateDiagram-v2
   start another send until then. A lost pair releases its permits as refused, and a later `sent` or
   `unsent` for one changes nothing.
 - After erase or a delete, mount again: those vetoes forget every editor on what they cleared.
+- Apply a conditional write only while the field is still at its source. The box's clear also lands on a
+  field typed on since the press while it still begins with the sent words: it takes those off and keeps
+  the rest. Otherwise the field declines.
+- Post a `Resume` for a `Ticket` only from the editor that pressed, with its current source and words.
+- Restore posts the field's words with its source; custody puts the item first and the field after it.
+  NativeShell shows the item's notice and Restore under the box (`typing::held_row`).
 
 ## Pressing
 
@@ -248,8 +255,7 @@ NativeShell's chat model (`shell/chat/boxed.rs`) wires custody in and decides no
 ## Not here
 
 Native node reuse, real speaker quiet and pipe delivery are outside the reducer: the mounted and queued
-fixtures in the NativeShell PRs that wire it in cover them. The strings for the item and its notices land
-with the PR that shows them.
+fixtures in the NativeShell PRs that wire it in cover them.
 
 shortcut: NativeShell can't read back what a native field holds, so an editor answers a write from what it
 set, not from what the field kept; an input method's open composition across a send and a tab switch is

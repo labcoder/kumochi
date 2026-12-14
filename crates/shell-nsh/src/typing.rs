@@ -2016,4 +2016,73 @@ mod tests {
             assert!(!props.hidden);
         }
     }
+
+    /// The slot's unsent item says why in a notice a screen reader hears politely, and Restore
+    /// posts the field's words with its source. Mutation: post nothing on Restore, or say "Not
+    /// sent" for an unknown delivery.
+    #[test]
+    fn the_held_item_says_why_and_restore_posts_the_field() {
+        use nsh_core::{EventKind, EventPayload};
+
+        let strings = Strings::english();
+        for (why, copy) in [
+            (Why::NotSent, strings.get(Text::TurnUnsentKept)),
+            (Why::DeliveryUnknown, strings.get(Text::TurnDeliveryUnknown)),
+        ] {
+            ASKED.with_borrow_mut(Vec::clear);
+            DRAFT.set(Some("typed".into()));
+            SHOWN.set(compose::Composer {
+                online: true,
+                held: Some(why),
+                ..compose::Composer::default()
+            });
+            let mut core = Core::new(
+                TextEngine::default(),
+                Extent::new(Points(520.0), Points(600.0)),
+            );
+            core.set_tokens(palette::tokens().expect("the product theme"));
+            core.mount_root(&Root::new::<Sending>(|| ()));
+            let items = core.commit().expect("the box mounted").items;
+            let leaf = |copy: &str| {
+                items.iter().find_map(|item| match item {
+                    MountItem::Text { id, text, .. } if text.text == copy => Some(*id),
+                    _ => None,
+                })
+            };
+            let notice = leaf(&copy).unwrap_or_else(|| panic!("{why:?}'s notice"));
+            let live = items.iter().rev().find_map(|item| match item {
+                MountItem::ViewProps { id, props } if *id == notice => {
+                    Some(props.accessibility.live_region)
+                }
+                _ => None,
+            });
+            assert_eq!(live, Some(LiveRegion::Polite), "{why:?}");
+            let label = leaf(&strings.get(Text::TurnUnsentRestore)).expect("Restore's label");
+            let mut path = Vec::new();
+            core.key_path(label, &mut path);
+            let restore = path
+                .into_iter()
+                .find(|node| {
+                    items.iter().any(|item| {
+                        matches!(item, MountItem::ViewProps { id, props } if id == node
+                            && props.accessibility.role == nsh_core::AccessibilityRole::Button)
+                    })
+                })
+                .expect("Restore is a button");
+            assert!(core.component_event(
+                restore,
+                EventKind::Press,
+                &EventPayload::Press(PressEvent::default())
+            ));
+            core.run_component_tasks();
+            let asked = ASKED.with_borrow(Clone::clone);
+            let [asked] = asked.as_slice() else {
+                panic!("{why:?}: one post, {asked:?}");
+            };
+            assert!(
+                asked.starts_with("Box(Restore {") && asked.ends_with("len: 5 })"),
+                "{asked}"
+            );
+        }
+    }
 }

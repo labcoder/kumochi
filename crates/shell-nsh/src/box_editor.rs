@@ -295,6 +295,8 @@ impl BoxEditor {
 
     /// The field unmounts, or enters elsewhere: it stops writing and hands custody its words.
     pub(crate) fn leave(self) {
+        // shortcut: a field that leaves typed on between a press and its clear parks the sent
+        // words with the rest; take them off in the slot if that bites.
         let Some(Some(id)) = self.id.try_with(Option::take) else {
             return;
         };
@@ -339,6 +341,8 @@ impl BoxEditor {
         };
         let answer = match (write.if_at, sent) {
             (Some(cond), Some(sent)) if cond != at => {
+                // shortcut: a rewrite that begins with the sent words loses them (sent "a", the
+                // field retyped as "apple" keeps "pple"); track the edit's span if that bites.
                 match self
                     .draft
                     .with_untracked(|d| d.strip_prefix(sent).map(str::to_owned))

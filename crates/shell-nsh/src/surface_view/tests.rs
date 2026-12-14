@@ -282,3 +282,67 @@ fn each_address_gets_its_own_box_and_a_named_new_task_keeps_its() {
     let _ = state.selected(Tab::Chat);
     assert_eq!(seat(), 8);
 }
+
+/// An accepted send's clear takes the last refusal notice with it, as an accepted send always
+/// did; only a tell that says nothing leaves it. Mutation: leave the notice to the next edit.
+#[test]
+fn a_sent_press_clears_the_last_refusal() {
+    use kumochi_shell_core::custody::{Custody, Facts, Field, Host, Kind, Pressed, SlotKey};
+    use kumochi_shell_core::presence::typing::Admission;
+
+    use crate::platform::shell::chat::boxed::BoxTold;
+
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let state = ViewState::new();
+    let mut custody = Custody::default();
+    let posted = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let field = BoxEditor::new(state.editors);
+    field.connect({
+        let posted = Rc::clone(&posted);
+        move |input| {
+            if let compose::Input::Box(input) = input {
+                posted.borrow_mut().push(input);
+            }
+        }
+    });
+    let take = || posted.borrow_mut().pop().expect("the box posted");
+    field.follow(Some((SlotKey::Kumo, custody.pane())));
+    let BoxInput::Enter { editor, slot, pane } = take() else {
+        panic!("the box enters");
+    };
+    let entered = custody.enter(editor, Host(0), Field::Box, slot, pane);
+    state.told(Told::Box(BoxTold::Entered { editor, entered }));
+    let BoxInput::Answered { id, answer } = take() else {
+        panic!("the box answers its takeover");
+    };
+    assert_eq!(custody.answered(id, answer), None);
+    assert!(field.edited("hello"));
+    state.told(Told::Box(BoxTold::Kept {
+        editor,
+        text: Text::TurnBusy,
+    }));
+    assert_eq!(state.refusal.get_untracked(), Some(Text::TurnBusy));
+    field.press();
+    let BoxInput::Press { source, .. } = take() else {
+        panic!("the box pressed");
+    };
+    let facts = Facts {
+        pair: Some(1),
+        admission: Admission::Proceed,
+        main: Some(ThreadId(1)),
+        turn: 1,
+        working: None,
+        needs_you: &[],
+    };
+    let Pressed::Send(permit) = custody.press(source, Kind::Plain, &facts) else {
+        panic!("the press sends");
+    };
+    let write = (custody.sent(permit, 1, "hello".into()).clear).expect("the field is cleared");
+    state.told(Told::Box(BoxTold::Clear {
+        write,
+        sent: "hello".into(),
+    }));
+    assert_eq!(state.refusal.get_untracked(), None);
+    assert_eq!(field.draft.get_untracked(), "");
+}

@@ -835,6 +835,104 @@ fn a_drained_press_goes_nowhere_once_input_left_its_target() {
     );
 }
 
+/// Holds pair 1 before its registration receipt, so a press waits for `TextReady`, or lets it go.
+fn registering(chat: &Opened, on: bool) {
+    (chat.shell.link.output()).speech_for_tests(|speech| speech.registering = on.then_some(1));
+}
+
+/// The ticket a `TextReady` told the pressing box, if it told exactly one.
+fn resumed(told: Vec<BoxTold>) -> kumochi_shell_core::custody::Ticket {
+    let mut told = told;
+    match (told.pop(), told.is_empty()) {
+        (Some(BoxTold::Resume(ticket)), true) => ticket,
+        _ => panic!("one resume"),
+    }
+}
+
+/// A press before the pair takes turns waits; another pair's `TextReady` resumes nothing, the
+/// pair's own resumes the box that pressed once, and its `Resume` sends one frame and clears the
+/// field once. Mutation: answer a `TextReady` on any pair.
+#[test]
+fn a_waiting_press_resumes_at_its_pairs_text_ready_and_sends_once() {
+    let mut chat = chat_open();
+    let (field, _) = chat.mount(1);
+    registering(&chat, true);
+    let typed = Source { edits: 1, ..field };
+    let press = BoxInput::Press {
+        source: typed,
+        words: "held".into(),
+    };
+    assert!(chat.boxed(press).is_empty(), "the press waits");
+    assert_eq!(chat.turns(), []);
+    registering(&chat, false);
+    let _ = chat.shell.apply(LinkEvent::TextReady { generation: 2 });
+    assert!(
+        chat.box_told().is_empty(),
+        "another pair's ready resumes nothing"
+    );
+    let _ = chat.shell.apply(LinkEvent::TextReady { generation: 1 });
+    let ticket = resumed(chat.box_told());
+    let told = chat.boxed(BoxInput::Resume {
+        source: typed,
+        ticket,
+        words: "held".into(),
+    });
+    let [BoxTold::Clear { write, sent }] = told.as_slice() else {
+        panic!("{told:?}");
+    };
+    assert_eq!((sent.as_str(), write.if_at), ("held", Some(typed)));
+    assert_eq!(texts(&chat.turns()), [(1, "held")]);
+    let _ = chat.shell.apply(LinkEvent::TextReady { generation: 1 });
+    assert!(chat.box_told().is_empty(), "resumed once");
+    assert_eq!(chat.turns(), []);
+}
+
+/// A waiting press resumes only on the pane it was typed on: once input has moved to another
+/// task, its `Resume` sends nothing, and back on Kumo's chat the words are still the slot's and a
+/// fresh press sends them. Mutation: resume a press whatever its slot shows.
+#[test]
+fn a_waiting_press_resumes_only_on_its_own_pane() {
+    let mut chat = chat_open();
+    let (field, _) = chat.mount(1);
+    registering(&chat, true);
+    let typed = Source { edits: 1, ..field };
+    let press = BoxInput::Press {
+        source: typed,
+        words: "held".into(),
+    };
+    assert!(chat.boxed(press).is_empty(), "the press waits");
+    assert!(chat.shell.chat.runs_mut().select_thread(Some(ThreadId(9))));
+    registering(&chat, false);
+    let _ = chat.shell.apply(LinkEvent::TextReady { generation: 1 });
+    let ticket = resumed(chat.box_told());
+    let told = chat.boxed(BoxInput::Resume {
+        source: typed,
+        ticket,
+        words: "held".into(),
+    });
+    assert!(told.is_empty(), "{told:?}");
+    assert_eq!(chat.turns(), [], "nothing goes from another pane");
+    assert!(chat.shell.chat.runs_mut().select_thread(Some(ThreadId(1))));
+    // As the view does on a new projection: the old editor leaves with its words, a fresh one
+    // enters.
+    let left = BoxInput::Leave {
+        source: typed,
+        words: "held".into(),
+    };
+    assert!(chat.boxed(left).is_empty());
+    let (field, words) = chat.mount(2);
+    assert_eq!(words, "held", "the words stayed with the slot");
+    let told = chat.boxed(BoxInput::Press {
+        source: Source { edits: 1, ..field },
+        words: "held".into(),
+    });
+    assert!(
+        matches!(told.as_slice(), [BoxTold::Clear { .. }]),
+        "{told:?}"
+    );
+    assert_eq!(texts(&chat.turns()), [(1, "held")]);
+}
+
 /// After a cancel the user saw, the pair taking turns sends nothing, and the press's words stayed
 /// in its untouched box, so the same press sends once pressed again.
 fn taken_back(chat: &mut Opened, typed: Source, t0: Instant) {

@@ -1550,8 +1550,8 @@ send, and dropping the input with its notice. `wake` is the next wake the host o
 recheck or the 3 s deadline when that is sooner. Keys up, Esc and cancel go to `drop_hold`, and an
 edit or accepted send goes to `drop_typed`. The GPUI shell keeps its own frozen copy
 (`presence/voice/barge_in.rs`) until it is removed (OSC-874). NativeShell's host is its pump
-(shell-nsh.md, "The hold owner"), its question a `CutSend` whose words go back to the box that
-sent them once the pair takes turns.
+(shell-nsh.md, "The hold owner"), its question a `DrainSend` carrying the press's permit and
+words, which go out once the pair takes turns; the box's field already holds them (custody.md).
 
 ```mermaid
 sequenceDiagram
@@ -1806,9 +1806,10 @@ schedules the same deadline on GPUI's timer, whose wake is a posted message; whi
 first recognises the hold and the other finds nothing due. Auto-repeat of a held chord key also
 advances the gesture, as a backstop that comes only after the keyboard's repeat delay.
 
-In NativeShell Chat, Enter goes through `typing::decide` before a speech cut or a send.
-While an adopted Thinking hold is pending, `Runs::next_slot` returns `Busy`. Chat keeps
-the draft without cancelling the hold or scheduling a retry. After Answering takes over or
+In NativeShell Chat, a box press goes through custody's `press`, then `Runs::check_claimed`,
+before a speech cut or a send; `typing::decide` stays for card replies and repeats.
+While an adopted Thinking hold is pending, `Runs::next_slot` returns `Busy`. The box keeps
+its words without cancelling the hold or scheduling a retry. After Answering takes over or
 the hold is cancelled, a fresh Enter checks admission again and can interrupt speech
 already playing. GPUI's `send_draft` calls `cancel_voice` to cancel the hold and drain
 any owed gesture cancel before `typing::submit`. This is separate from the legacy rule

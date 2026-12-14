@@ -275,3 +275,64 @@ fn the_pumps_own_answers_reach_only_the_box_showing_their_target() {
     desk.editors.restore(Target::Kumo, "for kumo".into());
     assert_eq!(kumo.draft.get_untracked(), "for kumo");
 }
+
+/// A box gone before custody says its source leaves once it does, so it holds no slot: the next
+/// box takes the slot outright. Mutation: let a box that left before its takeover apply it.
+#[test]
+fn a_box_gone_before_its_takeover_leaves_the_slot_to_the_next() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let mut desk = Desk::new();
+    let field = desk.mount();
+    field.follow(Some((SlotKey::Kumo, desk.custody.pane())));
+    field.leave();
+    desk.settle();
+    let again = desk.mount();
+    desk.show(again, 0);
+    assert_eq!(again.phase.get_untracked(), Phase::Writes);
+    assert!(again.edited("words"));
+}
+
+/// A box gone before custody defers it takes nothing from the box that writes: that one keeps
+/// its words and writes on, and hands them over only to a box that stays. Mutation: hand over
+/// to a box that left.
+#[test]
+fn a_box_gone_before_its_deferral_takes_nothing_from_the_writer() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let mut desk = Desk::new();
+    let panel = desk.mount();
+    desk.show(panel, 0);
+    assert!(panel.edited("words"));
+    let window = desk.mount();
+    desk.host = Host(1);
+    window.follow(Some((SlotKey::Kumo, desk.custody.pane())));
+    window.leave();
+    desk.settle();
+    assert_eq!(panel.phase.get_untracked(), Phase::Writes);
+    assert!(panel.edited("more words"));
+    let again = desk.mount();
+    desk.show(again, 1);
+    assert_eq!(again.draft.get_untracked(), "more words");
+    assert_eq!(panel.phase.get_untracked(), Phase::Gone);
+}
+
+/// A box that enters under a pane custody has moved past is told it is stale: it is read-only,
+/// and the next projection enters it afresh. Mutation: leave a stale box waiting.
+#[test]
+fn a_stale_entry_leaves_the_box_read_only_until_the_next_projection() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let mut desk = Desk::new();
+    let field = desk.mount();
+    let old = desk.custody.pane();
+    let _ = desk.custody.intent(Shown::Overview);
+    let _ = desk.custody.intent(Shown::Chat);
+    field.follow(Some((SlotKey::Kumo, old)));
+    desk.settle();
+    assert_eq!(field.phase.get_untracked(), Phase::Gone);
+    assert!(!field.edited("early"));
+    desk.show(field, 0);
+    assert_eq!(field.phase.get_untracked(), Phase::Writes);
+    assert!(field.edited("words"));
+}

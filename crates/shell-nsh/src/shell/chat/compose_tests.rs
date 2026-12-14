@@ -1812,8 +1812,9 @@ fn a_send_kept_out_is_refused_busy_at_its_deadline() {
 
 /// A send the pair takes while another waits gives that one's place up: the waiting words are
 /// never sent, even back on their own target. A second box press is accepted only on another
-/// slot, so the drain's target check drops the waiting one at the same wake as the give-way.
-/// Mutation: drop both; either alone keeps the words unsent.
+/// slot, so on this path the give-way and the drain's target check are redundant: the press's
+/// own step already drops the waiting one. Mutation: drop both; either alone keeps the words
+/// unsent, so neither is killed alone.
 #[test]
 fn an_accepted_send_gives_the_waiting_one_s_place_up() {
     let t0 = Instant::now();
@@ -1831,7 +1832,7 @@ fn an_accepted_send_gives_the_waiting_one_s_place_up() {
     });
     assert_eq!(cleared(&told), ["second"]);
     assert_eq!(written(&chat), ["second"]);
-    // Back on Kumo's chat before the next wake.
+    // Back on Kumo's chat: the first was dropped in the press's own step.
     assert!(chat.shell.chat.runs_mut().select_thread(Some(ThreadId(1))));
     tick(&mut chat.shell, t0 + RECHECK);
     assert!(

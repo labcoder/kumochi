@@ -133,10 +133,15 @@ impl ViewState {
                 self.editors.restore(to, words);
                 return;
             }
-            Told::Box(told) => match self.editors.told(told) {
-                Some(text) => Some(text),
-                None => return,
-            },
+            // An accepted send takes the last refusal with it, as an edit does.
+            Told::Box(told) => {
+                let sent = matches!(told, chat::boxed::BoxTold::Clear { .. });
+                match self.editors.told(told) {
+                    Some(text) => Some(text),
+                    None if sent => None,
+                    None => return,
+                }
+            }
         };
         self.refusal.set(refusal);
     }
