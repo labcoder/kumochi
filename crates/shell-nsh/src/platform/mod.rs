@@ -87,13 +87,6 @@ pub(crate) mod settings_view;
 #[path = "../shell.rs"]
 pub(crate) mod shell;
 #[path = "../shortcut.rs"]
-#[cfg_attr(
-    not(windows),
-    expect(
-        dead_code,
-        reason = "only Windows' shortcut listener reports its events until the Mac's (C1)"
-    )
-)]
 pub(crate) mod shortcut;
 #[path = "../surface_view.rs"]
 pub(crate) mod surface_view;

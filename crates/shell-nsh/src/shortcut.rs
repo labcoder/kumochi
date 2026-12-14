@@ -23,6 +23,7 @@ use nsh_core::{
     keymap::{Key, Keystroke, Modifiers},
 };
 
+use crate::platform::shell::KeysState;
 use crate::platform::{Host as _, Os};
 use crate::ui::button::{Kind, action_button};
 use crate::ui::control::focus_ring;
@@ -82,6 +83,13 @@ impl PartialEq for PairedLease {
 impl Eq for PairedLease {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    not(any(windows, test)),
+    expect(
+        dead_code,
+        reason = "only Windows produces shortcut editor events outside tests"
+    )
+)]
 pub(crate) enum Event {
     Act {
         owner: u64,
@@ -100,31 +108,17 @@ pub(crate) struct Section {
     candidate: Option<ShortcutChord>,
     saving: bool,
     feedback: Option<Feedback>,
-    /// The build has no shortcut listener yet, so a missing one isn't a failure.
-    unwired: bool,
+    role: KeysState,
 }
 
 impl Default for Section {
     fn default() -> Self {
-        let pending = Self::from(&Binding::default());
-        if keys_wired() {
-            pending
+        let role = if keys_wired() {
+            KeysState::Armed
         } else {
-            pending.unwired()
-        }
-    }
-}
-
-impl From<&Binding> for Section {
-    fn from(binding: &Binding) -> Self {
-        Self {
-            route: binding.route(),
-            saved: binding.stored(),
-            candidate: binding.candidate(),
-            saving: binding.saving(),
-            feedback: binding.feedback(),
-            unwired: false,
-        }
+            KeysState::Unwired
+        };
+        Self::project(&Binding::default(), role)
     }
 }
 
@@ -198,7 +192,8 @@ pub(crate) fn section(
     let escape = press;
     nsh_core::element::effect(move || {
         let section = model.get();
-        if section.candidate.is_some()
+        if !section.can_listen()
+            || section.candidate.is_some()
             || matches!(
                 section.feedback,
                 Some(
@@ -228,7 +223,7 @@ pub(crate) fn section(
                 .children(writes),
         )
         .child(when(
-            move || !model.get().unwired,
+            move || model.get().can_listen(),
             move || text(pass_through.clone()).text_color(|| theme().muted_foreground),
         ))
 }
@@ -244,7 +239,7 @@ fn pad_view(
         .element_ref(&pad)
         .role(AccessibilityRole::Group)
         .label(label)
-        .focusable(move || !model.get().unwired)
+        .focusable(move || model.get().can_listen())
         .focus_visible(focus_ring)
         .capture_keys(move || {
             if invoker.get().is_some() {
@@ -275,22 +270,23 @@ fn pad_view(
 }
 
 impl Section {
-    pub(super) fn unwired(self) -> Self {
+    pub(super) fn project(binding: &Binding, role: KeysState) -> Self {
         Self {
-            unwired: true,
-            ..self
+            route: binding.route(),
+            saved: binding.stored(),
+            candidate: binding.candidate(),
+            saving: binding.saving(),
+            feedback: binding.feedback(),
+            role,
         }
     }
 
-    pub(super) fn with_binding(self, binding: &Binding) -> Self {
-        Self {
-            unwired: self.unwired,
-            ..Self::from(binding)
-        }
+    fn can_listen(self) -> bool {
+        self.role == KeysState::Armed
     }
 
     fn can_press(self, action: Action) -> bool {
-        if self.unwired || self.saving {
+        if !self.can_listen() || self.saving {
             return false;
         }
         match action {
@@ -313,8 +309,12 @@ impl Section {
 
     pub(super) fn description(self) -> String {
         let strings = Strings::english();
-        if self.unwired && self.saved.is_none() {
-            return strings.with_app(Text::ShortcutUnwired);
+        if self.saved.is_none() {
+            match self.role {
+                KeysState::Unwired => return strings.with_app(Text::ShortcutUnwired),
+                KeysState::Lost => return strings.get(Text::ShortcutUnavailable),
+                KeysState::Armed => {}
+            }
         }
         let chord = match self.saved {
             Some(ShortcutView::Default | ShortcutView::Invalid) => Some(ShortcutChord::DEFAULT),
@@ -325,7 +325,7 @@ impl Section {
             || strings.get(Text::ShortcutUnverified),
             |chord| shortcut_name(&strings, chord),
         );
-        if let Some(candidate) = self.candidate {
+        if let Some(candidate) = self.candidate.filter(|_| self.can_listen()) {
             line.push('\n');
             line.push_str(&strings.get(Text::ShortcutUnsaved));
             line.push(' ');
@@ -335,10 +335,12 @@ impl Section {
                 line.push_str(&strings.get(Text::ShortcutSavePracticeOnly));
             }
         }
-        let detail = if self.unwired && chord.is_some() {
+        let detail = if self.role == KeysState::Unwired && chord.is_some() {
             Some(Text::ShortcutUnwired)
         } else if self.saving {
             Some(Text::ShortcutSaving)
+        } else if self.role == KeysState::Lost {
+            (self.feedback == Some(Feedback::SaveFailed)).then_some(Text::ShortcutNotSaved)
         } else {
             match (self.route.target, self.feedback) {
                 (Target::Capture(_), _) => Some(Text::ShortcutInstructions),
@@ -364,8 +366,14 @@ impl Section {
                 strings.get(detail)
             });
         }
+        if self.role == KeysState::Lost {
+            line.push('\n');
+            line.push_str(&strings.get(Text::ShortcutUnavailable));
+        }
         if let Some(note) = match self.saved {
-            Some(ShortcutView::Custom(_)) if !self.unwired => Some(Text::ShortcutGlobalUnavailable),
+            Some(ShortcutView::Custom(_)) if self.can_listen() => {
+                Some(Text::ShortcutGlobalUnavailable)
+            }
             Some(ShortcutView::Invalid) => Some(Text::ShortcutOldValue),
             _ => None,
         } {
@@ -398,7 +406,7 @@ fn shortcut_name(strings: &Strings, chord: ShortcutChord) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::cell::RefCell;
 
     use nsh_core::element::{Component, NoEvent, Root, Scope};
@@ -416,17 +424,24 @@ mod tests {
         let listener_gone = Section {
             saved: Some(ShortcutView::Default),
             feedback: Some(Feedback::ListenerUnavailable),
-            ..Section::from(&Binding::default())
+            ..Section::project(&Binding::default(), KeysState::Lost)
         };
         assert!(
             listener_gone
                 .description()
                 .ends_with("\nThe shortcut listener is unavailable.")
         );
-        assert!(listener_gone.unwired().description().ends_with(&format!(
-            "\nThis build of {} doesn’t listen for a shortcut yet.",
-            kumochi_protocol::constants::DISPLAY_NAME
-        )));
+        assert!(
+            Section {
+                role: KeysState::Unwired,
+                ..listener_gone
+            }
+            .description()
+            .ends_with(&format!(
+                "\nThis build of {} doesn’t listen for a shortcut yet.",
+                kumochi_protocol::constants::DISPLAY_NAME
+            ))
+        );
     }
 
     struct PendingPractice;
@@ -439,7 +454,7 @@ mod tests {
             section(
                 signal(Section {
                     saved: Some(ShortcutView::Default),
-                    ..Section::from(&Binding::default())
+                    ..Section::project(&Binding::default(), KeysState::Armed)
                 }),
                 element_ref(),
                 |_, action| ACTIONS.with_borrow_mut(|actions| actions.push(action)),
@@ -450,6 +465,7 @@ mod tests {
     thread_local! {
         static START: RefCell<Option<Section>> = const { RefCell::new(None) };
         static PRESSES: RefCell<Vec<(u64, Action)>> = const { RefCell::new(Vec::new()) };
+        static UPDATES: RefCell<Option<async_channel::Receiver<Section>>> = const { RefCell::new(None) };
     }
 
     struct Writes;
@@ -461,6 +477,13 @@ mod tests {
         fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
             let start = START.take().expect("a starting section");
             let model = signal(start);
+            if let Some(updates) = UPDATES.take() {
+                nsh_core::element::spawn(async move {
+                    while let Ok(next) = updates.recv().await {
+                        model.set(next);
+                    }
+                });
+            }
             section(model, element_ref(), move |serial, action| {
                 PRESSES.with_borrow_mut(|presses| presses.push((serial, action)));
                 // The binding's answer to a write: its Check route, saving.
@@ -505,18 +528,67 @@ mod tests {
             .expect("control")
     }
 
+    pub(in crate::platform) fn mounted_practice(
+        start: Section,
+    ) -> impl FnMut(Option<Section>) -> ([bool; 3], String) {
+        let (post, updates) = async_channel::bounded(1);
+        UPDATES.set(Some(updates));
+        let (mut core, mut items) = mount(start);
+        let buttons =
+            ["Press to set", "Try it here", "Restore default"].map(|label| control(&items, label));
+        let status = items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Text { id, text, .. } if text.text.starts_with("Left Ctrl + F6\n") => {
+                    Some(*id)
+                }
+                _ => None,
+            })
+            .expect("saved custom status");
+        move |next| {
+            if let Some(next) = next {
+                post.try_send(next).unwrap();
+                core.run_component_tasks();
+                if let Some(commit) = core.commit() {
+                    items.extend(commit.items);
+                }
+            }
+            let disabled = buttons.map(|button| {
+                items
+                    .iter()
+                    .rev()
+                    .find_map(|item| match item {
+                        MountItem::ViewProps { id, props } if *id == button => {
+                            Some(props.accessibility.state.disabled)
+                        }
+                        _ => None,
+                    })
+                    .expect("mounted button state")
+            });
+            let description = items
+                .iter()
+                .rev()
+                .find_map(|item| match item {
+                    MountItem::Text { id, text, .. } if *id == status => Some(text.text.clone()),
+                    _ => None,
+                })
+                .expect("mounted shortcut status");
+            (disabled, description)
+        }
+    }
+
     #[test]
     fn unwired_shortcut_controls_are_disabled_even_for_a_saved_custom_chord() {
         let custom = ShortcutView::Custom(ShortcutChord::new(1, Some(6)).unwrap());
         for saved in [ShortcutView::Default, custom, ShortcutView::Invalid] {
             let mut binding = Binding::default();
             binding.authoritative(1, saved);
-            let wired = Section::from(&binding);
+            let wired = Section::project(&binding, KeysState::Armed);
             assert_eq!(
                 binding.checked(wired.route.serial, Listener::Unavailable),
                 None
             );
-            let unwired = Section::from(&binding).unwired();
+            let unwired = Section::project(&binding, KeysState::Unwired);
             for (section, disabled) in [
                 (wired, [false, false, true, saved == ShortcutView::Default]),
                 (unwired, [true; 4]),
@@ -553,12 +625,12 @@ mod tests {
             1,
             ShortcutView::Custom(ShortcutChord::new(1, Some(6)).unwrap()),
         );
-        let section = Section::from(&binding);
+        let section = Section::project(&binding, KeysState::Armed);
         assert_eq!(
             section.description(),
             "Left Ctrl + F6\nThe custom shortcut is saved, but isn’t active outside this control."
         );
-        let (_core, items) = mount(section.unwired());
+        let (_core, items) = mount(Section::project(&binding, KeysState::Unwired));
         let labels: Vec<_> = items
             .iter()
             .filter_map(|item| match item {
@@ -576,14 +648,14 @@ mod tests {
         let mut binding = Binding::default();
         binding.authoritative(1, ShortcutView::Unverified);
         assert_eq!(
-            Section::from(&binding).unwired().description(),
+            Section::project(&binding, KeysState::Unwired).description(),
             "This profile’s shortcut couldn’t be verified. No shortcut is active."
         );
         binding.authoritative(1, ShortcutView::Invalid);
         let serial = binding.route().serial;
         assert_eq!(binding.checked(serial, Listener::Unavailable), None);
         assert_eq!(
-            Section::from(&binding).unwired().description(),
+            Section::project(&binding, KeysState::Unwired).description(),
             "Left Ctrl + Left Alt\nThis build of Kumochi doesn’t listen for a shortcut yet.\n\
              The saved combination isn’t supported. The profile uses the default choice."
         );
@@ -611,7 +683,7 @@ mod tests {
             candidate: Some(ShortcutChord::DEFAULT),
             saving: false,
             feedback: None,
-            unwired: false,
+            role: KeysState::Armed,
         };
         assert_eq!(
             press_focused(candidate, "Save shortcut"),
@@ -633,7 +705,7 @@ mod tests {
         let candidate = Section {
             saved: Some(ShortcutView::Default),
             candidate: Some(ShortcutChord::new(1, Some(6)).unwrap()),
-            ..Section::from(&Binding::default())
+            ..Section::project(&Binding::default(), KeysState::Armed)
         };
         assert!(candidate.can_press(Action::Save));
         assert_eq!(
