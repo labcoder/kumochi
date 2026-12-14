@@ -701,6 +701,8 @@ impl Mount {
         provide_context(focus::Home(
             typing_view::tab_ref(targets.tabs, Tab::Tasks).expect("the header has a Tasks tab"),
         ));
+        let dismiss: Rc<dyn Fn()> = Rc::new(dismiss);
+        provide_context(focus::Escape(Rc::clone(&dismiss)));
         let stays = Owner::current();
         let carry = overview.clone();
         let settings_panel = settings.map(|settings| {
@@ -794,7 +796,7 @@ impl Mount {
                                             typing_view::BoxEvents {
                                                 changed: move |_: &str| state.edited(),
                                                 focused,
-                                                dismiss,
+                                                dismiss: move || dismiss(),
                                                 compose,
                                             },
                                         )),

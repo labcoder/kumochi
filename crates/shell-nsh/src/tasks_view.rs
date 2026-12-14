@@ -12,7 +12,7 @@ use nsh_core::element::{
     Accessible, AdaptiveColor, Element, ElementRef, FontWeight, IntoElement, IntoReactive,
     ParentElement, ReadSignal, SharedString, Signal, StyleRefinement, Styled, cleanup, computed,
     each, effect, element_ref, px, request_animation_frame, scroll, signal, stored, text,
-    untracked, view, when,
+    untracked, use_context, view, when,
 };
 use nsh_core::{LiveRegion, SubmitBehavior};
 
@@ -793,6 +793,7 @@ fn reply<S: Fn(TasksInput) + Clone + 'static>(
     let open_label = strings.get(Text::TasksOpenTask);
     let field = element_ref();
     drop(request_animation_frame(move |_| field.focus()));
+    let escape = use_context::<focus::Escape>();
     view()
         .element_ref(&part)
         .flex_col()
@@ -833,6 +834,13 @@ fn reply<S: Fn(TasksInput) + Clone + 'static>(
                         .on_submit(move |_: &str| {
                             if sendable() {
                                 editor.press();
+                            }
+                        })
+                        .on_key_press(move |key: &str| {
+                            if key == "Escape"
+                                && let Some(focus::Escape(escape)) = &escape
+                            {
+                                escape();
                             }
                         })
                         .flex_1()

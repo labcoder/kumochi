@@ -838,6 +838,54 @@ fn editing_a_reply_closes_the_question_that_shows_and_only_that() {
 }
 
 thread_local! {
+    static ESCAPED: RefCell<u32> = const { RefCell::new(0) };
+}
+
+/// Task 2's reply open under a host's Esc, which counts in `ESCAPED`.
+struct Escaping;
+
+impl Component for Escaping {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        nsh_core::element::provide_context(focus::Escape(std::rc::Rc::new(|| {
+            ESCAPED.with_borrow_mut(|n| *n += 1);
+        })));
+        let state = TasksState::fixture();
+        state.cards.set(shown());
+        let send = CardDesk::new(state, |_| {}).send();
+        state.toggle(ThreadId(2));
+        content(state, || false, send)
+    }
+}
+
+/// A focused field's keys reach only that field, so the reply reports Esc to its host itself, as
+/// the box does, and no other key. Mutation: drop the reply's `on_key_press`.
+#[test]
+fn esc_in_a_focused_reply_reaches_its_host() {
+    let mut core = Core::new(
+        TextEngine::default(),
+        Extent::new(Points(520.0), Points(1200.0)),
+    );
+    core.set_tokens(palette::tokens().expect("the product theme"));
+    core.mount_root(&Root::new::<Escaping>(|| ()));
+    let items = core.commit().expect("the overview mounted").items;
+    let field = reply_field(&items);
+    let key = |key: &str| {
+        EventPayload::Map(vec![(
+            "key".into(),
+            nsh_core::PayloadValue::Str(key.into()),
+        )])
+    };
+    ESCAPED.take();
+    core.component_event(field, EventKind::KeyPress, &key("Backspace"));
+    assert_eq!(ESCAPED.take(), 0);
+    core.component_event(field, EventKind::KeyPress, &key("Escape"));
+    assert_eq!(ESCAPED.take(), 1);
+}
+
+thread_local! {
     static OPENED: RefCell<Vec<Open>> = const { RefCell::new(Vec::new()) };
 }
 

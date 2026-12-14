@@ -1,11 +1,18 @@
 //! Where the keyboard focus goes when the part it is in goes away.
 
+use std::rc::Rc;
+
 use nsh_core::element::{ElementRef, effect, request_animation_frame, stored, use_context};
 
 /// The control that takes the focus when the part it was in goes away and nothing nearer does: the
 /// Tasks tab, provided where a host mounts its header.
 #[derive(Clone, Copy)]
 pub(crate) struct Home(pub(crate) ElementRef);
+
+/// The host's Esc, provided where it mounts its bodies, for a field to report: the engine hands a
+/// focused field's keys to that field alone, never to the root's key listener.
+#[derive(Clone)]
+pub(crate) struct Escape(pub(crate) Rc<dyn Fn()>);
 
 /// A heir for [`keep_focus`] that focuses the [`Home`] provided above, or nothing without one.
 pub(crate) fn home() -> impl Fn() + Clone + 'static {
