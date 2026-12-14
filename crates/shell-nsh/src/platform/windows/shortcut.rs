@@ -22,9 +22,8 @@ use nsh_platform_windows::element_bounds;
 use windows::Win32::Foundation::HWND;
 
 pub(super) use crate::platform::keys::Legacy;
-pub(super) use crate::platform::listener::invalidate;
 use crate::platform::{
-    listener::{Listen, Router},
+    listener::{Continuity, Listen, Router},
     shell::NativeEvent,
 };
 
@@ -114,8 +113,16 @@ pub(super) fn disarm() {
     ROUTER.with(Router::disarm);
 }
 
-pub(super) fn observe_neutral(keys: &Keys) {
-    ROUTER.with(|router| router.observe_neutral(keys));
+/// The keys heard a message, after delivering what it meant; `continuity` is whether their
+/// shortcut epoch stayed put.
+pub(super) fn heard(continuity: Continuity, keys: &Keys) {
+    ROUTER.with(|router| router.heard(continuity, keys));
+}
+
+/// Installs `route` at once, as the engine thread's task would.
+#[cfg(test)]
+pub(super) fn install(route: Route) {
+    ROUTER.with(|router| router.install(route));
 }
 
 pub(super) fn legacy() -> Legacy {
