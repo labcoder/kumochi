@@ -857,9 +857,10 @@ fn an_entry_for_an_ended_visit_is_answered_stale() {
     );
 }
 
-/// Holds pair 1 before its registration receipt, so a press waits for `TextReady`, or lets it go.
-fn registering(chat: &Opened, on: bool) {
-    (chat.shell.link.output()).speech_for_tests(|speech| speech.registering = on.then_some(1));
+/// Holds `pair` before its registration receipt, so a press waits for `TextReady`; `None` lets
+/// it go.
+fn registering(chat: &Opened, pair: Option<u64>) {
+    (chat.shell.link.output()).speech_for_tests(|speech| speech.registering = pair);
 }
 
 /// The ticket a `TextReady` told the pressing box, if it told exactly one.
@@ -878,7 +879,7 @@ fn resumed(told: Vec<BoxTold>) -> kumochi_shell_core::custody::Ticket {
 fn a_waiting_press_resumes_at_its_pairs_text_ready_and_sends_once() {
     let mut chat = chat_open();
     let (field, _) = chat.mount(1);
-    registering(&chat, true);
+    registering(&chat, Some(1));
     let typed = Source { edits: 1, ..field };
     let press = BoxInput::Press {
         source: typed,
@@ -886,7 +887,7 @@ fn a_waiting_press_resumes_at_its_pairs_text_ready_and_sends_once() {
     };
     assert!(chat.boxed(press).is_empty(), "the press waits");
     assert_eq!(chat.turns(), []);
-    registering(&chat, false);
+    registering(&chat, None);
     let _ = chat.shell.apply(LinkEvent::TextReady { generation: 2 });
     assert!(
         chat.box_told().is_empty(),
@@ -916,7 +917,7 @@ fn a_waiting_press_resumes_at_its_pairs_text_ready_and_sends_once() {
 fn a_waiting_press_resumes_only_on_its_own_pane() {
     let mut chat = chat_open();
     let (field, _) = chat.mount(1);
-    registering(&chat, true);
+    registering(&chat, Some(1));
     let typed = Source { edits: 1, ..field };
     let press = BoxInput::Press {
         source: typed,
@@ -924,7 +925,7 @@ fn a_waiting_press_resumes_only_on_its_own_pane() {
     };
     assert!(chat.boxed(press).is_empty(), "the press waits");
     assert!(chat.shell.chat.runs_mut().select_thread(Some(ThreadId(9))));
-    registering(&chat, false);
+    registering(&chat, None);
     let _ = chat.shell.apply(LinkEvent::TextReady { generation: 1 });
     let ticket = resumed(chat.box_told());
     let told = chat.boxed(BoxInput::Resume {
