@@ -711,6 +711,13 @@ impl Surface {
         *self.shader_device.borrow_mut() = ShaderDevice::Open(None);
     }
 
+    /// Opens shaders from now on with `renderer` (tests only; no view holds
+    /// the device it replaces).
+    #[cfg(test)]
+    pub(crate) fn set_shader_renderer_for_test(&self, renderer: Renderer) {
+        *self.shader_device.borrow_mut() = ShaderDevice::Open(Some(Rc::new(renderer)));
+    }
+
     /// A drawing fixture without a running message loop needs the settled
     /// device, not the fallback used during startup.
     #[cfg(test)]

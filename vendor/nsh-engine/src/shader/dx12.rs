@@ -1,4 +1,4 @@
-// Modified for Kumochi: Windows shader recovery (docs/development/shell-nsh.md).
+// Modified for Kumochi: Windows shader recovery and frames on visuals (docs/development/shell-nsh.md).
 //! Open a different device on the removed device's adapter. Never fall back to the singleton.
 
 use std::{
@@ -67,6 +67,14 @@ impl Admission {
 
 static ADMISSION: Admission = Admission::new(cfg!(feature = "dx12-shader-recovery"));
 
+/// Acquiring a visual's frame never waits on its swap chain: a view that
+/// presents to a visual polls the latency waitable itself and skips a frame
+/// while the last one is on its way, so the UI thread never blocks.
+pub(super) fn no_present_wait(desc: &mut wgpu::InstanceDescriptor) {
+    desc.backend_options.dx12.latency_waitable_object =
+        wgpu::Dx12UseFrameLatencyWaitableObject::DontWait;
+}
+
 pub(super) fn initial_allowed() -> bool {
     ADMISSION.initial()
 }
@@ -117,6 +125,31 @@ impl Renderer {
             // SAFETY: a status query on our retained interface.
             unsafe { d.raw.GetDeviceRemovedReason() }.is_err()
         })
+    }
+
+    /// A proved device on this one's adapter, apart from it (as [`Renderer::replace_dx12`]
+    /// opens), for a test to remove without removing the process's own device.
+    #[doc(hidden)]
+    pub fn independent_for_test(&self) -> Option<Renderer> {
+        independent(&self.dx12.as_ref()?.raw, self.format)
+    }
+
+    /// Removes this DX12 device once its queue is at rest, as a driver reset would: only for
+    /// a test in a process of its own.
+    #[doc(hidden)]
+    pub fn remove_dx12_for_test(&self) -> bool {
+        use windows::Win32::Graphics::Direct3D12::ID3D12Device5;
+        let Some(dx12) = &self.dx12 else { return false };
+        let at_rest = self.device.poll(wgpu::PollType::wait_indefinitely());
+        let Ok(raw) = dx12.raw.cast::<ID3D12Device5>() else {
+            return false;
+        };
+        if at_rest.is_err() {
+            return false;
+        }
+        // SAFETY: removes our retained device with nothing in flight on its queue.
+        unsafe { raw.RemoveDevice() };
+        true
     }
 
     /// Opens and proves an independent replacement on the same adapter, off the calling thread.
@@ -191,13 +224,14 @@ pub(super) fn independent(old: &ID3D12Device, format: PixelFormat) -> Option<Ren
     let mut desc =
         super::shader_instance_descriptor(wgpu::Backends::DX12, wgpu::InstanceFlags::empty());
     desc.backend_options.dx12.agility_sdk = Some(system_sdk()?);
-    let adapters =
-        pollster::block_on(wgpu::Instance::new(desc).enumerate_adapters(wgpu::Backends::DX12));
+    no_present_wait(&mut desc);
+    let instance = wgpu::Instance::new(desc);
+    let adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::DX12));
     let adapter = adapters
         .into_iter()
         .find(|a| adapter_luid(a) == Some(luid))?;
     let (device, queue) = Renderer::request_device(&adapter).ok()?;
-    let renderer = Renderer::from_device(format, device, queue);
+    let renderer = Renderer::from_device(format, device, queue, instance, adapter);
     let new = &renderer.dx12.as_ref()?.raw;
     // SAFETY: a read-only identity query on the new device.
     if unsafe { new.GetAdapterLuid() } != luid

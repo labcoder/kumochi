@@ -14,6 +14,10 @@ pub(super) struct PresentRows {
     rows: Vec<Present>,
     first_rows: Vec<SeedSource>,
     joined: HashSet<(u64, i64)>,
+    /// Chains that present only at sync interval 0 beside one that waits
+    /// for the display: a fill shader's own visual (`NativeShell` hosts a
+    /// settled one), which no window frame pairs with.
+    hosted: HashSet<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -78,10 +82,14 @@ fn parse(text: &str, expected_pid: u32) -> Result<PresentRows> {
     let mut rows = Vec::new();
     let mut first_rows = Vec::new();
     let mut swapchains = HashSet::new();
+    let mut waiting = HashSet::new();
     let mut identities = HashSet::new();
     for (index, line) in lines.enumerate() {
-        let source = parse_row(line, expected_pid, index + 2)
+        let (source, interval) = parse_row(line, expected_pid, index + 2)
             .with_context(|| format!("invalid PresentMon row {}", index + 2))?;
+        if interval > 0 {
+            waiting.insert(source.present.swapchain);
+        }
         let row = source.present;
         ensure!(
             identities.insert((row.swapchain, row.qpc)),
@@ -93,14 +101,21 @@ fn parse(text: &str, expected_pid: u32) -> Result<PresentRows> {
         rows.push(row);
     }
     ensure!(!rows.is_empty(), "PresentMon CSV contains no presents");
+    let hosted = if waiting.is_empty() {
+        HashSet::new()
+    } else {
+        swapchains.difference(&waiting).copied().collect()
+    };
     Ok(PresentRows {
         rows,
         first_rows,
         joined: HashSet::new(),
+        hosted,
     })
 }
 
-fn parse_row(line: &str, expected_pid: u32, csv_row: usize) -> Result<SeedSource> {
+/// A row and its sync interval.
+fn parse_row(line: &str, expected_pid: u32, csv_row: usize) -> Result<(SeedSource, u64)> {
     let fields = csv_fields(line)?;
     ensure!(fields.len() == 19, "wrong PresentMon column count");
     ensure!(
@@ -118,7 +133,7 @@ fn parse_row(line: &str, expected_pid: u32, csv_row: usize) -> Result<SeedSource
     );
     let swapchain = u64::from_str_radix(address, 16)?;
     ensure!(swapchain > 0, "null PresentMon swapchain");
-    unsigned(&fields[4])?;
+    let interval = unsigned(&fields[4])?;
     unsigned(&fields[5])?;
     let dropped = bit(&fields[6])?;
     bit(&fields[10])?;
@@ -129,7 +144,7 @@ fn parse_row(line: &str, expected_pid: u32, csv_row: usize) -> Result<SeedSource
     let display_after_ms = optional_interval(&fields[13])?.filter(|value| *value > 0.0);
     let qpc = i64::try_from(unsigned(&fields[18])?)?;
     ensure!(qpc > 0, "invalid raw PresentMon QPC");
-    Ok(SeedSource {
+    let source = SeedSource {
         csv_row,
         present: Present {
             qpc,
@@ -139,7 +154,8 @@ fn parse_row(line: &str, expected_pid: u32, csv_row: usize) -> Result<SeedSource
         },
         between_presents_ms: optional_interval(&fields[9])?,
         between_display_change_ms: optional_interval(&fields[14])?,
-    })
+    };
+    Ok((source, interval))
 }
 
 fn optional_interval(value: &str) -> Result<Option<f64>> {
@@ -323,6 +339,7 @@ impl PresentRows {
         }
         let mut candidates = self.candidates(frequency).filter(|row| {
             row.present.swapchain != dock_swapchain
+                && !self.hosted.contains(&row.present.swapchain)
                 && (paint_qpc..=completion_qpc).contains(&row.present.qpc)
         });
         let row = candidates.next().ok_or(Join::Missing)?;
@@ -333,22 +350,43 @@ impl PresentRows {
     }
 
     pub(super) fn warm_swapchain(&self) -> Result<u64> {
-        let swapchain = self
+        let mut windows = self
             .rows
-            .first()
+            .iter()
+            .filter(|row| !self.hosted.contains(&row.swapchain));
+        let swapchain = windows
+            .next()
             .context("warm capture contains no presents")?
             .swapchain;
         ensure!(
-            self.rows.iter().all(|row| row.swapchain == swapchain),
+            windows.all(|row| row.swapchain == swapchain),
             "warm capture contains multiple swapchains"
         );
         ensure!(
-            self.rows
-                .iter()
-                .any(|row| !row.dropped && row.display_after_ms.is_some()),
+            self.rows.iter().any(|row| row.swapchain == swapchain
+                && !row.dropped
+                && row.display_after_ms.is_some()),
             "warm capture contains no displayed eligible present"
         );
         Ok(swapchain)
+    }
+
+    /// Each hosted chain ([`Self::hosted`]) and how many presents it made.
+    pub(super) fn hosted_swapchains(&self) -> Vec<(u64, usize)> {
+        let mut hosted: Vec<_> = self
+            .hosted
+            .iter()
+            .map(|&chain| {
+                let presents = self
+                    .rows
+                    .iter()
+                    .filter(|row| row.swapchain == chain)
+                    .count();
+                (chain, presents)
+            })
+            .collect();
+        hosted.sort_unstable();
+        hosted
     }
 
     pub(super) fn join(
@@ -960,6 +998,70 @@ mod tests {
         );
         assert_eq!(display_qpc(1, f64::MAX, 1000), None, "conversion overflow");
         assert_eq!(display_qpc(1, 1.0, -1), None, "invalid frequency");
+    }
+
+    /// A row of a chain that waits for the display (sync interval 1).
+    fn waiting(row: &str) -> String {
+        row.replace(",DXGI,0,", ",DXGI,1,")
+    }
+
+    #[test]
+    fn a_hosted_chain_beside_waiting_ones_is_set_aside_and_reported() {
+        let parsed = parse(
+            &csv(&[
+                waiting(&row(100, 10, Presented, "1")),
+                row(101, 30, Presented, "1"),
+                row(102, 30, Presented, "1"),
+                waiting(&row(103, 20, Dropped, "0")),
+                row(104, 30, Presented, "1"),
+            ]
+            .concat()),
+            35620,
+        )
+        .unwrap();
+        assert_eq!(parsed.hosted_swapchains(), [(30, 3)]);
+        assert_eq!(
+            parsed.non_dock_swapchain(10, 100, 104, 1000),
+            Ok(20),
+            "the panel, not the hosted chain"
+        );
+        let warm = parse(
+            &csv(&[
+                row(100, 30, Presented, "1"),
+                waiting(&row(101, 10, Presented, "1")),
+                row(102, 30, Presented, "1"),
+            ]
+            .concat()),
+            35620,
+        )
+        .unwrap();
+        assert_eq!(
+            warm.warm_swapchain().unwrap(),
+            10,
+            "the dock, not the hosted chain"
+        );
+        let hosted_only_displayed = parse(
+            &csv(&[
+                waiting(&row(100, 10, Dropped, "0")),
+                row(101, 30, Presented, "1"),
+            ]
+            .concat()),
+            35620,
+        )
+        .unwrap();
+        assert!(
+            hosted_only_displayed.warm_swapchain().is_err(),
+            "the dock's own present must be displayed"
+        );
+        let unwaited = parse(
+            &csv(&[row(100, 10, Presented, "1"), row(101, 30, Presented, "1")].concat()),
+            35620,
+        )
+        .unwrap();
+        assert!(
+            unwaited.hosted_swapchains().is_empty(),
+            "no chain waits: none is set aside"
+        );
     }
 
     #[test]

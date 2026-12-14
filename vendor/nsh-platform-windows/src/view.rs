@@ -1,3 +1,4 @@
+// Modified for Kumochi: shader views on visuals (docs/development/shell-nsh.md).
 //! `NshView`: the retained view of one node.
 //!
 //! The core lays everything out, so a view never measures itself: it sits
@@ -142,6 +143,10 @@ pub(crate) trait Hosted {
         self.compose_at(at);
         at.is_some()
     }
+
+    /// The window that composed it released its surfaces (it is hidden or
+    /// closing): an item that presents frames of its own stops.
+    fn released(&self) {}
 
     /// True when the item takes the pointer as it comes (every button,
     /// every move while one is down, no presses or drags of its views): a
