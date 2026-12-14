@@ -461,6 +461,56 @@ mod tests {
         }
     }
 
+    /// An input surface of rectangles, as the Mac's, takes every owned pixel's first press and
+    /// over-owns only the card's rounded corners: 102 pixels a corner at radius 22 and 413 at 44,
+    /// from the pixel centres outside the circle (OSC-435). An exact surface makes these zero.
+    #[test]
+    fn the_owned_rects_over_own_only_the_cards_corners_at_every_position() {
+        for (scale, factor, corners) in [(1, 1.0, 408), (2, 2.0, 1_652)] {
+            let area = [0, 0, 1440 * scale, 900 * scale];
+            for position in Position::ALL {
+                let shapes = position.peek_shapes(area, factor).expect("fits");
+                let [cx, cy, cw, ch] = shapes.card.rect;
+                let in_card =
+                    |x: i32, y: i32| (cx..cx + cw).contains(&x) && (cy..cy + ch).contains(&y);
+                let [x, y, width, height] = shapes.bounds();
+                for visibility in [Visibility::Rest, Visibility::Open] {
+                    let rects = shapes.owned_rects(visibility);
+                    let mut over = 0;
+                    for row in y - 1..=y + height {
+                        let spans = shapes.row_spans(row, visibility);
+                        for column in x - 1..=x + width {
+                            let owned = spans
+                                .into_iter()
+                                .flatten()
+                                .any(|[left, right]| (left..right).contains(&column));
+                            let held = rects.into_iter().flatten().any(|[rx, ry, rw, rh]| {
+                                (rx..rx + rw).contains(&column) && (ry..ry + rh).contains(&row)
+                            });
+                            assert!(
+                                held || !owned,
+                                "{position:?} {visibility:?} at {column},{row} x{scale}"
+                            );
+                            if held && !owned {
+                                assert!(
+                                    in_card(column, row),
+                                    "{position:?} over-owns {column},{row}"
+                                );
+                                over += 1;
+                            }
+                        }
+                    }
+                    let expected = if visibility == Visibility::Open {
+                        corners
+                    } else {
+                        0
+                    };
+                    assert_eq!(over, expected, "{position:?} {visibility:?} x{scale}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn retry_requires_the_same_visible_offer_at_both_ends_of_a_card_press() {
         let shapes = Position::TopCenter
