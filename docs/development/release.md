@@ -21,6 +21,29 @@ them, then writes `kumochi.exe`, `kumochid.exe`, `LICENSE.txt`, `third-party.txt
 `Kumochi-Setup.exe`. The Cargo build cache is `target/package-windows-build`. A
 failed command can leave an incomplete output directory; it never reuses one.
 
+`--shell nsh` packages the NativeShell shell instead:
+
+```console
+cargo xtask package-windows --shell nsh target/package-nsh
+```
+
+One locked release build selects `kumochi-shell-nsh` and `kumochi-brain`, so the brain's
+dependencies resolve with NativeShell's feature requests, and the task stages `kumochi-nsh.exe`
+as `kumochi.exe`, the name the brain admits. Both installers carry the same file names and
+installer script; the shell image is the file that differs. `third-party.txt` is still the
+GPUI shell's list, since the notices start from `SHIPPED_PACKAGES`.
+
+Until cut-over the task refuses the NativeShell image. Its release refusal
+([the NativeShell shell](shell-nsh.md)) compares the active identity with the Dev and Gate
+ones, so a release image carries their names, which the identity check rejects. With that
+refusal removed, the image passes, and Setup installs and removes it like the GPUI one.
+
+The NativeShell shell needs nothing beside the installed files: its text, theme and shader
+sources are embedded, and like the brain it loads only Windows and graphics-driver components
+and the Visual C++ runtime (`VCRUNTIME140.dll`). Its DX12 renderer compiles shaders with Windows' FXC
+(`d3dcompiler_47.dll`), unless a `dxcompiler.dll` is on the DLL search path; wgpu then uses
+that one.
+
 Setup is unsigned and needs no elevation. It installs into a new directory under
 the current user's `LocalAppData\Programs` by default; choose another new directory
 for a rehearsal. If Setup fails after creating the directory, it can leave an
@@ -30,7 +53,7 @@ the files Setup owns. The uninstaller refuses an absent or mismatched install
 record and leaves unrelated files in place. Neither command starts Kumochi,
 registers a shortcut, or changes application profiles or credentials.
 
-This packages the current GPUI release shell, not the development NativeShell shell.
+By default this packages the current GPUI release shell.
 The installer uses NSIS's [Zlib-licensed core, zlib compressor and System plug-in](https://nsis.sourceforge.io/License).
 System calls Windows to claim the new directory atomically and compare the installed
 path exactly before deleting files. The compiler itself does not ship. This is not an invitation
