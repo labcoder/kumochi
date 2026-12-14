@@ -129,7 +129,11 @@ a name no such build knows, and the old names are never read again:
   synced, then renamed to `history.db` without replacing a file already there (`MoveFileExW`
   without `MOVEFILE_REPLACE_EXISTING` on Windows, `renameat` with `RENAME_NOREPLACE`, or
   `RENAME_EXCL` on macOS), and confirmed: written through on Windows, then the file flushed; a
-  folder sync, then a full flush of the file on Unix (`F_FULLFSYNC` on macOS). The ordinary open,
+  full flush of the folder on Unix (`F_FULLFSYNC` on macOS). Unix never opens the file to
+  confirm it, since its contents were flushed before the rename and closing any handle on it
+  would drop the SQLite locks this process holds there. On Windows a sharing violation, such as a
+  scanner reading the new file, is retried for about a second before the move refuses. A volume
+  with no no-replace rename (SMB, FAT or exFAT on macOS) refuses as `Adopt`. The ordinary open,
   migration included, goes on from there. Its old schema version moves forward as any other
   file's.
 - **Every interruption starts over, and nothing is swept unconfirmed.** Until the rename the old
