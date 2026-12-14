@@ -28,6 +28,7 @@ use super::protected::{
     owner_only_dir, same_final_path,
 };
 use crate::platform::Untrusted;
+use crate::{PartialFile, PublishRefused};
 
 /// Refuses a model path that isn't absolute and normalized on a local drive.
 pub fn validate_model_path(path: &Path) -> Result<(), Untrusted> {
@@ -110,11 +111,10 @@ pub fn hold_model_creation(path: &Path) -> Result<File, Untrusted> {
 }
 
 /// Reopens a partial for writing, locked.
-pub fn open_model_write(path: &Path) -> Result<File, Untrusted> {
+pub fn open_model_write(path: &Path) -> Result<PartialFile, Untrusted> {
     let file = open(path, Kind::File, FILE_GENERIC_WRITE | DELETE)?;
     check_marker(&file, path)?;
-    file.try_lock().map_err(|_| Untrusted::Io)?;
-    Ok(file)
+    PartialFile::acquire(file)
 }
 
 /// A published final, held so it can be deleted.
@@ -140,12 +140,12 @@ pub fn keep_model_final(_: &File, _: &Path) -> Result<(), Untrusted> {
 
 /// An opened partial is already writable: Windows opens it so, and a stopped publish leaves
 /// nothing sealed. Fallible like the macOS adapter, which unseals a stopped publish's partial.
-pub fn resume_model_write(file: File, _: &Path) -> Result<File, Untrusted> {
+pub fn resume_model_write(file: PartialFile, _: &Path) -> Result<PartialFile, Untrusted> {
     Ok(file)
 }
 
 /// Creates a new partial for writing, locked, and removes it again if its check refuses.
-pub fn create_model_write(path: &Path) -> Result<File, Untrusted> {
+pub fn create_model_write(path: &Path) -> Result<PartialFile, Untrusted> {
     let file = File::options()
         .write(true)
         .access_mode(
@@ -160,10 +160,10 @@ pub fn create_model_write(path: &Path) -> Result<File, Untrusted> {
     super::files::paused(path);
     // Removal happens only under this handle's own lock, the rule macOS keeps too: a partial
     // another holder locked first is left where it is.
-    file.try_lock().map_err(|_| Untrusted::Io)?;
-    match check_marker(&file, path) {
-        Ok(()) => Ok(file),
-        Err(refused) => unlink_on_close(&file).and(Err(refused)),
+    let partial = PartialFile::acquire(file)?;
+    match check_marker(partial.file(), path) {
+        Ok(()) => Ok(partial),
+        Err(refused) => unlink_on_close(partial.file()).and(Err(refused)),
     }
 }
 
@@ -174,10 +174,28 @@ pub fn discard_model(file: File, _: &File, _: &Path) -> Result<(), Untrusted> {
     Ok(())
 }
 
+/// Deletes a partial through its held owner, as [`discard_model`] deletes a final.
+pub fn discard_model_partial(file: PartialFile, _: &File, _: &Path) -> Result<(), Untrusted> {
+    unlink_on_close(file.file())?;
+    drop(file);
+    Ok(())
+}
+
 /// Deletes a model tree after checking every entry; a missing tree is already gone.
 pub fn remove_model_tree(path: &Path) -> Result<(), Untrusted> {
+    remove_model(path, None)
+}
+
+/// Deletes one model file after the check a tree's file gets; a folder is refused and a missing
+/// file is already gone.
+pub fn remove_model_file(path: &Path) -> Result<(), Untrusted> {
+    remove_model(path, Some(Kind::File))
+}
+
+/// Deletes `path`, which must be of kind `top` when one is given, and everything under it.
+fn remove_model(path: &Path, top: Option<Kind>) -> Result<(), Untrusted> {
     let mut held = Vec::new();
-    match collect_model_tree(path, &Trusted::new()?, &mut held) {
+    match collect_model_tree(path, top, &Trusted::new()?, &mut held) {
         Ok(()) => {}
         Err(Untrusted::Missing) => return Ok(()),
         Err(error) => return Err(error),
@@ -191,6 +209,7 @@ pub fn remove_model_tree(path: &Path) -> Result<(), Untrusted> {
 
 fn collect_model_tree(
     path: &Path,
+    top: Option<Kind>,
     trusted: &Trusted,
     held: &mut Vec<File>,
 ) -> Result<(), Untrusted> {
@@ -204,10 +223,13 @@ fn collect_model_tree(
     } else {
         Kind::File
     };
+    if top.is_some_and(|top| top != kind) {
+        return Err(Untrusted::Unsafe);
+    }
     check(&entry, path, kind, trusted)?;
     if kind == Kind::Folder {
         for name in names(&entry)? {
-            match collect_model_tree(&path.join(name), trusted, held) {
+            match collect_model_tree(&path.join(name), None, trusted, held) {
                 Ok(()) | Err(Untrusted::Missing) => {}
                 Err(error) => return Err(error),
             }
@@ -219,9 +241,34 @@ fn collect_model_tree(
     Ok(())
 }
 
-/// Renames the held partial to `target`, never replacing an arrival. `parent` names the folder the
-/// caller holds; a parent whose final path isn't `target`'s folder is refused.
-pub fn publish_model(file: File, parent: &File, target: &Path) -> Result<(), Untrusted> {
+/// Renames the held partial to `target`, never replacing an arrival, and returns its handle, which
+/// keeps anything from replacing the final while it's held. `parent` names the folder the caller
+/// holds; a parent whose final path isn't `target`'s folder is refused. A refusal hands the owner
+/// back, since nothing is renamed.
+pub fn publish_model(
+    file: PartialFile,
+    parent: &File,
+    target: &Path,
+) -> Result<File, PublishRefused> {
+    match rename_held(file.file(), parent, target) {
+        Ok(()) => Ok(into_final(file)),
+        Err(why) => Err(PublishRefused::partial(why, file)),
+    }
+}
+
+/// The partial's descriptor, unlocked, kept as the handle of the final it was published as.
+fn into_final(partial: PartialFile) -> File {
+    let mut lock = partial.lock;
+    let file = lock
+        .0
+        .take()
+        .expect("a lock holds its file until a publish hands it on");
+    // shortcut: a failed unlock is dropped and only the close frees the lock; report it when the three unlock-before-close Drops become one.
+    let _ = file.unlock();
+    file
+}
+
+fn rename_held(file: &File, parent: &File, target: &Path) -> Result<(), Untrusted> {
     validate_model_path(target)?;
     if !same_final_path(parent, target.parent().ok_or(Untrusted::Unsafe)?)? {
         return Err(Untrusted::Reparse);
@@ -267,7 +314,6 @@ pub fn publish_model(file: File, parent: &File, target: &Path) -> Result<(), Unt
     if renamed == 0 {
         return Err(Untrusted::Io);
     }
-    drop(file);
     Ok(())
 }
 
@@ -304,6 +350,59 @@ mod tests {
             std::io::ErrorKind::NotFound
         );
         drop(scan);
+    }
+
+    #[test]
+    fn conformance_operations_go_through_the_owner() {
+        let (_scratch, case) = trusted("model-partial-operations");
+        create_model_dir(&case).unwrap();
+        crate::partial::conformance::operations_go_through_the_owner(
+            create_model_write(&case.join("model.bin.part")).unwrap(),
+        );
+    }
+
+    #[test]
+    fn conformance_one_owner_at_a_time() {
+        let (_scratch, case) = trusted("model-partial-owner");
+        crate::partial::conformance::one_owner_at_a_time(&case.join("part"));
+    }
+
+    #[test]
+    fn conformance_resume_keeps_the_one_owner() {
+        let (_scratch, case) = trusted("model-partial-resume");
+        crate::partial::conformance::resume_keeps_the_one_owner(&case.join("part"));
+    }
+
+    #[test]
+    fn conformance_publish_returns_the_final() {
+        let (_scratch, case) = trusted("model-partial-published");
+        crate::partial::conformance::publish_returns_the_final(&case.join("part"));
+    }
+
+    #[test]
+    fn conformance_publish_keeps_an_arrival() {
+        let (_scratch, case) = trusted("model-partial-arrival");
+        crate::partial::conformance::publish_keeps_an_arrival(&case.join("part"));
+    }
+
+    #[test]
+    fn a_model_file_is_removed_where_a_folder_at_its_name_is_refused() {
+        let (_scratch, case) = trusted("model-file-remove");
+        let part = case.join("part");
+        let inner = part.join("inner");
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::write(inner.join("kept.bin"), b"kept").unwrap();
+        let left = part.join("left.part");
+        std::fs::write(&left, b"partial").unwrap();
+
+        assert_eq!(remove_model_file(&inner), Err(Untrusted::Unsafe));
+        assert_eq!(std::fs::read(inner.join("kept.bin")).unwrap(), b"kept");
+        assert_eq!(remove_model_file(&left), Ok(()));
+        assert_eq!(
+            std::fs::symlink_metadata(&left).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
+        assert_eq!(remove_model_file(&left), Ok(()), "a missing file is gone");
     }
 
     #[test]
@@ -409,10 +508,12 @@ mod tests {
         );
         let other = case.join("other");
         std::fs::create_dir(&other).unwrap();
-        assert_eq!(
-            publish_model(file, parent, &other.join("fixture.bin")),
-            Err(Untrusted::Reparse)
-        );
+        let refused = publish_model(file, parent, &other.join("fixture.bin")).unwrap_err();
+        assert_eq!(refused.why, Untrusted::Reparse);
+        let crate::Left::Partial(file) = refused.left else {
+            panic!("a refusal before the rename hands the owner back");
+        };
+        drop(file);
         assert_eq!(std::fs::read(&source).unwrap(), b"verified");
         assert_eq!(
             std::fs::symlink_metadata(other.join("fixture.bin"))
@@ -422,18 +523,36 @@ mod tests {
         );
         let file = open_model_write(&source).unwrap();
         std::fs::write(&target, b"arrival").unwrap();
-        assert_eq!(publish_model(file, parent, &target), Err(Untrusted::Io));
+        let refused = publish_model(file, parent, &target).unwrap_err();
+        assert_eq!(refused.why, Untrusted::Io);
+        assert!(matches!(refused.left, crate::Left::Partial(_)));
+        drop(refused);
         assert_eq!(std::fs::read(&target).unwrap(), b"arrival");
         assert_eq!(std::fs::read(&source).unwrap(), b"verified");
         std::fs::remove_file(&target).unwrap();
         let file = open_model_write(&source).unwrap();
+        let published = publish_model(file, parent, &target).unwrap_or_else(|refused| {
+            panic!(
+                "publication refused {:?}, OS code {:?}",
+                refused.why,
+                std::io::Error::last_os_error().raw_os_error()
+            )
+        });
+        assert_eq!(std::fs::read(&target).unwrap(), b"verified");
+        let arrival = case.join("arrival.bin");
+        std::fs::write(&arrival, b"arrival").unwrap();
         assert_eq!(
-            publish_model(file, parent, &target),
-            Ok(()),
-            "publication OS code: {:?}",
-            std::io::Error::last_os_error().raw_os_error(),
+            std::fs::rename(&arrival, &target).map_err(|error| error.raw_os_error()),
+            Err(Some(5)),
+            "the published final's handle refuses a replacement (ERROR_ACCESS_DENIED)"
         );
-        assert_eq!(std::fs::read(target).unwrap(), b"verified");
+        drop(published);
+        assert_eq!(
+            std::fs::rename(&arrival, &target).map_err(|error| error.raw_os_error()),
+            Ok(()),
+            "once the handle is dropped, nothing refuses the replacement"
+        );
+        assert_eq!(std::fs::read(&target).unwrap(), b"arrival");
         assert_eq!(
             std::fs::symlink_metadata(source).unwrap_err().kind(),
             std::io::ErrorKind::NotFound

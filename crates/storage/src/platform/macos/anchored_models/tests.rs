@@ -281,12 +281,18 @@ fn native_a_bad_final_and_a_bad_partial_are_discarded_by_name_and_identity() {
         Some(Untrusted::Io),
         "the held partial's lock"
     );
-    let moved = part.join("moved.part");
+    let moved = part.join("moved.PART");
     fs::rename(&partial, &moved).expect("move the held partial away");
+    let bare = File::open(&moved).expect("an independent descriptor");
+    assert_eq!(
+        discard_model(bare, parent, &moved),
+        Err(Untrusted::Unsafe),
+        "a final's discard cannot bypass the partial's lock"
+    );
     fs::write(&partial, b"arrival").expect("an arrival at the partial's name");
     fs::set_permissions(&partial, fs::Permissions::from_mode(0o600)).expect("a private arrival");
     assert_eq!(
-        discard_model(file, parent, &partial),
+        discard_model_partial(file, parent, &partial),
         Err(Untrusted::Unsafe)
     );
     assert_eq!(fs::read(&partial).expect("kept"), b"arrival");
@@ -296,9 +302,61 @@ fn native_a_bad_final_and_a_bad_partial_are_discarded_by_name_and_identity() {
     )
     .expect("a writable partial is kept");
     let creation = hold_model_creation(&part).expect("the part folder, held private");
-    assert_eq!(discard_model(resumed, &creation, &moved), Ok(()));
+    assert_eq!(discard_model_partial(resumed, &creation, &moved), Ok(()));
     assert!(!moved.exists());
 
     drop(held);
+    anchor.finish();
+}
+
+#[test]
+#[ignore = "requires exact-head review and a bounded native run with P set to a newly \
+            commissioned canonical, private, empty 0700 APFS fixture parent: \
+            `STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test --locked --offline \
+            -p kumochi-storage --lib platform::macos::anchored_models::tests::\
+            native_conformance_one_owner_at_a_time \
+            -- --ignored --exact --test-threads=1`"]
+fn native_conformance_one_owner_at_a_time() {
+    let anchor = Anchor::new();
+    crate::partial::conformance::one_owner_at_a_time(&anchor.part());
+    anchor.finish();
+}
+
+#[test]
+#[ignore = "requires exact-head review and a bounded native run with P set to a newly \
+            commissioned canonical, private, empty 0700 APFS fixture parent: \
+            `STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test --locked --offline \
+            -p kumochi-storage --lib platform::macos::anchored_models::tests::\
+            native_conformance_publish_keeps_an_arrival \
+            -- --ignored --exact --test-threads=1`"]
+fn native_conformance_publish_keeps_an_arrival() {
+    let anchor = Anchor::new();
+    crate::partial::conformance::publish_keeps_an_arrival(&anchor.part());
+    anchor.finish();
+}
+
+#[test]
+#[ignore = "requires exact-head review and a bounded native run with P set to a newly \
+            commissioned canonical, private, empty 0700 APFS fixture parent: \
+            `STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test --locked --offline \
+            -p kumochi-storage --lib platform::macos::anchored_models::tests::\
+            native_conformance_resume_keeps_the_one_owner \
+            -- --ignored --exact --test-threads=1`"]
+fn native_conformance_resume_keeps_the_one_owner() {
+    let anchor = Anchor::new();
+    crate::partial::conformance::resume_keeps_the_one_owner(&anchor.part());
+    anchor.finish();
+}
+
+#[test]
+#[ignore = "requires exact-head review and a bounded native run with P set to a newly \
+            commissioned canonical, private, empty 0700 APFS fixture parent: \
+            `STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test --locked --offline \
+            -p kumochi-storage --lib platform::macos::anchored_models::tests::\
+            native_conformance_publish_returns_the_final \
+            -- --ignored --exact --test-threads=1`"]
+fn native_conformance_publish_returns_the_final() {
+    let anchor = Anchor::new();
+    crate::partial::conformance::publish_returns_the_final(&anchor.part());
     anchor.finish();
 }

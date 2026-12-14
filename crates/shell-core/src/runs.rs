@@ -12,6 +12,7 @@ use std::fmt;
 use std::time::Instant;
 
 mod choice;
+mod claimed;
 mod clear;
 mod erase;
 pub use choice::{Choice, MODEL_READ_RETRY, MODEL_READ_TIME, MODEL_WRITE_TIME};
@@ -268,6 +269,9 @@ struct Submitted {
     replaces: Option<RunId>,
     /// What was typed, until nothing may put it back.
     text: Option<Content>,
+    /// Input custody holds its words, so a refusal or an unkept end gives nothing back here;
+    /// only Retry reads them.
+    claimed: bool,
     answering: bool,
     /// It asked for the screen: a refusal before its run gives its words back, and a stop before
     /// its run is named cancels the picture.
@@ -282,6 +286,7 @@ impl fmt::Debug for Submitted {
             .field("thread", &self.thread)
             .field("replaces", &self.replaces)
             .field("text_len", &self.text.as_ref().map(|text| text.len()))
+            .field("claimed", &self.claimed)
             .field("answering", &self.answering)
             .field("pictured", &self.pictured)
             .finish()
@@ -1228,6 +1233,7 @@ impl Runs {
             thread: target,
             replaces: working.map(|task| task.run),
             text: Some(text.into()),
+            claimed: false,
             answering: false,
             pictured,
         });
@@ -1363,7 +1369,9 @@ impl Runs {
     /// still-owned text back once, for an empty composer. No run or target changes.
     pub fn refused(&mut self, turn: u32, thread: Option<ThreadId>) -> Option<Content> {
         self.refused_turn(turn, thread)
-            .filter(|submitted| submitted.replaces.is_some() || submitted.pictured)?
+            .filter(|submitted| {
+                !submitted.claimed && (submitted.replaces.is_some() || submitted.pictured)
+            })?
             .text
     }
 
@@ -1626,7 +1634,7 @@ impl Runs {
                         UNKEPT.contains(&error.key()) || RECONNECT.contains(&error.key())
                     })
                 {
-                    applied.restore = submitted.text;
+                    applied.restore = submitted.text.filter(|_| !submitted.claimed);
                 } else if error.is_some_and(|error| error.actions().contains(&Action::Retry)) {
                     self.recovery = Some((run, submitted));
                 }
@@ -1919,6 +1927,9 @@ fn keep_end(text: &mut String, max: usize) -> bool {
 
 #[cfg(test)]
 mod choice_tests;
+
+#[cfg(test)]
+mod claimed_tests;
 
 #[cfg(test)]
 mod delete_tests;

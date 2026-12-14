@@ -187,8 +187,11 @@ untrusted input:
    plus one byte into a fresh `.part` file, then checked for its exact length and SHA-256. A
    missing pin refuses the whole run.
 5. Only when every pin has passed is the old set deleted and are the `.part` files published under
-   their names. If one publish fails, the ones already published and every `.part` left are
-   removed. So the set is all or none within one run. A crash partway through publishing can still
+   their names. Each publish hands back the final's handle, kept until the set is whole. If one
+   publish fails, what it left (its partial, or its final when the rename went through), the
+   libraries this run published and every `.part` left are removed, each through its held handle,
+   so a file that arrived at a name in between is never deleted. So the set is all or none within
+   one run. A crash partway through publishing can still
    leave a partial set: start-up doesn't count it whole, and the worker that loads the libraries
    must verify all twenty itself before it loads any.
 
@@ -599,31 +602,42 @@ not its name, so the Mac guarantee comes from somewhere else:
   entry below it is looked at without following it, and its type, owner, links and volume are
   checked before it's opened. Its ACL is checked after. A placeholder is refused only as that
   look sees it, so the anchor must be outside file providers.
-- **Exclusive partials, sealed finals.** A partial is created only with `O_EXCL` at 0600 and
-  locked; one that a umask or a race leaves failing its checks once made is removed while its
-  name still gives it. `seal_and_publish` seals it (0400 for a model, 0500 for a staged native
+- **One lock owner.** A partial is created only with `O_EXCL` at 0600. A creator that loses
+  the lock never retries to delete the winner's file. Only the lock holder may remove a refused
+  creation, while it still has one link and the name still gives it. `PartialFile` keeps the
+  original descriptor locked through resume, publication or discard, including rollback and
+  flushes. It unlocks before closing so an inherited copy can't prolong the lock on normal
+  release. If unlocking fails, release depends on the last close.
+- **Sealed finals.** `seal_and_publish` seals the partial (0400 for a model, 0500 for a staged native
   library) and flushes it, so its bytes and seal are durable before it's visible, then renames it
   with `RENAME_EXCL`, so an arrival at the final name is kept. It then flushes the folder and the
   file, whose full flush also empties the drive's cache. A failed rename puts the partial back at
   0600 only when its name still gives it with one link and the final name is shown not to;
-  otherwise it stays sealed. Every
-  partial's name ends `.part` and no sealed file's does, in any ASCII case, since APFS compares
-  names that way. So `open_private_write` opens a sealed `.part` file, a publish stopped
+  otherwise it stays sealed. Before the rename it opens a read handle through the `.part` name and
+  checks it is the partial; that handle is the final's, so nothing at the public name is opened.
+  Every partial's name ends `.part` and no final's does, ignoring ASCII
+  case. So `open_private_write` opens a sealed `.part` file, a publish stopped
   between seal and rename, read-only and locked, and `resume_private_write` unseals it later,
-  only for the descriptor holding its lock, and returns a writable descriptor to that same file.
+  adding a checked writer for the same file without transferring the lock.
   `open_sealed` accepts only the exact sealed mode with one link.
 - **Two-pass removal.** `remove_private_tree` checks the whole tree before it unlinks anything:
-  private folders, files this user owns at 0400, 0500 or 0600, one volume, within 32 levels and
-  65,536 entries. It then deletes leaves first, each once its name still gives what the first pass
-  saw, and flushes the folder above. A missing part folder counts as removed only if its parent
-  chain passes inspection and the parent folder flush succeeds.
+  private folders, files this user owns with one name and no ACL, one volume, within 32 levels and
+  65,536 entries. A file's permission bits don't matter here, since the private folder governs its
+  deletion, so Finder's 0644 `.DS_Store` doesn't hold an erase back. It then deletes leaves first,
+  each once its name still gives what the first pass saw, and flushes the folder above. A missing
+  part folder counts as removed only if its parent chain passes inspection and the parent folder
+  flush succeeds. `remove_private_file` runs the same two passes on one file in a private folder,
+  and refuses a folder; `remove_private_tree` refuses a file.
 
-Three shared calls exist for this contract. `hold_model_chain` holds the folders the model calls
-work in: `hold_chain` on Windows, and once the Mac forwards are activated, the anchored private
+`hold_model_chain` holds the folders the model calls work in: `hold_chain` on Windows, and once
+the Mac forwards are activated, the anchored private
 chain there. `keep_model_final` keeps a final that hashed valid: it does nothing on Windows, where
 the held handle guards the name; the Mac forward re-checks the seal and the name and redoes the
-folder and file flush. `discard_model` takes the held part folder and the entry's path, so the Mac
-can delete by name only after checking identity. `model_free_space` measures the held models
+folder and file flush. `discard_model` takes a final file and `discard_model_partial` consumes a
+partial's owner; on the Mac both check the held parent, the name and the file's identity before
+deleting. `remove_model_file` deletes one model file and refuses a folder: an erase that keeps
+models removes a leftover file in a kept part, such as an unfinished `.part`, with it, and
+everything else with `remove_model_tree`. `model_free_space` measures the held models
 folder: by path on Windows, through the descriptor (`fstatfs`) on the Mac. Once activated, the
 Mac refuses a hard-linked final. A sealed `.part` left by a stopped publish opens read-only and
 locked in the installer's preflight, and `resume_model_write` unseals it only after every final
@@ -631,6 +645,49 @@ and partial is checked and every missing partial is created. So a refusal in the
 while acquiring partials unseals nothing, though a partial it just created stays. A resume that
 fails after its unseal, or a later one that fails, can leave a partial at 0600: still private,
 its bytes unchanged.
+
+### One partial owner
+
+Both adapters hand out a partial as `kumochi_storage::PartialFile`, one type in
+`crates/storage/src/partial.rs`. It takes the lock once and releases it before its close. It
+exposes `Read`, `Seek`, `Write`, `len`, `set_len` and `sync_all`, never the raw descriptor, so
+nothing can copy it. `crates/storage/src/partial/conformance.rs` checks each row below, and for
+discards that the held partial is deleted. Windows runs it in CI. On the Mac, the operations case
+runs on a temporary file and the rest are native. That a Mac discard refuses a replaced name is
+`native_discard_deletes_only_the_object_it_holds`; Windows can't replace a held partial's name.
+
+| Call | Contract on both platforms |
+|---|---|
+| `create_model_write` | Exclusive: a taken name or lock is `Io`; the loser deletes nothing |
+| `open_model_write` | Locked: an owned partial is `Io`, a missing one `Missing`; no truncation |
+| `resume_model_write` | Returns the same owner, writable |
+| dropping the owner | Frees the lock, keeps the bytes, deletes nothing |
+| `publish_model` | Returns the final's handle. Never replaces an arrival at the final name (`Io`). A refusal (`PublishRefused`) hands back what it left: the partial's owner, or the final's handle after the rename |
+| `discard_model_partial`, `discard_model` | Delete only the held object |
+
+What stays different, and why:
+
+- The `.part` name rule is storage's on the Mac, where a sealed `.part` marks a stopped publish, and
+  the caller's on Windows.
+- The cursor after a resume is unspecified, since the Mac may add a separate writer. Callers seek
+  first, as the downloader's hash and its unpack do.
+- A held final blocks replacement on Windows. The Mac checks identity when it discards one.
+- The final's handle that `publish_model` returns exists only for a discard. On Windows it's the
+  partial's own descriptor, unlocked, with write and delete access and read-only sharing, so while
+  it's held nothing can replace the final or load it. On the Mac it's a fresh read-only
+  descriptor, opened through the `.part` name and shown to be the partial. Only the Mac returns
+  `Left::Final`, for a flush that fails after the rename; every Windows refusal comes before it.
+- Removal: on Windows a missing component anywhere counts as removed, a hard-linked file is
+  deleted by its one name, and a read-only file is refused (`Io`). On the Mac the parent chain must
+  be admitted, a file with another name or any ACL is refused, and permission bits don't matter.
+
+The installer's archive worker owns the partials it writes. `extract` moves them into the
+blocking task and gets them back with its result, so none is unlocked or deleted while it writes.
+If the worker panics (dev and test builds; release aborts), its unwind drops them after the last
+write. The caller then gets none back, returns `Io` and deletes nothing, and the next unpack
+truncates the leftover partials. The fetch future is dropped only by the runtime's shutdown just
+before the process ends, and quit cancels first. So the worker stops at its next chunk or ends
+with the process, no retry in the same process can meet it, and no abandonment guard is needed.
 
 This assumes one cooperating writer. A rename by this user between two calls isn't detected,
 and neither is a replacement made between a removal's last look and its unlink.

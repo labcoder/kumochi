@@ -59,10 +59,10 @@ impl Drop for Writable {
 }
 
 /// A fresh folder under this user's own temporary folder, never `$TMPDIR` or `/tmp`, removed on drop.
-struct Scratch(PathBuf);
+pub(in crate::platform::macos) struct Scratch(PathBuf);
 
 impl Scratch {
-    fn new() -> Self {
+    pub(in crate::platform::macos) fn new() -> Self {
         let mut buffer = [0_u8; 1024];
         // SAFETY: the buffer is writable for its full length; confstr writes at most that many bytes.
         let len = unsafe {
@@ -92,7 +92,7 @@ impl Scratch {
         Self(path)
     }
 
-    fn join(&self, name: &str) -> PathBuf {
+    pub(in crate::platform::macos) fn join(&self, name: &str) -> PathBuf {
         self.0.join(name)
     }
 }

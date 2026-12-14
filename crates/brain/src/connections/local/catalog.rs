@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde_json::value::RawValue;
 use tokio::time::{Instant, sleep_until, timeout_at};
 
 use super::endpoint::LoopbackEndpoint;
@@ -35,7 +36,8 @@ pub(crate) const MAX_ID_BYTES: usize = 256;
 pub(crate) enum Listed {
     /// Not listed by its exact id.
     No,
-    /// Listed, with `architecture.input_modalities` naming no `image` on any of its entries.
+    /// Listed, with `architecture.input_modalities` naming no `image`, or an `architecture` that
+    /// breaks its shape, on any of its entries.
     TextOnly,
     /// Listed, with nothing saying it can't see.
     Yes,
@@ -140,14 +142,16 @@ async fn read(
 
 /// `{ "data": [ { "id": …, "architecture": { "input_modalities": [ … ] } }, … ] }`, objects at
 /// every level; `architecture` and `input_modalities` may be absent or null, every other member is
-/// ignored, and a repeated `data`, `id`, `architecture` or `input_modalities` is refused.
+/// ignored, and a repeated `data` or `id` is refused. An `architecture` in any other shape, or a
+/// repeated one, says its model reads text alone, so it can only narrow.
 struct Listing {
     data: Ids,
 }
 
 struct Ids(Vec<Entry>);
 
-/// One listed model: its id, and whether its modalities, when given, leave out `image`.
+/// One listed model: its id, and whether its `architecture`, when given, leaves out `image` or
+/// breaks its shape.
 #[derive(Debug, PartialEq, Eq)]
 struct Entry {
     id: String,
@@ -187,7 +191,7 @@ impl<'de> Deserialize<'de> for Sees {
     }
 }
 
-/// An entry's `id`, required, and its `architecture`, if any, each once.
+/// An entry's `id`, required and once, and what its `architecture`, if any, says.
 struct EntryFields;
 
 impl<'de> Visitor<'de> for EntryFields {
@@ -198,27 +202,38 @@ impl<'de> Visitor<'de> for EntryFields {
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Entry, A::Error> {
-        let (mut id, mut architecture) = (None, None);
+        let (mut id, mut architecture, mut text_only) = (None, false, false);
         while let Some(key) = map.next_key::<String>()? {
-            let repeated = match key.as_str() {
-                "id" => id.replace(map.next_value::<String>()?).is_some(),
-                "architecture" => architecture
-                    .replace(map.next_value::<Option<Architecture>>()?)
-                    .is_some(),
+            match key.as_str() {
+                "id" => {
+                    if id.replace(map.next_value::<String>()?).is_some() {
+                        return Err(de::Error::custom("a repeated member"));
+                    }
+                }
+                "architecture" => {
+                    let raw = map.next_value::<&RawValue>()?;
+                    text_only |= architecture || reads_text_alone(raw);
+                    architecture = true;
+                }
                 _ => {
                     map.next_value::<IgnoredAny>()?;
-                    false
                 }
-            };
-            if repeated {
-                return Err(de::Error::custom("a repeated member"));
             }
         }
         Ok(Entry {
             id: id.ok_or_else(|| de::Error::missing_field("id"))?,
-            text_only: matches!(architecture.flatten(), Some(Architecture(Some(false)))),
+            text_only,
         })
     }
+}
+
+/// Whether an entry's `architecture` says its model reads text alone: modalities naming no
+/// `image`, or any shape but the documented one.
+fn reads_text_alone(architecture: &RawValue) -> bool {
+    !matches!(
+        serde_json::from_str::<Option<Architecture>>(architecture.get()),
+        Ok(None | Some(Architecture(None | Some(true))))
+    )
 }
 
 /// Whether a list of strings holds `image`; nothing it reads is kept.

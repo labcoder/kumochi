@@ -4,8 +4,12 @@ use std::fs::File;
 use std::io;
 use std::os::windows::ffi::OsStrExt as _;
 use std::path::Path;
+use std::thread;
+use std::time::Duration;
 
-use windows_sys::Win32::Foundation::{ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED};
+use windows_sys::Win32::Foundation::{
+    ERROR_INVALID_FUNCTION, ERROR_LOCK_VIOLATION, ERROR_NOT_SUPPORTED, ERROR_SHARING_VIOLATION,
+};
 use windows_sys::Win32::Storage::FileSystem::{
     GetDiskFreeSpaceExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
 };
@@ -19,9 +23,29 @@ pub fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
     move_file(from, to, MOVEFILE_REPLACE_EXISTING)
 }
 
-/// Moves a flushed sibling into an empty destination without replacement or a copy fallback.
+/// Moves a flushed sibling into an empty destination without replacement or a copy fallback. A
+/// scanner or indexer that opens the new file blocks the move while it reads, so that is waited
+/// out for about a second.
 pub(crate) fn publish_file(from: &Path, to: &Path) -> io::Result<()> {
+    for _ in 1..PUBLISH_ATTEMPTS {
+        match move_file(from, to, 0) {
+            Err(error) if held(&error) => thread::sleep(PUBLISH_PAUSE),
+            moved => return moved,
+        }
+    }
     move_file(from, to, 0)
+}
+
+const PUBLISH_ATTEMPTS: u32 = 20;
+const PUBLISH_PAUSE: Duration = Duration::from_millis(50);
+
+/// Whether another handle on the file briefly blocks a move.
+fn held(error: &io::Error) -> bool {
+    error.raw_os_error().is_some_and(|code| {
+        [ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION]
+            .iter()
+            .any(|held| held.cast_signed() == code)
+    })
 }
 
 /// Flushes a published file and its metadata to disk.
@@ -87,4 +111,60 @@ pub fn links_unsupported(error: &io::Error) -> bool {
 
 fn wide(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain(Some(0)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::{self, File, OpenOptions};
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use std::path::Path;
+    use std::thread;
+    use std::time::Duration;
+
+    use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+    use super::publish_file;
+
+    /// Opens `path` the way a scanner does, so it can't be moved until the handle drops.
+    fn hold(path: &Path) -> File {
+        OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(path)
+            .expect("held")
+    }
+
+    #[test]
+    fn a_publication_waits_out_a_brief_hold_on_the_new_file() {
+        let scratch = crate::scratch::dir("publish-brief-hold");
+        let (from, to) = (scratch.join("next"), scratch.join("current"));
+        fs::write(&from, b"copy").expect("staged");
+        let held = hold(&from);
+        let release = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(200));
+            drop(held);
+        });
+        let published = publish_file(&from, &to);
+        release.join().expect("released");
+        published.expect("published once the hold ended");
+        assert_eq!(fs::read(&to).expect("published"), b"copy");
+        assert!(!from.exists(), "moved, not copied");
+    }
+
+    #[test]
+    fn a_publication_held_past_its_retries_moves_nothing() {
+        let scratch = crate::scratch::dir("publish-held");
+        let (from, to) = (scratch.join("next"), scratch.join("current"));
+        fs::write(&from, b"copy").expect("staged");
+        let held = hold(&from);
+        let error = publish_file(&from, &to).expect_err("still held");
+        drop(held);
+        assert_eq!(
+            error.raw_os_error(),
+            Some(ERROR_SHARING_VIOLATION.cast_signed())
+        );
+        assert_eq!(fs::read(&from).expect("staged copy kept"), b"copy");
+        assert!(!to.exists(), "nothing published");
+    }
 }

@@ -7,7 +7,9 @@ that can retry a previously authorized removal.
 
 ## Anthropic API key
 
-Settings → Accounts shows the Anthropic API key row for pasting, checking, and removing a key.
+NativeShell shows the Anthropic API key row in Settings → Connections and Welcome. On macOS,
+use the [signed first-light key check](mac-dev-bundle.md#first-light-anthropic-api-key-check)
+to add or replace a key.
 In the GPUI row, at the explicit Paste click, the UI thread samples the clipboard sequence number
 as metadata. A row-only Windows adapter reads the payload off the UI thread:
 it takes only Unicode text when present, never queries, reads or names any
@@ -31,10 +33,10 @@ Windows with its sequence number in place of the change count, so the same fake-
 cover both. Other platforms refuse the read. A
 validated paste stays in a zeroizing buffer until the brain replies with a one-use staging plan;
 only its trimmed byte length describes the key on the pipe.
-The shell-core writer puts chunks in Credential Manager at those authority-owned
-names in the background, then the shell sends `AnthropicKeyStaged { plan }`.
-On macOS the brain's account items sit in its private group, which the shell can't reach. So a
-dormant writer, `shell-core/src/platform/macos/key_stage.rs`, adds each chunk to the instance group
+On Windows the shell-core writer puts chunks in Credential Manager at those authority-owned
+names in the background. After staging on either platform the shell sends `AnthropicKeyStaged { plan }`.
+On macOS the brain's account items sit in its private group, which the shell can't reach. So
+`shell-core/src/platform/macos/key_stage.rs` adds each chunk to the instance group
 both signed roles share. `write_key_stage` routes there only in a `key-paste-acceptance` build.
 Storage's `platform/macos/stage.rs` holds the one exact selector both sides use. It is a generic
 password in `P.<instance group>`,
@@ -56,8 +58,7 @@ once the instance group admits this process as the brain; `Refused` otherwise. A
 refuses every paste before a plan is minted, and its retired pastes stay owed, never recorded as
 swept, until a later open reaches the stage. A refused open leaves those rows untouched, not even
 marked as tried, so only lifetimes that reach the stage count toward the two that prove a paste
-gone. Every vault open, the erase's included, takes it. The
-Mac paste stays dormant: only the acceptance build's shell offers it.
+gone. Every vault open, the erase's included, takes it.
 One 30-second deadline starts at the click and includes the read, the write and
 the save reply. Disconnect or expiry discards the read and prevents late
 replies or writes from triggering adoption. One native clipboard read can be
@@ -985,10 +986,10 @@ on every exit, including panic unwinding. `CredentialStore` is the seam for a ma
 On macOS, `platform::macos::credential::MacCredentialStore` is the native store, and
 `admitted_store()` returns it only through `MacCredentialStore::admitted`. A process that claims no
 application identifier, such as an unsigned or ad-hoc build, gets `Unsupported` there, so its
-not-found reads can never pass for an empty store. macOS still refuses every brain mode, so no product
-path opens it yet. The rest of this paragraph describes that private store; the paste stage,
-`StageStore`, reaches the instance group through storage's selector with UI set to Fail, and only
-reads and deletes (see the paste stage above). It uses the data protection keychain, never the
+not-found reads can never pass for an empty store. The signed first-light Dev brain opens the
+private store after parent-bound admission when the profile's authority is ready, not on a
+history-only open. The separate paste stage, `StageStore`, only reads and deletes in the
+instance group (see above). The private store uses the data protection keychain, never the
 file-based login keychain: one generic password per exact target, as the account under
 `CREDENTIAL_SERVICE`, not synchronizable, readable only while unlocked on this device. Every query
 pins one access group, the `com.apple.application-identifier` the process claims;

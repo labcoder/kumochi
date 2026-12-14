@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use super::models::{self, Seal};
 use crate::Untrusted;
+use crate::{PartialFile, PublishRefused};
 
 fn anchor() -> Result<PathBuf, Untrusted> {
     #[cfg(test)]
@@ -84,15 +85,15 @@ pub fn keep_model_final(file: &File, path: &Path) -> Result<(), Untrusted> {
 ///
 /// # Errors
 /// Refuses a missing, untrusted or locked partial as in [`crate::open_private_write`].
-pub fn open_model_write(path: &Path) -> Result<File, Untrusted> {
+pub fn open_model_write(path: &Path) -> Result<PartialFile, Untrusted> {
     models::open_private_write(&anchor()?, path)
 }
 
 /// Makes a partial from [`open_model_write`] writable, unsealing a stopped publish's file.
 ///
 /// # Errors
-/// Refuses a failed lock, identity check or reopen as in [`crate::resume_private_write`].
-pub fn resume_model_write(file: File, path: &Path) -> Result<File, Untrusted> {
+/// Refuses a failed identity check or reopen as in [`crate::resume_private_write`].
+pub fn resume_model_write(file: PartialFile, path: &Path) -> Result<PartialFile, Untrusted> {
     models::resume_private_write(&anchor()?, file, path)
 }
 
@@ -100,28 +101,54 @@ pub fn resume_model_write(file: File, path: &Path) -> Result<File, Untrusted> {
 ///
 /// # Errors
 /// Refuses an existing entry or failed creation checks as in [`crate::create_private_file`].
-pub fn create_model_write(path: &Path) -> Result<File, Untrusted> {
+pub fn create_model_write(path: &Path) -> Result<PartialFile, Untrusted> {
     models::create_private_file(&anchor()?, path)
 }
 
-/// Deletes the named partial or final through its held parent.
+/// Deletes the named final through its held parent.
 ///
 /// # Errors
-/// Refuses an identity mismatch or failed deletion or flush as in [`crate::discard_entry`].
+/// Refuses a partial name, an identity mismatch or a failed deletion or flush.
 pub fn discard_model(file: File, parent: &File, path: &Path) -> Result<(), Untrusted> {
+    models::discard_final(&anchor()?, &file, parent, path)?;
+    drop(file);
+    Ok(())
+}
+
+/// Deletes a partial through its held parent while the partial is locked.
+///
+/// # Errors
+/// Refuses a final name, an identity mismatch or a failed deletion or flush as in [`crate::discard_entry`].
+pub fn discard_model_partial(
+    file: PartialFile,
+    parent: &File,
+    path: &Path,
+) -> Result<(), Untrusted> {
     models::discard_entry(&anchor()?, file, parent, path)
 }
 
-/// Seals and publishes `file`, whose name is `target`'s plus `.part`, without replacing a final.
+/// Seals and publishes `file`, whose name is `target`'s plus `.part`, without replacing a final,
+/// and returns a read-only descriptor of the final.
 ///
 /// # Errors
-/// Refuses invalid names, changed objects or failed publication as in [`crate::seal_and_publish`].
-/// A flush can fail after the final is visible.
-pub fn publish_model(file: File, parent: &File, target: &Path) -> Result<(), Untrusted> {
-    let mut name = OsString::from(target.file_name().ok_or(Untrusted::Unsafe)?);
+/// Refuses invalid names, changed objects or failed publication as in [`crate::seal_and_publish`],
+/// handing back what it left. A flush can fail after the final is visible.
+pub fn publish_model(
+    file: PartialFile,
+    parent: &File,
+    target: &Path,
+) -> Result<File, PublishRefused> {
+    let mut name = match target.file_name() {
+        Some(name) => OsString::from(name),
+        None => return Err(PublishRefused::partial(Untrusted::Unsafe, file)),
+    };
     name.push(".part");
+    let support = match anchor() {
+        Ok(support) => support,
+        Err(why) => return Err(PublishRefused::partial(why, file)),
+    };
     models::seal_and_publish(
-        &anchor()?,
+        &support,
         file,
         parent,
         &target.with_file_name(name),
@@ -137,6 +164,15 @@ pub fn publish_model(file: File, parent: &File, target: &Path) -> Result<(), Unt
 /// Refuses a non-folder, an untrusted tree or failed removal as in [`crate::remove_private_tree`].
 pub fn remove_model_tree(path: &Path) -> Result<(), Untrusted> {
     models::remove_private_tree(&anchor()?, path)
+}
+
+/// Deletes one model file, checked as a file in [`remove_model_tree`]'s tree. A missing file
+/// counts as removed only if its folder chain is admitted and the folder flush succeeds.
+///
+/// # Errors
+/// Refuses a folder, a link or an untrusted file as in [`crate::remove_private_file`].
+pub fn remove_model_file(path: &Path) -> Result<(), Untrusted> {
+    models::remove_private_file(&anchor()?, path)
 }
 
 #[cfg(test)]

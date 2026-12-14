@@ -16,9 +16,9 @@ pub use files::{
 pub use files::{pause_after_check, paused};
 pub use folders::{AppDataError, Today, local_app_data, roaming_app_data};
 pub use models::{
-    check_model_final, create_model_dir, create_model_write, discard_model, hold_model_creation,
-    keep_model_final, model_file, model_final, open_model_write, publish_model, remove_model_tree,
-    resume_model_write, validate_model_path,
+    check_model_final, create_model_dir, create_model_write, discard_model, discard_model_partial,
+    hold_model_creation, keep_model_final, model_file, model_final, open_model_write,
+    publish_model, remove_model_file, remove_model_tree, resume_model_write, validate_model_path,
 };
 
 pub use protected::{

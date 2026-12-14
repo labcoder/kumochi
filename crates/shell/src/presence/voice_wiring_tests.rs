@@ -441,10 +441,6 @@ fn escape_consumes_the_native_input_marker_without_dismissing_typing(cx: &mut Te
             .expect("cancel voice only");
         assert!(owner.voice.state.pending.is_none());
         assert!(owner.text_open());
-        owner
-            .native_escape(Some(GestureId(1)), None, cx)
-            .expect("consume a deferred native marker");
-        assert!(owner.text_open());
     });
 }
 

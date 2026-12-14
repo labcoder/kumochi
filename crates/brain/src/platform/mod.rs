@@ -359,11 +359,12 @@ pub use process::{
     containment, launch_detached, spawn, system_env,
 };
 pub(crate) use protected::{
-    Untrusted, check_model_final, create_model_dir, create_model_write, discard_model, hold_chain,
-    hold_model_chain, hold_model_creation, hold_or_create_plain, hold_plain, is_unsupported,
-    keep_model_final, mark, mark_len, marker, model_file, model_final, open_model_write,
-    owner_only_dir, private_dir, publish_model, remove_model_tree, remove_tree, resume_model_write,
-    unmark, validate_model_path,
+    Left, PartialFile, Untrusted, check_model_final, create_model_dir, create_model_write,
+    discard_model, discard_model_partial, hold_chain, hold_model_chain, hold_model_creation,
+    hold_or_create_plain, hold_plain, is_unsupported, keep_model_final, mark, mark_len, marker,
+    model_file, model_final, open_model_write, owner_only_dir, private_dir, publish_model,
+    remove_model_file, remove_model_tree, remove_tree, resume_model_write, unmark,
+    validate_model_path,
 };
 pub use runtime_admission::{Mode, admits_parent_bound, supports};
 pub(crate) use runtime_admission::{require_mode, serve_speech, serve_voice};

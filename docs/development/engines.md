@@ -718,8 +718,10 @@ Anthropic route uses, holding exactly one choice at index 0 with a `delta` objec
 
 This matches the streamed examples OpenAI and LM Studio publish. LM Studio also describes a name
 that arrives in pieces; a name on a later entry is `Protocol` here until a recording shows a
-server sends one. Neither `llama-server` nor Ollama documents a streamed call on `/v1`, so their recordings decide whether either needs a
-difference; until then there are no per-server flags. These fail as `Broken`, and a failure
+server sends one. The recordings show both servers fit this reader with no per-server flag.
+`llama-server` sends the id, type, name and first argument piece (`{`, not empty) in the call's
+first delta, then argument pieces alone, then `tool_calls` in an empty delta. Ollama sends the
+whole call in one delta beside `content: ""`. Both reason first, which the reader takes and drops. These fail as `Broken`, and a failure
 stays failed:
 
 | What arrives | `Broken` |
@@ -742,9 +744,12 @@ the picture's included, are zeroed when it drops; response bytes pass through th
 
 **Fixtures.** `fixtures/local/synthetic-*.sse` are written by hand, not recorded: a text stream in
 the shape `llama-server` documents, a call split across deltas in the shape LM Studio documents,
-and the same call whole in one delta. Two recordings sit beside them, one from `llama-server`
-b12774 and one from an isolated Ollama 0.40.19 instance whose stream carries reasoning first.
-Neither sends `usage` or a call. Their README says how they were recorded and what was redacted.
+and the same call whole in one delta. Recordings from `llama-server` b12774 and an isolated
+Ollama 0.40.19 instance sit beside them: a text answer from each, and from one model with tools
+and vision, a streamed `draw` call, the answer after its result, and the answer to a pictured
+request. None sends `usage`. Their README says how they were recorded and what was redacted. The
+local engine replays each recorded call to one ready `draw` and its stored item, and each
+recorded answer to its text alone (`engines::local::tests::each_recorded_*`).
 The reader replays each whole and split byte by byte, and every prefix of the split call ends
 `Truncated`.
 
@@ -803,8 +808,11 @@ outcomes, and a failure stays failed:
 
 Pieces handed out before a failure stay handed out and never count as a completed answer. A
 refusal head is classified by the shared head parser first, so one with no length, chunking or
-`Connection: close` is `Protocol`, not its status; the recordings each server needs before
-activation decide whether that matters.
+`Connection: close` is `Protocol`, not its status. Every recorded refusal is framed: tools sent
+to `llama-server` without its template engine, and a picture sent to either server for a model
+without a projector, each answer 500 with `Content-Length` and `Connection: close`, and read as
+`Refused { status: 500 }`. Ollama refuses no tools: it served them to a model with its template
+replaced, so there is no such head to record.
 
 **Waits and stopping.** One absolute `ROUND_DEADLINE` (120 s, a guess) starts before the grant is
 asked for and covers the grant (it's checked first on every poll, and again before the budget is
@@ -982,17 +990,23 @@ sequenceDiagram
 - **What it reads.** Only a 200 head is read: 401 or 403 is `AuthRequired`, other 4xx and 5xx
   are `Refused`, and any other status, or a head without framing, is `Protocol`. The body may
   reach 1 MiB and not one byte more. A body that ends before its declared length is `Truncated`.
-  Serde reads only `data[].id` and `data[].architecture.input_modalities`, from objects at every
-  level (a positional array, or a repeated `data`, `id`, `architecture` or `input_modalities`, is
-  `Protocol`), and counts every entry against 64 as it reads, before any is skipped or repeated.
-  `architecture` and `input_modalities` may be absent or null; when given, the modalities are a
-  list of strings, and the model reads text alone unless one is exactly `image`. Nothing of them
-  is kept but that answer. An empty id or one over 256 bytes is skipped. A repeated id lists the
-  model once, as text alone when any of its entries says so. A missing `data`, a non-string id or malformed JSON is `Protocol`. The model counts as
-  listed only by its exact id, so Ollama's `local-model:latest` doesn't list `local-model`.
+  Serde reads only `data[].id` and `data[].architecture.input_modalities`, from objects (a
+  positional array, or a repeated `data` or `id`, is `Protocol`), and counts every entry against
+  64 as it reads, before any is skipped or repeated. `architecture` and `input_modalities` may be
+  absent or null; when given, the modalities are a list of strings, and the model reads text alone
+  unless one is exactly `image`. An `architecture` in any other shape (a repeated `architecture`
+  or `input_modalities`, a non-object, modalities that aren't a list of strings) can only narrow:
+  its own model reads text alone, and no other model's answer changes, so one odd `architecture`
+  never retires the server. Nothing of them is kept but that answer. An empty id or one over 256
+  bytes is skipped. A repeated id lists the model once, as text alone when any of its entries says
+  so. A missing `data`, a missing or non-string id, nesting deeper than 128 levels or malformed
+  JSON is `Protocol`. The model counts as listed only by its exact id, so Ollama's
+  `local-model:latest` doesn't list `local-model`.
   The task returns only what the list says of the model (`Listed::No`, `TextOnly` or `Yes`), so
-  no server id reaches an event, a log or an error. `llama-server`'s recording lists its model as
-  text alone; Ollama's says nothing either way.
+  no server id reaches an event, a log or an error. `llama-server` lists `["text","image","video"]`
+  with the model's projector loaded, which reads as `Yes`, and `["text"]` without it, which
+  reads as text alone. Ollama's list says nothing either way, so on Ollama only the saver's word
+  decides.
 - **Which servers keep serving.** A check always ends the one before it: it revokes that check's
   fence and aborts its task.
   - Removal retires the server and reports `LocalOff`.
@@ -1031,11 +1045,18 @@ file yet: the new field needs a check that a build that doesn't know it reads th
 such a build, which sends no picture to a local server, can't widen it. A moved task's refusal still uses
 `ModelUnavailable`'s account copy, which activation must replace. Pictures also need:
 
-- **The real-server recordings** (a streamed call, two rounds, a pictured request,
-  `/v1/models` for a vision model, the refusal heads, and a pictured round's time to the first
-  byte). They settle the accepted `image_url` shape, what a vision model's list says, and whether
-  the idle wait and the 120 s round deadline, both guesses, hold for a 2 MiB picture. Nothing
-  switches on before them.
+- **The waits, from the recordings.** On the reference machine, a warm 2 MiB pictured round
+  got its head in 0.25 s (`llama-server`) and 1.8 s (Ollama), its first token in 1.4 to 1.8 s,
+  and ended in 5.4 to 13.4 s: well inside the 60 s idle wait and the 120 s round deadline. Two
+  cases aren't, and each needs a decision:
+  - **A cold load.** Ollama sends no head until the first token, so its head wait carries the
+    model load and the prefill. One cold load took 137 s to its head.
+  - **Runaway reasoning.** One Ollama round reasoned for 213 s and ended `length`. Kumochi sends
+    no `max_tokens`, so only the server's own limit bounds a round, and the deadline ends it as
+    `Deadline`.
+- **Ollama's cloud lookup.** Ollama 0.40.x's `serve` fetches model recommendations from
+  ollama.com at startup, even on an isolated loopback instance, unless `OLLAMA_NO_CLOUD=1` is
+  set. A server Kumochi launches itself must set it.
 - **The flips together:** `LOCAL_CHAT`, `facts::of(LocalChat).pictures`, the schema version, and
   deleting the test-only `PictureRoutes::local`. The test that `PictureRoutes::SHIPPED` agrees
   with every facts row keeps them in step.
