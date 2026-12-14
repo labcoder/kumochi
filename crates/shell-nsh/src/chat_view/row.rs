@@ -25,7 +25,7 @@ use nsh_core::{LiveRegion, PointerEvents};
 
 use super::answer::{self, Note, Notes};
 use super::{Conversation, Input, IssueRow, List};
-use crate::platform::shortcut::keys_wired;
+use crate::platform::shortcut::keys_heard;
 use crate::ui::button::{Kind, compact, compact_link_with_confirmation};
 use crate::ui::control::focus_ring;
 use crate::ui::text::body;
@@ -112,15 +112,19 @@ pub(super) fn row(list: List, assistant: &str, key: RowKey, row: Row) -> impl In
         (RowKey::Greeting, _) => centered(caption(
             strings.with_names(Text::OnboardingGreeting, assistant),
         ))
-        .child(caption(greeting_hint(
-            &strings,
-            keys_wired().then_some(shortcut::HEARD),
-        ))),
+        .child(greeting_caption(&strings)),
         (RowKey::Answer(_) | RowKey::AnswerAfter(..) | RowKey::Event(_), _) => {
             unreachable!("message keys are paired with message rows")
         }
         (RowKey::Work(..), _) => unreachable!("work keys are paired with work rows"),
     }
+}
+
+/// The greeting's hint: the talk keys while they're heard, else typing.
+fn greeting_caption(strings: &Strings) -> impl IntoElement + use<> {
+    let [howto, typing] = [Some(shortcut::HEARD), None]
+        .map(|chord| SharedString::from(greeting_hint(strings, chord)));
+    caption(move || if keys_heard() { &howto } else { &typing }.clone())
 }
 
 fn greeting_hint(strings: &Strings, chord: Option<ShortcutChord>) -> String {
@@ -880,6 +884,47 @@ mod tests {
             greeting_hint(&strings, Some(chord)),
             "Type below, or hold Right Ctrl + Win + F9 to speak"
         );
+    }
+
+    /// A greeting already shown stops naming the talk keys once they're lost. Mutations: read the
+    /// build's report; read the keys' state once.
+    #[test]
+    fn a_shown_greeting_drops_the_talk_keys_once_the_keys_are_lost() {
+        use nsh_core::element::{Component, NoEvent, Root, Scope};
+        use nsh_core::{ApproxTextEngine, Core, MountItem, Points};
+
+        struct Greeting;
+
+        impl Component for Greeting {
+            type Props = ();
+            type Event = NoEvent;
+
+            fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+                crate::platform::shortcut::lose_keys_later();
+                greeting_caption(&Strings::english())
+            }
+        }
+
+        let said = |core: &mut Core<ApproxTextEngine>| {
+            let items = core.commit().expect("the greeting changed").items;
+            items.into_iter().find_map(|item| match item {
+                MountItem::Text { text, .. } => Some(text.text.clone()),
+                _ => None,
+            })
+        };
+        let mut core = Core::new(
+            ApproxTextEngine,
+            nsh_core::Size::new(Points(440.0), Points(200.0)),
+        );
+        core.set_tokens(crate::ui::theme::tokens().expect("the product theme"));
+        core.mount_root(&Root::new::<Greeting>(|| ()));
+        assert_eq!(
+            said(&mut core).as_deref(),
+            Some("Type below, or hold Ctrl + Alt to speak")
+        );
+        crate::platform::shortcut::lose_keys_now();
+        core.run_component_tasks();
+        assert_eq!(said(&mut core).as_deref(), Some("Type a message below."));
     }
 
     #[test]

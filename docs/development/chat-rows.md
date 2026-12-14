@@ -119,9 +119,11 @@ still match. `measured_anchor` accepts a current index and returns a retained ev
 offset; for a non-message row it snaps to the nearest stored message. If the event is
 evicted, there is no anchor to restore.
 
-The greeting offers typing alone when the backend has no shortcut keys. When keys are wired,
-it also names the message box's talk chord (`input::shortcut::HEARD`), even if the listener
-is temporarily unavailable.
+The greeting offers typing alone while the dock's keys aren't heard: the backend has none, or
+they were refused or lost. While they're heard it also names the message box's talk chord
+(`input::shortcut::HEARD`), even if the shortcut editor's listener is unavailable. It reads
+`shortcut::keys_heard`, the keys' state in the shortcut section the pump last published, so a
+loss after the greeting shows changes it in place.
 
 The greeting appears only for a confirmed empty history. An empty first page for a known
 thread and a committed Clear are confirmation; a failed read is not. Pass the pending
