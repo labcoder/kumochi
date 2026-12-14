@@ -1065,8 +1065,8 @@ stateDiagram-v2
   as already activated, and installing sends nothing.
 - **Esc during recovery.** While awaiting, Esc drops the held chunks, granting their credit, and
   keeps a clear intent through disconnects and Retry: the next complete `Scenes` clears every id
-  it names in one `ClearDrawing`. A connection still awaiting with nothing held or shown has
-  nothing to recover yet, so it doesn't count as a drawing and the press goes to the panel. Once `Scenes` has arrived, Esc clears the shown and recovering
+  it names in one `ClearDrawing`. A legacy wait with nothing held or shown has nothing to
+  recover yet, so it doesn't count as a drawing: the press goes on down the Esc order. Once `Scenes` has arrived, Esc clears the shown and recovering
   scenes at once and leaves no intent, so a later scene is never cleared by it.
 - **Cleared ids.** The shell remembers the newest 64 cleared ids [guess]. One that `Scenes` lists
   again, after a clear the brain never got, is sent again and never shown.
@@ -1726,7 +1726,9 @@ The 32 KiB chunk packing target is not a cap on a legal step's binary form: numb
 expands in postcard. One whole event may travel alone up to the 256 KiB data-payload cap.
 Bounded sequence decoding limits entries before extending a list. Return data credit per staged
 chunk, not only on final install; a log may exceed the 512 KiB credit window. Chunks received
-before membership withhold credit and are thereby bounded by that window. Encoded staging is
+before membership withhold credit and are thereby bounded by that window. They are a recovery
+under way, so with the typing panel open Esc clears them first, through the presenter, as it
+does a held legacy chunk: their credit returns and the next `ScenesV1` clears what it names. Encoded staging is
 limited to 32 MiB per scene and 128 MiB across four, including frame headers, independently of
 the 64 MiB prepared-geometry residency budget. B4 enforces accumulated counts/bytes and measures
 a process-memory staging proxy; these wire-policy caps are not a measured heap bound.

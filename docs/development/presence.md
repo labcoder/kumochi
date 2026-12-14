@@ -687,8 +687,9 @@ the answer text, and hands it the steps it lets through.
   oldest, so a `ClearDrawing` never names more than four.
 - `drawing()` is true while a scene is shown, chunks are held for `Scenes`, or named scenes are
   still receiving, so Esc with nothing moving clears, recovery included. A moving run still stops
-  first. A connection that hasn't described its scenes and holds nothing isn't drawing, so Esc
-  dismisses the open panel then.
+  first. A connection that hasn't described its scenes and holds nothing isn't drawing here,
+  so Esc goes on down its order; the presenter's own held recovery still counts for the open
+  typing panel.
 - On a disconnect the shown scenes stay until the next `Scenes` reconciles them; recovery state
   and held chunks go.
 - Scene ids, revisions and counts are the only things it reports; its errors never carry labels.

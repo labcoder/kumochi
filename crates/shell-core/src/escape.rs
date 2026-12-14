@@ -206,8 +206,13 @@ pub fn decide(activity: Activity, panel: Panel) -> Escape {
 
 /// [`decide`], with a drawing the presenter holds counted while the typing panel is open.
 pub fn local_decision(mut activity: Activity, panel: Panel, presenter: &Presenter) -> Escape {
-    activity.drawing |= matches!(panel, Panel::Open) && presenter.holds_scenes();
+    activity.drawing |= matches!(panel, Panel::Open) && presenter_clears(presenter);
     decide(activity, panel)
+}
+
+/// Esc's clear is the presenter's: it holds scenes, or recovery chunks before their membership.
+fn presenter_clears(presenter: &Presenter) -> bool {
+    presenter.holds_scenes() || presenter.holds_recovery()
 }
 
 /// The run Esc's stop would stop at `now`: the moving run, else the one whose drawing still
@@ -299,7 +304,7 @@ pub fn clear(runs: &mut Runs, presenter: &Presenter) -> Cleared {
     let effect = runs.clear();
     Cleared {
         credit: effect.credit,
-        then: if presenter.holds_scenes() {
+        then: if presenter_clears(presenter) {
             AfterClear::Presenter
         } else {
             AfterClear::Tell(effect.clear)
@@ -635,7 +640,10 @@ mod tests {
     };
     use crate::drawing::Chunk;
     use crate::link::output::ActiveRun;
-    use crate::presenter::fixture::{begin, commit_as, live, presenter, rect};
+    use crate::presenter::fixture::{
+        FRAME, arrive, begin, commit_as, controls, credit, described, live, presenter, rect,
+        scene_ids, snapshot,
+    };
     use crate::runs::Runs;
     use crate::settings::Field;
 
@@ -752,6 +760,34 @@ mod tests {
         let cleared = clear(&mut runs, &presenter);
         assert_eq!(cleared.credit, 40, "the held chunk's withheld credit");
         assert!(matches!(cleared.then, AfterClear::Tell(None)));
+        assert_eq!(typing_panel_decision(&runs, &presenter), Escape::Dismiss);
+    }
+
+    #[test]
+    fn a_v1_snapshot_held_before_its_membership_takes_the_first_esc_and_never_shows() {
+        let mut runs = Runs::default();
+        let mut presenter = presenter();
+        let now = Instant::now();
+        runs.connected(1);
+        let held = arrive(&mut presenter, snapshot(MARKED, rect("held")), now)
+            .expect("a chunk before membership");
+        assert_eq!(credit(&held), 0, "held with its credit withheld");
+        assert_eq!(typing_panel_decision(&runs, &presenter), Escape::Clear);
+        let cleared = clear(&mut runs, &presenter);
+        assert_eq!(cleared.credit, 0, "the runs hold nothing");
+        assert!(matches!(cleared.then, AfterClear::Presenter));
+        let effects = presenter.clear(now).expect("the presenter's clear");
+        assert_eq!(credit(&effects), FRAME, "the held chunk's withheld credit");
+        assert_eq!(typing_panel_decision(&runs, &presenter), Escape::Dismiss);
+        let effects = described(&mut presenter, &[MARKED], now);
+        assert_eq!(
+            controls(&effects),
+            [&ControlToBrain::ClearDrawing {
+                scene_ids: vec![MARKED]
+            }],
+            "the cleared recovery is cleared at the brain once named"
+        );
+        assert_eq!(scene_ids(&presenter), Vec::<SceneId>::new());
         assert_eq!(typing_panel_decision(&runs, &presenter), Escape::Dismiss);
     }
 
