@@ -1,12 +1,13 @@
-//! One conversation's draft: its generation, its writer, the words parked while no editor is
-//! mounted, its one unsent item, and the claims that say where sent words come home.
+//! One conversation's draft: its generation, its writer and the editors waiting to write it, the
+//! words parked while no editor is mounted, its one unsent item, the one write in flight to its
+//! writer, and the one permit out for it.
 
 use std::fmt;
 use std::mem;
 
 use kumochi_protocol::message::{Content, RunId, ThreadId};
 
-use super::{EditorId, Gen, Kind, SlotKey, Source, Write};
+use super::{Answer, EditorId, Gen, Kind, SlotKey, Source, Write, WriteId};
 
 /// Why words came back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,13 +48,42 @@ pub(super) struct Unsent {
     pub(super) why: Why,
 }
 
-/// A conditional write in flight: the generation it mints, the exact source it needs, and
-/// whether it carries the unsent item, which stays reserved until the editor takes it.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct Pending {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Purpose {
+    /// A takeover: the parked words for an editor that can't have typed yet.
+    Take,
+    /// Empties the field a send was pressed in.
+    Clear,
+    /// Brings the unsent item into the field; the item stays reserved until the answer.
+    Carry,
+    /// Puts back what a withdrawn write replaced.
+    Resync,
+    /// A carrying write whose item a veto dropped: applied, it is undone by a resync.
+    Withdrawn,
+}
+
+/// The one write in flight to the slot's writer, outstanding until the editor answers it.
+#[derive(Clone)]
+struct Out {
+    id: WriteId,
     generation: Gen,
     cond: Source,
-    carries: bool,
+    purpose: Purpose,
+    /// What the field becomes if it applies.
+    words: Content,
+    /// What the field held before.
+    prior: Content,
+}
+
+/// A permit out for this slot: no other send may start until Link takes or refuses it.
+#[derive(Clone)]
+struct Reserved {
+    id: u64,
+    pair: u64,
+    source: Source,
+    kind: Kind,
+    /// The pressing field's words, when it left at exactly the pressed source.
+    left: Option<Content>,
 }
 
 #[derive(Clone)]
@@ -63,11 +93,14 @@ pub(super) struct Slot {
     /// The most edits an event at `generation` has counted; an event with fewer is older.
     seen: u32,
     pub(super) writer: Option<EditorId>,
-    /// An editor whose entry waits for the writer's final snapshot.
-    pub(super) next: Option<EditorId>,
+    /// Editors whose entry waits for the writer's final snapshot, newest last; read-only.
+    pub(super) waiting: Vec<EditorId>,
     pub(super) parked: Content,
     pub(super) unsent: Option<Unsent>,
-    offer: Option<Pending>,
+    out: Option<Out>,
+    reserved: Option<Reserved>,
+    /// Sent words still in the field: the generation and edit count a declined clear left it at.
+    sent_in_field: Option<(Gen, u32)>,
 }
 
 impl fmt::Debug for Slot {
@@ -76,6 +109,7 @@ impl fmt::Debug for Slot {
             .field("key", &self.key)
             .field("generation", &self.generation)
             .field("writer", &self.writer)
+            .field("waiting", &self.waiting)
             .field("parked_len", &self.parked.len())
             .field(
                 "unsent",
@@ -84,7 +118,15 @@ impl fmt::Debug for Slot {
                     .as_ref()
                     .map(|item| (item.why, item.words.len())),
             )
-            .field("offer", &self.offer)
+            .field(
+                "out",
+                &self
+                    .out
+                    .as_ref()
+                    .map(|out| (out.id, out.generation, out.purpose, out.words.len())),
+            )
+            .field("reserved", &self.reserved.as_ref().map(|r| r.id))
+            .field("sent_in_field", &self.sent_in_field)
             .finish_non_exhaustive()
     }
 }
@@ -96,120 +138,267 @@ impl Slot {
             generation,
             seen: 0,
             writer: None,
-            next: None,
+            waiting: Vec::new(),
             parked: Content::default(),
             unsent: None,
-            offer: None,
+            out: None,
+            reserved: None,
+            sent_in_field: None,
         }
     }
 
-    pub(super) fn take(&mut self, editor: EditorId) -> Write {
+    /// The takeover write: unconditional, since the editor taking it is still read-only. Its words
+    /// stay owed to the slot until the editor answers, so a leave before it lands keeps them.
+    pub(super) fn take(&mut self, editor: EditorId, id: WriteId) -> Write {
+        self.writer = Some(editor);
+        let words = mem::take(&mut self.parked);
+        self.out = Some(Out {
+            id,
+            generation: self.generation,
+            cond: Source {
+                editor,
+                basis: self.generation,
+                edits: 0,
+            },
+            purpose: Purpose::Take,
+            words: words.clone(),
+            prior: Content::default(),
+        });
         Write {
+            id,
             editor,
             generation: self.generation,
             if_at: None,
-            words: mem::take(&mut self.parked),
+            words,
         }
     }
 
-    /// Whether `source` is current, settling an outstanding write against it: an event at the
-    /// write's generation means it was applied; one at the old generation from anywhere but its
-    /// exact source means it was declined. An event at exactly that source is moot, since the
-    /// write replaces the field it was made in.
+    /// Whether `source` is the writer's, at the generation it last answered for, and no older
+    /// than an event already counted there. Nothing is current while a write is in flight.
     pub(super) fn current(&mut self, source: Source) -> bool {
-        if let Some(offer) = self.offer {
-            if offer.generation == source.basis {
-                self.adopt(offer.generation);
-                self.offer = None;
-                if offer.carries {
-                    self.unsent = None;
-                }
-            } else if offer.cond == source {
-                return false;
-            } else if source.basis == self.generation && source.edits >= self.seen {
-                self.offer = None;
-            }
-        }
-        let current = source.basis == self.generation && source.edits >= self.seen;
+        let current = self.writer == Some(source.editor)
+            && self.out.is_none()
+            && source.basis == self.generation
+            && source.edits >= self.seen;
         if current {
             self.seen = source.edits;
+            if self
+                .sent_in_field
+                .is_some_and(|(_, edits)| source.edits > edits)
+            {
+                self.sent_in_field = None;
+            }
         }
         current
     }
 
+    /// The field still holds words already sent, untouched since its clear was declined.
+    pub(super) fn holds_sent(&self, source: Source) -> bool {
+        self.sent_in_field == Some((source.basis, source.edits))
+    }
+
     fn adopt(&mut self, generation: Gen) {
+        if generation != self.generation {
+            self.sent_in_field = None;
+        }
         self.generation = generation;
         self.seen = 0;
     }
 
-    pub(super) fn leave(&mut self, source: Source, words: Content, fresh: Gen) -> Option<Write> {
-        if self.next == Some(source.editor) {
-            self.next = None;
+    /// The writer answered write `id`. An applied withdrawn write is answered with a resync.
+    pub(super) fn answered(
+        &mut self,
+        id: WriteId,
+        answer: Answer,
+        fresh: impl FnOnce() -> (WriteId, Gen),
+    ) -> Option<Write> {
+        let out = self.out.take_if(|out| out.id == id)?;
+        match answer {
+            Answer::Applied(source) if source.basis == out.generation => {
+                self.adopt(out.generation);
+                self.seen = source.edits;
+                match out.purpose {
+                    Purpose::Carry => self.unsent = None,
+                    Purpose::Withdrawn => {
+                        let (id, generation) = fresh();
+                        return Some(self.offer(
+                            id,
+                            generation,
+                            source,
+                            Purpose::Resync,
+                            out.prior,
+                            out.words,
+                        ));
+                    }
+                    Purpose::Take | Purpose::Clear | Purpose::Resync => {}
+                }
+            }
+            Answer::Applied(source) | Answer::Declined(source) => {
+                if source.basis == self.generation {
+                    self.seen = self.seen.max(source.edits);
+                    if out.purpose == Purpose::Clear {
+                        // shortcut: custody can't see the text, so a field emptied before it declined
+                        // still counts as holding the sent words until its next edit; one key frees it.
+                        self.sent_in_field = Some((source.basis, source.edits));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// The writer, or a waiting editor, stops. A writer's final snapshot is always kept: parked,
+    /// or, at exactly the source a write in flight was made for, replaced by what that write
+    /// makes, or, at exactly a permit's source, held for that permit. Returns the takeover for the
+    /// newest waiting editor.
+    pub(super) fn leave(
+        &mut self,
+        source: Source,
+        words: Content,
+        mut fresh: impl FnMut() -> (WriteId, Gen),
+    ) -> Option<Write> {
+        if let Some(at) = self.waiting.iter().position(|&e| e == source.editor) {
+            self.waiting.remove(at);
             return None;
         }
         if self.writer != Some(source.editor) {
             return None;
         }
         self.writer = None;
-        match self.offer.filter(|offer| offer.cond == source) {
-            Some(offer) => {
-                self.adopt(offer.generation);
-                self.offer = None;
-                self.parked = match self.unsent.take().filter(|_| offer.carries) {
-                    Some(item) => join(item.words, &words),
-                    None => Content::default(),
-                };
-            }
-            None if self.current(source) => {
-                self.parked = words;
-                if source.edits > 0 {
-                    self.adopt(fresh);
+        let mut sent = self.holds_sent(source);
+        let mut at = source;
+        let words = match self.out.take() {
+            Some(out) if source.basis == out.generation || source == out.cond => {
+                let applied = source.basis == out.generation;
+                if !applied {
+                    at = Source {
+                        basis: out.generation,
+                        edits: 0,
+                        ..source
+                    };
+                }
+                if out.purpose == Purpose::Carry {
+                    self.unsent = None;
+                }
+                self.generation = out.generation;
+                match out.purpose {
+                    Purpose::Withdrawn if !applied => words,
+                    Purpose::Withdrawn if source.edits == 0 => out.prior,
+                    _ if applied => words,
+                    _ => out.words,
                 }
             }
-            None => {}
-        }
-        self.offer = self
-            .offer
-            .filter(|offer| offer.cond.editor != source.editor);
-        let next = self.next.take()?;
-        self.writer = Some(next);
-        Some(self.take(next))
-    }
-
-    /// Spends the generation a send was pressed at, returning the write that empties its field.
-    /// Canned words were never the field's, so they spend nothing.
-    pub(super) fn spend(&mut self, source: Source, kind: Kind, fresh: Gen) -> Option<Write> {
-        if kind == Kind::Canned {
-            return None;
-        }
-        let clear = Pending {
-            generation: fresh,
-            cond: source,
-            carries: false,
+            Some(out) if out.purpose == Purpose::Take => join(out.words, &words),
+            out => {
+                sent |= out.is_some_and(|out| out.purpose == Purpose::Clear);
+                match &mut self.reserved {
+                    Some(reserved)
+                        if reserved.source == source && reserved.kind != Kind::Canned =>
+                    {
+                        reserved.left = Some(words);
+                        sent = false;
+                        Content::default()
+                    }
+                    _ => words,
+                }
+            }
         };
-        Some(self.offer(clear, Content::default()))
-    }
-
-    fn offer(&mut self, pending: Pending, words: Content) -> Write {
-        self.offer = Some(pending);
-        Write {
-            editor: pending.cond.editor,
-            generation: pending.generation,
-            if_at: Some(pending.cond),
-            words,
+        if at.edits > 0 || at.basis != self.generation {
+            let (_, generation) = fresh();
+            self.generation = generation;
         }
+        self.seen = 0;
+        self.parked = words;
+        self.sent_in_field = (sent && !self.parked.is_empty()).then_some((self.generation, 0));
+        let next = self.waiting.pop()?;
+        let (id, _) = fresh();
+        Some(self.take(next, id))
     }
 
-    fn carrying(&mut self, cond: Source, words: Content, generation: Gen) -> Write {
-        let carries = true;
-        self.offer(
-            Pending {
-                generation,
-                cond,
-                carries,
-            },
+    /// Reserves the slot for a permit made at `source`.
+    pub(super) fn reserve(&mut self, id: u64, pair: u64, source: Source, kind: Kind) {
+        self.reserved = Some(Reserved {
+            id,
+            pair,
+            source,
+            kind,
+            left: None,
+        });
+    }
+
+    pub(super) fn reserved(&self) -> Option<u64> {
+        self.reserved.as_ref().map(|r| r.id)
+    }
+
+    /// Whether a permit on `pair` reserves the slot, and if so whether it holds a left field's words.
+    pub(super) fn reserved_on(&self, pair: u64) -> Option<bool> {
+        self.reserved
+            .as_ref()
+            .filter(|r| r.pair == pair)
+            .map(|r| r.left.is_some())
+    }
+
+    /// Link took the permit's frame: spends the generation it was pressed at, returning the write
+    /// that empties its field if it's still at the pressed source; the editor's answer tells. A
+    /// field that can't get the clear is marked as holding sent words. Canned words were never
+    /// the field's, so they spend nothing.
+    pub(super) fn spend(&mut self, fresh: impl FnOnce() -> (WriteId, Gen)) -> (Option<Write>, Gen) {
+        let Some(reserved) = self.reserved.take() else {
+            return (None, self.generation);
+        };
+        if reserved.kind == Kind::Canned || reserved.left.is_some() {
+            return (None, self.generation);
+        }
+        let clearable = self.writer == Some(reserved.source.editor)
+            && self.out.is_none()
+            && reserved.source.basis == self.generation;
+        if !clearable {
+            self.sent_in_field = Some((self.generation, self.seen));
+            return (None, self.generation);
+        }
+        let (id, generation) = fresh();
+        let clear = self.offer(
+            id,
+            generation,
+            reserved.source,
+            Purpose::Clear,
+            Content::default(),
+            Content::default(),
+        );
+        (Some(clear), generation)
+    }
+
+    /// Link refused the permit's frame: the words stay, or come back if their field left.
+    pub(super) fn release(&mut self, fresh: impl FnOnce() -> (WriteId, Gen)) -> Option<Write> {
+        let words = self.reserved.take()?.left?;
+        self.home(self.generation, Why::NotSent, words, fresh)
+    }
+
+    fn offer(
+        &mut self,
+        id: WriteId,
+        generation: Gen,
+        cond: Source,
+        purpose: Purpose,
+        words: Content,
+        prior: Content,
+    ) -> Write {
+        let write = Write {
+            id,
+            editor: cond.editor,
+            generation,
+            if_at: Some(cond),
+            words: words.clone(),
+        };
+        self.out = Some(Out {
+            id,
+            generation,
+            cond,
+            purpose,
             words,
-        )
+            prior,
+        });
+        write
     }
 
     /// Words come home: into the field only at the untouched spent generation, else as the
@@ -219,54 +408,74 @@ impl Slot {
         spent: Gen,
         why: Why,
         words: Content,
-        fresh: Gen,
+        fresh: impl FnOnce() -> (WriteId, Gen),
     ) -> Option<Write> {
-        if self.unsent.is_none() && self.offer.is_none() && self.generation == spent {
-            let Some(editor) = self.writer else {
-                self.parked = words;
-                self.adopt(fresh);
-                return None;
-            };
-            let cond = Source {
-                editor,
-                basis: spent,
-                edits: 0,
-            };
-            self.unsent = Some(Unsent {
-                words: words.clone(),
-                why,
+        let untouched = self.unsent.is_none()
+            && self.out.is_none()
+            && self.parked.is_empty()
+            && self.sent_in_field.is_none()
+            && self.generation == spent
+            && self.seen == 0;
+        if !untouched {
+            self.unsent = Some(match self.unsent.take() {
+                Some(item) => Unsent {
+                    words: join(item.words, &words),
+                    why: item.why,
+                },
+                None => Unsent { words, why },
             });
-            return Some(self.carrying(cond, words, fresh));
+            return None;
         }
-        self.unsent = Some(match self.unsent.take() {
-            Some(item) => Unsent {
-                words: join(item.words, &words),
-                why: item.why,
-            },
-            None => Unsent { words, why },
+        let (id, generation) = fresh();
+        let Some(editor) = self.writer else {
+            self.parked = words;
+            self.adopt(generation);
+            return None;
+        };
+        let cond = Source {
+            editor,
+            basis: spent,
+            edits: 0,
+        };
+        self.unsent = Some(Unsent {
+            words: words.clone(),
+            why,
         });
-        None
+        Some(self.offer(
+            id,
+            generation,
+            cond,
+            Purpose::Carry,
+            words,
+            Content::default(),
+        ))
     }
 
-    pub(super) fn restore(&mut self, source: Source, field: &str, fresh: Gen) -> Option<Write> {
+    /// Puts the unsent item first in the field, then a blank line, then `field`.
+    pub(super) fn restore(
+        &mut self,
+        source: Source,
+        field: &str,
+        fresh: impl FnOnce() -> (WriteId, Gen),
+    ) -> Option<Write> {
+        if self.holds_sent(source) {
+            return None;
+        }
         let words = join(self.unsent.as_ref()?.words.clone(), field);
-        Some(self.carrying(source, words, fresh))
+        let (id, generation) = fresh();
+        Some(self.offer(id, generation, source, Purpose::Carry, words, field.into()))
     }
 
-    pub(super) fn stands(&self, write: &Write) -> bool {
-        self.writer == Some(write.editor)
-            && match write.if_at {
-                Some(_) => self
-                    .offer
-                    .is_some_and(|offer| offer.generation == write.generation),
-                None => self.generation == write.generation,
-            }
-    }
-
-    /// A clear or erase: the item and any write carrying it are gone.
+    /// A clear or erase: the item is gone, and a write carrying it is undone if it lands.
     pub(super) fn drop_unsent(&mut self) {
         self.unsent = None;
-        self.offer = self.offer.filter(|offer| !offer.carries);
+        if let Some(out) = self
+            .out
+            .as_mut()
+            .filter(|out| out.purpose == Purpose::Carry)
+        {
+            out.purpose = Purpose::Withdrawn;
+        }
     }
 }
 
