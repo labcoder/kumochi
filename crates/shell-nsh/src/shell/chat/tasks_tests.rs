@@ -2036,7 +2036,8 @@ fn a_held_send_comes_back_only_to_the_pane_it_was_typed_on() {
 
 /// Words the pair's readiness gave back to task 3's box go again only from there: resent after
 /// the box moved to Kumo's chat, they go nowhere and stay in the box; resent on task 3's pane,
-/// they go once. Mutation: route a resend by the pane the box shows now.
+/// they go once, and an echo of them after that goes nowhere. Mutation: route a resend by the pane
+/// the box shows now, or keep its receipt after it is used.
 #[test]
 fn a_resend_goes_only_where_its_words_were_first_sent() {
     for moved in [true, false] {
@@ -2046,8 +2047,9 @@ fn a_resend_goes_only_where_its_words_were_first_sent() {
         if moved {
             let _ = shell.native(NativeEvent::Tasks(visit, TasksInput::Leave), Instant::now());
         }
-        let resend = compose::Input::Resend("yes".into());
-        let _ = shell.native(NativeEvent::Compose(composer, resend), Instant::now());
+        let resend =
+            || NativeEvent::Compose(composer.clone(), compose::Input::Resend("yes".into()));
+        let _ = shell.native(resend(), Instant::now());
         let sent_now = typed(&sent);
         if moved {
             assert_eq!(box_told(&mut shell).0, []);
@@ -2064,6 +2066,9 @@ fn a_resend_goes_only_where_its_words_were_first_sent() {
                 }]
             );
         }
+        let _ = shell.native(resend(), Instant::now());
+        assert_eq!(box_told(&mut shell).0, []);
+        assert_eq!(typed(&sent), []);
     }
 }
 

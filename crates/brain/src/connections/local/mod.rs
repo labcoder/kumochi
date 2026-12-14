@@ -25,7 +25,7 @@ use zeroize::Zeroizing;
 
 use self::endpoint::LoopbackEndpoint;
 use crate::config::tuning::ModelTuning;
-use crate::connections::chat::reader::{Broken, Piece, Reader};
+use crate::connections::chat::reader::{Broken, End, Piece, Reader};
 use crate::connections::chat::request::{ChatBody, Refused};
 use crate::connections::model::budget::Budget;
 use crate::connections::model::conn::{ModelConn, Upload};
@@ -193,7 +193,7 @@ impl<L: Lease> Drop for Attempt<L> {
     }
 }
 
-/// Sends `body` to `endpoint` once `ask` grants a lease, and hands its pieces to `out`. One
+/// Sends `body` to `endpoint` once `ask` grants a lease, and hands its pieces to `out`, then says how the stream ended. One
 /// absolute [`ROUND_DEADLINE`] covers the grant, the connection, the upload, the response and
 /// every wait on `out`. Dropping the future closes the connection before the lease settles;
 /// nothing is retried or resent.
@@ -209,7 +209,7 @@ pub(crate) async fn stream<L: Lease>(
     ask: impl Future<Output = Option<L>>,
     budget: &Budget,
     out: impl Sink,
-) -> Result<(), Failure> {
+) -> Result<End, Failure> {
     stream_by(endpoint, fence, body, ask, budget, out, ROUND_DEADLINE).await
 }
 
@@ -221,7 +221,7 @@ async fn stream_by<L: Lease>(
     budget: &Budget,
     out: impl Sink,
     deadline: Duration,
-) -> Result<(), Failure> {
+) -> Result<End, Failure> {
     let by = Instant::now() + deadline;
     // The deadline is polled first, so nothing ready after it passes can still run.
     tokio::select! {
@@ -241,7 +241,7 @@ async fn round<L: Lease>(
     budget: &Budget,
     mut out: impl Sink,
     by: Instant,
-) -> Result<(), Failure> {
+) -> Result<End, Failure> {
     let request = request(endpoint, body);
     let lease = ask.await.ok_or(Failure::Rebuild)?;
     // A picture goes only under the coordinator's grant for it, which each write rechecks.
@@ -318,8 +318,7 @@ async fn round<L: Lease>(
             taken_within(&mut out, tuning.backpressure, by).await?;
         }
     }
-    reader.finish()?;
-    Ok(())
+    Ok(reader.finish()?)
 }
 
 /// The whole request to `endpoint`: fixed text, the endpoint's own authority and the body. It

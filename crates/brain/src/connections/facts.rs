@@ -22,7 +22,7 @@ pub(crate) const KINDS: [ConnectionKind; COUNT] = [
 pub(crate) enum Replay {
     /// Native items, which carry their round's text.
     Carried,
-    /// Native tool calls only, beside their round's text.
+    /// Native tool calls only, beside their round's text, each paired with its result.
     Calls,
     /// Text only.
     Text,
@@ -71,7 +71,7 @@ pub(crate) const fn of(kind: ConnectionKind) -> Facts {
         ConnectionKind::LocalChat => Facts {
             index: 3,
             stored: "local_chat",
-            replay: Replay::Text,
+            replay: Replay::Calls,
             pictures: false,
             repair_notes: false,
         },
@@ -134,7 +134,7 @@ mod tests {
                 ConnectionKind::LocalChat,
                 3,
                 "local_chat",
-                Replay::Text,
+                Replay::Calls,
                 false,
             ),
         ] {

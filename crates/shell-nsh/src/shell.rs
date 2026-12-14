@@ -413,7 +413,7 @@ impl KeysRole {
 
 /// Whether the dock's keys are heard, and if not, why.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum KeysState {
+pub(super) enum KeysState {
     #[default]
     Armed,
     /// The build's report doesn't wire the keys: nothing failed, there's no shortcut yet.
@@ -865,7 +865,7 @@ impl Shell {
 
     fn with_chat(link: LinkHandle, chat: chat::Chat, cuts: CutView) -> Self {
         let prefs = Settings::default();
-        let shortcut = ShortcutSection::from(&prefs.shortcut);
+        let shortcut = ShortcutSection::project(&prefs.shortcut, KeysState::Armed);
         Self {
             link,
             pulls: pointer::PullTarget::default(),
@@ -1027,7 +1027,7 @@ impl Shell {
     pub(crate) fn start(&mut self, report: Report, now: Instant) -> Option<Post> {
         if !keys_wired_for(report) {
             self.keys.state = KeysState::Unwired;
-            self.shortcut = self.shortcut.unwired();
+            self.shortcut = ShortcutSection::project(&self.prefs.shortcut, self.keys.state);
         }
         self.plain_escape.failed |= report.get(Role::Escape) != Capability::Available;
         self.watch_failed |= report.get(Role::Pointer) != Capability::Available;
@@ -1668,7 +1668,7 @@ impl Shell {
             self.prefs
                 .check_shortcut(serial, Listener::Unavailable, |_, _| false);
         }
-        let section = self.shortcut.with_binding(&self.prefs.shortcut);
+        let section = ShortcutSection::project(&self.prefs.shortcut, self.keys.state);
         if section != self.shortcut {
             if section.route != self.shortcut.route {
                 ShortcutLease::retire(self.shortcut.route.serial);

@@ -130,7 +130,8 @@ fn a_local_tasks_build_is_its_own_text_alone() {
             message(Role::User, "second ask"),
         ]
     );
-    assert_eq!(built.request.tools, Vec::new());
+    let offered: Vec<_> = built.request.tools.iter().map(|tool| tool.name).collect();
+    assert_eq!(offered, ["draw"]);
     assert_eq!(built.request.choice, Some(on(ConnectionKind::LocalChat)));
     assert_eq!(built.sources, vec![TASK]);
 }

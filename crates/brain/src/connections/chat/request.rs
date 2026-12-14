@@ -10,11 +10,18 @@ use base64::engine::general_purpose::STANDARD;
 use kumochi_protocol::Secret;
 use kumochi_protocol::message::ModelSlug;
 use serde::ser::{Serialize, SerializeMap, Serializer};
+use serde_json::{Map, Value};
 use zeroize::Zeroizing;
 
+use super::reader::MAX_NAME_BYTES;
+use crate::connections::anthropic::request::{literal, object_within_depth};
 use crate::connections::model::{MAX_REQUEST_BYTES, serialized_len};
 use crate::context::{BOUND, Jpeg, ToolSchema};
+use crate::engines::CallId;
 use crate::screen::JPEG_CAP;
+
+/// The deepest a call's arguments may nest, the root object included, as on the key's route.
+pub(crate) const MAX_ARGUMENT_DEPTH: usize = 96;
 
 const DATA_URL: &str = "data:image/jpeg;base64,";
 /// What a picture adds to its user message, besides the text and the base64.
@@ -41,13 +48,6 @@ pub(crate) enum Message<'a> {
         calls: &'a [Call<'a>],
     },
     /// A call's answer, right after the assistant message that made the call.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the local engine sends calls and results from OSC-1134's PR 2"
-        )
-    )]
     Tool { call: &'a str, output: &'a str },
 }
 
@@ -93,6 +93,78 @@ impl fmt::Debug for Call<'_> {
             .field("name_bytes", &self.name.len())
             .field("arguments_bytes", &self.arguments.len())
             .finish()
+    }
+}
+
+impl Call<'_> {
+    /// The call as its `tool_calls` entry: what a round stores and the next request sends back.
+    pub(crate) fn written(&self) -> String {
+        serde_json::to_string(self).expect("a call of strings always serializes")
+    }
+
+    /// The call a stored entry holds, when it's one [`Call::written`] wrote: an id, the
+    /// `function` type, a name and arguments that are one JSON object, and nothing else, in any
+    /// member order.
+    pub(crate) fn stored(item: &[u8]) -> Option<StoredCall> {
+        fn text<'v>(object: &'v Map<String, Value>, key: &str) -> Option<&'v str> {
+            object.get(key).and_then(Value::as_str)
+        }
+        let value = literal(item).ok()?;
+        let entry = value.as_object()?;
+        let function = entry.get("function")?.as_object()?;
+        let (id, name, arguments) = (
+            text(entry, "id")?,
+            text(function, "name")?,
+            text(function, "arguments")?,
+        );
+        let shaped =
+            entry.len() == 3 && function.len() == 2 && text(entry, "type") == Some("function");
+        (shaped
+            && CallId::new(id).is_ok()
+            && (1..=MAX_NAME_BYTES).contains(&name.len())
+            && object_arguments(arguments))
+        .then(|| StoredCall {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            arguments: arguments.to_owned(),
+        })
+    }
+}
+
+/// Whether `arguments` is one JSON object, with no member repeated, nested at most
+/// [`MAX_ARGUMENT_DEPTH`] deep.
+pub(crate) fn object_arguments(arguments: &str) -> bool {
+    literal(arguments.as_bytes()).is_ok_and(|value| value.is_object())
+        && object_within_depth::<MAX_ARGUMENT_DEPTH>(arguments)
+}
+
+/// A call read back from a stored round.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct StoredCall {
+    id: String,
+    name: String,
+    arguments: String,
+}
+
+impl StoredCall {
+    /// The call, to send back.
+    pub(crate) fn call(&self) -> Call<'_> {
+        Call {
+            id: &self.id,
+            name: &self.name,
+            arguments: &self.arguments,
+        }
+    }
+
+    /// Its id.
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+}
+
+impl fmt::Debug for StoredCall {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.call().fmt(f)
     }
 }
 

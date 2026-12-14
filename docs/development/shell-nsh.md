@@ -541,6 +541,9 @@ and that same ticket before taking the dialog's Cancel path. Quit is disabled wh
 capture retirement or dismissal. This neither raises the question nor opens a menu. It needs
 a reachable Settings host; a status-item click alone cannot cancel.
 
+The pump borrows its existing thread-local English catalog to format both name fields' notes.
+Each screen still owns its projected names and notes, and unchanged screens are not posted.
+
 Buttons draw Buttons v2 ([buttons.md](buttons.md)). Every other pressable control takes its
 states from `ui::control::Pressable`, set once there:
 - `pressable(fill, ink)` rests the control on `fill`, or on nothing (`clear`). `ink` is its label's
@@ -2123,6 +2126,15 @@ stateDiagram-v2
   that target's parked words, not the box now shown. Words a refusal gives back name theirs too
   (`Told::Restore.to`): they fill that target's box only while it is empty, parked if another
   shows.
+- **One field per address.** The native field is keyed by what the box addresses
+  (`surface_view::seat`, `typing::editor`): each move to another target makes the field again, so
+  a late edit, input-method commit or Enter from the old field reaches no node and can't write or
+  send the next target's words. New and the task the pump named from it keep one field, and so
+  does a return through the overview to the same target. The new field takes the focus when the
+  old one had it (`auto_focus`), and a move that asks for the box (activating Chat, New task)
+  focuses it once the update that makes it has rendered (`typing::focus_box`). A switch drops
+  what the old field still held: keystrokes in flight that hadn't reached its draft, and an
+  input-method composition not yet committed (custody row 2 is planned to keep them).
 - **Done (M5).** A Done task open on the shown tab is acknowledged with
   `Attention::acknowledge_open` as it opens, as the tab returns to it, and when
   `TaskAttention.completed` names it. The check repeats with each overview change while the task
@@ -2684,10 +2696,14 @@ thread:
   its current one. The pump's `KeysRole` holds a `KeysState`: `Armed`, `Unwired` (the `Report`
   has no `Keys`) or `Lost` (`KeysLost`). Either of the other two ends the role for good, as the
   keys' effects, the screen watch and a release's offer read it (`heard`); a newer `KeysUi` starts
-  its stamp over but never revives it. Only `Lost` is a failure the user sees: the peek's
-  "can't hear your shortcut" line and Settings' "The shortcut listener is unavailable.". An
-  `Unwired` role shows neither the failure nor the hint, and Settings says this build doesn't
-  listen for a shortcut yet. Windows wires `Keys`, so it only ever reaches `Armed` or `Lost`.
+  its stamp over but never revives it. `Lost` shows the peek's "can't hear your shortcut" line.
+  The shared Settings and Welcome editor projects the same role even when a saved custom
+  shortcut is already Off. It keeps the saved name, says the listener is unavailable, and
+  disables capture, practice, Save and Restore default. A failed focused check alone remains
+  retryable. Losing the listener does not cancel an already queued Save: the editor keeps its
+  saving status and settles the answer without restoring input. An `Unwired` role instead
+  says this build doesn't listen for a shortcut yet and shows no failure or hint. Windows
+  wires `Keys`, so it only ever reaches `Armed` or `Lost`.
   Where plain Esc is the keys' own (`EscapeSource::Keys`), `KeysLost` fails it too; a `Report`
   without `Escape` fails plain Esc alone.
 - A double tap (`Effect::OpenInput`) opens the typing panel, as the Gate opener does.

@@ -96,7 +96,7 @@ fn events(stream: &[u8]) -> Vec<u8> {
     [EVENTS.as_bytes(), stream].concat()
 }
 
-async fn run(endpoint: LoopbackEndpoint) -> (String, Result<(), Failure>) {
+async fn run(endpoint: LoopbackEndpoint) -> (String, Result<End, Failure>) {
     let mut text = String::new();
     let end = stream(
         endpoint,
@@ -120,7 +120,7 @@ async fn a_text_round_sends_one_uncredentialed_post_and_streams_its_text() {
     let server = serve(listener, events(TEXT));
     assert_eq!(
         run(endpoint).await,
-        ("Hello from loopback.".to_owned(), Ok(()))
+        ("Hello from loopback.".to_owned(), Ok(End::Stop))
     );
     let request = String::from_utf8(join(server).await).expect("text");
     let (head, json) = request.split_once("\r\n\r\n").expect("a head");
@@ -586,7 +586,10 @@ async fn a_pictured_body_under_a_lease_without_a_picture_connects_to_nothing() {
         texts(&mut text),
     )
     .await;
-    assert_eq!((text.as_str(), sent), ("Hello from loopback.", Ok(())));
+    assert_eq!(
+        (text.as_str(), sent),
+        ("Hello from loopback.", Ok(End::Stop))
+    );
     assert!(
         join(server).await.ends_with(body.json()),
         "the pictured body went under the picture grant"
