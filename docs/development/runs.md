@@ -68,6 +68,12 @@ Esc, a new submit attempt, a target change, disconnect, a new brain incarnation,
 deletion, success or interruption discard the recovery content. Duplicate terminal states
 cannot offer it again. Recovery carriers redact their text in Debug output.
 
+**Claimed turns.** NativeShell's message box keeps its sent words through input custody
+([custody.md](custody.md)), whose claim holds them from the send. `Runs::submit_claimed` sends a
+turn with the link's audio session, plain or as a confirmed replacement, and marks its submission
+claimed: neither `refused` nor `Applied::restore` gives a claimed turn's words back, so they come
+back only once, through custody. A claimed turn's words stay in `Runs` for Retry alone.
+
 Otherwise, a named failure declaring Retry can transfer its submitted snapshot to one
 run-owned recovery slot. Automatic restore and this transfer are exclusive: a draft already
 returned to the input has no second retained copy. `Runs::retry` takes the matching slot

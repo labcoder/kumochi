@@ -347,3 +347,16 @@ fn native_conformance_resume_keeps_the_one_owner() {
     crate::partial::conformance::resume_keeps_the_one_owner(&anchor.part());
     anchor.finish();
 }
+
+#[test]
+#[ignore = "requires exact-head review and a bounded native run with P set to a newly \
+            commissioned canonical, private, empty 0700 APFS fixture parent: \
+            `STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test --locked --offline \
+            -p kumochi-storage --lib platform::macos::anchored_models::tests::\
+            native_conformance_publish_returns_the_final \
+            -- --ignored --exact --test-threads=1`"]
+fn native_conformance_publish_returns_the_final() {
+    let anchor = Anchor::new();
+    crate::partial::conformance::publish_returns_the_final(&anchor.part());
+    anchor.finish();
+}

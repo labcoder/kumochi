@@ -21,7 +21,7 @@ use super::private::{LIMITS, kind, list, look, sync, unlink, vanished};
 use super::protected::{ObjectKind, inspect_private, no_acl_at};
 use super::shell_files::{Directories, admit_support};
 use crate::Untrusted;
-use crate::partial::PartialFile;
+use crate::partial::{Left, PartialFile, PublishRefused};
 use crate::platform::unix::{
     AcquisitionError, DIRECTORY_FLAGS, components, named, open_at, same_object, stat,
 };
@@ -264,14 +264,17 @@ pub fn keep_sealed(support: &Path, file: &File, path: &Path, seal: Seal) -> Resu
 /// there and flushes the folder, then the file again: the folder's `fsync` doesn't empty the
 /// drive's cache, and the file's full flush does. `parent` must be the held folder they're in. A
 /// rename that fails puts the partial back at mode 0600 only once its name is shown to still give
-/// it with one link and `to` is shown not to; otherwise it stays sealed.
+/// it with one link and `to` is shown not to; otherwise it stays sealed. Returns a read-only
+/// descriptor of the final, opened through the `.part` name before the rename and shown to be the
+/// partial, so nothing at the public name is ever opened.
 ///
 /// # Errors
 /// `Unsafe` for names that aren't siblings, a `from` that doesn't end `.part` or no longer names
 /// `partial`, or a `to` that does end `.part`; `Reparse` when
 /// `parent` isn't their folder; `Io` when something is already at `to` or the first flush fails,
 /// which both leave it unpublished, and when a flush after the rename fails, which leaves it
-/// published but its name's durability unproved.
+/// published but its name's durability unproved. A refusal before the rename hands back the
+/// partial's owner ([`Left::Partial`]); one after it, the final's descriptor ([`Left::Final`]).
 pub fn seal_and_publish(
     support: &Path,
     partial: PartialFile,
@@ -279,7 +282,45 @@ pub fn seal_and_publish(
     from: &Path,
     to: &Path,
     seal: Seal,
-) -> Result<(), Untrusted> {
+) -> Result<File, PublishRefused> {
+    let (held, source, target) = match publish_names(support, parent, from, to) {
+        Ok(checked) => checked,
+        Err(why) => return Err(PublishRefused::partial(why, partial)),
+    };
+    let reader = match seal_for_publish(&held, &partial, &source, &target, seal) {
+        Ok(reader) => reader,
+        Err(why) => {
+            #[cfg(test)]
+            tests::settled();
+            return Err(PublishRefused::partial(why, partial));
+        }
+    };
+    let file = partial.file();
+    let flushed = held.last().and_then(|folder| {
+        sync(folder)?;
+        file.sync_all().map_err(|_| Untrusted::Io)?;
+        let published = inspect_private(file, held.user(), ObjectKind::Exact(seal.mode()))?;
+        named(folder, &target, &published)
+    });
+    #[cfg(test)]
+    tests::settled();
+    drop(partial);
+    match flushed {
+        Ok(()) => Ok(reader),
+        Err(why) => Err(PublishRefused {
+            why,
+            left: Left::Final(reader),
+        }),
+    }
+}
+
+/// The held folder of the sibling names `from` and `to`, which must be `parent`.
+fn publish_names(
+    support: &Path,
+    parent: &File,
+    from: &Path,
+    to: &Path,
+) -> Result<(Directories, CString, CString), Untrusted> {
     if from.parent() != to.parent() {
         return Err(Untrusted::Unsafe);
     }
@@ -287,43 +328,51 @@ pub fn seal_and_publish(
     sealed_name(to)?;
     let source = below(support, from)?.pop().ok_or(Untrusted::Unsafe)?;
     let (held, target) = file_parent(support, to)?;
-    let folder = held.last()?;
-    if !same_object(&stat(folder.as_raw_fd())?, &stat(parent.as_raw_fd())?) {
+    if !same_object(&stat(held.last()?.as_raw_fd())?, &stat(parent.as_raw_fd())?) {
         return Err(Untrusted::Reparse);
     }
+    Ok((held, source, target))
+}
+
+/// Seals the held partial, takes a read handle to it through its `.part` name, then renames it to
+/// `target`. A failure renames nothing, and puts the partial back at mode 0600 only once its name
+/// is shown to still give it with one link and `target` is shown not to; otherwise it stays sealed.
+fn seal_for_publish(
+    held: &Directories,
+    partial: &PartialFile,
+    source: &CStr,
+    target: &CStr,
+    seal: Seal,
+) -> Result<File, Untrusted> {
+    let folder = held.last()?;
     let file = partial.file();
     let identity = inspect_private(file, held.user(), ObjectKind::Exact(PARTIAL))?;
-    named(folder, &source, &identity)?;
+    named(folder, source, &identity)?;
     chmod(file, seal.mode())?;
     let renamed = file
         .sync_all()
         .map_err(|_| Untrusted::Io)
         .and_then(|()| inspect_private(file, held.user(), ObjectKind::Exact(seal.mode())))
-        .and_then(|sealed| named(folder, &source, &sealed).map(|()| sealed))
-        .and_then(|sealed| rename(folder, &source, &target).map(|()| sealed));
-    if let Err(error) = renamed {
+        .and_then(|sealed| {
+            let reader = existing(held, source, READ_FLAGS, seal.mode())?;
+            if !same_object(&stat(reader.as_raw_fd())?, &sealed) {
+                return Err(Untrusted::Unsafe);
+            }
+            rename(folder, source, target).map(|()| reader)
+        });
+    if renamed.is_err() {
         // Unsealed only while it's still the partial, so a final is never made writable again.
         let now = stat(file.as_raw_fd())?;
-        let target_free = match look(folder, &target) {
+        let target_free = match look(folder, target) {
             Ok(seen) => !same_object(&seen, &now),
             Err(Untrusted::Missing) => true,
             Err(_) => false,
         };
-        if now.st_nlink == 1 && target_free && named(folder, &source, &now).is_ok() {
+        if now.st_nlink == 1 && target_free && named(folder, source, &now).is_ok() {
             chmod(file, PARTIAL)?;
         }
-        #[cfg(test)]
-        tests::settled();
-        return Err(error);
     }
-    sync(folder)?;
-    file.sync_all().map_err(|_| Untrusted::Io)?;
-    let published = inspect_private(file, held.user(), ObjectKind::Exact(seal.mode()))?;
-    named(folder, &target, &published)?;
-    #[cfg(test)]
-    tests::settled();
-    drop(partial);
-    Ok(())
+    renamed
 }
 
 /// Deletes the partial `path` when it still names the locked file, keeping its lock through the

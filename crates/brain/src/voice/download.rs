@@ -20,7 +20,7 @@ use tokio::time::{self, Instant};
 use url::{Host, Url};
 
 use crate::platform::{
-    self, NativeTlsError, PartialFile, TrustDiagnostics, Untrusted, check_model_final,
+    self, Left, NativeTlsError, PartialFile, TrustDiagnostics, Untrusted, check_model_final,
     create_model_dir, create_model_write, discard_model, discard_model_partial,
     hold_model_creation, keep_model_final, model_final, open_model_write, publish_model,
     resume_model_write,
@@ -388,33 +388,36 @@ impl Downloader {
             discard_all(partials, parent);
             return Err(error);
         }
-        let mut partials = partials.into_iter().zip(natives).enumerate();
-        while let Some((index, ((partial, file), native))) = partials.next() {
+        // Each published library's handle, held until the set is whole: on Windows it keeps the name
+        // from being replaced, and a rollback deletes only what this unpack published.
+        let mut published = Vec::with_capacity(natives.len());
+        let mut partials = partials.into_iter().zip(natives);
+        while let Some(((partial, file), native)) = partials.next() {
             let target = dir.join(native.name);
             #[cfg(all(test, windows))]
             crate::platform::paused(&target);
-            if publish_model(file, parent, &target).is_err() {
-                let failed = optional_file(open_model_write(&partial)).ok().flatten();
-                let rest = partials.map(|(_, (partial, _))| partial);
-                discard_all(
-                    failed
-                        .map(|file| (partial, file))
-                        .into_iter()
-                        .chain(rest)
-                        .collect(),
-                    parent,
-                );
-                for done in &natives[..index] {
-                    let done = dir.join(done.name);
-                    if let Ok(published) = model_final(&done)
-                        && discard_model(published, parent, &done).is_err()
-                    {
-                        tracing::warn!("a voice native file wasn't removed");
-                    }
+            let refused = match publish_model(file, parent, &target) {
+                Ok(handle) => {
+                    published.push((target, handle));
+                    continue;
                 }
-                return Err(DownloadError::Io);
+                Err(refused) => refused,
+            };
+            tracing::warn!(why = ?refused.why, "a voice native file wasn't published");
+            let mut rest: Vec<_> = partials.map(|(partial, _)| partial).collect();
+            match refused.left {
+                Left::Partial(owner) => rest.push((partial, owner)),
+                Left::Final(handle) => published.push((target, handle)),
             }
+            discard_all(rest, parent);
+            for (done, handle) in published {
+                if discard_model(handle, parent, &done).is_err() {
+                    tracing::warn!("a voice native file wasn't removed");
+                }
+            }
+            return Err(DownloadError::Io);
         }
+        drop(published);
         Ok(())
     }
 
@@ -531,7 +534,9 @@ impl Downloader {
                 tracing::warn!(?error, "voice download stopped");
                 return Err(error);
             }
-            publish_model(file, parent, &path).map_err(|_| DownloadError::Io)?;
+            publish_model(file, parent, &path)
+                .map(drop)
+                .map_err(|_| DownloadError::Io)?;
             done += model.bytes;
             report.value.done = done;
         }
