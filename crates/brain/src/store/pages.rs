@@ -754,7 +754,7 @@ pub(super) fn user_facts(
         .and_then(super::history_failure::decode)
         .filter(|failure| {
             failure.delivery != DeliveryProof::NotSent
-                || !matches!(screen, Some(HeldScreen::Attached | HeldScreen::Screen))
+                || !screen.is_some_and(HeldScreen::is_picture)
         });
     (screen, failure)
 }

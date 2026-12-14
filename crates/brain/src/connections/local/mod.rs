@@ -33,7 +33,8 @@ use crate::connections::model::fence::{Fence, Fenced};
 use crate::connections::model::wire::{Body, Media};
 use crate::connections::model::{Lease, error};
 
-/// From asking for the grant to the stream's last byte; trickled bytes never extend it [guess].
+/// From asking for the grant to the stream's last byte; trickled bytes never extend it [guess:
+/// warm recorded rounds ended in 5.4 to 13.4 s, a cold Ollama load took 137 s to its head].
 pub const ROUND_DEADLINE: Duration = Duration::from_secs(120);
 /// The longest wait for the local server to accept the connection [guess].
 pub const CONNECT_DEADLINE: Duration = Duration::from_secs(3);
@@ -376,9 +377,9 @@ async fn upload<Io: AsyncRead + AsyncWrite + Unpin, L: Lease>(
     }
 }
 
-/// What a final head other than 200 means. Its body is never read: only the status counts.
-// shortcut: a refusal head with no length, chunking or `Connection: close` fails the shared head
-// parser as Protocol before its status is seen; check against each server's recording in 8b.
+/// What a final head other than 200 means. Its body is never read: only the status counts. Each
+/// recorded refusal is framed, so the shared head parser reads its status; an unframed one is
+/// `Protocol` there first.
 fn refused(status: u16) -> Failure {
     match status {
         401 | 403 => Failure::AuthRequired,

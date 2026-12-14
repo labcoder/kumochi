@@ -29,6 +29,16 @@ use crate::engines::{
 
 const TEXT: &[u8] = include_bytes!("../../../fixtures/local/synthetic-llama-server-text.sse");
 const CALL: &[u8] = include_bytes!("../../../fixtures/local/synthetic-documented-tool-call.sse");
+const LLAMA_SERVER_CALL: &[u8] =
+    include_bytes!("../../../fixtures/local/llama-server-b12774-tool-call.sse");
+const OLLAMA_CALL: &[u8] = include_bytes!("../../../fixtures/local/ollama-0.40.19-tool-call.sse");
+const LLAMA_SERVER_ANSWER: &[u8] =
+    include_bytes!("../../../fixtures/local/llama-server-b12774-tool-result-answer.sse");
+const OLLAMA_ANSWER: &[u8] =
+    include_bytes!("../../../fixtures/local/ollama-0.40.19-tool-result-answer.sse");
+const LLAMA_SERVER_PICTURE: &[u8] =
+    include_bytes!("../../../fixtures/local/llama-server-b12774-picture.sse");
+const OLLAMA_PICTURE: &[u8] = include_bytes!("../../../fixtures/local/ollama-0.40.19-picture.sse");
 const EVENTS: &str =
     "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
 /// How long a test waits to be sure something didn't happen.
@@ -105,6 +115,14 @@ fn serve(listener: TcpListener, stream: &'static [u8]) -> JoinHandle<Vec<u8>> {
 
 /// A gate the coordinator grants every ask of.
 fn granting(request: &RunRequest) -> SendGate {
+    granting_with(request, None)
+}
+
+/// A gate the coordinator grants every ask of, with `picture` as each lease's picture grant.
+fn granting_with(
+    request: &RunRequest,
+    picture: Option<crate::coordinator::PictureGrant>,
+) -> SendGate {
     let key = request.key;
     let asks = Asks::default();
     let (inputs_tx, mut inputs) = mpsc::unbounded_channel();
@@ -113,7 +131,8 @@ fn granting(request: &RunRequest) -> SendGate {
         while let Some(input) = inputs.recv().await {
             if matches!(input, Input::SendReady { .. }) {
                 let (_, answer) = asks.lock().expect("asks").pop().expect("an ask");
-                let lease = SendLease::new(LeaseId { key, send: 1 }, inputs_tx.clone());
+                let lease = SendLease::new(LeaseId { key, send: 1 }, inputs_tx.clone())
+                    .with_picture(picture.clone());
                 answer.send(Answer::Grant(lease)).ok();
             }
         }
@@ -169,6 +188,72 @@ fn failed(failure: Failure) -> TurnEvent {
     TurnEvent::Finished(Finish::Failed(EngineFailure::Local(failure)))
 }
 
+/// A picture planted in a local request reaches the engine's server once, as its data URL beside
+/// its user message and screen line, and only under the coordinator's picture grant: without one
+/// nothing connects. No log line and no `Debug` of the request, the engine or the round's events
+/// carries its bytes. Which server an engine is built for is the brain's, tested with it. Mutation:
+/// drop the transport's pictured-lease check.
+#[tokio::test]
+async fn a_planted_picture_goes_once_under_its_grant_and_never_to_the_log() {
+    use base64::Engine as _;
+
+    const PLANTED: &str = "zqxplantedpicture";
+    let captured = crate::test_support::Captured::default();
+    let _capturing = captured.install();
+    let bytes = [&[0xFF, 0xD8][..], PLANTED.as_bytes(), &[0xFF, 0xD9]].concat();
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    let picture = crate::context::Jpeg::sealed(
+        zeroize::Zeroizing::new(bytes),
+        [8, 8],
+        #[cfg(windows)]
+        None,
+    );
+    let pictured = || {
+        request(vec![
+            message(Role::User, "Look"),
+            InputItem::Image(picture.clone()),
+            message(Role::Developer, "A picture."),
+        ])
+    };
+    let (listener, endpoint) = listener().await;
+    let unpictured = pictured();
+    let gate = granting(&unpictured);
+    let events = played(&engine(endpoint), unpictured, gate, Duration::ZERO).await;
+    assert_eq!(events, vec![failed(Failure::Request)]);
+    assert!(
+        timeout(QUIET, listener.accept()).await.is_err(),
+        "connected"
+    );
+
+    let server = serve(listener, TEXT);
+    let sent = pictured();
+    let gate = granting_with(
+        &sent,
+        Some(crate::coordinator::PictureGrant::open_for_tests()),
+    );
+    let events = played(&engine(endpoint), sent, gate, Duration::ZERO).await;
+    assert_eq!(text(&events), "Hello from loopback.");
+    let body = timeout(BOUND, server)
+        .await
+        .expect("served")
+        .expect("server");
+    let body = String::from_utf8(body).expect("text");
+    let user = format!(
+        r#"{{"role":"user","content":[{{"type":"text","text":"Look\n\nKumochi note:\nA picture."}},{{"type":"image_url","image_url":{{"url":"data:image/jpeg;base64,{encoded}"}}}}]}}"#
+    );
+    assert!(body.contains(&user), "the picture beside its turn");
+    assert_eq!(body.matches(&encoded).count(), 1);
+    for shown in [
+        captured.text(),
+        format!("{:?}", pictured()),
+        format!("{:?}", engine(endpoint)),
+        format!("{events:?}"),
+    ] {
+        crate::test_support::assert_no_preview(&shown, PLANTED);
+        assert!(!shown.contains(&encoded));
+    }
+}
+
 #[tokio::test]
 async fn a_local_task_sends_exactly_its_text_and_streams_the_answer() {
     let (listener, endpoint) = listener().await;
@@ -196,7 +281,7 @@ async fn a_local_task_sends_exactly_its_text_and_streams_the_answer() {
     );
 }
 
-/// What a Chat Completions body can't carry is refused before any connection: a developer line,
+/// What a Chat Completions body can't carry is refused before any connection: a developer line
 /// a history call, a result whose call isn't in the request, and a native item that isn't a
 /// stored chat call.
 #[tokio::test]
@@ -207,8 +292,8 @@ async fn what_a_chat_body_cannot_carry_is_refused_before_any_connection() {
         (
             "developer",
             request(vec![
-                message(Role::User, "Hi"),
                 message(Role::Developer, "Summary"),
+                message(Role::User, "Hi"),
             ]),
         ),
         (
@@ -321,6 +406,123 @@ async fn a_stored_round_goes_out_and_a_streamed_call_comes_back_ready() {
             r#""tools":[{"type":"function","function":{"name":"draw","description":"Draws.","parameters":{"type":"object"}}}],"stream":true}"#,
         )
     );
+}
+
+/// Each server's recorded call comes back through the engine as one `draw`, ready with every
+/// argument byte its pieces carried and stored as its own item, after reasoning that shows
+/// nothing.
+#[tokio::test]
+async fn each_recorded_call_comes_back_ready_as_one_draw() {
+    for (recorded, id, args) in [
+        (
+            LLAMA_SERVER_CALL,
+            "zTRP3o3FWgFLK1H6Omk6a67X5bJj14JX",
+            r#"{"shapes":[{"kind": "circle", "x": 100, "y": 200, "color": "red"}]}"#,
+        ),
+        (
+            OLLAMA_CALL,
+            "l1Z9tktqRHKDagAN9cmdDPBUuBrcNpL2",
+            r#"{"shapes":[{"color":"red","kind":"circle","x":100,"y":200}]}"#,
+        ),
+    ] {
+        let (listener, endpoint) = listener().await;
+        let server = serve(listener, recorded);
+        let mut request = request(vec![message(Role::User, "Draw a red circle")]);
+        request.request.tools = vec![ToolSchema {
+            name: "draw",
+            description: "Draws.",
+            parameters: serde_json::json!({"type": "object"}),
+        }];
+        let gate = granting(&request);
+        let events = played(&engine(endpoint), request, gate, Duration::ZERO).await;
+        timeout(BOUND, server)
+            .await
+            .expect("served")
+            .expect("server");
+        let call = CallId::new(id).expect("call");
+        let pieces: String = events
+            .iter()
+            .filter_map(|event| match event {
+                TurnEvent::ToolArgsDelta { call: of, delta } if *of == call => Some(delta.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(pieces, args, "{id}");
+        let rest: Vec<&TurnEvent> = events
+            .iter()
+            .filter(|event| !matches!(event, TurnEvent::ToolArgsDelta { .. }))
+            .collect();
+        let [
+            TurnEvent::ToolCallStarted {
+                call: started,
+                name: ToolName::Draw,
+            },
+            TurnEvent::ToolCallReady {
+                call: ready,
+                args: whole,
+            },
+            TurnEvent::OutputItem { index: 0, item },
+            TurnEvent::Finished(Finish::Completed),
+        ] = rest[..]
+        else {
+            panic!("{id}: {rest:?}")
+        };
+        assert_eq!(
+            (started, ready, whole.as_str()),
+            (&call, &call, args),
+            "{id}"
+        );
+        let stored: serde_json::Value = serde_json::from_slice(item.bytes()).expect("json");
+        assert_eq!(
+            stored,
+            serde_json::json!({
+                "id": id,
+                "type": "function",
+                "function": {"name": "draw", "arguments": args},
+            }),
+            "{id}"
+        );
+    }
+}
+
+/// Each server's recorded answer after a call's result, and after a picture, streams only its
+/// text through the engine and completes; the reasoning before it shows nothing.
+#[tokio::test]
+async fn each_recorded_answer_streams_only_its_text() {
+    for (recorded, answer) in [
+        (
+            LLAMA_SERVER_ANSWER,
+            "I have drawn a red circle at x 100, y 200 on your screen.",
+        ),
+        (
+            OLLAMA_ANSWER,
+            "I've drawn a red circle at x 100, y 200 on your screen.",
+        ),
+        (LLAMA_SERVER_PICTURE, "It is a red circle."),
+        (OLLAMA_PICTURE, "It is a red circle."),
+    ] {
+        let (listener, endpoint) = listener().await;
+        let server = serve(listener, recorded);
+        let request = request(vec![message(Role::User, "What is it?")]);
+        let gate = granting(&request);
+        let events = played(&engine(endpoint), request, gate, Duration::ZERO).await;
+        timeout(BOUND, server)
+            .await
+            .expect("served")
+            .expect("server");
+        assert_eq!(text(&events), answer);
+        assert_eq!(
+            events.last(),
+            Some(&TurnEvent::Finished(Finish::Completed)),
+            "{answer}"
+        );
+        assert!(
+            events[..events.len() - 1]
+                .iter()
+                .all(|event| matches!(event, TurnEvent::TextDelta(_))),
+            "{answer}: {events:?}"
+        );
+    }
 }
 
 /// A gate that asked would answer Rebuild, so `Request` shows the refusal came first.

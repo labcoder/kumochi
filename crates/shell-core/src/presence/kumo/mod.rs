@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use crate::link::LinkState;
-use crate::presence::frame_rate::{Focus, FrameLoop, kumo_cap};
+use crate::presence::frame_rate::{Focus, FrameLoop, kumo_pace};
 use crate::strings::Text;
 use crate::voice::level::VoiceLevel;
 use kumochi_protocol::message::{KumoRate, ReplyMood};
@@ -629,7 +629,7 @@ impl Presenter {
     }
 
     /// Whether the display's frame at `now` is one to present on: every frame uncapped, else
-    /// those `rate`'s cap for `focus` admits at this `refresh`.
+    /// those `rate`'s pace for `focus` admits at this `refresh`.
     pub fn admits(
         &mut self,
         rate: KumoRate,
@@ -637,8 +637,8 @@ impl Presenter {
         now: Instant,
         refresh: Option<Duration>,
     ) -> bool {
-        if let Some(cap) = kumo_cap(rate, focus) {
-            self.frames.frame(now, cap, refresh).is_some()
+        if let Some(pace) = kumo_pace(rate, focus) {
+            self.frames.frame(now, pace, refresh).is_some()
         } else {
             self.frames.uncapped_frame(now, refresh);
             true
@@ -648,7 +648,7 @@ impl Presenter {
     /// When the loop stepping at `rate` for `focus` asks for its next display frame; `None` asks at
     /// once, as every frame does uncapped.
     pub fn request_at(&self, rate: KumoRate, focus: Focus) -> Option<Instant> {
-        kumo_cap(rate, focus).and_then(|cap| self.frames.request_at(cap))
+        kumo_pace(rate, focus).and_then(|pace| self.frames.request_at(pace))
     }
 
     /// What shows at `at` of the way from the last change's accent to `target`.

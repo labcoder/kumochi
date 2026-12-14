@@ -7,7 +7,9 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
-use super::{CATALOG_DEADLINE, MAX_CATALOG_BYTES, MAX_ID_BYTES, MAX_LISTED, listed, lists};
+use super::{
+    CATALOG_DEADLINE, Entry, Listed, MAX_CATALOG_BYTES, MAX_ID_BYTES, MAX_LISTED, listed, lists,
+};
 use crate::connections::local::Failure;
 use crate::connections::local::endpoint::LoopbackEndpoint;
 use crate::connections::model::budget::Budget;
@@ -15,6 +17,10 @@ use crate::connections::model::fence::Fence;
 
 const LLAMA: &[u8] = include_bytes!("../../../../fixtures/local/llama-server-b12774-models.http");
 const OLLAMA: &[u8] = include_bytes!("../../../../fixtures/local/ollama-0.40.19-models.http");
+const LLAMA_VISION: &[u8] =
+    include_bytes!("../../../../fixtures/local/llama-server-b12774-vision-models.http");
+const OLLAMA_VISION: &[u8] =
+    include_bytes!("../../../../fixtures/local/ollama-0.40.19-vision-models.http");
 /// How long a test waits to be sure something didn't happen.
 const QUIET: Duration = Duration::from_millis(200);
 /// The most a test waits, so a regression fails rather than hangs.
@@ -52,6 +58,12 @@ fn serve(listener: TcpListener, response: Vec<u8>) -> JoinHandle<Vec<u8>> {
 }
 
 async fn check(response: Vec<u8>) -> Result<Vec<String>, Failure> {
+    listing(response)
+        .await
+        .map(|entries| entries.into_iter().map(|entry| entry.id).collect())
+}
+
+async fn listing(response: Vec<u8>) -> Result<Vec<Entry>, Failure> {
     let (listener, endpoint) = listener().await;
     let server = serve(listener, response);
     let ids = listed(
@@ -97,7 +109,13 @@ async fn each_recorded_server_lists_its_exact_ids_from_the_exact_request() {
         CATALOG_DEADLINE,
     )
     .await;
-    assert_eq!(ids, Ok(vec!["local-model".to_owned()]));
+    assert_eq!(
+        ids,
+        Ok(vec![Entry {
+            id: "local-model".to_owned(),
+            text_only: true,
+        }])
+    );
     let request = timeout(BOUND, server)
         .await
         .expect("served")
@@ -118,13 +136,46 @@ async fn each_recorded_server_lists_its_exact_ids_from_the_exact_request() {
     );
 }
 
+fn not_text_only(id: &str) -> Entry {
+    Entry {
+        id: id.to_owned(),
+        text_only: false,
+    }
+}
+
+/// The lists from each server with a vision model and its projector loaded. llama-server names
+/// `["text","image","video"]`; Ollama names no modalities, so even its projector-less
+/// `local-text` isn't declared text-only.
+#[tokio::test]
+async fn each_recorded_vision_server_lists_its_vision_model_as_not_text_only() {
+    assert_eq!(
+        listing(LLAMA_VISION.to_vec()).await,
+        Ok(vec![not_text_only("local-model")])
+    );
+    assert_eq!(
+        listing(OLLAMA_VISION.to_vec()).await,
+        Ok(vec![
+            not_text_only("local-text:latest"),
+            not_text_only("local-model:latest")
+        ])
+    );
+    assert_eq!(
+        listed_as(LLAMA_VISION.to_vec(), "local-model").await,
+        Ok(Listed::Yes)
+    );
+    assert_eq!(
+        listed_as(OLLAMA_VISION.to_vec(), "local-model:latest").await,
+        Ok(Listed::Yes)
+    );
+}
+
 /// Only the exact id counts: Ollama's `:latest` spelling isn't the bare name.
 #[tokio::test]
 async fn a_model_is_listed_only_by_its_exact_id() {
     for (model, expected) in [
-        ("local-model:latest", true),
-        ("local-model", false),
-        ("openbmb/minicpm5-2b", false),
+        ("local-model:latest", Listed::Yes),
+        ("local-model", Listed::No),
+        ("openbmb/minicpm5-2b", Listed::No),
     ] {
         let (listener, endpoint) = listener().await;
         let server = serve(listener, OLLAMA.to_vec());
@@ -189,6 +240,105 @@ async fn the_body_may_reach_its_cap_and_not_one_byte_past_it() {
     }
     chunked.extend_from_slice(b"0\r\n\r\n");
     assert_eq!(check(chunked).await, Err(Failure::Protocol));
+}
+
+async fn listed_as(response: Vec<u8>, model: &str) -> Result<Listed, Failure> {
+    let (listener, endpoint) = listener().await;
+    let server = serve(listener, response);
+    let found = lists(endpoint, &Fence::default(), &Budget::default(), model).await;
+    timeout(BOUND, server)
+        .await
+        .expect("served")
+        .expect("server");
+    found
+}
+
+/// Only the saved model's own modalities, when given and naming no `image` exactly, list it as
+/// text alone; none or null say nothing, and any of its entries that does lists it so, in either
+/// order. `llama-server`'s
+/// recording lists its model as text alone.
+#[tokio::test]
+async fn modalities_without_image_list_a_model_as_text_only() {
+    assert_eq!(
+        listed_as(LLAMA.to_vec(), "local-model").await,
+        Ok(Listed::TextOnly)
+    );
+    let text = r#""architecture":{"input_modalities":["text"]}"#;
+    for (data, expected) in [
+        (r#"{"id":"m"}"#.to_owned(), Listed::Yes),
+        (r#"{"id":"m","architecture":null}"#.to_owned(), Listed::Yes),
+        (r#"{"id":"m","architecture":{}}"#.to_owned(), Listed::Yes),
+        (
+            r#"{"id":"m","architecture":{"input_modalities":null}}"#.to_owned(),
+            Listed::Yes,
+        ),
+        (
+            r#"{"architecture":{"input_modalities":["text","image"]},"id":"m"}"#.to_owned(),
+            Listed::Yes,
+        ),
+        (format!(r#"{{"id":"x",{text}}},{{"id":"m"}}"#), Listed::Yes),
+        (format!(r#"{{"id":"m",{text}}}"#), Listed::TextOnly),
+        (
+            format!(r#"{{"id":"m",{text}}},{{"id":"m"}}"#),
+            Listed::TextOnly,
+        ),
+        (
+            format!(r#"{{"id":"m"}},{{"id":"m",{text}}}"#),
+            Listed::TextOnly,
+        ),
+        (
+            r#"{"id":"m","architecture":{"input_modalities":[]}}"#.to_owned(),
+            Listed::TextOnly,
+        ),
+        (
+            r#"{"id":"m","architecture":{"input_modalities":["IMAGE","images"]}}"#.to_owned(),
+            Listed::TextOnly,
+        ),
+        (format!(r#"{{"id":"x",{text}}}"#), Listed::No),
+    ] {
+        let found = listed_as(ok(&format!(r#"{{"data":[{data}]}}"#)), "m").await;
+        assert_eq!(found, Ok(expected), "{data}");
+    }
+}
+
+/// An `architecture` in any shape but the documented one can only narrow: on the saved model's
+/// own entry, whichever order its members come in, the model reads text alone; on another
+/// model's entry, before or after the saved one, it changes nothing.
+#[tokio::test]
+async fn modalities_that_break_their_shape_narrow_only_their_own_model() {
+    for architecture in [
+        r#""architecture":{"input_modalities":["image"],"input_modalities":["image"]}"#,
+        r#""architecture":{"input_modalities":["image"]},"architecture":{"input_modalities":["image"]}"#,
+        r#""architecture":["image"]"#,
+        r#""architecture":"image""#,
+        r#""architecture":7"#,
+        r#""architecture":true"#,
+        r#""architecture":{"input_modalities":"image"}"#,
+        r#""architecture":{"input_modalities":7}"#,
+        r#""architecture":{"input_modalities":{}}"#,
+        r#""architecture":{"input_modalities":{"image":true}}"#,
+        r#""architecture":{"input_modalities":[7]}"#,
+        r#""architecture":{"input_modalities":["text",null]}"#,
+        r#""architecture":{"input_modalities":["image",null]}"#,
+        r#""architecture":{"input_modalities":[["image"]]}"#,
+        r#""architecture":{"input_modalities":[""]}"#,
+    ] {
+        for (data, expected) in [
+            (format!(r#"{{"id":"m",{architecture}}}"#), Listed::TextOnly),
+            (format!(r#"{{{architecture},"id":"m"}}"#), Listed::TextOnly),
+            (
+                format!(r#"{{"id":"x",{architecture}}},{{"id":"m"}}"#),
+                Listed::Yes,
+            ),
+            (
+                format!(r#"{{"id":"m"}},{{"id":"x",{architecture}}}"#),
+                Listed::Yes,
+            ),
+        ] {
+            let found = listed_as(ok(&format!(r#"{{"data":[{data}]}}"#)), "m").await;
+            assert_eq!(found, Ok(expected), "{data}");
+        }
+    }
 }
 
 #[tokio::test]

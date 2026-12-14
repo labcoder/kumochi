@@ -1,0 +1,56 @@
+data: {"id":"chatcmpl-recorded","object":"chat.completion.chunk","created":1700000000,"model":"local-model","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"role":"assistant","content":"","reasoning":"The"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-recorded","object":"chat.completion.chunk","created":1700000000,"model":"local-model","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"content":"","reasoning":" user"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-recorded","object":"chat.completion.chunk","created":1700000000,"model":"local-model","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"content":"","reasoning":" asked"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-recorded","object":"chat.completion.chunk","created":1700000000,"model":"local-model","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"content":"","reasoning":"."},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-recorded","object":"chat.completion.chunk","created":1700000000,"model":"local-model","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"content":"I"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-recorded","object":"chat.completion.chunk","created":1700000000,"model":"local-model","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"content":"'ve"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-recorded","object":"chat.completion.chunk","created":1700000000,"model":"local-model","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"content":" drawn"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-recorded","object":"chat.completion.chunk","created":1700000000,"model":"local-model","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"content":" a"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-recorded","object":"chat.completion.chunk","created":1700000000,"model":"local-model","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"content":" red"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-recorded","object":"chat.completion.chunk","created":1700000000,"model":"local-model","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"content":" circle"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-recorded","object":"chat.completion.chunk","created":1700000000,"model":"local-model","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"content":" at"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-recorded","object":"chat.completion.chunk","created":1700000000,"model":"local-model","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"content":" x"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-recorded","object":"chat.completion.chunk","created":1700000000,"model":"local-model","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"content":" "},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-recorded","object":"chat.completion.chunk","created":1700000000,"model":"local-model","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"content":"1"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-recorded","object":"chat.completion.chunk","created":1700000000,"model":"local-model","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"content":"0"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-recorded","object":"chat.completion.chunk","created":1700000000,"model":"local-model","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"content":"0"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-recorded","object":"chat.completion.chunk","created":1700000000,"model":"local-model","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"content":","},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-recorded","object":"chat.completion.chunk","created":1700000000,"model":"local-model","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"content":" y"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-recorded","object":"chat.completion.chunk","created":1700000000,"model":"local-model","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"content":" "},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-recorded","object":"chat.completion.chunk","created":1700000000,"model":"local-model","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"content":"2"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-recorded","object":"chat.completion.chunk","created":1700000000,"model":"local-model","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"content":"0"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-recorded","object":"chat.completion.chunk","created":1700000000,"model":"local-model","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"content":"0"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-recorded","object":"chat.completion.chunk","created":1700000000,"model":"local-model","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"content":" on"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-recorded","object":"chat.completion.chunk","created":1700000000,"model":"local-model","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"content":" your"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-recorded","object":"chat.completion.chunk","created":1700000000,"model":"local-model","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"content":" screen"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-recorded","object":"chat.completion.chunk","created":1700000000,"model":"local-model","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"content":"."},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-recorded","object":"chat.completion.chunk","created":1700000000,"model":"local-model","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+data: [DONE]
+

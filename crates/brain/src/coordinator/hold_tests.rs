@@ -1007,37 +1007,51 @@ fn a_picture_its_route_cant_take_goes_as_model_cant_see_before_any_send() {
     )));
 }
 
-/// A local route takes no screen: a held turn on it fails before any request starts, rather
-/// than going without its screen.
-#[test]
-fn a_held_screen_on_a_local_route_fails_the_run_before_any_send() {
-    use crate::context::{Jpeg, Screen};
-    let mut core = fresh();
-    core.handle(Input::Engines(
-        ConnectionKind::LocalChat,
+/// `kind` under `tag`, Ready with "captured", listing `images` as taking pictures.
+fn local_ready(kind: ConnectionKind, tag: u64, images: &[&str]) -> Input {
+    Input::Engines(
+        kind,
         Availability::Ready(Ready {
-            connection: ConnectionTag(0),
+            connection: ConnectionTag(tag),
             models: vec![ModelInfo {
                 slug: ModelSlug::new("captured").unwrap(),
                 display_name: ModelName::new("captured model").unwrap(),
                 supported_efforts: EffortSet::new([Effort::High]),
             }],
             trusted_draw: false,
-            images: Vec::new(),
+            images: images
+                .iter()
+                .map(|slug| ModelSlug::new(slug).unwrap())
+                .collect(),
         }),
-    ))
-    .unwrap();
-    let local = ModelChoice {
+    )
+}
+
+fn local_choice() -> ModelChoice {
+    ModelChoice {
         connection: ConnectionKind::LocalChat,
         ..choice("captured", Effort::High)
-    };
+    }
+}
+
+/// A coordinator with `pictures` and the local server Ready under tag 0 listing `images`, after a
+/// hold on task `T` for "captured" submitted `screen`: the effects of its submission.
+fn local_hold(
+    pictures: crate::coordinator::PictureRoutes,
+    images: &[&str],
+    screen: crate::context::Screen,
+) -> (Coordinator, Vec<Effect>) {
+    let mut core = fresh();
+    core.set_pictures(pictures);
+    core.handle(local_ready(ConnectionKind::LocalChat, 0, images))
+        .unwrap();
     let StoreOp::ReadHold(read) = core
         .prepare_hold(
             KEY,
             Some(T),
             12,
             RunSnapshot {
-                choice: Some(local.clone()),
+                choice: Some(local_choice()),
                 ..defaults()
             },
             Arc::new(AtomicBool::new(false)),
@@ -1048,29 +1062,190 @@ fn a_held_screen_on_a_local_route_fails_the_run_before_any_send() {
     };
     let mut snapshot = read.snapshot;
     snapshot.generation = Some(Generation(0));
-    let image = Jpeg::new(vec![0xFF, 0xD8, 0xFF, 0xD9]).unwrap();
-    core.submit_hold(
-        snapshot,
-        "words".into(),
-        Some(Screen::Picture(
-            image,
-            None,
-            crate::context::Geometry::FIXTURE,
-        )),
-    )
-    .unwrap();
-    core.handle(Input::TurnStored { run: R }).unwrap();
-    let Input::ContextBuilt(mut done) = screened(engine_key(&core, R), &[T]) else {
+    let submitted = core
+        .submit_hold(snapshot, "words".into(), Some(screen))
+        .unwrap();
+    (core, submitted)
+}
+
+/// Run `R`'s build on the local route.
+fn local_build(core: &Coordinator) -> Input {
+    let Input::ContextBuilt(mut done) = screened(engine_key(core, R), &[T]) else {
         unreachable!()
     };
-    done.result.as_mut().unwrap().request.choice = Some(local);
-    let effects = core.handle(Input::ContextBuilt(done)).unwrap();
-    assert_eq!(starts(&effects), 0);
-    assert!(effects.iter().any(|effect| matches!(
-        effect,
-        Effect::Control(ControlToShell::RunState { error: Some(error), .. })
-            if error.key() == kumochi_protocol::message::ErrorKey::ScreenUnavailable
-    )));
+    done.result.as_mut().unwrap().request.choice = Some(local_choice());
+    Input::ContextBuilt(done)
+}
+
+/// What the `BeginTurn` among `effects` tells the store of the local server.
+fn local_arrival(effects: &[Effect]) -> Option<crate::coordinator::LocalArrival> {
+    effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::Store(StoreOp::BeginTurn { local, .. }) => Some(*local),
+            _ => None,
+        })
+        .expect("a BeginTurn")
+}
+
+fn not_included_lines() -> Vec<crate::context::InputItem> {
+    use crate::context::{InputItem, Role};
+    vec![
+        InputItem::Message {
+            role: Role::User,
+            text: "words".to_owned(),
+        },
+        InputItem::Message {
+            role: Role::Developer,
+            text: "The screen was not included: this model can't be sent images.".to_owned(),
+        },
+    ]
+}
+
+/// A held screen on a local route goes to its server only while the local switch is on and the
+/// server's saved capabilities list its model as taking pictures, and only then may the store keep
+/// its picture with the turn: a picture taken otherwise fails the turn there, as the store answers.
+/// A screen that went as not included is kept and the turn goes on with its line, as on every
+/// route. Mutations: leave the local switch out of `PictureRoutes::allows`, or tell the store
+/// every local screen was taken for its server.
+#[test]
+fn a_held_screen_goes_to_a_local_server_only_while_it_takes_pictures() {
+    use crate::context::{InputItem, Jpeg, Role, Screen, ScreenClass};
+    let image = Jpeg::new(vec![0xFF, 0xD8, 0xFF, 0xD9]).unwrap();
+    let picture = Screen::Picture(image.clone(), None, crate::context::Geometry::FIXTURE);
+    let not_included = Screen::PictureNotIncluded(ScreenClass::ModelCantSee);
+    for (switch, listed, screen) in [
+        (true, true, picture.clone()),
+        (true, false, picture.clone()),
+        (false, true, picture),
+        (true, false, not_included),
+    ] {
+        let pictured = matches!(screen, Screen::Picture(..));
+        let routes = crate::coordinator::PictureRoutes::SHIPPED.local(switch);
+        let images: &[&str] = if listed { &["captured"] } else { &[] };
+        let (mut core, submitted) = local_hold(routes, images, screen);
+        let taken = switch && listed;
+        let kept = crate::coordinator::LocalArrival {
+            tag: 0,
+            screen: taken,
+        };
+        let case = format!("{switch} {listed} {pictured}");
+        assert_eq!(local_arrival(&submitted), Some(kept), "{case}");
+        if pictured && !taken {
+            let effects = core
+                .handle(Input::TurnRefused {
+                    run: R,
+                    reason: kumochi_protocol::message::ErrorKey::ScreenUnavailable.into(),
+                })
+                .unwrap();
+            assert!(screen_unavailable(&effects), "{case}");
+            assert_eq!(started(&effects), Vec::<Vec<InputItem>>::new(), "{case}");
+            continue;
+        }
+        core.handle(Input::TurnStored { run: R }).unwrap();
+        let input = started(&core.handle(local_build(&core)).unwrap());
+        assert_eq!(input.len(), 1, "{case}: the run goes on");
+        if taken {
+            assert_eq!(
+                input[0][..2],
+                [
+                    InputItem::Message {
+                        role: Role::User,
+                        text: "words".to_owned(),
+                    },
+                    InputItem::Image(image.clone())
+                ]
+            );
+            assert!(matches!(
+                &input[0][2..],
+                [InputItem::Message {
+                    role: Role::Developer,
+                    ..
+                }]
+            ));
+        } else {
+            assert_eq!(input[0], not_included_lines(), "{case}");
+        }
+    }
+}
+
+/// A local task's store is told its turn's picture was taken for its server only when the picture
+/// was frozen for that server, kind and tag, and its model takes pictures there now: a picture
+/// frozen for another route, or for another local server, never. Mutation: drop the route's
+/// equality from the coordinator's check.
+#[test]
+fn a_local_task_keeps_only_a_picture_frozen_for_its_own_server() {
+    use crate::context::{PictureRecipient, Route};
+    for (kind, tag, taken) in [
+        (ConnectionKind::LocalChat, 0, true),
+        (ConnectionKind::LocalChat, 1, false),
+        (ConnectionKind::AnthropicKey, 0, false),
+    ] {
+        let mut core = fresh();
+        core.set_pictures(crate::coordinator::PictureRoutes::new(true, true).local(true));
+        for ready in [ConnectionKind::LocalChat, ConnectionKind::AnthropicKey] {
+            core.handle(local_ready(ready, 0, &["captured"])).unwrap();
+        }
+        let recipient = PictureRecipient {
+            route: Route {
+                kind,
+                tag: ConnectionTag(tag),
+            },
+            model: ModelSlug::new("captured").unwrap(),
+        };
+        let effects = core.submit_typed_picture(3, Some(T), image(), recipient);
+        let kept = crate::coordinator::LocalArrival {
+            tag: 0,
+            screen: taken,
+        };
+        assert_eq!(local_arrival(&effects), Some(kept), "{kind:?} {tag}");
+    }
+}
+
+/// A pictured local hold's picture never goes to a server that changed after its request
+/// started: a server that stops taking pictures before the send gets the request again, its
+/// screen not included, and a replacement under a new tag ends the run with nothing granted.
+/// Mutation: keep the picture when its recipient stops taking it.
+#[test]
+fn a_pictured_local_hold_loses_its_picture_when_its_server_changes_before_the_send() {
+    use crate::context::{InputItem, Jpeg, Screen};
+    let image = Jpeg::new(vec![0xFF, 0xD8, 0xFF, 0xD9]).unwrap();
+    for replaced in [false, true] {
+        let picture = Screen::Picture(image.clone(), None, crate::context::Geometry::FIXTURE);
+        let pictures = crate::coordinator::PictureRoutes::SHIPPED.local(true);
+        let (mut core, _) = local_hold(pictures, &["captured"], picture);
+        core.handle(Input::TurnStored { run: R }).unwrap();
+        let first = engine_key(&core, R);
+        let first_input = started(&core.handle(local_build(&core)).unwrap());
+        assert_eq!(first_input.len(), 1);
+        assert_eq!(first_input[0][1], InputItem::Image(image.clone()));
+        let changed = if replaced {
+            local_ready(ConnectionKind::LocalChat, 1, &["captured"])
+        } else {
+            local_ready(ConnectionKind::LocalChat, 0, &[])
+        };
+        let mut effects = core.handle(changed).unwrap();
+        effects.extend(
+            core.handle(Input::SendReady {
+                key: SendKey::Build(first),
+                hold: None,
+            })
+            .unwrap_or_default(),
+        );
+        assert!(
+            !effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::Grant(_))),
+            "{replaced}"
+        );
+        if replaced {
+            assert_eq!(core.current_run(), None);
+            continue;
+        }
+        assert!(effects.contains(&Effect::Rebuild(SendKey::Build(first))));
+        let again = started(&core.handle(local_build(&core)).unwrap());
+        assert_eq!(again, [not_included_lines()]);
+    }
 }
 
 /// A coordinator whose engines are ready with `model` listed.

@@ -125,9 +125,7 @@ pub(super) async fn run_admitted(
     let brain = lifecycle.stages.brain.as_mut().expect("started brain");
     let ended = serve(&mut lifecycle.pipes, &identity, brain).await;
     let erased = brain.erase_ended().is_some();
-    let settlement = lifecycle
-        .settle(&ended, Job::shut_down, credential::delete)
-        .await;
+    let settlement = Box::pin(lifecycle.settle(&ended, Job::shut_down, credential::delete)).await;
     detached_exit(ended, settlement)?;
     let shell = lifecycle.pipes.served().cloned();
     Ok(

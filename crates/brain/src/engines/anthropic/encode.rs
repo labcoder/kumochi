@@ -24,7 +24,7 @@ use crate::screen::JPEG_CAP;
 
 /// What a developer line starts with, since Messages has no developer role. A label for the
 /// model, never an authority: a user who types it is still the user.
-const NOTE: &str = "Kumochi note:\n";
+pub(crate) const NOTE: &str = "Kumochi note:\n";
 /// The longest tool name or call id this route sends, as `CallId` bounds ids.
 const NAME_BYTES: usize = 64;
 /// Tool-input containers, including the root object. Leaves headroom for the five enclosing

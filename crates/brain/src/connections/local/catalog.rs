@@ -1,6 +1,6 @@
 //! The local server's model list: one bounded `GET /v1/models` to the loopback endpoint, read
-//! only to learn whether the saved model is listed. No credential is sent, and no id, byte or
-//! status text is logged or kept past the check. See docs/development/engines.md, "The local
+//! only to learn whether the saved model is listed and whether the list says it reads text alone.
+//! No credential is sent, and no id, byte or status text is logged or kept past the check. See docs/development/engines.md, "The local
 //! server's check".
 
 use std::fmt;
@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde_json::value::RawValue;
 use tokio::time::{Instant, sleep_until, timeout_at};
 
 use super::endpoint::LoopbackEndpoint;
@@ -30,7 +31,18 @@ pub(crate) const MAX_LISTED: usize = 64;
 /// The longest id that is kept; a longer or empty one is skipped.
 pub(crate) const MAX_ID_BYTES: usize = 256;
 
-/// Whether the server at `endpoint` lists `model` by its exact id, within one absolute
+/// What the list says of the saved model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Listed {
+    /// Not listed by its exact id.
+    No,
+    /// Listed, with `architecture.input_modalities` naming no `image` on any of its entries.
+    TextOnly,
+    /// Listed, with nothing saying it can't see.
+    Yes,
+}
+
+/// What the server at `endpoint` lists for `model`, by its exact id, within one absolute
 /// [`CATALOG_DEADLINE`] and while `fence` stays open.
 ///
 /// # Errors
@@ -40,18 +52,22 @@ pub(crate) async fn lists(
     fence: &Fence,
     budget: &Budget,
     model: &str,
-) -> Result<bool, Failure> {
-    let ids = listed(endpoint, fence, budget, CATALOG_DEADLINE).await?;
-    Ok(ids.iter().any(|id| id == model))
+) -> Result<Listed, Failure> {
+    let entries = listed(endpoint, fence, budget, CATALOG_DEADLINE).await?;
+    Ok(match entries.iter().find(|entry| entry.id == model) {
+        None => Listed::No,
+        Some(entry) if entry.text_only => Listed::TextOnly,
+        Some(_) => Listed::Yes,
+    })
 }
 
-/// The ids the server lists, in its order, each once.
+/// The entries the server lists, in its order, each id once.
 async fn listed(
     endpoint: LoopbackEndpoint,
     fence: &Fence,
     budget: &Budget,
     deadline: Duration,
-) -> Result<Vec<String>, Failure> {
+) -> Result<Vec<Entry>, Failure> {
     let by = Instant::now() + deadline;
     let read = fence.while_open(async {
         if !budget.reserve() {
@@ -76,7 +92,7 @@ async fn read(
     endpoint: LoopbackEndpoint,
     fence: &Fence,
     by: Instant,
-) -> Result<Vec<String>, Failure> {
+) -> Result<Vec<Entry>, Failure> {
     let request = format!(
         "GET /v1/models HTTP/1.1\r\nHost: {}\r\nAccept: application/json\r\n\
          Accept-Encoding: identity\r\nConnection: close\r\n\r\n",
@@ -123,33 +139,122 @@ async fn read(
     Ok(listing.data.0)
 }
 
-/// `{ "data": [ { "id": … }, … ] }`, objects at both levels; every other member is ignored, and
-/// a repeated `data` or `id` is refused.
+/// `{ "data": [ { "id": …, "architecture": { "input_modalities": [ … ] } }, … ] }`, objects at
+/// every level; `architecture` and `input_modalities` may be absent or null, every other member is
+/// ignored, and a repeated `data` or `id` is refused. An `architecture` in any other shape, or a
+/// repeated one, says its model reads text alone, so it can only narrow.
 struct Listing {
     data: Ids,
 }
 
-struct Ids(Vec<String>);
+struct Ids(Vec<Entry>);
 
+/// One listed model: its id, and whether its `architecture`, when given, leaves out `image` or
+/// breaks its shape.
+#[derive(Debug, PartialEq, Eq)]
 struct Entry {
     id: String,
+    text_only: bool,
 }
+
+/// What `input_modalities` says: whether it names `image`, when it's given.
+struct Architecture(Option<bool>);
+
+struct Sees(bool);
 
 impl<'de> Deserialize<'de> for Listing {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let data = deserializer.deserialize_map(Member::<Ids>::new("data"))?;
-        Ok(Self { data })
+        Ok(Self {
+            data: data.ok_or_else(|| de::Error::missing_field("data"))?,
+        })
     }
 }
 
 impl<'de> Deserialize<'de> for Entry {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let id = deserializer.deserialize_map(Member::<String>::new("id"))?;
-        Ok(Self { id })
+        deserializer.deserialize_map(EntryFields)
     }
 }
 
-/// An object's one required member `name`, read as `T`; a positional array is refused.
+impl<'de> Deserialize<'de> for Architecture {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let sees = deserializer.deserialize_map(Member::<Option<Sees>>::new("input_modalities"))?;
+        Ok(Self(sees.flatten().map(|Sees(sees)| sees)))
+    }
+}
+
+impl<'de> Deserialize<'de> for Sees {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_seq(Modalities)
+    }
+}
+
+/// An entry's `id`, required and once, and what its `architecture`, if any, says.
+struct EntryFields;
+
+impl<'de> Visitor<'de> for EntryFields {
+    type Value = Entry;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("an object with `id`")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Entry, A::Error> {
+        let (mut id, mut architecture, mut text_only) = (None, false, false);
+        while let Some(key) = map.next_key::<String>()? {
+            match key.as_str() {
+                "id" => {
+                    if id.replace(map.next_value::<String>()?).is_some() {
+                        return Err(de::Error::custom("a repeated member"));
+                    }
+                }
+                "architecture" => {
+                    let raw = map.next_value::<&RawValue>()?;
+                    text_only |= architecture || reads_text_alone(raw);
+                    architecture = true;
+                }
+                _ => {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+        }
+        Ok(Entry {
+            id: id.ok_or_else(|| de::Error::missing_field("id"))?,
+            text_only,
+        })
+    }
+}
+
+/// Whether an entry's `architecture` says its model reads text alone: modalities naming no
+/// `image`, or any shape but the documented one.
+fn reads_text_alone(architecture: &RawValue) -> bool {
+    !matches!(
+        serde_json::from_str::<Option<Architecture>>(architecture.get()),
+        Ok(None | Some(Architecture(None | Some(true))))
+    )
+}
+
+/// Whether a list of strings holds `image`; nothing it reads is kept.
+struct Modalities;
+
+impl<'de> Visitor<'de> for Modalities {
+    type Value = Sees;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a list of modalities")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Sees, A::Error> {
+        let mut image = false;
+        while let Some(modality) = seq.next_element::<String>()? {
+            image |= modality == "image";
+        }
+        Ok(Sees(image))
+    }
+}
+
+/// An object's one member `name`, read as `T` when it's there; a positional array is refused.
 struct Member<T> {
     name: &'static str,
     value: std::marker::PhantomData<T>,
@@ -165,13 +270,13 @@ impl<T> Member<T> {
 }
 
 impl<'de, T: Deserialize<'de>> Visitor<'de> for Member<T> {
-    type Value = T;
+    type Value = Option<T>;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "an object with `{}`", self.name)
     }
 
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<T, A::Error> {
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Option<T>, A::Error> {
         let mut found = None;
         while let Some(key) = map.next_key::<String>()? {
             if key != self.name {
@@ -180,7 +285,7 @@ impl<'de, T: Deserialize<'de>> Visitor<'de> for Member<T> {
                 return Err(de::Error::duplicate_field(self.name));
             }
         }
-        found.ok_or_else(|| de::Error::missing_field(self.name))
+        Ok(found)
     }
 }
 
@@ -201,18 +306,23 @@ impl<'de> Visitor<'de> for Bounded {
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Ids, A::Error> {
-        let mut ids: Vec<String> = Vec::new();
+        let mut kept: Vec<Entry> = Vec::new();
         let mut entries = 0;
         while let Some(entry) = seq.next_element::<Entry>()? {
             entries += 1;
             if entries > MAX_LISTED {
                 return Err(de::Error::invalid_length(entries, &self));
             }
-            if (1..=MAX_ID_BYTES).contains(&entry.id.len()) && !ids.contains(&entry.id) {
-                ids.push(entry.id);
+            if !(1..=MAX_ID_BYTES).contains(&entry.id.len()) {
+                continue;
+            }
+            // A repeated id is kept once, as text alone when any of its entries says so.
+            match kept.iter_mut().find(|known| known.id == entry.id) {
+                Some(known) => known.text_only |= entry.text_only,
+                None => kept.push(entry),
             }
         }
-        Ok(Ids(ids))
+        Ok(Ids(kept))
     }
 }
 

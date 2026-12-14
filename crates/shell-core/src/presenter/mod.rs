@@ -759,6 +759,12 @@ impl Presenter {
             || self.assembler.described() && self.assembler.pending()
     }
 
+    /// Whether v1 snapshot chunks are held for this connection's `ScenesV1`: a recovery Esc's
+    /// clear cancels, though nothing of it shows yet.
+    pub fn holds_recovery(&self) -> bool {
+        self.assembler.holds_chunks()
+    }
+
     /// Prepared geometry charged against [`MAX_RESIDENT_BYTES`]: what each scene retains with
     /// its view and frame, its prepared steps, and every consumed step still held.
     pub(crate) fn residency(&self) -> usize {

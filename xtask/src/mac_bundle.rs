@@ -51,11 +51,12 @@ const NSH_BIN: &str = NSH_SHELL_EXE.split_at(NSH_SHELL_EXE.len() - ".exe".len())
 
 pub(crate) const USAGE: &str =
     "  mac-bundle [--beta | --first-light [--key-paste]] [--shell nsh] --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>
-                    build the Dev shell and brain (--shell nsh: the NativeShell shell, as a
-                    menu bar app; --first-light: with its and the brain's first-light features,
-                    for first light only, so only with --shell nsh and never with --beta;
-                    --key-paste: also the shell's key-paste-acceptance), nest the brain
-                    in the shell app as a background helper, embed each profile, sign both
+                    for an Anthropic API key check, use --shell nsh --first-light --key-paste
+                    and confirm 'first-light API-key paste: enabled'. Without --key-paste
+                    you can't add or replace a key. First light can't connect a Claude
+                    subscription. --first-light requires --shell nsh and excludes --beta.
+                    Build the Dev shell (--shell nsh: NativeShell menu bar app), nest the
+                    brain as a background helper, embed each profile, sign both
                     with that Apple Development identity (--beta: Developer ID, with
                     Developer ID profiles), check the signed apps carry no get-task-allow,
                     the hardened runtime and their embedded profiles' App ID prefix and

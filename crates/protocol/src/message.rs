@@ -1048,6 +1048,18 @@ pub enum HeldScreen {
     Screen,
 }
 
+impl HeldScreen {
+    /// Whether this class carries the window's picture. Exhaustive, so a new class is classified
+    /// before it compiles.
+    #[must_use]
+    pub const fn is_picture(self) -> bool {
+        match self {
+            Self::Attached | Self::Screen => true,
+            Self::NotIncluded(_) | Self::Withdrawn => false,
+        }
+    }
+}
+
 /// Why a screen hold's window wasn't included.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ScreenClass {
