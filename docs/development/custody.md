@@ -1,0 +1,191 @@
+# Input custody
+
+`kumochi_shell_core::custody` owns the user's unsent words: which conversation they are for, who holds
+them, and when a press may send them. It is plain state with no I/O and no UI type, so every rule is
+unit-tested. The NativeShell pump will keep one `Custody` beside `Runs`; until then nothing calls it.
+`Runs` still keeps a sent turn's text; custody keeps only the text-free claim that says where it comes home.
+
+Custody lives on the pump; editors live on the UI thread. Nothing here assumes the two run in one step:
+every write custody issues is answered by the editor, and every event the editor posts carries where its
+field stood when it was made.
+
+## Identities
+
+| Identity | Minted by | Rule |
+|---|---|---|
+| `SlotKey` (`Kumo`, `Task(thread)`, `New(NewId)`) | the pump, `new_draft` | One per conversation. Selection never changes it; only a run's name (`New` → `Task`) or its rollback does, and custody reports each as `Told::Moved`. |
+| `EditorId` | the view, at mount | One mounted editor: a host's box, or one card's reply field. |
+| `Gen` | custody | A slot's draft generation: a handoff that counted edits and every write but a takeover mint one; a takeover keeps the slot's. |
+| `WriteId` | custody | One write to one field, answered once. |
+| `Source { editor, basis, edits }` | the view, when the event is made | Every press, confirmation, restore, answer and handoff carries it. An event whose editor no longer writes the slot, whose basis isn't the generation it last answered for, or which counts fewer edits than one already seen is stale. |
+| `Pane` | custody, when the intent changes and on delete | A mount projected under an older pane is stale. |
+| `Permit` | custody, on a press that may send | Reserves its slot until `sent` or `unsent`. |
+
+## Who holds the words
+
+One holder at a time:
+- a mounted editor's field holds the live draft of its slot;
+- the slot holds them while no editor is mounted (`parked`), and holds the one unsent item;
+- `Runs`' ledger holds a sent turn's text until its run answers or ends.
+
+| Move | Transition |
+|---|---|
+| parked → editor | `enter` returns `Entered::Took { write, source }`, the takeover with the parked words |
+| editor → parked | `leave(source, words)`: the field's final snapshot, always kept; with `source.edits > 0` the generation moves, even for an empty snapshot |
+| editor → editor | `enter` while another editor writes returns `Deferred { writer, source }`; that editor's `leave` returns the takeover `Write` |
+| editor → ledger | `press` returns a `Permit`; `sent(permit, turn)` once Link accepted the frame returns the clear |
+| ledger → home | `heard` and `lost`, through the home rule below |
+
+### The write handshake
+
+Every `Write` has an id. Without `if_at` (a takeover) the editor applies it; with `if_at: Some(source)`
+only while its field is still exactly at that source. Either way it answers `answered(id, Applied(source))`
+or `answered(id, Declined(source))` once, before any later event of its own. A slot has at most one write
+in flight, and until its answer nothing the writer sends is current.
+
+A takeover's words stay the slot's until it is applied. An editor that unmounts before its takeover reaches
+it leaves with the `source` its `Entered` gave it and never answers that write; a takeover still unanswered
+at the leave, or declined, never reached the field, so the leave parks its words ahead of the snapshot.
+
+~~~mermaid
+sequenceDiagram
+  participant P as Pump (custody)
+  participant V as View (editor)
+  P->>V: Write { id, if_at, words }
+  Note over V: applies only at exactly if_at
+  V->>P: answered(id, Applied(source) or Declined(source))
+  Note over P: Applied: the slot takes the write's generation; an item it carried is spent
+  Note over P: Declined: nothing moves; an item it carried stays
+~~~
+
+- **A leave never loses words.** The writer's final snapshot is parked. At exactly the source of the write
+  in flight, the snapshot is what that write replaces, so what the write makes is parked instead: a send's
+  clear parks nothing (the ledger holds those words) and leaves any returned item where it is; a carrying
+  write parks the item's words. At exactly a waiting permit's source, the snapshot is the words being sent:
+  the permit holds them, `sent` spends them and `unsent` brings them home.
+- **A withdrawn write is put back.** Main clear drops an item even while a write carries it to a field. If
+  that write lands anyway, its `Applied` answer returns a resync write that puts back what the field held
+  before. Declined, nothing changes. Erase and a delete instead forget every editor on what they clear, so
+  no answer is heard; the view mounts again, and the takeover replaces the field.
+- **A declined clear blocks an immediate resend.** A key typed between Enter and the clear's arrival makes
+  the field decline it, so the sent words stay in the field. Until the user's next edit, a press there is
+  `Kept(Sent)` and Restore waits; this follows the words into another editor through `leave`. The field
+  still shows the sent words, so a send after that edit repeats them (shortcut: PR 2's view clears its own
+  field at press time, and the clear only confirms it). A pictured
+  send works the same way: when Link takes the frame the clear goes to the pressing field even if it was
+  typed in meanwhile, and its answer decides. Where no clear can go (the field left, or another write is
+  in flight), whatever the slot holds is marked as holding sent words. Custody can't see the text, so a
+  field edited before it declined still counts as holding them until its next edit.
+
+~~~mermaid
+stateDiagram-v2
+  [*] --> Parked: enter makes the slot
+  Parked --> Field: enter (Took)
+  Field --> Parked: leave (final snapshot)
+  Field --> Field: enter elsewhere, Deferred, then leave hands over
+  Field --> Reserved: press (Permit)
+  Reserved --> Field: unsent (Link refused)
+  Reserved --> Claimed: sent
+  Claimed --> Field: refused or restorable failure, untouched spent generation, write applied
+  Claimed --> Item: refused or restorable failure, field moved on
+  Claimed --> Parked: refused, untouched, no editor mounted
+  Item --> Field: restore, write applied
+  Claimed --> [*]: answering, done, other end, veto, newer same-slot send
+  Item --> [*]: delete, main clear, erase
+~~~
+
+### The view's duties
+
+- Answer every write a mounted editor gets once, in order, before any later event from that editor.
+- Post `leave` with the field's final snapshot whenever an editor stops writing: on unmount, and when asked
+  to hand over. `Entered::Deferred { writer, source }` names the editor to ask; if it stays mounted it
+  enters again and waits behind the newer one. Several waiting editors take over newest first, so none is
+  orphaned. An editor that just took a slot, or waits for one, is read-only until its takeover write
+  arrives, and leaves with its `Entered` source if it unmounts first.
+- Return every `Permit` through `sent` (Link took the frame) or `unsent` (Link refused it); the slot can't
+  start another send until then. A lost pair releases its permits as refused, and a later `sent` or
+  `unsent` for one changes nothing.
+- After erase or a delete, mount again: those vetoes forget every editor on what they cleared.
+
+## Pressing
+
+A press is decided once, from the editor's own slot and fresh `Facts`:
+
+| Check | Result |
+|---|---|
+| the editor isn't the slot's writer, a write to it is in flight, its source isn't current, or the slot isn't where the user is looking (the box: the intent's slot; a card: the overview, with its task under Needs you) | `Stale`: nothing changes, the words stay in the field |
+| no pair, or Kumo with no main thread | `Kept(Offline)` |
+| the slot holds an unsent item | `Kept(Held)`: restore it first |
+| the field still holds sent words its clear didn't reach | `Kept(Sent)` |
+| a permit is out for the slot, or it has a turn the brain hasn't named | `Kept(Busy)` |
+| the pair waits for `TextReady` | `Waiting`; `heard(Ready)` returns a `Ticket` the editor posts back behind its queued events, and `resume` decides it again as a press |
+| another task works | `Asked(Offer)`; `confirm` answers exactly that offer once, from the same source, pair, turn and working run |
+| otherwise | `Send(Permit)` |
+
+One pending intent exists in the whole shell. A fresh press, its editor's `leave`, another editor entering
+its slot or its host, and a lost pair end it. An edit doesn't end it, but leaves it unusable: a
+confirmation or resume needs the exact source the intent was made at, so its ticket is `Stale`. `intent(shown)` doesn't: an offer outlives a move of the intent (Open
+New, then confirm the still-visible card question), and a resume rechecks where it goes. A waiting pictured
+send whose screen check is gone is `Kept(Unpictured)`, never sent plain.
+
+**One un-named turn per slot.** Ordinary turns don't wait for the previous run: once the brain takes a
+turn it refuses it or names its run in the same step. But taking it can wait past a round trip, behind
+scene-store write debt, sixteen ending runs, queued data over its cap, registration or a typed picture, so
+no time bound is promised. Until the brain names the slot's turn, a second press there shows "Still
+answering…". Once it is named, a newer send from the same slot goes, and disposes of the earlier turn's
+claim: `Sent::disposed` names it. A send Link refused disposes of nothing, and a send never disposes of
+another slot's claim.
+
+## A sent turn's outcomes
+
+| Outcome | Matched by | Result |
+|---|---|---|
+| `TurnRefused` | pair, turn and the wire target exactly (`None` included), once | Home as not sent |
+| Named | pair and turn, once | A New draft becomes `Task(thread)` (`Told::Moved`) unless that task already has a slot; the promotion is provisional. |
+| Named, then failed before answering with an `UNKEPT` key (`End::Unkept`) | pair and run | Home as not sent. The promotion is proven never stored: it rolls back to its own `NewId` (`Told::Moved`) as soon as no claim addresses the task, now or when the last one is refused, ends, is lost or is dropped by Esc. |
+| Named, then a sign-in failure before answering (`End::SignIn`) | pair and run | Home as not sent. The task stays: the brain may have stored the turn. |
+| The pair is lost | pair | Unconfirmed promotions go back to their New drafts first (`Told::Moved`), so a thread number the next brain reuses never shows them. Its waiting permits are released as refused, and every claim comes home as delivery unknown. Nothing is sent. |
+| Answering, done, any other end | pair and run | The claim ends. Answering or done also confirms a promoted New. |
+| Esc, delete, main clear, erase (`veto`) | — | The claims end with nothing to return. Delete, main clear and erase also drop the slot's item. Esc returns the rollbacks it settles. |
+
+**Home** is one rule. If the slot is still at the generation the send spent, untouched, with no item, no
+write in flight and nothing parked: with no editor mounted the words are parked; with one, they are offered
+as a `Write` conditioned on that editor being untouched at the spent generation, and held as the slot's
+item until its answer. Otherwise they become the slot's one unsent item, shown with Restore.
+`restore(source, field)` offers the item's words, then a blank line, then the field's words, and the item
+stays reserved until the answer. Nothing evicts an item: a press is refused while one is held and a slot has
+at most one claim. Canned words (Carry on, Repeat) never come home.
+
+**Where the pump learns of a rekey.** `heard`, `lost` and `veto` report every rekey as
+`Told::Moved { from, to }`, before any words that come home in the same call, so the pump never mirrors
+the rule. `Runs::met` differs on purpose: on a new incarnation it sends the view back to Kumo, while
+custody keeps an unconfirmed task's draft under its New key. The view follows `Runs`, and the draft stays
+reachable as that New draft.
+
+## Not here
+
+Native node reuse, real speaker quiet and pipe delivery are outside the reducer: the mounted and queued
+fixtures in the NativeShell PRs that wire it in cover them. The strings for the item and its notices land
+with the PR that shows them.
+
+The order tests walk every short order from a few seeds, with writes and answers as their own steps. Their
+oracle counts words, home slots and permit targets; it can't see what the view draws, and it has the user
+take sent words out of a field before typing past them.
+
+## Design changes from review
+
+- **Takeover is atomic.** An entering editor gets the previous writer's final snapshot before it writes;
+  a conflicting enter is deferred until that writer's `leave`.
+- **Edits fold into the generation at handoff**, an empty snapshot included, and a returned item stays
+  reserved until the exact writer and version take it. Remount and a stale restore don't consume it.
+- **A sign-in failure restores the text but keeps the task.** Only proven non-storage with no sibling owed
+  rolls back a New, and the rollback is kept apart from the text claim.
+- **A lost pair detaches unconfirmed promotions** to their original `NewId` before a thread can be reused.
+- **Supersession is an explicit disposal**, reported by `sent`, never a promised Retry, and never across slots.
+- **One un-named turn per slot** stays; naming is one classification exchange with no time bound.
+- **Writes are answered, not checked.** The view's `stands()` duty is gone: it couldn't be kept from the UI
+  thread. Writes carry ids, the editor answers each, a leave always keeps its snapshot, and a withdrawn write
+  that lands is put back.
+- **A permit reserves its slot** until Link takes or refuses its frame, so a pictured send's screen check
+  can't let a second send start.
+- **Rekeys are reported**, and a rollback deferred behind a sibling runs again when that sibling settles.
