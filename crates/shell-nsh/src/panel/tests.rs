@@ -284,16 +284,11 @@ fn new_task_hands_the_box_the_focus_once_it_shows() {
     };
     core.component_event(labelled(&items, "pump"), EventKind::ChangeText, &edit);
     let shown = core.commit().expect("New shown").items;
-    assert_eq!(
-        focused(&shown),
-        Vec::<NodeId>::new(),
-        "New's own field mounts first"
-    );
-    core.run_component_tasks();
-    core.run_frame(nsh_core::time::now());
-    core.run_component_tasks();
-    let framed = core.commit().expect("the focus at the frame").items;
-    assert_eq!(focused(&framed), [mounted_input(&shown)]);
+    assert_eq!(focused(&shown), [labelled(&shown, "Start a task")]);
+    items.extend(shown);
+    click_tab(&mut core, &items, "Chat");
+    let chat = core.commit().expect("Chat selected").items;
+    assert_eq!(focused(&chat), [labelled(&chat, "Message Kumo")]);
 }
 
 #[test]
@@ -373,6 +368,28 @@ impl Component for TaskOpenPanel {
         panel.finish(1, TypingEvent::Activated(1), now);
         bodies
     }
+}
+
+/// With a task open on Tasks, a click on Chat makes Kumo's field and hands it the focus in the
+/// same update. Mutation: focus the field at once, which names the one the tab change takes down.
+#[test]
+fn clicking_chat_from_an_open_task_focuses_kumos_box() {
+    let (mut core, mut items) = mount::<TaskOpenPanel>();
+    activate_tab(&mut core, tab_node(&items, "Tasks"));
+    items.extend(core.commit().expect("Tasks selected").items);
+    click_tab(&mut core, &items, "Chat");
+    let chat = core.commit().expect("Chat selected").items;
+    let focused: Vec<_> = chat
+        .iter()
+        .filter_map(|item| match item {
+            MountItem::Command {
+                id,
+                command: Command::Focus,
+            } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(focused, [labelled(&chat, "Message Kumo")]);
 }
 
 #[test]
@@ -1257,6 +1274,32 @@ fn tab_node(items: &[MountItem], label: &str) -> NodeId {
         .expect("tab mounted")
 }
 
+/// A click lands on the tab's label view, which activates the tab.
+fn click_tab(core: &mut Core<TextEngine>, items: &[MountItem], name: &str) {
+    let tab = tab_node(items, name);
+    let label = items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Text { id, text, .. }
+                if text.text == name && path_from_root(items, *id).contains(&tab) =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .expect("the tab's label");
+    let path = path_from_root(items, label);
+    let click = PressEvent {
+        clicks: 1,
+        ..PressEvent::default()
+    };
+    assert!(core.component_event(
+        path[path.len() - 2],
+        EventKind::Press,
+        &EventPayload::Press(click)
+    ));
+}
+
 fn activate_tab(core: &mut Core<TextEngine>, id: NodeId) {
     assert!(core.component_event(
         id,
@@ -1404,30 +1447,11 @@ fn path_from_root(items: &[MountItem], id: NodeId) -> Vec<NodeId> {
     path
 }
 
-/// The message box's field: the mounted input other than Tasks' search, wherever it mounts.
-fn mounted_input(items: &[MountItem]) -> NodeId {
-    let search = items.iter().find_map(|item| match item {
-        MountItem::ViewProps { id, props }
-            if props.accessibility.label.as_deref() == Some("Search tasks") =>
-        {
-            Some(*id)
-        }
-        _ => None,
-    });
-    items
-        .iter()
-        .find_map(|item| match item {
-            MountItem::Input { id, .. } if Some(*id) != search => Some(*id),
-            _ => None,
-        })
-        .expect("a composer")
-}
-
 #[test]
 fn the_header_precedes_the_composer_in_the_mounted_focus_tree() {
     let (_core, items) = mount_panel::<true>();
     let header = path_from_root(&items, tab_node(&items, "Chat"));
-    let composer = path_from_root(&items, mounted_input(&items));
+    let composer = path_from_root(&items, labelled(&items, "Message Kumo"));
     let common = header
         .iter()
         .zip(&composer)
@@ -1456,7 +1480,7 @@ fn the_header_precedes_the_composer_in_the_mounted_focus_tree() {
 #[test]
 fn only_the_active_body_is_exposed_to_a_screen_reader() {
     let (mut core, items) = mount_panel::<true>();
-    let field = path_from_root(&items, mounted_input(&items));
+    let field = path_from_root(&items, labelled(&items, "Message Kumo"));
     let appearance = path_from_root(&items, tab_node(&items, "Appearance"));
     let hidden = |path: &[NodeId], batches: &[MountItem]| {
         path.iter().any(|node| {
