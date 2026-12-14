@@ -927,6 +927,8 @@ async fn restart_statuses_and_the_single_restart_bound() {
     );
 }
 
+// Elsewhere the partial is the unsupported stand-in, which holds no lock to hold the test on.
+#[cfg(any(windows, target_os = "macos"))]
 #[tokio::test]
 #[cfg_attr(
     not(windows),
