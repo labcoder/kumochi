@@ -21,6 +21,9 @@ use licenses::Policy;
 /// (OSC-874) swaps the shell here once, so the package and its notices cannot name different shells.
 pub(crate) const SHIPPED_PACKAGES: [&str; 2] = ["kumochi-shell", "kumochi-brain"];
 
+/// The inventory row of the NSIS code Setup carries: its stub, System plug-in and bzip2 decompressor.
+const INSTALLER: &str = "installer:nsis-bzip2";
+
 pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     let args: Vec<_> = args.collect();
     ensure!(
@@ -102,7 +105,7 @@ fn assets(root: &Path, policy: &Policy, packages: &[Value]) -> Result<String> {
                 .chain(GPU_NATIVE_FILES)
                 .map(|file| format!("native:{}:{}", file.name, file.sha256)),
         )
-        .chain(["icons:gpui-kit-assets".to_owned()])
+        .chain(["icons:gpui-kit-assets".to_owned(), INSTALLER.to_owned()])
         .collect();
     let mut output = String::new();
     for entry in inventory
@@ -145,6 +148,11 @@ fn assets(root: &Path, policy: &Policy, packages: &[Value]) -> Result<String> {
                 ensure!(
                     source == archive,
                     "native archive differs from the inventory"
+                );
+            } else if file == INSTALLER {
+                ensure!(
+                    compresses_with_solid_bzip2(include_str!("../windows/installer.nsi")),
+                    "Setup's compressor changed: its NSIS notice needs a new license review"
                 );
             } else {
                 let package = packages
@@ -198,6 +206,13 @@ fn assets(root: &Path, policy: &Policy, packages: &[Value]) -> Result<String> {
         "a model, native runtime or embedded asset lacks an inventory entry"
     );
     Ok(output)
+}
+
+/// Whether an NSIS `script` compresses with solid bzip2, the compressor its notice covers.
+fn compresses_with_solid_bzip2(script: &str) -> bool {
+    script
+        .lines()
+        .any(|line| line.trim_end() == "SetCompressor /FINAL /SOLID bzip2")
 }
 
 fn check_icons(dir: &Path) -> Result<()> {
@@ -265,6 +280,24 @@ mod tests {
             assert!(block.contains(apache.trim_end()));
             assert!(!block.contains("Zed Industries"));
             assert!(!block.to_ascii_lowercase().contains("gpui"));
+        }
+    }
+
+    /// Any other compressor line fails the NSIS notice's check, which then asks for a license
+    /// review; line endings don't matter.
+    #[test]
+    fn only_solid_bzip2_passes_the_installer_notice() {
+        let shipped = include_str!("../windows/installer.nsi");
+        assert!(compresses_with_solid_bzip2(shipped));
+        assert!(compresses_with_solid_bzip2(&shipped.replace('\n', "\r\n")));
+        for other in [
+            "SetCompressor /FINAL zlib",
+            "SetCompressor /FINAL /SOLID lzma",
+            "SetCompressor /FINAL bzip2",
+            "; SetCompressor /FINAL /SOLID bzip2",
+        ] {
+            let changed = shipped.replace("SetCompressor /FINAL /SOLID bzip2", other);
+            assert!(!compresses_with_solid_bzip2(&changed), "{other}");
         }
     }
 
