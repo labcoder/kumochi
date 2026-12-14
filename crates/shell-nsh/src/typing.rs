@@ -2222,11 +2222,14 @@ mod tests {
         };
         assert_eq!(ASKED.with_borrow_mut(std::mem::take), Vec::<String>::new());
         let entered = asked(true);
-        assert_eq!(
-            entered.last().map(String::as_str),
-            Some("Enter"),
-            "{entered:?}"
+        let [left, enter] = entered.as_slice() else {
+            panic!("the fixture's empty field leaves, then the box enters: {entered:?}");
+        };
+        assert!(
+            left.starts_with("Box(Leave {") && left.ends_with("len: 0 })"),
+            "{left}"
         );
+        assert_eq!(enter, "Enter");
         assert_eq!(asked(false), Vec::<String>::new(), "hiding changes nothing");
     }
 }

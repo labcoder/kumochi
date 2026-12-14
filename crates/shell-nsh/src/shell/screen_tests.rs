@@ -2278,6 +2278,16 @@ fn a_hold_after_a_typed_capture_covers_once_capture_failed_arrives() {
     });
     assert!(!typed.shell.capture.has_published_capture(now));
     ended(&mut typed.shell);
+    restored(&mut typed, now);
+    let held = Admission::Screen(TalkHeld::default());
+    assert_eq!(
+        (typed.shell).request_capture(CaptureFor::Gesture(G1), held, now),
+        Ok(())
+    );
+}
+
+/// The windows' and the drawing's restores of a revoked lease land, each answered.
+fn restored(typed: &mut Typed, now: Instant) {
     typed.shell.exclusion_turn(now);
     let restores = exclusions(&mut typed.shell);
     land(&mut typed.shell, restores, now);
@@ -2301,11 +2311,6 @@ fn a_hold_after_a_typed_capture_covers_once_capture_failed_arrives() {
     };
     typed.shell.stage(typed.stage.report(report));
     typed.shell.exclusion_turn(now);
-    let held = Admission::Screen(TalkHeld::default());
-    assert_eq!(
-        (typed.shell).request_capture(CaptureFor::Gesture(G1), held, now),
-        Ok(())
-    );
 }
 
 /// With the check ticked, a send that would stop a working task is refused locally: no lease is
@@ -2617,16 +2622,13 @@ fn a_plain_refusal_after_a_pictured_send_shows_no_screen_notice() {
         thread: Some(ThreadId(1)),
     });
     let told = typed.told_box(now);
-    let notice = told.iter().any(|told| {
-        matches!(
-            told,
-            chat::compose::Told::Box(chat::boxed::BoxTold::Kept {
-                text: Text::TypedScreenFailed,
-                ..
-            })
-        )
-    });
-    assert!(!notice, "no screen notice: {told:?}");
+    let [chat::compose::Told::Box(chat::boxed::BoxTold::Write(refill))] = &told[..] else {
+        panic!("only the plain words come back, with no screen notice: {told:?}");
+    };
+    assert_eq!(
+        (refill.words.as_str(), refill.if_at),
+        ("plain words", typed.at)
+    );
 }
 
 /// N2: a ticked press over speech is checked against the pictured frame before it cuts: one byte
@@ -2644,7 +2646,8 @@ fn a_ticked_press_over_speech_reads_the_pictured_limit_before_it_cuts() {
         typed.ask(chat::compose::Input::Box(press), now);
         let stops = (typed.shell.link.output())
             .speech_for_tests(|speech| std::mem::take(&mut speech.stops));
-        assert_eq!(!stops.is_empty(), cuts, "{len}: {stops:?}");
+        let cut = if cuts { vec![(RunId(7), true)] } else { vec![] };
+        assert_eq!(stops, cut, "{len}");
         let told = typed.told_box(now);
         if cuts {
             assert!(told.is_empty(), "{len}: it waits: {told:?}");
@@ -2717,4 +2720,82 @@ fn a_box_gone_mid_cover_comes_back_without_the_sent_words() {
         panic!("a fresh box takes the slot: {told:?}");
     };
     assert_eq!(write.words.as_str(), "");
+}
+
+/// How a pictured send's context ends while it is covered.
+#[derive(Clone, Copy, Debug)]
+enum CoverEnds {
+    /// The chat visit it was pressed on ends.
+    Visit,
+    /// Its pair is lost.
+    Pair,
+}
+
+/// A pictured send whose visit ends or whose pair is lost while it is covered is refused at the
+/// pump's next settle: the cover goes, the lease goes back and the box is told once; the watch's
+/// late start then writes nothing and tells nothing more. Once the visit is back, the slot takes a
+/// plain send. Mutations: drop the visit from `screen_settle`'s cover check; drop the pair from it
+/// and the watch's exit's refusal of a typed cover together (each alone ends the cover).
+#[test]
+fn a_pictured_send_whose_visit_or_pair_ends_while_covered_is_refused_once() {
+    for ends in [CoverEnds::Visit, CoverEnds::Pair] {
+        let now = Instant::now();
+        let mut typed = typed_ready(now);
+        typed.send_pictured(WORDS, now);
+        let lease = typed.covered(now);
+        match ends {
+            CoverEnds::Visit => {
+                let leave = NativeEvent::Chat(typed.visit.clone(), chat::Input::Leave);
+                assert!(typed.shell.native(leave, now).is_none());
+            }
+            CoverEnds::Pair => {
+                typed.shell.apply(LinkEvent::State(LinkState::Reconnecting));
+            }
+        }
+        let told = typed.told_box(now);
+        assert!(
+            !typed.shell.covering(),
+            "{ends:?}: the settle ends the cover"
+        );
+        assert!(given_back(&typed.shell), "{ends:?}");
+        assert!(
+            refused_with(&told, Text::TypedScreenFailed),
+            "{ends:?}: {told:?}"
+        );
+        watch_started(&mut typed.shell, lease, now);
+        assert_eq!(typed.turns(), [], "{ends:?}");
+        let told = typed.told_box(now);
+        assert!(told.is_empty(), "{ends:?}: told once: {told:?}");
+        if let CoverEnds::Visit = ends {
+            let enter = NativeEvent::Chat(typed.visit.clone(), chat::Input::Enter);
+            assert!(typed.shell.native(enter, now).is_none());
+            typed.ask(chat::compose::Input::ScreenCheck(false), now);
+            typed.press(WORDS, now);
+            assert_eq!(typed.turns().len(), 1, "the slot takes a plain send");
+        }
+    }
+}
+
+/// Esc gives a covered send's lease back, and once its restores are all in, the same press with
+/// the check still ticked covers again. Mutation: drop the check from Esc's give-back.
+#[test]
+fn a_ticked_press_after_esc_covers_again_once_restored() {
+    let now = Instant::now();
+    let mut typed = typed_ready(now);
+    typed.send_pictured(WORDS, now);
+    let excludes = snapshots(&mut typed.shell, now);
+    land(&mut typed.shell, excludes, now);
+    let exclude = drawing_exclude(&typed.stage);
+    typed.ask(chat::compose::Input::Stop, now);
+    drawing_excluded(&mut typed.shell, &typed.stage, exclude, now);
+    let told = typed.told_box(now);
+    assert!(told.is_empty(), "{told:?}");
+    restored(&mut typed, now);
+    assert_eq!(typed.shell.capture.stand(), Stand::Idle);
+    assert!(typed.checked());
+    let source = typed.at.expect("pressed");
+    let words = WORDS.into();
+    let again = chat::boxed::BoxInput::Press { source, words };
+    typed.ask(chat::compose::Input::Box(again), now);
+    assert!(typed.shell.covering(), "{:?}", typed.told_box(now));
 }
