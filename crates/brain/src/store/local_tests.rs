@@ -43,7 +43,7 @@ fn a_fresh_local_task_binds_to_its_first_server_and_keeps_it() {
     let first = ConnectionTag(7);
     assert!(
         store
-            .begin_local_turn(ThreadId(2), first, RunId(1), "first")
+            .begin_local_turn(ThreadId(2), first, RunId(1), "first", None)
             .expect("stored")
     );
     assert_eq!(
@@ -52,24 +52,24 @@ fn a_fresh_local_task_binds_to_its_first_server_and_keeps_it() {
     );
     assert!(
         store
-            .begin_local_turn(ThreadId(2), first, RunId(2), "again")
+            .begin_local_turn(ThreadId(2), first, RunId(2), "again", None)
             .expect("stored")
     );
     assert!(
         !store
-            .begin_local_turn(ThreadId(2), ConnectionTag(9), RunId(3), "moved")
+            .begin_local_turn(ThreadId(2), ConnectionTag(9), RunId(3), "moved", None)
             .expect("refused")
     );
     drop(store);
     let mut store = Store::open(&scratch.db()).expect("reopen");
     assert!(
         store
-            .begin_local_turn(ThreadId(2), first, RunId(4), "after restart")
+            .begin_local_turn(ThreadId(2), first, RunId(4), "after restart", None)
             .expect("stored")
     );
     assert!(
         !store
-            .begin_local_turn(ThreadId(2), ConnectionTag(9), RunId(5), "moved")
+            .begin_local_turn(ThreadId(2), ConnectionTag(9), RunId(5), "moved", None)
             .expect("refused")
     );
     let conn = store.conn_for_tests();
@@ -96,12 +96,12 @@ fn the_largest_tag_round_trips() {
     let tag = ConnectionTag(u64::MAX);
     assert!(
         store
-            .begin_local_turn(ThreadId(2), tag, RunId(1), "first")
+            .begin_local_turn(ThreadId(2), tag, RunId(1), "first", None)
             .expect("stored")
     );
     assert!(
         store
-            .begin_local_turn(ThreadId(2), tag, RunId(2), "again")
+            .begin_local_turn(ThreadId(2), tag, RunId(2), "again", None)
             .expect("stored")
     );
     assert_eq!(tag_of(store.conn_for_tests(), 2), Some(vec![0xff; 8]));
@@ -137,7 +137,7 @@ fn only_a_local_task_and_a_real_tag_bind() {
     ] {
         assert!(
             !store
-                .begin_local_turn(thread, tag, RunId(1), "refused")
+                .begin_local_turn(thread, tag, RunId(1), "refused", None)
                 .expect("refused"),
             "{thread:?}"
         );
@@ -174,7 +174,7 @@ fn a_local_task_with_history_from_before_binding_is_never_adopted() {
     assert_eq!(tag_of(store.conn_for_tests(), 2), None);
     assert!(
         !store
-            .begin_local_turn(ThreadId(2), ConnectionTag(7), RunId(2), "new")
+            .begin_local_turn(ThreadId(2), ConnectionTag(7), RunId(2), "new", None)
             .expect("refused")
     );
     let conn = store.conn_for_tests();
@@ -201,7 +201,7 @@ fn a_failed_turn_leaves_its_task_unbound() {
         )
         .expect("runs used up to 5");
     assert!(matches!(
-        store.begin_local_turn(ThreadId(2), ConnectionTag(7), RunId(5), "stale"),
+        store.begin_local_turn(ThreadId(2), ConnectionTag(7), RunId(5), "stale", None),
         Err(StoreError::StaleId)
     ));
     assert_eq!(tag_of(store.conn_for_tests(), 2), None);
@@ -224,7 +224,7 @@ fn a_local_task_whose_effort_cannot_run_never_binds() {
         .expect("an unknown effort");
     assert!(
         !store
-            .begin_local_turn(ThreadId(2), ConnectionTag(7), RunId(1), "refused")
+            .begin_local_turn(ThreadId(2), ConnectionTag(7), RunId(1), "refused", None)
             .expect("refused")
     );
     let conn = store.conn_for_tests();
@@ -253,7 +253,8 @@ fn a_model_change_line_leaves_a_task_free_to_bind() {
                     ThreadId(u64::try_from(id).expect("small")),
                     ConnectionTag(7),
                     RunId(u64::try_from(id).expect("small")),
-                    "first"
+                    "first",
+                    None
                 )
                 .expect("answered"),
             binds,

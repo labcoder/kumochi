@@ -541,6 +541,9 @@ and that same ticket before taking the dialog's Cancel path. Quit is disabled wh
 capture retirement or dismissal. This neither raises the question nor opens a menu. It needs
 a reachable Settings host; a status-item click alone cannot cancel.
 
+The pump borrows its existing thread-local English catalog to format both name fields' notes.
+Each screen still owns its projected names and notes, and unchanged screens are not posted.
+
 Buttons draw Buttons v2 ([buttons.md](buttons.md)). Every other pressable control takes its
 states from `ui::control::Pressable`, set once there:
 - `pressable(fill, ink)` rests the control on `fill`, or on nothing (`clear`). `ink` is its label's
@@ -999,6 +1002,10 @@ flowchart LR
   refusal still shows), as a hold's speech outlasts the warm. So step 0 times first ink in a
   session already up, through `typing::submit` as a typed send
   does but with no box to answer ([offline drawing timing](input.md#offline-drawing-timing)).
+  On the input counter, `drawing/paint_stamps.rs` stamps each step the presenter accepts as
+  shown into `draw-paint.stamps` beside the brain's receipt. Each stamp comes with the wait
+  since the stage answered the presented frame that counted the step. No other launch opens
+  the file.
 
 ## The hidden window's binding
 
@@ -2123,6 +2130,15 @@ stateDiagram-v2
   that target's parked words, not the box now shown. Words a refusal gives back name theirs too
   (`Told::Restore.to`): they fill that target's box only while it is empty, parked if another
   shows.
+- **One field per address.** The native field is keyed by what the box addresses
+  (`surface_view::seat`, `typing::editor`): each move to another target makes the field again, so
+  a late edit, input-method commit or Enter from the old field reaches no node and can't write or
+  send the next target's words. New and the task the pump named from it keep one field, and so
+  does a return through the overview to the same target. The new field takes the focus when the
+  old one had it (`auto_focus`), and a move that asks for the box (activating Chat, New task)
+  focuses it once the update that makes it has rendered (`typing::focus_box`). A switch drops
+  what the old field still held: keystrokes in flight that hadn't reached its draft, and an
+  input-method composition not yet committed (custody row 2 is planned to keep them).
 - **Done (M5).** A Done task open on the shown tab is acknowledged with
   `Attention::acknowledge_open` as it opens, as the tab returns to it, and when
   `TaskAttention.completed` names it. The check repeats with each overview change while the task

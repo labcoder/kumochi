@@ -127,7 +127,7 @@ fn a_local_tasks_build_is_its_own_text_alone() {
         vec![
             message(Role::User, "first ask"),
             message(Role::Assistant, "first answer"),
-            message(Role::User, "second ask"),
+            message(Role::User, "second ask\nDrawings on screen: []"),
         ]
     );
     let offered: Vec<_> = built.request.tools.iter().map(|tool| tool.name).collect();

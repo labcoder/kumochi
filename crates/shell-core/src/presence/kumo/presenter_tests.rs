@@ -10,7 +10,7 @@ use crate::link::LinkState;
 use crate::presence::frame_rate::Focus;
 use kumochi_protocol::message::{KumoRate, ReplyMood};
 
-/// A 144 Hz display's frame, and the 48 a second the 60 cap fits to it.
+/// A 144 Hz display's frame, and three of them: a step of 48 a second.
 const REFRESH: Duration = Duration::from_nanos(6_944_444);
 const FRAME_48: Duration = Duration::from_nanos(20_833_333);
 /// An excited reply's two hops.
@@ -367,6 +367,40 @@ fn accented(f: &FrameState) -> Vec<f32> {
 }
 
 #[test]
+fn balanced_keeps_its_floor_with_the_fewest_refreshes_at_every_display_rate() {
+    let mut wrong = Vec::new();
+    // Refreshes between drawn frames, in focus (at least 60) and ambient (at least 30).
+    for (hz, main, ambient) in [
+        (50_u32, 1, 1),
+        (60, 1, 2),
+        (75, 1, 2),
+        (90, 1, 3),
+        (120, 2, 4),
+        (144, 2, 4),
+        (165, 2, 5),
+        (180, 3, 6),
+        (240, 4, 8),
+    ] {
+        let refresh = Duration::from_secs_f64(1.0 / f64::from(hz));
+        for (focus, stride) in [(Focus::Main, main), (Focus::Ambient, ambient)] {
+            let start = Instant::now();
+            let mut p = Presenter::new(Mood::Working, 1);
+            let drawn: Vec<u32> = (0..2 * hz)
+                .filter(|&tick| {
+                    let at = start + Duration::from_secs_f64(f64::from(tick) / f64::from(hz));
+                    p.admits(KumoRate::Balanced, focus, at, Some(refresh))
+                })
+                .collect();
+            let every: Vec<u32> = (0..2 * hz).step_by(stride).collect();
+            if drawn != every {
+                wrong.push(format!("{focus:?} at {hz} Hz drew {:?}", &drawn[..3]));
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+#[test]
 fn returning_to_balanced_counts_from_the_last_uncapped_frame() {
     let start = Instant::now();
     let mut p = Presenter::new(Mood::Working, 1);
@@ -378,7 +412,7 @@ fn returning_to_balanced_counts_from_the_last_uncapped_frame() {
             Some(REFRESH)
         ));
     }
-    for (n, wanted) in [(4, false), (5, false), (6, true)] {
+    for (n, wanted) in [(4, false), (5, true), (6, false)] {
         assert_eq!(
             p.admits(
                 KumoRate::Balanced,
@@ -400,7 +434,7 @@ fn returning_to_balanced_remembers_the_display_seen_while_uncapped() {
         KumoRate::Balanced,
         Focus::Main,
         start,
-        Some(Duration::from_nanos(16_666_667)),
+        Some(Duration::from_nanos(4_166_667)),
     ));
     for (n, refresh) in [(1, Some(REFRESH)), (2, None), (3, None)] {
         assert!(p.admits(
@@ -410,7 +444,7 @@ fn returning_to_balanced_remembers_the_display_seen_while_uncapped() {
             refresh,
         ));
     }
-    for (n, wanted) in [(4, false), (5, false), (6, true)] {
+    for (n, wanted) in [(4, false), (5, true), (6, false)] {
         assert_eq!(
             p.admits(KumoRate::Balanced, Focus::Main, start + REFRESH * n, None),
             wanted,
@@ -429,7 +463,7 @@ fn apart(a: &Presentation, b: &Presentation, picked: Picked) -> f32 {
         .fold(0.0_f32, |far, (a, b)| far.max((a - b).abs()))
 }
 
-/// Presents `told` at 28.8, 48 and 144 a second and checks that every refresh all three present
+/// Presents `told` at 36, 72 and 144 a second and checks that every refresh all three present
 /// shows the same `picked` channels, and returns how many refreshes were compared, how many each
 /// pace presented and the last presentation of each.
 fn same_at_every_cap(
@@ -485,11 +519,11 @@ fn rest_alike(lasts: &[Presentation; 3]) {
 
 #[test]
 fn a_change_shows_the_same_pose_at_the_same_instant_at_every_cap() {
-    // Thinking turns Working on refresh 33, between the 48 and 28.8 a second paces' frames. The
-    // caps fit 144 Hz at every fifth and third refresh; the first after the start always draws.
-    let task = |_, n| Told::only(run(if n < 33 { Run::Thinking } else { Run::Working }));
+    // Thinking turns Working on refresh 34, between the 72 and 36 a second paces' frames. The
+    // paces fit 144 Hz at every second and fourth refresh; the first after the start always draws.
+    let task = |_, n| Told::only(run(if n < 34 { Run::Thinking } else { Run::Working }));
     let (compared, presented, _) = same_at_every_cap(Mood::Thinking, 288, channels, task);
-    assert_eq!((compared, presented), (22, [2 + 58, 2 + 96, 1 + 288]));
+    assert_eq!((compared, presented), (74, [2 + 72, 2 + 144, 1 + 288]));
     // Events 10 ms after the start, so their deadlines fall on refresh 217.44, between refreshes,
     // and each pace first presents after one on a different refresh.
     let off_grid = |start: Instant| start + Duration::from_millis(10);
@@ -497,7 +531,7 @@ fn a_change_shows_the_same_pose_at_the_same_instant_at_every_cap() {
     // A hop that runs out into Ready.
     let hop = move |start, _| Told::only(done(start));
     let (compared, _, rests) = same_at_every_cap(Mood::Done, 432, channels, hop);
-    assert_eq!(compared, 25);
+    assert_eq!(compared, 91);
     rest_alike(&rests);
     // A hop told what follows it.
     let followed = move |start| Told {
@@ -506,11 +540,11 @@ fn a_change_shows_the_same_pose_at_the_same_instant_at_every_cap() {
     };
     let (compared, _, rests) =
         same_at_every_cap(Mood::Done, 864, channels, move |start, _| followed(start));
-    assert_eq!(compared, 40);
+    assert_eq!(compared, 146);
     rest_alike(&rests);
-    // Work told on refresh 220, after the hop ran out but before the 48 and 28.8 a second paces
-    // have shown that: it starts when it's told, after Ready had its 17.8 ms. The face eases from
-    // the pose last drawn, which only the fastest pace drew as Ready, so only the rest compares.
+    // Work told on refresh 220, after the hop ran out but before the 36 a second pace has shown
+    // that: it starts when it's told, after Ready had its 17.8 ms. The face eases from the pose
+    // last drawn, which only the faster paces drew as Ready, so only the rest compares.
     let new_work = move |start, n| {
         Told::only(if n < 220 {
             done(start)
@@ -519,11 +553,11 @@ fn a_change_shows_the_same_pose_at_the_same_instant_at_every_cap() {
         })
     };
     let (compared, _, _) = same_at_every_cap(Mood::Done, 432, accented, new_work);
-    assert_eq!(compared, 32);
+    assert_eq!(compared, 110);
     // A failure whose motion ends.
     let failure = move |start, _| Told::only(run(Run::Failed(off_grid(start))));
     let (compared, _, rests) = same_at_every_cap(Mood::Failed, 864, channels, failure);
-    assert_eq!(compared, 50);
+    assert_eq!(compared, 182);
     rest_alike(&rests);
 }
 

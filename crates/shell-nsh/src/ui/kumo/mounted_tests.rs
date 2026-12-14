@@ -360,6 +360,7 @@ impl Mounted {
 #[test]
 fn a_mounted_kumo_uses_live_rate_changes_without_animating_quiet() {
     let refresh = Duration::from_nanos(6_944_444);
+    REFRESH_HZ.set(Some(144.0));
     RATES.set(vec![(3200, KumoRate::Uncapped), (4500, KumoRate::Balanced)]);
     let (mut working, _) = mount("working", &[]);
     let mut writes = [0; 3];
@@ -378,7 +379,7 @@ fn a_mounted_kumo_uses_live_rate_changes_without_animating_quiet() {
             writes[interval] += usize::from(stepped);
         }
     }
-    assert_eq!(writes, [48, 144, 48]);
+    assert_eq!(writes, [72, 144, 72]);
     drop(working);
 
     RATES.set(vec![(2500, KumoRate::Uncapped)]);
@@ -395,23 +396,26 @@ fn a_mounted_kumo_uses_live_rate_changes_without_animating_quiet() {
 fn a_capped_kumo_asks_for_two_refreshes_a_frame_and_holds_fine_timers_only_between_them() {
     let refresh = Duration::from_nanos(6_944_444);
     REFRESH_HZ.set(Some(144.0));
-    let (mut working, _) = mount("working", &[]);
-    let (mut asked, mut drawn) = (0, 0);
+    let (mut working, _) = mount("working:ambient", &[]);
+    let mut asked = Vec::new();
     for frame in 1..=443 {
-        let (asking, held, items) = working.refresh(refresh);
+        let (asking, held, _) = working.refresh(refresh);
         if frame >= 300 {
             assert_eq!(held, usize::from(!asking), "refresh {frame}");
-            asked += usize::from(asking);
-            drawn += usize::from(
-                items
-                    .iter()
-                    .any(|item| matches!(item, MountItem::Shader { layer: Some(_), .. })),
-            );
+            if asking {
+                asked.push(frame);
+            }
         }
     }
-    // Balanced in focus draws 48 a second at 144 Hz, asks for the refresh before each drawn one
-    // and no other, and holds fine timers on exactly the refreshes it waits through.
-    assert_eq!((asked, drawn), (96, 48));
+    // Balanced ambient draws every fourth refresh at 144 Hz (36 a second), asks for the refresh
+    // before each drawn one and no other, and holds fine timers on exactly the refreshes it waits
+    // through. Shader writes would undercount the frames: a pose equal to the last writes nothing.
+    // In focus it draws every second refresh, where waiting would skip none.
+    let first = asked[0];
+    let pairs: Vec<u32> = (0..36)
+        .flat_map(|n| [first + 4 * n, first + 4 * n + 1])
+        .collect();
+    assert_eq!(asked, pairs);
     drop(working);
 
     REFRESH_HZ.set(Some(144.0));

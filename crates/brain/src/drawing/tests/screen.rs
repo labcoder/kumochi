@@ -313,6 +313,39 @@ fn recovery_leaves_out_a_screen_scene_and_restores_the_scene_beside_it() {
     );
 }
 
+/// A Chat Completions call, as the local route stores one, is read the same way: a screen call's
+/// records lose their boxes and the chat encoder still takes it back whole, while a card call
+/// stays as it came. Mutation: read only the Responses shape.
+#[test]
+fn a_chat_screen_call_keeps_its_records_without_boxes() {
+    let chat = |args: &str| {
+        let item =
+            json!({"id":"call_0","type":"function","function":{"name":"draw","arguments":args}});
+        Opaque::new(serde_json::to_vec(&item).expect("fixture")).expect("a small item")
+    };
+    let args = String::from_utf8(envelope(
+        &screen_begin("marks", ""),
+        &[marked("s1", "the question")],
+    ))
+    .expect("JSON");
+    let stored = stored_item(chat(&args));
+    let call = crate::connections::chat::request::Call::stored(stored.bytes()).expect("a call");
+    let call = call.call();
+    assert_eq!((call.id, call.name), ("call_0", "draw"));
+    let records: Value = serde_json::from_str(call.arguments).expect("JSON arguments");
+    let put = &records["records"][1]["step"]["put"];
+    let placeholder = json!({"box":[0.0, 0.0, 1.0, 1.0]});
+    assert_eq!(put[0]["highlight"]["target"], placeholder);
+    assert_eq!(put[1]["callout"]["target"], placeholder);
+    assert_eq!(put[1]["callout"]["text"], "the question");
+    let card = envelope(
+        &begin("card", ""),
+        &[r#"{"id":"c1","put":[{"callout":{"id":"l","target":{"box":[10,20,30,40]},"text":"x"}}]}"#.to_owned()],
+    );
+    let item = chat(std::str::from_utf8(&card).expect("UTF-8"));
+    assert_eq!(stored_item(item.clone()).bytes(), item.bytes());
+}
+
 #[test]
 fn a_screen_call_s_native_item_keeps_its_records_without_boxes() {
     let args = String::from_utf8(envelope(

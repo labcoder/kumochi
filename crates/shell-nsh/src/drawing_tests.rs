@@ -483,6 +483,49 @@ fn a_committed_step_is_painted_and_shown_once_through_the_stage() {
 }
 
 #[test]
+fn the_draw_timing_fixture_stamps_a_step_once_on_the_counted_paint_that_showed_it() {
+    struct Rows(Rc<RefCell<Vec<u8>>>);
+    impl io::Write for Rows {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.borrow_mut().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut rig = Rig::drawing(still("a"));
+    let rows = Rc::new(RefCell::new(Vec::new()));
+    let presented = paint_stamps::Presented::default();
+    let counter = || 4242;
+    let out = Rows(Rc::clone(&rows));
+    paint_stamps::observe(
+        &mut rig.drawings.presenter,
+        counter,
+        out,
+        Rc::clone(&presented),
+    );
+    rig.drawings.presented = Some(Rc::clone(&presented));
+    rig.heard();
+    assert_eq!(rig.answer(Outcome::Presented), 1);
+    assert_eq!(rig.heard(), [shown(A, 0)]);
+    let text = String::from_utf8(rows.take()).unwrap();
+    let row = format!("paint {} {} {} 0 4242 ", std::process::id(), RUN.0, A.0);
+    let lag = text
+        .strip_prefix(&row)
+        .and_then(|lag| lag.strip_suffix('\n'))
+        .and_then(|lag| lag.parse::<u64>().ok());
+    assert!(lag.is_some_and(|us| us < 60_000_000), "one row: {text:?}");
+    assert_eq!(
+        presented.get(),
+        None,
+        "only the counted paint's window stamps"
+    );
+    assert_eq!(rig.answer(Outcome::Presented), 0);
+    assert!(rows.borrow().is_empty(), "a step is stamped once");
+}
+
+#[test]
 fn a_change_synced_before_an_unchanged_sample_is_still_painted() {
     let mut rig = Rig::new();
     rig.show();

@@ -105,6 +105,7 @@ impl ViewState {
             composer: self.composer,
             refusal: self.refusal,
             replay: self.replay,
+            seat: seat(navigation, cards),
             hint: computed(move || {
                 cards.with(
                     |c| match (addressed(navigation.get().tab(), &c.open), &c.open) {
@@ -262,7 +263,7 @@ impl Header {
         state.navigation.set(navigation);
         self.navigation.set(navigation);
         match focus {
-            Focus::Composer => field.iter().for_each(ElementRef::focus),
+            Focus::Composer => field.into_iter().for_each(typing_view::focus_box),
             Focus::Tabs => {
                 if let Some(targets) = self.targets {
                     typing_view::focus_tab(targets.tabs, navigation.tab());
@@ -503,6 +504,24 @@ fn keep_drafts(
     });
 }
 
+/// Advances each time the box comes to address another conversation, so its field is made again
+/// for it. New and the task the pump named from it, or refused back to New, keep one seat, as they
+/// keep their words; a pass through the overview back to the same target keeps it too.
+/// shortcut: restates `keep_drafts`' "same box" rule, until custody row 2 replaces both.
+fn seat(navigation: Signal<Navigation>, cards: Signal<Cards>) -> Memo<u64> {
+    let shown = std::cell::Cell::new((None::<Target>, 0));
+    computed(move || {
+        let (to, named) = cards.with(|c| (addressed(navigation.get().tab(), &c.open), c.named));
+        let (last, seat) = shown.get();
+        let moved = last.zip(to).is_some_and(|(last, to)| {
+            last != to && !(named && new_and_its_task(Some(last), Some(to)))
+        });
+        let seat = seat + u64::from(moved);
+        shown.set((to.or(last), seat));
+        seat
+    })
+}
+
 /// Whether `from` and `to` are New and a task: one box when the pump moved between them
 /// (`Cards.named`).
 fn new_and_its_task(from: Option<Target>, to: Option<Target>) -> bool {
@@ -670,7 +689,7 @@ impl Mount {
             {
                 starting.set(false);
                 if to == Target::New {
-                    field.focus();
+                    typing_view::focus_box(field);
                 }
             }
         });

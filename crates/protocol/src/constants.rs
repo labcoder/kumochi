@@ -533,6 +533,8 @@ pub const LIVE_RUNS_DIR: &str = "live";
 pub const LIVE_RUN_BIN_DIR: &str = "bin";
 /// The content-free record within one copied Dev live check.
 pub const LIVE_CHATGPT_TEXT_STAMPS_FILE: &str = "chatgpt-text.stamps";
+/// Gate drawing replay only: `NativeShell`'s content-free accepted-paint stamps, beside the brain's.
+pub const DRAW_PAINT_STAMPS_FILE: &str = "draw-paint.stamps";
 /// Gate drawing replay only: `1` makes the replay's three timing steps start with their speech.
 pub const DRAW_NARRATED_ENV: &str = "KUMOCHI_DRAW_NARRATED";
 

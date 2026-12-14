@@ -256,7 +256,7 @@ pub enum Backdrop {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum KumoRate {
-    /// Up to 60 frames a second in focus, and 30 when ambient.
+    /// At least 60 frames a second in focus and 30 when ambient, on the fewest refreshes that do.
     #[default]
     Balanced,
     /// Every display refresh while animating.
