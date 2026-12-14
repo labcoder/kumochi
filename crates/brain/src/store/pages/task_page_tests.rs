@@ -216,7 +216,10 @@ fn a_full_task_page_ends_the_list_only_when_nothing_follows() {
     }
     let (_scratch, store, _) = seeded("task-page-empty", 0);
     let empty = page(&store, None, TaskSeek::First);
-    assert!(empty.tasks.is_empty() && empty.previous.is_none() && empty.next.is_none());
+    assert_eq!(
+        (row_ids(&empty.tasks), empty.previous, empty.next),
+        (Vec::new(), None, None)
+    );
     assert_eq!(
         empty.totals,
         TaskTotals {
@@ -285,7 +288,7 @@ fn a_search_lists_and_counts_only_its_matching_tasks() {
     };
     assert!(totals.iter().all(|read| *read == expected), "{totals:?}");
     let none = page(&store, Some("nowhere"), TaskSeek::First);
-    assert!(none.tasks.is_empty());
+    assert_eq!(row_ids(&none.tasks), Vec::<u64>::new());
     assert_eq!(
         none.totals,
         TaskTotals {
@@ -365,7 +368,7 @@ fn measure_task_pages() {
         if count == 1_000 {
             let plan = format!(
                 "EXPLAIN QUERY PLAN {}",
-                super::task_page::statement(false, false)
+                super::task_page::statement(None, TaskSeek::First)
             );
             let mut query = store.conn.prepare(&plan).expect("plan");
             let mut rows = query.query(params![0, NOW, 1, 51]).expect("plan rows");

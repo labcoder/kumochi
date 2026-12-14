@@ -559,7 +559,7 @@ mod tests {
                 "{:?}",
                 DataToBrain::PageRequest {
                     request: 1,
-                    page: request.clone()
+                    page: request
                 }
             );
             assert!(!shown.contains("needle"), "{shown}");

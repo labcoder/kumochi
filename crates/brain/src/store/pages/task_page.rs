@@ -30,7 +30,9 @@ pub(super) struct TaskRows {
 /// The statement for a plain or ranked list, read forward or back from its pivot. The list is
 /// read once: its totals, whether any task stands on the pivot's other side, and the page's
 /// nearest rows plus one more.
-pub(super) fn statement(ranked: bool, backward: bool) -> String {
+pub(super) fn statement(search: Option<&str>, seek: TaskSeek) -> String {
+    let ranked = search.is_some();
+    let backward = matches!(seek, TaskSeek::Before(_));
     let (tasks, key, after, before, order) = if ranked {
         (
             MATCHING_TASKS,
@@ -129,7 +131,7 @@ impl Pages<'_> {
         let awake = task_awake_since(now);
         let mut query = self
             .0
-            .prepare(&statement(ranked, backward))
+            .prepare(&statement(search, seek))
             .map_err(|_| StoreError::Read)?;
         let mut rows = match search {
             Some(words) => query.query(params![awake, key, id, limit, phrase(words)]),
