@@ -146,6 +146,25 @@ async fn each_recorded_vision_server_lists_its_exact_ids() {
     );
 }
 
+/// What each recorded list says of its model: llama-server lists `image` (beside `video`) only
+/// with the projector loaded, so its model takes pictures then and reads text alone without it.
+/// Ollama's list says nothing either way, of a model without a projector too.
+#[tokio::test]
+async fn each_recorded_list_says_whether_its_model_reads_text_alone() {
+    for (recorded, model, expected) in [
+        (LLAMA_VISION, "local-model", Listed::Yes),
+        (LLAMA, "local-model", Listed::TextOnly),
+        (OLLAMA_VISION, "local-model:latest", Listed::Yes),
+        (OLLAMA_VISION, "local-text:latest", Listed::Yes),
+    ] {
+        assert_eq!(
+            listed_as(recorded.to_vec(), model).await,
+            Ok(expected),
+            "{model}"
+        );
+    }
+}
+
 /// Only the exact id counts: Ollama's `:latest` spelling isn't the bare name.
 #[tokio::test]
 async fn a_model_is_listed_only_by_its_exact_id() {
