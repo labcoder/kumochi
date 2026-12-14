@@ -166,8 +166,7 @@ pub struct Ticket(u64);
 
 /// Words for one editor's field. With `if_at`, the editor applies it only while it is still
 /// exactly at that source; otherwise it ignores it, and an unsent item stays.
-#[derive(PartialEq, Eq)]
-#[cfg_attr(test, derive(Clone))]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Write {
     pub editor: EditorId,
     pub generation: Gen,
@@ -285,8 +284,7 @@ struct Provisional {
     pair: u64,
 }
 
-#[derive(Default)]
-#[cfg_attr(test, derive(Clone))]
+#[derive(Clone, Default)]
 pub struct Custody {
     slots: Vec<Slot>,
     editors: Vec<Mounted>,

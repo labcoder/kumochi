@@ -41,7 +41,7 @@ pub(super) struct Claim {
     pub(super) run: Option<RunId>,
 }
 
-#[cfg_attr(test, derive(Clone))]
+#[derive(Clone)]
 pub(super) struct Unsent {
     pub(super) words: Content,
     pub(super) why: Why,
@@ -56,7 +56,7 @@ pub(super) struct Pending {
     carries: bool,
 }
 
-#[cfg_attr(test, derive(Clone))]
+#[derive(Clone)]
 pub(super) struct Slot {
     pub(super) key: SlotKey,
     pub(super) generation: Gen,
