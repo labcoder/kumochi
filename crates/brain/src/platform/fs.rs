@@ -28,6 +28,9 @@ pub fn config_dir() -> Option<PathBuf> {
 /// Renames a flushed sibling to `to`, never over a file already there; [`confirm_file`] makes it
 /// durable.
 ///
+/// shortcut: volumes without a no-replace rename (SMB, FAT, exFAT, NFS) refuse; add a hard-link
+/// fallback if a supported data folder can live on one.
+///
 /// # Errors
 /// Fails with `AlreadyExists` when `to` exists, or when the rename fails.
 #[cfg(unix)]
@@ -42,16 +45,21 @@ pub(crate) fn publish_file(from: &Path, to: &Path) -> io::Result<()> {
     .map_err(io::Error::from)
 }
 
-/// Makes a published file's name and contents durable: syncs its folder, then the file itself,
-/// which on macOS flushes the drive's cache too.
+/// Makes a published file's name durable by syncing its folder, which on macOS flushes the
+/// drive's cache too. Its contents were flushed before the rename, and the file itself isn't
+/// opened: closing it would drop every POSIX lock this process holds on it, SQLite's included.
 ///
 /// # Errors
-/// Fails when `path` has no folder, or either can't be opened or synced.
+/// Fails when `path` has no folder, or the folder can't be opened or synced.
 #[cfg(unix)]
 pub(crate) fn confirm_file(path: &Path) -> io::Result<()> {
-    let folder = File::open(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
-    rustix::fs::fsync(&folder)?;
-    File::open(path)?.sync_all()
+    let folder = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let folder = if folder.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        folder
+    };
+    File::open(folder)?.sync_all()
 }
 
 /// Replaces a file at an explicit sibling path in an isolated Unix scratch test.

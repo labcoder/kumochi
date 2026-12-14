@@ -4,8 +4,12 @@ use std::fs::File;
 use std::io;
 use std::os::windows::ffi::OsStrExt as _;
 use std::path::Path;
+use std::thread;
+use std::time::Duration;
 
-use windows_sys::Win32::Foundation::{ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED};
+use windows_sys::Win32::Foundation::{
+    ERROR_INVALID_FUNCTION, ERROR_LOCK_VIOLATION, ERROR_NOT_SUPPORTED, ERROR_SHARING_VIOLATION,
+};
 use windows_sys::Win32::Storage::FileSystem::{
     GetDiskFreeSpaceExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
 };
@@ -19,9 +23,29 @@ pub fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
     move_file(from, to, MOVEFILE_REPLACE_EXISTING)
 }
 
-/// Moves a flushed sibling into an empty destination without replacement or a copy fallback.
+/// Moves a flushed sibling into an empty destination without replacement or a copy fallback. A
+/// scanner or indexer that opens the new file blocks the move while it reads, so that is waited
+/// out for about a second.
 pub(crate) fn publish_file(from: &Path, to: &Path) -> io::Result<()> {
+    for _ in 1..PUBLISH_ATTEMPTS {
+        match move_file(from, to, 0) {
+            Err(error) if held(&error) => thread::sleep(PUBLISH_PAUSE),
+            moved => return moved,
+        }
+    }
     move_file(from, to, 0)
+}
+
+const PUBLISH_ATTEMPTS: u32 = 20;
+const PUBLISH_PAUSE: Duration = Duration::from_millis(50);
+
+/// Whether another handle on the file briefly blocks a move.
+fn held(error: &io::Error) -> bool {
+    error.raw_os_error().is_some_and(|code| {
+        [ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION]
+            .iter()
+            .any(|held| held.cast_signed() == code)
+    })
 }
 
 /// Flushes a published file and its metadata to disk.
