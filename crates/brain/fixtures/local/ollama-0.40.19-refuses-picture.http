@@ -1,0 +1,7 @@
+HTTP/1.1 500 Internal Server Error
+Content-Type: application/json
+Date: Thu, 01 Jan 1970 00:00:00 GMT
+Content-Length: 163
+Connection: close
+
+{"error":{"message":"image input is not supported - hint: if this is unexpected, you may need to provide the mmproj","type":"api_error","param":null,"code":null}}

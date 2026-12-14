@@ -15,6 +15,10 @@ use crate::connections::model::fence::Fence;
 
 const LLAMA: &[u8] = include_bytes!("../../../../fixtures/local/llama-server-b12774-models.http");
 const OLLAMA: &[u8] = include_bytes!("../../../../fixtures/local/ollama-0.40.19-models.http");
+const LLAMA_VISION: &[u8] =
+    include_bytes!("../../../../fixtures/local/llama-server-b12774-vision-models.http");
+const OLLAMA_VISION: &[u8] =
+    include_bytes!("../../../../fixtures/local/ollama-0.40.19-vision-models.http");
 /// How long a test waits to be sure something didn't happen.
 const QUIET: Duration = Duration::from_millis(200);
 /// The most a test waits, so a regression fails rather than hangs.
@@ -114,6 +118,22 @@ async fn each_recorded_server_lists_its_exact_ids_from_the_exact_request() {
         Ok(vec![
             "local-model:latest".to_owned(),
             "openbmb/minicpm5-2b:q4_K_M".to_owned()
+        ])
+    );
+}
+
+/// The lists from each server with a vision model and its projector loaded.
+#[tokio::test]
+async fn each_recorded_vision_server_lists_its_exact_ids() {
+    assert_eq!(
+        check(LLAMA_VISION.to_vec()).await,
+        Ok(vec!["local-model".to_owned()])
+    );
+    assert_eq!(
+        check(OLLAMA_VISION.to_vec()).await,
+        Ok(vec![
+            "local-text:latest".to_owned(),
+            "local-model:latest".to_owned()
         ])
     );
 }
