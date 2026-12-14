@@ -162,6 +162,42 @@ the rule. `Runs::met` differs on purpose: on a new incarnation it sends the view
 custody keeps an unconfirmed task's draft under its New key. The view follows `Runs`, and the draft stays
 reachable as that New draft.
 
+## The spoken path
+
+A hold is named by its gesture and its pair. The shell mints gesture ids for its whole life and never
+reuses one, but a late event from an earlier pair must not move a hold on the next, so every call that
+moves or ends a hold names both.
+
+~~~mermaid
+stateDiagram-v2
+  [*] --> Staged: hold, admitted for the box's slot
+  Staged --> Open: opened (recognition enqueued)
+  Open --> Released: released (KeyUp accepted)
+  Released --> Adopted: adopted (Thinking named its run)
+  Adopted --> [*]: its run answers or ends
+  Staged --> [*]: retire, Unpublished
+  Open --> [*]: retire, Published; or a negative status
+  Released --> [*]: retire, Published and late; or a negative status
+  Adopted --> [*]: retire, Adopted with its run
+~~~
+
+`intent` leaving the hold's slot, a `veto` that covers it, `lost`, a newer hold and `end` retire it,
+returning a `Retirement` whose case its state decides: nothing, local teardown only, one cancel (`late()`
+when the brain may still name its run), one cancel then quiet of exactly the adopted run, or local teardown
+on a lost pair. `end` is for endings decided here: Link refused the recognition, the key came up before it
+opened, the device failed, or Enter cancelled voice. None of them touches a typed claim.
+
+The executor reports the cancel's enqueue to `published`: only `Accepted` for an adopted hold returns
+`Follow::Quiet(run)`; `Failed` returns `Follow::Seal`; a report for a retirement that owes no cancel, or a
+stale one, changes nothing. A new hold replaces a live one: it is admitted first, and only then is the old
+one retired, in full, as the `Ok` of `hold`. It is refused, leaving the live hold untouched, with no box to
+hold for, or while a retired hold's cancel is owed on the same pair, until the cancel is accepted or covered
+or the pair closes. A typed press never reads that debt. A negative status ends an un-adopted hold with no
+cancel.
+
+`adopted` from a New box promotes the box to the run's task as a typed name does: provisionally, reported
+as `Told::Moved`, and rolled back by the same rule.
+
 ## Not here
 
 Native node reuse, real speaker quiet and pipe delivery are outside the reducer: the mounted and queued

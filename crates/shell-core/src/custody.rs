@@ -4,7 +4,7 @@
 
 use std::fmt;
 
-use kumochi_protocol::message::{Content, RunId, ThreadId, WorkingTask};
+use kumochi_protocol::message::{Content, GestureId, RunId, ThreadId, WorkingTask};
 
 use crate::presence::typing::Admission;
 
@@ -12,11 +12,14 @@ mod claims;
 #[cfg(test)]
 mod order_tests;
 mod slot;
+mod spoken;
 #[cfg(test)]
 mod tests;
 
 use slot::{Claim, Slot};
 pub use slot::{End, Why};
+use spoken::Hold;
+pub use spoken::{Enqueued, Follow, HoldRefused, Retirement};
 
 /// A conversation's draft. Selection never changes a key; only a run's name or its rollback does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -344,6 +347,8 @@ pub struct Custody {
     shown: Shown,
     pane: u64,
     pending: Option<Intent>,
+    hold: Option<Hold>,
+    owed: Option<(GestureId, u64)>,
     next: Mint,
 }
 
@@ -355,6 +360,7 @@ impl fmt::Debug for Custody {
             .field("claims", &self.claims)
             .field("shown", &self.shown)
             .field("pending", &self.pending)
+            .field("hold", &self.hold)
             .finish_non_exhaustive()
     }
 }
@@ -407,12 +413,15 @@ impl Custody {
         self.pending = self.pending.filter(|intent| !ends(intent));
     }
 
-    /// Where box presses go from now on. Touches no editor, offer, claim or draft.
-    pub fn intent(&mut self, shown: Shown) {
+    /// Where box presses and holds go from now on. Touches no editor, offer, claim or draft; a
+    /// hold for a slot no longer addressed is retired.
+    pub fn intent(&mut self, shown: Shown) -> Retirement {
         if self.shown != shown {
             self.shown = shown;
             self.pane += 1;
         }
+        let addressed = self.box_slot();
+        self.retire(|hold| Some(hold.slot) != addressed)
     }
 
     /// Mounts `editor` on `slot`, which the pump projected under `pane`. The only way a slot is
@@ -719,26 +728,27 @@ impl Custody {
         slot.restore(source, field, || mint.write())
     }
 
-    /// Ends the claims and pending intent a veto covers; nothing they held comes back. Returns
-    /// the rollbacks that ending them settles.
-    #[must_use]
-    pub fn veto(&mut self, veto: Veto) -> Vec<Told> {
+    /// Ends the claims, pending intent and hold a veto covers; nothing they held comes back.
+    /// Returns the rollbacks that ending them settles, and the hold's retirement.
+    pub fn veto(&mut self, veto: Veto) -> (Vec<Told>, Retirement) {
         let key = match veto {
             Veto::Stop => {
                 self.claims.clear();
                 self.pending = None;
                 let mut told = Vec::new();
                 self.settle(&mut told);
-                return told;
+                return (told, self.retire(|_| true));
             }
             Veto::Erase => {
+                let retired = self.retire(|_| true);
                 *self = Self {
                     shown: self.shown,
                     pane: self.pane,
+                    owed: self.owed,
                     next: self.next,
                     ..Self::default()
                 };
-                return Vec::new();
+                return (Vec::new(), retired);
             }
             Veto::Delete(thread) => {
                 let key = SlotKey::Task(thread);
@@ -760,6 +770,6 @@ impl Custody {
             }
         };
         self.close_pending(|intent| intent.slot == key);
-        Vec::new()
+        (Vec::new(), self.retire(|hold| hold.slot == key))
     }
 }

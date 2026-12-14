@@ -4,7 +4,7 @@
 use kumochi_protocol::message::{Content, RunId, ThreadId};
 
 use super::slot::Claim;
-use super::{Custody, End, Heard, Kind, Provisional, SlotKey, Ticket, Told, Why};
+use super::{Custody, End, Heard, Kind, Provisional, Retirement, SlotKey, Ticket, Told, Why};
 
 impl Custody {
     /// Settles one event; `words` reads a sent turn's text from `Runs`' ledger by pair and turn.
@@ -82,6 +82,7 @@ impl Custody {
                 ..
             } => (pair, run, None),
         };
+        self.ran(pair, run);
         let at = self
             .claims
             .iter()
@@ -131,7 +132,7 @@ impl Custody {
         }
     }
 
-    fn rekey(&mut self, from: SlotKey, to: SlotKey, told: &mut Vec<Told>) {
+    pub(super) fn rekey(&mut self, from: SlotKey, to: SlotKey, told: &mut Vec<Told>) {
         let moves = |key: &mut SlotKey| {
             if *key == from {
                 *key = to;
@@ -142,6 +143,9 @@ impl Custody {
         self.claims.iter_mut().for_each(|c| moves(&mut c.slot));
         if let Some(intent) = &mut self.pending {
             moves(&mut intent.slot);
+        }
+        if let Some(hold) = &mut self.hold {
+            moves(&mut hold.slot);
         }
         if let super::Shown::Detail(key) = &mut self.shown {
             moves(key);
@@ -183,9 +187,13 @@ impl Custody {
 
     /// The pair closed: unconfirmed promotions go back to their New drafts first, so a thread
     /// number the next brain reuses never shows them, then its waiting permits are released as
-    /// refused and every claim on it comes home as delivery unknown. Nothing is sent.
-    #[must_use]
-    pub fn lost(&mut self, pair: u64, mut words: impl FnMut(u32) -> Option<Content>) -> Vec<Told> {
+    /// refused and every claim on it comes home as delivery unknown. Nothing is sent. A hold on it
+    /// ends locally.
+    pub fn lost(
+        &mut self,
+        pair: u64,
+        mut words: impl FnMut(u32) -> Option<Content>,
+    ) -> (Vec<Told>, Retirement) {
         let mut told = Vec::new();
         while let Some(at) = self.provisional.iter().position(|p| p.pair == pair) {
             let p = self.provisional.remove(at);
@@ -220,6 +228,6 @@ impl Custody {
                 &mut told,
             );
         }
-        told
+        (told, self.lose(pair))
     }
 }
