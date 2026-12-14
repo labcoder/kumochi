@@ -334,9 +334,14 @@ mod tests {
 
     impl DormantPanels for Idle {}
 
+    /// The Mac's keys are its own, and `macos.rs` checks its whole report.
     #[test]
     fn no_dormant_role_is_wired() {
-        for role in [Role::Pointer, Role::Dock, Role::Tray, Role::Keys] {
+        let keys = (!cfg!(target_os = "macos")).then_some(Role::Keys);
+        for role in [Role::Pointer, Role::Dock, Role::Tray]
+            .into_iter()
+            .chain(keys)
+        {
             assert_eq!(
                 Os::REPORT.get(role),
                 Capability::Unavailable(Reason::NoBackend),

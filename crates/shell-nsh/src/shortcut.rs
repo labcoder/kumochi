@@ -50,6 +50,16 @@ pub(crate) struct Lease {
     pub(crate) epoch: u64,
 }
 
+/// Advances the lease ratchet to `serial` if it is newer than every route before it, so no earlier
+/// lease stays current; only then does a backend install the route.
+pub(crate) fn advance(serial: u64) -> bool {
+    let newer = REQUESTED.fetch_max(serial, Ordering::SeqCst) < serial;
+    if newer {
+        ACTIVE.store(0, Ordering::SeqCst);
+    }
+    newer
+}
+
 impl Lease {
     pub(crate) fn current(self) -> bool {
         self.epoch != 0

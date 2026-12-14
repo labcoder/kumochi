@@ -258,7 +258,25 @@ is on, and returns up to four gesture events and the flags to keep.
 
 `platform::macos::keys::MacKeys` hears the keyboard through a listen-only session event tap on
 the main run loop, and hands each decoded event to the same `Deliver` Windows' dispatcher feeds.
-Nothing arms it yet: the shell wires it with the shared hold, after `HOSTING` is on.
+The Mac's `REPORT` wires `Keys`, so NativeShell's dock keys make it once, at their watch, and feed
+the shared `Hold`: hold-to-talk and the double tap are the same `Gesture` and `Fence` on both
+systems, and shell-core's `platform/keys_conformance_tests.rs` runs one table of key presses
+through each system's decoder and expects the same decisions.
+
+- **Why an event tap.** A listen-only `CGEventTap` needs only Input Monitoring, has a
+  no-prompt check (`CGPreflightListenEventAccess`), sees every key whichever app is in front,
+  says whether an event came from the keyboard or another process (`kCGEventSourceStateID`),
+  carries the device-dependent side bits the chord needs, and tells us when the system disables
+  it. An `NSEvent` global monitor would need Accessibility, a wider grant that also lets an app
+  control others, would miss keys while Kumochi is in front (that takes a second, local monitor),
+  and says nothing when it stops hearing. Carbon's `RegisterEventHotKey` sees presses only, so it
+  can't time a hold; it serves only the talk Esc and plain Esc.
+- **Lost, not unwired.** Without the grant the tap isn't made: the keys tell the pump
+  `KeysLost`, the peek says Kumochi can't hear the shortcut, and the shortcut editor is disabled
+  with the Unavailable line, as on Windows when its listener is lost. A revoke later, a tap the
+  system won't enable again, or one that can't be made do the same. Only a build whose `REPORT`
+  lacks `Keys` is `Unwired`, which is no failure. Nothing asks for the grant yet: the user adds
+  Kumochi under Privacy & Security, Input Monitoring, and opens it again.
 
 - **No prompt.** `arm` reads Input Monitoring with `CGPreflightListenEventAccess` and, without
   the grant, returns `NotGranted` before anything is made. It never asks for the grant.

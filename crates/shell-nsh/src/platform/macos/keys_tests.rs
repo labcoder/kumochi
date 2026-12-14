@@ -13,7 +13,7 @@ use kumochi_shell_core::input::{Edge, Event, Key};
 use kumochi_shell_core::link::LinkHandle;
 use kumochi_shell_core::platform::delivery::{Deliver, EventTime};
 use kumochi_shell_core::platform::macos::keys::{KeysRefused, MacKeys};
-use kumochi_shell_core::presence::role::{Capability, Role};
+use kumochi_shell_core::presence::role::{Capability, Reason, Role};
 use kumochi_shell_core::voice::gates::CutView;
 
 use super::{DOCK, Mac, arm, talk_pressed, watch_with};
@@ -157,22 +157,28 @@ fn not_granted_tells_keys_lost_and_arms_nothing() {
     assert_eq!(hold.next_stamp(), None, "no later keys");
 }
 
-/// With `REPORT` lacking `Keys`, nothing makes a tap; once wired, the one call does. Mutation:
-/// arm whatever `REPORT` says.
+/// The Mac's `REPORT` makes the tap once, and a tap refused for want of Input Monitoring tells the
+/// pump `KeysLost`; keys a report leaves unwired make nothing and tell nothing. Mutations: arm
+/// whatever the report says; leave `Keys` out of `REPORT`.
 #[test]
-fn with_report_lacking_keys_watch_arms_nothing() {
+fn the_mac_report_makes_the_tap_once_and_a_refusal_tells_keys_lost() {
     let made = Rc::new(Cell::new(0));
     let watch = |keys| {
         let made = Rc::clone(&made);
-        let (route, _heard) = async_channel::unbounded();
+        let (route, heard) = async_channel::unbounded();
         watch_with(ready(), route, CutView::default(), keys, move |_, _| {
             made.set(made.get() + 1);
-            Err(KeysRefused::Tap)
+            Err(KeysRefused::NotGranted)
         });
+        told(&heard)
     };
-    watch(Mac::REPORT.get(Role::Keys));
+    let unwired = Capability::Unavailable(Reason::NoBackend);
+    assert!(watch(unwired).is_empty());
     assert_eq!(made.get(), 0);
-    watch(Capability::Available);
+    assert!(matches!(
+        watch(Mac::REPORT.get(Role::Keys))[..],
+        [NativeEvent::KeysLost]
+    ));
     assert_eq!(made.get(), 1);
 }
 

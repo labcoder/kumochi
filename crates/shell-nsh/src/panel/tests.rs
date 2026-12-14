@@ -1347,7 +1347,7 @@ fn shortcut_editor_status_uses_the_dusk_foreground() {
     use kumochi_shell_core::strings::{Strings, Text};
 
     let strings = Strings::english();
-    let status = if cfg!(windows) {
+    let status = if crate::platform::shortcut::keys_wired() {
         strings.get(Text::ShortcutUnverified)
     } else {
         strings.with_app(Text::ShortcutUnwired)
@@ -1379,13 +1379,14 @@ fn shortcut_editor_exposes_the_focusable_pad_as_a_named_group() {
             _ => None,
         })
         .expect("named shortcut pad before a Settings reply");
-    assert_eq!(pad.focus_stop(false), cfg!(windows));
+    let wired = crate::platform::shortcut::keys_wired();
+    assert_eq!(pad.focus_stop(false), wired);
     assert_eq!(
         items.iter().any(|item| matches!(
             item,
             MountItem::Text { text, .. } if text.text == "Other apps can still respond to these keys."
         )),
-        cfg!(windows)
+        wired
     );
 }
 
