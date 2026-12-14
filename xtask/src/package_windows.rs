@@ -251,6 +251,19 @@ mod tests {
         assert_eq!(staged, 22 + 16 + documents);
     }
 
+    /// Setup installs each document as checked out: Git's line-ending rules pin them to LF, so the
+    /// installed-core count doesn't depend on the checkout.
+    #[test]
+    fn every_shipped_document_is_checked_out_with_lf_line_endings() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("xtask lives inside the workspace");
+        for (source, _) in DOCUMENTS {
+            let text = std::fs::read(root.join(source)).expect(source);
+            assert!(!text.contains(&b'\r'), "{source} has a carriage return");
+        }
+    }
+
     #[test]
     fn requires_the_release_identity_without_dev_or_gate_markers() {
         assert!(is_release(b"\0Kumochi instance\0"));
