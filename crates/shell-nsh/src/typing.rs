@@ -592,7 +592,7 @@ fn notice(refusal: Option<Text>, composer: &Composer) -> Option<Text> {
     }
 }
 
-/// Row two: the model chip on the left; on the right the talk keys (if wired) while the box is
+/// Row two: the model chip on the left; on the right the talk keys (while heard) when the box is
 /// empty, Send once it holds words, Stop while Kumo works, cross-fading in `LIGHT_MS`. Send is
 /// pressable only with words, a pair and no open question, and its name says why it can't be.
 /// A press hands the focus back to the field, since
@@ -648,14 +648,18 @@ fn send_row(
         }
         field.focus();
     });
-    let keys = crate::platform::shortcut::keys_wired().then(|| {
+    let (talk, caps) = (
+        strings.with_keys(Text::MessageTalkKeys, shortcut::HEARD),
+        strings.keycaps(shortcut::HEARD),
+    );
+    let keys = when(crate::platform::shortcut::keys_heard, move || {
         let caps = view()
             .flex_row()
             .items_center()
             .gap(px(4.0))
             .accessible(true)
-            .label(strings.with_keys(Text::MessageTalkKeys, shortcut::HEARD))
-            .children(strings.keycaps(shortcut::HEARD).into_iter().map(keycap));
+            .label(talk.clone())
+            .children(caps.iter().cloned().map(keycap));
         end(shows(Trailing::Keys), caps)
     });
     view()
@@ -677,7 +681,7 @@ fn send_row(
                     move |input| pick(compose::Input::Pick(input)),
                 )),
         )
-        .children(keys)
+        .child(keys)
         .child(end(shows(Trailing::Send), send))
         .child(end(shows(Trailing::Stop), stop))
 }
@@ -1303,6 +1307,7 @@ mod tests {
         type Event = NoEvent;
 
         fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            crate::platform::shortcut::lose_keys_later();
             let state = BoxState {
                 composer: signal(SHOWN.take()),
                 replay: signal(REPLAY.take()),
@@ -1363,6 +1368,37 @@ mod tests {
             })
             .collect();
         (core, input, said)
+    }
+
+    /// The talk keys an empty box shows leave once the keys are lost. Mutation: read the build's
+    /// report instead of the keys' state.
+    #[test]
+    fn the_empty_composer_unmounts_its_keycaps_once_the_keys_are_lost() {
+        DRAFT.set(Some(String::new()));
+        SHOWN.set(compose::Composer::default());
+        let mut core = Core::new(
+            TextEngine::default(),
+            Extent::new(Points(520.0), Points(600.0)),
+        );
+        core.set_tokens(palette::tokens().expect("the product theme"));
+        core.mount_root(&Root::new::<Sending>(|| ()));
+        let items = core.commit().expect("the box mounted").items;
+        let caps = items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::ViewProps { id, props }
+                    if props.accessibility.label.as_deref() == Some("Hold Ctrl + Alt to speak") =>
+                {
+                    Some(*id)
+                }
+                _ => None,
+            })
+            .expect("the talk keys of a host with keys");
+        assert!(core.measure(caps).is_some(), "shown at first");
+        crate::platform::shortcut::lose_keys_now();
+        core.run_component_tasks();
+        core.commit().expect("the keys left");
+        assert!(core.measure(caps).is_none(), "gone once lost");
     }
 
     #[test]

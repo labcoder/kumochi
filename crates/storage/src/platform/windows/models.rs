@@ -541,6 +541,15 @@ mod tests {
             )
         });
         assert_eq!(std::fs::read(&target).unwrap(), b"verified");
+        let probe = File::open(&target).unwrap();
+        assert_eq!(
+            probe
+                .try_lock()
+                .map_err(|error| matches!(error, std::fs::TryLockError::WouldBlock)),
+            Ok(()),
+            "the final's handle comes back unlocked"
+        );
+        drop(probe);
         let arrival = case.join("arrival.bin");
         std::fs::write(&arrival, b"arrival").unwrap();
         assert_eq!(

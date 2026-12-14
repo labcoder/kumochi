@@ -1726,9 +1726,10 @@ The box sits under the conversation: the field, named and hinted "Message Kumo" 
 growing to six, then scrolling inside), then a 28-point row that ends in the talk keys while the
 box is empty, Send once it holds words, or Stop while this chat's own turn works (another task's
 run leaves Send, which asks first); `Composer::trailing` picks one, and the three cross-fade in
-`LIGHT_MS`, the faded ones taking no press and hidden from screen readers. When the host's
-`Report` has no `Keys` backend, the empty box mounts neither keycaps nor their accessible name.
-Otherwise the keycaps come from
+`LIGHT_MS`, the faded ones taking no press and hidden from screen readers. While the dock's keys
+aren't heard (`shortcut::keys_heard`: the `Report` has no `Keys` backend, or the keys were refused
+or lost), the empty box mounts neither keycaps nor their accessible name, and a later loss
+unmounts them. Otherwise the keycaps come from
 shell-core's `Strings::keycaps` for `input::shortcut::HEARD`, the chord the peek names too, and a
 screen reader hears "Hold Ctrl + Alt to speak". The draft is the root's, shared by
 both hosts, so closing the panel, switching tabs, popping out and going offline keep it. The box
@@ -2458,8 +2459,9 @@ not send a request, and the draft never enters the pump, logs or storage.
 
 ### Keyboard and accessibility
 
-Choosing Open Kumochi in the tray menu opens Chat. Only on hosts that wire `Keys` does the
-peek also advertise double-tapping the shortcut, independently of its first-line hint.
+Choosing Open Kumochi in the tray menu opens Chat. Only while the dock's keys are heard
+(`shortcut::keys_heard`) does the peek also advertise double-tapping the shortcut, independently
+of its first-line hint; otherwise its hint names the menu.
 The overlay and hit proxy are not keyboard surfaces. The peek exposes names and hints for its
 pointer actions without advertising a keyboard stop or a separate Invoke action. Its hints name the
 tray menu through `$tray`, which `Strings` fills in for every message from shell-core's
