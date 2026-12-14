@@ -146,8 +146,6 @@ pub(crate) enum GeneralPress {
     CancelQuit(Ticket),
     WarnOnWorkingQuit(bool),
     OpenAtLogin(bool),
-    /// General shows: read the system's sign-in entry again.
-    ReadLogin,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -171,7 +169,6 @@ impl fmt::Debug for GeneralPress {
             Self::CancelQuit(_) => f.write_str("CancelQuit"),
             Self::WarnOnWorkingQuit(on) => write!(f, "WarnOnWorkingQuit({on})"),
             Self::OpenAtLogin(on) => write!(f, "OpenAtLogin({on})"),
-            Self::ReadLogin => f.write_str("ReadLogin"),
         }
     }
 }

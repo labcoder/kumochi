@@ -145,18 +145,6 @@ pub(super) fn content(
     let (delete, erase_confirmation) = super::erase::consent(screen, visible, erase);
     let (clear, clear_confirmation) = privacy::consent(screen, visible, preference.clone());
     let displayed_generation = computed(move || screen.with(|s| s.appearance_generation));
-    let read_login = preference.clone();
-    effect(move || {
-        if visible()
-            && section() == Section::General
-            && let Some(generation) = displayed_generation.get()
-        {
-            read_login(
-                generation,
-                PreferencePress::General(GeneralPress::ReadLogin),
-            );
-        }
-    });
     let recheck_microphone = preference.clone();
     effect(move || {
         if visible()

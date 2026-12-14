@@ -54,12 +54,6 @@ impl Shell {
                     self.owed.push(Owed::Next(Next::Login(Some(to))));
                 }
             }
-            GeneralPress::ReadLogin => {
-                if self.login.offered && self.login.busy.is_none() {
-                    self.login.busy = Some(LoginBusy::Reading);
-                    self.owed.push(Owed::Next(Next::Login(None)));
-                }
-            }
         }
         None
     }

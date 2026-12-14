@@ -531,10 +531,10 @@ nothing is saved beside it, so a choice the user made in Task Manager is what th
   Manager's Startup apps record of it (`login_state`). The Mac's `SMAppService` status is the
   same contract, but its backend is dormant: `LOGIN` is false, nothing asks the system, and the
   row isn't drawn.
-- General showing asks `GeneralPress::ReadLogin`; a switch press asks `OpenAtLogin` under the
-  settings view it was pressed on. The pump keeps one read or change out at a time
-  (`LoginDisplay::busy`) and owes `Next::Login`, which the root runs on the blocking pool:
-  change, then read back. `NativeEvent::Login` brings the entry read back, which is the row's
+- Each Settings visit (`host_visited`) reads the entry again, since Startup apps can change it
+  meanwhile; a switch press asks `OpenAtLogin` under the settings view it was pressed on. The
+  pump keeps one read or change out at a time (`LoginDisplay::busy`) and owes `Next::Login`,
+  which the root runs on the blocking pool: change, then read back. `NativeEvent::Login` brings the entry read back, which is the row's
   state, and whether the change was refused ("Windows said no to that one.").
 - A user's Startup apps choice is theirs. The entry reads `OffInStartupApps`, the switch is
   inert and says to turn it back on there, the adapter writes no Run value the system would
