@@ -1,8 +1,6 @@
-use crate::platform::TextEngine;
 use kumochi_shell_core::presence::navigation::Section;
 use kumochi_shell_core::presence::wanted::{Effect, Event, Surfaces};
-use nsh_core::element::{Component, NoEvent, Root, Runtime, Scope, create_root, size};
-use nsh_core::{Core, EventKind, EventPayload, MountItem};
+use nsh_core::element::{Runtime, create_root};
 use std::time::Instant;
 
 use super::*;
@@ -175,116 +173,6 @@ fn a_panel_activated_after_its_mount_enters_chat_and_tasks_as_that_opening() {
     }
 }
 
-struct TwoMounts;
-
-impl Component for TwoMounts {
-    type Props = ();
-    type Event = NoEvent;
-
-    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
-        let state = ViewState::new();
-        view().children([(), ()].map(|()| {
-            typing_view::field(
-                element_ref(),
-                typing_view::BoxState::fixture(state.draft, signal(true)),
-                || false,
-                (),
-                typing_view::BoxEvents {
-                    changed: move |text: &str| state.edit(0, text),
-                    focused: || {},
-                    dismiss: || {},
-                    compose: |_| {},
-                },
-            )
-        }))
-    }
-}
-
-#[test]
-fn each_mounted_composer_observes_the_others_edits_and_clear() {
-    let mut core = Core::new(TextEngine::default(), size(px(520.0), px(600.0)));
-    core.mount_root(&Root::new::<TwoMounts>(|| ()));
-    let [panel, window]: [_; 2] = core
-        .commit()
-        .expect("both fields mounted")
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            MountItem::Input { id, .. } => Some(*id),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .try_into()
-        .expect("two mounted fields");
-    for (source, destination, draft, count) in [
-        (panel, window, "dock draft", 1),
-        (window, panel, "window draft", 2),
-        (panel, window, "", 3),
-    ] {
-        core.input_changed(source, draft, count);
-        assert!(core.component_event(
-            source,
-            EventKind::ChangeText,
-            &EventPayload::Text {
-                text: draft.into(),
-                count,
-            }
-        ));
-        let batch = core
-            .commit()
-            .expect("the other host's controlled value changed");
-        assert!(
-            batch.items.iter().any(|item| matches!(
-                item, MountItem::InputValue { id, text, .. } if *id == destination && text == draft
-            )),
-            "destination did not receive {draft:?}"
-        );
-    }
-}
-
-#[test]
-fn a_ready_pair_replays_only_the_words_the_box_still_holds() {
-    let runtime = Runtime::default();
-    let _entered = runtime.enter();
-    let state = ViewState::new();
-    state.draft.set("bye".into());
-    state.told(Told::Ready("hello".into()));
-    assert_eq!(
-        state.replay.get_untracked(),
-        None,
-        "an edit cancels the held send"
-    );
-    state.draft.set("hello".into());
-    state.told(Told::Ready("hello".into()));
-    assert_eq!(state.replay.get_untracked(), Some("hello".into()));
-}
-/// Words edited and put back before the quiet are the words the box holds when the pair is
-/// ready, so they replay once; any other words, even by a space or a letter's case, replay
-/// nothing. Mutation: replay whatever the box holds.
-#[test]
-fn words_edited_and_put_back_before_the_quiet_replay_once_and_changed_words_replay_nothing() {
-    let runtime = Runtime::default();
-    let _entered = runtime.enter();
-    let state = ViewState::new();
-    state.draft.set("over speech".into());
-    for edited in ["over speech now", "", "Over speech", "over speech "] {
-        state.draft.set(edited.into());
-        state.told(Told::Ready("over speech".into()));
-        assert_eq!(
-            state.replay.get_untracked(),
-            None,
-            "{edited:?} isn't the sent words"
-        );
-    }
-    state.draft.set("over speech".into());
-    state.told(Told::Ready("over speech".into()));
-    assert_eq!(
-        state.replay.get_untracked(),
-        Some("over speech".into()),
-        "put back, it is the sent words again"
-    );
-}
-
 #[test]
 fn the_conversation_waits_for_the_page_of_what_the_box_addresses() {
     let (kumo, task) = (ThreadId(1), ThreadId(4));
@@ -333,45 +221,10 @@ fn a_task_named_before_browse_lists_it_reads_as_a_new_one() {
     assert_eq!(hint.get_untracked(), "Message Kumo");
 }
 
+/// Each move to another address makes the box again (its seat advances); New and the task it
+/// was named as, and a pass through the overview, keep it. Custody keeps each address's words.
 #[test]
-fn a_late_answer_settles_the_words_of_the_target_it_was_sent_from() {
-    let runtime = Runtime::default();
-    let _entered = runtime.enter();
-    let state = ViewState::new();
-    state.tasks.cards.set(Cards {
-        open: Opened::Task {
-            id: ThreadId(4),
-            title: "task 4".into(),
-            group: None,
-            stopped: None,
-        },
-        ..Cards::default()
-    });
-    state.draft.set("same words".into());
-    let _ = state.selected(Tab::Tasks);
-    state.draft.set("same words".into());
-    state.told(Told::Answered {
-        sent: "same words".into(),
-        submission: typing::Submission::Sent,
-        to: Target::Kumo,
-    });
-    assert_eq!(
-        state.draft.get_untracked(),
-        "same words",
-        "the task's words stay"
-    );
-    let _ = state.selected(Tab::Chat);
-    assert_eq!(
-        state.draft.get_untracked(),
-        "",
-        "Kumo's sent words don't come back"
-    );
-}
-
-/// Words typed to Kumo stay Kumo's: each target's box keeps its own, and a new task named
-/// keeps the words its box held.
-#[test]
-fn each_target_keeps_its_own_words_and_a_named_new_task_keeps_its() {
+fn each_address_gets_its_own_box_and_a_named_new_task_keeps_its() {
     use crate::platform::shell::chat::tasks::{Cards, Opened};
     use kumochi_protocol::message::ThreadId;
     let runtime = Runtime::default();
@@ -389,31 +242,19 @@ fn each_target_keeps_its_own_words_and_a_named_new_task_keeps_its() {
         group: None,
         stopped: None,
     };
-    // Each move to another address makes the field again (its seat advances); New and the
-    // task it was named as, and a pass through the overview, keep it.
     let seat = state.box_state(signal(true)).seat;
     let seat = move || seat.get_untracked();
-    state.draft.set("for kumo".into());
     assert_eq!(seat(), 0);
     open(task(4));
     let _ = state.selected(Tab::Tasks);
-    assert_eq!(state.draft.get_untracked(), "", "a task's box starts empty");
     assert_eq!(seat(), 1);
-    state.draft.set("for the task".into());
     let _ = state.selected(Tab::Chat);
-    assert_eq!(state.draft.get_untracked(), "for kumo");
     assert_eq!(seat(), 2);
     let _ = state.selected(Tab::Tasks);
-    assert_eq!(state.draft.get_untracked(), "for the task");
     assert_eq!(seat(), 3);
     open(Opened::Overview);
     assert_eq!(seat(), 3, "the overview shows no field");
     open(task(5));
-    assert_eq!(
-        state.draft.get_untracked(),
-        "",
-        "another task's box is its own"
-    );
     assert_eq!(seat(), 4);
     open(Opened::Overview);
     assert_eq!(seat(), 4);
@@ -421,19 +262,11 @@ fn each_target_keeps_its_own_words_and_a_named_new_task_keeps_its() {
     assert_eq!(seat(), 4, "back through the overview to the same task");
     open(Opened::Overview);
     open(Opened::New);
-    assert_eq!(state.draft.get_untracked(), "");
     assert_eq!(seat(), 5);
-    state.draft.set("more about it".into());
     open(task(9));
-    assert_eq!(
-        state.draft.get_untracked(),
-        "",
-        "a task the pump didn't name is another target"
-    );
-    assert_eq!(seat(), 6);
+    assert_eq!(seat(), 6, "a task the pump didn't name is another address");
     open(Opened::Overview);
     open(Opened::New);
-    assert_eq!(state.draft.get_untracked(), "more about it");
     assert_eq!(seat(), 7);
     let named = |open| {
         state.tasks.cards.set(Cards {
@@ -443,85 +276,9 @@ fn each_target_keeps_its_own_words_and_a_named_new_task_keeps_its() {
         });
     };
     named(task(9));
-    assert_eq!(
-        state.draft.get_untracked(),
-        "more about it",
-        "named, the same task"
-    );
     assert_eq!(seat(), 7, "named, the same field");
     named(Opened::New);
-    assert_eq!(
-        state.draft.get_untracked(),
-        "more about it",
-        "refused back to New"
-    );
     assert_eq!(seat(), 7, "refused back, the same field");
     let _ = state.selected(Tab::Chat);
-    assert_eq!(state.draft.get_untracked(), "for kumo");
     assert_eq!(seat(), 8);
-}
-
-/// Words a refusal gives back go to the box they were typed in, even while another shows.
-#[test]
-fn given_back_words_wait_for_their_own_target_while_another_shows() {
-    use crate::platform::shell::chat::tasks::{Cards, Opened};
-    let runtime = Runtime::default();
-    let _entered = runtime.enter();
-    let state = ViewState::new();
-    state.tasks.cards.set(Cards {
-        open: Opened::New,
-        ..Cards::default()
-    });
-    let _ = state.selected(Tab::Tasks);
-    let _ = state.selected(Tab::Chat);
-    state.told(Told::Restore {
-        words: "for the new task".into(),
-        to: Target::New,
-    });
-    assert_eq!(state.draft.get_untracked(), "", "Kumo's box stays empty");
-    let _ = state.selected(Tab::Tasks);
-    assert_eq!(state.draft.get_untracked(), "for the new task");
-    state.draft.set("typed since".into());
-    let _ = state.selected(Tab::Chat);
-    state.told(Told::Restore {
-        words: "older words".into(),
-        to: Target::New,
-    });
-    let _ = state.selected(Tab::Tasks);
-    assert_eq!(
-        state.draft.get_untracked(),
-        "typed since",
-        "only an empty box takes words back"
-    );
-}
-
-/// A new task refused back to New gives its words to the box that shows its named task.
-#[test]
-fn given_back_words_for_new_fill_the_task_it_named() {
-    use crate::platform::shell::chat::tasks::{Cards, Opened};
-    use kumochi_protocol::message::ThreadId;
-    let runtime = Runtime::default();
-    let _entered = runtime.enter();
-    let state = ViewState::new();
-    let named = |open| {
-        state.tasks.cards.set(Cards {
-            open,
-            named: true,
-            ..Cards::default()
-        });
-    };
-    named(Opened::Task {
-        id: ThreadId(4),
-        title: String::new(),
-        group: None,
-        stopped: None,
-    });
-    let _ = state.selected(Tab::Tasks);
-    state.told(Told::Restore {
-        words: "start it".into(),
-        to: Target::New,
-    });
-    assert_eq!(state.draft.get_untracked(), "start it");
-    named(Opened::New);
-    assert_eq!(state.draft.get_untracked(), "start it");
 }

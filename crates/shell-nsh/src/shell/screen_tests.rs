@@ -1862,6 +1862,8 @@ struct Typed {
     stage: fixture::Stage,
     sent: Receiver<DataToBrain>,
     visit: chat::Visit,
+    /// The box on Kumo's slot once [`Typed::field`] mounted it, at its latest source.
+    at: Option<kumochi_shell_core::custody::Source>,
 }
 
 const WORDS: &str = "what is this";
@@ -1896,6 +1898,7 @@ fn typed_ready(now: Instant) -> Typed {
         stage,
         sent,
         visit,
+        at: None,
     }
 }
 
@@ -1905,10 +1908,65 @@ impl Typed {
         assert!(next.is_none());
     }
 
+    /// The box on Kumo's slot, entered and answered on first use, at its latest source.
+    fn field(&mut self, now: Instant) -> kumochi_shell_core::custody::Source {
+        use chat::boxed::{BoxInput, BoxTold};
+        use kumochi_shell_core::custody::{Answer, EditorId, Entered, SlotKey, Source};
+
+        if let Some(at) = self.at {
+            return at;
+        }
+        let editor = EditorId(1);
+        let pane = self.shell.chat.box_pane_for_tests();
+        let enter = BoxInput::Enter {
+            editor,
+            slot: SlotKey::Kumo,
+            pane,
+        };
+        self.ask(chat::compose::Input::Box(enter), now);
+        let told = self.told_box(now);
+        let [
+            chat::compose::Told::Box(BoxTold::Entered {
+                entered: Entered::Took { write, .. },
+                ..
+            }),
+        ] = told.as_slice()
+        else {
+            panic!("the box takes Kumo's slot: {told:?}");
+        };
+        let at = Source {
+            editor,
+            basis: write.generation,
+            edits: 0,
+        };
+        let answer = Answer::Applied(at);
+        let id = write.id;
+        self.ask(
+            chat::compose::Input::Box(BoxInput::Answered { id, answer }),
+            now,
+        );
+        self.at = Some(at);
+        at
+    }
+
+    /// `words` typed into the box and Enter pressed.
+    fn press(&mut self, words: &str, now: Instant) {
+        let at = self.field(now);
+        let source = kumochi_shell_core::custody::Source {
+            edits: at.edits + 1,
+            ..at
+        };
+        self.at = Some(source);
+        let words = words.into();
+        let press = chat::boxed::BoxInput::Press { source, words };
+        self.ask(chat::compose::Input::Box(press), now);
+    }
+
     /// The check ticked, then `words` sent.
     fn send_pictured(&mut self, words: &str, now: Instant) {
+        let _ = self.field(now);
         self.ask(chat::compose::Input::ScreenCheck(true), now);
-        self.ask(chat::compose::Input::Send(words.into()), now);
+        self.press(words, now);
     }
 
     /// The typed turns written so far.
@@ -1971,7 +2029,7 @@ fn a_pictured_send_goes_once_after_its_last_exclude_and_the_watch_start() {
     let mut typed = typed_ready(now);
     let notice = typed.shell.current_offer().expect("offered").revision;
     typed.send_pictured(WORDS, now);
-    typed.ask(chat::compose::Input::Send(WORDS.into()), now);
+    typed.press(WORDS, now);
     assert_eq!(typed.turns(), [], "nothing goes before the cover");
     let lease = typed.covered(now);
     assert_eq!(typed.turns(), [], "nothing goes before the watch starts");
@@ -2154,7 +2212,7 @@ fn a_pictured_send_that_fails_before_its_write_is_refused_once_and_frees_the_box
             "{unsent:?}"
         );
         assert!(given_back(&typed.shell), "{unsent:?}");
-        typed.ask(chat::compose::Input::Send(WORDS.into()), now);
+        typed.press(WORDS, now);
         assert_eq!(typed.turns().len(), 1, "{unsent:?}: the next send goes");
     }
 }
@@ -2239,15 +2297,16 @@ fn a_hold_after_a_typed_capture_covers_once_capture_failed_arrives() {
 }
 
 /// With the check ticked, a send that would stop a working task is refused locally: no lease is
-/// taken and the words stay. With no offer left it is refused too, never asked plain. Mutations:
-/// let `Working` ask as a plain send does; refuse only `Now` once the offer is gone.
+/// taken and the words stay. With no offer left it is refused the same way, never asked plain.
+/// Mutation: let a ticked press that custody would ask ask as a plain one does.
 #[test]
 fn a_ticked_send_that_would_stop_a_task_is_refused_without_a_lease() {
     let now = Instant::now();
     let mut typed = typed_ready(now);
+    let _ = typed.field(now);
     typed.ask(chat::compose::Input::ScreenCheck(true), now);
     (typed.shell.chat.runs_mut()).apply_state(RunId(9), ThreadId(8), Phase::Thinking, None);
-    typed.ask(chat::compose::Input::Send(WORDS.into()), now);
+    typed.press(WORDS, now);
     assert!(refused_with(
         &typed.told_box(now),
         WORDS,
@@ -2258,53 +2317,24 @@ fn a_ticked_send_that_would_stop_a_task_is_refused_without_a_lease() {
     typed.ask(chat::compose::Input::ScreenCheck(true), now);
     assert!(typed.checked());
     typed.shell.counter = None;
-    typed.ask(chat::compose::Input::Send(WORDS.into()), now);
+    typed.press(WORDS, now);
     assert!(refused_with(
         &typed.told_box(now),
         WORDS,
-        Text::TypedScreenFailed
+        Text::TypedScreenWorking
     ));
+    assert!(!typed.shell.asking(), "never asked plain");
 }
 
 /// A custody box on Kumo's slot, entered and answered, with the check ticked; and the source a
 /// press after one edit comes from.
 fn ticked_box(now: Instant) -> (Typed, kumochi_shell_core::custody::Source) {
-    use chat::boxed::BoxInput;
-    use kumochi_shell_core::custody::{EditorId, Entered, SlotKey, Source};
-
     let mut typed = typed_ready(now);
-    let editor = EditorId(1);
-    let pane = typed.shell.chat.box_pane_for_tests();
-    let enter = BoxInput::Enter {
-        editor,
-        slot: SlotKey::Kumo,
-        pane,
-    };
-    typed.ask(chat::compose::Input::Box(enter), now);
-    let told = typed.told_box(now);
-    let [
-        chat::compose::Told::Box(chat::boxed::BoxTold::Entered {
-            entered: Entered::Took { write, .. },
-            ..
-        }),
-    ] = told.as_slice()
-    else {
-        panic!("the box takes Kumo's slot: {told:?}");
-    };
-    let at = Source {
-        editor,
-        basis: write.generation,
-        edits: 0,
-    };
-    let answer = kumochi_shell_core::custody::Answer::Applied(at);
-    let id = write.id;
-    typed.ask(
-        chat::compose::Input::Box(BoxInput::Answered { id, answer }),
-        now,
-    );
+    let at = typed.field(now);
     typed.ask(chat::compose::Input::ScreenCheck(true), now);
     assert!(typed.checked());
-    (typed, Source { edits: 1, ..at })
+    let edited = kumochi_shell_core::custody::Source { edits: 1, ..at };
+    (typed, edited)
 }
 
 /// C1, F3: custody decides a ticked box press first, so one that would stop a working task is
@@ -2404,20 +2434,23 @@ fn a_pictured_draft_over_its_limit_is_refused_before_any_cover() {
 }
 
 /// The check stands only in the context it was ticked in: a send in the same turn as a target
-/// move is refused, never sent plain, and a settle after a move clears the check. Mutation:
-/// read the check's own context as the current one.
+/// move is refused at the box's permit, never sent plain, and a settle after a move clears the
+/// check. Mutation: send a pictured permit whose thread input no longer targets.
 #[test]
 fn a_moved_target_refuses_a_send_that_saw_the_check_and_a_settle_clears_it() {
     let now = Instant::now();
     let mut typed = typed_ready(now);
+    let _ = typed.field(now);
     typed.ask(chat::compose::Input::ScreenCheck(true), now);
     assert!(typed.checked());
     assert!(typed.shell.chat.runs_mut().select_thread(None));
-    typed.ask(chat::compose::Input::Send(WORDS.into()), now);
-    assert!(refused_with(
-        &typed.told_box(now),
-        WORDS,
-        Text::TypedScreenFailed
+    typed.press(WORDS, now);
+    assert!(matches!(
+        typed.told_box(now).as_slice(),
+        [chat::compose::Told::Box(chat::boxed::BoxTold::Kept {
+            text: Text::TurnNotSent,
+            ..
+        })]
     ));
     assert_eq!(typed.turns(), []);
     typed.ask(chat::compose::Input::ScreenCheck(true), now);
@@ -2456,6 +2489,51 @@ fn a_refused_pictured_turn_gives_its_words_back_with_its_notice() {
     assert_eq!(words.as_str(), WORDS);
 }
 
+/// A ticked press that waits for the pair's registration resumes when the pair is ready; a settle
+/// that dropped the check meanwhile makes the resume `Unpictured`, never a plain send. Mutation:
+/// let custody decide a pictured intent resumed plain as a fresh plain press.
+#[test]
+fn a_resume_that_lost_its_check_is_never_plain() {
+    use chat::boxed::{BoxInput, BoxTold};
+
+    let now = Instant::now();
+    let mut typed = typed_ready(now);
+    let _ = typed.field(now);
+    typed.ask(chat::compose::Input::ScreenCheck(true), now);
+    assert!(typed.checked());
+    let registering = |shell: &Shell, pair| {
+        (shell.link.output()).speech_for_tests(|speech| speech.registering = pair);
+    };
+    registering(&typed.shell, Some(1));
+    typed.press(WORDS, now);
+    assert!(typed.told_box(now).is_empty(), "the press waits");
+    typed.shell.counter = None;
+    drop(typed.told_box(now));
+    assert!(!typed.checked(), "the settle dropped the check");
+    registering(&typed.shell, None);
+    let _ = typed.shell.apply(LinkEvent::TextReady { generation: 1 });
+    let mut told = typed.told_box(now);
+    let (Some(chat::compose::Told::Box(BoxTold::Resume(ticket))), []) = (told.pop(), &told[..])
+    else {
+        panic!("the pressing box resumes");
+    };
+    let source = typed.at.expect("the press's source");
+    let resume = BoxInput::Resume {
+        source,
+        ticket,
+        words: WORDS.into(),
+    };
+    typed.ask(chat::compose::Input::Box(resume), now);
+    assert!(matches!(
+        typed.told_box(now).as_slice(),
+        [chat::compose::Told::Box(BoxTold::Kept {
+            text: Text::TurnNotSent,
+            ..
+        })]
+    ));
+    assert_eq!(typed.turns(), []);
+}
+
 /// Run 7's ended tail speaks on pair 1 and keeps a typed turn out while `block` is `Speech`; once it
 /// is `Open` the pair takes turns.
 fn speech_keeps_out(shell: &Shell, block: TurnBlock, now: Instant) {
@@ -2485,9 +2563,10 @@ fn speech_keeps_out(shell: &Shell, block: TurnBlock, now: Instant) {
 fn a_deferred_send_whose_check_was_dropped_comes_back_refused() {
     let now = Instant::now();
     let mut typed = typed_ready(now);
+    let _ = typed.field(now);
     typed.ask(chat::compose::Input::ScreenCheck(true), now);
     speech_keeps_out(&typed.shell, TurnBlock::Speech, now);
-    typed.ask(chat::compose::Input::Send(WORDS.into()), now);
+    typed.press(WORDS, now);
     assert!(typed.told_box(now).is_empty(), "the words wait in the box");
     assert!(typed.checked(), "still ticked while they wait");
     typed.shell.counter = None;
@@ -2508,58 +2587,8 @@ fn a_deferred_send_whose_check_was_dropped_comes_back_refused() {
         Text::TypedScreenFailed
     ));
     assert_eq!(typed.turns(), []);
-    typed.ask(chat::compose::Input::Send(WORDS.into()), now + RECHECK);
+    typed.press(WORDS, now + RECHECK);
     assert_eq!(typed.turns().len(), 1, "the next Enter sends");
-}
-
-/// A deferred send given back while its check stood is sent again by the box only once it is
-/// admitted; a settle that dropped the check in between refuses that resend rather than sending
-/// it plain. Mutation: a resend clears the drop as an Enter does.
-#[test]
-fn a_resend_after_its_check_was_dropped_is_refused() {
-    let now = Instant::now();
-    let mut typed = typed_ready(now);
-    typed.ask(chat::compose::Input::ScreenCheck(true), now);
-    speech_keeps_out(&typed.shell, TurnBlock::Speech, now);
-    typed.ask(chat::compose::Input::Send(WORDS.into()), now);
-    speech_keeps_out(&typed.shell, TurnBlock::Open, now);
-    assert!(
-        typed
-            .shell
-            .native(NativeEvent::Tick, now + RECHECK)
-            .is_none()
-    );
-    assert!(matches!(
-        &typed.told_box(now)[..],
-        [chat::compose::Told::Ready(words)] if words == WORDS
-    ));
-    typed.shell.counter = None;
-    assert!(typed.told_box(now).is_empty(), "nothing told yet");
-    typed.ask(chat::compose::Input::Resend(WORDS.into()), now + RECHECK);
-    assert_eq!(typed.turns(), []);
-    assert!(refused_with(
-        &typed.told_box(now),
-        WORDS,
-        Text::TypedScreenFailed
-    ));
-}
-
-/// A send held while its pair registers comes back refused too once a settle dropped its ticked
-/// check. Mutation: give the held send back as it was.
-#[test]
-fn a_held_send_whose_check_was_dropped_comes_back_refused() {
-    let now = Instant::now();
-    let mut typed = typed_ready(now);
-    typed.ask(chat::compose::Input::ScreenCheck(true), now);
-    typed.shell.hold_send(typed.visit.clone(), 1, WORDS);
-    typed.shell.counter = None;
-    assert!(typed.told_box(now).is_empty(), "nothing told yet");
-    typed.shell.apply(LinkEvent::TextReady { generation: 1 });
-    assert!(refused_with(
-        &typed.told_box(now),
-        WORDS,
-        Text::TypedScreenFailed
-    ));
 }
 
 /// A plain turn's refusal after a pictured one went shows no screen notice; a plain turn keeps no
@@ -2571,7 +2600,7 @@ fn a_plain_refusal_after_a_pictured_send_shows_no_screen_notice() {
     typed.send_pictured(WORDS, now);
     let lease = typed.covered(now);
     watch_started(&mut typed.shell, lease, now);
-    typed.ask(chat::compose::Input::Send("plain words".into()), now);
+    typed.press("plain words", now);
     assert_eq!(typed.turns().len(), 2);
     typed.told_box(now);
     typed.shell.apply(LinkEvent::TurnRefused {

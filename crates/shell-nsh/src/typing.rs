@@ -1,9 +1,10 @@
-//! The transparent Chat content above the dock's glass. Its message box reports committed edits
-//! and asks the pump to send; the owner keeps the draft across window lifetimes, and only an
-//! accepted send of exactly its words clears it.
+//! The transparent Chat content above the dock's glass. Its message box is an input custody
+//! editor ([`crate::platform::box_editor`]): it writes once custody hands it its slot, and its
+//! presses carry the source they were made at.
 
 use std::rc::Rc;
 
+use crate::platform::box_editor::{BoxEditor, Phase};
 use crate::platform::shell::chat::compose::{self, Composer, Trailing};
 use crate::ui::{
     button::{Kind, action_button, compact},
@@ -14,6 +15,7 @@ use crate::ui::{
     picker,
     theme::{Size, Tone, text_input},
 };
+use kumochi_shell_core::custody::Why;
 use kumochi_shell_core::input::shortcut;
 use kumochi_shell_core::presence::navigation::{Intent, Navigation};
 use kumochi_shell_core::presence::typing::{self, Notice};
@@ -23,9 +25,9 @@ use nsh_base::{tab, tabs, theme};
 use nsh_core::desktop::{WindowAttributes, WindowFrameStyle};
 use nsh_core::element::{
     Accessible, ComponentBuilder, Element, ElementRef, FontWeight, Interactive, IntoElement,
-    IntoElements, Memo, ParentElement, SharedString, Signal, Styled, View, after_render, color,
-    computed, dynamic, effect, element_ref, px, reduce_motion, request_animation_frame, stored,
-    text, view, when,
+    IntoElements, Memo, ParentElement, SharedString, Signal, Styled, View, after_render, cleanup,
+    color, computed, dynamic, effect, element_ref, px, reduce_motion, request_animation_frame,
+    stored, text, untracked, view, when,
 };
 use nsh_core::overlay::Placement;
 use nsh_core::{LiveRegion, PressEvent, SubmitBehavior};
@@ -287,15 +289,14 @@ pub(crate) fn focus_tab(refs: [ElementRef; 3], tab: Tab) {
     }
 }
 
-/// The message box's state: the draft both hosts share, the pump's projection and the one
-/// refusal the core picked for the last send.
+/// The message box's state: this host's editor, the pump's projection and the one refusal the
+/// core picked for the last send.
 #[derive(Clone, Copy)]
 pub(crate) struct BoxState {
-    pub(crate) draft: Signal<String>,
+    pub(crate) editor: BoxEditor,
     pub(crate) admitted: Signal<bool>,
     pub(crate) composer: Signal<Composer>,
     pub(crate) refusal: Signal<Option<Text>>,
-    pub(crate) replay: Signal<Option<String>>,
     /// Advances when the box addresses another conversation: the field is made again, so a late
     /// edit or Enter from the old field reaches no one.
     pub(crate) seat: Memo<u64>,
@@ -305,17 +306,30 @@ pub(crate) struct BoxState {
 
 #[cfg(test)]
 impl BoxState {
-    /// An online box with no question or refusal.
+    /// An online box with no question or refusal, already writing `draft`.
     pub(crate) fn fixture(draft: Signal<String>, admitted: Signal<bool>) -> Self {
+        use kumochi_shell_core::custody::{Custody, EditorId, Entered, Field, Host, SlotKey};
+
+        let mut custody = Custody::default();
+        let pane = custody.pane();
+        let Entered::Took { write, .. } =
+            custody.enter(EditorId(1), Host(0), Field::Box, SlotKey::Kumo, pane)
+        else {
+            unreachable!("a first box takes Kumo's slot");
+        };
+        let at = kumochi_shell_core::custody::Source {
+            editor: write.editor,
+            basis: write.generation,
+            edits: 0,
+        };
         Self {
-            draft,
+            editor: BoxEditor::fixture(draft, at),
             admitted,
             composer: nsh_core::element::signal(Composer {
                 online: true,
                 ..Composer::default()
             }),
             refusal: nsh_core::element::signal(None),
-            replay: nsh_core::element::signal(None),
             seat: computed(|| 0),
             hint: computed(|| Strings::english().get(Text::MessageHint)),
         }
@@ -355,7 +369,7 @@ pub(crate) fn field(
     let BoxState {
         admitted,
         composer,
-        replay,
+        editor,
         ..
     } = state;
     let BoxEvents {
@@ -378,7 +392,15 @@ pub(crate) fn field(
         dismiss,
         compose: compose.clone(),
     };
-    resend_held(replay, admitted, compose.clone());
+    editor.connect(compose.clone());
+    // A shown box enters the slot the pump projects; a hidden one keeps what it had (B2).
+    effect(move || {
+        if admitted.get() {
+            let slot = composer.with(|c| c.slot);
+            untracked(|| editor.follow(slot));
+        }
+    });
+    cleanup(move || editor.leave());
     view()
         .size_full()
         .flex_col()
@@ -389,7 +411,8 @@ pub(crate) fn field(
                 .min_h(px(RING_SPACE))
                 .children(conversation.into_elements()),
         )
-        .child(question(state, field, inset, compose.clone()))
+        .child(question(state, field, inset))
+        .child(held_row(state, inset))
         .child(refusal)
         .child(
             view()
@@ -407,7 +430,7 @@ pub(crate) fn field(
                         .outline_offset(px(2.0))
                         .outline_color(|| theme().primary)
                 })
-                .child(editor(field, state, events))
+                .child(field_input(field, state, events))
                 .child(send_row(state, field, compose))
                 .child(view().h(px(8.0)).min_h(px(ACTION_GAP_MIN)).flex_shrink(1.0)),
         )
@@ -424,7 +447,7 @@ fn field_min() -> nsh_core::Points {
 
 /// The native field, made again for each address the box takes (`BoxState::seat`), so a late
 /// edit or Enter from the old one reaches no one. The new field takes the focus the old one had.
-fn editor(
+fn field_input(
     field: ElementRef,
     state: BoxState,
     events: BoxEvents<
@@ -435,7 +458,7 @@ fn editor(
     >,
 ) -> impl IntoElement {
     let BoxState {
-        draft,
+        editor,
         admitted,
         composer,
         seat,
@@ -446,7 +469,7 @@ fn editor(
         changed,
         focused,
         dismiss,
-        compose: submit,
+        ..
     } = events;
     let (changed, focused, dismiss) = (Rc::new(changed), Rc::new(focused), Rc::new(dismiss));
     let had_focus = Rc::new(std::cell::Cell::new(false));
@@ -467,27 +490,26 @@ fn editor(
             // The name a screen reader says as Chat opens and focuses it.
             .label(move || SharedString::from(hint.get()))
             .placeholder(move || hint.get())
-            .value(draft)
-            .readonly(move || !admitted.get())
+            .value(editor.draft)
+            // Until custody's takeover lands, the field holds nothing it may change.
+            .readonly(move || !admitted.get() || editor.phase.get() != Phase::Writes)
             .multiline(true)
             .submit_behavior(SubmitBehavior::Submit)
             .on_change({
                 let changed = Rc::clone(&changed);
-                move |text: &str| changed(text)
+                move |text: &str| {
+                    if editor.edited(text) {
+                        changed(text);
+                    }
+                }
             })
             .on_focus({
                 let focused = Rc::clone(&focused);
                 move || focused()
             })
-            // shortcut: a late native Enter in this field can carry words it showed
-            // before, so it sends only the words shown now; input custody (OSC-1670)
-            // puts the field's seat on the press and deletes this.
-            .on_submit({
-                let submit = submit.clone();
-                move |words: &str| {
-                    if admitted.get_untracked() && draft.with_untracked(|d| d == words) {
-                        submit(compose::Input::Send(words.to_owned()));
-                    }
+            .on_submit(move |_: &str| {
+                if admitted.get_untracked() {
+                    editor.press();
                 }
             })
             .on_key_press({
@@ -564,24 +586,6 @@ fn notice_rows(
     )
 }
 
-/// The pair opened while the box still held the words an Enter sent: the shown box sends them,
-/// at once or as soon as it is admitted, so a box hidden as they arrived never drops them.
-fn resend_held(
-    replay: Signal<Option<String>>,
-    admitted: Signal<bool>,
-    compose: impl Fn(compose::Input) + 'static,
-) {
-    effect(move || {
-        if replay.with(Option::is_some)
-            && admitted.get()
-            && let Some(words) = replay.get_untracked()
-        {
-            replay.set(None);
-            compose(compose::Input::Resend(words));
-        }
-    });
-}
-
 /// The core's refusal, else why Send can't be pressed.
 fn notice(refusal: Option<Text>, composer: &Composer) -> Option<Text> {
     match typing::notice(refusal, None::<()>) {
@@ -604,17 +608,17 @@ fn send_row(
     compose: impl Fn(compose::Input) + Clone + 'static,
 ) -> impl IntoElement {
     let BoxState {
-        draft,
+        editor,
         admitted,
         composer,
         ..
     } = state;
     let strings = Strings::english();
     let shows =
-        move |end: Trailing| move || composer.with(|c| draft.with(|d| c.trailing(d))) == end;
+        move |end: Trailing| move || composer.with(|c| editor.draft.with(|d| c.trailing(d))) == end;
     let sendable = move || admitted.get() && composer.with(|c| c.online && c.asking.is_none());
     let pick = compose.clone();
-    let (send_with, stop_with) = (compose.clone(), compose);
+    let stop_with = compose;
     let (named, offline) = (
         strings.get(Text::MessageSend),
         strings.get(Text::MessageSendOffline),
@@ -635,7 +639,7 @@ fn send_row(
     })
     .on_press(move || {
         if shows(Trailing::Send)() && sendable() {
-            send_with(compose::Input::Send(draft.get_untracked()));
+            editor.press();
         }
         field.focus();
     });
@@ -734,10 +738,9 @@ fn question(
     state: BoxState,
     field: ElementRef,
     inset: impl Fn() -> nsh_core::Points + Copy + 'static,
-    compose: impl Fn(compose::Input) + Clone + 'static,
 ) -> impl IntoElement {
     let BoxState {
-        draft,
+        editor,
         admitted,
         composer,
         ..
@@ -763,18 +766,65 @@ fn question(
         },
     );
     when(asking, move || {
-        let (declined, confirmed) = (compose.clone(), compose.clone());
         replace_question(
             move || composer.with(|c| c.asking.as_ref().and_then(|asking| asking.task.clone())),
             move || !admitted.get(),
             not_now,
-            move || declined(compose::Input::NotNow),
-            move || confirmed(compose::Input::Replace(draft.get_untracked())),
+            move || editor.not_now(),
+            move || editor.confirm(),
         )
         .element_ref(&row)
         .mx(inset)
         .mb(px(8.0))
     })
+}
+
+/// Why the box's slot holds an unsent item, and Restore, which puts it first in the field.
+fn held_row(
+    state: BoxState,
+    inset: impl Fn() -> nsh_core::Points + Copy + 'static,
+) -> impl IntoElement {
+    let BoxState {
+        editor,
+        admitted,
+        composer,
+        ..
+    } = state;
+    let held = computed(move || composer.with(|c| c.held));
+    when(
+        move || held.get().is_some(),
+        move || {
+            let strings = Strings::english();
+            let why = move || match held.get() {
+                Some(Why::DeliveryUnknown) => strings.get(Text::TurnDeliveryUnknown),
+                _ => strings.get(Text::TurnUnsentKept),
+            };
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .mx(inset)
+                .mb(px(8.0))
+                .child(
+                    text(why)
+                        .accessibility_live_region(|| LiveRegion::Polite)
+                        .flex_1()
+                        .text_size(|| px(theme().number(Size::TextBody.token()).unwrap_or(14.0)))
+                        .line_height(|| {
+                            px(theme().number(Size::LeadingBody.token()).unwrap_or(20.0))
+                        })
+                        .text_color(|| theme().foreground),
+                )
+                .child(
+                    action_button(
+                        Strings::english().get(Text::TurnUnsentRestore),
+                        Kind::Secondary,
+                        move || !admitted.get() || editor.phase.get() != Phase::Writes,
+                    )
+                    .on_press(move || editor.restore()),
+                )
+        },
+    )
 }
 
 /// The one-task question's row: what sending stops, Not now and Send and stop it. The message box
@@ -828,6 +878,7 @@ mod tests {
     use nsh_core::{Core, MountItem, Points, Size as Extent};
 
     use super::*;
+    use crate::platform::shell::chat::boxed::BoxInput;
     use crate::platform::shell::chat::compose::Asking;
     use crate::platform::shortcut::names::{ALT, CTRL, TALK};
     use crate::ui::theme::{self as palette, Look};
@@ -1297,7 +1348,6 @@ mod tests {
     thread_local! {
         static ASKED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
         static SHOWN: std::cell::Cell<compose::Composer> = std::cell::Cell::default();
-        static REPLAY: std::cell::Cell<Option<String>> = const { std::cell::Cell::new(None) };
         static DRAFT: std::cell::Cell<Option<String>> = const { std::cell::Cell::new(None) };
     }
 
@@ -1311,7 +1361,6 @@ mod tests {
             crate::platform::shortcut::lose_keys_later();
             let state = BoxState {
                 composer: signal(SHOWN.take()),
-                replay: signal(REPLAY.take()),
                 ..BoxState::fixture(
                     signal(DRAFT.take().unwrap_or_else(|| "hello".into())),
                     signal(true),
@@ -1328,8 +1377,9 @@ mod tests {
                     dismiss: || {},
                     compose: |input| {
                         let asked = match input {
-                            compose::Input::Send(words) => format!("Send({words})"),
-                            compose::Input::Resend(words) => format!("Resend({words})"),
+                            compose::Input::Box(BoxInput::Press { words, .. }) => {
+                                format!("Send({words})")
+                            }
                             other => format!("{other:?}"),
                         };
                         ASKED.with_borrow_mut(|all| all.push(asked));
@@ -1828,11 +1878,11 @@ mod tests {
         assert_eq!(ASKED.with_borrow(Clone::clone), ["Send(hello)"]);
     }
 
-    /// Enter whose words aren't the box's draft, as a late native submit of the words another
-    /// pane showed, asks nothing; Enter on the draft asks to send it. Mutation: send the submit's
-    /// own words.
+    /// Enter presses the box's own draft whatever words the native submit carried, as a late
+    /// submit of the words another pane showed; the press's source lets custody refuse a stale
+    /// one. Mutation: send the submit's own words.
     #[test]
-    fn enter_with_words_the_box_no_longer_shows_asks_nothing() {
+    fn enter_presses_the_box_s_own_draft_whatever_the_submit_carries() {
         use nsh_core::{EventKind, EventPayload};
 
         DRAFT.set(Some("for task 4".into()));
@@ -1847,74 +1897,10 @@ mod tests {
             };
             core.component_event(input, EventKind::SubmitEditing, &submit);
         }
-        assert_eq!(ASKED.with_borrow(Clone::clone), ["Send(for task 4)"]);
-    }
-
-    #[test]
-    fn words_held_for_the_pair_go_once_it_opens() {
-        REPLAY.set(Some("hello".into()));
-        drop(sending(compose::Composer {
-            online: true,
-            ..compose::Composer::default()
-        }));
-        assert_eq!(ASKED.with_borrow(Clone::clone), ["Resend(hello)"]);
-    }
-
-    struct Gated;
-
-    impl Component for Gated {
-        type Props = ();
-        type Event = NoEvent;
-
-        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
-            let admitted = signal(false);
-            let state = BoxState {
-                replay: signal(Some("hello".into())),
-                ..BoxState::fixture(signal("hello".into()), admitted)
-            };
-            field(
-                element_ref(),
-                state,
-                || false,
-                (),
-                BoxEvents {
-                    changed: |_: &str| {},
-                    // The test admits the box through its field, the one way in from outside.
-                    focused: move || admitted.set(true),
-                    dismiss: || {},
-                    compose: |input| {
-                        if let compose::Input::Resend(words) = input {
-                            ASKED.with_borrow_mut(|all| all.push(format!("Resend({words})")));
-                        }
-                    },
-                },
-            )
-        }
-    }
-
-    #[test]
-    fn words_held_while_the_box_is_not_admitted_go_once_it_is() {
-        use nsh_core::{EventKind, EventPayload};
-
-        ASKED.with_borrow_mut(Vec::clear);
-        let mut core = Core::new(
-            TextEngine::default(),
-            Extent::new(Points(520.0), Points(600.0)),
+        assert_eq!(
+            ASKED.with_borrow(Clone::clone),
+            ["Send(for task 4)", "Send(for task 4)"]
         );
-        core.set_tokens(palette::tokens().expect("the product theme"));
-        core.mount_root(&Root::new::<Gated>(|| ()));
-        let items = core.commit().expect("the box mounted").items;
-        let input = items
-            .iter()
-            .find_map(|i| match i {
-                MountItem::Input { id, .. } => Some(*id),
-                _ => None,
-            })
-            .expect("one editor");
-        assert_eq!(ASKED.with_borrow(Clone::clone), Vec::<String>::new());
-        core.component_event(input, EventKind::Focus, &EventPayload::None);
-        drop(core.commit().expect("the box admitted"));
-        assert_eq!(ASKED.with_borrow(Clone::clone), ["Resend(hello)"]);
     }
 
     const HISTORY: &str = "An earlier answer";

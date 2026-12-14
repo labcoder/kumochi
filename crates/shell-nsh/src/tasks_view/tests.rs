@@ -1147,11 +1147,25 @@ mod detail {
         posts: Sender<Next>,
         answers: Vec<(ThreadId, Submission)>,
         asking: Option<ThreadId>,
+        /// Events a pump read but left for the next one.
+        held: Vec<NativeEvent>,
     }
 
     thread_local! {
         static PANEL: RefCell<Option<Panel>> = const { RefCell::new(None) };
         static WORDS: RefCell<(String, String, Option<Text>)> = const { RefCell::new((String::new(), String::new(), None)) };
+    }
+
+    /// The card's reply, the words of the box that writes now, and the card's notice.
+    fn words() -> (String, String, Option<Text>) {
+        WORDS.with_borrow(Clone::clone)
+    }
+
+    /// [`words`], then forgets the card's.
+    fn take_words() -> (String, String, Option<Text>) {
+        WORDS.with_borrow_mut(|(reply, shown, notice)| {
+            (std::mem::take(reply), shown.clone(), notice.take())
+        })
     }
 
     struct Reply;
@@ -1167,7 +1181,9 @@ mod detail {
             let conversation = Conversation::new(shell.chat.clone());
             let state = ViewState::with_chat(conversation);
             let writer = state.claim();
-            state.edit(writer, "Kumo words");
+            shell
+                .chat
+                .park_for_tests(kumochi_shell_core::custody::SlotKey::Kumo, "Kumo words");
             let header = Header::mounted(state.selected(Tab::Tasks));
             let tasks = state.tasks();
             tasks.toggle(CARD);
@@ -1179,7 +1195,8 @@ mod detail {
             );
             header.admitted.set(true);
             effect(move || {
-                WORDS.replace((tasks.reply.get(), state.draft.get(), tasks.notice.get()));
+                let (reply, notice) = (tasks.reply.get(), tasks.notice.get());
+                WORDS.with_borrow_mut(|words| (words.0, words.2) = (reply, notice));
             });
             spawn(async move {
                 while let Ok(next) = updates.recv().await {
@@ -1191,6 +1208,8 @@ mod detail {
                         Next::Compose(told) => state.told(told),
                         _ => {}
                     }
+                    // The box's words as the pump left them; read here, where signals run.
+                    WORDS.with_borrow_mut(|words| words.1 = state.editors.shown_for_tests());
                 }
             });
             PANEL.replace(Some(Panel {
@@ -1201,6 +1220,7 @@ mod detail {
                 posts,
                 answers: vec![],
                 asking: None,
+                held: Vec::new(),
             }));
             Mount {
                 header,
@@ -1211,13 +1231,37 @@ mod detail {
                 window: None,
                 chat: Some(chat),
             }
-            .bodies(|_| {}, move |text| state.edit(writer, text), || {}, || {})
+            .bodies(|_| {}, || {}, || {})
         }
     }
 
     impl Panel {
+        /// A round of what the view posted, then rounds of only the box traffic custody answers,
+        /// so a box's enter, takeover and answers land within the pump that caused them. Other
+        /// events wait for the next pump.
         fn pump(&mut self, core: &mut Core<TextEngine>) -> Vec<MountItem> {
-            while let Ok(event) = self.events.try_recv() {
+            let mut events = std::mem::take(&mut self.held);
+            events.extend(std::iter::from_fn(|| self.events.try_recv().ok()));
+            let mut items = self.round(core, events);
+            loop {
+                let (boxed, rest): (Vec<_>, Vec<_>) =
+                    std::iter::from_fn(|| self.events.try_recv().ok()).partition(|event| {
+                        matches!(event, NativeEvent::Compose(_, chat::compose::Input::Box(_)))
+                    });
+                self.held.extend(rest);
+                if boxed.is_empty() {
+                    return items;
+                }
+                items.extend(self.round(core, boxed));
+            }
+        }
+
+        fn round(
+            &mut self,
+            core: &mut Core<TextEngine>,
+            events: Vec<NativeEvent>,
+        ) -> Vec<MountItem> {
+            for event in events {
                 let (tasks, composer, _) = self.shell.chat.card_route();
                 match &event {
                     NativeEvent::Tasks(visit, TasksInput::Enter(_))
@@ -1238,6 +1282,8 @@ mod detail {
                     self.posts.try_send(next).expect("mounted view");
                 });
             }
+            // Wakes the view's loop, which reads the box's words where signals run.
+            (self.posts.try_send(Next::Note("the test reads the box"))).expect("mounted view");
             core.run_component_tasks();
             core.commit().map_or_else(Vec::new, |batch| batch.items)
         }
@@ -1300,7 +1346,7 @@ mod detail {
             (target, lent, owed),
             (Target::Task(CARD), Some(CARD), false)
         );
-        assert_eq!(WORDS.with_borrow(|words| words.0.clone()), "card words");
+        assert_eq!(words().0, "card words");
         assert_eq!(panel.asking, Some(CARD));
         assert_eq!(panel.answers, []);
         assert_eq!(panel.turns(), []);
@@ -1350,7 +1396,7 @@ mod detail {
             (Target::Task(CARD), revision, Some(CARD), true)
         );
         assert_eq!(panel.answers, [(CARD, Submission::Sent)]);
-        assert_eq!(WORDS.take(), (String::new(), String::new(), None));
+        assert_eq!(take_words(), (String::new(), String::new(), None));
         assert_eq!(
             panel.turns(),
             [DataToBrain::ReplaceTask {
@@ -1371,7 +1417,7 @@ mod detail {
         type_and_submit(&mut core, field, "box words");
         drop(panel.pump(&mut core));
         assert_eq!(
-            WORDS.take(),
+            take_words(),
             ("card words".into(), "box words".into(), None)
         );
         assert_eq!(panel.answers, []);
@@ -1394,24 +1440,28 @@ mod detail {
         press(&mut core, labelled_input(&items, "Chat"));
         let open = panel.events.try_recv().expect("New task");
         assert!(matches!(&open, NativeEvent::Tasks(v, TasksInput::Open(Open::New)) if v == &tasks));
-        let mut quiet = |event| {
+        let quiet = |panel: &mut Panel, event| {
+            let posts = panel.posts.clone();
             panel.shell.card_panel_input(event, |next| {
                 assert!(!matches!(next, Next::Answered(..) | Next::Compose(_)));
-                panel.posts.try_send(next).expect("mounted view");
+                posts.try_send(next).expect("mounted view");
             });
         };
-        quiet(open);
-        quiet(NativeEvent::Chat(
-            chat::Visit::new(chat::Host::Panel(2)),
-            chat::Input::Enter,
-        ));
-        quiet(NativeEvent::Tasks(
-            chat::Visit::new(tasks.host()),
-            TasksInput::Replace {
-                thread: CARD,
-                words: "card words".into(),
-            },
-        ));
+        quiet(&mut panel, open);
+        quiet(
+            &mut panel,
+            NativeEvent::Chat(chat::Visit::new(chat::Host::Panel(2)), chat::Input::Enter),
+        );
+        quiet(
+            &mut panel,
+            NativeEvent::Tasks(
+                chat::Visit::new(tasks.host()),
+                TasksInput::Replace {
+                    thread: CARD,
+                    words: "card words".into(),
+                },
+            ),
+        );
         assert!(chat.card_route() == (Some(tasks.clone()), None, Open::New));
         let mut entered = None;
         let mut left = None;
@@ -1429,26 +1479,38 @@ mod detail {
         let entered = entered.expect("the Chat tab addressed Kumo");
         assert!(left.as_ref() == Some(&tasks));
         assert_eq!(entered.host(), tasks.host());
-        quiet(NativeEvent::Chat(entered.clone(), chat::Input::Enter));
+        quiet(
+            &mut panel,
+            NativeEvent::Chat(entered.clone(), chat::Input::Enter),
+        );
         core.run_component_tasks();
         drop(core.commit());
+        let events: Vec<_> = std::iter::from_fn(|| panel.events.try_recv().ok()).collect();
         assert!(
-            panel.events.is_empty(),
+            (events.iter()).all(|event| matches!(
+                event,
+                NativeEvent::Compose(_, chat::compose::Input::Box(_))
+            )),
             "projecting New under Chat cannot enter detail"
         );
-        assert_eq!(
-            WORDS.with_borrow(Clone::clone),
-            ("card words".into(), "Kumo words".into(), None)
-        );
+        let posts = panel.posts.clone();
+        for event in events {
+            (panel.shell).card_panel_input(event, |next| posts.try_send(next).expect("mounted"));
+        }
+        drop(panel.pump(&mut core));
         assert!(chat.card_route() == (Some(tasks.clone()), Some(entered.clone()), Open::New));
         assert_eq!(
             chat.card_owner(),
             (Target::Task(CARD), revision, Some(CARD), false)
         );
-        quiet(NativeEvent::Tasks(tasks.clone(), TasksInput::Leave));
+        quiet(
+            &mut panel,
+            NativeEvent::Tasks(tasks.clone(), TasksInput::Leave),
+        );
         assert_eq!(chat.card_owner(), (Target::Kumo, revision + 1, None, false));
-        core.run_component_tasks();
-        drop(core.commit());
+        // The pump shows Kumo's slot once the Tasks tab has left.
+        drop(panel.pump(&mut core));
+        assert_eq!(words(), ("card words".into(), "Kumo words".into(), None));
         press(&mut core, labelled_input(&items, "Tasks"));
         let returned = core
             .commit()
@@ -1464,7 +1526,7 @@ mod detail {
             if current != tasks && visit == entered && current.host() == visit.host())
         );
         assert_eq!(chat.card_owner(), (Target::New, revision + 2, None, false));
-        assert_eq!(WORDS.take(), ("card words".into(), String::new(), None));
+        assert_eq!(take_words(), ("card words".into(), String::new(), None));
         assert_eq!(panel.answers, []);
         assert_eq!(panel.turns(), []);
     }
@@ -1502,17 +1564,11 @@ mod detail {
         assert!(
             chat.card_route() == (Some(tasks.clone()), Some(current.clone()), Open::Task(CARD))
         );
-        assert_eq!(
-            WORDS.with_borrow(Clone::clone),
-            ("card words".into(), "task words".into(), None)
-        );
+        assert_eq!(words(), ("card words".into(), "task words".into(), None));
         press(&mut core, labelled_input(&items, "Chat"));
         drop(panel.pump(&mut core));
         assert!(chat.card_route() == (None, Some(current.clone()), Open::Task(CARD)));
-        assert_eq!(
-            WORDS.with_borrow(Clone::clone),
-            ("card words".into(), "Kumo words".into(), None)
-        );
+        assert_eq!(words(), ("card words".into(), "Kumo words".into(), None));
         press(&mut core, labelled_input(&items, "Tasks"));
         drop(panel.pump(&mut core));
         assert!(
@@ -1520,7 +1576,7 @@ mod detail {
             if entered != tasks && visit == current && entered.host() == visit.host())
         );
         assert_eq!(
-            WORDS.take(),
+            take_words(),
             ("card words".into(), "task words".into(), None)
         );
         assert_eq!(chat.card_owner().0, Target::Task(CARD));
@@ -1568,13 +1624,14 @@ mod detail {
             _ => None,
         });
         assert_eq!(made, Some(true), "Kumo's field carries the focus");
-        let shows = kumo.iter().find_map(|item| match item {
+        // Kumo's words show once custody's takeover lands.
+        let took = panel.pump(&mut core);
+        let shows = (kumo.iter().chain(&took)).find_map(|item| match item {
             MountItem::InputValue { id, text, .. } if *id == field => Some(text.as_str()),
             _ => None,
         });
         assert_eq!(shows, Some("Kumo words"));
-        drop(panel.pump(&mut core));
-        assert_eq!(WORDS.with_borrow(|words| words.1.clone()), "Kumo words");
+        assert_eq!(words().1, "Kumo words");
         assert_eq!(panel.turns(), []);
 
         // After the commit, the old field is gone: its late events reach no node.
@@ -1586,13 +1643,13 @@ mod detail {
         assert!(!core.component_event(old, EventKind::ChangeText, &later));
         assert!(!core.component_event(old, EventKind::SubmitEditing, &later));
         drop(panel.pump(&mut core));
-        assert_eq!(WORDS.with_borrow(|words| words.1.clone()), "Kumo words");
+        assert_eq!(words().1, "Kumo words");
         assert_eq!(panel.turns(), []);
         assert!(!panel.shell.asking());
 
         type_and_submit(&mut core, field, "for Kumo");
         drop(panel.pump(&mut core));
-        assert_eq!(WORDS.with_borrow(|words| words.1.clone()), "for Kumo");
+        assert_eq!(words().1, "for Kumo");
         assert!(
             panel.shell.asking(),
             "Kumo's own field asks about its words"
@@ -1601,6 +1658,6 @@ mod detail {
         press(&mut core, labelled_input(&items, "Tasks"));
         drop(panel.pump(&mut core));
         drop(panel.pump(&mut core));
-        assert_eq!(WORDS.with_borrow(|words| words.1.clone()), "task words");
+        assert_eq!(words().1, "task words");
     }
 }

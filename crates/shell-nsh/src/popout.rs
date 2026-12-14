@@ -427,19 +427,10 @@ impl Popout {
             window: Some(window),
             chat,
         }
-        .bodies(
-            self.press(),
-            move |text| {
-                if let Some(stamp) = mounted.writer.get() {
-                    state.edit(stamp, text);
-                }
-            },
-            || {},
-            {
-                let field = Rc::clone(self);
-                move || field.escape()
-            },
-        );
+        .bodies(self.press(), || {}, {
+            let field = Rc::clone(self);
+            move || field.escape()
+        });
         let keys = Rc::clone(self);
         view()
             .size_full()

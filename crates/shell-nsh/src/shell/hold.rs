@@ -32,7 +32,7 @@ use kumochi_shell_core::voice::release::{Cover, Live, Screen, Watch};
 use kumochi_shell_core::voice::source::{Forward, SourceEvent};
 use kumochi_shell_core::voice::{Collection, FailureReason, FailureStage, Offer, Stamp, State};
 
-use super::chat::boxed::Typed;
+use super::chat::boxed::DrainSend;
 use super::{
     Act, Admission, Capture, HoldKey, KeysRole, Next, Owed, Page, Scenes, Shell, SurfaceEvent,
     WatchPhase,
@@ -57,7 +57,7 @@ pub(super) struct HoldOwner {
     /// When a busy speaker is offered its stop again.
     stop_retry: Option<Instant>,
     /// The drain of speech a hold cut, and the wake it last owed the pump.
-    barge: Barge<Typed>,
+    barge: Barge<DrainSend>,
     barge_woken: Option<Instant>,
     /// A test's microphone, started in place of the device's.
     #[cfg(test)]

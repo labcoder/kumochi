@@ -76,11 +76,7 @@ impl Shell {
     )]
     pub(super) fn tick_screen(&mut self, on: bool) {
         let now = if on { self.screen_now() } else { None };
-        let mut m = self.chat.0.borrow_mut();
-        m.compose.screen = now;
-        if !on || now.is_some() {
-            m.compose.screen_lost = false;
-        }
+        self.chat.0.borrow_mut().compose.screen = now;
     }
 
     /// Whether a pictured send waits for its cover, which Esc stops.
@@ -264,10 +260,8 @@ impl Shell {
         let pair = self.open_session().map(|session| session.generation());
         let ended = {
             let mut m = self.chat.0.borrow_mut();
-            let ticked = m.compose.screen.is_some();
             m.compose.screen =
                 (m.compose.screen).filter(|check| now.is_some_and(|now| check.stands(now)));
-            m.compose.screen_lost |= ticked && m.compose.screen.is_none();
             let visit = m.visit.clone();
             (m.compose.covering.as_ref())
                 .filter(|send| visit.as_ref() != Some(&send.visit) || pair != Some(send.pair))
@@ -277,23 +271,6 @@ impl Shell {
             self.typed_uncovered(turn);
             self.capture.revoke();
         }
-    }
-
-    /// A deferred send's words for its box to send again, or its refusal once a settle dropped the
-    /// box's ticked check, so it never goes plain.
-    pub(super) fn replayed(&self, words: String) -> Told {
-        let m = self.chat.0.borrow();
-        if m.compose.screen_lost {
-            return refusal(words, m.runs.target());
-        }
-        Told::Ready(words)
-    }
-
-    /// The box's resend of words a deferred send gave back, once a settle dropped its ticked check:
-    /// refused, never sent plain.
-    pub(super) fn lost_resend(&mut self, words: String) {
-        let to = self.chat.runs().target();
-        self.typed_told(refusal(words, to));
     }
 
     fn take_covering(&mut self, turn: u32) -> Option<ScreenSend> {

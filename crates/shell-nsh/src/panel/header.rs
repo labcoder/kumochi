@@ -39,7 +39,6 @@ impl Panel {
             )
         });
         let (pressed, focused, escaped) = (Rc::clone(self), Rc::clone(self), Rc::clone(self));
-        let edited = Rc::clone(self);
         Mount {
             header,
             field,
@@ -72,7 +71,6 @@ impl Panel {
                     }
                 }
             },
-            move |text| edited.edited(life, text),
             move || focused.field_focused(life),
             move || escaped.escape(life),
         )

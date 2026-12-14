@@ -1,6 +1,6 @@
 //! The message box through input custody (custody.md): the pump's half. Each mounted box is an
 //! editor whose events carry the [`Source`] they were made at, and custody decides where its words
-//! go. Only tests post these until the box view moves over; today's box path stays live meanwhile.
+//! go.
 
 use std::cell::RefCell;
 use std::fmt;
@@ -21,7 +21,7 @@ use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::tasks::Open;
 
 use super::super::hold::barge::SpeechCut;
-use super::compose::{CutSend, Question, Told};
+use super::compose::{Question, Told};
 use super::{Host, Model, Shell, Visit};
 
 /// Custody's hosts: the dock's panel and the pop-out window.
@@ -29,13 +29,6 @@ const PANEL: custody::Host = custody::Host(0);
 const WINDOW: custody::Host = custody::Host(1);
 
 /// What a mounted box tells the pump.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the box view moves onto input custody next (OSC-1670)"
-    )
-)]
 pub(crate) enum BoxInput {
     /// Mounted on `slot`, as the pump projected it under `pane`.
     Enter {
@@ -58,13 +51,6 @@ pub(crate) enum BoxInput {
         words: String,
     },
     /// The ticket a waiting send was given, posted back behind the box's queued events.
-    #[cfg_attr(
-        test,
-        expect(
-            dead_code,
-            reason = "a send waits only on a link worker; the view's tests post it (OSC-1670)"
-        )
-    )]
     Resume {
         source: Source,
         ticket: Ticket,
@@ -223,24 +209,14 @@ pub(crate) struct DrainSend {
     consent: Option<TaskReplacement>,
 }
 
-/// A send waiting on the drain: today's box path's, or a custody box's.
-// shortcut: two kinds until the box view moves onto custody (OSC-1670), which deletes `Cut`.
-pub(crate) enum Typed {
-    Cut(CutSend),
-    Boxed(DrainSend),
-}
-
-impl Typed {
+impl DrainSend {
     pub(crate) fn pair(&self) -> u64 {
-        match self {
-            Self::Cut(send) => send.pair(),
-            Self::Boxed(send) => send.pair,
-        }
+        self.pair
     }
 
     /// A confirmed replacement: the working task it stops never refuses it.
     pub(crate) fn consented(&self) -> bool {
-        matches!(self, Self::Boxed(send) if send.consent.is_some())
+        self.consent.is_some()
     }
 }
 
@@ -276,8 +252,14 @@ impl Model {
         if self.tasks.is_some() && self.overview.open() == Open::Overview {
             return Shown::Overview;
         }
-        match self.runs.target() {
-            _ if self.lent.is_some() => Shown::Chat,
+        // A lent target is the card's, not the box's: the box shows the detail the view has open.
+        let target = match self.overview.open() {
+            _ if self.lent.is_none() => self.runs.target(),
+            Open::New if self.tasks.is_some() => Target::New,
+            Open::Task(thread) if self.tasks.is_some() => Target::Task(thread),
+            _ => Target::Kumo,
+        };
+        match target {
             Target::Kumo => Shown::Chat,
             Target::Task(thread) => Shown::Detail(SlotKey::Task(thread)),
             Target::New => {
@@ -342,11 +324,9 @@ impl Model {
         }
     }
 
-    /// Sends the one frame `permit` allows, only while input still goes where it was pressed and
-    /// on its pair; otherwise its words stay. True when the frame went.
     /// Where a press custody decided goes. Speech is cut only for words the runs would take: a
     /// press they refuse is kept at once with their refusal, and stops nothing (voice.md,
-    /// "Typing over speech").
+    /// "Input that cuts speech").
     fn box_dispatch(
         &mut self,
         shell: &Shell,
@@ -364,6 +344,8 @@ impl Model {
         let editor = source.editor;
         match pressed {
             Pressed::Send(permit) => {
+                // shortcut: reads the plain frame's limit, not a pictured one's; PR 3 moves typed
+                // screen onto custody and reads the pictured limit here.
                 let check = || self.runs.check_claimed(&words, consent.as_ref()).err();
                 if let Some(refused) = cut.and_then(|_| check()) {
                     let write = self.compose.boxes.custody.unsent(permit);
@@ -457,6 +439,8 @@ impl Model {
         Decided::Pictured(words, to, taken.unwrap_or(Err(Unpictured::Moved)), visit)
     }
 
+    /// Sends the one frame `permit` allows, only while input still goes where it was pressed and
+    /// on its pair; otherwise its words stay. True when the frame went.
     fn write_permit(
         &mut self,
         shell: &Shell,
@@ -544,7 +528,7 @@ impl Shell {
                 m.tell(BoxTold::Entered { editor, entered });
             }
             BoxInput::NotNow { source } => {
-                if matches!(&m.compose.asking, Some((asked, Question::Boxed(at, ..))) if asked == visit && at.editor == source.editor)
+                if matches!(&m.compose.asking, Some((asked, question)) if asked == visit && question.answered_by(source.editor))
                 {
                     m.close_question();
                 }
@@ -566,8 +550,13 @@ impl Shell {
                 self.box_press(visit, source, words, How::Resume(ticket), now);
             }
             BoxInput::Confirm { source, words } => {
+                let boxed = matches!(&m.compose.asking, Some((_, Question::Boxed(..))));
                 drop(m);
-                self.box_press(visit, source, words, How::Confirm, now);
+                if boxed {
+                    self.box_press(visit, source, words, How::Confirm, now);
+                } else {
+                    self.confirm_asked(visit);
+                }
             }
         }
     }
@@ -586,7 +575,7 @@ impl Shell {
             }
             Decided::Drains(send, run) => {
                 let editor = send.source.editor;
-                if !self.typed_wait(Typed::Boxed(send), run, now) {
+                if !self.typed_wait(send, run, now) {
                     // Nothing to drain: the pair keeps turns out, refused busy at once as today.
                     self.chat.0.borrow_mut().tell(BoxTold::Kept {
                         editor,
@@ -679,18 +668,13 @@ impl Shell {
 
     /// Whether a send waiting on the drain is still to go. A custody box's goes only on its own
     /// pair while input still targets its thread (D1); its words are custody's, whatever shows.
-    pub(in crate::platform::shell) fn typed_live(&self, typed: &Typed) -> bool {
-        match typed {
-            Typed::Cut(send) => self.typed_current(send),
-            Typed::Boxed(send) => {
-                !self.link.is_quitting()
-                    && self
-                        .open_session()
-                        .is_some_and(|s| s.generation() == send.pair)
-                    && (send.owed.permit.as_ref())
-                        .is_some_and(|permit| self.chat.runs().thread() == permit.target())
-            }
-        }
+    pub(in crate::platform::shell) fn typed_live(&self, send: &DrainSend) -> bool {
+        !self.link.is_quitting()
+            && self
+                .open_session()
+                .is_some_and(|s| s.generation() == send.pair)
+            && (send.owed.permit.as_ref())
+                .is_some_and(|permit| self.chat.runs().thread() == permit.target())
     }
 
     /// The drain let the box's send go: it goes now, still only where it was pressed.

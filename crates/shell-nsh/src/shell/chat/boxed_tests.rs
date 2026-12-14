@@ -10,12 +10,12 @@ use crate::platform::shell::chat::boxed::{BoxInput, BoxTold};
 const MARK: &str = "kumochi-box-sentinel";
 
 impl Opened {
-    fn boxed(&mut self, input: BoxInput) -> Vec<BoxTold> {
+    pub(super) fn boxed(&mut self, input: BoxInput) -> Vec<BoxTold> {
         self.ask(Input::Box(input));
         self.box_told()
     }
 
-    fn box_told(&mut self) -> Vec<BoxTold> {
+    pub(super) fn box_told(&mut self) -> Vec<BoxTold> {
         self.step()
             .1
             .into_iter()
@@ -27,7 +27,7 @@ impl Opened {
     }
 
     /// Mounts box `editor` on the slot the pump projects and applies its takeover.
-    fn mount(&mut self, editor: u64) -> (Source, String) {
+    pub(super) fn mount(&mut self, editor: u64) -> (Source, String) {
         let (slot, pane) = self.projected().expect("a box shows");
         let editor = EditorId(editor);
         let told = self.boxed(BoxInput::Enter { editor, slot, pane });
@@ -49,7 +49,7 @@ impl Opened {
     }
 
     /// The field applies `write` and says so.
-    fn apply(&mut self, write: &Write) -> Source {
+    pub(super) fn apply(&mut self, write: &Write) -> Source {
         let at = Source {
             editor: write.editor,
             basis: write.generation,
@@ -636,7 +636,10 @@ fn a_box_press_leaves_a_repeats_question_to_the_repeat() {
         })
         .is_empty()
     );
-    chat.ask(Input::Replace(String::new()));
+    chat.ask(Input::Box(BoxInput::Confirm {
+        source: Source { edits: 1, ..field },
+        words: "hello".into(),
+    }));
     drop(chat.step());
     assert_eq!(
         chat.repeats().len(),
@@ -832,6 +835,96 @@ fn a_drained_press_goes_nowhere_once_input_left_its_target() {
     );
 }
 
+/// After a cancel the user saw, the pair taking turns sends nothing, and the press's words stayed
+/// in its untouched box, so the same press sends once pressed again.
+fn taken_back(chat: &mut Opened, typed: Source, t0: Instant) {
+    speak(&chat.shell, None);
+    pair_reads(chat, TurnBlock::Open, None);
+    tick(&mut chat.shell, t0 + RECHECK);
+    assert_eq!(chat.turns(), [], "no send follows the cancel");
+    drop(chat.box_told());
+    let told = chat.boxed(BoxInput::Press {
+        source: typed,
+        words: "over speech".into(),
+    });
+    assert!(
+        matches!(told.as_slice(), [BoxTold::Clear { .. }]),
+        "the slot is free: {told:?}"
+    );
+}
+
+/// F4: Esc takes back a press waiting on the drain. Mutation: leave the drain to Esc's decision.
+#[test]
+fn esc_takes_back_a_drained_press() {
+    let t0 = Instant::now();
+    let (mut chat, typed) = pressed_over_speech(t0);
+    drop(chat.box_told());
+    let _ = chat
+        .shell
+        .escape(kumochi_shell_core::escape::Panel::Open, t0);
+    taken_back(&mut chat, typed, t0);
+}
+
+/// F4: the box's Stop takes back a press waiting on the drain. Mutation: Stop vetoes custody's
+/// claims only.
+#[test]
+fn the_boxs_stop_takes_back_a_drained_press() {
+    let t0 = Instant::now();
+    let (mut chat, typed) = pressed_over_speech(t0);
+    drop(chat.box_told());
+    chat.ask(Input::Stop);
+    taken_back(&mut chat, typed, t0);
+}
+
+/// F4: a committed clear of Kumo's chat takes back a press waiting on the drain. Mutation: the
+/// clear vetoes custody's claims only.
+#[test]
+fn a_committed_main_clear_takes_back_a_drained_press() {
+    use kumochi_protocol::message::{ClearChatOutcome, ControlToBrain};
+
+    let t0 = Instant::now();
+    let (mut chat, typed) = pressed_over_speech(t0);
+    drop(chat.box_told());
+    let asked = (chat.shell.chat.runs_mut())
+        .confirm_clear_main_chat(|message| matches!(message, ControlToBrain::ClearMainChat { .. }));
+    assert_eq!(asked, Ok(()));
+    let _ = chat.shell.apply(LinkEvent::MainChatCleared {
+        generation: 1,
+        request: 1,
+        thread: ThreadId(1),
+        outcome: ClearChatOutcome::CleanupPending { last_run: None },
+    });
+    taken_back(&mut chat, typed, t0);
+}
+
+/// F7: a task that starts working while a press waits on the drain refuses it, saying so, and
+/// nothing goes when the pair opens. Mutation: tell the busy notice for every refusal.
+#[test]
+fn a_drained_press_a_working_task_refuses_says_so() {
+    use kumochi_protocol::message::Phase;
+
+    let t0 = Instant::now();
+    let (mut chat, _) = pressed_over_speech(t0);
+    drop(chat.box_told());
+    (chat.shell.chat.runs_mut()).apply_state(RunId(9), ThreadId(8), Phase::Thinking, None);
+    tick(&mut chat.shell, t0 + RECHECK);
+    let told = chat.box_told();
+    assert!(
+        matches!(
+            told.as_slice(),
+            [BoxTold::Kept {
+                text: Text::AnotherTaskWorking,
+                ..
+            }]
+        ),
+        "{told:?}"
+    );
+    speak(&chat.shell, None);
+    pair_reads(&chat, TurnBlock::Open, None);
+    tick(&mut chat.shell, t0 + RECHECK * 2);
+    assert_eq!(chat.turns(), []);
+}
+
 #[test]
 fn a_drained_press_refused_at_its_deadline_frees_the_slot_and_says_so() {
     let t0 = Instant::now();
@@ -976,24 +1069,31 @@ fn a_press_the_runs_refuse_stops_no_speech() {
 }
 
 /// D2: a box press once the speech is gone but its pair still keeps turns out joins the drain
-/// already on its pair, as today's second Enter does, and goes when the pair takes turns.
-/// Mutation: admit it the ordinary way, which refuses it busy.
+/// already on its pair: the first press's place is given up quietly, nothing is stopped twice,
+/// and only the second goes, when the pair takes turns. Mutation: admit it the ordinary way,
+/// which refuses it busy.
 #[test]
 fn a_press_while_stopped_speech_drains_joins_the_drain() {
     let t0 = Instant::now();
     let mut chat = speaking_box(t0);
-    let (field, _) = chat.mount(1);
-    chat.ask_at(Input::Send("first".into()), t0);
+    let (kumo, _) = chat.mount(1);
+    let first = chat.boxed(BoxInput::Press {
+        source: Source { edits: 1, ..kumo },
+        words: "first".into(),
+    });
+    assert!(first.is_empty(), "{first:?}");
     assert_eq!(speaker_stops(&chat.shell), [(RunId(7), true)]);
-    drop(chat.step());
     speak(&chat.shell, None);
     pair_reads(&chat, TurnBlock::Other, None);
+    assert!(chat.shell.chat.runs_mut().select_thread(Some(ThreadId(9))));
+    let (field, _) = chat.mount(2);
     let typed = Source { edits: 1, ..field };
     let told = chat.boxed(BoxInput::Press {
         source: typed,
         words: "second".into(),
     });
     assert!(told.is_empty(), "the press waits on the drain: {told:?}");
+    assert_eq!(speaker_stops(&chat.shell), [], "stopped once");
     pair_reads(&chat, TurnBlock::Open, None);
     tick(&mut chat.shell, t0 + RECHECK);
     let told = chat.box_told();

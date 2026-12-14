@@ -911,7 +911,12 @@ impl OutputOwner {
 
     /// Whether the queued pair `session` still waits for its registration receipt.
     pub(in crate::link) fn awaiting_registration(&self, session: u64) -> bool {
-        self.lock()
+        let mut state = self.lock();
+        #[cfg(any(test, feature = "test-support"))]
+        if state.speech_for_tests.registering == Some(session) {
+            return true;
+        }
+        state
             .queue(session)
             .is_some_and(|(_, owner)| owner.ack.is_some())
     }

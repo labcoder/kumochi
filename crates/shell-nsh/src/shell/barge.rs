@@ -17,7 +17,7 @@ use kumochi_shell_core::voice::barge::{BargeStep, HeldHold, Input, PairRead, Ste
 use kumochi_shell_core::voice::owner::{self, Ctx, Facts};
 use kumochi_shell_core::voice::{Offer, Stamp};
 
-use super::super::chat::boxed::Typed;
+use super::super::chat::boxed::DrainSend;
 use super::super::escape::Stopped;
 use super::Shell;
 
@@ -67,7 +67,7 @@ impl Shell {
     /// in this turn.
     pub(in crate::platform::shell) fn typed_wait(
         &mut self,
-        send: Typed,
+        send: DrainSend,
         run: Option<(RunId, bool)>,
         now: Instant,
     ) -> bool {
@@ -102,7 +102,8 @@ impl Shell {
         (self.hold.barge.press()).is_some_and(|press| press.session == pair)
     }
 
-    /// An accepted send gives the waiting one's place up, unsent.
+    /// The send waiting on the drain gives its place up, unsent and quietly: to an accepted send,
+    /// or to Esc, Stop or a committed main clear, a cancel the user sees that no send may follow.
     pub(in crate::platform::shell) fn typed_gave_way(&mut self, now: Instant) {
         let steps = self.hold.barge.drop_typed(&self.hold.gates);
         self.apply_barge(steps, now);
@@ -188,7 +189,11 @@ impl Shell {
     }
 
     /// Applies the drain's steps in order; a stop that came back stale or refused ends it first.
-    pub(in crate::platform::shell) fn apply_barge(&mut self, steps: Steps<Typed>, now: Instant) {
+    pub(in crate::platform::shell) fn apply_barge(
+        &mut self,
+        steps: Steps<DrainSend>,
+        now: Instant,
+    ) {
         for step in steps {
             match step {
                 BargeStep::Notice(text) => {
@@ -227,12 +232,8 @@ impl Shell {
                     self.apply_hold(steps, now);
                 }
                 BargeStep::Drop(Input::Hold(held), notice) => self.drop_held(&held, notice, now),
-                BargeStep::GoOn(Input::Typed(Typed::Cut(send))) => self.typed_ready(send),
-                BargeStep::Drop(Input::Typed(Typed::Cut(send)), notice) => {
-                    self.typed_dropped(send, notice);
-                }
-                BargeStep::GoOn(Input::Typed(Typed::Boxed(send))) => self.drained(send, now),
-                BargeStep::Drop(Input::Typed(Typed::Boxed(send)), notice) => {
+                BargeStep::GoOn(Input::Typed(send)) => self.drained(send, now),
+                BargeStep::Drop(Input::Typed(send), notice) => {
                     self.drain_dropped(send, notice);
                 }
             }

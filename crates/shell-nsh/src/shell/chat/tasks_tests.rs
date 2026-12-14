@@ -11,6 +11,7 @@ use kumochi_shell_core::runs::Target;
 use kumochi_shell_core::strings::Text;
 
 use super::*;
+use crate::platform::shell::chat::boxed::{BoxInput, BoxTold};
 use crate::platform::shell::chat::compose::{self, Told};
 use crate::platform::shell::chat::tasks::{
     Card, CardLine, Cards, Draft, Opened, SEARCH_DELAY, Stopped, StoppedBy, answered_early,
@@ -761,7 +762,6 @@ mod draft {
 
     fn draft() -> ViewState {
         let view = ViewState::new();
-        view.edit(view.claim(), "composer");
         let _ = view.selected(Tab::Tasks);
         view.tasks().reopen_reply(CARD);
         view.tasks().edit_reply(WORDS);
@@ -779,7 +779,6 @@ mod draft {
             Next::Compose(_) => panic!("a card response reached the composer"),
             _ => {}
         });
-        assert_eq!(view.draft.get_untracked(), "composer");
         restores
     }
 
@@ -1399,18 +1398,8 @@ fn kumos_box_and_other_replies_wait_while_a_reply_holds_input() {
     );
     // Kumo's box shows on Chat, so the Tasks tab left.
     let _ = shell.native(NativeEvent::Tasks(visit, TasksInput::Leave), Instant::now());
-    let hello = compose::Input::Send("hello".into());
-    let _ = shell.native(NativeEvent::Compose(kumo, hello), Instant::now());
-    shell.chat_settle(Instant::now());
-    let told: Vec<_> = shell
-        .owed
-        .drain(..)
-        .filter_map(|owed| match owed {
-            Owed::Next(Next::Compose(Told::Answered { submission, .. })) => Some(submission),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(told, [busy]);
+    box_press(&mut shell, &kumo, "hello");
+    assert_eq!(box_told(&mut shell).0, [busy]);
     assert_eq!(typed(&sent), [], "nothing more goes to the task");
 }
 
@@ -1960,11 +1949,77 @@ fn typed_in_box(shell: &mut Shell, words: &str) {
         NativeEvent::Chat(visit.clone(), chat::Input::Enter),
         Instant::now(),
     );
-    shell.enter_shown_pane(&visit);
-    let _ = shell.native(
-        NativeEvent::Compose(visit, compose::Input::Send(words.into())),
-        Instant::now(),
+    box_press(shell, &visit, words);
+}
+
+/// A fresh box editor mounted on the slot the pump shows `visit` now, its takeover applied.
+fn box_field(shell: &mut Shell, visit: &Visit) -> kumochi_shell_core::custody::Source {
+    use kumochi_shell_core::custody::{Answer, EditorId, Entered, Source};
+    thread_local!(static EDITORS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) });
+    let editor = EditorId(EDITORS.with(|next| {
+        next.set(next.get() + 1);
+        next.get()
+    }));
+    let ask = |shell: &mut Shell, input| {
+        let event = NativeEvent::Compose(visit.clone(), compose::Input::Box(input));
+        let _ = shell.native(event, Instant::now());
+        shell.chat_settle(Instant::now());
+    };
+    shell.chat_settle(Instant::now());
+    let (slot, pane) = shell.box_slot_for_tests().expect("a box shows");
+    ask(shell, BoxInput::Enter { editor, slot, pane });
+    let took = shell.owed.iter().position(|owed| {
+        matches!(
+            owed,
+            Owed::Next(Next::Compose(Told::Box(BoxTold::Entered {
+                entered: Entered::Took { .. },
+                ..
+            })))
+        )
+    });
+    let Some(Owed::Next(Next::Compose(Told::Box(BoxTold::Entered {
+        entered: Entered::Took { write, .. },
+        ..
+    })))) = took.map(|at| shell.owed.remove(at))
+    else {
+        panic!("the box takes its slot");
+    };
+    let at = Source {
+        editor,
+        basis: write.generation,
+        edits: 0,
+    };
+    let answer = Answer::Applied(at);
+    ask(
+        shell,
+        BoxInput::Answered {
+            id: write.id,
+            answer,
+        },
     );
+    at
+}
+
+/// `words` typed into a fresh box on the slot `visit` shows, and Enter pressed.
+fn box_press(shell: &mut Shell, visit: &Visit, words: &str) {
+    let at = box_field(shell, visit);
+    box_press_at(shell, visit, at, words);
+}
+
+/// `words` typed into the box at `at`, and Enter pressed.
+fn box_press_at(
+    shell: &mut Shell,
+    visit: &Visit,
+    at: kumochi_shell_core::custody::Source,
+    words: &str,
+) {
+    let source = kumochi_shell_core::custody::Source { edits: 1, ..at };
+    let press = BoxInput::Press {
+        source,
+        words: words.into(),
+    };
+    let event = NativeEvent::Compose(visit.clone(), compose::Input::Box(press));
+    let _ = shell.native(event, Instant::now());
 }
 
 /// Task 3's box and the task its view shows.
@@ -1993,83 +2048,23 @@ fn sent_to_4(words: &str) -> [DataToBrain; 1] {
     }]
 }
 
-/// Task 3's words, sent after task 4's Open was queued and before task 4 showed, stay in the box:
-/// nothing goes until task 4's box sends from its own pane. Mutation: route a send by its visit
-/// alone in `Model::route`.
+/// Task 3's words, pressed after task 4's Open was queued and before task 4 showed, go nowhere:
+/// task 3's box keeps them, and task 4's box sends from its own slot. Mutation: write a permit
+/// whatever input targets now.
 #[test]
 fn a_send_queued_behind_another_tasks_open_waits_for_its_pane() {
     let (mut shell, visit, composer, sent) = box_on_task_3();
-    let pressed =
-        |words: &str| NativeEvent::Compose(composer.clone(), compose::Input::Send(words.into()));
+    let three = box_field(&mut shell, &composer);
     let open = TasksInput::Open(Open::Task(ThreadId(4)));
     let _ = shell.native(NativeEvent::Tasks(visit, open), Instant::now());
-    let _ = shell.native(pressed("for task 3"), Instant::now());
-    assert_eq!(box_told(&mut shell).0, []);
+    box_press_at(&mut shell, &composer, three, "for task 3");
+    assert!(!box_told(&mut shell).0.contains(&Submission::Sent));
     assert_eq!(target(&shell), Target::Task(ThreadId(4)));
     assert_eq!(typed(&sent), []);
 
-    shell.enter_shown_pane(&composer);
-    let _ = shell.native(pressed("for task 4"), Instant::now());
+    box_press(&mut shell, &composer, "for task 4");
     assert_eq!(box_told(&mut shell).0, [Submission::Sent]);
     assert_eq!(typed(&sent), sent_to_4("for task 4"));
-}
-
-/// A send held for its pair on task 3's pane comes back to no box once task 4 shows, even after
-/// task 4's entry. Mutation: check `held` by its visit and pair alone.
-#[test]
-fn a_held_send_comes_back_only_to_the_pane_it_was_typed_on() {
-    let (mut shell, visit, composer, sent) = box_on_task_3();
-    shell.hold_send(composer.clone(), 1, "for task 3");
-    let open = TasksInput::Open(Open::Task(ThreadId(4)));
-    let _ = shell.native(NativeEvent::Tasks(visit, open), Instant::now());
-    shell.enter_shown_pane(&composer);
-    let _ = shell.apply(LinkEvent::TextReady { generation: 1 });
-    shell.chat_settle(Instant::now());
-    let ready = shell
-        .owed
-        .drain(..)
-        .filter(|owed| matches!(owed, Owed::Next(Next::Compose(Told::Ready(_)))))
-        .count();
-    assert_eq!(ready, 0);
-    assert_eq!(typed(&sent), []);
-}
-
-/// Words the pair's readiness gave back to task 3's box go again only from there: resent after
-/// the box moved to Kumo's chat, they go nowhere and stay in the box; resent on task 3's pane,
-/// they go once, and an echo of them after that goes nowhere. Mutation: route a resend by the pane
-/// the box shows now, or keep its receipt after it is used.
-#[test]
-fn a_resend_goes_only_where_its_words_were_first_sent() {
-    for moved in [true, false] {
-        let (mut shell, visit, composer, sent) = box_on_task_3();
-        shell.hold_send(composer.clone(), 1, "yes");
-        let _ = shell.apply(LinkEvent::TextReady { generation: 1 });
-        if moved {
-            let _ = shell.native(NativeEvent::Tasks(visit, TasksInput::Leave), Instant::now());
-        }
-        let resend =
-            || NativeEvent::Compose(composer.clone(), compose::Input::Resend("yes".into()));
-        let _ = shell.native(resend(), Instant::now());
-        let sent_now = typed(&sent);
-        if moved {
-            assert_eq!(box_told(&mut shell).0, []);
-            assert_eq!(sent_now, []);
-        } else {
-            assert_eq!(box_told(&mut shell).0, [Submission::Sent]);
-            assert_eq!(
-                sent_now,
-                [DataToBrain::TextSubmit {
-                    turn: 1,
-                    screen: ScreenChoice::None,
-                    thread: Some(ThreadId(3)),
-                    text: "yes".into(),
-                }]
-            );
-        }
-        let _ = shell.native(resend(), Instant::now());
-        assert_eq!(box_told(&mut shell).0, []);
-        assert_eq!(typed(&sent), []);
-    }
 }
 
 #[test]
@@ -2132,34 +2127,37 @@ fn a_new_task_becomes_its_task_when_named_and_one_left_unnamed_returns_to_the_ov
     assert_eq!(target(&shell), Target::Kumo);
 }
 
-/// A new task's first turn the brain refused before keeping it gives its words back to New.
+/// A new task's first turn the brain named and then failed unkept comes back to New: the box
+/// shows New again, holding the words as not sent. Mutation: home an unkept end as delivered.
 #[test]
 fn a_new_task_s_refused_first_turn_gives_its_words_back_to_new() {
+    use kumochi_shell_core::custody::{SlotKey, Why};
     let (mut shell, visit, _sent, _) = openable();
     let _ = intend(&mut shell, &visit, TasksInput::Open(Open::New));
     typed_in_box(&mut shell, "plan the trip");
     shell.chat_settle(Instant::now());
-    shell.owed.clear();
-    let _ = shell.apply(LinkEvent::RunState {
+    let state = |phase, error| LinkEvent::RunState {
         generation: 1,
         run: RunId(9),
         thread: ThreadId(9),
-        phase: Phase::Failed,
-        error: Some(kumochi_protocol::message::ErrorKey::LocalOff.into()),
+        phase,
+        error,
         origin: Some(RunOrigin::Typed { turn: 1 }),
-    });
+    };
+    let _ = shell.apply(state(Phase::Thinking, None));
     shell.chat_settle(Instant::now());
-    let given: Vec<_> = shell
-        .owed
-        .drain(..)
-        .filter_map(|owed| match owed {
-            Owed::Next(Next::Compose(Told::Restore { words, to })) => {
-                Some((words.as_str().to_owned(), to))
-            }
-            _ => None,
-        })
-        .collect();
-    assert_eq!(given, [("plan the trip".to_owned(), Target::New)]);
+    shell.owed.clear();
+    let off = Some(kumochi_protocol::message::ErrorKey::LocalOff.into());
+    let _ = shell.apply(state(Phase::Failed, off));
+    shell.chat_settle(Instant::now());
+    let shown = shell.owed.iter().rev().find_map(|owed| match owed {
+        Owed::Next(Next::Composer(shown)) => Some((shown.slot, shown.held)),
+        _ => None,
+    });
+    let Some((Some((SlotKey::New(_), _)), held)) = shown else {
+        panic!("the box shows New again: {shown:?}");
+    };
+    assert_eq!(held, Some(Why::NotSent));
 }
 
 #[test]
@@ -2249,6 +2247,12 @@ fn box_told(shell: &mut Shell) -> (Vec<Submission>, Option<bool>) {
     for owed in shell.owed.drain(..) {
         match owed {
             Owed::Next(Next::Compose(Told::Answered { submission, .. })) => told.push(submission),
+            Owed::Next(Next::Compose(Told::Box(BoxTold::Clear { .. }))) => {
+                told.push(Submission::Sent);
+            }
+            Owed::Next(Next::Compose(Told::Box(BoxTold::Kept { text, .. }))) => {
+                told.push(Submission::Refused(text));
+            }
             Owed::Next(Next::Composer(shown)) => asking = Some(shown.asking.is_some()),
             _ => {}
         }
@@ -2345,12 +2349,17 @@ fn carried_on_over_task_4() -> (Shell, Visit, Receiver<DataToBrain>, Vec<DataToB
         error: None,
         origin: None,
     });
+    let field = box_field(&mut shell, &visit);
     let _ = shell.native(
         NativeEvent::Tasks(visit.clone(), TasksInput::CarryOn),
         Instant::now(),
     );
+    let confirm = BoxInput::Confirm {
+        source: field,
+        words: "box words".into(),
+    };
     let _ = shell.native(
-        NativeEvent::Compose(visit.clone(), compose::Input::Replace("box words".into())),
+        NativeEvent::Compose(visit.clone(), compose::Input::Box(confirm)),
         Instant::now(),
     );
     assert_eq!(box_told(&mut shell).0, [Submission::Sent]);
@@ -2427,6 +2436,7 @@ fn carry_on_while_another_task_works_asks_first_and_names_the_task_it_stopped() 
         error: None,
         origin: None,
     });
+    let field = box_field(&mut shell, &visit);
     let press = |shell: &mut Shell| {
         let _ = shell.native(
             NativeEvent::Tasks(visit.clone(), TasksInput::CarryOn),
@@ -2434,16 +2444,21 @@ fn carry_on_while_another_task_works_asks_first_and_names_the_task_it_stopped() 
         );
         box_told(shell)
     };
+    let answer = |shell: &mut Shell, input| {
+        let event = NativeEvent::Compose(visit.clone(), compose::Input::Box(input));
+        let _ = shell.native(event, Instant::now());
+    };
     assert_eq!(press(&mut shell), (vec![], Some(true)));
-    let _ = shell.native(
-        NativeEvent::Compose(visit.clone(), compose::Input::NotNow),
-        Instant::now(),
-    );
+    answer(&mut shell, BoxInput::NotNow { source: field });
     assert_eq!(box_told(&mut shell), (vec![], Some(false)));
     assert_eq!(press(&mut shell), (vec![], Some(true)));
-    let _ = shell.native(
-        NativeEvent::Compose(visit.clone(), compose::Input::Replace("box words".into())),
-        Instant::now(),
+    let words = "box words".into();
+    answer(
+        &mut shell,
+        BoxInput::Confirm {
+            source: field,
+            words,
+        },
     );
     assert_eq!(box_told(&mut shell).0, [Submission::Sent]);
     let frames = reads(&sent);

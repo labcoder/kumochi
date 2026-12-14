@@ -1,6 +1,6 @@
-//! The message box's sends. Whether a send goes now, asks first, waits for its pair or is refused
-//! is one shell-core decision ([`typing::decide`]); the pump answers the box that asked, which
-//! keeps the words until a send of exactly them is accepted ([`typing::settle`]).
+//! The message box's pump: the open question, the composer it shows, and what its turns answer.
+//! A box's press is input custody's ([`super::boxed`]); a card's reply and Carry on still answer
+//! with [`Told::Answered`] until they move onto custody too.
 
 use std::fmt;
 use std::time::Instant;
@@ -9,30 +9,21 @@ use kumochi_protocol::message::{Content, EventId, RepeatHow, ThreadId, WorkingTa
 use kumochi_shell_core::escape::{self, MovingStop};
 use kumochi_shell_core::link::{LinkEvent, Session};
 use kumochi_shell_core::picker::Picker;
-use kumochi_shell_core::presence::typing::{self, Admission, Decision, ScreenCheck, Submission};
+use kumochi_shell_core::presence::typing::{self, Decision, ScreenCheck, Submission};
 use kumochi_shell_core::presenter::owner::{self, Port};
 use kumochi_shell_core::runs::{CarryOn, Refused, RepeatDecision, Runs, Target, TaskReplacement};
 use kumochi_shell_core::strings::{Strings, Text};
 
 use kumochi_shell_core::custody::{self, Heard, Offer, Pane, SlotKey, Source, Veto, Why};
 
-use super::super::hold::barge::SpeechCut;
 use super::super::{Next, Owed, Scenes, Shell};
 use super::Visit;
-use super::boxed::{BoxInput, BoxTold, Boxes, Typed};
+use super::boxed::{BoxInput, BoxTold, Boxes};
 use super::model::ChipTarget;
 use super::pick::{self, ChipShown, PickInput};
 
 /// What the box asks of the pump.
 pub(crate) enum Input {
-    /// Enter or Send, with the box's words.
-    Send(String),
-    /// The words a deferred send gave back, sent again as the box still holds them.
-    Resend(String),
-    /// "Send and stop it", with the box's words now.
-    Replace(String),
-    /// "Not now": the question closes and the words stay.
-    NotNow,
     /// The box's words changed: a send's question asked about the old words, so it closes as Not
     /// now does; a repeat's and a Carry on's ask about a stopped conversation, so they stay.
     Edited,
@@ -50,26 +41,12 @@ pub(crate) enum Input {
     )]
     ScreenCheck(bool),
     /// A box mounted as an input custody editor.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the box view moves onto input custody next (OSC-1670)"
-        )
-    )]
     Box(BoxInput),
 }
 
 impl fmt::Debug for Input {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Send(words) => f.debug_struct("Send").field("len", &words.len()).finish(),
-            Self::Resend(words) => f.debug_struct("Resend").field("len", &words.len()).finish(),
-            Self::Replace(words) => f
-                .debug_struct("Replace")
-                .field("len", &words.len())
-                .finish(),
-            Self::NotNow => f.write_str("NotNow"),
             Self::Edited => f.write_str("Edited"),
             Self::Stop => f.write_str("Stop"),
             Self::Pick(input) => f.debug_tuple("Pick").field(input).finish(),
@@ -89,8 +66,6 @@ pub(crate) enum Told {
     },
     /// A turn the brain refused before keeping it, for `to`'s box while it is empty.
     Restore { words: Content, to: Target },
-    /// The pair opened to turns: the box sends `sent` again only if it still holds exactly it.
-    Ready(String),
     /// For one box's editor, through input custody.
     Box(BoxTold),
 }
@@ -113,32 +88,8 @@ impl fmt::Debug for Told {
                 .field("len", &words.len())
                 .field("to", to)
                 .finish(),
-            Self::Ready(sent) => f.debug_struct("Ready").field("len", &sent.len()).finish(),
             Self::Box(told) => f.debug_tuple("Box").field(told).finish(),
         }
-    }
-}
-
-/// What a box's words were typed for: Kumo's chat, or the Tasks pane its view entered.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Route {
-    Chat,
-    Pane(u64),
-}
-
-/// A send waiting, from `visit`'s box on `route` and `pair`: while its pair's stopped speech
-/// drains, or until the pair is ready. The box keeps its words, and sends them again only while
-/// it still holds exactly them. No `Debug`: it carries the words.
-pub(crate) struct CutSend {
-    visit: Visit,
-    route: Route,
-    pair: u64,
-    words: String,
-}
-
-impl CutSend {
-    pub(crate) fn pair(&self) -> u64 {
-        self.pair
     }
 }
 
@@ -214,7 +165,6 @@ impl fmt::Debug for Composer {
 
 /// What the open question would send once a working task may be stopped.
 pub(super) enum Question {
-    Send(TaskReplacement),
     /// A custody box's send: custody's question, at the source that asked it, and the frame
     /// `Runs` builds once it is confirmed.
     Boxed(Source, Offer, TaskReplacement),
@@ -227,22 +177,26 @@ pub(super) enum Question {
 impl Question {
     fn working(&self) -> WorkingTask {
         match self {
-            Self::Send(offer) | Self::CarryOn(_, _, offer) | Self::Boxed(_, _, offer) => {
-                offer.working()
-            }
+            Self::CarryOn(_, _, offer) | Self::Boxed(_, _, offer) => offer.working(),
             Self::Repeat(working) => *working,
+        }
+    }
+
+    /// Whether `editor`'s Not now or Send and stop it answers this question: a box's own only from
+    /// that box, a repeat's or a Carry on's from whichever box shows it.
+    pub(super) fn answered_by(&self, editor: custody::EditorId) -> bool {
+        match self {
+            Self::Boxed(at, ..) => at.editor == editor,
+            Self::Repeat(_) | Self::CarryOn(..) => true,
         }
     }
 }
 
-/// The pump's half of the box: the open question, a send held for its pair, and what is owed.
+/// The pump's half of the box: the open question, the boxes' custody, and what is owed.
 #[derive(Default)]
 pub(super) struct Compose {
     pub(super) asking: Option<(Visit, Question)>,
     pub(super) boxes: Boxes,
-    held: Option<CutSend>,
-    /// The send whose words went back to its box: the box's resend goes only on it.
-    ready: Option<CutSend>,
     /// The visit whose repeat waits for its pair's `TextReady`.
     repeat_held: Option<Visit>,
     pub(super) told: Vec<Told>,
@@ -252,9 +206,6 @@ pub(super) struct Compose {
     pub(super) covering: Option<super::screen_send::ScreenSend>,
     /// The pair and turn of the newest pictured send written, whose refusal says so.
     pub(super) pictured: Option<(u64, u32)>,
-    /// A settle dropped a ticked check since the box's last Enter: a deferred send, and the box's
-    /// resend of it, are refused, never sent plain.
-    pub(super) screen_lost: bool,
     /// What the box was last told, while a visit shows it.
     shown: Option<Composer>,
     /// The model picker while it's open, and what its chip edited when it opened.
@@ -289,20 +240,6 @@ impl super::Model {
         closed.is_some()
     }
 
-    /// Where `visit`'s box sends now: Chat while no Tasks visit shows on its host, else the pane
-    /// its view entered. None until the view shows the current pane: words sent before were
-    /// typed for another.
-    // shortcut: a send is checked against the pane its box last entered, not the field that typed
-    // it; input custody (OSC-1670) carries that seat on the event and deletes this.
-    fn route(&self, visit: &Visit) -> Option<Route> {
-        match &self.tasks {
-            Some(tasks) if tasks.host() == visit.host() => {
-                self.overview.entered_pane(tasks, visit).map(Route::Pane)
-            }
-            _ => Some(Route::Chat),
-        }
-    }
-
     /// The box asks before a Carry on stops a working task, so a lent target stays meanwhile.
     pub(super) fn asks_carry_on(&self) -> bool {
         matches!(self.compose.asking, Some((_, Question::CarryOn(..))))
@@ -314,49 +251,17 @@ impl Shell {
         self.session.clone().filter(Session::open)
     }
 
-    pub(crate) fn compose(&mut self, visit: Visit, input: Input, now: Instant) {
+    pub(crate) fn compose(&mut self, visit: &Visit, input: Input, now: Instant) {
         if let Input::Box(input) = input {
-            return self.box_input(&visit, input, now);
+            return self.box_input(visit, input, now);
         }
-        let route = {
-            let m = self.chat.0.borrow();
-            if !self.admits_chat(visit.host()) || m.visit.as_ref() != Some(&visit) {
-                return;
-            }
-            m.route(&visit)
-        };
-        let route = match &input {
-            Input::Resend(words) => self.ready_route(&visit, words),
-            _ => route,
-        };
-        // Words sent before the view showed the current pane were typed for another, and a resend
-        // goes only where its words were first sent: they stay in the box.
-        if route.is_none() && matches!(input, Input::Send(_) | Input::Resend(_)) {
+        if !self.admits_chat(visit.host()) || self.chat.0.borrow().visit.as_ref() != Some(visit) {
             return;
         }
-        if matches!(input, Input::Send(_)) {
-            self.chat.0.borrow_mut().compose.screen_lost = false;
-        }
         match input {
-            Input::Resend(words) if self.chat.0.borrow().compose.screen_lost => {
-                self.lost_resend(words);
-            }
-            Input::Send(words) | Input::Resend(words) => {
-                let free = self.chat.0.borrow().compose.free();
-                if free && let Some(route) = route {
-                    self.send(visit, route, words, now);
-                }
-            }
-            Input::Replace(words) => self.replace(&visit, words),
-            Input::NotNow => {
-                self.chat.0.borrow_mut().close_question();
-            }
             Input::Edited => {
                 let mut m = self.chat.0.borrow_mut();
-                if matches!(
-                    m.compose.asking,
-                    Some((_, Question::Send(_) | Question::Boxed(..)))
-                ) {
+                if matches!(m.compose.asking, Some((_, Question::Boxed(..)))) {
                     m.close_question();
                 }
             }
@@ -369,192 +274,21 @@ impl Shell {
         }
     }
 
-    fn send(&mut self, visit: Visit, route: Route, words: String, now: Instant) {
-        let session = self.open_session();
-        if self.typed_cut(&visit, route, session.as_ref(), &words, now) {
-            return;
-        }
-        let admission = typing::admit(&self.link, session.as_ref());
-        let screen = self.screen_now();
-        let mut m = self.chat.0.borrow_mut();
-        let to = m.runs.target();
-        // A lent target stays on its task until the brain answers the turn sent there.
-        let decision = if m.lent.is_some() {
-            Decision::Refused(Text::TurnBusy)
-        } else {
-            typing::decide(&m.runs, admission, &words)
-        };
-        if let Some(taken) = super::screen_send::taken(&mut m.compose.screen, screen, &decision) {
-            drop(m);
-            return self.typed_screen_send(visit, words, to, taken, now);
-        }
-        let accepted = matches!(decision, Decision::Now);
-        let submission = match decision {
-            Decision::Now => typing::submit(&mut m.runs, &self.link, session.as_ref(), &words),
-            Decision::Refused(text) => Submission::Refused(text),
-            Decision::Ask(offer) => {
-                m.compose.asking = Some((visit, Question::Send(offer)));
-                return;
-            }
-            Decision::Wait => {
-                if let Some(session) = &session {
-                    m.compose.held = Some(CutSend {
-                        visit,
-                        route,
-                        pair: session.generation(),
-                        words,
-                    });
-                }
-                return;
-            }
-            Decision::Ignore => return,
-        };
-        m.compose.held = None;
-        m.compose.told.push(Told::Answered {
-            sent: words,
-            submission,
-            to,
+    /// Send and stop it, for a repeat's or a Carry on's question at `visit`: what it asked about
+    /// goes, stopping the working task. A box's own question is custody's (`box_press`).
+    pub(super) fn confirm_asked(&mut self, visit: &Visit) {
+        let question = (self.chat.0.borrow_mut().compose.asking).take_if(|(asked, question)| {
+            asked == visit && matches!(question, Question::Repeat(_) | Question::CarryOn(..))
         });
-        drop(m);
-        // An accepted send is the newest explicit input, even if it then failed.
-        if accepted {
-            self.typed_gave_way(now);
-        }
-    }
-
-    /// An Enter over this pair's queued speech, or while its stopped speech drains: words only
-    /// the pair keeps out wait on that drain, unsent and still in the box. False sends or refuses
-    /// them the ordinary way.
-    fn typed_cut(
-        &mut self,
-        visit: &Visit,
-        route: Route,
-        session: Option<&Session>,
-        words: &str,
-        now: Instant,
-    ) -> bool {
-        let Some(session) = session else {
-            return false;
-        };
-        {
-            let m = self.chat.0.borrow();
-            if m.lent.is_some()
-                || !matches!(
-                    typing::decide(&m.runs, Admission::Proceed, words),
-                    Decision::Now
-                )
-            {
-                return false;
+        match question {
+            Some((_, Question::Repeat(working))) => {
+                self.decide_repeat(visit.clone(), Some(working))
             }
-        }
-        let Some(SpeechCut(run)) = self.speech_cut(session) else {
-            return false;
-        };
-        let send = CutSend {
-            visit: visit.clone(),
-            route,
-            pair: session.generation(),
-            words: words.to_owned(),
-        };
-        self.typed_wait(Typed::Cut(send), run, now)
-    }
-
-    /// Whether `send` still is its box's: that visit shows the pane it was typed for, on its pair.
-    pub(in crate::platform::shell) fn typed_current(&self, send: &CutSend) -> bool {
-        let m = self.chat.0.borrow();
-        !self.link.is_quitting()
-            && self.admits_chat(send.visit.host())
-            && m.visit.as_ref() == Some(&send.visit)
-            && m.route(&send.visit) == Some(send.route)
-            && (self.open_session()).is_some_and(|session| session.generation() == send.pair)
-    }
-
-    /// The route of the send whose words `visit`'s box resends, while that send is still current.
-    // shortcut: one receipt held beside the box's own draft; input custody (OSC-1670) keeps a
-    // waiting send in its slot and deletes this.
-    fn ready_route(&mut self, visit: &Visit, words: &str) -> Option<Route> {
-        let ready = self.chat.0.borrow_mut().compose.ready.take()?;
-        (ready.visit == *visit && ready.words == words && self.typed_current(&ready))
-            .then_some(ready.route)
-    }
-
-    /// Gives `send`'s words back to its box, which may send them again only on this receipt.
-    fn give_back(&mut self, send: CutSend) {
-        let told = self.replayed(send.words.clone());
-        let mut m = self.chat.0.borrow_mut();
-        if matches!(told, Told::Ready(_)) {
-            m.compose.ready = Some(send);
-        }
-        m.compose.told.push(told);
-    }
-
-    /// The pair takes the waiting send: its box sends it again while it holds exactly it.
-    pub(in crate::platform::shell) fn typed_ready(&mut self, send: CutSend) {
-        if self.typed_current(&send) {
-            self.give_back(send);
-        }
-    }
-
-    /// A send that won't go on stays in its box, refused only when the pair never took it.
-    pub(in crate::platform::shell) fn typed_dropped(
-        &mut self,
-        send: CutSend,
-        notice: Option<Text>,
-    ) {
-        let refusal = match notice {
-            Some(Text::HoldCancelled) | None => return,
-            Some(Text::AnotherTaskWorking) => Text::AnotherTaskWorking,
-            Some(Text::HoldFailed) => Text::TurnNotSent,
-            Some(_) => Text::TurnBusy,
-        };
-        if self.typed_current(&send) {
-            let mut m = self.chat.0.borrow_mut();
-            let to = m.runs.target();
-            m.compose.told.push(Told::Answered {
-                sent: send.words,
-                submission: Submission::Refused(refusal),
-                to,
-            });
-        }
-    }
-
-    fn replace(&mut self, visit: &Visit, words: String) {
-        let session = self.open_session();
-        let mut m = self.chat.0.borrow_mut();
-        let Some((_, question)) = m.compose.asking.take_if(|(asked, _)| *asked == *visit) else {
-            return;
-        };
-        let offer = match question {
-            Question::Send(offer) => offer,
-            Question::Boxed(source, offer, _) => {
-                m.compose.boxes.custody.decline(source, &offer);
-                return;
-            }
-            Question::Repeat(working) => {
-                drop(m);
-                self.decide_repeat(visit.clone(), Some(working));
-                return;
-            }
-            Question::CarryOn(thread, action, offer) => {
-                drop(m);
+            Some((_, Question::CarryOn(thread, action, offer))) => {
                 self.carry_on_with(thread, action, Some(offer));
-                return;
             }
-        };
-        let to = m.runs.target();
-        let audio = self.link.audio_session();
-        let result = m
-            .runs
-            .confirm_task_replacement(offer, &words, audio, |turn| {
-                session
-                    .as_ref()
-                    .is_some_and(|session| self.link.send_data(session, turn))
-            });
-        m.compose.told.push(Told::Answered {
-            sent: words,
-            submission: result.into(),
-            to,
-        });
+            _ => {}
+        }
     }
 
     /// The open task's Carry on: a new turn in its stopped conversation, asking first, as a send
@@ -750,6 +484,7 @@ impl Shell {
     /// run. On a drawing shell the presenter stops that run's drawing as the brain is told, or the
     /// drawing alone when only it moves. False when nothing moves.
     pub(crate) fn stop_moving(&mut self) -> bool {
+        self.typed_gave_way(Instant::now());
         if self.cancel_cover() {
             return true;
         }
@@ -761,9 +496,6 @@ impl Shell {
             };
             let mut m = self.chat.0.borrow_mut();
             let working = m.runs.working();
-            if working {
-                m.compose.held = None;
-            }
             (
                 working,
                 escape::stop_moving(&mut m.runs, drawings.presenter(), now),
@@ -797,7 +529,6 @@ impl Shell {
             if !m.runs.working() {
                 return false;
             }
-            m.compose.held = None;
             m.runs.stop()
         };
         for stop in [stop.run, stop.pictured].into_iter().flatten() {
@@ -816,13 +547,6 @@ impl Shell {
                 let repeat = self.chat.0.borrow_mut().compose.repeat_held.take();
                 if let Some(visit) = repeat {
                     self.decide_repeat(visit, None);
-                }
-                let held = self.chat.0.borrow_mut().compose.held.take();
-                if let Some(send) = held
-                    && send.pair == generation
-                    && self.typed_current(&send)
-                {
-                    self.give_back(send);
                 }
             }
             LinkEvent::RunState {
@@ -899,39 +623,27 @@ impl Shell {
             escape::Escape::Dismiss
         );
         // Read under a shared borrow: admission reads the runs too.
-        let (asking, held) = {
+        let asking = {
             let m = self.chat.0.borrow();
             let current =
                 |visit: &Visit| m.visit.as_ref() == Some(visit) && self.admits_chat(visit.host());
-            let asking = m.compose.asking.as_ref().is_some_and(|(visit, question)| {
+            m.compose.asking.as_ref().is_some_and(|(visit, question)| {
                 current(visit)
                     && match question {
-                        Question::Send(offer)
-                        | Question::CarryOn(_, _, offer)
-                        | Question::Boxed(_, _, offer) => m.runs.replacement_stands(offer),
+                        Question::CarryOn(_, _, offer) | Question::Boxed(_, _, offer) => {
+                            m.runs.replacement_stands(offer)
+                        }
                         Question::Repeat(working) => {
                             m.runs.repeat_asked().is_some()
                                 && m.runs.hold_warning() == Some(*working)
                         }
                     }
-            });
-            let held = m.compose.held.as_ref().is_some_and(|send| {
-                current(&send.visit)
-                    && m.route(&send.visit) == Some(send.route)
-                    && self
-                        .session
-                        .as_ref()
-                        .is_some_and(|s| s.generation() == send.pair)
-            });
-            (asking, held)
+            })
         };
         let target = self.chip_settle();
         let mut m = self.chat.0.borrow_mut();
         if !asking {
             m.close_question();
-        }
-        if !held {
-            m.compose.held = None;
         }
         if m.visit.is_none() {
             m.compose.picker = None;
@@ -988,18 +700,5 @@ impl Shell {
     pub(crate) fn box_slot_for_tests(&self) -> Option<(SlotKey, Pane)> {
         let m = self.chat.0.borrow();
         m.compose.shown.as_ref().and_then(|shown| shown.slot)
-    }
-
-    /// Holds `words` for pair `pair`, as a send a queued pair's registration made wait; the
-    /// recording link never awaits a registration, so tests can't reach `Decision::Wait` itself.
-    pub(crate) fn hold_send(&mut self, visit: Visit, pair: u64, words: &str) {
-        let mut m = self.chat.0.borrow_mut();
-        let route = m.route(&visit).expect("the box shows its pane");
-        m.compose.held = Some(CutSend {
-            visit,
-            route,
-            pair,
-            words: words.into(),
-        });
     }
 }

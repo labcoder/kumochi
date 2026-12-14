@@ -233,11 +233,15 @@ NativeShell's chat model (`shell/chat/boxed.rs`) wires custody in and decides no
   consent, so the drain doesn't refuse it for the task it stops and a queued pair gets its `ReplaceTask`
   only once it takes turns. At each wake the press goes only while the pair and target are still the
   permit's, and otherwise gives the permit back. The drain's refusal gives it back with the drain's notice.
-- A press waits while a question or a pictured cover stands, as today's send does. Not now and Confirm
+- A press waits while a question or a pictured cover stands. Not now and Confirm
   find the editor's question at any later source; Confirm then answers the offer only from the source it
   asked at, so after an edit it just closes the question and sends nothing.
 - On `TurnRefused` a card's reply settles first, then `Runs::refused`, then `heard(Refused)`. Esc, main
   clear, erase and a hiding delete are `veto`es; Esc ends the claims whether or not anything moved.
+  Esc, Stop and a committed main clear also take back a press waiting on the drain: its permit goes
+  back through `unsent`, so nothing is sent after the cancel.
+- The box shows the slot `Runs` targets. While a card's reply holds the target, it shows the detail
+  the Tasks view has open, or Kumo's chat, never the lent task's slot.
 - NativeShell has no turn Retry. One added later must be a custody press, so its refusal comes home;
   `Runs::retry` sends unclaimed.
 

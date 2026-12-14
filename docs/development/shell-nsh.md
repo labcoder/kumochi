@@ -1738,9 +1738,10 @@ shell-core's `Strings::keycaps` for `input::shortcut::HEARD`, the chord the peek
 screen reader hears "Hold Ctrl + Alt to speak". Every chord's keycaps and the editor's sided names
 (`Strings::shortcut_name`) come from shell-core's `platform::KEY_NAMES`, one table per keyboard:
 a PC's Ctrl, Alt and Win, or a Mac's Control, Option and Command, each with its keycap and its
-sided name, both in locales/en. So on a Mac the same line reads "Hold Control + Option to speak". The draft is the root's, shared by
-both hosts, so closing the panel, switching tabs, popping out and going offline keep it. The box
-never clears itself. While the field edits, the focus ring goes around the whole box, Send and Stop
+sided name, both in locales/en. So on a Mac the same line reads "Hold Control + Option to speak". The words are input
+custody's ([custody.md](custody.md)): each host's box (`box_editor.rs`) is an editor of the slot
+the pump shows, so closing the panel, switching tabs, popping out and going offline keep them. The
+box never clears itself. While the field edits, the focus ring goes around the whole box, Send and Stop
 included, at the card's corners.
 
 In a short host the card and its editor shrink to the space left by the header and notices.
@@ -1752,26 +1753,29 @@ row and the focus ring in view when the column has room for those minima.
 sequenceDiagram
     participant Box as Message box (UI)
     participant Pump as Shell pump
-    participant Core as shell-core typing
-    Box->>Pump: Compose(visit, Send(words))
-    Pump->>Core: decide(runs, admit(link, pair), words)
-    alt Now
-        Pump->>Core: submit
-        Pump-->>Box: Answered { sent, Sent }
-    else Ask (a task works)
+    participant Custody as shell-core custody
+    Box->>Pump: Enter(editor, slot, pane)
+    Pump->>Custody: enter
+    Pump-->>Box: Entered(Took(write)), read-only until it lands
+    Box->>Pump: Answered(write, Applied(source))
+    Box->>Pump: Press(source, words)
+    Pump->>Custody: press(source, kind, facts)
+    alt Send(permit)
+        Pump-->>Box: Clear { write, sent } once the frame goes
+    else Asked (a task works)
         Pump-->>Box: Composer { asking }
-        Box->>Pump: Replace(words) or NotNow
-    else Refused
-        Pump-->>Box: Answered { sent, Refused(text) }
-    else Wait
-        Note over Pump: held until TextReady on that pair
+        Box->>Pump: Confirm(source, words) or NotNow(source)
+    else Kept
+        Pump-->>Box: Kept { text }, words stay
+    else Waiting
+        Pump-->>Box: Resume(ticket) at TextReady
+        Box->>Pump: Resume(source, ticket, words)
     end
-    Note over Box: settle clears only if the box still holds exactly sent
 ```
 
-- **One decision.** `presence::typing::decide` reads the pair's admission, the draft and the runs
-  and answers `Now`, `Ask`, `Wait`, `Refused` or `Ignore`. A task's box (N-4.3) asks the same
-  function. `Ask` carries F-5.4's one-use `TaskReplacement`, bound to the pair, target, working run
+- **One decision.** Custody's `press` decides a box's press from the pump's `Facts` (the pair's
+  admission, main and the working task) and the press's source. A card's reply and a repeat still
+  ask `presence::typing::decide` until they move onto custody. An offer carries F-5.4's one-use `TaskReplacement`, bound to the pair, target, working run
   and draft; only `Runs::confirm_task_replacement` sends it, as a `ReplaceTask` naming that run.
 - **The question closes by itself.** After every pump event `compose_settle` drops it unless its
   visit is current and `Runs::replacement_stands` holds: a finished task, another selection, a new
@@ -1779,25 +1783,22 @@ sequenceDiagram
   the panel or popping out ends the visit, so it closes then too. Not now takes the focus as it
   opens; the field takes it back as it closes, only if the focus was in the question (a user in
   another control keeps it).
-- **Custody.** The pump answers each send with the words it was sent with.
-  `typing::settle` clears the box only for an accepted send of exactly what it still holds, so a
-  refusal, or an edit made meanwhile, keeps every word. A replacement the brain refuses before
-  keeping comes back through `typing::restore`, into an empty box only. An Enter before the pair
-  opens to turns (`Wait`) is held; at `TextReady` the pump hands its words back (`Told::Ready`) and
-  the box sends them only if it still holds exactly them, so an edit meanwhile cancels it.
-- **Over speech.** A send only queued speech keeps out cuts it, as a hold does (the hold owner's
-  "Hold over speech"): it waits on that run's drain as a `CutSend` (its visit, pair and words,
-  with no `Debug`), and once the pair takes turns the pump hands its words back (`Told::Ready`)
-  as above. It gives way unsent when its visit or pair goes or an accepted send overtakes it, and
-  is refused, its words kept, when a task starts working (`AnotherTaskWorking`), at the drain's
+- **Custody.** Each press carries the source it was made at, never the words a native submit
+  reported, so custody refuses a stale press, and a write applies only while the field is still
+  at its `if_at`. A sent press's clear takes only the sent words, keeping anything typed after
+  them. Words that come home show in an untouched box, or else as the slot's "Not sent" item with
+  Restore.
+- **Over speech.** A press only queued speech keeps out cuts it, as a hold does (the hold owner's
+  "Hold over speech"), and waits on that run's drain as a `DrainSend`, which carries its permit
+  and the pressed words, so those words go when the pair takes turns even after an edit; only the
+  field's clear is conditional ([custody.md](custody.md), "The pump"). It gives way unsent, its
+  words home, when its pair or target goes, when an accepted send overtakes it, and when Esc, Stop
+  or a committed clear of Kumo's chat cancels it, since no send may follow a cancel the user saw.
+  It is refused, its words kept, when a task starts working (`AnotherTaskWorking`), at the drain's
   deadline (`TurnBusy`), or when the drain fails for any other reason, which the drain reports as
   `HoldFailed` (a successor run's speech, a blocker that isn't speech, speech not proven, the
   queue no longer holding the run, a stop that came back stale or refused): `TurnNotSent`, "Not
-  sent. Try again.", since none of them says why. The pump never hears edits, so an edit doesn't end the wait; the box
-  simply doesn't send changed words. A custody box's press waits on the same drain as a
-  `DrainSend`, which carries its permit and the pressed words, so those words go when the pair
-  takes turns even after an edit; only the field's clear is conditional ([custody.md](custody.md),
-  "The pump").
+  sent. Try again.", since none of them says why.
 - **Notice.** The refusal `typing::notice` picks stays above the box. Otherwise, while offline, a
   line above the conversation explains why Send can't be pressed. Both are polite live regions;
   editing clears a refusal, and Send's accessible name carries the offline reason too.
@@ -2148,9 +2149,9 @@ stateDiagram-v2
   (`Told::Restore.to`): they fill that target's box only while it is empty, parked if another
   shows.
 - **One field per address.** The native field is keyed by what the box addresses
-  (`surface_view::seat`, `typing::editor`): each move to another target makes the field again, so
+  (`surface_view::seat`, `typing::field_input`): each move to another target makes the field again, so
   a late edit, input-method commit or Enter from the old field reaches no node and can't write or
-  send the next target's words. New and the task the pump named from it keep one field, and so
+  send the next target's words; custody keeps each address's words apart in its slots. New and the task the pump named from it keep one field, and so
   does a return through the overview to the same target. The new field takes the focus when the
   old one had it (`auto_focus`), and a move that asks for the box (activating Chat, New task)
   focuses it once the update that makes it has rendered (`typing::focus_box`). A switch drops

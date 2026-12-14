@@ -8,7 +8,7 @@ use kumochi_protocol::message::{
     TaskRunOutcome, TaskState, ThreadId, ThreadKind, ThreadRow, WorkingTask,
 };
 use kumochi_render::{Report as StageReport, fixture as stage};
-use kumochi_shell_core::custody::{Pane, SlotKey};
+use kumochi_shell_core::custody::{Pane, SlotKey, Source};
 use kumochi_shell_core::link::output::{ActiveRun, PairForTests, TurnBlock};
 use kumochi_shell_core::presence::typing::Submission;
 use kumochi_shell_core::runs::Target;
@@ -20,6 +20,7 @@ use kumochi_shell_core::voice::barge::{RECHECK, WAIT};
 use super::escape::{press, speak, speaker_stops, tick};
 use super::*;
 use crate::drawing::tests::{staged, system_dark};
+use crate::platform::shell::chat::boxed::{BoxInput, BoxTold};
 use crate::platform::shell::chat::compose::{Asking, Composer, Input, Told, Trailing};
 use crate::platform::shell::chat::pick::{ChipShown, ModelShown};
 use crate::platform::shell::chat::{self, Host, Visit};
@@ -35,6 +36,8 @@ struct Opened {
     visit: Visit,
     /// Kumo's history read, unanswered.
     read: Option<u32>,
+    /// The box [`Opened::field`] mounted, at its latest source.
+    at: Option<Source>,
 }
 
 /// A placed shell on pair 1 with Kumo's chat (thread 1) open on panel opening 1's Chat tab.
@@ -67,6 +70,7 @@ fn chat_open_on(make: impl FnOnce(LinkHandle) -> Shell, pair: Session) -> Opened
         controls,
         visit,
         read: None,
+        at: None,
     };
     opened.step();
     opened.read =
@@ -187,12 +191,66 @@ impl Opened {
             .collect()
     }
 
-    /// Task 8's run 2 works, then a send of `words` asks.
+    /// The box shown now, mounted as editor 9 on first use, at its latest source.
+    fn field(&mut self) -> Source {
+        if let Some(at) = self.at {
+            return at;
+        }
+        let (at, _) = self.mount(9);
+        self.at = Some(at);
+        at
+    }
+
+    /// Types `words` into the box and presses Enter, settling nothing.
+    fn press(&mut self, words: &str) {
+        self.press_at(words, Instant::now());
+    }
+
+    /// [`Opened::press`] at `now`.
+    fn press_at(&mut self, words: &str, now: Instant) {
+        let at = self.field();
+        let source = Source {
+            edits: at.edits + 1,
+            ..at
+        };
+        self.at = Some(source);
+        let words = words.into();
+        self.ask_at(Input::Box(BoxInput::Press { source, words }), now);
+    }
+
+    /// [`Opened::press`], then what the box was told; a clear is applied.
+    fn send(&mut self, words: &str) -> Vec<BoxTold> {
+        self.press(words);
+        let told = self.box_told();
+        if let [BoxTold::Clear { write, .. }] = told.as_slice() {
+            let write = write.clone();
+            self.at = Some(self.apply(&write));
+        }
+        told
+    }
+
+    /// The box's Not now.
+    fn not_now(&mut self) {
+        let source = self.field();
+        self.ask(Input::Box(BoxInput::NotNow { source }));
+    }
+
+    /// The box's Send and stop it, with `words` in its field.
+    fn confirm(&mut self, words: &str) {
+        let source = self.field();
+        self.ask(Input::Box(BoxInput::Confirm {
+            source,
+            words: words.into(),
+        }));
+    }
+
+    /// Task 8's run 2 works, then a press of `words` asks.
     fn asked(&mut self, words: &str) {
+        let _ = self.field();
         let _ = self
             .shell
             .apply(run_state(TASK.thread.0, TASK.run.0, Phase::Thinking));
-        self.ask(Input::Send(words.into()));
+        self.press(words);
         let (composer, told) = self.step();
         assert_eq!(
             composer.and_then(|c| c.asking).map(|a| a.task),
@@ -210,7 +268,27 @@ fn answers(told: &[Told]) -> Vec<(&str, Submission)> {
             Told::Answered {
                 sent, submission, ..
             } => Some((sent.as_str(), *submission)),
-            Told::Restore { .. } | Told::Ready(_) | Told::Box(_) => None,
+            Told::Restore { .. } | Told::Box(_) => None,
+        })
+        .collect()
+}
+
+/// The words each clear says went.
+fn cleared(told: &[BoxTold]) -> Vec<&str> {
+    told.iter()
+        .filter_map(|told| match told {
+            BoxTold::Clear { sent, .. } => Some(sent.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The refusals the box was told, its words kept.
+fn kept(told: &[BoxTold]) -> Vec<Text> {
+    told.iter()
+        .filter_map(|told| match told {
+            BoxTold::Kept { text, .. } => Some(*text),
+            _ => None,
         })
         .collect()
 }
@@ -286,9 +364,8 @@ fn a_box_entered_before_the_pair_opens_goes_online_as_it_connects_with_no_input(
 #[test]
 fn an_accepted_send_goes_once_and_tells_the_box_which_words_went() {
     let mut chat = chat_open();
-    chat.ask(Input::Send("hello, café ✓".into()));
-    let (_, told) = chat.step();
-    assert_eq!(answers(&told), [("hello, café ✓", Submission::Sent)]);
+    let told = chat.send("hello, café ✓");
+    assert_eq!(cleared(&told), ["hello, café ✓"]);
     assert_eq!(
         chat.turns(),
         [DataToBrain::TextSubmit {
@@ -304,14 +381,8 @@ fn an_accepted_send_goes_once_and_tells_the_box_which_words_went() {
 fn a_refused_send_keeps_the_words_and_carries_the_core_refusal() {
     let mut chat = chat_open();
     let long = "x".repeat(kumochi_protocol::frame::Pipe::Data.max_payload());
-    chat.ask(Input::Send(long.clone()));
-    let (_, told) = chat.step();
-    assert_eq!(
-        answers(&told),
-        [(long.as_str(), Submission::Refused(Text::TurnTooLong))]
-    );
-    chat.ask(Input::Send(" \n ".into()));
-    assert!(chat.step().1.is_empty(), "a blank send changes nothing");
+    assert_eq!(kept(&chat.send(&long)), [Text::TurnTooLong]);
+    assert!(chat.send(" \n ").is_empty(), "a blank send changes nothing");
     assert_eq!(chat.turns(), []);
 }
 
@@ -321,18 +392,14 @@ fn offline_the_box_stays_and_a_send_goes_nowhere() {
     let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
     let (composer, _) = chat.step();
     assert_eq!(composer.map(|c| c.online), Some(false));
-    chat.ask(Input::Send("kept".into()));
-    let (_, told) = chat.step();
-    assert_eq!(
-        answers(&told),
-        [("kept", Submission::Refused(Text::TurnOffline))]
-    );
+    assert_eq!(kept(&chat.send("kept")), [Text::TurnOffline]);
     assert_eq!(chat.turns(), []);
 }
 
 #[test]
 fn a_repeat_that_would_stop_a_task_asks_first_and_send_and_stop_it_sends_the_event() {
     let mut chat = chat_open();
+    let _ = chat.field();
     chat.stored(PageEventKind::FailedUser);
     let _ = chat
         .shell
@@ -341,9 +408,9 @@ fn a_repeat_that_would_stop_a_task_asks_first_and_send_and_stop_it_sends_the_eve
     let (composer, _) = chat.step();
     assert_eq!(composer.and_then(|c| c.asking).map(|a| a.task), Some(None));
     assert_eq!(chat.repeats(), []);
-    chat.ask(Input::NotNow);
+    chat.not_now();
     chat.step();
-    chat.ask(Input::Replace(String::new()));
+    chat.confirm("");
     assert_eq!(chat.repeats(), [], "Not now spends the press");
 
     chat.repeat();
@@ -352,7 +419,7 @@ fn a_repeat_that_would_stop_a_task_asks_first_and_send_and_stop_it_sends_the_eve
         composer.and_then(|c| c.asking).is_some(),
         "pressed again, it asks again"
     );
-    chat.ask(Input::Replace(String::new()));
+    chat.confirm("");
     chat.step();
     assert_eq!(
         chat.repeats(),
@@ -378,10 +445,11 @@ fn editing_the_box_closes_a_sends_question_and_leaves_a_repeat_or_carry_on_open(
     assert_eq!(composer.map(|c| c.asking), Some(None));
     assert!(told.is_empty());
     assert_eq!(chat.turns(), []);
-    chat.ask(Input::Replace("my words".into()));
+    chat.confirm("my words");
     assert_eq!(chat.turns(), [], "an answer after the edit is spent");
 
     let mut chat = chat_open();
+    let _ = chat.field();
     chat.stored(PageEventKind::FailedUser);
     let _ = chat
         .shell
@@ -389,7 +457,7 @@ fn editing_the_box_closes_a_sends_question_and_leaves_a_repeat_or_carry_on_open(
     chat.repeat();
     chat.step();
     chat.ask(Input::Edited);
-    chat.ask(Input::Replace(String::new()));
+    chat.confirm("");
     chat.step();
     assert_eq!(
         chat.repeats().len(),
@@ -398,6 +466,7 @@ fn editing_the_box_closes_a_sends_question_and_leaves_a_repeat_or_carry_on_open(
     );
 
     let mut chat = chat_open();
+    let _ = chat.field();
     chat.noted();
     let _ = chat
         .shell
@@ -405,7 +474,7 @@ fn editing_the_box_closes_a_sends_question_and_leaves_a_repeat_or_carry_on_open(
     assert!(chat.listed(&[stopped_row("Pricing notes", STOPPED.1)]));
     chat.carry_on();
     chat.ask(Input::Edited);
-    chat.ask(Input::Replace(String::new()));
+    chat.confirm("");
     chat.step();
     assert_eq!(
         chat.turns().len(),
@@ -418,18 +487,20 @@ fn editing_the_box_closes_a_sends_question_and_leaves_a_repeat_or_carry_on_open(
 fn not_now_closes_the_question_and_stops_nothing() {
     let mut chat = chat_open();
     chat.asked("my words");
-    chat.ask(Input::Send("again".into()));
+    let asked_at = chat.field();
+    chat.press("again");
     assert!(
         chat.step().1.is_empty(),
         "a send while the question is up waits for it"
     );
-    chat.ask(Input::NotNow);
+    chat.at = Some(asked_at);
+    chat.not_now();
     let (composer, told) = chat.step();
     assert_eq!(composer.map(|c| c.asking), Some(None));
     assert!(told.is_empty());
     assert_eq!(chat.turns(), []);
     assert_eq!(controls_of(&chat.controls), []);
-    chat.ask(Input::Replace("my words".into()));
+    chat.confirm("my words");
     assert_eq!(chat.turns(), [], "an answer after Not now is spent");
 }
 
@@ -443,7 +514,7 @@ fn the_question_closes_with_nothing_stopped_when_the_task_ends_first() {
     let (composer, told) = chat.step();
     assert_eq!(composer.map(|c| c.asking), Some(None));
     assert!(told.is_empty());
-    chat.ask(Input::Replace("my words".into()));
+    chat.confirm("my words");
     assert!(chat.step().1.is_empty());
     assert_eq!(chat.turns(), []);
     assert_eq!(controls_of(&chat.controls), []);
@@ -466,7 +537,7 @@ fn leaving_the_chat_tab_closes_the_question() {
     let (composer, _) = chat.step();
     assert_eq!(composer.and_then(|c| c.asking), None);
     chat.visit = back;
-    chat.ask(Input::Replace("my words".into()));
+    chat.confirm("my words");
     assert_eq!(chat.turns(), []);
 }
 
@@ -474,10 +545,13 @@ fn leaving_the_chat_tab_closes_the_question() {
 fn send_and_stop_it_sends_the_words_and_names_only_the_task_asked_about() {
     let mut chat = chat_open();
     chat.asked("my words");
-    chat.ask(Input::Replace("my words".into()));
+    chat.confirm("my words");
     let (composer, told) = chat.step();
     assert_eq!(composer.map(|c| c.asking), Some(None));
-    assert_eq!(answers(&told), [("my words", Submission::Sent)]);
+    assert!(
+        matches!(told.as_slice(), [Told::Box(BoxTold::Clear { sent, .. })] if sent == "my words"),
+        "{told:?}"
+    );
     assert_eq!(
         chat.turns(),
         [DataToBrain::ReplaceTask {
@@ -493,12 +567,8 @@ fn send_and_stop_it_sends_the_words_and_names_only_the_task_asked_about() {
 fn an_answer_with_edited_words_sends_nothing_and_keeps_them() {
     let mut chat = chat_open();
     chat.asked("my words");
-    chat.ask(Input::Replace("my words, edited".into()));
-    let (_, told) = chat.step();
-    assert_eq!(
-        answers(&told),
-        [("my words, edited", Submission::Refused(Text::TurnBusy))]
-    );
+    chat.confirm("my words, edited");
+    assert_eq!(kept(&chat.box_told()), [Text::TurnBusy]);
     assert_eq!(chat.turns(), []);
 }
 
@@ -506,22 +576,27 @@ fn an_answer_with_edited_words_sends_nothing_and_keeps_them() {
 fn a_replacement_the_brain_refuses_gives_its_words_back() {
     let mut chat = chat_open();
     chat.asked("my words");
-    chat.ask(Input::Replace("my words".into()));
-    chat.step();
+    chat.confirm("my words");
+    let told = chat.box_told();
+    let [BoxTold::Clear { write, .. }] = told.as_slice() else {
+        panic!("the replacement went: {told:?}");
+    };
+    let write = write.clone();
+    let cleared = chat.apply(&write);
     let _ = chat.shell.apply(LinkEvent::TurnRefused {
         generation: 1,
         turn: 1,
         thread: Some(ThreadId(1)),
     });
-    let (_, told) = chat.step();
-    let [Told::Restore { words, to }] = told.as_slice() else {
-        panic!("the words come back once");
+    let told = chat.box_told();
+    let [BoxTold::Write(write)] = told.as_slice() else {
+        panic!("the words come back once: {told:?}");
     };
-    assert_eq!(words.as_str(), "my words");
+    assert_eq!(write.words.as_str(), "my words");
     assert_eq!(
-        *to,
-        kumochi_shell_core::runs::Target::Kumo,
-        "typed on the Chat tab"
+        write.if_at,
+        Some(cleared),
+        "to Kumo's box, typed on the Chat tab"
     );
 }
 
@@ -546,8 +621,9 @@ fn stop_stops_the_moving_run_and_the_box_shows_it_working_until_then() {
 #[test]
 fn a_stale_visit_asks_nothing() {
     let mut chat = chat_open();
+    let _ = chat.field();
     chat.visit = Visit::new(Host::Panel(1));
-    chat.ask(Input::Send("hello".into()));
+    chat.press("hello");
     assert!(chat.step().1.is_empty());
     assert_eq!(chat.turns(), []);
 }
@@ -568,7 +644,7 @@ fn esc_closes_the_question_first_and_stops_only_on_the_next_press() {
     let (composer, told) = chat.step();
     assert_eq!(composer.map(|c| c.asking), Some(None));
     assert!(told.is_empty(), "the words stay");
-    chat.ask(Input::Replace("my words".into()));
+    chat.confirm("my words");
     assert_eq!(chat.turns(), [], "the closed question can't be answered");
     assert_eq!(
         typed(&mut chat.shell, [TypingEvent::Escape(1)]),
@@ -605,9 +681,13 @@ fn another_tasks_run_keeps_send_so_a_send_can_ask() {
 #[test]
 fn esc_before_a_sent_turns_run_starts_stops_that_run_when_it_arrives() {
     let mut chat = chat_open();
-    chat.ask(Input::Send("hello".into()));
+    let _ = chat.field();
+    chat.press("hello");
     let (composer, told) = chat.step();
-    assert_eq!(answers(&told), [("hello", Submission::Sent)]);
+    assert!(
+        matches!(told.as_slice(), [Told::Box(BoxTold::Clear { sent, .. })] if sent == "hello"),
+        "{told:?}"
+    );
     assert_eq!(composer.map(|c| c.working), Some(true));
     assert_eq!(chat.turns().len(), 1);
     assert_eq!(
@@ -643,7 +723,6 @@ fn what_the_box_is_told_never_prints_its_words() {
             words: MARK.into(),
             to: kumochi_shell_core::runs::Target::Kumo,
         }),
-        Next::Compose(Told::Ready(MARK.into())),
         Next::Composer(Composer {
             online: true,
             working: false,
@@ -666,30 +745,6 @@ fn what_the_box_is_told_never_prints_its_words() {
                 .any(|w| w == MARK.as_bytes())
         );
     }
-}
-
-#[test]
-fn a_held_send_comes_back_to_the_box_when_its_pair_opens_and_sends_nothing_itself() {
-    let mut chat = chat_open();
-    let visit = chat.visit.clone();
-    chat.shell.hold_send(visit.clone(), 1, "hello");
-    let _ = chat.shell.apply(LinkEvent::TextReady { generation: 2 });
-    assert!(
-        chat.step().1.is_empty(),
-        "another pair's TextReady gives nothing back"
-    );
-    chat.shell.hold_send(visit, 1, "hello");
-    let _ = chat.shell.apply(LinkEvent::TextReady { generation: 1 });
-    let (_, told) = chat.step();
-    let [Told::Ready(words)] = told.as_slice() else {
-        panic!("the held words come back once: {told:?}");
-    };
-    assert_eq!(words, "hello");
-    assert_eq!(
-        chat.turns(),
-        [],
-        "only the box sends them, if it still holds them"
-    );
 }
 
 #[test]
@@ -1572,7 +1627,7 @@ mod picker {
         assert!(opened.shell.chat.runs_mut().select_thread(None));
         opened.ask(Input::Pick(PickInput::Open));
         assert!(opened.step().0.is_some_and(|c| c.chip.picker.is_some()));
-        opened.ask(Input::Send("hello".into()));
+        opened.press("hello");
         let _ = opened.shell.apply(LinkEvent::RunState {
             generation: 1,
             run: RunId(2),
@@ -1681,12 +1736,14 @@ fn speaking_box(t0: Instant) -> Opened {
     chat
 }
 
-/// What the box was told to send again.
-fn readies(told: &[Told]) -> Vec<&str> {
-    told.iter()
-        .filter_map(|told| match told {
-            Told::Ready(words) => Some(words.as_str()),
-            _ => None,
+/// The typed words written so far.
+fn written(chat: &Opened) -> Vec<String> {
+    (chat.turns().into_iter())
+        .map(|frame| match frame {
+            DataToBrain::TextSubmit { text, .. } | DataToBrain::ReplaceTask { text, .. } => {
+                text.as_str().to_owned()
+            }
+            other => panic!("{other:?}"),
         })
         .collect()
 }
@@ -1706,51 +1763,19 @@ fn wakes_owed(chat: &Opened) -> usize {
 fn a_send_kept_out_with_no_speech_or_drain_is_refused_busy_at_once() {
     let t0 = Instant::now();
     let mut chat = chat_open();
+    let _ = chat.field();
     pair_reads(&chat, TurnBlock::Other, None);
-    chat.ask_at(Input::Send("nothing to cut".into()), t0);
+    chat.press("nothing to cut");
     assert_eq!(
         wakes_owed(&chat),
         0,
         "no drain is waited on, so no wake is owed"
     );
-    assert_eq!(
-        answers(&chat.step().1),
-        [("nothing to cut", Submission::Refused(Text::TurnBusy))]
-    );
+    assert_eq!(kept(&chat.box_told()), [Text::TurnBusy]);
     assert_eq!(speaker_stops(&chat.shell), []);
     assert_eq!(chat.turns(), []);
     tick(&mut chat.shell, t0 + WAIT);
-    assert_eq!(
-        answers(&chat.step().1),
-        [],
-        "nothing is refused again later"
-    );
-}
-
-/// A second Enter once the speech is gone but the pair still keeps turns out joins the drain
-/// already on its pair: the first send's place is given up quietly, nothing is stopped twice, and
-/// the box is told to send only the second, once. Mutation: a send with no run starts no wait
-/// beside an existing drain.
-#[test]
-fn a_send_with_no_speech_joins_the_drain_already_on_its_pair() {
-    let t0 = Instant::now();
-    let mut chat = speaking_box(t0);
-    chat.ask_at(Input::Send("first".into()), t0);
-    assert_eq!(speaker_stops(&chat.shell), [(RunId(7), true)]);
-    drop(chat.step());
-    speak(&chat.shell, None);
-    pair_reads(&chat, TurnBlock::Other, None);
-    chat.ask_at(Input::Send("second".into()), t0 + RECHECK);
-    assert_eq!(
-        answers(&chat.step().1),
-        [],
-        "neither send is refused: the second waits on the drain"
-    );
-    assert_eq!(speaker_stops(&chat.shell), [], "stopped once");
-    pair_reads(&chat, TurnBlock::Open, None);
-    tick(&mut chat.shell, t0 + RECHECK * 2);
-    assert_eq!(readies(&chat.step().1), ["second"]);
-    assert_eq!(chat.turns(), []);
+    assert_eq!(kept(&chat.box_told()), [], "nothing is refused again later");
 }
 
 /// A send over queued speech stops exactly that run's tail once and waits, unsent and still in
@@ -1761,7 +1786,7 @@ fn a_send_with_no_speech_joins_the_drain_already_on_its_pair() {
 fn a_send_over_queued_speech_stops_that_run_and_goes_back_to_its_box_once_the_pair_takes_it() {
     let t0 = Instant::now();
     let mut chat = speaking_box(t0);
-    chat.ask_at(Input::Send("over speech".into()), t0);
+    chat.press("over speech");
     assert_eq!(chat.step().1.len(), 0, "the words wait in the box");
     assert_eq!(chat.turns(), []);
     assert_eq!(speaker_stops(&chat.shell), [(RunId(7), true)]);
@@ -1769,8 +1794,8 @@ fn a_send_over_queued_speech_stops_that_run_and_goes_back_to_its_box_once_the_pa
     assert_eq!(chat.step().1.len(), 0, "its speech still keeps it out");
     pair_reads(&chat, TurnBlock::Open, None);
     tick(&mut chat.shell, t0 + RECHECK * 2);
-    assert_eq!(readies(&chat.step().1), ["over speech"]);
-    assert_eq!(chat.turns(), [], "the box sends it, as it still holds it");
+    assert_eq!(cleared(&chat.box_told()), ["over speech"]);
+    assert_eq!(written(&chat), ["over speech"]);
     assert_eq!(speaker_stops(&chat.shell), [], "stopped once");
 }
 
@@ -1780,7 +1805,7 @@ fn a_send_over_queued_speech_stops_that_run_and_goes_back_to_its_box_once_the_pa
 fn a_send_kept_out_is_refused_busy_at_its_deadline() {
     let t0 = Instant::now();
     let mut chat = speaking_box(t0);
-    chat.ask_at(Input::Send("over speech".into()), t0);
+    chat.press_at("over speech", t0);
     tick(&mut chat.shell, t0 + Duration::from_millis(2_999));
     let mut wakes = chat.shell.owed.iter().filter_map(|owed| match owed {
         Owed::Next(Next::Wake(at)) => Some(*at),
@@ -1791,29 +1816,40 @@ fn a_send_kept_out_is_refused_busy_at_its_deadline() {
         Some(t0 + WAIT),
         "the pump wakes at the deadline"
     );
-    assert_eq!(answers(&chat.step().1), []);
+    assert!(chat.box_told().is_empty());
     tick(&mut chat.shell, t0 + WAIT);
-    assert_eq!(
-        answers(&chat.step().1),
-        [("over speech", Submission::Refused(Text::TurnBusy))]
-    );
+    assert_eq!(kept(&chat.box_told()), [Text::TurnBusy]);
 }
 
 /// A send the pair takes while another waits gives that one's place up: the waiting words are
-/// never sent again. Mutation: keep the waiting send past an accepted one.
+/// never sent, even back on their own target. A second box press is accepted only on another
+/// slot, so the drain's target check drops the waiting one at the same wake as the give-way.
+/// Mutation: drop both; either alone keeps the words unsent.
 #[test]
 fn an_accepted_send_gives_the_waiting_one_s_place_up() {
     let t0 = Instant::now();
     let mut chat = speaking_box(t0);
-    chat.ask_at(Input::Send("first".into()), t0);
+    chat.press("first");
+    drop(chat.step());
     let session = chat.shell.session.as_ref().expect("connected");
     session.present_for_tests(None);
-    chat.ask_at(Input::Send("second".into()), t0);
-    assert_eq!(answers(&chat.step().1), [("second", Submission::Sent)]);
-    assert_eq!(chat.turns().len(), 1);
     pair_reads(&chat, TurnBlock::Open, None);
+    assert!(chat.shell.chat.runs_mut().select_thread(Some(ThreadId(9))));
+    let (second, _) = chat.mount(2);
+    let told = chat.boxed(BoxInput::Press {
+        source: Source { edits: 1, ..second },
+        words: "second".into(),
+    });
+    assert_eq!(cleared(&told), ["second"]);
+    assert_eq!(written(&chat), ["second"]);
+    // Back on Kumo's chat before the next wake.
+    assert!(chat.shell.chat.runs_mut().select_thread(Some(ThreadId(1))));
     tick(&mut chat.shell, t0 + RECHECK);
-    assert_eq!(readies(&chat.step().1), Vec::<&str>::new());
+    assert!(
+        chat.box_told().is_empty(),
+        "the first gave its place up quietly"
+    );
+    assert_eq!(chat.turns(), []);
 }
 
 /// A send whose box left the chat before its stop could go out gives way at the next wake, so
@@ -1826,8 +1862,9 @@ fn a_send_its_box_left_stops_nothing() {
     speak(&chat.shell, Some((7, t0 + NEVER)));
     // Run 7's state hasn't reached the chat, so its stop waits.
     pair_reads(&chat, TurnBlock::Speech, Some(ActiveRun::Live(RunId(7))));
-    chat.ask_at(Input::Send("over speech".into()), t0);
+    chat.press("over speech");
     assert_eq!(speaker_stops(&chat.shell), []);
+    assert!(chat.shell.chat.runs_mut().select_thread(Some(ThreadId(9))));
     let leave = NativeEvent::Chat(chat.visit.clone(), chat::Input::Leave);
     assert!(chat.shell.native(leave, t0).is_none());
     tick(&mut chat.shell, t0 + RECHECK);
@@ -1844,14 +1881,11 @@ fn a_send_its_box_left_stops_nothing() {
 fn a_send_whose_speech_was_succeeded_is_refused_not_sent() {
     let t0 = Instant::now();
     let mut chat = speaking_box(t0);
-    chat.ask_at(Input::Send("over speech".into()), t0);
+    chat.press("over speech");
     drop(chat.step());
     pair_reads(&chat, TurnBlock::Speech, Some(ActiveRun::Ended(RunId(8))));
     tick(&mut chat.shell, t0 + RECHECK);
-    assert_eq!(
-        answers(&chat.step().1),
-        [("over speech", Submission::Refused(Text::TurnNotSent))]
-    );
+    assert_eq!(kept(&chat.box_told()), [Text::TurnNotSent]);
     assert_eq!(chat.turns(), []);
 }
 
@@ -1861,14 +1895,11 @@ fn a_send_whose_speech_was_succeeded_is_refused_not_sent() {
 fn a_task_working_meanwhile_refuses_the_waiting_send() {
     let t0 = Instant::now();
     let mut chat = speaking_box(t0);
-    chat.ask_at(Input::Send("over speech".into()), t0);
+    chat.press("over speech");
     drop(chat.step());
     let _ = (chat.shell).apply(run_state(TASK.thread.0, TASK.run.0, Phase::Thinking));
     tick(&mut chat.shell, t0 + RECHECK);
-    assert_eq!(
-        answers(&chat.step().1),
-        [("over speech", Submission::Refused(Text::AnotherTaskWorking))]
-    );
+    assert_eq!(kept(&chat.box_told()), [Text::AnotherTaskWorking]);
 }
 
 /// A waiting send goes on when its pair takes turns, not when it would take only a hold.
@@ -1877,7 +1908,7 @@ fn a_task_working_meanwhile_refuses_the_waiting_send() {
 fn a_waiting_send_goes_on_only_once_its_pair_takes_turns() {
     let t0 = Instant::now();
     let mut chat = speaking_box(t0);
-    chat.ask_at(Input::Send("over speech".into()), t0);
+    chat.press("over speech");
     pair_reads(&chat, TurnBlock::Open, None);
     let holds_only = PairForTests {
         session: 1,
@@ -1888,10 +1919,10 @@ fn a_waiting_send_goes_on_only_once_its_pair_takes_turns() {
     };
     (chat.shell.link.output()).speech_for_tests(|speech| speech.pair = Some(holds_only));
     tick(&mut chat.shell, t0 + RECHECK);
-    assert_eq!(readies(&chat.step().1), Vec::<&str>::new());
+    assert_eq!(written(&chat), Vec::<String>::new());
     pair_reads(&chat, TurnBlock::Open, None);
     tick(&mut chat.shell, t0 + RECHECK * 2);
-    assert_eq!(readies(&chat.step().1), ["over speech"]);
+    assert_eq!(written(&chat), ["over speech"]);
 }
 
 /// A stop a wake decides, once the run's state lets it, goes out in that wake's turn. Mutation:
@@ -1902,7 +1933,7 @@ fn a_stop_a_wake_decides_goes_out_in_that_turn() {
     let mut chat = chat_open();
     speak(&chat.shell, Some((7, t0 + NEVER)));
     pair_reads(&chat, TurnBlock::Speech, Some(ActiveRun::Live(RunId(7))));
-    chat.ask_at(Input::Send("over speech".into()), t0);
+    chat.press("over speech");
     assert_eq!(
         speaker_stops(&chat.shell),
         [],
@@ -2053,6 +2084,7 @@ fn carry_on_from_kumos_note_lends_the_task_once_and_returns_input_when_named() {
 #[test]
 fn carry_on_from_kumos_note_asks_first_while_another_task_works() {
     let mut chat = chat_open();
+    let _ = chat.field();
     chat.noted();
     let _ = chat
         .shell
@@ -2062,14 +2094,14 @@ fn carry_on_from_kumos_note_asks_first_while_another_task_works() {
     assert_eq!(composer.and_then(|c| c.asking).map(|a| a.task), Some(None));
     assert!(told.is_empty());
     assert_eq!(chat.target(), Target::Task(STOPPED.0));
-    chat.ask(Input::NotNow);
+    chat.not_now();
     chat.step();
     assert_eq!(chat.target(), Target::Kumo);
     assert_eq!(chat.turns(), []);
     assert_eq!(controls_of(&chat.controls), []);
 
     chat.carry_on();
-    chat.ask(Input::Replace(String::new()));
+    chat.confirm("");
     chat.step();
     assert_eq!(
         chat.turns(),
@@ -2146,6 +2178,7 @@ fn kumos_own_answer_keeps_the_note_waiting() {
 #[test]
 fn a_task_left_open_in_tasks_keeps_kumos_conversation_while_lent() {
     let mut chat = chat_open();
+    let _ = chat.field();
     let tasks = Visit::new(Host::Panel(1));
     for input in [
         chat::TasksInput::Enter(String::new()),
@@ -2171,7 +2204,7 @@ fn a_task_left_open_in_tasks_keeps_kumos_conversation_while_lent() {
         Some(ThreadId(1)),
         "while the question is open"
     );
-    chat.ask(Input::Replace(String::new()));
+    chat.confirm("");
     chat.step();
     assert_eq!(chat.turns().len(), 1);
     assert_eq!(chat.target(), Target::Task(STOPPED.0));

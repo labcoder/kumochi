@@ -751,6 +751,33 @@ impl Chat {
         self.0.borrow().compose.boxes.custody.pane()
     }
 
+    /// Leaves `words` in `slot`'s draft, as a box that typed them and closed does.
+    #[cfg(test)]
+    pub(crate) fn park_for_tests(&self, slot: kumochi_shell_core::custody::SlotKey, words: &str) {
+        use kumochi_shell_core::custody::{Answer, EditorId, Entered, Field, Host, Shown, Source};
+        let mut m = self.0.borrow_mut();
+        let custody = &mut m.compose.boxes.custody;
+        let shows = match slot {
+            kumochi_shell_core::custody::SlotKey::Kumo => Shown::Chat,
+            slot => Shown::Detail(slot),
+        };
+        let _ = custody.intent(shows);
+        let (editor, pane) = (EditorId(u64::MAX), custody.pane());
+        let Entered::Took { write, .. } = custody.enter(editor, Host(0), Field::Box, slot, pane)
+        else {
+            panic!("an idle slot takes a box");
+        };
+        let at = Source {
+            editor,
+            basis: write.generation,
+            edits: 0,
+        };
+        assert_eq!(custody.answered(write.id, Answer::Applied(at)), None);
+        assert_eq!(custody.leave(Source { edits: 1, ..at }, words.into()), None);
+        let shown = m.box_shown();
+        let _ = m.compose.boxes.custody.intent(shown);
+    }
+
     #[cfg(test)]
     pub(crate) fn screen_checked_for_tests(&self) -> bool {
         self.0.borrow().compose.screen.is_some()
@@ -867,7 +894,7 @@ impl Shell {
         } else if let Input::PickModel = input {
             if self.chat.card() == Some(Card::PlanUsedUp { pick: true }) {
                 let pick = compose::Input::Pick(pick::PickInput::Open);
-                self.compose(visit, pick, Instant::now());
+                self.compose(&visit, pick, Instant::now());
             }
         } else if matches!(input, Input::Leave) || self.admits_chat(visit.host()) {
             self.chat.input(visit, input);
