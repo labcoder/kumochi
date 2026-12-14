@@ -547,7 +547,7 @@ fn project(
 
 /// Counts a stored work group into the last row, when that is its run's stored work row. The
 /// row is keyed by its newest event, which an older page never changes.
-fn fold_work(rows: &mut [(RowKey, Row)], group: &[PageEvent], threads: &Threads) -> bool {
+fn fold_work(rows: &mut Vec<(RowKey, Row)>, group: &[PageEvent], threads: &Threads) -> bool {
     let Some((key, Row::Work(work))) = rows.last_mut() else {
         return false;
     };
@@ -566,7 +566,45 @@ fn fold_work(rows: &mut [(RowKey, Row)], group: &[PageEvent], threads: &Threads)
         *last = (*last).max(event.id);
     }
     *key = RowKey::Event(*last);
+    take_drawn_steps(rows, group);
     true
+}
+
+/// A row that gains a draw call counts its run's nearest steps-only row before it, which then
+/// goes: the store writes a drawing's steps as they commit, ahead of the reply text and calls heard
+/// before the draw, but live the draw's row stands where it started. Its event range stays its
+/// own, since an opened row lists no steps.
+fn take_drawn_steps(rows: &mut Vec<(RowKey, Row)>, group: &[PageEvent]) {
+    let draws = group.iter().any(|event| {
+        matches!(
+            event.kind,
+            PageEventKind::ToolCall {
+                tool: Tool::Draw,
+                ..
+            }
+        )
+    });
+    let Some((_, Row::Work(row))) = rows.last().filter(|_| draws) else {
+        return;
+    };
+    let run = row.run;
+    let before = rows.len() - 1;
+    let Some(at) = rows[..before].iter().rposition(|(_, row)| match row {
+        Row::Mine(_) => true,
+        Row::Work(work) => work.run == run && work.events.is_some() && !work.tally.lists(),
+        _ => false,
+    }) else {
+        return;
+    };
+    let (_, Row::Work(steps)) = &rows[at] else {
+        return;
+    };
+    let steps = steps.tally;
+    rows.remove(at);
+    if let Some((_, Row::Work(row))) = rows.last_mut() {
+        row.tally.steps = row.tally.steps.saturating_add(steps.steps);
+        row.tally.on_screen |= steps.on_screen;
+    }
 }
 
 /// The live answer's text parts and work rows, in the order they arrived. An answer with no

@@ -786,7 +786,7 @@ impl Run {
                     self.unstored.tool_call(row);
                 }
             }
-            Work::CallStarted { .. } => {}
+            Work::CallStarted { call, .. } => self.unstored.call_started(*call),
         }
     }
 
