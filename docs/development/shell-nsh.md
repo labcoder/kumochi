@@ -251,12 +251,10 @@ The pop-out and the quit question still answer dormant.
 `Dock::tooltip`, which the root's status effect calls on the engine thread, so the item exists
 from the root's mount, while the link is still starting.
 - **Clicks.** The item has no menu of its own. A click sends `TrayMenu`, and the pump admits the
-  menu, holding capture, as it does on Windows. `Dock::tray_menu` then opens `popup_menu` at the
-  pointer. To NativeShell that is where it last saw a pointer event in one of the app's windows,
-  in that window's root view, or, if it holds no pointer (none yet, or forgotten when a hovered
-  window began letting clicks through), the mouse's screen location in that same root view. A
-  menu-bar click is not one of its pointer events, so the menu can open where the pointer last
-  crossed the dock rather than under the item (a first-light check). The pick goes
+  menu, holding capture, as it does on Windows. `Dock::tray_menu` then opens `popup_menu` with
+  no place, and the vendored backend puts it under the item while the mouse is on it, as a menu
+  of the item's own opens (see [the NativeShell pin](#the-nativeshell-pin)). The click's point is
+  unused. The pick goes
   back as `MenuClosed` once the menu closes, chosen or dismissed. The Mac
   never sends `TrayClicked`, so a click only ever asks for the menu. A secondary click does
   nothing yet: NativeShell sends it to the item's own menu, which it doesn't have (OSC-1433).
@@ -268,7 +266,7 @@ from the root's mount, while the link is still starting.
   re-exports it.
 - **The dock's keys.** `REPORT` wires `Keys`, so `macos/keys.rs` makes the event tap once, and
   shell-core's `MacKeys` feeds the shared `Hold` (see [the dock's keys](#the-docks-keys)), whose talk Esc is a Carbon hot key on
-  Control+Option+Esc (`MacEscape::register_talk`); its press ends the gesture with a `Reset`. A
+  Control+Command+Esc (`MacEscape::register_talk`); its press ends the gesture with a `Reset`. A
   refused or lost tap tells the pump `KeysLost` and loses the hold, and a lost hold drops the tap.
   Plain Esc stays the pointer's own lease (`EscapeSource::Own`). The tap is also the shortcut
   router's listener (`macos/shortcut.rs`), so the default chord counts only on the router's
@@ -3184,7 +3182,7 @@ that test red.
 ## The NativeShell pin
 
 The framework is consumed from upstream, `github.com/longbridge/nsh`, at one pinned revision:
-NativeShell v0.9.0, `24aaed6cad66d4456cbaae5145694dd9c1aafae0`. Three of its packages are carried
+NativeShell v0.9.0, `24aaed6cad66d4456cbaae5145694dd9c1aafae0`. Four of its packages are carried
 patched under `vendor/` (below). The pin is written in three `[workspace.dependencies]` entries
 in the root `Cargo.toml`, `nsh-core`, the Windows backend `nsh-platform-windows` and `nsh-base`, for the theme, with the
 same revision; the backend's and `nsh-base`'s default features are off, and the update and
@@ -3197,11 +3195,18 @@ tests on Windows and macOS). `deny.toml` bans its `updater`,
 `websocket`, `dev`, `js`, `zlib` and `crypto`. Unlike the Windows backend, it has no `net`,
 `webview` or `media` features: its URL-loading, web view and media code is always compiled. A
 remote image or web view is refused only by the capabilities the root declares, which grant no
-network host, so keep them that way. It's used from the git source, not carried under `vendor/`.
+network host, so keep them that way. It's carried under `vendor/` too (below).
 
 The backend enables `dx12-shader-recovery` for Kumo. It implies `shader` and requires the
 removal-safe wgpu-core used by the drawing renderer (see [render.md](render.md#the-carried-wgpu-core)).
 An ordinary build with `shader` alone does not opt into automatic teardown and replacement.
+Direct3D 12 opened no new device on an adapter while the process's own removed device on it
+lived, and a driver reset removes that one. So a replacement opens only after every view has let
+go of the lost device (`Surface::lose_shader`) and the recovery worker has dropped it
+(`Renderer::replace_dx12`). Then the worker waits up to two seconds for the adapter to be offered
+again: some references outlive that drop, and which ones is not shown yet. A shared texture's
+slots and fence that `Surfaces::drop` keeps also keep the device, so a fill drawn from shared
+textures when its device is removed gets no replacement yet (a follow-up to OSC-1690).
 
 The engine's patch also pins the shader renderer's Direct3D 12 compiler to Windows' FXC
 (`d3dcompiler_47.dll`). Every instance it opens, the first device's, a recovery replacement's and
@@ -3240,8 +3245,8 @@ since the last frame is copied, and a program that reads no clock (`Shader::anim
 only a direct `nsh.time` read) sees `nsh.time` as 0, so Kumo's built-ins are copied only when its
 size or scale changes.
 
-`nsh-core`, `nsh-engine` and `nsh-platform-windows` are carried under `vendor/`. Their published
-0.9.0 packages identify source revision `82eb033`, whose sources of these three packages are
+`nsh-core`, `nsh-engine`, `nsh-platform-windows` and `nsh-platform-macos` are carried under `vendor/`. Their published
+0.9.0 packages identify source revision `82eb033`, whose sources of these four packages are
 identical to the `24aaed6c` tag. Each `patch.diff` records the
 changes from that package, including restoring its NativeShell sibling dependencies to the
 same git revision. The root patches the existing `longbridge/nsh` source rather than adding
@@ -3249,6 +3254,14 @@ a fork. `cargo xtask check-vendor` checks the resolved paths and patch records. 
 upgrade, re-vendor the packages and their Apache licence, reapply or retire the patches,
 and rerun the two Windows shader suites in NativeShell's source tree, where its test-only
 gallery and compatibility fixtures live.
+
+The macOS backend's patch opens a context menu given no place under the menu bar item while the
+mouse is on it (`tray::under_item`, OSC-1468). Upstream places such a menu where the backend last
+saw a pointer event in one of the app's windows, and a menu bar click isn't one, so the menu bar
+item's menu could open over the dock. The patch is upstream-shaped: a later pin that has it
+retires it. The patch also drops the package's dev-dependencies, which only its integration tests
+use, so Cargo runs its unit tests from the workspace. The `under` test runs only on a Mac:
+`cargo test -p nsh-platform-macos --lib under`.
 
 The Windows backend's patch keeps the process's multithreaded apartment alive
 (`CoIncrementMTAUsage`) once `richedit::lib` loads `msftedit.dll`. msftedit keeps COM objects
@@ -3281,7 +3294,9 @@ frames have the placement's pixels, the clips around it are rectangles and it is
 no view reads what is behind it, and its frames are shared with the window's device. The main
 window never hosts. A frame that finds it moved, resized or no longer eligible sends its frames
 back to shared textures. The visual stays placed until one of them can be drawn, and that frame
-drops it. Promoting draws a whole window frame that places the visual and still draws the
+drops it. A pass the window's frame draws offscreen (a filter, a perspective, a motion cache's
+capture) can show no visual, so a fill it meets leaves the same way, its visual kept where the
+window last placed it; a window holding a hosted fill is not motion-cached. Promoting draws a whole window frame that places the visual and still draws the
 fill's shared frame under it. Only after that frame do the fill's frames go to the visual, and
 the window frame after the visual shows one stops drawing the fill; a frame that finds the
 visual already showing composes it without drawing. Acquiring a frame never waits: the renderer's

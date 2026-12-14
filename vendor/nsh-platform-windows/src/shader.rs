@@ -1142,6 +1142,12 @@ fn draw_bitmap(cx: &DrawCx<'_>, bitmap: &ID2D1Bitmap1, frame: Size<Points>, o: f
     };
 }
 
+/// Whether `state`'s fill is composed on a visual of its own rather than
+/// drawn ([`host`]).
+pub(crate) fn composed(state: &ViewState) -> bool {
+    (state.shader.as_ref()).is_some_and(|s| !matches!(s.host, host::Host::Drawn))
+}
+
 /// Draws a fill's last frame over the view's box, inside its rounded
 /// corners (under its content and children; an effect draws with its
 /// children, [`draw_effect`]), or composes the visual it is presented to

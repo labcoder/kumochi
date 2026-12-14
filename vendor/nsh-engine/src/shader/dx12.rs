@@ -1,5 +1,5 @@
 // Modified for Kumochi: Windows shader recovery and frames on visuals (docs/development/shell-nsh.md).
-//! Open a different device on the removed device's adapter. Never fall back to the singleton.
+//! Open a new device on the removed device's adapter, once the removed one is released.
 
 use std::{
     sync::{
@@ -7,7 +7,7 @@ use std::{
         atomic::{AtomicBool, AtomicU8, Ordering},
         mpsc,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use windows::{
@@ -19,7 +19,7 @@ use windows::{
             SystemInformation::GetSystemDirectoryW,
         },
     },
-    core::{IUnknown, Interface, Owned, PCWSTR, s},
+    core::{Owned, PCWSTR, s},
 };
 
 use super::{PixelFormat, Renderer};
@@ -132,7 +132,11 @@ impl Renderer {
     #[cfg(feature = "test-support")]
     #[doc(hidden)]
     pub fn independent_for_test(&self) -> Option<Renderer> {
-        independent(&self.dx12.as_ref()?.raw, self.format)
+        // SAFETY: a read-only query on our retained device.
+        independent(
+            unsafe { self.dx12.as_ref()?.raw.GetAdapterLuid() },
+            self.format,
+        )
     }
 
     /// Removes this DX12 device once its queue is at rest, as a driver reset would: only for
@@ -140,7 +144,7 @@ impl Renderer {
     #[cfg(feature = "test-support")]
     #[doc(hidden)]
     pub fn remove_dx12_for_test(&self) -> bool {
-        use windows::Win32::Graphics::Direct3D12::ID3D12Device5;
+        use windows::{Win32::Graphics::Direct3D12::ID3D12Device5, core::Interface};
         let Some(dx12) = &self.dx12 else { return false };
         let at_rest = self.device.poll(wgpu::PollType::wait_indefinitely());
         let Ok(raw) = dx12.raw.cast::<ID3D12Device5>() else {
@@ -154,19 +158,30 @@ impl Renderer {
         true
     }
 
-    /// Opens and proves an independent replacement on the same adapter, off the calling thread.
+    /// Opens and proves an independent replacement on the same adapter, off the calling thread,
+    /// once this removed device is released there: Direct3D 12 opened no new device on an adapter
+    /// while the process's own removed device on it lived, so the caller hands over its last
+    /// reference.
     /// `false` means no attempt was admitted and `done` was dropped. A refused attempt
     /// (`done(None)`) or loss of its replacement is terminal: all surfaces share one attempt.
-    pub fn replace_dx12(&self, done: impl FnOnce(Option<Renderer>) + Send + 'static) -> bool {
+    pub fn replace_dx12(self, done: impl FnOnce(Option<Renderer>) + Send + 'static) -> bool {
         let Some(old) = self.dx12.as_ref() else {
             return false;
         };
         if !ADMISSION.replace(self.dx12_removed()) {
             return false;
         }
-        let old = old.raw.clone();
+        // SAFETY: a read-only query on our retained device, even after removal.
+        let luid = unsafe { old.raw.GetAdapterLuid() };
         let format = self.format;
-        Self::open_on_worker(move || independent(&old, format), done);
+        Self::open_on_worker(
+            move || {
+                // wgpu waits for the queue as it drops, at once on a removed device.
+                drop(self);
+                independent(luid, format)
+            },
+            done,
+        );
         true
     }
 }
@@ -220,9 +235,39 @@ mod tests {
     }
 }
 
-pub(super) fn independent(old: &ID3D12Device, format: PixelFormat) -> Option<Renderer> {
-    // SAFETY: a read-only query on our retained device, even after removal.
-    let luid = unsafe { old.GetAdapterLuid() };
+/// How long a removed device's last references may take to go once its renderer dropped: its
+/// adapter offers no new device until then. Who holds them is not shown yet; the engine's
+/// pipeline thread and DirectComposition's hold on a hosted swap chain are the candidates.
+const RELEASED_WITHIN: Duration = Duration::from_secs(2);
+
+pub(super) fn independent(luid: LUID, format: PixelFormat) -> Option<Renderer> {
+    let deadline = Instant::now() + RELEASED_WITHIN;
+    let (instance, adapter) = loop {
+        if let Some(offered) = offered(luid) {
+            break offered;
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let (device, queue) = Renderer::request_device(&adapter).ok()?;
+    let renderer = Renderer::from_device(format, device, queue, instance, adapter);
+    let new = &renderer.dx12.as_ref()?.raw;
+    // SAFETY: a read-only identity query on the new device.
+    if unsafe { new.GetAdapterLuid() } != luid
+        || renderer.dx12_lost()
+        || !executed(&renderer)
+        || renderer.dx12_lost()
+    {
+        return None;
+    }
+    Some(renderer)
+}
+
+/// A fresh instance and its adapter with `luid`, once that adapter offers a device: none does
+/// while the process's own removed device on it still lives.
+fn offered(luid: LUID) -> Option<(wgpu::Instance, wgpu::Adapter)> {
     let mut desc =
         super::shader_instance_descriptor(wgpu::Backends::DX12, wgpu::InstanceFlags::empty());
     desc.backend_options.dx12.agility_sdk = Some(system_sdk()?);
@@ -232,19 +277,7 @@ pub(super) fn independent(old: &ID3D12Device, format: PixelFormat) -> Option<Ren
     let adapter = adapters
         .into_iter()
         .find(|a| adapter_luid(a) == Some(luid))?;
-    let (device, queue) = Renderer::request_device(&adapter).ok()?;
-    let renderer = Renderer::from_device(format, device, queue, instance, adapter);
-    let new = &renderer.dx12.as_ref()?.raw;
-    // SAFETY: a read-only identity query on the new device.
-    if unsafe { new.GetAdapterLuid() } != luid
-        || new.cast::<IUnknown>().ok()? == old.cast::<IUnknown>().ok()?
-        || renderer.dx12_lost()
-        || !executed(&renderer)
-        || renderer.dx12_lost()
-    {
-        return None;
-    }
-    Some(renderer)
+    Some((instance, adapter))
 }
 
 fn adapter_luid(adapter: &wgpu::Adapter) -> Option<LUID> {

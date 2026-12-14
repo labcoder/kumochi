@@ -402,6 +402,64 @@ fn a_moved_fill_is_drawn_again_and_shown_on_the_way() {
     assert!(!w.composed(), "its visual is out of the tree");
 }
 
+/// A hosted fill the window comes to draw only in a pass drawn offscreen
+/// (`make` gives it a filter or a perspective, which a visual takes
+/// neither of) leaves its visual, which stays where the window placed it
+/// until a frame of the fill can be drawn there; drawn that way, it is never
+/// hosted again. A hosted fill's window is not motion-cached meanwhile.
+fn drawn_offscreen(make: fn(&Hosting)) -> Hosting {
+    let w = Hosting::new(MOVING).expect("a GPU and its shader device");
+    let _ = w.run_until("hosted");
+    assert_eq!(w.host(), "hosted");
+    assert!(
+        !crate::render::cacheable_for_test(&w.window.view),
+        "its window is not motion-cached"
+    );
+    make(&w);
+    w.window.damage.whole();
+    assert!(w.paint(), "the frame that draws it offscreen shows it");
+    assert_eq!(w.host(), "leaving");
+    let (always, _) = w.run_until("drawn");
+    assert_eq!(w.host(), "drawn");
+    assert!(always, "every window frame showed the fill");
+    for _ in 0..40 {
+        w.tick();
+        w.window.damage.whole();
+        assert!(w.paint(), "drawn offscreen");
+    }
+    assert_eq!(w.host(), "drawn");
+    w
+}
+
+#[test]
+#[ignore = "requires a GPU and its shader device; run cargo test -p nsh-platform-windows --lib a_hosted_fill_drawn_through_a_filter_keeps_its_visual_until_it_is_drawn -- --ignored"]
+fn a_hosted_fill_drawn_through_a_filter_keeps_its_visual_until_it_is_drawn() {
+    let w = drawn_offscreen(|w| {
+        w.fill.state_mut().style.effects = Some(Arc::new(nsh_core::Effects {
+            filters: vec![nsh_core::Filter::Blur(Points(2.0))],
+            ..Default::default()
+        }));
+    });
+    assert!(
+        crate::render::cacheable_for_test(&w.window.view),
+        "drawn, its window may be cached again"
+    );
+}
+
+#[test]
+#[ignore = "requires a GPU and its shader device; run cargo test -p nsh-platform-windows --lib a_hosted_fill_drawn_through_a_perspective_keeps_its_visual_until_it_is_drawn -- --ignored"]
+fn a_hosted_fill_drawn_through_a_perspective_keeps_its_visual_until_it_is_drawn() {
+    drawn_offscreen(|w| {
+        let mut s = w.fill.state_mut();
+        s.style
+            .transform
+            .push(nsh_core::TransformKind::Perspective, 600.0);
+        s.style
+            .transform
+            .push(nsh_core::TransformKind::RotateY, 20.0);
+    });
+}
+
 /// A fill whose frames do not change (it reads no clock) renders once and
 /// is never hosted, however many window frames it stays put for.
 #[test]
@@ -539,10 +597,40 @@ fn a_removed_device_ends_hosting_and_its_replacement_hosts_again() {
     surface.set_shader_renderer_for_test(apart);
     let w = Hosting::on(app, MOVING).expect("a shader device");
     w.surface().drain();
+    removed_and_replaced(&w);
+    w.surface().stop();
+}
+
+/// The same with the process's own hardware device removed, as a driver
+/// reset removes it: the replacement opens once every view let go of it.
+#[cfg(all(feature = "dx12-shader-recovery", feature = "test-support"))]
+#[test]
+#[ignore = "requires a GPU and a process of its own; run cargo test -p nsh-platform-windows --lib a_removed_own_device_is_released_and_replaced -- --ignored"]
+fn a_removed_own_device_is_released_and_replaced() {
+    if !alone("app_window::hosting_tests::a_removed_own_device_is_released_and_replaced") {
+        return;
+    }
+    let app = crate::app::AppView::new(None, Default::default()).unwrap();
+    app.surface()
+        .start(nsh_engine::EngineConfig::new(nsh_engine::App::Rust(
+            nsh_core::element::Root::new::<Still>(|| ()),
+        )));
+    let w = Hosting::on(app, MOVING).expect("a shader device");
+    w.surface().drain();
+    removed_and_replaced(&w);
+    w.surface().stop();
+}
+
+/// Hosts `w`'s fill, removes its device, and checks the fill is drawn, then
+/// hosted again on a replacement that renders.
+#[cfg(all(feature = "dx12-shader-recovery", feature = "test-support"))]
+fn removed_and_replaced(w: &Hosting) {
     let _ = w.run_until("hosted");
     assert_eq!(w.host(), "hosted");
     let old = w.surface().shader_renderer().expect("the device");
     assert!(old.remove_dx12_for_test(), "a DX12 device, removed");
+    // Every holder lets go of a removed device before its replacement opens.
+    drop(old);
     w.tick();
     w.window.damage.whole();
     // Nothing renders on a removed device: the frame that finds it ends the hosting, so no
@@ -551,7 +639,6 @@ fn a_removed_device_ends_hosting_and_its_replacement_hosts_again() {
     assert_eq!(w.host(), "drawn");
     assert!(!w.composed(), "its visual is out of the tree");
     assert!(!visual_shown_for_test(&w.fill), "its visual lets go");
-    drop(old);
     let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
     let new = loop {
         w.surface().drain();
@@ -575,7 +662,6 @@ fn a_removed_device_ends_hosting_and_its_replacement_hosts_again() {
         serial,
         "its visual is presented new frames"
     );
-    w.surface().stop();
 }
 
 /// The backdrop behind a captured window: a solid window of the test's own
