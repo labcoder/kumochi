@@ -132,15 +132,24 @@ fn a_local_task_replays_its_own_rounds_and_is_offered_draw_alone() {
     on_local(&mut world, task);
     let current = after_a_local_round(&mut world, task, ToolOutput::Text("drawn".to_owned()));
     let built = built(&world, &local_snapshot(task), (task, current), BOUND).expect("built");
-    let stored =
-        br#"{"function":{"arguments":"{}","name":"draw"},"id":"call_0","type":"function"}"#;
+    // The store keeps the call's members in serde_json's map order, which a feature elsewhere
+    // in the workspace can change, so the call is compared as the encoder reads it back.
+    let mut input = built.request.input;
+    let InputItem::Native(item) = input.remove(3) else {
+        panic!("the round's call follows its text");
+    };
+    let call = crate::connections::chat::request::Call::stored(item.bytes()).expect("a call");
+    let call = call.call();
     assert_eq!(
-        built.request.input,
+        (call.id, call.name, call.arguments),
+        ("call_0", "draw", "{}")
+    );
+    assert_eq!(
+        input,
         vec![
             message(Role::User, "first ask"),
             message(Role::User, "draw a box"),
             message(Role::Assistant, "Drawing."),
-            InputItem::Native(Opaque::new(stored.to_vec()).expect("small")),
             InputItem::FunctionOutput {
                 call: CallId::new("call_0").expect("call"),
                 output: "drawn".to_owned(),
