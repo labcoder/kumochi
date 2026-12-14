@@ -3266,12 +3266,12 @@ row is dropped, and the fill is drawn again; an opaque window never asks to host
 closing the window, removing the layer and replacing the Direct3D 12 device end hosting at once:
 the visual's content is cleared and committed before the surface goes, so a hidden dock holds no
 swap chain. Snapshots draw fills only from textures, so they miss a hosted one (a `shortcut:`
-in `host.rs`). The hosting tests (`app_window/hosting_tests.rs`) need a GPU and run with the
-vendored crate's own tests, locally, not in CI. Some use nsh-engine's `test-support` hooks
+in `host.rs`). The hosting tests (`app_window/hosting_tests.rs`) need a GPU, so all of them are
+`#[ignore]`d: each runs by name with `--ignored`, locally, not in CI, and fails rather than skips
+without one. Some use nsh-engine's `test-support` hooks
 (failing a visual's waits, opening and removing a Direct3D 12 device) and the display capture
 behind the platform crate's `test-support` feature, which only shell-nsh's dev-dependency turns
 on; a release build that turns them on stops at a `compile_error!`, so no shipped build has them.
-Four are `#[ignore]`d and run by name with `--ignored`, and fail rather than skip without a GPU.
 Two fail a visual's waits three frames in a row and check that a promote whose window frame
 never presented asks nothing, after proving the next frame presented. Two run on a desktop
 nobody is using. One keeps a hosting window out of capture, as the dock is for a screen

@@ -100,7 +100,17 @@ fn carries_test_hooks(line: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    /// Offline, so it reads only the host's packages, which this test build already fetched.
+    use std::path::Path;
+
+    /// The tests' `cargo tree` runs offline, so a cold cache fails here, naming the fix, and not
+    /// later as a refusal that looks like the check working.
+    fn fetched(root: &Path, target: &str, package: &str) {
+        if let Err(err) = super::super::tree(root, target, &["--offline", "--package", package]) {
+            panic!("run `cargo fetch --locked` first: {package}'s graph isn't cached ({err:#})");
+        }
+    }
+
+    /// Offline, so it reads only the host's packages, which `fetched` checks are cached.
     #[test]
     fn packaging_passes_the_shipped_graph_and_would_catch_the_tests_one() {
         use super::super::{MAC, WINDOWS, tree};
@@ -110,6 +120,7 @@ mod tests {
             .parent()
             .expect("xtask lives inside the workspace");
         let target = if cfg!(windows) { WINDOWS } else { MAC };
+        fetched(root, target, "kumochi-brain");
         let build = vec![
             "build",
             "--offline",
@@ -128,9 +139,12 @@ mod tests {
             "-p",
             "kumochi-protocol",
         ];
+        let unread = Shipped::check(root, unread)
+            .err()
+            .expect("a tree without storage can't be read, so it fails");
         assert!(
-            Shipped::check(root, unread).is_err(),
-            "a tree without storage can't be read, so it fails"
+            unread.to_string().contains("listed no kumochi-storage"),
+            "{unread:#}"
         );
         // The brain's tests turn the hooks on through a dev-dependency, so the check isn't vacuous.
         let tests = tree(
@@ -159,6 +173,8 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .expect("xtask lives inside the workspace");
+        fetched(root, WINDOWS, "kumochi-shell-nsh");
+        fetched(root, WINDOWS, "kumochi-brain");
         let bins = vec![
             "build",
             "--offline",
@@ -171,24 +187,21 @@ mod tests {
             "kumochi-brain",
             "--bins",
         ];
-        assert!(
-            Shipped::check(root, bins.clone()).is_ok(),
-            "NativeShell's bins pass"
-        );
+        Shipped::check(root, bins.clone()).expect("NativeShell's bins pass");
         for selector in ["--all-targets", "--tests", "--test=hosting", "--examples"] {
             let mut mixed = bins.clone();
             mixed.push(selector);
+            let refused = Shipped::check(root, mixed)
+                .err()
+                .unwrap_or_else(|| panic!("{selector} is refused"));
             assert!(
-                Shipped::check(root, mixed).is_err(),
-                "{selector} is refused"
+                refused.to_string().contains("selects only binaries"),
+                "{refused:#}"
             );
         }
         let mut named = bins;
         named.push("--testing");
-        assert!(
-            Shipped::check(root, named).is_ok(),
-            "only a test-target selector is refused"
-        );
+        Shipped::check(root, named).expect("only a test-target selector is refused");
         // shell-nsh's tests turn the platform's hooks on through a dev-dependency, and the check
         // would refuse them on a shipped edge.
         let tests = tree(
