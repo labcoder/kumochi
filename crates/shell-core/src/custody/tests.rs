@@ -403,7 +403,8 @@ fn a_refused_turn_goes_home_by_its_claim_whatever_is_selected() {
             [Told::Home {
                 slot: SlotKey::Kumo,
                 why: Why::NotSent,
-                write: None
+                write: None,
+                from: Field::Box,
             }]
         );
         assert_eq!(parked(&c, SlotKey::Kumo), "hi");
@@ -583,7 +584,8 @@ fn an_unkept_new_turn_returns_to_the_provisional_slot_that_sent_it() {
             Told::Home {
                 slot: first,
                 why: Why::NotSent,
-                write: None
+                write: None,
+                from: Field::Box,
             }
         ]
     );
@@ -878,7 +880,8 @@ fn a_permit_reserves_its_slot_until_link_takes_or_refuses_its_frame() {
         [Told::Home {
             slot: SlotKey::Kumo,
             why: Why::NotSent,
-            write: None
+            write: None,
+            from: Field::Box,
         }]
     );
     assert_eq!(parked(&c, SlotKey::Kumo), "pic");
@@ -1005,7 +1008,8 @@ fn a_sign_in_failure_restores_the_words_and_keeps_a_new_task_that_may_be_stored(
         [Told::Home {
             slot: SlotKey::Task(T),
             why: Why::NotSent,
-            write: None
+            write: None,
+            from: Field::Box,
         }]
     );
     assert!(c.slot(first).is_none(), "the named task stays");
@@ -1058,7 +1062,8 @@ fn a_rollback_deferred_for_a_sibling_runs_again_when_the_sibling_settles() {
             Told::Home {
                 slot: first,
                 why: Why::NotSent,
-                write: None
+                write: None,
+                from: Field::Box,
             }
         ],
         "refused, the sibling's words come home to the New draft"
@@ -1078,7 +1083,8 @@ fn a_rollback_deferred_for_a_sibling_runs_again_when_the_sibling_settles() {
             Told::Home {
                 slot: first,
                 why: Why::NotSent,
-                write: None
+                write: None,
+                from: Field::Box,
             }
         ],
         "the sibling's own unkept end rolls the task back"
@@ -1109,7 +1115,8 @@ fn a_lost_pair_detaches_an_unconfirmed_new_task_before_its_thread_is_reused() {
             Told::Home {
                 slot: first,
                 why: Why::DeliveryUnknown,
-                write: None
+                write: None,
+                from: Field::Box,
             }
         ]
     );
@@ -1203,7 +1210,8 @@ fn a_lost_pair_releases_its_waiting_permit_and_the_words_it_held() {
         [Told::Home {
             slot: SlotKey::Kumo,
             why: Why::NotSent,
-            write: None
+            write: None,
+            from: Field::Box,
         }]
     );
     let (again, draft) = mount(&mut c, 2, PANEL, Field::Box, SlotKey::Kumo);
@@ -1762,6 +1770,7 @@ fn only_the_open_pair_keeps_its_claims_whatever_order_the_close_was_heard_in() {
                 slot: SlotKey::Kumo,
                 why: Why::DeliveryUnknown,
                 write: None,
+                from: Field::Box,
             }]
         ),
         "{told:?}"
@@ -1782,7 +1791,8 @@ fn a_new_pair_loses_the_old_pairs_reservation_pending_press_promotion_and_hold()
         [Told::Home {
             slot: SlotKey::Kumo,
             why: Why::NotSent,
-            write: None
+            write: None,
+            from: Field::Box,
         }],
         "a reservation"
     );
@@ -1843,4 +1853,49 @@ fn a_left_press_s_words_never_refill_a_draft_edited_since() {
         assert_eq!(parked(&c, SlotKey::Kumo), "", "wire: {wire}");
         assert_eq!(c.held(SlotKey::Kumo), Some(Why::NotSent), "wire: {wire}");
     }
+}
+
+/// A card's words come home naming the card, also once its field closed, so the card can say
+/// they weren't sent. Mutation: name the box for every claim.
+#[test]
+fn words_come_home_naming_the_field_that_sent_them() {
+    let mut c = Custody::default();
+    show(&mut c, Shown::Overview);
+    let (card, _) = mount(&mut c, 1, PANEL, Field::Card, SlotKey::Task(A));
+    let cleared = send(&mut c, typed(card, 1), 1);
+    assert_eq!(c.leave(cleared, Content::default()), None);
+    assert_eq!(
+        c.heard(refused(PAIR, 1, Some(A))),
+        [Told::Home {
+            slot: SlotKey::Task(A),
+            why: Why::NotSent,
+            write: None,
+            from: Field::Card,
+        }]
+    );
+    assert_eq!(parked(&c, SlotKey::Task(A)), "one");
+}
+
+/// Esc or a clear takes back a press waiting for its pair: the pair's ready resumes nothing. A
+/// question's intent waits for its own answer. Mutation: withdraw nothing, or the question too.
+#[test]
+fn a_withdrawn_wait_never_resumes_and_a_question_stays() {
+    let mut c = Custody::default();
+    let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+    let waits = Facts {
+        admission: Admission::Wait,
+        ..facts()
+    };
+    assert_eq!(c.press(kumo, Kind::Plain, &waits), Pressed::Waiting);
+    c.withdraw();
+    assert_eq!(c.heard(Heard::Ready { pair: PAIR }), NOTHING);
+    let asks = Facts {
+        working: Some(WORKING_B),
+        ..facts()
+    };
+    let Pressed::Asked(offer) = c.press(kumo, Kind::Plain, &asks) else {
+        panic!("the press asks first");
+    };
+    c.withdraw();
+    assert!(matches!(c.confirm(kumo, &offer, &asks), Pressed::Send(_)));
 }

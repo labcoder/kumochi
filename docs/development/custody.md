@@ -138,7 +138,8 @@ A press is decided once, from the editor's own slot and fresh `Facts`:
 | otherwise | `Send(Permit)` |
 
 One pending intent exists in the whole shell. A fresh press, its editor's `leave`, another editor entering
-its slot or its host, and a lost pair end it. An edit doesn't end it, but leaves it unusable: a
+its slot or its host, and a lost pair end it; `withdraw` (Esc, Stop, a committed main clear) ends one
+waiting for its pair, whatever its slot, and leaves a question's for its own answer. An edit doesn't end it, but leaves it unusable: a
 confirmation or resume needs the exact source the intent was made at, so its ticket is `Stale`. `intent(shown)` doesn't: an offer outlives a move of the intent (Open
 New, then confirm the still-visible card question), and a resume rechecks where it goes. A waiting pictured
 send whose screen check is gone is `Kept(Unpictured)`, never sent plain.
@@ -228,8 +229,8 @@ NativeShell's chat model (`shell/chat/boxed.rs`) wires custody in and decides no
   calls `paired(open)` with the open session's generation: whatever custody holds on any other pair comes
   home as delivery unknown, so the order a close and a new `Connected` are heard in doesn't matter.
 - A permit's frame goes only while `Runs` still targets the permit's thread on the permit's pair, through
-  `Runs::submit_claimed`; then `sent` takes the words. A refused frame and a press while a card's reply
-  holds the target give the permit back through `unsent`, which frees the slot. A permit waiting on the
+  `Runs::submit_claimed`; then `sent` takes the words. A refused frame and a box's press while a card's
+  reply holds the target give the permit back through `unsent`, which frees the slot. A permit waiting on the
   drain is carried as an `OwedPermit`: one dropped without being sent or given back is given back at the
   next settle, and fails a debug build there.
 - With the screen check ticked, custody decides the press as `Kind::Pictured`, so a stale source, a held
@@ -239,7 +240,7 @@ NativeShell's chat model (`shell/chat/boxed.rs`) wires custody in and decides no
   takes the words. Every end before the write gives the permit back once through `unsent`: Esc quietly,
   a failed cover, watch or re-check with `Kept(TypedScreenFailed)`. A refusal after the write brings the
   words home through custody with that one notice. A ticked press that would ask is refused
-  (`Working`). While a card's reply holds the target, a `Send` or an offer gives way `Busy`.
+  (`Working`). While a card's reply holds the target, a box's `Send` or offer gives way `Busy`.
 - Speech admits a press the pair refuses (`Proceed`) only when a run's speech is read now or a drain
   already stands on the pair; any other block refuses it as today. A `Send` so admitted cuts the speech
   only when `Runs::check_claimed` would take its words as the frame it would send (blank, size, with a
@@ -252,10 +253,19 @@ NativeShell's chat model (`shell/chat/boxed.rs`) wires custody in and decides no
 - A press waits while a question or a pictured cover stands. Not now and Confirm
   find the editor's question at any later source; Confirm then answers the offer only from the source it
   asked at, so after an edit it just closes the question and sends nothing.
-- On `TurnRefused` a card's reply settles first, then `Runs::refused`, then `heard(Refused)`. Esc, main
+- A Needs you card's reply field is an editor too (`Field::Card`) on its task's slot, entered while the
+  overview shows. The pump lets its press on only from a card under Needs you on the current Tasks visit
+  (`Model::card_ready`); custody then decides it as the box's, against the overview with the task under
+  Needs you and the working task read as if that task were the target. Only a `Send` or an offer then
+  lends the target to the task (`Model::card_lend`), so a reply custody keeps moves nothing. Its question is the overview's, answered with `confirm` and
+  closed with `decline`, also when its field leaves.
+- On `TurnRefused`, `Runs::refused`, then `heard(Refused)`; a card's reply is a claimed turn like the
+  box's, so its words come home the same way. `Told::Home` names the field that sent them (`from`),
+  so a card says its reply came back even once its field closed. Esc, main
   clear, erase and a hiding delete are `veto`es; Esc ends the claims whether or not anything moved.
   Esc, Stop and a committed main clear also take back a press waiting on the drain: its permit goes
-  back through `unsent`, so nothing is sent after the cancel.
+  back through `unsent`, so nothing is sent after the cancel. They take back a press waiting for its
+  pair's `TextReady` too (`withdraw`), a card's as well as a box's, so its ticket resumes nothing.
 - The box shows the slot `Runs` targets. While a card's reply holds the target, it shows the detail
   the Tasks view has open, or Kumo's chat, never the lent task's slot.
 - NativeShell has no turn Retry. One added later must be a custody press, so its refusal comes home;

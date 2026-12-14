@@ -205,22 +205,3 @@ fn custody_hears_unkept_and_sign_in_ends_as_their_own_and_any_other_as_the_runs(
         })
     );
 }
-
-#[test]
-fn a_card_receipt_never_returns_a_claimed_turns_words() {
-    for claim in [false, true] {
-        let mut runs = connected();
-        assert!(runs.select_thread(Some(ThreadId(3))));
-        if claim {
-            let _ = claimed(&mut runs, "words");
-        } else {
-            runs.submit("words", |_| true).expect("sent");
-        }
-        assert_eq!(
-            runs.refused_card(1, ThreadId(3))
-                .map(|t| t.as_str().to_owned()),
-            (!claim).then(|| "words".to_owned()),
-            "claimed: {claim}"
-        );
-    }
-}

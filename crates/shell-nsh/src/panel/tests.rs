@@ -194,7 +194,7 @@ impl<const ACTIVE: bool, const LONG_DRAFT: bool> Component for MountedPanel<ACTI
                 slot: Some((kumochi_shell_core::custody::SlotKey::Kumo, pane)),
                 ..Default::default()
             });
-            nsh_core::element::spawn(async move { view.editors.took_for_tests(SIX_LINES) });
+            nsh_core::element::spawn(async move { view.editors().took_for_tests(SIX_LINES) });
         }
         let now = Instant::now();
         let (_arrival, _stopped) = panel.begin(1, now);

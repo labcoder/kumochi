@@ -1775,8 +1775,8 @@ sequenceDiagram
 ```
 
 - **One decision.** Custody's `press` decides a box's press from the pump's `Facts` (the pair's
-  admission, main and the working task) and the press's source. A card's reply and a repeat still
-  ask `presence::typing::decide` until they move onto custody. An offer carries F-5.4's one-use `TaskReplacement`, bound to the pair, target, working run
+  admission, main and the working task) and the press's source; a card's reply is decided the same
+  way. A repeat and Carry on still ask `presence::typing::decide` until they move onto custody. An offer carries F-5.4's one-use `TaskReplacement`, bound to the pair, target, working run
   and draft; only `Runs::confirm_task_replacement` sends it, as a `ReplaceTask` naming that run.
 - **The question closes by itself.** After every pump event `compose_settle` drops it unless its
   visit is current and `Runs::replacement_stands` holds: a finished task, another selection, a new
@@ -1795,6 +1795,8 @@ sequenceDiagram
   field's clear is conditional ([custody.md](custody.md), "The pump"). It gives way unsent, its
   words home, when its pair or target goes, when an accepted send overtakes it, and when Esc, Stop
   or a committed clear of Kumo's chat cancels it, since no send may follow a cancel the user saw.
+  A press waiting for its pair's `TextReady`, a box's or a card's, is taken back by the same
+  cancels (`Custody::withdraw`), so neither its ticket nor a later ready sends it.
   It is refused, its words kept, when a task starts working (`AnotherTaskWorking`), at the drain's
   deadline (`TurnBusy`), or when the drain fails for any other reason, which the drain reports as
   `HoldFailed` (a successor run's speech, a blocker that isn't speech, speech not proven, the
@@ -1806,7 +1808,7 @@ sequenceDiagram
 - **Keys.** Enter sends (`SubmitBehavior::Submit`); Shift + Enter breaks the line. During an
   input-method composition the pin's editor keeps Enter and Esc and reports neither. Esc goes to
   one decision in the pump (`shell/escape.rs`), with the panel and the pop-out as its sources: an
-  open question closes as Not now does, stopping nothing, and a playing voice sample stops; else
+  open question, the box's or a card's, closes as its Not now does, stopping nothing, and a playing voice sample stops; else
   shell-core's `escape` order decides. A working run or a moving drawing stops first, through one
   stop path (`Runs::stop`, and for a drawing held or moving, the presenter's cut before the brain
   hears), even a sent turn's run that hasn't started yet; else a shown drawing clears; else the
@@ -1984,41 +1986,65 @@ tray also read.
 
 #### Answering in place
 
-Pressing a Needs you card opens a reply field on it; one card's field is open at a time. Enter or
-Send posts `TasksInput::Answer`, and `Shell::answer_in_place` sends it through the message box's
-own decision (`typing::decide`), so a reply is refused or goes for the same reasons. It doesn't
-wait: `Wait` becomes a `TurnBusy` refusal. A reply that would stop another task's run asks the
-box's question under its field (`typing::replace_question`, the same row and words): the pump
-keeps the one-use `TaskReplacement`, the card's task stays the target, and `Cards::asking` shows
-the question on that card, whose Not now takes the focus, and which gives it back to the field on
-closing only if it was there. Not now (`TasksInput::NotNow`) closes it, stopping and sending
-nothing, and the words stay in the field; so does an edit to the words while it shows, since it
-asked about them as they were; the field closing on the
-question, when its card collapses or another card's opens, answers Not now too, and another card's
-reply closes a question no field shows before it goes. Send and stop it
-(`TasksInput::Replace`) spends it once with the field's words as they read then, which must match
-the words it asked for; a second press finds no question and sends nothing. The question closes,
-also stopping nothing, once it no longer stands (`Runs::replacement_stands`: the pair, target or
-working run changed) or the visit is gone, and the target is then released as for a refusal.
-While it shows, the card's Enter and Send do nothing. Blank words and a pair that doesn't admit a
-turn are answered before the task is selected, so they move nothing.
+Pressing a Needs you card opens a reply field on it; one card's field is open at a time. The field
+is a custody editor (`BoxEditor::card`, `Field::Card`) on its task's slot (`SlotKey::Task`), so
+its words are that task's one draft: the task's own box shows the same words, and words the card
+or the box sent come home to it. It enters under `Cards::reply_pane`, custody's projection while
+the overview shows, and is read-only until custody's takeover lands. Everything it does is
+`TasksInput::Card(thread, BoxInput)`, which the pump decides as the box's input
+(`Shell::box_input` with `Route::Card`). It routes as the box's events do (`ChatMount::editing`),
+over the Tasks visit: its leave and write answers go with the last visit it showed, and the pump
+counts them before it admits the tab's other asks, so a field whose host lost the tab, or its
+admission, still hands custody its words. An entry with no visit is answered as stale, and the
+field enters again under the next projection, which a new Tasks visit always brings.
+
+A press goes on only from a card last posted under Needs you on the current Tasks visit, with the
+overview open and words (`Model::card_ready`); another reply holding input's target is `TurnBusy`.
+Then custody decides it as any press, reading the working task as it would be with the card's task
+the target (`Runs::working_beside`), and lends nothing until it does: a stale source, a held item,
+a busy slot or a pair that can't take turns keeps the words with the box's notices, shown under the
+card (`TasksState::told`), and moves nothing. A press that waits for its pair's `TextReady` lends
+only when its resume goes. Only a reply custody lets go or asks about lends input's target to the
+card's task (`Model::card_lend`, below); one whose task can't be targeted is `TurnBusy`. A reply that would stop another task's run asks the box's question
+under its field (`typing::replace_question`): the pump keeps custody's `Offer` and the one-use
+`TaskReplacement` (`Overview::ask`), the card's task stays the target, and `Cards::asking` shows
+the question on that card, whose Not now takes the focus and gives it back to the field on
+closing only if it was there. Not now, an edit while it shows, and the field closing or leaving on
+it close it with `Custody::decline`, stopping and sending nothing; another card's reply closes a
+question no field shows before it goes. Send and stop it is `Custody::confirm` from the source it
+asked at, once; after an edit it only closes the question. The question also closes once it no
+longer stands (`Runs::replacement_stands`) or the visit is gone, and the target is then released.
+A sent reply's clear empties the field and closes it; a refusal after the frame (`TurnRefused`),
+or a pair that closed before the brain answered, brings the words home through custody like the
+box's, also when the field has closed. Custody's `Told::Home` names the field that sent them, so
+the pump tells that card (`BoxTold::Unsent`): "Not sent. Your message is kept." or "Delivery
+unknown; check history." shows under it whether or not its field is open, without opening it or
+taking the focus, until the field is edited, sends, or is opened again. The notice is keyed by
+task, so another card's field never shows it. Esc on the card's question declines it as Not now
+does; only the next Esc stops what moves.
 `Runs` keeps one target, so the reply selects the card's task, and the task stays the target until
 the brain answers that turn: one `select_thread` there and one `back_to_kumo` back, since each
 forgets held texts.
 
 ```mermaid
 sequenceDiagram
-    participant V as Card
+    participant V as Card field
     participant P as Pump
+    participant C as Custody
     participant R as Runs
     participant B as Brain
-    V->>P: Answer { thread, draft, words }
-    P->>R: select_thread(task), submit
+    V->>P: Card(task, Press { source, words })
+    P->>C: press (Field::Card, task under Needs you)
+    C-->>P: Send(permit)
+    P->>R: card_lend: select_thread(task)
+    P->>R: submit_claimed
     R->>B: TextSubmit for the task
-    P->>V: Next::Answered (Sent: draft spent, field closes)
+    P->>V: Clear (field empties and closes)
     B->>P: RunState naming the run, or TurnRefused
-    opt Matching refusal before the run is named
-        P->>V: Restore the same card's unchanged draft
+    opt Refusal before the run is named
+        P->>C: heard(Refused): the words go back to the task's slot
+        C-->>P: Home { from: Card }
+        P->>V: Unsent: "Not sent" under the card
     end
     P->>R: turn_owed() is false, so back_to_kumo()
 ```
@@ -2029,12 +2055,12 @@ Release rules, in `tasks_settle` (`Model::follow_intent`):
   pair dropped), the tab's intent is applied again (see A task open): the target returns to Kumo
   from the overview, or stays on the task if it was opened meanwhile. A move something else
   already made, such as a confirmed delete, stays, since `apply` compares the target first.
-- Until then, and while the card's question is open, a hold goes to the task, not Kumo; Kumo's
-  box and a second reply are refused as busy rather than sent to the task.
+- Until then, and while the card's question is open, a hold goes to the task, not Kumo; a box's
+  press and a second reply are refused as busy rather than sent to the task.
 - Only a card last posted under Needs you on the current Tasks visit can answer, and only while
   the overview is open. If Open takes the user to a task or New first, the pump ignores the queued
-  card reply without changing the question, lending input or posting an answer to the field.
-  The draft stays intact for a fresh Send on the overview. The detail composer sends separately.
+  card press without changing the question or lending input, and custody keeps the words in the
+  task's slot.
 - Each change of the tab's intent stamps a new pane (`Pump::show`, `Cards.pane`). Only
   `Pump::show` writes the intent; readers use `Pump::open`. Once a task or New shows on the Tasks
   tab with both visits current, `Header::chat_mount` sends `TasksInput::DetailEntered` with that
