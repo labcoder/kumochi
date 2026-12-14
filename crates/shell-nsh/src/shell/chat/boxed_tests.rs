@@ -19,10 +19,7 @@ impl Opened {
         self.step()
             .1
             .into_iter()
-            .filter_map(|told| match told {
-                Told::Box(told) => Some(told),
-                _ => None,
-            })
+            .map(|Told::Box(told)| told)
             .collect()
     }
 
@@ -872,6 +869,152 @@ fn resumed(told: Vec<BoxTold>) -> kumochi_shell_core::custody::Ticket {
     }
 }
 
+/// A repeat pressed before its pair takes turns waits and tells no box; another pair's
+/// `TextReady` sends nothing, and its own pair's sends it once. Mutation: drop the canned
+/// press's resume at `TextReady`.
+#[test]
+fn a_repeat_waits_for_its_pairs_text_ready_and_goes_once() {
+    let mut chat = chat_open();
+    let _ = chat.field();
+    chat.stored(PageEventKind::FailedUser);
+    registering(&chat, Some(1));
+    chat.repeat();
+    assert!(chat.box_told().is_empty());
+    assert_eq!(chat.repeats(), []);
+    registering(&chat, None);
+    let _ = chat.shell.apply(LinkEvent::TextReady { generation: 2 });
+    assert_eq!(chat.repeats(), []);
+    let _ = chat.shell.apply(LinkEvent::TextReady { generation: 1 });
+    let told = chat.box_told();
+    assert!(
+        told.is_empty(),
+        "a repeat's resume is the pump's own: {told:?}"
+    );
+    assert_eq!(
+        chat.repeats(),
+        [DataToBrain::Repeat {
+            turn: 1,
+            thread: ThreadId(1),
+            event: EventId(1),
+            how: RepeatHow::AskAgain,
+            working: None,
+        }]
+    );
+    let _ = chat.shell.apply(LinkEvent::TextReady { generation: 1 });
+    assert_eq!(chat.repeats(), []);
+}
+
+/// What waits for its pair in [`a_waiting_canned_press_is_taken_back`].
+#[derive(Clone, Copy, Debug)]
+enum Canned {
+    Repeat,
+    CarryOn,
+}
+
+/// What takes it back.
+#[derive(Clone, Copy, Debug)]
+enum Back {
+    Esc,
+    Stop,
+    Clear,
+    LostPair,
+    Delete,
+    Erase,
+}
+
+/// Esc, Stop, a committed main clear, a lost pair, the task's delete or an erase takes back a
+/// repeat or a Carry on waiting for its pair: its ready sends nothing, the repeat's row is idle again, the Carry on's lend goes
+/// back to Kumo, and a box press after it goes as the box's. Mutation: drop `canned_settle`.
+#[test]
+fn a_waiting_canned_press_is_taken_back() {
+    use kumochi_protocol::message::{ClearChatOutcome, ControlToBrain};
+    use kumochi_shell_core::runs::Asking;
+
+    for canned in [Canned::Repeat, Canned::CarryOn] {
+        let backs = [
+            Back::Esc,
+            Back::Stop,
+            Back::Clear,
+            Back::LostPair,
+            Back::Delete,
+        ];
+        for back in backs.into_iter().chain([Back::Erase]) {
+            if let (Canned::Repeat, Back::Delete) = (canned, back) {
+                continue;
+            }
+            let mut chat = chat_open();
+            let (field, _) = chat.mount(1);
+            match canned {
+                Canned::Repeat => chat.stored(PageEventKind::FailedUser),
+                Canned::CarryOn => {
+                    chat.noted();
+                    assert!(chat.listed(&[stopped_row("Pricing notes", STOPPED.1)]));
+                }
+            }
+            registering(&chat, Some(1));
+            match canned {
+                Canned::Repeat => chat.repeat(),
+                Canned::CarryOn => drop(chat.carry_on()),
+            }
+            assert_eq!(chat.repeats(), [], "{canned:?} {back:?}: it waits");
+            match back {
+                Back::Esc => {
+                    let closed = kumochi_shell_core::escape::Panel::Closed;
+                    let _ = chat.shell.escape(closed, Instant::now());
+                }
+                Back::Stop => chat.ask(Input::Stop),
+                Back::Clear => {
+                    let asked = (chat.shell.chat.runs_mut()).confirm_clear_main_chat(|message| {
+                        matches!(message, ControlToBrain::ClearMainChat { .. })
+                    });
+                    assert_eq!(asked, Ok(()));
+                    let _ = chat.shell.apply(LinkEvent::MainChatCleared {
+                        generation: 1,
+                        request: 1,
+                        thread: ThreadId(1),
+                        outcome: ClearChatOutcome::CleanupPending { last_run: None },
+                    });
+                }
+                Back::LostPair => {
+                    let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
+                }
+                Back::Delete => {
+                    let _ = chat.shell.apply(LinkEvent::ThreadDeleted {
+                        generation: 1,
+                        thread: STOPPED.0,
+                        outcome: Deleted::Hidden,
+                        last_run: None,
+                    });
+                }
+                Back::Erase => chat
+                    .shell
+                    .chat
+                    .veto(kumochi_shell_core::custody::Veto::Erase),
+            }
+            chat.step();
+            registering(&chat, None);
+            let _ = chat.shell.apply(LinkEvent::TextReady { generation: 1 });
+            chat.step();
+            assert_eq!(chat.repeats(), [], "{canned:?} {back:?}: nothing goes");
+            assert_eq!(chat.turns(), [], "{canned:?} {back:?}: nothing goes");
+            let asking = chat.shell.chat.runs_mut().asking(EventId(1));
+            assert_eq!(asking, Asking::Idle, "{canned:?} {back:?}");
+            assert_eq!(chat.target(), Target::Kumo, "{canned:?} {back:?}");
+            if let Back::LostPair | Back::Erase = back {
+                continue;
+            }
+            let told = chat.boxed(BoxInput::Press {
+                source: Source { edits: 1, ..field },
+                words: "after".into(),
+            });
+            assert!(
+                matches!(told.as_slice(), [BoxTold::Clear { .. }]),
+                "{canned:?} {back:?}: {told:?}"
+            );
+        }
+    }
+}
+
 /// A press before the pair takes turns waits; another pair's `TextReady` resumes nothing, the
 /// pair's own resumes the box that pressed once, and its `Resume` sends one frame and clears the
 /// field once. Mutation: answer a `TextReady` on any pair.
@@ -1369,4 +1512,82 @@ fn a_pair_blocked_by_other_than_speech_keeps_a_press_busy() {
         ),
         "{told:?}"
     );
+}
+
+/// A repeat that waited for a pair that was then lost leaves no copy behind, so the next repeat
+/// press, offline or on the new pair, is its own. Mutation: drop `canned_settle`.
+#[test]
+fn a_repeat_whose_wait_lost_its_pair_does_not_swallow_the_next_repeat() {
+    use kumochi_shell_core::runs::{Asking, RepeatRefusal};
+    let page = |request, generation| LinkEvent::Data {
+        generation,
+        bytes: 40,
+        message: DataToShell::Page {
+            request,
+            thread: ThreadId(1),
+            next: None,
+            events: vec![PageEvent {
+                id: EventId(1),
+                created_ms: 0,
+                run: None,
+                kind: PageEventKind::FailedUser,
+                text: "my words".into(),
+                cut: false,
+            }],
+        },
+    };
+    let run = |waited: bool, reconnects: bool| {
+        let mut chat = chat_open();
+        let _ = chat.field();
+        chat.stored(PageEventKind::FailedUser);
+        if waited {
+            registering(&chat, Some(1));
+            chat.repeat();
+            assert_eq!(chat.repeats(), [], "it waits for its pair");
+            registering(&chat, None);
+        }
+        let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
+        drop(chat.step());
+        assert_eq!(chat.shell.chat.runs().asking(EventId(1)), Asking::Idle);
+        if reconnects {
+            let _ = chat.shell.apply(LinkEvent::Connected(session(2)));
+            let _ = chat.shell.apply(settings_at(2, DockPosition::Center));
+            for _ in 0..3 {
+                drop(chat.step());
+                let read =
+                    std::iter::from_fn(|| chat.sent.try_recv().ok()).find_map(
+                        |frame| match frame {
+                            DataToBrain::PageRequest {
+                                request,
+                                page: PageOf::Events { .. },
+                            } => Some(request),
+                            _ => None,
+                        },
+                    );
+                if let Some(request) = read {
+                    let _ = chat.shell.apply(page(request, 2));
+                }
+            }
+            drop(chat.step());
+        }
+        chat.repeat();
+        drop(chat.step());
+        (
+            chat.repeats().len(),
+            chat.shell.chat.runs().asking(EventId(1)),
+        )
+    };
+    let offline = Asking::Refused(RepeatRefusal::Offline);
+    assert_eq!(
+        run(false, false),
+        (0, offline),
+        "control: an offline press says so"
+    );
+    assert_eq!(
+        run(false, true),
+        (1, Asking::Sending),
+        "control: the new pair takes it"
+    );
+    assert_eq!(run(true, false), (0, offline));
+    assert_eq!(run(true, true), (1, Asking::Sending));
 }

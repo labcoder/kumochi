@@ -3118,7 +3118,8 @@ fn a_failed_bubble_dims_its_fill_and_keeps_its_words() {
 
 /// Kumo's note that the user's turn stopped a task reads unnamed until Kumo's list names the task,
 /// then its two sentences while the task waits, with Carry on named for the task, whose press
-/// sends that note's Carry on.
+/// sends that note's Carry on; why a Carry on wasn't sent reads under it. Mutation: drop the
+/// note's refusal line.
 #[test]
 fn a_stopped_tasks_note_reads_its_words_and_carry_on_sends_its_event() {
     use kumochi_protocol::message::{TaskFact, TaskRun, TaskRunOutcome, TaskState};
@@ -3182,4 +3183,10 @@ fn a_stopped_tasks_note_reads_its_words_and_carry_on_sends_its_event() {
         Ok(Input::CarryOn(EventId(2)))
     ));
     assert!(m.inputs.is_empty());
+    let busy = "Still answering earlier messages. Try again in a moment.";
+    assert!(!m.words().contains(&busy));
+    let refused = kumochi_shell_core::strings::Text::TurnBusy;
+    m.chat.note_refused_for_tests(EventId(2), refused);
+    m.change(Change::Publish);
+    assert!(m.words().contains(&busy));
 }

@@ -566,8 +566,8 @@ fn a_cards_refusal_shows_under_it_and_its_sent_reply_closes_it() {
         panic!("the field pressed once");
     };
     assert_eq!(words, "21 to 25");
-    state.told(BoxTold::Kept {
-        editor: source.editor,
+    state.told(BoxTold::Unsent {
+        thread: ThreadId(2),
         text: Text::TurnBusy,
     });
     let shows = |state: TasksState| {
@@ -838,6 +838,49 @@ fn editing_a_reply_closes_the_question_that_shows_and_only_that() {
 }
 
 thread_local! {
+    static ESCAPED: RefCell<u32> = const { RefCell::new(0) };
+}
+
+/// Task 2's reply open under a host's Esc, which counts in `ESCAPED`.
+struct Escaping;
+
+impl Component for Escaping {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        nsh_core::element::provide_context(focus::Escape(std::rc::Rc::new(|| {
+            ESCAPED.with_borrow_mut(|n| *n += 1);
+        })));
+        let state = TasksState::fixture();
+        state.cards.set(shown());
+        let send = CardDesk::new(state, |_| {}).send();
+        state.toggle(ThreadId(2));
+        content(state, || false, send)
+    }
+}
+
+/// A focused field's keys reach only that field, so the reply reports Esc to its host itself, as
+/// the box does, and no other key. Mutation: drop the reply's `on_key_press`.
+#[test]
+fn esc_in_a_focused_reply_reaches_its_host() {
+    let mut core = Core::new(
+        TextEngine::default(),
+        Extent::new(Points(520.0), Points(1200.0)),
+    );
+    core.set_tokens(palette::tokens().expect("the product theme"));
+    core.mount_root(&Root::new::<Escaping>(|| ()));
+    let items = core.commit().expect("the overview mounted").items;
+    let field = reply_field(&items);
+    let key = |key: &str| EventPayload::Map(vec![("key", nsh_core::PayloadValue::Str(key.into()))]);
+    ESCAPED.take();
+    core.component_event(field, EventKind::KeyPress, &key("Backspace"));
+    assert_eq!(ESCAPED.take(), 0);
+    core.component_event(field, EventKind::KeyPress, &key("Escape"));
+    assert_eq!(ESCAPED.take(), 1);
+}
+
+thread_local! {
     static OPENED: RefCell<Vec<Open>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -1065,6 +1108,7 @@ fn next_is_the_first_task_that_needs_you_other_than_the_open_one() {
 
 thread_local! {
     static CARRIED: RefCell<u32> = const { RefCell::new(0) };
+    static REFUSED: std::cell::Cell<Option<Text>> = const { std::cell::Cell::new(None) };
 }
 
 /// Task 4 open and stopped by a send to `by`, its line above a field Carry on focuses.
@@ -1084,6 +1128,7 @@ impl Component for StoppedOpen {
                 stopped: Some(Stopped {
                     run: kumochi_protocol::message::RunId(5),
                     by: StoppedBy::Task("Trip to Lisbon".into()),
+                    refused: REFUSED.get(),
                 }),
             },
             ..shown()
@@ -1149,6 +1194,37 @@ pub(super) fn text_with(items: &[MountItem], words: &str) -> nsh_core::NodeId {
             _ => None,
         })
         .unwrap_or_else(|| panic!("no text starts {words:?}"))
+}
+
+/// A refused Carry on says why under its head, in the words of each refusal a canned press can
+/// reach: custody's Offline and Busy, and a send that didn't go. Mutation: map a reachable
+/// `Keep` to another text in `kept`.
+#[test]
+fn a_heads_carry_on_refusal_reads_in_its_own_words() {
+    use crate::platform::shell::chat::boxed::kept;
+    use kumochi_shell_core::custody::Keep;
+    let reachable = [
+        (
+            kept(Keep::Offline),
+            "Not sent: the background process isn't connected.",
+        ),
+        (
+            kept(Keep::Busy),
+            "Still answering earlier messages. Try again in a moment.",
+        ),
+        (Text::TurnNotSent, "Not sent. Try again."),
+    ];
+    for (refused, words) in reachable {
+        REFUSED.set(Some(refused));
+        let (_, items) = stopped_open();
+        assert!(
+            items
+                .iter()
+                .any(|item| matches!(item, MountItem::Text { text, .. } if text.text == words)),
+            "{words}"
+        );
+    }
+    REFUSED.set(None);
 }
 
 /// The bar's own height holds Carry on and leaves room under it, so the fade the list draws
@@ -1349,7 +1425,9 @@ mod detail {
                             {
                                 let answer = match told {
                                     BoxTold::Clear { .. } => Some(Submission::Sent),
-                                    BoxTold::Kept { text, .. } => Some(Submission::Refused(*text)),
+                                    BoxTold::Unsent { text, .. } => {
+                                        Some(Submission::Refused(*text))
+                                    }
                                     _ => None,
                                 };
                                 CARD_FIELD.with_borrow_mut(|(all, _)| all.extend(answer));
@@ -1849,4 +1927,48 @@ fn an_unsent_reply_says_so_under_its_own_card() {
     assert_eq!(shows(), (Some((ThreadId(2), text)), Some(ThreadId(5))));
     state.toggle(ThreadId(2));
     assert_eq!(shows(), (None, Some(ThreadId(2))));
+}
+
+/// A notice goes with its card: a list without the card takes it, so the card coming back says
+/// nothing, while a list that keeps the card keeps it. Mutation: keep every notice in
+/// `TasksState::show`.
+#[test]
+fn a_notice_leaves_with_its_card() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let state = TasksState::fixture();
+    let text = Text::TurnUnsentKept;
+    state.told(BoxTold::Unsent {
+        thread: ThreadId(2),
+        text,
+    });
+    state.show(shown());
+    assert_eq!(state.notice.get_untracked(), Some((ThreadId(2), text)));
+    state.show(ready(Vec::new(), 0));
+    state.show(shown());
+    assert_eq!(state.notice.get_untracked(), None);
+}
+
+/// A card that leaves with the pair keeps the notice that pair's loss gave it: the list goes
+/// offline, then loads, and the card comes back saying so. Mutation: drop a notice whatever the
+/// list's state in `TasksState::show`.
+#[test]
+fn a_notice_stays_while_the_list_is_not_ready() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let state = TasksState::fixture();
+    let text = Text::TurnDeliveryUnknown;
+    state.show(shown());
+    state.told(BoxTold::Unsent {
+        thread: ThreadId(2),
+        text,
+    });
+    for list in [List::Offline, List::Loading] {
+        state.show(Cards {
+            list,
+            ..Cards::default()
+        });
+    }
+    state.show(shown());
+    assert_eq!(state.notice.get_untracked(), Some((ThreadId(2), text)));
 }

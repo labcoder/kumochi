@@ -407,7 +407,7 @@ fn cause(cause: HistoryFailureCause) -> (Text, Option<Text>) {
 }
 
 /// Kumo's note that the user's turn stopped a task, and while the task still waits on that stop,
-/// "It's waiting in Tasks." and Carry on.
+/// "It's waiting in Tasks." and Carry on, with why its last Carry on wasn't sent.
 fn stopped(list: List, event: EventId) -> View {
     let c = list.conversation;
     let strings = c.strings.get();
@@ -441,6 +441,16 @@ fn stopped(list: List, event: EventId) -> View {
                             }
                         }),
                 )
+        },
+    ))
+    .child(when(
+        move || shown.with(|row| row.refused.is_some()),
+        move || {
+            view()
+                .accessibility_live_region(|| LiveRegion::Polite)
+                .child(caption(move || {
+                    SharedString::from(shown.with(|row| row.refused.clone().unwrap_or_default()))
+                }))
         },
     ))
 }
