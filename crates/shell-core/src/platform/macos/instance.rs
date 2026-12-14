@@ -11,6 +11,21 @@ use kumochi_storage::{
 
 use crate::instance::{FirstTouchError, SessionLockError};
 
+/// The profile's folder in Application Support, as [`profile_folder_in`] admits it.
+pub fn profile_folder() -> Option<PathBuf> {
+    profile_folder_in(&super::support_dir().ok()?)
+}
+
+/// This product's folder in `support` when it's there and admitted: held through plain names
+/// from the root, the user's own, no link out of the profile. Creates nothing.
+fn profile_folder_in(support: &Path) -> Option<PathBuf> {
+    let anchor = kumochi_storage::admit_support(support).ok()?;
+    match anchor.product_folder(constants::DATA_DIR).ok()? {
+        ProductFolder::Held(_) => Some(support.join(constants::DATA_DIR)),
+        ProductFolder::Missing(_) => None,
+    }
+}
+
 /// Reads the brain's published instance capability into `into`, admitted as the shell.
 ///
 /// # Errors
@@ -173,5 +188,53 @@ mod tests {
                 Untrusted::Unsafe
             )))
         ));
+    }
+}
+
+#[cfg(test)]
+mod profile_tests {
+    use std::os::unix::fs::DirBuilderExt as _;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use super::*;
+
+    /// Only an existing, admitted product folder is the profile's: a missing one isn't made, and a
+    /// file or a link in its place opens nothing. Mutations: open a missing folder's path; follow
+    /// the link out.
+    #[test]
+    fn only_an_admitted_product_folder_is_the_profile_folder() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("after the epoch")
+            .as_nanos();
+        let temp = std::env::temp_dir()
+            .canonicalize()
+            .expect("the temp folder");
+        let support = temp.join(format!("profile-{}-{nanos}", std::process::id()));
+        let elsewhere = support.join("elsewhere");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .recursive(true)
+            .create(&elsewhere)
+            .expect("a fresh private anchor");
+        let folder = support.join(constants::DATA_DIR);
+        let missing = profile_folder_in(&support);
+        let made = folder.exists();
+        std::fs::write(&folder, b"").expect("a file in the folder's place");
+        let file = profile_folder_in(&support);
+        std::fs::remove_file(&folder).expect("remove the file");
+        std::os::unix::fs::symlink(&elsewhere, &folder).expect("a link out of the profile");
+        let link = profile_folder_in(&support);
+        std::fs::remove_file(&folder).expect("remove the link");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&folder)
+            .expect("the brain's product folder");
+        let admitted = profile_folder_in(&support);
+        std::fs::remove_dir_all(&support).expect("remove the fixture anchor");
+        assert_eq!((missing, made), (None, false), "nothing made");
+        assert_eq!(file, None);
+        assert_eq!(link, None);
+        assert_eq!(admitted, Some(folder));
     }
 }

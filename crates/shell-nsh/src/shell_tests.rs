@@ -768,6 +768,7 @@ pub(super) fn owed(shell: &mut Shell) -> Vec<String> {
             Owed::Next(Next::WriteKey(_)) => "write key".to_owned(),
             Owed::Next(Next::Microphone(_)) => "microphone settings".to_owned(),
             Owed::Next(Next::Document(document)) => format!("open {document:?}"),
+            Owed::Next(Next::ProfileFolder) => "open the profile folder".to_owned(),
             Owed::Next(Next::Listen(_)) => "listen".to_owned(),
             Owed::Next(Next::Join(_)) => "join".to_owned(),
             Owed::Next(Next::Check(_)) => "check".to_owned(),

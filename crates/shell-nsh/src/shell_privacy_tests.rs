@@ -14,7 +14,7 @@ use kumochi_shell_core::strings::Text;
 use super::erase_tests::sent;
 use super::general_tests::active_panel;
 use super::tests::settings_at;
-use super::{NativeEvent, SettingsPress, Shell, TypingEvent};
+use super::{NativeEvent, Next, Owed, SettingsPress, Shell, TypingEvent};
 use crate::platform::settings_view::PrivacyPress;
 
 fn press(shell: &mut Shell, generation: u64, press: PrivacyPress, now: Instant) {
@@ -235,4 +235,34 @@ fn clear_sends_nothing_while_an_erase_is_asked() {
     press(&mut shell, 1, PrivacyPress::ClearChat { opening }, now);
     assert_eq!(sent(&heard), []);
     assert!(!shell.screen.privacy.clearing);
+}
+
+/// Open folder asks the root to open the profile's folder, only from the settings view it was
+/// pressed on; a failure shows until the next press or Settings visit. Mutations: skip the
+/// admission; keep the failure through a new press.
+#[test]
+fn open_folder_asks_once_and_a_failure_shows_until_the_next_try() {
+    let now = Instant::now();
+    let (mut shell, _heard) = active_panel(now);
+    let opens = |shell: &mut Shell, generation| {
+        shell.owed.clear();
+        press(shell, generation, PrivacyPress::OpenFolder, now);
+        let asked = shell.owed.iter();
+        asked
+            .filter(|owed| matches!(owed, Owed::Next(Next::ProfileFolder)))
+            .count()
+    };
+    assert_eq!(opens(&mut shell, 2), 0, "another settings view");
+    assert_eq!(opens(&mut shell, 1), 1);
+
+    shell.native(NativeEvent::ProfileFolderFailed, now);
+    shell.erase_screen();
+    assert!(shell.screen.privacy.folder_failed);
+    assert_eq!(opens(&mut shell, 1), 1);
+    assert!(!shell.screen.privacy.folder_failed, "a new try");
+
+    shell.native(NativeEvent::ProfileFolderFailed, now);
+    shell.issue_opening();
+    shell.erase_screen();
+    assert!(!shell.screen.privacy.folder_failed, "a new visit");
 }

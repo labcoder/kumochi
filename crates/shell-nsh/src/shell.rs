@@ -221,6 +221,8 @@ pub(crate) enum NativeEvent {
     Documents([bool; 2]),
     /// The system didn't open a document.
     DocumentFailed,
+    /// The profile's folder wasn't there to open, or the system didn't open it.
+    ProfileFolderFailed,
     PreviewSubmitted(voice_settings::PreviewReceipt),
     Welcome {
         window: u64,
@@ -314,6 +316,7 @@ impl fmt::Debug for NativeEvent {
             Self::MicrophonePrivacy(..) => "MicrophonePrivacy",
             Self::Documents(_) => "Documents",
             Self::DocumentFailed => "DocumentFailed",
+            Self::ProfileFolderFailed => "ProfileFolderFailed",
             Self::PreviewSubmitted(..) => "PreviewSubmitted",
             Self::Chat(_, _) => "Chat",
             Self::Tasks(_, _) => "Tasks",
@@ -661,6 +664,8 @@ pub(crate) enum Next {
     Post(Post),
     /// Open one of About's documents.
     Document(crate::platform::settings_view::Document),
+    /// Open the profile's folder in the system's file manager.
+    ProfileFolder,
     /// The bind's first final outcome, for its log line.
     Bound(Verdict),
     /// The binding ended with its marker's window or its proxy while no bind was out, for its log
@@ -866,6 +871,8 @@ pub(crate) struct Shell {
     window: u64,
     /// What the last Clear of Kumo's chat came to, until the next Settings visit.
     clear_said: Option<Text>,
+    /// The profile's folder didn't open, until the next press or Settings visit.
+    folder_failed: bool,
     /// The documents the platform found to open, and whether the last one failed to, until the
     /// next Settings visit.
     about: crate::platform::settings_view::AboutDisplay,
@@ -937,6 +944,7 @@ impl Shell {
             openings: 0,
             window: 0,
             clear_said: None,
+            folder_failed: false,
             about: crate::platform::settings_view::AboutDisplay::default(),
         }
     }
@@ -1134,6 +1142,10 @@ impl Shell {
             }
             NativeEvent::DocumentFailed => {
                 self.about.failed = true;
+                None
+            }
+            NativeEvent::ProfileFolderFailed => {
+                self.folder_failed = true;
                 None
             }
             NativeEvent::PreviewSubmitted(receipt) => {
