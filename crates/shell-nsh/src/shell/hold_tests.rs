@@ -721,16 +721,26 @@ fn answer(shell: &mut Shell, phase: Phase) {
     });
 }
 
-/// The answer's playback: its one segment started, and finished once `heard`.
-fn played(heard: bool, silent: bool) -> Frontier {
-    Frontier {
-        run: ANSWER,
-        started: Some(SegmentId(0)),
-        finished: heard.then_some(SegmentId(0)),
-        silent,
-        heard,
-    }
-}
+/// The answer's one segment playing.
+const PLAYING: Frontier = Frontier {
+    run: ANSWER,
+    started: Some(SegmentId(0)),
+    finished: None,
+    silent: false,
+    heard: false,
+};
+/// Its playback stopped, or bound with talk-back off: no sound is coming, none of it heard.
+const SILENCED: Frontier = Frontier {
+    silent: true,
+    ..PLAYING
+};
+/// It all played, and the pair's close silenced the run.
+const HEARD: Frontier = Frontier {
+    finished: Some(SegmentId(0)),
+    silent: true,
+    heard: true,
+    ..PLAYING
+};
 
 /// The peek's visibility as the pump told it at `at`, if it changed.
 fn peek_at(shell: &mut Shell, at: Instant) -> Vec<Option<Visibility>> {
@@ -752,9 +762,9 @@ fn an_answered_hold_lingers_spoken_once_its_whole_answer_was_heard() {
         "the run took the hold over"
     );
     assert_eq!(peek_at(&mut shell, now), [], "the answer keeps the turn");
-    speak(played(false, false));
+    speak(PLAYING);
     assert_eq!(peek_at(&mut shell, now), [], "so does its speech");
-    speak(played(true, true));
+    speak(HEARD);
     assert_eq!(
         peek_at(&mut shell, now),
         [],
@@ -764,7 +774,7 @@ fn an_answered_hold_lingers_spoken_once_its_whole_answer_was_heard() {
     answer(&mut shell, Phase::Done);
     let after = Instant::now();
     let linger = Duration::from_millis(1500);
-    let almost = before + linger - Duration::from_millis(1);
+    let almost = before + linger.saturating_sub(Duration::from_millis(1));
     assert_eq!(peek_at(&mut shell, almost), [], "lingering");
     assert_eq!(
         peek_at(&mut shell, after + linger),
@@ -783,14 +793,14 @@ fn an_answered_hold_whose_answer_was_not_all_heard_drops_its_turn() {
         fn(&mut Shell, &dyn Fn(Frontier)),
     );
     let cases: [Case; 4] = [
-        ("talk-back off", Some(played(false, true)), |_, _| {}),
-        ("stopped", Some(played(false, false)), |_, speak| {
-            speak(played(false, true));
+        ("talk-back off", Some(SILENCED), |_, _| {}),
+        ("stopped", Some(PLAYING), |_, speak| {
+            speak(SILENCED);
         }),
-        ("done unheard", Some(played(false, false)), |shell, _| {
+        ("done unheard", Some(PLAYING), |shell, _| {
             answer(shell, Phase::Done);
         }),
-        ("pair lost", Some(played(false, false)), |shell, _| {
+        ("pair lost", Some(PLAYING), |shell, _| {
             shell.apply(LinkEvent::State(LinkState::Reconnecting));
         }),
     ];
