@@ -3202,6 +3202,11 @@ network host, so keep them that way. It's used from the git source, not carried 
 The backend enables `dx12-shader-recovery` for Kumo. It implies `shader` and requires the
 removal-safe wgpu-core used by the drawing renderer (see [render.md](render.md#the-carried-wgpu-core)).
 An ordinary build with `shader` alone does not opt into automatic teardown and replacement.
+Direct3D 12 opens no new device on an adapter whose removed device still lives, and a driver
+reset removes the process's own one. So a replacement opens only after every view has let go of
+the lost device (`Surface::lose_shader`) and the recovery worker has dropped it
+(`Renderer::replace_dx12`). Then the worker waits up to two seconds for the adapter to be offered
+again, because wgpu releases the device's last resources on other threads.
 
 The engine's patch also pins the shader renderer's Direct3D 12 compiler to Windows' FXC
 (`d3dcompiler_47.dll`). Every instance it opens, the first device's, a recovery replacement's and

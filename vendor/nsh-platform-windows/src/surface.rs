@@ -654,12 +654,15 @@ impl Surface {
             self.wake();
             return;
         }
-        self.lose_shader(|old, done| old.replace_dx12(done));
+        self.lose_shader(Renderer::replace_dx12);
     }
 
+    /// Detaches every view from the lost device, then hands it to `replace`,
+    /// which opens its replacement: Direct3D 12 opens no new device on the
+    /// adapter of a removed one that still lives.
     fn lose_shader(
         self: &Rc<Self>,
-        replace: impl FnOnce(Rc<Renderer>, Box<dyn FnOnce(Option<Renderer>) + Send>) -> bool,
+        replace: impl FnOnce(Renderer, Box<dyn FnOnce(Option<Renderer>) + Send>) -> bool,
     ) {
         let (ack, applied) = crossbeam_channel::bounded(1);
         let (tx, result) = crossbeam_channel::bounded(1);
@@ -678,7 +681,17 @@ impl Surface {
             &mut *self.shader_device.borrow_mut(),
             ShaderDevice::Open(None),
         );
-        if let ShaderDevice::Open(Some(old)) = old
+        crate::navigation::device_lost(self);
+        crate::shader::detach_renderer(self);
+        let old = match old {
+            ShaderDevice::Open(Some(old)) => Rc::try_unwrap(old)
+                .inspect_err(|_| {
+                    log::warn!("shaders: the lost device is still held; no replacement")
+                })
+                .ok(),
+            _ => None,
+        };
+        if let Some(old) = old
             && replace(
                 old,
                 Box::new(move |candidate| {
@@ -700,8 +713,6 @@ impl Surface {
         } else {
             self.control(EngineControl::shaders_unavailable);
         }
-        crate::navigation::device_lost(self);
-        crate::shader::detach_renderer(self);
     }
 
     /// Settles [`Surface::shader_renderer`] as opened without a device, as
@@ -3020,8 +3031,7 @@ mod tests {
         mounted("ink", "plain");
         let (verified, entered) = crossbeam_channel::bounded(0);
         let mut worker = None;
-        surface.lose_shader(|old, reply| {
-            let candidate = Rc::try_unwrap(old).ok().expect("sole renderer");
+        surface.lose_shader(|candidate, reply| {
             worker = Some(std::thread::spawn(move || {
                 verified.send(()).unwrap();
                 reply(Some(candidate));
