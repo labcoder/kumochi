@@ -638,7 +638,7 @@ impl Presenter {
         refresh: Option<Duration>,
     ) -> bool {
         if let Some(pace) = kumo_pace(rate, focus) {
-            self.frames.paced_frame(now, pace, refresh).is_some()
+            self.frames.frame(now, pace, refresh).is_some()
         } else {
             self.frames.uncapped_frame(now, refresh);
             true
@@ -648,7 +648,7 @@ impl Presenter {
     /// When the loop stepping at `rate` for `focus` asks for its next display frame; `None` asks at
     /// once, as every frame does uncapped.
     pub fn request_at(&self, rate: KumoRate, focus: Focus) -> Option<Instant> {
-        kumo_pace(rate, focus).and_then(|pace| self.frames.paced_request_at(pace))
+        kumo_pace(rate, focus).and_then(|pace| self.frames.request_at(pace))
     }
 
     /// What shows at `at` of the way from the last change's accent to `target`.

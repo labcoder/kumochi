@@ -27,7 +27,7 @@ pub fn effective(cap: MaxFrameRate, refresh: Option<Duration>) -> f64 {
 
 /// What a paced loop keeps to: a user's cap, or the floor of Kumo's Balanced rate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Pace {
+pub enum Pace {
     /// At most this rate ([`effective`]).
     Cap(MaxFrameRate),
     /// At least this rate: the refresh divided by the largest whole number that keeps it there,
@@ -118,17 +118,7 @@ impl FrameLoop {
     pub fn frame(
         &mut self,
         now: Instant,
-        cap: MaxFrameRate,
-        refresh: Option<Duration>,
-    ) -> Option<f64> {
-        self.pacer.frame(now, cap, refresh)
-    }
-
-    /// [`FrameLoop::frame`] at Kumo's `pace`.
-    pub(crate) fn paced_frame(
-        &mut self,
-        now: Instant,
-        pace: Pace,
+        pace: impl Into<Pace>,
         refresh: Option<Duration>,
     ) -> Option<f64> {
         self.pacer.frame(now, pace, refresh)
@@ -139,13 +129,8 @@ impl FrameLoop {
         self.pacer.drawn_at(now);
     }
 
-    /// When the loop asks for its next callback at `cap` ([`Pacer::request_at`]).
-    pub fn request_at(&self, cap: MaxFrameRate) -> Option<Instant> {
-        self.pacer.request_at(cap)
-    }
-
-    /// [`FrameLoop::request_at`] at Kumo's `pace`.
-    pub(crate) fn paced_request_at(&self, pace: Pace) -> Option<Instant> {
+    /// When the loop asks for its next callback at `pace` ([`Pacer::request_at`]).
+    pub fn request_at(&self, pace: impl Into<Pace>) -> Option<Instant> {
         self.pacer.request_at(pace)
     }
 
