@@ -659,7 +659,7 @@ impl Surface {
 
     /// Detaches every view from the lost device, then hands it to `replace`,
     /// which opens its replacement: Direct3D 12 opens no new device on the
-    /// adapter of a removed one that still lives.
+    /// adapter of the process's own removed device while it still lives.
     fn lose_shader(
         self: &Rc<Self>,
         replace: impl FnOnce(Renderer, Box<dyn FnOnce(Option<Renderer>) + Send>) -> bool,

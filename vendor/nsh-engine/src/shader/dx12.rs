@@ -159,8 +159,9 @@ impl Renderer {
     }
 
     /// Opens and proves an independent replacement on the same adapter, off the calling thread,
-    /// once this removed device is released there: Direct3D 12 opens no new device on an adapter
-    /// whose removed one still lives, so the caller hands over its last reference.
+    /// once this removed device is released there: Direct3D 12 opened no new device on an adapter
+    /// while the process's own removed device on it lived, so the caller hands over its last
+    /// reference.
     /// `false` means no attempt was admitted and `done` was dropped. A refused attempt
     /// (`done(None)`) or loss of its replacement is terminal: all surfaces share one attempt.
     pub fn replace_dx12(self, done: impl FnOnce(Option<Renderer>) + Send + 'static) -> bool {
@@ -234,9 +235,9 @@ mod tests {
     }
 }
 
-/// How long a removed device's last references (its resources and pipelines, which wgpu releases
-/// on other threads) may take to go once its renderer dropped: its adapter offers no new device
-/// until then.
+/// How long a removed device's last references may take to go once its renderer dropped: its
+/// adapter offers no new device until then. Who holds them is not shown yet; the engine's
+/// pipeline thread and DirectComposition's hold on a hosted swap chain are the candidates.
 const RELEASED_WITHIN: Duration = Duration::from_secs(2);
 
 pub(super) fn independent(luid: LUID, format: PixelFormat) -> Option<Renderer> {
@@ -265,7 +266,7 @@ pub(super) fn independent(luid: LUID, format: PixelFormat) -> Option<Renderer> {
 }
 
 /// A fresh instance and its adapter with `luid`, once that adapter offers a device: none does
-/// while a removed device on it still lives.
+/// while the process's own removed device on it still lives.
 fn offered(luid: LUID) -> Option<(wgpu::Instance, wgpu::Adapter)> {
     let mut desc =
         super::shader_instance_descriptor(wgpu::Backends::DX12, wgpu::InstanceFlags::empty());
