@@ -19,7 +19,7 @@ use windows::{
             SystemInformation::GetSystemDirectoryW,
         },
     },
-    core::{Interface, Owned, PCWSTR, s},
+    core::{Owned, PCWSTR, s},
 };
 
 use super::{PixelFormat, Renderer};
@@ -144,7 +144,7 @@ impl Renderer {
     #[cfg(feature = "test-support")]
     #[doc(hidden)]
     pub fn remove_dx12_for_test(&self) -> bool {
-        use windows::Win32::Graphics::Direct3D12::ID3D12Device5;
+        use windows::{Win32::Graphics::Direct3D12::ID3D12Device5, core::Interface};
         let Some(dx12) = &self.dx12 else { return false };
         let at_rest = self.device.poll(wgpu::PollType::wait_indefinitely());
         let Ok(raw) = dx12.raw.cast::<ID3D12Device5>() else {
