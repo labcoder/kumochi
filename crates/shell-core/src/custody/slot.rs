@@ -148,7 +148,7 @@ impl Slot {
     }
 
     /// The takeover write: unconditional, since the editor taking it is still read-only. Its words
-    /// stay owed to the slot until the editor answers, so a leave before it lands keeps them.
+    /// stay owed to the slot until the editor applies it, so a leave before then parks them.
     pub(super) fn take(&mut self, editor: EditorId, id: WriteId) -> Write {
         self.writer = Some(editor);
         let words = mem::take(&mut self.parked);
@@ -234,11 +234,16 @@ impl Slot {
                 }
             }
             Answer::Applied(source) | Answer::Declined(source) => {
-                if source.basis == self.generation {
+                // A takeover stays in flight until applied, so the editor's leave parks its words.
+                if out.purpose == Purpose::Take {
+                    self.out = Some(out);
+                } else if source.basis == self.generation {
                     self.seen = self.seen.max(source.edits);
                     if out.purpose == Purpose::Clear {
-                        // shortcut: custody can't see the text, so a field emptied before it declined
-                        // still counts as holding the sent words until its next edit; one key frees it.
+                        // shortcut: this blocks only an immediate resend; the field still shows the
+                        // sent words, so a resend after an edit repeats them, and a field emptied
+                        // before it declined still counts as holding them until one more key. PR 2's
+                        // view clears its own field at press time, and the clear only confirms it.
                         self.sent_in_field = Some((source.basis, source.edits));
                     }
                 }
@@ -268,6 +273,11 @@ impl Slot {
         let mut sent = self.holds_sent(source);
         let mut at = source;
         let words = match self.out.take() {
+            // Answers come before a leave, so an unanswered takeover never reached the field.
+            Some(out) if out.purpose == Purpose::Take => {
+                sent |= self.sent_in_field.is_some();
+                join(out.words, &words)
+            }
             Some(out) if source.basis == out.generation || source == out.cond => {
                 let applied = source.basis == out.generation;
                 if !applied {
@@ -288,7 +298,6 @@ impl Slot {
                     _ => out.words,
                 }
             }
-            Some(out) if out.purpose == Purpose::Take => join(out.words, &words),
             out => {
                 sent |= out.is_some_and(|out| out.purpose == Purpose::Clear);
                 match &mut self.reserved {

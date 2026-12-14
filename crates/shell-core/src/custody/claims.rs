@@ -8,6 +8,7 @@ use super::{Custody, End, Heard, Kind, Provisional, SlotKey, Ticket, Told, Why};
 
 impl Custody {
     /// Settles one event; `words` reads a sent turn's text from `Runs`' ledger by pair and turn.
+    #[must_use]
     pub fn heard(
         &mut self,
         event: Heard,
@@ -183,6 +184,7 @@ impl Custody {
     /// The pair closed: unconfirmed promotions go back to their New drafts first, so a thread
     /// number the next brain reuses never shows them, then its waiting permits are released as
     /// refused and every claim on it comes home as delivery unknown. Nothing is sent.
+    #[must_use]
     pub fn lost(&mut self, pair: u64, mut words: impl FnMut(u32) -> Option<Content>) -> Vec<Told> {
         let mut told = Vec::new();
         while let Some(at) = self.provisional.iter().position(|p| p.pair == pair) {
