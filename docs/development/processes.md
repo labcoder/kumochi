@@ -67,8 +67,11 @@ Detached keeps 75 for a busy profile, and exits 77, `BRAIN_EXIT_STORE_FULL`, whe
 Manager refuses to publish the instance capability with os error 8 (`ERROR_NOT_ENOUGH_MEMORY`,
 which `CredWriteW` returns for a full store: observed, not documented). Only the shell that started it reads that code. The GPUI shell opens
 its peek with a two-line "No room in Credential Manager" message and Retry, and the how-to lives in
-the user guide's quitting-and-recovery page; the NativeShell shell has no status surface yet, so it only offers
-the tray's Retry once its dock is placed, and quits otherwise. Without the feature every ParentBound start exits 69 at the
+the user guide's quitting-and-recovery page. NativeShell offers the tray's Retry and opens its peek with "No room in
+Credential Manager." once its dock is placed. A link that stops before settings placed the dock (the usual case, since
+77 only comes at start) first places the dock where it goes by default, and quits only if that placement is refused or
+late. While the link is failed, store-full or busy, the dock arms only Retry and Quit: the shortcut, a hold, the peek,
+the tray icon and the tray's Open and window items start nothing and show the failure's line again. Without the feature every ParentBound start exits 69 at the
 support check. A `first-light` Dev build with no pair exits 76 and touches nothing; with a pair it
 goes through the parent, custody (a normal start can reopen a private root; the drawing replay must create one), the item's
 entitlement, the handshake, the commit claim, the legacy preflight (75 when a name may be there)

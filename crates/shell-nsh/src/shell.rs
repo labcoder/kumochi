@@ -727,6 +727,8 @@ enum Owed {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Offer {
     None,
+    /// A cold start's stopped link waits for the dock's placement to ask the tray.
+    Placing,
     /// Asked of the tray, which answers by `ANSWER`.
     Asked(u64),
     /// The tray shows it, so the shell waits for the user.
@@ -1089,6 +1091,26 @@ impl Shell {
         {
             return None;
         }
+        if self.link_stopped()
+            && matches!(
+                event,
+                NativeEvent::OpenTyping
+                    | NativeEvent::TrayClicked
+                    | NativeEvent::PeekClicked
+                    | NativeEvent::Picked(Pick::Open | Pick::Window(_))
+                    | NativeEvent::Keys {
+                        effect: KeyEffect::OpenInput
+                            | KeyEffect::CheckedOpen(_)
+                            | KeyEffect::Recognized(_)
+                            | KeyEffect::CheckedHold(..),
+                        ..
+                    }
+            )
+        {
+            // Nothing that needs the brain starts: the press shows the failure's line again.
+            self.surface(SurfaceEvent::Peek(PeekEvent::Failed(now)), now);
+            return None;
+        }
         let next = match event {
             NativeEvent::Chat(visit, input) => {
                 self.chat_input(visit, input);
@@ -1197,12 +1219,16 @@ impl Shell {
                     self.lose_offer();
                 }
                 let bound = self.dock.receipt(receipt, now);
-                bound.or_else(|| self.placing.receipt(receipt, &mut self.dock, now))
+                let next = bound.or_else(|| self.placing.receipt(receipt, &mut self.dock, now));
+                self.offer_where_placed();
+                next
             }
-            NativeEvent::Due => self
-                .dock
-                .overdue(now)
-                .or_else(|| self.placing.overdue(&mut self.dock, now)),
+            NativeEvent::Due => {
+                let next =
+                    (self.dock.overdue(now)).or_else(|| self.placing.overdue(&mut self.dock, now));
+                self.offer_where_placed();
+                next
+            }
             NativeEvent::Destroyed(surface) => {
                 self.capture.revoke();
                 answered = Some(Outcome::Failed(Failure::Gone));
@@ -1699,9 +1725,50 @@ impl Shell {
 
     /// The tray can't take the Retry offered or shown any more, so the shell quits.
     fn lose_offer(&mut self) {
-        if matches!(self.offer, Offer::Asked(_) | Offer::Shown(_)) {
+        if matches!(
+            self.offer,
+            Offer::Placing | Offer::Asked(_) | Offer::Shown(_)
+        ) {
             let quit = self.ask_quit();
             self.owed.extend(quit.map(Owed::Act));
+        }
+    }
+
+    fn link_stopped(&self) -> bool {
+        matches!(
+            self.linked,
+            LinkState::Failed | LinkState::StoreFull | LinkState::Busy
+        )
+    }
+
+    /// Asks the tray to offer Retry, under a fresh id.
+    fn ask_offer(&mut self) {
+        self.offers += 1;
+        self.offer = Offer::Asked(self.offers);
+        self.owed.push(Owed::Next(Next::Offer(Some(self.offers))));
+    }
+
+    /// A cold start's link stopped before settings said where the dock goes: the bound or
+    /// binding dock goes to its default place, to offer Retry there.
+    fn place_for_retry(&mut self) -> bool {
+        if self.asked.is_none() || self.dock.settled() {
+            return false;
+        }
+        self.offer = Offer::Placing;
+        self.want_saved(Some(DockPosition::default()));
+        true
+    }
+
+    /// The dock placed for Retry offers it; one that can't be placed ends the shell.
+    fn offer_where_placed(&mut self) {
+        if self.offer != Offer::Placing {
+            return;
+        }
+        match self.placing.shown() {
+            Shown::At(_) => self.ask_offer(),
+            Shown::Uncertain => self.lose_offer(),
+            Shown::Hidden if self.dock.settled() => self.lose_offer(),
+            Shown::Hidden => {}
         }
     }
 
@@ -2208,9 +2275,12 @@ impl Shell {
                     LinkState::Failed | LinkState::StoreFull | LinkState::Busy
                         if matches!(self.placing.shown(), Shown::At(_)) && !self.dock.settled() =>
                     {
-                        self.offers += 1;
-                        self.offer = Offer::Asked(self.offers);
-                        self.owed.push(Owed::Next(Next::Offer(Some(self.offers))));
+                        self.ask_offer();
+                        None
+                    }
+                    LinkState::Failed | LinkState::StoreFull | LinkState::Busy
+                        if self.place_for_retry() =>
+                    {
                         None
                     }
                     LinkState::Failed | LinkState::StoreFull | LinkState::Busy | LinkState::OutputUnavailable => {

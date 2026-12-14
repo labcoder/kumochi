@@ -1238,15 +1238,10 @@ fn waiting(now: Instant) -> (Shell, SurfaceId) {
 fn a_terminal_failure_without_a_usable_tray_still_quits() {
     let now = Instant::now();
     let mut unplaced = Shell::new(LinkHandle::detached());
-    let bind = unplaced.start(WIRED, now).expect("wired");
-    assert!(
-        unplaced.native(answered(&bind), now).is_none(),
-        "bound, never placed"
-    );
     assert_eq!(
         name(unplaced.apply(failed()).as_ref()),
         "quit",
-        "no tray to offer it"
+        "never bound, so no dock to place and no tray to offer it"
     );
     assert_eq!(owed(&mut unplaced).len(), 0);
 
@@ -2856,6 +2851,139 @@ fn a_full_store_offers_retry_like_a_failure() {
 
     let mut unplaced = Shell::new(LinkHandle::detached());
     assert_eq!(name(unplaced.apply(full()).as_ref()), "quit");
+}
+
+fn resting() -> DockGeometry {
+    DockGeometry::new(
+        Position::Center,
+        [0, 0, 800, 600],
+        1.0,
+        Some(Visibility::Rest),
+    )
+    .expect("fits")
+}
+
+/// A bound, unplaced shell's link stopped as `stopped`, and the placement it asked for then.
+fn cold_stopped(stopped: LinkState, now: Instant) -> (Shell, Post) {
+    let mut shell = Shell::new(LinkHandle::detached());
+    let bind = shell.start(WIRED, now).expect("wired");
+    assert!(shell.native(answered(&bind), now).is_none(), "bound");
+    assert!(
+        shell.apply(LinkEvent::State(stopped)).is_none(),
+        "{stopped:?}: no quit before settings"
+    );
+    let mut posts: Vec<Post> = std::mem::take(&mut shell.owed)
+        .into_iter()
+        .filter_map(|owed| match owed {
+            Owed::Next(Next::Post(post)) => Some(post),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(posts.len(), 1, "{stopped:?}: one placement");
+    (shell, posts.remove(0))
+}
+
+/// A cold start's link can stop before any settings say where the dock goes: it goes to the
+/// default place, its peek shows the failure's line, and Retry is offered there. Mutation: quit
+/// while unplaced.
+#[test]
+fn a_cold_stopped_link_places_the_dock_where_it_goes_by_default_and_offers_retry() {
+    let now = Instant::now();
+    for (stopped, word) in [
+        (LinkState::Failed, Text::Failed),
+        (LinkState::StoreFull, Text::PeekStoreFull),
+        (LinkState::Busy, Text::PeekBusy),
+    ] {
+        let (mut shell, place) = cold_stopped(stopped, now);
+        assert_eq!(
+            place.request.op,
+            Op::Place(DockPosition::default().into()),
+            "{stopped:?}"
+        );
+        assert!(shell.native(answered(&place), now).is_none());
+        assert_eq!(owed(&mut shell), ["offer 1"], "{stopped:?}");
+        shell.native(NativeEvent::DockPlaced(Some(resting())), now);
+        shell.native(NativeEvent::Tick, now);
+        assert_eq!(
+            owed(&mut shell),
+            ["placed", "peek Some(Open)", "wake"],
+            "{stopped:?}: the failure's peek opens once the dock shows"
+        );
+        assert_eq!(shell.copy.status_word(), word, "{stopped:?}");
+        shown(&mut shell, 1, now);
+        assert_eq!(owed(&mut shell), ["waiting"], "{stopped:?}");
+        assert!(pick(&mut shell, Pick::Retry(1), now).is_none());
+        assert_eq!(
+            owed(&mut shell),
+            ["retry", "reconnecting", "withdraw"],
+            "{stopped:?}"
+        );
+    }
+}
+
+/// A dock that can't be placed for Retry ends the shell, refused or late. Mutation: wait on.
+#[test]
+fn a_cold_stopped_link_quits_when_its_dock_cannot_be_placed() {
+    let now = Instant::now();
+    let (mut shell, place) = cold_stopped(LinkState::StoreFull, now);
+    let refused = place.request.answer(Outcome::Failed(Failure::Refused));
+    assert!(shell.native(NativeEvent::Receipt(refused), now).is_none());
+    assert_eq!(owed(&mut shell), ["quit"]);
+
+    let (mut shell, _) = cold_stopped(LinkState::StoreFull, now);
+    let late = Instant::now() + ANSWER + Duration::from_secs(1);
+    let hide = shell
+        .native(NativeEvent::Due, late)
+        .expect("the late place is undone");
+    assert_eq!(hide.request.op, Op::Hide);
+    assert_eq!(owed(&mut shell), ["quit"]);
+}
+
+/// While the link is stopped nothing that needs the brain starts: the shortcut, a hold, the
+/// peek, the tray icon and its Open and window picks each show the failure's line again
+/// instead. Retry still works. Mutation: drop the gate.
+#[test]
+fn a_stopped_link_arms_only_retry_and_quit() {
+    let now = Instant::now();
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    shell.native(NativeEvent::DockPlaced(Some(resting())), now);
+    assert!(
+        shell
+            .apply(LinkEvent::State(LinkState::StoreFull))
+            .is_none()
+    );
+    shown(&mut shell, 1, now);
+    owed(&mut shell);
+    let later = now + Duration::from_secs(60);
+    let presses = [
+        NativeEvent::Keys {
+            stamp: 1,
+            effect: KeyEffect::OpenInput,
+        },
+        NativeEvent::Keys {
+            stamp: 1,
+            effect: KeyEffect::Recognized(GestureId(3)),
+        },
+        NativeEvent::OpenTyping,
+        NativeEvent::PeekClicked,
+        NativeEvent::TrayClicked,
+        NativeEvent::Picked(Pick::Open),
+        NativeEvent::Picked(Pick::Window(Tab::Chat)),
+        NativeEvent::Picked(Pick::Window(Tab::Settings)),
+    ];
+    for (n, press) in presses.into_iter().enumerate() {
+        let name = format!("{press:?}");
+        let at = later + Duration::from_secs(60) * u32::try_from(n).expect("few");
+        shell.native(NativeEvent::Tick, at);
+        owed(&mut shell);
+        assert!(shell.native(press, at).is_none(), "{name}");
+        shell.native(NativeEvent::Tick, at);
+        assert_eq!(owed(&mut shell), ["peek Some(Open)", "wake"], "{name}");
+        assert_eq!(shell.copy.status_word(), Text::PeekStoreFull, "{name}");
+        assert_eq!(shell.keys.current, None, "{name}: no hold began");
+    }
+    assert!(pick(&mut shell, Pick::Retry(1), later).is_none());
+    assert_eq!(owed(&mut shell), ["retry", "reconnecting", "withdraw"]);
 }
 
 /// Kumo's facts and the wakes the events so far owed the root, in order.
