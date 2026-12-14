@@ -507,6 +507,7 @@ fn keep_drafts(
 /// Advances each time the box comes to address another conversation, so its field is made again
 /// for it. New and the task the pump named from it, or refused back to New, keep one seat, as they
 /// keep their words; a pass through the overview back to the same target keeps it too.
+/// shortcut: restates `keep_drafts`' "same box" rule, until custody row 2 replaces both.
 fn seat(navigation: Signal<Navigation>, cards: Signal<Cards>) -> Memo<u64> {
     let shown = std::cell::Cell::new((None::<Target>, 0));
     computed(move || {
