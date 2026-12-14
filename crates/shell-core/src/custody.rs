@@ -4,18 +4,21 @@
 
 use std::fmt;
 
-use kumochi_protocol::message::{Content, RunId, ThreadId, WorkingTask};
+use kumochi_protocol::message::{Content, GestureId, RunId, ThreadId, WorkingTask};
 
 use crate::presence::typing::Admission;
 
 #[cfg(test)]
 mod order_tests;
 mod slot;
+mod spoken;
 #[cfg(test)]
 mod tests;
 
 use slot::{Claim, Slot};
 pub use slot::{End, Why};
+use spoken::Hold;
+pub use spoken::{Enqueued, Follow, HoldRefused, Retirement};
 
 /// A conversation's draft. Selection never changes a key; only a run's name or its rollback does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -293,6 +296,8 @@ pub struct Custody {
     shown: Shown,
     pane: u64,
     pending: Option<Intent>,
+    hold: Option<Hold>,
+    owed: Option<(GestureId, u64)>,
     next: u64,
 }
 
@@ -304,6 +309,7 @@ impl fmt::Debug for Custody {
             .field("claims", &self.claims)
             .field("shown", &self.shown)
             .field("pending", &self.pending)
+            .field("hold", &self.hold)
             .finish_non_exhaustive()
     }
 }
@@ -352,10 +358,12 @@ impl Custody {
         self.pending = self.pending.filter(|intent| !ends(intent));
     }
 
-    /// Where box presses go from now on. Touches no editor, offer, claim or draft.
-    pub fn intent(&mut self, shown: Shown) {
+    /// Where box presses and holds go from now on. Touches no editor, offer, claim or draft.
+    pub fn intent(&mut self, shown: Shown) -> Retirement {
         self.shown = shown;
         self.pane += 1;
+        let addressed = self.box_slot();
+        self.retire(|hold| Some(hold.slot) != addressed)
     }
 
     /// Mounts `editor` on `slot`, which the pump projected under `pane`. The only way a slot is
@@ -703,6 +711,7 @@ impl Custody {
                 ..
             } => (pair, run, None),
         };
+        self.ran(run);
         let at = self
             .claims
             .iter()
@@ -756,6 +765,9 @@ impl Custody {
         if let Some(intent) = &mut self.pending {
             moves(&mut intent.slot);
         }
+        if let Some(hold) = &mut self.hold {
+            moves(&mut hold.slot);
+        }
         if let Shown::Detail(key) = &mut self.shown {
             moves(key);
         }
@@ -782,7 +794,11 @@ impl Custody {
     /// The pair closed: unconfirmed promotions go back to their New drafts first, so a thread
     /// number the next brain reuses never shows them, then every claim on it comes home as
     /// delivery unknown. Nothing is sent.
-    pub fn lost(&mut self, pair: u64, mut words: impl FnMut(u32) -> Option<Content>) -> Vec<Told> {
+    pub fn lost(
+        &mut self,
+        pair: u64,
+        mut words: impl FnMut(u32) -> Option<Content>,
+    ) -> (Vec<Told>, Retirement) {
         let threads: Vec<ThreadId> = self
             .provisional
             .iter()
@@ -797,27 +813,31 @@ impl Custody {
             .into_iter()
             .partition(|c| c.pair == pair);
         self.claims = kept;
-        lost.into_iter()
+        let told = lost
+            .into_iter()
             .map(|claim| self.home(claim, Why::DeliveryUnknown, |_, turn| words(turn)))
-            .collect()
+            .collect();
+        (told, self.lose(pair))
     }
 
-    /// Ends the claims and pending intent a veto covers; nothing they held comes back.
-    pub fn veto(&mut self, veto: Veto) {
+    /// Ends the claims, pending intent and hold a veto covers; nothing they held comes back.
+    pub fn veto(&mut self, veto: Veto) -> Retirement {
         let key = match veto {
             Veto::Stop => {
                 self.claims.clear();
                 self.pending = None;
-                return;
+                return self.retire(|_| true);
             }
             Veto::Erase => {
+                let retired = self.retire(|_| true);
                 *self = Self {
                     shown: self.shown,
                     pane: self.pane,
+                    owed: self.owed,
                     next: self.next,
                     ..Self::default()
                 };
-                return;
+                return retired;
             }
             Veto::Delete(thread) => {
                 let key = SlotKey::Task(thread);
@@ -839,5 +859,6 @@ impl Custody {
             }
         };
         self.close_pending(|intent| intent.slot == key);
+        self.retire(|hold| hold.slot == key)
     }
 }

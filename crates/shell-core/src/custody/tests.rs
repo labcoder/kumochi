@@ -1,7 +1,10 @@
-use kumochi_protocol::message::{Content, RunId, ThreadId, WorkingTask};
+use kumochi_protocol::message::{
+    Content, GestureId, HoldFailure, HoldStatus, RunId, ThreadId, WorkingTask,
+};
 
 use super::*;
 use crate::presence::typing::Admission;
+use crate::runs::RunTail;
 
 const MAIN: ThreadId = ThreadId(1);
 const A: ThreadId = ThreadId(10);
@@ -14,6 +17,8 @@ const WORKING_B: WorkingTask = WorkingTask {
     thread: B,
     run: RunId(50),
 };
+const G: GestureId = GestureId(3);
+
 fn facts() -> Facts<'static> {
     Facts {
         pair: Some(PAIR),
@@ -111,10 +116,35 @@ fn parked(c: &Custody, slot: SlotKey) -> String {
     c.slot(slot).expect("slot").parked.as_str().to_owned()
 }
 
+fn tail(run: u64) -> RunTail {
+    RunTail {
+        run: RunId(run),
+        thread: MAIN,
+        control_closed: false,
+        data_ended: false,
+    }
+}
+
+/// A hold on Kumo's box, moved to `stage` (0 staged, 1 open, 2 released, 3 adopted by run 9).
+fn holding(stage: u8) -> Custody {
+    let mut c = Custody::default();
+    c.hold(G, PAIR).expect("admitted");
+    if stage >= 1 {
+        c.opened(G);
+    }
+    if stage >= 2 {
+        c.released(G);
+    }
+    if stage >= 3 {
+        c.adopted(G, tail(9));
+    }
+    c
+}
+
 #[test]
 fn an_offer_closes_when_another_editor_mounts_on_its_host_and_not_on_a_stale_mount() {
     let mut c = Custody::default();
-    c.intent(Shown::Overview);
+    let _ = c.intent(Shown::Overview);
     let (card, _) = mount(&mut c, 1, PANEL, Field::Card, SlotKey::Task(A));
     let working = Facts {
         working: Some(WORKING_B),
@@ -124,7 +154,7 @@ fn an_offer_closes_when_another_editor_mounts_on_its_host_and_not_on_a_stale_mou
         panic!("a send that stops B asks first");
     };
     let stale = c.pane();
-    c.intent(Shown::Chat);
+    let _ = c.intent(Shown::Chat);
     assert_eq!(
         c.enter(EditorId(2), PANEL, Field::Box, SlotKey::Kumo, stale),
         Entered::Stale
@@ -134,7 +164,7 @@ fn an_offer_closes_when_another_editor_mounts_on_its_host_and_not_on_a_stale_mou
         c.pending.is_some(),
         "neither a stale mount nor another host closes it"
     );
-    c.intent(Shown::Detail(SlotKey::Task(B)));
+    let _ = c.intent(Shown::Detail(SlotKey::Task(B)));
     mount(&mut c, 4, PANEL, Field::Box, SlotKey::Task(B));
     assert_eq!(c.confirm(typed(card, 2), &offer, &working), Pressed::Stale);
 }
@@ -142,14 +172,14 @@ fn an_offer_closes_when_another_editor_mounts_on_its_host_and_not_on_a_stale_mou
 #[test]
 fn a_card_press_needs_the_overview_as_the_intent() {
     let mut c = Custody::default();
-    c.intent(Shown::Overview);
+    let _ = c.intent(Shown::Overview);
     let (card, _) = mount(&mut c, 1, PANEL, Field::Card, SlotKey::Task(A));
-    c.intent(Shown::Detail(SlotKey::Task(B)));
+    let _ = c.intent(Shown::Detail(SlotKey::Task(B)));
     assert_eq!(
         c.press(typed(card, 1), Kind::Plain, &facts()),
         Pressed::Stale
     );
-    c.intent(Shown::Overview);
+    let _ = c.intent(Shown::Overview);
     let not_needed = Facts {
         needs_you: &[],
         ..facts()
@@ -165,7 +195,7 @@ fn a_card_press_needs_the_overview_as_the_intent() {
 #[test]
 fn a_confirmation_queued_behind_open_spends_its_exact_offer_once() {
     let mut c = Custody::default();
-    c.intent(Shown::Overview);
+    let _ = c.intent(Shown::Overview);
     let (card, _) = mount(&mut c, 1, PANEL, Field::Card, SlotKey::Task(A));
     let working = Facts {
         working: Some(WORKING_B),
@@ -175,7 +205,7 @@ fn a_confirmation_queued_behind_open_spends_its_exact_offer_once() {
         panic!("asks first");
     };
     let new = c.new_draft();
-    c.intent(Shown::Detail(new));
+    let _ = c.intent(Shown::Detail(new));
     let sends = permit(c.confirm(typed(card, 1), &offer, &working));
     assert_eq!(
         (sends.target(), sends.replaces()),
@@ -190,13 +220,13 @@ fn a_confirmation_queued_behind_open_spends_its_exact_offer_once() {
 fn a_box_press_for_a_slot_the_intent_left_keeps_its_words() {
     let mut c = Custody::default();
     let kumo = boxed(&mut c, 1, SlotKey::Kumo);
-    c.intent(Shown::Detail(SlotKey::Task(A)));
+    let _ = c.intent(Shown::Detail(SlotKey::Task(A)));
     assert_eq!(
         c.press(typed(kumo, 5), Kind::Plain, &facts()),
         Pressed::Stale
     );
     assert_eq!(c.leave(typed(kumo, 5), "hello".into()), None);
-    c.intent(Shown::Chat);
+    let _ = c.intent(Shown::Chat);
     assert_eq!(
         mount(&mut c, 2, PANEL, Field::Box, SlotKey::Kumo).1,
         "hello"
@@ -249,7 +279,7 @@ fn a_resume_goes_only_with_its_own_ticket_editor_and_generation() {
     let Told::Resume(moved) = c.heard(Heard::Ready { pair: PAIR }, none) else {
         panic!("its own pair opened");
     };
-    c.intent(Shown::Overview);
+    let _ = c.intent(Shown::Overview);
     assert_eq!(c.resume(kumo, moved, Kind::Plain, &facts()), Pressed::Stale);
 }
 
@@ -265,10 +295,10 @@ fn a_stale_edit_or_press_never_touches_a_newer_generation() {
         Pressed::Stale
     );
     assert_eq!(c.leave(typed(after, 1), "draft".into()), None);
-    c.intent(Shown::Detail(SlotKey::Task(B)));
+    let _ = c.intent(Shown::Detail(SlotKey::Task(B)));
     let b = boxed(&mut c, 2, SlotKey::Task(B));
     assert_eq!(c.leave(b, Content::default()), None);
-    c.intent(Shown::Chat);
+    let _ = c.intent(Shown::Chat);
     let (again, draft) = mount(&mut c, 3, PANEL, Field::Box, SlotKey::Kumo);
     assert_eq!(draft, "draft");
     assert_eq!(
@@ -283,10 +313,10 @@ fn a_stale_edit_or_press_never_touches_a_newer_generation() {
 #[test]
 fn a_deleted_slot_is_not_recreated_by_a_late_event() {
     let mut c = Custody::default();
-    c.intent(Shown::Overview);
+    let _ = c.intent(Shown::Overview);
     let pane = c.pane();
     let (card, _) = mount(&mut c, 1, PANEL, Field::Card, SlotKey::Task(A));
-    c.veto(Veto::Delete(A));
+    let _ = c.veto(Veto::Delete(A));
     assert_eq!(c.leave(typed(card, 1), "late".into()), None);
     assert_eq!(
         c.press(typed(card, 1), Kind::Plain, &facts()),
@@ -331,10 +361,12 @@ fn a_refused_turn_goes_home_by_its_claim_whatever_is_selected() {
         Shown::Detail(new),
     ];
     for (turn, shown) in (1..).zip(moves) {
-        c.intent(Shown::Chat);
+        let _ = c.intent(Shown::Chat);
         let kumo = typed(boxed(&mut c, u64::from(turn), SlotKey::Kumo), 1);
+        c.hold(G, PAIR).expect("admitted");
         let after = send(&mut c, kumo, turn);
-        c.intent(shown);
+        let retired = c.intent(shown);
+        assert_eq!(retired.gesture(), Some(G));
         assert_eq!(c.leave(after, Content::default()), None);
         let told = c.heard(refused(PAIR, turn, Some(MAIN)), words("hi"));
         assert_eq!(
@@ -353,7 +385,7 @@ fn a_refused_turn_goes_home_by_its_claim_whatever_is_selected() {
 #[test]
 fn a_refusal_for_another_target_spends_no_claim() {
     let mut c = Custody::default();
-    c.intent(Shown::Detail(SlotKey::Task(A)));
+    let _ = c.intent(Shown::Detail(SlotKey::Task(A)));
     let a = typed(boxed(&mut c, 1, SlotKey::Task(A)), 1);
     let _ = send(&mut c, a, 4);
     assert_eq!(c.heard(refused(PAIR, 4, Some(B)), none), Told::Nothing);
@@ -423,9 +455,9 @@ fn a_held_unsent_item_refuses_the_next_send_and_is_never_evicted() {
     assert!(!c.stands(&offered), "the declined write can't land later");
     assert_eq!(c.restore(cleared, ""), None);
     assert_eq!(c.leave(moved, "mine".into()), None);
-    c.intent(Shown::Overview);
-    c.veto(Veto::Stop);
-    c.intent(Shown::Chat);
+    let _ = c.intent(Shown::Overview);
+    let _ = c.veto(Veto::Stop);
+    let _ = c.intent(Shown::Chat);
     let (again, draft) = mount(&mut c, 2, PANEL, Field::Box, SlotKey::Kumo);
     assert_eq!(draft, "mine");
     assert_eq!(c.held(SlotKey::Kumo), Some(Why::NotSent));
@@ -448,12 +480,25 @@ fn one_unnamed_turn_per_slot_reserves_its_home() {
         c.press(typed(cleared, 1), Kind::Plain, &facts()),
         Pressed::Kept(Keep::Busy)
     );
-    c.intent(Shown::Detail(SlotKey::Task(A)));
+    let _ = c.intent(Shown::Detail(SlotKey::Task(A)));
     let a = typed(boxed(&mut c, 2, SlotKey::Task(A)), 1);
     let _ = send(&mut c, a, 2);
-    c.intent(Shown::Chat);
+    let _ = c.intent(Shown::Chat);
     let _ = c.heard(named(1, 5, MAIN), none);
     let _ = permit(c.press(typed(cleared, 1), Kind::Plain, &facts()));
+}
+
+#[test]
+fn a_retired_hold_never_blocks_a_typed_press() {
+    let mut c = holding(2);
+    let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+    let retired = c.intent(Shown::Detail(SlotKey::Task(A)));
+    assert_eq!(retired.cancel(), Some((G, PAIR)));
+    let a = typed(boxed(&mut c, 2, SlotKey::Task(A)), 1);
+    let _ = permit(c.press(a, Kind::Plain, &facts()));
+    let _ = c.intent(Shown::Chat);
+    let _ = permit(c.press(kumo, Kind::Plain, &facts()));
+    assert_eq!(c.hold(GestureId(4), PAIR), Err(HoldRefused::Owed));
 }
 
 #[test]
@@ -500,7 +545,7 @@ fn a_named_turn_keeps_its_claim_until_answering_or_its_end() {
 /// A New draft `n` sent as turn 1 from editor 1 and left, so its slot is parked and empty.
 fn new_sent(c: &mut Custody) -> SlotKey {
     let new = c.new_draft();
-    c.intent(Shown::Detail(new));
+    let _ = c.intent(Shown::Detail(new));
     let source = typed(boxed(c, 1, new), 1);
     let cleared = send(c, source, 1);
     assert_eq!(c.leave(cleared, Content::default()), None);
@@ -513,7 +558,7 @@ fn an_unkept_new_turn_returns_to_the_provisional_slot_that_sent_it() {
     let first = new_sent(&mut c);
     let _ = c.heard(named(1, 5, T), none);
     let second = c.new_draft();
-    c.intent(Shown::Detail(second));
+    let _ = c.intent(Shown::Detail(second));
     let (other, _) = mount(&mut c, 2, PANEL, Field::Box, second);
     let told = c.heard(ended(5, T, End::Unkept), words("one"));
     assert_eq!(
@@ -538,7 +583,7 @@ fn a_name_promotes_only_the_new_slot_that_sent_it() {
     let mut c = Custody::default();
     let first = new_sent(&mut c);
     let second = c.new_draft();
-    c.intent(Shown::Detail(second));
+    let _ = c.intent(Shown::Detail(second));
     let (other, _) = mount(&mut c, 2, PANEL, Field::Box, second);
     let _ = c.heard(named(1, 5, T), none);
     assert!(c.slot(first).is_none(), "the sender became the task");
@@ -556,7 +601,7 @@ fn a_lost_pair_returns_unanswered_turns_as_delivery_unknown_and_sends_nothing() 
     let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
     let kumo = send(&mut c, kumo, 1);
     assert_eq!(c.leave(kumo, Content::default()), None);
-    c.intent(Shown::Detail(SlotKey::Task(A)));
+    let _ = c.intent(Shown::Detail(SlotKey::Task(A)));
     let a = typed(boxed(&mut c, 2, SlotKey::Task(A)), 1);
     let a = send(&mut c, a, 2);
     let _ = c.heard(named(2, 6, A), none);
@@ -565,7 +610,8 @@ fn a_lost_pair_returns_unanswered_turns_as_delivery_unknown_and_sends_nothing() 
         ..facts()
     };
     assert_eq!(c.press(typed(a, 1), Kind::Plain, &waits), Pressed::Waiting);
-    let told = c.lost(PAIR, |turn| Some(format!("t{turn}").into()));
+    let (told, retired) = c.lost(PAIR, |turn| Some(format!("t{turn}").into()));
+    assert_eq!(retired.gesture(), None);
     let whys: Vec<_> = told
         .iter()
         .map(|told| match told {
@@ -592,7 +638,7 @@ fn a_reused_turn_number_on_the_next_pair_matches_no_old_claim() {
     let mut c = Custody::default();
     let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
     let cleared = send(&mut c, kumo, 1);
-    let told = c.lost(PAIR, |_| Some("old".into()));
+    let (told, _) = c.lost(PAIR, |_| Some("old".into()));
     let restored = home_write(told.into_iter().next().expect("one")).expect("offered");
     let next = Facts {
         pair: Some(PAIR + 1),
@@ -623,14 +669,14 @@ fn esc_delete_clear_and_erase_end_a_claim_before_any_return() {
             } else {
                 Shown::Detail(slot)
             };
-            c.intent(shown);
+            let _ = c.intent(shown);
             let source = typed(boxed(c, 1, slot), 1);
             let cleared = send(c, source, 1);
             assert_eq!(c.leave(typed(cleared, 1), "later".into()), None);
         };
         let mut c = Custody::default();
         setup(&mut c);
-        c.veto(veto);
+        let _ = c.veto(veto);
         assert!(c.claims.is_empty(), "{veto:?} ends the claim");
         assert_eq!(c.heard(refused(PAIR, 1, Some(target)), none), Told::Nothing);
 
@@ -638,7 +684,7 @@ fn esc_delete_clear_and_erase_end_a_claim_before_any_return() {
         setup(&mut c);
         let _ = home_write(c.heard(refused(PAIR, 1, Some(target)), words("x")));
         assert_eq!(c.held(slot), Some(Why::NotSent));
-        c.veto(veto);
+        let _ = c.veto(veto);
         assert_eq!(
             c.held(slot).is_some(),
             keeps_item,
@@ -655,12 +701,12 @@ fn a_second_editor_takes_the_words_and_ends_the_firsts_pending_action() {
     };
     // The detail box enters before the card leaves: its takeover waits for the card's words.
     let mut c = Custody::default();
-    c.intent(Shown::Overview);
+    let _ = c.intent(Shown::Overview);
     let (card, _) = mount(&mut c, 1, PANEL, Field::Card, SlotKey::Task(A));
     let Pressed::Asked(offer) = c.press(typed(card, 4), Kind::Plain, &working) else {
         panic!("asks first");
     };
-    c.intent(Shown::Detail(SlotKey::Task(A)));
+    let _ = c.intent(Shown::Detail(SlotKey::Task(A)));
     let pane = c.pane();
     let detail = EditorId(2);
     assert_eq!(
@@ -676,10 +722,10 @@ fn a_second_editor_takes_the_words_and_ends_the_firsts_pending_action() {
 
     // The card leaves first.
     let mut c = Custody::default();
-    c.intent(Shown::Overview);
+    let _ = c.intent(Shown::Overview);
     let (card, _) = mount(&mut c, 1, PANEL, Field::Card, SlotKey::Task(A));
     assert_eq!(c.leave(typed(card, 3), "other words".into()), None);
-    c.intent(Shown::Detail(SlotKey::Task(A)));
+    let _ = c.intent(Shown::Detail(SlotKey::Task(A)));
     assert_eq!(
         mount(&mut c, 2, WINDOW, Field::Box, SlotKey::Task(A)).1,
         "other words"
@@ -689,7 +735,7 @@ fn a_second_editor_takes_the_words_and_ends_the_firsts_pending_action() {
 #[test]
 fn a_tasks_draft_is_never_written_to_kumos_editor() {
     let mut c = Custody::default();
-    c.intent(Shown::Detail(SlotKey::Task(A)));
+    let _ = c.intent(Shown::Detail(SlotKey::Task(A)));
     let a = boxed(&mut c, 1, SlotKey::Task(A));
     assert_eq!(c.leave(typed(a, 1), "for A".into()), None);
     let pane = c.pane();
@@ -697,7 +743,7 @@ fn a_tasks_draft_is_never_written_to_kumos_editor() {
         c.enter(EditorId(2), PANEL, Field::Box, SlotKey::Kumo, pane),
         Entered::Stale
     );
-    c.intent(Shown::Chat);
+    let _ = c.intent(Shown::Chat);
     assert_eq!(mount(&mut c, 3, PANEL, Field::Box, SlotKey::Kumo).1, "");
     assert_eq!(parked(&c, SlotKey::Task(A)), "for A");
 }
@@ -743,6 +789,119 @@ fn a_frame_link_refused_spends_nothing() {
 }
 
 #[test]
+fn leaving_a_holds_slot_retires_it_as_the_case_its_state_requires() {
+    let expected = [
+        (None, false, Follow::Nothing),
+        (Some((G, PAIR)), false, Follow::Nothing),
+        (Some((G, PAIR)), true, Follow::Nothing),
+        (Some((G, PAIR)), false, Follow::Quiet(tail(9))),
+    ];
+    for (stage, (cancel, late, follow)) in (0..).zip(expected) {
+        let mut c = holding(stage);
+        let retired = c.intent(Shown::Overview);
+        assert!(!c.speaks(G), "stage {stage} no longer speaks");
+        assert_eq!(
+            (retired.gesture(), retired.cancel(), retired.late()),
+            (Some(G), cancel, late),
+            "stage {stage}"
+        );
+        assert_eq!(
+            c.published(retired, Enqueued::Accepted),
+            follow,
+            "stage {stage}"
+        );
+    }
+}
+
+#[test]
+fn the_speaker_follows_only_an_accepted_cancel_of_an_adopted_hold() {
+    for (outcome, follow) in [
+        (Enqueued::Accepted, Follow::Quiet(tail(9))),
+        (Enqueued::Covered, Follow::Nothing),
+        (Enqueued::Failed, Follow::Seal),
+        (Enqueued::NotNeeded, Follow::Nothing),
+    ] {
+        let mut c = holding(3);
+        let retired = c.veto(Veto::Stop);
+        assert_eq!(c.published(retired, outcome), follow, "{outcome:?}");
+    }
+    let mut c = holding(3);
+    let retired = c.veto(Veto::Stop);
+    let _ = c.lost(PAIR, |_| None);
+    assert_eq!(c.published(retired, Enqueued::Accepted), Follow::Nothing);
+}
+
+#[test]
+fn a_released_retirement_expects_a_late_run_and_an_unreleased_one_does_not() {
+    assert!(!holding(1).intent(Shown::Overview).late(), "open");
+    assert!(holding(2).intent(Shown::Overview).late(), "released");
+    assert!(
+        !holding(3).intent(Shown::Overview).late(),
+        "adopted names its run"
+    );
+}
+
+#[test]
+fn the_next_hold_waits_for_the_cancel_to_be_enqueued_or_the_pair_to_close() {
+    let mut c = holding(1);
+    let retired = c.intent(Shown::Detail(SlotKey::Task(A)));
+    let _ = c.intent(Shown::Chat);
+    assert_eq!(c.hold(GestureId(4), PAIR), Err(HoldRefused::Owed));
+    let _ = c.published(retired, Enqueued::NotNeeded);
+    assert_eq!(c.hold(GestureId(4), PAIR), Err(HoldRefused::Owed));
+    assert_eq!(c.hold(GestureId(4), PAIR + 1), Ok(()));
+
+    let mut c = holding(1);
+    let retired = c.intent(Shown::Chat);
+    assert_eq!(
+        retired.gesture(),
+        None,
+        "the hold's own slot is still addressed"
+    );
+    let retired = c.veto(Veto::Stop);
+    assert_eq!(c.published(retired, Enqueued::Accepted), Follow::Nothing);
+    assert_eq!(c.hold(GestureId(4), PAIR), Ok(()));
+
+    let mut c = holding(1);
+    let _retired = c.veto(Veto::Stop);
+    let _ = c.lost(PAIR, |_| None);
+    assert_eq!(c.hold(GestureId(4), PAIR), Ok(()));
+}
+
+#[test]
+fn a_refused_second_hold_leaves_the_first_untouched() {
+    let mut c = holding(1);
+    assert_eq!(c.hold(GestureId(4), PAIR), Err(HoldRefused::Busy));
+    assert!(c.speaks(G), "the first hold still speaks");
+    let mut c = Custody::default();
+    let _ = c.intent(Shown::Overview);
+    assert_eq!(c.hold(G, PAIR), Err(HoldRefused::Nowhere));
+}
+
+#[test]
+fn a_negative_status_after_release_ends_the_hold_with_no_cancel() {
+    let mut c = holding(2);
+    c.status(G, HoldStatus::Transcribing);
+    c.status(GestureId(4), HoldStatus::Empty);
+    assert!(
+        c.hold.is_some(),
+        "a positive or foreign status ends nothing"
+    );
+    c.status(G, HoldStatus::Failed(HoldFailure::Busy));
+    let retired = c.intent(Shown::Overview);
+    assert_eq!((retired.gesture(), retired.cancel()), (None, None));
+    let _ = c.intent(Shown::Chat);
+    assert_eq!(c.hold(GestureId(4), PAIR), Ok(()));
+    let mut c = holding(3);
+    c.status(G, HoldStatus::Cancelled);
+    assert_eq!(
+        c.veto(Veto::Stop).cancel(),
+        Some((G, PAIR)),
+        "the run owns an adopted hold"
+    );
+}
+
+#[test]
 fn custody_debug_prints_no_words() {
     const MARK: &str = "sentinel-c7f2";
     let mut c = Custody::default();
@@ -750,15 +909,15 @@ fn custody_debug_prints_no_words() {
     let cleared = send(&mut c, kumo, 1);
     let told = c.heard(refused(PAIR, 1, Some(MAIN)), |_, _| Some(MARK.into()));
     assert_eq!(c.leave(typed(cleared, 1), MARK.into()), None);
-    c.intent(Shown::Detail(SlotKey::Task(A)));
+    let _ = c.intent(Shown::Detail(SlotKey::Task(A)));
     let a = typed(boxed(&mut c, 2, SlotKey::Task(A)), 1);
     let pressed = c.press(a, Kind::Plain, &facts());
     let sent = match pressed {
         Pressed::Send(permit) => c.sent(permit, 2),
         other => panic!("{other:?}"),
     };
-    c.veto(Veto::Stop);
-    let printed = format!("{c:?} {told:?} {sent:?}");
+    let retired = c.veto(Veto::Stop);
+    let printed = format!("{c:?} {told:?} {sent:?} {retired:?}");
     assert!(!printed.contains(MARK), "Debug printed the words");
     let bytes = format!("{:?}", MARK.as_bytes());
     assert!(
@@ -771,7 +930,7 @@ fn custody_debug_prints_no_words() {
 #[test]
 fn an_offer_needs_the_edit_count_it_was_made_at() {
     let mut c = Custody::default();
-    c.intent(Shown::Overview);
+    let _ = c.intent(Shown::Overview);
     let (card, _) = mount(&mut c, 1, PANEL, Field::Card, SlotKey::Task(A));
     let working = Facts {
         working: Some(WORKING_B),
@@ -806,7 +965,7 @@ fn an_unkept_failure_keeps_a_new_task_a_sibling_still_addresses_and_rolls_back_a
     let mut c = Custody::default();
     let first = new_sent(&mut c);
     let _ = c.heard(named(1, 5, T), none);
-    c.intent(Shown::Detail(SlotKey::Task(T)));
+    let _ = c.intent(Shown::Detail(SlotKey::Task(T)));
     let sibling = typed(boxed(&mut c, 2, SlotKey::Task(T)), 1);
     let permit = permit(c.press(sibling, Kind::Plain, &facts()));
     assert_eq!(permit.target(), Some(T));
@@ -817,7 +976,7 @@ fn an_unkept_failure_keeps_a_new_task_a_sibling_still_addresses_and_rolls_back_a
     let mut c = Custody::default();
     let first = new_sent(&mut c);
     let _ = c.heard(named(1, 5, T), none);
-    c.veto(Veto::Stop);
+    let _ = c.veto(Veto::Stop);
     assert_eq!(c.heard(ended(5, T, End::Unkept), none), Told::Nothing);
     assert!(
         c.slot(first).is_some(),
@@ -834,7 +993,7 @@ fn a_lost_pair_detaches_an_unconfirmed_new_task_before_its_thread_is_reused() {
     let mut c = Custody::default();
     let first = new_sent(&mut c);
     let _ = c.heard(named(1, 5, T), none);
-    let told = c.lost(PAIR, |_| Some("one".into()));
+    let (told, _) = c.lost(PAIR, |_| Some("one".into()));
     assert_eq!(
         told,
         [Told::Home {
@@ -848,7 +1007,7 @@ fn a_lost_pair_detaches_an_unconfirmed_new_task_before_its_thread_is_reused() {
         ..facts()
     };
     let second = c.new_draft();
-    c.intent(Shown::Detail(second));
+    let _ = c.intent(Shown::Detail(second));
     let source = typed(boxed(&mut c, 2, second), 1);
     let sends = permit(c.press(source, Kind::Plain, &next));
     let _ = c.sent(sends, 1);
@@ -879,11 +1038,11 @@ fn a_newer_send_disposes_only_its_own_slots_named_turn_once_link_takes_it() {
     let _ = home_write(c.heard(refused(PAIR, 2, Some(MAIN)), words("b")));
 
     let mut c = Custody::default();
-    c.intent(Shown::Detail(SlotKey::Task(A)));
+    let _ = c.intent(Shown::Detail(SlotKey::Task(A)));
     let a = typed(boxed(&mut c, 1, SlotKey::Task(A)), 1);
     let _ = send(&mut c, a, 1);
     let _ = c.heard(named(1, 5, A), none);
-    c.intent(Shown::Chat);
+    let _ = c.intent(Shown::Chat);
     let kumo = typed(boxed(&mut c, 2, SlotKey::Kumo), 1);
     let replacing = permit(c.press(kumo, Kind::Plain, &facts()));
     assert_eq!(c.sent(replacing, 2).disposed, None);
@@ -906,19 +1065,18 @@ fn a_clear_or_erase_withdraws_an_unsettled_write_and_its_item() {
     let cleared = send(&mut c, kumo, 1);
     let offered = home_write(c.heard(refused(PAIR, 1, Some(MAIN)), words("x"))).expect("offered");
     assert!(c.stands(&offered), "offered");
-    c.veto(Veto::ClearMain);
+    let _ = c.veto(Veto::ClearMain);
     assert!(!c.stands(&offered), "withdrawn");
     assert_eq!(c.held(SlotKey::Kumo), None);
     let _ = permit(c.press(typed(cleared, 1), Kind::Plain, &facts()));
 }
-
 #[test]
 fn the_view_applies_a_write_only_while_it_stands() {
     let mut c = Custody::default();
     let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
     let cleared = send(&mut c, kumo, 1);
     let offered = home_write(c.heard(refused(PAIR, 1, Some(MAIN)), words("x"))).expect("offered");
-    c.veto(Veto::ClearMain);
+    let _ = c.veto(Veto::ClearMain);
     assert!(!c.stands(&offered), "the clear withdrew it");
     let applied_anyway = at(EditorId(1), &offered);
     c.took(applied_anyway);

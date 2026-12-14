@@ -100,6 +100,30 @@ item's words, then a blank line, then the field's words, and the item stays rese
 them. Nothing evicts an item: a press is refused while one is held and a slot has at most one claim.
 Canned words (Carry on, Repeat) never come home.
 
+## The spoken path
+
+~~~mermaid
+stateDiagram-v2
+  [*] --> Staged: hold, admitted for the box's slot
+  Staged --> Open: opened (recognition enqueued)
+  Open --> Released: released (KeyUp accepted)
+  Released --> Adopted: adopted (Thinking named its run)
+  Adopted --> [*]: its run answers or ends
+  Staged --> [*]: retire, Unpublished
+  Open --> [*]: retire, Published; or a negative status
+  Released --> [*]: retire, Published and late; or a negative status
+  Adopted --> [*]: retire, Adopted with its run
+~~~
+
+`intent` leaving the hold's slot, a `veto` that covers it, and `lost` retire it, returning a `Retirement`
+whose case its state decides: nothing, local teardown only, one cancel (`late()` when the brain may still
+name its run), one cancel then quiet of exactly the adopted run, or local teardown on a lost pair. The
+executor reports the cancel's enqueue to `published`: only `Accepted` for an adopted hold returns
+`Follow::Quiet(run)`; `Failed` returns `Follow::Seal`; a stale report changes nothing. A new hold is refused
+while a hold is live, and while a retired hold's cancel is owed on the same pair, until the cancel is
+accepted or covered or the pair closes. A typed press never reads that debt. `hold` checks every refusal
+before it changes anything. A negative status ends an un-adopted hold with no cancel.
+
 ## Not here
 
 Native node reuse, real speaker quiet and pipe delivery are outside the reducer: the mounted and queued

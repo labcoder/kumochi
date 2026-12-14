@@ -3,10 +3,11 @@
 //! the ledger or a step allowed to dispose of it; each refusal reads its words at most once; and
 //! once every blocker clears, a fresh press in Kumo's box sends.
 
-use kumochi_protocol::message::{Content, RunId, ThreadId};
+use kumochi_protocol::message::{Content, GestureId, RunId, ThreadId};
 
 use super::*;
 use crate::presence::typing::Admission;
+use crate::runs::RunTail;
 
 const MAIN: ThreadId = ThreadId(1);
 const A: ThreadId = ThreadId(10);
@@ -371,7 +372,7 @@ impl World {
                 self.dispose(|left| left.pair == entry.pair && left.turn == entry.turn);
             }
             Step::Show(shown) => {
-                self.c.intent(shown);
+                let _ = self.c.intent(shown);
             }
             Step::Veto(veto) => {
                 match veto {
@@ -398,12 +399,12 @@ impl World {
                         self.unmount(|_| true);
                     }
                 }
-                self.c.veto(veto);
+                let _ = self.c.veto(veto);
             }
             Step::Lose => {
                 let pair = self.pair;
                 let ledger = &mut self.ledger;
-                let told = self.c.lost(pair, |turn| Some(take(ledger, pair, turn)));
+                let (told, _) = self.c.lost(pair, |turn| Some(take(ledger, pair, turn)));
                 for told in told {
                     assert!(
                         matches!(
@@ -698,4 +699,100 @@ fn pinned_new_one_sent_new_two_opened_new_one_refused() {
     ]);
     assert_eq!(parse(&world.c.slot(first).expect("first").parked), [1]);
     assert_eq!(world.editors[1].field, [2]);
+}
+
+const G: GestureId = GestureId(3);
+
+fn tail(run: u64) -> RunTail {
+    RunTail {
+        run: RunId(run),
+        thread: MAIN,
+        control_closed: false,
+        data_ended: false,
+    }
+}
+
+/// A released hold retired by intent elsewhere, its run named before or after; then typing in the
+/// new box, a refusal, a replayed press and a fresh one, which meets the unsent item first.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Named {
+    BeforeRetire,
+    AfterRetire,
+}
+
+fn spoken_trace(named: Named) {
+    let named_first = named == Named::BeforeRetire;
+    let mut world = World::new();
+    world.step(Step::Enter(SlotKey::Kumo));
+    world.c.hold(G, world.pair).expect("admitted");
+    world.c.opened(G);
+    world.c.released(G);
+    if named_first {
+        world.c.adopted(G, tail(9));
+    }
+    let retired = world.c.intent(Shown::Detail(SlotKey::Task(A)));
+    assert_eq!(retired.cancel(), Some((G, world.pair)));
+    assert_eq!(
+        retired.late(),
+        !named_first,
+        "only an unnamed release expects a late run"
+    );
+    if !named_first {
+        world.c.adopted(G, tail(9));
+    }
+    assert!(!world.c.speaks(G), "the retired hold takes no audio");
+    assert_eq!(
+        world.c.hold(GestureId(4), world.pair),
+        Err(HoldRefused::Owed)
+    );
+    let follow = world.c.published(retired, Enqueued::Accepted);
+    assert_eq!(
+        follow == Follow::Quiet(tail(9)),
+        named_first,
+        "quiet only an adopted run"
+    );
+    let trace = [
+        Step::Enter(SlotKey::Task(A)),
+        Step::Type(Ed::Latest),
+        Step::Press(Ed::Latest),
+        Step::Type(Ed::Latest),
+        Step::Clear(Ed::Latest),
+        Step::Refuse,
+        Step::Deliver,
+    ];
+    let mut replay = None;
+    for (at, &step) in trace.iter().enumerate() {
+        if matches!(step, Step::Press(_)) {
+            replay = world.editors.last().map(|editor| editor.source);
+        }
+        world.step(step);
+        world.check(&trace[..=at]);
+    }
+    let facts = world.facts();
+    let replay = replay.expect("captured before the press");
+    assert_eq!(world.c.press(replay, Kind::Plain, &facts), Pressed::Stale);
+    let fresh = world.editors.last().expect("the box").source;
+    assert_eq!(
+        world.c.press(fresh, Kind::Plain, &facts),
+        Pressed::Kept(Keep::Held)
+    );
+    world.step(Step::Restore(Ed::Latest));
+    world.step(Step::Deliver);
+    let restored = world.editors.last().expect("the box").source;
+    let pressed = world.c.press(restored, Kind::Plain, &world.facts());
+    assert!(
+        matches!(pressed, Pressed::Send(_)),
+        "the restored words send: {pressed:?}"
+    );
+    assert_eq!(world.c.hold(GestureId(4), world.pair), Ok(()));
+}
+
+#[test]
+fn pinned_a_released_hold_retired_before_its_name() {
+    spoken_trace(Named::AfterRetire);
+}
+
+#[test]
+fn pinned_a_released_hold_named_before_it_is_retired() {
+    spoken_trace(Named::BeforeRetire);
 }
