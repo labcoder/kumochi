@@ -16,6 +16,11 @@ use super::*;
 use crate::connections::chat::request::Message;
 
 const TEXT: &[u8] = include_bytes!("../../../fixtures/local/synthetic-llama-server-text.sse");
+const REFUSALS: [&[u8]; 3] = [
+    include_bytes!("../../../fixtures/local/llama-server-b12774-refuses-tools.http"),
+    include_bytes!("../../../fixtures/local/llama-server-b12774-refuses-picture.http"),
+    include_bytes!("../../../fixtures/local/ollama-0.40.19-refuses-picture.http"),
+];
 const EVENTS: &str =
     "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
 /// How long a test waits to be sure something didn't happen.
@@ -196,6 +201,21 @@ async fn a_refusal_is_its_status_alone_and_its_body_is_never_waited_for() {
             "{status}"
         );
         hold.notify_one();
+        join(server).await;
+    }
+}
+
+/// Tools sent without the template engine, and a picture sent with no projector: both servers
+/// answer 500 with a length and `Connection: close`, so the shared head parser reads the status.
+#[tokio::test]
+async fn each_recorded_refusal_reads_as_its_status() {
+    for recorded in REFUSALS {
+        let (listener, endpoint) = listener().await;
+        let server = serve(listener, recorded.to_vec());
+        assert_eq!(
+            run(endpoint).await,
+            (String::new(), Err(Failure::Refused { status: 500 }))
+        );
         join(server).await;
     }
 }
