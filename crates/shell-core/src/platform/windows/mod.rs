@@ -13,7 +13,7 @@ pub(super) mod screen_watch;
 #[cfg(test)]
 pub(crate) use credential::assert_offline_native_header;
 pub(crate) use credential::{WindowsKeyStageWriter, read_instance};
-pub use folders::data_dir;
+pub use folders::{data_dir, profile_folder};
 pub(crate) use pipe::PipeClient;
 pub use pipe::session_id;
 pub(crate) use process::launch_detached;

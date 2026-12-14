@@ -6,8 +6,6 @@ use std::rc::Rc;
 
 use kumochi_protocol::message::Content;
 use kumochi_shell_core::custody::{Answer, EditorId, Entered, Field, Pane, SlotKey, Source, Write};
-use kumochi_shell_core::presence::typing::{self, Submission};
-use kumochi_shell_core::runs::Target;
 use kumochi_shell_core::strings::Text;
 use nsh_core::element::{Owner, Signal, Stored, create_root, signal, stored, untracked};
 
@@ -83,9 +81,10 @@ impl Editors {
     /// Which field a tell is for: a card's reply, or the box's, also once its editor is gone.
     pub(crate) fn field(self, told: &BoxTold) -> Field {
         let editor = match told {
-            BoxTold::Entered { editor, .. } | BoxTold::Kept { editor, .. } => Some(*editor),
+            BoxTold::Entered { editor, .. } => Some(*editor),
             BoxTold::Write(write) | BoxTold::Clear { write, .. } => Some(write.editor),
             BoxTold::Resume(_) => self.pressed.get(),
+            BoxTold::Kept { .. } => return Field::Box,
             BoxTold::Unsent { .. } => return Field::Card,
         };
         self.mounted.with(|all| {
@@ -169,21 +168,6 @@ impl Editors {
         self.entered(editor, Entered::Stale);
     }
 
-    /// A Carry on's answer, from the pump's own path: the box that shows `to` settles it as
-    /// today's box did, which counts as an edit.
-    pub(crate) fn answered(self, to: Target, sent: &str, submission: Submission) {
-        self.rewrite(to, |draft| typing::settle(draft, sent, submission));
-    }
-
-    /// Words the pump's own path gives back, into `to`'s box while it is empty.
-    pub(crate) fn restore(self, to: Target, words: Content) {
-        self.rewrite(to, |draft| {
-            if let Some(words) = typing::restore(draft, words) {
-                words.as_str().clone_into(draft);
-            }
-        });
-    }
-
     /// The words of the box that writes now, as a person reads them; empty when none writes.
     #[cfg(test)]
     pub(crate) fn shown_for_tests(self) -> String {
@@ -229,19 +213,6 @@ impl Editors {
         for editor in waiting {
             let entered = custody.enter(editor, Host(0), Field::Box, SlotKey::Kumo, pane);
             let _ = self.told(BoxTold::Entered { editor, entered });
-        }
-    }
-
-    fn rewrite(self, to: Target, change: impl FnOnce(&mut String)) {
-        let shown = self.mounted.with(|all| {
-            (all.iter().filter(|m| !m.left))
-                .map(|m| m.editor)
-                .find(|e| e.phase.get_untracked() == Phase::Writes && e.shows(to))
-        });
-        if let Some(editor) = shown {
-            let mut draft = editor.draft.get_untracked();
-            change(&mut draft);
-            editor.edited(&draft);
         }
     }
 }
@@ -315,13 +286,6 @@ impl BoxEditor {
             self.post(input(at, self.draft.get_untracked()));
         }
         at.is_some()
-    }
-
-    fn shows(self, to: Target) -> bool {
-        matches!(
-            (self.entered.get().map(|(slot, _)| slot), to),
-            (Some(SlotKey::Kumo), Target::Kumo) | (Some(SlotKey::New(_)), Target::New)
-        ) || matches!(self.entered.get(), Some((SlotKey::Task(t), _)) if to == Target::Task(t))
     }
 
     /// The pump's projection for a shown box: it enters `slot` unless it already writes there. A
