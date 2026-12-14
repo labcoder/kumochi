@@ -2364,7 +2364,7 @@ async fn a_local_turn_is_stored_only_bound_to_its_server() {
                 RunId(5),
                 "refusedscreen",
                 Some((7, false)),
-                Some(HeldScreen::Attached),
+                Some(HeldScreen::Screen),
             ),
             RunId(5),
             Some(ErrorKey::ScreenUnavailable.into()),
@@ -2374,7 +2374,7 @@ async fn a_local_turn_is_stored_only_bound_to_its_server() {
                 RunId(6),
                 "storedscreen",
                 Some((7, true)),
-                Some(HeldScreen::Attached),
+                Some(HeldScreen::Screen),
             ),
             RunId(6),
             None,
@@ -2419,7 +2419,7 @@ async fn a_local_turn_is_stored_only_bound_to_its_server() {
         .query_row("SELECT count(*) FROM runs", [], |row| row.get(0))
         .expect("runs");
     assert_eq!(runs, 4);
-    for (id, expected) in [(6, "pending_attached"), (7, "model_cant_see")] {
+    for (id, expected) in [(6, "pending_screen"), (7, "model_cant_see")] {
         let held: Option<String> = store
             .conn_for_tests()
             .query_row("SELECT screen FROM runs WHERE id = ?1", [id], |row| {

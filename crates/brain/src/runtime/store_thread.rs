@@ -1159,10 +1159,7 @@ fn turn_route(
     Ok(match (store.saved_route(thread)?, local_default) {
         (Some(ConnectionKind::LocalChat), _) => match local {
             None => Err(ErrorKey::LocalOff.into()),
-            Some(local)
-                if matches!(screen, Some(HeldScreen::Attached | HeldScreen::Screen))
-                    && !local.screen =>
-            {
+            Some(local) if screen.is_some_and(HeldScreen::is_picture) && !local.screen => {
                 Err(ErrorKey::ScreenUnavailable.into())
             }
             Some(local) => Ok(Some(ConnectionTag(local.tag))),

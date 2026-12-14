@@ -203,7 +203,7 @@ impl super::Run {
     pub(super) fn carried(&self) -> Option<super::lease::Carried> {
         let screen = self.screen.as_ref().filter(|screen| !screen.told)?;
         let outcome = screen.screen.held();
-        if !matches!(outcome, HeldScreen::Attached | HeldScreen::Screen) {
+        if !outcome.is_picture() {
             return None;
         }
         Some(super::lease::Carried {
