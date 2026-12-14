@@ -491,10 +491,7 @@ fn project(
             // The live preview stands for it until it hands over.
         } else if is_work(&event.kind) {
             if !fold_work(&mut rows, group, threads) {
-                if let Some(steps) = drawn_steps(&rows, group) {
-                    let steps = rows.remove(steps);
-                    rows.push(steps);
-                } else {
+                if !take_drawn_steps(&mut rows, group) {
                     let day = day_at(event.created_ms);
                     if days.insert(day) {
                         rows.push((RowKey::Day(day), Row::Day));
@@ -574,11 +571,10 @@ fn fold_work(rows: &mut [(RowKey, Row)], group: &[PageEvent], threads: &Threads)
     true
 }
 
-/// The index of the steps-only row a draw call in `group` takes in: the store writes a drawing's
-/// steps as they commit, ahead of the reply text heard before the call, but live the call's row
-/// stands where it started.
-fn drawn_steps(rows: &[(RowKey, Row)], group: &[PageEvent]) -> Option<usize> {
-    let run = group[0].run?;
+/// Moves the run's steps-only row to the end for a draw call in `group` to fold into: the store
+/// writes a drawing's steps as they commit, ahead of the reply text heard before the call, but
+/// live the call's row stands where it started.
+fn take_drawn_steps(rows: &mut Vec<(RowKey, Row)>, group: &[PageEvent]) -> bool {
     let draws = group.iter().any(|event| {
         matches!(
             event.kind,
@@ -588,17 +584,24 @@ fn drawn_steps(rows: &[(RowKey, Row)], group: &[PageEvent]) -> Option<usize> {
             }
         )
     });
-    let at = rows
+    let Some(at) = rows
         .iter()
-        .rposition(|(_, row)| matches!(row, Row::Work(_) | Row::Mine(_)))?;
-    match &rows[at].1 {
-        Row::Work(work)
-            if draws && work.run == run && work.events.is_some() && !work.tally.lists() =>
-        {
-            Some(at)
-        }
-        _ => None,
+        .rposition(|(_, row)| matches!(row, Row::Work(_) | Row::Mine(_)))
+    else {
+        return false;
+    };
+    let steps = matches!(
+        &rows[at].1,
+        Row::Work(work) if draws
+            && Some(work.run) == group[0].run
+            && work.events.is_some()
+            && !work.tally.lists()
+    );
+    if steps {
+        let steps = rows.remove(at);
+        rows.push(steps);
     }
+    steps
 }
 
 /// The live answer's text parts and work rows, in the order they arrived. An answer with no
