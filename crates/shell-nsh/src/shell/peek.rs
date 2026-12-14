@@ -17,6 +17,14 @@ use super::{
 };
 use crate::platform::erase::Page;
 
+/// Whether `event` asks for the chat panel.
+fn asks_for_chat(event: Event) -> bool {
+    matches!(
+        event,
+        Event::PeekClicked | Event::DoubleTap | Event::TrayClicked | Event::TrayOpen
+    )
+}
+
 /// One reducer decision: the picture to draw and the input the proxy may own.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Presentation {
@@ -341,10 +349,12 @@ impl Shell {
         now: Instant,
         lease: Option<super::ShortcutLease>,
     ) {
-        let asks_for_chat = matches!(
-            event,
-            Event::PeekClicked | Event::DoubleTap | Event::TrayClicked | Event::TrayOpen
-        );
+        let asks_for_chat = asks_for_chat(event);
+        // A stopped link arms only Retry and Quit: any open shows the failure's line again.
+        if self.link_stopped() && (asks_for_chat || matches!(event, Event::OpenWindow(_))) {
+            self.surface(Event::Peek(PeekEvent::Failed(now)), now);
+            return;
+        }
         if self.capture.has_published_capture(now)
             && (asks_for_chat || matches!(event, Event::OpenWindow(_) | Event::BackToDock(_)))
         {
