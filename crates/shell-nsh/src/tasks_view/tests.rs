@@ -872,12 +872,7 @@ fn esc_in_a_focused_reply_reaches_its_host() {
     core.mount_root(&Root::new::<Escaping>(|| ()));
     let items = core.commit().expect("the overview mounted").items;
     let field = reply_field(&items);
-    let key = |key: &str| {
-        EventPayload::Map(vec![(
-            "key".into(),
-            nsh_core::PayloadValue::Str(key.into()),
-        )])
-    };
+    let key = |key: &str| EventPayload::Map(vec![("key", nsh_core::PayloadValue::Str(key.into()))]);
     ESCAPED.take();
     core.component_event(field, EventKind::KeyPress, &key("Backspace"));
     assert_eq!(ESCAPED.take(), 0);
@@ -1113,6 +1108,7 @@ fn next_is_the_first_task_that_needs_you_other_than_the_open_one() {
 
 thread_local! {
     static CARRIED: RefCell<u32> = const { RefCell::new(0) };
+    static REFUSED: std::cell::Cell<Option<Text>> = const { std::cell::Cell::new(None) };
 }
 
 /// Task 4 open and stopped by a send to `by`, its line above a field Carry on focuses.
@@ -1132,6 +1128,7 @@ impl Component for StoppedOpen {
                 stopped: Some(Stopped {
                     run: kumochi_protocol::message::RunId(5),
                     by: StoppedBy::Task("Trip to Lisbon".into()),
+                    refused: REFUSED.get(),
                 }),
             },
             ..shown()
@@ -1197,6 +1194,37 @@ pub(super) fn text_with(items: &[MountItem], words: &str) -> nsh_core::NodeId {
             _ => None,
         })
         .unwrap_or_else(|| panic!("no text starts {words:?}"))
+}
+
+/// A refused Carry on says why under its head, in the words of each refusal a canned press can
+/// reach: custody's Offline and Busy, and a send that didn't go. Mutation: map a reachable
+/// `Keep` to another text in `kept`.
+#[test]
+fn a_heads_carry_on_refusal_reads_in_its_own_words() {
+    use crate::platform::shell::chat::boxed::kept;
+    use kumochi_shell_core::custody::Keep;
+    let reachable = [
+        (
+            kept(Keep::Offline),
+            "Not sent: the background process isn't connected.",
+        ),
+        (
+            kept(Keep::Busy),
+            "Still answering earlier messages. Try again in a moment.",
+        ),
+        (Text::TurnNotSent, "Not sent. Try again."),
+    ];
+    for (refused, words) in reachable {
+        REFUSED.set(Some(refused));
+        let (_, items) = stopped_open();
+        assert!(
+            items
+                .iter()
+                .any(|item| matches!(item, MountItem::Text { text, .. } if text.text == words)),
+            "{words}"
+        );
+    }
+    REFUSED.set(None);
 }
 
 /// The bar's own height holds Carry on and leaves room under it, so the fade the list draws

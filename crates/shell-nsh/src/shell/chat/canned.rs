@@ -1,0 +1,289 @@
+//! Carry on and a message's repeat: a control's own words, pressed through input custody as a
+//! canned press. A refusal shows on the control that pressed it, never in a box.
+
+use kumochi_protocol::message::{EventId, RepeatHow, ThreadId};
+use kumochi_shell_core::custody::{Offer, Pressed, SlotKey, Ticket};
+use kumochi_shell_core::presence::typing;
+use kumochi_shell_core::runs::{CarryOn, Claimed, Refused, RepeatRefusal, Target, TaskReplacement};
+use kumochi_shell_core::strings::{Strings, Text};
+
+use super::super::Shell;
+use super::Visit;
+use super::boxed::{kept, refusal};
+use super::compose::Question;
+
+/// The control a canned press came from: where its refusal shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Issuer {
+    /// A message's Try again or Ask again, whose row says why through `Runs`.
+    Repeat(EventId),
+    /// Kumo's note that a turn stopped a task.
+    Note(EventId),
+    /// The stopped task's head in Tasks.
+    Head(ThreadId),
+}
+
+/// What a canned press sends.
+pub(super) enum Act {
+    CarryOn(ThreadId, CarryOn),
+    /// The repeat `Runs` holds asked.
+    Repeat,
+}
+
+/// A canned press the pump holds while it waits for its pair or while its question shows.
+pub(super) struct Canned {
+    pub(super) visit: Visit,
+    pub(super) issuer: Issuer,
+    pub(super) act: Act,
+}
+
+/// How a canned press is decided.
+enum How {
+    Fresh,
+    Resume(Ticket),
+    /// Send and stop it, with Carry on's replacement.
+    Confirm(Offer, Option<TaskReplacement>),
+}
+
+impl Issuer {
+    pub(super) fn carries_on(self) -> bool {
+        !matches!(self, Self::Repeat(_))
+    }
+}
+
+impl super::Model {
+    /// Says why a canned press won't go on the control that pressed it; a blank refusal says
+    /// nothing. Shown on no other surface, and gone with that control.
+    pub(super) fn refuse_canned(&mut self, issuer: Issuer, text: Option<Text>) {
+        if issuer.carries_on() {
+            self.compose.carried = text.map(|text| (issuer, text));
+        } else {
+            self.runs.refuse_asked_repeat(match text {
+                Some(Text::TurnOffline) => RepeatRefusal::Offline,
+                _ => RepeatRefusal::Busy,
+            });
+        }
+        self.overview.dirty = true;
+        self.refresh();
+    }
+
+    /// The canned press waiting for its pair goes, as custody's pending intent did.
+    pub(super) fn drop_canned(&mut self) {
+        let dropped = (self.compose.canned.take()).or(self.compose.resumed.take().map(|(c, _)| c));
+        if dropped.is_some_and(|canned| !canned.issuer.carries_on()) {
+            self.runs.drop_repeat();
+            self.refresh();
+        }
+    }
+
+    /// The brain refused turn `turn` on `pair`: a Carry on's control says it wasn't sent.
+    pub(super) fn carry_on_refused(&mut self, pair: u64, turn: u32) {
+        let carrying =
+            (self.compose.carrying).take_if(|(on, sent, _)| (*on, *sent) == (pair, turn));
+        if let Some((.., issuer)) = carrying {
+            self.refuse_canned(issuer, Some(Text::TurnNotSent));
+        }
+    }
+
+    /// The Carry on refusal `issuer` shows.
+    pub(super) fn carried(&self, issuer: Issuer) -> Option<Text> {
+        (self.compose.carried).and_then(|(on, text)| (on == issuer).then_some(text))
+    }
+}
+
+impl Shell {
+    /// The open task's Carry on, from its head: a new turn in its stopped conversation.
+    pub(in crate::platform::shell) fn carry_on(&mut self) {
+        let visit = self.chat.0.borrow().visit.clone();
+        let Some(visit) = visit.filter(|visit| self.admits_chat(visit.host())) else {
+            return;
+        };
+        let Target::Task(thread) = self.chat.0.borrow().runs.target() else {
+            return;
+        };
+        self.carry_on_in(visit, Issuer::Head(thread), thread);
+    }
+
+    /// Kumo's chat's Carry on, on its note `event` that the user's turn stopped a task: input's
+    /// target is lent to the task, as a card's reply lends it, so a hold meanwhile goes to the
+    /// task too. A press once the task moved on sends nothing.
+    pub(in crate::platform::shell) fn carry_on_from_chat(&mut self, visit: &Visit, event: EventId) {
+        if !self.admits_chat(visit.host()) {
+            return;
+        }
+        let issuer = Issuer::Note(event);
+        let thread = {
+            let mut m = self.chat.0.borrow_mut();
+            // Only a note that still offers Carry on, on the visit that shows it, has a press.
+            let Some((thread, run)) = m.stopped_task(event) else {
+                return;
+            };
+            if m.visit.as_ref() != Some(visit) || !m.waiting(thread, run) {
+                return;
+            }
+            // A lent target is the task's, so a press while it is lent goes nowhere.
+            if m.runs.target() != Target::Kumo || !m.runs.select_thread(Some(thread)) {
+                return m.refuse_canned(issuer, Some(Text::TurnBusy));
+            }
+            m.lent = Some(thread);
+            m.refresh();
+            thread
+        };
+        self.carry_on_in(visit.clone(), issuer, thread);
+    }
+
+    fn carry_on_in(&mut self, visit: Visit, issuer: Issuer, thread: ThreadId) {
+        let action = {
+            let mut m = self.chat.0.borrow_mut();
+            m.compose.carried = None;
+            // Runs refuses a latest run that wasn't stopped.
+            let latest = m.carry_on_row(thread).and_then(|row| row.task?.latest_run);
+            m.carry_on_row(thread)
+                .zip(latest)
+                .map_or(Err(Refused::Busy), |(row, latest)| {
+                    m.runs.offer_carry_on(row, latest.id)
+                })
+        };
+        match action {
+            Ok(action) => {
+                let act = Act::CarryOn(thread, action);
+                self.canned_press(Canned { visit, issuer, act }, How::Fresh);
+            }
+            Err(refused) => (self.chat.0.borrow_mut()).refuse_canned(issuer, refusal(refused)),
+        }
+    }
+
+    /// A message's Try again or Ask again: a second press while one goes does nothing.
+    pub(crate) fn repeat(&mut self, visit: Visit, event: EventId, how: RepeatHow) {
+        if !self.admits_chat(visit.host()) || self.chat.0.borrow().visit.as_ref() != Some(&visit) {
+            return;
+        }
+        if self.chat.0.borrow_mut().runs.ask_repeat(event, how) {
+            let (issuer, act) = (Issuer::Repeat(event), Act::Repeat);
+            self.canned_press(Canned { visit, issuer, act }, How::Fresh);
+        }
+    }
+
+    /// Send and stop it, for a canned press's question at `visit`. A box's own question is
+    /// custody's (`box_press`).
+    pub(super) fn confirm_asked(&mut self, visit: &Visit) {
+        let question = (self.chat.0.borrow_mut().compose.asking).take_if(|(asked, question)| {
+            asked == visit && matches!(question, Question::Canned(..))
+        });
+        if let Some((_, Question::Canned(canned, offer, replacement))) = question {
+            self.canned_press(canned, How::Confirm(offer, replacement));
+        }
+    }
+
+    /// The canned press its pair's `TextReady` resumed.
+    pub(super) fn canned_resumed(&mut self) {
+        let resumed = self.chat.0.borrow_mut().compose.resumed.take();
+        if let Some((canned, ticket)) = resumed {
+            self.canned_press(canned, How::Resume(ticket));
+        }
+    }
+
+    /// Decides a canned press, then writes its frame, asks, waits for its pair or says why not.
+    fn canned_press(&mut self, canned: Canned, how: How) {
+        let session = self.open_session();
+        let admission = typing::admit(&self.link, session.as_ref());
+        let audio = self.link.audio_session();
+        let mut m = self.chat.0.borrow_mut();
+        let m = &mut *m;
+        let issuer = canned.issuer;
+        let slot = match (&canned.act, m.runs.target()) {
+            (Act::CarryOn(thread, _), _) => SlotKey::Task(*thread),
+            (Act::Repeat, Target::Task(thread)) => SlotKey::Task(thread),
+            (Act::Repeat, Target::Kumo) => SlotKey::Kumo,
+            (Act::Repeat, Target::New) => return m.refuse_canned(issuer, Some(Text::TurnBusy)),
+        };
+        m.drop_canned();
+        if matches!(how, How::Fresh) {
+            // A new press replaces the open question, as its Not now would close it.
+            m.close_question();
+        }
+        let facts = m.runs.facts(admission, &[]);
+        let custody = &mut m.compose.boxes.custody;
+        let (pressed, consent) = match how {
+            How::Fresh => (custody.press_canned(slot, &facts), None),
+            How::Resume(ticket) => (custody.resume_canned(ticket, &facts), None),
+            How::Confirm(offer, replacement) => {
+                (custody.confirm_canned(&offer, &facts), replacement)
+            }
+        };
+        let words = match canned.act {
+            Act::CarryOn(..) => Strings::english().get(Text::TaskCarryOnWords),
+            Act::Repeat => String::new(),
+        };
+        match pressed {
+            Pressed::Send(permit) => {
+                let (target, pair) = (permit.target(), permit.pair());
+                let frame = match canned.act {
+                    Act::Repeat => {
+                        m.project();
+                        let offered = (m.runs.repeat_asked()).and_then(|e| m.member().1.offered(e));
+                        let confirmed = permit.replaces();
+                        Some(Claimed::Repeat { offered, confirmed })
+                    }
+                    Act::CarryOn(thread, action) => {
+                        (m.carry_on_row(thread).cloned()).map(|task| Claimed::CarryOn {
+                            task,
+                            action,
+                            consent,
+                        })
+                    }
+                };
+                // Only while input still targets the permit's thread (D1).
+                let sent = match (frame, &session) {
+                    (Some(frame), Some(session)) if m.runs.thread() == target => m
+                        .runs
+                        .submit_claimed(&words, audio, frame, |message| {
+                            self.link.send_data(session, message)
+                        })
+                        .map_err(refusal),
+                    _ => Err(Some(Text::TurnNotSent)),
+                };
+                let custody = &mut m.compose.boxes.custody;
+                match sent {
+                    Ok(turn) => {
+                        let sent = custody.sent(permit, turn, words.into());
+                        debug_assert!(sent.clear.is_none(), "a canned press clears no field");
+                        if issuer.carries_on() {
+                            m.compose.carrying = Some((pair, turn, issuer));
+                        }
+                    }
+                    Err(text) => {
+                        let write = custody.unsent(permit);
+                        debug_assert!(write.is_none(), "a canned press's words never come home");
+                        m.refuse_canned(issuer, text);
+                    }
+                }
+            }
+            Pressed::Asked(offer) => {
+                let replacement = match &canned.act {
+                    Act::Repeat => Ok(None),
+                    Act::CarryOn(..) => match m.runs.offer_task_replacement(&words) {
+                        Ok(Some(replacement)) => Ok(Some(replacement)),
+                        Ok(None) => Err(Some(Text::TurnBusy)),
+                        Err(refused) => Err(refusal(refused)),
+                    },
+                };
+                match replacement {
+                    Ok(replacement) => {
+                        let visit = canned.visit.clone();
+                        let question = Question::Canned(canned, offer, replacement);
+                        m.compose.asking = Some((visit, question));
+                    }
+                    Err(text) => {
+                        m.compose.boxes.custody.decline_canned(&offer);
+                        m.refuse_canned(issuer, text);
+                    }
+                }
+            }
+            Pressed::Waiting => m.compose.canned = Some(canned),
+            Pressed::Kept(keep) => m.refuse_canned(issuer, Some(kept(keep))),
+            Pressed::Stale => m.refuse_canned(issuer, Some(Text::TurnBusy)),
+        }
+        m.refresh();
+    }
+}

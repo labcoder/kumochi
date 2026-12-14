@@ -161,6 +161,8 @@ pub(crate) enum Opened {
 pub(crate) struct Stopped {
     pub(crate) run: RunId,
     pub(crate) by: StoppedBy,
+    /// Why its last Carry on wasn't sent.
+    pub(crate) refused: Option<Text>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -334,6 +336,12 @@ impl Shell {
         }
         let generation = self.session.as_ref().map_or(0, Session::generation);
         let m = &mut *m;
+        // A head's Carry on refusal goes with the head's task.
+        if let Some((super::canned::Issuer::Head(thread), _)) = m.compose.carried
+            && m.overview.open != Open::Task(thread)
+        {
+            m.compose.carried = None;
+        }
         let overview = tasks::overview(
             &m.browse,
             &self.attention,
@@ -410,7 +418,8 @@ impl super::Model {
                 .map_or(StoppedBy::Unknown, |row| StoppedBy::Task(row.title.clone())),
             Some(Target::New) | None => StoppedBy::Unknown,
         };
-        Some(Stopped { run, by })
+        let refused = self.carried(super::canned::Issuer::Head(id));
+        Some(Stopped { run, by, refused })
     }
 
     /// The card whose reply asks the one-task question, with the working task it would stop.
@@ -438,7 +447,7 @@ impl super::Model {
         if !stands && self.overview.asked.take().is_some() {
             self.overview.dirty = true;
         }
-        if self.lent.is_some() && !stands && !self.asks_carry_on() && !self.runs.turn_owed() {
+        if self.lent.is_some() && !stands && !self.holds_carry_on() && !self.runs.turn_owed() {
             self.lent = None;
             let tab = if self.tasks.is_some() {
                 Tab::Tasks

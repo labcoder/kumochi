@@ -1,24 +1,25 @@
 //! The message box's pump: the open question, the composer it shows, and what its turns answer.
-//! A box's press and a card's reply are input custody's ([`super::boxed`]); Carry on still answers
-//! with [`Told::Answered`] until it moves onto custody too.
+//! A box's press and a card's reply are input custody's ([`super::boxed`]), and so are Carry on
+//! and a repeat, as canned presses ([`super::canned`]).
 
 use std::fmt;
 use std::time::Instant;
 
-use kumochi_protocol::message::{Content, EventId, RepeatHow, ThreadId, WorkingTask};
+use kumochi_protocol::message::WorkingTask;
 use kumochi_shell_core::escape::{self, MovingStop};
 use kumochi_shell_core::link::{LinkEvent, Session};
 use kumochi_shell_core::picker::Picker;
 use kumochi_shell_core::presence::typing::{self, Decision, ScreenCheck, Submission};
 use kumochi_shell_core::presenter::owner::{self, Port};
-use kumochi_shell_core::runs::{CarryOn, Refused, RepeatDecision, Runs, Target, TaskReplacement};
-use kumochi_shell_core::strings::{Strings, Text};
+use kumochi_shell_core::runs::{Runs, TaskReplacement};
+use kumochi_shell_core::strings::Text;
 
 use kumochi_shell_core::custody::{self, Heard, Offer, Pane, SlotKey, Source, Veto, Why};
 
 use super::super::{Next, Owed, Scenes, Shell};
 use super::Visit;
 use super::boxed::{BoxInput, BoxTold, Boxes};
+use super::canned::{Canned, Issuer};
 use super::model::ChipTarget;
 use super::pick::{self, ChipShown, PickInput};
 
@@ -57,40 +58,10 @@ impl fmt::Debug for Input {
 }
 
 /// What the pump tells the box once.
+#[derive(Debug)]
 pub(crate) enum Told {
-    /// The answer to a send of `sent` to `to`.
-    Answered {
-        sent: String,
-        submission: Submission,
-        to: Target,
-    },
-    /// A turn the brain refused before keeping it, for `to`'s box while it is empty.
-    Restore { words: Content, to: Target },
     /// For one box's editor, through input custody.
     Box(BoxTold),
-}
-
-impl fmt::Debug for Told {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Answered {
-                sent,
-                submission,
-                to,
-            } => f
-                .debug_struct("Answered")
-                .field("len", &sent.len())
-                .field("submission", submission)
-                .field("to", to)
-                .finish(),
-            Self::Restore { words, to } => f
-                .debug_struct("Restore")
-                .field("len", &words.len())
-                .field("to", to)
-                .finish(),
-            Self::Box(told) => f.debug_tuple("Box").field(told).finish(),
-        }
-    }
 }
 
 /// What the box shows from the pump's state.
@@ -168,26 +139,23 @@ pub(super) enum Question {
     /// A custody box's send: custody's question, at the source that asked it, and the frame
     /// `Runs` builds once it is confirmed.
     Boxed(Source, Offer, TaskReplacement),
-    /// A message's repeat, which `Runs` holds.
-    Repeat(WorkingTask),
-    /// The open task's Carry on, spent with the question's answer.
-    CarryOn(ThreadId, CarryOn, TaskReplacement),
+    /// A canned press's: custody's question, and Carry on's frame once it is confirmed.
+    Canned(Canned, Offer, Option<TaskReplacement>),
 }
 
 impl Question {
     fn working(&self) -> WorkingTask {
         match self {
-            Self::CarryOn(_, _, offer) | Self::Boxed(_, _, offer) => offer.working(),
-            Self::Repeat(working) => *working,
+            Self::Boxed(_, offer, _) | Self::Canned(_, offer, _) => offer.working(),
         }
     }
 
     /// Whether `editor`'s Not now or Send and stop it answers this question: a box's own only from
-    /// that box, a repeat's or a Carry on's from whichever box shows it.
+    /// that box, a canned press's from whichever box shows it.
     pub(super) fn answered_by(&self, editor: custody::EditorId) -> bool {
         match self {
             Self::Boxed(at, ..) => at.editor == editor,
-            Self::Repeat(_) | Self::CarryOn(..) => true,
+            Self::Canned(..) => true,
         }
     }
 }
@@ -197,8 +165,13 @@ impl Question {
 pub(super) struct Compose {
     pub(super) asking: Option<(Visit, Question)>,
     pub(super) boxes: Boxes,
-    /// The visit whose repeat waits for its pair's `TextReady`.
-    repeat_held: Option<Visit>,
+    /// The canned press waiting for its pair's `TextReady`, and once custody resumed it.
+    pub(super) canned: Option<Canned>,
+    pub(super) resumed: Option<(Canned, custody::Ticket)>,
+    /// Why the last Carry on wasn't sent, for the control that pressed it.
+    pub(super) carried: Option<(Issuer, Text)>,
+    /// The pair, turn and control of the newest Carry on sent, whose refusal says so.
+    pub(super) carrying: Option<(u64, u32, Issuer)>,
     pub(super) told: Vec<Told>,
     /// The screen check, ticked under the offer it stands for.
     pub(super) screen: Option<ScreenCheck>,
@@ -217,10 +190,6 @@ impl Compose {
     pub(super) fn free(&self) -> bool {
         self.asking.is_none() && self.covering.is_none()
     }
-
-    pub(super) fn restore(&mut self, words: Content, to: Target) {
-        self.told.push(Told::Restore { words, to });
-    }
 }
 
 impl super::Model {
@@ -228,21 +197,32 @@ impl super::Model {
     pub(super) fn close_question(&mut self) -> bool {
         let closed = self.compose.asking.take();
         match &closed {
-            Some((_, Question::Repeat(_))) => {
-                self.runs.drop_repeat();
-                self.refresh();
+            Some((_, Question::Canned(canned, offer, _))) => {
+                self.compose.boxes.custody.decline_canned(offer);
+                if !canned.issuer.carries_on() {
+                    self.runs.drop_repeat();
+                    self.refresh();
+                }
             }
             Some((_, Question::Boxed(source, offer, _))) => {
                 self.compose.boxes.custody.decline(*source, offer);
             }
-            _ => {}
+            None => {}
         }
         closed.is_some()
     }
 
-    /// The box asks before a Carry on stops a working task, so a lent target stays meanwhile.
-    pub(super) fn asks_carry_on(&self) -> bool {
-        matches!(self.compose.asking, Some((_, Question::CarryOn(..))))
+    /// A Carry on asks first or waits for its pair, so a lent target stays meanwhile.
+    pub(super) fn holds_carry_on(&self) -> bool {
+        let compose = &self.compose;
+        let asked = match &compose.asking {
+            Some((_, Question::Canned(canned, ..))) => Some(canned),
+            _ => None,
+        };
+        (asked.into_iter())
+            .chain(&compose.canned)
+            .chain(compose.resumed.as_ref().map(|(canned, _)| canned))
+            .any(|canned| canned.issuer.carries_on())
     }
 }
 
@@ -272,170 +252,6 @@ impl Shell {
             Input::ScreenCheck(on) => self.tick_screen(on),
             Input::Box(_) => {}
         }
-    }
-
-    /// Send and stop it, for a repeat's or a Carry on's question at `visit`: what it asked about
-    /// goes, stopping the working task. A box's own question is custody's (`box_press`).
-    pub(super) fn confirm_asked(&mut self, visit: &Visit) {
-        let question = (self.chat.0.borrow_mut().compose.asking).take_if(|(asked, question)| {
-            asked == visit && matches!(question, Question::Repeat(_) | Question::CarryOn(..))
-        });
-        match question {
-            Some((_, Question::Repeat(working))) => {
-                self.decide_repeat(visit.clone(), Some(working));
-            }
-            Some((_, Question::CarryOn(thread, action, offer))) => {
-                self.carry_on_with(thread, action, Some(offer));
-            }
-            _ => {}
-        }
-    }
-
-    /// The open task's Carry on: a new turn in its stopped conversation, asking first, as a send
-    /// does, when another task is working.
-    pub(in crate::platform::shell) fn carry_on(&mut self) {
-        let visit = self.chat.0.borrow().visit.clone();
-        let Some(visit) = visit.filter(|visit| self.admits_chat(visit.host())) else {
-            return;
-        };
-        let Target::Task(thread) = self.chat.0.borrow().runs.target() else {
-            return;
-        };
-        self.carry_on_in(visit, thread);
-    }
-
-    /// Kumo's chat's Carry on, on its note `event` that the user's turn stopped a task: input's
-    /// target is lent to the task, as a card's reply lends it, so a hold meanwhile goes to the
-    /// task too. A press once the task moved on sends nothing.
-    pub(in crate::platform::shell) fn carry_on_from_chat(&mut self, visit: &Visit, event: EventId) {
-        if !self.admits_chat(visit.host()) {
-            return;
-        }
-        let thread = {
-            let mut m = self.chat.0.borrow_mut();
-            // A lent target is the task's, so a second press while it is lent does nothing.
-            if m.visit.as_ref() != Some(visit) || m.runs.target() != Target::Kumo {
-                return;
-            }
-            let Some((thread, run)) = m.stopped_task(event) else {
-                return;
-            };
-            if !m.waiting(thread, run) || !m.runs.select_thread(Some(thread)) {
-                return;
-            }
-            m.lent = Some(thread);
-            m.refresh();
-            thread
-        };
-        self.carry_on_in(visit.clone(), thread);
-    }
-
-    fn carry_on_in(&mut self, visit: Visit, thread: ThreadId) {
-        let mut m = self.chat.0.borrow_mut();
-        // Runs refuses a latest run that wasn't stopped.
-        let latest = m.carry_on_row(thread).and_then(|row| row.task?.latest_run);
-        let words = Strings::english().get(Text::TaskCarryOnWords);
-        let offered = m
-            .carry_on_row(thread)
-            .zip(latest)
-            .map_or(Err(Refused::Busy), |(row, latest)| {
-                m.runs.offer_carry_on(row, latest.id)
-            });
-        let action = match offered {
-            Ok(action) => action,
-            Err(refused) => {
-                m.compose.told.push(Told::Answered {
-                    sent: words,
-                    submission: Err(refused).into(),
-                    to: Target::Task(thread),
-                });
-                return;
-            }
-        };
-        match m.runs.offer_task_replacement(&words) {
-            Ok(Some(offer)) => {
-                m.compose.asking = Some((visit, Question::CarryOn(thread, action, offer)));
-            }
-            Ok(None) => {
-                drop(m);
-                self.carry_on_with(thread, action, None);
-            }
-            Err(refused) => m.compose.told.push(Told::Answered {
-                sent: words,
-                submission: Err(refused).into(),
-                to: Target::Task(thread),
-            }),
-        }
-    }
-
-    fn carry_on_with(
-        &mut self,
-        thread: ThreadId,
-        action: CarryOn,
-        consent: Option<TaskReplacement>,
-    ) {
-        let session = self.open_session();
-        let audio = self.link.audio_session();
-        let words = Strings::english().get(Text::TaskCarryOnWords);
-        let mut m = self.chat.0.borrow_mut();
-        let m = &mut *m;
-        let row = m.carry_on_row(thread).cloned();
-        let result = match row {
-            Some(row) => m
-                .runs
-                .carry_on(&row, action, &words, consent, audio, |turn| {
-                    session
-                        .as_ref()
-                        .is_some_and(|session| self.link.send_data(session, turn))
-                }),
-            None => Err(Refused::Busy),
-        };
-        m.compose.told.push(Told::Answered {
-            sent: words,
-            submission: result.into(),
-            to: Target::Task(thread),
-        });
-    }
-
-    /// A message's Try again or Ask again: a second press while one goes does nothing.
-    pub(crate) fn repeat(&mut self, visit: Visit, event: EventId, how: RepeatHow) {
-        if !self.admits_chat(visit.host()) || self.chat.0.borrow().visit.as_ref() != Some(&visit) {
-            return;
-        }
-        if self.chat.0.borrow_mut().runs.ask_repeat(event, how) {
-            self.decide_repeat(visit, None);
-        }
-    }
-
-    /// Decides the asked repeat against what its page offers now; one that would stop a working
-    /// task asks first, and one its pair isn't ready for waits for `TextReady`.
-    fn decide_repeat(&mut self, visit: Visit, confirmed: Option<WorkingTask>) {
-        let session = self.open_session();
-        let admission = typing::admit(&self.link, session.as_ref());
-        let mut m = self.chat.0.borrow_mut();
-        m.project();
-        let offered = m
-            .runs
-            .repeat_asked()
-            .and_then(|event| m.member().1.offered(event));
-        let decision = m.runs.decide_repeat(
-            admission,
-            |_| offered,
-            confirmed,
-            |message| {
-                session
-                    .as_ref()
-                    .is_some_and(|session| self.link.send_data(session, message))
-            },
-        );
-        match decision {
-            RepeatDecision::Wait => m.compose.repeat_held = Some(visit),
-            RepeatDecision::Ask(working) => {
-                m.compose.asking = Some((visit, Question::Repeat(working)));
-            }
-            RepeatDecision::Sent | RepeatDecision::Refused(_) | RepeatDecision::Ignore => {}
-        }
-        m.refresh();
     }
 
     /// Asks the draw-timing fixture's question once the pair admits turns, the brain has answered
@@ -547,10 +363,7 @@ impl Shell {
         match *event {
             LinkEvent::TextReady { generation } => {
                 (self.chat.0.borrow_mut()).box_heard(Some(Heard::Ready { pair: generation }));
-                let repeat = self.chat.0.borrow_mut().compose.repeat_held.take();
-                if let Some(visit) = repeat {
-                    self.decide_repeat(visit, None);
-                }
+                self.canned_resumed();
             }
             LinkEvent::RunState {
                 generation,
@@ -575,12 +388,10 @@ impl Shell {
                 .is_some_and(|s| s.generation() == generation) =>
             {
                 let mut m = self.chat.0.borrow_mut();
-                // `Runs` settles its ledger and gives nothing back for a claimed turn, whose
-                // words custody brings home.
-                if let Some(text) = m.runs.refused(turn, thread) {
-                    let to = m.runs.target();
-                    m.compose.restore(text, to);
-                }
+                // Every turn sent here is claimed, so custody brings its words home; `Runs` only
+                // settles its ledger.
+                drop(m.runs.refused(turn, thread));
+                m.carry_on_refused(generation, turn);
                 m.box_heard(Some(Heard::Refused {
                     pair: generation,
                     turn,
@@ -614,12 +425,13 @@ impl Shell {
             m.compose.asking.as_ref().is_some_and(|(visit, question)| {
                 current(visit)
                     && match question {
-                        Question::CarryOn(_, _, offer) | Question::Boxed(_, _, offer) => {
-                            m.runs.replacement_stands(offer)
+                        Question::Boxed(_, _, replacement)
+                        | Question::Canned(_, _, Some(replacement)) => {
+                            m.runs.replacement_stands(replacement)
                         }
-                        Question::Repeat(working) => {
+                        Question::Canned(_, offer, None) => {
                             m.runs.repeat_asked().is_some()
-                                && m.runs.hold_warning() == Some(*working)
+                                && m.runs.hold_warning() == Some(offer.working())
                         }
                     }
             })

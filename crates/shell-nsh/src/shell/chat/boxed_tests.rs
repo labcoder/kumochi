@@ -19,10 +19,7 @@ impl Opened {
         self.step()
             .1
             .into_iter()
-            .filter_map(|told| match told {
-                Told::Box(told) => Some(told),
-                _ => None,
-            })
+            .map(|Told::Box(told)| told)
             .collect()
     }
 
@@ -870,6 +867,41 @@ fn resumed(told: Vec<BoxTold>) -> kumochi_shell_core::custody::Ticket {
         (Some(BoxTold::Resume(ticket)), true) => ticket,
         _ => panic!("one resume"),
     }
+}
+
+/// A repeat pressed before its pair takes turns waits and tells no box; another pair's
+/// `TextReady` sends nothing, and its own pair's sends it once. Mutation: drop the canned
+/// press's resume at `TextReady`.
+#[test]
+fn a_repeat_waits_for_its_pairs_text_ready_and_goes_once() {
+    let mut chat = chat_open();
+    let _ = chat.field();
+    chat.stored(PageEventKind::FailedUser);
+    registering(&chat, Some(1));
+    chat.repeat();
+    assert!(chat.box_told().is_empty());
+    assert_eq!(chat.repeats(), []);
+    registering(&chat, None);
+    let _ = chat.shell.apply(LinkEvent::TextReady { generation: 2 });
+    assert_eq!(chat.repeats(), []);
+    let _ = chat.shell.apply(LinkEvent::TextReady { generation: 1 });
+    let told = chat.box_told();
+    assert!(
+        told.is_empty(),
+        "a repeat's resume is the pump's own: {told:?}"
+    );
+    assert_eq!(
+        chat.repeats(),
+        [DataToBrain::Repeat {
+            turn: 1,
+            thread: ThreadId(1),
+            event: EventId(1),
+            how: RepeatHow::AskAgain,
+            working: None,
+        }]
+    );
+    let _ = chat.shell.apply(LinkEvent::TextReady { generation: 1 });
+    assert_eq!(chat.repeats(), []);
 }
 
 /// A press before the pair takes turns waits; another pair's `TextReady` resumes nothing, the

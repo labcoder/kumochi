@@ -1518,8 +1518,9 @@ repeat on its delivery line: Try again for one that was never sent, whatever its
 repeat carries no screenshot), and Ask again for one that may have been read (a broken-off
 answer, an unproven delivery, or no recorded delivery). Not delivered offers none: its cause's
 move mends it. The button's name is its label and the message's words. A press goes to the pump as
-`chat::Input::Repeat`, which asks `Runs` and decides it as a send is decided: it waits for its
-pair's `TextReady`, and one that would stop another task's run asks the box's question first,
+`chat::Input::Repeat`, which asks `Runs` and presses it through custody as a canned press
+(`Custody::press_canned`, sent as `Claimed::Repeat`): it waits for its pair's `TextReady`, and
+one that would stop another task's run asks the box's question first,
 whose Send and stop it sends the repeat and whose Not now spends the press. While it goes the
 button reads Sending… and can't be pressed, so the press hands the focus to the message box, as
 Send's does; a refusal shows its reason beside it, in a polite
@@ -1776,7 +1777,7 @@ sequenceDiagram
 
 - **One decision.** Custody's `press` decides a box's press from the pump's `Facts` (the pair's
   admission, main and the working task) and the press's source; a card's reply is decided the same
-  way. A repeat and Carry on still ask `presence::typing::decide` until they move onto custody. An offer carries F-5.4's one-use `TaskReplacement`, bound to the pair, target, working run
+  way. A repeat and Carry on are custody's canned presses, decided the same way with no source. An offer carries F-5.4's one-use `TaskReplacement`, bound to the pair, target, working run
   and draft; only `Runs::confirm_task_replacement` sends it, as a `ReplaceTask` naming that run.
 - **The question closes by itself.** After every pump event `compose_settle` drops it unless its
   visit is current and `Runs::replacement_stands` holds: a finished task, another selection, a new
@@ -2215,10 +2216,13 @@ each keep 8 points under their last row, so the fade along the conversation's to
 bar's foot, not its button. The line comes from Browse's row:
 "Stopped when you sent to <task>.", "Stopped when you asked in chat." or, for a stop this
 connection didn't make, "Stopped before it finished.", with **Carry on**. Carry on posts
-`TasksInput::CarryOn`; the pump pins it with `Runs::offer_carry_on` and sends "Carry on." as a new
-turn in that task, or, while another task works, opens the box's question with the same
-`CarryOn` (`Question::CarryOn`), which Send and stop it spends. A refusal is the box's notice, and
-gives nothing back to the box: `Runs::carry_on` forgets the sent words. The button is spent once
+`TasksInput::CarryOn`; the pump pins it with `Runs::offer_carry_on` and presses it through custody
+on the task's slot (`press_canned`), sending "Carry on." as a new turn in that task, or, while
+another task works, opening the box's question with the same `CarryOn` (`Question::Canned`), which
+Send and stop it spends. The slot stays reserved until the brain names the run, so the task's box
+pressed meanwhile is busy. A refusal, also one the brain gives after the frame ("Not sent. Try
+again."), shows under the line, politely, only while the head shows that task (`Stopped::refused`);
+no box is told and nothing comes back to one: `Runs::carry_on` forgets the sent words. The button is spent once
 per projection and hands the focus to the box. The peek's warning goes as soon as the task it
 names stops working (`Chat::hold_stops` checks `hold_warning`).
 
@@ -2250,6 +2254,8 @@ waiting in Tasks." with **Carry on** (`Chat::stopped_row`, drawn by `chat_view/r
   `on_task` shows Browse's task only while input is its own, so a task left open in Tasks doesn't
   take over. The lend ends in `tasks_settle` once no turn to the task is owed and no question
   about it is open, and input follows the tab again. A press once the task moved on sends nothing.
+  A refusal, a press while the first one goes included, shows under the note
+  (`StoppedRow::refused`) and nowhere else.
 
 #### Rename and delete
 

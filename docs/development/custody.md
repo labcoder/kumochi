@@ -144,6 +144,13 @@ confirmation or resume needs the exact source the intent was made at, so its tic
 New, then confirm the still-visible card question), and a resume rechecks where it goes. A waiting pictured
 send whose screen check is gone is `Kept(Unpictured)`, never sent plain.
 
+**Canned presses.** Carry on and a repeat send a control's own words, not a field's: `press_canned(slot,
+facts)` decides them with no source, so no `addressed` check (the pump checks the control's own visit),
+and an unsent item or sent words in the slot's field don't hold them. They reach `Offline`, `Busy`,
+`Waiting`, `Asked` and `Send` like any press, and a sent one reserves its slot until the brain names its
+run. `confirm_canned` and `decline_canned` answer the offer by its id alone, and a waiting one is decided
+again by `resume_canned` with the ticket `heard(Ready)` returns.
+
 **One un-named turn per slot.** Ordinary turns don't wait for the previous run: once the brain takes a
 turn it refuses it or names its run in the same step. But taking it can wait past a round trip, behind
 scene-store write debt, sixteen ending runs, queued data over its cap, registration or a typed picture, so
@@ -268,6 +275,12 @@ NativeShell's chat model (`shell/chat/boxed.rs`) wires custody in and decides no
   pair's `TextReady` too (`withdraw`), a card's as well as a box's, so its ticket resumes nothing.
 - The box shows the slot `Runs` targets. While a card's reply holds the target, it shows the detail
   the Tasks view has open, or Kumo's chat, never the lent task's slot.
+- Carry on and a repeat are canned presses (`shell/chat/canned.rs`). The pump keeps the press with the
+  control that issued it (`Issuer`: a repeat's row, Kumo's stopped-task note, or the open task's head)
+  through its question and its wait; `heard(Ready)`'s ticket goes to that waiting press, not to a box.
+  Their frames are `Claimed::CarryOn` and `Claimed::Repeat`. A refusal, before or after the frame
+  (`TurnRefused`), shows only on that control: a repeat's row through `Runs`, a Carry on's under the
+  head or note, and nothing once that control is gone. No box is told.
 - NativeShell has no turn Retry. One added later must be a custody press, so its refusal comes home;
   `Runs::retry` sends unclaimed.
 

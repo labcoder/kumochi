@@ -258,38 +258,6 @@ fn a_box_that_left_takes_no_late_edit() {
     assert_eq!(again.draft.get_untracked(), "draft");
 }
 
-/// The pump's own answers, a pictured send's and a refused Carry on's words, reach only the box
-/// that shows their target, and given-back words fill it only while it is empty. Mutation:
-/// settle whichever box writes.
-#[test]
-fn the_pumps_own_answers_reach_only_the_box_showing_their_target() {
-    let runtime = Runtime::default();
-    let _entered = runtime.enter();
-    let mut desk = Desk::new();
-    let kumo = desk.mount();
-    desk.show(kumo, 0);
-    assert!(kumo.edited("same words"));
-    let new = desk.mount();
-    desk.host = Host(1);
-    let slot = desk.custody.new_draft();
-    let _ = desk.custody.intent(Shown::Detail(slot));
-    new.follow(Some((slot, desk.custody.pane())));
-    desk.settle();
-    assert!(new.edited("same words"));
-    desk.editors
-        .answered(Target::Kumo, "same words", Submission::Sent);
-    assert_eq!(kumo.draft.get_untracked(), "", "Kumo's sent words go");
-    assert_eq!(new.draft.get_untracked(), "same words", "New's stay");
-    desk.editors.restore(Target::New, "older words".into());
-    assert_eq!(
-        new.draft.get_untracked(),
-        "same words",
-        "only an empty box takes words back"
-    );
-    desk.editors.restore(Target::Kumo, "for kumo".into());
-    assert_eq!(kumo.draft.get_untracked(), "for kumo");
-}
-
 /// A box gone before custody says its source leaves once it does, so it holds no slot: the next
 /// box takes the slot outright. Mutation: let a box that left before its takeover apply it.
 #[test]
