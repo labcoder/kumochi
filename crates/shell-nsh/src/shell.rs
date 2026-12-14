@@ -261,6 +261,10 @@ pub(crate) enum NativeEvent {
     Check(CheckEvent),
     Shortcut(ShortcutEvent),
     /// Whether `VoiceOver` is running, which only the Mac reports: at its watch, then each change.
+    #[cfg_attr(
+        not(any(target_os = "macos", test)),
+        expect(dead_code, reason = "only the Mac reports VoiceOver")
+    )]
     VoiceOver(bool),
     /// The UI thread's answer to one of the capture exclusion's asks.
     Exclusion(Answer),
