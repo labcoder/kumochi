@@ -135,6 +135,54 @@ pub(crate) fn instance_lock_path() -> Result<std::path::PathBuf, crate::instance
     }
 }
 
+/// Each chord modifier's bit with the names a keyboard prints for it: its keycap, then its sided
+/// name.
+pub(crate) type KeyNames = [(u8, crate::strings::Text, crate::strings::Text); 7];
+
+/// A PC keyboard's names: Ctrl, Alt and Win.
+pub(crate) const PC_KEYS: KeyNames = {
+    use crate::strings::Text::{
+        KeycapAlt, KeycapCtrl, KeycapRightCtrl, KeycapRightShift, KeycapRightWin, KeycapShift,
+        KeycapWin, ShortcutLeftAlt, ShortcutLeftCtrl, ShortcutLeftShift, ShortcutLeftWin,
+        ShortcutRightCtrl, ShortcutRightShift, ShortcutRightWin,
+    };
+    [
+        (1, KeycapCtrl, ShortcutLeftCtrl),
+        (2, KeycapRightCtrl, ShortcutRightCtrl),
+        (4, KeycapAlt, ShortcutLeftAlt),
+        (16, KeycapShift, ShortcutLeftShift),
+        (32, KeycapRightShift, ShortcutRightShift),
+        (64, KeycapWin, ShortcutLeftWin),
+        (128, KeycapRightWin, ShortcutRightWin),
+    ]
+};
+
+/// A Mac keyboard's names for the same keys: Control, Option and Command.
+pub(crate) const MAC_KEYS: KeyNames = {
+    use crate::strings::Text::{
+        KeycapCommand, KeycapControl, KeycapOption, KeycapRightCommand, KeycapRightControl,
+        KeycapRightShift, KeycapShift, ShortcutLeftCommand, ShortcutLeftControl,
+        ShortcutLeftOption, ShortcutLeftShift, ShortcutRightCommand, ShortcutRightControl,
+        ShortcutRightShift,
+    };
+    [
+        (1, KeycapControl, ShortcutLeftControl),
+        (2, KeycapRightControl, ShortcutRightControl),
+        (4, KeycapOption, ShortcutLeftOption),
+        (16, KeycapShift, ShortcutLeftShift),
+        (32, KeycapRightShift, ShortcutRightShift),
+        (64, KeycapCommand, ShortcutLeftCommand),
+        (128, KeycapRightCommand, ShortcutRightCommand),
+    ]
+};
+
+/// The names this platform's keyboards print, every chord's keycaps and words.
+pub(crate) const KEY_NAMES: KeyNames = if cfg!(target_os = "macos") {
+    MAC_KEYS
+} else {
+    PC_KEYS
+};
+
 /// The name people know for the app's tray menu on this platform, every message's `$tray`.
 #[cfg(windows)]
 pub(crate) const TRAY_MENU: crate::strings::Text = crate::strings::Text::TrayMenuWindows;

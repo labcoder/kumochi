@@ -2,7 +2,7 @@
 
 In the NativeShell preview, hover over the line to see Kumo and the current status.
 When Kumo is idle, the peek shows how to reach it: "Hold Ctrl + Alt to speak, double tap to
-write", or only the double tap while voice is off. Below that, "Voice on" (with a dot) or the
+write" ("Control + Option" on a Mac), or only the double tap while voice is off. Below that, "Voice on" (with a dot) or the
 voice's state, then your default model.
 The peek doesn't take the keyboard. Click the card or the strip between it and the
 line to open the Chat field. Clicking the line itself does nothing; a touch or pen tap

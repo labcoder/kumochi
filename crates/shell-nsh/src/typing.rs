@@ -829,6 +829,7 @@ mod tests {
 
     use super::*;
     use crate::platform::shell::chat::compose::Asking;
+    use crate::platform::shortcut::names::{ALT, CTRL, TALK};
     use crate::ui::theme::{self as palette, Look};
 
     struct Composer;
@@ -1387,7 +1388,8 @@ mod tests {
             .iter()
             .find_map(|item| match item {
                 MountItem::ViewProps { id, props }
-                    if props.accessibility.label.as_deref() == Some("Hold Ctrl + Alt to speak") =>
+                    if props.accessibility.label.as_deref()
+                        == Some(format!("Hold {TALK} to speak").as_str()) =>
                 {
                     Some(*id)
                 }
@@ -1410,8 +1412,12 @@ mod tests {
         for draft in ["", "  \t"] {
             DRAFT.set(Some(draft.to_owned()));
             let (_, _, said) = sending(compose::Composer::default());
-            for label in ["Ctrl", "Alt", "Hold Ctrl + Alt to speak"] {
-                assert_eq!(said.iter().any(|s| s == label), wired, "{label}");
+            for label in [
+                CTRL.to_owned(),
+                ALT.to_owned(),
+                format!("Hold {TALK} to speak"),
+            ] {
+                assert_eq!(said.contains(&label), wired, "{label}");
             }
         }
     }
