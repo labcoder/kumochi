@@ -142,12 +142,13 @@ pub(crate) enum BoxTold {
         sent: String,
     },
     Resume(Ticket),
-    /// A press sent nothing, and why; its words stay in the field.
+    /// A box's press sent nothing, and why; its words stay in the field.
     Kept {
         editor: EditorId,
         text: Text,
     },
-    /// A card's sent reply came back unsent, and why: its card says so, open or closed.
+    /// A card's press sent nothing, or its sent reply came back unsent, and why: its card says
+    /// so, open or closed.
     Unsent {
         thread: ThreadId,
         text: Text,
@@ -223,6 +224,7 @@ pub(crate) struct DrainSend {
     pair: u64,
     visit: Visit,
     source: Source,
+    route: Route,
     words: String,
     /// A confirmed replacement's frame, which the drain must not refuse for the task it stops.
     consent: Option<TaskReplacement>,
@@ -360,6 +362,15 @@ impl Model {
         }
     }
 
+    /// Why a press sent nothing, told where it was pressed: a card's by its task, so it shows
+    /// also once that card's field closed, and never in the box.
+    pub(super) fn keep(&mut self, route: Route, editor: EditorId, text: Text) {
+        self.tell(match route {
+            Route::Box => BoxTold::Kept { editor, text },
+            Route::Card(thread) => BoxTold::Unsent { thread, text },
+        });
+    }
+
     fn box_write(&mut self, write: Option<Write>) {
         if let Some(write) = write {
             self.tell(BoxTold::Write(write));
@@ -397,7 +408,7 @@ impl Model {
                     let write = self.compose.boxes.custody.unsent(permit);
                     self.box_write(write);
                     if let Some(text) = refusal(refused) {
-                        self.tell(BoxTold::Kept { editor, text });
+                        self.keep(route, editor, text);
                     }
                     return Decided::Nothing;
                 }
@@ -410,6 +421,7 @@ impl Model {
                     pair,
                     visit,
                     source,
+                    route,
                     words,
                     consent,
                 };
@@ -422,8 +434,7 @@ impl Model {
                 // A replacement carries no screen, so a ticked press that would ask is refused.
                 self.compose.boxes.custody.decline(source, &offer);
                 self.compose.screen = None;
-                let text = Text::TypedScreenWorking;
-                self.tell(BoxTold::Kept { editor, text });
+                self.keep(route, editor, Text::TypedScreenWorking);
                 Decided::Nothing
             }
             Pressed::Asked(offer) => {
@@ -439,15 +450,14 @@ impl Model {
                         self.compose.boxes.custody.decline(source, &offer);
                         let text = refused.err().map_or(Some(Text::TurnBusy), refusal);
                         if let Some(text) = text {
-                            self.tell(BoxTold::Kept { editor, text });
+                            self.keep(route, editor, text);
                         }
                     }
                 }
                 Decided::Nothing
             }
             Pressed::Kept(keep) => {
-                let text = kept(keep);
-                self.tell(BoxTold::Kept { editor, text });
+                self.keep(route, editor, kept(keep));
                 Decided::Nothing
             }
             Pressed::Waiting | Pressed::Stale => Decided::Nothing,
@@ -461,6 +471,7 @@ impl Model {
             owed,
             visit,
             source,
+            route,
             words,
             consent,
             ..
@@ -469,7 +480,7 @@ impl Model {
             .map(|permit| (permit.kind(), permit.target()))
             .expect("a drained send holds its permit");
         if kind != Kind::Pictured {
-            return if self.write_permit(shell, owed.take(), source, words, consent) {
+            return if self.write_permit(shell, owed.take(), (source, route), words, consent) {
                 Decided::Sent
             } else {
                 Decided::Nothing
@@ -507,7 +518,7 @@ impl Model {
         &mut self,
         shell: &Shell,
         permit: Permit,
-        source: Source,
+        (source, route): (Source, Route),
         words: String,
         consent: Option<TaskReplacement>,
     ) -> bool {
@@ -535,10 +546,7 @@ impl Model {
                 let write = custody.unsent(permit);
                 self.box_write(write);
                 if let Some(text) = text {
-                    self.tell(BoxTold::Kept {
-                        editor: source.editor,
-                        text,
-                    });
+                    self.keep(route, source.editor, text);
                 }
                 false
             }
@@ -717,10 +725,7 @@ impl Shell {
                 let admission = typing::admit(&self.link, session.as_ref());
                 if !confirm && let Err(text) = m.card_ready(visit, thread, &words) {
                     if let Some(text) = text {
-                        m.tell(BoxTold::Kept {
-                            editor: source.editor,
-                            text,
-                        });
+                        m.keep(route, source.editor, text);
                     }
                     return Decided::Nothing;
                 }

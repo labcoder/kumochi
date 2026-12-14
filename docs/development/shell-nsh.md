@@ -2002,8 +2002,9 @@ A press goes on only from a card last posted under Needs you on the current Task
 overview open and words (`Model::card_ready`); another reply holding input's target is `TurnBusy`.
 Then custody decides it as any press, reading the working task as it would be with the card's task
 the target (`Runs::working_beside`), and lends nothing until it does: a stale source, a held item,
-a busy slot or a pair that can't take turns keeps the words with the box's notices, shown under the
-card (`TasksState::told`), and moves nothing. A press that waits for its pair's `TextReady` lends
+a busy slot or a pair that can't take turns keeps the words with the box's notices, told by the
+card's task (`BoxTold::Unsent`, never `Kept`, which is the box's) and shown under the card
+(`TasksState::told`) also if its field closed first, and moves nothing. A press that waits for its pair's `TextReady` lends
 only when its resume goes. Only a reply custody lets go or asks about lends input's target to the
 card's task (`Model::card_lend`, below); one whose task can't be targeted is `TurnBusy`. A reply that would stop another task's run asks the box's question
 under its field (`typing::replace_question`): the pump keeps custody's `Offer` and the one-use

@@ -83,9 +83,10 @@ impl Editors {
     /// Which field a tell is for: a card's reply, or the box's, also once its editor is gone.
     pub(crate) fn field(self, told: &BoxTold) -> Field {
         let editor = match told {
-            BoxTold::Entered { editor, .. } | BoxTold::Kept { editor, .. } => Some(*editor),
+            BoxTold::Entered { editor, .. } => Some(*editor),
             BoxTold::Write(write) | BoxTold::Clear { write, .. } => Some(write.editor),
             BoxTold::Resume(_) => self.pressed.get(),
+            BoxTold::Kept { .. } => return Field::Box,
             BoxTold::Unsent { .. } => return Field::Card,
         };
         self.mounted.with(|all| {

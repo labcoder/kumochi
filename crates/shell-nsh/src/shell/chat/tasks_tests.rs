@@ -973,10 +973,10 @@ fn card_told(
             Owed::Next(Next::Compose(Told::Box(BoxTold::Write(write)))) if write.editor.0 > 100 => {
                 writes.push((ThreadId(write.editor.0 - 100), write));
             }
-            Owed::Next(Next::Compose(Told::Box(BoxTold::Kept { editor, text })))
+            Owed::Next(Next::Compose(Told::Box(BoxTold::Kept { editor, .. })))
                 if editor.0 > 100 =>
             {
-                told.push((ThreadId(editor.0 - 100), Submission::Refused(text)));
+                panic!("a card's refusal is told by its task, not its field");
             }
             Owed::Next(Next::Compose(Told::Box(BoxTold::Unsent { thread, text }))) => {
                 told.push((thread, Submission::Refused(text)));

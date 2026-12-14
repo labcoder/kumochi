@@ -566,8 +566,8 @@ fn a_cards_refusal_shows_under_it_and_its_sent_reply_closes_it() {
         panic!("the field pressed once");
     };
     assert_eq!(words, "21 to 25");
-    state.told(BoxTold::Kept {
-        editor: source.editor,
+    state.told(BoxTold::Unsent {
+        thread: ThreadId(2),
         text: Text::TurnBusy,
     });
     let shows = |state: TasksState| {
@@ -1349,7 +1349,9 @@ mod detail {
                             {
                                 let answer = match told {
                                     BoxTold::Clear { .. } => Some(Submission::Sent),
-                                    BoxTold::Kept { text, .. } => Some(Submission::Refused(*text)),
+                                    BoxTold::Unsent { text, .. } => {
+                                        Some(Submission::Refused(*text))
+                                    }
                                     _ => None,
                                 };
                                 CARD_FIELD.with_borrow_mut(|(all, _)| all.extend(answer));
