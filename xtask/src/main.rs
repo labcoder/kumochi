@@ -177,8 +177,9 @@ tasks:
   check-vendor      fail unless every crate in vendor/ is what Cargo.lock builds;
                     CI runs it so a GPUI bump can't silently drop a vendored patch
   notices [--check] generate or check the third-party notices for the shipped Windows build
-  package-windows <new-output-dir>
+  package-windows [--shell nsh] <new-output-dir>
                     build the Windows x64 release pair and unsigned installer with NSIS
+                    (--shell nsh: the NativeShell shell, installed as kumochi.exe)
   voice-assets link <models-dir> <natives-dir>
                     verify the voice models and native runtime already on this machine
                     against the manifest, then hardlink them into the dev models folder
