@@ -119,6 +119,7 @@ impl Policy {
                             | ("voice-native-runtime" | "llama-cpp-vulkan", "BSL-1.0")
                             | ("lfm3-audio", "LicenseRef-LFM-Open-License-1.0")
                             | ("llama-cpp-vulkan", "Apache-2.0 WITH LLVM-exception")
+                            | ("nsis", "bzip2-1.0.6")
                     )
             }),
             "asset license needs an explicit policy decision"
