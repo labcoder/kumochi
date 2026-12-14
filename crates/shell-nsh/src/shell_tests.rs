@@ -27,7 +27,7 @@ mod compose;
 #[path = "shell/chat/edits_tests.rs"]
 mod edits;
 #[path = "shell/escape_tests.rs"]
-mod escape;
+pub(in crate::platform::shell) mod escape;
 #[path = "shell/chat/issues_tests.rs"]
 mod issues;
 #[path = "shell/chat/tasks_tests.rs"]

@@ -1647,6 +1647,12 @@ impl LinkHandle {
     /// [`LinkHandle::send_deletes`], and by Quit.
     pub fn delete(&self, thread: ThreadId) {
         self.cancel_input();
+        self.hold_delete(thread);
+    }
+
+    /// Holds `thread`'s delete, as [`Self::delete`] does, leaving a live hold's input to the
+    /// owner that decides whether the delete ends it.
+    pub fn hold_delete(&self, thread: ThreadId) {
         self.shared.deletes().push(Held {
             thread,
             sent_on: None,

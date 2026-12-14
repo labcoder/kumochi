@@ -7,16 +7,16 @@ use std::fmt;
 use std::rc::Rc;
 use std::time::Instant;
 
-use kumochi_protocol::message::{Content, RunId, ThreadId};
+use kumochi_protocol::message::{Content, GestureId, RunId, ThreadId};
 use kumochi_shell_core::custody::{
-    self, Answer, Custody, EditorId, Entered, Field, Heard, Kind, Pane, Permit, Pressed, Shown,
-    SlotKey, Source, Ticket, Veto, Write, WriteId,
+    self, Answer, Custody, EditorId, Entered, Field, Heard, Kind, Pane, Permit, Pressed,
+    Retirement, Shown, SlotKey, Source, Ticket, Veto, Write, WriteId,
 };
 use kumochi_shell_core::link::Session;
 use kumochi_shell_core::presence::typing::{
     self, Admission, Decision, ScreenCheck, Submission, Ticked, Unpictured,
 };
-use kumochi_shell_core::runs::{Claimed, Refused, Target, TaskReplacement};
+use kumochi_shell_core::runs::{Claimed, Refused, RunTail, Target, TaskReplacement};
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::tasks::Open;
 
@@ -194,6 +194,8 @@ pub(super) struct Boxes {
     queued: Vec<SlotKey>,
     /// Permits an [`OwedPermit`] dropped unanswered, freed at the next settle.
     dropped: Rc<RefCell<Vec<Permit>>>,
+    /// The hold custody retired, until the shell carries it out (`Shell::carry_out`).
+    pub(super) retired: Option<Retirement>,
 }
 
 /// A permit held past one call. Its only way out is [`OwedPermit::take`]; one dropped instead goes
@@ -267,6 +269,39 @@ enum How {
     Confirm,
 }
 
+/// Custody's hold, as the pump's hold owner moves it (`shell/hold.rs`).
+impl super::Chat {
+    pub(in crate::platform::shell) fn custody<T>(&self, call: impl FnOnce(&mut Custody) -> T) -> T {
+        call(&mut self.0.borrow_mut().compose.boxes.custody)
+    }
+
+    /// Custody follows the box before a hold is admitted for it.
+    pub(in crate::platform::shell) fn follow_box(&self) {
+        self.0.borrow_mut().follow_box();
+    }
+
+    /// Custody retired a hold the shell carries out next.
+    pub(in crate::platform::shell) fn retire(&self, retired: Retirement) {
+        self.0.borrow_mut().retired(retired);
+    }
+
+    /// The retirement waiting to be carried out, if it is `gesture`'s or `gesture` is none.
+    pub(in crate::platform::shell) fn take_retired(
+        &self,
+        gesture: Option<GestureId>,
+    ) -> Option<Retirement> {
+        let retired = &mut self.0.borrow_mut().compose.boxes.retired;
+        retired.take_if(|r| gesture.is_none_or(|gesture| r.gesture() == Some(gesture)))
+    }
+
+    /// A spoken run named its hold: a New box becomes the run's task.
+    pub(in crate::platform::shell) fn adopted(&self, gesture: GestureId, pair: u64, run: RunTail) {
+        let mut m = self.0.borrow_mut();
+        let told = m.compose.boxes.custody.adopted(gesture, pair, run);
+        m.box_told(told);
+    }
+}
+
 impl Model {
     /// Where box presses go now. Opening New shows its one draft until a run names it.
     pub(super) fn box_shown(&mut self) -> Shown {
@@ -330,8 +365,24 @@ impl Model {
 
     pub(super) fn veto(&mut self, veto: Veto) {
         let (told, retired) = self.compose.boxes.custody.veto(veto);
-        debug_assert!(retired.gesture().is_none(), "custody holds no hold yet");
+        self.retired(retired);
         self.box_told(told);
+    }
+
+    /// Custody follows where box presses and holds go now; a hold for elsewhere is retired.
+    pub(super) fn follow_box(&mut self) -> Shown {
+        let boxed = self.box_shown();
+        let retired = self.compose.boxes.custody.intent(boxed);
+        self.retired(retired);
+        boxed
+    }
+
+    /// Custody retired its one hold: the shell carries it out after this event.
+    pub(super) fn retired(&mut self, retired: Retirement) {
+        if retired.gesture().is_some() {
+            debug_assert!(self.compose.boxes.retired.is_none(), "one hold at a time");
+            self.compose.boxes.retired = Some(retired);
+        }
     }
 
     /// Once per settle: permits dropped unanswered go back, then only `open` is open, so what
@@ -350,7 +401,7 @@ impl Model {
             );
         }
         let (told, retired) = self.compose.boxes.custody.paired(open);
-        debug_assert!(retired.gesture().is_none(), "custody holds no hold yet");
+        self.retired(retired);
         self.box_told(told);
         debug_assert_eq!(lost, 0, "every owed permit is sent or unsent");
     }

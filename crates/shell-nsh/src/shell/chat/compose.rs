@@ -451,9 +451,7 @@ impl Shell {
         let open = self.open_session().map(|session| session.generation());
         m.box_settle(open);
         m.canned_settle();
-        let boxed = m.box_shown();
-        let retired = m.compose.boxes.custody.intent(boxed);
-        debug_assert!(retired.gesture().is_none(), "custody holds no hold yet");
+        let boxed = m.follow_box();
         let slot = match boxed {
             custody::Shown::Chat => Some(SlotKey::Kumo),
             custody::Shown::Detail(slot) => Some(slot),
@@ -487,6 +485,7 @@ impl Shell {
         let changed = shown.is_some() && m.compose.shown != shown;
         m.compose.shown.clone_from(&shown);
         drop(m);
+        self.carry_out(now);
         self.owed
             .extend(told.into_iter().map(|told| Owed::Next(Next::Compose(told))));
         if let Some(shown) = shown.filter(|_| changed) {

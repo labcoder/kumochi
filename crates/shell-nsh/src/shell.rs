@@ -47,7 +47,7 @@ use kumochi_shell_core::presence::wanted::{
     Event as SurfaceEvent, Front, Generation, PeekEvent, Primary, Tab, WindowReport,
 };
 use kumochi_shell_core::presenter::{Completion, Naming, Refuser};
-use kumochi_shell_core::runs::Models;
+use kumochi_shell_core::runs::{Models, RunTail};
 use kumochi_shell_core::settings::{AppearanceChange, Save, Settings, Update, VoiceModels};
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::threads::chat::Connected;
@@ -2182,8 +2182,9 @@ impl Shell {
                 Connected::Something
             },
         );
-        if let Some(applied) = self.chat_heard(&event)
+        if let Some(mut applied) = self.chat_heard(&event)
             && let LinkEvent::RunState {
+                generation,
                 run,
                 thread,
                 phase,
@@ -2191,7 +2192,13 @@ impl Shell {
                 ..
             } = event
         {
-            self.hold_run(run, thread, phase, &applied);
+            let tail = RunTail {
+                run,
+                thread,
+                control_closed: false,
+                data_ended: false,
+            };
+            self.hold_run(generation, tail, phase, &mut applied);
             self.drive(|driver| driver.marks_run(run, origin, applied.visible));
         }
         self.compose_heard(&event);

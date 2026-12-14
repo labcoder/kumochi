@@ -1034,11 +1034,6 @@ impl Shell {
                 if applied.credit != 0 {
                     session.grant(applied.credit);
                 }
-                if let Some(stop) = applied.stop.take()
-                    && !self.link.send_control(session, stop)
-                {
-                    tracing::warn!("couldn't send a cancelled turn's stop");
-                }
                 // Every turn sent here is claimed, so custody brings an unkept one's words home.
                 drop(applied.restore.take());
                 if policy::settles(&m.runs, run, phase, &applied) {

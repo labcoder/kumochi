@@ -1,5 +1,6 @@
 use kumochi_protocol::message::ControlToBrain;
 
+use crate::custody::Enqueued;
 use crate::link::{InputCancel, LinkHandle, Session};
 use crate::runs::Runs;
 
@@ -17,13 +18,32 @@ pub fn drain_hold_cancel<'a>(
     runs: &mut Runs,
     covered: impl IntoIterator<Item = &'a InputCancel>,
 ) -> bool {
-    runs.take_hold_cancel().is_none_or(|message| {
-        session.is_some_and(|session| {
-            matches!(message, ControlToBrain::GestureCancel { gesture }
-                if covered.into_iter().any(|cancel| cancel.target() == (gesture, session.generation())))
-                || link.send_control(session, message)
-        })
-    })
+    enqueue_hold_cancel(link, session, runs, covered) != Enqueued::Failed
+}
+
+/// [`drain_hold_cancel`], saying what became of the cancel: none owed, or another owner's, is
+/// `Covered`.
+pub fn enqueue_hold_cancel<'a>(
+    link: &LinkHandle,
+    session: Option<&Session>,
+    runs: &mut Runs,
+    covered: impl IntoIterator<Item = &'a InputCancel>,
+) -> Enqueued {
+    let Some(message) = runs.take_hold_cancel() else {
+        return Enqueued::Covered;
+    };
+    let Some(session) = session else {
+        return Enqueued::Failed;
+    };
+    if matches!(message, ControlToBrain::GestureCancel { gesture }
+        if covered.into_iter().any(|cancel| cancel.target() == (gesture, session.generation())))
+    {
+        Enqueued::Covered
+    } else if link.send_control(session, message) {
+        Enqueued::Accepted
+    } else {
+        Enqueued::Failed
+    }
 }
 
 /// Clears a dropped presence's pending input and ends its connection, even if a send fails.

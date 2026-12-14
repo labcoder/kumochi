@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::{
     CaptureFor, ControlToBrain, GestureId, HoldStatus, LeaseGeneration, Phase, RunId, ScreenHolds,
-    ThreadId,
 };
+use kumochi_shell_core::custody::{Enqueued, Follow, Retirement};
 use kumochi_shell_core::input::TalkHeld;
 use kumochi_shell_core::link::Session;
 use kumochi_shell_core::link::policy::{Offered, STOP_RETRY, Sent, SpeakerStops, Told};
@@ -21,16 +21,18 @@ use kumochi_shell_core::platform::microphone::{
 };
 use kumochi_shell_core::presence::exclusion::machine::Error;
 use kumochi_shell_core::presence::wanted::{Ending, FAILED_LINGER, PeekEvent};
-use kumochi_shell_core::runs::{Applied, ScreenNotice, ScreenTarget};
+use kumochi_shell_core::runs::{Applied, HoldState, RunTail, ScreenNotice, ScreenTarget};
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::voice::barge::Barge;
 use kumochi_shell_core::voice::gates::{After, CutView, Gates, RECHECK};
 use kumochi_shell_core::voice::level::VoiceLevel;
 use kumochi_shell_core::voice::line::Sampler;
-use kumochi_shell_core::voice::owner::{self, Ctx, Facts, Owner, Step, Steps};
+use kumochi_shell_core::voice::owner::{self, Ctx, Facts, Owner, Step, Steps, Ticket};
 use kumochi_shell_core::voice::release::{Cover, Live, Screen, Watch};
 use kumochi_shell_core::voice::source::{Forward, SourceEvent};
-use kumochi_shell_core::voice::{Collection, FailureReason, FailureStage, Offer, Stamp, State};
+use kumochi_shell_core::voice::{
+    Collection, FailureReason, FailureStage, Offer, Source, Stamp, State,
+};
 
 use super::chat::boxed::DrainSend;
 use super::{
@@ -446,6 +448,8 @@ impl Shell {
         now: Instant,
     ) {
         let speech = self.prefs.speech_input_status();
+        self.chat
+            .custody(|custody| custody.status(gesture, generation, status));
         let steps = self
             .owner(|mut owner, cx| owner.status(cx, generation, gesture, status, || speech, now));
         self.apply_hold(steps, now);
@@ -454,15 +458,24 @@ impl Shell {
     /// A run state the runs applied, followed into the hold.
     pub(super) fn hold_run(
         &mut self,
-        run: RunId,
-        thread: ThreadId,
+        generation: u64,
+        tail: RunTail,
         phase: Phase,
-        applied: &Applied,
+        applied: &mut Applied,
     ) {
+        let (run, thread) = (tail.run, tail.thread);
+        if let Some(HoldState::Adopted(gesture)) = applied.hold {
+            self.chat.adopted(gesture, generation, tail);
+        }
         let steps = self.owner(|mut owner, mut cx| owner.run(&mut cx, run, thread, phase, applied));
         let now = Instant::now();
         self.apply_hold(steps, now);
         self.spoken_settle(Some((run, phase)), now);
+        // A released hold's run named after its retirement is stopped as any stop is.
+        let session = (self.session.clone()).filter(|s| s.generation() == generation);
+        if let Some((stop, session)) = applied.stop.take().zip(session) {
+            self.tell_stop(session, stop);
+        }
     }
 
     /// `run` on the open pair, if its speech is bound there.
@@ -784,6 +797,57 @@ impl Shell {
         sent.told()
     }
 
+    /// Carries out the hold custody retired: the voice owner ends it if it still holds it, which
+    /// enqueues its one cancel (`Step::Cancelled`); otherwise the cancel goes from here.
+    pub(super) fn carry_out(&mut self, now: Instant) {
+        let retired = self.chat.take_retired(None);
+        let Some(gesture) = retired.as_ref().and_then(Retirement::gesture) else {
+            return;
+        };
+        if self.hold.state.owns(gesture) {
+            if let Some(retired) = retired {
+                self.chat.retire(retired);
+            }
+            self.end_hold(Text::HoldCancelled, now);
+        } else if let Some(retired) = retired {
+            let enqueued = match retired.cancel() {
+                Some(_) => self.owner(|_, mut cx| {
+                    cx.link.revoke_input_of(gesture);
+                    cx.runs.cancel_hold();
+                    owner::enqueue(&mut cx, None)
+                }),
+                None => Enqueued::Covered,
+            };
+            self.publish(retired, enqueued);
+        }
+        // An owner that ended it without a cancel owed none: nothing is left to publish.
+        let _unpublished = self.chat.take_retired(None);
+    }
+
+    /// The voice owner ended `gesture`'s hold on `pair`, its cancel `enqueued`: custody's
+    /// retirement of it, the one taken or this end, is published and followed.
+    fn hold_cancelled(&mut self, gesture: GestureId, pair: u64, enqueued: Enqueued) {
+        let retired = match self.chat.take_retired(Some(gesture)) {
+            Some(retired) => retired,
+            None => self.chat.custody(|custody| custody.end(gesture, pair)),
+        };
+        self.publish(retired, enqueued);
+    }
+
+    /// Follows a retirement's published cancel: an adopted run's speaker goes quiet, or a failed
+    /// cancel seals its pair.
+    fn publish(&mut self, retired: Retirement, enqueued: Enqueued) {
+        let pair = retired.cancel().map(|(_, pair)| pair);
+        let follow = self
+            .chat
+            .custody(|custody| custody.published(retired, enqueued));
+        let session = (self.session.clone()).filter(|s| Some(s.generation()) == pair);
+        // A seal needs nothing more: a failed enqueue already ended its pair (`owner::enqueue`).
+        if let (Follow::Quiet(tail), Some(session)) = (follow, session) {
+            self.hold.stops.push(session, tail.run, Told::Brain);
+        }
+    }
+
     /// Follows a control sent on `session`: one refused on its open pair seals the pair first,
     /// then ends it off the engine.
     fn follow_sent(&mut self, session: Session, sent: Sent) {
@@ -938,6 +1002,16 @@ impl Shell {
         self.apply_hold(steps, now);
     }
 
+    /// Custody hears a `KeyUp` the voice owner sent, whichever of its steps sent it.
+    fn hold_released(&mut self) {
+        let sent =
+            (self.hold.state.pending.as_ref()).filter(|hold| matches!(hold.source(), Source::Sent));
+        if let Some(hold) = sent {
+            let (gesture, pair) = (hold.token().gesture(), hold.session().generation());
+            self.chat.custody(|custody| custody.released(gesture, pair));
+        }
+    }
+
     fn end_hold(&mut self, text: Text, now: Instant) {
         let mut steps = Steps::default();
         self.owner(|mut owner, mut cx| owner.end(&mut cx, text, None, &mut steps));
@@ -956,6 +1030,43 @@ impl Shell {
             self.hold.failed = Some((now, text));
             self.surface(SurfaceEvent::Peek(PeekEvent::Failed(now)), now);
         }
+    }
+
+    /// Custody admits the recognized hold, or the owner refuses it, before it begins.
+    fn hold_begin(&mut self, ticket: Ticket, now: Instant) {
+        let (gesture, pair) = (ticket.gesture, ticket.session.generation());
+        // A hold the box's move retired goes first, so its cancel isn't owed here.
+        self.chat.follow_box();
+        self.carry_out(now);
+        let admitted = self.chat.custody(|custody| custody.hold(gesture, pair));
+        let replaced = match admitted {
+            Ok(replaced) => replaced,
+            Err(refused) => {
+                tracing::debug!(stage = ?FailureStage::Admission, ?refused, "held speech input refused");
+                let steps = self.owner(|mut owner, cx| owner.refuse(&cx, &ticket));
+                self.apply_hold(steps, now);
+                return;
+            }
+        };
+        self.chat.retire(replaced);
+        self.carry_out(now);
+        let current = self.hold.gates.publish(self.current_offer());
+        let offer =
+            (self.hold.gates.offer_of(ticket.gesture)).filter(|seen| Some(*seen) == current);
+        let (gesture, keys) = (ticket.gesture, Some(self.keys.stamp));
+        let steps = self.owner_live(gesture, keys, now, |mut owner, cx, _, inputs| {
+            owner.begin(cx, ticket, offer, inputs)
+        });
+        // Told the brain, or not: custody's hold opens, or ends unpublished.
+        let opened = self.hold.state.owns(gesture);
+        self.chat.custody(|custody| {
+            if opened {
+                custody.opened(gesture, pair);
+            } else {
+                drop(custody.end(gesture, pair));
+            }
+        });
+        self.apply_hold(steps, now);
     }
 
     /// Applies the owner's steps in order, answering each ticket.
@@ -1018,15 +1129,9 @@ impl Shell {
                     self.apply_hold(steps, now);
                 }
                 // A hold shows the screen only under the offer its key-down saw, still current.
-                Step::Begin(ticket) => {
-                    let current = self.hold.gates.publish(self.current_offer());
-                    let offer = (self.hold.gates.offer_of(ticket.gesture))
-                        .filter(|seen| Some(*seen) == current);
-                    let (gesture, keys) = (ticket.gesture, Some(self.keys.stamp));
-                    let steps = self.owner_live(gesture, keys, now, |mut owner, cx, _, inputs| {
-                        owner.begin(cx, ticket, offer, inputs)
-                    });
-                    self.apply_hold(steps, now);
+                Step::Begin(ticket) => self.hold_begin(ticket, now),
+                Step::Cancelled(gesture, pair, enqueued) => {
+                    self.hold_cancelled(gesture, pair, enqueued);
                 }
                 Step::Admitted { dispatch: true } => self.hold.gates.poke(),
                 Step::StartLine(gesture, origin) => {
@@ -1065,6 +1170,7 @@ impl Shell {
                 | Step::Failed(_) => {}
             }
         }
+        self.hold_released();
         // The keys took the Esc before the owner heard of the hold, so it goes back once the
         // owner holds none for that gesture, whatever the step that let it go.
         // A hold waiting on speech it cut keeps it: the owner hears of that hold once it goes on.
