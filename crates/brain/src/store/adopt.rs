@@ -12,7 +12,7 @@
 //!
 //! Only the profile's store, a file named [`STORE_FILE`], has an old name.
 
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -101,10 +101,7 @@ pub(super) fn adopt_with(
         })
         .and_then(|()| {
             // VACUUM INTO doesn't sync its output.
-            OpenOptions::new()
-                .write(true)
-                .open(&staged)
-                .and_then(|file| file.sync_all())
+            platform::flush_file(&staged)
                 .and_then(|()| platform::publish_file(&staged, db))
                 .and_then(|()| confirm(db))
                 .map_err(failed)

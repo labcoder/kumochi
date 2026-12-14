@@ -128,12 +128,16 @@ a name no such build knows, and the old names are never read again:
   copy reads the old file's WAL, so commits a crash left only there are carried. The copy is
   synced, then renamed to `history.db` without replacing a file already there (`MoveFileExW`
   without `MOVEFILE_REPLACE_EXISTING` on Windows, `renameat` with `RENAME_NOREPLACE`, or
-  `RENAME_EXCL` on macOS), and confirmed: written through on Windows, then the file flushed; a
-  full flush of the folder on Unix (`F_FULLFSYNC` on macOS). Unix never opens the file to
-  confirm it, since its contents were flushed before the rename and closing any handle on it
-  would drop the SQLite locks this process holds there. On Windows a sharing violation, such as a
-  scanner reading the new file, is retried for about a second before the move refuses. A volume
-  with no no-replace rename (SMB, FAT or exFAT on macOS) refuses as `Adopt`. The ordinary open,
+  `RENAME_EXCL` on macOS), and confirmed: written through on Windows, then the file flushed,
+  which is how Win32 documents storing a file's metadata changes (it documents no folder flush);
+  a full flush of the folder on Unix (`F_FULLFSYNC` on macOS). Unix never opens the file to
+  confirm it, since its contents were flushed before the rename and closing any handle on it would
+  drop the POSIX locks this process holds there, SQLite's included. Windows can: SQLite's locks
+  there are `LockFileEx` ranges on its own handle, which another handle's close leaves alone. On
+  Windows a sharing violation, such as a scanner reading the new file, is retried for about a
+  second each before the copy's flush, the move or the confirm refuses. A volume with no no-replace rename
+  (SMB, NFS, FAT or exFAT) refuses as `Adopt`; a hard-link fallback would help only NFS, so none
+  is taken. The ordinary open,
   migration included, goes on from there. Its old schema version moves forward as any other
   file's.
 - **Every interruption starts over, and nothing is swept unconfirmed.** Until the rename the old

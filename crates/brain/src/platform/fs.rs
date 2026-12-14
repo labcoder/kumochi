@@ -28,8 +28,8 @@ pub fn config_dir() -> Option<PathBuf> {
 /// Renames a flushed sibling to `to`, never over a file already there; [`confirm_file`] makes it
 /// durable.
 ///
-/// shortcut: volumes without a no-replace rename (SMB, FAT, exFAT, NFS) refuse; add a hard-link
-/// fallback if a supported data folder can live on one.
+/// shortcut: volumes without a no-replace rename (SMB, NFS, FAT, exFAT) refuse; a hard-link
+/// fallback would cover only NFS, so add it if a supported data folder can live there.
 ///
 /// # Errors
 /// Fails with `AlreadyExists` when `to` exists, or when the rename fails.
@@ -43,6 +43,15 @@ pub(crate) fn publish_file(from: &Path, to: &Path) -> io::Result<()> {
         rustix::fs::RenameFlags::NOREPLACE,
     )
     .map_err(io::Error::from)
+}
+
+/// Flushes a just-written file's contents and metadata to disk.
+#[cfg(unix)]
+pub(crate) fn flush_file(path: &Path) -> io::Result<()> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)?
+        .sync_all()
 }
 
 /// Makes a published file's name durable by syncing its folder, which on macOS flushes the
