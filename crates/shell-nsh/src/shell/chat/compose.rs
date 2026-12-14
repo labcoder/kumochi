@@ -990,6 +990,12 @@ impl Shell {
 
 #[cfg(test)]
 impl Shell {
+    /// The slot and pane the last composer told the box to mount on.
+    pub(crate) fn box_slot_for_tests(&self) -> Option<(SlotKey, Pane)> {
+        let m = self.chat.0.borrow();
+        m.compose.shown.as_ref().and_then(|shown| shown.slot)
+    }
+
     /// Holds `words` for pair `pair`, as a send a queued pair's registration made wait; the
     /// recording link never awaits a registration, so tests can't reach `Decision::Wait` itself.
     pub(crate) fn hold_send(&mut self, visit: Visit, pair: u64, words: &str) {

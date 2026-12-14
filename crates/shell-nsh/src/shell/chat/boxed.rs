@@ -367,7 +367,7 @@ impl Shell {
     }
 
     fn box_press(&mut self, visit: &Visit, source: Source, words: String, how: How, now: Instant) {
-        // An accepted send is the newest explicit input, even if it then failed.
+        // A frame sent is the newest explicit input.
         if self.box_decide(visit, source, words, how) {
             self.typed_gave_way(now);
         }

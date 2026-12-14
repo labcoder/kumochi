@@ -1,7 +1,8 @@
 //! The message box through input custody, driven at the pump: a box mounts as an editor, its
 //! press sends a claimed turn, and the words come home by custody's rules alone.
 
-use kumochi_shell_core::custody::{Answer, EditorId, Entered, Source, Write};
+use kumochi_protocol::message::{ErrorKey, UserError};
+use kumochi_shell_core::custody::{Answer, EditorId, Entered, Pane, Source, Write};
 
 use super::*;
 use crate::platform::shell::chat::boxed::{BoxInput, BoxTold};
@@ -43,13 +44,8 @@ impl Opened {
     }
 
     fn projected(&mut self) -> Option<(SlotKey, Pane)> {
-        let slot = self.shell.chat.runs().target();
-        let slot = match slot {
-            kumochi_shell_core::runs::Target::Kumo => SlotKey::Kumo,
-            kumochi_shell_core::runs::Target::Task(thread) => SlotKey::Task(thread),
-            kumochi_shell_core::runs::Target::New => return None,
-        };
-        Some((slot, self.shell.chat.box_pane_for_tests()))
+        drop(self.step());
+        self.shell.box_slot_for_tests()
     }
 
     /// The field applies `write` and says so.
@@ -319,8 +315,6 @@ fn box_inputs_and_tells_print_no_words() {
 
 #[test]
 fn only_a_failure_runs_heard_names_unkept_brings_a_named_turns_words_home() {
-    use kumochi_protocol::message::{ErrorKey, UserError};
-
     for (run, key, home) in [(5, Some(ErrorKey::LocalOff), true), (6, None, false)] {
         let mut chat = chat_open();
         let (field, _) = chat.mount(1);
@@ -430,4 +424,113 @@ fn not_now_closes_the_question_and_sends_nothing() {
         "a closed question confirms nothing: {told:?}"
     );
     assert_eq!(chat.turns(), []);
+}
+
+fn named(chat: &mut Opened, run: u64, thread: u64, turn: u32, failed: Option<ErrorKey>) {
+    let (phase, error) = match failed {
+        Some(key) => (
+            Phase::Failed,
+            Some(UserError::new(key, Vec::new(), Vec::new()).expect("bounded")),
+        ),
+        None => (Phase::Thinking, None),
+    };
+    let _ = chat.shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RunId(run),
+        thread: ThreadId(thread),
+        phase,
+        error,
+        origin: Some(RunOrigin::Typed { turn }),
+    });
+}
+
+/// D4: a New draft promoted by its name and rolled back by an unkept end waits behind the New
+/// draft typed since, and comes back once that one is named in turn.
+#[test]
+fn a_rolled_back_new_draft_waits_behind_the_one_typed_since_and_both_survive() {
+    let mut chat = chat_open();
+    assert!(chat.shell.chat.runs_mut().select_thread(None));
+    let (field, _) = chat.mount(1);
+    let cleared = chat.sent(field, "first");
+    named(&mut chat, 5, 7, 1, None);
+    assert!(chat.box_told().is_empty());
+    assert!(
+        chat.boxed(BoxInput::Leave {
+            source: cleared,
+            words: "".into(),
+        })
+        .is_empty()
+    );
+    assert!(chat.shell.chat.runs_mut().select_thread(None));
+    let (field, draft) = chat.mount(2);
+    assert_eq!(draft, "", "opening New again shows a fresh draft");
+    assert!(
+        chat.boxed(BoxInput::Leave {
+            source: Source { edits: 1, ..field },
+            words: "second".into(),
+        })
+        .is_empty()
+    );
+    named(&mut chat, 5, 7, 1, Some(ErrorKey::LocalOff));
+    assert!(
+        chat.box_told().is_empty(),
+        "no editor: the words are parked"
+    );
+    let (field, draft) = chat.mount(3);
+    assert_eq!(draft, "second", "New keeps showing the newer draft");
+    let cleared = chat.sent(field, "second");
+    named(&mut chat, 6, 8, 2, None);
+    assert!(
+        chat.boxed(BoxInput::Leave {
+            source: cleared,
+            words: "".into(),
+        })
+        .is_empty()
+    );
+    assert!(chat.shell.chat.runs_mut().select_thread(None));
+    assert_eq!(chat.mount(4).1, "first", "then the rolled-back draft shows");
+}
+
+#[test]
+fn a_hiding_delete_ends_its_tasks_claim_so_a_refusal_brings_nothing_home() {
+    let mut chat = chat_open();
+    assert!(chat.shell.chat.runs_mut().select_thread(Some(ThreadId(9))));
+    let (field, _) = chat.mount(1);
+    let _ = chat.sent(field, "deleted");
+    let _ = chat.shell.apply(LinkEvent::ThreadDeleted {
+        generation: 1,
+        thread: ThreadId(9),
+        outcome: Deleted::Hidden,
+        last_run: None,
+    });
+    drop(chat.step());
+    refused(&mut chat, 1, 9);
+    let (composer, told) = chat.step();
+    assert!(told.is_empty(), "{told:?}");
+    assert_eq!(composer.and_then(|c| c.held), None);
+}
+
+#[test]
+fn an_erase_that_restarts_ends_the_claim_so_a_refusal_brings_nothing_home() {
+    use kumochi_protocol::message::EraseState;
+    use kumochi_shell_core::key_paste::KeyPaste;
+    use kumochi_shell_core::runs::Models;
+
+    let mut chat = chat_open();
+    let (field, _) = chat.mount(1);
+    let _ = chat.sent(field, "erased");
+    let asked =
+        (chat.shell.chat.runs_mut()).confirm_erase(Models::Keep, &KeyPaste::default(), |_| true);
+    assert_eq!(asked, Ok(()));
+    let _ = chat.shell.apply(LinkEvent::ProfileErase {
+        generation: 1,
+        request: Some(1),
+        state: EraseState::Restarting,
+        maintenance: false,
+    });
+    drop(chat.step());
+    refused(&mut chat, 1, 1);
+    let (composer, told) = chat.step();
+    assert!(told.is_empty(), "{told:?}");
+    assert_eq!(composer.and_then(|c| c.held), None);
 }
