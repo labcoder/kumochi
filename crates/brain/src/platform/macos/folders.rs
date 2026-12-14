@@ -10,11 +10,14 @@ pub fn data_dir() -> Option<PathBuf> {
 }
 
 /// The root trusted test scratch goes under: the commissioned fixture parent a native run names,
-/// else the temp folder. Model storage is anchored there, so tests never reach Application Support.
+/// else the temp folder, spelled canonically because storage never follows a link. Model storage
+/// is anchored there, so tests never reach Application Support.
 #[cfg(test)]
 pub(crate) fn trusted_fixture_root() -> PathBuf {
     let root = std::env::var_os("STORAGE_ADMISSION_FIXTURE_PARENT")
-        .map_or_else(std::env::temp_dir, PathBuf::from);
+        .map_or_else(std::env::temp_dir, PathBuf::from)
+        .canonicalize()
+        .expect("an existing fixture root");
     kumochi_storage::anchor_models_at(&root);
     root
 }

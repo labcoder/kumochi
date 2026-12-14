@@ -3,6 +3,14 @@
 
 #![cfg(any(target_os = "macos", windows))]
 
+// A build that selects test targets turns `test-support` on for its binaries too, and these hooks
+// can stall or re-anchor a protected write, so no optimized build may carry them.
+#[cfg(all(feature = "test-support", not(debug_assertions)))]
+compile_error!(
+    "kumochi-storage's test-support hooks are for debug test builds: build release binaries \
+     without test targets, as in `cargo build --release`"
+);
+
 mod partial;
 #[cfg(any(test, feature = "test-support"))]
 mod pause;

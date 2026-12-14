@@ -37,10 +37,12 @@ impl Scratch {
         }
         #[cfg(target_os = "macos")]
         {
-            Self::with_guard(scratch::Scratch::under(
-                &crate::platform::trusted_fixture_root(),
-                name,
-            ))
+            use std::os::unix::fs::PermissionsExt as _;
+            let guard = scratch::Scratch::under(&crate::platform::trusted_fixture_root(), name);
+            // Model storage admits only private folders below its anchor.
+            std::fs::set_permissions(guard.path(), std::fs::Permissions::from_mode(0o700))
+                .expect("a private scratch folder");
+            Self::with_guard(guard)
         }
         #[cfg(not(any(windows, target_os = "macos")))]
         {
