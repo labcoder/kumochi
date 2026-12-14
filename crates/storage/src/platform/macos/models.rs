@@ -52,6 +52,60 @@ impl Seal {
     }
 }
 
+/// An exclusively locked partial. A stopped publish is read-only until [`resume_private_write`].
+/// The original descriptor keeps the lock even when resume needs a separate writer.
+pub struct PartialFile {
+    writer: Option<File>,
+    lock: Locked,
+}
+
+struct Locked(File);
+
+impl Drop for Locked {
+    /// A passive copy shares this lock and can outlive us. If unlock fails, last close releases it.
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+impl std::fmt::Debug for PartialFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PartialFile")
+    }
+}
+
+impl PartialFile {
+    fn acquire(file: File) -> Result<Self, Untrusted> {
+        file.try_lock().map_err(|_| Untrusted::Io)?;
+        Ok(Self {
+            writer: None,
+            lock: Locked(file),
+        })
+    }
+
+    fn file(&self) -> &File {
+        self.writer.as_ref().unwrap_or(&self.lock.0)
+    }
+
+    /// Flushes the partial's bytes and metadata.
+    ///
+    /// # Errors
+    /// Returns the underlying file's flush error.
+    pub fn sync_all(&self) -> io::Result<()> {
+        self.file().sync_all()
+    }
+}
+
+impl io::Write for PartialFile {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.file().write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file().flush()
+    }
+}
+
 /// Whether a walk makes the folders it doesn't find.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Folders {
@@ -91,14 +145,14 @@ pub fn create_private_dir(support: &Path, path: &Path) -> Result<Vec<File>, Untr
 }
 
 /// Creates the file `path` exclusively at mode 0600 in its held private folder, locks it and
-/// flushes the folder. It never opens an existing file, and removes the one it made when a check
-/// after the create refuses, while the name still gives it.
+/// flushes the folder. It never opens an existing file. Only the lock winner may remove a file
+/// that fails its checks after creation, while its name still gives it.
 ///
 /// # Errors
 /// `Io` when anything is already at the name or the lock is held, and when removing a refused file
 /// fails; `Unsafe` for a name that doesn't end `.part` or a file directly in the anchor; otherwise
 /// refuses like [`hold_private_chain`] and on a file that isn't private once made.
-pub fn create_private_file(support: &Path, path: &Path) -> Result<File, Untrusted> {
+pub fn create_private_file(support: &Path, path: &Path) -> Result<PartialFile, Untrusted> {
     partial_name(path)?;
     let (held, name) = file_parent(support, path)?;
     let folder = held.last()?;
@@ -109,21 +163,26 @@ pub fn create_private_file(support: &Path, path: &Path) -> Result<File, Untruste
         PARTIAL,
     )
     .map_err(untrusted)?;
-    let admitted = inspect_private(&file, held.user(), ObjectKind::Exact(PARTIAL))
+    #[cfg(test)]
+    let winner = tests::race_creator(folder, &name);
+    let acquired = PartialFile::acquire(file);
+    #[cfg(test)]
+    drop(winner);
+    let partial = acquired?;
+    let file = partial.file();
+    let admitted = inspect_private(file, held.user(), ObjectKind::Exact(PARTIAL))
         .and_then(|checked| named(folder, &name, &checked))
-        .and_then(|()| lock(&file))
         .and_then(|()| sync(folder))
         .and_then(|()| held.check().map_err(untrusted));
     if let Err(error) = admitted {
-        // Only while this descriptor holds its lock: another holder owns the partial.
         let made = stat(file.as_raw_fd())?;
-        if made.st_nlink == 1 && lock(&file).is_ok() && named(folder, &name, &made).is_ok() {
+        if made.st_nlink == 1 && named(folder, &name, &made).is_ok() {
             unlink(folder, &name, 0)?;
             sync(folder)?;
         }
         return Err(error);
     }
-    Ok(file)
+    Ok(partial)
 }
 
 /// Opens the existing partial file `path`, whose name ends `.part`, without truncating it, and
@@ -136,7 +195,7 @@ pub fn create_private_file(support: &Path, path: &Path) -> Result<File, Untruste
 /// end `.part`. Otherwise refuses anything but this user's regular file with one name on its
 /// folder's volume at mode 0600 or a seal's mode before opening it, and an ACL or any change by
 /// the time it's locked.
-pub fn open_private_write(support: &Path, path: &Path) -> Result<File, Untrusted> {
+pub fn open_private_write(support: &Path, path: &Path) -> Result<PartialFile, Untrusted> {
     partial_name(path)?;
     let (held, name) = file_parent(support, path)?;
     let folder = held.last()?;
@@ -146,57 +205,58 @@ pub fn open_private_write(support: &Path, path: &Path) -> Result<File, Untrusted
     } else {
         (WRITE_FLAGS, PARTIAL)
     };
-    let file = existing(&held, &name, flags, mode)?;
-    lock(&file)?;
+    let partial = PartialFile::acquire(existing(&held, &name, flags, mode)?)?;
     named(
         folder,
         &name,
-        &inspect_private(&file, held.user(), ObjectKind::Exact(mode))?,
+        &inspect_private(partial.file(), held.user(), ObjectKind::Exact(mode))?,
     )?;
-    Ok(file)
+    Ok(partial)
 }
 
-/// Makes the partial `file`, which [`open_private_write`] opened from `path`, writable. It first
-/// takes `file`'s lock, which is a no-op when `file` already holds it and refuses while another
-/// descriptor does. A writable one is then checked and kept. A sealed one is checked sealed and
-/// still named, unsealed to 0600 and reopened for writing while `file` still holds the lock; the
-/// reopened descriptor must be the same file, and is then locked and checked again.
+/// Makes the locked partial writable. A writable one is checked and kept. A stopped publish is
+/// checked sealed and still named, unsealed to 0600 and reopened for writing. Only the same file
+/// is accepted, without transferring or releasing the original lock.
 ///
 /// # Errors
-/// `Io` when another descriptor holds the lock, or takes it at the handoff; `Unsafe` for a name
-/// that doesn't end `.part`, another mode, a name that no longer gives `file`, a different file
-/// at the reopen (which puts the seal back) or a 0600 `file` that isn't open for writing;
+/// `Unsafe` for a name that doesn't end `.part`, another mode, a name that no longer gives the
+/// partial, a different file at the reopen (which puts the seal back) or a read-only 0600 file;
 /// otherwise as [`open_private_write`].
-pub fn resume_private_write(support: &Path, file: File, path: &Path) -> Result<File, Untrusted> {
+pub fn resume_private_write(
+    support: &Path,
+    mut partial: PartialFile,
+    path: &Path,
+) -> Result<PartialFile, Untrusted> {
     partial_name(path)?;
     let (held, name) = file_parent(support, path)?;
     let folder = held.last()?;
-    lock(&file)?;
+    let file = partial.file();
     let mode = stat(file.as_raw_fd())?.st_mode & 0o7777;
     let kind = ObjectKind::Exact(if sealed(mode) { mode } else { PARTIAL });
-    let original = inspect_private(&file, held.user(), kind)?;
+    let original = inspect_private(file, held.user(), kind)?;
     named(folder, &name, &original)?;
     if !sealed(mode) {
-        return if writable(&file)? {
-            Ok(file)
+        return if writable(file)? {
+            Ok(partial)
         } else {
             Err(Untrusted::Unsafe)
         };
     }
-    chmod(&file, PARTIAL)?;
+    chmod(file, PARTIAL)?;
+    #[cfg(test)]
+    tests::after_unseal(folder, &name);
     let reopened = existing(&held, &name, WRITE_FLAGS, PARTIAL)?;
     if !same_object(&original, &stat(reopened.as_raw_fd())?) {
-        chmod(&file, mode)?;
+        chmod(file, mode)?;
         return Err(Untrusted::Unsafe);
     }
-    drop(file);
-    lock(&reopened)?;
     named(
         folder,
         &name,
         &inspect_private(&reopened, held.user(), ObjectKind::Exact(PARTIAL))?,
     )?;
-    Ok(reopened)
+    partial.writer = Some(reopened);
+    Ok(partial)
 }
 
 /// Whether `file` is open for reading and writing.
@@ -252,7 +312,7 @@ pub fn keep_sealed(support: &Path, file: &File, path: &Path, seal: Seal) -> Resu
     file.sync_all().map_err(|_| Untrusted::Io)
 }
 
-/// Seals the partial `file`, named `from`, at `seal`'s mode and flushes it, so its bytes and seal
+/// Seals the `partial`, named `from`, at `seal`'s mode and flushes it, so its bytes and seal
 /// are durable before it's visible, then renames it to its sibling `to` without replacing anything
 /// there and flushes the folder, then the file again: the folder's `fsync` doesn't empty the
 /// drive's cache, and the file's full flush does. `parent` must be the held folder they're in. A
@@ -261,13 +321,13 @@ pub fn keep_sealed(support: &Path, file: &File, path: &Path, seal: Seal) -> Resu
 ///
 /// # Errors
 /// `Unsafe` for names that aren't siblings, a `from` that doesn't end `.part` or no longer names
-/// `file`, or a `to` that does end `.part`; `Reparse` when
+/// `partial`, or a `to` that does end `.part`; `Reparse` when
 /// `parent` isn't their folder; `Io` when something is already at `to` or the first flush fails,
 /// which both leave it unpublished, and when a flush after the rename fails, which leaves it
 /// published but its name's durability unproved.
 pub fn seal_and_publish(
     support: &Path,
-    file: File,
+    partial: PartialFile,
     parent: &File,
     from: &Path,
     to: &Path,
@@ -284,13 +344,14 @@ pub fn seal_and_publish(
     if !same_object(&stat(folder.as_raw_fd())?, &stat(parent.as_raw_fd())?) {
         return Err(Untrusted::Reparse);
     }
-    let identity = inspect_private(&file, held.user(), ObjectKind::Exact(PARTIAL))?;
+    let file = partial.file();
+    let identity = inspect_private(file, held.user(), ObjectKind::Exact(PARTIAL))?;
     named(folder, &source, &identity)?;
-    chmod(&file, seal.mode())?;
+    chmod(file, seal.mode())?;
     let renamed = file
         .sync_all()
         .map_err(|_| Untrusted::Io)
-        .and_then(|()| inspect_private(&file, held.user(), ObjectKind::Exact(seal.mode())))
+        .and_then(|()| inspect_private(file, held.user(), ObjectKind::Exact(seal.mode())))
         .and_then(|sealed| named(folder, &source, &sealed).map(|()| sealed))
         .and_then(|sealed| rename(folder, &source, &target).map(|()| sealed));
     if let Err(error) = renamed {
@@ -302,31 +363,54 @@ pub fn seal_and_publish(
             Err(_) => false,
         };
         if now.st_nlink == 1 && target_free && named(folder, &source, &now).is_ok() {
-            chmod(&file, PARTIAL)?;
+            chmod(file, PARTIAL)?;
         }
+        #[cfg(test)]
+        tests::settled();
         return Err(error);
     }
     sync(folder)?;
     file.sync_all().map_err(|_| Untrusted::Io)?;
-    let published = inspect_private(&file, held.user(), ObjectKind::Exact(seal.mode()))?;
+    let published = inspect_private(file, held.user(), ObjectKind::Exact(seal.mode()))?;
     named(folder, &target, &published)?;
-    drop(file);
+    #[cfg(test)]
+    tests::settled();
+    drop(partial);
     Ok(())
 }
 
-/// Deletes the entry `path` when it still names the held `file`, then flushes the folder.
-/// `parent` must be the held folder it's in.
+/// Deletes the partial `path` when it still names the locked file, keeping its lock through the
+/// folder flush. `parent` must be the held folder it's in.
 ///
 /// # Errors
-/// `Reparse` when `parent` isn't its folder; `Unsafe` when the name gives something else, or
+/// `Reparse` when `parent` isn't its folder; `Unsafe` for a non-partial name, another file, or
 /// anything but this user's regular file with one name on the folder's volume, which deletes
 /// nothing; `Io` when the unlink or the flush fails.
 pub fn discard_entry(
     support: &Path,
-    file: File,
+    partial: PartialFile,
     parent: &File,
     path: &Path,
 ) -> Result<(), Untrusted> {
+    partial_name(path)?;
+    discard(support, partial.file(), parent, path)?;
+    #[cfg(test)]
+    tests::settled();
+    drop(partial);
+    Ok(())
+}
+
+pub(super) fn discard_final(
+    support: &Path,
+    file: &File,
+    parent: &File,
+    path: &Path,
+) -> Result<(), Untrusted> {
+    sealed_name(path)?;
+    discard(support, file, parent, path)
+}
+
+fn discard(support: &Path, file: &File, parent: &File, path: &Path) -> Result<(), Untrusted> {
     let (held, name) = file_parent(support, path)?;
     let folder = held.last()?;
     if !same_object(&stat(folder.as_raw_fd())?, &stat(parent.as_raw_fd())?) {
@@ -339,7 +423,6 @@ pub fn discard_entry(
         return Err(Untrusted::Unsafe);
     }
     unlink(folder, &name, 0)?;
-    drop(file);
     sync(folder)
 }
 
@@ -600,10 +683,6 @@ fn plain(seen: &libc::stat, folder: &File, user: libc::uid_t) -> Result<(), Untr
         return Err(Untrusted::Unsafe);
     }
     Ok(())
-}
-
-fn lock(file: &File) -> Result<(), Untrusted> {
-    file.try_lock().map_err(|_| Untrusted::Io)
 }
 
 fn chmod(file: &File, mode: libc::mode_t) -> Result<(), Untrusted> {
