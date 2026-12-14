@@ -1781,6 +1781,7 @@ impl Runs {
             | DataToShell::HoldStored { .. }
             | DataToShell::EventsChanged { .. }
             | DataToShell::ThreadList { .. }
+            | DataToShell::TaskPage { .. }
             | DataToShell::Page { .. }
             | DataToShell::PageFailed { .. }
             | DataToShell::SceneSnapshot { .. }
@@ -1876,6 +1877,7 @@ fn run_of(message: &DataToShell) -> Option<RunId> {
         DataToShell::Transcript(transcript) => Some(transcript.run),
         DataToShell::SpeechPcm(pcm) => Some(pcm.run),
         DataToShell::ThreadList { .. }
+        | DataToShell::TaskPage { .. }
         | DataToShell::Page { .. }
         | DataToShell::PageFailed { .. }
         | DataToShell::SceneSnapshot { .. }

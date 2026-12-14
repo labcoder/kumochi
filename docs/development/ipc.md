@@ -670,12 +670,13 @@ flowchart LR
 | Pipe | Carries | Bound | When it's full |
 |---|---|---|---|
 | Control | `RunState`, `Ping`, `Settings`, `Error`, `Scenes`, `ThreadDeleted`, `TurnRefused`, `ThreadsChanged`, `Focus` | 256 queued frames [guess] | The connection ends, a deliberate overload policy; store, engine and timer effects still apply |
-| Data | `AssistantText`, `Work`, `StepCommit`, `RunEnd`, `ThreadList`, `Page`, `PageFailed`, `SceneSnapshot`, `ScenesRemoved` | 512 KiB queued pauses the engine and new turns [guess]; credit limits bytes in flight to 512 KiB [guess] | Frames wait; 2 s with bytes waiting and no write finishing, on credit or on a shell that stopped reading, ends the run as `view_stalled` |
+| Data | `AssistantText`, `Work`, `StepCommit`, `RunEnd`, `ThreadList`, `TaskPage`, `Page`, `PageFailed`, `SceneSnapshot`, `ScenesRemoved` | 512 KiB queued pauses the engine and new turns [guess]; credit limits bytes in flight to 512 KiB [guess] | Frames wait; 2 s with bytes waiting and no write finishing, on credit or on a shell that stopped reading, ends the run as `view_stalled` |
 
 | Page message | Direction | Fields |
 |---|---|---|
-| `PageRequest` | Shell to brain, data | `request`, `PageOf::Threads { search, after }`, `PageOf::Events { thread, before }` or `PageOf::EventsAfter { thread, after }` |
+| `PageRequest` | Shell to brain, data | `request`, `PageOf::Threads { search, after }`, `PageOf::Events { thread, before }`, `PageOf::EventsAfter { thread, after }` or `PageOf::Tasks { search, seek }` |
 | `ThreadList` | Brain to shell, data | `request`, thread rows (`id`, `title`, `updated_ms`, `kind`, optional `choice`, optional `task`, `last_line`), `next` |
+| `TaskPage` | Brain to shell, data | `request`, task rows as in `ThreadList`, `previous`, `next`, `TaskTotals` (`needs_you`, `done`, `earlier`, `sleeping`, `as_of_ms`) |
 | `Page` | Brain to shell, data | `request`, `thread`, events (`id`, `created_ms`, optional `run`, `kind`, `text`, `cut`), `next` |
 | `PageFailed` | Brain to shell, data | `request`; the read failed and the brain logged its kind |
 
@@ -692,6 +693,18 @@ interruption reads as Needs you.
 After strictly more than five quiet days, the state is Sleeping without discarding the saved
 outcome. A crash recovery timestamp does not count as activity. Reads do not acknowledge
 Done; the separate compare-to-latest write is described under [thread ops](#thread-ops).
+
+A task page reads the Tasks list in both directions. `PageOf::Tasks` (tag 3) seeks `First`,
+`After` a row's cursor or `Before` one; its reply `TaskPage` (data tag 29) lists up to 50 tasks
+in list order, never Kumo's chat, with `previous` and `next` set only when a task lies beyond
+that edge. The same statement counts every task the list holds into `TaskTotals`, so the totals
+and rows come from one snapshot at `as_of_ms`; a search counts only its matching tasks. A search
+ranks and continues as the threads search does, and its words never print in `Debug`. When the frame is too big, the rows farthest from the seek go first and that edge
+moves in. Both tags are appended, so every existing frame's bytes are unchanged.
+With no list index, the read scans every live task with two index lookups each and sorts for
+the page: about 14 ms at 10,000 tasks and 72 ms at 50,000 on an M-series Mac
+([guess] for Windows), inside the page read's 2 s deadline, which fails the read rather than
+holding the reader. A `(updated_ms, id)` index (OSC-1586's follow-up) makes it a seek.
 
 - **Credit.** The brain may send 512 KiB of data frames, headers included, before the shell
   grants more with `Credit`. That holds the largest frame the pipe allows, so no frame is too

@@ -1,0 +1,182 @@
+//! A task-only page and its list's totals, read by one statement so they agree.
+
+use kumochi_protocol::message::{MAX_PAGE_ROWS, TaskSeek, TaskTotals, ThreadCursor, ThreadRow};
+use rusqlite::params;
+use rusqlite::types::Value;
+
+use super::{Pages, bounded_id, phrase, task_awake_since, thread_row};
+use crate::store::StoreError;
+
+/// Every live task, never Kumo's chat, with its list key and saved state.
+const EVERY_TASK: &str = "SELECT thread AS id, title, updated_ms, kind, model, effort, connection,
+        0.0 AS score, activity_ms, priority FROM task_facts";
+
+/// The live tasks with a matching shown event, each at its best rank, as the threads search
+/// scores them.
+const MATCHING_TASKS: &str = "SELECT f.thread AS id, f.title, f.updated_ms, f.kind, f.model,
+        f.effort, f.connection, m.score, f.activity_ms, f.priority
+    FROM (SELECT e.thread, min(x.rank) AS score FROM events_fts x JOIN events e ON e.id = x.rowid
+          WHERE events_fts MATCH ?5 AND e.kind NOT IN ('note', 'tool_call') GROUP BY e.thread) m
+    JOIN task_facts f ON f.thread = m.thread";
+
+/// A page of tasks in list order with their keys, the list's totals, and the page's edges.
+pub(super) struct TaskRows {
+    pub(super) rows: Vec<(ThreadRow, ThreadCursor)>,
+    pub(super) totals: TaskTotals,
+    pub(super) previous: Option<ThreadCursor>,
+    pub(super) next: Option<ThreadCursor>,
+}
+
+/// The statement for a plain or ranked list, read forward or back from its pivot. The list is
+/// read once: its totals, whether any task stands on the pivot's other side, and the page's
+/// nearest rows plus one more.
+pub(super) fn statement(ranked: bool, backward: bool) -> String {
+    let (tasks, key, after, before, order) = if ranked {
+        (
+            MATCHING_TASKS,
+            "coalesce((SELECT score FROM tasks WHERE id = ?3), ?2)",
+            "t.score > p.k OR (t.score = p.k AND t.id < p.id)",
+            "t.score < p.k OR (t.score = p.k AND t.id > p.id)",
+            ["score", "id DESC"],
+        )
+    } else {
+        (
+            EVERY_TASK,
+            "?2",
+            "(t.updated_ms, t.id) < (p.k, p.id)",
+            "(t.updated_ms, t.id) > (p.k, p.id)",
+            ["updated_ms DESC", "id DESC"],
+        )
+    };
+    let (beyond, order) = if backward {
+        (before, order.map(reversed))
+    } else {
+        (after, order.map(String::from))
+    };
+    let [first, second] = order;
+    format!(
+        "WITH tasks AS MATERIALIZED ({tasks}),
+         pivot AS (SELECT {key} AS k, ?3 AS id),
+         page AS (SELECT t.id, t.title, t.updated_ms, t.kind, t.model, t.effort, t.connection,
+                  t.score FROM tasks t, pivot p WHERE p.id IS NULL OR {beyond}
+                  ORDER BY t.{first}, t.{second} LIMIT ?4),
+         totals AS (SELECT count(*) FILTER (WHERE activity_ms >= ?1 AND priority = 2) AS needs_you,
+                    count(*) FILTER (WHERE activity_ms >= ?1 AND priority = 1) AS done,
+                    count(*) FILTER (WHERE activity_ms >= ?1 AND priority = 0) AS earlier,
+                    count(*) FILTER (WHERE activity_ms < ?1) AS sleeping FROM tasks),
+         near AS (SELECT p.id IS NOT NULL AND EXISTS (
+                      SELECT 1 FROM tasks t WHERE NOT ({beyond})) AS near FROM pivot p)
+         SELECT page.id, page.title, page.updated_ms, page.kind, page.model, page.effort,
+                page.connection, page.score, totals.needs_you, totals.done, totals.earlier,
+                totals.sleeping, near.near
+         FROM totals, near LEFT JOIN page ON 1 ORDER BY page.{first}, page.{second}"
+    )
+}
+
+/// The opposite direction of one `ORDER BY` term.
+fn reversed(term: &str) -> String {
+    match term.strip_suffix(" DESC") {
+        Some(column) => format!("{column} ASC"),
+        None => format!("{term} DESC"),
+    }
+}
+
+impl Pages<'_> {
+    /// Up to [`MAX_PAGE_ROWS`] live tasks from `seek`, in list order, with the totals over every
+    /// task the list holds at `now` and the edges to the tasks on either side. A ranked list
+    /// compares a continuation with its task's rank as it is now, or the rank it carried once the
+    /// task no longer matches, as the threads search does.
+    ///
+    /// # Errors
+    /// Fails with a content-free error when SQLite fails or a rank isn't finite.
+    pub(super) fn task_rows(
+        &self,
+        search: Option<&str>,
+        seek: TaskSeek,
+        now: i64,
+    ) -> Result<TaskRows, StoreError> {
+        let (pivot, backward) = match seek {
+            TaskSeek::First => (None, false),
+            TaskSeek::After(key) => (Some(key), false),
+            TaskSeek::Before(key) => (Some(key), true),
+        };
+        let mut page = TaskRows {
+            rows: Vec::new(),
+            totals: TaskTotals {
+                as_of_ms: now,
+                ..TaskTotals::default()
+            },
+            previous: None,
+            next: None,
+        };
+        if search.is_some_and(|words| words.contains('\0')) {
+            return Ok(page);
+        }
+        let ranked = search.is_some();
+        let key = match pivot {
+            Some(key) if ranked => {
+                let rank = f64::from_bits(key.rank_bits);
+                if !rank.is_finite() {
+                    return Err(StoreError::Read);
+                }
+                Value::Real(rank)
+            }
+            Some(key) => Value::Integer(key.updated_ms),
+            None => Value::Null,
+        };
+        let id = pivot.map(|key| bounded_id(key.id.0));
+        let limit = i64::try_from(MAX_PAGE_ROWS + 1).map_err(|_| StoreError::Read)?;
+        let awake = task_awake_since(now);
+        let mut query = self
+            .0
+            .prepare(&statement(ranked, backward))
+            .map_err(|_| StoreError::Read)?;
+        let mut rows = match search {
+            Some(words) => query.query(params![awake, key, id, limit, phrase(words)]),
+            None => query.query(params![awake, key, id, limit]),
+        }
+        .map_err(|_| StoreError::Read)?;
+        let mut near = false;
+        while let Some(row) = rows.next().map_err(|_| StoreError::Read)? {
+            let count = |at| {
+                row.get::<_, i64>(at)
+                    .map(|n| u32::try_from(n).unwrap_or(u32::MAX))
+                    .map_err(|_| StoreError::Read)
+            };
+            page.totals.needs_you = count(8)?;
+            page.totals.done = count(9)?;
+            page.totals.earlier = count(10)?;
+            page.totals.sleeping = count(11)?;
+            near = row.get(12).map_err(|_| StoreError::Read)?;
+            if row
+                .get::<_, Option<i64>>(0)
+                .map_err(|_| StoreError::Read)?
+                .is_none()
+            {
+                continue;
+            }
+            let task = thread_row(row).map_err(|_| StoreError::Read)?;
+            let rank: f64 = row.get(7).map_err(|_| StoreError::Read)?;
+            if !rank.is_finite() {
+                return Err(StoreError::Read);
+            }
+            let cursor = ThreadCursor {
+                updated_ms: task.updated_ms,
+                id: task.id,
+                rank_bits: if ranked { rank.to_bits() } else { 0 },
+            };
+            page.rows.push((task, cursor));
+        }
+        let more = page.rows.len() > MAX_PAGE_ROWS;
+        page.rows.truncate(MAX_PAGE_ROWS);
+        if backward {
+            page.rows.reverse();
+        }
+        let first = page.rows.first().map(|(_, key)| *key);
+        let last = page.rows.last().map(|(_, key)| *key);
+        let (before, after) = if backward { (more, near) } else { (near, more) };
+        page.previous = first.filter(|_| before);
+        page.next = last.filter(|_| after);
+        Ok(page)
+    }
+}
