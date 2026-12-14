@@ -68,6 +68,11 @@ keycap-shift = Shift
 keycap-right-shift = Right Shift
 keycap-win = Win
 keycap-right-win = Right Win
+keycap-control = Control
+keycap-right-control = Right Control
+keycap-option = Option
+keycap-command = Command
+keycap-right-command = Right Command
 keycap-join = +
 keycap-function = F{ $number }
 peek-shortcut-failed = { $app } can’t hear your shortcut.
@@ -834,6 +839,11 @@ shortcut-left-shift = Left Shift
 shortcut-right-shift = Right Shift
 shortcut-left-win = Left Windows
 shortcut-right-win = Right Windows
+shortcut-left-control = Left Control
+shortcut-right-control = Right Control
+shortcut-left-option = Left Option
+shortcut-left-command = Left Command
+shortcut-right-command = Right Command
 
 # ChatGPT accounts
 

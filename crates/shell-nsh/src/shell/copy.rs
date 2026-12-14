@@ -428,6 +428,7 @@ mod tests {
     use crate::platform::shell::{
         KeyEffect, LinkEvent, LinkHandle, NativeEvent, Next, Owed, Pick, Shell, tests::settings_at,
     };
+    use crate::platform::shortcut::names::{ALT, CTRL, TALK};
 
     #[cfg(windows)]
     impl PeekCopy {
@@ -467,7 +468,7 @@ mod tests {
         shell.apply(LinkEvent::Connected(Session::detached(1, Incarnation(1))));
         assert_lines(
             &mut shell,
-            "Double tap Ctrl + Alt to write",
+            &format!("Double tap {TALK} to write"),
             "",
             None,
             false,
@@ -573,7 +574,7 @@ mod tests {
         shell.apply(settings(1, "first", true));
         assert_lines(
             &mut shell,
-            "Hold Ctrl + Alt to speak, double tap to write",
+            &format!("Hold {TALK} to speak, double tap to write"),
             "● Voice on | first",
             None,
             false,
@@ -581,7 +582,7 @@ mod tests {
         shell.apply(LinkEvent::Connected(Session::detached(2, Incarnation(1))));
         assert_lines(
             &mut shell,
-            "Double tap Ctrl + Alt to write",
+            &format!("Double tap {TALK} to write"),
             "",
             None,
             false,
@@ -592,7 +593,7 @@ mod tests {
         shell.apply(settings(2, "current", true));
         assert_lines(
             &mut shell,
-            "Double tap Ctrl + Alt to write",
+            &format!("Double tap {TALK} to write"),
             "current",
             None,
             false,
@@ -600,7 +601,7 @@ mod tests {
         shell.apply(voice(2, PartState::NotInstalled));
         assert_lines(
             &mut shell,
-            "Double tap Ctrl + Alt to write",
+            &format!("Double tap {TALK} to write"),
             "Voice not installed | current",
             None,
             false,
@@ -608,7 +609,7 @@ mod tests {
         shell.apply(settings(2, "current", false));
         let quiet = assert_lines(
             &mut shell,
-            "Double tap Ctrl + Alt to write",
+            &format!("Double tap {TALK} to write"),
             "Voice off | current",
             None,
             false,
@@ -770,7 +771,7 @@ mod tests {
             (rest.before.as_str(), rest.keys, rest.after.as_str()),
             (
                 "Hold",
-                vec!["Ctrl".to_owned(), "Alt".to_owned()],
+                vec![CTRL.to_owned(), ALT.to_owned()],
                 "to speak, double tap to write"
             )
         );

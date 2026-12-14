@@ -368,13 +368,13 @@ impl Section {
         };
         let mut line = chord.map_or_else(
             || strings.get(Text::ShortcutUnverified),
-            |chord| shortcut_name(&strings, chord),
+            |chord| strings.shortcut_name(chord),
         );
         if let Some(candidate) = self.candidate.filter(|_| self.can_listen()) {
             line.push('\n');
             line.push_str(&strings.get(Text::ShortcutUnsaved));
             line.push(' ');
-            line.push_str(&shortcut_name(&strings, candidate));
+            line.push_str(&strings.shortcut_name(candidate));
             if candidate != ShortcutChord::DEFAULT {
                 line.push('\n');
                 line.push_str(&strings.get(Text::ShortcutSavePracticeOnly));
@@ -429,25 +429,24 @@ impl Section {
     }
 }
 
-fn shortcut_name(strings: &Strings, chord: ShortcutChord) -> String {
-    let modifiers = [
-        (1, Text::ShortcutLeftCtrl),
-        (2, Text::ShortcutRightCtrl),
-        (4, Text::ShortcutLeftAlt),
-        (16, Text::ShortcutLeftShift),
-        (32, Text::ShortcutRightShift),
-        (64, Text::ShortcutLeftWin),
-        (128, Text::ShortcutRightWin),
-    ];
-    let mut keys: Vec<_> = modifiers
-        .into_iter()
-        .filter(|(bit, _)| chord.modifiers() & bit != 0)
-        .map(|(_, label)| strings.get(label))
-        .collect();
-    if let Some(function) = chord.function() {
-        keys.push(format!("F{function}"));
-    }
-    keys.join(" + ")
+/// This platform's keyboard names as tests expect them, spelled out: the default chord's keycaps,
+/// those joined, left Ctrl's sided name and the default chord's.
+#[cfg(test)]
+pub(crate) mod names {
+    const MAC: bool = cfg!(target_os = "macos");
+    pub(crate) const CTRL: &str = if MAC { "Control" } else { "Ctrl" };
+    pub(crate) const ALT: &str = if MAC { "Option" } else { "Alt" };
+    pub(crate) const TALK: &str = if MAC {
+        "Control + Option"
+    } else {
+        "Ctrl + Alt"
+    };
+    pub(crate) const LEFT_CTRL: &str = if MAC { "Left Control" } else { "Left Ctrl" };
+    pub(crate) const DEFAULT: &str = if MAC {
+        "Left Control + Left Option"
+    } else {
+        "Left Ctrl + Left Alt"
+    };
 }
 
 #[cfg(test)]
@@ -458,6 +457,7 @@ pub(super) mod tests {
     use nsh_core::tailwind::state::FOCUSED;
     use nsh_core::{ApproxTextEngine, Core, EventKind, EventPayload, MountItem, Points, Size};
 
+    use super::names::{DEFAULT, LEFT_CTRL};
     use super::*;
 
     thread_local! {
@@ -633,7 +633,9 @@ pub(super) mod tests {
         let status = items
             .iter()
             .find_map(|item| match item {
-                MountItem::Text { id, text, .. } if text.text.starts_with("Left Ctrl + F6\n") => {
+                MountItem::Text { id, text, .. }
+                    if text.text.starts_with(&format!("{LEFT_CTRL} + F6\n")) =>
+                {
                     Some(*id)
                 }
                 _ => None,
@@ -722,7 +724,9 @@ pub(super) mod tests {
         let section = Section::project(&binding, KeysState::Armed);
         assert_eq!(
             section.description(),
-            "Left Ctrl + F6\nThe custom shortcut is saved, but isn’t active outside this control."
+            format!(
+                "{LEFT_CTRL} + F6\nThe custom shortcut is saved, but isn’t active outside this control."
+            )
         );
         let (_core, items) = mount(Section::project(&binding, KeysState::Unwired));
         let labels: Vec<_> = items
@@ -732,8 +736,9 @@ pub(super) mod tests {
                 _ => None,
             })
             .collect();
-        let status = "Left Ctrl + F6\nThis build of Kumochi doesn’t listen for a shortcut yet.";
-        assert!(labels.contains(&status));
+        let status =
+            format!("{LEFT_CTRL} + F6\nThis build of Kumochi doesn’t listen for a shortcut yet.");
+        assert!(labels.contains(&status.as_str()));
         assert!(!labels.contains(&"Other apps can still respond to these keys."));
     }
 
@@ -750,8 +755,10 @@ pub(super) mod tests {
         assert_eq!(binding.checked(serial, Listener::Unavailable), None);
         assert_eq!(
             Section::project(&binding, KeysState::Unwired).description(),
-            "Left Ctrl + Left Alt\nThis build of Kumochi doesn’t listen for a shortcut yet.\n\
-             The saved combination isn’t supported. The profile uses the default choice."
+            format!(
+                "{DEFAULT}\nThis build of Kumochi doesn’t listen for a shortcut yet.\n\
+                 The saved combination isn’t supported. The profile uses the default choice."
+            )
         );
     }
 
@@ -804,9 +811,11 @@ pub(super) mod tests {
         assert!(candidate.can_press(Action::Save));
         assert_eq!(
             candidate.description(),
-            "Left Ctrl + Left Alt\nNot saved: Left Ctrl + F6\n\
-             Saving this turns off the default shortcut. The new shortcut is for Try it here only. \
-             Choose Restore default to use the default shortcut again."
+            format!(
+                "{DEFAULT}\nNot saved: {LEFT_CTRL} + F6\n\
+                 Saving this turns off the default shortcut. The new shortcut is for Try it here only. \
+                 Choose Restore default to use the default shortcut again."
+            )
         );
         assert_eq!(
             Section {
@@ -814,7 +823,7 @@ pub(super) mod tests {
                 ..candidate
             }
             .description(),
-            "Left Ctrl + Left Alt\nNot saved: Left Ctrl + Left Alt"
+            format!("{DEFAULT}\nNot saved: {DEFAULT}")
         );
     }
 

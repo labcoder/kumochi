@@ -625,7 +625,8 @@ is three quarters of `foreground`: composited from the tokens, `muted-foreground
 
 At rest (Ready or Quiet) the peek's first line is the shortcut hint, its words and keycaps laid
 out as one wrapping row so a line never breaks inside a word: "Hold Ctrl + Alt to speak, double
-tap to write" while voice is on, "Double tap Ctrl + Alt to write" otherwise. It shows the default
+tap to write" while voice is on, "Double tap Ctrl + Alt to write" otherwise, in the platform's key
+names (Control + Option on a Mac; see the composer below). It shows the default
 chord, the only one heard outside Settings yet, and only while the keys are `Armed`: a build whose
 `Report` wires no `Keys` shows no hint, and a lost one shows the shortcut failure. The second line
 is the glance row: the voice word, with a `primary` dot while voice is on, then the default model, each its own reader stop; a long
@@ -1731,7 +1732,10 @@ aren't heard (`shortcut::keys_heard`: the `Report` has no `Keys` backend, or the
 or lost), the empty box mounts neither keycaps nor their accessible name, and a later loss
 unmounts them. Otherwise the keycaps come from
 shell-core's `Strings::keycaps` for `input::shortcut::HEARD`, the chord the peek names too, and a
-screen reader hears "Hold Ctrl + Alt to speak". The draft is the root's, shared by
+screen reader hears "Hold Ctrl + Alt to speak". Every chord's keycaps and the editor's sided names
+(`Strings::shortcut_name`) come from shell-core's `platform::KEY_NAMES`, one table per keyboard:
+a PC's Ctrl, Alt and Win, or a Mac's Control, Option and Command, each with its keycap and its
+sided name, both in locales/en. So on a Mac the same line reads "Hold Control + Option to speak". The draft is the root's, shared by
 both hosts, so closing the panel, switching tabs, popping out and going offline keep it. The box
 never clears itself. While the field edits, the focus ring goes around the whole box, Send and Stop
 included, at the card's corners.
