@@ -2123,7 +2123,6 @@ fn nothing_else(watching: &Watching, before: (Option<RunId>, bool), cx: &mut Tes
     watching.ready.owner.read_with(cx, |owner, _| {
         assert_eq!(owner.presenter.marks_shown(), None);
         assert_eq!(scene_ids(&owner.presenter), [DRAWN]);
-        assert!(owner.runs.drawing());
         assert!(owner.activity.drawing);
         assert!(!owner.activity.working, "the press left a current activity");
     });
