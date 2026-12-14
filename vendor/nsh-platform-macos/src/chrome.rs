@@ -1970,13 +1970,23 @@ fn popup(surface: &Rc<Surface>, items: &Arc<[MenuItem]>, at: Option<(f32, f32)>)
     let mut loads = Vec::new();
     let menu = menu(surface, "", items, &mut loads);
     // The root view is flipped: y goes down, as the app's. Without a
-    // place, where the root's pointer events put the mouse: the hardware
-    // cursor's place only when they put it nowhere, as synthesized input
-    // (the test agent's) leaves the cursor where it is, on another display
-    // when the window is on a secondary one.
-    let location = match at.or_else(|| crate::input::pointer_location(surface)) {
-        Some((x, y)) => NSPoint::new(x as f64, y as f64),
-        None => {
+    // place, under the tray item while the mouse is on it (a menu bar click
+    // is none of the root's pointer events), in screen coordinates; else
+    // where the root's pointer events put the mouse: the hardware cursor's
+    // place only when they put it nowhere, as synthesized input (the test
+    // agent's) leaves the cursor where it is, on another display when the
+    // window is on a secondary one.
+    let under_item = at
+        .is_none()
+        .then(|| crate::tray::under_item(surface.mtm))
+        .flatten();
+    let location = match (
+        under_item,
+        at.or_else(|| crate::input::pointer_location(surface)),
+    ) {
+        (Some(under), _) => under,
+        (None, Some((x, y))) => NSPoint::new(x as f64, y as f64),
+        (None, None) => {
             let Some(window) = root.window() else { return };
             let in_window = window.convertPointFromScreen(NSEvent::mouseLocation());
             root.convertPoint_fromView(in_window, None)
@@ -1986,7 +1996,11 @@ fn popup(surface: &Rc<Surface>, items: &Arc<[MenuItem]>, at: Option<(f32, f32)>)
     OPEN_MENU.with(|open| *open.borrow_mut() = Some(menu.clone()));
     let before = surface.chrome.open_popup.replace(Some(menu.clone()));
     // Returns once the menu closed (the chosen item's action sent).
-    menu.popUpMenuPositioningItem_atLocation_inView(None, location, Some(root));
+    menu.popUpMenuPositioningItem_atLocation_inView(
+        None,
+        location,
+        under_item.is_none().then_some(root),
+    );
     surface.chrome.open_popup.replace(before);
     drop(loads);
     #[cfg(feature = "dev")]

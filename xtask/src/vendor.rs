@@ -78,6 +78,7 @@ const RECORDED: &[&str] = &[
     "nsh-core",
     "nsh-engine",
     "nsh-platform-windows",
+    "nsh-platform-macos",
 ];
 
 /// Whether `dir`, the copy of `name`, records its changes, failing when the record no longer

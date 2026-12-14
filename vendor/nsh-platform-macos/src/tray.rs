@@ -9,6 +9,10 @@
 //!   click. With one, a primary click is reported with the item's frame on
 //!   the screen (its button's window), and a secondary click (or Control and
 //!   a primary one, as everywhere on macOS) opens the menu.
+//! - A context menu the app opens without a place while the mouse is on the
+//!   item, as from its `onClick`, opens under the item ([`under_item`]), as
+//!   the item's own menu does: a menu bar click is none of the root's pointer
+//!   events, which place such a menu otherwise.
 //! - A title (`Tray::title`) shows right of the icon (left with
 //!   `TrayTitlePlacement::Left`), its runs each in its color, in the menu
 //!   bar's font; the item grows to fit it.
@@ -31,12 +35,13 @@ use objc2::{
     MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained, runtime::NSObject, sel,
 };
 use objc2_app_kit::{
-    NSAccessibility, NSApplication, NSCellImagePosition, NSColor, NSEventMask,
+    NSAccessibility, NSApplication, NSCellImagePosition, NSColor, NSEvent, NSEventMask,
     NSEventModifierFlags, NSEventType, NSFont, NSFontAttributeName, NSForegroundColorAttributeName,
     NSImage, NSMenu, NSStatusBar, NSStatusBarButton, NSStatusItem, NSVariableStatusItemLength,
 };
 use objc2_foundation::{
-    NSCopying, NSMutableAttributedString, NSObjectProtocol, NSRange, NSSize, NSString,
+    NSCopying, NSMutableAttributedString, NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize,
+    NSString,
 };
 
 use crate::{chrome, image::Load, surface::Surface, window_state};
@@ -351,6 +356,23 @@ fn bounds(status: &NSStatusItem, mtm: MainThreadMarker) -> Option<Bounds<Points>
     ))
 }
 
+/// Where a context menu opened without a place goes while the mouse is on
+/// the item: below it, in screen coordinates.
+pub(crate) fn under_item(mtm: MainThreadMarker) -> Option<NSPoint> {
+    let window = ITEM.with(|i| i.borrow().as_ref()?.status.button(mtm)?.window())?;
+    under(window.frame(), NSEvent::mouseLocation())
+}
+
+/// The bottom left corner of `item`, when `mouse` is on it. The edges count:
+/// the mouse at the top of the screen, as a click on the menu bar leaves it,
+/// is on the item's top edge.
+fn under(item: NSRect, mouse: NSPoint) -> Option<NSPoint> {
+    let min = item.origin;
+    let on = (min.x..=min.x + item.size.width).contains(&mouse.x)
+        && (min.y..=min.y + item.size.height).contains(&mouse.y);
+    on.then_some(min)
+}
+
 /// A secondary click, with an `onClick`: the item shows its menu for as long
 /// as the click's tracking lasts, as AppKit highlights the item and places
 /// the menu only for a menu of its own.
@@ -410,5 +432,21 @@ mod tests {
             TrayTitleRun::new(" new"),
         ];
         assert_eq!(plain_title(&colored), None);
+    }
+
+    /// A menu opened while the mouse is on the item, its top edge included,
+    /// goes to the item's bottom left corner; elsewhere it is placed as
+    /// before.
+    #[test]
+    fn a_menu_goes_under_the_item_only_while_the_mouse_is_on_it() {
+        let item = NSRect::new(NSPoint::new(1200.0, 876.0), NSSize::new(30.0, 24.0));
+        let corner = Some(NSPoint::new(1200.0, 876.0));
+        assert_eq!(under(item, NSPoint::new(1215.0, 888.0)), corner);
+        assert_eq!(under(item, NSPoint::new(1215.0, 900.0)), corner);
+        assert_eq!(under(item, NSPoint::new(1230.0, 876.0)), corner);
+        assert_eq!(under(item, NSPoint::new(1230.5, 888.0)), None);
+        assert_eq!(under(item, NSPoint::new(1199.5, 888.0)), None);
+        assert_eq!(under(item, NSPoint::new(1215.0, 875.5)), None);
+        assert_eq!(under(item, NSPoint::new(1215.0, 900.5)), None);
     }
 }
