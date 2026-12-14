@@ -262,17 +262,6 @@ impl Opened {
     }
 }
 
-fn answers(told: &[Told]) -> Vec<(&str, Submission)> {
-    told.iter()
-        .filter_map(|told| match told {
-            Told::Answered {
-                sent, submission, ..
-            } => Some((sent.as_str(), *submission)),
-            Told::Restore { .. } | Told::Box(_) => None,
-        })
-        .collect()
-}
-
 /// The words each clear says went.
 fn cleared(told: &[BoxTold]) -> Vec<&str> {
     told.iter()

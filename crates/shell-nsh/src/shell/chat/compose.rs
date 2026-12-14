@@ -282,7 +282,7 @@ impl Shell {
         });
         match question {
             Some((_, Question::Repeat(working))) => {
-                self.decide_repeat(visit.clone(), Some(working))
+                self.decide_repeat(visit.clone(), Some(working));
             }
             Some((_, Question::CarryOn(thread, action, offer))) => {
                 self.carry_on_with(thread, action, Some(offer));

@@ -774,8 +774,8 @@ impl Chat {
         };
         assert_eq!(custody.answered(write.id, Answer::Applied(at)), None);
         assert_eq!(custody.leave(Source { edits: 1, ..at }, words.into()), None);
-        let shown = m.box_shown();
-        let _ = m.compose.boxes.custody.intent(shown);
+        let projected = m.box_shown();
+        let _ = m.compose.boxes.custody.intent(projected);
     }
 
     #[cfg(test)]

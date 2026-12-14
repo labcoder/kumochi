@@ -156,8 +156,7 @@ impl Editors {
         self.mounted.with(|all| {
             (all.iter().rev())
                 .find(|m| !m.left && m.editor.phase.get_untracked() == Phase::Writes)
-                .map(|m| m.editor.draft.get_untracked())
-                .unwrap_or_default()
+                .map_or_else(String::new, |m| m.editor.draft.get_untracked())
         })
     }
 
