@@ -1,9 +1,9 @@
 use std::fs;
 use std::path::Path;
 
-use kumochi_protocol::constants::LIVE_CHATGPT_TEXT_STAMPS_FILE;
+use kumochi_protocol::constants::{DRAW_PAINT_STAMPS_FILE, LIVE_CHATGPT_TEXT_STAMPS_FILE};
 
-use super::{BrainStep, DrawKey, Shell, Spoken, parse, report};
+use super::{BrainStep, DrawKey, Shell, Spoken, paints, parse, report};
 use crate::gate::draw_timing::skew::{Display, FILE};
 use crate::gate::observation;
 use crate::scratch;
@@ -477,22 +477,91 @@ fn draw_trial_reads_paint_without_overlay_frames_or_completion() {
     }
 }
 
+/// Shell 42's stamps for `RECEIPT`'s steps: accepted at 157, 163, 174 and 185, each that many
+/// microseconds after its frame was presented, so painted at 156, 163, 172 and 182 at 1 kHz.
+const PAINTS: &str = concat!(
+    "paint 42 9 11 0 157 1000\n",
+    "paint 42 9 11 1 163 0\n",
+    "paint 42 9 11 2 174 2000\n",
+    "paint 42 9 11 3 185 3000\n",
+);
+
 #[test]
-fn a_shell_without_an_observer_is_timed_to_each_step_shown() {
-    let dir = scratch::dir("draw-unobserved");
+fn shell_paint_stamps_join_each_step_between_its_pipe_queue_and_shown() {
+    let (steps, ..) = parse(RECEIPT, 17).unwrap();
+    assert_eq!(
+        paints(PAINTS, 42, &steps, 1000).unwrap(),
+        [(156, 1000), (163, 0), (172, 2000), (182, 3000)]
+    );
+    assert_eq!(
+        paints(PAINTS, 42, &steps, 2000).unwrap_err().to_string(),
+        "shell paint stamp outside its step's pipe queue and shown",
+        "at 2 kHz step 3's 3 ms wait is 6 ticks, which puts its paint at 179, before its queue at 180"
+    );
+    for (invalid, expected) in [
+        (
+            PAINTS.replace("paint 42 9 11 1", "paint 43 9 11 1"),
+            "shell paint stamp names another shell or step",
+        ),
+        (
+            PAINTS.replace("9 11 2 174", "9 12 2 174"),
+            "shell paint stamp names another shell or step",
+        ),
+        (
+            PAINTS.replace("9 11 2 174", "9 11 1 174"),
+            "shell paint stamp names another shell or step",
+        ),
+        (
+            PAINTS.replace("157 1000", "157 3000"),
+            "shell paint stamp outside its step's pipe queue and shown",
+        ),
+        (
+            PAINTS.replace("157 1000", "159 1000"),
+            "shell paint stamp outside its step's pipe queue and shown",
+        ),
+        (
+            PAINTS.replace("163 0", "163 -1"),
+            "invalid brain draw row fields",
+        ),
+        (
+            PAINTS.replace("paint 42 9 11 3 185 3000\n", ""),
+            "missing or invalid brain draw row",
+        ),
+        (
+            format!("{PAINTS}paint 42 9 11 3 185 3000\n"),
+            "extra shell paint stamps",
+        ),
+        (PAINTS.trim_end().to_owned(), "truncated shell paint stamps"),
+        (String::new(), "truncated shell paint stamps"),
+    ] {
+        assert_eq!(
+            paints(&invalid, 42, &steps, 1000).unwrap_err().to_string(),
+            expected,
+            "{invalid}"
+        );
+    }
+}
+
+#[test]
+fn a_nativeshell_trial_is_timed_to_each_step_shown_and_its_accepted_paint() {
+    let dir = scratch::dir("draw-stamped");
     let source = dir.join("source.stamps");
     fs::write(&source, RECEIPT).unwrap();
-    report(
-        &dir,
-        &source,
-        17,
-        Shell::Unobserved { frequency: 1000 },
-        None,
-    )
-    .unwrap();
+    let painted = dir.join("paint.stamps");
+    fs::write(&painted, PAINTS).unwrap();
+    let shell = Shell::Stamped {
+        paints: &painted,
+        pid: 42,
+        frequency: 1000,
+    };
+    report(&dir, &source, 17, shell, None).unwrap();
     assert_eq!(
         fs::read_to_string(dir.join(LIVE_CHATGPT_TEXT_STAMPS_FILE)).unwrap(),
         RECEIPT
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join(DRAW_PAINT_STAMPS_FILE)).unwrap(),
+        PAINTS
     );
     let report = fs::read_to_string(dir.join("draw-timing.txt")).unwrap();
     assert!(
@@ -510,7 +579,8 @@ fn a_shell_without_an_observer_is_timed_to_each_step_shown() {
         "step=0 source=recorded argument_bytes=150 first_argument_to_close_ms=20.000000 \
          close_to_durable_ms=10.000000 durable_to_pipe_queue_ms=15.000000 \
          pipe_queue_to_shown_ms=3.000000 first_step_byte_to_shown_ms=48.000000 \
-         call_to_first_shown_ms=58.000000"
+         call_to_first_shown_ms=58.000000 accepted_paint_qpc=156 present_to_accept_us=1000 \
+         first_step_byte_to_accepted_paint_ms=46.000000 call_to_first_paint_ms=56.000000"
     );
     let shown: Vec<_> = steps
         .iter()
@@ -528,6 +598,28 @@ fn a_shell_without_an_observer_is_timed_to_each_step_shown() {
             Some("61.000000")
         ]
     );
-    assert!(!report.contains("accepted_paint"));
-    assert!(report.ends_with("shown=4/4\n"), "no paint is claimed");
+    let accepted: Vec<_> = steps
+        .iter()
+        .map(|step| {
+            step.split_whitespace()
+                .find_map(|field| field.strip_prefix("first_step_byte_to_accepted_paint_ms="))
+        })
+        .collect();
+    assert_eq!(
+        accepted,
+        [
+            Some("46.000000"),
+            Some("43.000000"),
+            Some("50.000000"),
+            Some("58.000000")
+        ]
+    );
+    assert!(report.ends_with("shown=4/4\npainted=4/4\n"));
+    fs::remove_file(&painted).unwrap();
+    assert_eq!(
+        super::report(&dir, &source, 17, shell, None)
+            .unwrap_err()
+            .to_string(),
+        "missing shell paint stamps"
+    );
 }
