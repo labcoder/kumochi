@@ -79,13 +79,13 @@ impl ShortcutChord {
 
     /// The normalized sided modifier bits.
     #[must_use]
-    pub fn modifiers(self) -> u8 {
+    pub const fn modifiers(self) -> u8 {
         self.modifiers
     }
 
     /// The function key's number, if present.
     #[must_use]
-    pub fn function(self) -> Option<u8> {
+    pub const fn function(self) -> Option<u8> {
         self.function
     }
 }

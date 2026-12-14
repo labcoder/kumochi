@@ -242,11 +242,11 @@ impl HoldPresses {
 fn hold_key(event: Event) -> Option<(usize, Edge)> {
     match event {
         Event::Key {
-            key: Key::LeftControl,
+            key: Key::ChordFirst,
             edge,
         } => Some((0, edge)),
         Event::Key {
-            key: Key::LeftAlt,
+            key: Key::ChordSecond,
             edge,
         } => Some((1, edge)),
         _ => None,
@@ -263,11 +263,11 @@ mod tests {
     use crate::platform::microphone::Mode;
 
     const CONTROL: Event = Event::Key {
-        key: Key::LeftControl,
+        key: Key::ChordFirst,
         edge: Edge::Down,
     };
     const ALT: Event = Event::Key {
-        key: Key::LeftAlt,
+        key: Key::ChordSecond,
         edge: Edge::Down,
     };
 
@@ -343,7 +343,7 @@ mod tests {
         });
         assert_eq!(asked(presses), Some(10), "another key leaves both");
         presses.release(Event::Key {
-            key: Key::LeftAlt,
+            key: Key::ChordSecond,
             edge: Edge::Up,
         });
         assert_eq!(asked(presses), None, "the Alt release forgets its press");
@@ -364,8 +364,8 @@ mod tests {
         let mut fence = Fence::new(CollectionGate::default());
         let mut state = Gesture::default();
         let at = Instant::now();
-        key(&mut fence, &mut state, Key::LeftControl, Edge::Down, at);
-        let pressed = key(&mut fence, &mut state, Key::LeftAlt, Edge::Down, at);
+        key(&mut fence, &mut state, Key::ChordFirst, Edge::Down, at);
+        let pressed = key(&mut fence, &mut state, Key::ChordSecond, Edge::Down, at);
         assert!(matches!(
             pressed.intents,
             [Some(Intent::Warm(GestureId(1))), None, None]
@@ -393,8 +393,8 @@ mod tests {
         let mut fence = Fence::new(gate);
         let mut state = Gesture::default();
         let at = Instant::now();
-        key(&mut fence, &mut state, Key::LeftControl, Edge::Down, at);
-        let pressed = key(&mut fence, &mut state, Key::LeftAlt, Edge::Down, at);
+        key(&mut fence, &mut state, Key::ChordFirst, Edge::Down, at);
+        let pressed = key(&mut fence, &mut state, Key::ChordSecond, Edge::Down, at);
         assert!(matches!(
             pressed.intents,
             [Some(Intent::Warm(GestureId(8))), None, None]
@@ -421,7 +421,7 @@ mod tests {
         let release = key(
             &mut fence,
             &mut state,
-            Key::LeftAlt,
+            Key::ChordSecond,
             Edge::Up,
             at + Duration::from_millis(300),
         );
@@ -498,7 +498,7 @@ mod tests {
         key(
             &mut fence,
             &mut state,
-            Key::LeftAlt,
+            Key::ChordSecond,
             Edge::Up,
             at + Duration::from_millis(301),
         );
@@ -530,8 +530,8 @@ mod tests {
         fence.last = u32::MAX;
         let mut state = Gesture::default();
         let at = Instant::now();
-        key(&mut fence, &mut state, Key::LeftControl, Edge::Down, at);
-        let pressed = key(&mut fence, &mut state, Key::LeftAlt, Edge::Down, at);
+        key(&mut fence, &mut state, Key::ChordFirst, Edge::Down, at);
+        let pressed = key(&mut fence, &mut state, Key::ChordSecond, Edge::Down, at);
         assert!(matches!(pressed.intents[0], Some(Intent::Unavailable)));
         let hold = fence.reduce(
             &mut state,
@@ -553,7 +553,7 @@ mod tests {
         paused: [bool; 3],
     ) -> Vec<Delivery> {
         let mut delivered = Vec::new();
-        for key in [Key::LeftControl, Key::LeftAlt] {
+        for key in [Key::ChordFirst, Key::ChordSecond] {
             let edge = Edge::Down;
             delivered.push(fence.reduce(
                 state,
@@ -564,7 +564,7 @@ mod tests {
         }
         let crossed = at + Duration::from_millis(300);
         delivered.push(fence.reduce(state, threshold, crossed, &Cell::new(paused[1])));
-        for key in [Key::LeftAlt, Key::LeftControl] {
+        for key in [Key::ChordSecond, Key::ChordFirst] {
             let (edge, released) = (Edge::Up, at + Duration::from_millis(400));
             delivered.push(fence.reduce(
                 state,
@@ -593,11 +593,11 @@ mod tests {
             Event::Deadline,
             Event::Scheduled,
             Event::Key {
-                key: Key::LeftAlt,
+                key: Key::ChordSecond,
                 edge: Edge::Down,
             },
             Event::Key {
-                key: Key::LeftAlt,
+                key: Key::ChordSecond,
                 edge: Edge::Up,
             },
         ] {
@@ -669,7 +669,7 @@ mod tests {
                     || None,
                 )
             };
-            for key in [Key::LeftControl, Key::LeftAlt] {
+            for key in [Key::ChordFirst, Key::ChordSecond] {
                 trigger(
                     Event::Key {
                         key,
@@ -694,7 +694,7 @@ mod tests {
                 assert!(recognised.intents.iter().all(Option::is_none));
                 assert_eq!(gate.latest(), 0);
             }
-            for key in [Key::LeftAlt, Key::LeftControl] {
+            for key in [Key::ChordSecond, Key::ChordFirst] {
                 trigger(
                     Event::Key {
                         key,
@@ -727,11 +727,11 @@ mod tests {
         let tap = at + Duration::from_secs(2);
         let mut steps = Vec::new();
         for (key, edge, after) in [
-            (Key::LeftControl, Edge::Down, 0),
-            (Key::LeftAlt, Edge::Down, 0),
-            (Key::LeftAlt, Edge::Up, 0),
-            (Key::LeftAlt, Edge::Down, 1),
-            (Key::LeftAlt, Edge::Up, 2),
+            (Key::ChordFirst, Edge::Down, 0),
+            (Key::ChordSecond, Edge::Down, 0),
+            (Key::ChordSecond, Edge::Up, 0),
+            (Key::ChordSecond, Edge::Down, 1),
+            (Key::ChordSecond, Edge::Up, 2),
         ] {
             let at = tap + Duration::from_millis(after);
             steps.push(

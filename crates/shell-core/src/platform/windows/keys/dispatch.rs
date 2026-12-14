@@ -243,7 +243,7 @@ impl Keys {
                 Event::Reset
                     | Event::Escape
                     | Event::Key {
-                        key: Key::LeftControl | Key::LeftAlt,
+                        key: Key::ChordFirst | Key::ChordSecond,
                         edge: Edge::Up,
                     }
                     | Event::Key {
@@ -275,7 +275,7 @@ impl Keys {
                 event,
                 Event::Deadline
                     | Event::Key {
-                        key: Key::LeftControl | Key::LeftAlt,
+                        key: Key::ChordFirst | Key::ChordSecond,
                         ..
                     }
             ) {
@@ -310,7 +310,7 @@ impl Keys {
             && matches!(&raw, Ok(Some((_, key))) if matches!(
                 key_event(key.MakeCode, key.Flags),
                 Event::Key {
-                    key: Key::LeftControl | Key::LeftAlt,
+                    key: Key::ChordFirst | Key::ChordSecond,
                     edge: Edge::Down
                 }
             ));
@@ -356,7 +356,7 @@ impl Keys {
         }
         let layout_changed = match event {
             Event::Key {
-                key: Key::LeftControl | Key::LeftAlt,
+                key: Key::ChordFirst | Key::ChordSecond,
                 ..
             } => {
                 let layout = layout();
@@ -396,7 +396,7 @@ impl Keys {
             || !matches!(
                 event,
                 Event::Key {
-                    key: Key::LeftControl | Key::LeftAlt,
+                    key: Key::ChordFirst | Key::ChordSecond,
                     edge: Edge::Down
                 }
             )
@@ -435,7 +435,7 @@ impl Keys {
         matches!(
             event,
             Event::Key {
-                key: Key::LeftControl | Key::LeftAlt,
+                key: Key::ChordFirst | Key::ChordSecond,
                 ..
             }
         ) && self
@@ -1350,7 +1350,7 @@ mod tests {
         assert!(matches!(
             raw_in_layout(&keys, 1, 0x1D, up, 2).unwrap().0,
             Event::Key {
-                key: Key::LeftControl,
+                key: Key::ChordFirst,
                 edge: Edge::Up
             }
         ));
@@ -1358,7 +1358,7 @@ mod tests {
             raw_in_layout(&keys, 1, 0x1D, 0, 2),
             Some((
                 Event::Key {
-                    key: crate::input::Key::LeftControl,
+                    key: crate::input::Key::ChordFirst,
                     edge: crate::input::Edge::Down,
                 },
                 _
@@ -1401,7 +1401,7 @@ mod tests {
         assert_eq!(
             raw(&keys, 2, 0x1D, super::RI_KEY_BREAK).unwrap().0,
             Event::Key {
-                key: super::Key::LeftControl,
+                key: super::Key::ChordFirst,
                 edge: super::Edge::Up,
             }
         );
@@ -1605,7 +1605,7 @@ mod tests {
             raw(&keys, 4, 0x1D, 0),
             Some((
                 Event::Key {
-                    key: crate::input::Key::LeftControl,
+                    key: crate::input::Key::ChordFirst,
                     ..
                 },
                 _
@@ -1746,7 +1746,7 @@ mod tests {
         use crate::input::TalkHeld;
 
         for (owner, other) in [(0, 1), (1, 0)] {
-            for (scan, key) in [(0x1D, Key::LeftControl), (0x38, Key::LeftAlt)] {
+            for (scan, key) in [(0x1D, Key::ChordFirst), (0x38, Key::ChordSecond)] {
                 for flags in [0, super::RI_KEY_BREAK] {
                     let keys = super::Keys::default();
                     let (event, at) = raw(&keys, owner, scan, 0).unwrap();
@@ -1973,7 +1973,7 @@ mod tests {
         let start = std::time::Instant::now();
         let at = |millis| start + std::time::Duration::from_millis(millis);
         let chord = Event::Key {
-            key: Key::LeftAlt,
+            key: Key::ChordSecond,
             edge: Edge::Down,
         };
         assert!(!keys.overdue(chord, at(400)), "nothing armed");

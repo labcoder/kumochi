@@ -32,8 +32,10 @@ impl std::fmt::Debug for PhysicalKey {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Key {
-    LeftControl,
-    LeftAlt,
+    /// The talk chord's first key in its modifier bits' order: left Ctrl on Windows.
+    ChordFirst,
+    /// The talk chord's second key: left Alt on Windows.
+    ChordSecond,
     /// The adapter must give Escape a slot no other key uses.
     Escape(PhysicalKey),
     Other(PhysicalKey),
@@ -176,8 +178,8 @@ impl Gesture {
             return None;
         };
         let index = match key {
-            Key::LeftControl => 0,
-            Key::LeftAlt => 1,
+            Key::ChordFirst => 0,
+            Key::ChordSecond => 1,
             _ => return None,
         };
         if edge == Edge::Up {
@@ -222,8 +224,8 @@ impl Gesture {
             return [self.timing.advance(now), None, None];
         };
         let index = match key {
-            Key::LeftControl => 0,
-            Key::LeftAlt => 1,
+            Key::ChordFirst => 0,
+            Key::ChordSecond => 1,
             Key::Escape(key) | Key::Other(key) => {
                 if edge == Edge::Down && matches!(self.timing.phase, Phase::Active { .. }) {
                     report(hold::InputReason::Interrupted);
@@ -396,7 +398,7 @@ mod tests {
     #[test]
     fn only_a_reset_or_an_escape_breaks_continuity() {
         let chord = Event::Key {
-            key: Key::LeftControl,
+            key: Key::ChordFirst,
             edge: Edge::Down,
         };
         let events = [
@@ -418,12 +420,12 @@ mod tests {
 
     fn chord(gesture: &mut Gesture, now: Instant) {
         assert_eq!(
-            key(gesture, Key::LeftControl, Edge::Down, now),
+            key(gesture, Key::ChordFirst, Edge::Down, now),
             [None; 3],
             "first modifier"
         );
         assert_eq!(
-            key(gesture, Key::LeftAlt, Edge::Down, now),
+            key(gesture, Key::ChordSecond, Edge::Down, now),
             [Some(Effect::Listening), None, None],
             "chord activates"
         );
@@ -439,12 +441,12 @@ mod tests {
     fn tap(gesture: &mut Gesture, now: Instant) {
         chord(gesture, now);
         assert_eq!(
-            key(gesture, Key::LeftControl, Edge::Up, now),
+            key(gesture, Key::ChordFirst, Edge::Up, now),
             [Some(Effect::Resting), None, None],
             "first tap releases"
         );
         assert_eq!(
-            key(gesture, Key::LeftAlt, Edge::Up, now),
+            key(gesture, Key::ChordSecond, Edge::Up, now),
             [None; 3],
             "both modifiers release"
         );
@@ -453,12 +455,12 @@ mod tests {
     #[test]
     fn either_modifier_and_release_order_works_and_repeats_do_nothing() {
         let now = Instant::now();
-        for first in [Key::LeftControl, Key::LeftAlt] {
-            for released in [Key::LeftControl, Key::LeftAlt] {
-                let second = if first == Key::LeftControl {
-                    Key::LeftAlt
+        for first in [Key::ChordFirst, Key::ChordSecond] {
+            for released in [Key::ChordFirst, Key::ChordSecond] {
+                let second = if first == Key::ChordFirst {
+                    Key::ChordSecond
                 } else {
-                    Key::LeftControl
+                    Key::ChordFirst
                 };
                 let mut gesture = Gesture::default();
                 assert_eq!(
@@ -497,17 +499,17 @@ mod tests {
         let mut gesture = Gesture::default();
         chord(&mut gesture, start);
         assert_eq!(
-            key(&mut gesture, Key::LeftAlt, Edge::Down, at(299)),
+            key(&mut gesture, Key::ChordSecond, Edge::Down, at(299)),
             [None; 3],
             "a repeat before the threshold"
         );
         assert_eq!(
-            key(&mut gesture, Key::LeftAlt, Edge::Down, at(300)),
+            key(&mut gesture, Key::ChordSecond, Edge::Down, at(300)),
             [Some(Effect::HoldStarted), None, None],
             "a repeat at the threshold"
         );
         assert_eq!(
-            key(&mut gesture, Key::LeftControl, Edge::Down, at(330)),
+            key(&mut gesture, Key::ChordFirst, Edge::Down, at(330)),
             [None; 3],
             "a repeat once holding"
         );
@@ -517,13 +519,16 @@ mod tests {
             "the late timer once holding"
         );
         assert_eq!(
-            key(&mut gesture, Key::LeftAlt, Edge::Up, at(350)),
+            key(&mut gesture, Key::ChordSecond, Edge::Up, at(350)),
             [None, Some(Effect::HoldEnded), Some(Effect::Resting)]
         );
         let mut ready = Gesture::default();
-        assert_eq!(key(&mut ready, Key::LeftAlt, Edge::Down, start), [None; 3]);
         assert_eq!(
-            key(&mut ready, Key::LeftAlt, Edge::Down, at(400)),
+            key(&mut ready, Key::ChordSecond, Edge::Down, start),
+            [None; 3]
+        );
+        assert_eq!(
+            key(&mut ready, Key::ChordSecond, Edge::Down, at(400)),
             [None; 3],
             "a repeat while ready"
         );
@@ -540,7 +545,7 @@ mod tests {
             "another key cancels"
         );
         assert_eq!(
-            key(&mut releasing, Key::LeftAlt, Edge::Down, at(400)),
+            key(&mut releasing, Key::ChordSecond, Edge::Down, at(400)),
             [None; 3],
             "a repeat while releasing"
         );
@@ -559,7 +564,7 @@ mod tests {
             );
             let released = key(
                 &mut gesture,
-                Key::LeftAlt,
+                Key::ChordSecond,
                 Edge::Up,
                 start + Duration::from_millis(milliseconds),
             );
@@ -598,7 +603,7 @@ mod tests {
         assert_eq!(
             key(
                 &mut gesture,
-                Key::LeftControl,
+                Key::ChordFirst,
                 Edge::Up,
                 start + Duration::from_millis(300)
             ),
@@ -616,7 +621,7 @@ mod tests {
             chord(&mut gesture, start + Duration::from_millis(100));
             let effects = key(
                 &mut gesture,
-                Key::LeftAlt,
+                Key::ChordSecond,
                 Edge::Up,
                 start + Duration::from_millis(milliseconds),
             );
@@ -644,15 +649,18 @@ mod tests {
             [Some(Effect::Resting), None, None]
         );
         assert_eq!(gesture.deadline(), None);
-        assert_eq!(key(&mut gesture, Key::LeftAlt, Edge::Up, at(70)), [None; 3]);
+        assert_eq!(
+            key(&mut gesture, Key::ChordSecond, Edge::Up, at(70)),
+            [None; 3]
+        );
         let first_make = Event::Key {
-            key: Key::LeftControl,
+            key: Key::ChordFirst,
             edge: Edge::Down,
         };
         assert_eq!(gesture.recover(first_make, Some(90), || Some(at(90))), None);
         assert_eq!(gesture.handle(first_make, at(90)), [None; 3]);
         let fresh_make = Event::Key {
-            key: Key::LeftAlt,
+            key: Key::ChordSecond,
             edge: Edge::Down,
         };
         assert_eq!(
@@ -664,16 +672,16 @@ mod tests {
             [Some(Effect::Listening), None, None]
         );
         assert_eq!(
-            key(&mut gesture, Key::LeftAlt, Edge::Up, at(110)),
+            key(&mut gesture, Key::ChordSecond, Edge::Up, at(110)),
             [Some(Effect::Resting), None, None]
         );
         assert_eq!(
-            key(&mut gesture, Key::LeftControl, Edge::Up, at(120)),
+            key(&mut gesture, Key::ChordFirst, Edge::Up, at(120)),
             [None; 3]
         );
         chord(&mut gesture, at(150));
         assert_eq!(
-            key(&mut gesture, Key::LeftAlt, Edge::Up, at(160)),
+            key(&mut gesture, Key::ChordSecond, Edge::Up, at(160)),
             [Some(Effect::Resting), Some(Effect::OpenInput), None]
         );
     }
@@ -730,17 +738,17 @@ mod tests {
             start,
         );
         assert_eq!(
-            key(&mut gesture, Key::LeftAlt, Edge::Up, start),
+            key(&mut gesture, Key::ChordSecond, Edge::Up, start),
             [None; 3],
             "one modifier remains down"
         );
         assert_eq!(
-            key(&mut gesture, Key::LeftAlt, Edge::Down, start),
+            key(&mut gesture, Key::ChordSecond, Edge::Down, start),
             [None; 3],
             "repress cannot activate"
         );
-        key(&mut gesture, Key::LeftAlt, Edge::Up, start);
-        key(&mut gesture, Key::LeftControl, Edge::Up, start);
+        key(&mut gesture, Key::ChordSecond, Edge::Up, start);
+        key(&mut gesture, Key::ChordFirst, Edge::Up, start);
         tap(&mut gesture, start);
         assert_eq!(
             gesture.handle(Event::Deadline, start + WINDOW),
@@ -754,7 +762,7 @@ mod tests {
     fn altgr_does_not_activate_but_one_held_modifier_allows_double_tap() {
         let now = Instant::now();
         let mut gesture = Gesture::default();
-        key(&mut gesture, Key::LeftControl, Edge::Down, now);
+        key(&mut gesture, Key::ChordFirst, Edge::Down, now);
         assert_eq!(
             key(
                 &mut gesture,
@@ -767,17 +775,17 @@ mod tests {
         );
         assert_eq!(gesture.deadline(), None, "AltGr is not a chord");
         assert_eq!(
-            key(&mut gesture, Key::LeftAlt, Edge::Down, now),
+            key(&mut gesture, Key::ChordSecond, Edge::Down, now),
             [None; 3],
             "cancelled chord stays blocked"
         );
-        for held in [Key::LeftControl, Key::LeftAlt] {
+        for held in [Key::ChordFirst, Key::ChordSecond] {
             let mut gesture = Gesture::default();
             chord(&mut gesture, now);
-            let tapped = if held == Key::LeftControl {
-                Key::LeftAlt
+            let tapped = if held == Key::ChordFirst {
+                Key::ChordSecond
             } else {
-                Key::LeftControl
+                Key::ChordFirst
             };
             key(&mut gesture, tapped, Edge::Up, now);
             let second = now + Duration::from_millis(100);
@@ -843,7 +851,7 @@ mod tests {
             );
         }
         for released in [right_alt, Key::Other(PhysicalKey::new(1023).unwrap())] {
-            for modifier in [Key::LeftControl, Key::LeftAlt] {
+            for modifier in [Key::ChordFirst, Key::ChordSecond] {
                 assert_eq!(
                     key(&mut gesture, modifier, Edge::Down, now),
                     [None; 3],
@@ -851,7 +859,7 @@ mod tests {
                 );
             }
             assert_eq!(gesture.deadline(), None, "blocked chords do not arm timers");
-            for modifier in [Key::LeftControl, Key::LeftAlt] {
+            for modifier in [Key::ChordFirst, Key::ChordSecond] {
                 key(&mut gesture, modifier, Edge::Up, now);
             }
             assert_eq!(
@@ -890,14 +898,14 @@ mod tests {
             if event == Event::Reset {
                 let at = start + WINDOW;
                 let make = Event::Key {
-                    key: Key::LeftAlt,
+                    key: Key::ChordSecond,
                     edge: Edge::Down,
                 };
                 assert_eq!(gesture.handle(make, at), [None; 3]);
                 assert_eq!(gesture.recover(make, Some(0), || Some(at)), None);
                 assert_eq!(gesture.handle(make, at), [None; 3]);
                 let make = Event::Key {
-                    key: Key::LeftControl,
+                    key: Key::ChordFirst,
                     edge: Edge::Down,
                 };
                 assert_eq!(gesture.recover(make, Some(0), || Some(at)), Some(at));

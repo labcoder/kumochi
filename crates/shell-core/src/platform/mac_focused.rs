@@ -5,28 +5,14 @@
 
 use std::time::Duration;
 
-use super::mac_keys::{Flags, Raw};
-use crate::input::shortcut::{Event, Key, Modifier};
+use super::mac_keys::{FN, Flags, Raw, SIDED};
+use crate::input::shortcut::{Event, Key};
 use crate::input::{Edge, PhysicalKey, TalkHeld};
 
-/// Each sided modifier's keycode and device bit; right Option sits where `AltGr` does, which no
-/// chord can use.
-const SIDED: [(u16, u64, Option<Modifier>); 8] = [
-    (59, 0x1, Some(Modifier::LeftControl)),
-    (62, 0x2000, Some(Modifier::RightControl)),
-    (58, 0x20, Some(Modifier::LeftAlt)),
-    (61, 0x40, None),
-    (56, 0x2, Some(Modifier::LeftShift)),
-    (60, 0x4, Some(Modifier::RightShift)),
-    (55, 0x8, Some(Modifier::LeftWin)),
-    (54, 0x10, Some(Modifier::RightWin)),
-];
 /// F1 through F20's keycodes, in order.
 const FUNCTION: [u16; 20] = [
     122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111, 105, 107, 113, 106, 64, 79, 80, 90,
 ];
-/// fn's device bit, which no chord can use either.
-const FN: u64 = 0x80_0000;
 const ESCAPE: u16 = 53;
 /// How stale a key event may be when the tap reads it, as Windows' focused scope allows.
 const COVERAGE: Duration = Duration::from_millis(50);
@@ -132,7 +118,7 @@ pub(crate) fn age(stamp: u64, now: u64) -> Option<Duration> {
 /// Whether no key is down: none of the modifiers a chord or the gesture can see in `flags`, and
 /// no key as `down` reads its keycode. Caps Lock's latch isn't a key held.
 pub(crate) fn neutral(flags: Flags, mut down: impl FnMut(u16) -> bool) -> bool {
-    let held = SIDED.iter().fold(FN, |bits, &(_, bit, _)| bits | bit);
+    let held = SIDED.iter().fold(FN.1, |bits, &(_, bit, ..)| bits | bit);
     flags.0 & held == 0 && (0..128).all(|keycode| !down(keycode))
 }
 
@@ -146,7 +132,7 @@ fn meaning(raw: Raw, down: impl Fn(u16) -> bool) -> Meaning {
         Raw::FlagsChanged { keycode, flags, .. } => {
             let bit = SIDED.iter().find(|&&(code, ..)| code == keycode);
             let edge = match bit {
-                Some(&(_, bit, _)) if flags.0 & bit == 0 => Edge::Up,
+                Some(&(_, bit, ..)) if flags.0 & bit == 0 => Edge::Up,
                 _ => Edge::Down,
             };
             (keycode, edge, flags)
@@ -155,8 +141,8 @@ fn meaning(raw: Raw, down: impl Fn(u16) -> bool) -> Meaning {
         Raw::KeyUp { keycode, flags, .. } => (keycode, Edge::Up, flags),
     };
     let key = match SIDED.iter().find(|&&(code, ..)| code == keycode) {
-        Some(&(_, _, Some(side))) => Key::Modifier(side),
-        Some(&(_, _, None)) => return Meaning::Distrusted,
+        Some(&(.., Some(side))) => Key::Modifier(side),
+        Some(&(.., None)) => return Meaning::Distrusted,
         None if keycode == ESCAPE => return Meaning::Distrusted,
         None => FUNCTION
             .iter()
@@ -180,7 +166,7 @@ fn meaning(raw: Raw, down: impl Fn(u16) -> bool) -> Meaning {
 fn held(flags: Flags, down: impl Fn(u16) -> bool) -> Option<[Option<PhysicalKey>; 4]> {
     let modifiers = SIDED
         .iter()
-        .filter(|&&(_, bit, side)| side.is_some() && flags.0 & bit != 0)
+        .filter(|&&(_, bit, _, side)| side.is_some() && flags.0 & bit != 0)
         .map(|&(code, ..)| code);
     let functions = FUNCTION.iter().copied().filter(|&code| down(code));
     let mut held = [None; 4];

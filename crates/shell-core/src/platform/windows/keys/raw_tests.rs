@@ -8,8 +8,8 @@ const E1: u16 = 4;
 #[test]
 fn only_unprefixed_left_modifiers_qualify() {
     let key = |key, edge| Event::Key { key, edge };
-    assert_eq!(key_event(0x1D, 0), key(Key::LeftControl, Edge::Down));
-    assert_eq!(key_event(0x38, BREAK), key(Key::LeftAlt, Edge::Up));
+    assert_eq!(key_event(0x1D, 0), key(Key::ChordFirst, Edge::Down));
+    assert_eq!(key_event(0x38, BREAK), key(Key::ChordSecond, Edge::Up));
     assert_eq!(
         key_event(0x1D, E0),
         key(

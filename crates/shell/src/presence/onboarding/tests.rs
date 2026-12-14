@@ -581,13 +581,13 @@ fn double_tap() -> [Option<Effect>; 3] {
     let mut gesture = Gesture::default();
     let mut effects = [None; 3];
     for (key, edge, at) in [
-        (Key::LeftControl, Edge::Down, 0),
-        (Key::LeftAlt, Edge::Down, 0),
-        (Key::LeftControl, Edge::Up, 0),
-        (Key::LeftAlt, Edge::Up, 0),
-        (Key::LeftControl, Edge::Down, 100),
-        (Key::LeftAlt, Edge::Down, 100),
-        (Key::LeftAlt, Edge::Up, 200),
+        (Key::ChordFirst, Edge::Down, 0),
+        (Key::ChordSecond, Edge::Down, 0),
+        (Key::ChordFirst, Edge::Up, 0),
+        (Key::ChordSecond, Edge::Up, 0),
+        (Key::ChordFirst, Edge::Down, 100),
+        (Key::ChordSecond, Edge::Down, 100),
+        (Key::ChordSecond, Edge::Up, 200),
     ] {
         effects = gesture.handle(Event::Key { key, edge }, start + Duration::from_millis(at));
     }
@@ -643,7 +643,7 @@ fn native(owner: &Entity<Presence>, cx: &mut TestAppContext) -> Deliver {
 }
 
 fn chord(deliver: &Deliver, edge: Edge, at: Instant) {
-    for key in [Key::LeftControl, Key::LeftAlt] {
+    for key in [Key::ChordFirst, Key::ChordSecond] {
         deliver(
             Event::Key { key, edge },
             EventTime::new(at).with_queued_press(u64::MAX),
@@ -702,11 +702,11 @@ fn holds_while_onboarding_shows_reach_neither_the_brain_nor_the_microphone(
         Some(Event::Deadline),
         None,
         Some(Event::Key {
-            key: Key::LeftAlt,
+            key: Key::ChordSecond,
             edge: Edge::Down,
         }),
         Some(Event::Key {
-            key: Key::LeftAlt,
+            key: Key::ChordSecond,
             edge: Edge::Up,
         }),
     ] {

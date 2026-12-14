@@ -236,25 +236,32 @@ sequenceDiagram
 ### The Mac's key events
 
 The Mac hears the chord through an event tap (below). Its events reach the same
-`Gesture` through shell-core's `platform::mac_keys::decode`, a pure function that every system's
-tests run. It takes the flags last seen, the raw event (`Raw`: a modifier change, a key down or
-up, the tap disabled, sleep or the session resigning, or the deadline) and whether secure input
-is on, and returns up to four gesture events and the flags to keep.
+`Gesture` through shell-core's `platform::mac_keys::Chord::decode`, a pure function that every
+system's tests run. It takes the flags last seen, the raw event (`Raw`: a modifier change, a key
+down or up, the tap disabled, sleep or the session resigning, or the deadline) and whether secure
+input is on, and returns up to four gesture events and the flags to keep.
 
-- **The chord's edges are flag changes.** Left Control (`0x1`) and left Option (`0x20`) go down
-  or up when their device-dependent bit changes, so any keyboard event that carries flags, a
-  key's included, repairs a missed modifier change. Their keycodes alone mean nothing.
+A `Chord` is read from a `ShortcutChord` through one table, `mac_keys::SIDED`: each sided
+modifier's keycode, device-dependent bit, Carbon modifier and chord bit, in the chord bits'
+order. `Chord::of` takes a chord of two modifiers alone, the gesture's shape, and refuses any
+other; its lower bit's key is the gesture's `ChordFirst` and the other `ChordSecond`. The tap
+reads `mac_keys::TALK`, the heard chord, checked at compile time. The focused editor's reader
+(`mac_focused`) reads the same table.
+
+- **The chord's edges are flag changes.** The chord's two keys (left Control `0x1` and left
+  Option `0x20` for Control + Option) go down or up when their device-dependent bit changes, so
+  any keyboard event that carries flags, a key's included, repairs a missed modifier change. Their keycodes alone mean nothing.
 - **Only the keyboard's events repair.** An event another process posted (a clipboard manager's
   Cmd+V, dictation) is reported by other apps to carry no side bits; unverified here. Its flags
   would fake a release of a held chord, so it keeps the flags last seen and gives only its own
   key's edges: a posted key still cancels, as Windows' injected keys do, a posted modifier goes
-  down and up, and a posted left Control or left Option gives nothing, since the chord's edges
+  down and up, and a posted chord key gives nothing, since the chord's edges
   come only from the keyboard's flags. The tap marks one posted when its
   `kCGEventSourceStateID` isn't the HID system state's; what posted events carry there is unknown.
   A posted key's slot is its keycode plus 512, a bank of its own, as Windows banks each keyboard
   with `identity(bank, slot)`, so a posted release never ends the keyboard's press of the same
   key. A posted Esc is still `Escape`, in that bank.
-- **Every other modifier is another key.** Right Control, right Option, Shift, Command and fn go
+- **Every other modifier is another key.** Every sided modifier outside the chord, and fn, goes
   down or up with their own bit and cancel like Windows' right Alt. Caps Lock reports only a
   toggle, so it goes down and up at once and can't stay stuck. Esc keeps its keycode, 53, as its
   slot; other keys are `Other` by keycode. An autorepeat is no edge.
@@ -263,8 +270,8 @@ is on, and returns up to four gesture events and the flags to keep.
   not the keys typed (reported by other apps; unverified here), so they can't cancel a chord held
   into a password field. While it's on, the chord's edges and the deadline become `Reset`, so
   neither a hold nor a double tap can start; other keys still pass.
-- **`exact_chord`** answers the re-arm read: left Control and left Option set, no other modifier
-  bit, and no other keycode reading down. Caps Lock's light isn't a key down.
+- **`Chord::exact`** answers the re-arm read: the chord's two bits set, no other modifier bit,
+  and no other keycode reading down. Caps Lock's light isn't a key down.
 
 ### The Mac's event tap
 
@@ -311,7 +318,7 @@ through each system's decoder and expects the same decisions.
   was ready and no hold would start, so a wrong unit fails loudly; the desk checklist measures it
   once on a real press. A
   keyboard event carries the exact re-arm read: `CGEventSourceKeyState` for each keycode and
-  `CGEventSourceFlagsState`, through `exact_chord`, refusing with `Refusal::Chord`. The Mac's
+  `CGEventSourceFlagsState`, through `Chord::exact`, refusing with `Refusal::Chord`. The Mac's
   layout is always current, since a keycode is a physical position.
 - **One timer.** It fires at the deadline `Deliver` returns, and, while a chord key is down, every
   250 ms to check the grant, since a revoke may come with no event. At rest it never fires.

@@ -127,8 +127,8 @@ impl Physical {
             return reset(self);
         }
         let modifier = match key {
-            Key::LeftControl => Some(0),
-            Key::LeftAlt => Some(1),
+            Key::ChordFirst => Some(0),
+            Key::ChordSecond => Some(1),
             _ => None,
         };
         if let (Some(index), Edge::Up) = (modifier, edge) {

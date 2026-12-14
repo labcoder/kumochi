@@ -4,6 +4,9 @@
 
 use std::time::{Duration, Instant};
 
+use kumochi_protocol::message::ShortcutChord;
+
+use crate::input::shortcut::{HEARD, Modifier};
 use crate::input::{Edge, Event, Key, PhysicalKey, TalkHeld};
 use crate::platform::delivery::{EventTime, Refusal};
 
@@ -18,12 +21,6 @@ impl std::fmt::Debug for Flags {
     }
 }
 
-/// `NX_DEVICELCTLKEYMASK` and `NX_DEVICELALTKEYMASK`: the chord's two keys.
-const LEFT_CONTROL: u64 = 0x1;
-const LEFT_OPTION: u64 = 0x20;
-const CHORD: u64 = LEFT_CONTROL | LEFT_OPTION;
-/// Left Control's and left Option's keycodes, whose edges come from the flags alone.
-const CHORD_KEYS: [u16; 2] = [59, 58];
 const ESCAPE: u16 = 53;
 /// Where a posted key's slot starts, so another process's events never share a key's slot with
 /// the keyboard's, as Windows banks each keyboard.
@@ -43,16 +40,49 @@ const FLAGS_CHANGED: u32 = 12;
 /// `kCGEventSourceStateHIDSystemState`: the keyboard's own events.
 const HID_SYSTEM_STATE: i64 = 1;
 
-/// Every other sided modifier and fn, with its bit: each cancels the chord as another key does.
-const OTHER_MODIFIERS: [(u16, u64); 7] = [
-    (62, 0x2000),    // right Control
-    (61, 0x40),      // right Option
-    (56, 0x2),       // left Shift
-    (60, 0x4),       // right Shift
-    (55, 0x8),       // left Command
-    (54, 0x10),      // right Command
-    (63, 0x80_0000), // fn
+/// Carbon's `cmdKey`, `shiftKey`, `optionKey` and `controlKey`, which name no side.
+const CARBON_COMMAND: u32 = 0x0100;
+const CARBON_SHIFT: u32 = 0x0200;
+const CARBON_OPTION: u32 = 0x0800;
+const CARBON_CONTROL: u32 = 0x1000;
+
+/// Each sided modifier in its chord bit's order: its keycode, its device-dependent bit
+/// (`NX_DEVICE*KEYMASK`), its Carbon modifier and the chord modifier it is. Right Option sits where
+/// `AltGr` does, which no chord can use.
+pub(crate) const SIDED: [(u16, u64, u32, Option<Modifier>); 8] = [
+    (59, 0x1, CARBON_CONTROL, Some(Modifier::LeftControl)),
+    (62, 0x2000, CARBON_CONTROL, Some(Modifier::RightControl)),
+    (58, 0x20, CARBON_OPTION, Some(Modifier::LeftAlt)),
+    (61, 0x40, CARBON_OPTION, None),
+    (56, 0x2, CARBON_SHIFT, Some(Modifier::LeftShift)),
+    (60, 0x4, CARBON_SHIFT, Some(Modifier::RightShift)),
+    (55, 0x8, CARBON_COMMAND, Some(Modifier::LeftWin)),
+    (54, 0x10, CARBON_COMMAND, Some(Modifier::RightWin)),
 ];
+/// fn's keycode and device bit, which no chord can use either.
+pub(crate) const FN: (u16, u64) = (63, 0x80_0000);
+
+/// The talk chord as the tap reads it: its two keys' keycodes and device bits, in their chord
+/// bits' order, which the gesture's `ChordFirst` and `ChordSecond` follow.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Chord {
+    keys: [(u16, u64); 2],
+    carbon: u32,
+}
+
+// Shows no keys, as the chord's own Debug doesn't.
+impl std::fmt::Debug for Chord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Chord(..)")
+    }
+}
+
+/// The chord the tap hears: the one the talk key answers outside Settings.
+#[cfg_attr(
+    not(target_os = "macos"),
+    expect(dead_code, reason = "only the Mac's tap and talk Esc read it")
+)]
+pub(crate) const TALK: Chord = Chord::of(HEARD).expect("the heard chord is two modifiers alone");
 
 /// What the event tap hands over. `posted` marks an event another process posted rather than the
 /// keyboard: the tap is to set it when the event's `kCGEventSourceStateID` isn't the HID system
@@ -98,112 +128,209 @@ impl std::fmt::Debug for Raw {
     }
 }
 
-/// The gesture events `raw` means, in order, given the flags last seen and whether secure input is
-/// on now, and the flags to keep for the next event. The chord's edges are the flags' change, so
-/// any keyboard event repairs a missed one. A posted event's flags say nothing of the keyboard's
-/// modifiers, so it keeps the flags last seen and gives only its own key's edges. While secure
-/// input is on, the keys typed may be hidden and can't cancel the chord, so its edges and the
-/// deadline become `Reset`.
-#[expect(
-    clippy::fn_params_excessive_bools,
-    reason = "whether secure input is on, as the tap reads it for each event"
-)]
-pub(crate) fn decode(prev: Flags, raw: Raw, secure: bool) -> ([Option<Event>; 4], Flags) {
-    let (flags, posted, keys) = match raw {
-        Raw::TapDisabled | Raw::Lifecycle => return (only(Event::Reset), prev),
-        Raw::Deadline if secure => return (only(Event::Reset), prev),
-        Raw::Deadline => return (only(Event::Deadline), prev),
-        Raw::FlagsChanged {
-            keycode,
-            flags,
-            posted,
-        } => (flags, posted, modifier(keycode, (!posted).then_some(flags))),
-        Raw::KeyDown {
-            repeat: true,
-            flags,
-            posted,
-            ..
-        } => (flags, posted, [None; 2]),
-        Raw::KeyDown {
-            keycode,
-            flags,
-            posted,
-            ..
-        } => (flags, posted, [key(keycode, Edge::Down, posted), None]),
-        Raw::KeyUp {
-            keycode,
-            flags,
-            posted,
-        } => (flags, posted, [key(keycode, Edge::Up, posted), None]),
-    };
-    let flags = if posted { prev } else { flags };
-    let chord = [
-        (LEFT_CONTROL, Key::LeftControl),
-        (LEFT_OPTION, Key::LeftAlt),
-    ]
-    .map(|(bit, key)| {
-        ((prev.0 ^ flags.0) & bit != 0).then_some(Event::Key {
-            key,
-            edge: if flags.0 & bit == 0 {
-                Edge::Up
-            } else {
-                Edge::Down
-            },
-        })
-    });
-    let chord = if secure && chord.iter().any(Option::is_some) {
-        [Some(Event::Reset), None]
-    } else {
-        chord
-    };
-    let mut events = [None; 4];
-    for (slot, event) in events
-        .iter_mut()
-        .zip(chord.into_iter().chain(keys).flatten())
-    {
-        *slot = Some(event);
+impl Chord {
+    /// `chord`'s two keys, when it is two modifiers alone, as the gesture's chord is; else none.
+    pub(crate) const fn of(chord: ShortcutChord) -> Option<Self> {
+        if chord.function().is_some() {
+            return None;
+        }
+        let mut keys = [(0, 0); 2];
+        let mut carbon = 0;
+        let mut found = 0;
+        let mut row = 0;
+        while row < SIDED.len() {
+            if let (keycode, bit, mask, Some(modifier)) = SIDED[row]
+                && chord.modifiers() & modifier.bit() != 0
+            {
+                if found == keys.len() {
+                    return None;
+                }
+                keys[found] = (keycode, bit);
+                carbon |= mask;
+                found += 1;
+            }
+            row += 1;
+        }
+        if found == keys.len() {
+            Some(Self { keys, carbon })
+        } else {
+            None
+        }
     }
-    (events, flags)
-}
 
-/// Whether exactly the chord is down: left Control and left Option in `flags`, no other modifier
-/// there, and no other key down as `down` reads a keycode's state.
-pub(crate) fn exact_chord(mut down: impl FnMut(u16) -> bool, flags: Flags) -> bool {
-    let modifiers = OTHER_MODIFIERS
-        .iter()
-        .fold(CHORD, |modifiers, &(_, bit)| modifiers | bit);
-    flags.0 & modifiers == CHORD
-        && (0..128)
-            .filter(|keycode| !CHORD_KEYS.contains(keycode))
-            .all(|keycode| !down(keycode))
+    /// The Carbon modifiers of the chord's keys, which its talk Esc holds.
+    pub(crate) const fn carbon(self) -> u32 {
+        self.carbon
+    }
+
+    const fn bits(self) -> u64 {
+        self.keys[0].1 | self.keys[1].1
+    }
+
+    fn has(self, keycode: u16) -> bool {
+        self.keys.iter().any(|&(code, _)| code == keycode)
+    }
+
+    /// The gesture events `raw` means, in order, given the flags last seen and whether secure
+    /// input is on now, and the flags to keep for the next event. The chord's edges are the
+    /// flags' change, so any keyboard event repairs a missed one. A posted event's flags say
+    /// nothing of the keyboard's modifiers, so it keeps the flags last seen and gives only its own
+    /// key's edges. While secure input is on, the keys typed may be hidden and can't cancel the
+    /// chord, so its edges and the deadline become `Reset`.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "whether secure input is on, as the tap reads it for each event"
+    )]
+    pub(crate) fn decode(self, prev: Flags, raw: Raw, secure: bool) -> ([Option<Event>; 4], Flags) {
+        let (flags, posted, keys) = match raw {
+            Raw::TapDisabled | Raw::Lifecycle => return (only(Event::Reset), prev),
+            Raw::Deadline if secure => return (only(Event::Reset), prev),
+            Raw::Deadline => return (only(Event::Deadline), prev),
+            Raw::FlagsChanged {
+                keycode,
+                flags,
+                posted,
+            } => (
+                flags,
+                posted,
+                self.modifier(keycode, (!posted).then_some(flags)),
+            ),
+            Raw::KeyDown {
+                repeat: true,
+                flags,
+                posted,
+                ..
+            } => (flags, posted, [None; 2]),
+            Raw::KeyDown {
+                keycode,
+                flags,
+                posted,
+                ..
+            } => (flags, posted, [key(keycode, Edge::Down, posted), None]),
+            Raw::KeyUp {
+                keycode,
+                flags,
+                posted,
+            } => (flags, posted, [key(keycode, Edge::Up, posted), None]),
+        };
+        let flags = if posted { prev } else { flags };
+        let chord = [
+            (self.keys[0].1, Key::ChordFirst),
+            (self.keys[1].1, Key::ChordSecond),
+        ]
+        .map(|(bit, key)| {
+            ((prev.0 ^ flags.0) & bit != 0).then_some(Event::Key {
+                key,
+                edge: if flags.0 & bit == 0 {
+                    Edge::Up
+                } else {
+                    Edge::Down
+                },
+            })
+        });
+        let chord = if secure && chord.iter().any(Option::is_some) {
+            [Some(Event::Reset), None]
+        } else {
+            chord
+        };
+        let mut events = [None; 4];
+        for (slot, event) in events
+            .iter_mut()
+            .zip(chord.into_iter().chain(keys).flatten())
+        {
+            *slot = Some(event);
+        }
+        (events, flags)
+    }
+
+    /// Whether exactly the chord is down: its two keys in `flags`, no other modifier there, and no
+    /// other key down as `down` reads a keycode's state.
+    pub(crate) fn exact(self, mut down: impl FnMut(u16) -> bool, flags: Flags) -> bool {
+        let modifiers = SIDED
+            .iter()
+            .fold(FN.1, |modifiers, &(_, bit, ..)| modifiers | bit);
+        flags.0 & modifiers == self.bits()
+            && (0..128)
+                .filter(|&keycode| !self.has(keycode))
+                .all(|keycode| !down(keycode))
+    }
+
+    /// A modifier's own edge, read from the keyboard's `flags`. The chord's come from the flags
+    /// instead. Caps Lock, any modifier with no bit of its own, and any posted one, whose flags
+    /// carry no side bits, report only a toggle, so they go down and up at once.
+    fn modifier(self, keycode: u16, flags: Option<Flags>) -> [Option<Event>; 2] {
+        if self.has(keycode) {
+            return [None; 2];
+        }
+        let bit = SIDED
+            .iter()
+            .map(|&(code, bit, ..)| (code, bit))
+            .chain([FN])
+            .find(|&(code, _)| code == keycode)
+            .map(|(_, bit)| bit);
+        match bit.zip(flags) {
+            Some((bit, flags)) if flags.0 & bit == 0 => [key(keycode, Edge::Up, false), None],
+            Some(_) => [key(keycode, Edge::Down, false), None],
+            None => {
+                let posted = flags.is_none();
+                [
+                    key(keycode, Edge::Down, posted),
+                    key(keycode, Edge::Up, posted),
+                ]
+            }
+        }
+    }
+
+    /// When the tap's timer fires next: at the gesture's deadline, and while a chord key is down
+    /// in `flags`, at the next grant tick if that comes first. At rest, never.
+    pub(crate) fn next_fire(
+        self,
+        deadline: Option<Instant>,
+        flags: Flags,
+        now: Instant,
+    ) -> Option<Instant> {
+        let tick = (flags.0 & self.bits() != 0).then(|| now + TICK);
+        match (deadline, tick) {
+            (Some(deadline), Some(tick)) => Some(deadline.min(tick)),
+            (deadline, tick) => deadline.or(tick),
+        }
+    }
+
+    /// One decoded `event`'s timing, as the tap heard it at `at` with `flags` after it. A chord
+    /// key's press carries `queued`, the keyboard tick its event was stamped with, and a keyboard
+    /// event carries `read`, the exact chord read a re-arm runs. A chord key's release says which
+    /// chord keys are still down.
+    pub(crate) fn event_time(
+        self,
+        event: Event,
+        at: Instant,
+        flags: Flags,
+        queued: Option<u64>,
+        read: Option<fn(Instant) -> Result<Instant, Refusal>>,
+    ) -> EventTime {
+        let mut time = EventTime::new(at);
+        time.read_chord = read;
+        match event {
+            Event::Key {
+                key: Key::ChordFirst | Key::ChordSecond,
+                edge: Edge::Down,
+            } => time.queued_press = queued,
+            Event::Key {
+                key: Key::ChordFirst | Key::ChordSecond,
+                edge: Edge::Up,
+            } => {
+                time.held = TalkHeld(self.keys.map(|(keycode, bit)| {
+                    PhysicalKey::new(keycode).filter(|_| flags.0 & bit != 0)
+                }));
+            }
+            _ => {}
+        }
+        time
+    }
 }
 
 fn only(event: Event) -> [Option<Event>; 4] {
     [Some(event), None, None, None]
-}
-
-/// A modifier's own edge, read from the keyboard's `flags`. The chord's come from the flags
-/// instead. Caps Lock, any modifier with no bit of its own, and any posted one, whose flags carry
-/// no side bits, report only a toggle, so they go down and up at once.
-fn modifier(keycode: u16, flags: Option<Flags>) -> [Option<Event>; 2] {
-    if CHORD_KEYS.contains(&keycode) {
-        return [None; 2];
-    }
-    let bit = OTHER_MODIFIERS
-        .iter()
-        .find(|&&(code, _)| code == keycode)
-        .map(|&(_, bit)| bit);
-    match bit.zip(flags) {
-        Some((bit, flags)) if flags.0 & bit == 0 => [key(keycode, Edge::Up, false), None],
-        Some(_) => [key(keycode, Edge::Down, false), None],
-        None => {
-            let posted = flags.is_none();
-            [
-                key(keycode, Edge::Down, posted),
-                key(keycode, Edge::Up, posted),
-            ]
-        }
-    }
 }
 
 /// A key's edge in its bank: the keyboard's, or the posted one past it. Esc stays Esc in either.
@@ -254,48 +381,6 @@ pub(crate) fn raw(kind: u32, fields: impl FnOnce() -> (i64, i64, u64, i64)) -> O
         }),
         _ => None,
     }
-}
-
-/// When the tap's timer fires next: at the gesture's deadline, and while a chord key is down in
-/// `flags`, at the next grant tick if that comes first. At rest, never.
-pub(crate) fn next_fire(deadline: Option<Instant>, flags: Flags, now: Instant) -> Option<Instant> {
-    let tick = (flags.0 & CHORD != 0).then(|| now + TICK);
-    match (deadline, tick) {
-        (Some(deadline), Some(tick)) => Some(deadline.min(tick)),
-        (deadline, tick) => deadline.or(tick),
-    }
-}
-
-/// One decoded `event`'s timing, as the tap heard it at `at` with `flags` after it. A chord key's
-/// press carries `queued`, the keyboard tick its event was stamped with, and a keyboard event
-/// carries `read`, the exact chord read a re-arm runs. A chord key's release says which chord keys
-/// are still down.
-pub(crate) fn event_time(
-    event: Event,
-    at: Instant,
-    flags: Flags,
-    queued: Option<u64>,
-    read: Option<fn(Instant) -> Result<Instant, Refusal>>,
-) -> EventTime {
-    let mut time = EventTime::new(at);
-    time.read_chord = read;
-    match event {
-        Event::Key {
-            key: Key::LeftControl | Key::LeftAlt,
-            edge: Edge::Down,
-        } => time.queued_press = queued,
-        Event::Key {
-            key: Key::LeftControl | Key::LeftAlt,
-            edge: Edge::Up,
-        } => {
-            time.held = TalkHeld(
-                [(LEFT_CONTROL, CHORD_KEYS[0]), (LEFT_OPTION, CHORD_KEYS[1])]
-                    .map(|(bit, keycode)| PhysicalKey::new(keycode).filter(|_| flags.0 & bit != 0)),
-            );
-        }
-        _ => {}
-    }
-    time
 }
 
 #[cfg(test)]
