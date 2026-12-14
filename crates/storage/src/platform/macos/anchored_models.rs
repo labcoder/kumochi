@@ -5,7 +5,7 @@ use std::ffi::OsString;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
-use super::models::{self, Seal};
+use super::models::{self, PartialFile, Seal};
 use crate::Untrusted;
 
 fn anchor() -> Result<PathBuf, Untrusted> {
@@ -84,15 +84,15 @@ pub fn keep_model_final(file: &File, path: &Path) -> Result<(), Untrusted> {
 ///
 /// # Errors
 /// Refuses a missing, untrusted or locked partial as in [`crate::open_private_write`].
-pub fn open_model_write(path: &Path) -> Result<File, Untrusted> {
+pub fn open_model_write(path: &Path) -> Result<PartialFile, Untrusted> {
     models::open_private_write(&anchor()?, path)
 }
 
 /// Makes a partial from [`open_model_write`] writable, unsealing a stopped publish's file.
 ///
 /// # Errors
-/// Refuses a failed lock, identity check or reopen as in [`crate::resume_private_write`].
-pub fn resume_model_write(file: File, path: &Path) -> Result<File, Untrusted> {
+/// Refuses a failed identity check or reopen as in [`crate::resume_private_write`].
+pub fn resume_model_write(file: PartialFile, path: &Path) -> Result<PartialFile, Untrusted> {
     models::resume_private_write(&anchor()?, file, path)
 }
 
@@ -100,15 +100,29 @@ pub fn resume_model_write(file: File, path: &Path) -> Result<File, Untrusted> {
 ///
 /// # Errors
 /// Refuses an existing entry or failed creation checks as in [`crate::create_private_file`].
-pub fn create_model_write(path: &Path) -> Result<File, Untrusted> {
+pub fn create_model_write(path: &Path) -> Result<PartialFile, Untrusted> {
     models::create_private_file(&anchor()?, path)
 }
 
-/// Deletes the named partial or final through its held parent.
+/// Deletes the named final through its held parent.
 ///
 /// # Errors
-/// Refuses an identity mismatch or failed deletion or flush as in [`crate::discard_entry`].
+/// Refuses a partial name, an identity mismatch or a failed deletion or flush.
 pub fn discard_model(file: File, parent: &File, path: &Path) -> Result<(), Untrusted> {
+    models::discard_final(&anchor()?, &file, parent, path)?;
+    drop(file);
+    Ok(())
+}
+
+/// Deletes a partial through its held parent while the partial is locked.
+///
+/// # Errors
+/// Refuses a final name, an identity mismatch or a failed deletion or flush as in [`crate::discard_entry`].
+pub fn discard_model_partial(
+    file: PartialFile,
+    parent: &File,
+    path: &Path,
+) -> Result<(), Untrusted> {
     models::discard_entry(&anchor()?, file, parent, path)
 }
 
@@ -117,7 +131,7 @@ pub fn discard_model(file: File, parent: &File, path: &Path) -> Result<(), Untru
 /// # Errors
 /// Refuses invalid names, changed objects or failed publication as in [`crate::seal_and_publish`].
 /// A flush can fail after the final is visible.
-pub fn publish_model(file: File, parent: &File, target: &Path) -> Result<(), Untrusted> {
+pub fn publish_model(file: PartialFile, parent: &File, target: &Path) -> Result<(), Untrusted> {
     let mut name = OsString::from(target.file_name().ok_or(Untrusted::Unsafe)?);
     name.push(".part");
     models::seal_and_publish(
