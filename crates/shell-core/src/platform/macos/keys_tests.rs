@@ -66,8 +66,8 @@ fn a_clean_chord_after_a_reset_or_esc_re_arms_the_gesture() {
                 || at.recovery_time().ok(),
             )
         };
-        press(Key::LeftControl, 10);
-        let delivery = press(Key::LeftAlt, 20);
+        press(Key::ChordFirst, 10);
+        let delivery = press(Key::ChordSecond, 20);
         assert!(
             matches!(
                 delivery.intents,
@@ -193,7 +193,7 @@ fn keys_lost_by_a_delivery_deliver_nothing_more_of_that_event() {
         *log.borrow(),
         [
             Ok(Event::Key {
-                key: Key::LeftControl,
+                key: Key::ChordFirst,
                 edge: Edge::Down
             }),
             Ok(Event::Reset)

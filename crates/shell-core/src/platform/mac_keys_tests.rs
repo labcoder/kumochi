@@ -5,6 +5,42 @@ use crate::input::{Effect, Gesture};
 
 const CTRL: u64 = 0x1;
 const OPT: u64 = 0x20;
+const CMD: u64 = 0x8;
+
+fn chord(modifiers: u8) -> Chord {
+    Chord::of(ShortcutChord::new(modifiers, None).expect("a valid chord")).expect("two modifiers")
+}
+
+/// Left Control and left Option: the chord these tests read unless they name another.
+fn control_option() -> Chord {
+    chord(1 | 4)
+}
+
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "whether secure input is on, as `decode` takes it"
+)]
+fn decode(prev: Flags, raw: Raw, secure: bool) -> ([Option<Event>; 4], Flags) {
+    control_option().decode(prev, raw, secure)
+}
+
+fn exact_chord(down: impl FnMut(u16) -> bool, flags: Flags) -> bool {
+    control_option().exact(down, flags)
+}
+
+fn next_fire(deadline: Option<Instant>, flags: Flags, now: Instant) -> Option<Instant> {
+    control_option().next_fire(deadline, flags, now)
+}
+
+fn event_time(
+    event: Event,
+    at: Instant,
+    flags: Flags,
+    queued: Option<u64>,
+    read: Option<fn(Instant) -> Result<Instant, Refusal>>,
+) -> EventTime {
+    control_option().event_time(event, at, flags, queued, read)
+}
 
 fn changed(keycode: u16, bits: u64) -> Raw {
     Raw::FlagsChanged {
@@ -120,10 +156,10 @@ fn the_chords_edges_are_its_flag_bits_changes() {
     assert_eq!(
         run(&TWO_TAPS[..4], false),
         [
-            edge(Key::LeftControl, Edge::Down),
-            edge(Key::LeftAlt, Edge::Down),
-            edge(Key::LeftAlt, Edge::Up),
-            edge(Key::LeftControl, Edge::Up),
+            edge(Key::ChordFirst, Edge::Down),
+            edge(Key::ChordSecond, Edge::Down),
+            edge(Key::ChordSecond, Edge::Up),
+            edge(Key::ChordFirst, Edge::Up),
         ]
     );
 }
@@ -133,8 +169,8 @@ fn the_next_event_repairs_a_missed_flags_change() {
     assert_eq!(
         run(&[changed(59, CTRL), changed(60, CTRL | OPT | 0x4)], false),
         [
-            edge(Key::LeftControl, Edge::Down),
-            edge(Key::LeftAlt, Edge::Down),
+            edge(Key::ChordFirst, Edge::Down),
+            edge(Key::ChordSecond, Edge::Down),
             edge(other(60), Edge::Down),
         ],
         "left Option's make, missed, comes before right Shift's"
@@ -143,8 +179,8 @@ fn the_next_event_repairs_a_missed_flags_change() {
         decode(Flags(CTRL | OPT), pressed(0, 0), false),
         (
             [
-                Some(edge(Key::LeftControl, Edge::Up)),
-                Some(edge(Key::LeftAlt, Edge::Up)),
+                Some(edge(Key::ChordFirst, Edge::Up)),
+                Some(edge(Key::ChordSecond, Edge::Up)),
                 Some(edge(other(0), Edge::Down)),
                 None
             ],
@@ -207,7 +243,7 @@ fn a_posted_event_gives_only_its_own_keys_and_keeps_the_keyboards_flags() {
     assert_eq!(
         decode(held, changed(58, CTRL), false),
         (
-            [Some(edge(Key::LeftAlt, Edge::Up)), None, None, None],
+            [Some(edge(Key::ChordSecond, Edge::Up)), None, None, None],
             Flags(CTRL)
         ),
         "the keyboard's next change still diffs against its own flags"
@@ -456,12 +492,15 @@ fn only_a_chord_key_s_press_is_queued_and_its_release_says_what_is_held() {
     let at = Instant::now();
     let time = |event, flags| event_time(event, at, Flags(flags), Some(7), Some(Ok));
     assert_eq!(
-        time(edge(Key::LeftAlt, Edge::Down), OPT).queued_press,
+        time(edge(Key::ChordSecond, Edge::Down), OPT).queued_press,
         Some(7)
     );
     assert_eq!(time(edge(other(0), Edge::Down), 0).queued_press, None);
-    assert_eq!(time(edge(Key::LeftAlt, Edge::Up), CTRL).queued_press, None);
-    let held = time(edge(Key::LeftAlt, Edge::Up), CTRL).held;
+    assert_eq!(
+        time(edge(Key::ChordSecond, Edge::Up), CTRL).queued_press,
+        None
+    );
+    let held = time(edge(Key::ChordSecond, Edge::Up), CTRL).held;
     assert_eq!(held.0, [PhysicalKey::new(59), None]);
     assert_eq!(time(edge(other(0), Edge::Up), CTRL).held.0, [None, None]);
     let read = time(Event::Deadline, 0).read_chord;
@@ -528,4 +567,60 @@ fn a_raw_event_and_its_flags_print_no_key() {
             assert!(!shown.contains(marker), "{shown}");
         }
     }
+}
+
+/// A chord's keys come from the one sided table in its bits' order, with their Carbon modifiers,
+/// and only two modifiers alone make the tap's chord. Mutations: order the keys by keycode; drop
+/// a Carbon bit; accept a third modifier or a function key.
+#[test]
+fn a_chord_takes_its_two_keys_from_the_sided_table() {
+    let keys = |chord: Chord| (chord.keys, chord.carbon());
+    assert_eq!(keys(control_option()), ([(59, CTRL), (58, OPT)], 0x1800));
+    assert_eq!(keys(chord(1 | 64)), ([(59, CTRL), (55, CMD)], 0x1100));
+    assert_eq!(keys(chord(4 | 128)), ([(58, OPT), (54, 0x10)], 0x0900));
+    assert_eq!(keys(chord(32 | 128)), ([(60, 0x4), (54, 0x10)], 0x0300));
+    for (modifiers, function) in [(1 | 4 | 64, None), (1 | 4, Some(6)), (64, Some(6))] {
+        let refused = ShortcutChord::new(modifiers, function).expect("a valid chord");
+        assert_eq!(Chord::of(refused), None);
+    }
+}
+
+/// Left Control and left Command are the gesture's chord as left Control and left Option are, and
+/// left Option is then another key. Mutations: keep left Option's bit in the chord; tick or
+/// re-arm on it.
+#[test]
+fn control_and_command_are_a_chord_and_option_is_then_another_key() {
+    let chord = chord(1 | 64);
+    let mut flags = Flags::default();
+    let mut events = Vec::new();
+    for raw in [
+        changed(59, CTRL),
+        changed(55, CTRL | CMD),
+        changed(58, CTRL | CMD | OPT),
+    ] {
+        let (decoded, next) = chord.decode(flags, raw, false);
+        events.extend(decoded.into_iter().flatten());
+        flags = next;
+    }
+    assert_eq!(
+        events,
+        [
+            edge(Key::ChordFirst, Edge::Down),
+            edge(Key::ChordSecond, Edge::Down),
+            edge(other(58), Edge::Down),
+        ]
+    );
+    let none = |_| false;
+    assert!(chord.exact(none, Flags(CTRL | CMD)));
+    assert!(chord.exact(|keycode| keycode == 55, Flags(CTRL | CMD)));
+    assert!(!chord.exact(none, Flags(CTRL | OPT)));
+    assert!(!chord.exact(none, Flags(CTRL | CMD | OPT)));
+    assert!(!chord.exact(|keycode| keycode == 58, Flags(CTRL | CMD)));
+    let now = Instant::now();
+    let tick = now + Duration::from_millis(250);
+    assert_eq!(chord.next_fire(None, Flags(CMD), now), Some(tick));
+    assert_eq!(chord.next_fire(None, Flags(OPT), now), None);
+    let up = edge(Key::ChordFirst, Edge::Up);
+    let held = chord.event_time(up, now, Flags(CMD), None, None).held;
+    assert_eq!(held.0, [None, PhysicalKey::new(55)]);
 }

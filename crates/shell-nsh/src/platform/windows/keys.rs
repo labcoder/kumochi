@@ -444,8 +444,8 @@ pub(super) mod tests {
 
     /// As `hold`, with both makes queued at keyboard tick `queued`.
     fn hold_queued(keys: &KeysUi, from: Instant, queued: u64) -> Instant {
-        keys.deliver_queued(key(Key::LeftControl, Edge::Down), from, queued);
-        let due = keys.deliver_queued(key(Key::LeftAlt, Edge::Down), from, queued);
+        keys.deliver_queued(key(Key::ChordFirst, Edge::Down), from, queued);
+        let due = keys.deliver_queued(key(Key::ChordSecond, Edge::Down), from, queued);
         let due = due.expect("a hold's deadline");
         keys.deliver(Event::Deadline, due);
         due
@@ -454,15 +454,15 @@ pub(super) mod tests {
     /// Both chord keys down and up at `at`, inside the hold's threshold.
     fn tap(keys: &KeysUi, at: Instant) {
         for edge in [Edge::Down, Edge::Up] {
-            for held in [Key::LeftControl, Key::LeftAlt] {
+            for held in [Key::ChordFirst, Key::ChordSecond] {
                 keys.deliver(key(held, edge), at);
             }
         }
     }
 
     pub(in crate::platform::windows) fn release(keys: &KeysUi, at: Instant) {
-        keys.deliver(key(Key::LeftControl, Edge::Up), at);
-        keys.deliver(key(Key::LeftAlt, Edge::Up), at);
+        keys.deliver(key(Key::ChordFirst, Edge::Up), at);
+        keys.deliver(key(Key::ChordSecond, Edge::Up), at);
     }
 
     #[test]
@@ -716,8 +716,8 @@ pub(super) mod tests {
         release(&keys, due);
         heard(&told);
         let later = due + LATER;
-        keys.deliver(key(Key::LeftControl, Edge::Down), later);
-        let due = keys.deliver(key(Key::LeftAlt, Edge::Down), later);
+        keys.deliver(key(Key::ChordFirst, Edge::Down), later);
+        let due = keys.deliver(key(Key::ChordSecond, Edge::Down), later);
         assert!(told.close());
         keys.deliver(Event::Deadline, due.expect("hold 2's deadline"));
         assert_eq!(link.microphone_gate().latest(), 2, "hold 2 armed");
@@ -740,7 +740,7 @@ pub(super) mod tests {
         release(&keys, due);
         heard(&told);
         assert!(told.close());
-        for held in [Key::LeftControl, Key::LeftAlt] {
+        for held in [Key::ChordFirst, Key::ChordSecond] {
             keys.deliver(key(held, Edge::Down), due + LATER);
         }
         assert!(!link.input_is(GestureId(1)), "its tail was revoked");
@@ -806,9 +806,9 @@ pub(super) mod tests {
         tap(&keys, at + LATER);
         tap(&keys, at + LATER + Duration::from_millis(100));
         assert_eq!(heard(&told).len(), 0);
-        let down = key(Key::LeftControl, Edge::Down);
+        let down = key(Key::ChordFirst, Edge::Down);
         keys.deliver(down, at + LATER * 2);
-        let alt = key(Key::LeftAlt, Edge::Down);
+        let alt = key(Key::ChordSecond, Edge::Down);
         assert_eq!(
             keys.deliver(alt, at + LATER * 2),
             None,
@@ -826,7 +826,7 @@ pub(super) mod tests {
         assert!(!talk_held(), "given back as the route failed");
         release(&keys, due);
         let later = due + LATER;
-        for event in [Key::LeftControl, Key::LeftAlt].map(|held| key(held, Edge::Down)) {
+        for event in [Key::ChordFirst, Key::ChordSecond].map(|held| key(held, Edge::Down)) {
             assert_eq!(keys.deliver(event, later), None, "nothing more");
         }
         keys.deliver(Event::Deadline, later + LATER);
@@ -972,7 +972,7 @@ pub(super) mod tests {
         assert!(plain_id(&keys.keys).is_some(), "the drawing holds Esc");
         assert!(told.close());
         let at = Instant::now();
-        for held in [Key::LeftControl, Key::LeftAlt] {
+        for held in [Key::ChordFirst, Key::ChordSecond] {
             keys.deliver(key(held, Edge::Down), at);
         }
         assert!(

@@ -160,8 +160,8 @@ pub fn key_event(make_code: u16, flags: u16) -> Event {
         Edge::Up
     };
     let key = match (make_code, e0) {
-        (0x1D, false) => Key::LeftControl,
-        (0x38, false) => Key::LeftAlt,
+        (0x1D, false) => Key::ChordFirst,
+        (0x38, false) => Key::ChordSecond,
         _ => {
             let id = PhysicalKey::new(make_code | u16::from(e0) << 8)
                 .expect("validated make code and E0 fit a physical slot");

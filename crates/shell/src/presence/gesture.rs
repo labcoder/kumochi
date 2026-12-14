@@ -408,7 +408,7 @@ pub(super) fn deliver(
             && matches!(
                 event,
                 Event::Key {
-                    key: Key::LeftControl | Key::LeftAlt,
+                    key: Key::ChordFirst | Key::ChordSecond,
                     edge: Edge::Down,
                 }
             )

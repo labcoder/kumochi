@@ -40,7 +40,7 @@ fn an_uncertain_escape_release_stays_refused_after_a_clean_pair() {
 #[test]
 fn a_loss_forgets_another_devices_held_modifier_and_a_language_change_keeps_it() {
     let down = Event::Key {
-        key: Key::LeftControl,
+        key: Key::ChordFirst,
         edge: Edge::Down,
     };
     let suspend = usize::try_from(super::PBT_APMSUSPEND).unwrap();
@@ -103,7 +103,7 @@ fn a_second_arm_on_the_thread_is_refused_before_it_registers() {
 fn a_talk_escape_is_given_back_only_after_its_event_is_delivered() {
     let window = TestWindow::new();
     let up = Event::Key {
-        key: Key::LeftControl,
+        key: Key::ChordFirst,
         edge: Edge::Up,
     };
     for (event, delivered) in [
