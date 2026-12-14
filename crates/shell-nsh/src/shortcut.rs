@@ -488,7 +488,7 @@ pub(super) mod tests {
 
     /// The ratchet held at a test's values, given back however the test ends.
     pub(crate) struct Ratchet {
-        before: (u64, u64),
+        before: (u64, u64, u64),
         _binding: std::sync::MutexGuard<'static, ()>,
     }
 
@@ -501,6 +501,7 @@ pub(super) mod tests {
                 before: (
                     REQUESTED.swap(requested, Ordering::SeqCst),
                     ACTIVE.swap(active, Ordering::SeqCst),
+                    CLOSED_THROUGH.load(Ordering::SeqCst),
                 ),
                 _binding: binding,
             }
@@ -511,6 +512,7 @@ pub(super) mod tests {
         fn drop(&mut self) {
             REQUESTED.store(self.before.0, Ordering::SeqCst);
             ACTIVE.store(self.before.1, Ordering::SeqCst);
+            CLOSED_THROUGH.store(self.before.2, Ordering::SeqCst);
         }
     }
 
