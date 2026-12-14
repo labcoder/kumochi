@@ -235,6 +235,16 @@ fn unspoken_chat_debug_redacts_text_and_bytes() {
 use super::Input;
 use crate::store::{Generation, RunEnd, SceneTarget, TitleSource};
 
+/// The local server a turn arrived under.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LocalArrival {
+    /// Its `ConnectionTag`.
+    pub(crate) tag: u64,
+    /// The turn's screen was taken for this server's model, which takes pictures, so a local
+    /// task's turn may keep it.
+    pub(crate) screen: bool,
+}
+
 /// A store operation: a bounded side read, or a write in one transaction.
 #[derive(Clone, Debug, PartialEq)]
 pub enum StoreOp {
@@ -292,9 +302,9 @@ pub enum StoreOp {
         screen: Option<HeldScreen>,
         /// Whether the saved default names the local server; the runtime sets it.
         local_default: crate::config::DefaultIntent,
-        /// The local server's `ConnectionTag` when the turn arrived, which a local task must be
-        /// bound to; `None` while none was ready.
-        local: Option<u64>,
+        /// The local server when the turn arrived, which a local task must be bound to; `None`
+        /// while none was ready.
+        local: Option<LocalArrival>,
         /// The run this turn's run replaced, and its thread, as the coordinator ended it.
         replaced: Option<kumochi_protocol::message::WorkingTask>,
         /// The thread's generation a typed screen turn's read saw; the turn is refused if the
@@ -311,7 +321,7 @@ pub enum StoreOp {
         repeats: (EventId, kumochi_protocol::message::RepeatHow),
         /// As [`StoreOp::BeginTurn`]'s.
         local_default: crate::config::DefaultIntent,
-        /// As [`StoreOp::BeginTurn`]'s.
+        /// The local server's `ConnectionTag` when the turn arrived, as [`StoreOp::BeginTurn`]'s.
         local: Option<u64>,
         /// As [`StoreOp::BeginTurn`]'s.
         replaced: Option<kumochi_protocol::message::WorkingTask>,

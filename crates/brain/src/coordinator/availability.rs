@@ -110,11 +110,13 @@ impl Availability {
 }
 
 /// Which routes may carry a picture. `ChatGPT` always may, by its catalog's fact; each Claude
-/// route only once its [`facts`] row is on, so no setting, message, variable or flag reaches it.
+/// route and the local server only once its [`facts`] row is on, so no setting, message,
+/// variable or flag reaches it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PictureRoutes {
     anthropic_key: bool,
     claude_code: bool,
+    local_chat: bool,
 }
 
 impl PictureRoutes {
@@ -122,6 +124,7 @@ impl PictureRoutes {
     pub(crate) const SHIPPED: Self = Self {
         anthropic_key: facts::of(ConnectionKind::AnthropicKey).pictures,
         claude_code: facts::of(ConnectionKind::ClaudeCode).pictures,
+        local_chat: facts::of(ConnectionKind::LocalChat).pictures,
     };
 
     #[cfg(test)]
@@ -133,7 +136,19 @@ impl PictureRoutes {
         Self {
             anthropic_key,
             claude_code,
+            local_chat: false,
         }
+    }
+
+    /// `self` with the local server's switch set to `on`.
+    #[cfg(test)]
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the local server's switch"
+    )]
+    pub(crate) const fn local(mut self, on: bool) -> Self {
+        self.local_chat = on;
+        self
     }
 
     /// Whether a request on `kind` may carry a picture at all.
@@ -142,8 +157,7 @@ impl PictureRoutes {
             ConnectionKind::ChatGpt => facts::of(ConnectionKind::ChatGpt).pictures,
             ConnectionKind::AnthropicKey => self.anthropic_key,
             ConnectionKind::ClaudeCode => self.claude_code,
-            // No switch overrides it: a local server never takes a picture.
-            ConnectionKind::LocalChat => facts::of(ConnectionKind::LocalChat).pictures,
+            ConnectionKind::LocalChat => self.local_chat,
         }
     }
 }

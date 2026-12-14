@@ -294,21 +294,17 @@ impl Coordinator {
             current.effective_snapshot(),
             current.arrived,
         );
-        // A local route sends no drawings, pictures or key results, so a build already bound
-        // to one gathers none for the page reader to drop.
-        let local = current
+        // A local route sends no key results, so a build already bound to one gathers none for
+        // the page reader to drop.
+        let key_results = if current
             .route
-            .is_some_and(|route| route.kind == ConnectionKind::LocalChat);
-        let key_results = if local {
+            .is_some_and(|route| route.kind == ConnectionKind::LocalChat)
+        {
             Vec::new()
         } else {
             current.tools.key_results.clone()
         };
-        let (drawings, picture_models) = if local {
-            Default::default()
-        } else {
-            (self.drawing.digest(thread), self.picture_models())
-        };
+        let (drawings, picture_models) = (self.drawing.digest(thread), self.picture_models());
         let mut build = Build::new(key, exposed, None, control.clone());
         build.screen_digests = drawings
             .recipients()
@@ -466,19 +462,9 @@ impl Coordinator {
         current.effective_effort = effective;
         current.route = Some(route);
         current.finding = None;
-        // A local task is never summarized and takes no screen.
-        if route.kind == ConnectionKind::LocalChat {
-            if made.is_err() {
-                return self.fail(key.run, Failure::Budget, effects);
-            }
-            if current.screen.is_some() {
-                return self.fail_with(
-                    key.run,
-                    Failure::Engine,
-                    kumochi_protocol::message::ErrorKey::ScreenUnavailable.into(),
-                    effects,
-                );
-            }
+        // A local task is never summarized.
+        if route.kind == ConnectionKind::LocalChat && made.is_err() {
+            return self.fail(key.run, Failure::Budget, effects);
         }
         let made = match made {
             Ok(made) => made,

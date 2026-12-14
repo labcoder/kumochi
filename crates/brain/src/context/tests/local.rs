@@ -50,14 +50,31 @@ fn built(
     turn: (ThreadId, RunId),
     bound: usize,
 ) -> Result<Built, BuildError> {
+    drawn(world, run, turn, &crate::drawing::Digest::default(), bound)
+}
+
+fn drawn(
+    world: &World,
+    run: &RunSnapshot,
+    turn: (ThreadId, RunId),
+    drawings: &crate::drawing::Digest,
+    bound: usize,
+) -> Result<Built, BuildError> {
     let reader = Connection::open(world.scratch.db()).expect("reader");
     build_local(
         Snapshot::begin(&reader).expect("snapshot"),
         run,
         turn.0,
         turn.1,
+        None,
+        drawings,
         bound,
     )
+}
+
+/// The current turn as a build with no drawings sends it.
+fn asked(text: &str) -> InputItem {
+    message(Role::User, &format!("{text}\nDrawings on screen: []"))
 }
 
 #[test]
@@ -73,7 +90,7 @@ fn a_local_task_sends_its_own_turns_and_answers_alone() {
         vec![
             message(Role::User, "first ask"),
             message(Role::Assistant, "first answer"),
-            message(Role::User, "second ask"),
+            asked("second ask"),
         ]
     );
     assert_eq!(built.request.choice, Some(local()));
@@ -155,7 +172,7 @@ fn a_local_task_replays_its_own_rounds_and_is_offered_draw_alone() {
                 output: "drawn".to_owned(),
             },
             message(Role::Assistant, "Done."),
-            message(Role::User, "next"),
+            asked("next"),
         ]
     );
     let offered: Vec<_> = built.request.tools.iter().map(|tool| tool.name).collect();
@@ -315,6 +332,37 @@ fn only_a_live_task_on_its_own_local_route_builds() {
     ));
 }
 
+/// Only the current turn says which drawings are on screen, as the cloud build's does. Mutation:
+/// append the line to every run.
+#[test]
+fn only_the_current_turn_says_which_drawings_are_on_screen() {
+    let mut world = world("ctx-local-drawings");
+    let (task, _) = world.run(None, "first ask", Some("first answer"));
+    on_local(&mut world, task);
+    let (_, current) = world.run(Some(task), "second ask", None);
+    let on_screen = crate::drawing::Digest::of(r#"[{"begin":{"name":"box"},"objects":[]}]"#);
+    let built = drawn(
+        &world,
+        &local_snapshot(task),
+        (task, current),
+        &on_screen,
+        BOUND,
+    )
+    .expect("built");
+    assert_eq!(
+        built.request.input,
+        vec![
+            message(Role::User, "first ask"),
+            message(Role::Assistant, "first answer"),
+            message(
+                Role::User,
+                r#"second ask
+Drawings on screen: [{"begin":{"name":"box"},"objects":[]}]"#
+            ),
+        ]
+    );
+}
+
 #[test]
 fn older_runs_go_first_and_an_oversized_turn_has_no_room() {
     let mut world = world("ctx-local-bound");
@@ -327,7 +375,7 @@ fn older_runs_go_first_and_an_oversized_turn_has_no_room() {
             .expect("built")
             .request,
     );
-    let current_only = vec![message(Role::User, "current")];
+    let current_only = vec![asked("current")];
     let short = built(&world, &run, (task, current), whole - 1).expect("built");
     assert_eq!(short.request.input, current_only);
     let alone = crate::context::bound::request_bytes(&short.request);
@@ -360,7 +408,7 @@ fn no_older_run_is_kept_past_one_that_did_not_fit() {
     .map(crate::context::bound::item_bytes)
     .sum::<usize>();
     let short = built(&world, &run, (task, current), whole - oldest - 1).expect("built");
-    assert_eq!(short.request.input, vec![message(Role::User, "current")]);
+    assert_eq!(short.request.input, vec![asked("current")]);
 }
 
 /// A local task builds only for the server it's bound to: never for another server's run, the

@@ -284,7 +284,11 @@ fn new_task_hands_the_box_the_focus_once_it_shows() {
     };
     core.component_event(labelled(&items, "pump"), EventKind::ChangeText, &edit);
     let shown = core.commit().expect("New shown").items;
-    assert_eq!(focused(&shown), [mounted_input(&items)]);
+    assert_eq!(focused(&shown), [labelled(&shown, "Start a task")]);
+    items.extend(shown);
+    click_tab(&mut core, &items, "Chat");
+    let chat = core.commit().expect("Chat selected").items;
+    assert_eq!(focused(&chat), [labelled(&chat, "Message Kumo")]);
 }
 
 #[test]
@@ -364,6 +368,28 @@ impl Component for TaskOpenPanel {
         panel.finish(1, TypingEvent::Activated(1), now);
         bodies
     }
+}
+
+/// With a task open on Tasks, a click on Chat makes Kumo's field and hands it the focus in the
+/// same update. Mutation: focus the field at once, which names the one the tab change takes down.
+#[test]
+fn clicking_chat_from_an_open_task_focuses_kumos_box() {
+    let (mut core, mut items) = mount::<TaskOpenPanel>();
+    activate_tab(&mut core, tab_node(&items, "Tasks"));
+    items.extend(core.commit().expect("Tasks selected").items);
+    click_tab(&mut core, &items, "Chat");
+    let chat = core.commit().expect("Chat selected").items;
+    let focused: Vec<_> = chat
+        .iter()
+        .filter_map(|item| match item {
+            MountItem::Command {
+                id,
+                command: Command::Focus,
+            } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(focused, [labelled(&chat, "Message Kumo")]);
 }
 
 #[test]
@@ -593,6 +619,8 @@ fn bare_position_prefs<const CUSTOM_POSITION: bool>() -> Prefs {
 }
 
 fn drive_bare_position(screen: Signal<Screen>, mut prefs: Prefs) {
+    use kumochi_shell_core::strings::Strings;
+
     if let Some(updates) = POSITION_UPDATES.take() {
         spawn(async move {
             while let Ok(update) = updates.recv().await {
@@ -603,7 +631,7 @@ fn drive_bare_position(screen: Signal<Screen>, mut prefs: Prefs) {
                         assistant: std::mem::take(&mut general.assistant),
                         user: std::mem::take(&mut general.user),
                         quit_warning: std::mem::take(&mut general.quit_warning),
-                        ..GeneralDisplay::new(&prefs, QuitAction::Quit)
+                        ..GeneralDisplay::new(&prefs, &Strings::english(), QuitAction::Quit)
                     };
                 });
             }
@@ -619,6 +647,7 @@ impl<const OFFLINE: bool, const GENERAL: bool, const WARNING: bool, const CUSTOM
 
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
         use crate::platform::settings_view::{self, PreferencePress};
+        use kumochi_shell_core::strings::Strings;
 
         let prefs = bare_position_prefs::<CUSTOM_POSITION>();
         let screen = signal(Screen {
@@ -643,7 +672,7 @@ impl<const OFFLINE: bool, const GENERAL: bool, const WARNING: bool, const CUSTOM
                     },
                     ..Default::default()
                 },
-                ..GeneralDisplay::new(&prefs, QuitAction::Quit)
+                ..GeneralDisplay::new(&prefs, &Strings::english(), QuitAction::Quit)
             }),
             ..Screen::default()
         });
@@ -1124,7 +1153,7 @@ fn the_rate_dropdown_shows_saving_and_keeps_the_confirmed_choice_until_the_reply
         .collect();
     assert_eq!(
         described,
-        ["Balanced is 60 when Kumo has your attention, 30 otherwise"]
+        ["Balanced is at least 60 when Kumo has your attention, at least 30 otherwise"]
     );
     assert!(core.component_event(trigger, EventKind::Focus, &EventPayload::None));
     items.extend(core.commit().expect("the trigger takes the focus").items);
@@ -1246,6 +1275,32 @@ fn tab_node(items: &[MountItem], label: &str) -> NodeId {
             _ => None,
         })
         .expect("tab mounted")
+}
+
+/// A click lands on the tab's label view, which activates the tab.
+fn click_tab(core: &mut Core<TextEngine>, items: &[MountItem], name: &str) {
+    let tab = tab_node(items, name);
+    let label = items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Text { id, text, .. }
+                if text.text == name && path_from_root(items, *id).contains(&tab) =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .expect("the tab's label");
+    let path = path_from_root(items, label);
+    let click = PressEvent {
+        clicks: 1,
+        ..PressEvent::default()
+    };
+    assert!(core.component_event(
+        path[path.len() - 2],
+        EventKind::Press,
+        &EventPayload::Press(click)
+    ));
 }
 
 fn activate_tab(core: &mut Core<TextEngine>, id: NodeId) {
@@ -1395,21 +1450,11 @@ fn path_from_root(items: &[MountItem], id: NodeId) -> Vec<NodeId> {
     path
 }
 
-fn mounted_input(items: &[MountItem]) -> NodeId {
-    items
-        .iter()
-        .find_map(|item| match item {
-            MountItem::Input { id, .. } => Some(*id),
-            _ => None,
-        })
-        .expect("a composer")
-}
-
 #[test]
 fn the_header_precedes_the_composer_in_the_mounted_focus_tree() {
     let (_core, items) = mount_panel::<true>();
     let header = path_from_root(&items, tab_node(&items, "Chat"));
-    let composer = path_from_root(&items, mounted_input(&items));
+    let composer = path_from_root(&items, labelled(&items, "Message Kumo"));
     let common = header
         .iter()
         .zip(&composer)
@@ -1438,7 +1483,7 @@ fn the_header_precedes_the_composer_in_the_mounted_focus_tree() {
 #[test]
 fn only_the_active_body_is_exposed_to_a_screen_reader() {
     let (mut core, items) = mount_panel::<true>();
-    let field = path_from_root(&items, mounted_input(&items));
+    let field = path_from_root(&items, labelled(&items, "Message Kumo"));
     let appearance = path_from_root(&items, tab_node(&items, "Appearance"));
     let hidden = |path: &[NodeId], batches: &[MountItem]| {
         path.iter().any(|node| {
@@ -2845,7 +2890,7 @@ fn a_mounted_bar_position_updates_and_restores_its_nearest_hint() {
 fn a_refused_preset_save_restores_the_custom_projection() {
     use crate::platform::shell::tests::settings_at;
     use kumochi_protocol::message::{ErrorKey, SettingsOp};
-    use kumochi_shell_core::strings::Text;
+    use kumochi_shell_core::strings::{Strings, Text};
 
     let custom = DockPosition::Along {
         edge: DockEdge::Top,
@@ -2861,13 +2906,13 @@ fn a_refused_preset_save_restores_the_custom_projection() {
         true
     }));
     assert_eq!(
-        GeneralDisplay::new(&prefs, QuitAction::Quit).position,
+        GeneralDisplay::new(&prefs, &Strings::english(), QuitAction::Quit).position,
         Some(0)
     );
     prefs.error(ErrorKey::SettingsRefused.into());
     prefs.set_view(view, Update::Answer);
 
-    let restored = GeneralDisplay::new(&prefs, QuitAction::Quit);
+    let restored = GeneralDisplay::new(&prefs, &Strings::english(), QuitAction::Quit);
     assert_eq!(prefs.dock_position_choice(), Some(custom));
     assert_eq!(restored.position_notice, Some(Text::DockError));
     assert_eq!(restored.position, None);

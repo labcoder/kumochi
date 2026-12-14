@@ -1,6 +1,6 @@
 //! The image gate on every route: whether a hold shows its model the screen now, or why not.
-//! `ChatGPT` reads its account's catalog; a Claude route reads its own availability, so its
-//! switch and its fresh fact for the chosen model decide (docs/development/screen.md, "The
+//! `ChatGPT` reads its account's catalog; a Claude route or the local server reads its own
+//! availability, so its switch and its fresh fact for the chosen model decide (docs/development/screen.md, "The
 //! brain's hold client").
 
 use kumochi_protocol::message::{
@@ -35,9 +35,9 @@ impl super::Brain {
     }
 }
 
-/// The gate on a Claude route, checked in `Accounts::screen_holds`' order: capture, the user's
-/// switch, a ready route, then the chosen model listed there with the route's switch on and the
-/// route's fresh fact that it takes pictures.
+/// The gate on a Claude route or the local server, checked in `Accounts::screen_holds`' order:
+/// capture, the user's switch, a ready route, then the chosen model listed there with the route's
+/// switch on and the route's fresh fact that it takes pictures.
 #[expect(
     clippy::fn_params_excessive_bools,
     reason = "the caller supplies the platform's capture and the user's switch"

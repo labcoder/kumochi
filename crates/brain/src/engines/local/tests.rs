@@ -105,6 +105,14 @@ fn serve(listener: TcpListener, stream: &'static [u8]) -> JoinHandle<Vec<u8>> {
 
 /// A gate the coordinator grants every ask of.
 fn granting(request: &RunRequest) -> SendGate {
+    granting_with(request, None)
+}
+
+/// A gate the coordinator grants every ask of, with `picture` as each lease's picture grant.
+fn granting_with(
+    request: &RunRequest,
+    picture: Option<crate::coordinator::PictureGrant>,
+) -> SendGate {
     let key = request.key;
     let asks = Asks::default();
     let (inputs_tx, mut inputs) = mpsc::unbounded_channel();
@@ -113,7 +121,8 @@ fn granting(request: &RunRequest) -> SendGate {
         while let Some(input) = inputs.recv().await {
             if matches!(input, Input::SendReady { .. }) {
                 let (_, answer) = asks.lock().expect("asks").pop().expect("an ask");
-                let lease = SendLease::new(LeaseId { key, send: 1 }, inputs_tx.clone());
+                let lease = SendLease::new(LeaseId { key, send: 1 }, inputs_tx.clone())
+                    .with_picture(picture.clone());
                 answer.send(Answer::Grant(lease)).ok();
             }
         }
@@ -169,6 +178,72 @@ fn failed(failure: Failure) -> TurnEvent {
     TurnEvent::Finished(Finish::Failed(EngineFailure::Local(failure)))
 }
 
+/// A picture planted in a local request reaches the engine's server once, as its data URL beside
+/// its user message and screen line, and only under the coordinator's picture grant: without one
+/// nothing connects. No log line and no `Debug` of the request, the engine or the round's events
+/// carries its bytes. Which server an engine is built for is the brain's, tested with it. Mutation:
+/// drop the transport's pictured-lease check.
+#[tokio::test]
+async fn a_planted_picture_goes_once_under_its_grant_and_never_to_the_log() {
+    use base64::Engine as _;
+
+    const PLANTED: &str = "zqxplantedpicture";
+    let captured = crate::test_support::Captured::default();
+    let _capturing = captured.install();
+    let bytes = [&[0xFF, 0xD8][..], PLANTED.as_bytes(), &[0xFF, 0xD9]].concat();
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    let picture = crate::context::Jpeg::sealed(
+        zeroize::Zeroizing::new(bytes),
+        [8, 8],
+        #[cfg(windows)]
+        None,
+    );
+    let pictured = || {
+        request(vec![
+            message(Role::User, "Look"),
+            InputItem::Image(picture.clone()),
+            message(Role::Developer, "A picture."),
+        ])
+    };
+    let (listener, endpoint) = listener().await;
+    let unpictured = pictured();
+    let gate = granting(&unpictured);
+    let events = played(&engine(endpoint), unpictured, gate, Duration::ZERO).await;
+    assert_eq!(events, vec![failed(Failure::Request)]);
+    assert!(
+        timeout(QUIET, listener.accept()).await.is_err(),
+        "connected"
+    );
+
+    let server = serve(listener, TEXT);
+    let sent = pictured();
+    let gate = granting_with(
+        &sent,
+        Some(crate::coordinator::PictureGrant::open_for_tests()),
+    );
+    let events = played(&engine(endpoint), sent, gate, Duration::ZERO).await;
+    assert_eq!(text(&events), "Hello from loopback.");
+    let body = timeout(BOUND, server)
+        .await
+        .expect("served")
+        .expect("server");
+    let body = String::from_utf8(body).expect("text");
+    let user = format!(
+        r#"{{"role":"user","content":[{{"type":"text","text":"Look\n\nKumochi note:\nA picture."}},{{"type":"image_url","image_url":{{"url":"data:image/jpeg;base64,{encoded}"}}}}]}}"#
+    );
+    assert!(body.contains(&user), "the picture beside its turn");
+    assert_eq!(body.matches(&encoded).count(), 1);
+    for shown in [
+        captured.text(),
+        format!("{:?}", pictured()),
+        format!("{:?}", engine(endpoint)),
+        format!("{events:?}"),
+    ] {
+        crate::test_support::assert_no_preview(&shown, PLANTED);
+        assert!(!shown.contains(&encoded));
+    }
+}
+
 #[tokio::test]
 async fn a_local_task_sends_exactly_its_text_and_streams_the_answer() {
     let (listener, endpoint) = listener().await;
@@ -196,7 +271,7 @@ async fn a_local_task_sends_exactly_its_text_and_streams_the_answer() {
     );
 }
 
-/// What a Chat Completions body can't carry is refused before any connection: a developer line,
+/// What a Chat Completions body can't carry is refused before any connection: a developer line
 /// a history call, a result whose call isn't in the request, and a native item that isn't a
 /// stored chat call.
 #[tokio::test]
@@ -207,8 +282,8 @@ async fn what_a_chat_body_cannot_carry_is_refused_before_any_connection() {
         (
             "developer",
             request(vec![
-                message(Role::User, "Hi"),
                 message(Role::Developer, "Summary"),
+                message(Role::User, "Hi"),
             ]),
         ),
         (

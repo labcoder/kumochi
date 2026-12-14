@@ -219,11 +219,12 @@ impl Store {
             .optional()?)
     }
 
-    /// Stores a local task's turn bound to the local server `tag` names, in one transaction:
-    /// a task with no binding takes `tag` only while it has no runs or events beyond model-change
-    /// lines, and a bound one only under the same tag. Answers false, with nothing written, for
-    /// anything else: a thread that isn't a live task with a valid saved local choice, an unbound
-    /// task with history, or another server's tag.
+    /// Stores a local task's turn bound to the local server `tag` names, with what its screen
+    /// carried as [`Store::begin_held_turn`] keeps it, in one transaction: a task with no binding
+    /// takes `tag` only while it has no runs or events beyond model-change lines, and a bound one
+    /// only under the same tag. Answers false, with nothing written, for anything else: a thread
+    /// that isn't a live task with a valid saved local choice, an unbound task with history, or
+    /// another server's tag.
     ///
     /// # Errors
     /// As [`Store::begin_turn`].
@@ -233,6 +234,7 @@ impl Store {
         tag: ConnectionTag,
         run: RunId,
         text: &str,
+        screen: Option<kumochi_protocol::message::HeldScreen>,
     ) -> Result<bool, StoreError> {
         let (thread, run) = (
             sql_id(thread.0, StoreError::NoThread)?,
@@ -244,7 +246,7 @@ impl Store {
         if !bind_local(&tx, thread, tag)? {
             return Ok(false);
         }
-        insert_turn(&tx, (thread, run, None), text, None, now_ms())?;
+        insert_turn(&tx, (thread, run, None), text, screen, now_ms())?;
         tx.commit()?;
         Ok(true)
     }

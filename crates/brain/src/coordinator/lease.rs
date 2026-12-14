@@ -24,8 +24,8 @@ use crate::store::{Failure, UnsentScreen};
 /// How long a granted send may go without settling [guess].
 pub const SEND_DEADLINE: Duration = Duration::from_secs(15);
 
-/// A Claude route's revocable grant for the picture a send carries. Only the coordinator makes
-/// one, so a lease without it can't claim a picture.
+/// A Claude route's or the local server's revocable grant for the picture a send carries. Only the
+/// coordinator makes one, so a lease without it can't claim a picture.
 #[derive(Clone, Debug)]
 pub(crate) struct PictureGrant(Arc<AtomicU8>);
 

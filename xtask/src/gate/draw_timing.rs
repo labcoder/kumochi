@@ -11,8 +11,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, ensure};
 use kumochi_protocol::constants::{
-    BRAIN_EXE, DRAW_NARRATED_ENV, DRAW_REPLAY_MODEL, LIVE_BUDGET_ENV, LIVE_CHATGPT_TEXT_ENV,
-    LIVE_CHATGPT_TEXT_STAMPS_FILE, LIVE_RUN_BIN_DIR, LIVE_RUNS_DIR, ProductIdentity, SHELL_EXE,
+    BRAIN_EXE, DRAW_NARRATED_ENV, DRAW_PAINT_STAMPS_FILE, DRAW_REPLAY_MODEL, LIVE_BUDGET_ENV,
+    LIVE_CHATGPT_TEXT_ENV, LIVE_CHATGPT_TEXT_STAMPS_FILE, LIVE_RUN_BIN_DIR, LIVE_RUNS_DIR,
+    ProductIdentity, SHELL_EXE,
 };
 use kumochi_protocol::message::MaxFrameRate;
 
@@ -237,8 +238,8 @@ fn trial(
     session::combine([result, environment])
 }
 
-/// A `NativeShell` trial. The shell has no observer: it asks once and quits on its own after
-/// [`NSH_QUIT_MS`], and the brain's receipt alone times each step to its `StepShown`.
+/// A `NativeShell` trial. The shell has no observer: it asks once, stamps each step's accepted
+/// paint beside the brain's receipt and quits on its own after [`NSH_QUIT_MS`].
 fn nsh_trial(output: &Path, shell: &Path, stamps: &Path, folders: &Folders) -> Result<()> {
     let before = output.join("environment-before.txt");
     let after = output.join("environment-after.txt");
@@ -252,9 +253,10 @@ fn nsh_trial(output: &Path, shell: &Path, stamps: &Path, folders: &Folders) -> R
         platform::launch_with(shell, folders, NSH_QUIT_MS, ["--draw-timing"], |command| {
             configure(command, None);
         })?;
+    let pid = child.id();
     let mut helpers = Vec::new();
     let found = (|| {
-        helpers = session::owned_helpers(child.id())?;
+        helpers = session::owned_helpers(pid)?;
         helpers
             .iter()
             .find_map(|(role, process, _)| (*role == "brain").then_some(process.pid))
@@ -265,8 +267,12 @@ fn nsh_trial(output: &Path, shell: &Path, stamps: &Path, folders: &Folders) -> R
         .and_then(|metadata| fs::write(&after, metadata).map_err(anyhow::Error::from));
     let result = match found {
         Ok(brain) => stopped.and_then(|()| {
-            let frequency = gate_capture::qpc_frequency()?;
-            evidence::report(output, stamps, brain, Shell::Unobserved { frequency }, None)
+            let shell = Shell::Stamped {
+                paints: &stamps.with_file_name(DRAW_PAINT_STAMPS_FILE),
+                pid,
+                frequency: gate_capture::qpc_frequency()?,
+            };
+            evidence::report(output, stamps, brain, shell, None)
         }),
         Err(error) => session::combine([Err(error), stopped]),
     };

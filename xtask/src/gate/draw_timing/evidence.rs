@@ -8,7 +8,7 @@ use std::fs::{self, File};
 use std::path::Path;
 
 use anyhow::{Context as _, Result, ensure};
-use kumochi_protocol::constants::LIVE_CHATGPT_TEXT_STAMPS_FILE;
+use kumochi_protocol::constants::{DRAW_PAINT_STAMPS_FILE, LIVE_CHATGPT_TEXT_STAMPS_FILE};
 
 use super::skew::{self, Display, SPOKEN_STEPS, Spoken};
 use crate::gate::observation::{Active, DRAW_STEPS, DrawKey, DrawStep, Observation, milliseconds};
@@ -179,13 +179,100 @@ fn parse(text: &str, pid: u32) -> Result<(Vec<BrainStep>, Vec<Spoken>, u32)> {
     Ok((samples, spoken, lost))
 }
 
+/// `NativeShell`'s accepted paint for each of `steps`, in order, with its present-to-accept wait in
+/// microseconds: the counter at acceptance less that wait, joined to its step by the exact key,
+/// after the brain queued the step and no later than the shell's `StepShown` reached it.
+fn paints(text: &str, pid: u32, steps: &[BrainStep], frequency: i64) -> Result<Vec<(i64, u64)>> {
+    ensure!(text.ends_with('\n'), "truncated shell paint stamps");
+    let mut lines = text.lines();
+    let mut paints = Vec::with_capacity(steps.len());
+    for step in steps {
+        let [owner, run, scene, index, qpc, lag] = fields(lines.next(), "paint")?;
+        let key = DrawKey {
+            run: run.parse()?,
+            scene: scene.parse()?,
+            index: index.parse()?,
+        };
+        let (qpc, lag): (i64, u64) = (qpc.parse()?, lag.parse()?);
+        let paint = i128::from(qpc) - i128::from(lag) * i128::from(frequency) / 1_000_000;
+        let paint = i64::try_from(paint)?;
+        ensure!(
+            owner.parse::<u32>()? == pid && key == step.key,
+            "shell paint stamp names another shell or step"
+        );
+        ensure!(
+            step.pipe <= paint && qpc <= step.shown,
+            "shell paint stamp outside its step's pipe queue and shown"
+        );
+        paints.push((paint, lag));
+    }
+    ensure!(lines.next().is_none(), "extra shell paint stamps");
+    Ok(paints)
+}
+
 /// What the trial saw of the shell.
 #[derive(Clone, Copy)]
 pub(super) enum Shell<'a> {
     /// The GPUI shell's observer: its readiness, activation and paint join the brain's steps.
     Observed(&'a Observation),
-    /// A shell with no observer, timed by the brain's receipt alone at this QPC `frequency`.
-    Unobserved { frequency: i64 },
+    /// `NativeShell` with no observer: shell `pid`'s accepted-paint stamps at `paints` join the
+    /// brain's steps at this QPC `frequency`.
+    Stamped {
+        paints: &'a Path,
+        pid: u32,
+        frequency: i64,
+    },
+}
+
+/// The trial's observation, or its paint stamps' text and joins to `samples`, and its clock.
+type Clocked<'a> = (
+    Option<&'a Observation>,
+    Option<(String, Vec<(i64, u64)>)>,
+    i64,
+);
+
+impl<'a> Shell<'a> {
+    fn clock(self, samples: &[BrainStep]) -> Result<Clocked<'a>> {
+        match self {
+            Shell::Observed(observed) => {
+                let startup = observed.startup.context("missing draw observer startup")?;
+                Ok((Some(observed), None, startup.frequency))
+            }
+            Shell::Stamped {
+                paints: path,
+                pid,
+                frequency,
+            } => {
+                let text = read(File::open(path).context("missing shell paint stamps")?)?;
+                let joined = paints(&text, pid, samples, frequency)?;
+                Ok((None, Some((text, joined)), frequency))
+            }
+        }
+    }
+}
+
+/// `NativeShell`'s accepted `paint` for `brain`'s step, `lag` microseconds before the presenter
+/// accepted it.
+fn stamped_joins(
+    report: &mut String,
+    brain: &BrainStep,
+    (paint, lag): (i64, u64),
+    frequency: i64,
+) -> Result<()> {
+    let ms = |ticks| milliseconds(ticks, frequency);
+    write!(
+        report,
+        " accepted_paint_qpc={paint} present_to_accept_us={lag} first_step_byte_to_accepted_paint_ms={}",
+        ms(paint - brain.first)?
+    )?;
+    if brain.key.index == 0 {
+        write!(
+            report,
+            " call_to_first_paint_ms={}",
+            ms(paint - brain.call)?
+        )?;
+    }
+    Ok(())
 }
 
 /// `display` is set for a narrated trial, which adds its speech steps' skew rows.
@@ -198,13 +285,7 @@ pub(super) fn report(
 ) -> Result<()> {
     let text = read(File::open(stamps).context("missing brain draw receipt")?)?;
     let (samples, spoken, lost) = parse(&text, brain_pid)?;
-    let (observed, frequency) = match shell {
-        Shell::Observed(observed) => {
-            let startup = observed.startup.context("missing draw observer startup")?;
-            (Some(observed), startup.frequency)
-        }
-        Shell::Unobserved { frequency } => (None, frequency),
-    };
+    let (observed, stamped, frequency) = shell.clock(&samples)?;
     let ms = |ticks| milliseconds(ticks, frequency);
     let mut report = String::from(
         "Offline Responses drawing: step 0 uses the checked-in capture; steps 1–3 are synthetic in the same call and scene.\n\
@@ -213,6 +294,9 @@ pub(super) fn report(
     if observed.is_some() {
         report
             .push_str("Accepted paint is the shell observer's first paint record for that step.\n");
+    }
+    if stamped.is_some() {
+        report.push_str("Accepted paint is the stage's answer to the presented frame that counted that step's paint; present_to_accept is its wait for the presenter.\n");
     }
     // Only the Plain recipe authors that delay; the narrated recipe's steps follow their speech.
     if display.is_none() {
@@ -269,10 +353,13 @@ pub(super) fn report(
             )?;
             previous = Some(joined);
         }
+        if let Some((_, paints)) = &stamped {
+            stamped_joins(&mut report, brain, paints[at], frequency)?;
+        }
         writeln!(report)?;
     }
     writeln!(report, "shown={DRAW_STEPS}/{DRAW_STEPS}")?;
-    if observed.is_some() {
+    if observed.is_some() || stamped.is_some() {
         writeln!(report, "painted={DRAW_STEPS}/{DRAW_STEPS}")?;
     }
     if let Some(display) = display {
@@ -282,6 +369,9 @@ pub(super) fn report(
         report += &skew::trial(output, call, steps, &spoken, frequency, display)?;
     }
     fs::write(output.join(LIVE_CHATGPT_TEXT_STAMPS_FILE), text)?;
+    if let Some((paints, _)) = stamped {
+        fs::write(output.join(DRAW_PAINT_STAMPS_FILE), paints)?;
+    }
     fs::write(output.join("draw-timing.txt"), &report)?;
     print!("{report}");
     Ok(())

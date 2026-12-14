@@ -1410,11 +1410,23 @@ fn a_claude_code_round_that_fails_untold_is_claude_code_failed() {
     );
 }
 
+/// What every build ships: each route's switch is its facts row, and the local server's is off, so
+/// a coordinator left as built sends a local server no picture whatever it lists. Mutation: ship
+/// the local row on.
 #[test]
-fn a_local_route_takes_no_picture_even_when_ready_with_an_image_model() {
+fn a_shipped_local_route_takes_no_picture_even_when_ready_with_an_image_model() {
+    use crate::connections::facts::{self, KINDS};
+    use crate::coordinator::PictureRoutes;
+    for kind in KINDS {
+        assert_eq!(
+            PictureRoutes::SHIPPED.allows(kind),
+            facts::of(kind).pictures,
+            "{kind:?}"
+        );
+    }
+    assert!(!PictureRoutes::SHIPPED.allows(ConnectionKind::LocalChat));
     let haiku = ModelSlug::new("haiku").expect("valid");
     let mut core = Coordinator::new(ThreadId(1), ThreadId(3), RunId(9), Vec::new());
-    core.set_pictures(crate::coordinator::PictureRoutes::new(true, true));
     for kind in [ConnectionKind::ChatGpt, ConnectionKind::LocalChat] {
         core.handle(Input::Engines(
             kind,

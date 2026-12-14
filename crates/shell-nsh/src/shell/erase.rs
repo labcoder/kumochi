@@ -10,7 +10,7 @@ use kumochi_shell_core::onboarding::{Leave, NameAdvance, Welcome};
 use kumochi_shell_core::runs::{EraseStatus, Models};
 use kumochi_shell_core::settings::{AppearanceChange, Field, Save, VoiceHost};
 
-use super::{Act, Next, Offer, Owed, Scenes, Shell};
+use super::{Act, Next, Offer, Owed, Scenes, Shell, copy};
 use crate::platform::erase::{Page, Press, Screen};
 use crate::platform::settings_view::{GeneralDisplay, PrivacyDisplay, VoiceDisplay, VoicePress};
 use crate::platform::welcome_view::Detail;
@@ -299,7 +299,8 @@ impl Shell {
         let appearance_saving = self.prefs.appearance_saving();
         let appearance_error = self.prefs.appearance_not_saved();
         let voice = self.voice_display();
-        let general = GeneralDisplay::new(&self.prefs, self.tray.quit_action());
+        let general = copy::WORDS
+            .with(|words| GeneralDisplay::new(&self.prefs, words, self.tray.quit_action()));
         let privacy = self.privacy_display();
         let old = &self.screen;
         if old.page == self.page

@@ -4,8 +4,8 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use kumochi_protocol::message::{
-    DeliveryProof, DraftId, EventId, HeldScreen, HistoryFailure, HistoryFailureCause, PageEvent,
-    PageEventKind, RepeatHow, RunId, ThreadId, Tool,
+    DeliveryProof, DraftId, EventId, HistoryFailure, HistoryFailureCause, PageEvent, PageEventKind,
+    RepeatHow, RunId, ThreadId, Tool,
 };
 
 use super::{HistoryAnchor, HistoryEdge, Read, Threads, WindowReading};
@@ -701,7 +701,7 @@ fn project_event(
             | PageEventKind::FailedHeldTurn { screen }
             | PageEventKind::ConnectionFailed { screen: Some(screen), .. }
             | PageEventKind::Repeated { screen: Some(screen), .. }
-            if matches!(screen, HeldScreen::Attached | HeldScreen::Screen)
+            if screen.is_picture()
     );
     let MineFacts { asking } = facts(event.id);
     Some((
