@@ -211,22 +211,12 @@ impl Drop for OwedPermit {
 }
 
 /// A box's send whose permit waits while its pair's stopped speech drains (barge.rs). Custody
-/// holds the words in the field; this holds what the frame needs. Debug prints lengths only.
+/// holds the words in the field; this holds what the frame needs, with no `Debug`.
 pub(crate) struct DrainSend {
     owed: OwedPermit,
     pair: u64,
     source: Source,
     words: String,
-}
-
-impl fmt::Debug for DrainSend {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("DrainSend")
-            .field("pair", &self.pair)
-            .field("source", &self.source)
-            .field("len", &self.words.len())
-            .finish_non_exhaustive()
-    }
 }
 
 /// A send waiting on the drain: today's box path's, or a custody box's.
