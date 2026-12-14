@@ -21,12 +21,12 @@ use super::escape::{press, speak, speaker_stops, tick};
 use super::*;
 use crate::drawing::tests::{staged, system_dark};
 use crate::platform::shell::chat::compose::{Asking, Composer, Input, Told, Trailing};
-
-#[path = "boxed_tests.rs"]
-mod boxed;
 use crate::platform::shell::chat::pick::{ChipShown, ModelShown};
 use crate::platform::shell::chat::{self, Host, Visit};
 use kumochi_shell_core::escape::SpeechEscapeOwner;
+
+#[path = "boxed_tests.rs"]
+mod boxed;
 
 struct Opened {
     shell: Shell,
@@ -39,9 +39,14 @@ struct Opened {
 
 /// A placed shell on pair 1 with Kumo's chat (thread 1) open on panel opening 1's Chat tab.
 fn chat_open() -> Opened {
+    chat_open_with(Shell::new)
+}
+
+/// Kumo's chat open on the shell `make` builds over a recording link.
+fn chat_open_with(make: impl FnOnce(LinkHandle) -> Shell) -> Opened {
     let (mut link, sent) = LinkHandle::recording();
     let controls = link.record_controls();
-    let (mut shell, _) = placed(link, Instant::now());
+    let (mut shell, _) = place(make(link), Instant::now());
     let _ = shell.apply(LinkEvent::Connected(session(1)));
     let _ = shell.apply(settings_at(1, DockPosition::Center));
     open(&mut shell);

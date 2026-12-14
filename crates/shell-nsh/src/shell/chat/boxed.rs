@@ -18,6 +18,10 @@ use kumochi_shell_core::tasks::Open;
 use super::compose::{Question, Told};
 use super::{Host, Model, Shell, Visit};
 
+/// Custody's hosts: the dock's panel and the pop-out window.
+const PANEL: custody::Host = custody::Host(0);
+const WINDOW: custody::Host = custody::Host(1);
+
 /// What a mounted box tells the pump.
 #[cfg_attr(
     not(test),
@@ -94,11 +98,24 @@ impl fmt::Debug for BoxInput {
                 .field("id", id)
                 .field("answer", answer)
                 .finish(),
-            Self::Press { source, words }
-            | Self::Resume { source, words, .. }
-            | Self::Confirm { source, words } => f
+            Self::Press { source, words } => f
                 .debug_struct("Press")
                 .field("source", source)
+                .field("len", &words.len())
+                .finish(),
+            Self::Confirm { source, words } => f
+                .debug_struct("Confirm")
+                .field("source", source)
+                .field("len", &words.len())
+                .finish(),
+            Self::Resume {
+                source,
+                ticket,
+                words,
+            } => f
+                .debug_struct("Resume")
+                .field("source", source)
+                .field("ticket", ticket)
                 .field("len", &words.len())
                 .finish(),
             Self::NotNow { source } => f.debug_struct("NotNow").field("source", source).finish(),
@@ -331,14 +348,14 @@ impl Shell {
             _ if !current => {}
             BoxInput::Enter { editor, slot, pane } => {
                 let host = match visit.host() {
-                    Host::Panel(_) => custody::Host(0),
-                    Host::Window(_) => custody::Host(1),
+                    Host::Panel(_) => PANEL,
+                    Host::Window(_) => WINDOW,
                 };
                 let entered = custody.enter(editor, host, Field::Box, slot, pane);
                 m.tell(BoxTold::Entered { editor, entered });
             }
             BoxInput::NotNow { source } => {
-                if matches!(&m.compose.asking, Some((asked, Question::Boxed(at, ..))) if asked == visit && *at == source)
+                if matches!(&m.compose.asking, Some((asked, Question::Boxed(at, ..))) if asked == visit && at.editor == source.editor)
                 {
                     m.close_question();
                 }
@@ -379,6 +396,10 @@ impl Shell {
         let admission = typing::admit(&self.link, session.as_ref());
         let mut m = self.chat.0.borrow_mut();
         let m = &mut *m;
+        // A press waits for the open question or cover, as today's send does; Confirm answers it.
+        if !matches!(how, How::Confirm) && !m.compose.free() {
+            return false;
+        }
         let facts = m.runs.facts(admission, &[]);
         let custody = &mut m.compose.boxes.custody;
         let (pressed, consent) = match how {
@@ -386,7 +407,8 @@ impl Shell {
             How::Resume(ticket) => (custody.resume(source, ticket, Kind::Plain, &facts), None),
             How::Confirm => {
                 let asked = m.compose.asking.take_if(|(asked, question)| {
-                    asked == visit && matches!(question, Question::Boxed(at, ..) if *at == source)
+                    asked == visit
+                        && matches!(question, Question::Boxed(at, ..) if at.editor == source.editor)
                 });
                 let Some((_, Question::Boxed(_, offer, replacement))) = asked else {
                     return false;

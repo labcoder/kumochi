@@ -214,8 +214,10 @@ NativeShell's chat model (`shell/chat/boxed.rs`) wires custody in and decides no
 - Every settle calls `paired(open)` with the open session's generation: whatever custody holds on any other
   pair comes home as delivery unknown, so the order a close and a new `Connected` are heard in doesn't matter.
 - A permit's frame goes only while `Runs` still targets the permit's thread on the permit's pair, through
-  `Runs::submit_claimed`; then `sent` takes the words. `sent` with no reservation drops them: only an erase
-  or a delete during a drain empties the slot, and those leave no home.
+  `Runs::submit_claimed`; then `sent` takes the words. A refused frame and a press while a card's reply
+  holds the target give the permit back through `unsent`, which frees the slot.
+- A press waits while a question or a pictured cover stands, as today's send does. Not now and Confirm
+  answer the editor's question at any later source, and an edit closes it.
 - On `TurnRefused` a card's reply settles first, then `Runs::refused`, then `heard(Refused)`. Esc, main
   clear, erase and a hiding delete are `veto`es; Esc ends the claims whether or not anything moved.
 - NativeShell has no turn Retry. One added later must be a custody press, so its refusal comes home;

@@ -262,6 +262,11 @@ pub(super) struct Compose {
 }
 
 impl Compose {
+    /// No question or cover stands, so a new send may be decided.
+    pub(super) fn free(&self) -> bool {
+        self.asking.is_none() && self.covering.is_none()
+    }
+
     pub(super) fn restore(&mut self, words: Content, to: Target) {
         self.told.push(Told::Restore { words, to });
     }
@@ -337,10 +342,7 @@ impl Shell {
                 self.lost_resend(words);
             }
             Input::Send(words) | Input::Resend(words) => {
-                let free = {
-                    let compose = &self.chat.0.borrow().compose;
-                    compose.asking.is_none() && compose.covering.is_none()
-                };
+                let free = self.chat.0.borrow().compose.free();
                 if free && let Some(route) = route {
                     self.send(visit, route, words, now);
                 }
@@ -351,7 +353,10 @@ impl Shell {
             }
             Input::Edited => {
                 let mut m = self.chat.0.borrow_mut();
-                if matches!(m.compose.asking, Some((_, Question::Send(_)))) {
+                if matches!(
+                    m.compose.asking,
+                    Some((_, Question::Send(_) | Question::Boxed(..)))
+                ) {
                     m.close_question();
                 }
             }
