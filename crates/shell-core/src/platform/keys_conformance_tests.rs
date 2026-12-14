@@ -239,7 +239,7 @@ mod mac {
             } else {
                 KEY_UP
             };
-            let raw = mac_keys::raw(kind, keycode(finger), 0, self.flags(), KEYBOARD)
+            let raw = mac_keys::raw(kind, || (keycode(finger), 0, self.flags(), KEYBOARD))
                 .expect("a kind the tap listens for");
             self.decode(raw)
         }

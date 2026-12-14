@@ -55,7 +55,7 @@ mod hold_source;
     not(windows),
     expect(
         dead_code,
-        reason = "only Windows' dock keys feed the hold until the Mac's event tap (OSC-1559)"
+        reason = "only Windows' keys check the default route's lease and read a hold's state"
     )
 )]
 #[path = "../keys.rs"]

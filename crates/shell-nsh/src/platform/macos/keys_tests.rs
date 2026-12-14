@@ -1,7 +1,7 @@
 //! The Mac's dock keys driven by fake events through the shared hold; no tap, hot key or window is
 //! made.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -16,7 +16,7 @@ use kumochi_shell_core::platform::macos::keys::{KeysRefused, MacKeys};
 use kumochi_shell_core::presence::role::{Capability, Reason, Role};
 use kumochi_shell_core::voice::gates::CutView;
 
-use super::{DOCK, Mac, arm, talk_pressed, watch_with};
+use super::{DOCK, Lost, Mac, arm, talk_pressed, watch_with};
 use crate::platform::Host;
 use crate::platform::keys::{ChordKeys, Hold, Legacy};
 use crate::platform::shell::{HoldKey, KeyEffect, NativeEvent};
@@ -243,6 +243,41 @@ fn a_talk_escape_press_ends_the_hold_and_a_loss_drops_the_keys() {
     link.track_input(GestureId(2));
     heard.close();
     talk_pressed();
+    assert_eq!(
+        dock(),
+        Some((false, true)),
+        "the lost hold dropped the keys"
+    );
+}
+
+/// A loss the keys tell later, as a revoke at a tick does, reaches the pump as `KeysLost`, loses
+/// the hold and drops the keys. Mutation: an empty `lost` in `arm`.
+#[test]
+fn a_later_loss_tells_keys_lost_and_drops_the_keys() {
+    let (route, heard) = async_channel::unbounded();
+    let later: Rc<RefCell<Option<Lost>>> = Rc::default();
+    let kept = Rc::clone(&later);
+    watch_with(
+        ready(),
+        route,
+        CutView::default(),
+        Capability::Available,
+        move |deliver, lost| {
+            kept.replace(Some(lost));
+            Ok(MacKeys::portless(deliver, Box::new(|_| {})))
+        },
+    );
+    let dock = || {
+        DOCK.with(|cell| {
+            cell.get()
+                .map(|dock| (dock.keys.borrow().is_some(), dock.hold.lost()))
+        })
+    };
+    assert_eq!(dock(), Some((true, false)));
+    assert!(told(&heard).is_empty());
+    let lost = later.take().expect("the keys kept their loss");
+    lost(KeysRefused::NotGranted);
+    assert!(matches!(told(&heard)[..], [NativeEvent::KeysLost]));
     assert_eq!(
         dock(),
         Some((false, true)),

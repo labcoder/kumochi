@@ -97,7 +97,7 @@ impl Eq for PairedLease {}
     not(any(windows, test)),
     expect(
         dead_code,
-        reason = "only Windows produces shortcut editor events outside tests"
+        reason = "only Windows captures and rehearses a shortcut outside tests"
     )
 )]
 pub(crate) enum Event {
@@ -429,17 +429,39 @@ pub(super) mod tests {
         static ACTIONS: RefCell<Vec<Action>> = const { RefCell::new(Vec::new()) };
     }
 
+    /// The ratchet held at a test's values, given back however the test ends.
+    pub(crate) struct Ratchet {
+        before: (u64, u64),
+        _binding: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl Ratchet {
+        pub(crate) fn at(requested: u64, active: u64) -> Self {
+            let binding = TEST_BINDING
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            Self {
+                before: (
+                    REQUESTED.swap(requested, Ordering::SeqCst),
+                    ACTIVE.swap(active, Ordering::SeqCst),
+                ),
+                _binding: binding,
+            }
+        }
+    }
+
+    impl Drop for Ratchet {
+        fn drop(&mut self) {
+            REQUESTED.store(self.before.0, Ordering::SeqCst);
+            ACTIVE.store(self.before.1, Ordering::SeqCst);
+        }
+    }
+
     /// Only a route newer than every one before it advances the ratchet, and it ends the current
     /// lease. Mutations: never newer; keep the lease.
     #[test]
     fn only_a_newer_route_advances_the_ratchet_and_ends_the_lease() {
-        let _binding = TEST_BINDING
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let before = (
-            REQUESTED.swap(5, Ordering::SeqCst),
-            ACTIVE.swap(9, Ordering::SeqCst),
-        );
+        let _ratchet = Ratchet::at(5, 9);
         let ratchet = || {
             (
                 REQUESTED.load(Ordering::SeqCst),
@@ -454,8 +476,6 @@ pub(super) mod tests {
         );
         assert!(advance(6));
         assert_eq!(ratchet(), (6, 0));
-        REQUESTED.store(before.0, Ordering::SeqCst);
-        ACTIVE.store(before.1, Ordering::SeqCst);
     }
 
     #[test]

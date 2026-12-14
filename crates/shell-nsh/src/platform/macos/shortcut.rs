@@ -60,15 +60,14 @@ fn tell(event: Event) {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::Ordering;
-
     use async_channel::Receiver;
     use kumochi_protocol::message::ShortcutChord;
     use kumochi_shell_core::input::shortcut::binding::{Action, Listener, Route, Target};
 
     use super::{answer, press, wire};
     use crate::platform::shell::NativeEvent;
-    use crate::platform::shortcut::{Event, REQUESTED, TEST_BINDING};
+    use crate::platform::shortcut::Event;
+    use crate::platform::shortcut::tests::Ratchet;
 
     /// What the pump heard from the listener, in order.
     fn heard(heard: &Receiver<NativeEvent>) -> Vec<Event> {
@@ -80,16 +79,13 @@ mod tests {
             .collect()
     }
 
-    /// Runs `then` with the ratchet at `serial` and the listener wired, and gives the ratchet back.
+    /// Runs `then` with the ratchet at `serial` and the listener wired; the ratchet goes back
+    /// however `then` ends.
     fn at(serial: u64, then: impl FnOnce(&Receiver<NativeEvent>)) {
-        let _binding = TEST_BINDING
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _ratchet = Ratchet::at(serial, 0);
         let (tell, told) = async_channel::unbounded();
         wire(tell);
-        let before = REQUESTED.swap(serial, Ordering::SeqCst);
         then(&told);
-        REQUESTED.store(before, Ordering::SeqCst);
     }
 
     /// Capture, practice and the save or restore check need a focused listener, which the Mac
