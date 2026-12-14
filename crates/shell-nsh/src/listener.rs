@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
 use async_channel::Sender;
+use kumochi_shell_core::input;
 use kumochi_shell_core::input::shortcut::{
     self as keys, Practice,
     binding::{Action, Listener, Route, Target},
@@ -272,6 +273,20 @@ impl<L: Listen> Router<L> {
             ACTIVE.store(epoch, Ordering::SeqCst);
             tell(&wired.tell, Event::Checked(route.serial, Listener::Ready));
         }
+    }
+
+    /// The keys delivered `event`: a `Reset` or Esc breaks their continuity, so it ends the
+    /// default's lease, which only a new neutral proof takes again. Windows' keys keep this rule
+    /// through their shortcut epoch, which those same events advance.
+    #[cfg_attr(
+        all(windows, not(test)),
+        expect(dead_code, reason = "Windows' keys end the lease with their own epoch")
+    )]
+    pub(crate) fn heard(&self, event: input::Event, keys: &L::Keys) {
+        if matches!(event, input::Event::Reset | input::Event::Escape) {
+            invalidate();
+        }
+        self.observe_neutral(keys);
     }
 
     /// The default route's talk chord as the keys see an event.

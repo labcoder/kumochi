@@ -61,10 +61,10 @@ mod hold_source;
 #[path = "../keys.rs"]
 mod keys;
 #[cfg_attr(
-    not(any(windows, test)),
+    not(any(windows, target_os = "macos", test)),
     expect(
         dead_code,
-        reason = "only Windows routes a focused shortcut listener until the Mac's adapter"
+        reason = "only Windows' and the Mac's keys route a focused shortcut listener"
     )
 )]
 #[path = "../listener.rs"]
