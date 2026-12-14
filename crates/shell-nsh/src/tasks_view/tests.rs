@@ -1550,28 +1550,47 @@ mod detail {
         core.set_states(old, nsh_core::tailwind::state::FOCUSED);
         drop(core.commit());
         press(&mut core, labelled_input(&items, "Chat"));
-        let kumo = panel.pump(&mut core);
-        let made = kumo.iter().find_map(|item| match item {
-            MountItem::Input { config, .. } => Some(config.auto_focus),
-            _ => None,
-        });
-        assert_eq!(made, Some(true), "Kumo's field is made and takes the focus");
-        drop(panel.pump(&mut core));
-        assert_eq!(WORDS.with_borrow(|words| words.1.clone()), "Kumo words");
-
         let late = EventPayload::Text {
             text: "task words, late".into(),
             count: 2,
         };
+        // Queued behind the press in the same turn, before the commit that removes the field: the
+        // node still hears them, and its replaced listeners write nobody's draft.
         core.input_changed(old, "task words, late", 2);
-        let _ = core.component_event(old, EventKind::ChangeText, &late);
-        let _ = core.component_event(old, EventKind::SubmitEditing, &late);
+        assert!(core.component_event(old, EventKind::ChangeText, &late));
+        assert!(core.component_event(old, EventKind::SubmitEditing, &late));
+        let kumo = panel.pump(&mut core);
+        let field = labelled_input(&kumo, "Message Kumo");
+        assert_ne!(field, old, "Kumo's field is made again");
+        // The task's field had the focus, so the one made for Kumo carries it.
+        let made = kumo.iter().find_map(|item| match item {
+            MountItem::Input { id, config } if *id == field => Some(config.auto_focus),
+            _ => None,
+        });
+        assert_eq!(made, Some(true), "Kumo's field carries the focus");
+        let shows = kumo.iter().find_map(|item| match item {
+            MountItem::InputValue { id, text, .. } if *id == field => Some(text.as_str()),
+            _ => None,
+        });
+        assert_eq!(shows, Some("Kumo words"));
+        drop(panel.pump(&mut core));
+        assert_eq!(WORDS.with_borrow(|words| words.1.clone()), "Kumo words");
+        assert_eq!(panel.turns(), []);
+
+        // After the commit, the old field is gone: its late events reach no node.
+        core.input_changed(old, "task words, later", 3);
+        let later = EventPayload::Text {
+            text: "task words, later".into(),
+            count: 3,
+        };
+        assert!(!core.component_event(old, EventKind::ChangeText, &later));
+        assert!(!core.component_event(old, EventKind::SubmitEditing, &later));
         drop(panel.pump(&mut core));
         assert_eq!(WORDS.with_borrow(|words| words.1.clone()), "Kumo words");
         assert_eq!(panel.turns(), []);
         assert!(!panel.shell.asking());
 
-        type_and_submit(&mut core, labelled_input(&kumo, "Message Kumo"), "for Kumo");
+        type_and_submit(&mut core, field, "for Kumo");
         drop(panel.pump(&mut core));
         assert_eq!(WORDS.with_borrow(|words| words.1.clone()), "for Kumo");
         assert!(
