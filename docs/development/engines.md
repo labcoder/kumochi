@@ -654,10 +654,108 @@ parser with a fixed in-memory HTTP/SSE transport. In an opted-in release build, 
 Gate identity, draw mode, one-run budget, fixed replay model and fresh receipt are
 required. The fixture can't fall back to the account engine.
 
+## The Chat Completions wire
+
+`connections/chat/` is OpenAI's Chat Completions, which llama.cpp's `llama-server`, Ollama and
+LM Studio all speak, with no endpoint, socket or credential in it: `request.rs` builds a body and
+`reader.rs` reads a stream. Only the [local transport](#the-local-chat-completions-transport)
+carries it. Its types hold what the wire can say: tool calls and one picture as well as text. The
+[local engine](#the-local-engine) still sends text alone and fails a round that calls a tool.
+
+**The body.** `ChatBody::new(model, messages, tools)` writes `model`, `messages`, `tools` and
+`stream: true`, and is the only way a body is made. A `Message` is one of four kinds:
+
+| `Message` | On the wire |
+|---|---|
+| `System(text)` | `{"role":"system","content":…}` |
+| `User { text, picture: None }` | `{"role":"user","content":"…"}`, a plain string, so a text-only body keeps the bytes it always had |
+| `User { text, picture: Some(jpeg) }` | `"content":[{"type":"text","text":…},{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,…"}}]` |
+| `Assistant { text, calls }` | `{"role":"assistant","content":"…","tool_calls":[…]}`: `content` is always a string, empty when the round had no text, and `tool_calls` is left out when there are none. Each call is `{"id":…,"type":"function","function":{"name":…,"arguments":"<its JSON object as a string>"}}` |
+| `Tool { call, output }` | `{"role":"tool","tool_call_id":…,"content":…}` |
+
+Tools are `[{"type":"function","function":{"name","description","parameters"}}]`, left out when
+there are none. Nothing else is sent: no `tool_choice` (Ollama doesn't take it),
+`parallel_tool_calls`, `stream_options`, `max_tokens`, `temperature` or reasoning effort.
+`ChatBody::new` refuses, before anything connects:
+
+- **Unpaired calls.** Each assistant message's calls are answered exactly once, in order, by the
+  tool messages right after it; an id appears once in the body; no result stands alone. The body
+  ends with a user or tool message, so it is never empty.
+- **More than one picture, or a picture that isn't a sealed capture within `JPEG_CAP`** (2 MiB).
+  The picture belongs to its user message by type, so it can't stand alone. Only a `data:` URL is
+  written: no `http`, no `file://`, no `detail`. Its base64 goes straight from the capture into
+  the body's one sized, zeroing buffer through `collect_str`, so the picture never sits in a
+  string or a `serde_json::Value` of its own.
+- **More than `MAX_REQUEST_BYTES`** (16 MiB) of JSON. A `const` assertion checks that a body at
+  the context's bound with the largest picture still fits.
+
+`ChatBody::pictured` says whether the body carries the picture, which the transport checks
+against the lease.
+
+**The stream.** `Reader::feed` reads the event stream over the shared bounded SSE framer and hands
+out `Piece`s borrowed from the chunk that held them: `Text`, `CallStarted { index, id, name }` and
+`CallArguments { index, delta }`. `Reader::finish` says how a complete stream ended, `Stop` or
+`ToolCalls`. Each event is `[DONE]` or a chunk read with the duplicate-refusing JSON reader the
+Anthropic route uses, holding exactly one choice at index 0 with a `delta` object.
+
+- A `content` string is text, counted against `MAX_TEXT_BYTES` before it's handed out. A `role`
+  must be `assistant`; a thinking model's reasoning (`reasoning_content` from `llama-server`,
+  `reasoning` from Ollama) is checked and discarded; any other delta field must be null.
+- `tool_calls` is null, `[]` or a list of objects, each with an integer `index`. The first entry
+  for an index starts its call: it carries an `id` (1 to 64 ASCII bytes, `CallId`'s rule, and not
+  one this stream already started) and a `function.name` of 1 to 64 bytes, and its `type` is
+  `function` or absent. Indexes start in order, each new one equal to the calls so far, at most 64
+  (`MAX_CALLS`). Later entries for a started index carry only `function.arguments`; their `id`,
+  `type` and `name` are null or absent. A non-empty `arguments` string is a `CallArguments`
+  piece, so a call that arrives whole in one delta is a start and one piece. Ids, names and
+  arguments are counted together against `MAX_CALL_BYTES` (1 MiB a round, a guess) before they're
+  handed out. Text and calls may interleave.
+- The stream completes only on one finish that matches what it carried, `stop` with no call or
+  `tool_calls` with at least one, then `[DONE]`, then the end of the body with no data event after
+  it.
+
+This matches the streamed examples OpenAI and LM Studio publish. LM Studio also describes a name
+that arrives in pieces; a name on a later entry is `Protocol` here until a recording shows a
+server sends one. Neither `llama-server` nor Ollama documents a streamed call on `/v1`, so their recordings decide whether either needs a
+difference; until then there are no per-server flags. These fail as `Broken`, and a failure
+stays failed:
+
+| What arrives | `Broken` |
+|---|---|
+| `finish_reason: "length"` as the stream's first finish, with or without a call | `Incomplete` |
+| an `error` chunk | `Provider`, with none of its text |
+| `stop` with a call, `tool_calls` with none, any other finish reason, a second finish (`length` included) | `Protocol` |
+| a call entry with no id, an empty, over-long, non-ASCII or repeated id, no name or an over-long one, an id, type or name on a later entry, an index out of order, a 65th call, a mistyped `index` or `arguments`, a `type` other than `function`, any other non-null member, a legacy `function_call` | `Protocol` |
+| a role other than `assistant`, any other non-null delta field, empty or extra choices, text or a call after the finish, `[DONE]` before it, data after `[DONE]` (an unfinished event at the body's end included; a comment isn't data), bad JSON, a cap | `Protocol` |
+| a piece the consumer refuses | `Protocol`, at that piece: nothing after it is read |
+| the body ending before `[DONE]`, anywhere inside a call or after it | `Truncated` |
+
+The transport maps each to the `Failure` of the same name, and a refused body to `Request`.
+Pieces handed out before a failure stay handed out and never count as a completed answer.
+
+**Privacy.** The wire logs nothing. `Message`, `Call`, `ChatBody`, `Piece` and the reader print
+only kinds, lengths and counts in `Debug`, and `Broken` carries no stream text. The body's bytes,
+the picture's included, are zeroed when it drops; response bytes pass through the shared
+`ModelConn` and framer buffers, which aren't.
+
+**Fixtures.** `fixtures/local/synthetic-*.sse` are written by hand, not recorded: a text stream in
+the shape `llama-server` documents, a call split across deltas in the shape LM Studio documents,
+and the same call whole in one delta. Two recordings sit beside them, one from `llama-server`
+b12774 and one from an isolated Ollama 0.40.19 instance whose stream carries reasoning first.
+Neither sends `usage` or a call. Their README says how they were recorded and what was redacted.
+The reader replays each whole and split byte by byte, and every prefix of the split call ends
+`Truncated`.
+
+**Measuring the reader.** Stream parsing is a hot path, so a change to the reader carries a
+before-and-after on the reference machine. The workload is the ignored test
+`connections::chat::reader::tests::replaying_the_recorded_streams`: each recording fed whole
+through a fresh reader 20,000 times, printing nanoseconds per stream. Its `#[ignore]` names the
+optimized command.
+
 ## The local Chat Completions transport
 
-`connections/local/` sends one streamed text request to a model server on this machine that
-speaks OpenAI's Chat Completions (llama.cpp's `llama-server`, Ollama and LM Studio all do). It's
+`connections/local/` sends one streamed request of the [Chat Completions
+wire](#the-chat-completions-wire) to a model server on this machine. It's
 dormant: `LOCAL_CHAT` in `protocol::constants` is `false`, and `LoopbackEndpoint::configured`,
 the only way text becomes an endpoint, refuses every input while it is. Only the
 [local engine](#the-local-engine) uses it, and nothing builds that engine yet.
@@ -666,11 +764,11 @@ the only way text becomes an endpoint, refuses every input while it is. Only the
 flowchart LR
     T["settings text"] -->|"configured: refused while LOCAL_CHAT is off"| E["LoopbackEndpoint"]
     E --> S["stream(endpoint, body, ask, budget, sink)"]
-    B["ChatBody: text messages only"] --> S
-    S -->|"one absolute deadline"| C["TCP to 127.0.0.1 or ::1, peer checked"]
+    B["chat::ChatBody"] --> S
+    S -->|"pictured body: lease must carry the picture"| C["TCP to 127.0.0.1 or ::1, peer checked"]
     C --> M["ModelConn: lease-admitted upload, bounded head and body"]
-    M --> R["Reader over the shared SSE framer"]
-    R -->|"text"| K["Sink"]
+    M --> R["chat::Reader over the shared SSE framer"]
+    R -->|"pieces"| K["Sink"]
 ```
 
 **Where it can connect.** `LoopbackEndpoint` holds which loopback address (`127.0.0.1` or
@@ -684,31 +782,24 @@ written. There's no connection pool: each request says `Connection: close`.
 **What it sends.** `POST /v1/chat/completions` with `Host` set from the endpoint itself,
 `Content-Type: application/json`, `Accept: text/event-stream`, `Accept-Encoding: identity`,
 `Connection: close` and the length. There's no `Authorization` header, cookie or credential of
-any kind, and the module never touches the vault. The body is `model`, `messages` (each a role,
-`system`, `user` or `assistant`, and its text) and `stream: true`: `ChatMessage` can only hold
-text, so tools, pictures and native items can't be expressed. `ChatBody` refuses no messages or
-more than `MAX_REQUEST_BYTES` before anything connects.
+any kind, and the module never touches the vault. The body is a wire `ChatBody`. A pictured body
+goes only under a lease that carries the coordinator's picture grant: under any other, the round
+ends as `Request` once the grant arrives, before it spends its budget or connects, and every write
+of a pictured body is still admitted by that grant.
 
-**What completes.** Each event is `[DONE]` or a chunk read with the duplicate-refusing JSON reader
-the Anthropic route uses. A chunk holds exactly one choice at index 0 with a `delta` object; its
-`content`, when it's a string, is handed to the sink, counted against `MAX_TEXT_BYTES`. A `role`
-must be `assistant`, a thinking model's reasoning (`reasoning_content` from `llama-server`, `reasoning` from
-Ollama) is checked and discarded, and any other
-delta field (a refusal, audio, a tool call) must be null. A round
-completes only on one `finish_reason: "stop"`, then `[DONE]`, then the end of the HTTP body with
-no data event after it. These fail, and a failure stays failed:
+**What completes.** The [wire's reader](#the-chat-completions-wire) hands each piece to the sink
+and decides how the stream ends; its failures keep their names here. The transport adds the HTTP
+outcomes, and a failure stays failed:
 
 | What arrives | `Failure` |
 |---|---|
-| `finish_reason: "length"` | `Incomplete` |
-| an `error` chunk | `Provider`, with none of its text |
-| a role other than `assistant`, any other non-null delta field, any other finish reason, empty or extra choices, a second `stop`, text after it, `[DONE]` before it, data after `[DONE]`, bad JSON, a cap | `Protocol` |
-| the body ending before `[DONE]` or its own framing | `Truncated` |
+| anything the reader refuses | `Protocol`, `Provider`, `Incomplete` or `Truncated`, as the wire says |
+| the body ending before its own framing | `Truncated` |
 | 401 or 403 | `AuthRequired`: a local connection never authenticates |
 | another 4xx or 5xx | `Refused { status }`; its body is never waited for or parsed |
 | a redirect or another non-200 head, or a body that isn't an event stream | `Protocol`; no redirect is followed |
 
-Text handed out before a failure stays handed out and never counts as a completed answer. A
+Pieces handed out before a failure stay handed out and never count as a completed answer. A
 refusal head is classified by the shared head parser first, so one with no length, chunking or
 `Connection: close` is `Protocol`, not its status; the recordings each server needs before
 activation decide whether that matters.
@@ -728,15 +819,8 @@ A lease still held then (the request not yet flushed) settles after the close an
 write may have gone; a flushed request's lease has already settled. Nothing is retried or sent
 again.
 
-**Privacy.** The module logs nothing. `ChatMessage`, `ChatBody` and the reader print only kinds
-and lengths in `Debug`, and `Failure` holds at most a status. The request bytes are zeroed when
-they drop; response bytes pass through the shared `ModelConn` and framer buffers, which aren't.
-
-**Fixtures.** `fixtures/local/synthetic-llama-server-text.sse` is written by hand in the shape
-`llama-server` documents. Two recordings sit beside it, one from `llama-server` b12774 and one from
-an isolated Ollama 0.40.19 instance whose stream carries reasoning first. Neither sends `usage`.
-Their README says how they were recorded and what was redacted. The reader replays both, whole and
-split byte by byte. Transport tests use real sockets on `127.0.0.1:0` only.
+**Privacy.** The module logs nothing, and `Failure` holds at most a status. The request bytes,
+head included, are zeroed when they drop. Transport tests use real sockets on `127.0.0.1:0` only.
 
 ## The local engine
 
@@ -772,8 +856,11 @@ rather than sending it without one, and fails an oversized one rather than compa
 or summary job starts on a local route, and the store-side job and compaction reads refuse one
 too. The engine sends only when the request's choice is the local kind and the engine's own
 model; it never changes endpoint or model. Its encoder takes the instructions as `system` and
-each user or assistant message as itself; a `Developer` message, any other item or a tool offer
-fails the round as `Request` before the gate is asked.
+each user or assistant message as itself, with no picture and no calls; a `Developer` message,
+any other item, a tool offer or a request that doesn't end with a user message fails the round as
+`Request` before the gate is asked. It runs no call yet: its sink refuses the first call piece, so the round
+ends as `Protocol` right there, after the text before it, whatever follows and however the reads
+split.
 
 **Bound to one server.** The runtime holds at most one local server (`runtime/local.rs`): its
 endpoint, model, a generation tag and a fence. Its tag is the local route's `ConnectionTag`, so a

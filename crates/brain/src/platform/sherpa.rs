@@ -6,6 +6,7 @@
 //! checker keeps the native destroy order: result, stream, recognizer, sherpa-onnx, ONNX Runtime.
 
 mod abi;
+mod telemetry;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -170,10 +171,10 @@ pub(crate) struct Sherpa {
 impl Sherpa {
     /// Loads both pinned DLLs, staged from `source` into `root` (see [`stage`]). In order,
     /// stopping at the first failure: refuses if any module of their import closure is already
-    /// loaded from an unexpected folder; stages and holds them; loads ONNX Runtime, then sherpa-onnx,
-    /// by full path with imports from the system folder only, while every folder above them and
-    /// their verified handles stay held; checks that every new module is a pin or a system module;
-    /// then resolves the exports and checks the release.
+    /// loaded from an unexpected folder; stages and holds them; loads ONNX Runtime and turns its
+    /// telemetry off, then loads sherpa-onnx, by full path with imports from the system folder
+    /// only, while every folder above them and their verified handles stay held; checks that every
+    /// new module is a pin or a system module; then resolves the exports and checks the release.
     pub(crate) fn load(source: &Path, root: &Path) -> Result<Self, NativeError> {
         let system = system_dir().map_err(|_| NativeError::Load)?;
         let before = modules().map_err(|_| NativeError::Load)?;
@@ -182,8 +183,9 @@ impl Sherpa {
             .fold(root.to_owned(), |dir, name| dir.join(name));
         check_closure(&before, &system, &natives)?;
         let staged = stage(source, root, NATIVE_FILES)?;
-        let ort = staged.load(ORT)?;
-        let sherpa = staged.load(SHERPA)?;
+        let ort = staged.load_ort()?;
+        let telemetry_off = telemetry::disable(&ort)?;
+        let sherpa = staged.load_sherpa(telemetry_off)?;
         drop(staged);
         let after = modules().map_err(|_| NativeError::Unexpected)?;
         if check_closure(&after, &system, &natives).is_err()
@@ -412,19 +414,41 @@ pub(crate) struct Staged {
     _folders: Vec<File>,
 }
 
-impl Staged {
-    /// Loads the staged DLL `name` by full path while its verified handle is held.
-    fn load(&self, name: &str) -> Result<Library, NativeError> {
-        if !self.files.iter().any(|(staged, _)| *staged == name) {
-            return Err(NativeError::Missing);
+/// Only this module loads a staged DLL by name, so sherpa-onnx can't load without
+/// [`telemetry::TelemetryOff`].
+mod load {
+    use super::{Library, NativeError, ORT, SHERPA, Staged, missing_dependency, telemetry};
+
+    impl Staged {
+        pub(super) fn load_ort(&self) -> Result<Library, NativeError> {
+            self.load(ORT)
         }
-        Library::load(&self.dir.join(name)).map_err(|error| {
-            if missing_dependency(&error) {
-                NativeError::Dependency
-            } else {
-                NativeError::Load
+
+        pub(super) fn load_sherpa(
+            &self,
+            _: telemetry::TelemetryOff,
+        ) -> Result<Library, NativeError> {
+            self.load(SHERPA)
+        }
+
+        #[cfg(test)]
+        pub(super) fn load_named(&self, name: &str) -> Result<Library, NativeError> {
+            self.load(name)
+        }
+
+        /// Loads the staged DLL `name` by full path while its verified handle is held.
+        fn load(&self, name: &str) -> Result<Library, NativeError> {
+            if !self.files.iter().any(|(staged, _)| *staged == name) {
+                return Err(NativeError::Missing);
             }
-        })
+            Library::load(&self.dir.join(name)).map_err(|error| {
+                if missing_dependency(&error) {
+                    NativeError::Dependency
+                } else {
+                    NativeError::Load
+                }
+            })
+        }
     }
 }
 

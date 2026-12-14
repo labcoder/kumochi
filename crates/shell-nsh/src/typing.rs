@@ -408,8 +408,11 @@ pub(crate) fn field(
                         .submit_behavior(SubmitBehavior::Submit)
                         .on_change(changed)
                         .on_focus(focused)
+                        // shortcut: a late native Enter can carry words the box showed before, so
+                        // it sends only the words shown now; equal words in two panes still pass
+                        // until the field is keyed by what it addresses (OSC-1670).
                         .on_submit(move |words: &str| {
-                            if admitted.get_untracked() {
+                            if admitted.get_untracked() && draft.with_untracked(|d| d == words) {
                                 submit(compose::Input::Send(words.to_owned()));
                             }
                         })
@@ -1708,6 +1711,28 @@ mod tests {
         };
         core.component_event(input, EventKind::SubmitEditing, &submit);
         assert_eq!(ASKED.with_borrow(Clone::clone), ["Send(hello)"]);
+    }
+
+    /// Enter whose words aren't the box's draft, as a late native submit of the words another
+    /// pane showed, asks nothing; Enter on the draft asks to send it. Mutation: send the submit's
+    /// own words.
+    #[test]
+    fn enter_with_words_the_box_no_longer_shows_asks_nothing() {
+        use nsh_core::{EventKind, EventPayload};
+
+        DRAFT.set(Some("for task 4".into()));
+        let (mut core, input, _) = sending(compose::Composer {
+            online: true,
+            ..compose::Composer::default()
+        });
+        for words in ["for task 3", "for task 4"] {
+            let submit = EventPayload::Text {
+                text: words.into(),
+                count: 1,
+            };
+            core.component_event(input, EventKind::SubmitEditing, &submit);
+        }
+        assert_eq!(ASKED.with_borrow(Clone::clone), ["Send(for task 4)"]);
     }
 
     #[test]

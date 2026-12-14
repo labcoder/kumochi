@@ -335,7 +335,7 @@ impl Model {
         if self.lent.is_some() {
             return;
         }
-        let open = task_intent::apply(tab, self.overview.open, &mut self.runs, &mut self.browse);
+        let open = task_intent::apply(tab, self.overview.open(), &mut self.runs, &mut self.browse);
         self.overview.show(open);
         self.overview.acknowledge = tab == Tab::Tasks;
         self.overview.named = false;

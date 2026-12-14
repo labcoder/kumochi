@@ -11,9 +11,24 @@ what this page records.
   [sherpa-onnx v2.0.1](https://github.com/k2-fsa/sherpa-onnx/releases/tag/v2.0.1), SHA-256
   `c3c78220db8bebf97d5f932496165bb3897b163410427d7c021013439c80f183` as the release page
   lists it. It's the CPU build against the dynamic VC runtime (`/MD`).
-- **Shipped:** `sherpa-onnx-c-api.dll` and `onnxruntime.dll` (ONNX Runtime 1.28.2), pinned by
-  size and SHA-256 in `kumochi_protocol::voice::NATIVE_FILES`. The brain checks the hash before
-  it loads either one.
+- **Shipped:** `sherpa-onnx-c-api.dll` and `onnxruntime.dll`, pinned by size and SHA-256 in
+  `kumochi_protocol::voice::NATIVE_FILES`. The brain checks the hash before it loads either one.
+- **ONNX Runtime's provenance:** the archive's `onnxruntime.dll` is ORT 1.28.2 built from
+  Microsoft's source by csukuangfj/onnxruntime-libs, not Microsoft's own binary. sherpa-onnx
+  v2.0.1's `cmake/onnxruntime-win-x64.cmake` takes it from
+  [onnxruntime-libs v1.28.2](https://github.com/csukuangfj/onnxruntime-libs/releases/tag/v1.28.2)'s
+  `onnxruntime-win-x64-MD-Release-1.28.2.tar.bz2`, SHA-256
+  `cdb3c68e317db991f85504e0f0ce5959528fba2c240b6c22e93366e80b3d2d58` (GitHub's digest), whose
+  `onnxruntime.dll` is byte-identical to the pin. That repo's `windows-x64.yaml` checks out
+  microsoft/onnxruntime at tag `v1.28.2` (commit `33ca9628233dc8f002435e868d4c2e9f82766ca1`, the
+  tarball's `GIT_COMMIT_ID`) and runs `build.py --build_shared_lib` in Release, with the
+  dependencies `cmake/deps.txt` pins and no extra execution providers. The workflow was read at
+  `5cc3d2e8`, the commit the release's tag points to; `master` has since added only
+  `onnxruntime_BUILD_UNIT_TESTS=OFF` and a post-build test step. Kumochi keeps this build over
+  Microsoft's `onnxruntime-win-x64-1.28.2.zip` for telemetry (below); both serve C API version 28
+  and export `OrtGetApiBase` at ordinal 1. sherpa-onnx imports it by ordinal 1 alone: `objdump -p`
+  of the two pinned DLLs (2026-12-13) shows ordinal base 1 with ordinal 1 = `OrtGetApiBase` in
+  `onnxruntime.dll`, and `sherpa-onnx-c-api.dll`'s only `onnxruntime.dll` import is ordinal 1.
 - **Not shipped:** `sherpa-onnx-cxx-api.dll`, which Kumochi doesn't call, the `.lib` import
   libraries, and `onnxruntime_providers_shared.dll`, which ORT loads only for shared execution
   providers such as CUDA and which no import table names.
@@ -35,6 +50,40 @@ pins came from `System32`: `combase`, `msvcp_win`, `win32u`, `gdi32`, `gdi32full
 `MSVCP140_1`, `dbghelp`, `OLEAUT32`, `VCRUNTIME140_1`, `dxgi`, `powrprof`, `UMPDC` and
 `directxdatabasehelper`.
 
+## Telemetry
+
+ORT's Windows build always compiles a TraceLogging provider, `Microsoft.ML.ONNXRuntime`
+({3a26b1ff-7484-7484-7484-15261f42614d}), on by default. Its events include `ProcessInfo` (the
+names of Windows services in the process) and `SessionCreation` (model file name, metadata and
+graph hash). What decides where they can go is the provider's group:
+
+- **This build:** the group GUID after the provider name is all zeros (read from the pinned DLL,
+  2026-12-13). Built without `--use_telemetry`, it takes the public `TraceLoggingConfig.h`, which
+  makes a normal provider that joins no ETW provider group. Its events reach only an ETW session
+  that enables this provider by GUID on the same machine; nothing collects them by default.
+- **Microsoft's build** joins group `4f50731a-89cf-4782-b3e0-dce8c90476ba`, which public analyses
+  identify as the group Windows' diagnostic-data service collects, so its events become eligible
+  for Microsoft's telemetry. That's why Kumochi doesn't ship it (owner, 2026-12-13, OSC-1377).
+
+The loader still turns the events off (`platform::sherpa::telemetry`): right after ORT loads and
+before sherpa-onnx does, it calls `OrtGetApiBase()->GetApi(28)->DisableTelemetryEvents(NULL)`.
+If the export, the table or a slot is missing, or the call returns a status, the load fails with
+`Telemetry` and speech input doesn't start. ORT v1.28.2's source says:
+
+- The call ignores its `OrtEnv*` and sets the flag on the platform `Env`
+  (`onnxruntime/core/session/onnxruntime_c_api.cc:308–316`). That `Env` is one function-local
+  static per process (`onnxruntime/core/platform/windows/env.cc:243–245`, `308–311`), holding one
+  `WindowsTelemetry` (`env.h:143`) whose `enabled_` is a class static (`telemetry.cc:145`, set
+  false at `238–240`). sherpa-onnx's envs, created with its recognizer (for example
+  `offline-transducer-nemo-model.cc:36` at `af2d8d81`), go through the same module, and
+  sherpa-onnx never calls `Enable`/`DisableTelemetryEvents` itself.
+- Each of the provider's 24 event writes sits behind that flag. `ProcessInfo`, logged when the
+  first env initializes (`environment.cc:389–391`), returns at `telemetry.cc:247`.
+- It isn't durable: the provider's ETW enable callback sets `enabled_ = (IsEnabled != 0)`
+  (`telemetry.cc:209–221`), so any session that enables the provider later turns the events back
+  on. With this build such a session can only be a local trace started on purpose, so the call is
+  defence in depth, not the control.
+
 **Its own output:** with `debug = 0`, sherpa-onnx still prints one line group to stderr each time
 it resamples a non-16 kHz utterance: `offline-stream.cc:AcceptWaveformImpl:155 Creating a
 resampler:` followed by the input and output sample rates. It names no file, text or audio. The
@@ -46,39 +95,88 @@ must never be captured or routed anywhere.
 
 ## Licenses
 
-| Component | Where | License | How it's known |
-|---|---|---|---|
-| sherpa-onnx | `sherpa-onnx-c-api.dll` | Apache-2.0 | its `LICENSE` |
-| kaldi-native-fbank, kaldi-decoder, kaldifst | `sherpa-onnx-c-api.dll` | Apache-2.0 | linked, by symbol strings |
-| OpenFst | `sherpa-onnx-c-api.dll` | Apache-2.0 | linked, by symbol strings |
-| simple-sentencepiece | `sherpa-onnx-c-api.dll` | Apache-2.0 | linked, by symbol strings |
-| ONNX Runtime | `onnxruntime.dll` | MIT | its `LICENSE` |
-| protobuf, re2, abseil, flatbuffers, cpuinfo, ONNX, PyTorch-derived kernels | `onnxruntime.dll` | BSD-3-Clause, BSD-3-Clause, Apache-2.0, Apache-2.0, BSD-2-Clause, Apache-2.0, BSD-3-Clause | ORT's `ThirdPartyNotices.txt`, and symbol strings |
-| Eigen | `onnxruntime.dll` | MPL-2.0 | ORT's notice; a named MPL-2.0 exception |
-| Boost (header-only parts) | `onnxruntime.dll` | BSL-1.0 | ORT's notice; outside the agreed list, an open owner decision (item 13 of the 2026-11-04 decisions) |
+### `sherpa-onnx-c-api.dll`
 
-**What was checked**, on the reference machine, 2026-11-04:
-- **Direct imports** of both DLLs, with `dumpbin /dependents` (the table above).
-- **ORT's retained `ThirdPartyNotices.txt`**, which lists Eigen (MPL-2.0) and Boost (BSL-1.0). It's
-  a broad inventory: it also names MKL and XNNPACK, so a name there doesn't prove a component is
-  compiled into this CPU build.
-- **Symbol and string searches** of both DLLs, which found none of these:
-  - **espeak-ng** (GPL-3.0) and piper-phonemize. sherpa-onnx dropped espeak-ng in v2.0.0, and the
-    C API DLL carries no espeak API symbol, only the message saying it's no longer used.
-  - **pthreads4w**, which Windows builds don't use.
-  - **Intel MKL**, **oneDNN** and **XNNPACK**, execution providers this build doesn't include.
-    Only their names appear, in ORT's provider list.
+| Component, version | License | How it's known | Allow list |
+|---|---|---|---|
+| sherpa-onnx 2.0.1 | Apache-2.0 | its `LICENSE` | yes |
+| kaldi-native-fbank, kaldi-decoder, kaldifst, OpenFst, simple-sentencepiece | Apache-2.0 | linked, by symbol strings | yes |
+| utf8proc 2.12.0 | MIT; its `utf8proc_data.c` carries the 1991–2007 Unicode, Inc. "COPYRIGHT AND PERMISSION NOTICE" | sherpa-onnx v2.0.1's `cmake/utf8proc.cmake` and link line | MIT yes; the Unicode data notice isn't the Unicode-3.0 text the list names, an open owner decision |
+| hclust-cpp 2026-02-25 (fastcluster) | BSD-2-Clause | seen: `fastclustercpp` | yes |
+| nlohmann/json 3.12.0, with Björn Hoehrmann's UTF-8 decoder and Florian Loitsch's Grisu2 (MIT) and Hedley (CC0-1.0) | MIT | seen: `json_abi_v3_12_0` | MIT yes; Hedley's CC0-1.0 is header macros only |
+| KISS FFT `febd4cae`, through kaldi-native-fbank's `cmake/kissfft.cmake` | BSD-3-Clause | kaldi-native-fbank's link line (`kissfft-float`) | yes |
+| Darts-clone 0.32 (Susumu Yata), vendored in simple-sentencepiece's `csrc/darts.h` | BSD-2-Clause | seen: `Darts::DoubleArrayImpl` and `darts.h` messages | yes |
+| ThreadPool (Jakob Progsch, Václav Zeman), vendored in simple-sentencepiece's `csrc/threadpool.h` | Zlib | built on Windows; sherpa-onnx stubs it only for Android and WASM | yes |
+| **Eigen** 5.0.1, unmodified, from sherpa-onnx's `cmake/eigen.cmake` | **MPL-2.0** | header-only, through kaldi-decoder | **no**: the same named MPL-2.0 exception |
+
+The link graph behind this table is sherpa-onnx v2.0.1's `cmake/*.cmake`, each archive checked
+against the SHA-256 it pins: sherpa-onnx-core links kaldi-native-fbank 1.22.4 (which links KISS
+FFT), utf8proc, kaldi-decoder 0.3.0 (which links kaldifst 1.8.0, which links OpenFst from
+csukuangfj/openfst `v1.8.5-2026-07-09`) and simple-sentencepiece 0.7. kaldi-decoder's own
+`cmake/eigen.cmake` names Eigen 3.4.0, but it isn't used: sherpa-onnx puts its `cmake` folder on
+`CMAKE_MODULE_PATH` first, so kaldi-decoder's `include(eigen)` loads sherpa-onnx's Eigen 5.0.1.
+None of the Apache-2.0 sources has a `NOTICE` file.
+
+Vendored code was checked by scanning every source file of those projects (sherpa-onnx's `csrc`
+and `c-api`, and each linked project's library sources) for license headers and "copied from"
+notes. Besides the two simple-sentencepiece headers above, the copied code is from Kaldi, k2,
+icefall and CATT, all Apache-2.0. Three non-Apache texts are present in the sources but not compiled into
+this DLL: kaldifst's copy of libc++'s `basic_filebuf` (only under `_LIBCPP_VERSION`), `tee-stream.h`
+(only in the websocket servers), and the BSD-licensed `AlignedBox::transform` template in Eigen's
+`Geometry` module, which nothing instantiates. Eigen's LAPACKE and MKL files are off because
+neither `EIGEN_USE_LAPACKE` nor `EIGEN_USE_MKL` is defined.
+
+### `onnxruntime.dll` (csukuangfj/onnxruntime-libs' build)
+
+Versions are ORT v1.28.2's `cmake/deps.txt` pins, which a `build.py` build without `--use_vcpkg`
+fetches. Licenses are from its `ThirdPartyNotices.txt`, which the rebuild's tarball carries
+unchanged and Kumochi retains.
+
+| Component, version | License | In the DLL | Allow list |
+|---|---|---|---|
+| ONNX Runtime 1.28.2 | MIT | yes | yes |
+| protobuf v21.12 | BSD-3-Clause | yes | yes |
+| ONNX v1.22.0 | Apache-2.0 | yes | yes |
+| abseil-cpp 20250814.0 | Apache-2.0 | yes | yes |
+| re2 2024-07-02 | BSD-3-Clause | seen | yes |
+| flatbuffers v23.5.26 | Apache-2.0 | yes | yes |
+| pytorch/cpuinfo `4628dc06` | BSD-2-Clause | seen | yes |
+| nlohmann/json v3.11.3 | MIT | seen: `json_abi_v3_11_3` | yes |
+| Microsoft GSL v4.2.1, wil v1.0.250325.1, SafeInt 3.0.28 | MIT | header-only | yes |
+| HowardHinnant/date v3.0.1 | MIT | header-only | yes |
+| DLPack `5c210da4` | Apache-2.0 | header-only | yes |
+| MurmurHash3, in ORT's own `contrib_ops/cpu/murmur_hash3.cc` | public domain (ORT's notice heads it MIT) | seen | **no**: public domain isn't on the list |
+| **Eigen** `1d8b82b0` from eigen-mirror/eigen, with ORT's `cmake/patches/eigen/s390x-build.patch` and `s390x-build-werror.patch` | **MPL-2.0** | yes, header-only (the CPU thread pool and kernels) | **no**: a named MPL-2.0 exception in `xtask/src/notices/licenses.rs` |
+| **Boost** mp11 `boost-1.82.0` | **BSL-1.0** | header-only | **no**, but `xtask/src/notices/licenses.rs` currently admits BSL-1.0 for this bundle, pending the owner's decision (item 13 of the 2026-11-04 decisions) |
+| mimalloc v2.1.1 | MIT | no: ORT's mimalloc option is off and no mimalloc string appears | yes |
+| FP16, FXdiv, psimd, pthreadpool, XNNPACK, KleidiAI, dnnl, MKL | various | no: XNNPACK-EP and other provider dependencies, off in this build; only provider names appear | n/a |
+
+`deny.toml` governs Cargo crates only, so `cargo deny` can't enforce these tables; the asset policy
+in `xtask/src/notices/licenses.rs` and this page do.
+
+**What was checked:**
+- **Direct imports** of both DLLs, with `dumpbin /dependents` on the reference machine,
+  2026-11-04 (the table above).
+- **Strings** of both pinned DLLs, 2026-12-13, for the components marked "seen", and earlier
+  (2026-11-04) for what isn't there: **espeak-ng** (GPL-3.0) and piper-phonemize (sherpa-onnx
+  dropped espeak-ng in v2.0.0, and only the message saying it's no longer used remains),
+  **pthreads4w**, and **Intel MKL**, **oneDNN** and **XNNPACK**, whose names appear only in
+  ORT's provider list.
+- **ORT's retained `ThirdPartyNotices.txt`**, identical to the one in the rebuild's tarball. It's a
+  broad inventory, so a name there doesn't prove a component is compiled into this CPU build.
 
 **What that doesn't prove:** an import table and the absence of recognizable strings don't
-establish that no other library is statically linked. These checks found no GPL or LGPL code, but
-they aren't a complete license closure for the two DLLs.
+establish that no other library is statically linked, and header-only components leave few
+strings. These checks found no GPL or LGPL code, but they aren't a complete license closure for
+the two DLLs.
 
 **Owed before these DLLs ship** (slice 10's installer):
-- exact-build upstream dependency evidence for this release, or a matching SBOM;
-- the complete notice bundle: ORT's full `ThirdPartyNotices.txt` and every other required upstream
-  license and NOTICE text, beside the DLLs;
-- a pinned Eigen source version, for MPL-2.0 source availability, rather than the project URL alone;
-- the owner's decision on Boost's BSL-1.0 (item 13 of the 2026-11-04 owner decisions);
+- exact-build upstream dependency evidence for this release, or a matching SBOM: the tables
+  above come from the pinned build scripts and string searches, not from the builds' own records;
+- a check that the notice bundle beside the DLLs is complete against that evidence: ORT's full
+  `ThirdPartyNotices.txt` and every other required upstream license and NOTICE text;
+- the owner's decisions on Boost's BSL-1.0, utf8proc's Unicode data notice and MurmurHash3's
+  public-domain dedication;
 - the module-list check after load, warm-up and decode, and the clean-machine prerequisite check.
 
 ## The GPU runtime

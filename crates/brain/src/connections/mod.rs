@@ -4,6 +4,7 @@ pub mod account;
 pub mod anthropic;
 pub(crate) mod authority;
 pub mod catalog;
+pub(crate) mod chat;
 pub mod clock;
 #[cfg(debug_assertions)]
 pub mod draw_check;

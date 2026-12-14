@@ -1048,7 +1048,10 @@ Nothing in the module is `Send`.
 3. **Loads.** ONNX Runtime, then sherpa-onnx, by full path with `LOAD_LIBRARY_SEARCH_SYSTEM32`:
    sherpa-onnx's `onnxruntime.dll` import binds to the one just loaded, and every other import
    comes from the system folder, never from the DLL's folder, `PATH` or the current directory. A
-   missing system dependency, most likely the VC++ runtime, is `Dependency`.
+   missing system dependency, most likely the VC++ runtime, is `Dependency`. Between the two,
+   ONNX Runtime's telemetry events are turned off for the process, so before anything can create
+   an `OrtEnv`; if that call can't be made cleanly it's `Telemetry` (see
+   [voice-natives.md](voice-natives.md#telemetry)).
    Every folder from the volume root down and each verified DLL handle stay open until both
    loads return.
 4. **Inventory.** The closure check runs again, and every module that appeared must be a pin or a

@@ -1397,6 +1397,8 @@ fn kumos_box_and_other_replies_wait_while_a_reply_holds_input() {
         answer(&mut shell, &visit, 3, "and a seat"),
         [(ThreadId(3), busy)]
     );
+    // Kumo's box shows on Chat, so the Tasks tab left.
+    let _ = shell.native(NativeEvent::Tasks(visit, TasksInput::Leave), Instant::now());
     let hello = compose::Input::Send("hello".into());
     let _ = shell.native(NativeEvent::Compose(kumo, hello), Instant::now());
     shell.chat_settle(Instant::now());
@@ -1958,10 +1960,111 @@ fn typed_in_box(shell: &mut Shell, words: &str) {
         NativeEvent::Chat(visit.clone(), chat::Input::Enter),
         Instant::now(),
     );
+    shell.enter_shown_pane(&visit);
     let _ = shell.native(
         NativeEvent::Compose(visit, compose::Input::Send(words.into())),
         Instant::now(),
     );
+}
+
+/// Task 3's box and the task its view shows.
+fn box_on_task_3() -> (Shell, Visit, Visit, Receiver<DataToBrain>) {
+    let (mut shell, visit, sent, _) = openable();
+    let _ = intend(
+        &mut shell,
+        &visit,
+        TasksInput::Open(Open::Task(ThreadId(3))),
+    );
+    let composer = Visit::new(Host::Panel(1));
+    let _ = shell.native(
+        NativeEvent::Chat(composer.clone(), chat::Input::Enter),
+        Instant::now(),
+    );
+    shell.enter_shown_pane(&composer);
+    (shell, visit, composer, sent)
+}
+
+fn sent_to_4(words: &str) -> [DataToBrain; 1] {
+    [DataToBrain::TextSubmit {
+        turn: 1,
+        screen: ScreenChoice::None,
+        thread: Some(ThreadId(4)),
+        text: words.into(),
+    }]
+}
+
+/// Task 3's words, sent after task 4's Open was queued and before task 4 showed, stay in the box:
+/// nothing goes until task 4's box sends from its own pane. Mutation: route a send by its visit
+/// alone in `Model::route`.
+#[test]
+fn a_send_queued_behind_another_tasks_open_waits_for_its_pane() {
+    let (mut shell, visit, composer, sent) = box_on_task_3();
+    let pressed =
+        |words: &str| NativeEvent::Compose(composer.clone(), compose::Input::Send(words.into()));
+    let open = TasksInput::Open(Open::Task(ThreadId(4)));
+    let _ = shell.native(NativeEvent::Tasks(visit, open), Instant::now());
+    let _ = shell.native(pressed("for task 3"), Instant::now());
+    assert_eq!(box_told(&mut shell).0, []);
+    assert_eq!(target(&shell), Target::Task(ThreadId(4)));
+    assert_eq!(typed(&sent), []);
+
+    shell.enter_shown_pane(&composer);
+    let _ = shell.native(pressed("for task 4"), Instant::now());
+    assert_eq!(box_told(&mut shell).0, [Submission::Sent]);
+    assert_eq!(typed(&sent), sent_to_4("for task 4"));
+}
+
+/// A send held for its pair on task 3's pane comes back to no box once task 4 shows, even after
+/// task 4's entry. Mutation: check `held` by its visit and pair alone.
+#[test]
+fn a_held_send_comes_back_only_to_the_pane_it_was_typed_on() {
+    let (mut shell, visit, composer, sent) = box_on_task_3();
+    shell.hold_send(composer.clone(), 1, "for task 3");
+    let open = TasksInput::Open(Open::Task(ThreadId(4)));
+    let _ = shell.native(NativeEvent::Tasks(visit, open), Instant::now());
+    shell.enter_shown_pane(&composer);
+    let _ = shell.apply(LinkEvent::TextReady { generation: 1 });
+    shell.chat_settle(Instant::now());
+    let ready = shell
+        .owed
+        .drain(..)
+        .filter(|owed| matches!(owed, Owed::Next(Next::Compose(Told::Ready(_)))))
+        .count();
+    assert_eq!(ready, 0);
+    assert_eq!(typed(&sent), []);
+}
+
+/// Words the pair's readiness gave back to task 3's box go again only from there: resent after
+/// the box moved to Kumo's chat, they go nowhere and stay in the box; resent on task 3's pane,
+/// they go once. Mutation: route a resend by the pane the box shows now.
+#[test]
+fn a_resend_goes_only_where_its_words_were_first_sent() {
+    for moved in [true, false] {
+        let (mut shell, visit, composer, sent) = box_on_task_3();
+        shell.hold_send(composer.clone(), 1, "yes");
+        let _ = shell.apply(LinkEvent::TextReady { generation: 1 });
+        if moved {
+            let _ = shell.native(NativeEvent::Tasks(visit, TasksInput::Leave), Instant::now());
+        }
+        let resend = compose::Input::Resend("yes".into());
+        let _ = shell.native(NativeEvent::Compose(composer, resend), Instant::now());
+        let sent_now = typed(&sent);
+        if moved {
+            assert_eq!(box_told(&mut shell).0, []);
+            assert_eq!(sent_now, []);
+        } else {
+            assert_eq!(box_told(&mut shell).0, [Submission::Sent]);
+            assert_eq!(
+                sent_now,
+                [DataToBrain::TextSubmit {
+                    turn: 1,
+                    screen: ScreenChoice::None,
+                    thread: Some(ThreadId(3)),
+                    text: "yes".into(),
+                }]
+            );
+        }
+    }
 }
 
 #[test]
