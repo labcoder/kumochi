@@ -1091,26 +1091,6 @@ impl Shell {
         {
             return None;
         }
-        if self.link_stopped()
-            && matches!(
-                event,
-                NativeEvent::OpenTyping
-                    | NativeEvent::TrayClicked
-                    | NativeEvent::PeekClicked
-                    | NativeEvent::Picked(Pick::Open | Pick::Window(_))
-                    | NativeEvent::Keys {
-                        effect: KeyEffect::OpenInput
-                            | KeyEffect::CheckedOpen(_)
-                            | KeyEffect::Recognized(_)
-                            | KeyEffect::CheckedHold(..),
-                        ..
-                    }
-            )
-        {
-            // Nothing that needs the brain starts: the press shows the failure's line again.
-            self.surface(SurfaceEvent::Peek(PeekEvent::Failed(now)), now);
-            return None;
-        }
         let next = match event {
             NativeEvent::Chat(visit, input) => {
                 self.chat_input(visit, input);
@@ -1749,9 +1729,10 @@ impl Shell {
     }
 
     /// A cold start's link stopped before settings said where the dock goes: the bound or
-    /// binding dock goes to its default place, to offer Retry there.
+    /// binding dock, never placed, goes to its default place to offer Retry there. One whose
+    /// placement already failed can't, and the shell quits as before.
     fn place_for_retry(&mut self) -> bool {
-        if self.asked.is_none() || self.dock.settled() {
+        if self.asked.is_none() || self.dock.settled() || self.placing.shown() != Shown::Hidden {
             return false;
         }
         self.offer = Offer::Placing;

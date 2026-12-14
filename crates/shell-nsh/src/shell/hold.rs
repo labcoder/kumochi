@@ -327,7 +327,7 @@ impl Shell {
                 );
                 self.owner(|mut owner, cx| owner.key_down(&cx, off, gesture, stamp, qpc));
                 // A shell that refuses the chord's hold and typing panel opens no peek from it.
-                if !self.inert() && !matches!(self.page, Page::Welcome(_)) {
+                if !self.inert() && !matches!(self.page, Page::Welcome(_)) && !self.link_stopped() {
                     self.owed.push(Owed::Next(Next::ChordDown));
                 }
                 return;
@@ -343,8 +343,10 @@ impl Shell {
                 if generation.is_ok() {
                     self.hold.escape = Some(gesture);
                 }
+                let stopped = self.link_stopped();
                 let refused = self.inert()
                     || matches!(self.page, Page::Welcome(_))
+                    || stopped
                     || checked.is_some_and(|lease| !self.shortcut_current(lease));
                 // A refused gate arms nothing, so the dispatcher retires it and its inhibit.
                 self.hold
@@ -355,6 +357,9 @@ impl Shell {
                         owner::unused(&self.hold.gates, &self.link, token, None);
                     }
                     self.release_talk();
+                    if stopped {
+                        self.surface(SurfaceEvent::Peek(PeekEvent::Failed(now)), now);
+                    }
                     return;
                 }
                 let generation = match (cut, generation) {

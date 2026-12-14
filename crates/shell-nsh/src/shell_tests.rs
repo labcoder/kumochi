@@ -2939,9 +2939,43 @@ fn a_cold_stopped_link_quits_when_its_dock_cannot_be_placed() {
     assert_eq!(owed(&mut shell), ["quit"]);
 }
 
-/// While the link is stopped nothing that needs the brain starts: the shortcut, a hold, the
-/// peek, the tray icon and its Open and window picks each show the failure's line again
-/// instead. Retry still works. Mutation: drop the gate.
+/// One way a user asks for something while the link is stopped.
+#[derive(Debug)]
+enum Press {
+    Native(Box<NativeEvent>),
+    /// An item picked from the tray's menu, the route both trays send.
+    Menu(Pick),
+    /// The talk chord held down until it is recognized.
+    Hold(GestureId),
+}
+
+fn press(shell: &mut Shell, press: Press, at: Instant) {
+    match press {
+        Press::Native(event) => assert!(shell.native(*event, at).is_none()),
+        Press::Menu(pick) => {
+            shell.native(NativeEvent::TrayMenu([0, 0]), at);
+            let ticket = shell
+                .owed
+                .drain(..)
+                .find_map(|owed| match owed {
+                    Owed::Next(Next::Tray(tray::Ask::Menu(ticket, ..))) => Some(ticket),
+                    _ => None,
+                })
+                .expect("the menu is asked");
+            let closed = tray::Reply::MenuClosed(ticket, Some(pick));
+            assert!(shell.native(NativeEvent::Tray(closed), at).is_none());
+        }
+        Press::Hold(gesture) => {
+            hold_tests::warm(shell, gesture, at);
+            hold_tests::recognize(shell, gesture, None, at);
+        }
+    }
+}
+
+/// While the link is stopped nothing that needs the brain starts: the shortcut, typing, the
+/// peek, the tray icon, the tray menu's Open and window items and a hold each show the failure's
+/// line again instead. Retry still works. Mutation: drop the stopped check at the open or the
+/// hold.
 #[test]
 fn a_stopped_link_arms_only_retry_and_quit() {
     let now = Instant::now();
@@ -2956,34 +2990,55 @@ fn a_stopped_link_arms_only_retry_and_quit() {
     owed(&mut shell);
     let later = now + Duration::from_secs(60);
     let presses = [
-        NativeEvent::Keys {
+        Press::Native(Box::new(NativeEvent::Keys {
             stamp: 1,
             effect: KeyEffect::OpenInput,
-        },
-        NativeEvent::Keys {
-            stamp: 1,
-            effect: KeyEffect::Recognized(GestureId(3)),
-        },
-        NativeEvent::OpenTyping,
-        NativeEvent::PeekClicked,
-        NativeEvent::TrayClicked,
-        NativeEvent::Picked(Pick::Open),
-        NativeEvent::Picked(Pick::Window(Tab::Chat)),
-        NativeEvent::Picked(Pick::Window(Tab::Settings)),
+        })),
+        Press::Native(Box::new(NativeEvent::OpenTyping)),
+        Press::Native(Box::new(NativeEvent::PeekClicked)),
+        Press::Native(Box::new(NativeEvent::TrayClicked)),
+        Press::Menu(Pick::Open),
+        Press::Menu(Pick::Window(Tab::Chat)),
+        Press::Menu(Pick::Window(Tab::Settings)),
+        Press::Hold(GestureId(3)),
     ];
-    for (n, press) in presses.into_iter().enumerate() {
-        let name = format!("{press:?}");
+    for (n, each) in presses.into_iter().enumerate() {
+        let name = format!("{each:?}");
+        // A refused hold gives back the talk Esc its keys took before the line shows, as on the
+        // welcome; one the owner heard shows its own notice first and gives the Esc back after.
+        let expected: &[&str] = match each {
+            Press::Hold(_) => &["talk escape GestureId(3)", "peek Some(Open)", "wake"],
+            _ => &["peek Some(Open)", "wake"],
+        };
         let at = later + Duration::from_secs(60) * u32::try_from(n).expect("few");
         shell.native(NativeEvent::Tick, at);
         owed(&mut shell);
-        assert!(shell.native(press, at).is_none(), "{name}");
+        press(&mut shell, each, at);
         shell.native(NativeEvent::Tick, at);
-        assert_eq!(owed(&mut shell), ["peek Some(Open)", "wake"], "{name}");
+        assert_eq!(owed(&mut shell), expected, "{name}");
         assert_eq!(shell.copy.status_word(), Text::PeekStoreFull, "{name}");
-        assert_eq!(shell.keys.current, None, "{name}: no hold began");
+        assert!(shell.panel().is_none(), "{name}: nothing opened");
     }
     assert!(pick(&mut shell, Pick::Retry(1), later).is_none());
     assert_eq!(owed(&mut shell), ["retry", "reconnecting", "withdraw"]);
+}
+
+/// A stop after the dock's placement already failed can't place it for Retry, so the shell
+/// quits as before. Mutation: place it for Retry anyway, which waits on nothing.
+#[test]
+fn a_stopped_link_quits_when_the_dock_s_placement_already_failed() {
+    let now = Instant::now();
+    let mut shell = Shell::new(LinkHandle::detached());
+    let bind = shell.start(WIRED, now).expect("wired");
+    assert!(shell.native(answered(&bind), now).is_none(), "bound");
+    let place = pick(&mut shell, Pick::Position(DockPosition::TopLeft), now).expect("placed");
+    let refused = place.request.answer(Outcome::Failed(Failure::Refused));
+    assert!(shell.native(NativeEvent::Receipt(refused), now).is_none());
+    owed(&mut shell);
+    assert_eq!(
+        name(shell.apply(LinkEvent::State(LinkState::StoreFull)).as_ref()),
+        "quit"
+    );
 }
 
 /// Kumo's facts and the wakes the events so far owed the root, in order.
