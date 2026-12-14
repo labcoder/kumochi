@@ -1,5 +1,5 @@
 diff --git a/Cargo.toml b/Cargo.toml
-index 605cf1b..5aacf3e 100644
+index 605cf1b..cde0299 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -1,3 +1,4 @@
@@ -15,7 +15,16 @@ index 605cf1b..5aacf3e 100644
  browser = []
  crypto = [
      "js-core",
-@@ -81,18 +83,26 @@ version = "0.5"
+@@ -55,6 +57,8 @@ shader = [
+     "dep:block2",
+     "dep:windows",
+ ]
++# Hooks a platform crate's own tests use: removing a DX12 device, failing a visual's waits.
++test-support = []
+ updater = ["nsh-core/updater"]
+ websocket = [
+     "nsh-core/websocket",
+@@ -81,18 +85,26 @@ version = "0.5"
  version = "0.4"
  
  [dependencies.nsh-core]
@@ -42,7 +51,7 @@ index 605cf1b..5aacf3e 100644
  version = "0.9.0"
  optional = true
  
-@@ -144,6 +154,8 @@ default-features = false
+@@ -144,6 +156,8 @@ default-features = false
  version = "0.5"
  
  [dev-dependencies.nsh-base]
@@ -51,7 +60,7 @@ index 605cf1b..5aacf3e 100644
  version = "0.9.0"
  features = [
      "editor",
-@@ -155,11 +167,15 @@ features = [
+@@ -155,11 +169,15 @@ features = [
  default-features = false
  
  [dev-dependencies.nsh-bundler]
@@ -67,7 +76,7 @@ index 605cf1b..5aacf3e 100644
  version = "0.9.0"
  features = ["shader"]
  
-@@ -167,6 +183,8 @@ features = ["shader"]
+@@ -167,6 +185,8 @@ features = ["shader"]
  version = "0.9.0"
  
  [dev-dependencies.nsh-js]
@@ -76,7 +85,7 @@ index 605cf1b..5aacf3e 100644
  version = "0.9.0"
  features = ["websocket"]
  default-features = false
-@@ -196,6 +214,8 @@ version = "2"
+@@ -196,6 +216,8 @@ version = "2"
  default-features = false
  
  [target.'cfg(not(target_arch = "wasm32"))'.dependencies.nsh-updater]
@@ -86,7 +95,7 @@ index 605cf1b..5aacf3e 100644
  optional = true
  
 diff --git a/src/frames.rs b/src/frames.rs
-index bcbde23..5f527c1 100644
+index bcbde23..798965f 100644
 --- a/src/frames.rs
 +++ b/src/frames.rs
 @@ -1,3 +1,4 @@
@@ -179,7 +188,9 @@ index bcbde23..5f527c1 100644
 +        upload.buffer.unmap();
 +        encoder.map_buffer_on_submit(&upload.buffer, wgpu::MapMode::Write, .., upload.on_mapped());
 +        Some(&upload.buffer)
-+    }
+     }
+-    if let Some((buffer, bytes)) = &writes.uniforms {
+-        queue.write_buffer(buffer, 0, bytes);
 +
 +    /// How many buffers it holds.
 +    #[cfg(test)]
@@ -211,9 +222,7 @@ index bcbde23..5f527c1 100644
 +            .mapped
 +            .swap(false, Ordering::AcqRel)
 +            .then_some(upload)
-     }
--    if let Some((buffer, bytes)) = &writes.uniforms {
--        queue.write_buffer(buffer, 0, bytes);
++    }
 +
 +    /// Marks it free once a map of it succeeds.
 +    fn on_mapped(&self) -> impl FnOnce(Result<(), wgpu::BufferAsyncError>) + Send + 'static {
@@ -322,7 +331,7 @@ index bcbde23..5f527c1 100644
      target: Option<Target>,
      serial: u64,
      frame: Frame,
-@@ -257,6 +388,195 @@ pub(crate) struct FrameTarget {
+@@ -257,6 +388,206 @@ pub(crate) struct FrameTarget {
      /// back ([`Self::show_on_window`]).
      #[cfg(target_os = "android")]
      window: Option<Window>,
@@ -384,6 +393,16 @@ index bcbde23..5f527c1 100644
 +    pub(crate) fn drop_visual(&mut self) {
 +        if self.visual.take().is_some() {
 +            self.on_surfaces = true;
++        }
++    }
++
++    /// Makes every wait on its visual's swap chain fail from now on, as a
++    /// lost swap chain's does (tests only).
++    #[cfg(feature = "test-support")]
++    pub(crate) fn fail_visual_waits(&mut self) {
++        if let Some(visual) = self.visual.as_mut() {
++            visual.waitable = Some(0);
++            visual.token = false;
 +        }
 +    }
 +
@@ -478,7 +497,8 @@ index bcbde23..5f527c1 100644
 +        let failed = std::cell::Cell::new(false);
 +        let ready = || {
 +            waitable.is_none_or(|w| {
-+                // SAFETY: the live swap chain's waitable, polled without waiting.
++                // SAFETY: the live swap chain's waitable (or a null one a test made
++                // fail), polled without waiting.
 +                let wait = unsafe { WaitForSingleObject(HANDLE(w as _), 0) };
 +                failed.set(wait == WAIT_FAILED);
 +                wait == WAIT_OBJECT_0
@@ -518,7 +538,7 @@ index bcbde23..5f527c1 100644
  }
  
  #[cfg(target_os = "android")]
-@@ -419,6 +739,10 @@ impl FrameTarget {
+@@ -419,6 +750,10 @@ impl FrameTarget {
                      self.previous = Some(old);
                  }
                  self.surfaces = Some(crate::shader_surfaces::Surfaces::new(width, height));
@@ -529,7 +549,7 @@ index bcbde23..5f527c1 100644
              }
              match self.surfaces.as_mut().expect("surfaces").free(device) {
                  Ok(Some(_)) => return Some(crate::shader_surfaces::FORMAT),
-@@ -438,6 +762,10 @@ impl FrameTarget {
+@@ -438,6 +773,10 @@ impl FrameTarget {
          if let Some(config) = self.window.as_ref().and_then(|w| w.config.as_ref()) {
              return Some(config.format);
          }
@@ -540,7 +560,7 @@ index bcbde23..5f527c1 100644
          #[cfg(not(any(target_vendor = "apple", windows)))]
          let _ = (device, width, height);
          Some(texture_format(format))
-@@ -467,6 +795,10 @@ impl FrameTarget {
+@@ -467,6 +806,10 @@ impl FrameTarget {
          if self.window.is_some() {
              return self.acquire();
          }
@@ -551,7 +571,7 @@ index bcbde23..5f527c1 100644
          if self
              .target
              .as_ref()
-@@ -493,6 +825,11 @@ impl FrameTarget {
+@@ -493,6 +836,11 @@ impl FrameTarget {
                  let window = self.window.as_ref().expect("window");
                  &window.current.as_ref().expect("an acquired texture").1
              }
@@ -563,7 +583,7 @@ index bcbde23..5f527c1 100644
          }
      }
  
-@@ -506,10 +843,10 @@ impl FrameTarget {
+@@ -506,10 +854,10 @@ impl FrameTarget {
          destination: Destination,
          encoder: wgpu::CommandEncoder,
      ) {
@@ -576,7 +596,7 @@ index bcbde23..5f527c1 100644
      /// destination is busy as soon as the frame is queued, before the
      /// submitting thread finishes the encoder and sends it to the GPU.
      pub(crate) fn submit_on(
-@@ -518,7 +855,6 @@ impl FrameTarget {
+@@ -518,7 +866,6 @@ impl FrameTarget {
          send: Option<&dyn Fn(Submission)>,
          destination: Destination,
          mut encoder: wgpu::CommandEncoder,
@@ -584,7 +604,7 @@ index bcbde23..5f527c1 100644
      ) {
          self.serial += 1;
          let completion = match destination {
-@@ -531,7 +867,6 @@ impl FrameTarget {
+@@ -531,7 +878,6 @@ impl FrameTarget {
              ),
              #[cfg(windows)]
              Destination::Surface(i) => {
@@ -592,7 +612,7 @@ index bcbde23..5f527c1 100644
                  queue.submit([encoder.finish()]);
                  self.surfaces
                      .as_mut()
-@@ -547,13 +882,28 @@ impl FrameTarget {
+@@ -547,13 +893,28 @@ impl FrameTarget {
                  let window = self.window.as_mut().expect("window");
                  let (texture, view) = window.current.take().expect("an acquired texture");
                  drop(view);
@@ -622,7 +642,7 @@ index bcbde23..5f527c1 100644
              Destination::Readback(i) => {
                  let target = self.target.as_mut().expect("target");
                  let (width, height, stride) = (target.width, target.height, target.stride);
-@@ -585,7 +935,6 @@ impl FrameTarget {
+@@ -585,7 +946,6 @@ impl FrameTarget {
              }
          };
          let submission = Submission {
@@ -630,7 +650,7 @@ index bcbde23..5f527c1 100644
              encoder,
              completion,
          };
-@@ -645,6 +994,10 @@ impl FrameTarget {
+@@ -645,6 +1005,10 @@ impl FrameTarget {
          #[cfg(windows)]
          {
              self.previous = None;
@@ -641,7 +661,7 @@ index bcbde23..5f527c1 100644
          }
          had
      }
-@@ -694,6 +1047,12 @@ impl FrameTarget {
+@@ -694,6 +1058,12 @@ impl FrameTarget {
          if let Some(window) = &mut self.window {
              return std::mem::take(&mut window.presented);
          }
@@ -654,7 +674,7 @@ index bcbde23..5f527c1 100644
          self.target.as_ref().is_some_and(|target| {
              target
                  .newest_mapped()
-@@ -793,7 +1152,6 @@ pub(crate) mod tests {
+@@ -793,7 +1163,6 @@ pub(crate) mod tests {
                  Some(&|submission| queued.set(Some(submission))),
                  destination,
                  encoder,
@@ -686,15 +706,30 @@ index 5f356aa..d138d3c 100644
              match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
                  power_preference: wgpu::PowerPreference::HighPerformance,
 diff --git a/src/lib.rs b/src/lib.rs
-index 43bac73..48f1b6b 100644
+index 43bac73..432ad2c 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -1,3 +1,4 @@
-+// Modified for Kumochi: ordered native reader scroll samples (docs/development/shell-nsh.md).
+@@ -1,3 +1,5 @@
++// Modified for Kumochi: ordered native reader scroll samples; test hooks kept out of release builds
++// (docs/development/shell-nsh.md).
  //! The engine thread of one surface.
  //!
  //! The engine owns a [`nsh_core::Core`] on a dedicated thread and runs one
-@@ -1664,6 +1665,7 @@ const MAX_FLUSH_ROUNDS: usize = 64;
+@@ -12,6 +14,13 @@
+ #[cfg(all(feature = "browser", target_arch = "wasm32", not(feature = "js-core")))]
+ pub mod browser;
+ 
++// A build that selects test targets turns `test-support` on for its binaries too, and these hooks
++// remove a Direct3D 12 device or fail a visual's waits, so no optimized build may carry them.
++#[cfg(all(windows, feature = "test-support", not(debug_assertions)))]
++compile_error!(
++    "nsh-engine's test-support hooks are for debug test builds: build release binaries without test targets, as in `cargo build --release`"
++);
++
+ mod access;
+ mod app_directory;
+ mod cache;
+@@ -1664,6 +1673,7 @@ const MAX_FLUSH_ROUNDS: usize = 64;
  enum Message {
      Event(NodeId, EventKind, EventPayload),
      Scroll(NodeId, Point<Points>, u32),
@@ -702,7 +737,7 @@ index 43bac73..48f1b6b 100644
      KeyScrolled(NodeId, nsh_core::scroll::KeyMove),
      Kept(Vec<NodeId>),
      ContentCulling(bool),
-@@ -1904,6 +1906,18 @@ impl EngineControl {
+@@ -1904,6 +1914,18 @@ impl EngineControl {
          let _ = self.tx.send(Message::Scroll(id, offset, applied));
      }
  
@@ -721,7 +756,7 @@ index 43bac73..48f1b6b 100644
      /// Reports that a scroll key moved scroll view `id` by `key_move`. Sent
      /// after the platform started its own key scroll, for every key move
      /// and not End alone: the core takes a list on to its real end from
-@@ -4982,6 +4996,7 @@ fn ui_environment(env: &Environment, window: Size<Points>) -> nsh_core::element:
+@@ -4982,6 +5004,7 @@ fn ui_environment(env: &Environment, window: Size<Points>) -> nsh_core::element:
          font_scale: env.font_scale,
          reduce_motion: env.reduce_motion,
          screen_reader: env.screen_reader,
@@ -729,7 +764,7 @@ index 43bac73..48f1b6b 100644
          reads_active_descendants: env.reads_active_descendants,
          rtl: env.rtl,
          pixel_ratio: env.pixel_ratio,
-@@ -5301,6 +5316,11 @@ fn handle<M: TextEngine>(script: Option<&Script>, state: &mut State<M>, message:
+@@ -5301,6 +5324,11 @@ fn handle<M: TextEngine>(script: Option<&Script>, state: &mut State<M>, message:
                  log::info!(target: "nsh::perf", "event js: {}µs", start.elapsed().as_micros());
              }
          }
@@ -743,10 +778,10 @@ index 43bac73..48f1b6b 100644
              let (x, y) = (offset.x.0, offset.y.0);
 diff --git a/src/shader/dx12.rs b/src/shader/dx12.rs
 new file mode 100644
-index 0000000..00b89e6
+index 0000000..d4a1aec
 --- /dev/null
 +++ b/src/shader/dx12.rs
-@@ -0,0 +1,326 @@
+@@ -0,0 +1,328 @@
 +// Modified for Kumochi: Windows shader recovery and frames on visuals (docs/development/shell-nsh.md).
 +//! Open a different device on the removed device's adapter. Never fall back to the singleton.
 +
@@ -878,6 +913,7 @@ index 0000000..00b89e6
 +
 +    /// A proved device on this one's adapter, apart from it (as [`Renderer::replace_dx12`]
 +    /// opens), for a test to remove without removing the process's own device.
++    #[cfg(feature = "test-support")]
 +    #[doc(hidden)]
 +    pub fn independent_for_test(&self) -> Option<Renderer> {
 +        independent(&self.dx12.as_ref()?.raw, self.format)
@@ -885,6 +921,7 @@ index 0000000..00b89e6
 +
 +    /// Removes this DX12 device once its queue is at rest, as a driver reset would: only for
 +    /// a test in a process of its own.
++    #[cfg(feature = "test-support")]
 +    #[doc(hidden)]
 +    pub fn remove_dx12_for_test(&self) -> bool {
 +        use windows::Win32::Graphics::Direct3D12::ID3D12Device5;
@@ -1074,7 +1111,7 @@ index 0000000..00b89e6
 +    copied
 +}
 diff --git a/src/shader.rs b/src/shader.rs
-index f78dae3..40f4ea3 100644
+index f78dae3..bbe996f 100644
 --- a/src/shader.rs
 +++ b/src/shader.rs
 @@ -1,3 +1,4 @@
@@ -1361,7 +1398,7 @@ index f78dae3..40f4ea3 100644
                  self.frames.clear_frame();
                  self.compiling = false;
              }
-@@ -1326,6 +1414,62 @@ impl ShaderView {
+@@ -1326,6 +1414,70 @@ impl ShaderView {
          self.frames.on_window()
      }
  
@@ -1401,6 +1438,14 @@ index f78dae3..40f4ea3 100644
 +        self.dirty = true;
 +    }
 +
++    /// Windows: every wait on its visual's swap chain fails from now on,
++    /// as a lost one's does: for a platform crate's tests.
++    #[cfg(all(windows, feature = "test-support"))]
++    #[doc(hidden)]
++    pub fn fail_visual_waits_for_test(&mut self) {
++        self.frames.fail_visual_waits();
++    }
++
 +    /// Windows: whether the visual its frames go to shows one of them.
 +    #[cfg(windows)]
 +    pub fn visual_shown(&self) -> bool {
@@ -1424,7 +1469,7 @@ index f78dae3..40f4ea3 100644
      /// Windows: the texture of the last frame collected, while its frames go
      /// to textures ([`Self::show_on_surfaces`]): premultiplied BGRA pixels,
      /// the size of the box and its overflow. A new one each time
-@@ -1353,6 +1497,10 @@ impl ShaderView {
+@@ -1353,6 +1505,10 @@ impl ShaderView {
              return self.frames.clear_frame();
          }
          let _ = renderer.device.poll(wgpu::PollType::Poll);
@@ -1435,7 +1480,7 @@ index f78dae3..40f4ea3 100644
          self.frames.collect()
      }
  
-@@ -1385,6 +1533,15 @@ impl ShaderView {
+@@ -1385,6 +1541,15 @@ impl ShaderView {
              return self.frames.clear_frame();
          }
          let collected = self.collect_frame(renderer);
@@ -1451,7 +1496,7 @@ index f78dae3..40f4ea3 100644
          if !self.active() {
              self.dirty = false;
              self.compiling = false;
-@@ -1400,6 +1557,9 @@ impl ShaderView {
+@@ -1400,6 +1565,9 @@ impl ShaderView {
          #[cfg(target_os = "android")]
          self.frames
              .configure_window(&renderer.adapter, &renderer.device, width, height);
@@ -1461,7 +1506,7 @@ index f78dae3..40f4ea3 100644
          let Some(format) =
              self.frames
                  .surface_format(&renderer.device, renderer.format, width, height)
-@@ -1426,31 +1586,29 @@ impl ShaderView {
+@@ -1426,31 +1594,29 @@ impl ShaderView {
          {
              self.bindings = Some(bindings(renderer, size, layout, &self.pictures));
          }
@@ -1509,7 +1554,7 @@ index f78dae3..40f4ea3 100644
          {
              let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                  label: Some("nsh shader"),
-@@ -1477,7 +1635,6 @@ impl ShaderView {
+@@ -1477,7 +1643,6 @@ impl ShaderView {
              Some(&|frame| renderer.submit(frame)),
              destination,
              encoder,
@@ -1517,7 +1562,7 @@ index f78dae3..40f4ea3 100644
          );
          self.dirty = false;
          let revision = layer.source_revision;
-@@ -1485,8 +1642,7 @@ impl ShaderView {
+@@ -1485,8 +1650,7 @@ impl ShaderView {
              self.drawn_revision = revision;
              self.first_frame = Some(revision);
          }
@@ -1527,7 +1572,7 @@ index f78dae3..40f4ea3 100644
      }
  
      /// The source revision whose first frame [`Self::render`] drew since the
-@@ -1637,13 +1793,11 @@ fn bindings(
+@@ -1637,13 +1801,11 @@ fn bindings(
          group,
          layout,
          size,
@@ -1543,7 +1588,7 @@ index f78dae3..40f4ea3 100644
  /// Writes `words` into `bytes`, four bytes each.
  fn write_words(bytes: &mut [u8], words: &[u32]) {
      for (to, word) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(words) {
-@@ -1651,37 +1805,46 @@ fn write_words(bytes: &mut [u8], words: &[u32]) {
+@@ -1651,37 +1813,46 @@ fn write_words(bytes: &mut [u8], words: &[u32]) {
      }
  }
  
@@ -1620,7 +1665,7 @@ index f78dae3..40f4ea3 100644
  }
  
  /// How many words a slot of `kind` writes ([`ShaderLayer::write_slot`]).
-@@ -1703,6 +1866,16 @@ mod tests {
+@@ -1703,6 +1874,16 @@ mod tests {
  
      use super::*;
  
@@ -1637,7 +1682,7 @@ index f78dae3..40f4ea3 100644
      fn layer(source: &str, uniforms: &[(&str, UniformValue)]) -> Arc<ShaderLayer> {
          let values: Vec<_> = uniforms
              .iter()
-@@ -1752,31 +1925,6 @@ mod tests {
+@@ -1752,31 +1933,6 @@ mod tests {
          assert_eq!(lookup(&mut view, Pipeline::Refused), None);
      }
  
@@ -1669,7 +1714,7 @@ index f78dae3..40f4ea3 100644
      #[test]
      fn an_animated_slot_dirties_the_view_only_when_its_words_change() {
          let mut view = ShaderView::default();
-@@ -1812,7 +1960,7 @@ mod tests {
+@@ -1812,7 +1968,7 @@ mod tests {
      /// An animated frame's main-thread work on its uniforms: a slot moved
      /// and the frame's writes, before (the uniforms copied to compare, a
      /// list of two writes with bytes of their own) and after (the slot's
@@ -1678,7 +1723,7 @@ index f78dae3..40f4ea3 100644
      /// `cargo test --release -p nsh-engine --features shader --lib
      /// bench_animated_frame_writes -- --ignored --nocapture`.
      #[test]
-@@ -1844,6 +1992,8 @@ mod tests {
+@@ -1844,6 +2000,8 @@ mod tests {
                  Points::ZERO,
              )
          };
@@ -1687,7 +1732,7 @@ index f78dae3..40f4ea3 100644
          let start = Instant::now();
          for i in 0..FRAMES {
              let before = view.words.clone();
-@@ -1854,12 +2004,14 @@ mod tests {
+@@ -1854,12 +2012,14 @@ mod tests {
              black_box((changed, writes));
          }
          let before = start.elapsed();
@@ -1705,7 +1750,7 @@ index f78dae3..40f4ea3 100644
          }
          let after = start.elapsed();
          let each = |d: Duration| d.as_secs_f64() * 1e9 / f64::from(FRAMES);
-@@ -1939,6 +2091,82 @@ mod tests {
+@@ -1939,6 +2099,82 @@ mod tests {
          assert_eq!(pixel(&f, 3, 1), [0, 255, 0, 255]);
      }
  
@@ -1788,7 +1833,7 @@ index f78dae3..40f4ea3 100644
      #[test]
      fn time_runs_and_pauses() {
          let Some(renderer) = Renderer::new(PixelFormat::Bgra) else {
-@@ -2842,6 +3070,183 @@ mod tests {
+@@ -2842,6 +3078,183 @@ mod tests {
          Some(renderer)
      }
  
@@ -1972,7 +2017,7 @@ index f78dae3..40f4ea3 100644
      #[cfg(windows)]
      #[test]
      fn frames_on_shared_textures_have_the_pixels_read_back_ones_have() {
-@@ -2907,6 +3312,19 @@ mod tests {
+@@ -2907,6 +3320,19 @@ mod tests {
          texture_frame(&mut view, &renderer);
          assert_eq!(view.frame().serial, 2);
          assert_eq!(view.frame().width, 0, "nothing is read back");

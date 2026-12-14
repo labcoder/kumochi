@@ -129,6 +129,7 @@ impl Renderer {
 
     /// A proved device on this one's adapter, apart from it (as [`Renderer::replace_dx12`]
     /// opens), for a test to remove without removing the process's own device.
+    #[cfg(feature = "test-support")]
     #[doc(hidden)]
     pub fn independent_for_test(&self) -> Option<Renderer> {
         independent(&self.dx12.as_ref()?.raw, self.format)
@@ -136,6 +137,7 @@ impl Renderer {
 
     /// Removes this DX12 device once its queue is at rest, as a driver reset would: only for
     /// a test in a process of its own.
+    #[cfg(feature = "test-support")]
     #[doc(hidden)]
     pub fn remove_dx12_for_test(&self) -> bool {
         use windows::Win32::Graphics::Direct3D12::ID3D12Device5;

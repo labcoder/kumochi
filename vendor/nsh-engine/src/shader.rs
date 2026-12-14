@@ -1450,6 +1450,14 @@ impl ShaderView {
         self.dirty = true;
     }
 
+    /// Windows: every wait on its visual's swap chain fails from now on,
+    /// as a lost one's does: for a platform crate's tests.
+    #[cfg(all(windows, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn fail_visual_waits_for_test(&mut self) {
+        self.frames.fail_visual_waits();
+    }
+
     /// Windows: whether the visual its frames go to shows one of them.
     #[cfg(windows)]
     pub fn visual_shown(&self) -> bool {

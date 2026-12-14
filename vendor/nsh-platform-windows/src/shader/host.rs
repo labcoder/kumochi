@@ -253,6 +253,8 @@ fn eligible(
 /// After a frame of a window of the app's own: does what its pass asked
 /// of its fills' hosting.
 pub(crate) fn window_drawn() {
+    #[cfg(test)]
+    PRESENTED.with(|p| p.set(p.get() + 1));
     if ASKED.with(|a| a.borrow().is_empty()) {
         return;
     }
@@ -408,6 +410,19 @@ thread_local! {
     static BITMAPS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The frames of windows of the app's own presented on this thread (tests only).
+    static PRESENTED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// How many frames of windows of the app's own were presented on this
+/// thread, each doing what its pass asked (tests only).
+#[cfg(test)]
+pub(crate) fn presented_for_test() -> u32 {
+    PRESENTED.with(std::cell::Cell::get)
+}
+
 /// How many fill frames windows drew on this thread (tests only).
 #[cfg(test)]
 pub(crate) fn bitmaps_for_test() -> u32 {
@@ -443,6 +458,24 @@ pub(crate) fn promoting_for_test(view: &NshView) {
     if let Host::Hosted(item) = &shader.host {
         shader.host = Host::Promoting(item.clone());
     }
+}
+
+/// What a window pass whose frame was never presented asked of `view`'s
+/// fill: promoting it (tests only).
+#[cfg(test)]
+pub(crate) fn unpresented_promote_for_test(view: &NshView) {
+    let state = view.state();
+    let shader = state.shader.as_ref().expect("a fill");
+    ask(&shader.surface, state.id, Ask::Promote);
+}
+
+/// Every wait on the swap chain of the visual `view`'s fill presents to
+/// fails from now on, as a lost one's does (tests only).
+#[cfg(all(test, feature = "test-support"))]
+pub(crate) fn fail_visual_waits_for_test(view: &NshView) {
+    let mut state = view.state_mut();
+    let shader = state.shader.as_mut().expect("a fill");
+    shader.view.fail_visual_waits_for_test();
 }
 
 /// How `view`'s fill reaches its window (tests only): drawn, promoting,

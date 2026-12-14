@@ -1,4 +1,5 @@
-// Modified for Kumochi: ordered native reader scroll samples (docs/development/shell-nsh.md).
+// Modified for Kumochi: ordered native reader scroll samples; test hooks kept out of release builds
+// (docs/development/shell-nsh.md).
 //! The engine thread of one surface.
 //!
 //! The engine owns a [`nsh_core::Core`] on a dedicated thread and runs one
@@ -12,6 +13,13 @@
 
 #[cfg(all(feature = "browser", target_arch = "wasm32", not(feature = "js-core")))]
 pub mod browser;
+
+// A build that selects test targets turns `test-support` on for its binaries too, and these hooks
+// remove a Direct3D 12 device or fail a visual's waits, so no optimized build may carry them.
+#[cfg(all(windows, feature = "test-support", not(debug_assertions)))]
+compile_error!(
+    "nsh-engine's test-support hooks are for debug test builds: build release binaries without test targets, as in `cargo build --release`"
+);
 
 mod access;
 mod app_directory;

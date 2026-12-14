@@ -6,15 +6,37 @@ use anyhow::{Result, ensure};
 
 use super::tree;
 
-/// A packaging build's Cargo arguments, once the graph they select was checked free of storage's
-/// test hooks. Packaging gets its arguments only from [`Shipped::check`], so it can't skip it.
+/// The crates whose `test-support` feature compiles test hooks no shipped build may carry: storage's
+/// stall and re-anchor writes, nsh-engine's remove a Direct3D 12 device or fail a visual's waits,
+/// and nsh-platform-windows's turns nsh-engine's on.
+const HOOKED: [&str; 3] = ["kumochi-storage", "nsh-engine", "nsh-platform-windows"];
+
+/// Cargo's selectors of test, bench and example targets: their dev-dependencies turn those hooks on
+/// for the binaries built beside them, which a tree of normal edges doesn't show.
+const DEV_TARGETS: [&str; 7] = [
+    "--all-targets",
+    "--tests",
+    "--test",
+    "--benches",
+    "--bench",
+    "--examples",
+    "--example",
+];
+
+/// A packaging build's Cargo arguments, once the graph they select was checked free of test hooks.
+/// Packaging gets its arguments only from [`Shipped::check`], so it can't skip it.
 pub(crate) struct Shipped(Vec<&'static str>);
 
 impl Shipped {
     /// Checks what `args` builds: the packages and features they select, on their `--target`.
     pub(crate) fn check(root: &Path, args: Vec<&'static str>) -> Result<Self> {
+        ensure!(
+            !args.iter().any(|arg| selects_dev_targets(arg)),
+            "a packaging build selects only binaries: test, bench and example targets turn test \
+             hooks on for them"
+        );
         let (target, selection) = tree_selection(&args);
-        refuse_storage_hooks(root, target, &selection)?;
+        refuse_test_hooks(root, target, &selection)?;
         Ok(Self(args))
     }
 
@@ -41,11 +63,19 @@ fn tree_selection<'a>(args: &[&'a str]) -> (&'a str, Vec<&'a str>) {
     (target, selection)
 }
 
+/// Whether `arg` selects test, bench or example targets, alone or as `--test=<name>`.
+fn selects_dev_targets(arg: &str) -> bool {
+    DEV_TARGETS.iter().any(|selector| {
+        arg.strip_prefix(selector)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('='))
+    })
+}
+
 /// Fails when building `selection` for `target` with no test targets, as packaging does, would
-/// compile storage's test hooks into what it ships. Storage's own guard keys on debug assertions,
-/// which a profile override can turn back on; this keys on the resolved features. A tree without
-/// storage in it fails too, so a change in `cargo tree`'s output can't pass unread.
-fn refuse_storage_hooks(root: &Path, target: &str, selection: &[&str]) -> Result<()> {
+/// compile a [`HOOKED`] crate's test hooks into what it ships. Their own guards key on debug
+/// assertions, which a profile override can turn back on; this keys on the resolved features. A
+/// tree without storage in it fails too, so a change in `cargo tree`'s output can't pass unread.
+fn refuse_test_hooks(root: &Path, target: &str, selection: &[&str]) -> Result<()> {
     let mut args = vec!["--edges", "features,normal,build"];
     args.extend(selection);
     let shipped = tree(root, target, &args)?;
@@ -55,16 +85,17 @@ fn refuse_storage_hooks(root: &Path, target: &str, selection: &[&str]) -> Result
             .any(|line| line.starts_with("kumochi-storage v")),
         "cargo tree listed no kumochi-storage for this build, so its features can't be checked"
     );
-    ensure!(
-        !shipped.lines().any(carries_storage_hooks),
-        "kumochi-storage's test-support would ship in this build: only a dev-dependency may turn \
-         it on"
-    );
+    if let Some(line) = shipped.lines().find(|line| carries_test_hooks(line)) {
+        anyhow::bail!("{line} would ship in this build: only a dev-dependency may turn it on");
+    }
     Ok(())
 }
 
-fn carries_storage_hooks(line: &str) -> bool {
-    line.starts_with("kumochi-storage feature \"test-support\"")
+fn carries_test_hooks(line: &str) -> bool {
+    HOOKED.iter().any(|name| {
+        line.strip_prefix(name)
+            .is_some_and(|rest| rest.starts_with(" feature \"test-support\""))
+    })
 }
 
 #[cfg(test)]
@@ -73,7 +104,7 @@ mod tests {
     #[test]
     fn packaging_passes_the_shipped_graph_and_would_catch_the_tests_one() {
         use super::super::{MAC, WINDOWS, tree};
-        use super::{Shipped, carries_storage_hooks};
+        use super::{Shipped, carries_test_hooks};
 
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
@@ -114,7 +145,73 @@ mod tests {
             ],
         )
         .expect("cargo tree");
-        assert!(tests.lines().any(carries_storage_hooks));
+        assert!(tests.lines().any(carries_test_hooks));
+    }
+
+    /// `NativeShell`'s Windows packaging: its bins pass, test targets beside them don't, and
+    /// the platform's test hooks are read as hooks.
+    #[cfg(windows)]
+    #[test]
+    fn packaging_refuses_nativeshells_test_hooks_and_test_targets() {
+        use super::super::{WINDOWS, tree};
+        use super::{Shipped, carries_test_hooks};
+
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("xtask lives inside the workspace");
+        let bins = vec![
+            "build",
+            "--offline",
+            "--release",
+            "--target",
+            WINDOWS,
+            "--package",
+            "kumochi-shell-nsh",
+            "--package",
+            "kumochi-brain",
+            "--bins",
+        ];
+        assert!(
+            Shipped::check(root, bins.clone()).is_ok(),
+            "NativeShell's bins pass"
+        );
+        for selector in ["--all-targets", "--tests", "--test=hosting", "--examples"] {
+            let mut mixed = bins.clone();
+            mixed.push(selector);
+            assert!(
+                Shipped::check(root, mixed).is_err(),
+                "{selector} is refused"
+            );
+        }
+        let mut named = bins;
+        named.push("--testing");
+        assert!(
+            Shipped::check(root, named).is_ok(),
+            "only a test-target selector is refused"
+        );
+        // shell-nsh's tests turn the platform's hooks on through a dev-dependency, and the check
+        // would refuse them on a shipped edge.
+        let tests = tree(
+            root,
+            WINDOWS,
+            &[
+                "--offline",
+                "--edges",
+                "features,normal,build,dev",
+                "--package",
+                "kumochi-shell-nsh",
+            ],
+        )
+        .expect("cargo tree");
+        for name in ["nsh-engine", "nsh-platform-windows"] {
+            assert!(
+                tests
+                    .lines()
+                    .any(|line| carries_test_hooks(line)
+                        && line.starts_with(&format!("{name} feature"))),
+                "{name}'s hooks are reachable, so the check isn't vacuous"
+            );
+        }
     }
 
     #[test]

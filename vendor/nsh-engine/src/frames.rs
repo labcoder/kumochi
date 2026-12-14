@@ -449,6 +449,16 @@ impl FrameTarget {
         }
     }
 
+    /// Makes every wait on its visual's swap chain fail from now on, as a
+    /// lost swap chain's does (tests only).
+    #[cfg(feature = "test-support")]
+    pub(crate) fn fail_visual_waits(&mut self) {
+        if let Some(visual) = self.visual.as_mut() {
+            visual.waitable = Some(0);
+            visual.token = false;
+        }
+    }
+
     /// Whether its frames are presented to a visual now.
     pub(crate) fn on_visual(&self) -> bool {
         self.visual.is_some() && !self.on_surfaces
@@ -540,7 +550,8 @@ impl FrameTarget {
         let failed = std::cell::Cell::new(false);
         let ready = || {
             waitable.is_none_or(|w| {
-                // SAFETY: the live swap chain's waitable, polled without waiting.
+                // SAFETY: the live swap chain's waitable (or a null one a test made
+                // fail), polled without waiting.
                 let wait = unsafe { WaitForSingleObject(HANDLE(w as _), 0) };
                 failed.set(wait == WAIT_FAILED);
                 wait == WAIT_OBJECT_0
