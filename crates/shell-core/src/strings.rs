@@ -110,6 +110,7 @@ texts! {
     KeycapRightCommand => "keycap-right-command",
     KeycapJoin => "keycap-join",
     PeekShortcutFailed => "peek-shortcut-failed",
+    PeekShortcutNotGranted => "peek-shortcut-not-granted",
     PeekCheckShortcut => "peek-check-shortcut",
     PeekCheckConnections => "peek-check-connections",
     PeekKeyboardOpen => "peek-keyboard-open",
@@ -638,6 +639,8 @@ texts! {
     ShortcutLeftOption => "shortcut-left-option",
     ShortcutLeftCommand => "shortcut-left-command",
     ShortcutRightCommand => "shortcut-right-command",
+    ShortcutNotGranted => "shortcut-not-granted",
+    ShortcutAllow => "shortcut-allow",
     // Delete everything
     EraseTooOld => "erase-too-old",
     EraseOthersLeft => "erase-others-left",

@@ -67,7 +67,7 @@ A newly saved drawing step's narration goes to Chat if it isn't queued for speec
 **Hold to talk** starts on. Turn it off in **Settings → Voice** to disable this gesture and
 its key-down model reloads; changing the idle-unload preference does not turn it back on.
 
-Hold **left Ctrl + left Alt** and wait for **Listening** before speaking. Preparing or loading
+Hold the [shortcut](shortcut.md) and wait for **Listening** before speaking. Preparing or loading
 is not recording permission: Kumochi enables audio collection after it sets the hold to
 **Listening**. Releasing either key stops collection, transcribes locally and
 sends nonblank words once through normal chat, using the captured target, model and connection.

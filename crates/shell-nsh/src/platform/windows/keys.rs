@@ -25,7 +25,7 @@ use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
 use super::{binding, shortcut};
 use crate::platform::keys::{ChordKeys, Hold, Legacy};
-use crate::platform::shell::{EscapeAsk, KeyEffect, NativeEvent};
+use crate::platform::shell::{EscapeAsk, KeyEffect, KeysLoss, NativeEvent};
 
 /// Posted to the dock's proxy for the rebuild a current hold made wait; after the tray's
 /// `WM_APP + 1` and the dispatcher's `WM_APP + 2`.
@@ -306,7 +306,7 @@ impl KeysUi {
             shortcut::armed(&self.keys, proxy);
             self.escape.arm(proxy);
         } else {
-            self.hold.hold.send(NativeEvent::KeysLost);
+            self.hold.hold.send(NativeEvent::KeysLost(KeysLoss::Failed));
             self.hold.hold.lose();
         }
     }

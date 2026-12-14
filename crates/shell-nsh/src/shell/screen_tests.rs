@@ -886,7 +886,7 @@ fn a_default_moved_to_a_same_named_model_and_back_leaves_the_hold_voice_only() {
 fn lost_keys_while_covering_send_nothing_and_end_the_hold() {
     let now = Instant::now();
     let (mut shell, stage, heard, join, exclude) = covering(now);
-    shell.native(NativeEvent::KeysLost, now);
+    shell.native(NativeEvent::KeysLost(KeysLoss::Failed), now);
     shell.exclusion_turn(now);
     assert!(given_back(&shell));
     assert!(!shell.hold.state.live(G1), "the hold ended");

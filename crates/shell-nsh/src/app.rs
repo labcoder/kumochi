@@ -157,31 +157,36 @@ pub(crate) fn shortcut_section() -> AnyElement {
     let window = nsh_core::element::desktop::current_window();
     let area = element_ref();
     let current = Rc::new(RefCell::new(None::<Arc<AtomicBool>>));
-    shortcut::section(model, area, move |serial, action| {
-        if action != Action::Leave && !window.state().is_some_and(|state| state.focused) {
-            return;
-        }
-        let live = match action {
-            Action::Capture | Action::Try | Action::Restore => {
-                let next = Arc::new(AtomicBool::new(true));
-                if let Some(old) = current.replace(Some(Arc::clone(&next))) {
-                    old.store(false, Ordering::Release);
-                }
-                Some(next)
+    shortcut::section(
+        model,
+        area,
+        move |serial, action| {
+            if action != Action::Leave && !window.state().is_some_and(|state| state.focused) {
+                return;
             }
-            Action::Save => current.borrow().clone(),
-            Action::Leave => {
-                if let Some(old) = current.take() {
-                    old.store(false, Ordering::Release);
+            let live = match action {
+                Action::Capture | Action::Try | Action::Restore => {
+                    let next = Arc::new(AtomicBool::new(true));
+                    if let Some(old) = current.replace(Some(Arc::clone(&next))) {
+                        old.store(false, Ordering::Release);
+                    }
+                    Some(next)
                 }
-                None
-            }
-        };
-        let node = (action != Action::Leave).then(|| area.node()).flatten();
-        drop(run_on_main_thread(move || {
-            Os::press(opening, node, serial, action, live);
-        }));
-    })
+                Action::Save => current.borrow().clone(),
+                Action::Leave => {
+                    if let Some(old) = current.take() {
+                        old.store(false, Ordering::Release);
+                    }
+                    None
+                }
+            };
+            let node = (action != Action::Leave).then(|| area.node()).flatten();
+            drop(run_on_main_thread(move || {
+                Os::press(opening, node, serial, action, live);
+            }));
+        },
+        || drop(run_on_main_thread(<Os as Keys>::ask)),
+    )
     .into_element()
 }
 
