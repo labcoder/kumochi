@@ -1804,7 +1804,8 @@ mod tests {
 
     #[test]
     fn shader_instances_pin_fxc() {
-        let descriptor = shader_instance_descriptor(wgpu::Backends::DX12, wgpu::InstanceFlags::empty());
+        let descriptor =
+            shader_instance_descriptor(wgpu::Backends::DX12, wgpu::InstanceFlags::empty());
         assert!(matches!(
             descriptor.backend_options.dx12.shader_compiler,
             wgpu::Dx12Compiler::Fxc

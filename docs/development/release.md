@@ -43,9 +43,9 @@ it like the GPUI one.
 
 The NativeShell shell needs nothing beside the installed files: its text, theme and shader
 sources are embedded, and like the brain it loads only Windows and graphics-driver components
-and the Visual C++ runtime (`VCRUNTIME140.dll`). Its DX12 renderer compiles shaders with Windows' FXC
-(`d3dcompiler_47.dll`), unless a `dxcompiler.dll` is on the DLL search path; wgpu then uses
-that one.
+and the Visual C++ runtime (`VCRUNTIME140.dll`). Both of its Direct3D 12 renderers, NativeShell's
+shaders and the drawing renderer, compile with Windows' FXC (`d3dcompiler_47.dll`) only; a
+`dxcompiler.dll` on the DLL search path changes nothing.
 
 Setup is unsigned and needs no elevation. It installs into a new directory under
 the current user's `LocalAppData\Programs` by default; choose another new directory

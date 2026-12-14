@@ -383,10 +383,6 @@ mood change mid-blink, and a huge, zero, negative and non-finite step.
 The NativeShell shell ([shell-nsh.md](shell-nsh.md)) draws Kumo on the open peek with one WGSL
 program, `crates/shell-nsh/src/ui/kumo.wgsl`, in NativeShell's shader view. The program is only
 the drawing. It reads no clock, so the view redraws when a uniform changes and never on its own.
-On Windows, NativeShell's Direct3D 12 shader renderer uses the system FXC compiler for
-both the initial device and a recovery replacement. This keeps shader compilation independent
-of whether the machine has `dxcompiler.dll` and requires no compiler DLL in the installer.
-The other graphics backends are unchanged.
 Kumo's state, its word, its pose and when it next moves all come from `Presenter::present`, which
 projects the ten states onto the pose table and frame math the GPUI shell drives through
 `Animator::tick`; `ui/kumo.rs` holds what sits between the presenter and the program.
