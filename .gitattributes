@@ -7,3 +7,4 @@
 /vendor/nsh-core/** -text
 /vendor/nsh-engine/** -text
 /vendor/nsh-platform-windows/** -text
+/vendor/nsh-platform-macos/** -text
