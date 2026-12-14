@@ -23,7 +23,10 @@ failed command can leave an incomplete output directory; it never reuses one.
 
 It prints three sizes in bytes, which track how lean Kumochi stays: the Setup download, the
 installed core (every file Setup installs), and the voice-input add-on (the pinned sherpa-onnx
-and ONNX Runtime pair speech input loads, which Setup doesn't carry).
+and ONNX Runtime pair speech input loads, which Setup doesn't carry). The owner's targets for
+the download are about 15 MB for the beta and, long-term, smaller than comparable desktop
+assistants; no build fails on them yet. Setup is one solid bzip2 block: on the GPUI release at
+the time of writing that was 15,342,367 bytes, against 16,714,606 with zlib.
 
 `--shell nsh` packages the NativeShell shell instead:
 
@@ -61,7 +64,10 @@ record and leaves unrelated files in place. Neither command starts Kumochi,
 registers a shortcut, or changes application profiles or credentials.
 
 By default this packages the current GPUI release shell.
-The installer uses NSIS's [Zlib-licensed core, zlib compressor and System plug-in](https://nsis.sourceforge.io/License).
+The installer uses NSIS's [Zlib-licensed core and System plug-in, and its bzip2 compressor](https://nsis.sourceforge.io/License)
+under the bzip2 license; their notice is the `nsis` entry in `third-party.txt`, and `cargo xtask notices`
+fails if Setup's compressor changes without a new license review. NSIS's LZMA compressor is
+CPL-1.0, which Kumochi doesn't ship.
 System calls Windows to claim the new directory atomically and compare the installed
 path exactly before deleting files. The compiler itself does not ship. This is not an invitation
 package: the [voice DLL license and native checks](voice-natives.md) must be closed

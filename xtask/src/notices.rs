@@ -21,6 +21,9 @@ use licenses::Policy;
 /// (OSC-874) swaps the shell here once, so the package and its notices cannot name different shells.
 pub(crate) const SHIPPED_PACKAGES: [&str; 2] = ["kumochi-shell", "kumochi-brain"];
 
+/// The inventory row of the NSIS code Setup carries: its stub, System plug-in and bzip2 decompressor.
+const INSTALLER: &str = "installer:nsis-bzip2";
+
 pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     let args: Vec<_> = args.collect();
     ensure!(
@@ -102,7 +105,7 @@ fn assets(root: &Path, policy: &Policy, packages: &[Value]) -> Result<String> {
                 .chain(GPU_NATIVE_FILES)
                 .map(|file| format!("native:{}:{}", file.name, file.sha256)),
         )
-        .chain(["icons:gpui-kit-assets".to_owned()])
+        .chain(["icons:gpui-kit-assets".to_owned(), INSTALLER.to_owned()])
         .collect();
     let mut output = String::new();
     for entry in inventory
@@ -145,6 +148,13 @@ fn assets(root: &Path, policy: &Policy, packages: &[Value]) -> Result<String> {
                 ensure!(
                     source == archive,
                     "native archive differs from the inventory"
+                );
+            } else if file == INSTALLER {
+                ensure!(
+                    include_str!("../windows/installer.nsi")
+                        .lines()
+                        .any(|line| line.trim_end() == "SetCompressor /FINAL /SOLID bzip2"),
+                    "Setup's compressor changed: its NSIS notice needs a new license review"
                 );
             } else {
                 let package = packages

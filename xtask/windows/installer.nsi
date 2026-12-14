@@ -4,7 +4,7 @@ Name "${PRODUCT_NAME}"
 OutFile "${SETUP_EXE}"
 InstallDir "$LOCALAPPDATA\Programs\${PRODUCT_NAME}"
 RequestExecutionLevel user
-SetCompressor /FINAL zlib
+SetCompressor /FINAL /SOLID bzip2
 
 Page directory
 Page instfiles
