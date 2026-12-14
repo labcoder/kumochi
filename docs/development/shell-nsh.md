@@ -7,8 +7,8 @@ state in a NativeShell app with a hidden window, which it binds by role. It draw
 nothing.
 
 It is not the app that ships. Kumochi's shell binary stays `kumochi`, built from the GPUI
-shell. The Mac Dev bundle (`cargo xtask mac-bundle`) and the third-party notices both select
-`-p kumochi-shell -p kumochi-brain`, so neither includes this crate. This crate builds a
+shell. The third-party notices select `-p kumochi-shell -p kumochi-brain`, so they don't include
+this crate; the Mac Dev bundle and the Windows package include it only with `--shell nsh`. This crate builds a
 separate binary, `kumochi-nsh`, so both shells can share one target folder. It is a workspace
 member but not a default member: at the workspace root, a plain `cargo build` or `cargo test`
 leaves it out, and `-p kumochi-shell-nsh` or `--workspace` includes it.
@@ -24,8 +24,13 @@ never touch an installed Kumochi's folders, pipe, lock or credentials. Builds wi
 Gate identity pass this check, including a release-profile build with
 `kumochi-protocol/gate-identity`; on Windows a build with no flags runs, since the flag is
 optional. On the Mac only a debug Dev build with the `first-light` feature passes
-([The Mac](#the-mac-first-light)); everywhere else off Windows every build exits 69. The refusal, and its test, go away when this
-shell takes over.
+([The Mac](#the-mac-first-light)); everywhere else off Windows every build exits 69.
+
+The refusal also blocks the Windows package: it compares the active identity with the Dev and
+Gate ones, so a release image carries their names, and `cargo xtask package-windows --shell nsh`
+refuses it ([release builds](release.md#windows-installer)). Cut-over (OSC-931) deletes the
+refusal and its test outright. Rewriting it to compare with the release identity alone doesn't
+help: the compiler then reduces a release build to a bare exit 69.
 
 ## Staging it beside a brain
 
