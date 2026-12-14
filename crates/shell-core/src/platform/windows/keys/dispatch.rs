@@ -226,7 +226,7 @@ impl Keys {
             }
             _ => return false,
         };
-        if event == Event::Reset || event == Event::Escape {
+        if event.breaks_continuity() {
             self.shortcut_epoch.set(self.shortcut_epoch.get() + 1);
             self.focused_lost(at.instant);
         }

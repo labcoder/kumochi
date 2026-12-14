@@ -71,6 +71,15 @@ pub enum Event {
     Escape,
 }
 
+impl Event {
+    /// Whether the keys' input stops being continuous here: a reset loses their state and an Esc
+    /// ends what they held, so a lease taken at an earlier neutral no longer holds.
+    #[must_use]
+    pub fn breaks_continuity(self) -> bool {
+        matches!(self, Self::Reset | Self::Escape)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Effect {
     Listening,
@@ -381,6 +390,27 @@ impl Timing {
 mod tests {
     use super::{Edge, Effect, Event, Gesture, Key, PhysicalKey, TalkHeld, WINDOW};
     use std::time::{Duration, Instant};
+
+    /// Only a reset and an Esc break the keys' continuity, which ends a shortcut lease on every
+    /// system. Mutations: drop either; add the deadline.
+    #[test]
+    fn only_a_reset_or_an_escape_breaks_continuity() {
+        let chord = Event::Key {
+            key: Key::LeftControl,
+            edge: Edge::Down,
+        };
+        let events = [
+            Event::Reset,
+            Event::Escape,
+            Event::Deadline,
+            Event::Scheduled,
+            chord,
+        ];
+        assert_eq!(
+            events.map(Event::breaks_continuity),
+            [true, true, false, false, false]
+        );
+    }
 
     fn key(gesture: &mut Gesture, key: Key, edge: Edge, now: Instant) -> [Option<Effect>; 3] {
         gesture.handle(Event::Key { key, edge }, now)

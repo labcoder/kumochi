@@ -11,7 +11,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
 use async_channel::Sender;
-use kumochi_shell_core::input;
 use kumochi_shell_core::input::shortcut::{
     self as keys, Practice,
     binding::{Action, Listener, Route, Target},
@@ -25,6 +24,15 @@ use crate::platform::shortcut::{ACTIVE, CLOSED_THROUGH, Event, Lease, REQUESTED,
 
 const DEFAULT: Target = Target::Default;
 static NEXT_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+/// Whether the keys' input stayed continuous through what they last heard. A system says so from
+/// its own evidence: Windows from its keys' shortcut epoch, the Mac from the event its tap
+/// delivered, both by `input::Event::breaks_continuity`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Continuity {
+    Kept,
+    Broke,
+}
 
 /// What a system lends the router: its armed keys and its windows, on the UI thread.
 pub(crate) trait Listen: 'static {
@@ -257,7 +265,7 @@ impl<L: Listen> Router<L> {
 
     /// Leases the default chord to a new epoch once `keys` prove neutral on the current default
     /// route that no lease holds yet, and tells the pump it's ready.
-    pub(crate) fn observe_neutral(&self, keys: &L::Keys) {
+    fn observe_neutral(&self, keys: &L::Keys) {
         let wired = self.wired.borrow();
         let Some(wired) = wired.as_ref() else {
             return;
@@ -275,15 +283,10 @@ impl<L: Listen> Router<L> {
         }
     }
 
-    /// The keys delivered `event`: a `Reset` or Esc breaks their continuity, so it ends the
-    /// default's lease, which only a new neutral proof takes again. Windows' keys keep this rule
-    /// through their shortcut epoch, which those same events advance.
-    #[cfg_attr(
-        all(windows, not(test)),
-        expect(dead_code, reason = "Windows' keys end the lease with their own epoch")
-    )]
-    pub(crate) fn heard(&self, event: input::Event, keys: &L::Keys) {
-        if matches!(event, input::Event::Reset | input::Event::Escape) {
+    /// The keys heard something, after it was delivered: a broken `continuity` ends the
+    /// default's lease, and only a new neutral proof takes one again.
+    pub(crate) fn heard(&self, continuity: Continuity, keys: &L::Keys) {
+        if continuity == Continuity::Broke {
             invalidate();
         }
         self.observe_neutral(keys);

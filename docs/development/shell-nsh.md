@@ -3175,6 +3175,14 @@ The backend enables `dx12-shader-recovery` for Kumo. It implies `shader` and req
 removal-safe wgpu-core used by the drawing renderer (see [render.md](render.md#the-carried-wgpu-core)).
 An ordinary build with `shader` alone does not opt into automatic teardown and replacement.
 
+The engine's patch also pins the shader renderer's Direct3D 12 compiler to Windows' FXC
+(`d3dcompiler_47.dll`). Every instance it opens, the first device's, a recovery replacement's and
+the GPU views' (which Kumochi doesn't mount), comes from one descriptor (`shader_instance_descriptor`). wgpu's default, `Auto`, takes DXC
+whenever a `dxcompiler.dll` is on the DLL search path (a Windows SDK's folder on PATH holds one),
+so the machine chose the compiler, and one that loaded but failed stopped Direct3D 12 from
+starting. FXC needs nothing installed beside the app; DXC's NCSA licence is outside `deny.toml`'s list. Other back ends
+ignore the setting. The drawing renderer pins the same compiler ([render.md](render.md#drawing-with-the-gpu)).
+
 The Windows backend's patch also releases an idle shader device. Upstream keeps a surface's
 device from its first shader mount until the window closes, with a hot driver thread at rest.
 Once a device is open, a UI-thread timer checks it every 60 s (`SHADER_IDLE_MS`). When no view,

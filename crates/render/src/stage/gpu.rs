@@ -999,6 +999,18 @@ fn stage_mesh(
     stage::<PIECE_WORDS>(queue, pieces, mesh.pieces().len(), words)
 }
 
+/// The instance every device opens on. Direct3D 12 compiles with Windows' own FXC: wgpu's default
+/// takes DXC whenever a `dxcompiler.dll` is on the DLL search path, so the machine would choose.
+fn instance_descriptor() -> wgpu::InstanceDescriptor {
+    let mut descriptor = wgpu::InstanceDescriptor {
+        backends: platform::BACKEND,
+        flags: wgpu::InstanceFlags::empty(),
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    };
+    descriptor.backend_options.dx12.shader_compiler = wgpu::Dx12Compiler::Fxc;
+    descriptor
+}
+
 /// The instance and adapter a device opens on, and whether its devices are independent of every
 /// other device in the process, so a new one opens while a removed one is retained. The system
 /// runtime's independent-device factory comes first. The singleton path is the fallback only
@@ -1008,15 +1020,10 @@ fn stage_mesh(
 fn adapter(
     options: &wgpu::RequestAdapterOptions<'_, '_>,
 ) -> Result<(wgpu::Instance, wgpu::Adapter, bool), GpuFailure> {
-    let descriptor = || wgpu::InstanceDescriptor {
-        backends: platform::BACKEND,
-        flags: wgpu::InstanceFlags::empty(),
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
-    };
     let software = |adapter: &wgpu::Adapter| {
         !options.force_fallback_adapter && adapter.get_info().device_type == wgpu::DeviceType::Cpu
     };
-    let mut independent = descriptor();
+    let mut independent = instance_descriptor();
     let factory = platform::independent(&mut independent.backend_options)
         .then(|| {
             let instance = wgpu::Instance::new(independent);
@@ -1031,7 +1038,7 @@ fn adapter(
         let (instance, adapter) = factory.ok_or(GpuFailure::NoDevice)?;
         return Ok((instance, adapter, true));
     }
-    let instance = wgpu::Instance::new(descriptor());
+    let instance = wgpu::Instance::new(instance_descriptor());
     match (factory, ready(instance.request_adapter(options))) {
         (Some((instance, adapter)), Some(Ok(other))) if software(&other) => {
             Ok((instance, adapter, true))
@@ -1241,7 +1248,15 @@ impl Target {
 
 #[cfg(test)]
 mod tests {
-    use super::{Budget, GpuFailure, WAITING};
+    use super::{Budget, GpuFailure, WAITING, instance_descriptor};
+
+    #[test]
+    fn devices_compile_with_fxc_whatever_the_dll_search_path_holds() {
+        assert!(matches!(
+            instance_descriptor().backend_options.dx12.shader_compiler,
+            wgpu::Dx12Compiler::Fxc
+        ));
+    }
 
     #[test]
     fn a_charge_fits_to_the_byte_and_refuses_one_past_or_an_overflow() {

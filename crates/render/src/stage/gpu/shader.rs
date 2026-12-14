@@ -5,7 +5,7 @@ use std::time::Duration;
 use super::ready;
 
 /// A second device in the process, opened as `NativeShell`'s shader renderer opens its own at the
-/// pinned revision (Direct3D 12, low power, its limits and memory hint), with one pipeline drawn
+/// pinned revision (Direct3D 12 with FXC, low power, its limits and memory hint), with one pipeline drawn
 /// once, so the runtime, driver and compiler state the shell's shader Kumo loads is already here.
 pub(crate) fn shader_device() -> (wgpu::Device, wgpu::Queue) {
     shader_device_on(&wgpu::RequestAdapterOptions {
@@ -15,11 +15,7 @@ pub(crate) fn shader_device() -> (wgpu::Device, wgpu::Queue) {
 }
 
 fn shader_device_on(options: &wgpu::RequestAdapterOptions<'_, '_>) -> (wgpu::Device, wgpu::Queue) {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: super::platform::BACKEND,
-        flags: wgpu::InstanceFlags::empty(),
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
-    });
+    let instance = wgpu::Instance::new(super::instance_descriptor());
     let adapter = ready(instance.request_adapter(options))
         .and_then(Result::ok)
         .expect("an adapter");

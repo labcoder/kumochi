@@ -22,7 +22,7 @@ use nsh_platform_macos::objc2_app_kit::{NSApplication, NSWindow};
 
 use super::Mac;
 use crate::platform::keys::Legacy;
-use crate::platform::listener::{Listen, Router};
+use crate::platform::listener::{Continuity, Listen, Router};
 use crate::platform::shell::NativeEvent;
 
 thread_local! {
@@ -99,10 +99,15 @@ pub(super) fn disarm() {
     ROUTER.with(Router::disarm);
 }
 
-/// The tap delivered `event`: the default's lease ends on a `Reset` or Esc, and is taken again
-/// once the keys prove neutral.
+/// The tap delivered `event`: one that breaks the keys' continuity ends the default's lease,
+/// which the keys take again once they prove neutral.
 pub(super) fn heard(event: kumochi_shell_core::input::Event, keys: &MacKeys) {
-    ROUTER.with(|router| router.heard(event, keys));
+    let continuity = if event.breaks_continuity() {
+        Continuity::Broke
+    } else {
+        Continuity::Kept
+    };
+    ROUTER.with(|router| router.heard(continuity, keys));
 }
 
 pub(super) fn legacy() -> Legacy {
