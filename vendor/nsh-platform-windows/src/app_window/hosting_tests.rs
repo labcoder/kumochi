@@ -639,10 +639,40 @@ fn a_removed_device_ends_hosting_and_its_replacement_hosts_again() {
     surface.set_shader_renderer_for_test(apart);
     let w = Hosting::on(app, MOVING).expect("a shader device");
     w.surface().drain();
+    removed_and_replaced(&w);
+    w.surface().stop();
+}
+
+/// The same with the process's own hardware device removed, as a driver
+/// reset removes it: the replacement opens once every view let go of it.
+#[cfg(all(feature = "dx12-shader-recovery", feature = "test-support"))]
+#[test]
+#[ignore = "requires a GPU and a process of its own; run cargo test -p nsh-platform-windows --lib a_removed_own_device_is_released_and_replaced -- --ignored"]
+fn a_removed_own_device_is_released_and_replaced() {
+    if !alone("app_window::hosting_tests::a_removed_own_device_is_released_and_replaced") {
+        return;
+    }
+    let app = crate::app::AppView::new(None, Default::default()).unwrap();
+    app.surface()
+        .start(nsh_engine::EngineConfig::new(nsh_engine::App::Rust(
+            nsh_core::element::Root::new::<Still>(|| ()),
+        )));
+    let w = Hosting::on(app, MOVING).expect("a shader device");
+    w.surface().drain();
+    removed_and_replaced(&w);
+    w.surface().stop();
+}
+
+/// Hosts `w`'s fill, removes its device, and checks the fill is drawn, then
+/// hosted again on a replacement that renders.
+#[cfg(all(feature = "dx12-shader-recovery", feature = "test-support"))]
+fn removed_and_replaced(w: &Hosting) {
     let _ = w.run_until("hosted");
     assert_eq!(w.host(), "hosted");
     let old = w.surface().shader_renderer().expect("the device");
     assert!(old.remove_dx12_for_test(), "a DX12 device, removed");
+    // Every holder lets go of a removed device before its replacement opens.
+    drop(old);
     w.tick();
     w.window.damage.whole();
     // Nothing renders on a removed device: the frame that finds it ends the hosting, so no
@@ -651,7 +681,6 @@ fn a_removed_device_ends_hosting_and_its_replacement_hosts_again() {
     assert_eq!(w.host(), "drawn");
     assert!(!w.composed(), "its visual is out of the tree");
     assert!(!visual_shown_for_test(&w.fill), "its visual lets go");
-    drop(old);
     let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
     let new = loop {
         w.surface().drain();
@@ -675,7 +704,6 @@ fn a_removed_device_ends_hosting_and_its_replacement_hosts_again() {
         serial,
         "its visual is presented new frames"
     );
-    w.surface().stop();
 }
 
 /// The backdrop behind a captured window: a solid window of the test's own
