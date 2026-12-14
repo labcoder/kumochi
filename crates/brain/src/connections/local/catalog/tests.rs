@@ -211,7 +211,8 @@ async fn listed_as(response: Vec<u8>, model: &str) -> Result<Listed, Failure> {
 }
 
 /// Only the saved model's own modalities, when given and naming no `image` exactly, list it as
-/// text alone; none or null say nothing, and its first entry is the one read. `llama-server`'s
+/// text alone; none or null say nothing, and any of its entries that does lists it so, in either
+/// order. `llama-server`'s
 /// recording lists its model as text alone.
 #[tokio::test]
 async fn modalities_without_image_list_a_model_as_text_only() {
@@ -236,6 +237,10 @@ async fn modalities_without_image_list_a_model_as_text_only() {
         (format!(r#"{{"id":"m",{text}}}"#), Listed::TextOnly),
         (
             format!(r#"{{"id":"m",{text}}},{{"id":"m"}}"#),
+            Listed::TextOnly,
+        ),
+        (
+            format!(r#"{{"id":"m"}},{{"id":"m",{text}}}"#),
             Listed::TextOnly,
         ),
         (

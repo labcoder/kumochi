@@ -2305,7 +2305,7 @@ fn an_invalid_picture_authorization_leaves_an_owed_correction_for_the_next_valid
     reason = "one table of turns, then what each kept in every table"
 )]
 async fn a_local_turn_is_stored_only_bound_to_its_server() {
-    use kumochi_protocol::message::{Action, ErrorKey, HeldScreen, UserError};
+    use kumochi_protocol::message::{Action, ErrorKey, HeldScreen, ScreenClass, UserError};
 
     let scratch = Scratch::new("local-turn-bound");
     let store = Store::open(&scratch.db()).expect("store");
@@ -2379,6 +2379,16 @@ async fn a_local_turn_is_stored_only_bound_to_its_server() {
             RunId(6),
             None,
         ),
+        (
+            turn(
+                RunId(7),
+                "storednotincluded",
+                Some((7, false)),
+                Some(HeldScreen::NotIncluded(ScreenClass::ModelCantSee)),
+            ),
+            RunId(7),
+            None,
+        ),
     ] {
         assert!(thread.send(op));
         let expected = match refused {
@@ -2396,6 +2406,7 @@ async fn a_local_turn_is_stored_only_bound_to_its_server() {
         ("refusedoff", Vec::new()),
         ("refusedscreen", Vec::new()),
         ("storedscreen", vec![ThreadId(2)]),
+        ("storednotincluded", vec![ThreadId(2)]),
     ] {
         assert_eq!(
             store.pages().search_ids(marker).expect("search"),
@@ -2407,15 +2418,16 @@ async fn a_local_turn_is_stored_only_bound_to_its_server() {
         .conn_for_tests()
         .query_row("SELECT count(*) FROM runs", [], |row| row.get(0))
         .expect("runs");
-    assert_eq!(runs, 3);
-    let held: Option<String> = store
-        .conn_for_tests()
-        .query_row("SELECT screen FROM runs WHERE id = 6", [], |row| row.get(0))
-        .expect("the screened run");
-    assert!(
-        held.is_some(),
-        "a screen taken for this server is kept with its turn"
-    );
+    assert_eq!(runs, 4);
+    for (id, expected) in [(6, "pending_attached"), (7, "model_cant_see")] {
+        let held: Option<String> = store
+            .conn_for_tests()
+            .query_row("SELECT screen FROM runs WHERE id = ?1", [id], |row| {
+                row.get(0)
+            })
+            .expect("the screened run");
+        assert_eq!(held.as_deref(), Some(expected), "run {id}");
+    }
 }
 
 /// The default's note is answered with the conversation it landed in, so the shell rereads it.

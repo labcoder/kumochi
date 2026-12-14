@@ -178,12 +178,13 @@ fn failed(failure: Failure) -> TurnEvent {
     TurnEvent::Finished(Finish::Failed(EngineFailure::Local(failure)))
 }
 
-/// A picture planted in a local request reaches only the engine's own server, once, as its data
-/// URL beside its user message and screen line, and only under the coordinator's picture grant:
-/// without one nothing connects. No log line and no `Debug` of the request, the engine or the
-/// round's events carries its bytes. Mutation: drop the transport's pictured-lease check.
+/// A picture planted in a local request reaches the engine's server once, as its data URL beside
+/// its user message and screen line, and only under the coordinator's picture grant: without one
+/// nothing connects. No log line and no `Debug` of the request, the engine or the round's events
+/// carries its bytes. Which server an engine is built for is the brain's, tested with it. Mutation:
+/// drop the transport's pictured-lease check.
 #[tokio::test]
-async fn a_planted_picture_reaches_only_its_own_server_and_never_the_log() {
+async fn a_planted_picture_goes_once_under_its_grant_and_never_to_the_log() {
     use base64::Engine as _;
 
     const PLANTED: &str = "zqxplantedpicture";
@@ -204,8 +205,6 @@ async fn a_planted_picture_reaches_only_its_own_server_and_never_the_log() {
             message(Role::Developer, "A picture."),
         ])
     };
-    let (other, _) = listener().await;
-
     let (listener, endpoint) = listener().await;
     let unpictured = pictured();
     let gate = granting(&unpictured);
@@ -234,10 +233,6 @@ async fn a_planted_picture_reaches_only_its_own_server_and_never_the_log() {
     );
     assert!(body.contains(&user), "the picture beside its turn");
     assert_eq!(body.matches(&encoded).count(), 1);
-    assert!(
-        timeout(QUIET, other.accept()).await.is_err(),
-        "another server"
-    );
     for shown in [
         captured.text(),
         format!("{:?}", pictured()),

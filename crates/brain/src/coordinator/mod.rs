@@ -1787,10 +1787,7 @@ impl Coordinator {
                         kind: ConnectionKind::LocalChat,
                         tag,
                     })
-                    && screen
-                        .model
-                        .as_ref()
-                        .is_some_and(|model| self.takes_pictures(ConnectionKind::LocalChat, model))
+                    && self.pictured(screen.route, screen.model.as_ref())
             })
         };
         let begin = match words {

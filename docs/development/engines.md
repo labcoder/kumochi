@@ -874,10 +874,11 @@ tag) and model, and admission adds it only while that route takes pictures for t
 
 The hold gate offers a local hold the screen on the same two facts, and the store keeps a local
 task's turn with its screen only when the coordinator says the screen was taken for the server
-the turn arrived under, which takes pictures; any other screen refuses the turn as
-`ScreenUnavailable` with nothing written. A picture that may no longer go, such as one whose
-server stopped taking pictures before admission, goes as not included with its fixed line, as on
-every route. The request then holds the picture after the newest user message, its screen lines
+the turn arrived under, which takes pictures (the same `Coordinator::pictured`, and the screen's
+route is that server's); any other picture refuses the turn as `ScreenUnavailable` with nothing
+written. A screen that went as not included is kept with its turn, which goes on with its line.
+A picture that may no longer go, such as one whose server stopped taking pictures before
+admission, goes as not included with its fixed line, as on every route. The request then holds the picture after the newest user message, its screen lines
 after it, and the lease carries the coordinator's picture grant, without which the transport
 connects to nothing. A pictured round's calls and results are stored as the task's own rows, its
 screen draws without their boxes (`drawing::stored_item` reads a chat call's `function` as it
@@ -986,8 +987,8 @@ sequenceDiagram
   `Protocol`), and counts every entry against 64 as it reads, before any is skipped or repeated.
   `architecture` and `input_modalities` may be absent or null; when given, the modalities are a
   list of strings, and the model reads text alone unless one is exactly `image`. Nothing of them
-  is kept but that answer. An empty id or one over 256 bytes is skipped, and a repeated id is kept
-  once. A missing `data`, a non-string id or malformed JSON is `Protocol`. The model counts as
+  is kept but that answer. An empty id or one over 256 bytes is skipped. A repeated id lists the
+  model once, as text alone when any of its entries says so. A missing `data`, a non-string id or malformed JSON is `Protocol`. The model counts as
   listed only by its exact id, so Ollama's `local-model:latest` doesn't list `local-model`.
   The task returns only what the list says of the model (`Listed::No`, `TextOnly` or `Yes`), so
   no server id reaches an event, a log or an error. `llama-server`'s recording lists its model as
@@ -1028,4 +1029,19 @@ both are unchanged, and draw a fresh one for any change (clearing and re-adding 
 It must also store whether the user said the model takes pictures, which isn't in any settings
 file yet: the new field needs a check that a build that doesn't know it reads the file, and that
 such a build, which sends no picture to a local server, can't widen it. A moved task's refusal still uses
-`ModelUnavailable`'s account copy, which activation must replace.
+`ModelUnavailable`'s account copy, which activation must replace. Pictures also need:
+
+- **The real-server recordings** (a streamed call, two rounds, a pictured request,
+  `/v1/models` for a vision model, the refusal heads, and a pictured round's time to the first
+  byte). They settle the accepted `image_url` shape, what a vision model's list says, and whether
+  the idle wait and the 120 s round deadline, both guesses, hold for a 2 MiB picture. Nothing
+  switches on before them.
+- **The flips together:** `LOCAL_CHAT`, `facts::of(LocalChat).pictures`, the schema version, and
+  deleting the test-only `PictureRoutes::local`. The test that `PictureRoutes::SHIPPED` agrees
+  with every facts row keeps them in step.
+- **Pictures first only on a server Kumochi runs itself** (OSC-1148). A server the user
+  configured gets them only after the trust decision above.
+- **The user-facing side:** the screen-sharing notice and Settings copy for a local recipient
+  (the Privacy help's "It sends it nowhere else" doesn't hold for a server the user configured),
+  and withdrawal on the real send path: a server that stops taking pictures, or is replaced,
+  between a hold and its send gets no picture, as the coordinator's tests show.

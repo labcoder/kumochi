@@ -1146,8 +1146,9 @@ fn clear(store: &mut Store, scenes: Vec<SceneId>) -> Input {
 
 /// Where a turn of `thread` is stored: bound to the local server `local` names, on the saved
 /// route, or refused. A local task's turn is kept only bound to the server it arrived under, and
-/// with a screen only when the screen was taken for that server, which takes pictures. One that
-/// inherits a local default, or a default that can't be read and may name it, never.
+/// with a picture only when it was taken for that server, which takes pictures; a screen that
+/// went as not included is kept as it is. One that inherits a local default, or a default that
+/// can't be read and may name it, never.
 fn turn_route(
     store: &Store,
     thread: ThreadId,
@@ -1158,7 +1159,10 @@ fn turn_route(
     Ok(match (store.saved_route(thread)?, local_default) {
         (Some(ConnectionKind::LocalChat), _) => match local {
             None => Err(ErrorKey::LocalOff.into()),
-            Some(local) if screen.is_some() && !local.screen => {
+            Some(local)
+                if matches!(screen, Some(HeldScreen::Attached | HeldScreen::Screen))
+                    && !local.screen =>
+            {
                 Err(ErrorKey::ScreenUnavailable.into())
             }
             Some(local) => Ok(Some(ConnectionTag(local.tag))),

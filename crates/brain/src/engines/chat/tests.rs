@@ -125,7 +125,7 @@ fn a_call_with_no_text_before_it_gets_an_empty_assistant_message() {
 }
 
 /// The screen's lines join the user message they follow, each as a `Kumochi note:`, beside its
-/// picture or without one. Mutation: send them as their own message.
+/// picture or without one. Mutation: refuse a developer line after its user message.
 #[test]
 fn a_screens_lines_join_their_user_message_as_notes() {
     let pictured = encoded(vec![

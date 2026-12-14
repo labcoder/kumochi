@@ -35,7 +35,7 @@ pub(crate) const MAX_ID_BYTES: usize = 256;
 pub(crate) enum Listed {
     /// Not listed by its exact id.
     No,
-    /// Listed, with `architecture.input_modalities` naming no `image`.
+    /// Listed, with `architecture.input_modalities` naming no `image` on any of its entries.
     TextOnly,
     /// Listed, with nothing saying it can't see.
     Yes,
@@ -299,10 +299,13 @@ impl<'de> Visitor<'de> for Bounded {
             if entries > MAX_LISTED {
                 return Err(de::Error::invalid_length(entries, &self));
             }
-            if (1..=MAX_ID_BYTES).contains(&entry.id.len())
-                && !kept.iter().any(|known| known.id == entry.id)
-            {
-                kept.push(entry);
+            if !(1..=MAX_ID_BYTES).contains(&entry.id.len()) {
+                continue;
+            }
+            // A repeated id is kept once, as text alone when any of its entries says so.
+            match kept.iter_mut().find(|known| known.id == entry.id) {
+                Some(known) => known.text_only |= entry.text_only,
+                None => kept.push(entry),
             }
         }
         Ok(Ids(kept))
