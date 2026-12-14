@@ -27,19 +27,36 @@ pub fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
 /// scanner or indexer that opens the new file blocks the move while it reads, so that is waited
 /// out for about a second.
 pub(crate) fn publish_file(from: &Path, to: &Path) -> io::Result<()> {
-    for _ in 1..PUBLISH_ATTEMPTS {
-        match move_file(from, to, 0) {
-            Err(error) if held(&error) => thread::sleep(PUBLISH_PAUSE),
-            moved => return moved,
-        }
-    }
-    move_file(from, to, 0)
+    waiting_out_holds(|| move_file(from, to, 0), || thread::sleep(HOLD_PAUSE))
 }
 
-const PUBLISH_ATTEMPTS: u32 = 20;
-const PUBLISH_PAUSE: Duration = Duration::from_millis(50);
+/// Flushes a just-written file's contents and metadata to disk.
+pub(crate) fn flush_file(path: &Path) -> io::Result<()> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)?
+        .sync_all()
+}
 
-/// Whether another handle on the file briefly blocks a move.
+const HOLD_ATTEMPTS: u32 = 20;
+const HOLD_PAUSE: Duration = Duration::from_millis(50);
+
+/// Runs `op` until it ends other than by another handle's hold on its file, at most
+/// [`HOLD_ATTEMPTS`] times, pausing between runs.
+fn waiting_out_holds<T>(
+    mut op: impl FnMut() -> io::Result<T>,
+    mut pause: impl FnMut(),
+) -> io::Result<T> {
+    for _ in 1..HOLD_ATTEMPTS {
+        match op() {
+            Err(error) if held(&error) => pause(),
+            done => return done,
+        }
+    }
+    op()
+}
+
+/// Whether another handle on the file briefly blocks the operation.
 fn held(error: &io::Error) -> bool {
     error.raw_os_error().is_some_and(|code| {
         [ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION]
@@ -116,17 +133,22 @@ fn wide(path: &Path) -> Vec<u16> {
 #[cfg(test)]
 mod tests {
     use std::fs::{self, File, OpenOptions};
+    use std::io;
     use std::os::windows::fs::OpenOptionsExt as _;
     use std::path::Path;
     use std::thread;
     use std::time::Duration;
 
-    use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
+    use windows_sys::Win32::Foundation::{
+        ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_LOCK_VIOLATION,
+        ERROR_SHARING_VIOLATION,
+    };
     use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
 
-    use super::publish_file;
+    use super::{confirm_file, flush_file, publish_file, waiting_out_holds};
 
-    /// Opens `path` the way a scanner does, so it can't be moved until the handle drops.
+    /// Opens `path` the way a scanner does, so it can't be moved or opened for writing until the
+    /// handle drops.
     fn hold(path: &Path) -> File {
         OpenOptions::new()
             .read(true)
@@ -150,6 +172,78 @@ mod tests {
         published.expect("published once the hold ended");
         assert_eq!(fs::read(&to).expect("published"), b"copy");
         assert!(!from.exists(), "moved, not copied");
+    }
+
+    #[test]
+    fn only_a_sharing_violation_is_waited_out_and_only_twenty_times() {
+        for (code, runs) in [
+            (ERROR_SHARING_VIOLATION, 20),
+            (ERROR_LOCK_VIOLATION, 1),
+            (ERROR_ACCESS_DENIED, 1),
+            (ERROR_FILE_NOT_FOUND, 1),
+            (ERROR_ALREADY_EXISTS, 1),
+        ] {
+            let code = code.cast_signed();
+            let (mut ran, mut paused) = (0, 0);
+            let error = waiting_out_holds(
+                || -> io::Result<()> {
+                    ran += 1;
+                    Err(io::Error::from_raw_os_error(code))
+                },
+                || paused += 1,
+            )
+            .expect_err("never succeeds");
+            assert_eq!(
+                (error.raw_os_error(), ran, paused),
+                (Some(code), runs, runs - 1),
+                "error {code}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_hold_that_ends_gives_the_operation_s_own_result() {
+        let mut ran = 0;
+        let done = waiting_out_holds(
+            || {
+                ran += 1;
+                if ran < 3 {
+                    Err(io::Error::from_raw_os_error(
+                        ERROR_SHARING_VIOLATION.cast_signed(),
+                    ))
+                } else {
+                    Ok(7)
+                }
+            },
+            || {},
+        );
+        assert_eq!((done.expect("the hold ended"), ran), (7, 3));
+    }
+
+    #[test]
+    fn a_flush_waits_out_a_brief_hold_on_the_new_file() {
+        let scratch = crate::scratch::dir("flush-brief-hold");
+        let staged = scratch.join("next");
+        fs::write(&staged, b"copy").expect("staged");
+        let held = hold(&staged);
+        let release = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(200));
+            drop(held);
+        });
+        let flushed = flush_file(&staged);
+        release.join().expect("released");
+        flushed.expect("flushed once the hold ended");
+        assert_eq!(fs::read(&staged).expect("staged"), b"copy");
+    }
+
+    #[test]
+    fn confirming_needs_no_handle_on_the_published_file() {
+        let scratch = crate::scratch::dir("confirm-held");
+        let db = scratch.join("history.db");
+        fs::write(&db, b"copy").expect("published");
+        let held = hold(&db);
+        confirm_file(&db).expect("confirmed through its folder");
+        drop(held);
     }
 
     #[test]

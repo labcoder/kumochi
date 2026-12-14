@@ -45,6 +45,15 @@ pub(crate) fn publish_file(from: &Path, to: &Path) -> io::Result<()> {
     .map_err(io::Error::from)
 }
 
+/// Flushes a just-written file's contents and metadata to disk.
+#[cfg(unix)]
+pub(crate) fn flush_file(path: &Path) -> io::Result<()> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)?
+        .sync_all()
+}
+
 /// Makes a published file's name durable by syncing its folder, which on macOS flushes the
 /// drive's cache too. Its contents were flushed before the rename, and the file itself isn't
 /// opened: closing it would drop every POSIX lock this process holds on it, SQLite's included.
