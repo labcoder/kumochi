@@ -369,3 +369,77 @@ fn every_path_that_clears_the_pending_hold_ends_its_turn_once() {
         assert!(also, "{name}'s own step");
     }
 }
+
+/// An answered hold's peek waits only on speech its run has bound and was announced or may still
+/// be: a reply that showed before any speech was announced, stopped speech, a run that ended or a
+/// gone pair end it, `Spoken` only once done with all of it heard. Mutations: wait on a reply
+/// that announced no speech; linger `Spoken` without reading `heard`; wait past `Failed`.
+#[test]
+fn an_answered_hold_waits_only_on_speech_its_run_may_still_play() {
+    use crate::speaker::Frontier;
+    use kumochi_protocol::message::SegmentId;
+    let playing = Frontier {
+        run: RunId(2),
+        started: Some(SegmentId(0)),
+        finished: None,
+        silent: false,
+        heard: false,
+    };
+    let stopped = Frontier {
+        silent: true,
+        ..playing
+    };
+    let heard = Frontier {
+        heard: true,
+        ..stopped
+    };
+    let (done, failed) = (Some(Phase::Done), Some(Phase::Failed));
+    let dropped = Some(Ending::Dropped);
+    for (name, level, speaks, ended, want) in [
+        ("announced, playing", Some(playing), Some(true), None, None),
+        ("not shown yet", Some(playing), None, None, None),
+        ("all heard, not done", Some(heard), Some(true), None, None),
+        (
+            "shown unannounced",
+            Some(playing),
+            Some(false),
+            None,
+            dropped,
+        ),
+        ("stopped", Some(stopped), Some(true), None, dropped),
+        ("pair gone", None, Some(true), None, dropped),
+        (
+            "done, all heard",
+            Some(heard),
+            Some(true),
+            done,
+            Some(Ending::Spoken),
+        ),
+        (
+            "done, not all heard",
+            Some(playing),
+            Some(true),
+            done,
+            dropped,
+        ),
+        (
+            "failed, all heard",
+            Some(heard),
+            Some(true),
+            failed,
+            dropped,
+        ),
+        (
+            "interrupted",
+            Some(playing),
+            Some(true),
+            Some(Phase::Interrupted),
+            dropped,
+        ),
+    ] {
+        assert_eq!(
+            (name, super::answered_ending(level, speaks, ended)),
+            (name, want)
+        );
+    }
+}

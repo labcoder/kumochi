@@ -467,9 +467,9 @@ impl Shell {
         Some((session.generation(), run))
     }
 
-    /// Ends the peek's turn an answered hold's speech holds once `state`, the run state just
-    /// applied if any, or its speech settles it: `Spoken` when the run is done with every sample
-    /// heard, `Dropped` when it ends otherwise, its speech can no longer sound or its pair goes.
+    /// Ends the peek's turn an answered hold's speech holds, as `owner::answered_ending` decides
+    /// from its run's playback, what the brain said of its speech and `state`, the run state
+    /// just applied if any.
     fn spoken_settle(&mut self, state: Option<(RunId, Phase)>, now: Instant) {
         let Some((generation, run)) = self.hold.spoken else {
             return;
@@ -478,13 +478,16 @@ impl Shell {
             .filter(|session| session.generation() == generation && session.open())
             .and_then(Session::frontier)
             .filter(|level| level.run == run);
-        let ended = state.filter(|(at, phase)| {
-            *at == run && matches!(phase, Phase::Done | Phase::Failed | Phase::Interrupted)
-        });
-        let ending = match (level, ended) {
-            (Some(level), None) if level.heard || !level.silent => return,
-            (Some(level), Some((_, Phase::Done))) if level.heard => Ending::Spoken,
-            _ => Ending::Dropped,
+        let speaks = (self.chat.runs().shown())
+            .filter(|shown| shown.run == run)
+            .and_then(|shown| shown.speaks);
+        let ended = state
+            .filter(|(at, phase)| {
+                *at == run && matches!(phase, Phase::Done | Phase::Failed | Phase::Interrupted)
+            })
+            .map(|(_, phase)| phase);
+        let Some(ending) = owner::answered_ending(level, speaks, ended) else {
+            return;
         };
         self.hold.spoken = None;
         self.surface(SurfaceEvent::Peek(PeekEvent::TurnEnded(ending)), now);

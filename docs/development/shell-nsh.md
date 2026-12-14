@@ -2841,9 +2841,11 @@ applies each call's steps at once.
 - **Peek.** The turn begins at Listening (`PeekEvent::TurnBegan`) and ends with the hold
   (`TurnEnded`, its ending from the last notice). A run that takes the hold over (`Answering`
   or `Done`) still releases its input there, but when its speech is bound on the open pair and
-  can sound, the turn stays with that run: it ends `Spoken`, the 1.5 s linger, once the run is
-  `Done` with its frontier `heard`; `Dropped` once the run fails or stops, its speech stops or
-  can't sound, another run takes the pair's output, or the pair goes. A newer hold takes the turn
+  can sound, the turn stays with that run (`owner::answered_ending`): it ends `Spoken`, the
+  1.5 s linger, once the run is `Done` with its frontier `heard`; `Dropped` once its reply
+  shows with no speech announced before it (`Shown::speaks`, so a text- or drawing-only reply
+  ends the turn at its first text or step, as before), the run fails or stops, its speech stops
+  or can't sound, another run takes the pair's output, or the pair goes. A newer hold takes the turn
   over without ending it. While Listening, Kumo listens and line one says
   so over the glance row. A notice whose turn ends `Failed` (`owner::ending`) opens the peek for
   the failure's linger (`PeekEvent::Failed`); until it passes, or a newer hold begins, Kumo's run
