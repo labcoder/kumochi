@@ -3211,6 +3211,14 @@ so the machine chose the compiler, and one that loaded but failed stopped Direct
 starting. FXC needs nothing installed beside the app; DXC's NCSA licence is outside `deny.toml`'s list. Other back ends
 ignore the setting. The drawing renderer pins the same compiler ([render.md](render.md#drawing-with-the-gpu)).
 
+On Windows the shader renderer is built with Direct3D 12 and OpenGL only. It asks Direct3D 12
+alone first, then both at once (`backend_order`), so a machine whose only Direct3D 12 adapter
+is WARP (Haswell's integrated GPUs, many virtual machines) still reaches its GPU through OpenGL.
+Vulkan is left out to keep the download small (OSC-1695): a GPU with a Vulkan driver but no
+hardware Direct3D 12 adapter now renders through OpenGL instead. The engine's patch moves `vulkan` to a non-Windows
+dependency table, and `vendor/nsh-gpu` (the published 0.9.0 with its `patch.diff`) asks wgpu
+for no back ends itself, which would otherwise turn Vulkan back on. Other systems keep it.
+
 The Windows backend's patch also releases an idle shader device. Upstream keeps a surface's
 device from its first shader mount until the window closes, with a hot driver thread at rest.
 Once a device is open, a UI-thread timer checks it every 60 s (`SHADER_IDLE_MS`). When no view,

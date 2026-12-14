@@ -172,8 +172,9 @@ enum Submit {
 /// asks for Direct3D 12 alone first: offered Vulkan and Direct3D 12 at
 /// once, wgpu takes the Vulkan adapter where the driver has one, and its
 /// instance alone takes some 200 ms to open (Direct3D 12's: a few). Then
-/// every backend at once, as before, for a machine whose only Direct3D 12
-/// adapter is the software one ([`takes`]). Android offers OpenGL ES alone
+/// every backend at once, for a machine whose only Direct3D 12 adapter is
+/// the software one ([`takes`]): Windows builds leave Vulkan out, so that is
+/// Direct3D 12 and OpenGL, whose hardware adapter sorts ahead of WARP. Android offers OpenGL ES alone
 /// second, for a phone whose Vulkan driver the renderer passes over
 /// ([`broken_vulkan`]).
 pub(crate) fn backend_order() -> Vec<wgpu::Backends> {
@@ -2953,6 +2954,35 @@ mod tests {
                 "the last entry offers every backend"
             );
         }
+    }
+
+    /// Windows leaves Vulkan out, so a machine whose only Direct3D 12 adapter is
+    /// WARP reaches its GPU through OpenGL in the last entry: here OpenGL alone
+    /// opens a hardware device, and the last entry lists no Vulkan adapter.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires a GPU with an OpenGL driver; run cargo test -p nsh-engine --lib opengl_alone_opens_a_hardware_device -- --ignored"]
+    fn opengl_alone_opens_a_hardware_device() {
+        let flags = wgpu::InstanceFlags::empty();
+        let gl = wgpu::Instance::new(shader_instance_descriptor(wgpu::Backends::GL, flags));
+        let adapter = pollster::block_on(gl.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::LowPower,
+            ..Default::default()
+        }))
+        .expect("an OpenGL adapter");
+        let info = adapter.get_info();
+        assert_eq!(info.backend, wgpu::Backend::Gl);
+        assert_ne!(info.device_type, wgpu::DeviceType::Cpu, "{}", info.name);
+        assert!(takes(&info, true));
+        Renderer::request_device(&adapter).expect("its device");
+        let last = *backend_order().last().expect("an entry");
+        let every = wgpu::Instance::new(shader_instance_descriptor(last, flags));
+        let backends: Vec<_> = pollster::block_on(every.enumerate_adapters(last))
+            .iter()
+            .map(|adapter| adapter.get_info().backend)
+            .collect();
+        assert!(backends.contains(&wgpu::Backend::Gl), "{backends:?}");
+        assert!(!backends.contains(&wgpu::Backend::Vulkan), "{backends:?}");
     }
 
     fn adapter_info(

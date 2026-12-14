@@ -9,4 +9,5 @@
 /vendor/wgpu-core/** -text
 /vendor/nsh-core/** -text
 /vendor/nsh-engine/** -text
+/vendor/nsh-gpu/** -text
 /vendor/nsh-platform-windows/** -text
