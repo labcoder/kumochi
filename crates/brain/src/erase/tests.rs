@@ -2,6 +2,7 @@
 //! cut-short or blocked erase leaves its marker for the next start.
 
 use std::fs::{self, File, OpenOptions};
+#[cfg(windows)]
 use std::os::windows::fs::OpenOptionsExt as _;
 use std::panic::{self, AssertUnwindSafe};
 
@@ -140,10 +141,23 @@ fn whole_part(models: &Path, part: VoicePart) -> PathBuf {
 }
 
 #[test]
+#[cfg_attr(
+    not(windows),
+    ignore = "needs protected removal and a test anchor, which the Mac gets at OSC-1509's \
+              activation; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
+              runs it: `cargo test -p kumochi-brain --lib erase::`"
+)]
 fn a_complete_erase_leaves_only_the_held_locks() {
     let fixture = profile_in_use("erase-complete");
     let roaming = &fixture.profile.roaming;
     let _parent = platform::hold_chain(fixture.scratch.dir()).expect("checked ancestor chain");
+    #[cfg_attr(
+        not(windows),
+        expect(
+            unused_variables,
+            reason = "only Windows can name a held folder's path"
+        )
+    )]
     let roaming_custody = platform::owner_only_dir(roaming).expect("the product root is held");
     let shell_lock = format!("{SHELL_LOCK}-7.lock");
     let shell = File::create(fixture.local.join(&shell_lock)).expect("shell lock");
@@ -172,6 +186,7 @@ fn a_complete_erase_leaves_only_the_held_locks() {
             SESSION_LOCK.to_owned()
         ]
     );
+    #[cfg(windows)]
     assert_eq!(
         kumochi_storage::checked::same_final_path(&roaming_custody, roaming),
         Ok(true),
@@ -189,6 +204,7 @@ fn a_complete_erase_leaves_only_the_held_locks() {
 }
 
 #[test]
+#[cfg(windows)]
 fn a_file_held_without_delete_sharing_remains_and_the_erase_stays_owed() {
     let fixture = profile_in_use("erase-locked");
     mark(&fixture.local, Models::Remove).expect("owed");
@@ -223,6 +239,12 @@ fn a_file_held_without_delete_sharing_remains_and_the_erase_stays_owed() {
 }
 
 #[test]
+#[cfg_attr(
+    not(windows),
+    ignore = "needs protected removal and a test anchor, which the Mac gets at OSC-1509's \
+              activation; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
+              runs it: `cargo test -p kumochi-brain --lib erase::`"
+)]
 fn a_crash_mid_erase_resumes_at_the_next_start() {
     let fixture = profile_in_use("erase-crash");
     mark(&fixture.local, Models::Remove).expect("owed");
@@ -251,6 +273,12 @@ fn a_crash_mid_erase_resumes_at_the_next_start() {
 }
 
 #[test]
+#[cfg_attr(
+    not(windows),
+    ignore = "needs protected removal and a test anchor, which the Mac gets at OSC-1509's \
+              activation; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
+              runs it: `cargo test -p kumochi-brain --lib erase::`"
+)]
 fn a_crash_after_the_proof_finishes_without_judging_other_names() {
     let fixture = profile_in_use("erase-proved");
     mark(&fixture.local, Models::Remove).expect("owed");
@@ -283,6 +311,12 @@ fn a_crash_after_the_proof_finishes_without_judging_other_names() {
 }
 
 #[test]
+#[cfg_attr(
+    not(windows),
+    ignore = "needs protected removal and a test anchor, which the Mac gets at OSC-1509's \
+              activation; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
+              runs it: `cargo test -p kumochi-brain --lib erase::`"
+)]
 fn an_empty_proof_from_a_stop_before_its_length_proves_nothing() {
     let fixture = profile_in_use("erase-empty-proof");
     mark(&fixture.local, Models::Remove).expect("owed");
@@ -321,6 +355,7 @@ fn an_empty_proof_from_a_stop_before_its_length_proves_nothing() {
 }
 
 #[test]
+#[cfg(windows)]
 fn a_proof_keeps_its_count_when_the_erase_resumes() {
     let fixture = profile_in_use("erase-resumed");
     mark(&fixture.local, Models::Remove).expect("owed");
@@ -369,6 +404,12 @@ fn a_proof_keeps_its_count_when_the_erase_resumes() {
 }
 
 #[test]
+#[cfg_attr(
+    not(windows),
+    ignore = "needs protected removal and a test anchor, which the Mac gets at OSC-1509's \
+              activation; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
+              runs it: `cargo test -p kumochi-brain --lib erase::`"
+)]
 fn credentials_that_wont_go_keep_their_authority() {
     let fixture = profile_in_use("erase-sticky");
     mark(&fixture.local, Models::Remove).expect("owed");
@@ -384,6 +425,12 @@ fn credentials_that_wont_go_keep_their_authority() {
 }
 
 #[test]
+#[cfg_attr(
+    not(windows),
+    ignore = "needs protected removal and a test anchor, which the Mac gets at OSC-1509's \
+              activation; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
+              runs it: `cargo test -p kumochi-brain --lib erase::`"
+)]
 fn a_complete_erase_counts_another_profiles_credential_and_leaves_it() {
     let fixture = profile_in_use("erase-others");
     mark(&fixture.local, Models::Remove).expect("owed");
@@ -414,6 +461,12 @@ fn a_complete_erase_counts_another_profiles_credential_and_leaves_it() {
 }
 
 #[test]
+#[cfg_attr(
+    not(windows),
+    ignore = "needs protected removal and a test anchor, which the Mac gets at OSC-1509's \
+              activation; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
+              runs it: `cargo test -p kumochi-brain --lib erase::`"
+)]
 fn an_unprovable_credential_keeps_the_erase_owed_even_with_no_authority_file() {
     let fixture = profile_in_use("erase-unprovable");
     mark(&fixture.local, Models::Remove).expect("owed");
@@ -437,6 +490,12 @@ fn an_unprovable_credential_keeps_the_erase_owed_even_with_no_authority_file() {
 }
 
 #[test]
+#[cfg_attr(
+    not(windows),
+    ignore = "needs protected removal and a test anchor, which the Mac gets at OSC-1509's \
+              activation; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
+              runs it: `cargo test -p kumochi-brain --lib erase::`"
+)]
 fn a_container_that_stays_keeps_the_erase_owed() {
     let fixture = profile_in_use("erase-container");
     mark(&fixture.local, Models::Remove).expect("owed");
@@ -456,6 +515,12 @@ fn a_container_that_stays_keeps_the_erase_owed() {
 }
 
 #[test]
+#[cfg_attr(
+    not(windows),
+    ignore = "needs protected removal and a test anchor, which the Mac gets at OSC-1509's \
+              activation; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
+              runs it: `cargo test -p kumochi-brain --lib erase::`"
+)]
 fn keeping_models_with_no_settings_file_lists_nothing_and_finishes() {
     let fixture = profile_in_use("erase-keep-none");
     whole_part(&fixture.local.join(MODELS_DIR), VoicePart::SpokenReplies);
@@ -473,6 +538,12 @@ fn keeping_models_with_no_settings_file_lists_nothing_and_finishes() {
 /// A roaming folder that was never made, or whose parent is gone, has no settings to erase: the
 /// erase finishes and makes neither, where a held root is emptied in place.
 #[test]
+#[cfg_attr(
+    not(windows),
+    ignore = "needs protected removal and a test anchor, which the Mac gets at OSC-1509's \
+              activation; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
+              runs it: `cargo test -p kumochi-brain --lib erase::`"
+)]
 fn a_roaming_folder_that_isnt_there_has_no_settings_and_makes_none() {
     for (name, parent_gone) in [
         ("erase-roaming-never", false),
@@ -498,6 +569,7 @@ fn a_roaming_folder_that_isnt_there_has_no_settings_and_makes_none() {
 }
 
 #[test]
+#[cfg(windows)]
 fn a_mixed_case_marker_survives_an_incomplete_erase() {
     let fixture = profile_in_use("erase-case");
     let marker = REMOVE_PENDING.to_ascii_uppercase();
@@ -518,17 +590,53 @@ fn a_mixed_case_marker_survives_an_incomplete_erase() {
 }
 
 #[test]
+#[cfg_attr(
+    not(windows),
+    ignore = "needs protected removal and a test anchor, which the Mac gets at OSC-1509's \
+              activation; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
+              runs it: `cargo test -p kumochi-brain --lib erase::`"
+)]
+fn a_file_named_logs_or_models_goes_as_a_file() {
+    let fixture = profile_in_use("erase-named-files");
+    fs::remove_dir_all(fixture.local.join(LOGS_DIR)).expect("the fixture's logs folder");
+    for name in [LOGS_DIR, MODELS_DIR] {
+        fs::write(fixture.local.join(name), b"not a folder").expect("planted file");
+    }
+    mark(&fixture.local, Models::Remove).expect("owed");
+
+    assert_eq!(erase(&fixture), Remaining::default());
+    assert_eq!(names(&fixture.local), [CLAUDE_CODE_LOCK, SESSION_LOCK]);
+}
+
+#[test]
+#[cfg_attr(
+    not(windows),
+    ignore = "needs protected removal and a test anchor, which the Mac gets at OSC-1509's \
+              activation; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
+              runs it: `cargo test -p kumochi-brain --lib erase::`"
+)]
 fn kept_models_keep_their_files_and_their_listing_alone() {
     let fixture = profile_in_use("erase-keep");
     let models = fixture.local.join(MODELS_DIR);
     let part = VoicePart::SpokenReplies;
     let dir = whole_part(&models, part);
     fs::write(dir.join("left.part"), b"partial").expect("partial download");
+    // Each kind where the other is expected: a folder in a kept part, a file beside the parts.
+    fs::create_dir_all(dir.join("unpacked")).expect("leftover folder");
+    fs::write(dir.join("unpacked").join("a.dll"), b"library").expect("leftover file");
+    fs::write(models.join("orphan.bin"), b"orphan").expect("stray model file");
     // Listed but incomplete, and whole but never listed: neither is kept.
     fs::create_dir_all(models.join(VoicePart::SpeechInput.dir())).expect("incomplete part");
     whole_part(&models, VoicePart::SpokenRepliesGpu);
     let roaming = &fixture.profile.roaming;
     let _parent = platform::hold_chain(fixture.scratch.dir()).expect("checked ancestor chain");
+    #[cfg_attr(
+        not(windows),
+        expect(
+            unused_variables,
+            reason = "only Windows can name a held folder's path"
+        )
+    )]
     let roaming_custody = platform::owner_only_dir(roaming).expect("the product root is held");
     fs::write(
         roaming.join(CONFIG_FILE),
@@ -551,6 +659,7 @@ fn kept_models_keep_their_files_and_their_listing_alone() {
         .collect();
     manifest.sort();
     assert_eq!(names(&dir), manifest);
+    #[cfg(windows)]
     assert_eq!(
         kumochi_storage::checked::same_final_path(&roaming_custody, roaming),
         Ok(true),
@@ -565,6 +674,7 @@ fn kept_models_keep_their_files_and_their_listing_alone() {
 }
 
 #[test]
+#[cfg(windows)]
 fn a_kept_listing_outlives_a_settings_folder_that_wont_empty() {
     let fixture = profile_in_use("erase-keep-retry");
     let models = fixture.local.join(MODELS_DIR);
@@ -597,6 +707,12 @@ fn a_kept_listing_outlives_a_settings_folder_that_wont_empty() {
 }
 
 #[test]
+#[cfg_attr(
+    not(windows),
+    ignore = "needs protected removal and a test anchor, which the Mac gets at OSC-1509's \
+              activation; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
+              runs it: `cargo test -p kumochi-brain --lib erase::`"
+)]
 fn settings_with_a_second_name_are_never_believed_or_followed() {
     let fixture = profile_in_use("erase-linked-settings");
     let models = fixture.local.join(MODELS_DIR);
@@ -622,6 +738,12 @@ fn settings_with_a_second_name_are_never_believed_or_followed() {
 }
 
 #[test]
+#[cfg_attr(
+    not(windows),
+    ignore = "needs protected removal and a test anchor, which the Mac gets at OSC-1509's \
+              activation; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
+              runs it: `cargo test -p kumochi-brain --lib erase::`"
+)]
 fn a_roaming_folder_inside_the_local_one_is_refused_before_anything_goes() {
     let mut fixture = profile_in_use("erase-overlap");
     fixture.profile.roaming = fixture.local.join("ROAMING");
@@ -640,6 +762,12 @@ const UNREADABLE: &[u8] = b"[voice\ninstalled = ";
 /// there's nothing to keep, whatever the settings hold; with one, settings that don't parse can't
 /// say what to keep, and settings that list a whole part keep exactly it.
 #[test]
+#[cfg_attr(
+    not(windows),
+    ignore = "needs protected removal and a test anchor, which the Mac gets at OSC-1509's \
+              activation; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
+              runs it: `cargo test -p kumochi-brain --lib erase::`"
+)]
 fn models_can_be_kept_only_while_the_settings_say_which() {
     let fixture = profile_in_use("erase-can-keep");
     let (local, roaming) = (&fixture.local, &fixture.profile.roaming);
@@ -668,6 +796,12 @@ fn models_can_be_kept_only_while_the_settings_say_which() {
 /// With no models folder, an erase recorded as keeping the models finishes over settings that
 /// don't parse: there's nothing to keep, so they're never read.
 #[test]
+#[cfg_attr(
+    not(windows),
+    ignore = "needs protected removal and a test anchor, which the Mac gets at OSC-1509's \
+              activation; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
+              runs it: `cargo test -p kumochi-brain --lib erase::`"
+)]
 fn keeping_no_models_finishes_over_unreadable_settings() {
     let fixture = profile_in_use("erase-keep-nothing-unreadable");
     fs::write(fixture.profile.roaming.join(CONFIG_FILE), UNREADABLE).expect("settings");
@@ -683,6 +817,12 @@ fn keeping_no_models_finishes_over_unreadable_settings() {
 /// models and the settings untouched and stays owed; a Try again that removes the models changes
 /// the record and finishes.
 #[test]
+#[cfg_attr(
+    not(windows),
+    ignore = "needs protected removal and a test anchor, which the Mac gets at OSC-1509's \
+              activation; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
+              runs it: `cargo test -p kumochi-brain --lib erase::`"
+)]
 fn a_recorded_keep_over_unreadable_settings_finishes_once_try_again_removes_the_models() {
     let fixture = profile_in_use("erase-unreadable-keep");
     whole_part(&fixture.local.join(MODELS_DIR), VoicePart::SpokenReplies);
@@ -724,6 +864,7 @@ fn a_recorded_keep_over_unreadable_settings_finishes_once_try_again_removes_the_
 /// A Try again that removes the models but can't change the record leaves the erase as it was,
 /// with the models still reported left, so the shell goes on offering the choice.
 #[test]
+#[cfg(windows)]
 fn a_failed_choice_of_removal_still_reports_the_models_left() {
     let fixture = profile_in_use("erase-choice-failed");
     whole_part(&fixture.local.join(MODELS_DIR), VoicePart::SpokenReplies);
@@ -764,6 +905,12 @@ fn a_failed_choice_of_removal_still_reports_the_models_left() {
 /// Choosing removal renames one marker: a proof keeps its count, its pending marker goes, and a
 /// recorded removal is never turned back into keeping.
 #[test]
+#[cfg_attr(
+    not(windows),
+    ignore = "needs protected removal and a test anchor, which the Mac gets at OSC-1509's \
+              activation; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
+              runs it: `cargo test -p kumochi-brain --lib erase::`"
+)]
 fn choosing_removal_leaves_one_choice_with_the_proof_s_count() {
     let fixture = profile_in_use("erase-choose-removal");
     mark(&fixture.local, Models::Keep).expect("owed");
@@ -789,6 +936,7 @@ fn choosing_removal_leaves_one_choice_with_the_proof_s_count() {
 /// The sign-outs' confirmation outlives an attempt that left something, so an erase that takes
 /// two starts still reports them confirmed, and goes with the markers once the erase is complete.
 #[test]
+#[cfg(windows)]
 fn the_remote_confirmation_outlives_an_incomplete_attempt() {
     let fixture = profile_in_use("erase-remote-confirmed");
     mark(&fixture.local, Models::Remove).expect("owed");
@@ -812,6 +960,12 @@ fn the_remote_confirmation_outlives_an_incomplete_attempt() {
 }
 
 #[test]
+#[cfg_attr(
+    not(windows),
+    ignore = "needs protected removal and a test anchor, which the Mac gets at OSC-1509's \
+              activation; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
+              runs it: `cargo test -p kumochi-brain --lib erase::`"
+)]
 fn a_marker_for_both_choices_is_refused_not_ignored() {
     let fixture = profile_in_use("erase-both");
     mark(&fixture.local, Models::Keep).expect("keep");
@@ -823,6 +977,12 @@ fn a_marker_for_both_choices_is_refused_not_ignored() {
 }
 
 #[test]
+#[cfg_attr(
+    not(windows),
+    ignore = "needs protected removal and a test anchor, which the Mac gets at OSC-1509's \
+              activation; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
+              runs it: `cargo test -p kumochi-brain --lib erase::`"
+)]
 fn claude_codes_lock_file_stays_released_and_unreported() {
     let fixture = profile_in_use("erase-claude-lock");
     let lock = fixture.local.join(CLAUDE_CODE_LOCK);
@@ -836,6 +996,12 @@ fn claude_codes_lock_file_stays_released_and_unreported() {
 }
 
 #[test]
+#[cfg_attr(
+    not(windows),
+    ignore = "needs protected removal and a test anchor, which the Mac gets at OSC-1509's \
+              activation; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
+              runs it: `cargo test -p kumochi-brain --lib erase::`"
+)]
 fn claude_codes_lock_is_released_while_a_duplicate_handle_lives() {
     let fixture = profile_in_use("erase-claude-lock-dup");
     let path = fixture.local.join(CLAUDE_CODE_LOCK);
@@ -873,6 +1039,12 @@ fn no_pass_starts_once_the_settle_deadline_has_passed() {
 }
 
 #[test]
+#[cfg_attr(
+    not(windows),
+    ignore = "needs protected removal and a test anchor, which the Mac gets at OSC-1509's \
+              activation; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
+              runs it: `cargo test -p kumochi-brain --lib erase::`"
+)]
 fn a_claude_lock_with_something_in_it_is_claudes_data() {
     let fixture = profile_in_use("erase-claude-lock-data");
     let lock = fixture.local.join(CLAUDE_CODE_LOCK);
@@ -885,6 +1057,12 @@ fn a_claude_lock_with_something_in_it_is_claudes_data() {
 
 /// The record that the profile asked for a Claude Code sign-in goes only with Claude Code's data.
 #[test]
+#[cfg_attr(
+    not(windows),
+    ignore = "needs protected removal and a test anchor, which the Mac gets at OSC-1509's \
+              activation; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
+              runs it: `cargo test -p kumochi-brain --lib erase::`"
+)]
 fn claude_codes_sign_in_marker_is_claudes_data() {
     let fixture = profile_in_use("erase-claude-sign-in-marker");
     let marker = fixture.local.join(CLAUDE_CODE_SIGN_IN);
@@ -901,6 +1079,7 @@ fn claude_codes_sign_in_marker_is_claudes_data() {
 }
 
 #[test]
+#[cfg(windows)]
 fn with_no_lock_file_the_erase_makes_one_and_holds_it_while_claudes_folder_goes() {
     let fixture = profile_in_use("erase-claude-lock-made");
     let lock = fixture.local.join(CLAUDE_CODE_LOCK);

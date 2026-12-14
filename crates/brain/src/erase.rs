@@ -425,13 +425,13 @@ fn sweep_local(local: &Path, rules: &Rules<'_>, pass: &mut Pass) {
         } else if is(&name, MODELS_DIR) {
             match rules.kept {
                 None => {}
-                Some([]) => pass.remove(&path, category, platform::remove_model_tree),
+                Some([]) => pass.remove(&path, category, platform::remove_model_entry),
                 Some(kept) => keep_only(&path, kept, pass),
             }
         } else {
             // A log another process still writes loses its name at once, as a model does.
             let remove: Remover = if is(&name, LOGS_DIR) {
-                platform::remove_model_tree
+                platform::remove_model_entry
             } else {
                 platform::remove_tree
             };
@@ -461,7 +461,7 @@ fn keep_only(models: &Path, kept: &[VoicePart], pass: &mut Pass) {
             .iter()
             .find(|kept| name.to_str().is_some_and(|name| is(name, kept.dir())))
         else {
-            pass.remove(&path, Category::Models, model_remover(&part));
+            pass.remove(&path, Category::Models, platform::remove_model_entry);
             continue;
         };
         let manifest: Vec<&str> = kept
@@ -487,19 +487,9 @@ fn keep_only(models: &Path, kept: &[VoicePart], pass: &mut Pass) {
                 .to_str()
                 .is_some_and(|name| manifest.iter().any(|kept| is(name, kept)))
             {
-                pass.remove(&file.path(), Category::Models, model_remover(&file));
+                pass.remove(&file.path(), Category::Models, platform::remove_model_entry);
             }
         }
-    }
-}
-
-/// A folder goes as a tree and anything else as one file. The file removal refuses a folder on
-/// both platforms; the tree removal refuses a file on the Mac but deletes one on Windows.
-fn model_remover(entry: &std::fs::DirEntry) -> Remover {
-    if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-        platform::remove_model_tree
-    } else {
-        platform::remove_model_file
     }
 }
 
@@ -652,5 +642,5 @@ fn within(inner: &Path, outer: &Path) -> bool {
         .all(|part| inner.next() == Some(part))
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests;

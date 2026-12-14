@@ -363,3 +363,13 @@ pub(crate) use unsupported::{
 
 #[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) use unsupported::{hold_chain, owner_only_dir, private_dir};
+
+/// Deletes a model folder as a tree and anything else as one file. Each removal refuses the
+/// other kind on both platforms, so whatever is at a model name goes by its kind.
+pub(crate) fn remove_model_entry(path: &std::path::Path) -> Result<(), Untrusted> {
+    if std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir()) {
+        remove_model_tree(path)
+    } else {
+        remove_model_file(path)
+    }
+}
