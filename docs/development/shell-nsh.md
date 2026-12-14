@@ -24,8 +24,13 @@ never touch an installed Kumochi's folders, pipe, lock or credentials. Builds wi
 Gate identity pass this check, including a release-profile build with
 `kumochi-protocol/gate-identity`; on Windows a build with no flags runs, since the flag is
 optional. On the Mac only a debug Dev build with the `first-light` feature passes
-([The Mac](#the-mac-first-light)); everywhere else off Windows every build exits 69. The refusal, and its test, go away when this
-shell takes over.
+([The Mac](#the-mac-first-light)); everywhere else off Windows every build exits 69.
+
+The refusal also blocks the Windows package: it compares the active identity with the Dev and
+Gate ones, so a release image carries their names, and `cargo xtask package-windows --shell nsh`
+refuses it ([release builds](release.md#windows-installer)). Cut-over (OSC-931) deletes the
+refusal and its test outright. Rewriting it to compare with the release identity alone doesn't
+help: the compiler then reduces a release build to a bare exit 69.
 
 ## Staging it beside a brain
 

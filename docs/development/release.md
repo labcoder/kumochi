@@ -31,12 +31,15 @@ One locked release build selects `kumochi-shell-nsh` and `kumochi-brain`, so the
 dependencies resolve with NativeShell's feature requests, and the task stages `kumochi-nsh.exe`
 as `kumochi.exe`, the name the brain admits. Both installers carry the same file names and
 installer script; the shell image is the file that differs. `third-party.txt` is still the
-GPUI shell's list, since the notices start from `SHIPPED_PACKAGES`.
+GPUI shell's list, since the notices start from `SHIPPED_PACKAGES` (OSC-1204).
 
-Until cut-over the task refuses the NativeShell image. Its release refusal
+Until cut-over (OSC-931) the task refuses the NativeShell image. Its release refusal
 ([the NativeShell shell](shell-nsh.md)) compares the active identity with the Dev and Gate
-ones, so a release image carries their names, which the identity check rejects. With that
-refusal removed, the image passes, and Setup installs and removes it like the GPUI one.
+ones, so a release image carries their names, which the identity check rejects. Cut-over
+deletes the refusal rather than rewriting it as `== RELEASE`: with that comparison the
+compiler reduces a release build to a bare exit 69, which carries no release names either. In
+a local simulation with the refusal removed, the image passed, and Setup installed and removed
+it like the GPUI one.
 
 The NativeShell shell needs nothing beside the installed files: its text, theme and shader
 sources are embedded, and like the brain it loads only Windows and graphics-driver components
