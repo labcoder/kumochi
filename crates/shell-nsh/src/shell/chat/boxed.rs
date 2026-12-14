@@ -19,6 +19,13 @@ use super::compose::{Question, Told};
 use super::{Host, Model, Shell, Visit};
 
 /// What a mounted box tells the pump.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the box view moves onto input custody next (OSC-1670)"
+    )
+)]
 pub(crate) enum BoxInput {
     /// Mounted on `slot`, as the pump projected it under `pane`.
     Enter {
@@ -41,6 +48,13 @@ pub(crate) enum BoxInput {
         words: String,
     },
     /// The ticket a waiting send was given, posted back behind the box's queued events.
+    #[cfg_attr(
+        test,
+        expect(
+            dead_code,
+            reason = "a send waits only on a link worker; the view's tests post it (OSC-1670)"
+        )
+    )]
     Resume {
         source: Source,
         ticket: Ticket,

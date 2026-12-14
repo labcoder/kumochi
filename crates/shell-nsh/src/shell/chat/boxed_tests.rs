@@ -401,3 +401,33 @@ fn a_committed_main_clear_ends_the_claim_so_its_refusal_brings_nothing_home() {
     assert!(told.is_empty(), "{told:?}");
     assert_eq!(composer.and_then(|c| c.held), None);
 }
+
+#[test]
+fn not_now_closes_the_question_and_sends_nothing() {
+    let mut chat = chat_open();
+    let (field, _) = chat.mount(1);
+    let _ = chat
+        .shell
+        .apply(run_state(TASK.thread.0, TASK.run.0, Phase::Thinking));
+    drop(chat.step());
+    let typed = Source { edits: 1, ..field };
+    assert!(
+        chat.boxed(BoxInput::Press {
+            source: typed,
+            words: "not yet".into(),
+        })
+        .is_empty()
+    );
+    assert!(chat.shell.asking());
+    assert!(chat.boxed(BoxInput::NotNow { source: typed }).is_empty());
+    assert!(!chat.shell.asking());
+    let told = chat.boxed(BoxInput::Confirm {
+        source: typed,
+        words: "not yet".into(),
+    });
+    assert!(
+        told.is_empty(),
+        "a closed question confirms nothing: {told:?}"
+    );
+    assert_eq!(chat.turns(), []);
+}
