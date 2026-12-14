@@ -1281,7 +1281,7 @@ fn a_stopped_link_offers_retry_without_opening_peek_over_welcome() {
             |owed| matches!(owed, Owed::Next(Next::Present(p)) if p.peek == Some(Visibility::Open)),
         )
     };
-    for stopped in [LinkState::Failed, LinkState::StoreFull] {
+    for stopped in [LinkState::Failed, LinkState::StoreFull, LinkState::Busy] {
         let (mut ordinary, _) = placed_with_a_profile(now);
         assert!(ordinary.apply(LinkEvent::State(stopped)).is_none());
         assert!(opens_peek(&ordinary));

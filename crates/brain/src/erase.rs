@@ -14,8 +14,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::constants::{
-    AUTHORITY_FILE, CLAUDE_CODE_DIR, CLAUDE_CODE_LOCK, CONFIG_FILE, LOGS_DIR, SESSION_LOCK,
-    SHELL_LOCK, STORE_FILE,
+    AUTHORITY_FILE, CLAUDE_CODE_DIR, CLAUDE_CODE_LOCK, CONFIG_FILE, LEGACY_STORE_FILE, LOGS_DIR,
+    SESSION_LOCK, SHELL_LOCK, STORE_FILE,
 };
 use kumochi_protocol::message::{Category, Remaining, ThreadId};
 use kumochi_protocol::voice::{MODELS_DIR, VoicePart};
@@ -613,7 +613,7 @@ fn starts(name: &str, product: &str) -> bool {
 }
 
 fn category(name: &str) -> Category {
-    if starts(name, STORE_FILE) {
+    if starts(name, STORE_FILE) || starts(name, LEGACY_STORE_FILE) {
         Category::History
     } else if starts(name, AUTHORITY_FILE) {
         Category::Connections

@@ -261,7 +261,10 @@ pub(crate) struct Status {
 }
 
 pub(crate) fn maintenance(state: Maintenance, link: LinkState, retry: Option<u64>) -> Status {
-    let failed = matches!(link, LinkState::Failed | LinkState::StoreFull);
+    let failed = matches!(
+        link,
+        LinkState::Failed | LinkState::StoreFull | LinkState::Busy
+    );
     let owed = Line::Body(Text::EraseOwed);
     let (lines, try_again) = match state {
         // The handover's reconnect is expected; only a real failure shows.
@@ -575,6 +578,7 @@ fn link_text(link: LinkState) -> Text {
     match link {
         LinkState::Failed => Text::Failed,
         LinkState::StoreFull => Text::StoreFull,
+        LinkState::Busy => Text::Busy,
         LinkState::OutputUnavailable => Text::OutputUnavailable,
         LinkState::Connecting | LinkState::Connected => Text::Connecting,
         LinkState::Reconnecting | LinkState::Restarting => Text::Reconnecting,
