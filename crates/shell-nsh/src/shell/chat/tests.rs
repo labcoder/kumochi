@@ -7,7 +7,7 @@ use super::*;
 impl Chat {
     pub(crate) fn card_route(&self) -> (Option<Visit>, Option<Visit>, task_intent::Open) {
         let m = self.0.borrow();
-        (m.tasks.clone(), m.visit.clone(), m.overview.open)
+        (m.tasks.clone(), m.visit.clone(), m.overview.open())
     }
 
     pub(crate) fn card_owner(&self) -> (Target, u64, Option<ThreadId>, bool) {

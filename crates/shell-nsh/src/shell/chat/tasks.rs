@@ -259,9 +259,11 @@ pub(super) struct Pump {
     asked: Option<Question>,
     card_turn: Option<CardTurn>,
     /// The Tasks tab's intent; input's target is Runs' alone. Set it with [`Self::show`].
-    pub(super) open: Open,
+    open: Open,
     /// Advances with each change of `open`: the pane a detail entry must name.
     pane: u64,
+    /// The Tasks and box visits whose view last entered a pane, and that pane.
+    entry: Option<(Visit, Visit, u64)>,
     /// The intent was applied on the Tasks tab, so an open Done task is acknowledged.
     pub(super) acknowledge: bool,
     /// Each task's latest run acknowledged. Run ids only grow, so an older row is stale and each
@@ -308,6 +310,16 @@ impl Pump {
         let at = now + SEARCH_DELAY;
         self.search_at = Some((at, words));
         at
+    }
+
+    pub(super) fn open(&self) -> Open {
+        self.open
+    }
+
+    /// The current pane, while `tasks`' view last entered it with the box `composer`.
+    pub(super) fn entered_pane(&self, tasks: &Visit, composer: &Visit) -> Option<u64> {
+        let (entered, boxed, pane) = self.entry.as_ref()?;
+        (entered == tasks && boxed == composer && *pane == self.pane).then_some(*pane)
     }
 
     /// The tab's intent is `open` now; a change is a new pane.
@@ -660,20 +672,25 @@ impl Shell {
         }
     }
 
-    /// The detail's message box shows pane `pane` on `visit`'s host. A card question still
-    /// unanswered on that visit closes as Not now does, so input follows the detail. A late
-    /// entry, for another pane or visit, changes nothing; an accepted reply keeps its turn.
+    /// The detail's message box shows pane `pane` on `visit`'s host, so the box's sends go there
+    /// from now on. A card question still unanswered on that visit closes as Not now does, so
+    /// input follows the detail. A late entry, for another pane or visit, changes nothing; an
+    /// accepted reply keeps its turn.
     pub(super) fn detail_entered(&mut self, visit: &Visit, composer: &Visit, pane: u64) {
         let mut m = self.chat.0.borrow_mut();
-        if m.tasks.as_ref() == Some(visit)
-            && m.visit.as_ref() == Some(composer)
-            && composer.host() == visit.host()
-            && m.overview.pane == pane
-            && m.overview.open != Open::Overview
-            && m.overview
-                .asked
-                .as_ref()
-                .is_some_and(|asked| &asked.visit == visit)
+        if m.tasks.as_ref() != Some(visit)
+            || m.visit.as_ref() != Some(composer)
+            || composer.host() != visit.host()
+            || m.overview.pane != pane
+            || m.overview.open == Open::Overview
+        {
+            return;
+        }
+        m.overview.entry = Some((visit.clone(), composer.clone(), pane));
+        if m.overview
+            .asked
+            .as_ref()
+            .is_some_and(|asked| &asked.visit == visit)
         {
             m.not_now();
         }
@@ -763,5 +780,22 @@ fn project(overview: &Overview<'_>) -> Cards {
         list: overview.list,
         hidden: overview.hidden,
         ..Cards::default()
+    }
+}
+
+#[cfg(test)]
+impl Shell {
+    /// The box's view entering the pane the pump shows now, as its entry tells the pump once the
+    /// pane's projection mounts.
+    pub(crate) fn enter_shown_pane(&mut self, composer: &Visit) {
+        let shown = {
+            let m = self.chat.0.borrow();
+            m.tasks.clone().map(|tasks| (tasks, m.overview.pane))
+        };
+        if let Some((tasks, pane)) = shown {
+            let composer = composer.clone();
+            let entered = super::TasksInput::DetailEntered { composer, pane };
+            self.tasks_input(tasks, entered, Instant::now());
+        }
     }
 }
