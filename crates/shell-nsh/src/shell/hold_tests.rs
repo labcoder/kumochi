@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 
 use kumochi_protocol::geometry::{PhysicalPoint, ReleasePointer};
 use kumochi_protocol::message::{
-    ControlToBrain, DockPosition, GestureId, HoldStatus, Incarnation, PartState, ThreadId,
-    VoiceView,
+    ControlToBrain, DataToShell, DockPosition, GestureId, HoldStatus, Incarnation, PartState,
+    Phase, RunId, RunOrigin, SegmentId, ThreadId, VoiceView,
 };
 use kumochi_shell_core::input::TalkHeld;
 use kumochi_shell_core::link::policy::Sent;
@@ -17,10 +17,12 @@ use kumochi_shell_core::platform::microphone::{
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::Visibility;
 use kumochi_shell_core::presence::wanted::FAILED_LINGER;
+use kumochi_shell_core::speaker::Frontier;
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::voice::Stamp;
 use kumochi_shell_core::voice::gates::{After, RECHECK};
 use kumochi_shell_core::voice::level::VoiceLevel;
+use kumochi_shell_core::voice::owner::Step;
 
 use super::super::capture_tests::connected;
 use super::super::tests::settings_at;
@@ -675,6 +677,228 @@ fn a_busy_claim_wakes_the_pump_to_check_again() {
     assert_eq!(wakes.collect::<Vec<_>>(), [at]);
     shell.native(NativeEvent::Tick, at);
     assert_eq!(shell.hold.state.status, Some(Text::HoldListening));
+}
+
+/// The run the brain answers G1 with.
+const ANSWER: RunId = RunId(2);
+
+/// [`placed_ready`], then G1 listens and is released: its device joins and its key-up goes, so
+/// the brain may answer it.
+fn released(now: Instant) -> (Shell, async_channel::Receiver<ControlToBrain>) {
+    let (mut shell, heard) = placed_ready(now);
+    let Join { mut mic, token, .. } = listening(&mut shell, G1, now);
+    shell.link.microphone_gate().release(G1);
+    let end = HoldKey::End {
+        gesture: G1,
+        cancelled: false,
+        qpc: 3,
+        pointer: None,
+        held: TalkHeld::default(),
+        continuous: true,
+    };
+    key(&mut shell, end, now);
+    assert!(joined(&mut mic).is_ok(), "its device joined");
+    shell.native(NativeEvent::Mic(MicEvent::Received(token)), now);
+    let receipt = MicEvent::Receipt {
+        gesture: G1,
+        receipt: Ok(Finalization::Released { packets: 2 }),
+        count: 2,
+        stopped: None,
+    };
+    shell.native(NativeEvent::Mic(receipt), now);
+    shell.owed.clear();
+    (shell, heard)
+}
+
+/// G1's run reaches `phase`.
+fn answer(shell: &mut Shell, phase: Phase) {
+    shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: ANSWER,
+        thread: ThreadId(1),
+        phase,
+        error: None,
+        origin: Some(RunOrigin::Hold { gesture: G1 }),
+    });
+}
+
+/// G1's run tells `message` on the pair.
+fn tell(shell: &mut Shell, message: DataToShell) {
+    shell.apply(LinkEvent::Data {
+        generation: 1,
+        message,
+        bytes: 8,
+    });
+}
+
+/// G1's run shows its reply's first text.
+fn reply(shell: &mut Shell) {
+    let delta = "Yes.".into();
+    tell(shell, DataToShell::AssistantText { run: ANSWER, delta });
+}
+
+/// G1's run says its reply speaks, then shows its first text.
+fn spoken_reply(shell: &mut Shell) {
+    tell(
+        shell,
+        DataToShell::ReplySpeech {
+            run: ANSWER,
+            spoken: true,
+        },
+    );
+    reply(shell);
+}
+
+/// The answer's one segment playing.
+const PLAYING: Frontier = Frontier {
+    run: ANSWER,
+    started: Some(SegmentId(0)),
+    finished: None,
+    silent: false,
+    heard: false,
+};
+/// Its playback stopped, or bound with talk-back off: no sound is coming, none of it heard.
+const SILENCED: Frontier = Frontier {
+    silent: true,
+    ..PLAYING
+};
+/// It all played, and the pair's close silenced the run.
+const HEARD: Frontier = Frontier {
+    finished: Some(SegmentId(0)),
+    silent: true,
+    heard: true,
+    ..PLAYING
+};
+
+/// The peek's visibility as the pump told it at `at`, if it changed.
+fn peek_at(shell: &mut Shell, at: Instant) -> Vec<Option<Visibility>> {
+    shell.native(NativeEvent::Tick, at);
+    drained(shell).2
+}
+
+/// A hold whose run answers keeps the peek's turn while the answer's speech plays, past its end
+/// and the pair's close, and lingers 1.5 s once the run is done with all of it heard. Mutation:
+/// end the answered turn at the answer, as before.
+#[test]
+fn an_answered_hold_lingers_spoken_once_its_whole_answer_was_heard() {
+    let now = Instant::now();
+    let (mut shell, _heard) = released(now);
+    let speak = (shell.session.as_ref().expect("connected")).speak_for_tests(ANSWER);
+    answer(&mut shell, Phase::Answering);
+    assert!(
+        shell.hold.state.pending.is_none(),
+        "the run took the hold over"
+    );
+    assert_eq!(peek_at(&mut shell, now), [], "the answer keeps the turn");
+    spoken_reply(&mut shell);
+    assert_eq!(peek_at(&mut shell, now), [], "so does its announced reply");
+    speak(PLAYING);
+    assert_eq!(peek_at(&mut shell, now), [], "so does its speech");
+    speak(HEARD);
+    assert_eq!(
+        peek_at(&mut shell, now),
+        [],
+        "and its end, until the run is done"
+    );
+    let before = Instant::now();
+    answer(&mut shell, Phase::Done);
+    let after = Instant::now();
+    let linger = Duration::from_millis(1500);
+    let almost = before + linger.saturating_sub(Duration::from_millis(1));
+    assert_eq!(peek_at(&mut shell, almost), [], "lingering");
+    assert_eq!(
+        peek_at(&mut shell, after + linger),
+        [Some(Visibility::Rest)]
+    );
+}
+
+/// An answered hold whose speech can't end heard drops the turn with no linger: talk-back off, a
+/// reply that shows with no speech announced, a stop, another run taking the output, a run done
+/// before all of it played or failed or interrupted while it plays, or a lost pair. Mutations:
+/// linger `Spoken` without reading `heard`; keep waiting on a silenced frontier, an unannounced
+/// reply, another run's frontier or a failed run.
+#[test]
+fn an_answered_hold_whose_answer_was_not_all_heard_drops_its_turn() {
+    type Case = (
+        &'static str,
+        Option<Frontier>,
+        fn(&mut Shell, &dyn Fn(Frontier)),
+    );
+    let cases: [Case; 8] = [
+        ("talk-back off", Some(SILENCED), |_, _| {}),
+        ("not announced", Some(PLAYING), |shell, _| {
+            reply(shell);
+        }),
+        ("another run speaks", Some(PLAYING), |shell, _| {
+            let other = RunId(3);
+            let session = shell.session.as_ref().expect("connected");
+            session.speak_for_tests(other)(Frontier {
+                run: other,
+                ..PLAYING
+            });
+        }),
+        ("failed", Some(PLAYING), |shell, _| {
+            answer(shell, Phase::Failed);
+        }),
+        ("interrupted", Some(PLAYING), |shell, _| {
+            answer(shell, Phase::Interrupted);
+        }),
+        ("stopped", Some(PLAYING), |_, speak| {
+            speak(SILENCED);
+        }),
+        ("done unheard", Some(PLAYING), |shell, _| {
+            answer(shell, Phase::Done);
+        }),
+        ("pair lost", Some(PLAYING), |shell, _| {
+            shell.apply(LinkEvent::State(LinkState::Reconnecting));
+        }),
+    ];
+    for (name, bound, then) in cases {
+        let now = Instant::now();
+        let (mut shell, _heard) = released(now);
+        let speak = (shell.session.as_ref().expect("connected")).speak_for_tests(ANSWER);
+        if let Some(level) = bound {
+            speak(level);
+        }
+        answer(&mut shell, Phase::Answering);
+        if name != "talk-back off" {
+            assert_eq!(
+                peek_at(&mut shell, now),
+                [],
+                "{name}: the answer keeps the turn"
+            );
+        }
+        then(&mut shell, &speak);
+        let at = Instant::now();
+        let told = peek_at(&mut shell, at);
+        // A failed run then opens the peek again for its own failure.
+        let failure = (name == "failed").then_some(Some(Visibility::Open));
+        let want: Vec<_> = [Some(Some(Visibility::Rest)), failure]
+            .into_iter()
+            .flatten()
+            .collect();
+        assert_eq!((name, told), (name, want), "no linger");
+    }
+}
+
+/// A newer hold takes the peek's turn from an older answer still speaking: that answer's end,
+/// even all heard, leaves the newer turn open. The owner's `TurnBegan` stands in for the hold
+/// that barges in, since a real one waits for the scripted speech to go quiet. Mutation: keep the
+/// older answer's speech holding the turn when a newer hold begins.
+#[test]
+fn a_newer_hold_keeps_its_turn_when_the_older_answer_ends() {
+    let now = Instant::now();
+    let (mut shell, _heard) = released(now);
+    let speak = (shell.session.as_ref().expect("connected")).speak_for_tests(ANSWER);
+    speak(PLAYING);
+    answer(&mut shell, Phase::Answering);
+    spoken_reply(&mut shell);
+    assert_eq!(peek_at(&mut shell, now), [], "the answer keeps the turn");
+    shell.apply_hold([Step::TurnBegan], now);
+    speak(HEARD);
+    answer(&mut shell, Phase::Done);
+    let at = Instant::now() + Duration::from_secs(2);
+    assert_eq!(peek_at(&mut shell, at), [], "G2 still has the turn");
 }
 
 /// The root's `VoiceHoldStopped` the brain's queue refused on the open pair: the pump ends that

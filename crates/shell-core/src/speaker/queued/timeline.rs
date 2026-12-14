@@ -450,6 +450,11 @@ impl Engine {
         self.queue.completed.checked_sub(1).map(SegmentId)
     }
 
+    /// Every sample admitted so far was presented on a device, and at least one was.
+    pub(super) fn heard_all(&self) -> bool {
+        self.progress.heard != 0 && self.progress.heard == self.queue.received
+    }
+
     pub(super) fn tail(&self) -> Tail {
         if self.unresolved.iter().any(Option::is_some) {
             Tail::Unknown
