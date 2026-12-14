@@ -108,6 +108,7 @@ impl fmt::Debug for Cards {
             .field("assistant_len", &self.assistant.len())
             .field("asking", &self.asking)
             .field("pane", &self.pane)
+            .field("reply_pane", &self.reply_pane)
             .finish()
     }
 }

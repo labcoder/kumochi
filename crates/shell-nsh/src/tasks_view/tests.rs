@@ -584,13 +584,13 @@ fn a_cards_refusal_shows_under_it_and_its_sent_reply_closes_it() {
     let Pressed::Send(permit) = desk.press(*source) else {
         panic!("the reply goes to its task");
     };
-    let sent = desk
+    let spent = desk
         .0
         .borrow_mut()
         .custody
         .sent(permit, 1, "21 to 25".into());
     state.told(BoxTold::Clear {
-        write: sent.clear.expect("the field is cleared"),
+        write: spent.clear.expect("the field is cleared"),
         sent: "21 to 25".into(),
     });
     assert_eq!(shows(state), (String::new(), None, None));
@@ -626,7 +626,7 @@ impl Component for Replying {
         let state = TasksState::fixture();
         state.cards.set(shown());
         let send = CardDesk::new(state, |input| {
-            REPLIED.with_borrow_mut(|all| all.push(input))
+            REPLIED.with_borrow_mut(|all| all.push(input));
         })
         .send();
         state.toggle(ThreadId(2));
@@ -1341,7 +1341,7 @@ mod detail {
                         Next::Composer(composer) => state.composer(composer),
                         Next::Compose(told) => {
                             if let Told::Box(told) = &told
-                                && state.editors.field(told) == Field::Card
+                                && state.editors().field(told) == Field::Card
                             {
                                 let answer = match told {
                                     BoxTold::Clear { .. } => Some(Submission::Sent),
@@ -1355,14 +1355,14 @@ mod detail {
                         _ => {}
                     }
                     // The box's words as the pump left them; read here, where signals run.
-                    WORDS.with_borrow_mut(|words| words.1 = state.editors.shown_for_tests());
+                    WORDS.with_borrow_mut(|words| words.1 = state.editors().shown_for_tests());
                     // The card's words while its field writes; none while no card shows.
-                    let card = state.editors.writing_for_tests(Field::Card);
+                    let card = state.editors().writing_for_tests(Field::Card);
                     if let Some((at, _)) = card {
                         CARD_FIELD.with_borrow_mut(|(_, was)| *was = Some(at));
                     }
                     WORDS.with_borrow_mut(|words| {
-                        words.0 = card.map(|(_, w)| w).unwrap_or_default()
+                        words.0 = card.map_or_default(|(_, w)| w);
                     });
                 }
             });

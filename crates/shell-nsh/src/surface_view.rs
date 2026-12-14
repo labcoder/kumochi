@@ -41,8 +41,6 @@ pub(super) struct ViewState {
     pub(super) chat: Option<Conversation>,
     composer: Signal<Composer>,
     refusal: Signal<Option<Text>>,
-    /// Each host's box, as custody's editors.
-    pub(super) editors: Editors,
     tasks: TasksState,
 }
 
@@ -57,16 +55,19 @@ impl ViewState {
     }
 
     fn make(chat: Option<Conversation>) -> Self {
-        let editors = Editors::new();
         Self {
             navigation: signal(Navigation::default()),
             writer: signal(0),
             chat,
             composer: signal(Composer::default()),
             refusal: signal(None),
-            editors,
-            tasks: TasksState::new(editors),
+            tasks: TasksState::new(Editors::new()),
         }
+    }
+
+    /// Each host's box and each card's reply field, as custody's editors.
+    pub(super) fn editors(self) -> Editors {
+        self.tasks.editors
     }
 
     /// The Tasks tab's state, which both hosts share.
@@ -86,7 +87,7 @@ impl ViewState {
         let (navigation, cards) = (self.navigation, self.tasks.cards);
         let strings = Strings::english();
         typing_view::BoxState {
-            editor: BoxEditor::new(self.editors),
+            editor: BoxEditor::new(self.tasks.editors),
             admitted,
             composer: self.composer,
             refusal: self.refusal,
@@ -123,22 +124,22 @@ impl ViewState {
                 submission,
                 to,
             } => {
-                self.editors.answered(to, &sent, submission);
+                self.tasks.editors.answered(to, &sent, submission);
                 let mut refusal = self.refusal.get_untracked();
                 submission.update_notice(&mut None::<()>, &mut refusal);
                 refusal
             }
             Told::Restore { words, to } => {
-                self.editors.restore(to, words);
+                self.tasks.editors.restore(to, words);
                 return;
             }
             // An accepted send takes the last refusal with it, as an edit does.
             Told::Box(told) => {
                 let sent = matches!(told, chat::boxed::BoxTold::Clear { .. });
-                if self.editors.field(&told) == Field::Card {
+                if self.tasks.editors.field(&told) == Field::Card {
                     return self.tasks.told(told);
                 }
-                match self.editors.told(told) {
+                match self.tasks.editors.told(told) {
                     Some(text) => Some(text),
                     None if sent => None,
                     None => return,
@@ -621,7 +622,7 @@ impl Mount {
                 .is_some_and(|s| tasks::wide(s.content_bounds.size.width.0))
         });
         let (move_host, mount) = (press.clone(), chat.as_ref());
-        let compose = ChatMount::composing(mount, state.editors);
+        let compose = ChatMount::composing(mount, state.editors());
         let boxed = state.box_state(admitted);
         // A box whose last entry was refused enters again as its host's visit begins.
         let visit = mount.map(|m| m.visit);

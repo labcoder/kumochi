@@ -38,7 +38,7 @@ pub(crate) struct TasksState {
     /// its words are that task's draft.
     pub(crate) answering: Signal<Option<ThreadId>>,
     /// The boxes and reply fields mounted now, by editor.
-    editors: Editors,
+    pub(crate) editors: Editors,
     /// Why the last reply wasn't sent.
     pub(crate) notice: Signal<Option<Text>>,
     /// The task whose Delete… question shows; each host asks its own.
@@ -691,6 +691,29 @@ fn card_view(
         }))
 }
 
+/// The custody editor of `thread`'s reply field, sending what it tells the pump as the card's.
+/// It enters the task's slot under custody's projection, again under a new one, and leaves with
+/// the field.
+fn card_editor(
+    editors: Editors,
+    cards: Signal<Cards>,
+    thread: ThreadId,
+    send: impl Fn(TasksInput) + 'static,
+) -> BoxEditor {
+    let editor = BoxEditor::card(editors);
+    editor.connect(move |input| {
+        if let compose::Input::Box(input) = input {
+            send(TasksInput::Card(thread, input));
+        }
+    });
+    effect(move || {
+        let pane = cards.with(|c| c.reply_pane);
+        untracked(|| editor.follow(pane.map(|pane| (SlotKey::Task(thread), pane))));
+    });
+    cleanup(move || editor.unmount());
+    editor
+}
+
 /// A Needs you card's reply field, focused as it opens: a custody editor on the card's task, so
 /// its words are that task's draft. Enter or Send sends them to the task, and the line under it
 /// says why a reply wasn't sent. One that would stop another task's run asks the box's question
@@ -710,19 +733,7 @@ fn reply(
     } = state;
     let (thread, hint) =
         card.with_untracked(|card| (card.id, strings.with_task(Text::TasksReply, &card.title)));
-    let editor = BoxEditor::card(editors);
-    let post = send.clone();
-    editor.connect(move |input| {
-        if let compose::Input::Box(input) = input {
-            post(TasksInput::Card(thread, input));
-        }
-    });
-    // The field enters its task's slot under custody's projection, and again under a new one.
-    effect(move || {
-        let pane = cards.with(|c| c.reply_pane);
-        untracked(|| editor.follow(pane.map(|pane| (SlotKey::Task(thread), pane))));
-    });
-    cleanup(move || editor.unmount());
+    let editor = card_editor(editors, cards, thread, send.clone());
     let draft = editor.draft;
     let writes = move || editor.phase.get() == Writing::Writes;
     let sendable = move || {

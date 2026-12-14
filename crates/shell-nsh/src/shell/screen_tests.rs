@@ -2745,8 +2745,8 @@ fn a_pictured_send_whose_visit_or_pair_ends_while_covered_is_refused_once() {
         let lease = typed.covered(now);
         match ends {
             CoverEnds::Visit => {
-                let leave = NativeEvent::Chat(typed.visit.clone(), chat::Input::Leave);
-                assert!(typed.shell.native(leave, now).is_none());
+                let left = NativeEvent::Chat(typed.visit.clone(), chat::Input::Leave);
+                assert!(typed.shell.native(left, now).is_none());
             }
             CoverEnds::Pair => {
                 typed.shell.apply(LinkEvent::State(LinkState::Reconnecting));

@@ -297,7 +297,7 @@ fn a_sent_press_clears_the_last_refusal() {
     let state = ViewState::new();
     let mut custody = Custody::default();
     let posted = Rc::new(std::cell::RefCell::new(Vec::new()));
-    let field = BoxEditor::new(state.editors);
+    let field = BoxEditor::new(state.editors());
     field.connect({
         let posted = Rc::clone(&posted);
         move |input| {
@@ -374,8 +374,8 @@ fn the_boxs_route_answers_every_entry_and_outlives_its_content() {
             move || state.owns(stamp).then_some(chat::Host::Panel(1)),
             natives,
         );
-        let editor = BoxEditor::new(state.editors);
-        editor.connect(ChatMount::composing(Some(&mount), state.editors));
+        let editor = BoxEditor::new(state.editors());
+        editor.connect(ChatMount::composing(Some(&mount), state.editors()));
         editor
     });
     let pane = Custody::default().pane();
@@ -401,7 +401,7 @@ fn the_boxs_route_answers_every_entry_and_outlives_its_content() {
     let entered = custody.enter(id, Host(0), Field::Box, SlotKey::Kumo, pane);
     assert!(matches!(entered, Entered::Took { .. }));
     assert_eq!(
-        state.editors.told(chat::boxed::BoxTold::Entered {
+        state.editors().told(chat::boxed::BoxTold::Entered {
             editor: id,
             entered
         }),
