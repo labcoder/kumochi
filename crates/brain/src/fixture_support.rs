@@ -24,7 +24,8 @@ pub(crate) struct Scratch {
 }
 
 impl Scratch {
-    /// Fixture root for path-sensitive Windows tests and ordinary scratch elsewhere.
+    /// Fixture root for path-sensitive tests: local application data on Windows, the model anchor on the
+    /// Mac and ordinary scratch elsewhere.
     #[cfg(test)]
     pub(crate) fn trusted(name: &str) -> Self {
         #[cfg(windows)]
@@ -34,7 +35,16 @@ impl Scratch {
                 name,
             ))
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let guard = scratch::Scratch::under(&crate::platform::trusted_fixture_root(), name);
+            // Model storage admits only private folders below its anchor.
+            std::fs::set_permissions(guard.path(), std::fs::Permissions::from_mode(0o700))
+                .expect("a private scratch folder");
+            Self::with_guard(guard)
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             Self::new(name)
         }

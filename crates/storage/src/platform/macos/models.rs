@@ -110,6 +110,8 @@ pub fn create_private_file(support: &Path, path: &Path) -> Result<PartialFile, U
         PARTIAL,
     )
     .map_err(untrusted)?;
+    #[cfg(any(test, feature = "test-support"))]
+    crate::pause::paused(path);
     #[cfg(test)]
     let winner = tests::race_creator(folder, &name);
     let acquired = PartialFile::acquire(file);
@@ -295,6 +297,10 @@ pub fn seal_and_publish(
             return Err(PublishRefused::partial(why, partial));
         }
     };
+    #[cfg(test)]
+    if let Ok(folder) = held.last() {
+        tests::after_rename(folder, &target);
+    }
     let file = partial.file();
     let flushed = held.last().and_then(|folder| {
         sync(folder)?;

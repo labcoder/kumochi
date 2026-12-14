@@ -13,8 +13,6 @@ use kumochi_storage::known_folder;
 use kumochi_storage::user_sid;
 #[cfg(test)]
 pub(crate) use kumochi_storage::{DaclEntry, dacl_entries, dacl_sddl, set_dacl};
-#[cfg(test)]
-pub(crate) use kumochi_storage::{pause_after_check, paused};
 use windows_sys::Win32::UI::Shell::{
     FOLDERID_LocalAppData, FOLDERID_Profile, FOLDERID_RoamingAppData,
 };

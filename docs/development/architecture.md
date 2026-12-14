@@ -414,6 +414,12 @@ once for the whole command, so the `kumochi.exe` it writes carries the core's te
 That has to fail safe, so test support only ever takes something away: a device becomes a
 stub that reports itself unavailable, never the other way round.
 
+Storage's test support can't fail safe that way: its pause hooks stall a protected walk or write,
+and the Mac's model anchor moves where models live. So `kumochi-storage` refuses to compile
+`test-support` without debug assertions, and no release build can carry them, whatever targets
+it selects: `cargo build --release --all-targets` fails to compile, while plain release builds,
+packaging and release clippy (`--lib --bins`) select no test targets.
+
 Tests that need files use the shared scratch guard in `tests/support/scratch.rs`. It creates
 a new child of Temp (or of an existing trusted root for fixtures that need one), skips
 occupied names, and removes its recorded child path on return or unwind. It does not

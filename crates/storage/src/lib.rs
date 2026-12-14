@@ -4,6 +4,8 @@
 #![cfg(any(target_os = "macos", windows))]
 
 mod partial;
+#[cfg(any(test, feature = "test-support"))]
+mod pause;
 mod platform;
 #[cfg(all(test, windows))]
 #[path = "../../../tests/support/scratch.rs"]
@@ -15,8 +17,20 @@ mod platform;
 mod scratch;
 mod unlock;
 
+// A build that selects test targets turns `test-support` on for its binaries too, and these hooks
+// can stall or re-anchor a protected write, so no optimized build may carry them.
+#[cfg(all(feature = "test-support", not(debug_assertions)))]
+compile_error!(
+    "kumochi-storage's test-support hooks are for debug test builds: build release binaries \
+     without test targets, as in `cargo build --release`"
+);
+
 pub use partial::{Left, PartialFile, PublishRefused};
+#[cfg(any(test, feature = "test-support"))]
+pub use pause::{pause_after_check, paused};
 pub use platform::Untrusted;
+#[cfg(all(target_os = "macos", any(test, feature = "test-support")))]
+pub use platform::macos::anchor_models_at;
 #[cfg(target_os = "macos")]
 pub use platform::macos::{
     AcquisitionError, Added, AdmittedLock, AdmittedLog, ApplicationSupportError, HeldFolder,
@@ -43,9 +57,7 @@ pub use platform::windows::{
     roaming_app_data, unmark, user_sid, validate_model_path,
 };
 #[cfg(all(windows, any(test, feature = "test-support")))]
-pub use platform::windows::{
-    DaclEntry, dacl_entries, dacl_sddl, pause_after_check, paused, set_dacl, set_junction,
-};
+pub use platform::windows::{DaclEntry, dacl_entries, dacl_sddl, set_dacl, set_junction};
 
 /// The checks [`hold_chain`] is built from, for the brain's own protected operations.
 #[cfg(windows)]
