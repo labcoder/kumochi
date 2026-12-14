@@ -164,8 +164,9 @@ reachable as that New draft.
 
 ## The spoken path
 
-A hold is named by its gesture and its pair, since gesture ids restart on each connection; every call
-that moves or ends it names both.
+A hold is named by its gesture and its pair. The shell mints gesture ids for its whole life and never
+reuses one, but a late event from an earlier pair must not move a hold on the next, so every call that
+moves or ends a hold names both.
 
 ~~~mermaid
 stateDiagram-v2

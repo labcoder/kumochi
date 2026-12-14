@@ -1,6 +1,6 @@
 //! The one voice hold, from admission until its run takes it or it is retired, and the paired
-//! value retiring it returns. A hold is named by its gesture and pair: gesture ids restart on
-//! each connection.
+//! value retiring it returns. A hold is named by its gesture and pair: the shell never reuses a
+//! gesture id, but a late event from an earlier pair must not move a hold on the next.
 
 use kumochi_protocol::message::{GestureId, HoldStatus, RunId};
 
@@ -170,6 +170,7 @@ impl Custody {
 
     /// `Thinking` named the released hold's run. Spoken from a New box, the box becomes the
     /// run's task as a typed turn's would: provisionally, and reported as `Told::Moved`.
+    #[must_use]
     pub fn adopted(&mut self, gesture: GestureId, pair: u64, run: RunTail) -> Vec<Told> {
         let mut told = Vec::new();
         if !self.step(gesture, pair, Stage::Released, Stage::Adopted(run)) {
