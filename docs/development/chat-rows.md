@@ -69,9 +69,14 @@ flowchart LR
   screen now (`Threads::drawing_label` is `ThreadDrawingShown`) sets `Tally::on_screen`, and its
   line ends with "Drawing shown on screen". The shell follows the presenter's `on_screen()` in
   `chat_settle`, for both histories, and projects again when a step's label changes; a drawing
-  that is gone reads as the plain count. Stored order can differ from live
-  order around a drawing's steps, and live rows don't count steps, which the shell draws apart
+  that is gone reads as the plain count. Live rows don't count steps, which the shell draws apart
   from the chat.
+- **Same order, live and stored.** The brain holds a call's place in the unstored reply from
+  its `CallStarted` and writes its `ToolCall` event there when it ends, so text heard after a
+  call's start (a draw's unspoken `say`) stays after its row. A call still open when the
+  reply is written keeps its place at the start of what follows. The store writes a drawing's steps as they commit, ahead of the round's text,
+  so a run's row of steps alone joins the next row of that run that holds a draw call. The saved
+  rows then stand where the live rows stood, and only the work row's count changes.
 - **Handoff.** When the saved reply covers the delivered bytes and matches the retained
   prefix, each live text part hands its key to the event containing its last visible byte.
   Identical wording can belong to different events. If two parts point to one event,

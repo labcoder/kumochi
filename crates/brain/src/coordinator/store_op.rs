@@ -28,9 +28,11 @@ enum Row {
         at: usize,
         text: String,
     },
+    /// A started call keeps the place the shell heard it start; its body comes when it ends.
     ToolCall {
         at: usize,
-        body: String,
+        call: u32,
+        body: Option<String>,
     },
 }
 
@@ -93,16 +95,62 @@ impl ReplyText {
         }
     }
 
-    pub(super) fn take(&mut self) -> Option<Self> {
-        self.delayed = 0;
-        (!self.text.is_empty() || !self.rows.is_empty()).then(|| std::mem::take(self))
+    /// The calls started here that haven't ended.
+    pub(super) fn started(&self) -> Vec<u32> {
+        self.rows
+            .iter()
+            .filter_map(|row| match row {
+                Row::ToolCall {
+                    call, body: None, ..
+                } => Some(*call),
+                _ => None,
+            })
+            .collect()
     }
 
-    pub(super) fn tool_call(&mut self, call: crate::store::ToolCallEvent) {
+    /// The buffer to write, if it holds anything; a call that hasn't ended stays, at the start
+    /// of what follows.
+    pub(super) fn take(&mut self) -> Option<Self> {
+        self.delayed = 0;
+        let started = self.started();
+        self.rows
+            .retain(|row| !matches!(row, Row::ToolCall { body: None, .. }));
+        let taken = (!self.text.is_empty() || !self.rows.is_empty()).then(|| std::mem::take(self));
+        self.rows
+            .extend(started.into_iter().map(|call| Row::ToolCall {
+                at: self.text.len(),
+                call,
+                body: None,
+            }));
+        taken
+    }
+
+    pub(super) fn call_started(&mut self, call: u32) {
         self.rows.push(Row::ToolCall {
             at: self.text.len() - self.delayed,
-            body: call.body(),
+            call,
+            body: None,
         });
+    }
+
+    /// Writes an ended call into the place it started, or here when its start isn't held.
+    pub(super) fn tool_call(&mut self, event: crate::store::ToolCallEvent) {
+        let started = self.rows.iter_mut().find_map(|row| match row {
+            Row::ToolCall {
+                call,
+                body: body @ None,
+                ..
+            } if *call == event.call => Some(body),
+            _ => None,
+        });
+        match started {
+            Some(body) => *body = Some(event.body()),
+            None => self.rows.push(Row::ToolCall {
+                at: self.text.len() - self.delayed,
+                call: event.call,
+                body: Some(event.body()),
+            }),
+        }
     }
 
     pub(super) fn withdraw_work(&mut self) {
@@ -134,7 +182,12 @@ impl ReplyText {
                         body: None,
                     },
                 ),
-                Row::ToolCall { at, body } => (
+                Row::ToolCall { body: None, .. } => continue,
+                Row::ToolCall {
+                    at,
+                    body: Some(body),
+                    ..
+                } => (
                     *at,
                     *at,
                     NewEvent {

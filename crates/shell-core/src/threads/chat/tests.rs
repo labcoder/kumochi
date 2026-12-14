@@ -1541,6 +1541,35 @@ fn prove_drawing_turn(
     handoff
 }
 
+/// The saved rows take the live rows' places one for one: the draw call's row keeps its place
+/// between the texts and takes in the steps the store wrote before them, so nothing moves.
+#[test]
+fn a_drawing_turn_s_saved_rows_take_the_live_rows_places() {
+    let shown = draw_turn("First.", "Look here.");
+    let run = shown.run;
+    let handoff = prove_drawing_turn(
+        &shown,
+        vec![
+            drawing_text(run, 6, "Look here."),
+            of_run(run, 5, drawn(0, CallOutcome::Done)),
+            drawing_text(run, 4, "First."),
+            of_run(run, 3, PageEventKind::SceneStep),
+        ],
+        None,
+        &[1, 4, 5, 6],
+    )
+    .expect("a stored counterpart for each live row");
+    let event = |id| RowKey::Event(EventId(id));
+    assert_eq!(
+        *handoff.keys,
+        [
+            (RowKey::AnswerAfter(run, 0), event(6)),
+            (RowKey::Work(run, 0), event(5)),
+            (RowKey::Answer(run), event(4)),
+        ]
+    );
+}
+
 #[test]
 fn drawing_handoff_keeps_equal_prose_at_distinct_event_ids() {
     let shown = draw_turn("Again.", "Again.");
@@ -1554,7 +1583,7 @@ fn drawing_handoff_keeps_equal_prose_at_distinct_event_ids() {
             of_run(run, 3, PageEventKind::SceneStep),
         ],
         None,
-        &[1, 3, 4, 5, 6],
+        &[1, 4, 5, 6],
     )
     .expect("a stored counterpart for each live row");
     let a = RowKey::Answer(run);
@@ -1596,7 +1625,7 @@ fn drawing_handoff_uses_the_last_visible_utf8_byte_not_the_unseen_event() {
             of_run(run, 3, PageEventKind::SceneStep),
         ],
         None,
-        &[1, 3, 4, 5, 6, 7],
+        &[1, 4, 5, 6, 7],
     )
     .expect("full stored history proves the visible prefix");
     let a = RowKey::Answer(run);
@@ -1684,7 +1713,7 @@ fn repeated_says_handoff(visible: &str, target: u64, unaliased: &[u64]) {
             of_run(run, 3, PageEventKind::SceneStep),
         ],
         None,
-        &[1, 3, 4, 5, 6, 7, 8],
+        &[1, 4, 5, 6, 7, 8],
     )
     .expect("complete stored reply with a matching drawing call");
     assert_draw_aliases(&handoff, [Some(4), Some(target)], 8, unaliased);
@@ -1729,7 +1758,7 @@ fn drawing_handoff_leaves_both_parts_unaliased_when_they_share_a_target() {
             of_run(run, 3, PageEventKind::SceneStep),
         ],
         None,
-        &[1, 3, 5, 6],
+        &[1, 5, 6],
     )
     .expect("the call matches even when both prose endpoints share event 5");
     assert_draw_aliases(&handoff, [None, None], 6, &[3, 5]);

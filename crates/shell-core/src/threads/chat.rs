@@ -491,18 +491,23 @@ fn project(
             // The live preview stands for it until it hands over.
         } else if is_work(&event.kind) {
             if !fold_work(&mut rows, group, threads) {
-                let day = day_at(event.created_ms);
-                if days.insert(day) {
-                    rows.push((RowKey::Day(day), Row::Day));
+                if let Some(steps) = drawn_steps(&rows, group) {
+                    let steps = rows.remove(steps);
+                    rows.push(steps);
+                } else {
+                    let day = day_at(event.created_ms);
+                    if days.insert(day) {
+                        rows.push((RowKey::Day(day), Row::Day));
+                    }
+                    let work = WorkRow {
+                        run: event.run.unwrap_or_default(),
+                        tally: Tally::default(),
+                        now: None,
+                        opens: false,
+                        events: Some((event.id, event.id)),
+                    };
+                    rows.push((RowKey::Event(event.id), Row::Work(work)));
                 }
-                let work = WorkRow {
-                    run: event.run.unwrap_or_default(),
-                    tally: Tally::default(),
-                    now: None,
-                    opens: false,
-                    events: Some((event.id, event.id)),
-                };
-                rows.push((RowKey::Event(event.id), Row::Work(work)));
                 fold_work(&mut rows, group, threads);
             }
         } else if let Some(row) = project_event(event, newest, &facts) {
@@ -567,6 +572,33 @@ fn fold_work(rows: &mut [(RowKey, Row)], group: &[PageEvent], threads: &Threads)
     }
     *key = RowKey::Event(*last);
     true
+}
+
+/// The index of the steps-only row a draw call in `group` takes in: the store writes a drawing's
+/// steps as they commit, ahead of the reply text heard before the call, but live the call's row
+/// stands where it started.
+fn drawn_steps(rows: &[(RowKey, Row)], group: &[PageEvent]) -> Option<usize> {
+    let run = group[0].run?;
+    let draws = group.iter().any(|event| {
+        matches!(
+            event.kind,
+            PageEventKind::ToolCall {
+                tool: Tool::Draw,
+                ..
+            }
+        )
+    });
+    let at = rows
+        .iter()
+        .rposition(|(_, row)| matches!(row, Row::Work(_) | Row::Mine(_)))?;
+    match &rows[at].1 {
+        Row::Work(work)
+            if draws && work.run == run && work.events.is_some() && !work.tally.lists() =>
+        {
+            Some(at)
+        }
+        _ => None,
+    }
 }
 
 /// The live answer's text parts and work rows, in the order they arrived. An answer with no
