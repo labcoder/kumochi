@@ -134,11 +134,15 @@ fn readable_profiles_with_missing_or_unsupported_old_values_use_the_default() {
     }
 }
 
+/// A custom override equal to this platform's default, as a profile saved before the default
+/// changed may hold, is the default: heard outside Settings, and practised as it. Mutation: read
+/// it as a custom chord.
 #[test]
-fn a_custom_override_equal_to_the_default_is_only_for_practice() {
+fn a_custom_override_equal_to_the_default_is_the_default() {
     let mut binding = Binding::default();
     binding.authoritative(PAIR, ShortcutView::Custom(crate::input::shortcut::DEFAULT));
-    assert_eq!(binding.route().target, Target::Off);
+    assert_eq!(binding.stored(), Some(ShortcutView::Default));
+    assert_eq!(binding.route().target, Target::Default);
     binding.act(EDITOR, Action::Try);
     assert_eq!(
         binding.route().target,

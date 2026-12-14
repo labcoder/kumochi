@@ -913,8 +913,8 @@ pub(super) mod tests {
     /// The line `VoiceOver` takes while it runs, naming the default chord.
     pub(crate) fn voice_over_line() -> String {
         format!(
-            "VoiceOver also uses Control + Option, so holding this shortcut starts VoiceOver \
-             commands too. Choose Restore default to use {TALK} instead."
+            "VoiceOver also uses Control + Option, so these keys start VoiceOver commands while \
+             it’s on. Choose Restore default to use {TALK} instead."
         )
     }
 

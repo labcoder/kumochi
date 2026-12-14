@@ -56,8 +56,9 @@ and `HEARD` name, is left Ctrl + left Alt on Windows and left Control + left Com
 built with the const `ShortcutChord::new` so an invalid default fails to compile. The Mac
 avoids Control + Option because that is VoiceOver's modifier ([Apple](https://support.apple.com/guide/voiceover/commands-category-voe7adb19917/mac)):
 holding it would start VoiceOver's commands as well. A stored `ShortcutView::Default` follows
-the platform's default, and saving the default chord stores `Default`, so a profile never pins
-another system's default.
+the platform's default, saving the default chord stores `Default`, and `Binding` reads a stored
+custom chord equal to the default as `Default`, so a profile saved before the default changed
+is heard as the default and never pins another system's.
 
 The Mac's shell-core `platform::macos::voice_over::VoiceOverWatch` observes
 `NSWorkspace.isVoiceOverEnabled` by key-value observing, which needs no permission. NativeShell
