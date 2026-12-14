@@ -4,6 +4,23 @@ use kumochi_shell_core::link::{LinkHandle, Session};
 use super::super::tests::settings_at;
 use super::*;
 
+impl Chat {
+    pub(crate) fn card_route(&self) -> (Option<Visit>, Option<Visit>, task_intent::Open) {
+        let m = self.0.borrow();
+        (m.tasks.clone(), m.visit.clone(), m.overview.open())
+    }
+
+    pub(crate) fn card_owner(&self) -> (Target, u64, Option<ThreadId>, bool) {
+        let m = self.0.borrow();
+        (
+            m.runs.target(),
+            m.runs.revision(),
+            m.lent,
+            m.runs.turn_owed(),
+        )
+    }
+}
+
 #[test]
 fn maintenance_as_the_first_control_report_repays_early_data_once() {
     let mut shell = Shell::new(LinkHandle::detached());

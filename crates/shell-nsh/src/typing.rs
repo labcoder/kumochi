@@ -319,8 +319,12 @@ pub(crate) struct BoxEvents<C, F, D, S> {
     pub(crate) compose: S,
 }
 
-/// Six lines of 20 and the field's padding: past that the text scrolls inside.
-const FIELD_MAX: f32 = 6.0 * 20.0 + 2.0 * 12.0;
+const FIELD_PAD: f32 = 12.0;
+/// Six default-size lines and the field's padding: past that the text scrolls inside.
+const FIELD_MAX: f32 = 6.0 * 20.0 + 2.0 * FIELD_PAD;
+const ACTION_HEIGHT: f32 = 28.0;
+const ACTION_GAP_MIN: f32 = 2.0;
+const RING_SPACE: f32 = 4.0;
 
 /// The box takes its own space below the conversation, including while the list scrolls. Enter
 /// asks the pump to send; during a composition the input method keeps Enter and Esc (the pin's
@@ -341,9 +345,9 @@ pub(crate) fn field(
         draft,
         admitted,
         composer,
-        refusal,
         replay,
         hint,
+        ..
     } = state;
     let BoxEvents {
         changed,
@@ -358,37 +362,29 @@ pub(crate) fn field(
             theme().number(Size::PadPanel.token()).unwrap_or(16.0)
         })
     };
-    let strings = Strings::english();
+    let (offline, refusal) = notice_rows(state, inset);
+    let leading = || px(crate::ui::theme::length(Size::LeadingBody, 20.0));
+    let field_min = move || leading() * nsh_core::element::font_scale() + px(2.0 * FIELD_PAD);
     let submit = compose.clone();
     let changed = closing_on_edit(composer, compose.clone(), changed);
     resend_held(replay, admitted, compose.clone());
     view()
         .size_full()
         .flex_col()
+        .child(offline)
         .child(
             view()
                 .flex_1()
-                .min_h(px(0.0))
+                .min_h(px(RING_SPACE))
                 .children(conversation.into_elements()),
         )
         .child(question(state, field, inset, compose.clone()))
-        .child(
-            text(move || {
-                composer
-                    .with(|c| notice(refusal.get(), c))
-                    .map_or_default(|t| strings.get(t))
-            })
-            .accessibility_live_region(|| LiveRegion::Polite)
-            .mx(inset)
-            .text_size(|| px(theme().number(Size::TextBody.token()).unwrap_or(14.0)))
-            .line_height(|| px(theme().number(Size::LeadingBody.token()).unwrap_or(20.0)))
-            .text_color(|| theme().destructive),
-        )
+        .child(refusal)
         .child(
             view()
                 .mx(inset)
-                .mb(inset)
-                .flex_shrink_0()
+                .min_h(move || field_min() + px(ACTION_HEIGHT + ACTION_GAP_MIN + 2.0))
+                .flex_shrink(1.0)
                 .flex_col()
                 .rounded(px(16.0))
                 .border_1()
@@ -412,8 +408,11 @@ pub(crate) fn field(
                         .submit_behavior(SubmitBehavior::Submit)
                         .on_change(changed)
                         .on_focus(focused)
+                        // shortcut: a late native Enter can carry words the box showed before, so
+                        // it sends only the words shown now; equal words in two panes still pass
+                        // until the field is keyed by what it addresses (OSC-1670).
                         .on_submit(move |words: &str| {
-                            if admitted.get_untracked() {
+                            if admitted.get_untracked() && draft.with_untracked(|d| d == words) {
                                 submit(compose::Input::Send(words.to_owned()));
                             }
                         })
@@ -428,19 +427,68 @@ pub(crate) fn field(
                                 }
                             }
                         })
-                        .min_h(px(44.0))
+                        .flex_shrink(1.0)
+                        .min_h(field_min)
                         .max_h(px(FIELD_MAX))
-                        .p(px(12.0))
+                        .p(px(FIELD_PAD))
                         .text_size(|| px(theme().number(Size::TextBody.token()).unwrap_or(14.0)))
-                        .line_height(|| {
-                            px(theme().number(Size::LeadingBody.token()).unwrap_or(20.0))
-                        })
+                        .line_height(leading)
                         // Muted text falls under 4.5:1 on Dusk glass over a light desktop; three quarters of the ink holds it.
                         .placeholder_color(|| color(theme().foreground.opacity(0.75)))
                         .rounded(px(16.0)),
                 )
-                .child(send_row(state, field, compose)),
+                .child(send_row(state, field, compose))
+                .child(view().h(px(8.0)).min_h(px(ACTION_GAP_MIN)).flex_shrink(1.0)),
         )
+        .child(view().h(inset).min_h(px(RING_SPACE)).flex_shrink(1.0))
+}
+
+fn notice_rows(
+    state: BoxState,
+    inset: impl Fn() -> nsh_core::Points + Copy + 'static,
+) -> (impl IntoElement, impl IntoElement) {
+    let BoxState {
+        composer, refusal, ..
+    } = state;
+    let shown = computed(move || composer.with(|c| notice(refusal.get(), c)));
+    let show_offline = move || shown.get() == Some(Text::MessageOffline);
+    let strings = Strings::english();
+    let offline = strings.get(Text::MessageOffline);
+    (
+        view()
+            .flex_shrink_0()
+            .mx(inset)
+            .overflow_hidden()
+            .h(move || {
+                if show_offline() {
+                    nsh_core::geometry::Length::Auto
+                } else {
+                    px(0.0).into()
+                }
+            })
+            .child(
+                crate::ui::text::body(move || {
+                    if show_offline() {
+                        offline.clone()
+                    } else {
+                        String::new()
+                    }
+                })
+                .accessibility_live_region(|| LiveRegion::Polite),
+            ),
+        text(move || {
+            shown
+                .get()
+                .filter(|&t| t != Text::MessageOffline)
+                .map_or_default(|t| strings.get(t))
+        })
+        .accessibility_live_region(|| LiveRegion::Polite)
+        .flex_shrink(move || f32::from(refusal.with(Option::is_none)))
+        .mx(inset)
+        .text_size(|| px(theme().number(Size::TextBody.token()).unwrap_or(14.0)))
+        .line_height(|| px(theme().number(Size::LeadingBody.token()).unwrap_or(20.0)))
+        .text_color(|| theme().destructive),
+    )
 }
 
 /// The pair opened while the box still held the words an Enter sent: the shown box sends them,
@@ -461,7 +509,7 @@ fn resend_held(
     });
 }
 
-/// The one line above the box: the core's refusal, else why Send can't be pressed.
+/// The core's refusal, else why Send can't be pressed.
 fn notice(refusal: Option<Text>, composer: &Composer) -> Option<Text> {
     match typing::notice(refusal, None::<()>) {
         Notice::Refusal(text) => Some(text),
@@ -539,9 +587,8 @@ fn send_row(
     });
     view()
         .relative()
-        .h(px(28.0))
+        .h(px(ACTION_HEIGHT))
         .mx(px(8.0))
-        .mb(px(8.0))
         .child(
             view()
                 .absolute()
@@ -1356,6 +1403,84 @@ mod tests {
     }
 
     #[test]
+    fn a_short_composer_keeps_one_full_line_when_only_text_size_changes() {
+        let viewport = Extent::new(px(402.0), px(94.0));
+        let mut core = Core::new(TextEngine::default(), viewport);
+        core.set_tokens(palette::tokens().expect("the product theme"));
+        SHOWN.set(compose::Composer {
+            online: true,
+            ..compose::Composer::default()
+        });
+        DRAFT.set(Some("gyp".into()));
+        core.mount_root(&Root::new::<Sending>(|| ()));
+        let mut items = core.commit().expect("the online composer").items;
+        let input = items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Input { id, .. } => Some(*id),
+                _ => None,
+            })
+            .expect("the editor");
+        let send = items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::ViewProps { id, props }
+                    if props.accessibility.label.as_deref() == Some("Send")
+                        && !props.accessibility.state.disabled =>
+                {
+                    Some(*id)
+                }
+                _ => None,
+            })
+            .expect("enabled Send");
+        core.set_states(input, nsh_core::tailwind::state::FOCUSED);
+        let focused = core.commit().expect("the focused composer");
+        let card = focused
+            .items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::ViewStyle { id, style }
+                    if style.outline.is_visible() && holds(&items, *id, input) =>
+                {
+                    Some(*id)
+                }
+                _ => None,
+            })
+            .expect("the card with the focus ring");
+        for (font_scale, pitch) in [(1.5, px(30.0)), (1.0, px(20.0))] {
+            core.set_font_scale(font_scale);
+            core.set_environment(Environment {
+                window: viewport,
+                font_scale,
+                pixel_ratio: 1.0,
+                ..Environment::default()
+            });
+            items.extend(core.commit().expect("the text size changed").items);
+            let latest = || items.iter().rev();
+            let line = latest().find_map(|item| match item {
+                MountItem::Input { id, config } if *id == input => Some(config.style.line_height),
+                _ => None,
+            });
+            assert_eq!(line, Some(pitch));
+            let client = latest()
+                .find_map(|item| match item {
+                    MountItem::InputContent { id, content } if *id == input => Some(*content),
+                    _ => None,
+                })
+                .expect("the editor's content box");
+            assert_eq!(client.size.height, pitch, "the full configured line fits");
+            let editor = core.measure(input).expect("the same editor");
+            let frame = core.measure(card).expect("the same card");
+            let button = core.measure(send).expect("the same Send button");
+            let card_bottom = frame.page.y + frame.frame.size.height;
+            assert!(frame.page.y >= px(4.0) && card_bottom + px(4.0) <= viewport.height);
+            assert!(editor.page.y + client.origin.y + client.size.height <= button.page.y);
+            assert_eq!(button.frame.size.height, px(28.0));
+            assert!(button.page.y + button.frame.size.height + px(3.0) <= card_bottom);
+        }
+    }
+
+    #[test]
     fn the_chip_names_the_model_and_its_level_or_asks_for_one() {
         use crate::platform::shell::chat::pick::{ChipShown, ModelShown};
         for (model, expected) in [
@@ -1588,6 +1713,28 @@ mod tests {
         assert_eq!(ASKED.with_borrow(Clone::clone), ["Send(hello)"]);
     }
 
+    /// Enter whose words aren't the box's draft, as a late native submit of the words another
+    /// pane showed, asks nothing; Enter on the draft asks to send it. Mutation: send the submit's
+    /// own words.
+    #[test]
+    fn enter_with_words_the_box_no_longer_shows_asks_nothing() {
+        use nsh_core::{EventKind, EventPayload};
+
+        DRAFT.set(Some("for task 4".into()));
+        let (mut core, input, _) = sending(compose::Composer {
+            online: true,
+            ..compose::Composer::default()
+        });
+        for words in ["for task 3", "for task 4"] {
+            let submit = EventPayload::Text {
+                text: words.into(),
+                count: 1,
+            };
+            core.component_event(input, EventKind::SubmitEditing, &submit);
+        }
+        assert_eq!(ASKED.with_borrow(Clone::clone), ["Send(for task 4)"]);
+    }
+
     #[test]
     fn words_held_for_the_pair_go_once_it_opens() {
         REPLAY.set(Some("hello".into()));
@@ -1653,5 +1800,119 @@ mod tests {
         core.component_event(input, EventKind::Focus, &EventPayload::None);
         drop(core.commit().expect("the box admitted"));
         assert_eq!(ASKED.with_borrow(Clone::clone), ["Resend(hello)"]);
+    }
+
+    const HISTORY: &str = "An earlier answer";
+    type NoticeProjection = (bool, Option<Text>);
+    thread_local! {
+        static NOTICE_UPDATES: std::cell::Cell<Option<async_channel::Receiver<NoticeProjection>>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    struct NoticeBox;
+
+    impl Component for NoticeBox {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            let state = BoxState::fixture(signal("kept draft".into()), signal(true));
+            let updates = NOTICE_UPDATES.take().expect("one projection feed");
+            nsh_core::element::spawn(async move {
+                while let Ok((online, refusal)) = updates.recv().await {
+                    state.composer.update(|c| c.online = online);
+                    state.refusal.set(refusal);
+                }
+            });
+            field(element_ref(), state, || false, text(HISTORY), quiet())
+        }
+    }
+
+    #[test]
+    fn chat_presents_the_offline_reason_above_history_until_refused_or_reconnected() {
+        const OFFLINE: &str = "Not connected to the background process. Your message stays here.";
+        const REFUSED: &str = "That message is too long to send.";
+        let (send, updates) = async_channel::unbounded();
+        NOTICE_UPDATES.set(Some(updates));
+        let mut core = Core::new(
+            TextEngine::default(),
+            Extent::new(Points(520.0), Points(600.0)),
+        );
+        core.set_tokens(palette::tokens().expect("the product theme"));
+        core.mount_root(&Root::new::<NoticeBox>(|| ()));
+        let online = core.commit().expect("online composer").items;
+        let paragraph = |items: &[MountItem], copy: &str| {
+            items.iter().find_map(|item| match item {
+                MountItem::Text { id, text, .. } if text.text == copy => Some(*id),
+                _ => None,
+            })
+        };
+        let words = |items: &[MountItem], node, expected: &str| {
+            assert_eq!(
+                items.iter().rev().find_map(|item| match item {
+                    MountItem::Text { id, text, .. } if *id == node => Some(text.text.as_str()),
+                    _ => None,
+                }),
+                Some(expected),
+                "text update on {node}",
+            );
+        };
+        let history = paragraph(&online, HISTORY).expect("the history row");
+        let editor = online
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Input { id, .. } => Some(*id),
+                _ => None,
+            })
+            .expect("the editor");
+        let placement = |core: &Core<TextEngine>, id| core.measure(id).expect("laid out");
+        let normal_top = placement(&core, history).page.y;
+        let project = |core: &mut Core<TextEngine>, shown| {
+            send.try_send(shown).unwrap();
+            core.run_component_tasks();
+            core.commit().expect("the changed projection").items
+        };
+        let disconnected = project(&mut core, (false, None));
+        let offline = paragraph(&disconnected, OFFLINE).expect("the offline reason");
+        let notice = placement(&core, offline);
+        assert!(notice.frame.size.height.0 >= 20.0);
+        assert!(notice.page.y + notice.frame.size.height <= placement(&core, history).page.y);
+        words(&online, offline, "");
+
+        let refused = project(&mut core, (false, Some(Text::TurnTooLong)));
+        let refusal = paragraph(&refused, REFUSED).expect("the refusal");
+        assert_ne!(offline, refusal);
+        words(&online, refusal, "");
+        words(&refused, offline, "");
+        let history_row = placement(&core, history);
+        let reason = placement(&core, refusal);
+        assert_eq!(history_row.page.y, normal_top);
+        assert!(reason.frame.size.height.0 >= 20.0);
+        assert!(history_row.page.y + history_row.frame.size.height <= reason.page.y);
+        assert!(reason.page.y + reason.frame.size.height <= placement(&core, editor).page.y);
+
+        let resumed = project(&mut core, (false, None));
+        words(&resumed, offline, OFFLINE);
+        words(&resumed, refusal, "");
+        let reconnected = project(&mut core, (true, None));
+        words(&reconnected, offline, "");
+        assert_eq!(placement(&core, history).page.y, normal_top);
+
+        for node in [offline, refusal] {
+            let props = [&online, &disconnected, &refused, &resumed, &reconnected]
+                .into_iter()
+                .rev()
+                .find_map(|batch| {
+                    batch.iter().rev().find_map(|item| match item {
+                        MountItem::ViewProps { id, props } if *id == node => {
+                            Some(&props.accessibility)
+                        }
+                        _ => None,
+                    })
+                })
+                .expect("the text leaf's own final accessibility props");
+            assert_eq!(props.live_region, LiveRegion::Polite);
+            assert!(!props.hidden);
+        }
     }
 }

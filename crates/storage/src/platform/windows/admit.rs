@@ -11,7 +11,8 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use kumochi_protocol::constants::{
-    AUTHORITY_FILE, CLAUDE_CODE_LOCK, CONFIG_FILE, DATA_DIR, LOGS_DIR, SESSION_LOCK, STORE_FILE,
+    AUTHORITY_FILE, CLAUDE_CODE_LOCK, CONFIG_FILE, DATA_DIR, LEGACY_STORE_FILE, LOGS_DIR,
+    SESSION_LOCK, STORE_FILE, STORE_STAGE_FILE,
 };
 
 use super::folders::{AppDataError, Pair};
@@ -60,10 +61,15 @@ fn admit(pair: &Pair) -> Result<Admitted, AppDataError> {
     for folder in [&local, &roaming, &logs] {
         held.push(owner_only_product_dir(folder).map_err(refused)?);
     }
-    let mut leaves: Vec<PathBuf> = [STORE_FILE, AUTHORITY_FILE]
-        .into_iter()
-        .flat_map(|db| SQLITE_FILES.map(|suffix| local.join(format!("{db}{suffix}"))))
-        .collect();
+    let mut leaves: Vec<PathBuf> = [
+        STORE_FILE,
+        LEGACY_STORE_FILE,
+        STORE_STAGE_FILE,
+        AUTHORITY_FILE,
+    ]
+    .into_iter()
+    .flat_map(|db| SQLITE_FILES.map(|suffix| local.join(format!("{db}{suffix}"))))
+    .collect();
     leaves.extend([
         local.join(SESSION_LOCK),
         local.join(CLAUDE_CODE_LOCK),
@@ -93,7 +99,8 @@ mod tests {
     use std::path::Path;
 
     use kumochi_protocol::constants::{
-        CLAUDE_CODE_LOCK, CONFIG_FILE, DATA_DIR, LOGS_DIR, SESSION_LOCK, STORE_FILE,
+        CLAUDE_CODE_LOCK, CONFIG_FILE, DATA_DIR, LEGACY_STORE_FILE, LOGS_DIR, SESSION_LOCK,
+        STORE_FILE, STORE_STAGE_FILE,
     };
 
     use super::{AppDataError, Pair, admit};
@@ -241,11 +248,17 @@ mod tests {
 
     #[test]
     fn a_hard_linked_store_refuses() {
-        let run = run("admit-hard-link");
-        let data = run.pair.local.join(DATA_DIR);
-        fs::create_dir(&data).expect("the product folder");
-        fs::hard_link(run.target.join("kept"), data.join(STORE_FILE)).expect("a hard link");
-        run.assert_refused();
+        for (name, db) in [
+            ("admit-hard-link", STORE_FILE),
+            ("admit-hard-link-old", LEGACY_STORE_FILE),
+            ("admit-hard-link-stage", STORE_STAGE_FILE),
+        ] {
+            let run = run(name);
+            let data = run.pair.local.join(DATA_DIR);
+            fs::create_dir(&data).expect("the product folder");
+            fs::hard_link(run.target.join("kept"), data.join(db)).expect("a hard link");
+            run.assert_refused();
+        }
     }
 
     #[test]

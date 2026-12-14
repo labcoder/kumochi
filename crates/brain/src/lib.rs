@@ -405,12 +405,18 @@ fn open_history(
         Err(error) => Err(BrainError::Store(store::StoreError::Folder(error))),
     };
     let has_authority = present(authority)?;
-    // A missing store is created unless a purge's old copy shows it's mid-swap (`Retired`).
+    // A missing store is copied from its old name or created, unless a purge's old copy shows it's
+    // mid-swap (`Retired`).
     let store = if present(path)? {
-        store::Store::open_existing(path)?
+        store::Store::open_existing(path)
     } else {
-        store::Store::open(path)?
-    };
+        store::Store::open(path)
+    }
+    .map_err(|error| match error {
+        // Another session still holds the history, as a build from before this lock can.
+        store::StoreError::Shared => BrainError::ProfileBusy,
+        error => BrainError::Store(error),
+    })?;
     // Builds before the authority left history without one, so a missing authority starts fresh
     // and signed out; it shares no ids with the store.
     let missing = if has_authority {
@@ -584,7 +590,7 @@ fn a_brain_refused_the_profile_never_opens_the_store() {
 mod profile_files {
     use std::path::Path;
 
-    use kumochi_protocol::constants::AUTHORITY_FILE;
+    use kumochi_protocol::constants::{AUTHORITY_FILE, LEGACY_STORE_FILE};
     use rusqlite::Connection;
 
     use super::{BrainError, open_profile, store};
@@ -643,6 +649,28 @@ mod profile_files {
             })
             .expect("the thread stays");
         assert_eq!(title, "kept");
+    }
+
+    #[test]
+    fn history_another_connection_holds_refuses_the_start_as_busy() {
+        let scratch = Scratch::new("profile-shared-history");
+        let built = store::tests::store_at(scratch.dir(), 12);
+        let db = scratch.dir().join(kumochi_protocol::constants::STORE_FILE);
+        let legacy = db.with_file_name(LEGACY_STORE_FILE);
+        std::fs::rename(&built, &legacy).expect("the store's old name");
+        // A pre-lock brain in another session: a connection that used the file and stays open.
+        let old = Connection::open(&legacy).expect("the old brain's connection");
+        old.execute(
+            "INSERT INTO threads (title, created_ms, updated_ms) VALUES ('a', 1, 1)",
+            [],
+        )
+        .expect("a task the old brain wrote");
+        assert!(matches!(open_profile(&db), Err(BrainError::ProfileBusy)));
+        assert_eq!(version(&legacy), 12);
+        assert!(!db.exists());
+        drop(old);
+        drop(open_profile(&db).expect("alone, the start goes on"));
+        assert_eq!(version(&db), 19);
     }
 
     #[test]
@@ -782,7 +810,7 @@ async fn serve(
                 tracing::info!("no shell connected; exiting");
                 return Ok(None);
             }
-            Session::ShellLost | Session::Restart => {
+            Session::ShellLost | Session::Restart | Session::Refused => {
                 let Some(delay) = relaunch_delay(brain, &session).await else {
                     continue;
                 };
@@ -796,11 +824,16 @@ async fn serve(
 
 /// How long after its shell ended the brain starts another, or none. A shell that asked for a
 /// fresh one (`Session::Restart`) gets it at once: no crash count, no backoff and no drawing
-/// clear. A lost shell is a crash: counted, its drawings cleared and its relaunch backed off.
+/// clear. A shell that refused to start (`Session::Refused`) gets none, and counts and clears
+/// nothing. A lost shell is a crash: counted, its drawings cleared and its relaunch backed off.
 async fn relaunch_delay(brain: &mut Brain, ended: &Session) -> Option<Duration> {
     if *ended == Session::Restart {
         tracing::info!("the shell asked for a fresh one; starting it");
         return Some(Duration::ZERO);
+    }
+    if *ended == Session::Refused {
+        tracing::warn!("the shell refused to start; not relaunching it");
+        return None;
     }
     let plan = brain.crashes.plan(std::time::Instant::now());
     if !brain.clear_before_relaunch(&plan.clear).await {
@@ -835,10 +868,10 @@ fn launch_shell(shell: &std::path::Path) -> io::Result<std::process::Child> {
     platform::launch_detached(shell, budgets)
 }
 
-/// Relaunches the shell after `delay`, then reports on `exited` when it ends, so a shell that
-/// dies before connecting counts as a crash too. A relaunch that fails drops `exited`, which
-/// counts the same way, so the backoff retries it and then gives up.
-async fn relaunch(shell: PathBuf, delay: Duration, exited: oneshot::Sender<()>) {
+/// Relaunches the shell after `delay`, then reports its exit code on `exited` when it ends, so a
+/// shell that dies before connecting counts as a crash too, unless it refused to start. A relaunch
+/// that fails drops `exited`, which counts as a crash, so the backoff retries it and then gives up.
+async fn relaunch(shell: PathBuf, delay: Duration, exited: oneshot::Sender<Option<i32>>) {
     tokio::time::sleep(delay).await;
     // A shell that connected during the backoff supersedes this one, connected or not.
     if exited.is_closed() || platform::connected_shell_pid() != 0 {
@@ -859,18 +892,21 @@ async fn relaunch(shell: PathBuf, delay: Duration, exited: oneshot::Sender<()>) 
     let watcher = thread::Builder::new()
         .name("shell-watch".to_owned())
         .spawn(move || match child.wait() {
-            Ok(_) => ended.send(()).unwrap_or_default(),
+            Ok(status) => ended.send(status.code()).unwrap_or_default(),
             Err(error) => tracing::warn!(%error, "lost track of the relaunched shell"),
         });
     if let Err(error) = watcher {
         tracing::warn!(%error, "can't watch the relaunched shell");
     }
-    if end.await.is_err() {
+    let code = if let Ok(code) = end.await {
+        code
+    } else {
         // Unwatched, the shell may still be alive: give it time to connect before counting it
         // lost, which at worst starts a second shell that exits on the mutex.
         tokio::time::sleep(UNWATCHED_GRACE).await;
-    }
-    if exited.send(()).is_err() {
+        None
+    };
+    if exited.send(code).is_err() {
         tracing::debug!("the relaunched shell had connected");
     }
 }

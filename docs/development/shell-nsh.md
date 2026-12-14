@@ -741,16 +741,17 @@ speech to drawing steps. The drawing owner's
 profile (below) replaces the empty text profile (`DrawingText::default()`) when the shell draws. The event channel is unbounded and always drained. The link
 holds the only event sender, so the channel ends when the link does. If the dropper, `prepare` or
 `spawn` fails, the shell asks the quit and logs `can't start the link` from the blocking pool.
-`shell::linked` starts the link only after the drawing owner: where the shell draws, an owner
+The link starts only after the drawing owner (`shell::linked`). Where the shell draws, an owner
 whose renderer is already closed (its platform refused the stage's wake) or whose preparation
-threads didn't start leaves no link at all, so the shell logs that it can't draw, asks the same
-quit and never takes scene traffic it would have to refuse. The refuser's `SceneFailed` ends the
-scene in the brain, a retained scene's stored copy included, so a shell that must draw never falls
-back to it. Both startup failures log on a thread of their own (`note_failure`), dropping the line
-if the OS refuses one, since the runtime's blocking pool panics on that refusal.
-Known limit: the brain still counts a relaunched shell's exit before it connects as a crash, so
-repeated refusals can reach the crash policy's give-up clear of recent drawings; a typed refusal
-exit for its supervisor follows separately.
+threads didn't start ends the start at once, before any other root work: `app::refuse` exits
+with `SHELL_EXIT_REFUSED` (71) on the spot. Nothing may hold that exit back: no log write, which
+can stall, no release (Windows' is a no-op and the Mac's first touch hasn't run) and no thread or
+blocking pool, so the backstop's 124, which the brain counts as a crash, can't come first. The
+brain logs the 71 it receives. The shell never takes scene traffic it would have to refuse, since the refuser's
+`SceneFailed` ends the scene in the brain, a retained scene's stored copy included, and the brain
+that relaunched it counts no crash and clears no drawing for 71
+([runs](runs.md#shell-crash-containment)). A link that can't start logs on a thread of its own
+too (`note_failure`), dropping the line if the OS refuses one.
 
 The pump (`shell.rs`) is one task that takes the link's events in order, in batches
 (`link::batch`), and hands each to a plain reducer, `Shell`, which holds the open `Session` and a
@@ -1722,6 +1723,11 @@ both hosts, so closing the panel, switching tabs, popping out and going offline 
 never clears itself. While the field edits, the focus ring goes around the whole box, Send and Stop
 included, at the card's corners.
 
+In a short host the card and its editor shrink to the space left by the header and notices.
+Both reserve one line at the user's text scale, independent of display DPI. The editor scrolls
+inside the same 144-point cap. The bottom gaps can shrink too, keeping that line, the action
+row and the focus ring in view when the column has room for those minima.
+
 ```mermaid
 sequenceDiagram
     participant Box as Message box (UI)
@@ -1769,8 +1775,9 @@ sequenceDiagram
   queue no longer holding the run, a stop that came back stale or refused): `TurnNotSent`, "Not
   sent. Try again.", since none of them says why. The pump never hears edits, so an edit doesn't end the wait; the box
   simply doesn't send changed words.
-- **Notice.** One line above the box: the refusal `typing::notice` picks, else, offline, why Send
-  can't be pressed. Editing clears a refusal. Send's accessible name carries the reason too.
+- **Notice.** The refusal `typing::notice` picks stays above the box. Otherwise, while offline, a
+  line above the conversation explains why Send can't be pressed. Both are polite live regions;
+  editing clears a refusal, and Send's accessible name carries the offline reason too.
 - **Keys.** Enter sends (`SubmitBehavior::Submit`); Shift + Enter breaks the line. During an
   input-method composition the pin's editor keeps Enter and Esc and reports neither. Esc goes to
   one decision in the pump (`shell/escape.rs`), with the panel and the pop-out as its sources: an
@@ -1990,7 +1997,7 @@ sequenceDiagram
     P->>R: turn_owed() is false, so back_to_kumo()
 ```
 
-Release rules, in `tasks_settle`:
+Release rules, in `tasks_settle` (`Model::follow_intent`):
 
 - Once `Runs::turn_owed` is false (the run was named, the turn refused, nothing was sent, or the
   pair dropped), the tab's intent is applied again (see A task open): the target returns to Kumo
@@ -2002,6 +2009,27 @@ Release rules, in `tasks_settle`:
   the overview is open. If Open takes the user to a task or New first, the pump ignores the queued
   card reply without changing the question, lending input or posting an answer to the field.
   The draft stays intact for a fresh Send on the overview. The detail composer sends separately.
+- Each change of the tab's intent stamps a new pane (`Pump::show`, `Cards.pane`). Only
+  `Pump::show` writes the intent; readers use `Pump::open`. Once a task or New shows on the Tasks
+  tab with both visits current, `Header::chat_mount` sends `TasksInput::DetailEntered` with that
+  pane and the box's visit. Bare Chat Enter is never an entry. The pump takes an entry only for
+  the current Tasks visit, box visit and pane, so a late or stale one changes nothing. A taken
+  entry records the box's route (below). If a card's question is still unanswered on that visit,
+  it also closes the question as Not now does, so the detail's box gets input back. A question
+  already answered by Send and stop it keeps its turn.
+- The box sends only from the pane its view entered. The entry records the Tasks visit, the box
+  visit and the pane, and `Model::route` gives a box on that host the pane while it is current, or
+  Chat while no Tasks visit shows there. A Send or Resend made before the view showed the current
+  pane (queued behind Open, Next or All tasks) is ignored, so its words stay in the box instead of
+  reaching the next target. A send held for its pair or for a speech drain (`CutSend`) keeps its
+  route and comes back only while that route is still current. The send whose words come back
+  (`Told::Ready`) stays with the pump (`Compose.ready`), and the box's `Resend` goes only if
+  it matches that send's box visit, words, route and pair, still current. Otherwise the words stay
+  in the box.
+- The box sends only the words it shows. A native Enter whose words differ from the draft, such as
+  a late submit from the field before it took the new pane's words, asks nothing.
+- These three checks are interim: input custody (OSC-1670) puts the pane on each edit and send,
+  and removes them.
 
 Enter and Send capture the same shared card draft until the words change. Enqueue spends that
 draft once, even if the loan ends and the old card becomes eligible again before another posted

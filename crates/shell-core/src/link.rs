@@ -88,6 +88,9 @@ pub enum LinkState {
     OutputUnavailable,
     /// The brain we started exited because Credential Manager is full; Retry starts it again.
     StoreFull,
+    /// The brain we started exited because another session or program holds its profile; Retry
+    /// starts it again.
+    Busy,
     /// An erase this shell asked for may be recorded: the brain starts a fresh shell, and this
     /// one ends without Quit and never reconnects.
     Restarting,
@@ -3019,7 +3022,7 @@ fn settled_text(
     }
 }
 
-/// Shows `state`, `Failed` or `StoreFull`, and waits for the user's Retry; false when the UI has
+/// Shows `state`, `Failed`, `StoreFull` or `Busy`, and waits for the user's Retry; false when the UI has
 /// gone.
 fn wait_for_retry(events: &Sender<LinkEvent>, retries: &Receiver<()>, state: LinkState) -> bool {
     events.send_blocking(LinkEvent::State(state)).is_ok() && retries.recv_blocking().is_ok()

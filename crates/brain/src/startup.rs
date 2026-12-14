@@ -661,7 +661,8 @@ impl OpenedState {
         acquired: &mut bool,
     ) -> Result<Self, BrainError> {
         let (profile, mut store, bound) = open().inspect_err(|error| {
-            // Retired refuses before SQLite; other store errors can follow a successful open.
+            // Retired refuses before SQLite, and a busy store closes its connections before it
+            // refuses; other store errors can follow a successful open.
             *acquired = !matches!(
                 error,
                 BrainError::ProfileBusy

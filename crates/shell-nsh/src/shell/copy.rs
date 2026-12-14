@@ -214,6 +214,7 @@ impl<'a> Key<'a> {
         if mood == Mood::Failed {
             key.first = match link {
                 LinkState::StoreFull => Text::PeekStoreFull,
+                LinkState::Busy => Text::PeekBusy,
                 LinkState::Failed => Text::Failed,
                 _ => match cause {
                     Some(ErrorKey::SessionEnded | ErrorKey::SignInNeeded) => {
@@ -228,9 +229,12 @@ impl<'a> Key<'a> {
                     _ => Text::PeekReplyFailed,
                 },
             };
-            if let Some(text) =
-                hold.filter(|_| !matches!(link, LinkState::Failed | LinkState::StoreFull))
-            {
+            if let Some(text) = hold.filter(|_| {
+                !matches!(
+                    link,
+                    LinkState::Failed | LinkState::StoreFull | LinkState::Busy
+                )
+            }) {
                 key.first = text;
             }
             if matches!(

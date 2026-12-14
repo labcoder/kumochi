@@ -1,7 +1,7 @@
 # The store
 
 The brain keeps threads, their events and runs in one SQLite file,
-`<product>\kumochi.db` in the local application data root (`LOCALAPPDATA` in a release build, the
+`<product>\history.db` in the local application data root (`LOCALAPPDATA` in a release build, the
 admitted override or the Known Folder in Gate and debug builds; see [architecture](architecture.md)), through `rusqlite` with SQLite and FTS5 built in. Only the
 brain opens it. The code is `crates/brain/src/store/`.
 
@@ -11,7 +11,7 @@ Warnings name the failed operation without including record IDs or SQLite's text
 private data. Direct purge I/O warnings keep only the error kind and OS code. The shell receives typed
 failure replies, not database diagnostics.
 
-On macOS the default path is `<Application Support>/<product>/kumochi.db`, beside the
+On macOS the default path is `<Application Support>/<product>/history.db`, beside the
 configuration file. The shared OS lookup ignores `HOME` and refuses if it can't provide an
 absolute path. Computing it doesn't open the database or create the folder. The native
 runtime and direct file-logging startup remain refused.
@@ -95,22 +95,75 @@ Later slices add assets, sends and cleanup jobs, each as a
 new migration. Migrations are numbered by `PRAGMA user_version` and run forward only, and a
 brain refuses a file whose version is newer than it knows.
 
-The ordinary open migrates to version 18, all pending migrations in one transaction, so a crash
+The ordinary open migrates to version 19, all pending migrations in one transaction, so a crash
 leaves the file at the version it had. Version 17 adds the Done acknowledgement and task attention
 index (see below). Version 16 changes no tables: older builds refuse a store
 that can contain `note` events. Version 15 adds `threads.local_tag` (see below), so builds that
 know 14 refuse a file that may hold a bound local task. Version 14 adds
 `threads.model_choice_rev` (see below). Version 12 adds the `chatgpt_recovery_context` table, and
 13 changes no schema: builds from before the profile's writer lock know at most 12, so they
-refuse the file instead of writing history without the lock. A file at 12 moves through 13 to 17
+refuse the file instead of writing history without the lock. A file at 12 moves through 13 to 19
 in that one transaction. Nothing writes or reads that table, so it stays empty; a row an older file holds (a tag
 and two IDs, no conversation content) is kept and changes nothing. A compile-time assert keeps
 the current version above 12.
 
 Version 13 stops an earlier build from opening the store, not one that already has it open. An
 old Brain still running in another Windows session without the lock (its vault had not opened
-yet) can keep writing beside the new one, even after the move to 13, and its purge can then swap
-in a copy that misses the new Brain's commits. Close Kumochi in every session before upgrading.
+yet), or one paused inside its purge, acts on its store's fixed names whenever it resumes, even
+after the new Brain has exited: it can write beside the store, move a stale purge copy over it,
+or delete the snapshot a purge is reading. So the store moved from `kumochi.db` to `history.db`,
+a name no such build knows, and the old names are never read again:
+
+- **Adoption, once.** Only a create-capable open (`Store::open`) of a file named `history.db`
+  adopts; `open_existing` and a store under any other name never touch the old name. Such an
+  open that finds no `history.db` opens `kumochi.db`, creating it empty when it's missing, with
+  `locking_mode = EXCLUSIVE`, no busy wait and no checkpoint at close, and runs
+  `BEGIN EXCLUSIVE; COMMIT` before copying it with `VACUUM INTO history.db.adopting`. In exclusive
+  locking mode that lock outlives the transaction, in rollback mode (an old build's purge leaves
+  its new copy there until it reopens it) as in WAL mode, so a reader or writer already in the old
+  file refuses the copy (`Shared`), and the brain exits as `ProfileBusy`, exit code 75, the same
+  refusal as when another session holds the profile lock; one that arrives later finds the file
+  busy until the copy is published. That covers a missing old file too: an old build that creates
+  it first is copied, and one that comes later can't commit there before `history.db` exists. The
+  copy reads the old file's WAL, so commits a crash left only there are carried. The copy is
+  synced, then renamed to `history.db` without replacing a file already there (`MoveFileExW`
+  without `MOVEFILE_REPLACE_EXISTING` on Windows, `renameat` with `RENAME_NOREPLACE`, or
+  `RENAME_EXCL` on macOS), and confirmed: written through on Windows, then the file flushed; a
+  folder sync, then a full flush of the file on Unix (`F_FULLFSYNC` on macOS). The ordinary open,
+  migration included, goes on from there. Its old schema version moves forward as any other
+  file's.
+- **Every interruption starts over, and nothing is swept unconfirmed.** Until the rename the old
+  file is unchanged and the next start copies again, first removing any partial
+  `history.db.adopting` and any `-journal`, `-wal` or `-shm` left beside the missing `history.db`,
+  which SQLite would otherwise replay into the published copy. `SQLITE_FULL` during the copy, or a full volume while flushing or
+  publishing it, refuses as `AdoptNoRoom`; any other failure as `Adopt` or the SQLite error, each
+  leaving the old file as it was. A failure, or a crash, after the rename can leave `history.db`
+  in place but unproven on disk, so every start that finds both `history.db` and `kumochi.db`
+  confirms `history.db` again before the store opens, and refuses as `Adopt` while that fails:
+  the old file is removed only by a store that opened, so only after a start confirmed the copy. A
+  purge an old build left mid-swap (`kumochi.db.purge-old` beside a missing or empty `kumochi.db`)
+  refuses as `Retired` before anything is created, as for the store itself.
+- **The old names are swept at every start.** `kumochi.db`, its `-wal`, `-shm` and `-journal`,
+  its purge files and an unpublished `history.db.adopting` and its side files count as the
+  purge's leftovers, so the store thread removes them as soon as it starts, and again at each
+  start, since a late old build can make them again; while one still holds them, the removal and
+  with it any owed purge is retried later. A database file that can't be removed keeps its
+  journal and WAL until a later sweep removes it first, so an old build can never reopen it
+  without its newest commits, such as a purge's deletion. Erase counts all three names as history,
+  and the first-light untouched check refuses a folder with any of them.
+- **Builds from before the move** find a `kumochi.db` that's empty or gone and start with empty
+  history once the sweep has run; whatever they write there is removed by the next start of this
+  build and never read. Until the sweep succeeds, after a crash or while another process holds the
+  old file, an old build still finds the history as it was before the move, and a deletion made
+  there isn't carried to `history.db`, nor one made in `history.db` back to it. Going back means
+  restoring the whole profile.
+
+Any migration also runs on a connection in exclusive locking mode with no busy wait, so a tool
+holding `history.db` open refuses an upgrade as `ProfileBusy` rather than migrating beside it; a
+file busy at any step of the open is refused the same way. Every later attach checks the version:
+a swap's reopen and `reconnect` refuse an older file (`Replaced`) or a newer one
+(`NewerSchema`), and the store stays unavailable, as after a failed reopen. This doesn't recover
+writes an overlap lost before the move, or guard against SQL or file copies from outside Kumochi.
 
 **Scenes** are events, so they need no migration. A run's first step writes `scene_begin`, whose
 event id is the `SceneId`; `AUTOINCREMENT` keeps it unique even after a deletion, and a
@@ -338,7 +391,7 @@ flowchart LR
   S -- ops finished --> R
   S -- after each op --> H[Checkpoint helper]
   R -- after each read --> H
-  S --> DB[(kumochi.db)]
+  S --> DB[(history.db)]
   R -. read-only .-> DB
   H -. passive checkpoint .-> DB
 ```
@@ -449,19 +502,19 @@ read ahead of it.
 sequenceDiagram
   participant S as Store thread
   participant H as Purge helper
-  participant DB as kumochi.db
+  participant DB as history.db
   S->>DB: tx 1: state=deleting, deletion_generation+1, an untitled note in Kumo's thread
   Note over S: hidden from lists and search, takes no new runs or events
   S->>S: stop the thread's producers (later slices)
   S->>DB: tx 2: delete events (and FTS rows), tool_calls, runs, summaries, thread; purge_pending=1
   Note over S: no live thread's run active, no op for 200 ms
   S->>H: copy
-  H->>DB: read-only: VACUUM INTO kumochi.db.purge-snapshot
+  H->>DB: read-only: VACUUM INTO history.db.purge-snapshot
   H->>H: on the snapshot: purge_pending=0, FTS rebuild, optimize
-  H->>H: VACUUM INTO kumochi.db.purge-clean, remove the snapshot, sync
+  H->>H: VACUUM INTO history.db.purge-clean, remove the snapshot, sync
   H-->>S: copied
   S->>DB: no change since the snapshot? TRUNCATE checkpoint, close
-  S->>DB: link kumochi.db as purge-old, move purge-clean over kumochi.db, reopen
+  S->>DB: link history.db as purge-old, move purge-clean over history.db, reopen
   S->>H: remove
   H->>DB: delete purge-old (and any copy left)
   H-->>S: removed: purge done
@@ -487,7 +540,7 @@ clean copy, built off the store's thread so turns and runs don't wait for it:
    waiting on the writer or holding it up, so the swap's checkpoint later finds little to copy.
    The drain must copy all of it before the copy goes on: a reader still holding part of the WAL
    makes the attempt stop and back off, so a long reader defers the purge. Then it opens the file
-   read-only and runs `VACUUM INTO` into `kumochi.db.purge-snapshot`. A WAL reader never holds
+   read-only and runs `VACUUM INTO` into `history.db.purge-snapshot`. A WAL reader never holds
    the writer, so the store keeps serving.
 2. **Clean.** On the snapshot it clears the `purge_pending` row, runs FTS `rebuild`, which
    rewrites the index from the remaining events and so drops the deleted terms' separator keys,
@@ -495,24 +548,24 @@ clean copy, built off the store's thread so turns and runs don't wait for it:
    first merges after a rebuild stalled single store ops for up to about 180 ms at 232 MiB on the
    reference machine.
 3. **Compact.** `VACUUM INTO` writes the snapshot into fresh pages in
-   `kumochi.db.purge-clean`, so no gap or free page the rebuild left keeps an old key. The
+   `history.db.purge-clean`, so no gap or free page the rebuild left keeps an old key. The
    snapshot is removed and the result synced.
 4. **Swap**, on the store thread. Unless its connection changed something since the snapshot
    started, it takes the page reader's and the helper's connections, closing them, then
    TRUNCATE-checkpoints the WAL so no committed data lives only there, closes the
    file and checks that no WAL is left that SQLite could replay onto the new file. Then it
-   hard-links `kumochi.db` as `kumochi.db.purge-old`, moves the copy over `kumochi.db` with
+   hard-links `history.db` as `history.db.purge-old`, moves the copy over `history.db` with
    `MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)`, which returns only once
-   the move is on disk, and reopens. `kumochi.db` names a whole store at every instant. The
+   the move is on disk, and reopens. `history.db` names a whole store at every instant. The
    link keeps the old file's data alive, so the move only drops a name: without it the move
    itself freed the old file, about 0.12 ms per MiB on the reference machine (115 ms at 984 MiB). If
-   the move fails, the extra name is removed at once, which is cheap while `kumochi.db` still holds
+   the move fails, the extra name is removed at once, which is cheap while `history.db` still holds
    the data.
 5. **Remove**, on a helper. `purge-old` still holds the deleted rows' bytes, so the purge isn't
    done until it's deleted, along with any copy an attempt didn't use. Deleting the old store
    takes as long as freeing its space (about 60 ms at 515 MiB, 110 ms at 984 MiB on the reference
    machine), and ops keep running meanwhile. `purge-old` is never opened through SQLite, and it's
-   kept while `kumochi.db` is missing, since it may then be the only copy. The removal counts as
+   kept while `history.db` is missing, since it may then be the only copy. The removal counts as
    done only once a fresh check finds none of the files: a file another process holds with delete
    sharing can keep its name after its deletion succeeds, until that process closes it. The
    reference machine's NTFS removes the name at once.
@@ -555,11 +608,13 @@ The purge is cleanup that can be retried:
   wait. Once nothing is owed the thread sleeps until an op arrives.
 - **A failed reopen recovers.** If the store can't be reopened after the move, it's unavailable:
   every op fails rather than write anywhere else. Before each op, and on each retry, the thread
-  opens the file again, never creating it, and reads `purge_pending` only from a file it opened.
+  opens the file again, never creating it, checks its version, and reads `purge_pending` only
+  from a file it opened.
 - **It's retried at start.** The row survives a crash, and so do the purge's files, which count as
   owed even when the row is gone: a crash after the move leaves the clean store and
   `purge-old`. The store thread removes them on its helper as soon as it starts, before any copy;
-  opening the store never deletes anything. A `purge-old` beside a missing `kumochi.db` stops
+  opening the store never deletes anything but an interrupted adoption's partial copy, and creates
+  nothing beside it but an empty `kumochi.db` on a fresh profile. A `purge-old` beside a missing `history.db` stops
   the start instead of creating an empty store. Recovery only reports an owed purge. Closing the
   store stops a running copy without waiting for it.
 - **It costs disk, not memory.** `VACUUM INTO` writes straight to its file, with no in-memory
@@ -677,7 +732,7 @@ flowchart TD
 ```
 
 Each category goes through the code that already owns its deletion: the store's files
-(`kumochi.db` and its side files, the purge's copies) and Claude Code's folder through the
+(`history.db` and its side files, the purge's copies) and Claude Code's folder through the
 checked delete, logs and models through the model storage's unlink (a file another process still
 has open loses its name at once), credentials through `Vault::erase`. Once the credentials are
 proved gone, `erase-<choice>.proved` is made before their authority is deleted, one byte longer

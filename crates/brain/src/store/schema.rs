@@ -344,6 +344,22 @@ pub(super) fn migrate_to(conn: &mut Connection, target: usize) -> Result<(), Sto
     Ok(())
 }
 
+/// Whether opening the file migrates it.
+pub(super) fn pending(conn: &Connection) -> Result<bool, StoreError> {
+    Ok(version(conn)? < ORDINARY_VERSION)
+}
+
+/// Refuses a file at another version: only the open migrates, so any later attach, such as a
+/// swap's reopen, must find this build's schema. An older file is `Replaced`; a newer one is
+/// `NewerSchema`, as at the open.
+pub(super) fn require_current(conn: &Connection) -> Result<(), StoreError> {
+    if version(conn)? == ORDINARY_VERSION {
+        Ok(())
+    } else {
+        Err(StoreError::Replaced)
+    }
+}
+
 fn version(conn: &Connection) -> Result<usize, StoreError> {
     let found: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     let known = ORDINARY_VERSION;

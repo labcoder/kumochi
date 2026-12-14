@@ -87,6 +87,9 @@ pub(crate) struct Cards {
     pub(crate) assistant: String,
     /// The Needs you card whose reply asks first because another task works, and that task.
     pub(crate) asking: Option<(ThreadId, Asking)>,
+    /// The pump's stamp for `open`, new each time it changes, so a detail entry names the pane
+    /// it saw: Task A, the overview, then Task A again is another pane.
+    pub(crate) pane: u64,
 }
 
 impl Default for Cards {
@@ -105,6 +108,7 @@ impl Default for Cards {
             deletes_full: false,
             assistant: DEFAULT_ASSISTANT_NAME.to_owned(),
             asking: None,
+            pane: 0,
         }
     }
 }
@@ -126,6 +130,7 @@ impl fmt::Debug for Cards {
             .field("deletes_full", &self.deletes_full)
             .field("assistant_len", &self.assistant.len())
             .field("asking", &self.asking)
+            .field("pane", &self.pane)
             .finish()
     }
 }
@@ -253,8 +258,12 @@ pub(super) struct Pump {
     /// lends input's target to the card's task meanwhile.
     asked: Option<Question>,
     card_turn: Option<CardTurn>,
-    /// The Tasks tab's intent; input's target is Runs' alone.
-    pub(super) open: Open,
+    /// The Tasks tab's intent; input's target is Runs' alone. Set it with [`Self::show`].
+    open: Open,
+    /// Advances with each change of `open`: the pane a detail entry must name.
+    pane: u64,
+    /// The Tasks and box visits whose view last entered a pane, and that pane.
+    entry: Option<(Visit, Visit, u64)>,
     /// The intent was applied on the Tasks tab, so an open Done task is acknowledged.
     pub(super) acknowledge: bool,
     /// Each task's latest run acknowledged. Run ids only grow, so an older row is stale and each
@@ -303,6 +312,24 @@ impl Pump {
         at
     }
 
+    pub(super) fn open(&self) -> Open {
+        self.open
+    }
+
+    /// The current pane, while `tasks`' view last entered it with the box `composer`.
+    pub(super) fn entered_pane(&self, tasks: &Visit, composer: &Visit) -> Option<u64> {
+        let (entered, boxed, pane) = self.entry.as_ref()?;
+        (entered == tasks && boxed == composer && *pane == self.pane).then_some(*pane)
+    }
+
+    /// The tab's intent is `open` now; a change is a new pane.
+    pub(super) fn show(&mut self, open: Open) {
+        if self.open != open {
+            self.open = open;
+            self.pane = self.pane.wrapping_add(1);
+        }
+    }
+
     /// A visit shows the overview again, so its times are read now even if nothing else changed.
     pub(super) fn entered(&mut self) {
         self.told = Cards::default();
@@ -315,48 +342,7 @@ impl Shell {
     /// Only a link event other than streamed data, a list reply or a Tasks input projects again.
     pub(super) fn tasks_settle(&mut self, now: Instant) {
         self.deletes_due(now);
-        let done = {
-            let mut m = self.chat.0.borrow_mut();
-            // Named, refused, unsent or dropped with the pair: input follows the tab's intent
-            // again, which compares the target first, so a move made meanwhile stays.
-            let stands = m.question_stands();
-            if !stands && m.overview.asked.take().is_some() {
-                m.overview.dirty = true;
-            }
-            if m.lent.is_some() && !stands && !m.asks_carry_on() && !m.runs.turn_owed() {
-                m.lent = None;
-                let tab = if m.tasks.is_some() {
-                    Tab::Tasks
-                } else {
-                    Tab::Chat
-                };
-                m.intend(tab);
-            }
-            let m = &mut *m;
-            // A link event can move the target: a new task named, a reply refused back to New.
-            if m.tasks.is_some() && m.lent.is_none() {
-                let before = (m.overview.open, m.browse.open);
-                m.overview.open = tasks::reconcile(&m.runs, &mut m.browse);
-                if matches!(
-                    (before.0, m.overview.open),
-                    (Open::New, Open::Task(_)) | (Open::Task(_), Open::New)
-                ) {
-                    m.overview.named = true;
-                }
-                if (m.overview.open, m.browse.open) != before {
-                    m.overview.dirty = true;
-                    m.refresh();
-                }
-            }
-            match m.overview.open {
-                // Kept while the task shows, so a list read after a return can still acknowledge a
-                // completion the cached row predates; `acknowledged` sends each run once.
-                Open::Task(thread) if m.overview.acknowledge && m.overview.dirty => {
-                    m.browse.row(thread).cloned()
-                }
-                _ => None,
-            }
-        };
+        let done = self.chat.0.borrow_mut().follow_intent();
         if let Some(row) = done {
             self.acknowledge(&row);
         }
@@ -401,6 +387,7 @@ impl Shell {
             named: m.overview.named,
             deletes_full: !m.runs.can_delete(),
             asking: m.asking(),
+            pane: m.overview.pane,
             assistant: m.threads.settings.as_ref().map_or_else(
                 || DEFAULT_ASSISTANT_NAME.to_owned(),
                 |settings| settings.assistant_name.as_str().to_owned(),
@@ -458,6 +445,49 @@ impl super::Model {
         })
     }
 
+    /// Named, refused, unsent or dropped with the pair: input follows the tab's intent again,
+    /// which compares the target first, so a move made meanwhile stays. Returns the open task's
+    /// row while a completion it shows may still need acknowledging.
+    fn follow_intent(&mut self) -> Option<ThreadRow> {
+        let stands = self.question_stands();
+        if !stands && self.overview.asked.take().is_some() {
+            self.overview.dirty = true;
+        }
+        if self.lent.is_some() && !stands && !self.asks_carry_on() && !self.runs.turn_owed() {
+            self.lent = None;
+            let tab = if self.tasks.is_some() {
+                Tab::Tasks
+            } else {
+                Tab::Chat
+            };
+            self.intend(tab);
+        }
+        // A link event can move the target: a new task named, a reply refused back to New.
+        if self.tasks.is_some() && self.lent.is_none() {
+            let before = (self.overview.open, self.browse.open);
+            let open = tasks::reconcile(&self.runs, &mut self.browse);
+            self.overview.show(open);
+            if matches!(
+                (before.0, self.overview.open),
+                (Open::New, Open::Task(_)) | (Open::Task(_), Open::New)
+            ) {
+                self.overview.named = true;
+            }
+            if (self.overview.open, self.browse.open) != before {
+                self.overview.dirty = true;
+                self.refresh();
+            }
+        }
+        match self.overview.open {
+            // Kept while the task shows, so a list read after a return can still acknowledge a
+            // completion the cached row predates; `acknowledged` sends each run once.
+            Open::Task(thread) if self.overview.acknowledge && self.overview.dirty => {
+                self.browse.row(thread).cloned()
+            }
+            _ => None,
+        }
+    }
+
     /// Closes the reply's question unanswered: nothing was sent, so input follows the tab again.
     fn not_now(&mut self) {
         self.overview.asked = None;
@@ -493,7 +523,7 @@ impl Shell {
                     outcome: Deleted::Hidden | Deleted::Removed,
                     ..
                 } if m.tasks.is_none() && m.overview.open == Open::Task(*thread) => {
-                    m.overview.open = Open::Overview;
+                    m.overview.show(Open::Overview);
                     m.overview.dirty = true;
                     None
                 }
@@ -642,6 +672,30 @@ impl Shell {
         }
     }
 
+    /// The detail's message box shows pane `pane` on `visit`'s host, so the box's sends go there
+    /// from now on. A card question still unanswered on that visit closes as Not now does, so
+    /// input follows the detail. A late entry, for another pane or visit, changes nothing; an
+    /// accepted reply keeps its turn.
+    pub(super) fn detail_entered(&mut self, visit: &Visit, composer: &Visit, pane: u64) {
+        let mut m = self.chat.0.borrow_mut();
+        if m.tasks.as_ref() != Some(visit)
+            || m.visit.as_ref() != Some(composer)
+            || composer.host() != visit.host()
+            || m.overview.pane != pane
+            || m.overview.open == Open::Overview
+        {
+            return;
+        }
+        m.overview.entry = Some((visit.clone(), composer.clone(), pane));
+        if m.overview
+            .asked
+            .as_ref()
+            .is_some_and(|asked| &asked.visit == visit)
+        {
+            m.not_now();
+        }
+    }
+
     /// A card's Send and stop it: spends its question once, with the reply's words now.
     pub(super) fn answer_replacing(&mut self, visit: &Visit, thread: ThreadId, words: String) {
         let session = self.open_session();
@@ -726,5 +780,22 @@ fn project(overview: &Overview<'_>) -> Cards {
         list: overview.list,
         hidden: overview.hidden,
         ..Cards::default()
+    }
+}
+
+#[cfg(test)]
+impl Shell {
+    /// The box's view entering the pane the pump shows now, as its entry tells the pump once the
+    /// pane's projection mounts.
+    pub(crate) fn enter_shown_pane(&mut self, composer: &Visit) {
+        let shown = {
+            let m = self.chat.0.borrow();
+            m.tasks.clone().map(|tasks| (tasks, m.overview.pane))
+        };
+        if let Some((tasks, pane)) = shown {
+            let composer = composer.clone();
+            let entered = super::TasksInput::DetailEntered { composer, pane };
+            self.tasks_input(tasks, entered, Instant::now());
+        }
     }
 }

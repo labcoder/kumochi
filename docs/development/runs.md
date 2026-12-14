@@ -775,6 +775,10 @@ nonempty `ScenesV1` records native scene ids. A repeat death while recovery chun
 still queued, or within 10 s of queueing the final chunk, clears that connection's described
 drawings before relaunch. The 10 s value is a guess for preparation, not paint: B5/B6 must
 re-anchor it to actual painting. Pre-connect deaths cannot reuse the preceding membership.
+A relaunched shell that ends with `SHELL_EXIT_REFUSED` (71) before connecting refused to start,
+since it must draw and its drawing owner didn't start: it is no death. The brain counts nothing,
+clears nothing and doesn't relaunch it (`Session::Refused`). Any other pre-connect end, exit 0
+or an unread code included, stays a death.
 
 On give-up, the brain instead clears the union of every membership described in the rolling
 60 s window, regardless of the 10 s condition. Expired memberships and confirmed cleared ids

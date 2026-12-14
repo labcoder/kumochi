@@ -1248,6 +1248,54 @@ async fn a_typed_restart_describes_and_queues_the_original_log_with_scene_owners
     brain.close().await;
 }
 
+/// A relaunched shell that refused to start before connecting is no crash: however often it
+/// refuses, nothing is counted, cleared or relaunched, so a retained drawing stays. Any other
+/// early end is still a lost shell.
+#[tokio::test]
+async fn a_shell_that_refused_to_start_keeps_the_drawing_and_the_crash_count() {
+    use std::time::Duration;
+
+    use kumochi_protocol::constants::SHELL_EXIT_REFUSED;
+
+    use crate::ipc::Session;
+
+    assert_eq!(Session::before_connecting(Some(0)), Session::ShellLost);
+    assert_eq!(Session::before_connecting(None), Session::ShellLost);
+    let refused = Session::before_connecting(Some(i32::from(SHELL_EXIT_REFUSED)));
+    let scratch = Scratch::new("typed-refused-start");
+    let (mut brain, scene) = typed_brain(&scratch, None);
+    assert_eq!(
+        crate::relaunch_delay(&mut brain, &Session::ShellLost).await,
+        Some(Duration::from_millis(200)),
+        "the first crash"
+    );
+    brain
+        .crashes
+        .described(vec![scene], std::time::Instant::now());
+    for _ in 0..4 {
+        assert_eq!(crate::relaunch_delay(&mut brain, &refused).await, None);
+    }
+    brain.crashes.begin_session();
+    assert_eq!(
+        crate::relaunch_delay(&mut brain, &Session::ShellLost).await,
+        Some(Duration::from_secs(1)),
+        "the second crash: the refusals counted none"
+    );
+    brain.close().await;
+    let store = Store::open(&scratch.db()).expect("reopen");
+    assert_eq!(
+        store
+            .drawing_scenes()
+            .expect("scenes")
+            .scenes
+            .iter()
+            .map(|stored| stored.scene)
+            .collect::<Vec<_>>(),
+        [scene],
+        "the drawing stays"
+    );
+}
+
 /// A shell that asked for a fresh one starts at once and its drawing stays: between two crashes it
 /// counts as none, so the second crash still gets the second backoff, and clears nothing.
 #[tokio::test]

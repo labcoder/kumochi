@@ -27,6 +27,8 @@ const SNAPSHOT: &str = ".purge-snapshot";
 const CLEAN: &str = ".purge-clean";
 /// The replaced store, deleted rows' leftovers included, until it's removed. Never opened.
 const OLD: &str = ".purge-old";
+/// What SQLite may leave beside a database, the database itself first.
+pub(super) const DATABASE: [&str; 4] = ["", "-journal", "-wal", "-shm"];
 
 /// An owed purge, ready to copy the store on another thread.
 #[derive(Debug)]
@@ -378,7 +380,16 @@ impl Leftovers {
     /// [`Leftovers::remove`], removing each file with `unlink`.
     pub(super) fn remove_with(&self, unlink: impl Fn(&Path) -> io::Result<()>) -> io::Result<()> {
         let mut first = None;
+        // A database file still there keeps its journal and WAL, which may hold its last commits.
+        let mut kept: Option<PathBuf> = None;
         for path in files(&self.db) {
+            if let Some(main) = &kept
+                && DATABASE[1..]
+                    .iter()
+                    .any(|suffix| sidecar(main, suffix) == path)
+            {
+                continue;
+            }
             let removed = if path == old(&self.db) && missing(&self.db) {
                 Err(io::Error::other(
                     "the store is missing, so its old copy stays",
@@ -392,6 +403,7 @@ impl Leftovers {
                 }
                 _ => {}
             }
+            kept = (!missing(&path)).then_some(path);
         }
         if first.is_none() && self.exist() {
             first = Some(io::Error::other(
@@ -402,12 +414,32 @@ impl Leftovers {
     }
 }
 
-/// Every file a purge may leave beside `db`, the old store first.
+/// Every file a purge may leave beside `db`, the old store first, then, beside the profile's store,
+/// everything under the store's old name, which is never opened again once adopted, and an
+/// adoption's unpublished copy (see `adopt`). Each database file comes before its journal and WAL.
 pub(crate) fn files(db: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    let adopted: Vec<PathBuf> = super::adopt::legacy(db)
+        .into_iter()
+        .flat_map(|legacy| {
+            [legacy.clone(), super::adopt::staged(db)]
+                .into_iter()
+                .flat_map(|main| {
+                    DATABASE
+                        .into_iter()
+                        .map(move |suffix| sidecar(&main, suffix))
+                })
+                .chain(purged(&legacy).collect::<Vec<_>>())
+        })
+        .collect();
+    purged(db).chain(adopted)
+}
+
+/// The files a purge of `db` may leave, the old store first.
+fn purged(db: &Path) -> impl Iterator<Item = PathBuf> + '_ {
     [sidecar(db, OLD)]
         .into_iter()
         .chain([SNAPSHOT, CLEAN].into_iter().flat_map(move |copy| {
-            ["", "-journal", "-wal", "-shm"]
+            DATABASE
                 .into_iter()
                 .map(move |suffix| sidecar(&sidecar(db, copy), suffix))
         }))
@@ -560,7 +592,7 @@ pub(super) fn sidecar(db: &Path, suffix: &str) -> PathBuf {
 }
 
 /// A path as SQL text, for `VACUUM INTO`.
-fn utf8(path: &Path) -> Result<&str, StoreError> {
+pub(super) fn utf8(path: &Path) -> Result<&str, StoreError> {
     path.to_str()
         .ok_or_else(|| rusqlite::Error::InvalidPath(path.to_owned()).into())
 }

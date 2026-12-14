@@ -274,6 +274,20 @@ async fn a_possible_erase_refuses_after_admission_without_opening_the_store() {
     assert!(!scratch.db().exists());
 }
 
+/// History another connection holds is a busy profile, which the shell shows as such.
+#[tokio::test]
+async fn a_shared_store_refuses_as_busy_after_admission() {
+    let scratch = Scratch::new("root-store-shared");
+    let (mut pre, _holding) = Scripted::new(&scratch, Start::Held);
+    pre.open_error = Some(BrainError::ProfileBusy);
+    let pair = FakePair::default();
+    assert_eq!(
+        staged(&pair, &live(), later(), &mut pre).await,
+        Err(ParentBoundError::Busy)
+    );
+    assert_eq!(pair.reached(), 2, "admitted, never served");
+}
+
 /// An open that fails after SQLite opened has dropped a raw store, which nothing confirms.
 #[tokio::test]
 async fn an_open_failed_after_the_store_settles_it_unconfirmed() {
@@ -950,7 +964,8 @@ mod first_light {
     use std::sync::OnceLock;
 
     use kumochi_protocol::constants::{
-        AUTHORITY_FILE, CONFIG_FILE, DATA_DIR, FIXTURE_ENV, LOGS_DIR, SHELL_LOCK, STORE_FILE,
+        AUTHORITY_FILE, CONFIG_FILE, DATA_DIR, FIXTURE_ENV, LEGACY_STORE_FILE, LOGS_DIR,
+        SHELL_LOCK, STORE_FILE, STORE_STAGE_FILE,
     };
     use objc2_security::{errSecInteractionNotAllowed, errSecItemNotFound, errSecSuccess};
 
@@ -1553,12 +1568,17 @@ mod first_light {
             CONFIG_FILE.to_owned(),
             format!("{CONFIG_FILE}.tmp"),
             format!("{STORE_FILE}.purge-old"),
+            format!("{LEGACY_STORE_FILE}.purge-old"),
         ];
         for db in [
             STORE_FILE.to_owned(),
+            LEGACY_STORE_FILE.to_owned(),
+            STORE_STAGE_FILE.to_owned(),
             AUTHORITY_FILE.to_owned(),
             format!("{STORE_FILE}.purge-snapshot"),
             format!("{STORE_FILE}.purge-clean"),
+            format!("{LEGACY_STORE_FILE}.purge-snapshot"),
+            format!("{LEGACY_STORE_FILE}.purge-clean"),
         ] {
             names.extend(["", "-wal", "-shm", "-journal"].map(|suffix| format!("{db}{suffix}")));
         }

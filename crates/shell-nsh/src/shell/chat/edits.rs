@@ -148,7 +148,7 @@ impl Shell {
         let session = self.open_session();
         let notice = {
             let mut m = self.chat.0.borrow_mut();
-            if m.tasks.as_ref() != Some(visit) || m.overview.open != Open::Task(thread) {
+            if m.tasks.as_ref() != Some(visit) || m.overview.open() != Open::Task(thread) {
                 return;
             }
             match m.browse.prepare_rename(thread, title) {
