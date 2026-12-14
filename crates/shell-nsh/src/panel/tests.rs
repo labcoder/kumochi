@@ -593,6 +593,8 @@ fn bare_position_prefs<const CUSTOM_POSITION: bool>() -> Prefs {
 }
 
 fn drive_bare_position(screen: Signal<Screen>, mut prefs: Prefs) {
+    use kumochi_shell_core::strings::Strings;
+
     if let Some(updates) = POSITION_UPDATES.take() {
         spawn(async move {
             while let Ok(update) = updates.recv().await {
@@ -603,7 +605,7 @@ fn drive_bare_position(screen: Signal<Screen>, mut prefs: Prefs) {
                         assistant: std::mem::take(&mut general.assistant),
                         user: std::mem::take(&mut general.user),
                         quit_warning: std::mem::take(&mut general.quit_warning),
-                        ..GeneralDisplay::new(&prefs, QuitAction::Quit)
+                        ..GeneralDisplay::new(&prefs, &Strings::english(), QuitAction::Quit)
                     };
                 });
             }
@@ -619,6 +621,7 @@ impl<const OFFLINE: bool, const GENERAL: bool, const WARNING: bool, const CUSTOM
 
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
         use crate::platform::settings_view::{self, PreferencePress};
+        use kumochi_shell_core::strings::Strings;
 
         let prefs = bare_position_prefs::<CUSTOM_POSITION>();
         let screen = signal(Screen {
@@ -643,7 +646,7 @@ impl<const OFFLINE: bool, const GENERAL: bool, const WARNING: bool, const CUSTOM
                     },
                     ..Default::default()
                 },
-                ..GeneralDisplay::new(&prefs, QuitAction::Quit)
+                ..GeneralDisplay::new(&prefs, &Strings::english(), QuitAction::Quit)
             }),
             ..Screen::default()
         });
@@ -2845,7 +2848,7 @@ fn a_mounted_bar_position_updates_and_restores_its_nearest_hint() {
 fn a_refused_preset_save_restores_the_custom_projection() {
     use crate::platform::shell::tests::settings_at;
     use kumochi_protocol::message::{ErrorKey, SettingsOp};
-    use kumochi_shell_core::strings::Text;
+    use kumochi_shell_core::strings::{Strings, Text};
 
     let custom = DockPosition::Along {
         edge: DockEdge::Top,
@@ -2861,13 +2864,13 @@ fn a_refused_preset_save_restores_the_custom_projection() {
         true
     }));
     assert_eq!(
-        GeneralDisplay::new(&prefs, QuitAction::Quit).position,
+        GeneralDisplay::new(&prefs, &Strings::english(), QuitAction::Quit).position,
         Some(0)
     );
     prefs.error(ErrorKey::SettingsRefused.into());
     prefs.set_view(view, Update::Answer);
 
-    let restored = GeneralDisplay::new(&prefs, QuitAction::Quit);
+    let restored = GeneralDisplay::new(&prefs, &Strings::english(), QuitAction::Quit);
     assert_eq!(prefs.dock_position_choice(), Some(custom));
     assert_eq!(restored.position_notice, Some(Text::DockError));
     assert_eq!(restored.position, None);

@@ -48,9 +48,9 @@ pub(crate) struct NameDisplay {
 }
 
 impl GeneralDisplay {
-    pub(crate) fn new(prefs: &Prefs, quit_action: QuitAction) -> Self {
+    pub(crate) fn new(prefs: &Prefs, words: &Strings, quit_action: QuitAction) -> Self {
         let name = |field| {
-            let (saving, error) = prefs.field_status(field, &Strings::english());
+            let (saving, error) = prefs.field_status(field, words);
             NameDisplay {
                 value: prefs.value(field).to_owned(),
                 saving: saving.is_some(),
