@@ -24,7 +24,7 @@ pub(crate) struct Scratch {
 }
 
 impl Scratch {
-    /// Fixture root for path-sensitive tests: Local AppData on Windows, the model anchor on the
+    /// Fixture root for path-sensitive tests: local application data on Windows, the model anchor on the
     /// Mac and ordinary scratch elsewhere.
     #[cfg(test)]
     pub(crate) fn trusted(name: &str) -> Self {
