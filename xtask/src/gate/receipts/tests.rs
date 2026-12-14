@@ -20,7 +20,7 @@ fn resting_gate_requires_displayed_coverage_after_a_valid_warm_trace() {
     .unwrap();
     let chain = super::super::present::read(&warm, 42)
         .unwrap()
-        .warm_swapchain()
+        .warm_swapchain(super::super::present::Dock::Unwaited)
         .unwrap();
     assert_eq!(chain, 1);
     let observer = directory.join("observer.log");

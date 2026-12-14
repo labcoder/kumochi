@@ -1,5 +1,5 @@
 diff --git a/Cargo.toml b/Cargo.toml
-index 7a12838..0daafac 100644
+index 7a12838..c147533 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -1,3 +1,4 @@
@@ -15,7 +15,23 @@ index 7a12838..0daafac 100644
  crypto = [
      "js",
      "nsh-engine/crypto",
-@@ -127,23 +129,33 @@ features = [
+@@ -92,6 +94,15 @@ rich-editor = ["nsh-base/rich-editor"]
+ shader = ["nsh-engine/shader"]
+ svg = ["nsh-core/svg"]
+ term = ["nsh-base/term"]
++# For this crate's own tests: nsh-engine's test hooks and the display capture the hosting tests read.
++test-support = [
++    "nsh-engine/test-support",
++    "windows/Graphics_Capture",
++    "windows/Graphics_DirectX",
++    "windows/Graphics_DirectX_Direct3D11",
++    "windows/Win32_System_WinRT_Direct3D11",
++    "windows/Win32_System_WinRT_Graphics_Capture",
++]
+ updater = ["nsh-core/updater"]
+ webp = [
+     "nsh-core/animation",
+@@ -127,23 +138,33 @@ features = [
  default-features = false
  
  [target."cfg(windows)".dependencies.nsh-base]
@@ -49,25 +65,6 @@ index 7a12838..0daafac 100644
  version = "0.9.0"
  features = ["agent"]
  optional = true
-@@ -173,6 +185,9 @@ features = [
-     "std",
-     "Data_Xml_Dom",
-     "Foundation_Numerics",
-+    "Graphics_Capture",
-+    "Graphics_DirectX",
-+    "Graphics_DirectX_Direct3D11",
-     "System",
-     "UI_Composition",
-     "UI_Composition_Desktop",
-@@ -211,6 +226,8 @@ features = [
-     "Win32_System_Variant",
-     "Win32_System_WinRT",
-     "Win32_System_WinRT_Composition",
-+    "Win32_System_WinRT_Direct3D11",
-+    "Win32_System_WinRT_Graphics_Capture",
-     "Win32_UI_Accessibility",
-     "Win32_UI_Controls",
-     "Win32_UI_Controls_RichEdit",
 diff --git a/src/access/uia.rs b/src/access/uia.rs
 index e3ad235..ff2380b 100644
 --- a/src/access/uia.rs
@@ -1294,10 +1291,10 @@ index dd30890..05c9bfd 100644
  }
 diff --git a/src/app_window/hosting_tests.rs b/src/app_window/hosting_tests.rs
 new file mode 100644
-index 0000000..2850a6b
+index 0000000..4df6c02
 --- /dev/null
 +++ b/src/app_window/hosting_tests.rs
-@@ -0,0 +1,836 @@
+@@ -0,0 +1,887 @@
 +// Modified for Kumochi: shader views on visuals (docs/development/shell-nsh.md).
 +//! A fill shader in a see-through window of the app's own: hosted on a
 +//! visual of its own once it settles, drawn again when it moves, and shown
@@ -1312,8 +1309,11 @@ index 0000000..2850a6b
 +};
 +
 +use super::*;
++#[cfg(feature = "test-support")]
++use crate::shader::host::fail_visual_waits_for_test;
 +use crate::shader::host::{
-+    bitmaps_for_test, host_for_test, promoting_for_test, serial_for_test, visual_shown_for_test,
++    bitmaps_for_test, host_for_test, promoting_for_test, serial_for_test,
++    unpresented_promote_for_test, visual_shown_for_test,
 +};
 +
 +const WINDOW: NodeId = 96;
@@ -1640,6 +1640,46 @@ index 0000000..2850a6b
 +    assert!(!w.composed(), "its visual is out of the tree");
 +}
 +
++/// A visual whose swap chain keeps failing (every wait on it fails, as a
++/// lost one's does) is given three frames in a row, and then the fill is
++/// drawn again.
++#[cfg(feature = "test-support")]
++#[test]
++fn a_visual_failing_three_frames_in_a_row_is_dropped() {
++    let Some(w) = Hosting::new(MOVING) else {
++        return;
++    };
++    let _ = w.run_until("hosted");
++    assert_eq!(w.host(), "hosted");
++    fail_visual_waits_for_test(&w.fill);
++    for failed in 1..3 {
++        w.tick();
++        assert_eq!(w.host(), "hosted", "{failed} failed frames in a row");
++    }
++    w.tick();
++    assert_eq!(w.host(), "drawn", "three failed frames in a row");
++    assert!(!visual_shown_for_test(&w.fill), "its visual lets go");
++}
++
++/// What a window pass asked is forgotten when its frame is never presented:
++/// a fill such a pass asked to promote, which may no longer be hosted by
++/// the next frame (it got a border), stays drawn.
++#[test]
++fn a_window_frame_never_presented_asks_nothing() {
++    let Some(w) = Hosting::new(MOVING) else {
++        return;
++    };
++    unpresented_promote_for_test(&w.fill);
++    {
++        let mut s = w.fill.state_mut();
++        s.style.borders.widths = nsh_core::geometry::Edges::all(Points(2.0));
++        s.style.borders.colors = [Color(0xff00_00ff); 4];
++    }
++    w.window.damage.whole();
++    w.paint();
++    assert_eq!(w.host(), "drawn");
++}
++
 +/// A fill that moves is drawn again by its window, and every window frame
 +/// shows it while it leaves its visual.
 +#[test]
@@ -1748,7 +1788,7 @@ index 0000000..2850a6b
 +/// Whether this is the test's own process; otherwise runs `name` alone in
 +/// one and asserts it passed. A process has one DX12 replacement, and its
 +/// hardware device is the one every test in it would share.
-+#[cfg(feature = "dx12-shader-recovery")]
++#[cfg(all(feature = "dx12-shader-recovery", feature = "test-support"))]
 +fn alone(name: &str) -> bool {
 +    let args = ["--ignored", "--exact", name];
 +    if std::env::args().skip(1).eq(args.iter().copied()) {
@@ -1764,7 +1804,7 @@ index 0000000..2850a6b
 +
 +/// A Rust root that sends nothing after its first frame: the engine a
 +/// replacement device's fallback goes through.
-+#[cfg(feature = "dx12-shader-recovery")]
++#[cfg(all(feature = "dx12-shader-recovery", feature = "test-support"))]
 +#[nsh_core::prelude::component]
 +fn Still() -> impl nsh_core::prelude::IntoElement {
 +    nsh_core::prelude::view()
@@ -1774,9 +1814,9 @@ index 0000000..2850a6b
 +/// visual lets go of the removed device's frames; on the replacement device
 +/// it settles onto a visual again, which is presented new frames. Its device
 +/// is one apart from the process's own, as nsh-engine's removal tests do.
-+#[cfg(feature = "dx12-shader-recovery")]
++#[cfg(all(feature = "dx12-shader-recovery", feature = "test-support"))]
 +#[test]
-+#[ignore = "requires a GPU supporting independent DX12 devices and a process of its own; run a_removed_device_ends_hosting_and_its_replacement_hosts_again --ignored"]
++#[ignore = "requires a GPU supporting independent DX12 devices and a process of its own; run cargo test -p nsh-platform-windows --lib a_removed_device_ends_hosting_and_its_replacement_hosts_again -- --ignored"]
 +fn a_removed_device_ends_hosting_and_its_replacement_hosts_again() {
 +    if !alone(
 +        "app_window::hosting_tests::a_removed_device_ends_hosting_and_its_replacement_hosts_again",
@@ -1841,11 +1881,14 @@ index 0000000..2850a6b
 +
 +/// The backdrop behind a captured window: a solid window of the test's own
 +/// in Windows' topmost band, under the test window.
++#[cfg(feature = "test-support")]
 +struct Backdrop(HWND);
 +
 +/// Its color, BGRA as captured.
++#[cfg(feature = "test-support")]
 +const BACKDROP: [u8; 4] = [0, 0xff, 0, 0xff];
 +
++#[cfg(feature = "test-support")]
 +impl Backdrop {
 +    /// Covers `window` and a margin, and puts `window` on top of it.
 +    fn under(window: HWND) -> Backdrop {
@@ -1911,11 +1954,13 @@ index 0000000..2850a6b
 +    }
 +}
 +
++#[cfg(feature = "test-support")]
 +extern "system" fn backdrop_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
 +    // SAFETY: the default handling of a message to the backdrop.
 +    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 +}
 +
++#[cfg(feature = "test-support")]
 +impl Drop for Backdrop {
 +    fn drop(&mut self) {
 +        // SAFETY: destroys the test's own backdrop.
@@ -1926,6 +1971,7 @@ index 0000000..2850a6b
 +/// `rect` (screen pixels) of one frame of its display, captured as the
 +/// brain does (Windows Graphics Capture of the monitor, the cursor left
 +/// out): only `rect` is copied off the GPU, and its pixels stay here.
++#[cfg(feature = "test-support")]
 +fn capture(rect: RECT) -> Vec<[u8; 4]> {
 +    use std::time::{Duration, Instant};
 +
@@ -2077,14 +2123,16 @@ index 0000000..2850a6b
 +}
 +
 +/// A fill that stays orange (red full, no blue) while it reads the clock.
++#[cfg(feature = "test-support")]
 +const ORANGE: &str = "fn shade(uv: vec2f) -> vec4f {\n    return vec4f(1.0, 0.5 + 0.25 * sin(nsh.time), 0.0, 1.0);\n}\n";
 +
 +/// Kept out of capture as the dock is for a screen hold, a window whose fill
 +/// is hosted shows none of it, its visual included: a display capture of
 +/// its rectangle reads only the solid backdrop behind it. Before that, the
 +/// same capture reads the fill there, so it does see the window.
++#[cfg(feature = "test-support")]
 +#[test]
-+#[ignore = "requires a GPU, Windows 10 2004 or later and a desktop nobody is using (two windows go on top for a second); run a_hosted_fill_stays_out_of_a_capture_its_window_is_kept_out_of --ignored"]
++#[ignore = "requires a GPU, Windows 10 2004 or later and a desktop nobody is using (two windows go on top for a second); run cargo test -p nsh-platform-windows --lib a_hosted_fill_stays_out_of_a_capture_its_window_is_kept_out_of -- --ignored"]
 +fn a_hosted_fill_stays_out_of_a_capture_its_window_is_kept_out_of() {
 +    use windows::Win32::{Foundation::POINT, Graphics::Gdi::ClientToScreen};
 +
@@ -3867,10 +3915,10 @@ index 0000000..cc99593
 +}
 diff --git a/src/shader/host.rs b/src/shader/host.rs
 new file mode 100644
-index 0000000..1e2f85d
+index 0000000..d97dca9
 --- /dev/null
 +++ b/src/shader/host.rs
-@@ -0,0 +1,459 @@
+@@ -0,0 +1,477 @@
 +// Modified for Kumochi: shader views on visuals (docs/development/shell-nsh.md).
 +//! Fill shaders a window composes instead of drawing. A fill that stays
 +//! where a window of the app's own puts it for [`SETTLE`] of its frames
@@ -4316,6 +4364,24 @@ index 0000000..1e2f85d
 +    if let Host::Hosted(item) = &shader.host {
 +        shader.host = Host::Promoting(item.clone());
 +    }
++}
++
++/// What a window pass whose frame was never presented asked of `view`'s
++/// fill: promoting it (tests only).
++#[cfg(test)]
++pub(crate) fn unpresented_promote_for_test(view: &NshView) {
++    let state = view.state();
++    let shader = state.shader.as_ref().expect("a fill");
++    ask(&shader.surface, state.id, Ask::Promote);
++}
++
++/// Every wait on the swap chain of the visual `view`'s fill presents to
++/// fails from now on, as a lost one's does (tests only).
++#[cfg(all(test, feature = "test-support"))]
++pub(crate) fn fail_visual_waits_for_test(view: &NshView) {
++    let mut state = view.state_mut();
++    let shader = state.shader.as_mut().expect("a fill");
++    shader.view.fail_visual_waits_for_test();
 +}
 +
 +/// How `view`'s fill reaches its window (tests only): drawn, promoting,

@@ -72,6 +72,11 @@ kumochi-shell-core = { workspace = true, features = ["test-support"] }
 # The fake stage the pump's drawing tests answer a painter with.
 kumochi-render = { path = "../render", features = ["test-support"] }
 
+[target.'cfg(windows)'.dev-dependencies]
+# The test hooks and display capture the vendored platform crate's own hosting tests use; never
+# in a shipped build (shell-nsh.md).
+nsh-platform-windows = { workspace = true, features = ["test-support"] }
+
 [features]
 # First light's Mac shell: its link takes the lock and log at the brain's READY. Debug builds only;
 # without it the Mac shell exits 69.

@@ -11,7 +11,14 @@ use kumochi_protocol::constants::{OBJECT_PREFIX, SHELL_EXE};
 
 use crate::platform::{Process, gate_capture};
 
-use super::present::{self, PresentRows};
+use super::present::{self, Dock, PresentRows};
+
+/// How the dock of the shell the gate launches presents. GPUI's presents at
+/// sync interval 0, so a lone chain at 0 is its dock; `NativeShell`'s waits and
+/// its hosted fill's visual doesn't, so with it a warm chain that never
+/// waited is refused rather than taken for the dock.
+/// shortcut: GPUI's, [`Dock::Waits`] once the gate launches `NativeShell` (OSC-874).
+const DOCK: Dock = Dock::Unwaited;
 
 pub(super) struct Capture {
     child: Option<Child>,
@@ -86,7 +93,7 @@ impl Capture {
         })();
         let warm_rows = warm.finish(guard);
         warmup?;
-        warm_rows?.warm_swapchain()
+        warm_rows?.warm_swapchain(DOCK)
     }
 
     pub(super) fn before_launch(output: &Path, guard: &impl Fn() -> Result<()>) -> Result<Self> {

@@ -57,6 +57,8 @@ shader = [
     "dep:block2",
     "dep:windows",
 ]
+# Hooks a platform crate's own tests use: removing a DX12 device, failing a visual's waits.
+test-support = []
 updater = ["nsh-core/updater"]
 websocket = [
     "nsh-core/websocket",

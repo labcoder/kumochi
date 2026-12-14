@@ -445,6 +445,24 @@ pub(crate) fn promoting_for_test(view: &NshView) {
     }
 }
 
+/// What a window pass whose frame was never presented asked of `view`'s
+/// fill: promoting it (tests only).
+#[cfg(test)]
+pub(crate) fn unpresented_promote_for_test(view: &NshView) {
+    let state = view.state();
+    let shader = state.shader.as_ref().expect("a fill");
+    ask(&shader.surface, state.id, Ask::Promote);
+}
+
+/// Every wait on the swap chain of the visual `view`'s fill presents to
+/// fails from now on, as a lost one's does (tests only).
+#[cfg(all(test, feature = "test-support"))]
+pub(crate) fn fail_visual_waits_for_test(view: &NshView) {
+    let mut state = view.state_mut();
+    let shader = state.shader.as_mut().expect("a fill");
+    shader.view.fail_visual_waits_for_test();
+}
+
 /// How `view`'s fill reaches its window (tests only): drawn, promoting,
 /// hosted or leaving, and the item when composed.
 #[cfg(test)]

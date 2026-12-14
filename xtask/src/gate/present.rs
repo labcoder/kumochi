@@ -18,6 +18,25 @@ pub(super) struct PresentRows {
     /// for the display: a fill shader's own visual (`NativeShell` hosts a
     /// settled one), which no window frame pairs with.
     hosted: HashSet<u64>,
+    /// Chains that presented at a sync interval above 0: windows that wait
+    /// for the display.
+    waiting: HashSet<u64>,
+}
+
+/// How the dock of the shell a gate launches presents.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Dock {
+    /// At sync interval 0, as a hosted fill's visual does (GPUI's dock).
+    Unwaited,
+    /// Waiting for the display (`NativeShell`'s dock, at interval 1).
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the gate launches `NativeShell` at cut-over (OSC-874)"
+        )
+    )]
+    Waits,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -111,6 +130,7 @@ fn parse(text: &str, expected_pid: u32) -> Result<PresentRows> {
         first_rows,
         joined: HashSet::new(),
         hosted,
+        waiting,
     })
 }
 
@@ -349,7 +369,10 @@ impl PresentRows {
         Ok(row.present.swapchain)
     }
 
-    pub(super) fn warm_swapchain(&self) -> Result<u64> {
+    /// The one chain the warm capture's repaints presented on, the dock's.
+    /// When the shell's dock [`Dock::Waits`], a chain that never waited is
+    /// not it, though it is the only one.
+    pub(super) fn warm_swapchain(&self, dock: Dock) -> Result<u64> {
         let mut windows = self
             .rows
             .iter()
@@ -361,6 +384,10 @@ impl PresentRows {
         ensure!(
             windows.all(|row| row.swapchain == swapchain),
             "warm capture contains multiple swapchains"
+        );
+        ensure!(
+            matches!(dock, Dock::Unwaited) || self.waiting.contains(&swapchain),
+            "warm capture's only chain never waited for the display"
         );
         ensure!(
             self.rows.iter().any(|row| row.swapchain == swapchain
@@ -776,7 +803,7 @@ mod tests {
         assert_eq!(parsed.rows[0].qpc, 2_215_640_628_595, "raw integer QPC");
         assert!(parsed.rows[1].dropped, "dropped flag must remain");
         assert_eq!(
-            parsed.warm_swapchain().unwrap(),
+            parsed.warm_swapchain(Dock::Unwaited).unwrap(),
             0x277_660D_D170,
             "dock identity"
         );
@@ -841,7 +868,7 @@ mod tests {
         assert!(
             parse(&csv(&row(100, 10, Dropped, "0")), 35620)
                 .unwrap()
-                .warm_swapchain()
+                .warm_swapchain(Dock::Unwaited)
                 .is_err(),
             "dropped-only warm capture is ineligible"
         );
@@ -851,7 +878,7 @@ mod tests {
                 35620
             )
             .unwrap()
-            .warm_swapchain()
+            .warm_swapchain(Dock::Unwaited)
             .is_err(),
             "warm capture must identify exactly one swapchain"
         );
@@ -1036,7 +1063,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            warm.warm_swapchain().unwrap(),
+            warm.warm_swapchain(Dock::Unwaited).unwrap(),
             10,
             "the dock, not the hosted chain"
         );
@@ -1050,8 +1077,25 @@ mod tests {
         )
         .unwrap();
         assert!(
-            hosted_only_displayed.warm_swapchain().is_err(),
+            hosted_only_displayed
+                .warm_swapchain(Dock::Unwaited)
+                .is_err(),
             "the dock's own present must be displayed"
+        );
+        let hosted_only = parse(&csv(&row(100, 30, Presented, "1")), 35620).unwrap();
+        assert!(
+            hosted_only.warm_swapchain(Dock::Waits).is_err(),
+            "a dock that waits never presented: the lone hosted chain is not it"
+        );
+        assert_eq!(
+            hosted_only.warm_swapchain(Dock::Unwaited).unwrap(),
+            30,
+            "a dock that presents at interval 0 is the lone chain"
+        );
+        assert_eq!(
+            warm.warm_swapchain(Dock::Waits).unwrap(),
+            10,
+            "the dock waited"
         );
         let unwaited = parse(
             &csv(&[row(100, 10, Presented, "1"), row(101, 30, Presented, "1")].concat()),
