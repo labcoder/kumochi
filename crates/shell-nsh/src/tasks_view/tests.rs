@@ -1528,9 +1528,10 @@ mod detail {
         assert_eq!(first_owner, (Target::Task(CARD), revision, None, false));
     }
 
-    /// Task 3's field, left for Kumo's chat, delivers an edit and an Enter late: Kumo's words
-    /// stay Kumo's, nothing is sent, and task 3 keeps its own words. Kumo's own field then edits
-    /// and sends as before. Mutation: mount one field for every address.
+    /// Task 3's focused field, left for Kumo's chat, delivers an edit and an Enter late: Kumo's
+    /// words stay Kumo's, nothing is sent, and task 3 keeps its own words. Kumo's own field takes
+    /// the focus, then edits and sends as before. Mutation: mount one field for every address, or
+    /// make it without the old one's focus.
     #[test]
     fn an_old_fields_change_and_submit_touch_only_its_own_draft() {
         let (mut panel, mut core, items, _) = questioned();
@@ -1545,8 +1546,15 @@ mod detail {
             count: 1,
         };
         assert!(core.component_event(old, EventKind::ChangeText, &edit));
+        core.set_states(old, nsh_core::tailwind::state::FOCUSED);
+        drop(core.commit());
         press(&mut core, labelled_input(&items, "Chat"));
         let kumo = panel.pump(&mut core);
+        let made = kumo.iter().find_map(|item| match item {
+            MountItem::Input { config, .. } => Some(config.auto_focus),
+            _ => None,
+        });
+        assert_eq!(made, Some(true), "Kumo's field is made and takes the focus");
         drop(panel.pump(&mut core));
         assert_eq!(WORDS.with_borrow(|words| words.1.clone()), "Kumo words");
 
