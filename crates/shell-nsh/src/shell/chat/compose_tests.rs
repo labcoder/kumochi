@@ -10,7 +10,6 @@ use kumochi_protocol::message::{
 use kumochi_render::{Report as StageReport, fixture as stage};
 use kumochi_shell_core::custody::{Pane, SlotKey, Source};
 use kumochi_shell_core::link::output::{ActiveRun, PairForTests, TurnBlock};
-use kumochi_shell_core::presence::typing::Submission;
 use kumochi_shell_core::runs::Target;
 use kumochi_shell_core::strings::Strings;
 use kumochi_shell_core::strings::Text;
@@ -702,28 +701,17 @@ fn esc_before_a_sent_turns_run_starts_stops_that_run_when_it_arrives() {
 #[test]
 fn what_the_box_is_told_never_prints_its_words() {
     const MARK: &str = "sentinel-7f3a";
-    let carried = [
-        Next::Compose(Told::Answered {
-            sent: MARK.into(),
-            submission: Submission::Sent,
-            to: kumochi_shell_core::runs::Target::Kumo,
+    let carried = [Next::Composer(Composer {
+        online: true,
+        working: false,
+        stops: false,
+        asking: Some(Asking {
+            task: Some(MARK.into()),
         }),
-        Next::Compose(Told::Restore {
-            words: MARK.into(),
-            to: kumochi_shell_core::runs::Target::Kumo,
-        }),
-        Next::Composer(Composer {
-            online: true,
-            working: false,
-            stops: false,
-            asking: Some(Asking {
-                task: Some(MARK.into()),
-            }),
-            chip: ChipShown::default(),
-            slot: None,
-            held: None,
-        }),
-    ];
+        chip: ChipShown::default(),
+        slot: None,
+        held: None,
+    })];
     for next in carried {
         let shown = format!("{next:?}");
         assert!(!shown.contains(MARK), "{shown}");
@@ -2001,6 +1989,11 @@ impl Opened {
         (row.line, row.waiting)
     }
 
+    /// Why the note's last Carry on wasn't sent, as the note reads it.
+    fn note_refused(&self) -> Option<String> {
+        (self.shell.chat.stopped_row(EventId(1), &Strings::english())).refused
+    }
+
     /// Presses the note's Carry on, then settles the pump.
     fn carry_on(&mut self) -> (Option<Composer>, Vec<Told>) {
         let input = chat::Input::CarryOn(EventId(1));
@@ -2019,7 +2012,8 @@ const UNNAMED: &str = "A task stopped so I could answer.";
 
 /// Kumo's chat reads no list until its history holds a stopped task's note, then names the task
 /// from its own list. While the task waits on that stop, Carry on lends it input's target, sends
-/// "Carry on." there once, and returns input to Kumo once the brain names the run.
+/// "Carry on." there once, and returns input to Kumo once the brain names the run; the second
+/// press's refusal leaves the note with it. Mutation: drop `carry_on_named`.
 #[test]
 fn carry_on_from_kumos_note_lends_the_task_once_and_returns_input_when_named() {
     let mut chat = chat_open();
@@ -2048,6 +2042,10 @@ fn carry_on_from_kumos_note_lends_the_task_once_and_returns_input_when_named() {
         "the second press sends nothing"
     );
     assert_eq!(
+        chat.note_refused().as_deref(),
+        Some("Still answering earlier messages. Try again in a moment.")
+    );
+    assert_eq!(
         chat.target(),
         Target::Task(STOPPED.0),
         "a hold before the brain answers goes to the task"
@@ -2067,6 +2065,34 @@ fn carry_on_from_kumos_note_lends_the_task_once_and_returns_input_when_named() {
         ("Pricing notes stopped so I could answer.".into(), false),
         "carried on, only the first sentence stays"
     );
+    assert_eq!(chat.note_refused(), None, "the press it refused went");
+}
+
+/// A Carry on from Kumo's note that can't go, pressed again while the first goes, says why on
+/// that note in its own words and tells no box, until the note stops offering Carry on.
+/// Mutations: keep the refusal for another control than the note that pressed; show it once the
+/// note no longer waits.
+#[test]
+fn a_refused_carry_on_from_kumos_note_says_so_on_the_note_alone() {
+    let mut chat = chat_open();
+    let _ = chat.field();
+    chat.noted();
+    assert!(chat.listed(&[stopped_row("Pricing notes", STOPPED.1)]));
+    let (_, told) = chat.carry_on();
+    assert!(told.is_empty(), "{told:?}");
+    assert_eq!(chat.note_refused(), None);
+    let (_, told) = chat.carry_on();
+    assert!(told.is_empty(), "no box is told: {told:?}");
+    assert_eq!(
+        chat.note_refused().as_deref(),
+        Some("Still answering earlier messages. Try again in a moment.")
+    );
+    assert_eq!(chat.turns().len(), 1);
+    // The task moves on by a run no press named: the refusal goes with the note's Carry on.
+    let _ = chat.shell.apply(run_state(STOPPED.0.0, 9, Phase::Thinking));
+    chat.step();
+    assert!(!chat.note().1);
+    assert_eq!(chat.note_refused(), None);
 }
 
 /// With another task working, the note's Carry on asks first: Not now sends nothing and returns

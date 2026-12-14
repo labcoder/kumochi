@@ -298,8 +298,10 @@ screenshot. Like a typed turn, a repeat replaces another thread's current run wh
 a repeat the store then refuses has still ended that run.
 
 The shell's half is `Runs::ask_repeat` and `Runs::decide_repeat` (`runs/repeat.rs`). A press asks
-once; a second press while it's asked or sent does nothing. The decision uses the ask up unless
-it waits for its pair or asks about a working task, and right before it sends it re-checks that
+once; a second press while it's asked or sent does nothing. In NativeShell, input custody decides
+the press first (a canned press: it waits for its pair or asks about a working task), and its
+`Send` goes as `Claimed::Repeat`, which decides with the working task custody confirmed. The
+decision uses the ask up unless it waits for its pair or asks about a working task, and right before it sends it re-checks that
 the pair it was pressed on is up, that no turn was sent since (a message typed meanwhile goes
 first: `Superseded`), that the selection hasn't moved and that the page still offers it that way
 (`Unrepeatable`). That last check narrows the case above to a page read before its message was

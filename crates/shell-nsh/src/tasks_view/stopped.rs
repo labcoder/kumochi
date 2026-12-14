@@ -6,18 +6,20 @@ use kumochi_protocol::message::RunId;
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_core::LiveRegion;
 use nsh_core::element::{
-    Accessible, ElementRef, IntoElement, ParentElement, Styled, effect, px, signal, view, when,
+    Accessible, ElementRef, IntoElement, ParentElement, SharedString, Styled, effect, px, signal,
+    view, when,
 };
 
 use super::TasksState;
 use crate::platform::shell::chat::TasksInput;
 use crate::platform::shell::chat::tasks::{Opened, Stopped, StoppedBy};
 use crate::ui::button::{Kind, action};
-use crate::ui::text::body;
+use crate::ui::text::{body, caption};
 use crate::ui::theme::{Size, length};
 
 /// Mounted under a task's head while its latest run is stopped. Carry on is spent once per
-/// projection, refused or not, and hands the focus to the box, where a question may open.
+/// projection, refused or not, and hands the focus to the box, where a question may open; a
+/// refusal shows under the line, here only.
 pub(crate) fn stopped_line(
     state: TasksState,
     send: impl Fn(TasksInput) + Clone + 'static,
@@ -40,9 +42,9 @@ pub(crate) fn stopped_line(
                 cards.with(|_| ());
                 used.set(None);
             });
-            let words = Rc::clone(&strings);
+            let (words, said) = (Rc::clone(&strings), Rc::clone(&strings));
             let send = send.clone();
-            view()
+            let row = view()
                 .flex_row()
                 .items_center()
                 .gap(px(8.0))
@@ -67,7 +69,18 @@ pub(crate) fn stopped_line(
                             send(TasksInput::CarryOn);
                         }
                     },
-                ))
+                ));
+            let refused = move || stopped().and_then(|s| s.refused);
+            view().flex_col().child(row).child(when(
+                move || refused().is_some(),
+                move || {
+                    let said = Rc::clone(&said);
+                    caption(move || SharedString::from(refused().map_or_default(|t| said.get(t))))
+                        .px(|| px(length(Size::PadPanel, 16.0)))
+                        .pb(px(8.0))
+                        .accessibility_live_region(|| LiveRegion::Polite)
+                },
+            ))
         },
     )
 }

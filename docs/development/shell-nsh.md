@@ -1538,8 +1538,9 @@ repeat on its delivery line: Try again for one that was never sent, whatever its
 repeat carries no screenshot), and Ask again for one that may have been read (a broken-off
 answer, an unproven delivery, or no recorded delivery). Not delivered offers none: its cause's
 move mends it. The button's name is its label and the message's words. A press goes to the pump as
-`chat::Input::Repeat`, which asks `Runs` and decides it as a send is decided: it waits for its
-pair's `TextReady`, and one that would stop another task's run asks the box's question first,
+`chat::Input::Repeat`, which asks `Runs` and presses it through custody as a canned press
+(`Custody::press_canned`, sent as `Claimed::Repeat`): it waits for its pair's `TextReady`, and
+one that would stop another task's run asks the box's question first,
 whose Send and stop it sends the repeat and whose Not now spends the press. While it goes the
 button reads Sending… and can't be pressed, so the press hands the focus to the message box, as
 Send's does; a refusal shows its reason beside it, in a polite
@@ -1796,7 +1797,7 @@ sequenceDiagram
 
 - **One decision.** Custody's `press` decides a box's press from the pump's `Facts` (the pair's
   admission, main and the working task) and the press's source; a card's reply is decided the same
-  way. A repeat and Carry on still ask `presence::typing::decide` until they move onto custody. An offer carries F-5.4's one-use `TaskReplacement`, bound to the pair, target, working run
+  way. A repeat and Carry on are custody's canned presses, decided the same way with no source. An offer carries F-5.4's one-use `TaskReplacement`, bound to the pair, target, working run
   and draft; only `Runs::confirm_task_replacement` sends it, as a `ReplaceTask` naming that run.
 - **The question closes by itself.** After every pump event `compose_settle` drops it unless its
   visit is current and `Runs::replacement_stands` holds: a finished task, another selection, a new
@@ -2022,8 +2023,9 @@ A press goes on only from a card last posted under Needs you on the current Task
 overview open and words (`Model::card_ready`); another reply holding input's target is `TurnBusy`.
 Then custody decides it as any press, reading the working task as it would be with the card's task
 the target (`Runs::working_beside`), and lends nothing until it does: a stale source, a held item,
-a busy slot or a pair that can't take turns keeps the words with the box's notices, shown under the
-card (`TasksState::told`), and moves nothing. A press that waits for its pair's `TextReady` lends
+a busy slot or a pair that can't take turns keeps the words with the box's notices, told by the
+card's task (`BoxTold::Unsent`, never `Kept`, which is the box's) and shown under the card
+(`TasksState::told`) also if its field closed first, and moves nothing. A press that waits for its pair's `TextReady` lends
 only when its resume goes. Only a reply custody lets go or asks about lends input's target to the
 card's task (`Model::card_lend`, below); one whose task can't be targeted is `TurnBusy`. A reply that would stop another task's run asks the box's question
 under its field (`typing::replace_question`): the pump keeps custody's `Offer` and the one-use
@@ -2039,8 +2041,11 @@ or a pair that closed before the brain answered, brings the words home through c
 box's, also when the field has closed. Custody's `Told::Home` names the field that sent them, so
 the pump tells that card (`BoxTold::Unsent`): "Not sent. Your message is kept." or "Delivery
 unknown; check history." shows under it whether or not its field is open, without opening it or
-taking the focus, until the field is edited, sends, or is opened again. The notice is keyed by
-task, so another card's field never shows it. Esc on the card's question declines it as Not now
+taking the focus, until the field is edited, sends, or is opened again, or the card leaves a
+ready list (`TasksState::show`). A list offline or loading keeps it, so the "Delivery unknown" a lost
+pair gave a card still shows when the card comes back on the new pair. The notice is keyed by task, so another card's field never shows it.
+A focused field's keys reach only that field, so the reply reports Esc itself, through the
+host's `focus::Escape`, as the box does. Esc on the card's question declines it as Not now
 does; only the next Esc stops what moves.
 `Runs` keeps one target, so the reply selects the card's task, and the task stays the target until
 the brain answers that turn: one `select_thread` there and one `back_to_kumo` back, since each
@@ -2232,10 +2237,14 @@ each keep 8 points under their last row, so the fade along the conversation's to
 bar's foot, not its button. The line comes from Browse's row:
 "Stopped when you sent to <task>.", "Stopped when you asked in chat." or, for a stop this
 connection didn't make, "Stopped before it finished.", with **Carry on**. Carry on posts
-`TasksInput::CarryOn`; the pump pins it with `Runs::offer_carry_on` and sends "Carry on." as a new
-turn in that task, or, while another task works, opens the box's question with the same
-`CarryOn` (`Question::CarryOn`), which Send and stop it spends. A refusal is the box's notice, and
-gives nothing back to the box: `Runs::carry_on` forgets the sent words. The button is spent once
+`TasksInput::CarryOn`; the pump pins it with `Runs::offer_carry_on` and presses it through custody
+on the task's slot (`press_canned`), sending "Carry on." as a new turn in that task, or, while
+another task works, opening the box's question with the same `CarryOn` (`Question::Canned`), which
+Send and stop it spends. The slot stays reserved until the brain names the run, so the task's box
+pressed meanwhile is busy. A refusal, also one the brain gives after the frame ("Not sent. Try
+again."), shows under the line, politely, only while the head shows that task stopped on the run that offered
+the press (`Stopped::refused`), and goes once the brain names the run of a Carry on that went;
+no box is told and nothing comes back to one: `Runs::carry_on` forgets the sent words. The button is spent once
 per projection and hands the focus to the box. The peek's warning goes as soon as the task it
 names stops working (`Chat::hold_stops` checks `hold_warning`).
 
@@ -2267,6 +2276,9 @@ waiting in Tasks." with **Carry on** (`Chat::stopped_row`, drawn by `chat_view/r
   `on_task` shows Browse's task only while input is its own, so a task left open in Tasks doesn't
   take over. The lend ends in `tasks_settle` once no turn to the task is owed and no question
   about it is open, and input follows the tab again. A press once the task moved on sends nothing.
+  A refusal, a press while the first one goes included, shows under the note
+  (`StoppedRow::refused`) and nowhere else, only while the note still offers Carry on, and goes once
+  the brain names the run of the Carry on that went.
 
 #### Rename and delete
 

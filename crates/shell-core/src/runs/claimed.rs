@@ -1,22 +1,50 @@
 //! Turns sent from a box under input custody, which holds their words until its own rules settle
 //! them. `Runs` keeps only what Retry needs.
 
+use std::fmt;
+
 use kumochi_protocol::message::{
-    AudioSession, DataToBrain, Phase, RunId, RunOrigin, ScreenChoice, ThreadId, UserError,
+    AudioSession, DataToBrain, Phase, RepeatHow, RunId, RunOrigin, ScreenChoice, ThreadId,
+    ThreadRow, UserError, WorkingTask,
 };
 
-use super::{RECONNECT, Refused, Runs, TaskReplacement, UNKEPT};
+use super::{
+    CarryOn, RECONNECT, Refused, RepeatDecision, RepeatRefusal, Runs, TaskReplacement, UNKEPT,
+};
 use crate::custody::{End, Facts, Heard, Kind};
 use crate::presence::typing::{Admission, Pictured};
 
-/// The frame a box's claimed turn goes as.
-#[derive(Debug)]
+/// The frame a claimed turn goes as.
 pub enum Claimed {
     Plain,
     /// The replacement the user confirmed.
     Replacing(TaskReplacement),
     /// With the screen its cover released.
     Pictured(Pictured),
+    /// The stopped task's Carry on, as `task` showed it, with the replacement confirmed if it
+    /// stops another task.
+    CarryOn {
+        task: ThreadRow,
+        action: CarryOn,
+        consent: Option<TaskReplacement>,
+    },
+    /// The asked repeat, as its page offers it now, with the working task it stops confirmed.
+    Repeat {
+        offered: Option<RepeatHow>,
+        confirmed: Option<WorkingTask>,
+    },
+}
+
+impl fmt::Debug for Claimed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Plain => "Plain",
+            Self::Replacing(_) => "Replacing",
+            Self::Pictured(_) => "Pictured",
+            Self::CarryOn { .. } => "CarryOn",
+            Self::Repeat { .. } => "Repeat",
+        })
+    }
 }
 
 impl Runs {
@@ -39,6 +67,19 @@ impl Runs {
             Claimed::Pictured(Pictured(release)) => {
                 let screen = ScreenChoice::Screen(Box::new(release));
                 self.submit_typed(text, audio, screen, send)?;
+            }
+            Claimed::CarryOn {
+                task,
+                action,
+                consent,
+            } => self.carry_on(&task, action, text, consent, audio, send)?,
+            Claimed::Repeat { offered, confirmed } => {
+                let decided = self.decide_repeat(Admission::Proceed, |_| offered, confirmed, send);
+                if decided != RepeatDecision::Sent {
+                    // Its row says why; one still asked was taken by a working task meanwhile.
+                    self.refuse_asked_repeat(RepeatRefusal::Busy);
+                    return Err(Refused::Busy);
+                }
             }
         }
         if let Some(sent) = self.submitted.back_mut() {

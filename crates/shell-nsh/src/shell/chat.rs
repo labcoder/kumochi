@@ -26,6 +26,8 @@ use super::{Next, Owed, Page, Scenes, Shell};
 
 #[path = "chat/boxed.rs"]
 pub(crate) mod boxed;
+#[path = "chat/canned.rs"]
+pub(crate) mod canned;
 #[path = "chat/compose.rs"]
 pub(crate) mod compose;
 #[path = "chat/edits.rs"]
@@ -217,6 +219,8 @@ pub(crate) struct StoppedRow {
     pub(crate) label: String,
     /// The task still waits on that stop, so "It's waiting in Tasks." and Carry on show.
     pub(crate) waiting: bool,
+    /// Why its last Carry on wasn't sent.
+    pub(crate) refused: Option<String>,
 }
 
 impl Model {
@@ -439,10 +443,16 @@ impl Chat {
                 strings.get(Text::TaskCarryOn),
             ),
         };
+        let waiting = m.waiting(task, run);
+        // A refusal goes with the Carry on that it refused.
+        let refused = waiting
+            .then(|| m.carried(canned::Issuer::Note(event)))
+            .flatten();
         StoppedRow {
             line,
             label,
-            waiting: m.waiting(task, run),
+            waiting,
+            refused: refused.map(|text| strings.get(text)),
         }
     }
 
@@ -1029,10 +1039,8 @@ impl Shell {
                 {
                     tracing::warn!("couldn't send a cancelled turn's stop");
                 }
-                if let Some(text) = applied.restore.take() {
-                    let to = m.runs.target();
-                    m.compose.restore(text, to);
-                }
+                // Every turn sent here is claimed, so custody brings an unkept one's words home.
+                drop(applied.restore.take());
                 if policy::settles(&m.runs, run, phase, &applied) {
                     m.threads.settled(thread, run);
                     m.browse.settled(thread, run);

@@ -76,7 +76,7 @@ impl ViewState {
     }
 
     pub(super) fn show_tasks(self, cards: chat::tasks::Cards) {
-        self.tasks.cards.set(cards);
+        self.tasks.show(cards);
     }
 
     pub(super) fn renamed(self, thread: ThreadId, notice: Option<Text>) {
@@ -115,36 +115,18 @@ impl ViewState {
         self.composer.set(composer);
     }
 
-    /// The pump's tells for the box and the cards' reply fields: custody's for one editor, and
-    /// the answers its own path still gives (Carry on), for the box that shows their target.
+    /// Custody's tells for one editor: a box's or a card's reply field.
     pub(super) fn told(self, told: Told) {
-        let refusal = match told {
-            Told::Answered {
-                sent,
-                submission,
-                to,
-            } => {
-                self.tasks.editors.answered(to, &sent, submission);
-                let mut refusal = self.refusal.get_untracked();
-                submission.update_notice(&mut None::<()>, &mut refusal);
-                refusal
-            }
-            Told::Restore { words, to } => {
-                self.tasks.editors.restore(to, words);
-                return;
-            }
-            // An accepted send takes the last refusal with it, as an edit does.
-            Told::Box(told) => {
-                let sent = matches!(told, chat::boxed::BoxTold::Clear { .. });
-                if self.tasks.editors.field(&told) == Field::Card {
-                    return self.tasks.told(told);
-                }
-                match self.tasks.editors.told(told) {
-                    Some(text) => Some(text),
-                    None if sent => None,
-                    None => return,
-                }
-            }
+        let Told::Box(told) = told;
+        // An accepted send takes the last refusal with it, as an edit does.
+        let sent = matches!(told, chat::boxed::BoxTold::Clear { .. });
+        if self.tasks.editors.field(&told) == Field::Card {
+            return self.tasks.told(told);
+        }
+        let refusal = match self.tasks.editors.told(told) {
+            Some(text) => Some(text),
+            None if sent => None,
+            None => return,
         };
         self.refusal.set(refusal);
     }
@@ -701,6 +683,8 @@ impl Mount {
         provide_context(focus::Home(
             typing_view::tab_ref(targets.tabs, Tab::Tasks).expect("the header has a Tasks tab"),
         ));
+        let dismiss: Rc<dyn Fn()> = Rc::new(dismiss);
+        provide_context(focus::Escape(Rc::clone(&dismiss)));
         let stays = Owner::current();
         let carry = overview.clone();
         let settings_panel = settings.map(|settings| {
@@ -794,7 +778,7 @@ impl Mount {
                                             typing_view::BoxEvents {
                                                 changed: move |_: &str| state.edited(),
                                                 focused,
-                                                dismiss,
+                                                dismiss: move || dismiss(),
                                                 compose,
                                             },
                                         )),

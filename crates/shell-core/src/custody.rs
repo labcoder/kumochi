@@ -306,12 +306,13 @@ struct Mounted {
     slot: SlotKey,
 }
 
-/// The one pending intent: a send that waits for its pair, or one that asks first.
+/// The one pending intent: a send that waits for its pair, or one that asks first. A canned
+/// press has no field, so no source.
 #[derive(Clone, Copy, Debug)]
 struct Intent {
     id: u64,
     slot: SlotKey,
-    source: Source,
+    source: Option<Source>,
     kind: Kind,
     pair: u64,
     asking: Option<(u32, WorkingTask)>,
@@ -433,8 +434,15 @@ impl Custody {
         self.retire(|hold| Some(hold.slot) != addressed)
     }
 
-    /// Mounts `editor` on `slot`, which the pump projected under `pane`. The only way a slot is
-    /// made. Another editor's pending action ends; its words come over at its `leave`.
+    /// `key`'s slot, made if it doesn't exist yet: by an editor's entry or a canned press.
+    fn make(&mut self, key: SlotKey) {
+        if self.slot(key).is_none() {
+            let generation = Gen(self.mint());
+            self.slots.push(Slot::new(key, generation));
+        }
+    }
+
+    /// Mounts `editor` on `slot`, which the pump projected under `pane`. Another editor's pending action ends; its words come over at its `leave`.
     pub fn enter(
         &mut self,
         editor: EditorId,
@@ -452,13 +460,16 @@ impl Custody {
             return Entered::Stale;
         }
         let old = self.slot(slot).and_then(|slot| slot.writer);
-        let ends = self.pending.is_some_and(|intent| {
-            Some(intent.source.editor) == old
-                || self
-                    .editors
-                    .iter()
-                    .any(|m| m.editor == intent.source.editor && m.host == host)
-        });
+        let ends = self
+            .pending
+            .and_then(|intent| intent.source)
+            .is_some_and(|at| {
+                Some(at.editor) == old
+                    || self
+                        .editors
+                        .iter()
+                        .any(|m| m.editor == at.editor && m.host == host)
+            });
         if ends {
             self.pending = None;
         }
@@ -468,10 +479,7 @@ impl Custody {
             field,
             slot,
         });
-        if self.slot(slot).is_none() {
-            let generation = Gen(self.mint());
-            self.slots.push(Slot::new(slot, generation));
-        }
+        self.make(slot);
         let Some((slot, mint)) = self.minting(slot) else {
             return Entered::Stale;
         };
@@ -499,7 +507,7 @@ impl Custody {
             .iter()
             .position(|m| m.editor == source.editor)?;
         let key = self.editors.swap_remove(at).slot;
-        self.close_pending(|intent| intent.source.editor == source.editor);
+        self.close_pending(|intent| intent.source.is_some_and(|at| at.editor == source.editor));
         let (slot, mint) = self.minting(key)?;
         slot.leave(source, words, || mint.write())
     }
@@ -545,7 +553,7 @@ impl Custody {
         match mounted {
             Some(mounted) if self.addressed(mounted, facts) && self.live(source).is_some() => {
                 self.pending = None;
-                self.decide(mounted.slot, source, kind, facts, None)
+                self.decide(mounted.slot, Some(source), kind, facts, None)
             }
             _ => Pressed::Stale,
         }
@@ -556,6 +564,49 @@ impl Custody {
         if self.live(source).is_none() {
             return Pressed::Stale;
         }
+        self.answer(Some(source), offer, facts)
+    }
+
+    pub fn decline(&mut self, source: Source, offer: &Offer) {
+        self.close_pending(|intent| intent.id == offer.id && intent.source == Some(source));
+    }
+
+    /// A button's own words for `slot` (Carry on, a repeat), with no field: decided as a press
+    /// wherever the user looks, since the pump checks the button's own visit. Its words never come
+    /// home, so an unsent item or sent words in the slot's field don't hold it.
+    pub fn press_canned(&mut self, slot: SlotKey, facts: &Facts<'_>) -> Pressed {
+        self.pending = None;
+        self.make(slot);
+        self.decide(slot, None, Kind::Canned, facts, None)
+    }
+
+    /// Answers exactly the question a canned press's `offer` asked, once.
+    pub fn confirm_canned(&mut self, offer: &Offer, facts: &Facts<'_>) -> Pressed {
+        self.answer(None, offer, facts)
+    }
+
+    pub fn decline_canned(&mut self, offer: &Offer) {
+        self.close_pending(|intent| intent.id == offer.id && intent.source.is_none());
+    }
+
+    /// A canned press that waited for its pair, decided again with today's facts once its
+    /// `Resume` came.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "a one-use token is taken so it can't be presented twice"
+    )]
+    pub fn resume_canned(&mut self, ticket: Ticket, facts: &Facts<'_>) -> Pressed {
+        let Ticket(id) = ticket;
+        let ours = |intent: &mut Intent| {
+            intent.id == id && intent.source.is_none() && intent.asking.is_none()
+        };
+        match self.pending.take_if(ours) {
+            Some(intent) => self.decide(intent.slot, None, Kind::Canned, facts, None),
+            None => Pressed::Stale,
+        }
+    }
+
+    fn answer(&mut self, source: Option<Source>, offer: &Offer, facts: &Facts<'_>) -> Pressed {
         let asked = Some((facts.turn, offer.working));
         let stands = |intent: &mut Intent| {
             intent.id == offer.id
@@ -572,14 +623,16 @@ impl Custody {
         }
     }
 
-    pub fn decline(&mut self, source: Source, offer: &Offer) {
-        self.close_pending(|intent| intent.id == offer.id && intent.source == source);
-    }
-
     /// The user took back a press waiting for its pair (Esc, a clear): it never resumes, and its
     /// words stay where they are. A question's intent waits for its own answer.
     pub fn withdraw(&mut self) {
         self.close_pending(|intent| intent.asking.is_none());
+    }
+
+    /// A canned press waits for its pair: the one pending intent has no field and asks nothing.
+    pub fn waits_canned(&self) -> bool {
+        self.pending
+            .is_some_and(|intent| intent.source.is_none() && intent.asking.is_none())
     }
 
     /// The editor posted back `ticket`: decided as a press, with today's facts.
@@ -599,14 +652,14 @@ impl Custody {
         };
         let Ticket(id) = ticket;
         let ours = |intent: &mut Intent| {
-            intent.id == id && intent.source == source && intent.asking.is_none()
+            intent.id == id && intent.source == Some(source) && intent.asking.is_none()
         };
         match self.pending.take_if(ours) {
             Some(intent) if intent.kind == Kind::Pictured && kind != Kind::Pictured => {
                 Pressed::Kept(Keep::Unpictured)
             }
             Some(_) if self.addressed(mounted, facts) => {
-                self.decide(mounted.slot, source, kind, facts, None)
+                self.decide(mounted.slot, Some(source), kind, facts, None)
             }
             _ => Pressed::Stale,
         }
@@ -615,7 +668,7 @@ impl Custody {
     fn decide(
         &mut self,
         key: SlotKey,
-        source: Source,
+        source: Option<Source>,
         kind: Kind,
         facts: &Facts<'_>,
         confirmed: Option<WorkingTask>,
@@ -634,18 +687,21 @@ impl Custody {
         let Some(slot) = self.slot(key) else {
             return Pressed::Stale;
         };
-        if slot.unsent.is_some() {
-            return Pressed::Kept(Keep::Held);
-        }
-        if kind != Kind::Canned && slot.holds_sent(source) {
-            return Pressed::Kept(Keep::Sent);
+        // A canned press has its own words, so the field's unsent item or sent words don't hold it.
+        if kind != Kind::Canned {
+            if slot.unsent.is_some() {
+                return Pressed::Kept(Keep::Held);
+            }
+            if source.is_some_and(|at| slot.holds_sent(at)) {
+                return Pressed::Kept(Keep::Sent);
+            }
         }
         if slot.reserved().is_some() || self.claims.iter().any(|c| c.slot == key && c.run.is_none())
         {
             return Pressed::Kept(Keep::Busy);
         }
-        let field = (self.editors.iter())
-            .find(|m| m.editor == source.editor)
+        let field = source
+            .and_then(|at| self.editors.iter().find(|m| m.editor == at.editor))
             .map_or(Field::Box, |m| m.field);
         let mut intent = Intent {
             id: self.mint(),
