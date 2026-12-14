@@ -1,4 +1,5 @@
 use super::*;
+use std::cell::Cell;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{Read as _, Seek as _, Write as _};
@@ -31,11 +32,75 @@ fn read_all(mut file: &File) -> Vec<u8> {
 }
 
 /// A partial with `bytes` in it, made through the adapter.
-fn partial(support: &Path, path: &Path, bytes: &[u8]) -> File {
+fn partial(support: &Path, path: &Path, bytes: &[u8]) -> PartialFile {
     let mut file = create_private_file(support, path).expect("exclusive partial");
     file.write_all(bytes).expect("partial bytes");
     file.sync_all().expect("partial flush");
     file
+}
+
+thread_local! {
+    static RACE_CREATOR: Cell<bool> = const { Cell::new(false) };
+    static SWAP_ON_REOPEN: Cell<bool> = const { Cell::new(false) };
+    static CONTENDER: Cell<Option<File>> = const { Cell::new(None) };
+}
+
+pub(super) fn race_creator(folder: &File, name: &CStr) -> Option<File> {
+    RACE_CREATOR.take().then(|| {
+        let mut winner =
+            open_at(folder.as_raw_fd(), name, WRITE_FLAGS, 0).expect("independent open");
+        winner.try_lock().expect("win the race to the lock");
+        winner.write_all(b"winner").expect("winner's bytes");
+        winner
+    })
+}
+
+pub(super) fn after_unseal(folder: &File, name: &CStr) {
+    if SWAP_ON_REOPEN.take() {
+        rename(folder, name, c"moved.part").expect("move the unsealed original");
+        rename(folder, c"other.part", name).expect("replace it before the writable open");
+    }
+}
+
+#[track_caller]
+fn blocked(contender: &File) {
+    match contender.try_lock() {
+        Err(fs::TryLockError::WouldBlock) => {}
+        Ok(()) => panic!("expected WouldBlock, got Ok(())"),
+        Err(fs::TryLockError::Error(error)) => panic!(
+            "expected WouldBlock, got Error({:?}, errno {:?})",
+            error.kind(),
+            error.raw_os_error()
+        ),
+    }
+}
+
+fn witnesses(partial: &PartialFile, path: &Path) -> (File, File) {
+    let passive = partial.lock.0.try_clone().expect("an inherited descriptor");
+    let contender = File::open(path).expect("independent open");
+    assert!(same_object(
+        &stat(passive.as_raw_fd()).expect("owner"),
+        &stat(contender.as_raw_fd()).expect("contender"),
+    ));
+    blocked(&contender);
+    (passive, contender)
+}
+
+fn watch_settlement(partial: &PartialFile, path: &Path) -> impl FnOnce() + use<> {
+    let (passive, contender) = witnesses(partial, path);
+    CONTENDER.set(Some(contender.try_clone().expect("retain the contender")));
+    move || {
+        assert!(CONTENDER.take().is_none(), "checked through settlement");
+        contender.try_lock().expect("released on return");
+        drop(passive);
+    }
+}
+
+#[track_caller]
+pub(super) fn settled() {
+    if let Some(contender) = CONTENDER.take() {
+        blocked(&contender);
+    }
 }
 
 #[test]
@@ -121,6 +186,107 @@ fn seals_have_exact_modes() {
 }
 
 #[test]
+#[ignore = "requires exact-head review and a fresh commissioned canonical private empty 0700 \
+            APFS parent: STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test --locked --offline \
+            -p kumochi-storage --lib -- --ignored --exact \
+            platform::macos::models::tests::native_dropping_a_partial_releases_its_lock_despite_a_passive_copy \
+            --test-threads=1"]
+fn native_dropping_a_partial_releases_its_lock_despite_a_passive_copy() {
+    let mut scratch = Scratch::new();
+    let support = anchor(&scratch);
+    let folder = scratch.directory(c"models");
+    let path = support.join("models/voice.part");
+    let owner = create_private_file(&support, &path).expect("exclusive locked partial");
+    let passive = owner.lock.0.try_clone().expect("an inherited descriptor");
+    let (held, name) = file_parent(&support, &path).expect("held parent");
+    let contender = existing(&held, &name, WRITE_FLAGS, PARTIAL).expect("independent open");
+    assert!(same_object(
+        &stat(owner.lock.0.as_raw_fd()).expect("owner"),
+        &stat(contender.as_raw_fd()).expect("contender"),
+    ));
+    scratch.record(&folder, &name).expect("record the partial");
+
+    let before = contender.try_lock();
+    drop(owner);
+    let after = contender.try_lock();
+    drop(passive);
+    drop(contender);
+    scratch.cleanup().expect("remove only the recorded fixture");
+    assert!(matches!(before, Err(std::fs::TryLockError::WouldBlock)));
+    after.expect("the owner released the lock even with the passive copy still open");
+}
+
+#[test]
+#[ignore = "requires a private empty 0700 APFS parent: STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" \
+            cargo test --locked --offline -p kumochi-storage --lib -- --ignored --exact \
+            platform::macos::models::tests::native_a_creator_that_loses_the_lock_keeps_the_winners_file \
+            --test-threads=1"]
+fn native_a_creator_that_loses_the_lock_keeps_the_winners_file() {
+    let mut scratch = Scratch::new();
+    let support = anchor(&scratch);
+    let folder = scratch.directory(c"models");
+    let path = support.join("models/voice.part");
+    RACE_CREATOR.set(true);
+    let result = create_private_file(&support, &path);
+    let bytes = fs::read(&path);
+    if bytes.is_ok() {
+        scratch
+            .record(&folder, c"voice.part")
+            .expect("record winner");
+    }
+    scratch.cleanup().expect("remove only the recorded fixture");
+    assert_eq!(result.err(), Some(Untrusted::Io));
+    assert_eq!(
+        bytes.expect("the loser must not retry to delete"),
+        b"winner"
+    );
+}
+
+#[test]
+#[ignore = "requires a private empty 0700 APFS parent: STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" \
+            cargo test --locked --offline -p kumochi-storage --lib -- --ignored --exact \
+            platform::macos::models::tests::native_resume_keeps_the_original_lock_for_both_seals \
+            --test-threads=1"]
+fn native_resume_keeps_the_original_lock_for_both_seals() {
+    for seal in [Seal::ReadOnly, Seal::ReadExecute] {
+        let mut scratch = Scratch::new();
+        let support = anchor(&scratch);
+        let folder = scratch.directory(c"models");
+        let path = support.join("models/voice.part");
+        let file = partial(&support, &path, b"bytes");
+        scratch
+            .record(&folder, c"voice.part")
+            .expect("record the partial");
+        chmod(file.file(), seal.mode()).expect("a stopped publish");
+        drop(file);
+        let opened = open_private_write(&support, &path).expect("open sealed");
+        let (passive, contender) = witnesses(&opened, &path);
+        drop(File::open(&path).expect("independent spare"));
+        blocked(&contender);
+        let resumed = resume_private_write(&support, opened, &path).expect("unseal and reopen");
+        blocked(&contender);
+        let mut resumed = resume_private_write(&support, resumed, &path).expect("resume again");
+        assert_eq!(
+            writable(&resumed.lock.0),
+            Ok(false),
+            "the read-only lock remains"
+        );
+        resumed
+            .write_all(b"voice")
+            .expect("the new descriptor writes");
+        resumed.sync_all().expect("flush the writer");
+        blocked(&contender);
+        drop(resumed);
+        let after = contender.try_lock();
+        let bytes = fs::read(&path).expect("resumed bytes");
+        drop((passive, contender));
+        scratch.cleanup().expect("remove only the recorded fixture");
+        after.expect("the original lock was released");
+        assert_eq!(bytes, b"voice");
+    }
+}
+
+#[test]
 #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
 fn native_a_partial_is_published_sealed_and_an_arrival_is_kept() {
     let scratch = Scratch::new();
@@ -147,10 +313,12 @@ fn native_a_partial_is_published_sealed_and_an_arrival_is_kept() {
     );
 
     fs::write(&target, b"arrival").expect("an unexpected arrival");
+    let released = watch_settlement(&file, &source);
     assert_eq!(
         seal_and_publish(&support, file, parent, &source, &target, Seal::ReadOnly),
         Err(Untrusted::Io)
     );
+    released();
     assert_eq!(fs::read(&target).expect("arrival"), b"arrival");
     assert_eq!(
         mode(&source),
@@ -188,10 +356,12 @@ fn native_a_partial_is_published_sealed_and_an_arrival_is_kept() {
     );
 
     let file = open_private_write(&support, &source).expect("resume the partial");
+    let released = watch_settlement(&file, &source);
     assert_eq!(
         seal_and_publish(&support, file, parent, &source, &target, Seal::ReadOnly),
         Ok(())
     );
+    released();
     assert!(absent(&source));
     assert_eq!(mode(&target), (0o400, 1), "published sealed");
     let sealed = open_sealed(&support, &target, Seal::ReadOnly).expect("the sealed final");
@@ -429,8 +599,19 @@ fn native_discard_deletes_only_the_object_it_holds() {
     );
     assert_eq!(fs::read(&moved).expect("kept"), b"first");
 
+    let released = watch_settlement(&second, &name);
     assert_eq!(discard_entry(&support, second, parent, &name), Ok(()));
+    released();
     assert!(absent(&name));
+
+    let final_name = part.join("final");
+    let file = open_private_write(&support, &moved).expect("still a partial");
+    fs::rename(&moved, &final_name).expect("move to a final name");
+    assert_eq!(
+        discard_entry(&support, file, parent, &final_name),
+        Err(Untrusted::Unsafe)
+    );
+    assert_eq!(fs::read(&final_name).expect("kept"), b"first");
 
     drop((held, other));
     assert_eq!(
@@ -569,7 +750,7 @@ fn native_a_file_at_the_removed_folder_survives_and_keep_needs_the_seal() {
     let source = part.join("model.bin.part");
     let file = partial(&support, &source, b"bytes");
     assert_eq!(
-        keep_sealed(&support, &file, &source, Seal::ReadOnly),
+        keep_sealed(&support, file.file(), &source, Seal::ReadOnly),
         Err(Untrusted::Unsafe),
         "a writable partial isn't a sealed final"
     );
@@ -594,7 +775,7 @@ fn native_a_file_at_the_removed_folder_survives_and_keep_needs_the_seal() {
     let resumed =
         resume_private_write(&support, opened, &source).expect("the stranded partial resumes");
     assert_eq!(mode(&source), (0o600, 1));
-    assert_eq!(read_all(&resumed), b"bytes");
+    assert_eq!(read_all(resumed.file()), b"bytes");
     let resumed =
         resume_private_write(&support, resumed, &source).expect("a writable partial is kept");
     assert_eq!(mode(&source), (0o600, 1));
@@ -637,7 +818,9 @@ fn native_resume_needs_the_lock_and_the_same_file() {
     let opened = open_private_write(&support, &source).expect("the stranded partial opens");
     let stray = File::open(&source).expect("another descriptor");
     assert_eq!(
-        resume_private_write(&support, stray, &source).err(),
+        PartialFile::acquire(stray)
+            .and_then(|file| resume_private_write(&support, file, &source))
+            .err(),
         Some(Untrusted::Io),
         "the opener's lock"
     );
@@ -657,10 +840,29 @@ fn native_resume_needs_the_lock_and_the_same_file() {
     fs::remove_file(&source).expect("drop the other file");
     fs::rename(&moved, &source).expect("back at its name");
 
+    let opened = open_private_write(&support, &source).expect("the sealed original");
+    let (passive, contender) = witnesses(&opened, &source);
+    drop(partial(&support, &part.join("other.part"), b"arrival"));
+    SWAP_ON_REOPEN.set(true);
+    assert_eq!(
+        resume_private_write(&support, opened, &source).err(),
+        Some(Untrusted::Unsafe),
+        "a different writable file at the reopen"
+    );
+    assert_eq!((mode(&source), mode(&moved)), ((0o600, 1), (0o400, 1)));
+    assert_eq!(fs::read(&source).expect("untouched arrival"), b"arrival");
+    assert_eq!(fs::read(&moved).expect("resealed original"), b"bytes");
+    contender
+        .try_lock()
+        .expect("the failed resume released the lock");
+    drop((passive, contender));
+    fs::remove_file(&source).expect("drop the arrival");
+    fs::rename(&moved, &source).expect("restore the resealed original");
+
     let opened = open_private_write(&support, &source).expect("opens again");
     let mut resumed = resume_private_write(&support, opened, &source).expect("resumes");
     assert_eq!(mode(&source), (0o600, 1));
-    resumed.seek(io::SeekFrom::End(0)).expect("seek");
+    resumed.file().seek(io::SeekFrom::End(0)).expect("seek");
     resumed
         .write_all(b"more")
         .expect("the resumed handle writes");
@@ -673,7 +875,9 @@ fn native_resume_needs_the_lock_and_the_same_file() {
     assert_eq!(fs::read(&source).expect("bytes"), b"bytesmore");
     let read_only = File::open(&source).expect("a read-only descriptor");
     assert_eq!(
-        resume_private_write(&support, read_only, &source).err(),
+        PartialFile::acquire(read_only)
+            .and_then(|file| resume_private_write(&support, file, &source))
+            .err(),
         Some(Untrusted::Unsafe),
         "a writable partial must be open for writing"
     );
@@ -735,7 +939,9 @@ fn other_volume_native_a_model_folder_on_another_volume_refuses_and_survives() {
         .open(&kept)
         .expect("a descriptor opened outside the checks");
     assert_eq!(
-        resume_private_write(&support, opened, &kept).err(),
+        PartialFile::acquire(opened)
+            .and_then(|file| resume_private_write(&support, file, &kept))
+            .err(),
         Some(Untrusted::Unsafe)
     );
     assert_eq!(

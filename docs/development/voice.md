@@ -599,18 +599,21 @@ not its name, so the Mac guarantee comes from somewhere else:
   entry below it is looked at without following it, and its type, owner, links and volume are
   checked before it's opened. Its ACL is checked after. A placeholder is refused only as that
   look sees it, so the anchor must be outside file providers.
-- **Exclusive partials, sealed finals.** A partial is created only with `O_EXCL` at 0600 and
-  locked; one that a umask or a race leaves failing its checks once made is removed while its
-  name still gives it. `seal_and_publish` seals it (0400 for a model, 0500 for a staged native
+- **One lock owner.** A partial is created only with `O_EXCL` at 0600. A creator that loses
+  the lock never retries to delete the winner's file. Only the lock holder may remove a refused
+  creation, while it still has one link and the name still gives it. `PartialFile` keeps the
+  original descriptor locked through resume, publication or discard, including rollback and
+  flushes. It unlocks before closing so an inherited copy can't prolong the lock on normal
+  release. If unlocking fails, release depends on the last close.
+- **Sealed finals.** `seal_and_publish` seals the partial (0400 for a model, 0500 for a staged native
   library) and flushes it, so its bytes and seal are durable before it's visible, then renames it
   with `RENAME_EXCL`, so an arrival at the final name is kept. It then flushes the folder and the
   file, whose full flush also empties the drive's cache. A failed rename puts the partial back at
   0600 only when its name still gives it with one link and the final name is shown not to;
-  otherwise it stays sealed. Every
-  partial's name ends `.part` and no sealed file's does, in any ASCII case, since APFS compares
-  names that way. So `open_private_write` opens a sealed `.part` file, a publish stopped
+  otherwise it stays sealed. Every partial's name ends `.part` and no final's does, ignoring ASCII
+  case. So `open_private_write` opens a sealed `.part` file, a publish stopped
   between seal and rename, read-only and locked, and `resume_private_write` unseals it later,
-  only for the descriptor holding its lock, and returns a writable descriptor to that same file.
+  adding a checked writer for the same file without transferring the lock.
   `open_sealed` accepts only the exact sealed mode with one link.
 - **Two-pass removal.** `remove_private_tree` checks the whole tree before it unlinks anything:
   private folders, files this user owns at 0400, 0500 or 0600, one volume, within 32 levels and
@@ -618,12 +621,13 @@ not its name, so the Mac guarantee comes from somewhere else:
   saw, and flushes the folder above. A missing part folder counts as removed only if its parent
   chain passes inspection and the parent folder flush succeeds.
 
-Three shared calls exist for this contract. `hold_model_chain` holds the folders the model calls
-work in: `hold_chain` on Windows, and once the Mac forwards are activated, the anchored private
+`hold_model_chain` holds the folders the model calls work in: `hold_chain` on Windows, and once
+the Mac forwards are activated, the anchored private
 chain there. `keep_model_final` keeps a final that hashed valid: it does nothing on Windows, where
 the held handle guards the name; the Mac forward re-checks the seal and the name and redoes the
-folder and file flush. `discard_model` takes the held part folder and the entry's path, so the Mac
-can delete by name only after checking identity. `model_free_space` measures the held models
+folder and file flush. On the Mac `discard_model` takes a final file and `discard_model_partial`
+consumes a locked partial. Both check the held parent, the name and the file's identity before
+deleting. `model_free_space` measures the held models
 folder: by path on Windows, through the descriptor (`fstatfs`) on the Mac. Once activated, the
 Mac refuses a hard-linked final. A sealed `.part` left by a stopped publish opens read-only and
 locked in the installer's preflight, and `resume_model_write` unseals it only after every final
