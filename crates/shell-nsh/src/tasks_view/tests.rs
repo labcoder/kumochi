@@ -1527,4 +1527,52 @@ mod detail {
         assert_eq!(panel.turns(), []);
         assert_eq!(first_owner, (Target::Task(CARD), revision, None, false));
     }
+
+    /// Task 3's field, left for Kumo's chat, delivers an edit and an Enter late: Kumo's words
+    /// stay Kumo's, nothing is sent, and task 3 keeps its own words. Kumo's own field then edits
+    /// and sends as before. Mutation: mount one field for every address.
+    #[test]
+    fn an_old_fields_change_and_submit_touch_only_its_own_draft() {
+        let (mut panel, mut core, items, _) = questioned();
+        let open = pressable(&core, &items, "Open the task");
+        press(&mut core, open);
+        let first = panel.pump(&mut core);
+        let old = labelled_input(&first, "Message task 3");
+        drop(panel.pump(&mut core));
+        core.input_changed(old, "task words", 1);
+        let edit = EventPayload::Text {
+            text: "task words".into(),
+            count: 1,
+        };
+        assert!(core.component_event(old, EventKind::ChangeText, &edit));
+        press(&mut core, labelled_input(&items, "Chat"));
+        let kumo = panel.pump(&mut core);
+        drop(panel.pump(&mut core));
+        assert_eq!(WORDS.with_borrow(|words| words.1.clone()), "Kumo words");
+
+        let late = EventPayload::Text {
+            text: "task words, late".into(),
+            count: 2,
+        };
+        core.input_changed(old, "task words, late", 2);
+        let _ = core.component_event(old, EventKind::ChangeText, &late);
+        let _ = core.component_event(old, EventKind::SubmitEditing, &late);
+        drop(panel.pump(&mut core));
+        assert_eq!(WORDS.with_borrow(|words| words.1.clone()), "Kumo words");
+        assert_eq!(panel.turns(), []);
+        assert!(!panel.shell.asking());
+
+        type_and_submit(&mut core, labelled_input(&kumo, "Message Kumo"), "for Kumo");
+        drop(panel.pump(&mut core));
+        assert_eq!(WORDS.with_borrow(|words| words.1.clone()), "for Kumo");
+        assert!(
+            panel.shell.asking(),
+            "Kumo's own field asks about its words"
+        );
+
+        press(&mut core, labelled_input(&items, "Tasks"));
+        drop(panel.pump(&mut core));
+        drop(panel.pump(&mut core));
+        assert_eq!(WORDS.with_borrow(|words| words.1.clone()), "task words");
+    }
 }
