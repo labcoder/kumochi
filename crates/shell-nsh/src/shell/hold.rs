@@ -32,7 +32,7 @@ use kumochi_shell_core::voice::release::{Cover, Live, Screen, Watch};
 use kumochi_shell_core::voice::source::{Forward, SourceEvent};
 use kumochi_shell_core::voice::{Collection, FailureReason, FailureStage, Offer, Stamp, State};
 
-use super::chat::compose::CutSend;
+use super::chat::boxed::Typed;
 use super::{
     Act, Admission, Capture, HoldKey, KeysRole, Next, Owed, Page, Scenes, Shell, SurfaceEvent,
     WatchPhase,
@@ -57,7 +57,7 @@ pub(super) struct HoldOwner {
     /// When a busy speaker is offered its stop again.
     stop_retry: Option<Instant>,
     /// The drain of speech a hold cut, and the wake it last owed the pump.
-    barge: Barge<CutSend>,
+    barge: Barge<Typed>,
     barge_woken: Option<Instant>,
     /// A test's microphone, started in place of the device's.
     #[cfg(test)]
@@ -218,6 +218,12 @@ impl HoldWatch {
 }
 
 impl Shell {
+    /// Drops whatever waits on the drain without ending it, as a lost path would.
+    #[cfg(test)]
+    pub(crate) fn forget_drain_for_tests(&mut self) {
+        self.hold.barge = Barge::default();
+    }
+
     /// Runs `call` on the owner, with the runs borrowed for it alone.
     fn owner<T>(&mut self, call: impl FnOnce(Owner<'_>, Ctx<'_>) -> T) -> T {
         let mut runs = self.chat.runs_mut();
@@ -1023,7 +1029,7 @@ impl Shell {
 }
 
 #[path = "barge.rs"]
-mod barge;
+pub(in crate::platform::shell) mod barge;
 
 #[cfg(test)]
 #[path = "hold_tests.rs"]

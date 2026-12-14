@@ -8,16 +8,24 @@ use std::time::Instant;
 
 use kumochi_protocol::geometry::PhysicalPoint;
 use kumochi_protocol::message::{GestureId, RunId};
+use kumochi_shell_core::link::Session;
 use kumochi_shell_core::link::output::TurnBlock;
 use kumochi_shell_core::platform::microphone::{Generation, Mode};
+use kumochi_shell_core::presence::typing::{self, Admission};
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::voice::barge::{BargeStep, HeldHold, Input, PairRead, Steps};
 use kumochi_shell_core::voice::owner::{self, Ctx, Facts};
 use kumochi_shell_core::voice::{Offer, Stamp};
 
-use super::super::chat::compose::CutSend;
+use super::super::chat::boxed::Typed;
 use super::super::escape::Stopped;
 use super::Shell;
+
+/// The speech a send cuts: its run, with whether its blockers were read, or none when only the
+/// pair's drain keeps text out.
+pub(in crate::platform::shell) struct SpeechCut(
+    pub(in crate::platform::shell) Option<(RunId, bool)>,
+);
 
 impl Shell {
     /// A hold recognized over `run`'s speech, with whether its blockers were read: one gone stale
@@ -58,7 +66,7 @@ impl Shell {
     /// in this turn.
     pub(in crate::platform::shell) fn typed_wait(
         &mut self,
-        send: CutSend,
+        send: Typed,
         run: Option<(RunId, bool)>,
         now: Instant,
     ) -> bool {
@@ -68,6 +76,24 @@ impl Shell {
         let waits = self.hold.barge.typed_waits();
         self.apply_barge(steps, now);
         waits
+    }
+
+    /// The speech that keeps text out of `session`; None when nothing speaks over turns.
+    pub(in crate::platform::shell) fn speech_cut(&self, session: &Session) -> Option<SpeechCut> {
+        // The worker's own presentation, read before anything else can wait on a lock.
+        let speaking = session.speaking();
+        match speaking.map(|run| (run, self.link.text_block(session, run))) {
+            Some((run, Ok(TurnBlock::Speech))) => Some(SpeechCut(Some((run, true)))),
+            Some((run, Err(_))) => Some(SpeechCut(Some((run, false)))),
+            _ if matches!(
+                typing::admit(&self.link, Some(session)),
+                Admission::Refused(_)
+            ) =>
+            {
+                Some(SpeechCut(None))
+            }
+            _ => None,
+        }
     }
 
     /// An accepted send gives the waiting one's place up, unsent.
@@ -87,7 +113,7 @@ impl Shell {
         let refusal = match (held, typed) {
             (Some(held), _) if !self.hold_owned(held, now) => Some(Some(Text::HoldCancelled)),
             (Some(_), _) => self.hold_refusal().map(Some),
-            (None, Some(typed)) if !self.typed_current(typed) => Some(Some(Text::HoldCancelled)),
+            (None, Some(typed)) if !self.typed_live(typed) => Some(Some(Text::HoldCancelled)),
             (None, Some(_)) => self.chat.runs().task_replacement_notice().map(Some),
             (None, None) => None,
         };
@@ -155,7 +181,7 @@ impl Shell {
     }
 
     /// Applies the drain's steps in order; a stop that came back stale or refused ends it first.
-    pub(in crate::platform::shell) fn apply_barge(&mut self, steps: Steps<CutSend>, now: Instant) {
+    pub(in crate::platform::shell) fn apply_barge(&mut self, steps: Steps<Typed>, now: Instant) {
         for step in steps {
             match step {
                 BargeStep::Notice(text) => {
@@ -194,8 +220,14 @@ impl Shell {
                     self.apply_hold(steps, now);
                 }
                 BargeStep::Drop(Input::Hold(held), notice) => self.drop_held(&held, notice, now),
-                BargeStep::GoOn(Input::Typed(send)) => self.typed_ready(send),
-                BargeStep::Drop(Input::Typed(send), notice) => self.typed_dropped(send, notice),
+                BargeStep::GoOn(Input::Typed(Typed::Cut(send))) => self.typed_ready(send),
+                BargeStep::Drop(Input::Typed(Typed::Cut(send)), notice) => {
+                    self.typed_dropped(send, notice);
+                }
+                BargeStep::GoOn(Input::Typed(Typed::Boxed(send))) => self.drained(send),
+                BargeStep::Drop(Input::Typed(Typed::Boxed(send)), notice) => {
+                    self.drain_dropped(send, notice);
+                }
             }
         }
     }

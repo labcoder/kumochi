@@ -7,7 +7,6 @@ use std::time::Instant;
 
 use kumochi_protocol::message::{Content, EventId, RepeatHow, ThreadId, WorkingTask};
 use kumochi_shell_core::escape::{self, MovingStop};
-use kumochi_shell_core::link::output::TurnBlock;
 use kumochi_shell_core::link::{LinkEvent, Session};
 use kumochi_shell_core::picker::Picker;
 use kumochi_shell_core::presence::typing::{self, Admission, Decision, ScreenCheck, Submission};
@@ -17,9 +16,10 @@ use kumochi_shell_core::strings::{Strings, Text};
 
 use kumochi_shell_core::custody::{self, Heard, Offer, Pane, SlotKey, Source, Veto, Why};
 
+use super::super::hold::barge::SpeechCut;
 use super::super::{Next, Owed, Scenes, Shell};
 use super::Visit;
-use super::boxed::{BoxInput, BoxTold, Boxes};
+use super::boxed::{BoxInput, BoxTold, Boxes, Typed};
 use super::model::ChipTarget;
 use super::pick::{self, ChipShown, PickInput};
 
@@ -447,19 +447,8 @@ impl Shell {
                 return false;
             }
         }
-        // The worker's own presentation, read before anything else can wait on a lock.
-        let speaking = session.speaking();
-        let run = match speaking.map(|run| (run, self.link.text_block(session, run))) {
-            Some((run, Ok(TurnBlock::Speech))) => Some((run, true)),
-            Some((run, Err(_))) => Some((run, false)),
-            _ if matches!(
-                typing::admit(&self.link, Some(session)),
-                Admission::Refused(_)
-            ) =>
-            {
-                None
-            }
-            _ => return false,
+        let Some(SpeechCut(run)) = self.speech_cut(session) else {
+            return false;
         };
         let send = CutSend {
             visit: visit.clone(),
@@ -467,7 +456,7 @@ impl Shell {
             pair: session.generation(),
             words: words.to_owned(),
         };
-        self.typed_wait(send, run, now)
+        self.typed_wait(Typed::Cut(send), run, now)
     }
 
     /// Whether `send` still is its box's: that visit shows the pane it was typed for, on its pair.
@@ -948,7 +937,7 @@ impl Shell {
             m.compose.picker = None;
         }
         let open = self.open_session().map(|session| session.generation());
-        m.paired(open);
+        m.box_settle(open);
         let boxed = m.box_shown();
         let retired = m.compose.boxes.custody.intent(boxed);
         debug_assert!(retired.gesture().is_none(), "custody holds no hold yet");
