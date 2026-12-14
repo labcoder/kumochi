@@ -284,7 +284,16 @@ fn new_task_hands_the_box_the_focus_once_it_shows() {
     };
     core.component_event(labelled(&items, "pump"), EventKind::ChangeText, &edit);
     let shown = core.commit().expect("New shown").items;
-    assert_eq!(focused(&shown), [mounted_input(&items)]);
+    assert_eq!(
+        focused(&shown),
+        Vec::<NodeId>::new(),
+        "New's own field mounts first"
+    );
+    core.run_component_tasks();
+    core.run_frame(nsh_core::time::now());
+    core.run_component_tasks();
+    let framed = core.commit().expect("the focus at the frame").items;
+    assert_eq!(focused(&framed), [mounted_input(&shown)]);
 }
 
 #[test]
@@ -1395,11 +1404,20 @@ fn path_from_root(items: &[MountItem], id: NodeId) -> Vec<NodeId> {
     path
 }
 
+/// The message box's field: the mounted input other than Tasks' search, wherever it mounts.
 fn mounted_input(items: &[MountItem]) -> NodeId {
+    let search = items.iter().find_map(|item| match item {
+        MountItem::ViewProps { id, props }
+            if props.accessibility.label.as_deref() == Some("Search tasks") =>
+        {
+            Some(*id)
+        }
+        _ => None,
+    });
     items
         .iter()
         .find_map(|item| match item {
-            MountItem::Input { id, .. } => Some(*id),
+            MountItem::Input { id, .. } if Some(*id) != search => Some(*id),
             _ => None,
         })
         .expect("a composer")

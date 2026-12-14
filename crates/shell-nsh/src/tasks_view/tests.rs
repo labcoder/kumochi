@@ -1453,9 +1453,10 @@ mod detail {
         let returned = core
             .commit()
             .expect("the retained pane shows before another pump turn");
-        assert_eq!(
+        assert_ne!(
             labelled_input(&returned.items, "Start a task"),
-            labelled_input(&items, "Message Kumo")
+            labelled_input(&items, "Message Kumo"),
+            "New has a field of its own"
         );
         drop(panel.pump(&mut core));
         assert!(

@@ -2123,12 +2123,13 @@ stateDiagram-v2
   that target's parked words, not the box now shown. Words a refusal gives back name theirs too
   (`Told::Restore.to`): they fill that target's box only while it is empty, parked if another
   shows.
-- **One field per address.** The native field is keyed by what the box addresses: each move to
-  another target (`ViewState.seat`) makes the field again, so a late edit, input-method commit or
-  Enter from the old field reaches no node and can't write or send the next target's words. New
-  and the task the pump named from it keep one field, and so does a return through the overview to
-  the same target. The new field takes the focus when the old one had it (`auto_focus`); an
-  input-method composition in progress in the old field is dropped with it.
+- **One field per address.** The native field is keyed by what the box addresses
+  (`surface_view::seat`, `typing::editor`): each move to another target makes the field again, so
+  a late edit, input-method commit or Enter from the old field reaches no node and can't write or
+  send the next target's words. New and the task the pump named from it keep one field, and so
+  does a return through the overview to the same target. The new field takes the focus when the
+  old one had it (`auto_focus`); an input-method composition in progress in the old field goes
+  with it. New task's focus waits a frame for New's field to mount.
 - **Done (M5).** A Done task open on the shown tab is acknowledged with
   `Attention::acknowledge_open` as it opens, as the tab returns to it, and when
   `TaskAttention.completed` names it. The check repeats with each overview change while the task
