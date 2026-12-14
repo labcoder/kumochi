@@ -380,10 +380,10 @@ index 43bac73..48f1b6b 100644
              let (x, y) = (offset.x.0, offset.y.0);
 diff --git a/src/shader/dx12.rs b/src/shader/dx12.rs
 new file mode 100644
-index 0000000..daf3cac
+index 0000000000..36598c1dc4
 --- /dev/null
 +++ b/src/shader/dx12.rs
-@@ -0,0 +1,293 @@
+@@ -0,0 +1,292 @@
 +// Modified for Kumochi: Windows shader recovery (docs/development/shell-nsh.md).
 +//! Open a different device on the removed device's adapter. Never fall back to the singleton.
 +
@@ -574,9 +574,8 @@ index 0000000..daf3cac
 +pub(super) fn independent(old: &ID3D12Device, format: PixelFormat) -> Option<Renderer> {
 +    // SAFETY: a read-only query on our retained device, even after removal.
 +    let luid = unsafe { old.GetAdapterLuid() };
-+    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-+    desc.backends = wgpu::Backends::DX12;
-+    desc.flags = wgpu::InstanceFlags::empty();
++    let mut desc =
++        super::shader_instance_descriptor(wgpu::Backends::DX12, wgpu::InstanceFlags::empty());
 +    desc.backend_options.dx12.agility_sdk = Some(system_sdk()?);
 +    let adapters =
 +        pollster::block_on(wgpu::Instance::new(desc).enumerate_adapters(wgpu::Backends::DX12));
@@ -678,7 +677,7 @@ index 0000000..daf3cac
 +    copied
 +}
 diff --git a/src/shader.rs b/src/shader.rs
-index f78dae3..186b9a0 100644
+index f78dae3d9f..507dbd3f64 100644
 --- a/src/shader.rs
 +++ b/src/shader.rs
 @@ -1,3 +1,4 @@
@@ -706,20 +705,52 @@ index f78dae3..186b9a0 100644
      device: wgpu::Device,
      queue: wgpu::Queue,
      format: PixelFormat,
-@@ -235,6 +240,12 @@ impl Renderer {
+@@ -223,6 +228,17 @@ fn broken_vulkan(adapter: &wgpu::AdapterInfo) -> bool {
+         && adapter.name.contains("PowerVR Rogue GE8")
+ }
+
++fn shader_instance_descriptor(
++    backends: wgpu::Backends,
++    flags: wgpu::InstanceFlags,
++) -> wgpu::InstanceDescriptor {
++    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
++    descriptor.backends = backends;
++    descriptor.flags = flags;
++    descriptor.backend_options.dx12.shader_compiler = wgpu::Dx12Compiler::Fxc;
++    descriptor
++}
++
+ impl Renderer {
+     /// Opens a GPU device, blocking (tens of milliseconds: off the main
+     /// thread, [`Self::open`]); `None` when there is none, which the log
+@@ -235,7 +251,13 @@ impl Renderer {
          let mut last = None;
          let order = backend_order();
          for (i, &backends) in order.iter().enumerate() {
+-            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
 +            #[cfg(windows)]
 +            if backends.contains(wgpu::Backends::DX12) && !dx12::initial_allowed() {
 +                // Do not enumerate (DX12 enumeration creates native devices) or switch
 +                // adapters/backends to evade the process's spent recovery admission.
 +                return None;
 +            }
-             let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
++            let instance = wgpu::Instance::new(shader_instance_descriptor(
                  backends,
                  // None, in debug builds as in release ones (wgpu's `WGPU_*`
-@@ -265,21 +276,11 @@ impl Renderer {
+                 // variables still turn them on). Shader views never draw or
+@@ -245,9 +267,8 @@ impl Renderer {
+                 // pipeline's failure as an error. The backends' validation
+                 // layers are for wgpu's own development: OpenGL's debug
+                 // output logs the driver's performance notes as warnings.
+-                flags: wgpu::InstanceFlags::empty().with_env(),
+-                ..wgpu::InstanceDescriptor::new_without_display_handle()
+-            });
++                wgpu::InstanceFlags::empty().with_env(),
++            ));
+             let adapter =
+                 match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                     power_preference: wgpu::PowerPreference::LowPower,
+@@ -265,21 +286,11 @@ impl Renderer {
                  );
                  continue;
              }
@@ -745,7 +776,7 @@ index f78dae3..186b9a0 100644
                  Ok((device, queue)) => {
                      opened = Some((instance, adapter, device, queue));
                      break;
-@@ -294,16 +295,63 @@ impl Renderer {
+@@ -294,16 +305,63 @@ impl Renderer {
              }
          }
          let Some((_instance, adapter, device, queue)) = opened else {
@@ -810,7 +841,7 @@ index f78dae3..186b9a0 100644
          let entry = |binding| wgpu::BindGroupLayoutEntry {
              binding,
              // The vertex stage reads `nsh.size` and `nsh.overflow`.
-@@ -363,7 +411,9 @@ impl Renderer {
+@@ -363,7 +421,9 @@ impl Renderer {
                  immediate_size: 0,
              })
          });
@@ -821,7 +852,7 @@ index f78dae3..186b9a0 100644
              device,
              queue,
              format,
-@@ -376,10 +426,10 @@ impl Renderer {
+@@ -376,10 +436,10 @@ impl Renderer {
              #[cfg(target_vendor = "apple")]
              submitter: OnceLock::new(),
              #[cfg(target_os = "android")]
@@ -834,7 +865,7 @@ index f78dae3..186b9a0 100644
      }
  
      /// Opens a GPU device as [`Self::new`] does, on a thread of its own,
-@@ -388,12 +438,19 @@ impl Renderer {
+@@ -388,12 +448,19 @@ impl Renderer {
      /// wait for. A backend sends the renderer back to its main thread;
      /// `done(None)` as [`Self::new`]'s `None` (also where no thread starts).
      pub fn open(format: PixelFormat, done: impl FnOnce(Option<Renderer>) + Send + 'static) {
@@ -855,7 +886,7 @@ index f78dae3..186b9a0 100644
                  if let Some(done) = call.lock().unwrap_or_else(PoisonError::into_inner).take() {
                      done(renderer);
                  }
-@@ -826,6 +883,10 @@ struct Bindings {
+@@ -826,6 +893,10 @@ struct Bindings {
      layout: usize,
      /// The uniforms' size it was made for.
      size: u32,
@@ -866,7 +897,7 @@ index f78dae3..186b9a0 100644
  }
  
  /// The clock of `nsh.time`: seconds while it runs, kept while it is paused.
-@@ -865,9 +926,8 @@ pub struct ShaderView {
+@@ -865,9 +936,8 @@ pub struct ShaderView {
      layer: Option<Arc<ShaderLayer>>,
      /// The uniforms with the animated slots written in.
      words: Vec<u32>,
@@ -878,7 +909,7 @@ index f78dae3..186b9a0 100644
      /// `None` until the platform first supplies its geometry.
      layout: Option<(Size<Points>, f32)>,
      clock: Clock,
-@@ -897,6 +957,20 @@ pub struct ShaderView {
+@@ -897,6 +967,20 @@ pub struct ShaderView {
  }
  
  impl ShaderView {
@@ -899,7 +930,7 @@ index f78dae3..186b9a0 100644
      /// Shows `layer` (`None`: nothing). The animated slots keep the values
      /// written into them while the program stays.
      pub fn set_layer(&mut self, layer: Option<Arc<ShaderLayer>>) {
-@@ -922,7 +996,6 @@ impl ShaderView {
+@@ -922,7 +1006,6 @@ impl ShaderView {
              Some(l) => self.words = l.uniforms.to_vec(),
              None => {
                  self.words.clear();
@@ -907,7 +938,7 @@ index f78dae3..186b9a0 100644
                  self.frames.clear_frame();
                  self.compiling = false;
              }
-@@ -1353,6 +1426,10 @@ impl ShaderView {
+@@ -1353,6 +1436,10 @@ impl ShaderView {
              return self.frames.clear_frame();
          }
          let _ = renderer.device.poll(wgpu::PollType::Poll);
@@ -918,7 +949,7 @@ index f78dae3..186b9a0 100644
          self.frames.collect()
      }
  
-@@ -1385,6 +1462,15 @@ impl ShaderView {
+@@ -1385,6 +1472,15 @@ impl ShaderView {
              return self.frames.clear_frame();
          }
          let collected = self.collect_frame(renderer);
@@ -934,7 +965,7 @@ index f78dae3..186b9a0 100644
          if !self.active() {
              self.dirty = false;
              self.compiling = false;
-@@ -1426,31 +1512,29 @@ impl ShaderView {
+@@ -1426,31 +1522,29 @@ impl ShaderView {
          {
              self.bindings = Some(bindings(renderer, size, layout, &self.pictures));
          }
@@ -982,7 +1013,7 @@ index f78dae3..186b9a0 100644
          {
              let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                  label: Some("nsh shader"),
-@@ -1477,7 +1561,6 @@ impl ShaderView {
+@@ -1477,7 +1571,6 @@ impl ShaderView {
              Some(&|frame| renderer.submit(frame)),
              destination,
              encoder,
@@ -990,7 +1021,7 @@ index f78dae3..186b9a0 100644
          );
          self.dirty = false;
          let revision = layer.source_revision;
-@@ -1485,8 +1568,7 @@ impl ShaderView {
+@@ -1485,8 +1578,7 @@ impl ShaderView {
              self.drawn_revision = revision;
              self.first_frame = Some(revision);
          }
@@ -1000,7 +1031,7 @@ index f78dae3..186b9a0 100644
      }
  
      /// The source revision whose first frame [`Self::render`] drew since the
-@@ -1637,13 +1719,11 @@ fn bindings(
+@@ -1637,13 +1729,11 @@ fn bindings(
          group,
          layout,
          size,
@@ -1016,7 +1047,7 @@ index f78dae3..186b9a0 100644
  /// Writes `words` into `bytes`, four bytes each.
  fn write_words(bytes: &mut [u8], words: &[u32]) {
      for (to, word) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(words) {
-@@ -1651,37 +1731,46 @@ fn write_words(bytes: &mut [u8], words: &[u32]) {
+@@ -1651,37 +1741,46 @@ fn write_words(bytes: &mut [u8], words: &[u32]) {
      }
  }
  
@@ -1093,7 +1124,23 @@ index f78dae3..186b9a0 100644
  }
  
  /// How many words a slot of `kind` writes ([`ShaderLayer::write_slot`]).
-@@ -1752,31 +1841,6 @@ mod tests {
+@@ -1703,6 +1802,15 @@ mod tests {
+
+     use super::*;
+
++    #[test]
++    fn shader_instances_pin_fxc() {
++        let descriptor = shader_instance_descriptor(wgpu::Backends::DX12, wgpu::InstanceFlags::empty());
++        assert!(matches!(
++            descriptor.backend_options.dx12.shader_compiler,
++            wgpu::Dx12Compiler::Fxc
++        ));
++    }
++
+     fn layer(source: &str, uniforms: &[(&str, UniformValue)]) -> Arc<ShaderLayer> {
+         let values: Vec<_> = uniforms
+             .iter()
+@@ -1752,31 +1860,6 @@ mod tests {
          assert_eq!(lookup(&mut view, Pipeline::Refused), None);
      }
  
@@ -1125,7 +1172,7 @@ index f78dae3..186b9a0 100644
      #[test]
      fn an_animated_slot_dirties_the_view_only_when_its_words_change() {
          let mut view = ShaderView::default();
-@@ -1812,7 +1876,7 @@ mod tests {
+@@ -1812,7 +1895,7 @@ mod tests {
      /// An animated frame's main-thread work on its uniforms: a slot moved
      /// and the frame's writes, before (the uniforms copied to compare, a
      /// list of two writes with bytes of their own) and after (the slot's
@@ -1134,7 +1181,7 @@ index f78dae3..186b9a0 100644
      /// `cargo test --release -p nsh-engine --features shader --lib
      /// bench_animated_frame_writes -- --ignored --nocapture`.
      #[test]
-@@ -1844,6 +1908,8 @@ mod tests {
+@@ -1844,6 +1927,8 @@ mod tests {
                  Points::ZERO,
              )
          };
@@ -1143,7 +1190,7 @@ index f78dae3..186b9a0 100644
          let start = Instant::now();
          for i in 0..FRAMES {
              let before = view.words.clone();
-@@ -1854,12 +1920,14 @@ mod tests {
+@@ -1854,12 +1939,14 @@ mod tests {
              black_box((changed, writes));
          }
          let before = start.elapsed();
@@ -1161,7 +1208,7 @@ index f78dae3..186b9a0 100644
          }
          let after = start.elapsed();
          let each = |d: Duration| d.as_secs_f64() * 1e9 / f64::from(FRAMES);
-@@ -1939,6 +2007,82 @@ mod tests {
+@@ -1939,6 +2026,82 @@ mod tests {
          assert_eq!(pixel(&f, 3, 1), [0, 255, 0, 255]);
      }
  
@@ -1244,7 +1291,7 @@ index f78dae3..186b9a0 100644
      #[test]
      fn time_runs_and_pauses() {
          let Some(renderer) = Renderer::new(PixelFormat::Bgra) else {
-@@ -2842,6 +2986,185 @@ mod tests {
+@@ -2842,6 +3005,185 @@ mod tests {
          Some(renderer)
      }
  
@@ -1430,7 +1477,7 @@ index f78dae3..186b9a0 100644
      #[cfg(windows)]
      #[test]
      fn frames_on_shared_textures_have_the_pixels_read_back_ones_have() {
-@@ -2907,6 +3230,19 @@ mod tests {
+@@ -2907,6 +3249,19 @@ mod tests {
          texture_frame(&mut view, &renderer);
          assert_eq!(view.frame().serial, 2);
          assert_eq!(view.frame().width, 0, "nothing is read back");

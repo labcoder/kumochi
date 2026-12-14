@@ -228,6 +228,17 @@ fn broken_vulkan(adapter: &wgpu::AdapterInfo) -> bool {
         && adapter.name.contains("PowerVR Rogue GE8")
 }
 
+fn shader_instance_descriptor(
+    backends: wgpu::Backends,
+    flags: wgpu::InstanceFlags,
+) -> wgpu::InstanceDescriptor {
+    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+    descriptor.backends = backends;
+    descriptor.flags = flags;
+    descriptor.backend_options.dx12.shader_compiler = wgpu::Dx12Compiler::Fxc;
+    descriptor
+}
+
 impl Renderer {
     /// Opens a GPU device, blocking (tens of milliseconds: off the main
     /// thread, [`Self::open`]); `None` when there is none, which the log
@@ -246,7 +257,7 @@ impl Renderer {
                 // adapters/backends to evade the process's spent recovery admission.
                 return None;
             }
-            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            let instance = wgpu::Instance::new(shader_instance_descriptor(
                 backends,
                 // None, in debug builds as in release ones (wgpu's `WGPU_*`
                 // variables still turn them on). Shader views never draw or
@@ -256,9 +267,8 @@ impl Renderer {
                 // pipeline's failure as an error. The backends' validation
                 // layers are for wgpu's own development: OpenGL's debug
                 // output logs the driver's performance notes as warnings.
-                flags: wgpu::InstanceFlags::empty().with_env(),
-                ..wgpu::InstanceDescriptor::new_without_display_handle()
-            });
+                wgpu::InstanceFlags::empty().with_env(),
+            ));
             let adapter =
                 match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
                     power_preference: wgpu::PowerPreference::LowPower,
@@ -1791,6 +1801,15 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn shader_instances_pin_fxc() {
+        let descriptor = shader_instance_descriptor(wgpu::Backends::DX12, wgpu::InstanceFlags::empty());
+        assert!(matches!(
+            descriptor.backend_options.dx12.shader_compiler,
+            wgpu::Dx12Compiler::Fxc
+        ));
+    }
 
     fn layer(source: &str, uniforms: &[(&str, UniformValue)]) -> Arc<ShaderLayer> {
         let values: Vec<_> = uniforms
