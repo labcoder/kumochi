@@ -3,7 +3,8 @@
 `kumochi_shell_core::custody` owns the user's unsent words: which conversation they are for, who holds
 them, and when a press may send them. It is plain state with no I/O and no UI type, so every rule is
 unit-tested. The NativeShell pump will keep one `Custody` beside `Runs`; until then nothing calls it.
-`Runs` still keeps a sent turn's text; custody keeps only the text-free claim that says where it comes home.
+A sent turn's words live in its claim, so only custody's own rules decide whether they come home; `Runs`
+keeps a claimed turn's words for Retry alone (runs.md, "Claimed turns").
 
 Custody lives on the pump; editors live on the UI thread. Nothing here assumes the two run in one step:
 every write custody issues is answered by the editor, and every event the editor posts carries where its
@@ -26,15 +27,15 @@ field stood when it was made.
 One holder at a time:
 - a mounted editor's field holds the live draft of its slot;
 - the slot holds them while no editor is mounted (`parked`), and holds the one unsent item;
-- `Runs`' ledger holds a sent turn's text until its run answers or ends.
+- a sent turn's claim holds its words until its run answers or ends, or a veto or a newer send drops it.
 
 | Move | Transition |
 |---|---|
 | parked → editor | `enter` returns `Entered::Took { write, source }`, the takeover with the parked words |
 | editor → parked | `leave(source, words)`: the field's final snapshot, always kept; with `source.edits > 0` the generation moves, even for an empty snapshot |
 | editor → editor | `enter` while another editor writes returns `Deferred { writer, source }`; that editor's `leave` returns the takeover `Write` |
-| editor → ledger | `press` returns a `Permit`; `sent(permit, turn)` once Link accepted the frame returns the clear |
-| ledger → home | `heard` and `lost`, through the home rule below |
+| editor → claim | `press` returns a `Permit`; `sent(permit, turn, words)` once Link accepted the frame returns the clear |
+| claim → home | `heard` and `lost`, through the home rule below |
 
 ### The write handshake
 
@@ -62,7 +63,7 @@ sequenceDiagram
 
 - **A leave never loses words.** The writer's final snapshot is parked. At exactly the source of the write
   in flight, the snapshot is what that write replaces, so what the write makes is parked instead: a send's
-  clear parks nothing (the ledger holds those words) and leaves any returned item where it is; a carrying
+  clear parks nothing (the claim holds those words) and leaves any returned item where it is; a carrying
   write parks the item's words. At exactly a waiting permit's source, the snapshot is the words being sent:
   the permit holds them, `sent` spends them and `unsent` brings them home.
 - **A withdrawn write is put back.** Main clear drops an item even while a write carries it to a field. If

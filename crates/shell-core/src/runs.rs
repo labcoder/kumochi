@@ -269,6 +269,9 @@ struct Submitted {
     replaces: Option<RunId>,
     /// What was typed, until nothing may put it back.
     text: Option<Content>,
+    /// Input custody holds its words, so a refusal or an unkept end gives nothing back here;
+    /// only Retry reads them.
+    claimed: bool,
     answering: bool,
     /// It asked for the screen: a refusal before its run gives its words back, and a stop before
     /// its run is named cancels the picture.
@@ -283,6 +286,7 @@ impl fmt::Debug for Submitted {
             .field("thread", &self.thread)
             .field("replaces", &self.replaces)
             .field("text_len", &self.text.as_ref().map(|text| text.len()))
+            .field("claimed", &self.claimed)
             .field("answering", &self.answering)
             .field("pictured", &self.pictured)
             .finish()
@@ -347,8 +351,6 @@ pub struct Runs {
     submitted: VecDeque<Submitted>,
     /// The newest named run's submission, until that run's first terminal `RunState`.
     named: Option<(RunId, Submitted)>,
-    /// Sent turns whose words custody may still bring home.
-    claimed: Vec<claimed::Claimed>,
     recovery: Option<(RunId, Submitted)>,
     /// How many of the oldest submitted turns Esc cancelled.
     cancelled: usize,
@@ -392,7 +394,6 @@ impl fmt::Debug for Runs {
             .field("answered", &self.answered)
             .field("submitted", &self.submitted)
             .field("named", &self.named)
-            .field("claimed", &self.claimed)
             .field("recovery", &self.recovery)
             .field("cancelled", &self.cancelled)
             .field("held", &self.held.len())
@@ -1063,7 +1064,6 @@ impl Runs {
             });
         self.cancel_hold();
         self.forget_texts(|_| true);
-        self.claimed.clear();
         self.cancelled = self.submitted.len();
         let run = run.map(|run| {
             self.fence = run;
@@ -1233,6 +1233,7 @@ impl Runs {
             thread: target,
             replaces: working.map(|task| task.run),
             text: Some(text.into()),
+            claimed: false,
             answering: false,
             pictured,
         });
@@ -1330,7 +1331,6 @@ impl Runs {
         if outcome == Deleted::NotHidden {
             return 0;
         }
-        self.claimed_dropped(thread);
         self.pending_stops.retain(|_, pending| {
             pending.control_closed |= pending.thread == Some(thread);
             !pending.control_closed || !pending.data_ended
@@ -1369,7 +1369,9 @@ impl Runs {
     /// still-owned text back once, for an empty composer. No run or target changes.
     pub fn refused(&mut self, turn: u32, thread: Option<ThreadId>) -> Option<Content> {
         self.refused_turn(turn, thread)
-            .filter(|submitted| submitted.replaces.is_some() || submitted.pictured)?
+            .filter(|submitted| {
+                !submitted.claimed && (submitted.replaces.is_some() || submitted.pictured)
+            })?
             .text
     }
 
@@ -1424,7 +1426,6 @@ impl Runs {
         self.choice.connected(generation);
         self.expression = None;
         self.connection = Some(generation);
-        self.claimed.clear();
         self.clear.connected(generation);
         self.erase.connected(generation);
         self.screen_holds = None;
@@ -1461,7 +1462,6 @@ impl Runs {
         self.main = None;
         self.submitted.clear();
         self.named = None;
-        self.claimed.clear();
         self.recovery = None;
         self.repeating = None;
         self.cancelled = 0;
@@ -1536,9 +1536,6 @@ impl Runs {
                 self.fence = self.fence.max(run);
             }
             let mut typed = None;
-            if let Some(RunOrigin::Typed { turn }) = origin {
-                self.claimed_named(turn, run);
-            }
             if let Some(RunOrigin::Typed { turn }) = origin
                 && let Some(at) = self.submitted.iter().position(|submitted| {
                     submitted.turn == turn && submitted.thread.is_none_or(|owner| owner == thread)
@@ -1598,12 +1595,6 @@ impl Runs {
             self.admit_expression(run, thread);
         }
         self.expression_phase(run, phase, now);
-        if matches!(
-            phase,
-            Phase::Answering | Phase::Done | Phase::Interrupted | Phase::Failed
-        ) {
-            self.claimed_settled(run);
-        }
         if phase == Phase::Answering
             && let Some((_, submitted)) = self.named.as_mut().filter(|(named, _)| *named == run)
         {
@@ -1643,7 +1634,7 @@ impl Runs {
                         UNKEPT.contains(&error.key()) || RECONNECT.contains(&error.key())
                     })
                 {
-                    applied.restore = submitted.text;
+                    applied.restore = submitted.text.filter(|_| !submitted.claimed);
                 } else if error.is_some_and(|error| error.actions().contains(&Action::Retry)) {
                     self.recovery = Some((run, submitted));
                 }

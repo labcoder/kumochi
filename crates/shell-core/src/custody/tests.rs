@@ -73,20 +73,21 @@ fn apply(c: &mut Custody, write: &Write) -> Source {
 }
 
 /// Presses from `source`, has Link accept the frame as `turn`, and applies the clear.
+/// What a test sends as turn `turn` unless it names its words.
+fn said(turn: u32) -> Content {
+    ["", "one", "two", "three", "four"][turn as usize].into()
+}
+
 fn send(c: &mut Custody, source: Source, turn: u32) -> Source {
+    send_words(c, source, turn, said(turn))
+}
+
+fn send_words(c: &mut Custody, source: Source, turn: u32, words: Content) -> Source {
     let permit = permit(c.press(source, Kind::Plain, &facts()));
-    let sent = c.sent(permit, turn);
+    let sent = c.sent(permit, turn, words);
     let clear = sent.clear.expect("a plain send clears its field");
     assert_eq!(clear.if_at, Some(source));
     apply(c, &clear)
-}
-
-fn words(text: &'static str) -> impl FnOnce(u64, u32) -> Option<Content> {
-    move |_, _| Some(text.into())
-}
-
-fn none(_: u64, _: u32) -> Option<Content> {
-    panic!("no text is read for this event")
 }
 
 fn refused(pair: u64, turn: u32, target: Option<ThreadId>) -> Heard {
@@ -265,8 +266,8 @@ fn a_resume_goes_only_with_its_own_ticket_editor_and_generation() {
         other => panic!("its own pair opened: {other:?}"),
     };
     assert_eq!(c.press(kumo, Kind::Plain, &waits), Pressed::Waiting);
-    assert_eq!(c.heard(Heard::Ready { pair: PAIR + 1 }, none), NOTHING);
-    let id = ticket(c.heard(Heard::Ready { pair: PAIR }, none));
+    assert_eq!(c.heard(Heard::Ready { pair: PAIR + 1 }), NOTHING);
+    let id = ticket(c.heard(Heard::Ready { pair: PAIR }));
     assert_eq!(
         c.resume(kumo, Ticket(id + 100), Kind::Plain, &facts()),
         Pressed::Stale
@@ -284,7 +285,7 @@ fn a_resume_goes_only_with_its_own_ticket_editor_and_generation() {
     );
 
     assert_eq!(c.press(kumo, Kind::Plain, &waits), Pressed::Waiting);
-    let id = ticket(c.heard(Heard::Ready { pair: PAIR }, none));
+    let id = ticket(c.heard(Heard::Ready { pair: PAIR }));
     assert_eq!(
         c.resume(typed(kumo, 1), Ticket(id), Kind::Plain, &facts()),
         Pressed::Stale
@@ -296,7 +297,7 @@ fn a_resume_goes_only_with_its_own_ticket_editor_and_generation() {
 
     let kumo = typed(kumo, 2);
     assert_eq!(c.press(kumo, Kind::Plain, &waits), Pressed::Waiting);
-    let id = ticket(c.heard(Heard::Ready { pair: PAIR }, none));
+    let id = ticket(c.heard(Heard::Ready { pair: PAIR }));
     show(&mut c, Shown::Overview);
     assert_eq!(
         c.resume(kumo, Ticket(id), Kind::Plain, &facts()),
@@ -309,7 +310,7 @@ fn a_stale_edit_or_press_never_touches_a_newer_generation() {
     let mut c = Custody::default();
     let first = typed(boxed(&mut c, 1, SlotKey::Kumo), 2);
     let after = send(&mut c, first, 1);
-    let _ = c.heard(named(1, 5, MAIN), none);
+    let _ = c.heard(named(1, 5, MAIN));
     assert_eq!(c.press(first, Kind::Plain, &facts()), Pressed::Stale);
     assert_eq!(
         c.press(typed(first, 1), Kind::Plain, &facts()),
@@ -354,9 +355,9 @@ fn a_deleted_slot_is_not_recreated_by_a_late_event() {
 fn a_replayed_press_is_not_a_fresh_retry() {
     let mut c = Custody::default();
     let first = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
-    let cleared = send(&mut c, first, 1);
+    let cleared = send_words(&mut c, first, 1, "a".into());
     let touched = typed(cleared, 1);
-    let offered = home_write(c.heard(refused(PAIR, 1, Some(MAIN)), words("a")))
+    let offered = home_write(c.heard(refused(PAIR, 1, Some(MAIN))))
         .expect("the untouched field is offered the words");
     assert_eq!(offered.if_at, Some(cleared));
     assert_eq!(c.answered(offered.id, Answer::Declined(touched)), None);
@@ -387,11 +388,11 @@ fn a_refused_turn_goes_home_by_its_claim_whatever_is_selected() {
         show(&mut c, Shown::Chat);
         let kumo = typed(boxed(&mut c, u64::from(turn), SlotKey::Kumo), 1);
         let _none = c.hold(G, PAIR).expect("admitted");
-        let after = send(&mut c, kumo, turn);
+        let after = send_words(&mut c, kumo, turn, "hi".into());
         let retired = c.intent(shown);
         assert_eq!(retired.gesture(), Some(G));
         assert_eq!(c.leave(after, Content::default()), None);
-        let told = c.heard(refused(PAIR, turn, Some(MAIN)), words("hi"));
+        let told = c.heard(refused(PAIR, turn, Some(MAIN)));
         assert_eq!(
             told,
             [Told::Home {
@@ -410,20 +411,20 @@ fn a_refusal_for_another_target_spends_no_claim() {
     let mut c = Custody::default();
     show(&mut c, Shown::Detail(SlotKey::Task(A)));
     let a = typed(boxed(&mut c, 1, SlotKey::Task(A)), 1);
-    let _ = send(&mut c, a, 4);
-    assert_eq!(c.heard(refused(PAIR, 4, Some(B)), none), NOTHING);
-    assert_eq!(c.heard(refused(PAIR, 4, None), none), NOTHING);
-    assert_eq!(c.heard(refused(PAIR + 1, 4, Some(A)), none), NOTHING);
-    let _ = home_write(c.heard(refused(PAIR, 4, Some(A)), words("x")));
+    let _ = send_words(&mut c, a, 4, "x".into());
+    assert_eq!(c.heard(refused(PAIR, 4, Some(B))), NOTHING);
+    assert_eq!(c.heard(refused(PAIR, 4, None)), NOTHING);
+    assert_eq!(c.heard(refused(PAIR + 1, 4, Some(A))), NOTHING);
+    let _ = home_write(c.heard(refused(PAIR, 4, Some(A))));
 }
 
 #[test]
 fn a_second_refusal_returns_nothing() {
     let mut c = Custody::default();
     let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
-    let _ = send(&mut c, kumo, 1);
-    let _ = home_write(c.heard(refused(PAIR, 1, Some(MAIN)), words("x")));
-    assert_eq!(c.heard(refused(PAIR, 1, Some(MAIN)), none), NOTHING);
+    let _ = send_words(&mut c, kumo, 1, "x".into());
+    let _ = home_write(c.heard(refused(PAIR, 1, Some(MAIN))));
+    assert_eq!(c.heard(refused(PAIR, 1, Some(MAIN))), NOTHING);
 }
 
 #[test]
@@ -432,22 +433,16 @@ fn words_return_to_the_field_only_at_the_untouched_spent_generation() {
     let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
     let cleared = send(&mut c, kumo, 1);
     assert_eq!(c.leave(cleared, Content::default()), None);
-    assert_eq!(
-        home_write(c.heard(refused(PAIR, 1, Some(MAIN)), words("one"))),
-        None
-    );
+    assert_eq!(home_write(c.heard(refused(PAIR, 1, Some(MAIN)))), None);
     assert_eq!(c.held(SlotKey::Kumo), None);
     assert_eq!(mount(&mut c, 2, PANEL, Field::Box, SlotKey::Kumo).1, "one");
 
     // Send, edit, clear, unmount, refusal: the empty snapshot still counts its edits.
     let mut c = Custody::default();
     let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
-    let cleared = send(&mut c, kumo, 1);
+    let cleared = send_words(&mut c, kumo, 1, "two".into());
     assert_eq!(c.leave(typed(cleared, 2), Content::default()), None);
-    assert_eq!(
-        home_write(c.heard(refused(PAIR, 1, Some(MAIN)), words("two"))),
-        None
-    );
+    assert_eq!(home_write(c.heard(refused(PAIR, 1, Some(MAIN)))), None);
     assert_eq!(c.held(SlotKey::Kumo), Some(Why::NotSent));
     let (fresh, draft) = mount(&mut c, 2, PANEL, Field::Box, SlotKey::Kumo);
     assert_eq!(draft, "");
@@ -465,9 +460,8 @@ fn words_return_to_the_field_only_at_the_untouched_spent_generation() {
 fn a_held_unsent_item_refuses_the_next_send_and_is_never_evicted() {
     let mut c = Custody::default();
     let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
-    let cleared = send(&mut c, kumo, 1);
-    let offered = home_write(c.heard(refused(PAIR, 1, Some(MAIN)), words("kept")))
-        .expect("offered to the field");
+    let cleared = send_words(&mut c, kumo, 1, "kept".into());
+    let offered = home_write(c.heard(refused(PAIR, 1, Some(MAIN)))).expect("offered to the field");
     // Until the field answers the offer, nothing it sends is current.
     let moved = typed(cleared, 1);
     assert_eq!(c.press(moved, Kind::Plain, &facts()), Pressed::Stale);
@@ -514,7 +508,7 @@ fn one_unnamed_turn_per_slot_reserves_its_home() {
     let a = typed(boxed(&mut c, 2, SlotKey::Task(A)), 1);
     let _ = send(&mut c, a, 2);
     show(&mut c, Shown::Chat);
-    let _ = c.heard(named(1, 5, MAIN), none);
+    let _ = c.heard(named(1, 5, MAIN));
     let _ = permit(c.press(typed(cleared, 1), Kind::Plain, &facts()));
 }
 
@@ -522,40 +516,36 @@ fn one_unnamed_turn_per_slot_reserves_its_home() {
 fn a_named_turn_keeps_its_claim_until_answering_or_its_end() {
     let mut c = Custody::default();
     let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
-    let _ = send(&mut c, kumo, 1);
-    let _ = c.heard(named(1, 5, MAIN), none);
-    let _ = c.heard(named(1, 6, MAIN), none);
+    let _ = send_words(&mut c, kumo, 1, "x".into());
+    let _ = c.heard(named(1, 5, MAIN));
+    let _ = c.heard(named(1, 6, MAIN));
     assert_eq!(
         c.claims[0].run,
         Some(RunId(5)),
         "a duplicate name changes nothing"
     );
-    let _ = c.heard(
-        Heard::Ended {
-            pair: PAIR + 1,
-            run: RunId(5),
-            thread: MAIN,
-            end: End::SignIn,
-        },
-        none,
-    );
+    let _ = c.heard(Heard::Ended {
+        pair: PAIR + 1,
+        run: RunId(5),
+        thread: MAIN,
+        end: End::SignIn,
+    });
     assert_eq!(
-        home_write(c.heard(ended(5, MAIN, End::SignIn), words("x")))
-            .map(|write| write.words.into_string()),
+        home_write(c.heard(ended(5, MAIN, End::SignIn))).map(|write| write.words.into_string()),
         Some("x".to_owned())
     );
 
     let mut c = Custody::default();
     let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
-    let _ = send(&mut c, kumo, 1);
-    let _ = c.heard(named(1, 5, MAIN), none);
+    let _ = send_words(&mut c, kumo, 1, "x".into());
+    let _ = c.heard(named(1, 5, MAIN));
     let answering = Heard::Answering {
         pair: PAIR,
         run: RunId(5),
         thread: MAIN,
     };
-    assert_eq!(c.heard(answering, none), NOTHING);
-    assert_eq!(c.heard(ended(5, MAIN, End::SignIn), none), NOTHING);
+    assert_eq!(c.heard(answering), NOTHING);
+    assert_eq!(c.heard(ended(5, MAIN, End::SignIn)), NOTHING);
 }
 
 /// A New draft `n` sent as turn 1 from editor 1 and left, so its slot is parked and empty.
@@ -576,14 +566,11 @@ fn moved(from: SlotKey, to: SlotKey) -> Told {
 fn an_unkept_new_turn_returns_to_the_provisional_slot_that_sent_it() {
     let mut c = Custody::default();
     let first = new_sent(&mut c);
-    assert_eq!(
-        c.heard(named(1, 5, T), none),
-        [moved(first, SlotKey::Task(T))]
-    );
+    assert_eq!(c.heard(named(1, 5, T)), [moved(first, SlotKey::Task(T))]);
     let second = c.new_draft();
     show(&mut c, Shown::Detail(second));
     let (other, _) = mount(&mut c, 2, PANEL, Field::Box, second);
-    let told = c.heard(ended(5, T, End::Unkept), words("one"));
+    let told = c.heard(ended(5, T, End::Unkept));
     assert_eq!(
         told,
         [
@@ -611,10 +598,7 @@ fn a_name_promotes_only_the_new_slot_that_sent_it() {
     let second = c.new_draft();
     show(&mut c, Shown::Detail(second));
     let (other, _) = mount(&mut c, 2, PANEL, Field::Box, second);
-    assert_eq!(
-        c.heard(named(1, 5, T), none),
-        [moved(first, SlotKey::Task(T))]
-    );
+    assert_eq!(c.heard(named(1, 5, T)), [moved(first, SlotKey::Task(T))]);
     assert!(c.slot(first).is_none(), "the sender became the task");
     assert!(
         c.slot(SlotKey::Task(T)).is_some(),
@@ -628,18 +612,18 @@ fn a_name_promotes_only_the_new_slot_that_sent_it() {
 fn a_lost_pair_returns_unanswered_turns_as_delivery_unknown_and_sends_nothing() {
     let mut c = Custody::default();
     let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
-    let kumo = send(&mut c, kumo, 1);
+    let kumo = send_words(&mut c, kumo, 1, "t1".into());
     assert_eq!(c.leave(kumo, Content::default()), None);
     show(&mut c, Shown::Detail(SlotKey::Task(A)));
     let a = typed(boxed(&mut c, 2, SlotKey::Task(A)), 1);
-    let a = send(&mut c, a, 2);
-    let _ = c.heard(named(2, 6, A), none);
+    let a = send_words(&mut c, a, 2, "t2".into());
+    let _ = c.heard(named(2, 6, A));
     let waits = Facts {
         admission: Admission::Wait,
         ..facts()
     };
     assert_eq!(c.press(typed(a, 1), Kind::Plain, &waits), Pressed::Waiting);
-    let (told, retired) = c.lost(PAIR, |turn| Some(format!("t{turn}").into()));
+    let (told, retired) = c.lost(PAIR);
     assert_eq!(retired.gesture(), None);
     let whys: Vec<_> = told
         .iter()
@@ -666,8 +650,8 @@ fn a_lost_pair_returns_unanswered_turns_as_delivery_unknown_and_sends_nothing() 
 fn a_reused_turn_number_on_the_next_pair_matches_no_old_claim() {
     let mut c = Custody::default();
     let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
-    let _ = send(&mut c, kumo, 1);
-    let (told, _) = c.lost(PAIR, |_| Some("old".into()));
+    let _ = send_words(&mut c, kumo, 1, "old".into());
+    let (told, _) = c.lost(PAIR);
     let restored = home_write(told).expect("offered");
     let next = Facts {
         pair: Some(PAIR + 1),
@@ -676,9 +660,9 @@ fn a_reused_turn_number_on_the_next_pair_matches_no_old_claim() {
     let fresh = typed(apply(&mut c, &restored), 1);
     let sends = permit(c.press(fresh, Kind::Plain, &next));
     assert_eq!(sends.pair(), PAIR + 1);
-    let _ = c.sent(sends, 1);
-    assert_eq!(c.heard(refused(PAIR, 1, Some(MAIN)), none), NOTHING);
-    assert_eq!(c.heard(named(1, 5, MAIN), none), NOTHING);
+    let _ = c.sent(sends, 1, said(1));
+    assert_eq!(c.heard(refused(PAIR, 1, Some(MAIN))), NOTHING);
+    assert_eq!(c.heard(named(1, 5, MAIN)), NOTHING);
     assert_eq!(c.claims[0].run, None, "an old pair's name binds nothing");
 }
 
@@ -707,11 +691,11 @@ fn esc_delete_clear_and_erase_end_a_claim_before_any_return() {
         setup(&mut c);
         let _ = c.veto(veto);
         assert!(c.claims.is_empty(), "{veto:?} ends the claim");
-        assert_eq!(c.heard(refused(PAIR, 1, Some(target)), none), NOTHING);
+        assert_eq!(c.heard(refused(PAIR, 1, Some(target))), NOTHING);
 
         let mut c = Custody::default();
         setup(&mut c);
-        let _ = home_write(c.heard(refused(PAIR, 1, Some(target)), words("x")));
+        let _ = home_write(c.heard(refused(PAIR, 1, Some(target))));
         assert_eq!(c.held(slot), Some(Why::NotSent));
         let _ = c.veto(veto);
         assert_eq!(
@@ -821,8 +805,8 @@ fn carry_on_words_never_return_as_a_draft() {
     let mut c = Custody::default();
     let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 2);
     let carry = permit(c.press(kumo, Kind::Canned, &facts()));
-    assert_eq!(c.sent(carry, 1), Sent::default());
-    assert_eq!(c.heard(refused(PAIR, 1, Some(MAIN)), none), NOTHING);
+    assert_eq!(c.sent(carry, 1, said(1)), Sent::default());
+    assert_eq!(c.heard(refused(PAIR, 1, Some(MAIN))), NOTHING);
     assert_eq!(c.held(SlotKey::Kumo), None);
     let _ = permit(c.press(kumo, Kind::Plain, &facts()));
 }
@@ -837,7 +821,7 @@ fn a_waiting_pictured_send_is_never_resumed_plain() {
     };
     assert_eq!(c.press(kumo, Kind::Pictured, &waits), Pressed::Waiting);
     let [Told::Resume(ticket)] =
-        <[Told; 1]>::try_from(c.heard(Heard::Ready { pair: PAIR }, none)).expect("its pair opened")
+        <[Told; 1]>::try_from(c.heard(Heard::Ready { pair: PAIR })).expect("its pair opened")
     else {
         panic!("a resume");
     };
@@ -875,7 +859,7 @@ fn a_permit_reserves_its_slot_until_link_takes_or_refuses_its_frame() {
     let sends = permit(c.press(kumo, Kind::Pictured, &facts()));
     assert_eq!(c.leave(kumo, "pic".into()), None);
     assert_eq!(
-        c.sent(sends, 1),
+        c.sent(sends, 1, "pic".into()),
         Sent::default(),
         "no field is left to clear"
     );
@@ -885,7 +869,7 @@ fn a_permit_reserves_its_slot_until_link_takes_or_refuses_its_frame() {
         "the sent words aren't parked too"
     );
     assert_eq!(
-        c.heard(refused(PAIR, 1, Some(MAIN)), words("pic")),
+        c.heard(refused(PAIR, 1, Some(MAIN))),
         [Told::Home {
             slot: SlotKey::Kumo,
             why: Why::NotSent,
@@ -900,8 +884,8 @@ fn a_leave_before_the_clear_lands_keeps_the_returned_item() {
     let mut c = Custody::default();
     let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
     let sends = permit(c.press(kumo, Kind::Plain, &facts()));
-    let _clear = c.sent(sends, 1);
-    let _ = c.heard(refused(PAIR, 1, Some(MAIN)), words("one"));
+    let _clear = c.sent(sends, 1, "one".into());
+    let _ = c.heard(refused(PAIR, 1, Some(MAIN)));
     assert_eq!(c.leave(kumo, "one".into()), None);
     assert_eq!(c.held(SlotKey::Kumo), Some(Why::NotSent));
     assert_eq!(
@@ -916,12 +900,12 @@ fn a_declined_clear_keeps_a_resend_from_doubling_the_words() {
     let mut c = Custody::default();
     let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
     let sends = permit(c.press(kumo, Kind::Plain, &facts()));
-    let sent = c.sent(sends, 1);
+    let sent = c.sent(sends, 1, said(1));
     let clear = sent.clear.expect("clears");
     // A key typed between Enter and the clear: the field keeps the sent words and the key.
     let typed_on = typed(kumo, 1);
     assert_eq!(c.answered(clear.id, Answer::Declined(typed_on)), None);
-    let _ = c.heard(named(1, 5, MAIN), none);
+    let _ = c.heard(named(1, 5, MAIN));
     assert_eq!(
         c.press(typed_on, Kind::Plain, &facts()),
         Pressed::Kept(Keep::Sent)
@@ -942,9 +926,8 @@ fn an_applied_withdrawn_write_is_put_back_and_a_declined_one_changes_nothing() {
     for applies in [true, false] {
         let mut c = Custody::default();
         let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
-        let cleared = send(&mut c, kumo, 1);
-        let offered =
-            home_write(c.heard(refused(PAIR, 1, Some(MAIN)), words("x"))).expect("offered");
+        let cleared = send_words(&mut c, kumo, 1, "x".into());
+        let offered = home_write(c.heard(refused(PAIR, 1, Some(MAIN)))).expect("offered");
         assert_eq!(c.veto(Veto::ClearMain).0, NOTHING);
         assert_eq!(c.held(SlotKey::Kumo), None);
         let field = if applies {
@@ -968,18 +951,20 @@ fn custody_debug_prints_no_words() {
     const MARK: &str = "sentinel-c7f2";
     let mut c = Custody::default();
     let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
-    let cleared = send(&mut c, kumo, 1);
-    let told = c.heard(refused(PAIR, 1, Some(MAIN)), |_, _| Some(MARK.into()));
+    let cleared = send_words(&mut c, kumo, 1, MARK.into());
+    let told = c.heard(refused(PAIR, 1, Some(MAIN)));
     assert_eq!(c.leave(typed(cleared, 1), MARK.into()), None);
     show(&mut c, Shown::Detail(SlotKey::Task(A)));
     let a = typed(boxed(&mut c, 2, SlotKey::Task(A)), 1);
     let pressed = c.press(a, Kind::Plain, &facts());
     let sent = match pressed {
-        Pressed::Send(permit) => c.sent(permit, 2),
+        Pressed::Send(permit) => c.sent(permit, 2, MARK.into()),
         other => panic!("{other:?}"),
     };
+    let claimed = format!("{c:?}");
+    assert!(claimed.contains("Claim"), "a claim holds the words");
     let (stopped, retired) = c.veto(Veto::Stop);
-    let printed = format!("{c:?} {told:?} {sent:?} {stopped:?} {retired:?}");
+    let printed = format!("{claimed} {c:?} {told:?} {sent:?} {stopped:?} {retired:?}");
     assert!(!printed.contains(MARK), "Debug printed the words");
     let bytes = format!("{:?}", MARK.as_bytes());
     assert!(
@@ -1009,9 +994,9 @@ fn an_offer_needs_the_edit_count_it_was_made_at() {
 fn a_sign_in_failure_restores_the_words_and_keeps_a_new_task_that_may_be_stored() {
     let mut c = Custody::default();
     let first = new_sent(&mut c);
-    let _ = c.heard(named(1, 5, T), none);
+    let _ = c.heard(named(1, 5, T));
     assert_eq!(
-        c.heard(ended(5, T, End::SignIn), words("one")),
+        c.heard(ended(5, T, End::SignIn)),
         [Told::Home {
             slot: SlotKey::Task(T),
             why: Why::NotSent,
@@ -1026,13 +1011,13 @@ fn a_sign_in_failure_restores_the_words_and_keeps_a_new_task_that_may_be_stored(
 /// ended unkept: the rollback waits for turn 2.
 fn unkept_behind_a_sibling(c: &mut Custody) -> SlotKey {
     let first = new_sent(c);
-    let _ = c.heard(named(1, 5, T), none);
+    let _ = c.heard(named(1, 5, T));
     show(c, Shown::Detail(SlotKey::Task(T)));
     let sibling = typed(boxed(c, 2, SlotKey::Task(T)), 1);
     let permit = permit(c.press(sibling, Kind::Plain, &facts()));
     assert_eq!(permit.target(), Some(T));
-    assert_eq!(c.sent(permit, 2).disposed, Some(1));
-    assert_eq!(c.heard(ended(5, T, End::Unkept), none), NOTHING);
+    assert_eq!(c.sent(permit, 2, "one".into()).disposed, Some(1));
+    assert_eq!(c.heard(ended(5, T, End::Unkept)), NOTHING);
     assert!(c.slot(first).is_none(), "turn 2 still addresses the task");
     first
 }
@@ -1044,10 +1029,10 @@ fn an_unkept_failure_keeps_a_new_task_a_sibling_still_addresses_and_rolls_back_a
 
     let mut c = Custody::default();
     let first = new_sent(&mut c);
-    let _ = c.heard(named(1, 5, T), none);
+    let _ = c.heard(named(1, 5, T));
     assert_eq!(c.veto(Veto::Stop).0, NOTHING);
     assert_eq!(
-        c.heard(ended(5, T, End::Unkept), none),
+        c.heard(ended(5, T, End::Unkept)),
         [moved(SlotKey::Task(T), first)],
         "the address rolls back though Esc dropped the words"
     );
@@ -1062,7 +1047,7 @@ fn a_rollback_deferred_for_a_sibling_runs_again_when_the_sibling_settles() {
     let mut c = Custody::default();
     let first = unkept_behind_a_sibling(&mut c);
     assert_eq!(
-        c.heard(refused(PAIR, 2, Some(T)), words("two")),
+        c.heard(refused(PAIR, 2, Some(T))),
         [
             moved(SlotKey::Task(T), first),
             Told::Home {
@@ -1080,9 +1065,9 @@ fn a_rollback_deferred_for_a_sibling_runs_again_when_the_sibling_settles() {
 
     let mut c = Custody::default();
     let first = unkept_behind_a_sibling(&mut c);
-    let _ = c.heard(named(2, 6, T), none);
+    let _ = c.heard(named(2, 6, T));
     assert_eq!(
-        c.heard(ended(6, T, End::Unkept), words("two")),
+        c.heard(ended(6, T, End::Unkept)),
         [
             moved(SlotKey::Task(T), first),
             Told::Home {
@@ -1096,17 +1081,13 @@ fn a_rollback_deferred_for_a_sibling_runs_again_when_the_sibling_settles() {
 
     let mut c = Custody::default();
     let _ = unkept_behind_a_sibling(&mut c);
-    let _ = c.heard(named(2, 6, T), none);
+    let _ = c.heard(named(2, 6, T));
     let answering = Heard::Answering {
         pair: PAIR,
         run: RunId(6),
         thread: T,
     };
-    assert_eq!(
-        c.heard(answering, none),
-        NOTHING,
-        "answered, the thread exists"
-    );
+    assert_eq!(c.heard(answering), NOTHING, "answered, the thread exists");
     assert!(c.slot(SlotKey::Task(T)).is_some());
 }
 
@@ -1114,8 +1095,8 @@ fn a_rollback_deferred_for_a_sibling_runs_again_when_the_sibling_settles() {
 fn a_lost_pair_detaches_an_unconfirmed_new_task_before_its_thread_is_reused() {
     let mut c = Custody::default();
     let first = new_sent(&mut c);
-    let _ = c.heard(named(1, 5, T), none);
-    let (told, _) = c.lost(PAIR, |_| Some("one".into()));
+    let _ = c.heard(named(1, 5, T));
+    let (told, _) = c.lost(PAIR);
     assert_eq!(
         told,
         [
@@ -1135,14 +1116,14 @@ fn a_lost_pair_detaches_an_unconfirmed_new_task_before_its_thread_is_reused() {
     show(&mut c, Shown::Detail(second));
     let source = typed(boxed(&mut c, 2, second), 1);
     let sends = permit(c.press(source, Kind::Plain, &next));
-    let _ = c.sent(sends, 1);
+    let _ = c.sent(sends, 1, said(1));
     let reused = Heard::Named {
         pair: PAIR + 1,
         turn: 1,
         run: RunId(5),
         thread: T,
     };
-    assert_eq!(c.heard(reused, none), [moved(second, SlotKey::Task(T))]);
+    assert_eq!(c.heard(reused), [moved(second, SlotKey::Task(T))]);
     assert_eq!(parked(&c, first), "one");
     assert_eq!(parked(&c, SlotKey::Task(T)), "");
 }
@@ -1152,29 +1133,29 @@ fn a_newer_send_disposes_only_its_own_slots_named_turn_once_link_takes_it() {
     let mut c = Custody::default();
     let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
     let cleared = send(&mut c, kumo, 1);
-    let _ = c.heard(named(1, 5, MAIN), none);
+    let _ = c.heard(named(1, 5, MAIN));
     let refused_frame = permit(c.press(typed(cleared, 1), Kind::Plain, &facts()));
     assert_eq!(c.unsent(refused_frame), None);
     assert_eq!(c.claims.len(), 1, "a send Link refused disposes nothing");
     let newer = permit(c.press(typed(cleared, 1), Kind::Plain, &facts()));
-    let sent = c.sent(newer, 2);
+    let sent = c.sent(newer, 2, "b".into());
     assert_eq!(sent.disposed, Some(1));
     let _ = apply(&mut c, &sent.clear.expect("clears"));
-    assert_eq!(c.heard(ended(5, MAIN, End::SignIn), none), NOTHING);
-    let _ = home_write(c.heard(refused(PAIR, 2, Some(MAIN)), words("b")));
+    assert_eq!(c.heard(ended(5, MAIN, End::SignIn)), NOTHING);
+    let _ = home_write(c.heard(refused(PAIR, 2, Some(MAIN))));
 
     let mut c = Custody::default();
     show(&mut c, Shown::Detail(SlotKey::Task(A)));
     let a = typed(boxed(&mut c, 1, SlotKey::Task(A)), 1);
-    let _ = send(&mut c, a, 1);
-    let _ = c.heard(named(1, 5, A), none);
+    let _ = send_words(&mut c, a, 1, "a".into());
+    let _ = c.heard(named(1, 5, A));
     show(&mut c, Shown::Chat);
     let kumo = typed(boxed(&mut c, 2, SlotKey::Kumo), 1);
     let replacing = permit(c.press(kumo, Kind::Plain, &facts()));
-    assert_eq!(c.sent(replacing, 2).disposed, None);
+    assert_eq!(c.sent(replacing, 2, said(2)).disposed, None);
     assert!(
         matches!(
-            c.heard(ended(5, A, End::SignIn), words("a")).as_slice(),
+            c.heard(ended(5, A, End::SignIn)).as_slice(),
             [Told::Home {
                 slot: SlotKey::Task(A),
                 ..
@@ -1194,7 +1175,10 @@ fn a_pictured_send_taken_after_the_field_typed_on_never_sends_its_words_twice() 
         c.press(typed_on, Kind::Plain, &facts()),
         Pressed::Kept(Keep::Busy)
     );
-    let clear = c.sent(sends, 1).clear.expect("the pressing field is asked");
+    let clear = c
+        .sent(sends, 1, said(1))
+        .clear
+        .expect("the pressing field is asked");
     let later = typed(typed_on, 1);
     assert_eq!(c.answered(clear.id, Answer::Declined(later)), None);
     assert_eq!(
@@ -1210,7 +1194,7 @@ fn a_lost_pair_releases_its_waiting_permit_and_the_words_it_held() {
     let _waits = permit(c.press(kumo, Kind::Pictured, &facts()));
     assert_eq!(c.leave(kumo, "pic".into()), None);
     assert_eq!(
-        c.lost(PAIR, |_| panic!("nothing was sent")).0,
+        c.lost(PAIR).0,
         [Told::Home {
             slot: SlotKey::Kumo,
             why: Why::NotSent,
@@ -1295,7 +1279,7 @@ fn parked_sent_words_stay_marked_when_their_taker_unmounts_before_the_takeover_l
     let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
     let sends = permit(c.press(kumo, Kind::Pictured, &facts()));
     assert_eq!(c.leave(typed(kumo, 1), "pic x".into()), None);
-    assert_eq!(c.sent(sends, 1).clear, None);
+    assert_eq!(c.sent(sends, 1, said(1)).clear, None);
     let Entered::Took { source, .. } =
         c.enter(EditorId(2), PANEL, Field::Box, SlotKey::Kumo, c.pane())
     else {
@@ -1316,8 +1300,12 @@ fn a_frame_taken_after_its_field_left_typed_on_marks_the_parked_words_sent() {
     let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
     let sends = permit(c.press(kumo, Kind::Pictured, &facts()));
     assert_eq!(c.leave(typed(kumo, 1), "pic x".into()), None);
-    assert_eq!(c.sent(sends, 1).clear, None, "no field is left to clear");
-    let _ = c.heard(named(1, 5, MAIN), none);
+    assert_eq!(
+        c.sent(sends, 1, said(1)).clear,
+        None,
+        "no field is left to clear"
+    );
+    let _ = c.heard(named(1, 5, MAIN));
     let (again, draft) = mount(&mut c, 2, PANEL, Field::Box, SlotKey::Kumo);
     assert_eq!(draft, "pic x");
     assert_eq!(
@@ -1331,14 +1319,14 @@ fn a_frame_taken_after_its_field_left_typed_on_marks_the_parked_words_sent() {
 fn two_returns_to_one_slot_join_in_its_item() {
     let mut c = Custody::default();
     let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
-    let cleared = send(&mut c, kumo, 1);
-    let _ = c.heard(named(1, 5, MAIN), none);
+    let cleared = send_words(&mut c, kumo, 1, "one".into());
+    let _ = c.heard(named(1, 5, MAIN));
     let pictured = typed(cleared, 1);
     let _waits = permit(c.press(pictured, Kind::Pictured, &facts()));
     assert_eq!(c.leave(pictured, "pic".into()), None);
-    let _ = c.heard(ended(5, MAIN, End::SignIn), words("one"));
+    let _ = c.heard(ended(5, MAIN, End::SignIn));
     assert_eq!(c.held(SlotKey::Kumo), Some(Why::NotSent));
-    let _ = c.lost(PAIR, |_| panic!("no claim is left"));
+    let _ = c.lost(PAIR);
     let item = c.slot(SlotKey::Kumo).and_then(|slot| slot.unsent.clone());
     assert_eq!(
         item.map(|item| item.words.into_string()),
@@ -1351,10 +1339,10 @@ fn restore_waits_while_the_field_holds_sent_words() {
     let mut c = Custody::default();
     let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
     let sends = permit(c.press(kumo, Kind::Plain, &facts()));
-    let clear = c.sent(sends, 1).clear.expect("clears");
+    let clear = c.sent(sends, 1, "one".into()).clear.expect("clears");
     let typed_on = typed(kumo, 1);
     assert_eq!(c.answered(clear.id, Answer::Declined(typed_on)), None);
-    let _ = c.heard(refused(PAIR, 1, Some(MAIN)), words("one"));
+    let _ = c.heard(refused(PAIR, 1, Some(MAIN)));
     assert_eq!(c.held(SlotKey::Kumo), Some(Why::NotSent));
     assert_eq!(
         c.restore(typed_on, "one x"),
@@ -1371,8 +1359,8 @@ fn restore_waits_while_the_field_holds_sent_words() {
 fn a_leave_after_a_withdrawn_write_landed_parks_what_it_replaced() {
     let mut c = Custody::default();
     let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
-    let _ = send(&mut c, kumo, 1);
-    let offered = home_write(c.heard(refused(PAIR, 1, Some(MAIN)), words("x"))).expect("offered");
+    let _ = send_words(&mut c, kumo, 1, "x".into());
+    let offered = home_write(c.heard(refused(PAIR, 1, Some(MAIN)))).expect("offered");
     assert_eq!(c.veto(Veto::ClearMain).0, NOTHING);
     // The write landed, and the field closed before its answer arrived.
     assert_eq!(c.leave(at(EditorId(1), &offered), "x".into()), None);
@@ -1407,7 +1395,7 @@ fn a_name_for_a_task_that_already_has_a_slot_keeps_the_new_draft() {
     show(&mut c, Shown::Detail(SlotKey::Task(T)));
     let _task = boxed(&mut c, 2, SlotKey::Task(T));
     let first = new_sent(&mut c);
-    assert_eq!(c.heard(named(1, 5, T), none), NOTHING);
+    assert_eq!(c.heard(named(1, 5, T)), NOTHING);
     assert!(c.slot(first).is_some(), "the New draft stays");
 }
 
@@ -1462,7 +1450,7 @@ fn the_speaker_follows_only_an_accepted_cancel_of_an_adopted_hold() {
     }
     let mut c = holding(3);
     let (_, retired) = c.veto(Veto::Stop);
-    let (_, none) = c.lost(PAIR, |_| None);
+    let (_, none) = c.lost(PAIR);
     assert_eq!(none.gesture(), None, "already retired");
     assert_eq!(c.published(retired, Enqueued::Accepted), Follow::Nothing);
 }
@@ -1507,7 +1495,7 @@ fn the_next_hold_waits_for_the_cancel_to_be_enqueued_or_the_pair_to_close() {
 
     let mut c = holding(1);
     let (_, _retired) = c.veto(Veto::Stop);
-    let _ = c.lost(PAIR, |_| None);
+    let _ = c.lost(PAIR);
     assert!(c.hold(GestureId(4), PAIR).is_ok());
 
     let mut c = holding(1);
@@ -1601,7 +1589,7 @@ fn a_hold_is_named_by_its_gesture_and_its_pair() {
         run: RunId(9),
         thread: MAIN,
     };
-    assert_eq!(c.heard(late, none), NOTHING);
+    assert_eq!(c.heard(late), NOTHING);
     assert_eq!(
         c.clone().end(G, PAIR).cancel(),
         Some((G, PAIR)),
@@ -1612,7 +1600,7 @@ fn a_hold_is_named_by_its_gesture_and_its_pair() {
         run: RunId(9),
         thread: MAIN,
     };
-    assert_eq!(c.heard(own, none), NOTHING);
+    assert_eq!(c.heard(own), NOTHING);
     assert_eq!(c.end(G, PAIR).gesture(), None, "its own run took it");
 }
 
@@ -1623,7 +1611,7 @@ fn a_hold_ended_here_owes_what_its_stage_published_and_keeps_typed_claims() {
     for (stage, owes) in [(0, false), (1, true), (2, true), (3, true)] {
         let mut c = holding(stage);
         let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
-        let _ = send(&mut c, kumo, 1);
+        let _ = send_words(&mut c, kumo, 1, "one".into());
         assert_eq!(c.end(GestureId(4), PAIR).gesture(), None, "another hold");
         let ended = c.end(G, PAIR);
         assert_eq!(
@@ -1633,7 +1621,7 @@ fn a_hold_ended_here_owes_what_its_stage_published_and_keeps_typed_claims() {
         );
         assert!(!c.speaks(G, PAIR));
         assert_eq!(
-            c.heard(refused(PAIR, 1, Some(MAIN)), words("one")).len(),
+            c.heard(refused(PAIR, 1, Some(MAIN))).len(),
             1,
             "stage {stage}: the typed claim stays"
         );
@@ -1656,7 +1644,7 @@ fn a_spoken_turn_from_a_new_box_promotes_it_like_a_typed_one() {
     );
     show(&mut c, Shown::Detail(SlotKey::Task(T)));
     assert_eq!(
-        c.heard(ended(9, T, End::Unkept), none),
+        c.heard(ended(9, T, End::Unkept)),
         [moved(SlotKey::Task(T), new)],
         "never stored, the task goes back to its New draft"
     );
@@ -1666,7 +1654,7 @@ fn a_spoken_turn_from_a_new_box_promotes_it_like_a_typed_one() {
 fn a_refused_turn_refills_a_draft_whose_taker_unmounted_before_its_takeover_landed() {
     let mut c = Custody::default();
     let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
-    let cleared = send(&mut c, kumo, 1);
+    let cleared = send_words(&mut c, kumo, 1, "one".into());
     assert_eq!(c.leave(cleared, Content::default()), None);
     for id in [2, 3] {
         let Entered::Took { source, .. } =
@@ -1676,20 +1664,33 @@ fn a_refused_turn_refills_a_draft_whose_taker_unmounted_before_its_takeover_land
         };
         assert_eq!(c.leave(source, Content::default()), None);
     }
-    assert_eq!(
-        home_write(c.heard(refused(PAIR, 1, Some(MAIN)), words("one"))),
-        None
-    );
+    assert_eq!(home_write(c.heard(refused(PAIR, 1, Some(MAIN)))), None);
     assert_eq!(c.held(SlotKey::Kumo), None);
     assert_eq!(mount(&mut c, 4, PANEL, Field::Box, SlotKey::Kumo).1, "one");
+
+    // A field that hands back words it couldn't have typed still makes a new draft.
+    let mut c = Custody::default();
+    let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+    let cleared = send_words(&mut c, kumo, 1, "one".into());
+    assert_eq!(c.leave(cleared, Content::default()), None);
+    let Entered::Took { source, .. } =
+        c.enter(EditorId(2), PANEL, Field::Box, SlotKey::Kumo, c.pane())
+    else {
+        panic!("the box is free");
+    };
+    let taken = c.slot(SlotKey::Kumo).expect("slot").generation;
+    assert_eq!(c.leave(source, "stray".into()), None);
+    assert_ne!(c.slot(SlotKey::Kumo).expect("slot").generation, taken);
+    assert_eq!(home_write(c.heard(refused(PAIR, 1, Some(MAIN)))), None);
+    assert_eq!(c.held(SlotKey::Kumo), Some(Why::NotSent));
 }
 
 #[test]
 fn an_item_is_held_only_once_no_write_carries_it_into_the_field() {
     let mut c = Custody::default();
     let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
-    let cleared = send(&mut c, kumo, 1);
-    let carry = home_write(c.heard(refused(PAIR, 1, Some(MAIN)), words("one")))
+    let cleared = send_words(&mut c, kumo, 1, "one".into());
+    let carry = home_write(c.heard(refused(PAIR, 1, Some(MAIN))))
         .expect("the untouched field takes its words back");
     assert_eq!(c.held(SlotKey::Kumo), None);
     assert_eq!(
@@ -1725,4 +1726,13 @@ fn a_slot_is_idle_only_with_no_editor_draft_item_permit_or_claim() {
     let cleared = send(&mut c, kumo, 1);
     assert_eq!(c.leave(cleared, Content::default()), None);
     assert!(!c.idle(SlotKey::Kumo), "a sent turn may still come home");
+
+    let mut c = Custody::default();
+    let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+    let cleared = send(&mut c, kumo, 1);
+    assert_eq!(c.leave(typed(cleared, 1), Content::default()), None);
+    assert_eq!(home_write(c.heard(refused(PAIR, 1, Some(MAIN)))), None);
+    assert_eq!(parked(&c, SlotKey::Kumo), "");
+    assert!(c.claims.is_empty());
+    assert!(!c.idle(SlotKey::Kumo), "an unsent item alone keeps a slot");
 }

@@ -69,13 +69,10 @@ deletion, success or interruption discard the recovery content. Duplicate termin
 cannot offer it again. Recovery carriers redact their text in Debug output.
 
 **Claimed turns.** NativeShell's message box keeps its sent words through input custody
-([custody.md](custody.md)), which needs them back by turn whatever is selected by then. `Runs::submit_claimed`
-sends a turn with the link's audio session, plain or as a confirmed replacement, and copies its
-words into a separate list keyed by pair and turn, and `returned(pair, turn)` gives them back once: for a
-`TurnRefused`, an unkept or sign-in end, or a lost pair. The pump asks before it applies the event
-that settles the turn. The list lets an entry go when its run answers or ends, on `dispose`, Esc,
-a committed delete or main clear, and on disconnect or connect. Switches, newer submits and the
-recovery rules above never touch it, and nothing else reads it. Its Debug prints lengths only.
+([custody.md](custody.md)), whose claim holds them from the send. `Runs::submit_claimed` sends a
+turn with the link's audio session, plain or as a confirmed replacement, and marks its submission
+claimed: neither `refused` nor `Applied::restore` gives a claimed turn's words back, so they come
+back only once, through custody. A claimed turn's words stay in `Runs` for Retry alone.
 
 Otherwise, a named failure declaring Retry can transfer its submitted snapshot to one
 run-owned recovery slot. Automatic restore and this transfer are exclusive: a draft already

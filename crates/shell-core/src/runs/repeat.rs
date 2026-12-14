@@ -161,6 +161,7 @@ impl Runs {
             thread: Some(thread),
             replaces: None,
             text: None,
+            claimed: false,
             answering: false,
             pictured: false,
         });

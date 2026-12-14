@@ -183,17 +183,6 @@ fn moved(mut key: SlotKey, moves: &[(SlotKey, SlotKey)]) -> SlotKey {
     key
 }
 
-/// Takes one entry's words for a refusal or failure; a second read of the same turn fails.
-fn take(ledger: &mut Vec<Entry>, pair: u64, turn: u32) -> Content {
-    let at = ledger
-        .iter()
-        .position(|entry| entry.pair == pair && entry.turn == turn)
-        .unwrap_or_else(|| panic!("custody read turn {turn} on pair {pair} twice or never sent"));
-    let entry = ledger.remove(at);
-    assert!(!entry.canned, "canned words never come home");
-    text(&entry.words)
-}
-
 impl World {
     fn new() -> Self {
         Self {
@@ -469,7 +458,7 @@ impl World {
             target: waiting.target,
             replaces: None,
         };
-        let sent = self.c.sent(permit, turn);
+        let sent = self.c.sent(permit, turn, text(&waiting.words));
         if let Some(turn) = sent.disposed {
             let disposed = self
                 .ledger
@@ -719,14 +708,9 @@ impl World {
                     turn: entry.turn,
                     target: entry.target,
                 };
-                let ledger = &mut self.ledger;
-                let told = self
-                    .c
-                    .heard(event, |pair, turn| Some(take(ledger, pair, turn)));
-                if entry.canned {
-                    self.ledger
-                        .retain(|e| e.pair != entry.pair || e.turn != entry.turn);
-                }
+                let told = self.c.heard(event);
+                self.ledger
+                    .retain(|e| e.pair != entry.pair || e.turn != entry.turn);
                 let mut moves = Vec::new();
                 self.settle(&mut moves);
                 self.moves(&told, &moves);
@@ -745,9 +729,7 @@ impl World {
                         target: Some(ELSEWHERE),
                     };
                     let before = format!("{:?}", self.c);
-                    let told = self
-                        .c
-                        .heard(event, |_, _| panic!("a wrong target read words"));
+                    let told = self.c.heard(event);
                     let nothing: [Told; 0] = [];
                     assert_eq!(told, nothing);
                     assert_eq!(
@@ -774,7 +756,7 @@ impl World {
                     run,
                     thread,
                 };
-                let told = self.c.heard(event, |_, _| panic!("a name reads no words"));
+                let told = self.c.heard(event);
                 let mut moves = Vec::new();
                 if matches!(home, SlotKey::New(_)) && !self.keys.contains(&SlotKey::Task(thread)) {
                     moves.push((home, SlotKey::Task(thread)));
@@ -826,11 +808,11 @@ impl World {
                 }
                 let returns =
                     matches!(step, Step::Fail(End::SignIn | End::Unkept)) && !entry.canned;
-                let ledger = &mut self.ledger;
-                let told = self
-                    .c
-                    .heard(event, |pair, turn| Some(take(ledger, pair, turn)));
-                if !returns {
+                let told = self.c.heard(event);
+                if returns {
+                    self.ledger
+                        .retain(|left| left.pair != entry.pair || left.turn != entry.turn);
+                } else {
                     self.dispose(|left| left.pair == entry.pair && left.turn == entry.turn);
                 }
                 let mut moves = Vec::new();
@@ -981,13 +963,8 @@ impl World {
                 })
                 .map(|w| (w.home, Why::NotSent)),
         );
-        self.ledger.retain(|e| e.pair != pair || !e.canned);
-        let ledger = &mut self.ledger;
-        let (told, _) = self.c.lost(pair, |turn| Some(take(ledger, pair, turn)));
-        assert!(
-            self.ledger.iter().all(|entry| entry.pair != pair),
-            "every turn on a lost pair comes home"
-        );
+        let (told, _) = self.c.lost(pair);
+        self.ledger.retain(|e| e.pair != pair);
         let before = moves.len();
         self.settle(&mut moves);
         for (slot, _) in &mut expected {

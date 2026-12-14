@@ -207,7 +207,7 @@ impl fmt::Debug for Write {
 pub struct Sent {
     /// Empties the field that pressed, if it still holds what it pressed.
     pub clear: Option<Write>,
-    /// The same slot's earlier named turn whose words no longer come home.
+    /// The same slot's earlier named turn, whose words its claim let go.
     pub disposed: Option<u32>,
 }
 
@@ -675,14 +675,14 @@ impl Custody {
         }
     }
 
-    /// Link accepted the permit's frame as `turn`: the slot's generation is spent and the claim
-    /// records where the words come home. The slot is found by the permit's reservation, so a
-    /// rekey since the press doesn't lose it.
+    /// Link accepted the permit's frame as `turn` with `words`: the slot's generation is spent and
+    /// the claim holds the words until its run answers, ends or is vetoed. The slot is found by
+    /// the permit's reservation, so a rekey since the press doesn't lose it.
     #[expect(
         clippy::needless_pass_by_value,
         reason = "a one-use token is taken so it can't be presented twice"
     )]
-    pub fn sent(&mut self, permit: Permit, turn: u32) -> Sent {
+    pub fn sent(&mut self, permit: Permit, turn: u32, words: Content) -> Sent {
         let mint = &mut self.next;
         let Some(slot) = self
             .slots
@@ -706,6 +706,7 @@ impl Custody {
             spent,
             kind: permit.kind,
             run: None,
+            words,
         });
         Sent { clear, disposed }
     }

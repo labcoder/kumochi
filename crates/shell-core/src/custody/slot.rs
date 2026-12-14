@@ -29,8 +29,8 @@ pub enum End {
     Other,
 }
 
-/// Text-free: the text is in `Runs`' ledger under the same pair and turn.
-#[derive(Clone, Copy, Debug)]
+/// A sent turn's words, held until custody's own rules settle them.
+#[derive(Clone)]
 pub(super) struct Claim {
     pub(super) slot: SlotKey,
     pub(super) pair: u64,
@@ -40,6 +40,22 @@ pub(super) struct Claim {
     pub(super) spent: Gen,
     pub(super) kind: Kind,
     pub(super) run: Option<RunId>,
+    pub(super) words: Content,
+}
+
+impl fmt::Debug for Claim {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Claim")
+            .field("slot", &self.slot)
+            .field("pair", &self.pair)
+            .field("turn", &self.turn)
+            .field("target", &self.target)
+            .field("spent", &self.spent)
+            .field("kind", &self.kind)
+            .field("run", &self.run)
+            .field("len", &self.words.len())
+            .finish()
+    }
 }
 
 #[derive(Clone)]
@@ -206,8 +222,8 @@ impl Slot {
 
     /// No editor, draft, item or permit: nothing of the slot's would be lost if it stopped showing.
     pub(super) fn idle(&self) -> bool {
+        // An editor waits only behind a writer, so no writer means none waits.
         self.writer.is_none()
-            && self.waiting.is_empty()
             && self.parked.is_empty()
             && self.unsent.is_none()
             && self.reserved.is_none()
