@@ -1002,6 +1002,10 @@ flowchart LR
   refusal still shows), as a hold's speech outlasts the warm. So step 0 times first ink in a
   session already up, through `typing::submit` as a typed send
   does but with no box to answer ([offline drawing timing](input.md#offline-drawing-timing)).
+  On the input counter, `drawing/paint_stamps.rs` stamps each step the presenter accepts as
+  shown into `draw-paint.stamps` beside the brain's receipt. Each stamp comes with the wait
+  since the stage answered the presented frame that counted the step. No other launch opens
+  the file.
 
 ## The hidden window's binding
 

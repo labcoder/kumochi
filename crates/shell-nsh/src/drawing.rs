@@ -7,6 +7,7 @@ use std::fmt;
 use std::io;
 use std::time::{Duration, Instant};
 
+use std::rc::Rc;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
@@ -46,6 +47,7 @@ use crate::platform::{Os, Watch};
 mod cover;
 mod driver;
 mod marks;
+mod paint_stamps;
 mod prepare;
 
 pub(crate) use cover::Bound;
@@ -250,6 +252,8 @@ pub(crate) struct Drawings {
     shown: Arc<Theme>,
     /// Whether the system's apps are dark now, which Match system takes.
     system_dark: fn() -> bool,
+    /// The draw-timing fixture's stamp of the frame whose paint is being counted.
+    presented: Option<paint_stamps::Presented>,
     /// The running screen hold's line, sampled on each of the stage's ticks.
     line: Option<Sampler>,
     /// The line's points as the painter takes them, reserved once.
@@ -312,6 +316,7 @@ impl Drawings {
             look: PaletteLook::Saved(Look::MatchSystem),
             shown: Arc::new(Theme::default()),
             system_dark,
+            presented: None,
             line: None,
             points: Vec::with_capacity(ROUND_POINTS),
             cursor: Os::cursor,
@@ -327,6 +332,17 @@ impl Drawings {
     /// or has stopped.
     pub(crate) fn warmed(&self) -> bool {
         self.warmed
+    }
+
+    /// The draw-timing fixture stamps each step's accepted paint on the input counter, the brain's
+    /// clock, beside the brain's receipt; a platform without that counter stamps nothing.
+    pub(crate) fn stamp_paints(&mut self) {
+        let Some((counter, out)) = Os::INPUT_COUNTER.zip(paint_stamps::open()) else {
+            return;
+        };
+        let presented = paint_stamps::Presented::default();
+        paint_stamps::observe(&mut self.presenter, counter, out, Rc::clone(&presented));
+        self.presented = Some(presented);
     }
 
     /// A hold or a run started: the stage makes its device and label raster now, off this thread,
@@ -577,7 +593,14 @@ impl Driver<'_> {
             self.receipt(report, now);
         }
         if taken.failed || taken.counted {
+            let presented = self.drawings.presented.as_ref().map(Rc::clone);
+            if let (Some(presented), Some(Report::Frame { at, .. })) = (&presented, taken.report) {
+                presented.set(taken.counted.then_some(at));
+            }
             let Ok(()) = owner::ack_paint(self, taken.failed);
+            if let Some(presented) = presented {
+                presented.set(None);
+            }
         }
         match taken.report {
             Some(

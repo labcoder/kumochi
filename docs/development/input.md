@@ -852,8 +852,15 @@ beside the timing of record, not a bar.
 `--nsh` times NativeShell's shell, staged as `kumochi.exe`. It has no observer: a Gate
 build's `--draw-timing` asks the same question once its pair admits turns and the drawing
 stage it woke, as a hold's start would, reports `Warmed`, so step 0 times a stage that is warm
-by then, through the same submission a typed send makes, the shell quits on its own after 30 seconds, and the
-brain's receipt alone gives the report. A NativeShell trial isn't narrated. The narration-time
+by then, through the same submission a typed send makes, and the shell quits on its own after 30 seconds.
+The shell also writes `draw-paint.stamps` beside the brain's receipt: one row per step,
+`paint <pid> <run> <scene> <index> <qpc> <lag_us>`, where `qpc` is the input counter (the brain's
+clock) when the presenter accepts the step as shown, and `lag_us` is how long before that the stage
+answered the presented frame that counted its paint. The report takes the lag off to get
+`accepted_paint_qpc` and gives `first_step_byte_to_accepted_paint_ms`, the endpoint the GPUI
+observer gives. It is stamped after the present returns; GPUI's observer stamps its paint before presenting.
+Each row must name the brain's exact step and fall between its pipe queue and `StepShown`
+stamps. A NativeShell trial isn't narrated. The narration-time
 field is zero with the current presenter; authored entrances and delays still count.
 The report estimates narration overlap only if a narrated predecessor reserves time
 beyond its entrance.
