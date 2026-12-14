@@ -1582,3 +1582,101 @@ fn turning_the_screen_off_mid_key_write_ends_the_run_and_admits_nothing_after() 
         "the fact back reopens nothing"
     );
 }
+
+/// A local round offered `draw` alone answers an unregistered name as unknown and a registered
+/// but unoffered one as not available here, running neither, and stores the round under the
+/// local route with both calls' items, so the next build can replay it.
+#[test]
+fn a_local_rounds_calls_are_answered_and_its_round_stored() {
+    use crate::dispatch::{ToolError, ToolOutput};
+    use crate::engines::{CallId, Finish, Opaque, ToolName, TurnEvent};
+    const LOCAL: ConnectionKind = ConnectionKind::LocalChat;
+    let local = choice(LOCAL, "local-model");
+    let mut core = typed(vec![ready(LOCAL, 7, &["local-model"])]);
+    let Input::ContextBuilt(mut built) = built_for(key(), &local) else {
+        panic!("a build");
+    };
+    let built_request = &mut built.result.as_mut().expect("built").request;
+    built_request.tools = crate::context::tools(Origin::Task(T))
+        .into_iter()
+        .filter(|tool| tool.name == "draw")
+        .collect();
+    assert!(started(
+        &core.handle(Input::ContextBuilt(built)).expect("current")
+    ));
+    let calls = [
+        (
+            CallId::new("call_0").expect("call"),
+            "launch",
+            ToolName::Unknown,
+        ),
+        (
+            CallId::new("call_1").expect("call"),
+            "read_history",
+            ToolName::ReadHistory,
+        ),
+    ];
+    let items: Vec<Opaque> = calls
+        .iter()
+        .map(|(call, name, _)| {
+            let item = format!(
+                r#"{{"id":"{}","type":"function","function":{{"name":"{name}","arguments":"{{}}"}}}}"#,
+                call.as_str()
+            );
+            Opaque::new(item.into_bytes()).expect("small")
+        })
+        .collect();
+    let mut events = Vec::new();
+    for (call, _, name) in &calls {
+        events.push(TurnEvent::ToolCallStarted {
+            call: call.clone(),
+            name: *name,
+        });
+    }
+    for ((call, _, _), (index, item)) in calls.iter().zip(items.iter().enumerate()) {
+        events.push(TurnEvent::ToolCallReady {
+            call: call.clone(),
+            args: "{}".to_owned(),
+        });
+        events.push(TurnEvent::OutputItem {
+            index: u32::try_from(index).expect("small"),
+            item: item.clone(),
+        });
+    }
+    events.push(TurnEvent::Finished(Finish::Completed));
+    let mut effects = Vec::new();
+    for event in events {
+        effects.extend(
+            core.handle(Input::Engine { key: key(), event })
+                .expect("current"),
+        );
+    }
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Store(StoreOp::ReadCall(_)))),
+        "no history was read"
+    );
+    let stored = effects.iter().find_map(|effect| match effect {
+        Effect::Store(StoreOp::RoundItems(round)) => {
+            Some((round.connection, round.items.clone(), round.calls.clone()))
+        }
+        _ => None,
+    });
+    assert_eq!(
+        stored,
+        Some((
+            crate::context::Route {
+                kind: LOCAL,
+                tag: ConnectionTag(7),
+            },
+            items,
+            vec![
+                (calls[0].0.clone(), ToolOutput::Error(ToolError::Unknown)),
+                (calls[1].0.clone(), ToolOutput::Error(ToolError::NotHere)),
+            ],
+        )),
+        "{effects:?}"
+    );
+    assert_eq!(failure(&effects), None);
+}

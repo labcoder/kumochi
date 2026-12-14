@@ -1,9 +1,10 @@
-//! A local task's request: its own plain turns and answers, nothing a build adds.
+//! A local task's request: its own turns, answers and rounds, nothing a build adds.
 
 use kumochi_protocol::message::{ChoiceRead, ConnectionKind};
 
 use super::*;
 use crate::context::local::build_local;
+use crate::dispatch::ToolOutput;
 
 fn local() -> ModelChoice {
     ModelChoice {
@@ -75,7 +76,6 @@ fn a_local_task_sends_its_own_turns_and_answers_alone() {
             message(Role::User, "second ask"),
         ]
     );
-    assert_eq!(built.request.tools, Vec::new());
     assert_eq!(built.request.choice, Some(local()));
     assert_eq!(built.sources, vec![task]);
     let cloud = world
@@ -84,19 +84,168 @@ fn a_local_task_sends_its_own_turns_and_answers_alone() {
     assert_eq!(built.request.instructions, cloud.request.instructions);
 }
 
-/// Text with stored metadata, however malformed or empty, may carry more than the task's own
-/// words.
+/// Stores a run of `task` whose local round on server 7 made draw call `call_0` and answered it
+/// with `output`, then the task's next turn; returns that turn's run.
+fn after_a_local_round(world: &mut World, task: ThreadId, output: ToolOutput) -> RunId {
+    let (_, high) = world.store.high_water().expect("ids");
+    let drawn = RunId(high.0 + 1);
+    world
+        .store
+        .begin_turn(task, None, drawn, "draw a box")
+        .expect("turn");
+    let call = br#"{"id":"call_0","type":"function","function":{"name":"draw","arguments":"{}"}}"#;
+    world
+        .store
+        .append_round(
+            (task, drawn),
+            Route {
+                kind: ConnectionKind::LocalChat,
+                tag: ConnectionTag(7),
+            },
+            Some("Drawing."),
+            &[Opaque::new(call.to_vec()).expect("small")],
+            &[(CallId::new("call_0").expect("call"), output)],
+        )
+        .expect("a local round");
+    world
+        .store
+        .end_run(
+            task,
+            drawn,
+            &[NewEvent {
+                kind: EventKind::AssistantText,
+                text: Some("Done."),
+                body: None,
+            }],
+            RunEnd::Done,
+        )
+        .expect("ended");
+    world.run(Some(task), "next", None).1
+}
+
+/// A local task's own stored round replays as its call and result between the round's text, and
+/// the model is offered `draw` alone.
 #[test]
-fn a_local_task_holding_more_than_plain_text_builds_nothing() {
+fn a_local_task_replays_its_own_rounds_and_is_offered_draw_alone() {
+    let mut world = world("ctx-local-rounds");
+    let (task, _) = world.run(None, "first ask", None);
+    on_local(&mut world, task);
+    let current = after_a_local_round(&mut world, task, ToolOutput::Text("drawn".to_owned()));
+    let built = built(&world, &local_snapshot(task), (task, current), BOUND).expect("built");
+    // The store keeps the call's members in serde_json's map order, which a feature elsewhere
+    // in the workspace can change, so the call is compared as the encoder reads it back.
+    let mut input = built.request.input;
+    let InputItem::Native(item) = input.remove(3) else {
+        panic!("the round's call follows its text");
+    };
+    let call = crate::connections::chat::request::Call::stored(item.bytes()).expect("a call");
+    let call = call.call();
+    assert_eq!(
+        (call.id, call.name, call.arguments),
+        ("call_0", "draw", "{}")
+    );
+    assert_eq!(
+        input,
+        vec![
+            message(Role::User, "first ask"),
+            message(Role::User, "draw a box"),
+            message(Role::Assistant, "Drawing."),
+            InputItem::FunctionOutput {
+                call: CallId::new("call_0").expect("call"),
+                output: "drawn".to_owned(),
+            },
+            message(Role::Assistant, "Done."),
+            message(Role::User, "next"),
+        ]
+    );
+    let offered: Vec<_> = built.request.tools.iter().map(|tool| tool.name).collect();
+    assert_eq!(offered, ["draw"]);
+}
+
+/// A result that quotes history or recalls other threads, however its call pairs up, is never
+/// sent to a local model; an error result is the task's own and is.
+#[test]
+fn a_local_tasks_history_or_recall_result_builds_nothing_but_an_error_does() {
+    let quoted = ToolOutput::History(vec![crate::context::HistoryRef {
+        thread: ThreadId(9),
+        first: EventId(1),
+        last: EventId(2),
+    }]);
+    let mut errored = world("ctx-local-results");
+    let (task, _) = errored.run(None, "first ask", None);
+    on_local(&mut errored, task);
+    let recalled = Snapshot::begin(errored.store.conn_for_tests())
+        .expect("snapshot")
+        .select_recall(
+            Origin::Task(task),
+            &crate::recall::Query::Search {
+                query: "ask".into(),
+                task: None,
+            },
+        )
+        .expect("selected");
+    for (row, output) in [
+        ("history", quoted),
+        ("recall", ToolOutput::Recall(recalled)),
+    ] {
+        let mut world = world("ctx-local-results");
+        let (task, _) = world.run(None, "first ask", None);
+        on_local(&mut world, task);
+        let current = after_a_local_round(&mut world, task, output);
+        assert!(
+            matches!(
+                built(&world, &local_snapshot(task), (task, current), BOUND),
+                Err(BuildError::LocalContent)
+            ),
+            "{row}"
+        );
+    }
+    let error = ToolOutput::Error(crate::dispatch::ToolError::Reused);
+    let stored = error.stored();
+    let current = after_a_local_round(&mut errored, task, error);
+    let built = built(&errored, &local_snapshot(task), (task, current), BOUND).expect("built");
+    let answers: Vec<_> = built
+        .request
+        .input
+        .iter()
+        .filter_map(|item| match item {
+            InputItem::FunctionOutput { call, output } => Some((call.as_str(), output.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(answers, [("call_0", stored.as_str())]);
+}
+
+/// A repair note, or a stored round from another route, another server or in a shape the chat
+/// encoder can't send back, may carry more than the task's own words.
+#[test]
+fn a_local_task_holding_what_it_cannot_carry_builds_nothing() {
+    let local_call =
+        r#"{"id":"call_1","type":"function","function":{"name":"draw","arguments":"{}"}}"#;
+    let round = |connection: u64, kind: &str, item: &str| {
+        format!(r#"{{"connection":{connection},"kind":"{kind}","item":{item}}}"#)
+    };
     for (row, kind, body) in [
-        (
-            "narration",
-            EventKind::AssistantText,
-            Some(r#"{"draw_call":"call_1"}"#),
-        ),
-        ("malformed", EventKind::AssistantText, Some("not json")),
-        ("empty", EventKind::AssistantText, Some("")),
         ("repair note", EventKind::Note, None),
+        (
+            "a ChatGPT round",
+            EventKind::OutputItem,
+            Some(round(
+                7,
+                "chatgpt",
+                r#"{"type":"function_call","call_id":"call_1","name":"draw","arguments":"{}"}"#,
+            )),
+        ),
+        (
+            "another server's round",
+            EventKind::OutputItem,
+            Some(round(9, "local_chat", local_call)),
+        ),
+        (
+            "not a call",
+            EventKind::OutputItem,
+            Some(round(7, "local_chat", r#"{"type":"message"}"#)),
+        ),
     ] {
         let mut world = world("ctx-local-content");
         let (task, _) = world.run(None, "ask", None);
@@ -115,7 +264,7 @@ fn a_local_task_holding_more_than_plain_text_builds_nothing() {
                 &[NewEvent {
                     kind,
                     text: Some("drawn"),
-                    body,
+                    body: body.as_deref(),
                 }],
                 RunEnd::Done,
             )
@@ -283,4 +432,68 @@ fn kumo_never_quotes_a_local_tasks_history() {
             .expect("json")
             .contains("secret")
     );
+}
+
+/// A local round is stored only as its calls, each answered once and in order, since that is
+/// the only shape its encoder sends back; anything else writes nothing.
+#[test]
+fn a_local_round_is_stored_only_as_its_calls_answered_in_order() {
+    let call = |id: &str| {
+        Opaque::new(
+            format!(
+                r#"{{"id":"{id}","type":"function","function":{{"name":"draw","arguments":"{{}}"}}}}"#
+            )
+            .into_bytes(),
+        )
+        .expect("small")
+    };
+    let answer = |id: &str| {
+        (
+            CallId::new(id).expect("call"),
+            ToolOutput::Text("drawn".to_owned()),
+        )
+    };
+    let not_a_call = Opaque::new(br#"{"type":"message"}"#.to_vec()).expect("small");
+    let rows = [
+        (
+            "in order",
+            vec![call("a"), call("b")],
+            vec![answer("a"), answer("b")],
+            true,
+        ),
+        (
+            "reversed",
+            vec![call("a"), call("b")],
+            vec![answer("b"), answer("a")],
+            false,
+        ),
+        ("unanswered", vec![call("a")], Vec::new(), false),
+        ("stray", Vec::new(), vec![answer("a")], false),
+        ("not a call", vec![not_a_call], Vec::new(), false),
+    ];
+    for (row, items, results, kept) in rows {
+        let mut world = world("ctx-local-writer");
+        let (task, _) = world.run(None, "ask", None);
+        on_local(&mut world, task);
+        let (_, high) = world.store.high_water().expect("ids");
+        let run = RunId(high.0 + 1);
+        world
+            .store
+            .begin_turn(task, None, run, "draw")
+            .expect("turn");
+        let written = world.store.append_round(
+            (task, run),
+            Route {
+                kind: ConnectionKind::LocalChat,
+                tag: ConnectionTag(7),
+            },
+            None,
+            &items,
+            &results,
+        );
+        assert_eq!(written.is_ok(), kept, "{row}");
+        if !kept {
+            assert!(matches!(written, Err(StoreError::RoundRecord)), "{row}");
+        }
+    }
 }

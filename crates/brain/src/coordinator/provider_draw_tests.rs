@@ -1986,15 +1986,23 @@ fn key_build(core: &mut Coordinator, key: BuildKey, snapshot: Option<RunSnapshot
 }
 
 fn key_offered() -> Coordinator {
+    offered_on(
+        kumochi_protocol::message::ConnectionKind::AnthropicKey,
+        "claude-sonnet-5-5",
+    )
+}
+
+/// A run on `kind`'s route, tag 41, whose first round offers the provider-streamed draw.
+fn offered_on(kind: kumochi_protocol::message::ConnectionKind, model: &str) -> Coordinator {
     use crate::coordinator::{Availability, Ready};
     use kumochi_protocol::message::{
         ConnectionKind, Effort, ModelChoice, ModelInfo, ModelName, ModelSlug,
     };
 
     let mut core = super::super::fresh();
-    let model = ModelSlug::new("claude-sonnet-5-5").expect("slug");
+    let model = ModelSlug::new(model).expect("slug");
     core.handle(Input::Engines(
-        ConnectionKind::AnthropicKey,
+        kind,
         Availability::Ready(Ready {
             connection: ConnectionTag(41),
             models: vec![ModelInfo {
@@ -2031,7 +2039,7 @@ fn key_offered() -> Coordinator {
             assistant: AssistantName::new("Kumo").expect("name"),
             user: None,
             choice: Some(ModelChoice {
-                connection: ConnectionKind::AnthropicKey,
+                connection: kind,
                 model,
                 effort: Effort::Low,
             }),
@@ -2042,7 +2050,7 @@ fn key_offered() -> Coordinator {
         started
             .iter()
             .any(|effect| matches!(effect, Effect::StartEngine { .. })),
-        "the key round starts: {started:?}"
+        "the round starts: {started:?}"
     );
     if let Availability::Ready(ready) = &mut core.availability[ConnectionKind::ChatGpt] {
         ready.trusted_draw = false;
@@ -5221,4 +5229,52 @@ fn stopping_while_a_string_records_call_streams_draws_and_replays_nothing() {
         );
     }
     assert_eq!(store.drawing_scenes().expect("no scene").scenes.len(), 0);
+}
+
+/// A local round whose draw painted a closed step and then failed leaves exactly what a key
+/// round failing at the same place leaves: the step shown and stored, the scene ended
+/// incomplete, no round stored and the run over. Progressive drawing is the shared provider
+/// path; only `ToolCallReady` waits for a clean end.
+#[test]
+fn a_failed_local_draw_round_leaves_what_a_failed_key_round_leaves() {
+    use crate::engines::EngineFailure;
+    use kumochi_protocol::message::ConnectionKind;
+
+    let outcome = |kind, model: &str, failure| {
+        let scratch = Scratch::new("provider-draw-route-failure");
+        let mut store = store(&scratch);
+        let mut core = offered_on(kind, model);
+        start(&mut core, "drawn");
+        let painted = delta(&mut core, "drawn", PREFIX);
+        let painted = drain(&mut core, &mut store, painted);
+        let failed = send(&mut core, TurnEvent::Finished(Finish::Failed(failure)));
+        let failed = drain(&mut core, &mut store, failed);
+        let shown: Vec<_> = painted
+            .iter()
+            .chain(&failed)
+            .filter_map(|effect| match effect {
+                Effect::Data(DataToShell::SceneStepCommit { step, .. }) => {
+                    Some(step.id.as_str().to_owned())
+                }
+                _ => None,
+            })
+            .collect();
+        let stored_round = failed
+            .iter()
+            .any(|effect| matches!(effect, Effect::Store(StoreOp::RoundItems(_))));
+        assert_prefix(&store, &["s1"]);
+        (shown, ends(&failed), stored_round, core.current.is_none())
+    };
+    let key = outcome(
+        ConnectionKind::AnthropicKey,
+        "claude-sonnet-5-5",
+        EngineFailure::Anthropic(crate::connections::anthropic::error::Failure::Protocol),
+    );
+    let local = outcome(
+        ConnectionKind::LocalChat,
+        "local-model",
+        EngineFailure::Local(crate::connections::local::Failure::Protocol),
+    );
+    assert_eq!(key, (vec!["s1".to_owned()], vec![false], false, true));
+    assert_eq!(local, key);
 }
