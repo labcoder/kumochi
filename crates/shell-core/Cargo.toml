@@ -137,6 +137,9 @@ objc2-foundation = { version = "=0.3.2", default-features = false, features = [
 [target.'cfg(any(windows, target_os = "macos"))'.dev-dependencies]
 kumochi-brain = { path = "../brain", features = ["test-support"] }
 
+[target.'cfg(windows)'.dev-dependencies]
+kumochi-storage = { path = "../storage", features = ["test-support"] }
+
 [features]
 # The fixtures the shell's tests share with the core's.
 test-support = []

@@ -89,6 +89,7 @@ impl Shell {
         self.openings += 1;
         self.opening = Some(self.openings);
         self.clear_said = None;
+        self.folder_failed = false;
         self.about.failed = false;
     }
 
@@ -363,6 +364,7 @@ impl Shell {
     fn privacy_display(&self) -> PrivacyDisplay {
         PrivacyDisplay {
             screen_hold_wired: matches!(self.scenes, Scenes::Drawn(_)) && self.counter.is_some(),
+            folder_failed: self.folder_failed,
             ..PrivacyDisplay::new(&self.prefs, &self.chat.runs(), self.clear_said)
         }
     }

@@ -223,6 +223,8 @@ pub(crate) enum NativeEvent {
     DocumentFailed,
     /// The sign-in entry as the system read it back, and whether it refused the change asked.
     Login(Option<LoginState>, bool),
+    /// The profile's folder wasn't there to open, or the system didn't open it.
+    ProfileFolderFailed,
     PreviewSubmitted(voice_settings::PreviewReceipt),
     Welcome {
         window: u64,
@@ -317,6 +319,7 @@ impl fmt::Debug for NativeEvent {
             Self::Documents(_) => "Documents",
             Self::DocumentFailed => "DocumentFailed",
             Self::Login(..) => "Login",
+            Self::ProfileFolderFailed => "ProfileFolderFailed",
             Self::PreviewSubmitted(..) => "PreviewSubmitted",
             Self::Chat(_, _) => "Chat",
             Self::Tasks(_, _) => "Tasks",
@@ -666,6 +669,8 @@ pub(crate) enum Next {
     Document(crate::platform::settings_view::Document),
     /// Read the system's sign-in entry, after making it `On` or `Off` when one is asked.
     Login(Option<LoginState>),
+    /// Open the profile's folder in the system's file manager.
+    ProfileFolder,
     /// The bind's first final outcome, for its log line.
     Bound(Verdict),
     /// The binding ended with its marker's window or its proxy while no bind was out, for its log
@@ -873,6 +878,8 @@ pub(crate) struct Shell {
     clear_said: Option<Text>,
     /// Open when Windows starts, as the system's entry last read.
     login: crate::platform::settings_view::LoginDisplay,
+    /// The profile's folder didn't open, until the next press or Settings visit.
+    folder_failed: bool,
     /// The documents the platform found to open, and whether the last one failed to, until the
     /// next Settings visit.
     about: crate::platform::settings_view::AboutDisplay,
@@ -948,6 +955,7 @@ impl Shell {
                 offered: Os::LOGIN,
                 ..Default::default()
             },
+            folder_failed: false,
             about: crate::platform::settings_view::AboutDisplay::default(),
         }
     }
@@ -1151,6 +1159,10 @@ impl Shell {
                 self.login.state = state;
                 self.login.busy = None;
                 self.login.refused = refused;
+                None
+            }
+            NativeEvent::ProfileFolderFailed => {
+                self.folder_failed = true;
                 None
             }
             NativeEvent::PreviewSubmitted(receipt) => {
