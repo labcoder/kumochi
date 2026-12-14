@@ -142,13 +142,17 @@ fn repair_turn_speaks_and_shows_the_reply_and_stores_the_repair_as_a_note() {
     assert_eq!(output(&retry), (String::new(), Vec::new()));
     let note = round(&retry).text.as_ref().expect("stored note");
     assert_eq!(&**note, "");
-    let notes = note.events();
-    assert_eq!(notes.len(), 2);
-    assert_eq!(notes[1].kind, EventKind::ToolCall);
-    assert_eq!(notes[0].kind, EventKind::Note);
     assert_eq!(
-        notes[0].text,
-        Some("I need to fix it.\n\nI'll check again.")
+        note.events()
+            .iter()
+            .map(|row| (row.kind, row.text))
+            .collect::<Vec<_>>(),
+        [
+            (EventKind::Note, Some("I need to fix it.")),
+            (EventKind::ToolCall, None),
+            (EventKind::Note, Some("\n\nI'll check again.")),
+        ],
+        "the call stays where it was heard, between the notes"
     );
     next_offering(&mut core, 3, &[T]);
 
@@ -827,8 +831,8 @@ fn responses_replay_keeps_a_failed_calls_retry_note_out_of_chat_and_speech() {
             .collect::<Vec<_>>(),
         [
             (EventKind::Note, Some(note.as_str())),
-            (EventKind::AssistantText, Some(final_text)),
             (EventKind::ToolCall, None),
+            (EventKind::AssistantText, Some(final_text)),
         ]
     );
     assert_no_preview(&format!("{written:?}"), SENTINEL);
