@@ -1,19 +1,22 @@
 //! A typed send that asks for the screen (OSC-1105): numbered under the pictured limit and
 //! stamped at the press, covered as a hold's release is, and written once, only after its last
-//! exclude and the screen watch's start. The box keeps its words meanwhile; an end before the
-//! write writes nothing. Dormant: no view ticks the check while `TYPED_SCREEN` is off.
+//! exclude and the screen watch's start. Its custody permit rides the cover, so the box's words
+//! are claimed once written and come home by custody's rules otherwise; an end before the write
+//! writes nothing and gives the permit back. Dormant: no view ticks the check while
+//! `TYPED_SCREEN` is off.
 
 use std::time::Instant;
 
 use kumochi_protocol::geometry::ReleasePointer;
 use kumochi_protocol::message::{CaptureFor, LeaseGeneration, RunOrigin};
-use kumochi_shell_core::presence::typing::{Decision, ScreenCheck, Submission, Ticked, Unpictured};
-use kumochi_shell_core::runs::Target;
+use kumochi_shell_core::custody::Source;
+use kumochi_shell_core::presence::typing::{Decision, ScreenCheck, Ticked, Unpictured};
+use kumochi_shell_core::runs::Claimed;
 use kumochi_shell_core::strings::Text;
 
 use super::super::{Admission, Scenes, Shell};
 use super::Visit;
-use super::compose::Told;
+use super::boxed::{BoxTold, Covering, OwedPermit, refusal};
 
 /// A pictured send from `visit`'s box on `pair`, waiting for its cover and the watch's start.
 /// No `Debug`: it carries the words and where the pointer was.
@@ -22,7 +25,9 @@ pub(super) struct ScreenSend {
     pair: u64,
     turn: u32,
     words: String,
-    to: Target,
+    /// Where the box pressed: the write's clear goes there.
+    source: Source,
+    owed: OwedPermit,
     ticked: Ticked,
     /// The check it used: the write goes only while it stands, and Esc gives it back.
     check: ScreenCheck,
@@ -47,15 +52,6 @@ pub(super) fn taken(
     };
     ScreenCheck::take(check, now, decision)
         .map(|taken| taken.map(|ticked_now| (ticked_now, ticked)))
-}
-
-/// A pictured send's local refusal: the words stay in the box, which shows why.
-pub(super) fn refusal(sent: String, to: Target) -> Told {
-    Told::Answered {
-        sent,
-        submission: Submission::Refused(Text::TypedScreenFailed),
-        to,
-    }
 }
 
 impl Shell {
@@ -84,35 +80,22 @@ impl Shell {
         self.chat.0.borrow().compose.covering.is_some()
     }
 
-    /// A send decided with the check ticked: refused here, or numbered, stamped and covered.
-    pub(super) fn typed_screen_send(
-        &mut self,
-        visit: Visit,
-        words: String,
-        to: Target,
-        taken: Result<(Ticked, ScreenCheck), Unpictured>,
-        now: Instant,
-    ) {
-        let (ticked, check) = match taken {
-            Ok(taken) => taken,
-            Err(Unpictured::Working) => {
-                return self.typed_told(Told::Answered {
-                    sent: words,
-                    submission: Submission::Refused(Text::TypedScreenWorking),
-                    to,
-                });
-            }
-            Err(Unpictured::Moved) => return self.typed_told(refusal(words, to)),
-        };
+    /// A send custody let go with the check ticked: refused here, or numbered, stamped and covered.
+    pub(super) fn typed_screen_send(&mut self, covering: Covering, now: Instant) {
+        let Covering {
+            visit,
+            source,
+            words,
+            owed,
+            ticked,
+            check,
+        } = covering;
         let turn = self.chat.runs().pictured_turn(&words);
         let turn = match turn {
             Ok(turn) => turn,
             Err(refused) => {
-                return self.typed_told(Told::Answered {
-                    sent: words,
-                    submission: Submission::from(Err(refused)),
-                    to,
-                });
+                let text = refusal(refused);
+                return self.chat.0.borrow_mut().unsent(owed, source.editor, text);
             }
         };
         let pair = self.open_session().map(|session| session.generation());
@@ -122,14 +105,16 @@ impl Shell {
             Scenes::Refused(_) => None,
         };
         let (Some(pair), Some(t_qpc), Some(pointer)) = (pair, t_qpc, pointer) else {
-            return self.typed_told(refusal(words, to));
+            let text = Some(Text::TypedScreenFailed);
+            return self.chat.0.borrow_mut().unsent(owed, source.editor, text);
         };
         self.chat.0.borrow_mut().compose.covering = Some(ScreenSend {
             visit,
             pair,
             turn,
             words,
-            to,
+            source,
+            owed,
             ticked,
             check,
             t_qpc,
@@ -176,7 +161,8 @@ impl Shell {
         let Some(ScreenSend {
             pair,
             words,
-            to,
+            source,
+            owed,
             ticked,
             t_qpc,
             pointer,
@@ -192,7 +178,7 @@ impl Shell {
         let (Some(session), Some(excluded_qpc), true, true) =
             (session, excluded_qpc, started, stands)
         else {
-            return self.typed_refused(turn, words, to, lease);
+            return self.typed_refused(turn, owed, source, lease);
         };
         let release = ticked.release(lease, t_qpc, excluded_qpc, pointer);
         let audio = self.link.audio_session();
@@ -200,22 +186,23 @@ impl Shell {
             let mut m = self.chat.0.borrow_mut();
             m.runs.pictured_turn(&words) == Ok(turn)
                 && (m.runs)
-                    .submit_pictured(&words, audio, release, |message| {
+                    .submit_claimed(&words, audio, Claimed::Pictured(release), |message| {
                         self.link.send_data(&session, message)
                     })
                     .is_ok()
         };
         if !sent {
-            return self.typed_refused(turn, words, to, lease);
+            return self.typed_refused(turn, owed, source, lease);
         }
         self.capture.publish(lease, pair, CaptureFor::Turn(turn));
         let mut m = self.chat.0.borrow_mut();
-        m.compose.pictured = Some((pair, turn));
-        m.compose.told.push(Told::Answered {
-            sent: words,
-            submission: Submission::Sent,
-            to,
-        });
+        m.compose.pictured = Some((pair, turn, source.editor));
+        let clear = (m.compose.boxes.custody)
+            .sent(owed.take(), turn, words.as_str().into())
+            .clear;
+        if let Some(write) = clear {
+            m.tell(BoxTold::Clear { write, sent: words });
+        }
         drop(m);
         self.typed_gave_way(now);
     }
@@ -226,7 +213,11 @@ impl Shell {
             return false;
         };
         self.drive(|driver| driver.marks_dropped_for(RunOrigin::Typed { turn }));
-        self.typed_told(refusal(send.words, send.to));
+        let text = Some(Text::TypedScreenFailed);
+        self.chat
+            .0
+            .borrow_mut()
+            .unsent(send.owed, send.source.editor, text);
         true
     }
 
@@ -240,11 +231,7 @@ impl Shell {
         self.drive(|driver| driver.marks_dropped_for(RunOrigin::Typed { turn: send.turn }));
         let mut m = self.chat.0.borrow_mut();
         m.compose.screen = Some(send.check);
-        m.compose.told.push(Told::Answered {
-            sent: send.words,
-            submission: Submission::Blank,
-            to: send.to,
-        });
+        m.unsent(send.owed, send.source.editor, None);
         true
     }
 
@@ -273,18 +260,26 @@ impl Shell {
         }
     }
 
+    /// Runs `during` with the cover's guard lifted, its send and permit kept aside meanwhile.
+    #[cfg(test)]
+    pub(in crate::platform::shell) fn without_cover_for_tests(
+        &mut self,
+        during: impl FnOnce(&mut Self),
+    ) {
+        let covering = self.chat.0.borrow_mut().compose.covering.take();
+        during(self);
+        self.chat.0.borrow_mut().compose.covering = covering;
+    }
+
     fn take_covering(&mut self, turn: u32) -> Option<ScreenSend> {
         (self.chat.0.borrow_mut().compose.covering).take_if(|send| send.turn == turn)
     }
 
-    /// A covered send that didn't go: its lease goes back unseen, and the box keeps its words.
-    fn typed_refused(&mut self, turn: u32, words: String, to: Target, lease: LeaseGeneration) {
+    /// A covered send that didn't go: its lease goes back unseen, and its permit to custody.
+    fn typed_refused(&mut self, turn: u32, owed: OwedPermit, at: Source, lease: LeaseGeneration) {
         self.capture.revoked(lease);
         self.drive(|driver| driver.marks_dropped_for(RunOrigin::Typed { turn }));
-        self.typed_told(refusal(words, to));
-    }
-
-    fn typed_told(&mut self, told: Told) {
-        self.chat.0.borrow_mut().compose.told.push(told);
+        let text = Some(Text::TypedScreenFailed);
+        self.chat.0.borrow_mut().unsent(owed, at.editor, text);
     }
 }

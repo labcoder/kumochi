@@ -2153,4 +2153,80 @@ mod tests {
             "{left}"
         );
     }
+
+    thread_local! {
+        static ADMIT: std::cell::Cell<Option<async_channel::Sender<bool>>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// A box on Kumo's projected slot whose host is admitted or hidden as the test says.
+    struct Hidden;
+
+    impl Component for Hidden {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            use kumochi_shell_core::custody::{Custody, SlotKey};
+
+            let admitted = signal(false);
+            let (admit, admits) = async_channel::unbounded();
+            ADMIT.set(Some(admit));
+            drop(nsh_core::element::spawn(async move {
+                while let Ok(shown) = admits.recv().await {
+                    admitted.set(shown);
+                }
+            }));
+            let slot = Some((SlotKey::Kumo, Custody::default().pane()));
+            let state = BoxState {
+                composer: signal(compose::Composer {
+                    online: true,
+                    slot,
+                    ..compose::Composer::default()
+                }),
+                ..BoxState::fixture("", admitted)
+            };
+            let events = BoxEvents {
+                changed: |_: &str| {},
+                focused: || {},
+                dismiss: || {},
+                compose: |input| {
+                    let asked = match input {
+                        compose::Input::Box(BoxInput::Enter { .. }) => "Enter".to_owned(),
+                        other => format!("{other:?}"),
+                    };
+                    ASKED.with_borrow_mut(|all| all.push(asked));
+                },
+            };
+            field(element_ref(), state, || false, (), events)
+        }
+    }
+
+    /// A hidden host's box never enters the slot the pump projects, and hiding one that entered
+    /// changes nothing (B2). Mutation: follow the projection whether the host is admitted or not.
+    #[test]
+    fn a_hidden_hosts_box_never_enters() {
+        ASKED.with_borrow_mut(Vec::clear);
+        let mut core = Core::new(
+            TextEngine::default(),
+            Extent::new(Points(520.0), Points(600.0)),
+        );
+        core.set_tokens(palette::tokens().expect("the product theme"));
+        core.mount_root(&Root::new::<Hidden>(|| ()));
+        drop(core.commit().expect("the box mounted"));
+        let admit = ADMIT.take().expect("mounted");
+        let mut asked = |shown: bool| {
+            admit.try_send(shown).expect("the view listens");
+            core.run_component_tasks();
+            drop(core.commit());
+            ASKED.with_borrow_mut(std::mem::take)
+        };
+        assert_eq!(ASKED.with_borrow_mut(std::mem::take), Vec::<String>::new());
+        let entered = asked(true);
+        assert_eq!(
+            entered.last().map(String::as_str),
+            Some("Enter"),
+            "{entered:?}"
+        );
+        assert_eq!(asked(false), Vec::<String>::new(), "hiding changes nothing");
+    }
 }

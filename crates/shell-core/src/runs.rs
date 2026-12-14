@@ -13,6 +13,7 @@ use std::time::Instant;
 
 mod choice;
 mod claimed;
+pub use claimed::Claimed;
 mod clear;
 mod erase;
 pub use choice::{Choice, MODEL_READ_RETRY, MODEL_READ_TIME, MODEL_WRITE_TIME};
@@ -39,7 +40,6 @@ use kumochi_protocol::message::{
 #[cfg(any(test, feature = "test-support"))]
 use crate::drawing::Scene;
 use crate::drawing::{Broken, Chunk, Drawing, Effect};
-use crate::presence::typing::Pictured;
 use crate::speaker::Frontier;
 
 /// The most streamed answer text kept until history replaces it, from the end [guess].
@@ -1149,27 +1149,6 @@ impl Runs {
         send: impl FnOnce(DataToBrain) -> bool,
     ) -> Result<(), Refused> {
         self.submit_typed(text, audio, ScreenChoice::None, send)
-    }
-
-    /// Sends a typed turn that asks for the screen `pictured` covered, as
-    /// [`Runs::submit_with_audio`] sends one without it. A refusal before its run is named gives
-    /// its words back.
-    ///
-    /// # Errors
-    /// [`Refused`] says why the turn wasn't sent.
-    pub fn submit_pictured(
-        &mut self,
-        text: &str,
-        audio: AudioSession,
-        pictured: Pictured,
-        send: impl FnOnce(DataToBrain) -> bool,
-    ) -> Result<(), Refused> {
-        self.submit_typed(
-            text,
-            audio,
-            ScreenChoice::Screen(Box::new(pictured.0)),
-            send,
-        )
     }
 
     fn submit_typed(

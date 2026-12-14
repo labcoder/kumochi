@@ -198,7 +198,8 @@ covered, then stamped at the press with the input counter and the pointer. Its l
 `TextSubmit { Screen }` carries both readings and is written only after the screen watch starts;
 the lease stays published for that turn until the brain answers it. Esc, a moved box, target or connection,
 a failed cover or a turn number that moved meanwhile writes nothing, gives the lease back and keeps
-the words in the box. A ticked send that would stop a working task is refused locally. Only tests
+the words in the box. Custody holds the words from press to frame, as for any box send
+([custody.md](custody.md)). A ticked send that would stop a working task is refused locally. Only tests
 tick the check until typed screen is switched on (OSC-1105).
 
 The picture is carried for the whole run, as a hold's is, on every route. ChatGPT re-adds it to

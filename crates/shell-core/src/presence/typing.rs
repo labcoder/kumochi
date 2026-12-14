@@ -227,7 +227,7 @@ pub enum Unpictured {
 pub struct Ticked(NoticeRevision);
 
 impl Ticked {
-    /// The release [`Runs::submit_pictured`] sends once the screen is covered.
+    /// The release [`Runs::submit_claimed`] sends pictured once the screen is covered.
     pub fn release(
         self,
         lease: LeaseGeneration,
