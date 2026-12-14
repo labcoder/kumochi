@@ -736,6 +736,14 @@ fn build_args(shell: Shell, features: Option<&'static str>) -> Vec<&'static str>
 
 /// The Dev shell and brain binaries Cargo builds now, by executable name.
 fn build(shell: Shell, features: Option<&'static str>) -> Result<Vec<(String, PathBuf)>> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .context("xtask lives inside the workspace")?;
+    let mut selection = vec!["--package", shell.package().0, "--package", "kumochi-brain"];
+    if let Some(features) = features {
+        selection.extend(["--features", features]);
+    }
+    crate::check_core::refuse_storage_hooks(root, "all", &selection)?;
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let mut metadata = Command::new(&cargo);
     metadata.args(["metadata", "--format-version", "1", "--no-deps", "--locked"]);

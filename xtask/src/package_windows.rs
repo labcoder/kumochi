@@ -76,17 +76,18 @@ fn parse(args: impl Iterator<Item = String>) -> Result<(Shell, PathBuf)> {
 }
 
 fn package(root: &Path, output: &Path, shell: Shell) -> Result<u64> {
+    let selection: Vec<&str> = shell
+        .packages()
+        .into_iter()
+        .flat_map(|name| ["--package", name])
+        .collect();
+    crate::check_core::refuse_storage_hooks(root, TARGET, &selection)?;
     let cache = root.join("target/package-windows-build");
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let status = Command::new(cargo)
         .current_dir(root)
         .args(["build", "--locked", "--release", "--target", TARGET])
-        .args(
-            shell
-                .packages()
-                .into_iter()
-                .flat_map(|name| ["--package", name]),
-        )
+        .args(&selection)
         .args(["--bins", "--target-dir"])
         .arg(&cache)
         .status()
