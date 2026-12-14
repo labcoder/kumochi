@@ -543,8 +543,8 @@ mod tests {
         std::fs::write(&arrival, b"arrival").unwrap();
         assert_eq!(
             std::fs::rename(&arrival, &target).map_err(|error| error.raw_os_error()),
-            Err(Some(32)),
-            "the published final's handle refuses a replacement"
+            Err(Some(5)),
+            "the published final's handle refuses a replacement (ERROR_ACCESS_DENIED)"
         );
         drop(published);
         assert_eq!(

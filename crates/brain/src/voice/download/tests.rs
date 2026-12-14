@@ -1965,8 +1965,8 @@ async fn a_failed_publish_rolls_back_only_the_libraries_it_published() {
     );
     assert_eq!(
         replacement.recv().expect("the hook ran"),
-        Err(Some(32)),
-        "the published library's held handle refuses a replacement"
+        Err(Some(5)),
+        "the published library's held handle refuses a replacement (ERROR_ACCESS_DENIED)"
     );
     assert_eq!(
         listed(&dir),
