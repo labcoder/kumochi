@@ -1549,6 +1549,8 @@ fn reader_before(state: &ViewState, cause: Cause) -> Option<(f32, f32)> {
 /// typed sample, which the engine orders with the offset.
 fn reader_moved(surface: &Surface, view: &NshView, before: (f32, f32)) {
     // Input pumped inside a mount item is real, but the geometry is not yet committed.
+    // shortcut: collects the mounted cells on each reader move where Windows walks them in place;
+    // visit them without a list if native checklist §16.6's CPU measurement shows the cost.
     let cells = surface
         .mounter
         .try_borrow()
@@ -2980,37 +2982,8 @@ pub(crate) fn command(surface: &Rc<Surface>, view: &NshView, command: &Command) 
         let center = center.map(|c| Offset::new(c.x.0, c.y.0));
         return zoom_to(surface, view, scale, center, animated);
     }
-    let (target, animated) = {
-        let mut state = view.state_mut();
-        let lims = limits(&state);
-        let Some(s) = state.scroll.as_mut() else {
-            return;
-        };
-        let inset = s.behavior.content_inset.map(|v| v.0);
-        let p = pos(s);
-        let (target, animated) = match *command {
-            Command::ScrollTo { x, y, animated } => {
-                let to = Offset::new(x.0 + inset.left, y.0 + inset.top);
-                // Zoomed content goes to both; any other view along its axis.
-                let to = if s.behavior.zooms() {
-                    to
-                } else {
-                    p.with(s.horizontal, to.along(s.horizontal))
-                };
-                (to, animated)
-            }
-            Command::ScrollToEnd { animated } => {
-                (p.with(s.horizontal, lims.1.along(s.horizontal)), animated)
-            }
-            Command::ScrollToIndex { .. } => {
-                log::debug!("scroll: {command:?} is not supported");
-                return;
-            }
-            _ => return,
-        };
-        s.applied = s.applied.wrapping_add(1);
-        s.live.report = true;
-        (clamp(target, lims), animated)
+    let Some((target, animated)) = commanded(&mut view.state_mut(), command) else {
+        return;
     };
     interrupt(surface, view);
     if animated {
@@ -3019,6 +2992,43 @@ pub(crate) fn command(surface: &Rc<Surface>, view: &NshView, command: &Command) 
         moved_to(surface, view, target, Cause::Other);
     }
     report(surface, view);
+}
+
+/// Applies a counted scroll `command` to `state`: where it goes and
+/// whether it animates, `None` for a command it does not move by.
+fn commanded(state: &mut ViewState, command: &Command) -> Option<(Offset, bool)> {
+    let lims = limits(state);
+    let Some(s) = state.scroll.as_mut() else {
+        return None;
+    };
+    let inset = s.behavior.content_inset.map(|v| v.0);
+    let p = pos(s);
+    let (target, animated) = match *command {
+        Command::ScrollTo { x, y, animated } => {
+            let to = Offset::new(x.0 + inset.left, y.0 + inset.top);
+            // Zoomed content goes to both; any other view along its axis.
+            let to = if s.behavior.zooms() {
+                to
+            } else {
+                p.with(s.horizontal, to.along(s.horizontal))
+            };
+            (to, animated)
+        }
+        Command::ScrollToEnd { animated } => {
+            (p.with(s.horizontal, lims.1.along(s.horizontal)), animated)
+        }
+        Command::ScrollToIndex { .. } => {
+            log::debug!("scroll: {command:?} is not supported");
+            return None;
+        }
+        _ => return None,
+    };
+    s.applied = s.applied.wrapping_add(1);
+    s.live.report = true;
+    // The command owns the offset now: trackpad input not yet shown is
+    // superseded, never delivered as reading with the command's count.
+    s.live.resampled = None;
+    Some((clamp(target, lims), animated))
 }
 
 // Zooming.
@@ -4622,6 +4632,41 @@ mod tests {
             0.0,
         );
         assert_eq!(let_go(200.0, 200.0, 3.0), Motion::Still(200.0));
+    }
+
+    /// End or Latest while a trackpad move is buffered, not yet shown: the
+    /// command takes the offset from what shows, and the superseded move is
+    /// never shown later as reading stamped with the command's count.
+    #[test]
+    fn a_counted_command_supersedes_trackpad_input_not_yet_shown() {
+        let mut state = ViewState::new(2, ViewKind::Scroll);
+        state.frame.size = size(Points(300.0), Points(100.0));
+        let at = |y: f32| Offset::new(0.0, y);
+        {
+            let s = state.scroll.as_mut().unwrap();
+            s.content = (300.0, 2000.0);
+            s.behavior.reader_scope = Some(37);
+            s.y = 100.0;
+            let mut r = Resampled {
+                points: Default::default(),
+                interval: EVENT_INTERVAL,
+            };
+            r.points.push_back((0.0, at(100.0)));
+            r.push(8.0, at(140.0));
+            s.live.resampled = Some(r);
+            assert_eq!(goal(s), at(140.0));
+        }
+        assert_eq!(
+            commanded(&mut state, &Command::ScrollToEnd { animated: false }),
+            Some((at(1900.0), false))
+        );
+        let s = state.scroll.as_ref().unwrap();
+        assert_eq!(s.applied, 1);
+        assert_eq!(
+            goal(s),
+            at(100.0),
+            "no buffered reader move outlives the command"
+        );
     }
 
     struct Node(ViewState, Vec<Node>);
