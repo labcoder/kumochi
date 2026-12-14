@@ -1,6 +1,7 @@
 //! The model server on this computer the local route answers on: its endpoint, model and
-//! generation tag, and the fence every engine built for it holds. An explicit check makes it
-//! Ready: a bounded `/v1/models` read that must list the saved model. Nothing in a shipped build
+//! generation tag, whether its model takes pictures, and the fence every engine built for it
+//! holds. An explicit check makes it Ready: a bounded `/v1/models` read that must list the saved
+//! model. Nothing in a shipped build
 //! starts one while [`LOCAL_CHAT`] is off (docs/development/engines.md, "The local server's
 //! check").
 //!
@@ -12,7 +13,7 @@ use tokio::task::JoinHandle;
 use super::account::Event;
 use super::{Brain, Full, Link};
 use crate::connections::local::Failure;
-use crate::connections::local::catalog;
+use crate::connections::local::catalog::{self, Listed};
 use crate::connections::local::endpoint::LoopbackEndpoint;
 use crate::connections::model::budget::Budget;
 use crate::connections::model::fence::Fence;
@@ -27,12 +28,33 @@ pub(super) struct LocalServer {
     endpoint: LoopbackEndpoint,
     model: ModelSlug,
     tag: ConnectionTag,
+    /// Its saver says its model takes pictures, and its list didn't say it reads text alone.
+    pictures: bool,
     pub(super) fence: Fence,
 }
 
 impl LocalServer {
     fn is(&self, saved: &SavedServer) -> bool {
         self.tag == saved.tag && self.endpoint == saved.endpoint && self.model == saved.model
+    }
+
+    /// Its one model, under its tag, listed as taking pictures only while it does.
+    fn ready(&self) -> Ready {
+        Ready {
+            connection: self.tag,
+            models: vec![ModelInfo {
+                slug: self.model.clone(),
+                display_name: ModelName::new(self.model.as_str()).expect("a slug is a name"),
+                supported_efforts: None,
+            }],
+            images: self
+                .pictures
+                .then(|| self.model.clone())
+                .into_iter()
+                .collect(),
+            #[cfg(any(test, debug_assertions, feature = "gate-fixture"))]
+            trusted_draw: false,
+        }
     }
 }
 
@@ -43,6 +65,9 @@ pub(super) struct SavedServer {
     pub(super) endpoint: LoopbackEndpoint,
     pub(super) model: ModelSlug,
     pub(super) tag: ConnectionTag,
+    /// Whether the user said this model takes pictures. Not part of the server's identity: the
+    /// model list can only take it back, and turning it off takes effect before any check answers.
+    pub(super) pictures: bool,
 }
 
 /// A check that hasn't answered: the server it checks, under its own fence.
@@ -149,7 +174,7 @@ impl Brain {
                 .claims
                 .push((saved.tag, saved.endpoint, saved.model.clone()));
         }
-        let generation = self.local.generation;
+        let (generation, pictures) = (self.local.generation, saved.pictures);
         let fence = Fence::default();
         let probe = fence.clone();
         let events = self.account.reads_tx.clone();
@@ -165,6 +190,13 @@ impl Brain {
             task,
         });
         if unchanged {
+            // Pictures turned off stop at once; turned on, they wait for the list.
+            let server = self.local.server.as_mut().expect("an unchanged server");
+            if server.pictures && !pictures {
+                server.pictures = false;
+                let ready = server.ready();
+                return self.report_local(Availability::Ready(ready), link);
+            }
             return Ok(());
         }
         self.local.retire();
@@ -172,11 +204,12 @@ impl Brain {
     }
 
     /// A check's answer, taken once: an answer for a check that ended or was replaced changes
-    /// nothing. A listed model makes the server Ready; anything else retires it.
+    /// nothing. A listed model makes the server Ready, taking pictures only when its saver says
+    /// so and its list doesn't say it reads text alone; anything else retires it.
     pub(super) fn local_checked(
         &mut self,
         generation: u64,
-        result: Result<bool, Failure>,
+        result: Result<Listed, Failure>,
         link: Option<&mut Link<'_, '_>>,
     ) -> Result<(), Full> {
         let Some(LocalCheck { saved, fence, .. }) = self
@@ -186,24 +219,32 @@ impl Brain {
         else {
             return Ok(());
         };
-        let unchanged = self
-            .local
-            .server
-            .as_ref()
-            .is_some_and(|server| server.is(&saved));
         let reason = match result {
-            Ok(true) if unchanged => return Ok(()),
-            Ok(true) => {
-                let ready = ready(&saved);
-                self.local.server = Some(LocalServer {
-                    endpoint: saved.endpoint,
-                    model: saved.model,
-                    tag: saved.tag,
-                    fence,
-                });
+            Ok(Listed::No) => model_unavailable(),
+            Ok(listed) => {
+                let pictures = saved.pictures && listed == Listed::Yes;
+                let server = match self
+                    .local
+                    .server
+                    .as_mut()
+                    .filter(|server| server.is(&saved))
+                {
+                    Some(server) if server.pictures == pictures => return Ok(()),
+                    Some(server) => {
+                        server.pictures = pictures;
+                        server
+                    }
+                    None => self.local.server.insert(LocalServer {
+                        endpoint: saved.endpoint,
+                        model: saved.model,
+                        tag: saved.tag,
+                        pictures,
+                        fence,
+                    }),
+                };
+                let ready = server.ready();
                 return self.report_local(Availability::Ready(ready), link);
             }
-            Ok(false) => model_unavailable(),
             Err(failure) => failure.user_error(),
         };
         self.local.retire();
@@ -226,21 +267,6 @@ impl Brain {
     }
 }
 
-/// The saved server's one model, under its tag.
-fn ready(saved: &SavedServer) -> Ready {
-    Ready {
-        connection: saved.tag,
-        models: vec![ModelInfo {
-            slug: saved.model.clone(),
-            display_name: ModelName::new(saved.model.as_str()).expect("a slug is a name"),
-            supported_efforts: None,
-        }],
-        images: Vec::new(),
-        #[cfg(any(test, debug_assertions, feature = "gate-fixture"))]
-        trusted_draw: false,
-    }
-}
-
 #[cfg(test)]
 mod tests;
 
@@ -257,26 +283,25 @@ impl Brain {
         let Some((endpoint, model, tag)) = server else {
             return self.report_local(Availability::Unavailable(ErrorKey::LocalOff.into()), None);
         };
-        let saved = SavedServer {
-            endpoint,
-            model,
-            tag,
-        };
         if !self
             .local
             .claims
             .iter()
             .any(|(claimed, ..)| *claimed == tag)
         {
-            self.local.claims.push((tag, endpoint, saved.model.clone()));
+            self.local.claims.push((tag, endpoint, model.clone()));
         }
-        let ready = ready(&saved);
-        self.local.server = Some(LocalServer {
-            endpoint,
-            model: saved.model,
-            tag,
-            fence: Fence::default(),
-        });
+        let ready = self
+            .local
+            .server
+            .insert(LocalServer {
+                endpoint,
+                model,
+                tag,
+                pictures: false,
+                fence: Fence::default(),
+            })
+            .ready();
         self.report_local(Availability::Ready(ready), None)
     }
 }

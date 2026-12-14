@@ -8,6 +8,7 @@ use std::ops::ControlFlow;
 
 use kumochi_protocol::message::ModelSlug;
 
+use super::anthropic::encode::NOTE;
 use super::{CallId, Opaque, ToolName, TurnEvent};
 use crate::connections::chat::reader::{Broken, End, Piece};
 use crate::connections::chat::request::{
@@ -17,11 +18,12 @@ use crate::context::{InputItem, Jpeg, ModelRequest, Role};
 
 /// `request` as a Chat Completions body for `model`: the instructions as `system`, then each
 /// message, each stored call joined to the assistant text before it, each result as a `tool`
-/// message, and a picture joined to the user message it follows.
+/// message, and a picture and each developer line joined to the user message they follow, the
+/// line as a `Kumochi note:`, since the servers' chat templates don't all take a developer role.
 ///
 /// # Errors
-/// [`Refused`] for a developer line, a history call, a screen draw, a native item that isn't a
-/// stored chat call, a picture that doesn't follow a user message, or a body [`ChatBody::new`]
+/// [`Refused`] for a history call, a screen draw, a native item that isn't a stored chat call, a
+/// picture or developer line that doesn't follow a user message, or a body [`ChatBody::new`]
 /// refuses.
 pub(crate) fn encode(model: &ModelSlug, request: &ModelRequest) -> Result<ChatBody, Refused> {
     let mut parts: Vec<Part<'_>> = Vec::with_capacity(request.input.len());
@@ -30,7 +32,7 @@ pub(crate) fn encode(model: &ModelSlug, request: &ModelRequest) -> Result<ChatBo
             InputItem::Message {
                 role: Role::User,
                 text,
-            } => parts.push(Part::User(text, None)),
+            } => parts.push(Part::User(Cow::Borrowed(text), None)),
             InputItem::Message {
                 role: Role::Assistant,
                 text,
@@ -54,14 +56,19 @@ pub(crate) fn encode(model: &ModelSlug, request: &ModelRequest) -> Result<ChatBo
                 Some(Part::User(_, picture @ None)) => *picture = Some(jpeg),
                 _ => return Err(Refused),
             },
-            // shortcut: no developer line reaches a local request until the screen's lines do in
-            // OSC-1134's PR 3, which joins them to their user message as `Kumochi note:`.
             InputItem::Message {
                 role: Role::Developer,
-                ..
-            }
-            | InputItem::FunctionCall { .. }
-            | InputItem::ScreenDraw(_) => return Err(Refused),
+                text,
+            } => match parts.last_mut() {
+                Some(Part::User(open, _)) => {
+                    let open = open.to_mut();
+                    open.push_str("\n\n");
+                    open.push_str(NOTE);
+                    open.push_str(text);
+                }
+                _ => return Err(Refused),
+            },
+            InputItem::FunctionCall { .. } | InputItem::ScreenDraw(_) => return Err(Refused),
         }
     }
     let calls: Vec<Vec<Call<'_>>> = parts
@@ -88,7 +95,7 @@ pub(crate) fn encode(model: &ModelSlug, request: &ModelRequest) -> Result<ChatBo
 
 /// A message being gathered from the request's items.
 enum Part<'a> {
-    User(&'a str, Option<&'a Jpeg>),
+    User(Cow<'a, str>, Option<&'a Jpeg>),
     Assistant(Cow<'a, str>, Vec<StoredCall>),
     Tool(&'a str, &'a str),
 }

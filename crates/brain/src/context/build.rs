@@ -165,7 +165,7 @@ fn assemble(
     })
 }
 
-fn append_drawings(
+pub(super) fn append_drawings(
     input: &mut [InputItem],
     drawings: &crate::drawing::Digest,
     picture: Option<&PictureRecipient>,

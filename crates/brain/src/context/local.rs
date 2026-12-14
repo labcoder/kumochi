@@ -1,20 +1,26 @@
 //! A local task's request: the app's instructions, the task's own turns, answers and stored rounds,
-//! and the one tool a local model is offered, read before anything else a build adds (summaries,
-//! notes, time, drawings, screens).
+//! the drawings on screen, and the one tool a local model is offered. Nothing else a build adds
+//! (summaries, notes, time) is read; the screen's picture and lines are added at admission.
 
 use std::collections::BTreeSet;
 
 use kumochi_protocol::message::{ConnectionKind, RunId, ThreadId, ThreadKind};
 
 use super::bound::{fixed_bytes, item_bytes};
-use super::build::{instructions, render, runs};
-use super::{Body, BuildError, Built, ConnectionTag, InputItem, ModelRequest, Origin, RunSnapshot};
+use super::build::{append_drawings, instructions, render, runs};
+use super::{
+    Body, BuildError, Built, ConnectionTag, InputItem, ModelRequest, Origin, PictureRecipient,
+    RunSnapshot,
+};
+use crate::drawing::Digest;
 use crate::engines::DRAW;
 use crate::store::choice::StoredChoice;
 use crate::store::context::Snapshot;
 
 /// Builds the next request of `run` in local task `thread` within `bound` bytes, keeping the
-/// newest whole runs that fit, then ends `snapshot`. The model is offered `draw` alone.
+/// newest whole runs that fit, then ends `snapshot`. The model is offered `draw` alone. The
+/// current run's turn says which `drawings` are on screen: those `picture`, this run's own route
+/// and model when it may be sent the screen, sees, or the ones off the screen.
 ///
 /// # Errors
 /// [`BuildError::Unbound`] unless the thread is a live task whose own saved route is local;
@@ -26,9 +32,17 @@ pub(crate) fn build_local(
     run: &RunSnapshot,
     thread: ThreadId,
     current: RunId,
+    picture: Option<&PictureRecipient>,
+    drawings: &Digest,
     bound: usize,
 ) -> Result<Built, BuildError> {
-    let built = assemble(&snapshot, run, thread, current, bound)?;
+    let built = assemble(
+        &snapshot,
+        run,
+        (thread, current),
+        (picture, drawings),
+        bound,
+    )?;
     snapshot.end()?;
     Ok(built)
 }
@@ -36,8 +50,8 @@ pub(crate) fn build_local(
 fn assemble(
     snapshot: &Snapshot<'_>,
     run: &RunSnapshot,
-    thread: ThreadId,
-    current: RunId,
+    (thread, current): (ThreadId, RunId),
+    (picture, drawings): (Option<&PictureRecipient>, &Digest),
     bound: usize,
 ) -> Result<Built, BuildError> {
     let source = snapshot
@@ -69,8 +83,11 @@ fn assemble(
     let mut total = fixed_bytes(&instructions, &tools);
     let mut kept: Vec<Vec<InputItem>> = Vec::new();
     let mut reached = BTreeSet::new();
-    for segment in runs(snapshot, items, current)?.iter().rev() {
-        let input = render(snapshot, run, segment, None, None, &[], &mut reached)?;
+    for (at, segment) in runs(snapshot, items, current)?.iter().rev().enumerate() {
+        let mut input = render(snapshot, run, segment, None, picture, &[], &mut reached)?;
+        if at == 0 {
+            append_drawings(&mut input, drawings, picture);
+        }
         let bytes = input.iter().map(item_bytes).sum::<usize>();
         if total + bytes > bound {
             if kept.is_empty() {

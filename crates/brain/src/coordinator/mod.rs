@@ -72,7 +72,7 @@ pub use lease::{LeaseId, MAX_HOLD, SEND_DEADLINE, ScreenGrantRefusal, SendKey};
 pub(crate) use lease::{PictureGrant, PictureWrite};
 pub use model_choice::ModelRead;
 pub use speech::{DRAIN_STALL, QUIET_TIMEOUT, Synthesized};
-pub use store_op::{ReplyText, StoreOp, SummaryText};
+pub use store_op::{LocalArrival, ReplyText, StoreOp, SummaryText};
 pub use tools::{MAX_CALLS, MAX_ROUNDS, RoundItems};
 pub use typed::{TypedPicture, TypedRead, TypedSnapshot, TypedTurn};
 mod page;
@@ -1779,7 +1779,17 @@ impl Coordinator {
             .map(|hold| hold.arrived)
             .or(typed.map(|(arrived, _)| arrived))
             .unwrap_or_else(|| self.arrived_now());
-        let local = arrived.get(ConnectionKind::LocalChat).map(|tag| tag.0);
+        let local = arrived.get(ConnectionKind::LocalChat);
+        let local_screen = |tag| {
+            screen.as_ref().is_some_and(|screen| {
+                screen.route
+                    == (crate::context::Route {
+                        kind: ConnectionKind::LocalChat,
+                        tag,
+                    })
+                    && self.pictured(screen.route, screen.model.as_ref())
+            })
+        };
         let begin = match words {
             Words::Typed(text) => StoreOp::BeginTurn {
                 thread,
@@ -1788,7 +1798,10 @@ impl Coordinator {
                 text,
                 screen: screen.as_ref().map(|screen| screen.screen.held()),
                 local_default: self.local_default,
-                local,
+                local: local.map(|tag| LocalArrival {
+                    tag: tag.0,
+                    screen: local_screen(tag),
+                }),
                 replaced,
                 generation: typed.and_then(|(_, generation)| generation),
             },
@@ -1797,7 +1810,7 @@ impl Coordinator {
                 run,
                 repeats: (event, how),
                 local_default: self.local_default,
-                local,
+                local: local.map(|tag| tag.0),
                 replaced,
             },
         };

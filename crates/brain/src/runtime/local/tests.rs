@@ -11,6 +11,7 @@ use tokio::time::timeout;
 
 use super::{Brain, SavedServer};
 use crate::connections::local::Failure;
+use crate::connections::local::catalog::Listed;
 use crate::connections::local::endpoint::LoopbackEndpoint;
 use crate::context::ConnectionTag;
 use crate::coordinator::{Availability, Ready};
@@ -69,6 +70,7 @@ fn saved(endpoint: LoopbackEndpoint, model: &str, tag: u64) -> SavedServer {
         endpoint,
         model: ModelSlug::new(model).expect("slug"),
         tag: ConnectionTag(tag),
+        pictures: false,
     }
 }
 
@@ -123,7 +125,7 @@ async fn settle(brain: &mut Brain) {
     .expect("the check answered");
 }
 
-fn answer(brain: &mut Brain, generation: u64, result: Result<bool, Failure>) {
+fn answer(brain: &mut Brain, generation: u64, result: Result<Listed, Failure>) {
     brain
         .account_input(Event::LocalChecked { generation, result }, None)
         .expect("handled");
@@ -163,6 +165,79 @@ async fn a_check_makes_the_saved_server_ready_only_when_it_lists_the_model() {
     brain.close().await;
 }
 
+/// Its model listed as taking pictures, under `tag`.
+fn seeing(tag: u64) -> Availability {
+    let Availability::Ready(ready) = ready(tag) else {
+        unreachable!("ready")
+    };
+    Availability::Ready(Ready {
+        images: vec![ModelSlug::new("local-model").expect("slug")],
+        ..ready
+    })
+}
+
+/// A local model takes pictures only while its saver says so and its list doesn't say it reads
+/// text alone: turned off, they stop before the check answers; turned on, they wait for it. The
+/// server itself keeps serving throughout, and the recorded `llama-server` list narrows it.
+#[tokio::test]
+async fn a_local_model_takes_pictures_only_as_its_saver_and_its_list_allow() {
+    let scratch = Scratch::new("local-check-pictures");
+    let mut brain = test_support::brain(&scratch, "");
+    let endpoint = refusing().await;
+    let pictured = |pictures| SavedServer {
+        pictures,
+        ..saved(endpoint, "local-model", 5)
+    };
+    let check = |brain: &mut Brain, pictures, answered: Option<Listed>| {
+        brain
+            .check_local_server(Some(pictured(pictures)), None)
+            .expect("checking");
+        let before = now(brain);
+        if let Some(listed) = answered {
+            answer(brain, brain.local.generation, Ok(listed));
+        }
+        (before, now(brain))
+    };
+    assert_eq!(
+        check(&mut brain, true, Some(Listed::Yes)),
+        (Availability::Finding, seeing(5))
+    );
+    let serving = fence(&brain);
+    assert_eq!(
+        check(&mut brain, false, Some(Listed::Yes)),
+        (ready(5), ready(5)),
+        "turned off, before the answer"
+    );
+    assert_eq!(
+        check(&mut brain, true, Some(Listed::Yes)),
+        (ready(5), seeing(5)),
+        "turned on, only once listed"
+    );
+    assert_eq!(
+        check(&mut brain, true, Some(Listed::TextOnly)),
+        (seeing(5), ready(5))
+    );
+    assert!(serving.open());
+
+    let (listener, endpoint) = bound().await;
+    serve(listener, 1);
+    brain
+        .check_local_server(
+            Some(SavedServer {
+                pictures: true,
+                ..saved(endpoint, "local-model", 6)
+            }),
+            None,
+        )
+        .expect("checking");
+    // Answers the earlier checks' probes sent before they ended change nothing.
+    while now(&brain) == Availability::Finding {
+        settle(&mut brain).await;
+    }
+    assert_eq!(now(&brain), ready(6));
+    brain.close().await;
+}
+
 /// An answer counts once, and only for the check still out: a stale or repeated one, success or
 /// failure, changes nothing.
 #[tokio::test]
@@ -178,7 +253,7 @@ async fn a_stale_or_repeated_answer_changes_nothing() {
     brain
         .check_local_server(Some(saved(endpoint, "local-model", 5)), None)
         .expect("checking");
-    answer(&mut brain, first, Ok(true));
+    answer(&mut brain, first, Ok(Listed::Yes));
     assert_eq!(now(&brain), Availability::Finding);
     assert!(brain.local.server.is_none());
     settle(&mut brain).await;
@@ -187,7 +262,7 @@ async fn a_stale_or_repeated_answer_changes_nothing() {
     let second = brain.local.generation;
     answer(&mut brain, first, Err(Failure::Transport));
     answer(&mut brain, second, Err(Failure::Transport));
-    answer(&mut brain, second, Ok(true));
+    answer(&mut brain, second, Ok(Listed::Yes));
     assert_eq!(now(&brain), ready(5));
     assert!(serving.open());
     brain
@@ -196,7 +271,7 @@ async fn a_stale_or_repeated_answer_changes_nothing() {
     settle(&mut brain).await;
     assert_eq!(now(&brain), unfinished());
     let settled = brain.local.generation;
-    answer(&mut brain, settled, Ok(true));
+    answer(&mut brain, settled, Ok(Listed::Yes));
     assert_eq!(now(&brain), unfinished());
     assert!(brain.local.server.is_none());
     brain.close().await;
@@ -334,7 +409,7 @@ async fn removal_and_shutdown_end_a_check_that_has_not_answered() {
                 now(&brain),
                 Availability::Unavailable(ErrorKey::LocalOff.into())
             );
-            answer(&mut brain, generation, Ok(true));
+            answer(&mut brain, generation, Ok(Listed::Yes));
             assert_eq!(
                 now(&brain),
                 Availability::Unavailable(ErrorKey::LocalOff.into())
@@ -352,4 +427,156 @@ async fn removal_and_shutdown_end_a_check_that_has_not_answered() {
             .expect("closed")
             .expect("server");
     }
+}
+
+/// Plays one round of `engine` asking `model` about `picture`, under a gate that grants every
+/// ask with an open picture grant: every event of the round.
+fn pictured_round(
+    engine: &dyn crate::engines::Engine,
+    model: &ModelSlug,
+    picture: crate::context::Jpeg,
+) -> impl Future<Output = Vec<crate::engines::TurnEvent>> + use<> {
+    use std::sync::Arc;
+
+    use kumochi_protocol::message::{Effort, ModelChoice, RunId, ThreadId};
+    use tokio::sync::mpsc;
+
+    use crate::context::{InputItem, Role};
+    use crate::coordinator::{Input, LeaseId, PictureGrant};
+    use crate::engines::{Answer, Asks, RunRequest, SendGate, SendLease};
+
+    let mut request = RunRequest::for_tests(RunId(7), ThreadId(2), "Be brief.");
+    request.request.choice = Some(ModelChoice {
+        connection: ConnectionKind::LocalChat,
+        model: model.clone(),
+        effort: Effort::Low,
+    });
+    request.request.input = vec![
+        InputItem::Message {
+            role: Role::User,
+            text: "Look".to_owned(),
+        },
+        InputItem::Image(picture),
+    ];
+    let key = request.key;
+    let asks = Asks::default();
+    let (inputs_tx, mut inputs) = mpsc::unbounded_channel();
+    let gate = SendGate::new(key, Arc::clone(&asks), inputs_tx.clone());
+    tokio::spawn(async move {
+        while let Some(input) = inputs.recv().await {
+            if matches!(input, Input::SendReady { .. }) {
+                let (_, answer) = asks.lock().expect("asks").pop().expect("an ask");
+                let lease = SendLease::new(LeaseId { key, send: 1 }, inputs_tx.clone())
+                    .with_picture(Some(PictureGrant::open_for_tests()));
+                answer.send(Answer::Grant(lease)).ok();
+            }
+        }
+    });
+    let (events_tx, mut events) = mpsc::channel(8);
+    let round = tokio::spawn(engine.start(request, events_tx, gate));
+    async move {
+        let mut seen = Vec::new();
+        while let Some(event) = timeout(BOUND, events.recv()).await.expect("an event") {
+            seen.push(event);
+        }
+        timeout(BOUND, round).await.expect("ended").expect("round");
+        seen
+    }
+}
+
+/// One connection: reads the request whole, answers it with a streamed text reply, closes.
+fn serve_text(listener: TcpListener) -> tokio::task::JoinHandle<Vec<u8>> {
+    const TEXT: &[u8] = include_bytes!("../../../fixtures/local/synthetic-llama-server-text.sse");
+    const HEAD: &str =
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+    let whole = |request: &[u8]| {
+        let text = String::from_utf8_lossy(request);
+        let (head, body) = text.split_once("\r\n\r\n")?;
+        let length: usize = head
+            .to_ascii_lowercase()
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length: "))?
+            .parse()
+            .ok()?;
+        (body.len() >= length).then_some(())
+    };
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.expect("accept");
+        let mut request = Vec::new();
+        let mut chunk = [0; 4096];
+        while whole(&request).is_none() {
+            let read = stream.read(&mut chunk).await.expect("read");
+            assert_ne!(read, 0, "the request ended early");
+            request.extend_from_slice(&chunk[..read]);
+        }
+        stream
+            .write_all(&[HEAD.as_bytes(), TEXT].concat())
+            .await
+            .expect("write");
+        request
+    })
+}
+
+/// A planted picture reaches only the server its run was admitted under, while that server is
+/// still the tag's, though the server it replaced still listens: an engine built for the replaced
+/// server, or asked for under its tag, connects to neither, even under a picture grant, and the
+/// current server gets the picture once. Mutations: keep a replaced server's fence open, or build
+/// an engine whatever the run's tag.
+#[tokio::test]
+async fn a_planted_picture_reaches_only_the_server_its_run_was_admitted_under() {
+    use base64::Engine as _;
+
+    use crate::engines::{Finish, TurnEvent};
+
+    let scratch = Scratch::new("local-picture-recipient");
+    let mut brain = test_support::brain(&scratch, "");
+    let model = ModelSlug::new("local-model").expect("slug");
+    let (old_listener, old) = bound().await;
+    let (new_listener, new) = bound().await;
+    brain
+        .set_local_server(Some((old, model.clone(), ConnectionTag(5))))
+        .expect("set");
+    let built_before = brain.local_engine_on(Some(ConnectionTag(5)));
+    brain
+        .set_local_server(Some((new, model.clone(), ConnectionTag(9))))
+        .expect("replaced");
+    let bytes = [&[0xFF, 0xD8][..], b"zqxplantedpicture", &[0xFF, 0xD9]].concat();
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    let picture = crate::context::Jpeg::sealed(
+        zeroize::Zeroizing::new(bytes),
+        [8, 8],
+        #[cfg(windows)]
+        None,
+    );
+    for (stale, engine) in [
+        ("built before", built_before),
+        ("its tag", brain.local_engine_on(Some(ConnectionTag(5)))),
+    ] {
+        let played = tokio::spawn(pictured_round(&*engine, &model, picture.clone()));
+        for listener in [&old_listener, &new_listener] {
+            assert!(
+                timeout(QUIET, listener.accept()).await.is_err(),
+                "{stale}: connected"
+            );
+        }
+        let events = played.await.expect("played");
+        assert!(
+            !events.contains(&TurnEvent::Finished(Finish::Completed)),
+            "{stale}"
+        );
+    }
+    let server = serve_text(new_listener);
+    let engine = brain.local_engine_on(Some(ConnectionTag(9)));
+    let events = pictured_round(&*engine, &model, picture).await;
+    assert_eq!(events.last(), Some(&TurnEvent::Finished(Finish::Completed)));
+    let sent = timeout(BOUND, server)
+        .await
+        .expect("served")
+        .expect("server");
+    assert_eq!(String::from_utf8_lossy(&sent).matches(&encoded).count(), 1);
+    assert!(
+        timeout(QUIET, old_listener.accept()).await.is_err(),
+        "the replaced server"
+    );
+    brain.close().await;
 }
