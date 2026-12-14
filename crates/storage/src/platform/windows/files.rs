@@ -13,7 +13,7 @@ use std::os::windows::ffi::OsStringExt as _;
 use std::os::windows::fs::OpenOptionsExt as _;
 use std::os::windows::io::AsRawHandle as _;
 use std::path::Path;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 use std::path::PathBuf;
 
 use windows_sys::Win32::Foundation::{
@@ -244,7 +244,7 @@ fn remove_entry(path: &Path) -> Result<(), Untrusted> {
     if attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0 && attributes & FILE_ATTRIBUTE_DIRECTORY != 0
     {
         #[cfg(any(test, feature = "test-support"))]
-        paused(path);
+        crate::pause::paused(path);
         // It shares delete with `entry` alone, which shares it with no one.
         let listing = listing(
             &entry,
@@ -413,38 +413,6 @@ pub(super) fn names(folder: &File) -> Result<Vec<OsString>, Untrusted> {
             }
             at += next;
         }
-    }
-}
-
-/// A hook the deletion walk runs once, when it has checked the folder at the path.
-#[cfg(any(test, feature = "test-support"))]
-type Pause = (PathBuf, Box<dyn FnOnce() + Send>);
-
-#[cfg(any(test, feature = "test-support"))]
-static PAUSES: std::sync::Mutex<Vec<Pause>> = std::sync::Mutex::new(Vec::new());
-
-/// Runs `hook` once, when the deletion walk has checked the folder at `path` and before it lists
-/// what's in it, or when a new model partial at `path` is created and before it's locked.
-#[cfg(any(test, feature = "test-support"))]
-pub fn pause_after_check(path: PathBuf, hook: Box<dyn FnOnce() + Send>) {
-    PAUSES
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .push((path, hook));
-}
-
-#[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
-pub fn paused(path: &Path) {
-    let hook = {
-        let mut pauses = PAUSES
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let at = pauses.iter().position(|(paused, _)| paused == path);
-        at.map(|at| pauses.swap_remove(at).1)
-    };
-    if let Some(hook) = hook {
-        hook();
     }
 }
 

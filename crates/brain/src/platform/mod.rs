@@ -343,6 +343,8 @@ pub(crate) use windows::{confirm_file, publish_file};
 #[cfg(target_os = "macos")]
 #[path = "macos/folders.rs"]
 mod folders;
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) use folders::trusted_fixture_root;
 #[cfg(target_os = "macos")]
 pub use folders::{config_dir, data_dir};
 pub use pipe::Instance;
@@ -449,6 +451,8 @@ pub(crate) mod sherpa;
 )]
 pub(crate) mod llama;
 
+#[cfg(all(test, any(windows, target_os = "macos")))]
+pub(crate) use kumochi_storage::{pause_after_check, paused};
 #[cfg(all(target_os = "macos", draw_replay))]
 pub(crate) use macos::clock::qpc_now;
 #[cfg(all(windows, debug_assertions))]
@@ -470,9 +474,7 @@ pub(crate) use windows::{
     DISPLAY_CAPTURE, display_at, qpc_age, qpc_left, screen_capturer, screen_elements,
 };
 #[cfg(all(test, windows))]
-pub(crate) use windows::{
-    DaclEntry, dacl_entries, dacl_sddl, pause_after_check, paused, set_dacl, this_user,
-};
+pub(crate) use windows::{DaclEntry, dacl_entries, dacl_sddl, set_dacl, this_user};
 #[cfg(windows)]
 pub use windows::{
     PipeServer, client_image, client_process, config_dir, create_owner_only, data_dir,

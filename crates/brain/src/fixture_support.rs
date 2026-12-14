@@ -24,7 +24,8 @@ pub(crate) struct Scratch {
 }
 
 impl Scratch {
-    /// Fixture root for path-sensitive Windows tests and ordinary scratch elsewhere.
+    /// Fixture root for path-sensitive tests: Local AppData on Windows, the model anchor on the
+    /// Mac and ordinary scratch elsewhere.
     #[cfg(test)]
     pub(crate) fn trusted(name: &str) -> Self {
         #[cfg(windows)]
@@ -34,7 +35,14 @@ impl Scratch {
                 name,
             ))
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        {
+            Self::with_guard(scratch::Scratch::under(
+                &crate::platform::trusted_fixture_root(),
+                name,
+            ))
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             Self::new(name)
         }

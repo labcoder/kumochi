@@ -157,7 +157,7 @@ pub fn create_model_write(path: &Path) -> Result<PartialFile, Untrusted> {
         .open(path)
         .map_err(|_| Untrusted::Io)?;
     #[cfg(any(test, feature = "test-support"))]
-    super::files::paused(path);
+    crate::pause::paused(path);
     // Removal happens only under this handle's own lock, the rule macOS keeps too: a partial
     // another holder locked first is left where it is.
     let partial = PartialFile::acquire(file)?;
@@ -445,7 +445,7 @@ mod tests {
         let partial = dir.join("model.part");
         let (held, holder) = std::sync::mpsc::channel();
         let at = partial.clone();
-        super::super::pause_after_check(
+        crate::pause_after_check(
             partial.clone(),
             Box::new(move || {
                 // Another holder opens and locks the new partial before its creator does.

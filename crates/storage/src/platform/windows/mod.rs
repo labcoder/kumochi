@@ -12,8 +12,6 @@ pub use files::{
     Marker, check_marker, file_id, hold_file, hold_or_create_plain, hold_plain, mark, mark_len,
     marker, private_dir, remove_tree, unmark,
 };
-#[cfg(any(test, feature = "test-support"))]
-pub use files::{pause_after_check, paused};
 pub use folders::{AppDataError, Today, local_app_data, roaming_app_data};
 pub use models::{
     check_model_final, create_model_dir, create_model_write, discard_model, discard_model_partial,
