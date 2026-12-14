@@ -1,3 +1,4 @@
+// Modified for Kumochi: shader views on visuals (docs/development/shell-nsh.md).
 //! Motion-scoped Direct2D subtree raster cache.
 //!
 //! While a qualifying view subtree undergoes pure 2D translation (via a style
@@ -359,8 +360,9 @@ struct SubtreeScan {
 }
 
 /// Inspects `view`'s visible subtree for complexity, text/input presence, and
-/// uncacheable features (child HWNDs, composed visuals, backdrop filters,
-/// Windows backdrops, non-Normal blend modes, or backdrop-reading shaders).
+/// uncacheable features (child HWNDs, composed visuals and fills, backdrop
+/// filters, Windows backdrops, non-Normal blend modes, or backdrop-reading
+/// shaders).
 fn scan_subtree(view: &NshView, backdrop_readers: &[WeakView]) -> SubtreeScan {
     let mut scan = SubtreeScan {
         descendants: 0,
@@ -370,6 +372,12 @@ fn scan_subtree(view: &NshView, backdrop_readers: &[WeakView]) -> SubtreeScan {
     };
     scan_node(view, true, backdrop_readers, &mut scan);
     scan
+}
+
+/// Whether `view`'s subtree may be motion-cached (tests only).
+#[cfg(test)]
+pub(crate) fn cacheable_for_test(view: &NshView) -> bool {
+    !scan_subtree(view, &[]).uncacheable
 }
 
 fn has_backdrop_filter(state: &ViewState) -> bool {
@@ -398,6 +406,7 @@ fn scan_node(node: &NshView, is_root: bool, backdrop_readers: &[WeakView], out: 
     }
     if state.has_unclipped_natives()
         || state.natives.iter().any(|n| n.item.composed())
+        || crate::shader::composed(&state)
         || (state.input.is_some() && crate::text_input::is_composing(node))
         || state.style.windows_backdrop.is_some()
         || state.style.blend_mode != BlendMode::Normal

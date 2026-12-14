@@ -402,6 +402,64 @@ fn a_moved_fill_is_drawn_again_and_shown_on_the_way() {
     assert!(!w.composed(), "its visual is out of the tree");
 }
 
+/// A hosted fill the window comes to draw only in a pass drawn offscreen
+/// (`make` gives it a filter or a perspective, which a visual takes
+/// neither of) leaves its visual, which stays where the window placed it
+/// until a frame of the fill can be drawn there; drawn that way, it is never
+/// hosted again. A hosted fill's window is not motion-cached meanwhile.
+fn drawn_offscreen(make: fn(&Hosting)) -> Hosting {
+    let w = Hosting::new(MOVING).expect("a GPU and its shader device");
+    let _ = w.run_until("hosted");
+    assert_eq!(w.host(), "hosted");
+    assert!(
+        !crate::render::cacheable_for_test(&w.window.view),
+        "its window is not motion-cached"
+    );
+    make(&w);
+    w.window.damage.whole();
+    assert!(w.paint(), "the frame that draws it offscreen shows it");
+    assert_eq!(w.host(), "leaving");
+    let (always, _) = w.run_until("drawn");
+    assert_eq!(w.host(), "drawn");
+    assert!(always, "every window frame showed the fill");
+    for _ in 0..40 {
+        w.tick();
+        w.window.damage.whole();
+        assert!(w.paint(), "drawn offscreen");
+    }
+    assert_eq!(w.host(), "drawn");
+    w
+}
+
+#[test]
+#[ignore = "requires a GPU and its shader device; run cargo test -p nsh-platform-windows --lib a_hosted_fill_drawn_through_a_filter_keeps_its_visual_until_it_is_drawn -- --ignored"]
+fn a_hosted_fill_drawn_through_a_filter_keeps_its_visual_until_it_is_drawn() {
+    let w = drawn_offscreen(|w| {
+        w.fill.state_mut().style.effects = Some(Arc::new(nsh_core::Effects {
+            filters: vec![nsh_core::Filter::Blur(Points(2.0))],
+            ..Default::default()
+        }));
+    });
+    assert!(
+        crate::render::cacheable_for_test(&w.window.view),
+        "drawn, its window may be cached again"
+    );
+}
+
+#[test]
+#[ignore = "requires a GPU and its shader device; run cargo test -p nsh-platform-windows --lib a_hosted_fill_drawn_through_a_perspective_keeps_its_visual_until_it_is_drawn -- --ignored"]
+fn a_hosted_fill_drawn_through_a_perspective_keeps_its_visual_until_it_is_drawn() {
+    drawn_offscreen(|w| {
+        let mut s = w.fill.state_mut();
+        s.style
+            .transform
+            .push(nsh_core::TransformKind::Perspective, 600.0);
+        s.style
+            .transform
+            .push(nsh_core::TransformKind::RotateY, 20.0);
+    });
+}
+
 /// A fill whose frames do not change (it reads no clock) renders once and
 /// is never hosted, however many window frames it stays put for.
 #[test]
