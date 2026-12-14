@@ -15,7 +15,7 @@ use super::*;
 #[cfg(feature = "test-support")]
 use crate::shader::host::fail_visual_waits_for_test;
 use crate::shader::host::{
-    bitmaps_for_test, host_for_test, promoting_for_test, serial_for_test,
+    bitmaps_for_test, host_for_test, presented_for_test, promoting_for_test, serial_for_test,
     unpresented_promote_for_test, visual_shown_for_test,
 };
 
@@ -348,10 +348,9 @@ fn a_hosted_fill_the_window_stops_drawing_is_dropped() {
 /// drawn again.
 #[cfg(feature = "test-support")]
 #[test]
+#[ignore = "requires a GPU and its shader device; run cargo test -p nsh-platform-windows --lib a_visual_failing_three_frames_in_a_row_is_dropped -- --ignored"]
 fn a_visual_failing_three_frames_in_a_row_is_dropped() {
-    let Some(w) = Hosting::new(MOVING) else {
-        return;
-    };
+    let w = Hosting::new(MOVING).expect("a GPU and its shader device");
     let _ = w.run_until("hosted");
     assert_eq!(w.host(), "hosted");
     fail_visual_waits_for_test(&w.fill);
@@ -368,10 +367,9 @@ fn a_visual_failing_three_frames_in_a_row_is_dropped() {
 /// a fill such a pass asked to promote, which may no longer be hosted by
 /// the next frame (it got a border), stays drawn.
 #[test]
+#[ignore = "requires a GPU and its shader device; run cargo test -p nsh-platform-windows --lib a_window_frame_never_presented_asks_nothing -- --ignored"]
 fn a_window_frame_never_presented_asks_nothing() {
-    let Some(w) = Hosting::new(MOVING) else {
-        return;
-    };
+    let w = Hosting::new(MOVING).expect("a GPU and its shader device");
     unpresented_promote_for_test(&w.fill);
     {
         let mut s = w.fill.state_mut();
@@ -379,7 +377,13 @@ fn a_window_frame_never_presented_asks_nothing() {
         s.style.borders.colors = [Color(0xff00_00ff); 4];
     }
     w.window.damage.whole();
+    let presented = presented_for_test();
     w.paint();
+    assert_eq!(
+        presented_for_test(),
+        presented + 1,
+        "the next frame was presented"
+    );
     assert_eq!(w.host(), "drawn");
 }
 

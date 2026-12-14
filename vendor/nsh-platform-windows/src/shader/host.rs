@@ -253,6 +253,8 @@ fn eligible(
 /// After a frame of a window of the app's own: does what its pass asked
 /// of its fills' hosting.
 pub(crate) fn window_drawn() {
+    #[cfg(test)]
+    PRESENTED.with(|p| p.set(p.get() + 1));
     if ASKED.with(|a| a.borrow().is_empty()) {
         return;
     }
@@ -406,6 +408,19 @@ pub(super) fn resized(shader: &mut ShaderState) {
 thread_local! {
     /// The fills' frames drawn by their windows (tests only).
     static BITMAPS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The frames of windows of the app's own presented on this thread (tests only).
+    static PRESENTED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// How many frames of windows of the app's own were presented on this
+/// thread, each doing what its pass asked (tests only).
+#[cfg(test)]
+pub(crate) fn presented_for_test() -> u32 {
+    PRESENTED.with(std::cell::Cell::get)
 }
 
 /// How many fill frames windows drew on this thread (tests only).

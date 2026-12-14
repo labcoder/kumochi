@@ -1,3 +1,4 @@
+// Modified for Kumochi: test hooks kept out of release builds (docs/development/shell-nsh.md).
 //! Windows backend for nsh: a Win32 window per surface, the views drawn
 //! with Direct2D, text laid out with DirectWrite.
 //!
@@ -21,6 +22,13 @@
 //! loop. Off Windows this crate is empty.
 
 #![cfg(windows)]
+
+// A build that selects test targets turns `test-support` on for its binaries too, and with it
+// nsh-engine's device hooks, so no optimized build may carry it.
+#[cfg(all(feature = "test-support", not(debug_assertions)))]
+compile_error!(
+    "nsh-platform-windows's test-support is for debug test builds: build release binaries without test targets, as in `cargo build --release`"
+);
 
 mod access;
 #[cfg(feature = "dev")]

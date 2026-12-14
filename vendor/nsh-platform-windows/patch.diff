@@ -1291,10 +1291,10 @@ index dd30890..05c9bfd 100644
  }
 diff --git a/src/app_window/hosting_tests.rs b/src/app_window/hosting_tests.rs
 new file mode 100644
-index 0000000..4df6c02
+index 0000000..4873e8a
 --- /dev/null
 +++ b/src/app_window/hosting_tests.rs
-@@ -0,0 +1,887 @@
+@@ -0,0 +1,891 @@
 +// Modified for Kumochi: shader views on visuals (docs/development/shell-nsh.md).
 +//! A fill shader in a see-through window of the app's own: hosted on a
 +//! visual of its own once it settles, drawn again when it moves, and shown
@@ -1312,7 +1312,7 @@ index 0000000..4df6c02
 +#[cfg(feature = "test-support")]
 +use crate::shader::host::fail_visual_waits_for_test;
 +use crate::shader::host::{
-+    bitmaps_for_test, host_for_test, promoting_for_test, serial_for_test,
++    bitmaps_for_test, host_for_test, presented_for_test, promoting_for_test, serial_for_test,
 +    unpresented_promote_for_test, visual_shown_for_test,
 +};
 +
@@ -1645,10 +1645,9 @@ index 0000000..4df6c02
 +/// drawn again.
 +#[cfg(feature = "test-support")]
 +#[test]
++#[ignore = "requires a GPU and its shader device; run cargo test -p nsh-platform-windows --lib a_visual_failing_three_frames_in_a_row_is_dropped -- --ignored"]
 +fn a_visual_failing_three_frames_in_a_row_is_dropped() {
-+    let Some(w) = Hosting::new(MOVING) else {
-+        return;
-+    };
++    let w = Hosting::new(MOVING).expect("a GPU and its shader device");
 +    let _ = w.run_until("hosted");
 +    assert_eq!(w.host(), "hosted");
 +    fail_visual_waits_for_test(&w.fill);
@@ -1665,10 +1664,9 @@ index 0000000..4df6c02
 +/// a fill such a pass asked to promote, which may no longer be hosted by
 +/// the next frame (it got a border), stays drawn.
 +#[test]
++#[ignore = "requires a GPU and its shader device; run cargo test -p nsh-platform-windows --lib a_window_frame_never_presented_asks_nothing -- --ignored"]
 +fn a_window_frame_never_presented_asks_nothing() {
-+    let Some(w) = Hosting::new(MOVING) else {
-+        return;
-+    };
++    let w = Hosting::new(MOVING).expect("a GPU and its shader device");
 +    unpresented_promote_for_test(&w.fill);
 +    {
 +        let mut s = w.fill.state_mut();
@@ -1676,7 +1674,13 @@ index 0000000..4df6c02
 +        s.style.borders.colors = [Color(0xff00_00ff); 4];
 +    }
 +    w.window.damage.whole();
++    let presented = presented_for_test();
 +    w.paint();
++    assert_eq!(
++        presented_for_test(),
++        presented + 1,
++        "the next frame was presented"
++    );
 +    assert_eq!(w.host(), "drawn");
 +}
 +
@@ -3044,6 +3048,29 @@ index ae0306f..8ee38f8 100644
 +        assert_eq!(link(&surface), Some((3, 10)));
 +    }
  }
+diff --git a/src/lib.rs b/src/lib.rs
+index 56c93f5..a1d6ff4 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: test hooks kept out of release builds (docs/development/shell-nsh.md).
+ //! Windows backend for nsh: a Win32 window per surface, the views drawn
+ //! with Direct2D, text laid out with DirectWrite.
+ //!
+@@ -22,6 +23,13 @@
+ 
+ #![cfg(windows)]
+ 
++// A build that selects test targets turns `test-support` on for its binaries too, and with it
++// nsh-engine's device hooks, so no optimized build may carry it.
++#[cfg(all(feature = "test-support", not(debug_assertions)))]
++compile_error!(
++    "nsh-platform-windows's test-support is for debug test builds: build release binaries without test targets, as in `cargo build --release`"
++);
++
+ mod access;
+ #[cfg(feature = "dev")]
+ mod agent;
 diff --git a/src/mount.rs b/src/mount.rs
 index f733857..52d3733 100644
 --- a/src/mount.rs
@@ -3915,10 +3942,10 @@ index 0000000..cc99593
 +}
 diff --git a/src/shader/host.rs b/src/shader/host.rs
 new file mode 100644
-index 0000000..d97dca9
+index 0000000..6dce5bb
 --- /dev/null
 +++ b/src/shader/host.rs
-@@ -0,0 +1,477 @@
+@@ -0,0 +1,492 @@
 +// Modified for Kumochi: shader views on visuals (docs/development/shell-nsh.md).
 +//! Fill shaders a window composes instead of drawing. A fill that stays
 +//! where a window of the app's own puts it for [`SETTLE`] of its frames
@@ -4174,6 +4201,8 @@ index 0000000..d97dca9
 +/// After a frame of a window of the app's own: does what its pass asked
 +/// of its fills' hosting.
 +pub(crate) fn window_drawn() {
++    #[cfg(test)]
++    PRESENTED.with(|p| p.set(p.get() + 1));
 +    if ASKED.with(|a| a.borrow().is_empty()) {
 +        return;
 +    }
@@ -4327,6 +4356,19 @@ index 0000000..d97dca9
 +thread_local! {
 +    /// The fills' frames drawn by their windows (tests only).
 +    static BITMAPS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
++}
++
++#[cfg(test)]
++thread_local! {
++    /// The frames of windows of the app's own presented on this thread (tests only).
++    static PRESENTED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
++}
++
++/// How many frames of windows of the app's own were presented on this
++/// thread, each doing what its pass asked (tests only).
++#[cfg(test)]
++pub(crate) fn presented_for_test() -> u32 {
++    PRESENTED.with(std::cell::Cell::get)
 +}
 +
 +/// How many fill frames windows drew on this thread (tests only).

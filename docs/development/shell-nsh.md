@@ -3270,8 +3270,11 @@ in `host.rs`). The hosting tests (`app_window/hosting_tests.rs`) need a GPU and 
 vendored crate's own tests, locally, not in CI. Some use nsh-engine's `test-support` hooks
 (failing a visual's waits, opening and removing a Direct3D 12 device) and the display capture
 behind the platform crate's `test-support` feature, which only shell-nsh's dev-dependency turns
-on, so no shipped build has them. Two are `#[ignore]`d and run by name with `--ignored`, on a
-desktop nobody is using. One keeps a hosting window out of capture, as the dock is for a screen
+on; a release build that turns them on stops at a `compile_error!`, so no shipped build has them.
+Four are `#[ignore]`d and run by name with `--ignored`, and fail rather than skip without a GPU.
+Two fail a visual's waits three frames in a row and check that a promote whose window frame
+never presented asks nothing, after proving the next frame presented. Two run on a desktop
+nobody is using. One keeps a hosting window out of capture, as the dock is for a screen
 hold, and checks that a display capture of its rectangle reads only a solid backdrop of its own
 (the pixels stay in the test). The other removes the fill's device in a process of its own and
 checks that hosting ends and resumes on the replacement.
