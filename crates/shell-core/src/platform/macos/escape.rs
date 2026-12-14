@@ -357,7 +357,7 @@ mod tests {
         assert_eq!(heard([Some(3), Some(4)], &ours(4)), Heard::Live(TALK));
         assert_eq!(heard([Some(3), Some(4)], &ours(3)), Heard::Live(PLAIN));
         assert_eq!(heard([Some(3), None], &ours(4)), Heard::Stale);
-        assert_eq!(TALK_MODIFIERS, 0x1800, "controlKey | optionKey");
+        assert_eq!(TALK_MODIFIERS, 0x1100, "controlKey | cmdKey");
     }
 
     #[test]

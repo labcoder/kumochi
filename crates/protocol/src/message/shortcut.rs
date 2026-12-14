@@ -32,19 +32,13 @@ struct ShortcutParts {
 pub struct InvalidShortcutChord;
 
 impl ShortcutChord {
-    /// Left Ctrl + left Alt. A stored choice does not itself authorize recognition.
-    pub const DEFAULT: Self = Self {
-        modifiers: LEFT_CTRL | LEFT_ALT,
-        function: None,
-    };
-
     /// Checks normalized parts. Modifier bits 0–7 are left/right Ctrl, left/right Alt,
     /// left/right Shift, left/right Win. A function key is its number (F1–F24).
     /// Ctrl with Shift is refused because its Escape projection conflicts with Task Manager.
     ///
     /// # Errors
     /// [`InvalidShortcutChord`] for a disallowed modifier, key count, anchor or reserved chord.
-    pub fn new(modifiers: u8, function: Option<u8>) -> Result<Self, InvalidShortcutChord> {
+    pub const fn new(modifiers: u8, function: Option<u8>) -> Result<Self, InvalidShortcutChord> {
         if modifiers & !ALLOWED != 0 {
             return Err(InvalidShortcutChord);
         }
@@ -55,19 +49,21 @@ impl ShortcutChord {
         let count = modifiers.count_ones();
         let allowed = match function {
             None => {
-                let families = [ctrl, alt, shift, win]
-                    .into_iter()
-                    .filter(|&held| held)
-                    .count();
-                count <= 4 && families >= 2
+                let families = [CTRL, LEFT_ALT, SHIFT, WIN];
+                let (mut held, mut family) = (0, 0);
+                while family < families.len() {
+                    if modifiers & families[family] != 0 {
+                        held += 1;
+                    }
+                    family += 1;
+                }
+                count <= 4 && held >= 2
             }
-            Some(key) => {
-                (1..=3).contains(&count) && (1..=24).contains(&key) && (ctrl || alt || win)
-            }
+            Some(key) => count >= 1 && count <= 3 && key >= 1 && key <= 24 && (ctrl || alt || win),
         };
         let reserved = (ctrl && shift)
-            || (shift && win && function == Some(23))
-            || ((alt || (win && ctrl)) && function == Some(4));
+            || (shift && win && matches!(function, Some(23)))
+            || ((alt || (win && ctrl)) && matches!(function, Some(4)));
         if !allowed || reserved {
             return Err(InvalidShortcutChord);
         }
@@ -118,17 +114,6 @@ pub enum ShortcutView {
     Unverified,
 }
 
-impl ShortcutView {
-    /// The stored preference with a display fallback, never an input authority.
-    #[must_use]
-    pub fn effective(self) -> ShortcutChord {
-        match self {
-            Self::Custom(chord) => chord,
-            Self::Default | Self::Invalid | Self::Unverified => ShortcutChord::DEFAULT,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::{InvalidShortcutChord, ShortcutChord};
@@ -144,11 +129,9 @@ mod tests {
         let lw = 1 << 6;
         let rw = 1 << 7;
 
-        assert_eq!(
-            ShortcutChord::new(lc | la, None),
-            Ok(ShortcutChord::DEFAULT)
-        );
         for (mask, function) in [
+            (lc | la, None),
+            (lc | lw, None),
             (rs | rw, None),
             (lc | rc | lw | rw, None),
             (rc, Some(1)),

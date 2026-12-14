@@ -41,11 +41,30 @@ Restore errors don't drop selection notifications or Kumo's capture-loss/reconci
 all effects run, then the first error is reported. New bindings prune dead native handles and
 skip duplicates within their layer.
 
-The shell recognizes one shortcut, left Ctrl plus left Alt, with Raw Input and no low-level
-keyboard hook. It also decides locally what Esc does, before the brain hears of it. Holding
+The shell recognizes one shortcut, the platform's default chord: left Ctrl plus left Alt on
+Windows, with Raw Input and no low-level keyboard hook, and left Control plus left Command on a
+Mac. It also decides locally what Esc does, before the brain hears of it. Holding
 the shortcut admits voice-only input; it grants no screen capture authority.
 
 ## Shortcut capture, practice and binding
+
+### The default chord
+
+The protocol's `ShortcutChord` owns only the rules a chord must meet; it names no default. Each
+platform's adapter does: shell-core's `platform::DEFAULT_CHORD`, which `input::shortcut::DEFAULT`
+and `HEARD` name, is left Ctrl + left Alt on Windows and left Control + left Command on a Mac,
+built with the const `ShortcutChord::new` so an invalid default fails to compile. The Mac
+avoids Control + Option because that is VoiceOver's modifier ([Apple](https://support.apple.com/guide/voiceover/commands-category-voe7adb19917/mac)):
+holding it would start VoiceOver's commands as well. A stored `ShortcutView::Default` follows
+the platform's default, and saving the default chord stores `Default`, so a profile never pins
+another system's default.
+
+The Mac's shell-core `platform::macos::voice_over::VoiceOverWatch` observes
+`NSWorkspace.isVoiceOverEnabled` by key-value observing, which needs no permission. NativeShell
+starts it with the dock's keys and sends the pump `NativeEvent::VoiceOver` at start and on each
+change. While VoiceOver runs and the saved chord holds Control (either side) and Option, the
+shortcut section adds one line naming the clash and pointing to Restore default. Nothing changes
+the chord by itself. Windows never sends the event, so its section is unchanged.
 
 `shell-core::input::shortcut` takes the same validated `ShortcutChord` as storage and uses
 the default gesture's hold and double-tap timing. Sided modifiers can arrive in either order;

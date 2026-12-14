@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use kumochi_protocol::message::{ShortcutChord, ShortcutView};
 use kumochi_shell_core::input::shortcut::{
-    Practiced,
+    self as keys, Practiced,
     binding::{Action, Binding, Feedback, Listener, Route, Target},
     capture::Outcome,
 };
@@ -155,6 +155,8 @@ pub(crate) struct Section {
     saving: bool,
     feedback: Option<Feedback>,
     role: KeysState,
+    /// `VoiceOver` is running, as the Mac reports it; never elsewhere.
+    voice_over: bool,
 }
 
 impl Default for Section {
@@ -337,7 +339,17 @@ impl Section {
             saving: binding.saving(),
             feedback: binding.feedback(),
             role,
+            voice_over: false,
         }
+    }
+
+    /// The same section, told whether `VoiceOver` is running.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "whether `VoiceOver` is running, as the Mac reports it"
+    )]
+    pub(super) fn voicing(self, voice_over: bool) -> Self {
+        Self { voice_over, ..self }
     }
 
     fn can_listen(self) -> bool {
@@ -376,7 +388,7 @@ impl Section {
             }
         }
         let chord = match self.saved {
-            Some(ShortcutView::Default | ShortcutView::Invalid) => Some(ShortcutChord::DEFAULT),
+            Some(ShortcutView::Default | ShortcutView::Invalid) => Some(keys::DEFAULT),
             Some(ShortcutView::Custom(chord)) => Some(chord),
             _ => None,
         };
@@ -389,7 +401,7 @@ impl Section {
             line.push_str(&strings.get(Text::ShortcutUnsaved));
             line.push(' ');
             line.push_str(&strings.shortcut_name(candidate));
-            if candidate != ShortcutChord::DEFAULT {
+            if candidate != keys::DEFAULT {
                 line.push('\n');
                 line.push_str(&strings.get(Text::ShortcutSavePracticeOnly));
             }
@@ -439,8 +451,20 @@ impl Section {
             line.push('\n');
             line.push_str(&strings.get(note));
         }
+        if self.voice_over && chord.is_some_and(voice_over_modifier) {
+            line.push('\n');
+            line.push_str(&strings.with_keys(Text::ShortcutVoiceOver, keys::DEFAULT));
+        }
         line
     }
+}
+
+/// Whether `chord` holds `VoiceOver`'s modifier, Control and Option together, on either side
+/// Control is: holding it would start `VoiceOver`'s commands too.
+fn voice_over_modifier(chord: ShortcutChord) -> bool {
+    const CONTROL: u8 = 1 | 2;
+    const OPTION: u8 = 4;
+    chord.modifiers() & CONTROL != 0 && chord.modifiers() & OPTION != 0
 }
 
 /// What a section says of lost keys: the permission to turn on, or that they can't be heard.
@@ -457,15 +481,15 @@ fn lost_line(strings: &Strings, loss: KeysLoss) -> String {
 pub(crate) mod names {
     const MAC: bool = cfg!(target_os = "macos");
     pub(crate) const CTRL: &str = if MAC { "Control" } else { "Ctrl" };
-    pub(crate) const ALT: &str = if MAC { "Option" } else { "Alt" };
+    pub(crate) const SECOND: &str = if MAC { "Command" } else { "Alt" };
     pub(crate) const TALK: &str = if MAC {
-        "Control + Option"
+        "Control + Command"
     } else {
         "Ctrl + Alt"
     };
     pub(crate) const LEFT_CTRL: &str = if MAC { "Left Control" } else { "Left Ctrl" };
     pub(crate) const DEFAULT: &str = if MAC {
-        "Left Control + Left Option"
+        "Left Control + Left Command"
     } else {
         "Left Ctrl + Left Alt"
     };
@@ -479,7 +503,7 @@ pub(super) mod tests {
     use nsh_core::tailwind::state::FOCUSED;
     use nsh_core::{ApproxTextEngine, Core, EventKind, EventPayload, MountItem, Points, Size};
 
-    use super::names::{DEFAULT, LEFT_CTRL};
+    use super::names::{DEFAULT, LEFT_CTRL, TALK};
     use super::*;
 
     thread_local! {
@@ -614,7 +638,7 @@ pub(super) mod tests {
                         model.set(Section {
                             route: Route {
                                 serial: start.route.serial + 1,
-                                target: Target::Check(1, ShortcutChord::DEFAULT),
+                                target: Target::Check(1, keys::DEFAULT),
                             },
                             candidate: None,
                             saving: true,
@@ -839,17 +863,18 @@ pub(super) mod tests {
                 target: Target::Off,
             },
             saved: Some(ShortcutView::Default),
-            candidate: Some(ShortcutChord::DEFAULT),
+            candidate: Some(keys::DEFAULT),
             saving: false,
             feedback: None,
             role: KeysState::Armed,
+            voice_over: false,
         };
         assert_eq!(
             press_focused(candidate, "Save shortcut"),
             [(5, Action::Save)]
         );
         let custom = Section {
-            saved: Some(ShortcutView::Custom(ShortcutChord::DEFAULT)),
+            saved: Some(ShortcutView::Custom(keys::DEFAULT)),
             candidate: None,
             ..candidate
         };
@@ -877,12 +902,49 @@ pub(super) mod tests {
         );
         assert_eq!(
             Section {
-                candidate: Some(ShortcutChord::DEFAULT),
+                candidate: Some(keys::DEFAULT),
                 ..candidate
             }
             .description(),
             format!("{DEFAULT}\nNot saved: {DEFAULT}")
         );
+    }
+
+    /// The line `VoiceOver` takes while it runs, naming the default chord.
+    pub(crate) fn voice_over_line() -> String {
+        format!(
+            "VoiceOver also uses Control + Option, so holding this shortcut starts VoiceOver \
+             commands too. Choose Restore default to use {TALK} instead."
+        )
+    }
+
+    /// The clash is named only while `VoiceOver` runs, and only for a saved chord that holds
+    /// Control, on either side, and Option. Mutations: drop the running check; read Option alone;
+    /// read left Control alone.
+    #[test]
+    fn voice_over_s_clash_is_named_only_for_control_and_option_while_it_runs() {
+        let strings = Strings::english();
+        let described = |modifiers, voice_over| {
+            let chord = ShortcutChord::new(modifiers, None).expect("a valid chord");
+            let section = Section {
+                saved: Some(ShortcutView::Custom(chord)),
+                ..Section::project(&Binding::default(), KeysState::Armed)
+            };
+            let saved = format!(
+                "{}\nThe custom shortcut is saved, but isn’t active outside this control.",
+                strings.shortcut_name(chord)
+            );
+            (section.voicing(voice_over).description(), saved)
+        };
+        for modifiers in [1 | 4, 2 | 4, 1 | 4 | 64] {
+            let (running, saved) = described(modifiers, true);
+            assert_eq!(running, format!("{saved}\n{}", voice_over_line()));
+            assert_eq!(described(modifiers, false).0, saved);
+        }
+        for modifiers in [1 | 64, 4 | 64, 2 | 128] {
+            let (running, saved) = described(modifiers, true);
+            assert_eq!(running, saved);
+        }
     }
 
     #[test]

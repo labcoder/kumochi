@@ -150,9 +150,7 @@ impl Binding {
             Stage::Practice(owner) => self
                 .chord()
                 .map_or(Target::Off, |chord| Target::Practice(owner, chord)),
-            Stage::Check(owner, value) => {
-                Target::Check(owner, value.unwrap_or(ShortcutChord::DEFAULT))
-            }
+            Stage::Check(owner, value) => Target::Check(owner, value.unwrap_or(super::DEFAULT)),
             Stage::Idle | Stage::Candidate(..) | Stage::Writing(_) | Stage::Blocked => Target::Off,
         };
         Route {
@@ -175,7 +173,7 @@ impl Binding {
         }
         let stage = match (&self.stage, action) {
             (Stage::Candidate(current, chord), Action::Save) if *current == owner => {
-                Stage::Check(owner, (*chord != ShortcutChord::DEFAULT).then_some(*chord))
+                Stage::Check(owner, (*chord != super::DEFAULT).then_some(*chord))
             }
             (
                 Stage::Capture(current)
@@ -300,7 +298,7 @@ impl Binding {
 
     fn chord(&self) -> Option<ShortcutChord> {
         match self.stored()? {
-            ShortcutView::Default | ShortcutView::Invalid => Some(ShortcutChord::DEFAULT),
+            ShortcutView::Default | ShortcutView::Invalid => Some(super::DEFAULT),
             ShortcutView::Custom(chord) => Some(chord),
             ShortcutView::Unverified => None,
         }

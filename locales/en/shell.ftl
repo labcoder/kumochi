@@ -830,6 +830,7 @@ shortcut-allow = Allow Input Monitoring…
 shortcut-unwired = This build of { $app } doesn’t listen for a shortcut yet.
 shortcut-global-unavailable = The custom shortcut is saved, but isn’t active outside this control.
 shortcut-old-value = The saved combination isn’t supported. The profile uses the default choice.
+shortcut-voice-over = VoiceOver also uses Control + Option, so holding this shortcut starts VoiceOver commands too. Choose Restore default to use { $keys } instead.
 shortcut-unverified = This profile’s shortcut couldn’t be verified. No shortcut is active.
 shortcut-saving = Saving shortcut…
 shortcut-not-saved = The shortcut wasn’t saved.
