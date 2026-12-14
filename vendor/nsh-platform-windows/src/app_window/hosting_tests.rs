@@ -244,6 +244,41 @@ fn a_settled_fill_is_composed_and_its_frames_ask_for_no_window_frame() {
     );
 }
 
+/// A promoted fill's frames go to its visual only once a window frame that
+/// still drew it placed the visual: frames it renders before that stay
+/// drawn by the window.
+#[test]
+fn a_promoted_fill_is_drawn_until_its_window_places_its_visual() {
+    let Some(w) = Hosting::new(MOVING) else {
+        return;
+    };
+    for _ in 0..400 {
+        if w.window.invalid.get() {
+            w.paint();
+        }
+        if w.host() == "promoting" {
+            break;
+        }
+        w.tick();
+    }
+    assert_eq!(w.host(), "promoting");
+    assert!(!w.composed(), "no window frame placed the visual yet");
+    for _ in 0..5 {
+        w.tick();
+    }
+    assert!(
+        !visual_shown_for_test(&w.fill),
+        "unplaced, the visual gets no frame"
+    );
+    assert_eq!(w.host(), "promoting");
+    let drawn = bitmaps_for_test();
+    w.paint();
+    assert_eq!(bitmaps_for_test(), drawn + 1, "the placing frame draws it");
+    assert!(w.composed(), "and places the visual");
+    w.tick();
+    assert_eq!(w.host(), "hosted");
+}
+
 /// A fill that moves is drawn again by its window, and every window frame
 /// shows it while it leaves its visual.
 #[test]

@@ -3249,8 +3249,9 @@ frames have the placement's pixels, the clips around it are rectangles and it is
 no view reads what is behind it, and its frames are shared with the window's device. The main
 window never hosts. A frame that finds it moved, resized or no longer eligible sends its frames
 back to shared textures. The visual stays placed until one of them can be drawn, and that frame
-drops it. Promoting draws a whole window frame, which still draws the last shared frame under
-the visual until the visual shows one of its own. Acquiring a frame never waits: the renderer's
+drops it. Promoting draws a whole window frame that places the visual and still draws the
+fill's shared frame under it. Only after that frame do the fill's frames go to the visual, and
+the window frame after the visual shows one stops drawing the fill. Acquiring a frame never waits: the renderer's
 instance tells wgpu not to wait on the swap chain's latency waitable, and the view polls it
 itself, skipping a frame while the last one is on its way. Hiding or closing the window, removing
 the layer and replacing the Direct3D 12 device end hosting at once. Snapshots draw fills only

@@ -10,9 +10,10 @@
 //! Every switch is made before the old path breaks, so each frame of the
 //! window shows the fill one way or the other:
 //!
-//! - promoting: the window composes the visual and still draws the last
-//!   shared frame under it (a whole frame), until the visual shows a frame
-//!   of its own; the next window frame stops drawing it;
+//! - promoting: the window composes the visual and still draws the fill's
+//!   shared frame under it (a whole frame); only once that frame placed the
+//!   visual do the fill's frames go to it, and once it shows one the next
+//!   window frame stops drawing the fill;
 //! - leaving: frames go back to shared textures, and the visual stays
 //!   placed until one of them can be drawn; that frame drops it.
 //!
@@ -21,7 +22,7 @@
 //! ([`window_drawn`]).
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     rc::{Rc, Weak},
 };
 
@@ -62,6 +63,8 @@ pub(crate) enum Host {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Ask {
     Promote,
+    /// A window frame placed the visual: the fill's frames go to it.
+    Show,
     Leave,
     Drop,
 }
@@ -80,6 +83,8 @@ pub(crate) struct HostedShader {
     portal: Portal,
     surface: Weak<Surface>,
     id: NodeId,
+    /// The fill's frames go to the visual.
+    shown_on: Cell<bool>,
 }
 
 impl Hosted for HostedShader {
@@ -171,7 +176,12 @@ pub(super) fn fill(
         Host::Promoting(item) => {
             draw(cx);
             match at_rest.filter(|_| cx.composes_in(item.portal.composition())) {
-                Some(at) => cx.compose_at(&(item.clone() as Rc<dyn Hosted>), at),
+                Some(at) => {
+                    cx.compose_at(&(item.clone() as Rc<dyn Hosted>), at);
+                    if !item.shown_on.get() {
+                        ask(&shader.surface, state.id, Ask::Show);
+                    }
+                }
                 None => ask(&shader.surface, state.id, Ask::Drop),
             }
         }
@@ -273,14 +283,15 @@ fn apply(surface: &Rc<Surface>, view: &NshView, what: Ask) {
         return;
     };
     match what {
+        Ask::Show => show(shader),
         Ask::Leave => leave(shader),
         Ask::Drop => end(shader),
         Ask::Promote => {}
     }
 }
 
-/// Starts presenting the fill of `view` to a visual in its window's
-/// composition; a window or device that cannot leaves it drawn.
+/// Gives the fill of `view` a visual in its window's composition, which
+/// its next window frame places; a window that cannot leaves it drawn.
 fn promote(surface: &Rc<Surface>, view: &NshView) {
     let composition = crate::app_window::hosting_composition(surface, view);
     let mut state = view.state_mut();
@@ -288,9 +299,9 @@ fn promote(surface: &Rc<Surface>, view: &NshView) {
     let Some(shader) = state.shader.as_mut() else {
         return;
     };
-    let Some(renderer) = shader.renderer.clone() else {
+    if shader.renderer.is_none() {
         return;
-    };
+    }
     let portal = composition.map(Portal::new);
     let Some(Ok(portal)) = portal else {
         shader.host_refused = true;
@@ -300,13 +311,28 @@ fn promote(surface: &Rc<Surface>, view: &NshView) {
         portal,
         surface: Rc::downgrade(surface),
         id,
+        shown_on: Cell::new(false),
     });
+    shader.host = Host::Promoting(item);
+}
+
+/// The promoting fill's visual is placed: its frames go to it from now; a
+/// device that cannot present to it leaves the fill drawn.
+fn show(shader: &mut ShaderState) {
+    let Host::Promoting(item) = &shader.host else {
+        return;
+    };
+    let item = item.clone();
+    let Some(renderer) = shader.renderer.clone() else {
+        return;
+    };
     let target = std::ptr::NonNull::new(item.portal.target().as_raw());
     // SAFETY: the portal's live visual; the surface wgpu makes on it holds
     // a reference of its own.
     if target.is_some_and(|t| unsafe { shader.view.show_on_visual(&renderer, Some(t)) }) {
-        shader.host = Host::Promoting(item);
+        item.shown_on.set(true);
     } else {
+        end(shader);
         shader.host_refused = true;
     }
 }
@@ -341,7 +367,9 @@ pub(super) fn end(shader: &mut ShaderState) {
 /// asks for one more, the one that stops drawing the shared frame.
 pub(super) fn presented(shader: &mut ShaderState) -> bool {
     match &shader.host {
-        Host::Promoting(_) | Host::Hosted(_) if !shader.view.on_visual() => {
+        Host::Promoting(item) | Host::Hosted(item)
+            if item.shown_on.get() && !shader.view.on_visual() =>
+        {
             // The visual took no configuration: drawn from now.
             end(shader);
             shader.host_refused = true;
