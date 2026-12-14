@@ -44,8 +44,10 @@ with `mmproj-F16.gguf` (SHA-256 `cd88edcf8d031894960bb0c9c5b9b7e1fea6ebee02b9f7c
 both Apache-2.0. llama-server ran it as `local-model` with `--temp 0 --seed 1`. Ollama imported the
 same two files through a Modelfile (`FROM` each, `temperature 0`, `seed 1`) as `local-model`, and
 the language model alone, with no projector, as `local-text`. Each request carries the adapter's
-exact head and body shape. Qwen3.5 reasons before it answers, so every stream starts with
-reasoning deltas.
+exact head and body shape. Qwen3.5 reasons before it answers, so every stream starts with a run
+of reasoning deltas (55 to 162 of them). Each fixture keeps the first three and the last of that
+run and drops the rest, so the shape of each reasoning event and its hand-over to the answer or
+call stay recorded while the files stay small.
 
 - `*-tool-call.sse`: a system line, "Draw a red circle at x 100, y 200." and one `draw` tool.
   llama-server starts the call with its id, type, name and the first argument piece, then sends
@@ -64,4 +66,5 @@ reasoning deltas.
   too, even with its template replaced.
 
 Ids, `created` times, the `Date` header, llama-server's fingerprint build hash and its timing
-rates are replaced as above; everything else is kept byte for byte.
+rates are replaced as above, and the reasoning runs are cut as described; every other event,
+including token counts and every answer and argument piece, is kept byte for byte.

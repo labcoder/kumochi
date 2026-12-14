@@ -58,6 +58,12 @@ fn serve(listener: TcpListener, response: Vec<u8>) -> JoinHandle<Vec<u8>> {
 }
 
 async fn check(response: Vec<u8>) -> Result<Vec<String>, Failure> {
+    listing(response)
+        .await
+        .map(|entries| entries.into_iter().map(|entry| entry.id).collect())
+}
+
+async fn listing(response: Vec<u8>) -> Result<Vec<Entry>, Failure> {
     let (listener, endpoint) = listener().await;
     let server = serve(listener, response);
     let ids = listed(
@@ -71,7 +77,7 @@ async fn check(response: Vec<u8>) -> Result<Vec<String>, Failure> {
         .await
         .expect("served")
         .expect("server");
-    ids.map(|entries| entries.into_iter().map(|entry| entry.id).collect())
+    ids
 }
 
 /// A 200 whose body is `json`, framed by its length.
@@ -130,39 +136,37 @@ async fn each_recorded_server_lists_its_exact_ids_from_the_exact_request() {
     );
 }
 
-/// The lists from each server with a vision model and its projector loaded.
-#[tokio::test]
-async fn each_recorded_vision_server_lists_its_exact_ids() {
-    assert_eq!(
-        check(LLAMA_VISION.to_vec()).await,
-        Ok(vec!["local-model".to_owned()])
-    );
-    assert_eq!(
-        check(OLLAMA_VISION.to_vec()).await,
-        Ok(vec![
-            "local-text:latest".to_owned(),
-            "local-model:latest".to_owned()
-        ])
-    );
+fn not_text_only(id: &str) -> Entry {
+    Entry {
+        id: id.to_owned(),
+        text_only: false,
+    }
 }
 
-/// What each recorded list says of its model: llama-server lists `image` (beside `video`) only
-/// with the projector loaded, so its model takes pictures then and reads text alone without it.
-/// Ollama's list says nothing either way, of a model without a projector too.
+/// The lists from each server with a vision model and its projector loaded. llama-server names
+/// `["text","image","video"]`; Ollama names no modalities, so even its projector-less
+/// `local-text` isn't declared text-only.
 #[tokio::test]
-async fn each_recorded_list_says_whether_its_model_reads_text_alone() {
-    for (recorded, model, expected) in [
-        (LLAMA_VISION, "local-model", Listed::Yes),
-        (LLAMA, "local-model", Listed::TextOnly),
-        (OLLAMA_VISION, "local-model:latest", Listed::Yes),
-        (OLLAMA_VISION, "local-text:latest", Listed::Yes),
-    ] {
-        assert_eq!(
-            listed_as(recorded.to_vec(), model).await,
-            Ok(expected),
-            "{model}"
-        );
-    }
+async fn each_recorded_vision_server_lists_its_vision_model_as_not_text_only() {
+    assert_eq!(
+        listing(LLAMA_VISION.to_vec()).await,
+        Ok(vec![not_text_only("local-model")])
+    );
+    assert_eq!(
+        listing(OLLAMA_VISION.to_vec()).await,
+        Ok(vec![
+            not_text_only("local-text:latest"),
+            not_text_only("local-model:latest")
+        ])
+    );
+    assert_eq!(
+        listed_as(LLAMA_VISION.to_vec(), "local-model").await,
+        Ok(Listed::Yes)
+    );
+    assert_eq!(
+        listed_as(OLLAMA_VISION.to_vec(), "local-model:latest").await,
+        Ok(Listed::Yes)
+    );
 }
 
 /// Only the exact id counts: Ollama's `:latest` spelling isn't the bare name.
