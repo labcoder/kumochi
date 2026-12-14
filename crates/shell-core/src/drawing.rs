@@ -141,12 +141,14 @@ impl Drawing {
         }
     }
 
-    /// A scene is shown, or a recovery Esc could cancel is awaiting or receiving.
+    /// A scene is shown, or a recovery Esc could cancel is under way: chunks held for `Scenes`,
+    /// or named scenes still receiving. A connection awaiting `Scenes` with nothing held has
+    /// nothing to recover yet. A clear intent holds nothing, so it's never active either.
     pub(crate) fn active(&self) -> bool {
         !self.shown.is_empty()
             || match &self.recovery {
                 Recovery::Offline => false,
-                Recovery::Awaiting { .. } => !self.clear_intent,
+                Recovery::Awaiting { held } => !held.is_empty(),
                 Recovery::Receiving { pending } => !pending.is_empty(),
             }
     }

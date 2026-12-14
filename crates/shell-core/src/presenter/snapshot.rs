@@ -140,6 +140,11 @@ impl Assembler {
         self.described
     }
 
+    /// Snapshot chunks wait for this connection's membership.
+    pub(crate) fn holds_chunks(&self) -> bool {
+        !self.held.is_empty()
+    }
+
     pub(crate) fn pending(&self) -> bool {
         self.generation.is_some()
             && if self.described {
