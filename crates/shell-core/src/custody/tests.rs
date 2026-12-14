@@ -1741,3 +1741,31 @@ fn a_slot_is_idle_only_with_no_editor_draft_item_permit_or_claim() {
     assert!(c.claims.is_empty());
     assert!(!c.idle(SlotKey::Kumo), "an unsent item alone keeps a slot");
 }
+
+#[test]
+fn only_the_open_pair_keeps_its_claims_whatever_order_the_close_was_heard_in() {
+    let mut c = Custody::default();
+    let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+    let cleared = send(&mut c, kumo, 1);
+    assert_eq!(c.leave(cleared, Content::default()), None);
+    assert_eq!(
+        c.paired(Some(PAIR)).0,
+        NOTHING,
+        "the open pair keeps its claim"
+    );
+    let (told, retired) = c.paired(Some(PAIR + 1));
+    assert_eq!(retired.gesture(), None);
+    assert!(
+        matches!(
+            told.as_slice(),
+            [Told::Home {
+                slot: SlotKey::Kumo,
+                why: Why::DeliveryUnknown,
+                write: None,
+            }]
+        ),
+        "{told:?}"
+    );
+    assert_eq!(parked(&c, SlotKey::Kumo), "one");
+    assert_eq!(c.paired(None).0, NOTHING, "lost once");
+}

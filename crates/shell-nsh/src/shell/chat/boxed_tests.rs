@@ -1,0 +1,772 @@
+//! The message box through input custody, driven at the pump: a box mounts as an editor, its
+//! press sends a claimed turn, and the words come home by custody's rules alone.
+
+use kumochi_protocol::message::{ErrorKey, UserError};
+use kumochi_shell_core::custody::{Answer, EditorId, Entered, Pane, Source, Write};
+
+use super::*;
+use crate::platform::shell::chat::boxed::{BoxInput, BoxTold};
+
+const MARK: &str = "kumochi-box-sentinel";
+
+impl Opened {
+    fn boxed(&mut self, input: BoxInput) -> Vec<BoxTold> {
+        self.ask(Input::Box(input));
+        self.box_told()
+    }
+
+    fn box_told(&mut self) -> Vec<BoxTold> {
+        self.step()
+            .1
+            .into_iter()
+            .filter_map(|told| match told {
+                Told::Box(told) => Some(told),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Mounts box `editor` on the slot the pump projects and applies its takeover.
+    fn mount(&mut self, editor: u64) -> (Source, String) {
+        let (slot, pane) = self.projected().expect("a box shows");
+        let editor = EditorId(editor);
+        let told = self.boxed(BoxInput::Enter { editor, slot, pane });
+        let [
+            BoxTold::Entered {
+                entered: Entered::Took { write, .. },
+                ..
+            },
+        ] = told.as_slice()
+        else {
+            panic!("the box takes its slot: {told:?}");
+        };
+        (self.apply(write), write.words.as_str().to_owned())
+    }
+
+    fn projected(&mut self) -> Option<(SlotKey, Pane)> {
+        drop(self.step());
+        self.shell.box_slot_for_tests()
+    }
+
+    /// The field applies `write` and says so.
+    fn apply(&mut self, write: &Write) -> Source {
+        let at = Source {
+            editor: write.editor,
+            basis: write.generation,
+            edits: 0,
+        };
+        assert!(
+            self.boxed(BoxInput::Answered {
+                id: write.id,
+                answer: Answer::Applied(at),
+            })
+            .is_empty()
+        );
+        at
+    }
+
+    /// Types `words` into an empty field at `source` and presses Enter; returns the sent words'
+    /// clear, applied.
+    fn sent(&mut self, source: Source, words: &str) -> Source {
+        let typed = Source {
+            edits: source.edits + 1,
+            ..source
+        };
+        let told = self.boxed(BoxInput::Press {
+            source: typed,
+            words: words.into(),
+        });
+        let [BoxTold::Clear { write, sent }] = told.as_slice() else {
+            panic!("a sent press clears its field: {told:?}");
+        };
+        assert_eq!(sent, words);
+        assert_eq!(write.if_at, Some(typed));
+        self.apply(write)
+    }
+}
+
+fn texts(frames: &[DataToBrain]) -> Vec<(u32, &str)> {
+    frames
+        .iter()
+        .map(|frame| match frame {
+            DataToBrain::TextSubmit { turn, text, .. }
+            | DataToBrain::ReplaceTask { turn, text, .. } => (*turn, text.as_str()),
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+fn refused(chat: &mut Opened, turn: u32, thread: u64) {
+    let _ = chat.shell.apply(LinkEvent::TurnRefused {
+        generation: 1,
+        turn,
+        thread: Some(ThreadId(thread)),
+    });
+}
+
+#[test]
+fn a_press_sends_a_claimed_turn_and_a_refusal_refills_the_untouched_field_once() {
+    let mut chat = chat_open();
+    let (field, draft) = chat.mount(1);
+    assert_eq!(draft, "");
+    let cleared = chat.sent(field, "hello");
+    assert_eq!(texts(&chat.turns()), [(1, "hello")]);
+    refused(&mut chat, 1, 1);
+    let (_, told) = chat.step();
+    let [Told::Box(BoxTold::Write(write))] = told.as_slice() else {
+        panic!("only custody gives the words back: {told:?}");
+    };
+    assert_eq!(write.words.as_str(), "hello");
+    assert_eq!(write.if_at, Some(cleared));
+}
+
+#[test]
+fn a_refusal_after_a_switch_still_comes_home_to_kumos_box() {
+    let mut chat = chat_open();
+    let (field, _) = chat.mount(1);
+    let cleared = chat.sent(field, "for kumo");
+    assert!(chat.shell.chat.runs_mut().select_thread(Some(ThreadId(9))));
+    refused(&mut chat, 1, 1);
+    let told = chat.box_told();
+    let [BoxTold::Write(write)] = told.as_slice() else {
+        panic!("{told:?}");
+    };
+    assert_eq!(
+        (write.editor, write.words.as_str()),
+        (cleared.editor, "for kumo")
+    );
+}
+
+#[test]
+fn a_new_pair_with_no_close_heard_brings_the_old_pairs_turn_home_and_the_next_press_sends() {
+    let mut chat = chat_open();
+    let (field, _) = chat.mount(1);
+    let cleared = chat.sent(field, "lost");
+    drop(chat.turns());
+    let _ = chat.shell.apply(LinkEvent::Connected(session(2)));
+    let _ = chat.shell.apply(settings_at(2, DockPosition::Center));
+    let told = chat.box_told();
+    let [BoxTold::Write(write)] = told.as_slice() else {
+        panic!("delivery unknown, back in the untouched field: {told:?}");
+    };
+    assert_eq!(write.words.as_str(), "lost");
+    assert_eq!(write.if_at, Some(cleared));
+    let restored = chat.apply(write);
+    let told = chat.boxed(BoxInput::Press {
+        source: restored,
+        words: "lost".into(),
+    });
+    assert!(
+        matches!(told.as_slice(), [BoxTold::Clear { .. }]),
+        "the new pair takes a press: {told:?}"
+    );
+}
+
+#[test]
+fn esc_ends_the_claim_so_a_later_refusal_brings_nothing_home() {
+    let mut chat = chat_open();
+    let (field, _) = chat.mount(1);
+    let _ = chat.sent(field, "stopped");
+    chat.ask(Input::Stop);
+    drop(chat.step());
+    refused(&mut chat, 1, 1);
+    let (composer, told) = chat.step();
+    assert!(told.is_empty(), "{told:?}");
+    assert_eq!(composer.and_then(|c| c.held), None);
+}
+
+#[test]
+fn a_leave_after_the_visit_ended_still_parks_its_words() {
+    let mut chat = chat_open();
+    let (field, _) = chat.mount(1);
+    let visit = chat.visit.clone();
+    let _ = chat.shell.native(
+        NativeEvent::Chat(visit.clone(), chat::Input::Leave),
+        Instant::now(),
+    );
+    let typed = Source { edits: 1, ..field };
+    assert!(
+        chat.boxed(BoxInput::Leave {
+            source: typed,
+            words: "draft".into(),
+        })
+        .is_empty()
+    );
+    let _ = chat
+        .shell
+        .native(NativeEvent::Chat(visit, chat::Input::Enter), Instant::now());
+    assert_eq!(chat.mount(2).1, "draft");
+}
+
+#[test]
+fn a_press_that_would_stop_a_task_asks_and_its_confirm_sends_the_replacement() {
+    let mut chat = chat_open();
+    let (field, _) = chat.mount(1);
+    let _ = chat
+        .shell
+        .apply(run_state(TASK.thread.0, TASK.run.0, Phase::Thinking));
+    drop(chat.step());
+    let typed = Source { edits: 1, ..field };
+    let told = chat.boxed(BoxInput::Press {
+        source: typed,
+        words: "stop it".into(),
+    });
+    assert!(told.is_empty(), "{told:?}");
+    assert_eq!(chat.turns(), [], "nothing goes before the answer");
+    assert!(chat.shell.asking());
+    let told = chat.boxed(BoxInput::Confirm {
+        source: typed,
+        words: "stop it".into(),
+    });
+    assert!(
+        matches!(told.as_slice(), [BoxTold::Clear { .. }]),
+        "{told:?}"
+    );
+    let frames = chat.turns();
+    assert!(
+        matches!(&frames[..], [DataToBrain::ReplaceTask { turn: 1, working, text, .. }] if *working == TASK && text.as_str() == "stop it"),
+        "{frames:?}"
+    );
+    assert!(!chat.shell.asking());
+}
+
+#[test]
+fn a_held_item_shows_on_the_projection_and_restore_brings_it_first() {
+    let mut chat = chat_open();
+    let (field, _) = chat.mount(1);
+    let cleared = chat.sent(field, "first");
+    let typed = Source {
+        edits: cleared.edits + 1,
+        ..cleared
+    };
+    assert!(
+        chat.boxed(BoxInput::Leave {
+            source: typed,
+            words: "second".into(),
+        })
+        .is_empty()
+    );
+    refused(&mut chat, 1, 1);
+    let (composer, told) = chat.step();
+    assert!(told.is_empty(), "{told:?}");
+    assert_eq!(
+        composer.and_then(|c| c.held),
+        Some(kumochi_shell_core::custody::Why::NotSent)
+    );
+    let (fresh, draft) = chat.mount(2);
+    assert_eq!(draft, "second");
+    let told = chat.boxed(BoxInput::Press {
+        source: fresh,
+        words: draft.clone(),
+    });
+    assert!(
+        matches!(
+            told.as_slice(),
+            [BoxTold::Kept {
+                text: Text::TurnUnsentHeld,
+                ..
+            }]
+        ),
+        "{told:?}"
+    );
+    let told = chat.boxed(BoxInput::Restore {
+        source: fresh,
+        field: draft,
+    });
+    let [BoxTold::Write(write)] = told.as_slice() else {
+        panic!("{told:?}");
+    };
+    assert_eq!(write.words.as_str(), "first\n\nsecond");
+}
+
+#[test]
+fn box_inputs_and_tells_print_no_words() {
+    let mut chat = chat_open();
+    let (field, _) = chat.mount(1);
+    let typed = Source { edits: 1, ..field };
+    let press = BoxInput::Press {
+        source: typed,
+        words: MARK.into(),
+    };
+    let printed = format!("{:?}", Input::Box(press));
+    let told = chat.boxed(BoxInput::Press {
+        source: typed,
+        words: MARK.into(),
+    });
+    let restore = BoxInput::Restore {
+        source: typed,
+        field: MARK.into(),
+    };
+    let leave = BoxInput::Leave {
+        source: typed,
+        words: MARK.into(),
+    };
+    let printed = format!(
+        "{printed} {:?} {:?} {:?}",
+        told.into_iter().map(Told::Box).collect::<Vec<_>>(),
+        Input::Box(restore),
+        Input::Box(leave),
+    );
+    assert!(printed.contains("Clear"), "{printed}");
+    assert!(!printed.contains(MARK), "{printed}");
+    let bytes = format!("{:?}", MARK.as_bytes());
+    assert!(!printed.contains(&bytes[1..bytes.len() - 1]));
+}
+
+#[test]
+fn only_a_failure_runs_heard_names_unkept_brings_a_named_turns_words_home() {
+    for (run, key, home) in [(5, Some(ErrorKey::LocalOff), true), (6, None, false)] {
+        let mut chat = chat_open();
+        let (field, _) = chat.mount(1);
+        let cleared = chat.sent(field, "named");
+        let state = |phase, error| LinkEvent::RunState {
+            generation: 1,
+            run: RunId(run),
+            thread: ThreadId(1),
+            phase,
+            error,
+            origin: Some(RunOrigin::Typed { turn: 1 }),
+        };
+        let _ = chat.shell.apply(state(Phase::Thinking, None));
+        assert!(chat.box_told().is_empty());
+        let error = key.map(|key| UserError::new(key, Vec::new(), Vec::new()).expect("bounded"));
+        let _ = chat.shell.apply(state(Phase::Failed, error));
+        let told = chat.box_told();
+        if home {
+            let [BoxTold::Write(write)] = told.as_slice() else {
+                panic!("{told:?}");
+            };
+            assert_eq!(
+                (write.words.as_str(), write.if_at),
+                ("named", Some(cleared))
+            );
+        } else {
+            assert!(told.is_empty(), "the run keeps them: {told:?}");
+        }
+    }
+}
+
+#[test]
+fn a_press_decided_for_a_target_the_pump_has_left_sends_nothing() {
+    let mut chat = chat_open();
+    let (field, _) = chat.mount(1);
+    assert!(chat.shell.chat.runs_mut().select_thread(Some(ThreadId(9))));
+    let told = chat.boxed(BoxInput::Press {
+        source: Source { edits: 1, ..field },
+        words: "for kumo".into(),
+    });
+    assert!(
+        matches!(
+            told.as_slice(),
+            [BoxTold::Kept {
+                text: Text::TurnNotSent,
+                ..
+            }]
+        ),
+        "{told:?}"
+    );
+    assert_eq!(chat.turns(), []);
+}
+
+#[test]
+fn a_committed_main_clear_ends_the_claim_so_its_refusal_brings_nothing_home() {
+    use kumochi_protocol::message::{ClearChatOutcome, ControlToBrain};
+
+    let mut chat = chat_open();
+    let (field, _) = chat.mount(1);
+    let _ = chat.sent(field, "cleared");
+    let asked = chat
+        .shell
+        .chat
+        .runs_mut()
+        .confirm_clear_main_chat(|message| {
+            matches!(message, ControlToBrain::ClearMainChat { request: 1, .. })
+        });
+    assert_eq!(asked, Ok(()));
+    let _ = chat.shell.apply(LinkEvent::MainChatCleared {
+        generation: 1,
+        request: 1,
+        thread: ThreadId(1),
+        outcome: ClearChatOutcome::CleanupPending { last_run: None },
+    });
+    drop(chat.step());
+    refused(&mut chat, 1, 1);
+    let (composer, told) = chat.step();
+    assert!(told.is_empty(), "{told:?}");
+    assert_eq!(composer.and_then(|c| c.held), None);
+}
+
+#[test]
+fn not_now_closes_the_question_and_sends_nothing() {
+    let mut chat = chat_open();
+    let (field, _) = chat.mount(1);
+    let _ = chat
+        .shell
+        .apply(run_state(TASK.thread.0, TASK.run.0, Phase::Thinking));
+    drop(chat.step());
+    let typed = Source { edits: 1, ..field };
+    assert!(
+        chat.boxed(BoxInput::Press {
+            source: typed,
+            words: "not yet".into(),
+        })
+        .is_empty()
+    );
+    assert!(chat.shell.asking());
+    assert!(chat.boxed(BoxInput::NotNow { source: typed }).is_empty());
+    assert!(!chat.shell.asking());
+    let told = chat.boxed(BoxInput::Confirm {
+        source: typed,
+        words: "not yet".into(),
+    });
+    assert!(
+        told.is_empty(),
+        "a closed question confirms nothing: {told:?}"
+    );
+    assert_eq!(chat.turns(), []);
+}
+
+fn named(chat: &mut Opened, run: u64, thread: u64, turn: u32, failed: Option<ErrorKey>) {
+    let (phase, error) = match failed {
+        Some(key) => (
+            Phase::Failed,
+            Some(UserError::new(key, Vec::new(), Vec::new()).expect("bounded")),
+        ),
+        None => (Phase::Thinking, None),
+    };
+    let _ = chat.shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RunId(run),
+        thread: ThreadId(thread),
+        phase,
+        error,
+        origin: Some(RunOrigin::Typed { turn }),
+    });
+}
+
+/// D4: a New draft promoted by its name and rolled back by an unkept end waits behind the New
+/// draft typed since, and comes back once that one is named in turn.
+#[test]
+fn a_rolled_back_new_draft_waits_behind_the_one_typed_since_and_both_survive() {
+    let mut chat = chat_open();
+    assert!(chat.shell.chat.runs_mut().select_thread(None));
+    let (field, _) = chat.mount(1);
+    let cleared = chat.sent(field, "first");
+    named(&mut chat, 5, 7, 1, None);
+    assert!(chat.box_told().is_empty());
+    assert!(
+        chat.boxed(BoxInput::Leave {
+            source: cleared,
+            words: "".into(),
+        })
+        .is_empty()
+    );
+    assert!(chat.shell.chat.runs_mut().select_thread(None));
+    let (field, draft) = chat.mount(2);
+    assert_eq!(draft, "", "opening New again shows a fresh draft");
+    assert!(
+        chat.boxed(BoxInput::Leave {
+            source: Source { edits: 1, ..field },
+            words: "second".into(),
+        })
+        .is_empty()
+    );
+    named(&mut chat, 5, 7, 1, Some(ErrorKey::LocalOff));
+    assert!(
+        chat.box_told().is_empty(),
+        "no editor: the words are parked"
+    );
+    let (field, draft) = chat.mount(3);
+    assert_eq!(draft, "second", "New keeps showing the newer draft");
+    let cleared = chat.sent(field, "second");
+    named(&mut chat, 6, 8, 2, None);
+    assert!(
+        chat.boxed(BoxInput::Leave {
+            source: cleared,
+            words: "".into(),
+        })
+        .is_empty()
+    );
+    assert!(chat.shell.chat.runs_mut().select_thread(None));
+    assert_eq!(chat.mount(4).1, "first", "then the rolled-back draft shows");
+}
+
+#[test]
+fn a_hiding_delete_ends_its_tasks_claim_so_a_refusal_brings_nothing_home() {
+    let mut chat = chat_open();
+    assert!(chat.shell.chat.runs_mut().select_thread(Some(ThreadId(9))));
+    let (field, _) = chat.mount(1);
+    let _ = chat.sent(field, "deleted");
+    let _ = chat.shell.apply(LinkEvent::ThreadDeleted {
+        generation: 1,
+        thread: ThreadId(9),
+        outcome: Deleted::Hidden,
+        last_run: None,
+    });
+    drop(chat.step());
+    refused(&mut chat, 1, 9);
+    let (composer, told) = chat.step();
+    assert!(told.is_empty(), "{told:?}");
+    assert_eq!(composer.and_then(|c| c.held), None);
+}
+
+#[test]
+fn an_erase_that_restarts_ends_the_claim_so_a_refusal_brings_nothing_home() {
+    use kumochi_protocol::message::EraseState;
+    use kumochi_shell_core::key_paste::KeyPaste;
+    use kumochi_shell_core::runs::Models;
+
+    let mut chat = chat_open();
+    let (field, _) = chat.mount(1);
+    let _ = chat.sent(field, "erased");
+    let asked =
+        (chat.shell.chat.runs_mut()).confirm_erase(Models::Keep, &KeyPaste::default(), |_| true);
+    assert_eq!(asked, Ok(()));
+    let _ = chat.shell.apply(LinkEvent::ProfileErase {
+        generation: 1,
+        request: Some(1),
+        state: EraseState::Restarting,
+        maintenance: false,
+    });
+    drop(chat.step());
+    refused(&mut chat, 1, 1);
+    let (composer, told) = chat.step();
+    assert!(told.is_empty(), "{told:?}");
+    assert_eq!(composer.and_then(|c| c.held), None);
+}
+
+/// A task works, so a press of `words` at the field's first edit asks; returns that source.
+fn asking(chat: &mut Opened, words: &str) -> Source {
+    let (field, _) = chat.mount(1);
+    let _ = chat
+        .shell
+        .apply(run_state(TASK.thread.0, TASK.run.0, Phase::Thinking));
+    drop(chat.step());
+    let typed = Source { edits: 1, ..field };
+    assert!(
+        chat.boxed(BoxInput::Press {
+            source: typed,
+            words: words.into(),
+        })
+        .is_empty()
+    );
+    assert!(chat.shell.asking());
+    typed
+}
+
+#[test]
+fn typing_on_closes_the_boxs_question_and_its_answers_still_find_it() {
+    let mut chat = chat_open();
+    let _ = asking(&mut chat, "one");
+    chat.ask(Input::Edited);
+    drop(chat.step());
+    assert!(!chat.shell.asking(), "an edit closes it");
+
+    let mut chat = chat_open();
+    let typed_on = Source {
+        edits: 2,
+        ..asking(&mut chat, "one")
+    };
+    assert!(chat.boxed(BoxInput::NotNow { source: typed_on }).is_empty());
+    assert!(!chat.shell.asking(), "Not now after a keystroke closes it");
+
+    let mut chat = chat_open();
+    let typed_on = Source {
+        edits: 2,
+        ..asking(&mut chat, "one")
+    };
+    let told = chat.boxed(BoxInput::Confirm {
+        source: typed_on,
+        words: "one two".into(),
+    });
+    assert!(told.is_empty(), "{told:?}");
+    assert!(!chat.shell.asking(), "a Confirm of other words closes it");
+    assert_eq!(chat.turns(), [], "and sends nothing");
+    assert!(
+        chat.boxed(BoxInput::Press {
+            source: typed_on,
+            words: "one two".into(),
+        })
+        .is_empty()
+    );
+    assert!(chat.shell.asking(), "the next press asks afresh");
+}
+
+#[test]
+fn a_press_while_a_question_stands_waits_for_it() {
+    let mut chat = chat_open();
+    let typed = asking(&mut chat, "one");
+    let again = Source { edits: 2, ..typed };
+    assert!(
+        chat.boxed(BoxInput::Press {
+            source: again,
+            words: "one two".into(),
+        })
+        .is_empty()
+    );
+    let told = chat.boxed(BoxInput::Confirm {
+        source: typed,
+        words: "one".into(),
+    });
+    assert!(
+        matches!(told.as_slice(), [BoxTold::Clear { .. }]),
+        "{told:?}"
+    );
+    assert!(matches!(
+        &chat.turns()[..],
+        [DataToBrain::ReplaceTask { text, .. }] if text.as_str() == "one"
+    ));
+}
+
+#[test]
+fn a_box_press_leaves_a_repeats_question_to_the_repeat() {
+    let mut chat = chat_open();
+    chat.stored(PageEventKind::FailedUser);
+    let (field, _) = chat.mount(1);
+    let _ = chat
+        .shell
+        .apply(run_state(TASK.thread.0, TASK.run.0, Phase::Thinking));
+    chat.repeat();
+    drop(chat.step());
+    assert!(chat.shell.asking(), "the repeat asks");
+    assert!(
+        chat.boxed(BoxInput::Press {
+            source: Source { edits: 1, ..field },
+            words: "hello".into(),
+        })
+        .is_empty()
+    );
+    chat.ask(Input::Replace(String::new()));
+    drop(chat.step());
+    assert_eq!(
+        chat.repeats().len(),
+        1,
+        "the repeat's own answer still goes"
+    );
+}
+
+#[test]
+fn a_send_the_runs_refuse_frees_the_slot_for_the_next_press() {
+    use kumochi_protocol::message::{ClearChatOutcome, ControlToBrain};
+
+    let mut chat = chat_open();
+    let (field, _) = chat.mount(1);
+    let asked = (chat.shell.chat.runs_mut())
+        .confirm_clear_main_chat(|message| matches!(message, ControlToBrain::ClearMainChat { .. }));
+    assert_eq!(asked, Ok(()));
+    let typed = Source { edits: 1, ..field };
+    let told = chat.boxed(BoxInput::Press {
+        source: typed,
+        words: "later".into(),
+    });
+    assert!(
+        matches!(
+            told.as_slice(),
+            [BoxTold::Kept {
+                text: Text::TurnBusy,
+                ..
+            }]
+        ),
+        "{told:?}"
+    );
+    let _ = chat.shell.apply(LinkEvent::MainChatCleared {
+        generation: 1,
+        request: 1,
+        thread: ThreadId(1),
+        outcome: ClearChatOutcome::Busy,
+    });
+    drop(chat.step());
+    let told = chat.boxed(BoxInput::Press {
+        source: typed,
+        words: "later".into(),
+    });
+    assert!(
+        matches!(told.as_slice(), [BoxTold::Clear { .. }]),
+        "{told:?}"
+    );
+    assert!(matches!(
+        &chat.turns()[..],
+        [DataToBrain::TextSubmit { text, .. }] if text.as_str() == "later"
+    ));
+}
+
+#[test]
+fn a_press_while_a_carry_on_holds_the_target_frees_the_slot_for_after() {
+    let mut chat = chat_open();
+    let (field, _) = chat.mount(1);
+    chat.noted();
+    assert!(chat.listed(&[stopped_row("Pricing notes", STOPPED.1)]));
+    chat.carry_on();
+    drop(chat.turns());
+    let typed = Source { edits: 1, ..field };
+    let told = chat.boxed(BoxInput::Press {
+        source: typed,
+        words: "after".into(),
+    });
+    assert!(
+        matches!(
+            told.as_slice(),
+            [BoxTold::Kept {
+                text: Text::TurnBusy,
+                ..
+            }]
+        ),
+        "{told:?}"
+    );
+    named(&mut chat, 6, STOPPED.0.0, 1, None);
+    let _ = chat.shell.apply(run_state(STOPPED.0.0, 6, Phase::Done));
+    drop(chat.step());
+    let told = chat.boxed(BoxInput::Press {
+        source: typed,
+        words: "after".into(),
+    });
+    assert!(
+        matches!(told.as_slice(), [BoxTold::Clear { .. }]),
+        "{told:?}"
+    );
+    assert!(matches!(
+        &chat.turns()[..],
+        [DataToBrain::TextSubmit { text, thread: Some(ThreadId(1)), .. }] if text.as_str() == "after"
+    ));
+}
+
+#[test]
+fn a_press_with_no_brain_keeps_its_words_as_offline() {
+    let mut chat = chat_open();
+    let (field, _) = chat.mount(1);
+    let _ = chat.shell.apply(LinkEvent::State(LinkState::Connecting));
+    let told = chat.boxed(BoxInput::Press {
+        source: Source { edits: 1, ..field },
+        words: "later".into(),
+    });
+    assert!(
+        matches!(
+            told.as_slice(),
+            [BoxTold::Kept {
+                text: Text::TurnOffline,
+                ..
+            }]
+        ),
+        "{told:?}"
+    );
+}
+
+#[test]
+fn esc_on_a_drawing_shell_ends_the_claim_too() {
+    let (painter, _stage) = stage::painter();
+    let mut chat = chat_open_with(|link| {
+        Shell::drawing(
+            link,
+            Drawings::new(staged(), painter, Box::new(|_| {}), system_dark),
+        )
+    });
+    assert!(matches!(chat.shell.scenes, Scenes::Drawn(_)));
+    let (field, _) = chat.mount(1);
+    let _ = chat.sent(field, "stopped");
+    chat.ask(Input::Stop);
+    drop(chat.step());
+    refused(&mut chat, 1, 1);
+    let (composer, told) = chat.step();
+    assert!(told.is_empty(), "{told:?}");
+    assert_eq!(composer.and_then(|c| c.held), None);
+}

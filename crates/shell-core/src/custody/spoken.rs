@@ -11,7 +11,7 @@ use crate::runs::RunTail;
 pub(super) struct Hold {
     gesture: GestureId,
     pub(super) slot: SlotKey,
-    pair: u64,
+    pub(super) pair: u64,
     stage: Stage,
 }
 
@@ -58,6 +58,8 @@ enum Case {
 }
 
 impl Retirement {
+    pub(super) const NOTHING: Self = Self(Case::Nothing);
+
     /// The hold whose input and device the executor ends.
     pub fn gesture(&self) -> Option<GestureId> {
         match self.0 {

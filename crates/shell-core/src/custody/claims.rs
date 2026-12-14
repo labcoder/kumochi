@@ -3,7 +3,7 @@
 
 use kumochi_protocol::message::{RunId, ThreadId};
 
-use super::slot::Claim;
+use super::slot::{Claim, Slot};
 use super::{Custody, End, Heard, Kind, Provisional, Retirement, SlotKey, Ticket, Told, Why};
 
 impl Custody {
@@ -170,6 +170,31 @@ impl Custody {
             why,
             write,
         });
+    }
+
+    /// Only `open` is open now: every other pair custody holds anything on is lost. It reads no
+    /// order, so the pump needs no record of the pair that closed.
+    pub fn paired(&mut self, open: Option<u64>) -> (Vec<Told>, Retirement) {
+        let mut gone: Vec<u64> = (self.claims.iter().map(|c| c.pair))
+            .chain(self.provisional.iter().map(|p| p.pair))
+            .chain(self.pending.map(|intent| intent.pair))
+            .chain(self.slots.iter().filter_map(Slot::reserved_pair))
+            .chain(self.owed.map(|(_, pair)| pair))
+            .chain(self.hold.as_ref().map(|hold| hold.pair))
+            .filter(|pair| Some(*pair) != open)
+            .collect();
+        gone.sort_unstable();
+        gone.dedup();
+        let mut told = Vec::new();
+        let mut retired = Retirement::NOTHING;
+        for pair in gone {
+            let (more, retiring) = self.lost(pair);
+            told.extend(more);
+            if retiring.gesture().is_some() {
+                retired = retiring;
+            }
+        }
+        (told, retired)
     }
 
     /// The pair closed: unconfirmed promotions go back to their New drafts first, so a thread

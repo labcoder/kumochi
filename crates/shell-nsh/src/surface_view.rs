@@ -181,6 +181,9 @@ impl ViewState {
                     self.draft.set(words.as_str().to_owned());
                 }
             }
+            // shortcut: no box mounts as a custody editor yet, so none is told; the box view
+            // moving over (OSC-1670) handles these.
+            Told::Box(_) => {}
         }
     }
 

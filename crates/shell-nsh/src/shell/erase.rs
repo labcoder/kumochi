@@ -4,10 +4,11 @@
 
 use std::time::Instant;
 
+use kumochi_shell_core::custody::Veto;
 use kumochi_shell_core::escape::Panel as EscapePanel;
 use kumochi_shell_core::link::LinkEvent;
 use kumochi_shell_core::onboarding::{Leave, NameAdvance, Welcome};
-use kumochi_shell_core::runs::{EraseStatus, Models};
+use kumochi_shell_core::runs::{EraseStatus, EraseUpdate, Models};
 use kumochi_shell_core::settings::{AppearanceChange, Field, Save, VoiceHost};
 
 use super::{Act, Next, Offer, Owed, Scenes, Shell, copy};
@@ -39,11 +40,12 @@ impl Shell {
             } => {
                 // `Runs` keeps what the answer changed; the page reads it from there. A refusal
                 // reads in the host that asked, or in the app window once that host has closed.
-                let answered = self
-                    .chat
-                    .runs_mut()
-                    .profile_erased(generation, request, state, maintenance)
-                    .is_some();
+                let update =
+                    (self.chat.runs_mut()).profile_erased(generation, request, state, maintenance);
+                if matches!(update, Some(EraseUpdate::Restarting)) {
+                    self.chat.veto(Veto::Erase);
+                }
+                let answered = update.is_some();
                 if answered
                     && matches!(self.erase_status(), EraseStatus::Refused(_))
                     && self.page == Page::Hidden

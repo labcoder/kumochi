@@ -73,6 +73,8 @@ cannot offer it again. Recovery carriers redact their text in Debug output.
 turn with the link's audio session, plain or as a confirmed replacement, and marks its submission
 claimed: neither `refused` nor `Applied::restore` gives a claimed turn's words back, so they come
 back only once, through custody. A claimed turn's words stay in `Runs` for Retry alone.
+`refused_card` gives none back either. `Runs::heard` turns a run state into custody's `Heard`, and
+`Runs::facts` gives custody the input target, the busy run and the admission a press is decided on.
 
 Otherwise, a named failure declaring Retry can transfer its submitted snapshot to one
 run-owned recovery slot. Automatic restore and this transfer are exclusive: a draft already

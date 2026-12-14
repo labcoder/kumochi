@@ -1874,9 +1874,10 @@ sequenceDiagram
   sample would take the press first, so a pick never cancels a hold in its place. The tray menu
   mirrors it for keyboard and screen-reader users, and the peek's hint points there
   ([the tray](#the-tray)).
-- **Projection.** The pump tells the box `Composer { online, working, stops, asking, chip }`
+- **Projection.** The pump tells the box `Composer { online, working, stops, asking, chip, slot, held }`
   only while a visit shows it, and again on each visit, so a box never shows what was true before
-  it was hidden.
+  it was hidden. `slot` is the input custody slot a box mounts on, with its pane, and `held` why that
+  slot holds an unsent item ([custody.md](custody.md), "The pump"); no view reads them yet.
 - **The model chip** (`ui::picker`, `shell::chat::pick`, `shell::chat::model`). Row two starts
   with the chip: the model and level the open chat runs on as the catalogs name them
   (`picker::chip`), "Pick another" once no catalog offers it or the chat's saved choice is
