@@ -26,7 +26,10 @@ installed core (every file Setup copies; its uninstaller and install record come
 the voice-input add-on Setup doesn't carry, split into its pinned natives (the sherpa-onnx and
 ONNX Runtime pair) and its Parakeet models. Targets for the download are about 15 MB for the beta and, long-term, smaller than comparable desktop
 assistants; no build fails on them yet. Setup is one solid bzip2 block: on the GPUI release at
-the time of writing that was 15,342,367 bytes, against 16,714,606 with zlib.
+the time of writing that was 15,342,367 bytes, against 16,714,606 with zlib, and a silent
+install on the reference machine took 1.7 to 3.1 s, against about 0.4 s. `LICENSE` and
+`third-party.txt` are checked out with LF line endings (`.gitattributes`), so the installed
+count is the same on every checkout.
 
 `--shell nsh` packages the NativeShell shell instead:
 
