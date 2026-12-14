@@ -85,7 +85,7 @@ placed would fall below it.
 | In focus (at least 60) | 50 | 60 | 75 | 90 | 60 | 72 | 82.5 | 60 | 60 |
 | Ambient (at least 30) | 50 | 30 | 37.5 | 30 | 30 | 36 | 33 | 30 | 30 |
 
- The brain's confirmed settings
+The brain's confirmed settings
 choose the rate; an uncapped callback still records when it drew and the last valid reported
 refresh. A switch back to Balanced starts from that frame and uses the current display's
 last known interval even if its next callback has no refresh report. At rest Kumo asks for no frame.

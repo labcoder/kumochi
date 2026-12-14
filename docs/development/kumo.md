@@ -313,7 +313,7 @@ clocks can't mix: one pose table and one `FrameState` serve both.
   until it lands; the accent and the clocks still match. Blinks and the voice level step by the
   gaps between frames.
 
-Tests drive the presenter at 48 a second:
+Tests step the presenter by every third 144 Hz refresh, 48 a second (what a 60 cap draws there):
 - Each accent and the face start from the pose on screen, are exactly one frame's ease along
   after a frame, and land exactly; a still state then draws nothing new.
 - At 72, 36 and 144 a second, every refresh all three present shows the same pose, and each
