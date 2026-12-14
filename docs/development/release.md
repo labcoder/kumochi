@@ -21,6 +21,10 @@ them, then writes `kumochi.exe`, `kumochid.exe`, `LICENSE.txt`, `third-party.txt
 `Kumochi-Setup.exe`. The Cargo build cache is `target/package-windows-build`. A
 failed command can leave an incomplete output directory; it never reuses one.
 
+It prints three sizes in bytes, which track how lean Kumochi stays: the Setup download, the
+installed core (every file Setup installs), and the voice-input add-on (the pinned sherpa-onnx
+and ONNX Runtime pair speech input loads, which Setup doesn't carry).
+
 `--shell nsh` packages the NativeShell shell instead:
 
 ```console
