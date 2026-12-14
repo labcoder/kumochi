@@ -112,12 +112,13 @@ with a build that can complete it (80). After a logout's quit, `AppKit`
 ends the process itself. `main` holds the slot (`Hold`) for the process's life, as Windows'
 `main` holds its lock, and empties it if the quit didn't.
 
-**The dock's window.** The Mac's `REPORT` wires `Surfaces`, `Escape` and `Drawing`, which only
-first light's Dev build reaches, and leaves the keys and the screen watch unwired. The pump reads an
-unwired `Keys` as `KeysState::Unwired`, not as a failure: the peek has no shortcut-failed line and
-no shortcut hint. Its accessible Open hint names the menu alone. Welcome and Settings share a
-shortcut editor that disables capture, practice and changes even for a saved custom chord, keeps
-profile diagnostics and explains that the build has no listener (`ShortcutUnwired`).
+**The dock's window.** The Mac's `REPORT` wires `Surfaces`, `Escape`, `Drawing` and `Keys`,
+which only first light's Dev build reaches, and leaves the screen watch unwired. Keys whose event
+tap is refused, as without Input Monitoring, tell the pump `KeysLost`: the peek says Kumochi
+can't hear the shortcut, and Welcome and Settings' shared editor is disabled with the Unavailable
+line, as on Windows. With the grant the editor is armed, but the Mac has no focused listener yet:
+Press to set, Try it here and Restore default's check are answered `Unavailable`
+(`macos/shortcut.rs`), and the editor says the listener is unavailable.
 `run_app`'s window is
 an invisible host, and the root's dock window is its own `NSWindow`, which NativeShell moves the
 root's views into before the bind's task runs. So `macos/binding.rs`'s marker is an empty `NSView`
@@ -191,8 +192,8 @@ through the one shared lease, as a Carbon hot key (`MacEscape` in shell-core's
 so a press queued before Esc went back, or for an earlier hold, is dropped. A press
 ends the drag and its preview; with no drag holding Esc it is the drawing's, told to the pump as
 `NativeEvent::PlainEscape` (the typing panel's own while that panel is the key window), and so is
-each change in the drawing's refusal. The Mac has no dock keys, so `Keys::escape` is the
-pointer's `draw`. The hot key is exclusive and takes Esc before the key window sees it, so, as on
+each change in the drawing's refusal. The Mac's dock keys never hold plain Esc, so `Keys::escape`
+is the pointer's `draw`. The hot key is exclusive and takes Esc before the key window sees it, so, as on
 Windows (OSC-1486), a drawing holds it only while no window of ours that takes the keyboard is
 key: shell-core's `KeyWatch` hears this app's `NSWindowDidBecomeKey` and `NSWindowDidResignKey`
 notifications, and `dock::front` keeps the key window's number: a window that becomes key is
@@ -263,13 +264,12 @@ from the root's mount, while the link is still starting.
 - **Shared model.** The labels and the pick mapping live in the shared `tray_menu.rs`. The menu
   model (`TrayMenu`, `TrayPick`) lives in shell-core's shared `presence/tray.rs`, and Windows
   re-exports it.
-- **The dock's keys** are built but unarmed: `REPORT` lacks `Keys`, so `macos/keys.rs` arms no
-  event tap and the pump leaves the keys unwired. Once wired, shell-core's `MacKeys` feeds the shared
-  `Hold` (see [the dock's keys](#the-docks-keys)), whose talk Esc is a Carbon hot key on
+- **The dock's keys.** `REPORT` wires `Keys`, so `macos/keys.rs` makes the event tap once, and
+  shell-core's `MacKeys` feeds the shared `Hold` (see [the dock's keys](#the-docks-keys)), whose talk Esc is a Carbon hot key on
   Control+Option+Esc (`MacEscape::register_talk`); its press ends the gesture with a `Reset`. A
   refused or lost tap tells the pump `KeysLost` and loses the hold, and a lost hold drops the tap.
-  Plain Esc stays the pointer's own lease (`EscapeSource::Own`). There's no shortcut listener, so
-  the talk shortcut reads `Legacy::Unwired`.
+  Plain Esc stays the pointer's own lease (`EscapeSource::Own`). No route checks the default
+  chord, so the talk shortcut reads `Legacy::Unwired` and its holds and opens go unchecked.
 - **Every other role** answers dormant (below).
 
 **One lock and one log.** It uses the GPUI shell's `SHELL_LOCK` and `SHELL_LOG` on purpose: the
@@ -2712,7 +2712,7 @@ thread:
   retryable. Losing the listener does not cancel an already queued Save: the editor keeps its
   saving status and settles the answer without restoring input. An `Unwired` role instead
   says this build doesn't listen for a shortcut yet and shows no failure or hint. Windows
-  wires `Keys`, so it only ever reaches `Armed` or `Lost`.
+  and the Mac wire `Keys`, so they only ever reach `Armed` or `Lost`.
   Where plain Esc is the keys' own (`EscapeSource::Keys`), `KeysLost` fails it too; a `Report`
   without `Escape` fails plain Esc alone.
 - A double tap (`Effect::OpenInput`) opens the typing panel, as the Gate opener does.

@@ -1,7 +1,8 @@
 //! The dock's keys on the Mac: shell-core's event tap feeding the shared [`Hold`], whose talk Esc
 //! is a Carbon hot key on Control+Option+Esc. Plain Esc is the pointer's own lease, which the keys
-//! never hold. Nothing is armed while the backend's `REPORT` lacks `Keys`. A refused or lost tap
-//! tells the pump `KeysLost` and loses the hold, and a lost hold drops the tap.
+//! never hold. `REPORT` wires `Keys`, so `watch` makes the tap once. A refused tap, as without
+//! Input Monitoring, or a lost one tells the pump `KeysLost` and loses the hold, and a lost hold
+//! drops the tap.
 
 use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;

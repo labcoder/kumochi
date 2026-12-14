@@ -1,10 +1,16 @@
 # The shortcut
 
-The macOS first-light build doesn’t listen for shortcuts. You can’t change or practice a
-shortcut in Settings or Welcome. To type, choose **Open Kumochi** from the menu bar item.
+On Windows, the default shortcut is **left Ctrl + left Alt**. On a Mac it's the same two keys,
+**left Control + left Option**. Kumochi listens from any app without taking those keys from it.
 
-On Windows, the default shortcut is **left Ctrl + left Alt**. Kumochi listens from any app
-without taking those keys from it.
+On a Mac, the first-light build listens only once you allow it: turn Kumochi on in **System
+Settings → Privacy & Security → Input Monitoring**, then open Kumochi again. Kumochi never asks
+for this. Until you allow it, Kumochi says it can't hear your shortcut, and Settings says the
+shortcut listener is unavailable. Input Monitoring lets an app see the keys you press. Kumochi
+uses only when left Control and left Option go down and up, and whether another key was pressed
+with them; it keeps nothing you type and sends none of it anywhere. To stop it listening, turn
+Kumochi off in Input Monitoring. You can't change or practice a shortcut in Settings or Welcome on
+a Mac yet. You can also type by choosing **Open Kumochi** from the menu bar item.
 
 - **Press and hold** both keys. After about 300 ms, Kumochi prepares speech input. Wait for
   **Listening** and the dock's accent line before speaking, then release either key to send.
@@ -23,7 +29,8 @@ without taking those keys from it.
 
 Pressing any other key while holding the shortcut cancels it, and that key still reaches your
 app. AltGr, used for characters like @ or € on many keyboard layouts, never triggers the shortcut.
-The right Ctrl and Alt keys don't either.
+The right Ctrl and Alt keys don't either. On a Mac, neither do the right Control and Option keys,
+and the shortcut doesn't start while a password field or Secure Keyboard Entry is on.
 
 Locking the screen, Ctrl+Alt+Del, sleep and unplugging the keyboard cancel a press in progress.
 

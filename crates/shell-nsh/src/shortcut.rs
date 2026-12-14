@@ -50,6 +50,16 @@ pub(crate) struct Lease {
     pub(crate) epoch: u64,
 }
 
+/// Advances the lease ratchet to `serial` if it is newer than every route before it, so no earlier
+/// lease stays current; only then does a backend install the route.
+pub(crate) fn advance(serial: u64) -> bool {
+    let newer = REQUESTED.fetch_max(serial, Ordering::SeqCst) < serial;
+    if newer {
+        ACTIVE.store(0, Ordering::SeqCst);
+    }
+    newer
+}
+
 impl Lease {
     pub(crate) fn current(self) -> bool {
         self.epoch != 0
@@ -87,7 +97,7 @@ impl Eq for PairedLease {}
     not(any(windows, test)),
     expect(
         dead_code,
-        reason = "only Windows produces shortcut editor events outside tests"
+        reason = "only Windows captures and rehearses a shortcut outside tests"
     )
 )]
 pub(crate) enum Event {
@@ -417,6 +427,55 @@ pub(super) mod tests {
 
     thread_local! {
         static ACTIONS: RefCell<Vec<Action>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// The ratchet held at a test's values, given back however the test ends.
+    pub(crate) struct Ratchet {
+        before: (u64, u64),
+        _binding: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl Ratchet {
+        pub(crate) fn at(requested: u64, active: u64) -> Self {
+            let binding = TEST_BINDING
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            Self {
+                before: (
+                    REQUESTED.swap(requested, Ordering::SeqCst),
+                    ACTIVE.swap(active, Ordering::SeqCst),
+                ),
+                _binding: binding,
+            }
+        }
+    }
+
+    impl Drop for Ratchet {
+        fn drop(&mut self) {
+            REQUESTED.store(self.before.0, Ordering::SeqCst);
+            ACTIVE.store(self.before.1, Ordering::SeqCst);
+        }
+    }
+
+    /// Only a route newer than every one before it advances the ratchet, and it ends the current
+    /// lease. Mutations: never newer; keep the lease.
+    #[test]
+    fn only_a_newer_route_advances_the_ratchet_and_ends_the_lease() {
+        let _ratchet = Ratchet::at(5, 9);
+        let ratchet = || {
+            (
+                REQUESTED.load(Ordering::SeqCst),
+                ACTIVE.load(Ordering::SeqCst),
+            )
+        };
+        assert_eq!([advance(4), advance(5)], [false; 2]);
+        assert_eq!(
+            ratchet(),
+            (5, 9),
+            "an old or the same route leaves the lease"
+        );
+        assert!(advance(6));
+        assert_eq!(ratchet(), (6, 0));
     }
 
     #[test]

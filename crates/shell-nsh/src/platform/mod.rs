@@ -55,7 +55,7 @@ mod hold_source;
     not(windows),
     expect(
         dead_code,
-        reason = "only Windows' dock keys feed the hold until the Mac's event tap (OSC-1559)"
+        reason = "only Windows' keys check the default route's lease and read a hold's state"
     )
 )]
 #[path = "../keys.rs"]
@@ -211,8 +211,8 @@ pub(crate) trait Keys {
     /// Keeps where the shortcut listener reports; queued before the first bind.
     fn wire(route: Sender<NativeEvent>);
 
-    /// Routes the armed listener to `to`, on the engine thread, if it is newer than the last. It also
-    /// advances the shared lease ratchet, which every backend must do: a lease is current only then.
+    /// Routes the armed listener to `to`, on the engine thread. The root asks only for a route newer
+    /// than the last, once it has advanced the shared lease ratchet (`shortcut::advance`).
     fn route(to: Route);
 
     /// Holds or gives back plain Esc on the dock's keys, for a shown drawing, on the UI thread; its

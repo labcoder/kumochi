@@ -1,7 +1,7 @@
 //! The Mac's dock keys driven by fake events through the shared hold; no tap, hot key or window is
 //! made.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -13,10 +13,10 @@ use kumochi_shell_core::input::{Edge, Event, Key};
 use kumochi_shell_core::link::LinkHandle;
 use kumochi_shell_core::platform::delivery::{Deliver, EventTime};
 use kumochi_shell_core::platform::macos::keys::{KeysRefused, MacKeys};
-use kumochi_shell_core::presence::role::{Capability, Role};
+use kumochi_shell_core::presence::role::{Capability, Reason, Role};
 use kumochi_shell_core::voice::gates::CutView;
 
-use super::{DOCK, Mac, arm, talk_pressed, watch_with};
+use super::{DOCK, Lost, Mac, arm, talk_pressed, watch_with};
 use crate::platform::Host;
 use crate::platform::keys::{ChordKeys, Hold, Legacy};
 use crate::platform::shell::{HoldKey, KeyEffect, NativeEvent};
@@ -157,22 +157,28 @@ fn not_granted_tells_keys_lost_and_arms_nothing() {
     assert_eq!(hold.next_stamp(), None, "no later keys");
 }
 
-/// With `REPORT` lacking `Keys`, nothing makes a tap; once wired, the one call does. Mutation:
-/// arm whatever `REPORT` says.
+/// The Mac's `REPORT` makes the tap once, and a tap refused for want of Input Monitoring tells the
+/// pump `KeysLost`; keys a report leaves unwired make nothing and tell nothing. Mutations: arm
+/// whatever the report says; leave `Keys` out of `REPORT`.
 #[test]
-fn with_report_lacking_keys_watch_arms_nothing() {
+fn the_mac_report_makes_the_tap_once_and_a_refusal_tells_keys_lost() {
     let made = Rc::new(Cell::new(0));
     let watch = |keys| {
         let made = Rc::clone(&made);
-        let (route, _heard) = async_channel::unbounded();
+        let (route, heard) = async_channel::unbounded();
         watch_with(ready(), route, CutView::default(), keys, move |_, _| {
             made.set(made.get() + 1);
-            Err(KeysRefused::Tap)
+            Err(KeysRefused::NotGranted)
         });
+        told(&heard)
     };
-    watch(Mac::REPORT.get(Role::Keys));
+    let unwired = Capability::Unavailable(Reason::NoBackend);
+    assert!(watch(unwired).is_empty());
     assert_eq!(made.get(), 0);
-    watch(Capability::Available);
+    assert!(matches!(
+        watch(Mac::REPORT.get(Role::Keys))[..],
+        [NativeEvent::KeysLost]
+    ));
     assert_eq!(made.get(), 1);
 }
 
@@ -237,6 +243,41 @@ fn a_talk_escape_press_ends_the_hold_and_a_loss_drops_the_keys() {
     link.track_input(GestureId(2));
     heard.close();
     talk_pressed();
+    assert_eq!(
+        dock(),
+        Some((false, true)),
+        "the lost hold dropped the keys"
+    );
+}
+
+/// A loss the keys tell later, as a revoke at a tick does, reaches the pump as `KeysLost`, loses
+/// the hold and drops the keys. Mutation: an empty `lost` in `arm`.
+#[test]
+fn a_later_loss_tells_keys_lost_and_drops_the_keys() {
+    let (route, heard) = async_channel::unbounded();
+    let later: Rc<RefCell<Option<Lost>>> = Rc::default();
+    let kept = Rc::clone(&later);
+    watch_with(
+        ready(),
+        route,
+        CutView::default(),
+        Capability::Available,
+        move |deliver, lost| {
+            kept.replace(Some(lost));
+            Ok(MacKeys::portless(deliver, Box::new(|_| {})))
+        },
+    );
+    let dock = || {
+        DOCK.with(|cell| {
+            cell.get()
+                .map(|dock| (dock.keys.borrow().is_some(), dock.hold.lost()))
+        })
+    };
+    assert_eq!(dock(), Some((true, false)));
+    assert!(told(&heard).is_empty());
+    let lost = later.take().expect("the keys kept their loss");
+    lost(KeysRefused::NotGranted);
+    assert!(matches!(told(&heard)[..], [NativeEvent::KeysLost]));
     assert_eq!(
         dock(),
         Some((false, true)),

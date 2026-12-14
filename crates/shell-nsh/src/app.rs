@@ -449,7 +449,9 @@ impl Component for EmptyApp {
                 Next::Microphone(work) => Os::microphones(&poster, work),
                 Next::Document(document) => open_document(root, document, &poster),
                 Next::Shortcut(next) => {
-                    Os::route(next.route);
+                    if shortcut::advance(next.route.serial) {
+                        Os::route(next.route);
+                    }
                     shortcut.set(next);
                 }
                 Next::Escape(want) => drop(run_on_main_thread(move || <Os as Keys>::escape(want))),

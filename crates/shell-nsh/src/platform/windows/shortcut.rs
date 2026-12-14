@@ -86,7 +86,7 @@ impl crate::platform::Keys for super::Windows {
     }
 
     fn route(to: Route) {
-        request(to);
+        drop(run_on_main_thread(move || install(to)));
     }
 
     fn escape(ask: crate::platform::shell::EscapeAsk) {
@@ -172,13 +172,6 @@ fn press(
             },
         );
     });
-}
-
-pub(super) fn request(route: Route) {
-    if REQUESTED.fetch_max(route.serial, Ordering::SeqCst) < route.serial {
-        invalidate();
-        drop(run_on_main_thread(move || install(route)));
-    }
 }
 
 fn install(route: Route) {

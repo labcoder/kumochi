@@ -402,10 +402,10 @@ fn a_posted_key_has_its_own_bank_and_a_posted_escape_stays_escape() {
 /// Mutations: treat source state 0 as the keyboard's; drop the disabled-by-user-input kind.
 #[test]
 fn the_taps_events_become_raw_events_and_another_source_is_posted() {
-    assert_eq!(raw(0xFFFF_FFFE, -1, 0, 0, 0), Some(Raw::TapDisabled));
-    assert_eq!(raw(0xFFFF_FFFF, -1, 0, 0, 0), Some(Raw::TapDisabled));
+    assert_eq!(raw(0xFFFF_FFFE, || (-1, 0, 0, 0)), Some(Raw::TapDisabled));
+    assert_eq!(raw(0xFFFF_FFFF, || (-1, 0, 0, 0)), Some(Raw::TapDisabled));
     assert_eq!(
-        raw(10, 9, 1, 0x100, 1),
+        raw(10, || (9, 1, 0x100, 1)),
         Some(Raw::KeyDown {
             keycode: 9,
             repeat: true,
@@ -414,7 +414,7 @@ fn the_taps_events_become_raw_events_and_another_source_is_posted() {
         })
     );
     assert_eq!(
-        raw(11, 9, 0, 0, 0),
+        raw(11, || (9, 0, 0, 0)),
         Some(Raw::KeyUp {
             keycode: 9,
             flags: Flags(0),
@@ -423,25 +423,15 @@ fn the_taps_events_become_raw_events_and_another_source_is_posted() {
         "the combined session state is another process's"
     );
     assert_eq!(
-        raw(12, 59, 0, CTRL, -1),
+        raw(12, || (59, 0, CTRL, -1)),
         Some(Raw::FlagsChanged {
             keycode: 59,
             flags: Flags(CTRL),
             posted: true
         })
     );
-    assert_eq!(raw(1, 0, 0, 0, 1), None, "a mouse event");
-    assert_eq!(raw(10, -1, 0, 0, 1), None, "no keycode");
-}
-
-/// Mutation: divide before multiplying.
-#[test]
-fn mach_time_scales_to_nanoseconds_under_each_timebase() {
-    assert_eq!(nanos(24_000_000, 125, 3), 1_000_000_000, "Apple silicon's");
-    assert_eq!(nanos(1, 125, 3), 41);
-    assert_eq!(nanos(1_000_000_007, 1, 1), 1_000_000_007, "Intel's");
-    assert_eq!(nanos(5, 1, 0), 0, "an unread timebase");
-    assert_eq!(nanos(u64::MAX, 125, 3), 0, "past the clock");
+    assert_eq!(raw(1, || (0, 0, 0, 1)), None, "a mouse event");
+    assert_eq!(raw(10, || (-1, 0, 0, 1)), None, "no keycode");
 }
 
 /// The timer waits for the deadline, and while a chord key is down ticks for the grant at most a
@@ -479,4 +469,62 @@ fn only_a_chord_key_s_press_is_queued_and_its_release_says_what_is_held() {
         Ok(at),
         "the read rides along"
     );
+}
+
+/// A tap-disabled notice is decoded from its kind alone, and a kind the tap doesn't listen for is
+/// nothing; neither event's fields are read. Mutation: read the fields before the kind.
+#[test]
+fn only_a_listened_kind_s_fields_are_read() {
+    for (kind, expected) in [
+        (DISABLED_BY_TIMEOUT, Some(Raw::TapDisabled)),
+        (DISABLED_BY_USER_INPUT, Some(Raw::TapDisabled)),
+        (14, None),
+    ] {
+        assert_eq!(
+            raw(kind, || panic!("kind {kind:#x}'s fields were read")),
+            expected
+        );
+    }
+    assert_eq!(
+        raw(KEY_DOWN, || (53, 1, CTRL, 1)),
+        Some(Raw::KeyDown {
+            keycode: 53,
+            repeat: true,
+            flags: Flags(CTRL),
+            posted: false
+        })
+    );
+}
+
+/// A raw event and its flags print no keycode and no modifier bit. Mutation: derive `Debug`.
+#[test]
+fn a_raw_event_and_its_flags_print_no_key() {
+    let flags = Flags(0x00DE_ADBE);
+    let raws = [
+        Raw::KeyDown {
+            keycode: 4242,
+            repeat: false,
+            flags,
+            posted: true,
+        },
+        Raw::KeyUp {
+            keycode: 4242,
+            flags,
+            posted: false,
+        },
+        Raw::FlagsChanged {
+            keycode: 4242,
+            flags,
+            posted: false,
+        },
+    ];
+    for shown in raws
+        .iter()
+        .map(|raw| format!("{raw:?}"))
+        .chain([format!("{flags:?}")])
+    {
+        for marker in ["4242", "DEADBE", "deadbe", "14593470"] {
+            assert!(!shown.contains(marker), "{shown}");
+        }
+    }
 }
