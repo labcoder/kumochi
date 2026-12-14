@@ -3288,8 +3288,16 @@ mouse is on it (`tray::under_item`, OSC-1468). Upstream places such a menu where
 saw a pointer event in one of the app's windows, and a menu bar click isn't one, so the menu bar
 item's menu could open over the dock. It also reports a secondary click on an item with no menu
 of its own like a primary one (`tray::opens_menu`, OSC-1433); upstream sends it to that menu, so
-Kumochi's item, which has none, never heard it. The patch is upstream-shaped: a later pin that has
-it retires it. The patch also drops the package's dev-dependencies, which only its integration tests
+Kumochi's item, which has none, never heard it. Those two fixes are upstream-shaped: a later pin
+that has them retires them. The patch also gives Chat the typed reader samples the Windows
+backend sends (OSC-1672). The Mac backend has its own scroll engine, which only reported
+offsets, so Chat never saw reading on the Mac: it kept following, and a window handoff or changed
+rows restored to the end. Like the carried `nsh-core` engine, it now tells reader input (wheel,
+trackpad and its glide, thumb, keys, selection autoscroll, release snaps) from commands, reveals,
+clamps and zoom. A reader move on a viewport with a `reader_scope` sends its first visible marked
+row and inset (`scroll::reader_sample`). A counted scroll command drops trackpad input not yet
+shown, so End or Latest is never followed by an older reader move carrying the command's count.
+`cargo test -p nsh-platform-macos --lib reader_input` and `--lib a_counted_command` check them. The patch also drops the package's dev-dependencies, which only its integration tests
 use, so Cargo runs its unit tests from the workspace. The `under` test runs only on a Mac:
 `cargo test -p nsh-platform-macos --lib under`.
 
@@ -3351,8 +3359,8 @@ hold, and checks that a display capture of its rectangle reads only a solid back
 checks that hosting ends and resumes on the replacement.
 
 The shared scroll owner distinguishes actual reader movement, including the continuation
-of a wheel, drag or key animation, from scroll commands and layout clamps. On Windows a
-named viewport can opt in with `on_reader_scroll`. Its receipt carries the mounted host
+of a wheel, drag or key animation, from scroll commands and layout clamps. On Windows and the
+Mac a named viewport can opt in with `on_reader_scroll`. Its receipt carries the mounted host
 id, viewport, offset, displacement and the leading visible cell's mounted row id, size
 and signed inset. A recycled cell needs a named row at its outer view (or inside single-child
 wrappers). Without a mounted, unambiguously placed row the receipt carries movement but no
