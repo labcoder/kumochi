@@ -17,7 +17,7 @@ use nsh_core::{
     LiveRegion,
     element::{
         AccessibilityRole, Accessible, Element, ElementRef, Interactive, IntoElement,
-        ParentElement, Signal, Styled, cleanup, element_ref, px, signal, text, view, when,
+        ParentElement, Signal, Styled, cleanup, element_ref, global, px, signal, text, view, when,
     },
     keyboard::KeyCapture,
     keymap::{Key, Keystroke, Modifiers},
@@ -35,6 +35,41 @@ pub(crate) fn keys_wired() -> bool {
 
 pub(super) fn keys_wired_for(report: Report) -> bool {
     report.get(Role::Keys) == Capability::Available
+}
+
+/// Whether the dock's keys are heard now, as the pump last published them: a binding that reads
+/// it follows a later loss, so a hint names the chord only while holding it works.
+pub(crate) fn keys_heard() -> bool {
+    global::<Section>().get().can_listen()
+}
+
+#[cfg(test)]
+thread_local! {
+    static LOSING: std::cell::RefCell<Option<async_channel::Sender<()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Readies the entered runtime to lose its keys on [`lose_keys_now`], as a `KeysLost` after
+/// mounting does.
+#[cfg(test)]
+pub(crate) fn lose_keys_later() {
+    let (lose, losing) = async_channel::bounded(1);
+    LOSING.set(Some(lose));
+    drop(nsh_core::element::spawn(async move {
+        if losing.recv().await.is_ok() {
+            global::<Section>().set(Section::project(&Binding::default(), KeysState::Lost));
+        }
+    }));
+}
+
+/// Loses the keys of the runtime readied last, once its tasks run.
+#[cfg(test)]
+pub(crate) fn lose_keys_now() {
+    LOSING
+        .take()
+        .expect("a readied runtime")
+        .try_send(())
+        .expect("its task waits");
 }
 
 pub(crate) static REQUESTED: AtomicU64 = AtomicU64::new(0);

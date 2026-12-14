@@ -57,15 +57,12 @@ fn open(position: Position, scale: f32) -> DockGeometry {
     DockGeometry::new(position, AREA, scale, Some(Visibility::Open)).expect("the desktop fits it")
 }
 
-#[test]
-fn the_peek_only_advertises_opening_by_shortcut_on_a_host_with_keys() {
-    use kumochi_shell_core::presence::role::{Capability, Role};
-    use kumochi_shell_core::strings::Text;
+/// The open card's accessibility hint, then the one it changes to once the keys are lost.
+fn open_hints() -> [Option<String>; 2] {
     use nsh_core::element::{Component, IntoElement, NoEvent, Root, Scope, computed, signal};
     use nsh_core::{ApproxTextEngine, Core, MountItem, Points};
 
     use crate::platform::shell::PeekCopy;
-    use crate::platform::{Host as _, Os};
     use crate::ui::{card, motion::Reveal};
 
     struct Card;
@@ -75,6 +72,7 @@ fn the_peek_only_advertises_opening_by_shortcut_on_a_host_with_keys() {
         type Event = NoEvent;
 
         fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            crate::platform::shortcut::lose_keys_later();
             let geometry = open(Position::TopCenter, 1.0);
             let reveal = Reveal::new(signal(Some(geometry)), None);
             card::lines(
@@ -92,21 +90,49 @@ fn the_peek_only_advertises_opening_by_shortcut_on_a_host_with_keys() {
     );
     core.set_tokens(crate::ui::theme::tokens().expect("the product theme"));
     core.mount_root(&Root::new::<Card>(|| ()));
-    let mounted = core.commit().expect("open peek");
-    let hint = mounted.items.iter().rev().find_map(|item| match item {
-        MountItem::ViewProps { props, .. }
-            if props.accessibility.label.as_deref() == Some("Open Kumochi") =>
-        {
-            props.accessibility.hint.as_deref()
-        }
-        _ => None,
-    });
+    let hint = |core: &mut Core<ApproxTextEngine>| {
+        let items = core.commit()?.items;
+        items.into_iter().rev().find_map(|item| match item {
+            MountItem::ViewProps { props, .. }
+                if props.accessibility.label.as_deref() == Some("Open Kumochi") =>
+            {
+                props.accessibility.hint.as_deref().map(str::to_owned)
+            }
+            _ => None,
+        })
+    };
+    let shown = hint(&mut core);
+    crate::platform::shortcut::lose_keys_now();
+    core.run_component_tasks();
+    [shown, hint(&mut core)]
+}
+
+#[test]
+fn the_peek_only_advertises_opening_by_shortcut_on_a_host_with_keys() {
+    use kumochi_shell_core::presence::role::{Capability, Role};
+    use kumochi_shell_core::strings::Text;
+
+    use crate::platform::{Host as _, Os};
+
     let strings = Strings::english();
     let expected = match Os::REPORT.get(Role::Keys) {
         Capability::Available => strings.with_app(Text::PeekKeyboardOpen),
         Capability::Unavailable(_) => strings.with_app(Text::PeekMenuOpen),
     };
-    assert_eq!(hint, Some(expected.as_str()));
+    assert_eq!(open_hints()[0], Some(expected));
+}
+
+/// A shown card's hint turns from the shortcut to the menu once the keys are lost. Mutation:
+/// read the build's report instead of the keys' state.
+#[test]
+fn the_peek_points_at_the_menu_once_the_keys_are_lost() {
+    use kumochi_shell_core::strings::Text;
+
+    let strings = Strings::english();
+    assert_eq!(
+        open_hints(),
+        [Text::PeekKeyboardOpen, Text::PeekMenuOpen].map(|hint| Some(strings.with_app(hint)))
+    );
 }
 
 #[test]
