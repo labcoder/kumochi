@@ -3179,14 +3179,17 @@ replace, and Kumo stays plain for the rest of the session.
 
 The engine's patch also reuses a shader view's staging memory. Upstream writes a frame's
 built-ins and uniforms with `Queue::write_buffer`, for which wgpu makes a staging buffer and frees
-it later: on Windows, a D3D12 buffer made and freed twice a frame, about 14% of the UI thread's CPU
-with Kumo uncapped at 144 Hz. Each view keeps a few mapped buffers instead (`frames::Uploads`). A
+it later: on Windows, a D3D12 buffer made and freed twice a frame. Each view keeps a few mapped
+buffers instead (`frames::Uploads`). On the reference machine with Kumo working uncapped at 144 Hz,
+that took the UI thread from 0.69 to 0.64 ms of CPU per frame and the shell from 11.1% to 10.4% of a
+core (median of four interleaved pairs); at Balanced's 72 frames, 0.86 to 0.81 ms per frame. A
 frame fills a free one, its own commands copy from it ahead of the draw, and its encoder maps it
-again once those commands ran (`map_buffer_on_submit`), so there are about as many as frames on
-their way: two or three. A buffer that can't be made is mapped with an error rather than a panic,
+again once those commands ran (`map_buffer_on_submit`), so there are at most about as many as
+frames on their way (one for Kumo on the reference machine). A buffer that can't be made is mapped with an error rather than a panic,
 and the frame then copies nothing, so the next frame tries again. Only what changed
-since the last frame is copied, and a program that reads no clock sees `nsh.time` as 0, so Kumo's
-built-ins are copied only when its size or scale changes.
+since the last frame is copied, and a program that reads no clock (`Shader::animated`, which sees
+only a direct `nsh.time` read) sees `nsh.time` as 0, so Kumo's built-ins are copied only when its
+size or scale changes.
 
 `nsh-core`, `nsh-engine` and `nsh-platform-windows` are carried under `vendor/`. Their published
 0.9.0 packages identify source revision `82eb033`, whose sources of these three packages are
