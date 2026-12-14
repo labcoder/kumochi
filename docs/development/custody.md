@@ -2,8 +2,8 @@
 
 `kumochi_shell_core::custody` owns the user's unsent words: which conversation they are for, who holds
 them, and when a press may send them. It is plain state with no I/O and no UI type, so every rule is
-unit-tested. The NativeShell pump keeps one `Custody` beside `Runs` ("The pump" below); the message box
-view doesn't mount an editor on it yet.
+unit-tested. The NativeShell pump keeps one `Custody` beside `Runs` ("The pump" below); each host's message box
+is an editor on it (`BoxEditor`).
 A sent turn's words live in its claim, so only custody's own rules decide whether they come home; `Runs`
 keeps a claimed turn's words for Retry alone (runs.md, "Claimed turns").
 
@@ -71,11 +71,12 @@ sequenceDiagram
   that write lands anyway, its `Applied` answer returns a resync write that puts back what the field held
   before. Declined, nothing changes. Erase and a delete instead forget every editor on what they clear, so
   no answer is heard; the view mounts again, and the takeover replaces the field.
-- **A declined clear blocks an immediate resend.** A key typed between Enter and the clear's arrival makes
-  the field decline it, so the sent words stay in the field. Until the user's next edit, a press there is
-  `Kept(Sent)` and Restore waits; this follows the words into another editor through `leave`. The field
-  still shows the sent words, so a send after that edit repeats them (shortcut: PR 2's view clears its own
-  field at press time, and the clear only confirms it). A pictured
+- **A declined clear blocks an immediate resend.** The box's clear takes just the sent words off a field
+  typed on after them and keeps the rest, so it declines only when an edit went inside or before them
+  and the field no longer begins with them. Then the sent words stay in the field: until the user's next
+  edit, a press there is `Kept(Sent)` and Restore waits; this follows the words into another editor
+  through `leave`. The field still shows them, so a send after that edit repeats them (shortcut: custody
+  can't see the text; upgrade if a repeat after such an edit bites). A pictured
   send works the same way: when Link takes the frame the clear goes to the pressing field even if it was
   typed in meanwhile, and its answer decides. Where no clear can go (the field left, or another write is
   in flight), whatever the slot holds is marked as holding sent words. Custody can't see the text, so a
@@ -102,7 +103,8 @@ stateDiagram-v2
 
 - Answer every write a mounted editor gets once, in order, before any later event from that editor.
 - Post `leave` with the field's final snapshot whenever an editor stops writing: on unmount, and when asked
-  to hand over. `Entered::Deferred { writer, source }` names the editor to ask; if it stays mounted it
+  to hand over. NativeShell disposes what a view made before its cleanups run, so the box keeps its editor's
+  state under its own owner and lets it go only after leaving (`BoxEditor::unmount`). `Entered::Deferred { writer, source }` names the editor to ask; if it stays mounted it
   enters again and waits behind the newer one. Several waiting editors take over newest first, so none is
   orphaned. An editor that just took a slot, or waits for one, is read-only until its takeover write
   arrives, and leaves with its `Entered` source if it unmounts first.
@@ -110,6 +112,15 @@ stateDiagram-v2
   start another send until then. A lost pair releases its permits as refused, and a later `sent` or
   `unsent` for one changes nothing.
 - After erase or a delete, mount again: those vetoes forget every editor on what they cleared.
+- Apply a conditional write only while the field is still at its source. The box's clear also lands on a
+  field typed on since the press while it still begins with the sent words: it takes those off and keeps
+  the rest. Otherwise the field declines.
+- Post a `Resume` for a `Ticket` only from the editor that pressed, with its current source and words.
+- Every `enter` is answered. The pump answers one for a visit that isn't current as `Stale`, and the view
+  answers one it has no visit to post with the same way; a refused box enters again as its host's next visit
+  begins.
+- Restore posts the field's words with its source; custody puts the item first and the field after it.
+  NativeShell shows the item's notice and Restore under the box (`typing::held_row`).
 
 ## Pressing
 
@@ -233,19 +244,22 @@ NativeShell's chat model (`shell/chat/boxed.rs`) wires custody in and decides no
   consent, so the drain doesn't refuse it for the task it stops and a queued pair gets its `ReplaceTask`
   only once it takes turns. At each wake the press goes only while the pair and target are still the
   permit's, and otherwise gives the permit back. The drain's refusal gives it back with the drain's notice.
-- A press waits while a question or a pictured cover stands, as today's send does. Not now and Confirm
+- A press waits while a question or a pictured cover stands. Not now and Confirm
   find the editor's question at any later source; Confirm then answers the offer only from the source it
   asked at, so after an edit it just closes the question and sends nothing.
 - On `TurnRefused` a card's reply settles first, then `Runs::refused`, then `heard(Refused)`. Esc, main
   clear, erase and a hiding delete are `veto`es; Esc ends the claims whether or not anything moved.
+  Esc, Stop and a committed main clear also take back a press waiting on the drain: its permit goes
+  back through `unsent`, so nothing is sent after the cancel.
+- The box shows the slot `Runs` targets. While a card's reply holds the target, it shows the detail
+  the Tasks view has open, or Kumo's chat, never the lent task's slot.
 - NativeShell has no turn Retry. One added later must be a custody press, so its refusal comes home;
   `Runs::retry` sends unclaimed.
 
 ## Not here
 
 Native node reuse, real speaker quiet and pipe delivery are outside the reducer: the mounted and queued
-fixtures in the NativeShell PRs that wire it in cover them. The strings for the item and its notices land
-with the PR that shows them.
+fixtures in the NativeShell PRs that wire it in cover them.
 
 shortcut: NativeShell can't read back what a native field holds, so an editor answers a write from what it
 set, not from what the field kept; an input method's open composition across a send and a tab switch is

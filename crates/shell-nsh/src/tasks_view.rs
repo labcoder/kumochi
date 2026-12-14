@@ -162,7 +162,7 @@ impl TasksState {
                 self.answering.set(Some(thread));
                 self.notice.set(Some(Text::TurnNotSent));
             }
-            Told::Ready(_) | Told::Box(_) => {}
+            Told::Box(_) => {}
         }
     }
 

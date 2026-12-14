@@ -539,7 +539,6 @@ fn mounted_general(
                         GENERAL_PRESSES.with_borrow_mut(|all| all.push(press));
                     }
                 },
-                |_| {},
                 || {},
                 || {},
             )

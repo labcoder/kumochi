@@ -6,6 +6,8 @@
 pub(crate) mod app;
 #[path = "../backstop.rs"]
 pub(crate) mod backstop;
+#[path = "../box_editor.rs"]
+pub(crate) mod box_editor;
 #[cfg(windows)]
 #[expect(
     unsafe_code,

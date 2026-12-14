@@ -629,13 +629,6 @@ impl Panel {
             )
     }
 
-    fn edited(&self, life: u64, text: &str) {
-        // A composition completed by blur can report its committed text after hide.
-        if self.window_life.get() == Some(life) {
-            self.view.edit(self.draft_writer.get(), text);
-        }
-    }
-
     /// Escape in the mounted panel is reported for the current opening only once it was shown
     /// and while it is not refused. The shell begins a reopen without a UI round trip, so an Escape
     /// the UI sent before it served the reopen can be handled after `begin`; the engine dispatches it

@@ -89,7 +89,7 @@ impl Shell {
                 self.stop_sample();
                 return false;
             }
-            EscapeTaker::Panel(_) => {}
+            EscapeTaker::Panel(_) => self.typed_gave_way(now),
         }
         match decision {
             Escape::Stop => self.stop_escape(now),

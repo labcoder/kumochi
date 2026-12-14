@@ -186,7 +186,15 @@ impl<const ACTIVE: bool, const LONG_DRAFT: bool> Component for MountedPanel<ACTI
         let field = element_ref();
         panel.field.set(Some(field));
         if LONG_DRAFT {
-            panel.view.draft.set(SIX_LINES.into());
+            // As the pump would: the box shows Kumo's slot offline, and custody's takeover
+            // carries the six lines.
+            let view = panel.view;
+            let pane = kumochi_shell_core::custody::Custody::default().pane();
+            view.composer(crate::platform::shell::chat::compose::Composer {
+                slot: Some((kumochi_shell_core::custody::SlotKey::Kumo, pane)),
+                ..Default::default()
+            });
+            nsh_core::element::spawn(async move { view.editors.took_for_tests(SIX_LINES) });
         }
         let now = Instant::now();
         let (_arrival, _stopped) = panel.begin(1, now);
@@ -1798,6 +1806,8 @@ fn a_short_docked_panel_contains_the_offline_drafts_editing_viewport() {
     let [_, _, width, height] = placement.points();
     let short = size(px(width), px(height));
     let (mut core, mut items) = mount_at::<MountedPanel<true, true>>(Os::Windows, short, scale);
+    core.run_component_tasks();
+    items.extend(core.commit().expect("the draft shows").items);
     let notice = items_text(
         &items,
         "Not connected to the background process. Your message stays here.",
@@ -1957,46 +1967,6 @@ fn a_display_change_keeps_an_unfinished_arrival_until_its_placement_is_lost() {
 }
 
 #[test]
-fn a_discarded_fields_late_edit_cannot_overwrite_the_root_draft() {
-    let runtime = Runtime::default();
-    let _entered = runtime.enter();
-    let (send, _) = async_channel::unbounded();
-    let panel = Panel::new(send, Owner::detached());
-    panel.opening.set(Some(1));
-    panel.window_life.set(Some(1));
-    panel.edited(1, "draft");
-    panel.discard();
-    panel.edited(1, "retired");
-    panel.window_life.set(Some(2));
-    panel.edited(1, "stale");
-    assert_eq!(panel.view.draft.get_untracked(), "draft");
-    panel.edited(2, "");
-    assert!(
-        panel.view.draft.get_untracked().is_empty(),
-        "clearing the draft is also an edit"
-    );
-}
-
-#[test]
-fn the_retiring_panels_blur_cannot_overwrite_the_new_windows_draft() {
-    let runtime = Runtime::default();
-    let _entered = runtime.enter();
-    let (send, _) = async_channel::unbounded();
-    let panel = Panel::new(send, Owner::detached());
-    let now = Instant::now();
-    panel.window_life.set(Some(1));
-    let (_opening, _stopped) = panel.begin(1, now);
-    panel.finish(1, TypingEvent::Activated(1), now);
-    panel.edited(1, "dock edit");
-    let window = panel.view.claim();
-    panel.edited(1, "final composition");
-    assert_eq!(panel.view.draft.get_untracked(), "final composition");
-    panel.view.edit(window, "new window edit");
-    panel.edited(1, "late dock composition");
-    assert_eq!(panel.view.draft.get_untracked(), "new window edit");
-}
-
-#[test]
 fn a_reused_fields_late_callbacks_are_not_reported_for_the_next_opening() {
     let runtime = Runtime::default();
     let _entered = runtime.enter();
@@ -2021,12 +1991,6 @@ fn a_reused_fields_late_callbacks_are_not_reported_for_the_next_opening() {
                 restore: false
             })
             .is_some()
-    );
-    panel.edited(1, "final commit");
-    assert_eq!(
-        panel.view.draft.get_untracked(),
-        "final commit",
-        "an ordinary close keeps the composition the blur committed"
     );
 
     for stage in [Admission::Placing, Admission::Shaping] {

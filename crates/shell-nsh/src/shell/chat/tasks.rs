@@ -262,8 +262,6 @@ pub(super) struct Pump {
     open: Open,
     /// Advances with each change of `open`: the pane a detail entry must name.
     pane: u64,
-    /// The Tasks and box visits whose view last entered a pane, and that pane.
-    entry: Option<(Visit, Visit, u64)>,
     /// The intent was applied on the Tasks tab, so an open Done task is acknowledged.
     pub(super) acknowledge: bool,
     /// Each task's latest run acknowledged. Run ids only grow, so an older row is stale and each
@@ -314,12 +312,6 @@ impl Pump {
 
     pub(super) fn open(&self) -> Open {
         self.open
-    }
-
-    /// The current pane, while `tasks`' view last entered it with the box `composer`.
-    pub(super) fn entered_pane(&self, tasks: &Visit, composer: &Visit) -> Option<u64> {
-        let (entered, boxed, pane) = self.entry.as_ref()?;
-        (entered == tasks && boxed == composer && *pane == self.pane).then_some(*pane)
     }
 
     /// The tab's intent is `open` now; a change is a new pane.
@@ -672,10 +664,9 @@ impl Shell {
         }
     }
 
-    /// The detail's message box shows pane `pane` on `visit`'s host, so the box's sends go there
-    /// from now on. A card question still unanswered on that visit closes as Not now does, so
-    /// input follows the detail. A late entry, for another pane or visit, changes nothing; an
-    /// accepted reply keeps its turn.
+    /// The detail's message box shows pane `pane` on `visit`'s host. A card question still
+    /// unanswered on that visit closes as Not now does, so input follows the detail. A late
+    /// entry, for another pane or visit, changes nothing; an accepted reply keeps its turn.
     pub(super) fn detail_entered(&mut self, visit: &Visit, composer: &Visit, pane: u64) {
         let mut m = self.chat.0.borrow_mut();
         if m.tasks.as_ref() != Some(visit)
@@ -686,7 +677,6 @@ impl Shell {
         {
             return;
         }
-        m.overview.entry = Some((visit.clone(), composer.clone(), pane));
         if m.overview
             .asked
             .as_ref()

@@ -1,5 +1,7 @@
 //! Settings → Privacy's presses, and what a Clear of Kumo's chat came to.
 
+use std::time::Instant;
+
 use kumochi_protocol::message::{ClearChatOutcome, ThreadId};
 use kumochi_shell_core::runs::{ClearChatUpdate, Refused};
 use kumochi_shell_core::settings::Save;
@@ -78,6 +80,7 @@ impl Shell {
                     session.grant(credit);
                 }
                 self.chat.main_cleared(thread);
+                self.typed_gave_way(Instant::now());
                 Some(Text::ClearChatDone)
             }
         };

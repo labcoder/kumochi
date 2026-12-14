@@ -56,6 +56,8 @@ pub struct SpeechForTests {
     pub stops: Vec<(RunId, bool)>,
     /// A queued pair's reads in place of its route's, for an input that would cut its speech.
     pub pair: Option<PairForTests>,
+    /// A pair still waiting for its registration receipt, so a typed turn waits for `TextReady`.
+    pub registering: Option<u64>,
 }
 
 /// A queued pair as a test scripts it: what keeps an input out of it, the run its queue holds,
