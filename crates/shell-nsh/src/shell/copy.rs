@@ -13,7 +13,7 @@ use kumochi_shell_core::strings::{Strings, Text};
 use super::{KeysRole, KeysState, LinkState, Offer, Session, Settings};
 
 thread_local! {
-    static WORDS: Strings = Strings::english();
+    pub(super) static WORDS: Strings = Strings::english();
 }
 
 #[derive(Clone, PartialEq, Eq)]
