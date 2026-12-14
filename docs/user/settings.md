@@ -30,7 +30,7 @@ the warning is on. If you can reach **General** while the question is pending, *
 lets you stay. The tray menu can't open Settings during the question, and **Cancel Quit** can't
 undo an accepted quit. If you chose **Don’t show this again**, turn on **Ask before quitting during
 a task** in **General** to bring the warning back. **Kumo’s frame rate** offers **Balanced**
-(up to 60 FPS when Kumo has your attention, up to 30 otherwise) or **Uncapped** (the display's
+(at least 60 FPS when Kumo has your attention and 30 otherwise, or every refresh on a slower display) or **Uncapped** (the display's
 refresh rate while Kumo is animating). Each setting shows **Saving…** and keeps its previous choice
 until the save settles. Confirmed changes take effect without restarting.
 

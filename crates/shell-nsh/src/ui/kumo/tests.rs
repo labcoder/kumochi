@@ -435,8 +435,8 @@ fn kumo_steps_at_the_cap_for_its_focus_and_on_every_frame_uncapped() {
     let now = Instant::now();
     let working = run(Run::Working);
     for (preset, rate, steps) in [
-        ("working", KumoRate::Balanced, 96),
-        ("working:ambient", KumoRate::Balanced, 58),
+        ("working", KumoRate::Balanced, 144),
+        ("working:ambient", KumoRate::Balanced, 72),
         ("working", KumoRate::Uncapped, 288),
     ] {
         let preset = Preset::parse(preset).expect(preset);
@@ -444,7 +444,7 @@ fn kumo_steps_at_the_cap_for_its_focus_and_on_every_frame_uncapped() {
         let mut stage = Stage::new(working, now, VoiceLevel::default());
         stage.rate = rate;
         assert_eq!(stage.step(input, now).wake, Wake::Frame);
-        // Two seconds of a 144 Hz display's frames: 48 a second in focus, 28.8 ambient.
+        // Two seconds of a 144 Hz display's frames: 72 a second in focus, 36 ambient.
         let stepped = (1..=288_u32)
             .filter(|frame| {
                 let at = now + Duration::from_secs_f64(f64::from(*frame) / 144.0);
@@ -825,7 +825,7 @@ fn only_a_listening_kumo_follows_what_it_hears() {
     }
 }
 
-/// Welcome's face follows the check's level on the frames the cap admits, a store between two
+/// Welcome's face follows the check's level on the frames the pace admits, a store between two
 /// frames showing at the next one; under reduced motion it holds the still Listening pose at every
 /// level and asks for no frame. Mutation: the welcome input ignores reduced motion.
 #[test]
@@ -849,7 +849,7 @@ fn the_welcome_face_follows_the_level_only_with_full_motion() {
             continue;
         }
         assert_eq!(first.wake, Wake::Frame);
-        // One second of a 144 Hz display's frames, 48 of them admitted at the Balanced cap.
+        // One second of a 144 Hz display's frames, 72 of them admitted at Balanced's pace.
         let shown: Vec<_> = (1..=144_u32)
             .filter_map(|frame| {
                 let at = now + Duration::from_secs_f64(f64::from(frame) / 144.0);
@@ -859,7 +859,7 @@ fn the_welcome_face_follows_the_level_only_with_full_motion() {
                 })
             })
             .collect();
-        assert_eq!(shown.len(), 48);
+        assert_eq!(shown.len(), 72);
         assert!(shown.iter().all(|(quiet, loud)| quiet != loud), "{shown:?}");
     }
 }
