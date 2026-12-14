@@ -246,10 +246,15 @@ fn recorded_answers_after_a_result_or_a_picture_hand_out_only_their_text() {
         (LLAMA_SERVER_PICTURE, "It is a red circle."),
         (OLLAMA_PICTURE, "It is a red circle."),
     ] {
-        let bytes: Vec<&[u8]> = recorded.chunks(1).collect();
-        for stream in [&[recorded][..], &bytes] {
-            assert_eq!(read(stream), (answer.to_owned(), Ok(End::Stop)));
-        }
+        let (got, end) = whole_and_split(recorded);
+        let text: Vec<&str> = got
+            .iter()
+            .map(|piece| match piece {
+                Got::Text(text) => text.as_str(),
+                other => panic!("{answer}: {other:?} in an answer"),
+            })
+            .collect();
+        assert_eq!((text.concat(), end), (answer.to_owned(), Ok(End::Stop)));
     }
 }
 
