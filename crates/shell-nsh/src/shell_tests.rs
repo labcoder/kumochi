@@ -19,6 +19,7 @@ use kumochi_shell_core::speaker::Command;
 use super::hold::tests as hold_tests;
 use super::*;
 use crate::platform::backstop::Limit;
+use crate::platform::shortcut::names::{DEFAULT, LEFT_CTRL, TALK};
 use crate::ui::theme::Backdrop;
 
 #[path = "shell/chat/compose_tests.rs"]
@@ -2540,7 +2541,7 @@ fn a_build_without_keys_shows_no_shortcut_failure() {
     assert_eq!((copy.second.as_str(), copy.action), ("", None));
     assert_eq!(
         section.description(),
-        "Left Ctrl + Left Alt\nThis build of Kumochi doesn’t listen for a shortcut yet."
+        format!("{DEFAULT}\nThis build of Kumochi doesn’t listen for a shortcut yet.")
     );
 }
 
@@ -2552,7 +2553,7 @@ fn a_saved_custom_shortcut_still_reports_the_missing_backend() {
     assert_eq!(section.route.target, ShortcutTarget::Off);
     assert_eq!(
         section.description(),
-        "Left Ctrl + F6\nThis build of Kumochi doesn’t listen for a shortcut yet."
+        format!("{LEFT_CTRL} + F6\nThis build of Kumochi doesn’t listen for a shortcut yet.")
     );
 }
 
@@ -2632,7 +2633,7 @@ fn permanent_keys_loss_disables_the_mounted_custom_shortcut() {
     assert_eq!(disabled, [true; 3]);
     assert_eq!(
         status,
-        "Left Ctrl + F6\nThe shortcut listener is unavailable."
+        format!("{LEFT_CTRL} + F6\nThe shortcut listener is unavailable.")
     );
 }
 
@@ -2649,12 +2650,12 @@ fn the_systems_report_arms_the_editor_and_lost_keys_leave_it_unavailable() {
     shell.apply(LinkEvent::Connected(session(1)));
     shell.apply(settings_at(1, DockPosition::TopCenter));
     assert_eq!(shell.keys.state, KeysState::Armed);
-    assert_eq!(shell.shortcut.description(), "Left Ctrl + Left Alt");
+    assert_eq!(shell.shortcut.description(), DEFAULT);
     shell.native(NativeEvent::KeysLost, now);
     assert_eq!(shell.keys.state, KeysState::Lost);
     assert_eq!(
         shell.shortcut.description(),
-        "Left Ctrl + Left Alt\nThe shortcut listener is unavailable."
+        format!("{DEFAULT}\nThe shortcut listener is unavailable.")
     );
 }
 
@@ -2710,7 +2711,7 @@ fn keys_loss_keeps_an_issued_shortcut_save_until_its_answer() {
         assert_eq!(shell.shortcut.route, writing);
         assert_eq!(
             shell.shortcut.description(),
-            "Left Ctrl + Left Alt\nSaving shortcut…\nThe shortcut listener is unavailable."
+            format!("{DEFAULT}\nSaving shortcut…\nThe shortcut listener is unavailable.")
         );
 
         let mut reply = settings();
@@ -2723,10 +2724,10 @@ fn keys_loss_keeps_an_issued_shortcut_save_until_its_answer() {
                 generation: 1,
                 error: ErrorKey::SettingsRefused.into(),
             });
-            "Left Ctrl + Left Alt\nThe shortcut wasn’t saved.\nThe shortcut listener is unavailable."
+            format!("{DEFAULT}\nThe shortcut wasn’t saved.\nThe shortcut listener is unavailable.")
         } else {
             view.shortcut = ShortcutView::Custom(chord);
-            "Left Ctrl + F6\nThe shortcut listener is unavailable."
+            format!("{LEFT_CTRL} + F6\nThe shortcut listener is unavailable.")
         };
         shell.apply(reply);
         assert_eq!(shell.shortcut.route.target, ShortcutTarget::Off);
@@ -2742,9 +2743,9 @@ fn wired_keys_show_their_hint_until_lost_and_then_the_failure() {
     assert_eq!((armed.first.as_str(), armed.destructive), ("Ready", false));
     assert_eq!(
         armed.hint.expect("armed hint").sentence(),
-        "Double tap Ctrl + Alt to write"
+        format!("Double tap {TALK} to write")
     );
-    assert_eq!(section.description(), "Left Ctrl + Left Alt");
+    assert_eq!(section.description(), DEFAULT);
     let (lost, section) =
         first_light_peek(WIRED, Some(NativeEvent::KeysLost), ShortcutView::Default);
     assert_eq!(
@@ -2753,7 +2754,7 @@ fn wired_keys_show_their_hint_until_lost_and_then_the_failure() {
     );
     assert_eq!(
         section.description(),
-        "Left Ctrl + Left Alt\nThe shortcut listener is unavailable."
+        format!("{DEFAULT}\nThe shortcut listener is unavailable.")
     );
 }
 
