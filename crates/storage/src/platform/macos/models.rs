@@ -64,6 +64,7 @@ struct Locked(File);
 impl Drop for Locked {
     /// A passive copy shares this lock and can outlive us. If unlock fails, last close releases it.
     fn drop(&mut self) {
+        // shortcut: a failed unlock is dropped and only the last close frees the lock; report it when the three unlock-before-close Drops become one.
         let _ = self.0.unlock();
     }
 }

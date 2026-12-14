@@ -5,6 +5,7 @@ use std::fs;
 use std::io::{Read as _, Seek as _, Write as _};
 use std::path::PathBuf;
 
+use crate::platform::macos::files::tests::Scratch as TempScratch;
 use crate::platform::macos::protected::tests::{Scratch, carries_acl, install_acl};
 
 const DENY: &CStr = c"!#acl 1\ngroup:11111111-2222-3333-4444-555555555555:::deny:write\n";
@@ -197,6 +198,25 @@ fn a_file_removal_refuses_the_anchor_and_outside_it_before_opening_anything() {
         Err(Untrusted::Missing),
         "a file in a private folder passes, then the absent anchor"
     );
+}
+
+#[test]
+fn a_partial_owner_excludes_others_and_its_drop_frees_the_lock_despite_a_copy() {
+    let scratch = TempScratch::new();
+    let path = scratch.join("model.bin.part");
+    fs::write(&path, b"partial").expect("a fixture file");
+    let open = || File::options().write(true).open(&path).expect("the file");
+
+    let owner = PartialFile::acquire(open()).expect("the first lock");
+    let copy = owner.lock.0.try_clone().expect("a passive copy");
+    assert_eq!(
+        PartialFile::acquire(open()).err(),
+        Some(Untrusted::Io),
+        "a second owner while the first holds it"
+    );
+    drop(owner);
+    let second = PartialFile::acquire(open()).expect("the lock is free once its owner drops");
+    drop((second, copy));
 }
 
 #[test]
