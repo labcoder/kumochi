@@ -253,6 +253,8 @@ impl super::Model {
     /// Where `visit`'s box sends now: Chat while no Tasks visit shows on its host, else the pane
     /// its view entered. None until the view shows the current pane: words sent before were
     /// typed for another.
+    // shortcut: a send is checked against the pane its box last entered, not the field that typed
+    // it; input custody (OSC-1670) carries that seat on the event and deletes this.
     fn route(&self, visit: &Visit) -> Option<Route> {
         match &self.tasks {
             Some(tasks) if tasks.host() == visit.host() => {
@@ -436,6 +438,8 @@ impl Shell {
     }
 
     /// The route of the send whose words `visit`'s box resends, while that send is still current.
+    // shortcut: one receipt held beside the box's own draft; input custody (OSC-1670) keeps a
+    // waiting send in its slot and deletes this.
     fn ready_route(&mut self, visit: &Visit, words: &str) -> Option<Route> {
         let ready = self.chat.0.borrow_mut().compose.ready.take()?;
         (ready.visit == *visit && ready.words == words && self.typed_current(&ready))
@@ -538,7 +542,7 @@ impl Shell {
             return;
         }
         let thread = {
-            let m = self.chat.0.borrow();
+            let mut m = self.chat.0.borrow_mut();
             // A lent target is the task's, so a second press while it is lent does nothing.
             if m.visit.as_ref() != Some(visit) || m.runs.target() != Target::Kumo {
                 return;
@@ -546,18 +550,14 @@ impl Shell {
             let Some((thread, run)) = m.stopped_task(event) else {
                 return;
             };
-            if !m.waiting(thread, run) {
+            if !m.waiting(thread, run) || !m.runs.select_thread(Some(thread)) {
                 return;
             }
+            m.lent = Some(thread);
+            m.refresh();
             thread
         };
-        if self
-            .open_session()
-            .is_some_and(|pair| self.lend_task(thread, &pair))
-        {
-            self.chat.0.borrow_mut().refresh();
-            self.carry_on_in(visit.clone(), thread);
-        }
+        self.carry_on_in(visit.clone(), thread);
     }
 
     fn carry_on_in(&mut self, visit: Visit, thread: ThreadId) {

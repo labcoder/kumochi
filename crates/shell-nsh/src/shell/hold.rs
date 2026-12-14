@@ -450,20 +450,6 @@ impl Shell {
         self.apply_hold(steps, Instant::now());
     }
 
-    pub(super) fn retire_selected_hold(&mut self, gesture: GestureId) {
-        let _revoked = self.link.revoke_input_of(gesture);
-        let mut steps = Steps::default();
-        self.owner(|mut owner, mut cx| {
-            if !owner.cancel_gesture(&mut cx, gesture, &mut steps) {
-                let deferred = cx.session.and_then(|session| {
-                    cx.link.deferred_input_cancel(gesture, session.generation())
-                });
-                owner::drain(&mut cx, deferred.as_ref());
-            }
-        });
-        self.apply_hold(steps, Instant::now());
-    }
-
     /// Any cancel: the pending hold ends, or a standing notice clears.
     pub(super) fn hold_cancel(&mut self) {
         let dropped = self.hold.barge.drop_hold(&self.hold.gates, None);

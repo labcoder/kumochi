@@ -408,8 +408,9 @@ pub(crate) fn field(
                         .submit_behavior(SubmitBehavior::Submit)
                         .on_change(changed)
                         .on_focus(focused)
-                        // A late native Enter can carry words the box showed before: it sends only
-                        // what the box shows now.
+                        // shortcut: a late native Enter can carry words the box showed before, so
+                        // it sends only the words shown now; equal words in two panes still pass
+                        // until the field is keyed by what it addresses (OSC-1670).
                         .on_submit(move |words: &str| {
                             if admitted.get_untracked() && draft.with_untracked(|d| d == words) {
                                 submit(compose::Input::Send(words.to_owned()));

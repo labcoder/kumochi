@@ -257,7 +257,6 @@ impl Runs {
         if self.hold_warning() != working
             || self.hold.is_some()
             || self.hold_cancel.is_some()
-            || self.retiring.is_some()
             || (self.target == Target::New
                 && self.submitted.iter().any(|s| s.revision == self.revision))
         {
@@ -419,10 +418,6 @@ impl Runs {
             self.hold_cancel = Some(hold.gesture);
             self.fence = self.fence.max(hold.run.unwrap_or_default());
         }
-    }
-
-    pub fn pending_hold_cancel(&self) -> Option<GestureId> {
-        self.hold_cancel
     }
 
     pub fn take_hold_cancel(&mut self) -> Option<ControlToBrain> {

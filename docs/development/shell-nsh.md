@@ -2028,6 +2028,8 @@ Release rules, in `tasks_settle` (`Model::follow_intent`):
   in the box.
 - The box sends only the words it shows. A native Enter whose words differ from the draft, such as
   a late submit from the field before it took the new pane's words, asks nothing.
+- These three checks are interim: input custody (OSC-1670) puts the pane on each edit and send,
+  and removes them.
 
 Enter and Send capture the same shared card draft until the words change. Enqueue spends that
 draft once, even if the loan ends and the old card becomes eligible again before another posted
@@ -2087,16 +2089,6 @@ that moved the target (a new task named on its first `RunState`, a refusal back 
 intent with it, and Browse's `select` runs only when the open thread changes. Neither runs while
 the target is lent (`Model::lent`: a card's reply, or Carry on from Kumo's chat); its release
 applies the intent.
-
-`Shell::retarget` finishes a selection's newly owed gesture cancel after releasing the chat
-borrow. It revokes only that gesture and ends its voice owner before a card or Carry on can
-send on the original pair. If the cancel cannot queue, the pair closes. A refused open leaves
-the hold alone. The gesture's input goes at once, but a hold that was still recording stays
-owned until its microphone receipt, so its key-up can't send. A card reply while a detail is open
-is ignored (the overview is closed). After the overview admits a reply, `lend_task` refuses as
-busy a loan to the task already selected, as a defensive check. A task's run that the retired
-hold had started keeps typed input busy until that run ends (`Runs::select_thread`), since its
-cancel may reach the brain after a new turn would.
 
 ```mermaid
 stateDiagram-v2

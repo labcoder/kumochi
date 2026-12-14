@@ -1534,31 +1534,3 @@ fn an_unsettled_target_names_no_model_and_says_the_screen_wasn_t_ready() {
         Some(Text::screen_not_included(ScreenClass::NotReady))
     );
 }
-
-/// A task's hold the brain already runs, retired by selecting another task, keeps typed input
-/// out until that run ends: its cancel is only on its way, so the brain still owns the slot.
-/// Kumo's own hold leaves nothing to wait for. Mutation: don't keep the retired run in
-/// `select_thread`.
-#[test]
-fn a_task_hold_retired_by_selection_keeps_typing_out_until_its_run_ends() {
-    let mut runs = ready();
-    assert!(runs.select_thread(Some(ThreadId(4))));
-    recognized(&mut runs, 7);
-    state(&mut runs, 5, 4, 7, Phase::Thinking);
-    assert_eq!(runs.hold.and_then(|hold| hold.run), Some(RunId(5)));
-    assert!(runs.select_thread(Some(ThreadId(3))));
-    assert_eq!(runs.take_hold_cancel(), cancel(7));
-    assert_eq!(runs.next_turn("next"), Err(Refused::Busy));
-    runs.apply_state(RunId(6), ThreadId(4), Phase::Done, None);
-    assert_eq!(runs.next_turn("next"), Err(Refused::Busy));
-    runs.apply_state(RunId(5), ThreadId(4), Phase::Interrupted, None);
-    assert_eq!(runs.next_turn("next"), Ok(1));
-
-    let mut runs = ready();
-    recognized(&mut runs, 8);
-    state(&mut runs, 9, 1, 8, Phase::Thinking);
-    assert_eq!(runs.hold.and_then(|hold| hold.run), Some(RunId(9)));
-    assert!(runs.select_thread(Some(ThreadId(3))));
-    assert_eq!(runs.take_hold_cancel(), cancel(8));
-    assert_eq!(runs.next_turn("next"), Ok(1));
-}

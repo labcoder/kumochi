@@ -1971,34 +1971,6 @@ impl Opened {
 
 const UNNAMED: &str = "A task stopped so I could answer.";
 
-#[test]
-fn carry_on_from_kumos_note_retires_the_thinking_hold_before_submitting() {
-    let mut chat = chat_open();
-    chat.noted();
-    assert!(chat.listed(&[stopped_row("Pricing notes", STOPPED.1)]));
-    hold_tests::thinking_hold(&mut chat.shell, &chat.controls, ThreadId(1));
-    assert!(chat.note().1);
-    let input = chat::Input::CarryOn(EventId(1));
-    let _ = chat
-        .shell
-        .native(NativeEvent::Chat(chat.visit.clone(), input), Instant::now());
-    assert_eq!(
-        chat.turns(),
-        [DataToBrain::TextSubmit {
-            turn: 1,
-            screen: ScreenChoice::None,
-            thread: Some(STOPPED.0),
-            text: "Carry on.".into(),
-        }]
-    );
-    assert_eq!(chat.target(), Target::Task(STOPPED.0));
-    assert!(chat.shell.chat.runs().turn_owed());
-    hold_tests::assert_hold_retired(&chat.shell, &chat.controls);
-    assert_eq!(answers(&chat.step().1), [("Carry on.", Submission::Sent)]);
-    assert_eq!(chat.turns(), []);
-    assert_eq!(hold_tests::gesture_cancels(&chat.controls), []);
-}
-
 /// Kumo's chat reads no list until its history holds a stopped task's note, then names the task
 /// from its own list. While the task waits on that stop, Carry on lends it input's target, sends
 /// "Carry on." there once, and returns input to Kumo once the brain names the run.
