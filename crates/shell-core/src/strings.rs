@@ -622,6 +622,7 @@ texts! {
     ShortcutUnwired => "shortcut-unwired",
     ShortcutGlobalUnavailable => "shortcut-global-unavailable",
     ShortcutOldValue => "shortcut-old-value",
+    ShortcutVoiceOver => "shortcut-voice-over",
     ShortcutUnverified => "shortcut-unverified",
     ShortcutSaving => "shortcut-saving",
     ShortcutNotSaved => "shortcut-not-saved",
@@ -1431,9 +1432,9 @@ mod tests {
     /// Each platform's keyboard: the default chord's keycaps, a three-key chord's keycaps, the
     /// default's words and the three-key chord's sided name.
     const MAC: ([&str; 2], [&str; 3], &str, &str) = (
-        ["Control", "Option"],
+        ["Control", "Command"],
         ["Right Control", "Command", "F9"],
-        "Control + Option",
+        "Control + Command",
         "Right Control + Left Command + F9",
     );
     const PC: ([&str; 2], [&str; 3], &str, &str) = (
@@ -1450,10 +1451,10 @@ mod tests {
         let strings = Strings::english();
         let three = ShortcutChord::new(2 | 64, Some(9)).unwrap();
         let (default, caps, words, name) = KEYS;
-        assert_eq!(strings.keycaps(ShortcutChord::DEFAULT), default);
+        assert_eq!(strings.keycaps(crate::input::shortcut::DEFAULT), default);
         assert_eq!(strings.keycaps(three), caps);
         assert_eq!(
-            strings.with_keys(Text::MessageTalkKeys, ShortcutChord::DEFAULT),
+            strings.with_keys(Text::MessageTalkKeys, crate::input::shortcut::DEFAULT),
             format!("Hold {words} to speak")
         );
         assert_eq!(strings.shortcut_name(three), name);
@@ -1465,7 +1466,7 @@ mod tests {
         let three = ShortcutChord::new(2 | 64, Some(9)).unwrap();
         let (_, caps, words, _) = KEYS;
         assert_eq!(
-            strings.with_keys(Text::ChatGreetingHowto, ShortcutChord::DEFAULT),
+            strings.with_keys(Text::ChatGreetingHowto, crate::input::shortcut::DEFAULT),
             format!("Type below, or hold {words} to speak")
         );
         assert_eq!(

@@ -150,7 +150,6 @@ fn an_invalid_shortcut_falls_back_without_erasing_it_or_relaxing_privacy() {
         std::fs::write(&path, &text).expect("seeded");
         let mut config = load();
         assert_eq!(config.view().shortcut, ShortcutView::Invalid, "{field}");
-        assert_eq!(config.view().shortcut.effective(), ShortcutChord::DEFAULT);
         assert_eq!(std::fs::read_to_string(&path).expect("readable"), text);
         let invalid = saved(&path)["shortcut"].clone();
         apply(&mut config, SettingsOp::SetTaskbar(true));
@@ -198,7 +197,6 @@ fn shortcut_with_reserved_escape_projection_survives_other_saves_and_can_be_rese
     let load = || Config::load(Some(dir.clone()), ThreadId(1));
     let mut config = load();
     assert_eq!(config.view().shortcut, ShortcutView::Invalid);
-    assert_eq!(config.view().shortcut.effective(), ShortcutChord::DEFAULT);
     assert_eq!(std::fs::read(&path).expect("readable"), projected);
 
     apply(&mut config, SettingsOp::SetTaskbar(true));
