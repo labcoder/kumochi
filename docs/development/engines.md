@@ -990,12 +990,14 @@ sequenceDiagram
 - **What it reads.** Only a 200 head is read: 401 or 403 is `AuthRequired`, other 4xx and 5xx
   are `Refused`, and any other status, or a head without framing, is `Protocol`. The body may
   reach 1 MiB and not one byte more. A body that ends before its declared length is `Truncated`.
-  Serde reads only `data[].id` and `data[].architecture.input_modalities`, from objects at every
-  level (a positional array, or a repeated `data`, `id`, `architecture` or `input_modalities`, is
-  `Protocol`), and counts every entry against 64 as it reads, before any is skipped or repeated.
-  `architecture` and `input_modalities` may be absent or null; when given, the modalities are a
-  list of strings, and the model reads text alone unless one is exactly `image`. Nothing of them
-  is kept but that answer. An empty id or one over 256 bytes is skipped. A repeated id lists the
+  Serde reads only `data[].id` and `data[].architecture.input_modalities`, from objects (a
+  positional array, or a repeated `data` or `id`, is `Protocol`), and counts every entry against
+  64 as it reads, before any is skipped or repeated. `architecture` and `input_modalities` may be
+  absent or null; when given, the modalities are a list of strings, and the model reads text alone
+  unless one is exactly `image`. An `architecture` in any other shape (a repeated `architecture`
+  or `input_modalities`, a non-object, modalities that aren't a list of strings) can only narrow:
+  its own model reads text alone, and no other model's answer changes, so one odd entry never
+  retires the server. Nothing of them is kept but that answer. An empty id or one over 256 bytes is skipped. A repeated id lists the
   model once, as text alone when any of its entries says so. A missing `data`, a non-string id or malformed JSON is `Protocol`. The model counts as
   listed only by its exact id, so Ollama's `local-model:latest` doesn't list `local-model`.
   The task returns only what the list says of the model (`Listed::No`, `TextOnly` or `Yes`), so

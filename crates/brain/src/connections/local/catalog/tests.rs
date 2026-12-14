@@ -301,19 +301,43 @@ async fn modalities_without_image_list_a_model_as_text_only() {
     }
 }
 
-/// Modalities in any other shape make the list unreadable, whichever model they're on.
+/// An `architecture` in any shape but the documented one can only narrow: on the saved model's
+/// own entry, whichever order its members come in, the model reads text alone; on another
+/// model's entry, before or after the saved one, it changes nothing.
 #[tokio::test]
-async fn modalities_that_break_their_shape_are_unreadable() {
-    for entry in [
-        r#"{"id":"m","architecture":{"input_modalities":["image"],"input_modalities":["text"]}}"#,
-        r#"{"id":"m","architecture":{},"architecture":{}}"#,
-        r#"{"id":"m","architecture":["image"]}"#,
-        r#"{"id":"m","architecture":{"input_modalities":"image"}}"#,
-        r#"{"id":"m","architecture":{"input_modalities":[7]}}"#,
-        r#"{"id":"x","architecture":{"input_modalities":{}}},{"id":"m"}"#,
+async fn modalities_that_break_their_shape_narrow_only_their_own_model() {
+    for architecture in [
+        r#""architecture":{"input_modalities":["image"],"input_modalities":["image"]}"#,
+        r#""architecture":{"input_modalities":["image"]},"architecture":{"input_modalities":["image"]}"#,
+        r#""architecture":["image"]"#,
+        r#""architecture":"image""#,
+        r#""architecture":7"#,
+        r#""architecture":true"#,
+        r#""architecture":{"input_modalities":"image"}"#,
+        r#""architecture":{"input_modalities":7}"#,
+        r#""architecture":{"input_modalities":{}}"#,
+        r#""architecture":{"input_modalities":{"image":true}}"#,
+        r#""architecture":{"input_modalities":[7]}"#,
+        r#""architecture":{"input_modalities":["text",null]}"#,
+        r#""architecture":{"input_modalities":["image",null]}"#,
+        r#""architecture":{"input_modalities":[["image"]]}"#,
+        r#""architecture":{"input_modalities":[""]}"#,
     ] {
-        let found = listed_as(ok(&format!(r#"{{"data":[{entry}]}}"#)), "m").await;
-        assert_eq!(found, Err(Failure::Protocol), "{entry}");
+        for (data, expected) in [
+            (format!(r#"{{"id":"m",{architecture}}}"#), Listed::TextOnly),
+            (format!(r#"{{{architecture},"id":"m"}}"#), Listed::TextOnly),
+            (
+                format!(r#"{{"id":"x",{architecture}}},{{"id":"m"}}"#),
+                Listed::Yes,
+            ),
+            (
+                format!(r#"{{"id":"m"}},{{"id":"x",{architecture}}}"#),
+                Listed::Yes,
+            ),
+        ] {
+            let found = listed_as(ok(&format!(r#"{{"data":[{data}]}}"#)), "m").await;
+            assert_eq!(found, Ok(expected), "{data}");
+        }
     }
 }
 
