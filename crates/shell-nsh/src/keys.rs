@@ -436,7 +436,7 @@ pub(crate) mod tests {
         edge: Edge,
         at: Instant,
     ) -> Option<Instant> {
-        [Key::LeftControl, Key::LeftAlt]
+        [Key::ChordFirst, Key::ChordSecond]
             .map(|key| deliver(hold, keys, Event::Key { key, edge }, at).deadline)[1]
     }
 
@@ -489,7 +489,7 @@ pub(crate) mod tests {
         let mut opened = Vec::new();
         for at in [at, at + Duration::from_millis(100)] {
             for edge in [Edge::Down, Edge::Up] {
-                for key in [Key::LeftControl, Key::LeftAlt] {
+                for key in [Key::ChordFirst, Key::ChordSecond] {
                     opened.extend(deliver(&hold, &keys, Event::Key { key, edge }, at).open_input);
                 }
             }

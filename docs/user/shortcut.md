@@ -1,7 +1,11 @@
 # The shortcut
 
-On Windows, the default shortcut is **left Ctrl + left Alt**. On a Mac it's the same two keys,
-**left Control + left Option**. Kumochi listens from any app without taking those keys from it.
+On Windows, the default shortcut is **left Ctrl + left Alt**. On a Mac it's **left Control + left
+Command**, because Control + Option is VoiceOver's modifier: holding it would also start
+VoiceOver commands. Kumochi listens from any app without taking those keys from it.
+
+If you choose Control + Option on a Mac while VoiceOver is running, the Shortcut section says the
+two clash and points you to **Restore default**. Kumochi never changes your shortcut by itself.
 
 On a Mac, the first-light build listens only once you allow it: turn Kumochi on in **System
 Settings → Privacy & Security → Input Monitoring**, then quit Kumochi and open it again; opening
@@ -9,10 +13,10 @@ its window isn't enough. Until you allow it, Kumochi says it needs Input Monitor
 Shortcut section in Settings and Welcome offers **Allow Input Monitoring…**. If macOS hasn't
 asked before, the button can show its request; otherwise it opens Input Monitoring. Kumochi asks
 only when you press it. Input Monitoring lets an app see the keys you press. Kumochi
-uses only when left Control and left Option go down and up, and whether another key was pressed
+uses only when the shortcut's two keys go down and up, and whether another key was pressed
 with them; it keeps nothing you type and sends none of it anywhere. To stop it listening, turn
 Kumochi off in Input Monitoring. You can change and practice a shortcut in Settings or Welcome
-(below); the Command keys count as their own modifiers. You can also type by choosing **Open
+(below). You can also type by choosing **Open
 Kumochi** from the menu bar item.
 
 - **Press and hold** both keys. After about 300 ms, Kumochi prepares speech input. Wait for

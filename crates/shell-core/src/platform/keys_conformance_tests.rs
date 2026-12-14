@@ -167,9 +167,11 @@ fn conforms<K: Keyboard>(new: impl Fn() -> K) {
 
 /// The Mac's event tap's fields, decoded by `mac_keys`.
 mod mac {
+    use kumochi_protocol::message::ShortcutChord;
+
     use super::{Finger, Keyboard, conforms};
     use crate::input::{Edge, Event};
-    use crate::platform::mac_keys::{self, Flags, Raw};
+    use crate::platform::mac_keys::{self, Chord, Flags, Raw};
 
     const KEY_DOWN: u32 = 10;
     const KEY_UP: u32 = 11;
@@ -199,6 +201,12 @@ mod mac {
         }
     }
 
+    /// The chord the fingers press, left Control and left Option, whatever the Mac's default.
+    fn chord() -> Chord {
+        let chord = ShortcutChord::new(1 | 4, None).expect("left Control and left Option");
+        Chord::of(chord).expect("two modifiers")
+    }
+
     #[derive(Default)]
     struct Mac {
         /// The device bits down, as the keyboard reports them.
@@ -218,7 +226,7 @@ mod mac {
         }
 
         fn decode(&mut self, raw: Raw) -> Vec<Event> {
-            let (events, kept) = mac_keys::decode(self.kept, raw, false);
+            let (events, kept) = chord().decode(self.kept, raw, false);
             self.kept = kept;
             events.into_iter().flatten().collect()
         }

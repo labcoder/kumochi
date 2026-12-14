@@ -5,7 +5,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use async_channel::Receiver;
-use kumochi_protocol::message::ShortcutChord;
 use kumochi_shell_core::input::shortcut::{
     self as keys, Practiced,
     binding::{Action, Listener, Route, Target},
@@ -204,14 +203,14 @@ fn a_route_for_the_pressing_editor_focuses_its_window_and_feeds_capture() {
     assert!(advance(8));
     router.install(Route {
         serial: 8,
-        target: Target::Check(1, ShortcutChord::DEFAULT),
+        target: Target::Check(1, keys::DEFAULT),
     });
     assert_eq!(keys.asked(), ["reset", "can focus 7"]);
     router.disarm();
     assert!(advance(9));
     router.install(Route {
         serial: 9,
-        target: Target::Practice(1, ShortcutChord::DEFAULT),
+        target: Target::Practice(1, keys::DEFAULT),
     });
     assert!(keys.asked().is_empty(), "disarmed keys are left alone");
     assert_eq!(
@@ -240,7 +239,7 @@ fn a_superseded_press_cancels_its_practice() {
     assert!(advance(6));
     router.install(Route {
         serial: 6,
-        target: Target::Practice(1, ShortcutChord::DEFAULT),
+        target: Target::Practice(1, keys::DEFAULT),
     });
     pressed.store(false, Ordering::Release);
     keys.observe(keys::Event::Neutral);

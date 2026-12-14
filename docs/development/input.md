@@ -41,11 +41,31 @@ Restore errors don't drop selection notifications or Kumo's capture-loss/reconci
 all effects run, then the first error is reported. New bindings prune dead native handles and
 skip duplicates within their layer.
 
-The shell recognizes one shortcut, left Ctrl plus left Alt, with Raw Input and no low-level
-keyboard hook. It also decides locally what Esc does, before the brain hears of it. Holding
+The shell recognizes one shortcut, the platform's default chord: left Ctrl plus left Alt on
+Windows, with Raw Input and no low-level keyboard hook, and left Control plus left Command on a
+Mac. It also decides locally what Esc does, before the brain hears of it. Holding
 the shortcut admits voice-only input; it grants no screen capture authority.
 
 ## Shortcut capture, practice and binding
+
+### The default chord
+
+The protocol's `ShortcutChord` owns only the rules a chord must meet; it names no default. Each
+platform's adapter does: shell-core's `platform::DEFAULT_CHORD`, which `input::shortcut::DEFAULT`
+and `HEARD` name, is left Ctrl + left Alt on Windows and left Control + left Command on a Mac,
+built with the const `ShortcutChord::new` so an invalid default fails to compile. The Mac
+avoids Control + Option because that is VoiceOver's modifier ([Apple](https://support.apple.com/guide/voiceover/commands-category-voe7adb19917/mac)):
+holding it would start VoiceOver's commands as well. A stored `ShortcutView::Default` follows
+the platform's default, saving the default chord stores `Default`, and `Binding` reads a stored
+custom chord equal to the default as `Default`, so a profile saved before the default changed
+is heard as the default and never pins another system's.
+
+The Mac's shell-core `platform::macos::voice_over::VoiceOverWatch` observes
+`NSWorkspace.isVoiceOverEnabled` by key-value observing, which needs no permission. NativeShell
+starts it with the dock's keys and sends the pump `NativeEvent::VoiceOver` at start and on each
+change. While VoiceOver runs and the saved chord holds Control (either side) and Option, the
+shortcut section adds one line naming the clash and pointing to Restore default. Nothing changes
+the chord by itself. Windows never sends the event, so its section is unchanged.
 
 `shell-core::input::shortcut` takes the same validated `ShortcutChord` as storage and uses
 the default gesture's hold and double-tap timing. Sided modifiers can arrive in either order;
@@ -236,25 +256,32 @@ sequenceDiagram
 ### The Mac's key events
 
 The Mac hears the chord through an event tap (below). Its events reach the same
-`Gesture` through shell-core's `platform::mac_keys::decode`, a pure function that every system's
-tests run. It takes the flags last seen, the raw event (`Raw`: a modifier change, a key down or
-up, the tap disabled, sleep or the session resigning, or the deadline) and whether secure input
-is on, and returns up to four gesture events and the flags to keep.
+`Gesture` through shell-core's `platform::mac_keys::Chord::decode`, a pure function that every
+system's tests run. It takes the flags last seen, the raw event (`Raw`: a modifier change, a key
+down or up, the tap disabled, sleep or the session resigning, or the deadline) and whether secure
+input is on, and returns up to four gesture events and the flags to keep.
 
-- **The chord's edges are flag changes.** Left Control (`0x1`) and left Option (`0x20`) go down
-  or up when their device-dependent bit changes, so any keyboard event that carries flags, a
-  key's included, repairs a missed modifier change. Their keycodes alone mean nothing.
+A `Chord` is read from a `ShortcutChord` through one table, `mac_keys::SIDED`: each sided
+modifier's keycode, device-dependent bit, Carbon modifier and chord bit, in the chord bits'
+order. `Chord::of` takes a chord of two modifiers alone, the gesture's shape, and refuses any
+other; its lower bit's key is the gesture's `ChordFirst` and the other `ChordSecond`. The tap
+reads `mac_keys::TALK`, the heard chord, checked at compile time. The focused editor's reader
+(`mac_focused`) reads the same table.
+
+- **The chord's edges are flag changes.** The chord's two keys (left Control `0x1` and left
+  Option `0x20` for Control + Option) go down or up when their device-dependent bit changes, so
+  any keyboard event that carries flags, a key's included, repairs a missed modifier change. Their keycodes alone mean nothing.
 - **Only the keyboard's events repair.** An event another process posted (a clipboard manager's
   Cmd+V, dictation) is reported by other apps to carry no side bits; unverified here. Its flags
   would fake a release of a held chord, so it keeps the flags last seen and gives only its own
   key's edges: a posted key still cancels, as Windows' injected keys do, a posted modifier goes
-  down and up, and a posted left Control or left Option gives nothing, since the chord's edges
+  down and up, and a posted chord key gives nothing, since the chord's edges
   come only from the keyboard's flags. The tap marks one posted when its
   `kCGEventSourceStateID` isn't the HID system state's; what posted events carry there is unknown.
   A posted key's slot is its keycode plus 512, a bank of its own, as Windows banks each keyboard
   with `identity(bank, slot)`, so a posted release never ends the keyboard's press of the same
   key. A posted Esc is still `Escape`, in that bank.
-- **Every other modifier is another key.** Right Control, right Option, Shift, Command and fn go
+- **Every other modifier is another key.** Every sided modifier outside the chord, and fn, goes
   down or up with their own bit and cancel like Windows' right Alt. Caps Lock reports only a
   toggle, so it goes down and up at once and can't stay stuck. Esc keeps its keycode, 53, as its
   slot; other keys are `Other` by keycode. An autorepeat is no edge.
@@ -263,8 +290,8 @@ is on, and returns up to four gesture events and the flags to keep.
   not the keys typed (reported by other apps; unverified here), so they can't cancel a chord held
   into a password field. While it's on, the chord's edges and the deadline become `Reset`, so
   neither a hold nor a double tap can start; other keys still pass.
-- **`exact_chord`** answers the re-arm read: left Control and left Option set, no other modifier
-  bit, and no other keycode reading down. Caps Lock's light isn't a key down.
+- **`Chord::exact`** answers the re-arm read: the chord's two bits set, no other modifier bit,
+  and no other keycode reading down. Caps Lock's light isn't a key down.
 
 ### The Mac's event tap
 
@@ -311,7 +338,7 @@ through each system's decoder and expects the same decisions.
   was ready and no hold would start, so a wrong unit fails loudly; the desk checklist measures it
   once on a real press. A
   keyboard event carries the exact re-arm read: `CGEventSourceKeyState` for each keycode and
-  `CGEventSourceFlagsState`, through `exact_chord`, refusing with `Refusal::Chord`. The Mac's
+  `CGEventSourceFlagsState`, through `Chord::exact`, refusing with `Refusal::Chord`. The Mac's
   layout is always current, since a keycode is a physical position.
 - **One timer.** It fires at the deadline `Deliver` returns, and, while a chord key is down, every
   250 ms to check the grant, since a revoke may come with no event. At rest it never fires.

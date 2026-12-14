@@ -9,10 +9,13 @@ use super::{ChordEdge, Edge, Effect, Phase, PhysicalKey, TalkHeld, Timing};
 pub mod binding;
 pub mod capture;
 
+/// The talk chord while none is stored, which this platform's adapter chooses.
+pub const DEFAULT: ShortcutChord = crate::platform::DEFAULT_CHORD;
+
 /// The chord the talk key answers outside Settings, which the peek and the message box name.
 // shortcut: outside Settings only the default chord is heard yet (docs/development/input.md);
 // name the stored chord once custom ones are global.
-pub const HEARD: ShortcutChord = ShortcutChord::DEFAULT;
+pub const HEARD: ShortcutChord = DEFAULT;
 
 /// The sided modifiers in the normalized shortcut mask. Right Alt cannot participate.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -27,7 +30,7 @@ pub enum Modifier {
 }
 
 impl Modifier {
-    const fn bit(self) -> u8 {
+    pub(crate) const fn bit(self) -> u8 {
         1 << match self {
             Self::LeftControl => 0,
             Self::RightControl => 1,

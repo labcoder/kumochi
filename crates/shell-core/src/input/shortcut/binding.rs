@@ -94,6 +94,7 @@ impl Binding {
     /// A view from the currently paired Settings stream. The shortcut's own write settles
     /// separately; an unrelated view cannot resolve it.
     pub fn authoritative(&mut self, pair: u64, view: ShortcutView) {
+        let view = platform_view(view);
         if self.committed == Some((pair, view))
             || self.committed.is_some_and(|(old, _)| old > pair)
             || matches!(self.stage, Stage::Writing(write) if write.pair == pair)
@@ -150,9 +151,7 @@ impl Binding {
             Stage::Practice(owner) => self
                 .chord()
                 .map_or(Target::Off, |chord| Target::Practice(owner, chord)),
-            Stage::Check(owner, value) => {
-                Target::Check(owner, value.unwrap_or(ShortcutChord::DEFAULT))
-            }
+            Stage::Check(owner, value) => Target::Check(owner, value.unwrap_or(super::DEFAULT)),
             Stage::Idle | Stage::Candidate(..) | Stage::Writing(_) | Stage::Blocked => Target::Off,
         };
         Route {
@@ -175,7 +174,7 @@ impl Binding {
         }
         let stage = match (&self.stage, action) {
             (Stage::Candidate(current, chord), Action::Save) if *current == owner => {
-                Stage::Check(owner, (*chord != ShortcutChord::DEFAULT).then_some(*chord))
+                Stage::Check(owner, (*chord != super::DEFAULT).then_some(*chord))
             }
             (
                 Stage::Capture(current)
@@ -277,7 +276,7 @@ impl Binding {
         }
         let failed = answer.is_err();
         let view = match answer {
-            Ok(view) | Err(view) => view,
+            Ok(view) | Err(view) => platform_view(view),
         };
         let expected = if failed {
             self.stored().unwrap_or(ShortcutView::Unverified)
@@ -300,7 +299,7 @@ impl Binding {
 
     fn chord(&self) -> Option<ShortcutChord> {
         match self.stored()? {
-            ShortcutView::Default | ShortcutView::Invalid => Some(ShortcutChord::DEFAULT),
+            ShortcutView::Default | ShortcutView::Invalid => Some(super::DEFAULT),
             ShortcutView::Custom(chord) => Some(chord),
             ShortcutView::Unverified => None,
         }
@@ -311,6 +310,15 @@ impl Binding {
         self.checked = false;
         self.stage = stage;
         self.feedback = feedback;
+    }
+}
+
+/// `view` as this platform reads it: a custom chord equal to its default, as a profile from before
+/// the default changed may hold, is the default, heard outside Settings like it.
+fn platform_view(view: ShortcutView) -> ShortcutView {
+    match view {
+        ShortcutView::Custom(chord) if chord == super::DEFAULT => ShortcutView::Default,
+        view => view,
     }
 }
 

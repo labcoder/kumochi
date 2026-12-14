@@ -880,7 +880,7 @@ mod tests {
     use super::*;
     use crate::platform::shell::chat::boxed::BoxInput;
     use crate::platform::shell::chat::compose::Asking;
-    use crate::platform::shortcut::names::{ALT, CTRL, TALK};
+    use crate::platform::shortcut::names::{CTRL, SECOND, TALK};
     use crate::ui::theme::{self as palette, Look};
 
     struct Composer;
@@ -1464,7 +1464,7 @@ mod tests {
             let (_, _, said) = sending(compose::Composer::default());
             for label in [
                 CTRL.to_owned(),
-                ALT.to_owned(),
+                SECOND.to_owned(),
                 format!("Hold {TALK} to speak"),
             ] {
                 assert_eq!(said.contains(&label), wired, "{label}");

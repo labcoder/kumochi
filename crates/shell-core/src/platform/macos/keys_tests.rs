@@ -66,8 +66,8 @@ fn a_clean_chord_after_a_reset_or_esc_re_arms_the_gesture() {
                 || at.recovery_time().ok(),
             )
         };
-        press(Key::LeftControl, 10);
-        let delivery = press(Key::LeftAlt, 20);
+        press(Key::ChordFirst, 10);
+        let delivery = press(Key::ChordSecond, 20);
         assert!(
             matches!(
                 delivery.intents,
@@ -106,7 +106,7 @@ fn without_the_grant_the_tap_is_never_made() {
 /// Mutation: refuse as unread.
 #[test]
 fn the_re_arm_read_refuses_anything_but_the_exact_chord_as_the_chord() {
-    let chord = Flags(0x21);
+    let chord = Flags(0x9);
     assert!(exact(|_| false, chord).is_ok());
     assert_eq!(exact(|keycode| keycode == 0, chord), Err(Refusal::Chord));
     assert_eq!(exact(|_| false, Flags(0x1)), Err(Refusal::Chord));
@@ -130,11 +130,11 @@ fn logged(log: &Log) -> Rc<Tap> {
     )
 }
 
-/// A key typed with the chord's flags: left Control and left Option go down before it.
+/// A key typed with the talk chord's flags: left Control and left Command go down before it.
 const TYPED: Raw = Raw::KeyDown {
     keycode: 0,
     repeat: false,
-    flags: Flags(0x21),
+    flags: Flags(0x9),
     posted: false,
 };
 
@@ -193,7 +193,7 @@ fn keys_lost_by_a_delivery_deliver_nothing_more_of_that_event() {
         *log.borrow(),
         [
             Ok(Event::Key {
-                key: Key::LeftControl,
+                key: Key::ChordFirst,
                 edge: Edge::Down
             }),
             Ok(Event::Reset)

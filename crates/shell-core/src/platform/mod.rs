@@ -191,6 +191,20 @@ pub(crate) const KEY_NAMES: KeyNames = if cfg!(target_os = "macos") {
     PC_KEYS
 };
 
+/// The talk chord while none is stored: left Control + left Command on a Mac, where Control +
+/// Option is `VoiceOver`'s modifier, and left Ctrl + left Alt elsewhere.
+pub(crate) const DEFAULT_CHORD: kumochi_protocol::message::ShortcutChord = {
+    let modifiers = if cfg!(target_os = "macos") {
+        1 | 64
+    } else {
+        1 | 4
+    };
+    match kumochi_protocol::message::ShortcutChord::new(modifiers, None) {
+        Ok(chord) => chord,
+        Err(_) => panic!("the default chord is valid"),
+    }
+};
+
 /// The name people know for the app's tray menu on this platform, every message's `$tray`.
 #[cfg(windows)]
 pub(crate) const TRAY_MENU: crate::strings::Text = crate::strings::Text::TrayMenuWindows;

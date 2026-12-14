@@ -54,7 +54,10 @@ fn a_refused_restore_does_not_write_or_rearm_from_a_late_success() {
     binding.authoritative(PAIR, ShortcutView::Custom(chord()));
     binding.act(EDITOR, Action::Restore);
     let check = binding.route();
-    assert_eq!(check.target, Target::Check(EDITOR, ShortcutChord::DEFAULT));
+    assert_eq!(
+        check.target,
+        Target::Check(EDITOR, crate::input::shortcut::DEFAULT)
+    );
     assert_eq!(binding.checked(check.serial, Listener::Unavailable), None);
     assert_eq!(binding.checked(check.serial, Listener::Ready), None);
     binding.authoritative(PAIR, ShortcutView::Custom(chord()));
@@ -131,15 +134,19 @@ fn readable_profiles_with_missing_or_unsupported_old_values_use_the_default() {
     }
 }
 
+/// A custom override equal to this platform's default, as a profile saved before the default
+/// changed may hold, is the default: heard outside Settings, and practised as it. Mutation: read
+/// it as a custom chord.
 #[test]
-fn a_custom_override_equal_to_the_default_is_only_for_practice() {
+fn a_custom_override_equal_to_the_default_is_the_default() {
     let mut binding = Binding::default();
-    binding.authoritative(PAIR, ShortcutView::Custom(ShortcutChord::DEFAULT));
-    assert_eq!(binding.route().target, Target::Off);
+    binding.authoritative(PAIR, ShortcutView::Custom(crate::input::shortcut::DEFAULT));
+    assert_eq!(binding.stored(), Some(ShortcutView::Default));
+    assert_eq!(binding.route().target, Target::Default);
     binding.act(EDITOR, Action::Try);
     assert_eq!(
         binding.route().target,
-        Target::Practice(EDITOR, ShortcutChord::DEFAULT)
+        Target::Practice(EDITOR, crate::input::shortcut::DEFAULT)
     );
 }
 

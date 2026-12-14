@@ -77,7 +77,7 @@ fn chord(deliver: &Deliver, edge: Edge, at: Instant) -> Option<Instant> {
     let time = EventTime::new(at)
         .with_queued_press(2)
         .with_keyboard_read(Ok);
-    [Key::LeftControl, Key::LeftAlt].map(|key| deliver(Event::Key { key, edge }, time))[1]
+    [Key::ChordFirst, Key::ChordSecond].map(|key| deliver(Event::Key { key, edge }, time))[1]
 }
 
 /// A hold from `at`, recognized at its deadline and released then.
