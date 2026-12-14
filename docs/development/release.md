@@ -21,6 +21,16 @@ them, then writes `kumochi.exe`, `kumochid.exe`, `LICENSE.txt`, `third-party.txt
 `Kumochi-Setup.exe`. The Cargo build cache is `target/package-windows-build`. A
 failed command can leave an incomplete output directory; it never reuses one.
 
+It prints three sizes in bytes, which track how lean Kumochi stays: the Setup download, the
+installed core (every file Setup copies; its uninstaller and install record come on top), and
+the voice-input add-on Setup doesn't carry, split into its pinned natives (the sherpa-onnx and
+ONNX Runtime pair) and its Parakeet models. Targets for the download are about 15 MB for the beta and, long-term, smaller than comparable desktop
+assistants; no build fails on them yet. Setup is one solid bzip2 block: on the GPUI release at
+the time of writing that was 15,342,367 bytes, against 16,714,606 with zlib, and a silent
+install on the reference machine took 1.7 to 3.1 s, against about 0.4 s. `LICENSE` and
+`third-party.txt` are checked out with LF line endings (`.gitattributes`), so the installed
+count is the same on every checkout.
+
 `--shell nsh` packages the NativeShell shell instead:
 
 ```console
@@ -57,7 +67,10 @@ record and leaves unrelated files in place. Neither command starts Kumochi,
 registers a shortcut, or changes application profiles or credentials.
 
 By default this packages the current GPUI release shell.
-The installer uses NSIS's [Zlib-licensed core, zlib compressor and System plug-in](https://nsis.sourceforge.io/License).
+The installer uses NSIS's [Zlib-licensed core and System plug-in, and its bzip2 compressor](https://nsis.sourceforge.io/License)
+under the bzip2 license; their notice is the `nsis` entry in `third-party.txt`, and `cargo xtask notices`
+fails if Setup's compressor changes without a new license review. NSIS's LZMA compressor is
+CPL-1.0, which Kumochi doesn't ship.
 System calls Windows to claim the new directory atomically and compare the installed
 path exactly before deleting files. The compiler itself does not ship. This is not an invitation
 package: the [voice DLL license and native checks](voice-natives.md) must be closed
@@ -144,7 +157,9 @@ not its web-story fonts. New embedded fonts or a new asset license require revie
 Parakeet's CC-BY-4.0 model attribution includes its ONNX/int8 conversion.
 Phonon and Juniper notices use the retained Gradium Phonon Apache-2.0 grant, not
 GPUI's separately attributed Apache text. The native
-runtime's Eigen MPL-2.0 exception and the allowed Boost BSL-1.0 (third-party native binaries only, listed in the notices) do not broaden crate policy.
+runtime's Eigen MPL-2.0 exception, the allowed Boost BSL-1.0 (third-party native binaries only, listed in the notices)
+and the named `nsis` exception for NSIS's bzip2 module (Setup's compressor only) do not broaden crate policy.
+The `nsis` notice is NSIS 3.13's COPYING without upstream's LZMA/CPL-1.0 section, since Setup doesn't use LZMA.
 The full retained ONNX Runtime notice includes optional components; carrying that notice
 does not establish their presence or an exact-build SBOM. The additional prerequisites
 in [voice-natives.md](voice-natives.md) still apply before packaging the DLLs.

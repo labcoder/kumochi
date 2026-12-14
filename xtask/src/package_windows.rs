@@ -7,6 +7,7 @@ use anyhow::{Context as _, Result, bail, ensure};
 use kumochi_protocol::constants::{
     BRAIN_EXE, DISPLAY_NAME, DOCUMENTS, GATE_EDITION, NSH_SHELL_EXE, ProductIdentity, SHELL_EXE,
 };
+use kumochi_protocol::voice::{NATIVE_FILES, VoicePart};
 
 const TARGET: &str = "x86_64-pc-windows-msvc";
 const NSIS_VERSION: &[u8] = b"v3.13";
@@ -54,14 +55,31 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     );
     fs::create_dir(&output)
         .with_context(|| format!("creating new directory {}", output.display()))?;
-    let size = package(root, &output, shell).with_context(|| {
+    let sizes = package(root, &output, shell).with_context(|| {
         format!(
             "{} was left incomplete; use a new output directory to retry",
             output.display()
         )
     })?;
-    println!("{}: installer {size} bytes", output.display());
+    println!("{}:", output.display());
+    println!("  Setup download     {:>11} bytes", sizes.setup);
+    println!("  installed core     {:>11} bytes", sizes.installed);
+    println!(
+        "  voice-input add-on {:>11} bytes",
+        sizes.voice_natives + sizes.voice_models
+    );
+    println!("    natives          {:>11} bytes", sizes.voice_natives);
+    println!("    models           {:>11} bytes", sizes.voice_models);
     Ok(())
+}
+
+/// What a package costs a user, in bytes: the Setup they download, the files it copies, and the
+/// pinned natives and models speech input adds, which Setup doesn't carry.
+struct Sizes {
+    setup: u64,
+    installed: u64,
+    voice_natives: u64,
+    voice_models: u64,
 }
 
 /// `[--shell nsh] <new-output-dir>`.
@@ -75,7 +93,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<(Shell, PathBuf)> {
     }
 }
 
-fn package(root: &Path, output: &Path, shell: Shell) -> Result<u64> {
+fn package(root: &Path, output: &Path, shell: Shell) -> Result<Sizes> {
     let mut args = vec!["build", "--locked", "--release", "--target", TARGET];
     args.extend(
         shell
@@ -95,7 +113,7 @@ fn package(root: &Path, output: &Path, shell: Shell) -> Result<u64> {
         .status()
         .context("running the Windows release build")?;
     ensure!(status.success(), "Windows release build failed: {status}");
-    stage(&cache.join(TARGET).join("release"), root, output, shell)?;
+    let staged = stage(&cache.join(TARGET).join("release"), root, output, shell)?;
 
     let installer = format!("{DISPLAY_NAME}-Setup.exe");
     let status = Command::new("makensis.exe")
@@ -109,23 +127,31 @@ fn package(root: &Path, output: &Path, shell: Shell) -> Result<u64> {
         .status()
         .context("running the NSIS compiler")?;
     ensure!(status.success(), "NSIS compiler failed: {status}");
-    Ok(fs::metadata(output.join(installer))?.len())
+    Ok(Sizes {
+        setup: fs::metadata(output.join(installer))?.len(),
+        installed: staged,
+        voice_natives: NATIVE_FILES.iter().map(|file| file.bytes).sum(),
+        voice_models: VoicePart::SpeechInput.files().map(|file| file.bytes).sum(),
+    })
 }
 
-fn stage(images: &Path, root: &Path, output: &Path, shell: Shell) -> Result<()> {
+/// Stages what Setup installs into `output` and returns its bytes.
+fn stage(images: &Path, root: &Path, output: &Path, shell: Shell) -> Result<u64> {
+    let mut installed = 0;
     for (built, name) in shell.pair() {
         let bytes = fs::read(images.join(built)).with_context(|| format!("reading {built}"))?;
         ensure!(
             is_release(&bytes),
             "{built} is not a release-identity image"
         );
+        installed += u64::try_from(bytes.len())?;
         fs::write(output.join(name), bytes).with_context(|| format!("staging {built}"))?;
     }
     for (source, shipped) in DOCUMENTS {
-        fs::copy(root.join(source), output.join(shipped))
+        installed += fs::copy(root.join(source), output.join(shipped))
             .with_context(|| format!("staging {source}"))?;
     }
-    Ok(())
+    Ok(installed)
 }
 
 fn is_release(bytes: &[u8]) -> bool {
@@ -144,7 +170,7 @@ fn is_release(bytes: &[u8]) -> bool {
 mod tests {
     use std::path::PathBuf;
 
-    use super::{BRAIN_EXE, DOCUMENTS, NSH_SHELL_EXE, SHELL_EXE, Shell, is_release, parse};
+    use super::{BRAIN_EXE, DOCUMENTS, NSH_SHELL_EXE, SHELL_EXE, Shell, is_release, parse, stage};
 
     fn parsed(args: &[&str]) -> Result<(Shell, PathBuf), String> {
         parse(args.iter().map(ToString::to_string)).map_err(|error| error.to_string())
@@ -196,6 +222,45 @@ mod tests {
         for (_, shipped) in DOCUMENTS {
             let line = format!("!insertmacro ${{operation}} \"{shipped}\"");
             assert!(script.contains(&line), "installer.nsi lacks {shipped}");
+        }
+    }
+
+    /// Installed core counts every staged file once: both images and each document.
+    #[test]
+    fn the_installed_count_is_every_staged_file() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("xtask lives inside the workspace");
+        let scratch = std::env::temp_dir().join(format!("package-sizes-{}", std::process::id()));
+        let (images, output) = (scratch.join("images"), scratch.join("output"));
+        std::fs::create_dir_all(&images).expect("the images folder");
+        std::fs::create_dir_all(&output).expect("the output folder");
+        std::fs::write(images.join(NSH_SHELL_EXE), b"Kumochi instance\0shell").expect("shell");
+        std::fs::write(images.join(BRAIN_EXE), b"Kumochi instance").expect("brain");
+        let documents: u64 = DOCUMENTS
+            .iter()
+            .map(|(source, _)| std::fs::metadata(root.join(source)).expect(source).len())
+            .sum();
+        let installed = stage(&images, root, &output, Shell::Nsh);
+        let staged: u64 = std::fs::read_dir(&output)
+            .expect("the output folder")
+            .map(|entry| entry.expect("an entry").metadata().expect("its size").len())
+            .sum();
+        std::fs::remove_dir_all(&scratch).expect("the scratch folder");
+        assert_eq!(installed.expect("staged"), 22 + 16 + documents);
+        assert_eq!(staged, 22 + 16 + documents);
+    }
+
+    /// Setup installs each document as checked out: Git's line-ending rules pin them to LF, so the
+    /// installed-core count doesn't depend on the checkout.
+    #[test]
+    fn every_shipped_document_is_checked_out_with_lf_line_endings() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("xtask lives inside the workspace");
+        for (source, _) in DOCUMENTS {
+            let text = std::fs::read(root.join(source)).expect(source);
+            assert!(!text.contains(&b'\r'), "{source} has a carriage return");
         }
     }
 
