@@ -1,7 +1,7 @@
 //! The Mac's keyboard behind a listen-only session event tap on the main run loop, and the
 //! keyboard clock that stamps the voice's readiness and a hold's queued presses. The tap hands
-//! each event to `mac_keys::decode`, and each gesture event it means to the hold's `Deliver`,
-//! with the deadline it returns kept on one timer. It never prompts: Input Monitoring is read with
+//! each event to the talk chord's `mac_keys::Chord::decode`, and each gesture event it means to
+//! the hold's `Deliver`, with the deadline it returns kept on one timer. It never prompts: Input Monitoring is read with
 //! a preflight, and without it nothing is made. How it fits: docs/development/input.md, "The
 //! Mac's event tap".
 
@@ -438,7 +438,7 @@ impl Tap {
         }
         let at = Instant::now();
         self.read_focused(raw, stamp, at);
-        let (events, flags) = mac_keys::decode(self.prev.get(), raw, secure_input());
+        let (events, flags) = mac_keys::TALK.decode(self.prev.get(), raw, secure_input());
         self.prev.set(flags);
         let queued = stamp;
         let read: fn(Instant) -> Result<Instant, Refusal> = read_chord;
@@ -447,7 +447,7 @@ impl Tap {
             if self.gone.get() {
                 return;
             }
-            let time = mac_keys::event_time(event, at, flags, queued, read);
+            let time = mac_keys::TALK.event_time(event, at, flags, queued, read);
             self.deadline.set((self.deliver)(event, time));
         }
         self.schedule();
@@ -475,7 +475,8 @@ impl Tap {
     /// Sets the timer for the deadline, or the grant tick while a chord key is down; else never.
     fn schedule(&self) {
         let now = Instant::now();
-        let date = mac_keys::next_fire(self.deadline.get(), self.prev.get(), now)
+        let date = mac_keys::TALK
+            .next_fire(self.deadline.get(), self.prev.get(), now)
             .map_or(NEVER, |at| {
                 CFAbsoluteTimeGetCurrent() + at.saturating_duration_since(now).as_secs_f64()
             });
@@ -592,9 +593,9 @@ fn read_chord(_: Instant) -> Result<Instant, Refusal> {
     exact(|keycode| CGEventSource::key_state(state, keycode), flags)
 }
 
-/// `exact_chord` as a re-arm reads it: now, or the chord refusal.
+/// `Chord::exact` as a re-arm reads it: now, or the chord refusal.
 fn exact(down: impl FnMut(u16) -> bool, flags: Flags) -> Result<Instant, Refusal> {
-    if mac_keys::exact_chord(down, flags) {
+    if mac_keys::TALK.exact(down, flags) {
         Ok(Instant::now())
     } else {
         Err(Refusal::Chord)

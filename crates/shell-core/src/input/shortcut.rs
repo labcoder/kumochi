@@ -27,7 +27,7 @@ pub enum Modifier {
 }
 
 impl Modifier {
-    const fn bit(self) -> u8 {
+    pub(crate) const fn bit(self) -> u8 {
         1 << match self {
             Self::LeftControl => 0,
             Self::RightControl => 1,

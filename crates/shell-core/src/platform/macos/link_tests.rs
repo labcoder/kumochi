@@ -441,7 +441,7 @@ fn a_hold_pressed_after_the_link_connected_finds_the_voice_ready() {
     use crate::platform::delivery::EventTime;
 
     let pressed = |presses: &mut HoldPresses, queued| {
-        for key in [Key::LeftControl, Key::LeftAlt] {
+        for key in [Key::ChordFirst, Key::ChordSecond] {
             let at = EventTime::new(Instant::now()).with_queued_press(queued);
             presses.record(
                 Event::Key {

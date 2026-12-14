@@ -545,7 +545,7 @@ fn the_native_callback_hands_over_the_talk_key_still_down(cx: &mut TestAppContex
     let finish = listen(&watching.ready.owner, &deliver, 1, at, cx);
     assert_eq!(sources(&watching), []);
     // Alt comes up first, which ends the hold with Ctrl still down.
-    let key = Key::LeftAlt;
+    let key = Key::ChordSecond;
     let edge = Edge::Up;
     deliver(Event::Key { key, edge }, after(at, 900));
     cx.run_until_parked();
@@ -751,14 +751,14 @@ fn stale_releases_cannot_arm_or_send_at_either_delivery_boundary(cx: &mut TestAp
                 move || {
                     deliver(
                         Event::Key {
-                            key: Key::LeftControl,
+                            key: Key::ChordFirst,
                             edge: Edge::Up,
                         },
                         after(at, 901),
                     );
                     deliver(
                         Event::Key {
-                            key: Key::LeftControl,
+                            key: Key::ChordFirst,
                             edge: Edge::Down,
                         },
                         after(at, 902),
@@ -771,7 +771,7 @@ fn stale_releases_cannot_arm_or_send_at_either_delivery_boundary(cx: &mut TestAp
             let release = || {
                 deliver(
                     Event::Key {
-                        key: Key::LeftAlt,
+                        key: Key::ChordSecond,
                         edge: Edge::Up,
                     },
                     after(at, 900),
@@ -1569,7 +1569,7 @@ fn natively_pending(watching: &Watching, cx: &mut TestAppContext) -> (Deliver, I
     let deliver = native(&owner, cx);
     let at = Instant::now();
     let finish = listen(&owner, &deliver, 1, at, cx);
-    for key in [Key::LeftAlt, Key::LeftControl] {
+    for key in [Key::ChordSecond, Key::ChordFirst] {
         let edge = Edge::Up;
         deliver(Event::Key { key, edge }, after(at, 900));
     }
@@ -2196,7 +2196,7 @@ fn ended_by_esc_down(watching: &Watching, cx: &mut TestAppContext) -> (Deliver, 
     let owner = watching.ready.owner.clone();
     let deliver = native(&owner, cx);
     let at = Instant::now();
-    for key in [Key::LeftControl, Key::LeftAlt] {
+    for key in [Key::ChordFirst, Key::ChordSecond] {
         let edge = Edge::Down;
         deliver(Event::Key { key, edge }, after(at, 0));
     }

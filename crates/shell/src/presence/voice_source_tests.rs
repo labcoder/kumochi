@@ -280,7 +280,7 @@ fn a_recognised_hold_logs_whether_the_deadline_a_repeat_or_the_release_reached_i
     chord(&deliver, Edge::Down, at);
     deliver(
         Event::Key {
-            key: Key::LeftAlt,
+            key: Key::ChordSecond,
             edge: Edge::Down,
         },
         after(at, 500),
@@ -376,9 +376,9 @@ fn an_expired_speech_only_hotkey_leaves_a_streaming_run_alone(cx: &mut TestAppCo
 }
 
 pub(super) fn chord(deliver: &Deliver, edge: Edge, at: Instant) {
-    for key in [Key::LeftControl, Key::LeftAlt] {
+    for key in [Key::ChordFirst, Key::ChordSecond] {
         let time = EventTime::new(at).with_queued_press(u64::MAX);
-        let time = if key == Key::LeftAlt && edge == Edge::Down {
+        let time = if key == Key::ChordSecond && edge == Edge::Down {
             time.with_keyboard_read(Ok)
         } else {
             time
@@ -2390,7 +2390,7 @@ fn a_hold_seen_only_at_release_is_refused_with_a_notice_and_a_repeat_recovers_th
     chord(&deliver, Edge::Down, at);
     deliver(
         Event::Key {
-            key: Key::LeftAlt,
+            key: Key::ChordSecond,
             edge: Edge::Down,
         },
         after(at, 500),
@@ -2508,9 +2508,9 @@ fn a_queued_modifier_from_before_readiness_cannot_arm_a_new_hold(cx: &mut TestAp
     };
     for (index, ctrl, alt) in [(1, stale, stale), (2, stale, fresh), (3, fresh, fresh)] {
         let at = now + Duration::from_secs(u64::from(index));
-        press(Key::LeftControl, ctrl, at);
-        press(Key::LeftAlt, alt, at);
-        press(Key::LeftControl, fresh, at);
+        press(Key::ChordFirst, ctrl, at);
+        press(Key::ChordSecond, alt, at);
+        press(Key::ChordFirst, fresh, at);
         send(Event::Deadline, after(at, 301));
         if index == 3 {
             assert!(
@@ -2532,14 +2532,14 @@ fn a_queued_modifier_from_before_readiness_cannot_arm_a_new_hold(cx: &mut TestAp
 #[cfg(windows)]
 #[gpui::test]
 fn a_reconstructed_modifier_cannot_arm_with_one_fresh_press(cx: &mut TestAppContext) {
-    assert_eq!(mic_generation_after_reset(cx, &[Key::LeftAlt]), 0);
+    assert_eq!(mic_generation_after_reset(cx, &[Key::ChordSecond]), 0);
 }
 
 #[cfg(windows)]
 #[gpui::test]
 fn two_fresh_modifier_presses_can_arm_after_a_reset(cx: &mut TestAppContext) {
     assert_eq!(
-        mic_generation_after_reset(cx, &[Key::LeftControl, Key::LeftAlt]),
+        mic_generation_after_reset(cx, &[Key::ChordFirst, Key::ChordSecond]),
         1
     );
 }
@@ -2547,10 +2547,7 @@ fn two_fresh_modifier_presses_can_arm_after_a_reset(cx: &mut TestAppContext) {
 #[cfg(windows)]
 #[gpui::test]
 fn a_raw_repeat_without_release_cannot_supply_post_reset_press_evidence(cx: &mut TestAppContext) {
-    assert_eq!(
-        mic_generation_after_raw_reset(cx, Some(Key::LeftControl)),
-        0
-    );
+    assert_eq!(mic_generation_after_raw_reset(cx, Some(Key::ChordFirst)), 0);
 }
 
 #[cfg(windows)]
@@ -2590,13 +2587,13 @@ fn each_blocked_make_names_why_it_did_or_did_not_rearm(cx: &mut TestAppContext) 
         );
     };
     send(Event::Reset, after(now, 1));
-    edge(Key::LeftControl, Edge::Down, 2, Ok);
-    edge(Key::LeftAlt, Edge::Down, 3, |_| Err(Refusal::Chord));
-    edge(Key::LeftAlt, Edge::Down, 4, Ok);
-    edge(Key::LeftAlt, Edge::Up, 5, Ok);
-    edge(Key::LeftControl, Edge::Up, 6, Ok);
-    edge(Key::LeftControl, Edge::Down, 7, Ok);
-    edge(Key::LeftAlt, Edge::Down, 8, Ok);
+    edge(Key::ChordFirst, Edge::Down, 2, Ok);
+    edge(Key::ChordSecond, Edge::Down, 3, |_| Err(Refusal::Chord));
+    edge(Key::ChordSecond, Edge::Down, 4, Ok);
+    edge(Key::ChordSecond, Edge::Up, 5, Ok);
+    edge(Key::ChordFirst, Edge::Up, 6, Ok);
+    edge(Key::ChordFirst, Edge::Down, 7, Ok);
+    edge(Key::ChordSecond, Edge::Down, 8, Ok);
     assert_eq!(
         std::iter::from_fn(|| recorded.try_recv().ok()).collect::<Vec<_>>(),
         [
@@ -2646,8 +2643,8 @@ fn mic_generation_after_raw_reset(cx: &mut TestAppContext, initially_held: Optio
         } else {
             Ok
         };
-    press(Key::LeftControl, after(now, 2).instant, first_read);
-    press(Key::LeftAlt, after(now, 3).instant, Ok);
+    press(Key::ChordFirst, after(now, 2).instant, first_read);
+    press(Key::ChordSecond, after(now, 3).instant, Ok);
     send(Event::Deadline, after(now, 304));
     pipe.handle.microphone_gate().latest()
 }
@@ -2676,7 +2673,7 @@ fn mic_generation_after_reset(cx: &mut TestAppContext, presses: &[Key]) -> u64 {
                 key,
                 edge: Edge::Down,
             },
-            if key == Key::LeftAlt {
+            if key == Key::ChordSecond {
                 at.with_keyboard_read(Ok)
             } else {
                 at
@@ -2788,7 +2785,7 @@ impl CancelAt {
                 time.defer_terminal = true;
                 send(
                     Event::Key {
-                        key: Key::LeftAlt,
+                        key: Key::ChordSecond,
                         edge: Edge::Down,
                     },
                     time,
@@ -2849,7 +2846,7 @@ fn check_native_cancel(cx: &mut TestAppContext, at: CancelAt) {
         if matches!(at, CancelAt::ClosedQueue) {
             send(
                 Event::Key {
-                    key: Key::LeftControl,
+                    key: Key::ChordFirst,
                     edge: Edge::Down,
                 },
                 EventTime::new(now).with_queued_press(u64::MAX),

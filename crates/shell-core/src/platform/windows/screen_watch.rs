@@ -149,11 +149,11 @@ mod tests {
     pub(super) fn fixture_modifier(event: Event) -> Option<PhysicalKey> {
         match event {
             Event::Key {
-                key: crate::input::Key::LeftControl,
+                key: crate::input::Key::ChordFirst,
                 ..
             } => PhysicalKey::new(0x1D),
             Event::Key {
-                key: crate::input::Key::LeftAlt,
+                key: crate::input::Key::ChordSecond,
                 ..
             } => PhysicalKey::new(0x38),
             _ => None,
@@ -198,13 +198,13 @@ mod tests {
         for (held, key_held, key_free) in [
             (
                 TalkHeld([crate::input::PhysicalKey::new(0x1D), None]),
-                Key::LeftControl,
-                Key::LeftAlt,
+                Key::ChordFirst,
+                Key::ChordSecond,
             ),
             (
                 TalkHeld([None, crate::input::PhysicalKey::new(0x38)]),
-                Key::LeftAlt,
-                Key::LeftControl,
+                Key::ChordSecond,
+                Key::ChordFirst,
             ),
         ] {
             let (bit, wakes) = watch(held);
@@ -225,7 +225,7 @@ mod tests {
         let (bit, wakes) = watch(TalkHeld([PhysicalKey::new(0x1D), PhysicalKey::new(0x38)]));
         // Kumochi is in front for both key-ups, which is never asked.
         UI.with_borrow_mut(|ui| {
-            for key in [Key::LeftAlt, Key::LeftControl] {
+            for key in [Key::ChordSecond, Key::ChordFirst] {
                 let event = Event::Key {
                     key,
                     edge: Edge::Up,
@@ -237,7 +237,7 @@ mod tests {
         });
         assert_eq!(seen(&bit, &wakes), (0, false));
         bit.clear();
-        key(Key::LeftControl, Edge::Down);
+        key(Key::ChordFirst, Edge::Down);
         assert_eq!(seen(&bit, &wakes), (1, true));
         disarm();
     }
@@ -270,7 +270,7 @@ mod tests {
         let (events, wakes) = wake();
         let bit = Changed::default();
         UI.with_borrow_mut(|ui| ui.armed = Some((bit.clone(), events)));
-        key(Key::LeftControl, Edge::Down);
+        key(Key::ChordFirst, Edge::Down);
         assert_eq!(seen(&bit, &wakes), (1, true));
 
         let lifecycle = |event| {
@@ -313,7 +313,7 @@ mod tests {
 
         // The new release had no key down, so the old watch's held key is a fresh press now.
         let (second, second_wakes) = watch(TalkHeld::default());
-        key(Key::LeftControl, Edge::Down);
+        key(Key::ChordFirst, Edge::Down);
         assert_eq!(seen(&second, &second_wakes), (1, true));
         assert_eq!(seen(&first, &first_wakes), (0, false));
         disarm();
@@ -324,7 +324,7 @@ mod tests {
         let own = PhysicalKey::new(0x1D);
         let held = TalkHeld([own, None]);
         let event = Event::Key {
-            key: Key::LeftControl,
+            key: Key::ChordFirst,
             edge: Edge::Down,
         };
         for other in [PhysicalKey::new(512 + 0x1D), None] {

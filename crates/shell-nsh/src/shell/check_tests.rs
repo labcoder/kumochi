@@ -312,8 +312,8 @@ fn a_chord_during_the_check_leaves_it_listening() {
         key,
         edge: Edge::Down,
     };
-    chord(down(Key::LeftControl), now);
-    let warm = chord(down(Key::LeftAlt), now);
+    chord(down(Key::ChordFirst), now);
+    let warm = chord(down(Key::ChordSecond), now);
     let next = GestureId(gesture.0 + 1);
     assert!(matches!(warm, [Some(Intent::Warm(g)), None, None] if g == next));
     let at = now + Duration::from_millis(300);
@@ -346,7 +346,7 @@ fn a_chord_during_the_check_leaves_it_listening() {
     };
     shell.native(NativeEvent::Hold { stamp, key }, at);
     let up = Event::Key {
-        key: Key::LeftAlt,
+        key: Key::ChordSecond,
         edge: Edge::Up,
     };
     chord(up, at + Duration::from_millis(1));

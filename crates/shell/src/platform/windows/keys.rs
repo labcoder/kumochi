@@ -46,13 +46,13 @@ pub(crate) fn with_raw_modifiers(deliver: Deliver) -> Deliver {
     Box::new(move |event, mut at| {
         let raw = match event {
             Event::Key {
-                key: Key::LeftControl | Key::LeftAlt,
+                key: Key::ChordFirst | Key::ChordSecond,
                 edge,
             } => {
                 let make = if matches!(
                     event,
                     Event::Key {
-                        key: Key::LeftControl,
+                        key: Key::ChordFirst,
                         ..
                     }
                 ) {

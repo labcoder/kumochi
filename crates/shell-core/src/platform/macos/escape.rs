@@ -1,7 +1,7 @@
 //! Esc held system-wide on the Mac: a Carbon hot key, which needs no permission from the user,
 //! unlike an event tap or a global key monitor. Two kinds: plain Esc, and the talk Esc, Esc with
-//! Control and Option, which a recognized hold takes. Exclusive, so an app that already holds one
-//! refuses it. On the main thread, where Carbon delivers its presses.
+//! the talk chord's modifiers, which a recognized hold takes. Exclusive, so an app that already
+//! holds one refuses it. On the main thread, where Carbon delivers its presses.
 //!
 //! `NativeShell` installs its own hot-key handler on the same target; each handles only its own
 //! signature and passes the other's on. The Carbon declarations and the handler adapt
@@ -39,8 +39,8 @@ const HOT_KEY_INVALID: OsStatus = -9879;
 const ESCAPE: u32 = 53;
 /// The signature of Kumochi's hot keys' ids.
 const SIGNATURE: u32 = code(*b"KMes");
-/// Carbon's `controlKey | optionKey`: the talk chord's modifiers.
-const TALK_MODIFIERS: u32 = 0x1000 | 0x0800;
+/// The talk chord's Carbon modifiers.
+const TALK_MODIFIERS: u32 = crate::platform::mac_keys::TALK.carbon();
 /// The two kinds' places in `LIVE` and `SINK`.
 const PLAIN: usize = 0;
 const TALK: usize = 1;
@@ -140,8 +140,8 @@ impl MacEscape {
         Self::hold(mtm, PLAIN, 0, press)
     }
 
-    /// Holds Esc with Control and Option, the talk chord's, for this app alone; each press of it
-    /// calls `press`, on the main thread.
+    /// Holds Esc with the talk chord's modifiers, for this app alone; each press of it calls
+    /// `press`, on the main thread.
     ///
     /// # Errors
     /// `MacEscapeRefused::Status` when the handler can't be installed or the system refuses the hot
