@@ -1466,6 +1466,7 @@ fn spoken_trace(named: Named) {
     let named_first = named == Named::BeforeRetire;
     let mut world = World::new();
     world.step(Step::Enter(SlotKey::Kumo));
+    world.step(Step::Deliver);
     let pair = world.pair;
     let _none = world.c.hold(G, pair).expect("admitted");
     world.c.opened(G, pair);
@@ -1496,6 +1497,7 @@ fn spoken_trace(named: Named) {
     );
     let trace = [
         Step::Enter(SlotKey::Task(A)),
+        Step::Deliver,
         Step::Type(Ed::Latest),
         Step::Press(Ed::Latest),
         Step::Deliver,

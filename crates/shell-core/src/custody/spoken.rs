@@ -121,7 +121,8 @@ impl Hold {
 
 impl Custody {
     /// Admits a hold for the box's slot, replacing a live one: every refusal is checked first,
-    /// and only an admitted hold retires the one before it, returned in full.
+    /// and only an admitted hold retires the one before it, returned in full. The live hold is
+    /// never this gesture's: the recognizer reports each gesture's hold once and never reuses an id.
     pub fn hold(&mut self, gesture: GestureId, pair: u64) -> Result<Retirement, HoldRefused> {
         let slot = self.box_slot().ok_or(HoldRefused::Nowhere)?;
         if self.owed.is_some_and(|(_, owed)| owed == pair) {
