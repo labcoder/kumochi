@@ -423,6 +423,12 @@ pub(crate) fn compose(
     Ok((window.hwnd, c))
 }
 
+/// Whether the window of the app's own `id` composes what a fill shader
+/// presents: see-through, and not the main window.
+pub(crate) fn composes(surface: &Surface, id: NodeId) -> bool {
+    id != ROOT_ID && get(surface, id).is_some_and(|w| w.composition.is_some())
+}
+
 /// The see-through composition of the window of the app's own that `view`
 /// shows in, where a fill shader's frames may be presented to a visual of
 /// their own (`crate::shader::host`): its composed items go there from now,
@@ -877,9 +883,6 @@ pub(crate) fn sync_visibility(surface: &Surface) {
     }
 }
 
-/// Drops `window`'s swap chain and detaches its composition surfaces while it
-/// is hidden or minimized. Defers transactionally when a frame currently owns
-/// the swap chain.
 /// Tells the composed items of `window`'s last frame that it releases its
 /// surfaces.
 fn release_composed(window: &AppWindow) {
@@ -889,6 +892,9 @@ fn release_composed(window: &AppWindow) {
     }
 }
 
+/// Drops `window`'s swap chain and detaches its composition surfaces while it
+/// is hidden or minimized. Defers transactionally when a frame currently owns
+/// the swap chain.
 fn release_surface(window: &AppWindow) {
     if window.painting.get() {
         window.pending_release.set(true);

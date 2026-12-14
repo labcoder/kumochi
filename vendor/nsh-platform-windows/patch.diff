@@ -742,7 +742,7 @@ index af2d434..ae2d432 100644
      /// as a browser does, and showing it again brings them back.
      #[test]
 diff --git a/src/app_window.rs b/src/app_window.rs
-index dd30890..ef88068 100644
+index dd30890..05c9bfd 100644
 --- a/src/app_window.rs
 +++ b/src/app_window.rs
 @@ -1,3 +1,4 @@
@@ -824,10 +824,16 @@ index dd30890..ef88068 100644
  }
  
  /// The window showing dialog root `id`.
-@@ -355,6 +423,31 @@ pub(crate) fn compose(
+@@ -355,6 +423,37 @@ pub(crate) fn compose(
      Ok((window.hwnd, c))
  }
  
++/// Whether the window of the app's own `id` composes what a fill shader
++/// presents: see-through, and not the main window.
++pub(crate) fn composes(surface: &Surface, id: NodeId) -> bool {
++    id != ROOT_ID && get(surface, id).is_some_and(|w| w.composition.is_some())
++}
++
 +/// The see-through composition of the window of the app's own that `view`
 +/// shows in, where a fill shader's frames may be presented to a visual of
 +/// their own (`crate::shader::host`): its composed items go there from now,
@@ -856,7 +862,7 @@ index dd30890..ef88068 100644
  /// The native window of window `id` (`ROOT_ID`: the main one).
  fn window_hwnd(surface: &Surface, id: NodeId) -> Option<HWND> {
      if id == ROOT_ID {
-@@ -393,7 +486,7 @@ pub(crate) fn command(
+@@ -393,7 +492,7 @@ pub(crate) fn command(
              WindowRequest::Close => closed(surface, id, WindowCloseCause::ClosePress),
              WindowRequest::Hide => {
                  // Asked before its first show: it opens hidden.
@@ -865,7 +871,7 @@ index dd30890..ef88068 100644
                  window.set_deferred_focus(false);
                  release_owner(surface, &window);
                  // SAFETY: a plain call on the window, alive while listed.
-@@ -482,32 +575,13 @@ fn open(surface: &Rc<Surface>, view: &NshView, open: &OpenWindow) {
+@@ -482,32 +581,13 @@ fn open(surface: &Rc<Surface>, view: &NshView, open: &OpenWindow) {
      } else {
          None
      };
@@ -902,10 +908,10 @@ index dd30890..ef88068 100644
      let weak = Rc::downgrade(&window);
      view.set_invalidate(Rc::new(move |target| {
          if let Some(window) = weak.upgrade() {
-@@ -806,6 +880,15 @@ pub(crate) fn sync_visibility(surface: &Surface) {
- /// Drops `window`'s swap chain and detaches its composition surfaces while it
- /// is hidden or minimized. Defers transactionally when a frame currently owns
- /// the swap chain.
+@@ -803,6 +883,15 @@ pub(crate) fn sync_visibility(surface: &Surface) {
+     }
+ }
+ 
 +/// Tells the composed items of `window`'s last frame that it releases its
 +/// surfaces.
 +fn release_composed(window: &AppWindow) {
@@ -915,10 +921,10 @@ index dd30890..ef88068 100644
 +    }
 +}
 +
- fn release_surface(window: &AppWindow) {
-     if window.painting.get() {
-         window.pending_release.set(true);
-@@ -817,6 +900,7 @@ fn release_surface(window: &AppWindow) {
+ /// Drops `window`'s swap chain and detaches its composition surfaces while it
+ /// is hidden or minimized. Defers transactionally when a frame currently owns
+ /// the swap chain.
+@@ -817,6 +906,7 @@ fn release_surface(window: &AppWindow) {
      };
      swap.take();
      drop(swap);
@@ -926,7 +932,7 @@ index dd30890..ef88068 100644
      if let Some(c) = window.composition.as_ref() {
          c.release_surfaces();
      }
-@@ -993,6 +1077,7 @@ fn paint(surface: &Rc<Surface>, window: &AppWindow) {
+@@ -993,6 +1083,7 @@ fn paint(surface: &Rc<Surface>, window: &AppWindow) {
      if window.painting.get() {
          return;
      }
@@ -934,7 +940,7 @@ index dd30890..ef88068 100644
      window.invalid.set(false);
      let deferred = {
          window.painting.set(true);
-@@ -1077,6 +1162,7 @@ pub(crate) fn closed(surface: &Surface, id: NodeId, cause: WindowCloseCause) {
+@@ -1077,6 +1168,7 @@ pub(crate) fn closed(surface: &Surface, id: NodeId, cause: WindowCloseCause) {
      if window.closed.replace(true) {
          return;
      }
@@ -942,7 +948,7 @@ index dd30890..ef88068 100644
      release_children(surface, window.hwnd, true);
      release_owner(surface, &window);
      // SAFETY: a plain call on the window, alive while listed.
-@@ -1408,11 +1494,25 @@ pub(crate) fn handle(
+@@ -1408,11 +1500,25 @@ pub(crate) fn handle(
  /// While the window showing dialog root `id` handles input, the surface's
  /// input picks views in its root.
  pub(crate) fn enter(surface: &Surface, id: NodeId) -> Option<InputRoot<'_>> {
@@ -970,7 +976,7 @@ index dd30890..ef88068 100644
  /// Restores the surface's input root when dropped ([`enter`]).
  pub(crate) struct InputRoot<'a> {
      surface: &'a Surface,
-@@ -1467,6 +1567,7 @@ pub(crate) fn close_all(surface: &Surface) {
+@@ -1467,6 +1573,7 @@ pub(crate) fn close_all(surface: &Surface) {
  
  fn destroy(surface: &Surface, window: &AppWindow) {
      window.closed.set(true);
@@ -978,7 +984,7 @@ index dd30890..ef88068 100644
      release_owner(surface, window);
      // SAFETY: cancelling any pending timers on the window being destroyed.
      unsafe {
-@@ -1483,6 +1584,7 @@ fn destroy(surface: &Surface, window: &AppWindow) {
+@@ -1483,6 +1590,7 @@ fn destroy(surface: &Surface, window: &AppWindow) {
      // components' windows go back to the main window, hidden.
      crate::native::window_closing(surface, window.hwnd);
      window.placed.borrow_mut().clear();
@@ -986,7 +992,7 @@ index dd30890..ef88068 100644
      window.composed.borrow_mut().clear();
      release_surface(window);
      crate::file_drop::window_closing(surface, window.hwnd);
-@@ -1496,6 +1598,9 @@ fn destroy(surface: &Surface, window: &AppWindow) {
+@@ -1496,6 +1604,9 @@ fn destroy(surface: &Surface, window: &AppWindow) {
      }
  }
  
@@ -996,7 +1002,7 @@ index dd30890..ef88068 100644
  #[cfg(test)]
  mod tests {
      use nsh_core::{
-@@ -3090,4 +3195,270 @@ mod tests {
+@@ -3090,4 +3201,270 @@ mod tests {
          // SAFETY: destroying the test app host window.
          let _ = unsafe { DestroyWindow(app.hwnd()) };
      }
@@ -1269,10 +1275,10 @@ index dd30890..ef88068 100644
  }
 diff --git a/src/app_window/hosting_tests.rs b/src/app_window/hosting_tests.rs
 new file mode 100644
-index 0000000..465c64a
+index 0000000..4069ff0
 --- /dev/null
 +++ b/src/app_window/hosting_tests.rs
-@@ -0,0 +1,370 @@
+@@ -0,0 +1,439 @@
 +// Modified for Kumochi: shader views on visuals (docs/development/shell-nsh.md).
 +//! A fill shader in a see-through window of the app's own: hosted on a
 +//! visual of its own once it settles, drawn again when it moves, and shown
@@ -1288,7 +1294,7 @@ index 0000000..465c64a
 +
 +use super::*;
 +use crate::shader::host::{
-+    bitmaps_for_test, host_for_test, serial_for_test, visual_shown_for_test,
++    bitmaps_for_test, host_for_test, promoting_for_test, serial_for_test, visual_shown_for_test,
 +};
 +
 +const WINDOW: NodeId = 96;
@@ -1554,6 +1560,60 @@ index 0000000..465c64a
 +    assert_eq!(w.host(), "hosted");
 +}
 +
++/// A promoting fill whose visual already shows its frames (the ticker names
++/// it hosted only at its next frame) has no shared frame left: the window
++/// composes it without looking for one, so it stays hosted, and a move
++/// leaves with the visual kept where the fill now is.
++#[test]
++fn a_promoting_fill_its_visual_shows_is_composed_not_drawn() {
++    let Some(w) = Hosting::new(MOVING) else {
++        return;
++    };
++    let _ = w.run_until("hosted");
++    promoting_for_test(&w.fill);
++    let drawn = bitmaps_for_test();
++    for _ in 0..2 {
++        w.window.damage.whole();
++        assert!(w.paint(), "the frame shows it");
++        assert_eq!(bitmaps_for_test(), drawn, "nothing left to draw");
++        assert!(w.composed(), "its visual is composed");
++        assert_ne!(w.host(), "drawn", "it stays on its visual");
++    }
++    promoting_for_test(&w.fill);
++    w.fill.state_mut().frame = bounds(30.0, 20.0, 80.0, 60.0);
++    w.window.damage.whole();
++    assert!(w.paint(), "the frame that found it moved shows it");
++    assert_eq!(w.host(), "leaving");
++}
++
++/// Hiding the window ends its fill's hosting: drawn again, and its visual
++/// lets go of the frames.
++#[test]
++fn a_hidden_window_ends_its_fills_hosting() {
++    let Some(w) = Hosting::new(MOVING) else {
++        return;
++    };
++    let _ = w.run_until("hosted");
++    release_surface(&w.window);
++    assert_eq!(w.host(), "drawn");
++    assert!(!visual_shown_for_test(&w.fill), "no visual shows it");
++}
++
++/// A hosted fill its window no longer draws (out of the frame) leaves the
++/// composition and is drawn when it comes back.
++#[test]
++fn a_hosted_fill_the_window_stops_drawing_is_dropped() {
++    let Some(w) = Hosting::new(MOVING) else {
++        return;
++    };
++    let _ = w.run_until("hosted");
++    w.fill.state_mut().frame = bounds(20.0, 20.0, 0.0, 60.0);
++    w.window.damage.whole();
++    w.paint();
++    assert_eq!(w.host(), "drawn");
++    assert!(!w.composed(), "its visual is out of the tree");
++}
++
 +/// A fill that moves is drawn again by its window, and every window frame
 +/// shows it while it leaves its visual.
 +#[test]
@@ -1592,13 +1652,14 @@ index 0000000..465c64a
 +}
 +
 +/// What keeps a settled fill drawn, one case each: its frames' pixels are
-+/// not the window's (another scale), it has a child, a border, a clipping
-+/// ancestor with rounded corners, a view reads what is behind it.
++/// not the window's (another scale), it has a child, a border, an outline,
++/// a turn, a clipping ancestor with rounded corners, a view reads what is
++/// behind it.
 +#[test]
 +fn a_fill_the_window_cannot_compose_stays_drawn() {
 +    /// Makes the case; what it returns lives as long as the window.
 +    type Case = fn(&Hosting) -> Option<NshView>;
-+    let cases: [(&str, Case); 5] = [
++    let cases: [(&str, Case); 7] = [
 +        ("another scale", |w| {
 +            w.window.scale.set(1.5);
 +            None
@@ -1613,6 +1674,20 @@ index 0000000..465c64a
 +            let mut s = w.fill.state_mut();
 +            s.style.borders.widths = nsh_core::geometry::Edges::all(Points(2.0));
 +            s.style.borders.colors = [Color(0xff00_00ff); 4];
++            None
++        }),
++        ("an outline", |w| {
++            let mut s = w.fill.state_mut();
++            s.style.outline.width = Points(2.0);
++            s.style.outline.color = Color(0xff00_00ff);
++            None
++        }),
++        ("a turn", |w| {
++            w.fill
++                .state_mut()
++                .style
++                .transform
++                .push(nsh_core::TransformKind::Rotate, 30.0);
 +            None
 +        }),
 +        ("a rounded clip", |w| {
@@ -1682,7 +1757,7 @@ index 23028ed..b65640f 100644
          }
      }
 diff --git a/src/compose.rs b/src/compose.rs
-index 7f4d9f7..c7d90d8 100644
+index 7f4d9f7..e76529a 100644
 --- a/src/compose.rs
 +++ b/src/compose.rs
 @@ -1,3 +1,4 @@
@@ -1758,7 +1833,7 @@ index 7f4d9f7..c7d90d8 100644
  impl Portal {
      /// Visuals in `composition` for a web view.
      pub(crate) fn new(composition: Rc<Composition>) -> Result<Portal> {
-@@ -627,10 +645,16 @@ impl Portal {
+@@ -627,6 +645,11 @@ impl Portal {
          &self.outer
      }
  
@@ -1770,11 +1845,23 @@ index 7f4d9f7..c7d90d8 100644
      /// Commits the composition after WebView2 took the target
      /// (`SetRootVisualTarget`): the page shows only once the device
      /// commits, and a window that draws no new frame (a static page,
-     /// nothing animating) would otherwise never commit it.
-+    #[cfg_attr(not(feature = "webview"), allow(dead_code))]
-     pub(crate) fn commit(&self) {
-         // SAFETY: a plain call on the live device, on its thread.
-         if let Err(err) = unsafe { self._composition.device.Commit() } {
+@@ -668,6 +691,16 @@ impl Portal {
+         }
+     }
+ 
++    /// Takes the content presented to its visual out and commits, so the
++    /// composition holds none of it.
++    pub(crate) fn clear(&self) {
++        // SAFETY: a plain call on the live visual, on its thread.
++        if let Err(err) = unsafe { self.inner.SetContent(None) } {
++            log::warn!("compose: clearing a visual failed: {err}");
++        }
++        self.commit();
++    }
++
+     /// The web view was not drawn: its visual is out of the tree until it
+     /// is drawn again (the next arrangement leaves it out).
+     pub(crate) fn hidden(&self) {
 diff --git a/src/dev.rs b/src/dev.rs
 index 0016a9c..1b5dd9f 100644
 --- a/src/dev.rs
@@ -2623,7 +2710,7 @@ index 64f0e21..1d17e80 100644
  }
  
 diff --git a/src/render.rs b/src/render.rs
-index 81580bb..6bee626 100644
+index 81580bb..5427883 100644
 --- a/src/render.rs
 +++ b/src/render.rs
 @@ -1,3 +1,4 @@
@@ -2790,7 +2877,15 @@ index 81580bb..6bee626 100644
          .map(|rects| merged(pixel_rects(&rects, scale, size)));
      if changed.as_ref().is_some_and(Vec::is_empty) && chain.shows_a_frame() {
          return false;
-@@ -2421,13 +2462,18 @@ pub(crate) fn window_frame(surface: &Rc<Surface>, frame: WindowFrame<'_>) -> boo
+@@ -2382,6 +2423,7 @@ pub(crate) fn window_frame(surface: &Rc<Surface>, frame: WindowFrame<'_>) -> boo
+     let window = Some((root, size));
+     let fps = surface.fps();
+     let started = fps.as_ref().map(|_| std::time::Instant::now());
++    crate::shader::pass_begins();
+     let drawn = draw_into(
+         surface,
+         &gfx,
+@@ -2421,13 +2463,18 @@ pub(crate) fn window_frame(surface: &Rc<Surface>, frame: WindowFrame<'_>) -> boo
              }
              drop(swap);
              crate::surface::items_placed(hwnd, placed, drawn.items, redraw.as_deref());
@@ -2811,15 +2906,16 @@ index 81580bb..6bee626 100644
              if let Some(base) = base {
                  base.backdrops_placed(&drawn.backdrops);
              }
-@@ -2705,6 +2751,7 @@ pub(crate) fn draw_into(
+@@ -2705,6 +2752,8 @@ pub(crate) fn draw_into(
      // Views record where the window's frame painted them (a window of the
      // app's own draws its root alone, whose views are its own).
      cx.records = !offscreen;
-+    cx.hosts = !offscreen && window.is_some();
++    cx.hosts =
++        !offscreen && window.is_some_and(|root| crate::app_window::composes(surface, root.id()));
      // A see-through window (it clears to transparent) shows the system's
      // blur under its backdrop views.
      if !offscreen && background.a <= 0.0 && crate::backdrop::supported() {
-@@ -2854,7 +2901,7 @@ pub(crate) fn snapshot(
+@@ -2854,7 +2903,7 @@ pub(crate) fn snapshot(
  }
  
  #[cfg(test)]
@@ -2828,7 +2924,7 @@ index 81580bb..6bee626 100644
      use nsh_core::{BoxShadow, Edges, Effects, NodeId, TransformKind};
  
      use super::*;
-@@ -2935,7 +2982,7 @@ mod tests {
+@@ -2935,7 +2984,7 @@ mod tests {
      }
  
      /// A target bitmap of `size` pixels and a way to read it back.
@@ -2837,7 +2933,7 @@ index 81580bb..6bee626 100644
          let props = D2D1_BITMAP_PROPERTIES1 {
              pixelFormat: D2D1_PIXEL_FORMAT {
                  format: DXGI_FORMAT_B8G8R8A8_UNORM,
-@@ -2954,7 +3001,7 @@ mod tests {
+@@ -2954,7 +3003,7 @@ mod tests {
          unsafe { gfx.dc.CreateBitmap(size, None, 0, &props) }.unwrap()
      }
  
@@ -2846,7 +2942,7 @@ index 81580bb..6bee626 100644
          let props = D2D1_BITMAP_PROPERTIES1 {
              pixelFormat: D2D1_PIXEL_FORMAT {
                  format: DXGI_FORMAT_B8G8R8A8_UNORM,
-@@ -5470,19 +5517,6 @@ mod tests {
+@@ -5470,19 +5519,6 @@ mod tests {
          (text, layout, measured)
      }
  
@@ -2866,7 +2962,7 @@ index 81580bb..6bee626 100644
      #[test]
      fn translating_subtree_caches_and_skips_descendant_draws() {
          let Ok(gfx) = gfx::get() else {
-@@ -5575,12 +5609,11 @@ mod tests {
+@@ -5575,12 +5611,11 @@ mod tests {
      }
  
      #[test]
@@ -2881,7 +2977,7 @@ index 81580bb..6bee626 100644
          let white = Color::rgba(255, 255, 255, 255);
  
          for scale in [1.0f32, 1.25, 1.5, 2.0] {
-@@ -5664,7 +5697,7 @@ mod tests {
+@@ -5664,7 +5699,7 @@ mod tests {
                  let got = read_opaque(&gfx, &cached_bmp, size);
                  let want = read_opaque(&gfx, &uncached_bmp, size);
  
@@ -2890,7 +2986,7 @@ index 81580bb..6bee626 100644
                  let x0 = ((40.0 + 12.0) * scale).floor() as u32;
                  let x1 = ((40.0 + 12.0 + measured.width.0) * scale)
                      .ceil()
-@@ -5698,19 +5731,17 @@ mod tests {
+@@ -5698,19 +5733,17 @@ mod tests {
                      "scale {scale} tier_self_bg {tier_self_bg}: cached text differed from uncached"
                  );
                  assert!(ink > 0, "expected rendered text ink at scale {scale}");
@@ -2915,7 +3011,7 @@ index 81580bb..6bee626 100644
          let Ok(gfx) = gfx::get() else {
              return;
          };
-@@ -5742,7 +5773,7 @@ mod tests {
+@@ -5742,7 +5775,7 @@ mod tests {
          );
          pane.state_mut().style.background_color = Color::TRANSPARENT;
  
@@ -2924,7 +3020,7 @@ index 81580bb..6bee626 100644
          let tv = view(
              Some(&pane),
              8,
-@@ -5781,7 +5812,7 @@ mod tests {
+@@ -5781,7 +5814,7 @@ mod tests {
              None,
          )
          .unwrap();
@@ -2933,7 +3029,7 @@ index 81580bb..6bee626 100644
          assert_eq!(motion_cache_bytes_for_test(), 0);
  
          let direct = opaque_target(&gfx, size);
-@@ -5790,24 +5821,26 @@ mod tests {
+@@ -5790,24 +5823,26 @@ mod tests {
          let want = read_opaque(&gfx, &direct, size);
          assert_eq!(got, want);
  
@@ -3355,10 +3451,10 @@ index 0000000..cc99593
 +}
 diff --git a/src/shader/host.rs b/src/shader/host.rs
 new file mode 100644
-index 0000000..9e045ce
+index 0000000..1e2f85d
 --- /dev/null
 +++ b/src/shader/host.rs
-@@ -0,0 +1,435 @@
+@@ -0,0 +1,459 @@
 +// Modified for Kumochi: shader views on visuals (docs/development/shell-nsh.md).
 +//! Fill shaders a window composes instead of drawing. A fill that stays
 +//! where a window of the app's own puts it for [`SETTLE`] of its frames
@@ -3502,9 +3598,11 @@ index 0000000..9e045ce
 +    draw: impl FnOnce(&mut DrawCx<'_>) -> bool,
 +) {
 +    if !cx.hosts {
-+        // Not the window's own pass (a snapshot, a picture drawn offscreen):
-+        // it decides nothing. A hosted fill has no frame in a texture, and
-+        // the window's next frame finds it not composed and drops its visual.
++        // Not a pass that may compose it (a snapshot, a picture drawn
++        // offscreen, a window that cannot): it decides nothing. A hosted fill
++        // has no frame in a texture; looking for one forgets the frame it had
++        // opened, so the window's next frame finds it ineligible and leaves
++        // hosting the usual way, its visual kept until a frame can be drawn.
 +        // shortcut: snapshots (`nsh test --attach`, popup pictures, synth
 +        // screenshots) miss a hosted fill; copy its last presented buffer into
 +        // a shared texture when one asks, if they need it.
@@ -3534,7 +3632,7 @@ index 0000000..9e045ce
 +                ask(&shader.surface, state.id, Ask::Promote);
 +            }
 +        }
-+        Host::Promoting(item) => {
++        Host::Promoting(item) if !shader.view.visual_shown() => {
 +            draw(cx);
 +            match at_rest.filter(|_| cx.composes_in(item.portal.composition())) {
 +                Some(at) => {
@@ -3546,7 +3644,9 @@ index 0000000..9e045ce
 +                None => ask(&shader.surface, state.id, Ask::Drop),
 +            }
 +        }
-+        Host::Hosted(item) => {
++        // A promoting fill whose visual shows its frames (the ticker names it
++        // hosted at its next frame) has none left to draw: composed only.
++        Host::Promoting(item) | Host::Hosted(item) => {
 +            let composes = cx.composes_in(item.portal.composition());
 +            if let Some(at) = at_rest.filter(|_| composes) {
 +                cx.compose_at(&(item.clone() as Rc<dyn Hosted>), at);
@@ -3583,8 +3683,7 @@ index 0000000..9e045ce
 +    let pixels = u32::try_from(at.size.0)
 +        .ok()
 +        .zip(u32::try_from(at.size.1).ok());
-+    !cx.capturing_motion_cache
-+        && cx.clips_are_rects()
++    cx.clips_are_rects()
 +        && at.matrix.M12 == 0.0
 +        && at.matrix.M21 == 0.0
 +        && shader.renderer.is_some()
@@ -3713,14 +3812,23 @@ index 0000000..9e045ce
 +    shader.host = Host::Leaving(item);
 +}
 +
-+/// Ends a fill's hosting at once: drawn from its next frame.
++/// Ends a fill's hosting at once: drawn from its next frame. Its visual
++/// lets go of the swap chain before the surface goes.
 +pub(super) fn end(shader: &mut ShaderState) {
-+    if matches!(shader.host, Host::Drawn) {
++    let (Host::Promoting(item) | Host::Hosted(item) | Host::Leaving(item)) =
++        std::mem::take(&mut shader.host)
++    else {
 +        return;
-+    }
++    };
++    item.portal.clear();
 +    shader.view.drop_visual();
-+    shader.host = Host::Drawn;
 +    shader.settle.set((None, 0, 0));
++}
++
++/// Before a window's pass: what an earlier pass asked whose frame was not
++/// presented is forgotten (the next pass asks again).
++pub(crate) fn pass_begins() {
++    ASKED.with(|a| a.borrow_mut().clear());
 +}
 +
 +/// After the ticker rendered a fill: `true` when its new frame needs no
@@ -3782,6 +3890,18 @@ index 0000000..9e045ce
 +        .is_some_and(|s| s.view.visual_shown())
 +}
 +
++/// Names a hosted fill promoting again (tests only): where the ticker
++/// presented its first frame to the visual and left the switch to hosted
++/// for its next frame.
++#[cfg(test)]
++pub(crate) fn promoting_for_test(view: &NshView) {
++    let mut state = view.state_mut();
++    let shader = state.shader.as_mut().expect("a fill");
++    if let Host::Hosted(item) = &shader.host {
++        shader.host = Host::Promoting(item.clone());
++    }
++}
++
 +/// How `view`'s fill reaches its window (tests only): drawn, promoting,
 +/// hosted or leaving, and the item when composed.
 +#[cfg(test)]
@@ -3795,7 +3915,7 @@ index 0000000..9e045ce
 +    }
 +}
 diff --git a/src/shader.rs b/src/shader.rs
-index f0545e4..f69e1a4 100644
+index f0545e4..e81068b 100644
 --- a/src/shader.rs
 +++ b/src/shader.rs
 @@ -1,3 +1,4 @@
@@ -3810,7 +3930,7 @@ index f0545e4..f69e1a4 100644
 +pub(crate) mod device;
 +pub(crate) mod host;
 +
-+pub(crate) use host::window_drawn;
++pub(crate) use host::{pass_begins, window_drawn};
 +
  use std::{
      cell::RefCell,
@@ -3831,7 +3951,7 @@ index f0545e4..f69e1a4 100644
  }
  
  /// A frame as a Direct2D bitmap.
-@@ -463,6 +478,46 @@ pub(crate) fn clear_thread_cache() {
+@@ -463,6 +478,47 @@ pub(crate) fn clear_thread_cache() {
      let _ = SIGNALS.try_with(|s| s.borrow_mut().clear());
  }
  
@@ -3858,9 +3978,10 @@ index f0545e4..f69e1a4 100644
 +            shader.tick_gen += 1;
 +            shader.ticking = false;
 +            shader.view.reset_renderer();
-+            // The reset dropped the visual's surface with the frames.
-+            shader.host = host::Host::Drawn;
-+            shader.settle.set((None, 0, 0));
++            // The reset dropped the visual's surface; its visual lets go of
++            // the swap chain, and the new device may host again.
++            host::end(shader);
++            shader.host_refused = false;
 +            // As `set` asked; the reset forgot it.
 +            shader.view.show_on_surfaces(true);
 +            *shader.opened.get_mut() = None;
@@ -3878,7 +3999,7 @@ index f0545e4..f69e1a4 100644
  fn is_screen(role: Option<ShaderRole>) -> bool {
      matches!(
          role,
-@@ -527,7 +582,12 @@ pub(crate) fn set(surface: &Rc<Surface>, view: &NshView, layer: Option<Arc<Shade
+@@ -527,7 +583,12 @@ pub(crate) fn set(surface: &Rc<Surface>, view: &NshView, layer: Option<Arc<Shade
              return;
          }
          let shader = state.shader.get_or_insert_with(Default::default);
@@ -3892,7 +4013,7 @@ index f0545e4..f69e1a4 100644
          if layer.is_some() && shader.renderer.is_none() {
              shader.renderer = surface.shader_renderer();
              // A texture on another adapter fails to open and sends the view
-@@ -535,10 +595,12 @@ pub(crate) fn set(surface: &Rc<Surface>, view: &NshView, layer: Option<Arc<Shade
+@@ -535,9 +596,11 @@ pub(crate) fn set(surface: &Rc<Surface>, view: &NshView, layer: Option<Arc<Shade
              shader.view.show_on_surfaces(true);
          }
          if layer.is_none() {
@@ -3900,12 +4021,11 @@ index f0545e4..f69e1a4 100644
              *shader.drawn.get_mut() = None;
              *shader.opened.get_mut() = None;
              shader.start = None;
++            shader.host_refused = false;
          }
-+        shader.host_refused = false;
          shader.owner = (screen && layer.is_some()).then(|| view.id());
          shader.given = [None; 4];
-         shader.pictured = None;
-@@ -633,9 +695,11 @@ pub(crate) fn resized(view: &NshView) {
+@@ -633,9 +696,11 @@ pub(crate) fn resized(view: &NshView) {
                  shader.pictured = None;
                  true
              }
@@ -3918,7 +4038,7 @@ index f0545e4..f69e1a4 100644
          }
      };
      if redraw {
-@@ -834,10 +898,14 @@ fn tick(view: &NshView) {
+@@ -834,10 +899,14 @@ fn tick(view: &NshView) {
          (surface, initial_deadline, tick_gen)
      };
      let id = view.id();
@@ -3933,7 +4053,7 @@ index f0545e4..f69e1a4 100644
          let stale = view
              .state()
              .shader
-@@ -915,13 +983,14 @@ fn frame(surface: &Rc<Surface>, view: &NshView) -> crate::surface::Next {
+@@ -915,13 +984,14 @@ fn frame(surface: &Rc<Surface>, view: &NshView) -> crate::surface::Next {
              return Next::Done;
          };
          let had_transition = shader.view.has_transition();
@@ -3954,16 +4074,17 @@ index f0545e4..f69e1a4 100644
          let now = Instant::now();
          let new = shader
              .view
-@@ -932,6 +1001,8 @@ fn frame(surface: &Rc<Surface>, view: &NshView) -> crate::surface::Next {
+@@ -932,6 +1002,9 @@ fn frame(surface: &Rc<Surface>, view: &NshView) -> crate::surface::Next {
              surface.control(|control| control.shader_first_frame(id, revision));
          }
          let ended = had_transition && !shader.view.has_transition();
 +        // A frame its visual shows asks nothing of the window.
-+        let new = new && !host::presented(shader);
++        let hosted = host::presented(shader);
++        let new = new && !hosted;
          if collapsed {
              *shader.drawn.get_mut() = None;
              *shader.opened.get_mut() = None;
-@@ -959,6 +1030,12 @@ fn frame(surface: &Rc<Surface>, view: &NshView) -> crate::surface::Next {
+@@ -959,6 +1032,12 @@ fn frame(surface: &Rc<Surface>, view: &NshView) -> crate::surface::Next {
      }
  }
  
@@ -3976,7 +4097,7 @@ index f0545e4..f69e1a4 100644
  /// Whether `view` may show: attached to its surface, with neither it nor
  /// an ancestor hidden or concealed (screens below the top one).
  fn in_sight(view: &NshView) -> bool {
-@@ -1065,8 +1142,9 @@ fn draw_bitmap(cx: &DrawCx<'_>, bitmap: &ID2D1Bitmap1, frame: Size<Points>, o: f
+@@ -1065,8 +1144,9 @@ fn draw_bitmap(cx: &DrawCx<'_>, bitmap: &ID2D1Bitmap1, frame: Size<Points>, o: f
  
  /// Draws a fill's last frame over the view's box, inside its rounded
  /// corners (under its content and children; an effect draws with its
@@ -3988,7 +4109,7 @@ index f0545e4..f69e1a4 100644
      let Some(shader) = state.shader.as_ref() else {
          return;
      };
-@@ -1077,12 +1155,15 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
+@@ -1077,12 +1157,15 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
      if w <= 0.0 || h <= 0.0 {
          return;
      }

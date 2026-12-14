@@ -2423,6 +2423,7 @@ pub(crate) fn window_frame(surface: &Rc<Surface>, frame: WindowFrame<'_>) -> boo
     let window = Some((root, size));
     let fps = surface.fps();
     let started = fps.as_ref().map(|_| std::time::Instant::now());
+    crate::shader::pass_begins();
     let drawn = draw_into(
         surface,
         &gfx,
@@ -2751,7 +2752,8 @@ pub(crate) fn draw_into(
     // Views record where the window's frame painted them (a window of the
     // app's own draws its root alone, whose views are its own).
     cx.records = !offscreen;
-    cx.hosts = !offscreen && window.is_some();
+    cx.hosts =
+        !offscreen && window.is_some_and(|root| crate::app_window::composes(surface, root.id()));
     // A see-through window (it clears to transparent) shows the system's
     // blur under its backdrop views.
     if !offscreen && background.a <= 0.0 && crate::backdrop::supported() {

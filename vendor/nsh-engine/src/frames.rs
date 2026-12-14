@@ -266,6 +266,9 @@ pub(crate) enum Destination {
 /// nothing of the view.
 #[cfg(windows)]
 struct Visual {
+    /// The texture acquired for the frame being encoded (dropped before
+    /// the surface it came from).
+    current: Option<(wgpu::SurfaceTexture, wgpu::TextureView)>,
     surface: wgpu::Surface<'static>,
     /// Its configuration, once made for the current size.
     config: Option<wgpu::SurfaceConfiguration>,
@@ -275,13 +278,19 @@ struct Visual {
     /// A wait on `waitable` succeeded for a frame not presented yet: the
     /// next frame takes it instead of waiting again ([`gate`]).
     token: bool,
-    /// The texture acquired for the frame being encoded.
-    current: Option<(wgpu::SurfaceTexture, wgpu::TextureView)>,
+    /// Frames in a row whose texture could not be had for a failure (not
+    /// a skip): at [`VISUAL_FAILURES`] the frames go back to textures.
+    failures: u8,
     /// A frame was presented since the last [`FrameTarget::collect`].
     presented: bool,
     /// A frame was presented to it: it shows the view.
     shown: bool,
 }
+
+/// Frames in a row a visual may fail to give a texture before its frames
+/// go back to shared textures, which the window draws.
+#[cfg(windows)]
+const VISUAL_FAILURES: u8 = 3;
 
 /// Whether a frame may be acquired from a visual's swap chain: a wait that
 /// succeeded is held (`token`) until its frame is presented, otherwise the
@@ -407,11 +416,12 @@ impl FrameTarget {
         match unsafe { instance.create_surface_unsafe(target) } {
             Ok(surface) => {
                 self.visual = Some(Visual {
+                    current: None,
                     surface,
                     config: None,
                     waitable: None,
                     token: false,
-                    current: None,
+                    failures: 0,
                     presented: false,
                     shown: false,
                 });
@@ -451,7 +461,9 @@ impl FrameTarget {
 
     /// Configures its visual for frames of `width` × `height` pixels when it
     /// is not yet, in the format the shared textures use where offered; a
-    /// visual the adapter offers nothing for goes back to shared textures.
+    /// visual the adapter offers nothing for, or that takes no swap chain
+    /// (a lost device, a refused configuration), is dropped and its frames
+    /// go back to shared textures.
     pub(crate) fn configure_visual(
         &mut self,
         adapter: &wgpu::Adapter,
@@ -486,12 +498,31 @@ impl FrameTarget {
         if caps.formats.contains(&crate::shader_surfaces::FORMAT) {
             config.format = crate::shader_surfaces::FORMAT;
         }
+        let scopes = [
+            wgpu::ErrorFilter::Validation,
+            wgpu::ErrorFilter::OutOfMemory,
+            wgpu::ErrorFilter::Internal,
+        ]
+        .map(|filter| device.push_error_scope(filter));
         visual.surface.configure(device, &config);
+        let refused = scopes.into_iter().rev().fold(false, |refused, scope| {
+            pollster::block_on(scope.pop()).is_some() | refused
+        });
+        // SAFETY: the surface's DX12 half, read on the thread that owns it.
+        let hal = unsafe { visual.surface.as_hal::<wgpu::hal::api::Dx12>() };
         // SAFETY: the waitable of the swap chain just configured, used only
-        // while the surface keeps that swap chain.
-        visual.waitable = unsafe { visual.surface.as_hal::<wgpu::hal::api::Dx12>() }
+        // while the surface keeps that swap chain; none when it made none
+        // (a lost device reports no error to a scope).
+        visual.waitable = hal
             .and_then(|s| unsafe { s.waitable_handle() })
             .map(|h| h.0 as usize);
+        if refused || visual.waitable.is_none() {
+            // A surface that never configured would panic at its next
+            // texture: no frame goes to it.
+            log::debug!("shaders: the view's visual took no swap chain; frames stay shared");
+            self.drop_visual();
+            return;
+        }
         visual.config = Some(config);
     }
 
@@ -499,33 +530,49 @@ impl FrameTarget {
     /// still holds the last one (skipped) or must be configured again.
     fn acquire_visual(&mut self) -> Option<Destination> {
         use windows::Win32::{
-            Foundation::{HANDLE, WAIT_OBJECT_0},
+            Foundation::{HANDLE, WAIT_FAILED, WAIT_OBJECT_0},
             System::Threading::WaitForSingleObject,
         };
 
         let visual = self.visual.as_mut()?;
         visual.config.as_ref()?;
         let waitable = visual.waitable;
+        let failed = std::cell::Cell::new(false);
         let ready = || {
-            // SAFETY: the live swap chain's waitable, polled without waiting.
-            waitable
-                .is_none_or(|w| unsafe { WaitForSingleObject(HANDLE(w as _), 0) } == WAIT_OBJECT_0)
+            waitable.is_none_or(|w| {
+                // SAFETY: the live swap chain's waitable, polled without waiting.
+                let wait = unsafe { WaitForSingleObject(HANDLE(w as _), 0) };
+                failed.set(wait == WAIT_FAILED);
+                wait == WAIT_OBJECT_0
+            })
         };
-        if !gate(&mut visual.token, ready) {
+        let texture = if gate(&mut visual.token, ready) {
+            match visual.surface.get_current_texture() {
+                wgpu::CurrentSurfaceTexture::Success(t)
+                | wgpu::CurrentSurfaceTexture::Suboptimal(t) => Some(t),
+                wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+                    None
+                }
+                _ => {
+                    // Outdated or lost: configured again before the next one.
+                    visual.config = None;
+                    failed.set(true);
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        if failed.get() {
+            visual.failures += 1;
+            if visual.failures >= VISUAL_FAILURES {
+                log::debug!("shaders: the view's visual keeps failing; frames go back to shared");
+                self.drop_visual();
+            }
             return None;
         }
-        let texture = match visual.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(t)
-            | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
-            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
-                return None;
-            }
-            _ => {
-                // Outdated or lost: configured again before the next one.
-                visual.config = None;
-                return None;
-            }
-        };
+        visual.failures = 0;
+        let texture = texture?;
         let view = texture.texture.create_view(&Default::default());
         visual.current = Some((texture, view));
         Some(Destination::Visual)

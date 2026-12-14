@@ -399,6 +399,9 @@ fn injection_sample(
 
 fn seed_report(report: &mut String, rows: &PresentRows, frequency: i64) -> Result<()> {
     writeln!(report, "seed_qpc_frequency={frequency}")?;
+    for (chain, presents) in rows.hosted_swapchains() {
+        writeln!(report, "hosted_swapchain=0x{chain:X} presents={presents}")?;
+    }
     for source in rows.seed_sources() {
         writeln!(
             report,

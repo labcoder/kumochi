@@ -58,7 +58,7 @@
 pub(crate) mod device;
 pub(crate) mod host;
 
-pub(crate) use host::window_drawn;
+pub(crate) use host::{pass_begins, window_drawn};
 
 use std::{
     cell::RefCell,
@@ -501,9 +501,10 @@ pub(crate) fn detach_renderer(surface: &Rc<Surface>) {
             shader.tick_gen += 1;
             shader.ticking = false;
             shader.view.reset_renderer();
-            // The reset dropped the visual's surface with the frames.
-            shader.host = host::Host::Drawn;
-            shader.settle.set((None, 0, 0));
+            // The reset dropped the visual's surface; its visual lets go of
+            // the swap chain, and the new device may host again.
+            host::end(shader);
+            shader.host_refused = false;
             // As `set` asked; the reset forgot it.
             shader.view.show_on_surfaces(true);
             *shader.opened.get_mut() = None;
@@ -599,8 +600,8 @@ pub(crate) fn set(surface: &Rc<Surface>, view: &NshView, layer: Option<Arc<Shade
             *shader.drawn.get_mut() = None;
             *shader.opened.get_mut() = None;
             shader.start = None;
+            shader.host_refused = false;
         }
-        shader.host_refused = false;
         shader.owner = (screen && layer.is_some()).then(|| view.id());
         shader.given = [None; 4];
         shader.pictured = None;
@@ -1002,7 +1003,8 @@ fn frame(surface: &Rc<Surface>, view: &NshView) -> crate::surface::Next {
         }
         let ended = had_transition && !shader.view.has_transition();
         // A frame its visual shows asks nothing of the window.
-        let new = new && !host::presented(shader);
+        let hosted = host::presented(shader);
+        let new = new && !hosted;
         if collapsed {
             *shader.drawn.get_mut() = None;
             *shader.opened.get_mut() = None;

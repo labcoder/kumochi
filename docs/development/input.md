@@ -689,7 +689,10 @@ other product process.
 
 The cold trace starts before process launch with the product executable-name filter; all its
 rows must later match that one owned PID. A completed PID-filtered warm capture identifies the
-dock swapchain. PresentMon 2.6 swallows the first present of each swapchain as a seed. From that
+dock swapchain. A chain that presents only at sync interval 0 beside one that waits for the
+display is a fill shader's own visual (NativeShell hosts a settled one, shell-nsh.md): the warm
+capture and the panel's identification set it aside, and the summary reports it as
+`hosted_swapchain` with its present count. PresentMon 2.6 swallows the first present of each swapchain as a seed. From that
 chain's first CSV row, the harness derives seed present = `QPCTime − msBetweenPresents` and
 seed displayed = `first row displayed − msBetweenDisplayChange`, in checked QPC arithmetic.
 The present needs only its own positive interval. When the row is dropped or its display

@@ -13,7 +13,7 @@ use nsh_core::{
 
 use super::*;
 use crate::shader::host::{
-    bitmaps_for_test, host_for_test, serial_for_test, visual_shown_for_test,
+    bitmaps_for_test, host_for_test, promoting_for_test, serial_for_test, visual_shown_for_test,
 };
 
 const WINDOW: NodeId = 96;
@@ -279,6 +279,60 @@ fn a_promoted_fill_is_drawn_until_its_window_places_its_visual() {
     assert_eq!(w.host(), "hosted");
 }
 
+/// A promoting fill whose visual already shows its frames (the ticker names
+/// it hosted only at its next frame) has no shared frame left: the window
+/// composes it without looking for one, so it stays hosted, and a move
+/// leaves with the visual kept where the fill now is.
+#[test]
+fn a_promoting_fill_its_visual_shows_is_composed_not_drawn() {
+    let Some(w) = Hosting::new(MOVING) else {
+        return;
+    };
+    let _ = w.run_until("hosted");
+    promoting_for_test(&w.fill);
+    let drawn = bitmaps_for_test();
+    for _ in 0..2 {
+        w.window.damage.whole();
+        assert!(w.paint(), "the frame shows it");
+        assert_eq!(bitmaps_for_test(), drawn, "nothing left to draw");
+        assert!(w.composed(), "its visual is composed");
+        assert_ne!(w.host(), "drawn", "it stays on its visual");
+    }
+    promoting_for_test(&w.fill);
+    w.fill.state_mut().frame = bounds(30.0, 20.0, 80.0, 60.0);
+    w.window.damage.whole();
+    assert!(w.paint(), "the frame that found it moved shows it");
+    assert_eq!(w.host(), "leaving");
+}
+
+/// Hiding the window ends its fill's hosting: drawn again, and its visual
+/// lets go of the frames.
+#[test]
+fn a_hidden_window_ends_its_fills_hosting() {
+    let Some(w) = Hosting::new(MOVING) else {
+        return;
+    };
+    let _ = w.run_until("hosted");
+    release_surface(&w.window);
+    assert_eq!(w.host(), "drawn");
+    assert!(!visual_shown_for_test(&w.fill), "no visual shows it");
+}
+
+/// A hosted fill its window no longer draws (out of the frame) leaves the
+/// composition and is drawn when it comes back.
+#[test]
+fn a_hosted_fill_the_window_stops_drawing_is_dropped() {
+    let Some(w) = Hosting::new(MOVING) else {
+        return;
+    };
+    let _ = w.run_until("hosted");
+    w.fill.state_mut().frame = bounds(20.0, 20.0, 0.0, 60.0);
+    w.window.damage.whole();
+    w.paint();
+    assert_eq!(w.host(), "drawn");
+    assert!(!w.composed(), "its visual is out of the tree");
+}
+
 /// A fill that moves is drawn again by its window, and every window frame
 /// shows it while it leaves its visual.
 #[test]
@@ -317,13 +371,14 @@ fn a_fill_that_renders_once_is_never_hosted() {
 }
 
 /// What keeps a settled fill drawn, one case each: its frames' pixels are
-/// not the window's (another scale), it has a child, a border, a clipping
-/// ancestor with rounded corners, a view reads what is behind it.
+/// not the window's (another scale), it has a child, a border, an outline,
+/// a turn, a clipping ancestor with rounded corners, a view reads what is
+/// behind it.
 #[test]
 fn a_fill_the_window_cannot_compose_stays_drawn() {
     /// Makes the case; what it returns lives as long as the window.
     type Case = fn(&Hosting) -> Option<NshView>;
-    let cases: [(&str, Case); 5] = [
+    let cases: [(&str, Case); 7] = [
         ("another scale", |w| {
             w.window.scale.set(1.5);
             None
@@ -338,6 +393,20 @@ fn a_fill_the_window_cannot_compose_stays_drawn() {
             let mut s = w.fill.state_mut();
             s.style.borders.widths = nsh_core::geometry::Edges::all(Points(2.0));
             s.style.borders.colors = [Color(0xff00_00ff); 4];
+            None
+        }),
+        ("an outline", |w| {
+            let mut s = w.fill.state_mut();
+            s.style.outline.width = Points(2.0);
+            s.style.outline.color = Color(0xff00_00ff);
+            None
+        }),
+        ("a turn", |w| {
+            w.fill
+                .state_mut()
+                .style
+                .transform
+                .push(nsh_core::TransformKind::Rotate, 30.0);
             None
         }),
         ("a rounded clip", |w| {

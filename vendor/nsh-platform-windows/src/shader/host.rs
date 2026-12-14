@@ -141,9 +141,11 @@ pub(super) fn fill(
     draw: impl FnOnce(&mut DrawCx<'_>) -> bool,
 ) {
     if !cx.hosts {
-        // Not the window's own pass (a snapshot, a picture drawn offscreen):
-        // it decides nothing. A hosted fill has no frame in a texture, and
-        // the window's next frame finds it not composed and drops its visual.
+        // Not a pass that may compose it (a snapshot, a picture drawn
+        // offscreen, a window that cannot): it decides nothing. A hosted fill
+        // has no frame in a texture; looking for one forgets the frame it had
+        // opened, so the window's next frame finds it ineligible and leaves
+        // hosting the usual way, its visual kept until a frame can be drawn.
         // shortcut: snapshots (`nsh test --attach`, popup pictures, synth
         // screenshots) miss a hosted fill; copy its last presented buffer into
         // a shared texture when one asks, if they need it.
@@ -173,7 +175,7 @@ pub(super) fn fill(
                 ask(&shader.surface, state.id, Ask::Promote);
             }
         }
-        Host::Promoting(item) => {
+        Host::Promoting(item) if !shader.view.visual_shown() => {
             draw(cx);
             match at_rest.filter(|_| cx.composes_in(item.portal.composition())) {
                 Some(at) => {
@@ -185,7 +187,9 @@ pub(super) fn fill(
                 None => ask(&shader.surface, state.id, Ask::Drop),
             }
         }
-        Host::Hosted(item) => {
+        // A promoting fill whose visual shows its frames (the ticker names it
+        // hosted at its next frame) has none left to draw: composed only.
+        Host::Promoting(item) | Host::Hosted(item) => {
             let composes = cx.composes_in(item.portal.composition());
             if let Some(at) = at_rest.filter(|_| composes) {
                 cx.compose_at(&(item.clone() as Rc<dyn Hosted>), at);
@@ -222,8 +226,7 @@ fn eligible(
     let pixels = u32::try_from(at.size.0)
         .ok()
         .zip(u32::try_from(at.size.1).ok());
-    !cx.capturing_motion_cache
-        && cx.clips_are_rects()
+    cx.clips_are_rects()
         && at.matrix.M12 == 0.0
         && at.matrix.M21 == 0.0
         && shader.renderer.is_some()
@@ -352,14 +355,23 @@ fn leave(shader: &mut ShaderState) {
     shader.host = Host::Leaving(item);
 }
 
-/// Ends a fill's hosting at once: drawn from its next frame.
+/// Ends a fill's hosting at once: drawn from its next frame. Its visual
+/// lets go of the swap chain before the surface goes.
 pub(super) fn end(shader: &mut ShaderState) {
-    if matches!(shader.host, Host::Drawn) {
+    let (Host::Promoting(item) | Host::Hosted(item) | Host::Leaving(item)) =
+        std::mem::take(&mut shader.host)
+    else {
         return;
-    }
+    };
+    item.portal.clear();
     shader.view.drop_visual();
-    shader.host = Host::Drawn;
     shader.settle.set((None, 0, 0));
+}
+
+/// Before a window's pass: what an earlier pass asked whose frame was not
+/// presented is forgotten (the next pass asks again).
+pub(crate) fn pass_begins() {
+    ASKED.with(|a| a.borrow_mut().clear());
 }
 
 /// After the ticker rendered a fill: `true` when its new frame needs no
@@ -419,6 +431,18 @@ pub(crate) fn visual_shown_for_test(view: &NshView) -> bool {
         .shader
         .as_ref()
         .is_some_and(|s| s.view.visual_shown())
+}
+
+/// Names a hosted fill promoting again (tests only): where the ticker
+/// presented its first frame to the visual and left the switch to hosted
+/// for its next frame.
+#[cfg(test)]
+pub(crate) fn promoting_for_test(view: &NshView) {
+    let mut state = view.state_mut();
+    let shader = state.shader.as_mut().expect("a fill");
+    if let Host::Hosted(item) = &shader.host {
+        shader.host = Host::Promoting(item.clone());
+    }
 }
 
 /// How `view`'s fill reaches its window (tests only): drawn, promoting,

@@ -3259,11 +3259,17 @@ window never hosts. A frame that finds it moved, resized or no longer eligible s
 back to shared textures. The visual stays placed until one of them can be drawn, and that frame
 drops it. Promoting draws a whole window frame that places the visual and still draws the
 fill's shared frame under it. Only after that frame do the fill's frames go to the visual, and
-the window frame after the visual shows one stops drawing the fill. Acquiring a frame never waits: the renderer's
+the window frame after the visual shows one stops drawing the fill; a frame that finds the
+visual already showing composes it without drawing. Acquiring a frame never waits: the renderer's
 instance tells wgpu not to wait on the swap chain's latency waitable, and the view polls it
-itself, skipping a frame while the last one is on its way. Hiding or closing the window, removing
-the layer and replacing the Direct3D 12 device end hosting at once. Snapshots draw fills only
-from textures, so they miss a hosted one (a `shortcut:` in `host.rs`).
+itself, skipping a frame while the last one is on its way. A visual that takes no swap chain at
+its configuration (a refused one, a lost device) or fails to give a texture three frames in a
+row is dropped, and the fill is drawn again; an opaque window never asks to host. Hiding or
+closing the window, removing the layer and replacing the Direct3D 12 device end hosting at once:
+the visual's content is cleared and committed before the surface goes, so a hidden dock holds no
+swap chain. Snapshots draw fills only from textures, so they miss a hosted one (a `shortcut:`
+in `host.rs`). The hosting tests (`app_window/hosting_tests.rs`) need a GPU and run with the
+vendored crate's own tests, locally, not in CI.
 
 The shared scroll owner distinguishes actual reader movement, including the continuation
 of a wheel, drag or key animation, from scroll commands and layout clamps. On Windows a

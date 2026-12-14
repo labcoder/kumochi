@@ -654,7 +654,6 @@ impl Portal {
     /// (`SetRootVisualTarget`): the page shows only once the device
     /// commits, and a window that draws no new frame (a static page,
     /// nothing animating) would otherwise never commit it.
-    #[cfg_attr(not(feature = "webview"), allow(dead_code))]
     pub(crate) fn commit(&self) {
         // SAFETY: a plain call on the live device, on its thread.
         if let Err(err) = unsafe { self._composition.device.Commit() } {
@@ -690,6 +689,16 @@ impl Portal {
                 let _ = v.SetOpacity2(p.alpha.clamp(0.0, 1.0));
             }
         }
+    }
+
+    /// Takes the content presented to its visual out and commits, so the
+    /// composition holds none of it.
+    pub(crate) fn clear(&self) {
+        // SAFETY: a plain call on the live visual, on its thread.
+        if let Err(err) = unsafe { self.inner.SetContent(None) } {
+            log::warn!("compose: clearing a visual failed: {err}");
+        }
+        self.commit();
     }
 
     /// The web view was not drawn: its visual is out of the tree until it
