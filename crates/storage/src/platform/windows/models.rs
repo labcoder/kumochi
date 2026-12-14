@@ -251,9 +251,21 @@ pub fn publish_model(
     target: &Path,
 ) -> Result<File, PublishRefused> {
     match rename_held(file.file(), parent, target) {
-        Ok(()) => Ok(file.into_final()),
+        Ok(()) => Ok(into_final(file)),
         Err(why) => Err(PublishRefused::partial(why, file)),
     }
+}
+
+/// The partial's descriptor, unlocked, kept as the handle of the final it was published as.
+fn into_final(partial: PartialFile) -> File {
+    let mut lock = partial.lock;
+    let file = lock
+        .0
+        .take()
+        .expect("a lock holds its file until a publish hands it on");
+    // shortcut: a failed unlock is dropped and only the close frees the lock; report it when the three unlock-before-close Drops become one.
+    let _ = file.unlock();
+    file
 }
 
 fn rename_held(file: &File, parent: &File, target: &Path) -> Result<(), Untrusted> {

@@ -14,26 +14,14 @@ pub struct PartialFile {
     pub(crate) lock: Locked,
 }
 
-/// The locked descriptor, present until [`Locked::release`] hands it on.
-pub(crate) struct Locked(Option<File>);
+/// The locked descriptor, present until a publish hands it on as the final's handle.
+pub(crate) struct Locked(pub(crate) Option<File>);
 
 impl Locked {
     pub(crate) fn file(&self) -> &File {
         self.0
             .as_ref()
             .expect("a lock holds its file until it's released")
-    }
-
-    /// Unlocks and hands on the descriptor, as a published final's handle.
-    #[cfg(windows)]
-    fn release(mut self) -> File {
-        let file = self
-            .0
-            .take()
-            .expect("a lock holds its file until it's released");
-        // shortcut: a failed unlock is dropped and only the close frees the lock; report it when the three unlock-before-close Drops become one.
-        let _ = file.unlock();
-        file
     }
 }
 
@@ -64,12 +52,6 @@ impl PartialFile {
 
     pub(crate) fn file(&self) -> &File {
         self.writer.as_ref().unwrap_or_else(|| self.lock.file())
-    }
-
-    /// The descriptor, unlocked, kept as the handle of the final it was published as.
-    #[cfg(windows)]
-    pub(crate) fn into_final(self) -> File {
-        self.lock.release()
     }
 
     /// The partial's length in bytes.
