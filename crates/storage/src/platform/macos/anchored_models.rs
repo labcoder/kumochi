@@ -9,10 +9,28 @@ use super::models::{self, Seal};
 use crate::Untrusted;
 use crate::{PartialFile, PublishRefused};
 
+#[cfg(any(test, feature = "test-support"))]
+static FIXTURE_ANCHOR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Roots this process's model storage at `anchor` instead of Application Support, so another
+/// crate's tests never reach the real folder.
+///
+/// # Panics
+/// When this process already anchored model storage somewhere else.
+#[cfg(any(test, feature = "test-support"))]
+pub fn anchor_models_at(anchor: &Path) {
+    let held = FIXTURE_ANCHOR.get_or_init(|| anchor.to_path_buf());
+    assert_eq!(held, anchor, "one model anchor per process");
+}
+
 fn anchor() -> Result<PathBuf, Untrusted> {
     #[cfg(test)]
     if let Some(anchor) = tests::ANCHOR.with(|anchor| anchor.borrow().clone()) {
         return Ok(anchor);
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(anchor) = FIXTURE_ANCHOR.get() {
+        return Ok(anchor.clone());
     }
     super::application_support_dir().map_err(|_| Untrusted::Io)
 }

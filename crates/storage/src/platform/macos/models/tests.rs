@@ -48,6 +48,7 @@ fn partial(support: &Path, path: &Path, bytes: &[u8]) -> PartialFile {
 thread_local! {
     static RACE_CREATOR: Cell<bool> = const { Cell::new(false) };
     static SWAP_ON_REOPEN: Cell<bool> = const { Cell::new(false) };
+    static MOVE_AFTER_RENAME: Cell<bool> = const { Cell::new(false) };
     static CONTENDER: Cell<Option<File>> = const { Cell::new(None) };
 }
 
@@ -65,6 +66,14 @@ pub(super) fn after_unseal(folder: &File, name: &CStr) {
     if SWAP_ON_REOPEN.take() {
         rename(folder, name, c"moved.part").expect("move the unsealed original");
         rename(folder, c"other.part", name).expect("replace it before the writable open");
+    }
+}
+
+/// Moves the published final to `moved.bin` between the rename and its name check, as another
+/// process could. It keeps its one link, so only the name check can refuse it.
+pub(super) fn after_rename(folder: &File, name: &CStr) {
+    if MOVE_AFTER_RENAME.take() {
+        super::rename(folder, name, c"moved.bin").expect("move the final after its rename");
     }
 }
 
@@ -527,6 +536,67 @@ fn native_a_partial_is_published_sealed_and_an_arrival_is_kept() {
         Ok(())
     );
     assert!(absent(&support.join("product")));
+    scratch
+        .cleanup()
+        .expect("identity-checked cleanup; uncertainty leaves reported residual");
+}
+
+#[test]
+#[ignore = "requires exact-head review and a bounded native fixture-parent commission: \
+            `STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test -p kumochi-storage --lib \
+            platform::macos::models::tests::native_a_final_moved_after_its_rename_comes_back_as_left_final \
+            -- --ignored --exact --test-threads=1`"]
+fn native_a_final_moved_after_its_rename_comes_back_as_left_final() {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let scratch = Scratch::new();
+    let support = anchor(&scratch);
+    let part = support.join("product/models/part");
+    let held = create_private_dir(&support, &part).expect("private folders");
+    let parent = held.last().expect("part folder");
+    let source = part.join("model.bin.part");
+    let target = part.join("model.bin");
+    fs::write(part.join("neighbour.bin"), b"neighbour").expect("an unrelated file");
+    let file = partial(&support, &source, b"verified");
+    let partial_id = {
+        let made = file.file().metadata().expect("the partial");
+        (made.dev(), made.ino())
+    };
+
+    MOVE_AFTER_RENAME.set(true);
+    let refused = seal_and_publish(&support, file, parent, &source, &target, Seal::ReadOnly)
+        .expect_err("a final whose name moved is refused");
+    assert!(!MOVE_AFTER_RENAME.get(), "the hook ran");
+    assert_eq!(refused.why, Untrusted::Io);
+    let Left::Final(handle) = refused.left else {
+        panic!("a refusal after the rename hands back the final");
+    };
+    let held_final = handle.metadata().expect("the final's handle");
+    assert_eq!(
+        (held_final.dev(), held_final.ino()),
+        partial_id,
+        "the handle is the sealed partial"
+    );
+    assert_eq!(held_final.mode() & 0o7777, 0o400, "sealed");
+    assert_eq!(held_final.nlink(), 1, "only the name check can refuse it");
+    assert_eq!(read_all(&handle), b"verified");
+    assert!(absent(&source) && absent(&target));
+    let moved = fs::symlink_metadata(part.join("moved.bin")).expect("the moved final");
+    assert_eq!(
+        (moved.dev(), moved.ino()),
+        partial_id,
+        "the moved name is the final"
+    );
+    assert_eq!(
+        fs::read(part.join("neighbour.bin")).expect("the unrelated file stays"),
+        b"neighbour"
+    );
+
+    drop((handle, held));
+    assert_eq!(
+        remove_private_tree(&support, &support.join("product")),
+        Ok(())
+    );
     scratch
         .cleanup()
         .expect("identity-checked cleanup; uncertainty leaves reported residual");

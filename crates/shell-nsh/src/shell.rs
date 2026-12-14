@@ -252,9 +252,9 @@ pub(crate) enum NativeEvent {
         expect(dead_code, reason = "Windows' plain Esc is its keys', told as `Keys`")
     )]
     PlainEscape(KeyEffect),
-    /// The dock's keys couldn't be armed. Plain Esc goes with them only where it is their own
-    /// registration (`EscapeSource::Keys`).
-    KeysLost,
+    /// The dock's keys couldn't be armed, and why. Plain Esc goes with them only where it is their
+    /// own registration (`EscapeSource::Keys`).
+    KeysLost(KeysLoss),
     /// What the root heard of the admitted hold's microphone.
     Mic(MicEvent),
     /// What the root heard of Welcome's microphone check.
@@ -321,7 +321,7 @@ impl fmt::Debug for NativeEvent {
             Self::Keys { .. } => "Keys",
             Self::Hold { .. } => "Hold",
             Self::PlainEscape(_) => "PlainEscape",
-            Self::KeysLost => "KeysLost",
+            Self::KeysLost(_) => "KeysLost",
             Self::Mic(_) => "Mic",
             Self::Check(_) => "Check",
             Self::Shortcut(_) => "Shortcut",
@@ -419,7 +419,16 @@ pub(super) enum KeysState {
     /// The build's report doesn't wire the keys: nothing failed, there's no shortcut yet.
     Unwired,
     /// Wired, but refused or lost.
-    Lost,
+    Lost(KeysLoss),
+}
+
+/// Why wired keys can't be heard: a permission the user can still grant, or anything else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KeysLoss {
+    /// The system's permission to hear the keyboard isn't granted, or was taken back.
+    NotGranted,
+    /// The keys couldn't be made, or stopped and couldn't start again.
+    Failed,
 }
 
 /// Plain Esc for a shown drawing as the pump follows it, apart from the keys: a system can give it
@@ -1298,8 +1307,8 @@ impl Shell {
                 self.check_heard(event);
                 None
             }
-            NativeEvent::KeysLost => {
-                self.keys.state = KeysState::Lost;
+            NativeEvent::KeysLost(loss) => {
+                self.keys.state = KeysState::Lost(loss);
                 self.plain_escape.failed |= self.plain_escape.source == EscapeSource::Keys;
                 let serial = self.prefs.shortcut.route().serial;
                 self.prefs

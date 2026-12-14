@@ -61,9 +61,7 @@ pub(super) use protected::final_path_matches;
 #[cfg(test)]
 pub(crate) use protected::local_app_data;
 #[cfg(test)]
-pub(crate) use protected::{
-    DaclEntry, dacl_entries, dacl_sddl, pause_after_check, paused, set_dacl, this_user,
-};
+pub(crate) use protected::{DaclEntry, dacl_entries, dacl_sddl, set_dacl, this_user};
 pub(super) use protected::{check_marker, file_id};
 pub(crate) use protected::{profile_dir, user_folders};
 pub use root_store::trust_roots;

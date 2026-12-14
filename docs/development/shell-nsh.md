@@ -114,9 +114,11 @@ ends the process itself. `main` holds the slot (`Hold`) for the process's life, 
 
 **The dock's window.** The Mac's `REPORT` wires `Surfaces`, `Escape`, `Drawing` and `Keys`,
 which only first light's Dev build reaches, and leaves the screen watch unwired. Keys whose event
-tap is refused, as without Input Monitoring, tell the pump `KeysLost`: the peek says Kumochi
-can't hear the shortcut, and Welcome and Settings' shared editor is disabled with the Unavailable
-line, as on Windows. With the grant the editor is armed, but the Mac has no focused listener yet:
+tap is refused tell the pump `KeysLost` with whether a grant would help (`KeysLoss`). Without
+Input Monitoring, the peek says Kumochi needs it, and Welcome and Settings' shared editor is
+disabled. The editor says to turn Kumochi on there, and offers **Allow Input Monitoring…**, which
+asks through `Keys::ask` (input.md). Any other refusal reads as on Windows: Kumochi can't hear
+the shortcut, and the editor has the Unavailable line. With the grant the editor is armed, but the Mac has no focused listener yet:
 Press to set, Try it here and Restore default's check are answered `Unavailable`
 (`macos/shortcut.rs`), and the editor says the listener is unavailable.
 `run_app`'s window is
@@ -625,7 +627,8 @@ is three quarters of `foreground`: composited from the tokens, `muted-foreground
 
 At rest (Ready or Quiet) the peek's first line is the shortcut hint, its words and keycaps laid
 out as one wrapping row so a line never breaks inside a word: "Hold Ctrl + Alt to speak, double
-tap to write" while voice is on, "Double tap Ctrl + Alt to write" otherwise. It shows the default
+tap to write" while voice is on, "Double tap Ctrl + Alt to write" otherwise, in the platform's key
+names (Control + Option on a Mac; see the composer below). It shows the default
 chord, the only one heard outside Settings yet, and only while the keys are `Armed`: a build whose
 `Report` wires no `Keys` shows no hint, and a lost one shows the shortcut failure. The second line
 is the glance row: the voice word, with a `primary` dot while voice is on, then the default model, each its own reader stop; a long
@@ -1731,7 +1734,10 @@ aren't heard (`shortcut::keys_heard`: the `Report` has no `Keys` backend, or the
 or lost), the empty box mounts neither keycaps nor their accessible name, and a later loss
 unmounts them. Otherwise the keycaps come from
 shell-core's `Strings::keycaps` for `input::shortcut::HEARD`, the chord the peek names too, and a
-screen reader hears "Hold Ctrl + Alt to speak". The draft is the root's, shared by
+screen reader hears "Hold Ctrl + Alt to speak". Every chord's keycaps and the editor's sided names
+(`Strings::shortcut_name`) come from shell-core's `platform::KEY_NAMES`, one table per keyboard:
+a PC's Ctrl, Alt and Win, or a Mac's Control, Option and Command, each with its keycap and its
+sided name, both in locales/en. So on a Mac the same line reads "Hold Control + Option to speak". The draft is the root's, shared by
 both hosts, so closing the panel, switching tabs, popping out and going offline keep it. The box
 never clears itself. While the field edits, the focus ring goes around the whole box, Send and Stop
 included, at the card's corners.
@@ -2706,9 +2712,10 @@ thread:
   nothing more, and no later dock gets keys. `stamp` counts the `KeysUi` made on the UI thread,
   armed or not: the pump's `KeysRole` drops an older one's effects, and an end for any hold but
   its current one. The pump's `KeysRole` holds a `KeysState`: `Armed`, `Unwired` (the `Report`
-  has no `Keys`) or `Lost` (`KeysLost`). Either of the other two ends the role for good, as the
+  has no `Keys`) or `Lost` (`KeysLost`, with its `KeysLoss`). Either of the other two ends the role for good, as the
   keys' effects, the screen watch and a release's offer read it (`heard`); a newer `KeysUi` starts
-  its stamp over but never revives it. `Lost` shows the peek's "can't hear your shortcut" line.
+  its stamp over but never revives it. `Lost` shows the peek's "can't hear your shortcut" line,
+or, for `KeysLoss::NotGranted`, that Kumochi needs Input Monitoring.
   The shared Settings and Welcome editor projects the same role even when a saved custom
   shortcut is already Off. It keeps the saved name, says the listener is unavailable, and
   disables capture, practice, Save and Restore default. A failed focused check alone remains

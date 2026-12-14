@@ -23,9 +23,9 @@ use objc2_core_foundation::{
 use objc2_core_graphics::{
     CGEvent, CGEventField, CGEventSource, CGEventSourceStateID, CGEventTapLocation,
     CGEventTapOptions, CGEventTapPlacement, CGEventTapProxy, CGEventType,
-    CGPreflightListenEventAccess,
+    CGPreflightListenEventAccess, CGRequestListenEventAccess,
 };
-use objc2_foundation::NSNotificationCenter;
+use objc2_foundation::{NSNotificationCenter, NSString, NSURL};
 
 use super::desktop::Observer;
 use crate::platform::delivery::{Deliver, Refusal};
@@ -40,6 +40,55 @@ unsafe extern "C" {
 unsafe extern "C" {
     /// Whether any process has secure keyboard entry on.
     fn IsSecureEventInputEnabled() -> u8;
+}
+
+#[link(name = "IOKit", kind = "framework")]
+unsafe extern "C" {
+    /// `IOKit`'s answer for a HID access request type, read without prompting.
+    fn IOHIDCheckAccess(request: u32) -> u32;
+}
+
+/// `kIOHIDRequestTypeListenEvent`: Input Monitoring.
+const LISTEN_EVENT: u32 = 1;
+/// `kIOHIDAccessTypeUnknown`: the user hasn't answered Input Monitoring's prompt.
+const UNANSWERED: u32 = 2;
+/// Privacy & Security's Input Monitoring list in System Settings.
+const INPUT_MONITORING: &str =
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent";
+
+/// What a user's press asks of the system for Input Monitoring.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ask {
+    /// The system's own prompt.
+    Prompt,
+    /// Input Monitoring's list, where only the user can turn it on.
+    OpenSettings,
+}
+
+/// The prompt while the user hasn't answered it, since macOS shows it once; else the list.
+fn ask_for(access: u32) -> Ask {
+    if access == UNANSWERED {
+        Ask::Prompt
+    } else {
+        Ask::OpenSettings
+    }
+}
+
+/// Asks for Input Monitoring. Only a user's press calls this: the tap only ever reads the grant.
+pub fn ask() {
+    // SAFETY: a plain query that takes a request type and never prompts.
+    match ask_for(unsafe { IOHIDCheckAccess(LISTEN_EVENT) }) {
+        Ask::Prompt => {
+            CGRequestListenEventAccess();
+        }
+        Ask::OpenSettings => {
+            let opened = NSURL::URLWithString(&NSString::from_str(INPUT_MONITORING))
+                .is_some_and(|url| NSWorkspace::sharedWorkspace().openURL(&url));
+            if !opened {
+                tracing::warn!("Input Monitoring's settings didn't open");
+            }
+        }
+    }
 }
 
 /// The tap's event mask: key down, key up and flags changed.
@@ -152,7 +201,9 @@ impl MacKeys {
         deliver: Deliver,
         lost: Box<dyn Fn(KeysRefused)>,
     ) -> Result<Self, KeysRefused> {
-        admit(granted, || Self::make(deliver, lost))
+        admit(granted, || {
+            Self::make(deliver, lost).map_err(|why| blame(why, granted))
+        })
     }
 
     /// Keys with no tap, timer or observer: only `reset` and dropping them deliver anything.
@@ -395,7 +446,7 @@ impl Tap {
         }
         port.enable();
         if !port.enabled() {
-            self.lose(KeysRefused::Disabled);
+            self.lose(blame(KeysRefused::Disabled, &self.granted));
         }
     }
 
@@ -425,6 +476,16 @@ fn admit<T>(
         make()
     } else {
         Err(KeysRefused::NotGranted)
+    }
+}
+
+/// `why` the tap failed after the grant was read, unless the grant is gone now: then a revoke in
+/// between is the likelier cause, and only granting it again can help.
+fn blame(why: KeysRefused, granted: impl FnOnce() -> bool) -> KeysRefused {
+    if granted() {
+        why
+    } else {
+        KeysRefused::NotGranted
     }
 }
 

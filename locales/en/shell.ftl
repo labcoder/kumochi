@@ -68,9 +68,15 @@ keycap-shift = Shift
 keycap-right-shift = Right Shift
 keycap-win = Win
 keycap-right-win = Right Win
+keycap-control = Control
+keycap-right-control = Right Control
+keycap-option = Option
+keycap-command = Command
+keycap-right-command = Right Command
 keycap-join = +
 keycap-function = F{ $number }
 peek-shortcut-failed = { $app } can’t hear your shortcut.
+peek-shortcut-not-granted = { $app } needs Input Monitoring.
 peek-check-shortcut = Check your shortcut settings.
 peek-check-connections = Check your connections.
 peek-keyboard-open = Double-tap the shortcut, or choose Open { $app } in { $tray }.
@@ -819,6 +825,8 @@ shortcut-practice = Hold and release the shortcut, or tap it twice. This won’t
 shortcut-refused = That combination isn’t supported. Try sided modifiers, with an optional function key pressed last.
 shortcut-cancelled = Shortcut entry ended. Press the button to try again.
 shortcut-unavailable = The shortcut listener is unavailable.
+shortcut-not-granted = Turn on { $app } in Privacy & Security › Input Monitoring, then quit and reopen { $app }.
+shortcut-allow = Allow Input Monitoring…
 shortcut-unwired = This build of { $app } doesn’t listen for a shortcut yet.
 shortcut-global-unavailable = The custom shortcut is saved, but isn’t active outside this control.
 shortcut-old-value = The saved combination isn’t supported. The profile uses the default choice.
@@ -834,6 +842,11 @@ shortcut-left-shift = Left Shift
 shortcut-right-shift = Right Shift
 shortcut-left-win = Left Windows
 shortcut-right-win = Right Windows
+shortcut-left-control = Left Control
+shortcut-right-control = Right Control
+shortcut-left-option = Left Option
+shortcut-left-command = Left Command
+shortcut-right-command = Right Command
 
 # ChatGPT accounts
 

@@ -16,14 +16,14 @@ use nsh_core::element::desktop::current_window;
 use nsh_core::{
     LiveRegion,
     element::{
-        AccessibilityRole, Accessible, Element, ElementRef, Interactive, IntoElement,
+        AccessibilityRole, Accessible, Element, ElementRef, If, Interactive, IntoElement,
         ParentElement, Signal, Styled, cleanup, element_ref, global, px, signal, text, view, when,
     },
     keyboard::KeyCapture,
     keymap::{Key, Keystroke, Modifiers},
 };
 
-use crate::platform::shell::KeysState;
+use crate::platform::shell::{KeysLoss, KeysState};
 use crate::platform::{Host as _, Os};
 use crate::ui::button::{Kind, action_button};
 use crate::ui::control::focus_ring;
@@ -57,7 +57,8 @@ pub(crate) fn lose_keys_later() {
     LOSING.set(Some(lose));
     drop(nsh_core::element::spawn(async move {
         if losing.recv().await.is_ok() {
-            global::<Section>().set(Section::project(&Binding::default(), KeysState::Lost));
+            let gone = KeysState::Lost(KeysLoss::Failed);
+            global::<Section>().set(Section::project(&Binding::default(), gone));
         }
     }));
 }
@@ -167,10 +168,13 @@ impl Default for Section {
     }
 }
 
+/// The shortcut editor over `model`: `press` hands on an editor action, and `ask` asks the
+/// system for the permission keys lost for want of one need, only ever from the user's press.
 pub(crate) fn section(
     model: Signal<Section>,
     area: ElementRef,
     press: impl Fn(u64, Action) + Clone + 'static,
+    ask: impl Fn() + Clone + 'static,
 ) -> impl IntoElement {
     let strings = Strings::english();
     let label = strings.get(Text::ShortcutSection);
@@ -271,6 +275,16 @@ pub(crate) fn section(
             move || model.get().can_listen(),
             move || text(pass_through.clone()).text_color(|| theme().muted_foreground),
         ))
+        .child(allow(model, &strings, ask))
+}
+
+/// The button that asks for the permission keys lost for want of one need, shown only then.
+fn allow(model: Signal<Section>, strings: &Strings, ask: impl Fn() + Clone + 'static) -> If {
+    let label = strings.get(Text::ShortcutAllow);
+    when(
+        move || model.get().role == KeysState::Lost(KeysLoss::NotGranted),
+        move || action_button(label.clone(), Kind::Primary, || false).on_press(ask.clone()),
+    )
 }
 
 fn pad_view(
@@ -357,7 +371,7 @@ impl Section {
         if self.saved.is_none() {
             match self.role {
                 KeysState::Unwired => return strings.with_app(Text::ShortcutUnwired),
-                KeysState::Lost => return strings.get(Text::ShortcutUnavailable),
+                KeysState::Lost(loss) => return lost_line(&strings, loss),
                 KeysState::Armed => {}
             }
         }
@@ -368,13 +382,13 @@ impl Section {
         };
         let mut line = chord.map_or_else(
             || strings.get(Text::ShortcutUnverified),
-            |chord| shortcut_name(&strings, chord),
+            |chord| strings.shortcut_name(chord),
         );
         if let Some(candidate) = self.candidate.filter(|_| self.can_listen()) {
             line.push('\n');
             line.push_str(&strings.get(Text::ShortcutUnsaved));
             line.push(' ');
-            line.push_str(&shortcut_name(&strings, candidate));
+            line.push_str(&strings.shortcut_name(candidate));
             if candidate != ShortcutChord::DEFAULT {
                 line.push('\n');
                 line.push_str(&strings.get(Text::ShortcutSavePracticeOnly));
@@ -384,7 +398,7 @@ impl Section {
             Some(Text::ShortcutUnwired)
         } else if self.saving {
             Some(Text::ShortcutSaving)
-        } else if self.role == KeysState::Lost {
+        } else if matches!(self.role, KeysState::Lost(_)) {
             (self.feedback == Some(Feedback::SaveFailed)).then_some(Text::ShortcutNotSaved)
         } else {
             match (self.route.target, self.feedback) {
@@ -411,9 +425,9 @@ impl Section {
                 strings.get(detail)
             });
         }
-        if self.role == KeysState::Lost {
+        if let KeysState::Lost(loss) = self.role {
             line.push('\n');
-            line.push_str(&strings.get(Text::ShortcutUnavailable));
+            line.push_str(&lost_line(&strings, loss));
         }
         if let Some(note) = match self.saved {
             Some(ShortcutView::Custom(_)) if self.can_listen() => {
@@ -429,25 +443,32 @@ impl Section {
     }
 }
 
-fn shortcut_name(strings: &Strings, chord: ShortcutChord) -> String {
-    let modifiers = [
-        (1, Text::ShortcutLeftCtrl),
-        (2, Text::ShortcutRightCtrl),
-        (4, Text::ShortcutLeftAlt),
-        (16, Text::ShortcutLeftShift),
-        (32, Text::ShortcutRightShift),
-        (64, Text::ShortcutLeftWin),
-        (128, Text::ShortcutRightWin),
-    ];
-    let mut keys: Vec<_> = modifiers
-        .into_iter()
-        .filter(|(bit, _)| chord.modifiers() & bit != 0)
-        .map(|(_, label)| strings.get(label))
-        .collect();
-    if let Some(function) = chord.function() {
-        keys.push(format!("F{function}"));
+/// What a section says of lost keys: the permission to turn on, or that they can't be heard.
+fn lost_line(strings: &Strings, loss: KeysLoss) -> String {
+    match loss {
+        KeysLoss::NotGranted => strings.with_app(Text::ShortcutNotGranted),
+        KeysLoss::Failed => strings.get(Text::ShortcutUnavailable),
     }
-    keys.join(" + ")
+}
+
+/// This platform's keyboard names as tests expect them, spelled out: the default chord's keycaps,
+/// those joined, left Ctrl's sided name and the default chord's.
+#[cfg(test)]
+pub(crate) mod names {
+    const MAC: bool = cfg!(target_os = "macos");
+    pub(crate) const CTRL: &str = if MAC { "Control" } else { "Ctrl" };
+    pub(crate) const ALT: &str = if MAC { "Option" } else { "Alt" };
+    pub(crate) const TALK: &str = if MAC {
+        "Control + Option"
+    } else {
+        "Ctrl + Alt"
+    };
+    pub(crate) const LEFT_CTRL: &str = if MAC { "Left Control" } else { "Left Ctrl" };
+    pub(crate) const DEFAULT: &str = if MAC {
+        "Left Control + Left Option"
+    } else {
+        "Left Ctrl + Left Alt"
+    };
 }
 
 #[cfg(test)]
@@ -458,6 +479,7 @@ pub(super) mod tests {
     use nsh_core::tailwind::state::FOCUSED;
     use nsh_core::{ApproxTextEngine, Core, EventKind, EventPayload, MountItem, Points, Size};
 
+    use super::names::{DEFAULT, LEFT_CTRL};
     use super::*;
 
     thread_local! {
@@ -518,7 +540,7 @@ pub(super) mod tests {
         let listener_gone = Section {
             saved: Some(ShortcutView::Default),
             feedback: Some(Feedback::ListenerUnavailable),
-            ..Section::project(&Binding::default(), KeysState::Lost)
+            ..Section::project(&Binding::default(), KeysState::Lost(KeysLoss::Failed))
         };
         assert!(
             listener_gone
@@ -552,6 +574,7 @@ pub(super) mod tests {
                 }),
                 element_ref(),
                 |_, action| ACTIONS.with_borrow_mut(|actions| actions.push(action)),
+                || {},
             )
         }
     }
@@ -560,6 +583,7 @@ pub(super) mod tests {
         static START: RefCell<Option<Section>> = const { RefCell::new(None) };
         static PRESSES: RefCell<Vec<(u64, Action)>> = const { RefCell::new(Vec::new()) };
         static UPDATES: RefCell<Option<async_channel::Receiver<Section>>> = const { RefCell::new(None) };
+        static ASKS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     }
 
     struct Writes;
@@ -578,27 +602,33 @@ pub(super) mod tests {
                     }
                 });
             }
-            section(model, element_ref(), move |serial, action| {
-                PRESSES.with_borrow_mut(|presses| presses.push((serial, action)));
-                // The binding's answer to a write: its Check route, saving.
-                if matches!(action, Action::Save | Action::Restore) {
-                    model.set(Section {
-                        route: Route {
-                            serial: start.route.serial + 1,
-                            target: Target::Check(1, ShortcutChord::DEFAULT),
-                        },
-                        candidate: None,
-                        saving: true,
-                        ..start
-                    });
-                }
-            })
+            section(
+                model,
+                element_ref(),
+                move |serial, action| {
+                    PRESSES.with_borrow_mut(|presses| presses.push((serial, action)));
+                    // The binding's answer to a write: its Check route, saving.
+                    if matches!(action, Action::Save | Action::Restore) {
+                        model.set(Section {
+                            route: Route {
+                                serial: start.route.serial + 1,
+                                target: Target::Check(1, ShortcutChord::DEFAULT),
+                            },
+                            candidate: None,
+                            saving: true,
+                            ..start
+                        });
+                    }
+                },
+                || ASKS.set(ASKS.get() + 1),
+            )
         }
     }
 
     fn mount(start: Section) -> (Core<ApproxTextEngine>, Vec<MountItem>) {
         START.set(Some(start));
         PRESSES.take();
+        ASKS.set(0);
         let mut core = Core::new(ApproxTextEngine, Size::new(Points(440.0), Points(500.0)));
         core.mount_root(&Root::new::<Writes>(|| ()));
         let items = core.commit().expect("section mounted").items;
@@ -622,6 +652,32 @@ pub(super) mod tests {
             .expect("control")
     }
 
+    /// Only keys lost for want of the grant offer to ask for it, and only its press asks, once,
+    /// with no editor action. Mutations: offer it for any loss; ask on mount.
+    #[test]
+    fn only_keys_lost_for_the_grant_offer_the_ask_and_only_its_press_asks() {
+        let allow = "Allow Input Monitoring…";
+        for role in [
+            KeysState::Armed,
+            KeysState::Unwired,
+            KeysState::Lost(KeysLoss::Failed),
+        ] {
+            let (_, items) = mount(Section::project(&Binding::default(), role));
+            let offered = items
+                .iter()
+                .any(|item| matches!(item, MountItem::Text { text, .. } if text.text == allow));
+            assert!(!offered, "{role:?}");
+            assert_eq!(ASKS.get(), 0, "{role:?}");
+        }
+        let lost = Section::project(&Binding::default(), KeysState::Lost(KeysLoss::NotGranted));
+        let (mut core, items) = mount(lost);
+        assert_eq!(ASKS.get(), 0, "mounting asks nothing");
+        let button = control(&items, allow);
+        assert!(core.component_event(button, EventKind::Press, &EventPayload::None));
+        assert_eq!(ASKS.get(), 1);
+        assert_eq!(PRESSES.take(), [], "no editor action");
+    }
+
     pub(in crate::platform) fn mounted_practice(
         start: Section,
     ) -> impl FnMut(Option<Section>) -> ([bool; 3], String) {
@@ -633,7 +689,9 @@ pub(super) mod tests {
         let status = items
             .iter()
             .find_map(|item| match item {
-                MountItem::Text { id, text, .. } if text.text.starts_with("Left Ctrl + F6\n") => {
+                MountItem::Text { id, text, .. }
+                    if text.text.starts_with(&format!("{LEFT_CTRL} + F6\n")) =>
+                {
                     Some(*id)
                 }
                 _ => None,
@@ -722,7 +780,9 @@ pub(super) mod tests {
         let section = Section::project(&binding, KeysState::Armed);
         assert_eq!(
             section.description(),
-            "Left Ctrl + F6\nThe custom shortcut is saved, but isn’t active outside this control."
+            format!(
+                "{LEFT_CTRL} + F6\nThe custom shortcut is saved, but isn’t active outside this control."
+            )
         );
         let (_core, items) = mount(Section::project(&binding, KeysState::Unwired));
         let labels: Vec<_> = items
@@ -732,8 +792,9 @@ pub(super) mod tests {
                 _ => None,
             })
             .collect();
-        let status = "Left Ctrl + F6\nThis build of Kumochi doesn’t listen for a shortcut yet.";
-        assert!(labels.contains(&status));
+        let status =
+            format!("{LEFT_CTRL} + F6\nThis build of Kumochi doesn’t listen for a shortcut yet.");
+        assert!(labels.contains(&status.as_str()));
         assert!(!labels.contains(&"Other apps can still respond to these keys."));
     }
 
@@ -750,8 +811,10 @@ pub(super) mod tests {
         assert_eq!(binding.checked(serial, Listener::Unavailable), None);
         assert_eq!(
             Section::project(&binding, KeysState::Unwired).description(),
-            "Left Ctrl + Left Alt\nThis build of Kumochi doesn’t listen for a shortcut yet.\n\
-             The saved combination isn’t supported. The profile uses the default choice."
+            format!(
+                "{DEFAULT}\nThis build of Kumochi doesn’t listen for a shortcut yet.\n\
+                 The saved combination isn’t supported. The profile uses the default choice."
+            )
         );
     }
 
@@ -804,9 +867,11 @@ pub(super) mod tests {
         assert!(candidate.can_press(Action::Save));
         assert_eq!(
             candidate.description(),
-            "Left Ctrl + Left Alt\nNot saved: Left Ctrl + F6\n\
-             Saving this turns off the default shortcut. The new shortcut is for Try it here only. \
-             Choose Restore default to use the default shortcut again."
+            format!(
+                "{DEFAULT}\nNot saved: {LEFT_CTRL} + F6\n\
+                 Saving this turns off the default shortcut. The new shortcut is for Try it here only. \
+                 Choose Restore default to use the default shortcut again."
+            )
         );
         assert_eq!(
             Section {
@@ -814,7 +879,7 @@ pub(super) mod tests {
                 ..candidate
             }
             .description(),
-            "Left Ctrl + Left Alt\nNot saved: Left Ctrl + Left Alt"
+            format!("{DEFAULT}\nNot saved: {DEFAULT}")
         );
     }
 

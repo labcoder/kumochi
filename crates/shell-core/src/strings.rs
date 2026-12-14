@@ -103,8 +103,14 @@ texts! {
     KeycapRightShift => "keycap-right-shift",
     KeycapWin => "keycap-win",
     KeycapRightWin => "keycap-right-win",
+    KeycapControl => "keycap-control",
+    KeycapRightControl => "keycap-right-control",
+    KeycapOption => "keycap-option",
+    KeycapCommand => "keycap-command",
+    KeycapRightCommand => "keycap-right-command",
     KeycapJoin => "keycap-join",
     PeekShortcutFailed => "peek-shortcut-failed",
+    PeekShortcutNotGranted => "peek-shortcut-not-granted",
     PeekCheckShortcut => "peek-check-shortcut",
     PeekCheckConnections => "peek-check-connections",
     PeekKeyboardOpen => "peek-keyboard-open",
@@ -628,6 +634,13 @@ texts! {
     ShortcutRightShift => "shortcut-right-shift",
     ShortcutLeftWin => "shortcut-left-win",
     ShortcutRightWin => "shortcut-right-win",
+    ShortcutLeftControl => "shortcut-left-control",
+    ShortcutRightControl => "shortcut-right-control",
+    ShortcutLeftOption => "shortcut-left-option",
+    ShortcutLeftCommand => "shortcut-left-command",
+    ShortcutRightCommand => "shortcut-right-command",
+    ShortcutNotGranted => "shortcut-not-granted",
+    ShortcutAllow => "shortcut-allow",
     // Delete everything
     EraseTooOld => "erase-too-old",
     EraseOthersLeft => "erase-others-left",
@@ -1105,23 +1118,28 @@ impl Strings {
         self.format("keycap-function", Some(&args))
     }
 
-    /// A chord's keycaps: a left key by its plain name, a right one by its side, then the function
-    /// key.
+    /// A chord's keycaps in this platform's key names: a left key by its plain name, a right one by
+    /// its side, then the function key.
     pub fn keycaps(&self, chord: ShortcutChord) -> Vec<String> {
-        let caps = [
-            (1, Text::KeycapCtrl),
-            (2, Text::KeycapRightCtrl),
-            (4, Text::KeycapAlt),
-            (16, Text::KeycapShift),
-            (32, Text::KeycapRightShift),
-            (64, Text::KeycapWin),
-            (128, Text::KeycapRightWin),
-        ];
-        caps.into_iter()
-            .filter(|(bit, _)| chord.modifiers() & bit != 0)
-            .map(|(_, cap)| self.get(cap))
+        crate::platform::KEY_NAMES
+            .into_iter()
+            .filter(|(bit, ..)| chord.modifiers() & bit != 0)
+            .map(|(_, cap, _)| self.get(cap))
             .chain(chord.function().map(|key| self.function_key(key)))
             .collect()
+    }
+
+    /// A chord by every key's sided name in this platform's key names, such as "Left Ctrl + F6".
+    pub fn shortcut_name(&self, chord: ShortcutChord) -> String {
+        let mut keys: Vec<_> = crate::platform::KEY_NAMES
+            .into_iter()
+            .filter(|(bit, ..)| chord.modifiers() & bit != 0)
+            .map(|(.., name)| self.get(name))
+            .collect();
+        if let Some(function) = chord.function() {
+            keys.push(format!("F{function}"));
+        }
+        keys.join(" + ")
     }
 
     /// A line naming a chord's keys in words, such as "Hold Ctrl + Alt to speak".
@@ -1410,29 +1428,49 @@ mod tests {
         assert_eq!(missing, []);
     }
 
+    /// Each platform's keyboard: the default chord's keycaps, a three-key chord's keycaps, the
+    /// default's words and the three-key chord's sided name.
+    const MAC: ([&str; 2], [&str; 3], &str, &str) = (
+        ["Control", "Option"],
+        ["Right Control", "Command", "F9"],
+        "Control + Option",
+        "Right Control + Left Command + F9",
+    );
+    const PC: ([&str; 2], [&str; 3], &str, &str) = (
+        ["Ctrl", "Alt"],
+        ["Right Ctrl", "Win", "F9"],
+        "Ctrl + Alt",
+        "Right Ctrl + Left Windows + F9",
+    );
+    const KEYS: ([&str; 2], [&str; 3], &str, &str) =
+        if cfg!(target_os = "macos") { MAC } else { PC };
+
     #[test]
     fn keycaps_name_each_key_of_a_chord_and_the_talk_line_joins_them() {
         let strings = Strings::english();
         let three = ShortcutChord::new(2 | 64, Some(9)).unwrap();
-        assert_eq!(strings.keycaps(ShortcutChord::DEFAULT), ["Ctrl", "Alt"]);
-        assert_eq!(strings.keycaps(three), ["Right Ctrl", "Win", "F9"]);
+        let (default, caps, words, name) = KEYS;
+        assert_eq!(strings.keycaps(ShortcutChord::DEFAULT), default);
+        assert_eq!(strings.keycaps(three), caps);
         assert_eq!(
             strings.with_keys(Text::MessageTalkKeys, ShortcutChord::DEFAULT),
-            "Hold Ctrl + Alt to speak"
+            format!("Hold {words} to speak")
         );
+        assert_eq!(strings.shortcut_name(three), name);
     }
 
     #[test]
     fn the_greeting_howto_names_the_chord_it_is_given() {
         let strings = Strings::english();
         let three = ShortcutChord::new(2 | 64, Some(9)).unwrap();
+        let (_, caps, words, _) = KEYS;
         assert_eq!(
             strings.with_keys(Text::ChatGreetingHowto, ShortcutChord::DEFAULT),
-            "Type below, or hold Ctrl + Alt to speak"
+            format!("Type below, or hold {words} to speak")
         );
         assert_eq!(
             strings.with_keys(Text::ChatGreetingHowto, three),
-            "Type below, or hold Right Ctrl + Win + F9 to speak"
+            format!("Type below, or hold {} to speak", caps.join(" + "))
         );
     }
 
@@ -1584,6 +1622,45 @@ mod tests {
                 "What should Mochi call you?".to_owned(),
                 "Optional. It's sent to the model you chat with, so Mochi can use it.".to_owned()
             ]
+        );
+    }
+
+    /// Both keyboards name the same modifier bits, each with a keycap and a sided name in the
+    /// catalog; a PC's names are the ones Windows always showed.
+    #[test]
+    fn both_keyboards_name_every_chord_modifier() {
+        use crate::platform::{KeyNames, MAC_KEYS, PC_KEYS};
+
+        let strings = Strings::english();
+        let named = |keys: KeyNames| {
+            keys.map(|(bit, keycap, sided)| (bit, strings.get(keycap), strings.get(sided)))
+        };
+        let expected = |names: [(u8, &str, &str); 7]| {
+            names.map(|(bit, keycap, sided)| (bit, keycap.to_owned(), sided.to_owned()))
+        };
+        assert_eq!(
+            named(PC_KEYS),
+            expected([
+                (1, "Ctrl", "Left Ctrl"),
+                (2, "Right Ctrl", "Right Ctrl"),
+                (4, "Alt", "Left Alt"),
+                (16, "Shift", "Left Shift"),
+                (32, "Right Shift", "Right Shift"),
+                (64, "Win", "Left Windows"),
+                (128, "Right Win", "Right Windows"),
+            ])
+        );
+        assert_eq!(
+            named(MAC_KEYS),
+            expected([
+                (1, "Control", "Left Control"),
+                (2, "Right Control", "Right Control"),
+                (4, "Option", "Left Option"),
+                (16, "Shift", "Left Shift"),
+                (32, "Right Shift", "Right Shift"),
+                (64, "Command", "Left Command"),
+                (128, "Right Command", "Right Command"),
+            ])
         );
     }
 

@@ -4,9 +4,11 @@ On Windows, the default shortcut is **left Ctrl + left Alt**. On a Mac it's the 
 **left Control + left Option**. Kumochi listens from any app without taking those keys from it.
 
 On a Mac, the first-light build listens only once you allow it: turn Kumochi on in **System
-Settings → Privacy & Security → Input Monitoring**, then open Kumochi again. Kumochi never asks
-for this. Until you allow it, Kumochi says it can't hear your shortcut, and Settings says the
-shortcut listener is unavailable. Input Monitoring lets an app see the keys you press. Kumochi
+Settings → Privacy & Security → Input Monitoring**, then quit Kumochi and open it again; opening
+its window isn't enough. Until you allow it, Kumochi says it needs Input Monitoring, and the
+Shortcut section in Settings and Welcome offers **Allow Input Monitoring…**. If macOS hasn't
+asked before, the button can show its request; otherwise it opens Input Monitoring. Kumochi asks
+only when you press it. Input Monitoring lets an app see the keys you press. Kumochi
 uses only when left Control and left Option go down and up, and whether another key was pressed
 with them; it keeps nothing you type and sends none of it anywhere. To stop it listening, turn
 Kumochi off in Input Monitoring. You can't change or practice a shortcut in Settings or Welcome on

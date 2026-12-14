@@ -873,6 +873,7 @@ fn rule() -> View {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::shortcut::names::TALK;
     use kumochi_shell_core::strings::Strings;
 
     #[test]
@@ -880,9 +881,14 @@ mod tests {
         let strings = Strings::english();
         let chord = ShortcutChord::new(2 | 64, Some(9)).unwrap();
         assert_eq!(greeting_hint(&strings, None), "Type a message below.");
+        let keys = if cfg!(target_os = "macos") {
+            "Right Control + Command + F9"
+        } else {
+            "Right Ctrl + Win + F9"
+        };
         assert_eq!(
             greeting_hint(&strings, Some(chord)),
-            "Type below, or hold Right Ctrl + Win + F9 to speak"
+            format!("Type below, or hold {keys} to speak")
         );
     }
 
@@ -920,7 +926,7 @@ mod tests {
         core.mount_root(&Root::new::<Greeting>(|| ()));
         assert_eq!(
             said(&mut core).as_deref(),
-            Some("Type below, or hold Ctrl + Alt to speak")
+            Some(format!("Type below, or hold {TALK} to speak").as_str())
         );
         crate::platform::shortcut::lose_keys_now();
         core.run_component_tasks();

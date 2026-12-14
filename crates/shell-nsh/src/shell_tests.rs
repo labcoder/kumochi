@@ -19,6 +19,7 @@ use kumochi_shell_core::speaker::Command;
 use super::hold::tests as hold_tests;
 use super::*;
 use crate::platform::backstop::Limit;
+use crate::platform::shortcut::names::{DEFAULT, LEFT_CTRL, TALK};
 use crate::ui::theme::Backdrop;
 
 #[path = "shell/chat/compose_tests.rs"]
@@ -2463,7 +2464,11 @@ fn an_older_dispatchers_or_another_holds_end_leaves_the_current_hold() {
 fn keys_that_failed_or_arent_wired_open_nothing_for_good() {
     let now = Instant::now();
     let (mut shell, _) = placed(LinkHandle::detached(), now);
-    assert!(shell.native(NativeEvent::KeysLost, now).is_none());
+    assert!(
+        shell
+            .native(NativeEvent::KeysLost(KeysLoss::Failed), now)
+            .is_none()
+    );
     keyed(&mut shell, 2, KeyEffect::OpenInput);
     assert!(owed(&mut shell).is_empty(), "not even a newer dispatcher's");
     let mut unwired = Shell::new(LinkHandle::detached());
@@ -2540,7 +2545,7 @@ fn a_build_without_keys_shows_no_shortcut_failure() {
     assert_eq!((copy.second.as_str(), copy.action), ("", None));
     assert_eq!(
         section.description(),
-        "Left Ctrl + Left Alt\nThis build of Kumochi doesn’t listen for a shortcut yet."
+        format!("{DEFAULT}\nThis build of Kumochi doesn’t listen for a shortcut yet.")
     );
 }
 
@@ -2552,7 +2557,7 @@ fn a_saved_custom_shortcut_still_reports_the_missing_backend() {
     assert_eq!(section.route.target, ShortcutTarget::Off);
     assert_eq!(
         section.description(),
-        "Left Ctrl + F6\nThis build of Kumochi doesn’t listen for a shortcut yet."
+        format!("{LEFT_CTRL} + F6\nThis build of Kumochi doesn’t listen for a shortcut yet.")
     );
 }
 
@@ -2627,12 +2632,12 @@ fn permanent_keys_loss_disables_the_mounted_custom_shortcut() {
     assert_eq!(disabled, [false; 3]);
     assert_eq!(status.lines().nth(1), Some("Double tap detected."));
 
-    shell.native(NativeEvent::KeysLost, now);
+    shell.native(NativeEvent::KeysLost(KeysLoss::Failed), now);
     let (disabled, status) = mounted(next_section(&mut shell));
     assert_eq!(disabled, [true; 3]);
     assert_eq!(
         status,
-        "Left Ctrl + F6\nThe shortcut listener is unavailable."
+        format!("{LEFT_CTRL} + F6\nThe shortcut listener is unavailable.")
     );
 }
 
@@ -2649,12 +2654,12 @@ fn the_systems_report_arms_the_editor_and_lost_keys_leave_it_unavailable() {
     shell.apply(LinkEvent::Connected(session(1)));
     shell.apply(settings_at(1, DockPosition::TopCenter));
     assert_eq!(shell.keys.state, KeysState::Armed);
-    assert_eq!(shell.shortcut.description(), "Left Ctrl + Left Alt");
-    shell.native(NativeEvent::KeysLost, now);
-    assert_eq!(shell.keys.state, KeysState::Lost);
+    assert_eq!(shell.shortcut.description(), DEFAULT);
+    shell.native(NativeEvent::KeysLost(KeysLoss::Failed), now);
+    assert_eq!(shell.keys.state, KeysState::Lost(KeysLoss::Failed));
     assert_eq!(
         shell.shortcut.description(),
-        "Left Ctrl + Left Alt\nThe shortcut listener is unavailable."
+        format!("{DEFAULT}\nThe shortcut listener is unavailable.")
     );
 }
 
@@ -2706,11 +2711,11 @@ fn keys_loss_keeps_an_issued_shortcut_save_until_its_answer() {
         let writing = shell.shortcut.route;
         assert_eq!(writing.target, ShortcutTarget::Off);
 
-        shell.native(NativeEvent::KeysLost, now);
+        shell.native(NativeEvent::KeysLost(KeysLoss::Failed), now);
         assert_eq!(shell.shortcut.route, writing);
         assert_eq!(
             shell.shortcut.description(),
-            "Left Ctrl + Left Alt\nSaving shortcut…\nThe shortcut listener is unavailable."
+            format!("{DEFAULT}\nSaving shortcut…\nThe shortcut listener is unavailable.")
         );
 
         let mut reply = settings();
@@ -2723,15 +2728,48 @@ fn keys_loss_keeps_an_issued_shortcut_save_until_its_answer() {
                 generation: 1,
                 error: ErrorKey::SettingsRefused.into(),
             });
-            "Left Ctrl + Left Alt\nThe shortcut wasn’t saved.\nThe shortcut listener is unavailable."
+            format!("{DEFAULT}\nThe shortcut wasn’t saved.\nThe shortcut listener is unavailable.")
         } else {
             view.shortcut = ShortcutView::Custom(chord);
-            "Left Ctrl + F6\nThe shortcut listener is unavailable."
+            format!("{LEFT_CTRL} + F6\nThe shortcut listener is unavailable.")
         };
         shell.apply(reply);
         assert_eq!(shell.shortcut.route.target, ShortcutTarget::Off);
         assert_eq!(shell.shortcut.description(), status);
     }
+}
+
+/// Keys lost for want of the grant name Input Monitoring, in the peek and in the editor, where
+/// any other loss keeps its words. Mutations: tell the grant's loss as any other, in the peek; in
+/// the editor.
+#[test]
+fn keys_lost_for_the_grant_name_input_monitoring_in_the_peek_and_the_editor() {
+    let (lost, section) = first_light_peek(
+        WIRED,
+        Some(NativeEvent::KeysLost(KeysLoss::NotGranted)),
+        ShortcutView::Default,
+    );
+    assert_eq!(
+        (
+            lost.first.as_str(),
+            lost.second.as_str(),
+            lost.destructive,
+            lost.hint
+        ),
+        (
+            "Kumochi needs Input Monitoring.",
+            "Check your shortcut settings.",
+            true,
+            None
+        )
+    );
+    assert_eq!(
+        section.description(),
+        format!(
+            "{DEFAULT}\nTurn on Kumochi in Privacy & Security › Input Monitoring, then quit and \
+             reopen Kumochi."
+        )
+    );
 }
 
 /// Windows wires the keys, so keys it then loses still fail the shortcut, and keys it keeps still
@@ -2742,18 +2780,21 @@ fn wired_keys_show_their_hint_until_lost_and_then_the_failure() {
     assert_eq!((armed.first.as_str(), armed.destructive), ("Ready", false));
     assert_eq!(
         armed.hint.expect("armed hint").sentence(),
-        "Double tap Ctrl + Alt to write"
+        format!("Double tap {TALK} to write")
     );
-    assert_eq!(section.description(), "Left Ctrl + Left Alt");
-    let (lost, section) =
-        first_light_peek(WIRED, Some(NativeEvent::KeysLost), ShortcutView::Default);
+    assert_eq!(section.description(), DEFAULT);
+    let (lost, section) = first_light_peek(
+        WIRED,
+        Some(NativeEvent::KeysLost(KeysLoss::Failed)),
+        ShortcutView::Default,
+    );
     assert_eq!(
         (lost.first.as_str(), lost.destructive, lost.hint),
         ("Kumochi can’t hear your shortcut.", true, None)
     );
     assert_eq!(
         section.description(),
-        "Left Ctrl + Left Alt\nThe shortcut listener is unavailable."
+        format!("{DEFAULT}\nThe shortcut listener is unavailable.")
     );
 }
 

@@ -1,4 +1,3 @@
-#[cfg(windows)]
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -14,7 +13,6 @@ use tokio::sync::mpsc as async_mpsc;
 
 use super::*;
 use crate::test_support::Scratch;
-#[cfg(windows)]
 use crate::test_support::{Captured, SENTINEL};
 
 const MODEL: ModelFile = ModelFile {
@@ -42,14 +40,12 @@ impl Reply {
         Self::raw("HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nabcdef")
     }
 
-    #[cfg(windows)]
     fn redirect(location: &str) -> Self {
         Self::raw(&format!(
             "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
         ))
     }
 
-    #[cfg(windows)]
     fn stalled() -> Self {
         Self {
             wire: b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nabc".to_vec(),
@@ -61,13 +57,6 @@ impl Reply {
 struct Server {
     base: Url,
     root: Vec<u8>,
-    #[cfg_attr(
-        not(windows),
-        expect(
-            dead_code,
-            reason = "the portable TLS fixture keeps the request receiver alive even when the test does not inspect headers"
-        )
-    )]
     requests: async_mpsc::UnboundedReceiver<String>,
     accepted: Arc<AtomicUsize>,
     stop: Arc<AtomicBool>,
@@ -235,8 +224,37 @@ fn part_path(downloader: &Downloader) -> PathBuf {
     final_path(downloader).with_file_name("fixture.bin.part")
 }
 
+/// Creates `dir` and its missing parents as the adapter would: private on Unix.
+fn folders(dir: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(fs::DirBuilder::new().recursive(true), 0o700)
+        .create(dir)
+        .expect("valid voice fixture");
+    #[cfg(not(unix))]
+    fs::create_dir_all(dir).expect("valid voice fixture");
+}
+
+/// Writes `bytes` at `path` as the adapter would leave them, replacing what's there. On Unix,
+/// a `.part` is writable by its owner alone and anything else is sealed.
 fn seed(path: &Path, bytes: &[u8]) {
-    fs::create_dir_all(path.parent().expect("valid voice fixture")).expect("valid voice fixture");
+    folders(path.parent().expect("valid voice fixture"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        match fs::remove_file(path) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => panic!("replace: {error}"),
+            _ => {}
+        }
+        let sealed = path.extension() != Some("part".as_ref());
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(if sealed { 0o400 } else { 0o600 })
+            .open(path)
+            .and_then(|mut file| file.write_all(bytes))
+            .expect("valid voice fixture");
+    }
+    #[cfg(not(unix))]
     fs::write(path, bytes).expect("valid voice fixture");
 }
 
@@ -270,20 +288,30 @@ async fn model_paths_refuse_a_redirected_installed_root_without_changing_bytes()
     assert_eq!(server.accepted.load(Ordering::SeqCst), 0);
 }
 
-#[cfg(windows)]
 #[tokio::test]
+#[cfg_attr(
+    not(windows),
+    ignore = "needs protected model storage, which OSC-1509 activates on the Mac, and a canonical, \
+              empty, private 0700 APFS fixture parent, one row at a time: \
+              `STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test -p kumochi-brain --lib \
+              voice::download::tests::model_paths_refuse_a_hard_linked_partial_without_changing_its_alias -- --ignored --exact --test-threads=1`"
+)]
 async fn model_paths_refuse_a_hard_linked_partial_without_changing_its_alias() {
     let server = Server::start(vec![Reply::full()]);
     let (scratch, downloader) = server.downloader();
     let victim = scratch.dir().join("original");
     seed(&victim, b"abc");
     let partial = part_path(&downloader);
-    fs::create_dir_all(partial.parent().unwrap()).unwrap();
+    folders(partial.parent().unwrap());
     fs::hard_link(&victim, &partial).unwrap();
     assert_eq!(fetch(&downloader).await.0, Err(DownloadError::ModelPath));
     assert_eq!(fs::read(&victim).unwrap(), b"abc");
     assert_eq!(fs::read(&partial).unwrap(), b"abc");
     assert_eq!(server.accepted.load(Ordering::SeqCst), 0);
+    // The control: with its alias gone, the same partial in the same folders is admitted.
+    fs::remove_file(&victim).unwrap();
+    assert_eq!(fetch(&downloader).await.0, Ok(()));
+    assert_eq!(fs::read(final_path(&downloader)).unwrap(), b"abcdef");
 }
 
 #[cfg(windows)]
@@ -334,8 +362,15 @@ async fn model_review_h1_held_empty_directory_cannot_redirect_partial_creation()
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[tokio::test]
+#[cfg_attr(
+    not(windows),
+    ignore = "needs protected model storage, which OSC-1509 activates on the Mac, and a canonical, \
+              empty, private 0700 APFS fixture parent, one row at a time: \
+              `STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test -p kumochi-brain --lib \
+              voice::download::tests::model_review_acquisition_refusal_preserves_an_earlier_invalid_final -- --ignored --exact --test-threads=1`"
+)]
 async fn model_review_acquisition_refusal_preserves_an_earlier_invalid_final() {
     let server = Server::start(vec![Reply::full()]);
     let (_scratch, downloader) = server.downloader();
@@ -371,8 +406,15 @@ async fn model_review_acquisition_refusal_preserves_an_earlier_invalid_final() {
     assert_eq!(server.accepted.load(Ordering::SeqCst), 0);
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[tokio::test]
+#[cfg_attr(
+    not(windows),
+    ignore = "needs protected model storage, which OSC-1509 activates on the Mac, and a canonical, \
+              empty, private 0700 APFS fixture parent, one row at a time: \
+              `STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test -p kumochi-brain --lib \
+              voice::download::tests::a_cancel_once_the_partials_are_held_keeps_an_earlier_invalid_final -- --ignored --exact --test-threads=1`"
+)]
 async fn a_cancel_once_the_partials_are_held_keeps_an_earlier_invalid_final() {
     let server = Server::start(vec![Reply::full()]);
     let (_scratch, downloader) = server.downloader();
@@ -404,8 +446,15 @@ async fn a_cancel_once_the_partials_are_held_keeps_an_earlier_invalid_final() {
     assert_eq!(server.accepted.load(Ordering::SeqCst), 0);
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[tokio::test]
+#[cfg_attr(
+    not(windows),
+    ignore = "needs protected model storage, which OSC-1509 activates on the Mac, and a canonical, \
+              empty, private 0700 APFS fixture parent, one row at a time: \
+              `STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test -p kumochi-brain --lib \
+              voice::download::tests::a_cancel_after_an_earlier_publish_keeps_a_later_invalid_final -- --ignored --exact --test-threads=1`"
+)]
 async fn a_cancel_after_an_earlier_publish_keeps_a_later_invalid_final() {
     let server = Server::start(vec![Reply::full()]);
     let (_scratch, downloader) = server.downloader();
@@ -614,8 +663,14 @@ async fn model_paths_refuse_unc_without_contacting_it() {
     assert_eq!(server.accepted.load(Ordering::SeqCst), 0);
 }
 
-#[cfg(windows)]
 #[tokio::test]
+#[cfg_attr(
+    not(windows),
+    ignore = "needs protected model storage, which OSC-1509 activates on the Mac, and a canonical, \
+              empty, private 0700 APFS fixture parent, one row at a time: \
+              `STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test -p kumochi-brain --lib \
+              voice::download::tests::model_paths_preflight_the_whole_attempt_before_removing_an_earlier_bad_final -- --ignored --exact --test-threads=1`"
+)]
 async fn model_paths_preflight_the_whole_attempt_before_removing_an_earlier_bad_final() {
     let server = Server::start(vec![]);
     let (scratch, downloader) = server.downloader();
@@ -646,8 +701,14 @@ async fn model_paths_preflight_the_whole_attempt_before_removing_an_earlier_bad_
     assert_eq!(server.accepted.load(Ordering::SeqCst), 0);
 }
 
-#[cfg(windows)]
 #[tokio::test]
+#[cfg_attr(
+    not(windows),
+    ignore = "needs protected model storage, which OSC-1509 activates on the Mac, and a canonical, \
+              empty, private 0700 APFS fixture parent, one row at a time: \
+              `STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test -p kumochi-brain --lib \
+              voice::download::tests::sizes_exact_over_short_empty_and_missing_length -- --ignored --exact --test-threads=1`"
+)]
 async fn sizes_exact_over_short_empty_and_missing_length() {
     for (wire, expected, kept) in [
         (
@@ -724,8 +785,14 @@ async fn sizes_exact_over_short_empty_and_missing_length() {
     }
 }
 
-#[cfg(windows)]
 #[tokio::test]
+#[cfg_attr(
+    not(windows),
+    ignore = "needs protected model storage, which OSC-1509 activates on the Mac, and a canonical, \
+              empty, private 0700 APFS fixture parent, one row at a time: \
+              `STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test -p kumochi-brain --lib \
+              voice::download::tests::truncated_response_resumes_with_exact_headers -- --ignored --exact --test-threads=1`"
+)]
 async fn truncated_response_resumes_with_exact_headers() {
     let mut server = Server::start(vec![
         Reply::raw("HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nabc"),
@@ -785,8 +852,14 @@ async fn truncated_response_resumes_with_exact_headers() {
     assert_eq!(headers(&second), expected, "only Range added on resume");
 }
 
-#[cfg(windows)]
 #[tokio::test]
+#[cfg_attr(
+    not(windows),
+    ignore = "needs protected model storage, which OSC-1509 activates on the Mac, and a canonical, \
+              empty, private 0700 APFS fixture parent, one row at a time: \
+              `STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test -p kumochi-brain --lib \
+              voice::download::tests::restart_statuses_and_the_single_restart_bound -- --ignored --exact --test-threads=1`"
+)]
 async fn restart_statuses_and_the_single_restart_bound() {
     for status in [
         "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 2-5/6\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
@@ -854,8 +927,14 @@ async fn restart_statuses_and_the_single_restart_bound() {
     );
 }
 
-#[cfg(windows)]
 #[tokio::test]
+#[cfg_attr(
+    not(windows),
+    ignore = "needs protected model storage, which OSC-1509 activates on the Mac, and a canonical, \
+              empty, private 0700 APFS fixture parent, one row at a time: \
+              `STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test -p kumochi-brain --lib \
+              voice::download::tests::existing_files_crash_partials_and_exclusive_lock -- --ignored --exact --test-threads=1`"
+)]
 async fn existing_files_crash_partials_and_exclusive_lock() {
     let server = Server::start(vec![Reply::full()]);
     let (_scratch, downloader) = server.downloader();
@@ -926,8 +1005,14 @@ async fn existing_files_crash_partials_and_exclusive_lock() {
     );
 }
 
-#[cfg(windows)]
 #[tokio::test]
+#[cfg_attr(
+    not(windows),
+    ignore = "needs protected model storage, which OSC-1509 activates on the Mac, and a canonical, \
+              empty, private 0700 APFS fixture parent, one row at a time: \
+              `STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test -p kumochi-brain --lib \
+              voice::download::tests::corrupt_final_is_removed_before_request_and_hash_failures_delete_partials -- --ignored --exact --test-threads=1`"
+)]
 async fn corrupt_final_is_removed_before_request_and_hash_failures_delete_partials() {
     let mut server = Server::start(vec![Reply::stalled()]);
     let (_scratch, downloader) = server.downloader();
@@ -968,8 +1053,14 @@ async fn corrupt_final_is_removed_before_request_and_hash_failures_delete_partia
     );
 }
 
-#[cfg(windows)]
 #[tokio::test]
+#[cfg_attr(
+    not(windows),
+    ignore = "needs protected model storage, which OSC-1509 activates on the Mac, and a canonical, \
+              empty, private 0700 APFS fixture parent, one row at a time: \
+              `STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test -p kumochi-brain --lib \
+              voice::download::tests::free_space_exact_need_one_under_and_resume_credit -- --ignored --exact --test-threads=1`"
+)]
 async fn free_space_exact_need_one_under_and_resume_credit() {
     for (prefix, available, expected, needed) in [
         (b"".as_slice(), 7, Ok(()), 7),
@@ -1029,8 +1120,14 @@ async fn free_space_exact_need_one_under_and_resume_credit() {
     }
 }
 
-#[cfg(windows)]
 #[tokio::test]
+#[cfg_attr(
+    not(windows),
+    ignore = "needs protected model storage, which OSC-1509 activates on the Mac, and a canonical, \
+              empty, private 0700 APFS fixture parent, one row at a time: \
+              `STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test -p kumochi-brain --lib \
+              voice::download::tests::part_space_and_progress_are_aggregated_before_the_first_request -- --ignored --exact --test-threads=1`"
+)]
 async fn part_space_and_progress_are_aggregated_before_the_first_request() {
     let server = Server::start(vec![Reply::full(), Reply::full()]);
     let (_scratch, mut downloader) = server.downloader();
@@ -1094,8 +1191,14 @@ async fn part_space_and_progress_are_aggregated_before_the_first_request() {
     );
 }
 
-#[cfg(windows)]
 #[tokio::test]
+#[cfg_attr(
+    not(windows),
+    ignore = "needs protected model storage, which OSC-1509 activates on the Mac, and a canonical, \
+              empty, private 0700 APFS fixture parent, one row at a time: \
+              `STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test -p kumochi-brain --lib \
+              voice::download::tests::transient_statuses_keep_partial_without_retry -- --ignored --exact --test-threads=1`"
+)]
 async fn transient_statuses_keep_partial_without_retry() {
     for (status, expected) in [
         (429, DownloadError::Transport),
@@ -1119,8 +1222,14 @@ async fn transient_statuses_keep_partial_without_retry() {
     }
 }
 
-#[cfg(windows)]
 #[tokio::test]
+#[cfg_attr(
+    not(windows),
+    ignore = "needs protected model storage, which OSC-1509 activates on the Mac, and a canonical, \
+              empty, private 0700 APFS fixture parent, one row at a time: \
+              `STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test -p kumochi-brain --lib \
+              voice::download::tests::redirects_five_pass_six_fail_and_never_send_referer -- --ignored --exact --test-threads=1`"
+)]
 async fn redirects_five_pass_six_fail_and_never_send_referer() {
     for hops in [5, 6] {
         let captured = Captured::default();
@@ -1168,8 +1277,14 @@ async fn redirects_five_pass_six_fail_and_never_send_referer() {
     }
 }
 
-#[cfg(windows)]
 #[tokio::test]
+#[cfg_attr(
+    not(windows),
+    ignore = "needs protected model storage, which OSC-1509 activates on the Mac, and a canonical, \
+              empty, private 0700 APFS fixture parent, one row at a time: \
+              `STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test -p kumochi-brain --lib \
+              voice::download::tests::redirects_and_first_url_refuse_untrusted_destinations -- --ignored --exact --test-threads=1`"
+)]
 async fn redirects_and_first_url_refuse_untrusted_destinations() {
     for location in [
         "https://off-list.invalid/model",
@@ -1305,7 +1420,6 @@ fn production_host_policy_and_parser_boundaries() {
     }
 }
 
-#[cfg(windows)]
 async fn wait_for_prefix(path: &Path) {
     let started = std::time::Instant::now();
     while started.elapsed() < Duration::from_secs(4) {
@@ -1317,8 +1431,14 @@ async fn wait_for_prefix(path: &Path) {
     panic!("fixture prefix was not written");
 }
 
-#[cfg(windows)]
 #[tokio::test]
+#[cfg_attr(
+    not(windows),
+    ignore = "needs protected model storage, which OSC-1509 activates on the Mac, and a canonical, \
+              empty, private 0700 APFS fixture parent, one row at a time: \
+              `STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test -p kumochi-brain --lib \
+              voice::download::tests::cancel_mid_file_keeps_prefix_and_next_fetch_resumes -- --ignored --exact --test-threads=1`"
+)]
 async fn cancel_mid_file_keeps_prefix_and_next_fetch_resumes() {
     let server = Server::start(vec![
         Reply::stalled(),
@@ -1391,8 +1511,14 @@ async fn cancellation_during_prefix_rehash_and_closed_cancel_channel() {
     );
 }
 
-#[cfg(windows)]
 #[tokio::test(start_paused = true)]
+#[cfg_attr(
+    not(windows),
+    ignore = "needs protected model storage, which OSC-1509 activates on the Mac, and a canonical, \
+              empty, private 0700 APFS fixture parent, one row at a time: \
+              `STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test -p kumochi-brain --lib \
+              voice::download::tests::stalled_body_times_out_at_exactly_thirty_seconds -- --ignored --exact --test-threads=1`"
+)]
 async fn stalled_body_times_out_at_exactly_thirty_seconds() {
     let spinner = tokio::spawn(async {
         loop {
@@ -1519,8 +1645,14 @@ async fn construction_makes_no_request_and_bad_roots_fail_closed() {
     }
 }
 
-#[cfg(windows)]
 #[tokio::test]
+#[cfg_attr(
+    not(windows),
+    ignore = "needs protected model storage, which OSC-1509 activates on the Mac, and a canonical, \
+              empty, private 0700 APFS fixture parent, one row at a time: \
+              `STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test -p kumochi-brain --lib \
+              voice::download::tests::mismatched_length_is_refused_before_waiting_for_body -- --ignored --exact --test-threads=1`"
+)]
 async fn mismatched_length_is_refused_before_waiting_for_body() {
     let server = Server::start(vec![Reply {
         wire: b"HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\n".to_vec(),
@@ -1535,8 +1667,14 @@ async fn mismatched_length_is_refused_before_waiting_for_body() {
     assert!(!part_path(&downloader).exists(), "bad-size partial removed");
 }
 
-#[cfg(windows)]
 #[tokio::test]
+#[cfg_attr(
+    not(windows),
+    ignore = "needs protected model storage, which OSC-1509 activates on the Mac, and a canonical, \
+              empty, private 0700 APFS fixture parent, one row at a time: \
+              `STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test -p kumochi-brain --lib \
+              voice::download::tests::cancelled_public_fetch_sends_nothing_and_preserves_partial -- --ignored --exact --test-threads=1`"
+)]
 async fn cancelled_public_fetch_sends_nothing_and_preserves_partial() {
     fn send_future<T: Send>(value: T) -> T {
         value
@@ -1564,8 +1702,14 @@ async fn cancelled_public_fetch_sends_nothing_and_preserves_partial() {
     assert_eq!(server.accepted.load(Ordering::SeqCst), 0, "no request");
 }
 
-#[cfg(windows)]
 #[tokio::test(start_paused = true)]
+#[cfg_attr(
+    not(windows),
+    ignore = "needs protected model storage, which OSC-1509 activates on the Mac, and a canonical, \
+              empty, private 0700 APFS fixture parent, one row at a time: \
+              `STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test -p kumochi-brain --lib \
+              voice::download::tests::connection_and_tls_handshake_have_a_thirty_second_deadline -- --ignored --exact --test-threads=1`"
+)]
 async fn connection_and_tls_handshake_have_a_thirty_second_deadline() {
     let spinner = tokio::spawn(async {
         loop {
@@ -1720,7 +1864,6 @@ fn only_the_natives_archive_may_redirect_to_githubs_asset_host() {
 }
 
 /// A 200 carrying `bytes` whole, and their pin as the GPU part's archive.
-#[cfg(windows)]
 fn served_archive(bytes: &[u8]) -> (Reply, &'static ModelFile) {
     let length = u64::try_from(bytes.len()).expect("valid voice fixture");
     let mut wire =
@@ -1738,7 +1881,6 @@ fn served_archive(bytes: &[u8]) -> (Reply, &'static ModelFile) {
 }
 
 /// The names in `dir`, sorted.
-#[cfg(windows)]
 fn listed(dir: &Path) -> Vec<std::ffi::OsString> {
     let mut names = fs::read_dir(dir)
         .expect("valid voice fixture")
@@ -1748,8 +1890,14 @@ fn listed(dir: &Path) -> Vec<std::ffi::OsString> {
     names
 }
 
-#[cfg(windows)]
 #[tokio::test]
+#[cfg_attr(
+    not(windows),
+    ignore = "needs protected model storage, which OSC-1509 activates on the Mac, and a canonical, \
+              empty, private 0700 APFS fixture parent, one row at a time: \
+              `STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test -p kumochi-brain --lib \
+              voice::download::tests::natives_are_published_together_or_not_at_all_and_the_archive_always_goes -- --ignored --exact --test-threads=1`"
+)]
 async fn natives_are_published_together_or_not_at_all_and_the_archive_always_goes() {
     use super::archive::tests::{A, B, archive, entry, pin};
 
@@ -1793,11 +1941,11 @@ async fn natives_are_published_together_or_not_at_all_and_the_archive_always_goe
     }
 }
 
+#[cfg(any(windows, target_os = "macos"))]
 /// Opens the worker's gate when dropped, so no exit path leaves a blocking task waiting.
-#[cfg(windows)]
 struct Gate(Option<mpsc::Sender<()>>);
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 impl Drop for Gate {
     fn drop(&mut self) {
         if let Some(open) = self.0.take() {
@@ -1808,8 +1956,15 @@ impl Drop for Gate {
 
 /// A fetch dropped while its worker extracts leaves every partial with that worker: nothing else
 /// can take one until the worker has finished.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[tokio::test]
+#[cfg_attr(
+    not(windows),
+    ignore = "needs protected model storage, which OSC-1509 activates on the Mac, and a canonical, \
+              empty, private 0700 APFS fixture parent, one row at a time: \
+              `STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test -p kumochi-brain --lib \
+              voice::download::tests::a_dropped_unpack_leaves_its_partials_with_the_worker_until_it_ends -- --ignored --exact --test-threads=1`"
+)]
 async fn a_dropped_unpack_leaves_its_partials_with_the_worker_until_it_ends() {
     use super::archive::tests::{A, B, archive, entry, pin};
 
@@ -1875,8 +2030,15 @@ async fn a_dropped_unpack_leaves_its_partials_with_the_worker_until_it_ends() {
     );
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[tokio::test]
+#[cfg_attr(
+    not(windows),
+    ignore = "needs protected model storage, which OSC-1509 activates on the Mac, and a canonical, \
+              empty, private 0700 APFS fixture parent, one row at a time: \
+              `STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test -p kumochi-brain --lib \
+              voice::download::tests::a_publish_that_fails_partway_leaves_no_library_and_no_partial -- --ignored --exact --test-threads=1`"
+)]
 async fn a_publish_that_fails_partway_leaves_no_library_and_no_partial() {
     use super::archive::tests::{A, B, archive, entry, pin};
 
@@ -1975,8 +2137,14 @@ async fn a_failed_publish_rolls_back_only_the_libraries_it_published() {
     );
 }
 
-#[cfg(windows)]
 #[tokio::test]
+#[cfg_attr(
+    not(windows),
+    ignore = "needs protected model storage, which OSC-1509 activates on the Mac, and a canonical, \
+              empty, private 0700 APFS fixture parent, one row at a time: \
+              `STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test -p kumochi-brain --lib \
+              voice::download::tests::a_repair_whose_archive_fails_keeps_the_published_set -- --ignored --exact --test-threads=1`"
+)]
 async fn a_repair_whose_archive_fails_keeps_the_published_set() {
     use super::archive::tests::{A, B, archive, entry, pin};
 
@@ -2009,8 +2177,14 @@ async fn a_repair_whose_archive_fails_keeps_the_published_set() {
     assert_eq!(fs::read(dir.join("b.dll")).expect("valid voice fixture"), B);
 }
 
-#[cfg(windows)]
 #[tokio::test]
+#[cfg_attr(
+    not(windows),
+    ignore = "needs protected model storage, which OSC-1509 activates on the Mac, and a canonical, \
+              empty, private 0700 APFS fixture parent, one row at a time: \
+              `STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test -p kumochi-brain --lib \
+              voice::download::tests::a_whole_published_set_skips_the_archive_and_space_counts_the_libraries -- --ignored --exact --test-threads=1`"
+)]
 async fn a_whole_published_set_skips_the_archive_and_space_counts_the_libraries() {
     use super::archive::tests::{A, B, archive, entry, pin};
 

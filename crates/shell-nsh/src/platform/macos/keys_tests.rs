@@ -19,7 +19,7 @@ use kumochi_shell_core::voice::gates::CutView;
 use super::{DOCK, Lost, Mac, arm, talk_pressed, watch_with};
 use crate::platform::Host;
 use crate::platform::keys::{ChordKeys, Hold, Legacy};
-use crate::platform::shell::{HoldKey, KeyEffect, NativeEvent};
+use crate::platform::shell::{HoldKey, KeyEffect, KeysLoss, NativeEvent};
 
 /// Keys whose talk Esc is refused while `refuse` says so, and whose give-back is `trusted`.
 struct Fake {
@@ -138,23 +138,31 @@ fn a_hold_with_a_refused_talk_escape_retires_its_generation() {
     assert_eq!(effects(&told(&heard)), [KeyEffect::Ended(GestureId(1))]);
 }
 
-/// Without the grant the pump hears `KeysLost`, the hold is lost and nothing is armed. Mutation:
-/// keep the hold on a refusal.
+/// A refusal tells the pump `KeysLost`, saying a grant would help only without Input
+/// Monitoring; the hold is lost and nothing is armed. Mutations: keep the hold on a refusal; tell
+/// every refusal as not granted.
 #[test]
-fn not_granted_tells_keys_lost_and_arms_nothing() {
-    let (route, heard) = async_channel::unbounded();
-    let lost = Rc::new(Cell::new(0));
-    let counted = Rc::clone(&lost);
-    let hold = Rc::new(Hold::new(ready(), route, CutView::default(), move || {
-        counted.set(counted.get() + 1);
-    }));
-    let armed = arm(&hold, trusted(), |_, _| {
-        Err::<(), _>(KeysRefused::NotGranted)
-    });
-    assert_eq!(armed, None);
-    assert!(matches!(told(&heard)[..], [NativeEvent::KeysLost]));
-    assert_eq!((hold.lost(), lost.get()), (true, 1));
-    assert_eq!(hold.next_stamp(), None, "no later keys");
+fn a_refusal_tells_keys_lost_with_whether_a_grant_would_help_and_arms_nothing() {
+    for (why, loss) in [
+        (KeysRefused::NotGranted, KeysLoss::NotGranted),
+        (KeysRefused::Tap, KeysLoss::Failed),
+        (KeysRefused::Disabled, KeysLoss::Failed),
+    ] {
+        let (route, heard) = async_channel::unbounded();
+        let lost = Rc::new(Cell::new(0));
+        let counted = Rc::clone(&lost);
+        let hold = Rc::new(Hold::new(ready(), route, CutView::default(), move || {
+            counted.set(counted.get() + 1);
+        }));
+        let armed = arm(&hold, trusted(), |_, _| Err::<(), _>(why));
+        assert_eq!(armed, None);
+        assert!(
+            matches!(told(&heard)[..], [NativeEvent::KeysLost(told)] if told == loss),
+            "{why:?}"
+        );
+        assert_eq!((hold.lost(), lost.get()), (true, 1));
+        assert_eq!(hold.next_stamp(), None, "no later keys");
+    }
 }
 
 /// The Mac's `REPORT` makes the tap once, and a tap refused for want of Input Monitoring tells the
@@ -177,7 +185,7 @@ fn the_mac_report_makes_the_tap_once_and_a_refusal_tells_keys_lost() {
     assert_eq!(made.get(), 0);
     assert!(matches!(
         watch(Mac::REPORT.get(Role::Keys))[..],
-        [NativeEvent::KeysLost]
+        [NativeEvent::KeysLost(KeysLoss::NotGranted)]
     ));
     assert_eq!(made.get(), 1);
 }
@@ -277,7 +285,10 @@ fn a_later_loss_tells_keys_lost_and_drops_the_keys() {
     assert!(told(&heard).is_empty());
     let lost = later.take().expect("the keys kept their loss");
     lost(KeysRefused::NotGranted);
-    assert!(matches!(told(&heard)[..], [NativeEvent::KeysLost]));
+    assert!(matches!(
+        told(&heard)[..],
+        [NativeEvent::KeysLost(KeysLoss::NotGranted)]
+    ));
     assert_eq!(
         dock(),
         Some((false, true)),

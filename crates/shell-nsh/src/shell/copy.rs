@@ -10,7 +10,7 @@ use kumochi_shell_core::presence::geometry::peek::Action;
 use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::strings::{Strings, Text};
 
-use super::{KeysRole, KeysState, LinkState, Offer, Session, Settings};
+use super::{KeysLoss, KeysRole, KeysState, LinkState, Offer, Session, Settings};
 
 thread_local! {
     pub(super) static WORDS: Strings = Strings::english();
@@ -252,8 +252,11 @@ impl<'a> Key<'a> {
                 key.second = Some(Text::Retry);
                 key.action = Some(Action::Retry(id));
             }
-        } else if keys.state == KeysState::Lost {
-            key.first = Text::PeekShortcutFailed;
+        } else if let KeysState::Lost(loss) = keys.state {
+            key.first = match loss {
+                KeysLoss::NotGranted => Text::PeekShortcutNotGranted,
+                KeysLoss::Failed => Text::PeekShortcutFailed,
+            };
             key.second = Some(Text::PeekCheckShortcut);
             key.destructive = true;
         } else {
@@ -359,7 +362,10 @@ impl<'a> Key<'a> {
     }
 
     fn status_in(&self, words: &Strings) -> String {
-        if self.first == Text::PeekShortcutFailed {
+        if matches!(
+            self.first,
+            Text::PeekShortcutFailed | Text::PeekShortcutNotGranted
+        ) {
             words.with_app(self.first)
         } else {
             words.get(self.first)
@@ -428,6 +434,7 @@ mod tests {
     use crate::platform::shell::{
         KeyEffect, LinkEvent, LinkHandle, NativeEvent, Next, Owed, Pick, Shell, tests::settings_at,
     };
+    use crate::platform::shortcut::names::{ALT, CTRL, TALK};
 
     #[cfg(windows)]
     impl PeekCopy {
@@ -467,7 +474,7 @@ mod tests {
         shell.apply(LinkEvent::Connected(Session::detached(1, Incarnation(1))));
         assert_lines(
             &mut shell,
-            "Double tap Ctrl + Alt to write",
+            &format!("Double tap {TALK} to write"),
             "",
             None,
             false,
@@ -573,7 +580,7 @@ mod tests {
         shell.apply(settings(1, "first", true));
         assert_lines(
             &mut shell,
-            "Hold Ctrl + Alt to speak, double tap to write",
+            &format!("Hold {TALK} to speak, double tap to write"),
             "● Voice on | first",
             None,
             false,
@@ -581,7 +588,7 @@ mod tests {
         shell.apply(LinkEvent::Connected(Session::detached(2, Incarnation(1))));
         assert_lines(
             &mut shell,
-            "Double tap Ctrl + Alt to write",
+            &format!("Double tap {TALK} to write"),
             "",
             None,
             false,
@@ -592,7 +599,7 @@ mod tests {
         shell.apply(settings(2, "current", true));
         assert_lines(
             &mut shell,
-            "Double tap Ctrl + Alt to write",
+            &format!("Double tap {TALK} to write"),
             "current",
             None,
             false,
@@ -600,7 +607,7 @@ mod tests {
         shell.apply(voice(2, PartState::NotInstalled));
         assert_lines(
             &mut shell,
-            "Double tap Ctrl + Alt to write",
+            &format!("Double tap {TALK} to write"),
             "Voice not installed | current",
             None,
             false,
@@ -608,7 +615,7 @@ mod tests {
         shell.apply(settings(2, "current", false));
         let quiet = assert_lines(
             &mut shell,
-            "Double tap Ctrl + Alt to write",
+            &format!("Double tap {TALK} to write"),
             "Voice off | current",
             None,
             false,
@@ -644,7 +651,7 @@ mod tests {
         assert_eq!(lines(&mut shell), None);
         shell.native(key(KeyEffect::Ended(GestureId(7))), now);
         assert_lines(&mut shell, "Working", "", None, false);
-        shell.native(NativeEvent::KeysLost, now);
+        shell.native(NativeEvent::KeysLost(KeysLoss::Failed), now);
         assert_lines(
             &mut shell,
             "Kumochi can’t hear your shortcut.",
@@ -770,7 +777,7 @@ mod tests {
             (rest.before.as_str(), rest.keys, rest.after.as_str()),
             (
                 "Hold",
-                vec!["Ctrl".to_owned(), "Alt".to_owned()],
+                vec![CTRL.to_owned(), ALT.to_owned()],
                 "to speak, double tap to write"
             )
         );

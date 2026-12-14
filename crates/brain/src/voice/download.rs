@@ -394,7 +394,7 @@ impl Downloader {
         let mut partials = partials.into_iter().zip(natives);
         while let Some(((partial, file), native)) = partials.next() {
             let target = dir.join(native.name);
-            #[cfg(all(test, windows))]
+            #[cfg(all(test, any(windows, target_os = "macos")))]
             crate::platform::paused(&target);
             let refused = match publish_model(file, parent, &target) {
                 Ok(handle) => {
@@ -451,11 +451,11 @@ impl Downloader {
         let dir = self.models.join(first.part.dir());
         let mut held = create_model_dir(&self.models).map_err(path_error)?;
         let root_creation = hold_model_creation(&self.models).map_err(path_error)?;
-        #[cfg(all(test, windows))]
+        #[cfg(all(test, any(windows, target_os = "macos")))]
         crate::platform::paused(&self.models);
         held.extend(create_model_dir(&dir).map_err(path_error)?);
         let part_creation = hold_model_creation(&dir).map_err(path_error)?;
-        #[cfg(all(test, windows))]
+        #[cfg(all(test, any(windows, target_os = "macos")))]
         crate::platform::paused(&dir);
         let mut checked = Vec::new();
         for &model in files {
@@ -479,7 +479,7 @@ impl Downloader {
                     done += model.bytes;
                     continue;
                 }
-                #[cfg(all(test, windows))]
+                #[cfg(all(test, any(windows, target_os = "macos")))]
                 crate::platform::paused(&partial);
                 check_model_final(&file, &path).map_err(path_error)?;
                 final_file = Some(file);
@@ -500,7 +500,7 @@ impl Downloader {
                 Some(file) => file,
                 None => create_model_write(&partial).map_err(path_error)?,
             };
-            #[cfg(all(test, windows))]
+            #[cfg(all(test, any(windows, target_os = "macos")))]
             crate::platform::paused(&partial);
             acquired.push((model, path, partial, final_file, file));
         }
@@ -518,7 +518,7 @@ impl Downloader {
         let parent = held.last().expect("the model directory is held");
         for (model, path, final_file, mut file) in ready {
             if let Some(final_file) = final_file {
-                #[cfg(all(test, windows))]
+                #[cfg(all(test, any(windows, target_os = "macos")))]
                 crate::platform::paused(&path);
                 check_cancel(cancel)?;
                 discard_model(final_file, parent, &path).map_err(|_| DownloadError::Io)?;
@@ -689,10 +689,10 @@ async fn extract(
     };
     let cancel = cancel.clone();
     // Keyed on the archive's name, which nothing else in an unpack pauses on.
-    #[cfg(all(test, windows))]
+    #[cfg(all(test, any(windows, target_os = "macos")))]
     let gate = paths.first().map(|path| path.with_file_name(archive.name));
     let worked = tokio::task::spawn_blocking(move || {
-        #[cfg(all(test, windows))]
+        #[cfg(all(test, any(windows, target_os = "macos")))]
         if let Some(gate) = &gate {
             crate::platform::paused(gate);
         }
