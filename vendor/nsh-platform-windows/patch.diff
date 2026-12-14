@@ -1291,10 +1291,10 @@ index dd30890..05c9bfd 100644
  }
 diff --git a/src/app_window/hosting_tests.rs b/src/app_window/hosting_tests.rs
 new file mode 100644
-index 0000000..84d0672
+index 0000000..0633bdc
 --- /dev/null
 +++ b/src/app_window/hosting_tests.rs
-@@ -0,0 +1,906 @@
+@@ -0,0 +1,925 @@
 +// Modified for Kumochi: shader views on visuals (docs/development/shell-nsh.md).
 +//! A fill shader in a see-through window of the app's own: hosted on a
 +//! visual of its own once it settles, drawn again when it moves, and shown
@@ -1641,6 +1641,25 @@ index 0000000..84d0672
 +        bitmaps_for_test(),
 +        drawn + 1,
 +        "its first frame draws the fill"
++    );
++}
++
++/// The frame a fill collects as it comes back into sight redraws its view:
++/// a window that kept its swap chain while out of sight paints nothing else.
++#[test]
++#[ignore = "requires a GPU and its shader device; run cargo test -p nsh-platform-windows --lib a_fill_back_in_sight_redraws_with_the_frame_it_collects -- --ignored"]
++fn a_fill_back_in_sight_redraws_with_the_frame_it_collects() {
++    let w = Hosting::new(MOVING).expect("a GPU and its shader device");
++    let _ = w.run_until("hosted");
++    release_surface(&w.window);
++    assert_eq!(w.host(), "drawn");
++    // The GPU finishes what was rendered as it hid.
++    std::thread::sleep(std::time::Duration::from_millis(50));
++    let before = w.fill.content_changes();
++    crate::shader::reveal();
++    assert!(
++        w.fill.content_changes() > before,
++        "the collected frame redraws its view"
 +    );
 +}
 +
@@ -4455,7 +4474,7 @@ index 0000000..99f26dc
 +    }
 +}
 diff --git a/src/shader.rs b/src/shader.rs
-index f0545e4..f2a031d 100644
+index f0545e4..c153fc9 100644
 --- a/src/shader.rs
 +++ b/src/shader.rs
 @@ -1,3 +1,4 @@
@@ -4657,19 +4676,25 @@ index f0545e4..f2a031d 100644
  /// Starts the shader views that came into sight (before every frame of a
  /// window is drawn), and sends those whose shared texture could not be
  /// opened back to reading their frames back.
-@@ -1042,6 +1134,11 @@ pub(crate) fn reveal() {
+@@ -1040,8 +1132,16 @@ pub(crate) fn reveal() {
+         shown
+     });
      for view in shown {
-         if let Some(s) = view.state_mut().shader.as_mut() {
+-        if let Some(s) = view.state_mut().shader.as_mut() {
++        let new = view.state_mut().shader.as_mut().is_some_and(|s| {
              s.hidden = false;
 +            // A frame that came back while it was out of sight shows in the
 +            // window frame drawn next, before its ticker runs.
-+            if let Some(renderer) = s.renderer.clone() {
-+                s.view.collect_frame(&renderer);
-+            }
++            s.renderer
++                .clone()
++                .is_some_and(|renderer| s.view.collect_frame(&renderer))
++        });
++        if new {
++            view.redraw();
          }
          tick(&view);
      }
-@@ -1065,8 +1162,9 @@ fn draw_bitmap(cx: &DrawCx<'_>, bitmap: &ID2D1Bitmap1, frame: Size<Points>, o: f
+@@ -1065,8 +1165,9 @@ fn draw_bitmap(cx: &DrawCx<'_>, bitmap: &ID2D1Bitmap1, frame: Size<Points>, o: f
  
  /// Draws a fill's last frame over the view's box, inside its rounded
  /// corners (under its content and children; an effect draws with its
@@ -4681,7 +4706,7 @@ index f0545e4..f2a031d 100644
      let Some(shader) = state.shader.as_ref() else {
          return;
      };
-@@ -1077,12 +1175,15 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
+@@ -1077,12 +1178,15 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
      if w <= 0.0 || h <= 0.0 {
          return;
      }

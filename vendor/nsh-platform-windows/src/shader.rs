@@ -1132,13 +1132,16 @@ pub(crate) fn reveal() {
         shown
     });
     for view in shown {
-        if let Some(s) = view.state_mut().shader.as_mut() {
+        let new = view.state_mut().shader.as_mut().is_some_and(|s| {
             s.hidden = false;
             // A frame that came back while it was out of sight shows in the
             // window frame drawn next, before its ticker runs.
-            if let Some(renderer) = s.renderer.clone() {
-                s.view.collect_frame(&renderer);
-            }
+            s.renderer
+                .clone()
+                .is_some_and(|renderer| s.view.collect_frame(&renderer))
+        });
+        if new {
+            view.redraw();
         }
         tick(&view);
     }
