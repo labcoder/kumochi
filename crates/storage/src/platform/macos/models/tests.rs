@@ -5,6 +5,7 @@ use std::fs;
 use std::io::{Read as _, Seek as _, Write as _};
 use std::path::PathBuf;
 
+use crate::platform::macos::files::tests::Scratch as TempScratch;
 use crate::platform::macos::protected::tests::{Scratch, carries_acl, install_acl};
 
 const DENY: &CStr = c"!#acl 1\ngroup:11111111-2222-3333-4444-555555555555:::deny:write\n";
@@ -175,6 +176,47 @@ fn partial_and_sealed_names_are_disjoint_ignoring_case_before_opening_anything()
         Some(Untrusted::Missing),
         "a partial's name in any case passes, then the absent anchor"
     );
+}
+
+#[test]
+fn a_file_removal_refuses_the_anchor_and_outside_it_before_opening_anything() {
+    let support = Path::new("/kumochi-never-exists/Support");
+    for path in [
+        "/kumochi-never-exists/Support/left.part",
+        "/kumochi-never-exists/Support",
+        "/kumochi-never-exists/models/left.part",
+        "/kumochi-never-exists/Support/product/../left.part",
+    ] {
+        assert_eq!(
+            remove_private_file(support, Path::new(path)),
+            Err(Untrusted::Unsafe),
+            "{path}"
+        );
+    }
+    assert_eq!(
+        remove_private_file(support, &support.join("product/part/left.part")),
+        Err(Untrusted::Missing),
+        "a file in a private folder passes, then the absent anchor"
+    );
+}
+
+#[test]
+fn a_partial_owner_excludes_others_and_its_drop_frees_the_lock_despite_a_copy() {
+    let scratch = TempScratch::new();
+    let path = scratch.join("model.bin.part");
+    fs::write(&path, b"partial").expect("a fixture file");
+    let open = || File::options().write(true).open(&path).expect("the file");
+
+    let owner = PartialFile::acquire(open()).expect("the first lock");
+    let copy = owner.lock.0.try_clone().expect("a passive copy");
+    assert_eq!(
+        PartialFile::acquire(open()).err(),
+        Some(Untrusted::Io),
+        "a second owner while the first holds it"
+    );
+    drop(owner);
+    let second = PartialFile::acquire(open()).expect("the lock is free once its owner drops");
+    drop((second, copy));
 }
 
 #[test]
@@ -463,6 +505,81 @@ fn native_only_a_partial_name_is_published_and_only_to_a_final_name() {
     assert!(absent(&target));
 
     drop(held);
+    assert_eq!(
+        remove_private_tree(&support, &support.join("product")),
+        Ok(())
+    );
+    scratch
+        .cleanup()
+        .expect("identity-checked cleanup; uncertainty leaves reported residual");
+}
+
+#[test]
+#[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
+fn native_a_file_removal_deletes_only_a_checked_file() {
+    let scratch = Scratch::new();
+    let support = anchor(&scratch);
+    let part = support.join("product/part");
+    let held = create_private_dir(&support, &part).expect("private folders");
+    let parent = held.last().expect("part folder");
+    let left = part.join("left.part");
+    drop(partial(&support, &left, b"partial"));
+    let source = part.join("model.bin.part");
+    let target = part.join("model.bin");
+    let file = partial(&support, &source, b"sealed");
+    seal_and_publish(&support, file, parent, &source, &target, Seal::ReadOnly).expect("final");
+    let sub = create_private_dir(&support, &part.join("sub")).expect("a subfolder");
+    drop(partial(&support, &part.join("sub/deep.part"), b"deep"));
+    let shared = part.join("shared.bin");
+    fs::write(&shared, b"shared").expect("a file");
+    fs::set_permissions(&shared, std::os::unix::fs::PermissionsExt::from_mode(0o644))
+        .expect("a foreign mode");
+    let linked = part.join("linked.bin");
+    fs::hard_link(&target, &linked).expect("a second name");
+    let link = part.join("link.part");
+    std::os::unix::fs::symlink(&left, &link).expect("a link");
+
+    for (path, refused) in [
+        (part.join("sub"), Untrusted::Unsafe),
+        (shared.clone(), Untrusted::Unsafe),
+        (linked.clone(), Untrusted::Unsafe),
+        (link.clone(), Untrusted::Reparse),
+    ] {
+        assert_eq!(
+            remove_private_file(&support, &path),
+            Err(refused),
+            "{path:?}"
+        );
+    }
+    assert_eq!(fs::read(part.join("sub/deep.part")).expect("kept"), b"deep");
+    assert_eq!(fs::read(&shared).expect("kept"), b"shared");
+    assert_eq!(fs::read(&linked).expect("kept"), b"sealed");
+    assert_eq!(fs::read(&left).expect("kept"), b"partial");
+    fs::remove_file(&linked).expect("drop the second name");
+
+    let reader = open_sealed(&support, &target, Seal::ReadOnly).expect("a reader");
+    assert_eq!(remove_private_file(&support, &left), Ok(()));
+    assert_eq!(remove_private_file(&support, &target), Ok(()));
+    assert!(absent(&left) && absent(&target));
+    assert_eq!(
+        read_all(&reader),
+        b"sealed",
+        "an open reader keeps its bytes"
+    );
+    assert_eq!(
+        remove_private_file(&support, &left),
+        Ok(()),
+        "an absent file counts as removed"
+    );
+    assert_eq!(
+        remove_private_file(&support, &support.join("product/absent/left.part")),
+        Err(Untrusted::Missing),
+        "a missing folder above the file isn't a removal"
+    );
+
+    fs::remove_file(&link).expect("drop the link");
+    fs::remove_file(&shared).expect("drop the foreign file");
+    drop((reader, held, sub));
     assert_eq!(
         remove_private_tree(&support, &support.join("product")),
         Ok(())

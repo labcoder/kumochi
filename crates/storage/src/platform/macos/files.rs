@@ -314,4 +314,4 @@ fn present<T>(result: Result<T, Untrusted>) -> Result<Option<T>, Untrusted> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

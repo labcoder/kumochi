@@ -461,7 +461,7 @@ fn keep_only(models: &Path, kept: &[VoicePart], pass: &mut Pass) {
             .iter()
             .find(|kept| name.to_str().is_some_and(|name| is(name, kept.dir())))
         else {
-            pass.remove(&path, Category::Models, platform::remove_model_tree);
+            pass.remove(&path, Category::Models, model_remover(&part));
             continue;
         };
         let manifest: Vec<&str> = kept
@@ -487,9 +487,19 @@ fn keep_only(models: &Path, kept: &[VoicePart], pass: &mut Pass) {
                 .to_str()
                 .is_some_and(|name| manifest.iter().any(|kept| is(name, kept)))
             {
-                pass.remove(&file.path(), Category::Models, platform::remove_model_tree);
+                pass.remove(&file.path(), Category::Models, model_remover(&file));
             }
         }
+    }
+}
+
+/// A folder goes as a tree and anything else as one file; each refuses the other kind, so an
+/// entry swapped after the listing stays.
+fn model_remover(entry: &std::fs::DirEntry) -> Remover {
+    if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+        platform::remove_model_tree
+    } else {
+        platform::remove_model_file
     }
 }
 
