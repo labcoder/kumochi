@@ -861,6 +861,8 @@ fn a_drained_press_refused_at_its_deadline_frees_the_slot_and_says_so() {
     );
 }
 
+/// A press that would stop another task asks and cuts nothing; once confirmed, the replacement
+/// waits on the speech's drain like any send. Mutation: write a confirmed replacement at once.
 #[test]
 fn a_press_that_asks_over_speech_cuts_nothing() {
     let t0 = Instant::now();
@@ -886,14 +888,90 @@ fn a_press_that_asks_over_speech_cuts_nothing() {
         }),
         t0,
     );
+    assert_eq!(chat.turns(), [], "it waits on the drain");
+    assert_eq!(speaker_stops(&chat.shell), [(RunId(7), true)]);
+    pair_reads(&chat, TurnBlock::Open, None);
+    tick(&mut chat.shell, t0 + RECHECK);
     assert!(
         matches!(
             chat.turns().as_slice(),
             [DataToBrain::ReplaceTask { text, .. }] if text == "stop it"
         ),
-        "a confirmed replacement goes over speech at once: {:?}",
+        "{:?}",
         chat.turns()
     );
+}
+
+/// F2: on a queued pair, which refuses a turn until its speech is quiet, a confirmed replacement
+/// over speech still goes once the pair takes turns, and nothing says offline. Mutation: write a
+/// confirmed replacement at once.
+#[test]
+fn a_confirmed_replacement_over_queued_speech_goes_once_the_pair_takes_turns() {
+    let t0 = Instant::now();
+    let mut chat = chat_open_on(Shell::new, Session::detached_queued(1, Incarnation(1)));
+    speak(&chat.shell, Some((7, t0 + NEVER)));
+    pair_reads(&chat, TurnBlock::Speech, Some(ActiveRun::Ended(RunId(7))));
+    let (field, _) = chat.mount(1);
+    let _ = chat
+        .shell
+        .apply(run_state(TASK.thread.0, TASK.run.0, Phase::Thinking));
+    drop(chat.step());
+    let typed = Source { edits: 1, ..field };
+    let told = chat.boxed(BoxInput::Press {
+        source: typed,
+        words: "stop it".into(),
+    });
+    assert!(told.is_empty() && chat.shell.asking(), "{told:?}");
+    let told = chat.boxed(BoxInput::Confirm {
+        source: typed,
+        words: "stop it".into(),
+    });
+    assert!(told.is_empty(), "nothing is refused: {told:?}");
+    pair_reads(&chat, TurnBlock::Open, None);
+    tick(&mut chat.shell, t0 + RECHECK);
+    let told = chat.box_told();
+    assert!(
+        matches!(told.as_slice(), [BoxTold::Clear { .. }]),
+        "{told:?}"
+    );
+    assert!(
+        matches!(
+            chat.turns().as_slice(),
+            [DataToBrain::ReplaceTask { text, .. }] if text == "stop it"
+        ),
+        "{:?}",
+        chat.turns()
+    );
+}
+
+/// F1: a press the runs would refuse stops no speech: it is kept at once with their refusal.
+/// Mutation: drain whatever custody sends.
+#[test]
+fn a_press_the_runs_refuse_stops_no_speech() {
+    let t0 = Instant::now();
+    let mut chat = speaking_box(t0);
+    let (field, _) = chat.mount(1);
+    let too_long = "x".repeat(300 * 1024);
+    let told = chat.boxed(BoxInput::Press {
+        source: Source { edits: 1, ..field },
+        words: too_long,
+    });
+    assert!(
+        matches!(
+            told.as_slice(),
+            [BoxTold::Kept {
+                text: Text::TurnTooLong,
+                ..
+            }]
+        ),
+        "{told:?}"
+    );
+    assert_eq!(speaker_stops(&chat.shell), []);
+    let told = chat.boxed(BoxInput::Press {
+        source: Source { edits: 2, ..field },
+        words: "  ".into(),
+    });
+    assert!(told.is_empty(), "a blank press says nothing: {told:?}");
     assert_eq!(speaker_stops(&chat.shell), []);
 }
 
@@ -1042,4 +1120,32 @@ fn a_press_that_would_ask_while_input_is_lent_is_kept_busy() {
     );
     assert!(!chat.shell.asking());
     assert_eq!(texts(&chat.turns()), [(1, "Carry on.")]);
+}
+
+/// F5: only speech admits a press the pair refuses; a pair blocked by anything else keeps a press
+/// that would ask busy, and asks nothing. Mutation: admit whatever the pair refuses.
+#[test]
+fn a_pair_blocked_by_other_than_speech_keeps_a_press_busy() {
+    let mut chat = chat_open();
+    let (field, _) = chat.mount(1);
+    let _ = chat
+        .shell
+        .apply(run_state(TASK.thread.0, TASK.run.0, Phase::Thinking));
+    drop(chat.step());
+    pair_reads(&chat, TurnBlock::Other, None);
+    let told = chat.boxed(BoxInput::Press {
+        source: Source { edits: 1, ..field },
+        words: "replace".into(),
+    });
+    assert!(!chat.shell.asking(), "nothing asks");
+    assert!(
+        matches!(
+            told.as_slice(),
+            [BoxTold::Kept {
+                text: Text::TurnBusy,
+                ..
+            }]
+        ),
+        "{told:?}"
+    );
 }

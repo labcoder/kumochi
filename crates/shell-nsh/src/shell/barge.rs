@@ -23,6 +23,7 @@ use super::Shell;
 
 /// The speech a send cuts: its run, with whether its blockers were read, or none when only the
 /// pair's drain keeps text out.
+#[derive(Clone, Copy)]
 pub(in crate::platform::shell) struct SpeechCut(
     pub(in crate::platform::shell) Option<(RunId, bool)>,
 );
@@ -96,6 +97,11 @@ impl Shell {
         }
     }
 
+    /// Whether a drain stands on pair `pair`, which a send may join.
+    pub(in crate::platform::shell) fn drains_on(&self, pair: u64) -> bool {
+        (self.hold.barge.press()).is_some_and(|press| press.session == pair)
+    }
+
     /// An accepted send gives the waiting one's place up, unsent.
     pub(in crate::platform::shell) fn typed_gave_way(&mut self, now: Instant) {
         let steps = self.hold.barge.drop_typed(&self.hold.gates);
@@ -114,6 +120,7 @@ impl Shell {
             (Some(held), _) if !self.hold_owned(held, now) => Some(Some(Text::HoldCancelled)),
             (Some(_), _) => self.hold_refusal().map(Some),
             (None, Some(typed)) if !self.typed_live(typed) => Some(Some(Text::HoldCancelled)),
+            (None, Some(typed)) if typed.consented() => None,
             (None, Some(_)) => self.chat.runs().task_replacement_notice().map(Some),
             (None, None) => None,
         };
@@ -224,7 +231,7 @@ impl Shell {
                 BargeStep::Drop(Input::Typed(Typed::Cut(send)), notice) => {
                     self.typed_dropped(send, notice);
                 }
-                BargeStep::GoOn(Input::Typed(Typed::Boxed(send))) => self.drained(send),
+                BargeStep::GoOn(Input::Typed(Typed::Boxed(send))) => self.drained(send, now),
                 BargeStep::Drop(Input::Typed(Typed::Boxed(send)), notice) => {
                     self.drain_dropped(send, notice);
                 }

@@ -1217,11 +1217,12 @@ impl LinkHandle {
         if self.worker.is_none() {
             return false;
         }
-        // A scripted pair that some other block keeps turns out of; speech is `text_block`'s read.
+        // A scripted pair that some other block keeps turns out of; speech is `text_block`'s read,
+        // except on a queued session, whose pair keeps turns out while it speaks too.
         #[cfg(any(test, feature = "test-support"))]
-        if let Some(pair) = session
-            .and_then(|session| self.shared.output.pair_for_tests(session.generation))
-            .filter(|pair| matches!(pair.block, output::TurnBlock::Other))
+        if let Some(session) = session
+            && let Some(pair) = self.shared.output.pair_for_tests(session.generation)
+            && (session.io.queued || matches!(pair.block, output::TurnBlock::Other))
         {
             return pair.turns;
         }
@@ -1979,6 +1980,14 @@ impl LinkHandle {
             if self.shared.erase_fenced(session.generation) {
                 return false;
             }
+            // A queued session's scripted pair refuses a turn while it keeps turns out, as the
+            // output owner does until the speaking run's quiet receipt.
+            if session.io.queued
+                && queued_turn.is_some()
+                && (self.shared.output.pair_for_tests(session.generation)).is_some_and(|p| !p.turns)
+            {
+                return false;
+            }
             let mut out = out;
             let DataOut::Submit(message) = &mut out else {
                 return false;
@@ -2129,6 +2138,15 @@ impl Session {
                 epoch: generation,
             },
         }
+    }
+
+    /// [`Self::detached`] on a queued audio pair, whose turns its output owner admits.
+    pub fn detached_queued(generation: u64, incarnation: Incarnation) -> Self {
+        let mut session = Self::detached(generation, incarnation);
+        Arc::get_mut(&mut session.io)
+            .expect("a new session's io is its own")
+            .queued = true;
+        session
     }
 
     /// Presents `run`'s speech, with evidence for an hour, or none.

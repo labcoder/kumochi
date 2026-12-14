@@ -12,8 +12,9 @@ use kumochi_shell_core::custody::{
     self, Answer, Custody, EditorId, Entered, Field, Heard, Kind, Pane, Permit, Pressed, Shown,
     SlotKey, Source, Ticket, Veto, Write, WriteId,
 };
+use kumochi_shell_core::link::Session;
 use kumochi_shell_core::presence::typing::{
-    self, Admission, ScreenCheck, Submission, Ticked, Unpictured,
+    self, Admission, Decision, ScreenCheck, Submission, Ticked, Unpictured,
 };
 use kumochi_shell_core::runs::{Refused, Target, TaskReplacement};
 use kumochi_shell_core::strings::Text;
@@ -215,8 +216,11 @@ impl Drop for OwedPermit {
 pub(crate) struct DrainSend {
     owed: OwedPermit,
     pair: u64,
+    visit: Visit,
     source: Source,
     words: String,
+    /// A confirmed replacement's frame, which the drain must not refuse for the task it stops.
+    consent: Option<TaskReplacement>,
 }
 
 /// A send waiting on the drain: today's box path's, or a custody box's.
@@ -232,6 +236,11 @@ impl Typed {
             Self::Cut(send) => send.pair(),
             Self::Boxed(send) => send.pair,
         }
+    }
+
+    /// A confirmed replacement: the working task it stops never refuses it.
+    pub(crate) fn consented(&self) -> bool {
+        matches!(self, Self::Boxed(send) if send.consent.is_some())
     }
 }
 
@@ -335,6 +344,119 @@ impl Model {
 
     /// Sends the one frame `permit` allows, only while input still goes where it was pressed and
     /// on its pair; otherwise its words stay. True when the frame went.
+    /// Where a press custody decided goes. Speech is cut only for words the runs would take: a
+    /// press they refuse is kept at once with their refusal, and stops nothing (voice.md,
+    /// "Typing over speech").
+    fn box_dispatch(
+        &mut self,
+        shell: &Shell,
+        pressed: Pressed,
+        press: Pressing,
+        cut: Option<SpeechCut>,
+        screen: Option<ScreenCheck>,
+    ) -> Decided {
+        let Pressing {
+            visit,
+            source,
+            words,
+            consent,
+        } = press;
+        let editor = source.editor;
+        match pressed {
+            Pressed::Send(permit) => {
+                let check = || self.runs.check_claimed(&words, consent.as_ref()).err();
+                if let Some(refused) = cut.and_then(|_| check()) {
+                    let write = self.compose.boxes.custody.unsent(permit);
+                    self.box_write(write);
+                    if let Some(text) = refusal(refused) {
+                        self.tell(BoxTold::Kept { editor, text });
+                    }
+                    return Decided::Nothing;
+                }
+                let pair = permit.pair();
+                let send = DrainSend {
+                    owed: OwedPermit {
+                        permit: Some(permit),
+                        dropped: Rc::clone(&self.compose.boxes.dropped),
+                    },
+                    pair,
+                    visit,
+                    source,
+                    words,
+                    consent,
+                };
+                match cut {
+                    Some(SpeechCut(run)) => Decided::Drains(send, run),
+                    None => self.box_send(shell, send, screen),
+                }
+            }
+            Pressed::Asked(offer) if self.compose.screen.is_some() => {
+                // A replacement carries no screen, so a ticked press that would ask is refused.
+                self.compose.boxes.custody.decline(source, &offer);
+                self.compose.screen = None;
+                let to = self.runs.target();
+                Decided::Pictured(words, to, Err(Unpictured::Working), visit)
+            }
+            Pressed::Asked(offer) => {
+                match self.runs.offer_task_replacement(&words) {
+                    Ok(Some(replacement)) => {
+                        let question = Question::Boxed(source, offer, replacement);
+                        self.compose.asking = Some((visit, question));
+                    }
+                    refused => {
+                        self.compose.boxes.custody.decline(source, &offer);
+                        let text = refused.err().map_or(Some(Text::TurnBusy), refusal);
+                        if let Some(text) = text {
+                            self.tell(BoxTold::Kept { editor, text });
+                        }
+                    }
+                }
+                Decided::Nothing
+            }
+            Pressed::Kept(keep) => {
+                let text = kept(keep);
+                self.tell(BoxTold::Kept { editor, text });
+                Decided::Nothing
+            }
+            Pressed::Waiting | Pressed::Stale => Decided::Nothing,
+        }
+    }
+
+    /// A decided send goes: a pictured one on today's pictured path, which claims nothing, so its
+    /// slot frees at once; any other as its frame. Either only while input still targets the
+    /// permit's thread (D1).
+    fn box_send(&mut self, shell: &Shell, send: DrainSend, screen: Option<ScreenCheck>) -> Decided {
+        let DrainSend {
+            owed,
+            visit,
+            source,
+            words,
+            consent,
+            ..
+        } = send;
+        let permit = owed.take();
+        if permit.kind() != Kind::Pictured {
+            return if self.write_permit(shell, permit, source, words, consent) {
+                Decided::Sent
+            } else {
+                Decided::Nothing
+            };
+        }
+        let current = self.runs.thread() == permit.target();
+        let write = self.compose.boxes.custody.unsent(permit);
+        self.box_write(write);
+        if !current {
+            self.tell(BoxTold::Kept {
+                editor: source.editor,
+                text: Text::TurnNotSent,
+            });
+            return Decided::Nothing;
+        }
+        let taken = super::screen_send::taken(&mut self.compose.screen, screen, &Decision::Now);
+        let to = self.runs.target();
+        Decided::Pictured(words, to, taken.unwrap_or(Err(Unpictured::Moved)), visit)
+    }
+
     fn write_permit(
         &mut self,
         shell: &Shell,
@@ -451,11 +573,16 @@ impl Shell {
     }
 
     fn box_press(&mut self, visit: &Visit, source: Source, words: String, how: How, now: Instant) {
-        match self.box_decide(visit, source, words, how) {
+        let decided = self.box_decide(visit, source, words, how);
+        self.box_went(decided, now);
+    }
+
+    fn box_went(&mut self, decided: Decided, now: Instant) {
+        match decided {
             // A frame sent is the newest explicit input.
             Decided::Sent => self.typed_gave_way(now),
-            Decided::Pictured(words, to, taken) => {
-                self.typed_screen_send(visit.clone(), words, to, taken, now);
+            Decided::Pictured(words, to, taken, visit) => {
+                self.typed_screen_send(visit, words, to, taken, now);
             }
             Decided::Drains(send, run) => {
                 let editor = send.source.editor;
@@ -471,38 +598,50 @@ impl Shell {
         }
     }
 
-    /// Decides a press and writes its frame, or hands it to the pictured path or the drain.
+    /// A press's admission, and the speech it would cut. Speech alone never refuses a press (D2),
+    /// so only a run's speech read now, or a drain already on the pair, admits it. A lent target
+    /// cuts nothing.
+    fn box_admission(
+        &self,
+        m: &Model,
+        session: Option<&Session>,
+    ) -> (Option<SpeechCut>, Admission) {
+        let drains = |session: &Session| self.drains_on(session.generation());
+        let cut = session.filter(|_| m.lent.is_none()).and_then(|session| {
+            self.speech_cut(session)
+                .filter(|cut| cut.0.is_some() || drains(session))
+        });
+        let admission = match cut {
+            Some(_) => Admission::Proceed,
+            None => typing::admit(&self.link, session),
+        };
+        (cut, admission)
+    }
+
+    /// Decides a press, then writes its frame or hands it to the pictured path or the drain.
     fn box_decide(&self, visit: &Visit, source: Source, words: String, how: How) -> Decided {
         let session = self.open_session();
         let confirm = matches!(how, How::Confirm);
         let screen = self.screen_now();
         let mut m = self.chat.0.borrow_mut();
         let m = &mut *m;
-        // Speech alone never refuses a confirmed press: it is cut once custody sends (D2).
-        let cut = (session.as_ref())
-            .filter(|_| m.lent.is_none())
-            .and_then(|session| self.speech_cut(session));
-        let admission = match cut {
-            Some(_) => Admission::Proceed,
-            None => typing::admit(&self.link, session.as_ref()),
-        };
+        let (cut, admission) = self.box_admission(m, session.as_ref());
         // A press waits for the open question or cover, as today's send does; Confirm answers it.
         if !confirm && !m.compose.free() {
             return Decided::Nothing;
         }
-        if !confirm {
-            // A ticked screen check sends pictured on today's path, which PR 3 moves onto custody.
-            let decision = typing::decide(&m.runs, admission, &words);
-            let check = super::screen_send::taken(&mut m.compose.screen, screen, &decision);
-            if let Some(taken) = check {
-                return Decided::Pictured(words, m.runs.target(), taken);
-            }
-        }
+        // A ticked check presses pictured, so custody decides it like any press and a resume once
+        // a settle dropped the check is `Unpictured`, never plain.
+        let kind = if m.compose.screen.is_some() {
+            Kind::Pictured
+        } else {
+            Kind::Plain
+        };
         let facts = m.runs.facts(admission, &[]);
         let custody = &mut m.compose.boxes.custody;
         let (pressed, consent) = match how {
-            How::Fresh => (custody.press(source, Kind::Plain, &facts), None),
-            How::Resume(ticket) => (custody.resume(source, ticket, Kind::Plain, &facts), None),
+            How::Fresh => (custody.press(source, kind, &facts), None),
+            How::Resume(ticket) => (custody.resume(source, ticket, kind, &facts), None),
             How::Confirm => {
                 let asked = m.compose.asking.take_if(|(asked, question)| {
                     asked == visit
@@ -529,54 +668,13 @@ impl Shell {
             }
             pressed => pressed,
         };
-        match pressed {
-            // A confirmed replacement goes as today's does, over speech; a plain send drains it.
-            Pressed::Send(permit) => match cut.filter(|_| consent.is_none()) {
-                Some(SpeechCut(run)) => {
-                    let pair = permit.pair();
-                    let owed = OwedPermit {
-                        permit: Some(permit),
-                        dropped: Rc::clone(&m.compose.boxes.dropped),
-                    };
-                    let send = DrainSend {
-                        owed,
-                        pair,
-                        source,
-                        words,
-                    };
-                    Decided::Drains(send, run)
-                }
-                None if m.write_permit(self, permit, source, words, consent) => Decided::Sent,
-                None => Decided::Nothing,
-            },
-            Pressed::Asked(offer) => {
-                match m.runs.offer_task_replacement(&words) {
-                    Ok(Some(replacement)) => {
-                        let question = Question::Boxed(source, offer, replacement);
-                        m.compose.asking = Some((visit.clone(), question));
-                    }
-                    refused => {
-                        (m.compose.boxes.custody).decline(source, &offer);
-                        let text = refused.err().map_or(Some(Text::TurnBusy), refusal);
-                        if let Some(text) = text {
-                            m.tell(BoxTold::Kept {
-                                editor: source.editor,
-                                text,
-                            });
-                        }
-                    }
-                }
-                Decided::Nothing
-            }
-            Pressed::Kept(keep) => {
-                m.tell(BoxTold::Kept {
-                    editor: source.editor,
-                    text: kept(keep),
-                });
-                Decided::Nothing
-            }
-            Pressed::Waiting | Pressed::Stale => Decided::Nothing,
-        }
+        let press = Pressing {
+            visit: visit.clone(),
+            source,
+            words,
+            consent,
+        };
+        m.box_dispatch(self, pressed, press, cut, screen)
     }
 
     /// Whether a send waiting on the drain is still to go. A custody box's goes only on its own
@@ -595,16 +693,11 @@ impl Shell {
         }
     }
 
-    /// The drain let the box's send go: its frame is written now, still only where it was pressed.
-    pub(in crate::platform::shell) fn drained(&mut self, send: DrainSend) {
-        let DrainSend {
-            owed,
-            source,
-            words,
-            ..
-        } = send;
-        let mut m = self.chat.0.borrow_mut();
-        m.write_permit(self, owed.take(), source, words, None);
+    /// The drain let the box's send go: it goes now, still only where it was pressed.
+    pub(in crate::platform::shell) fn drained(&mut self, send: DrainSend, now: Instant) {
+        let screen = self.screen_now();
+        let decided = self.chat.0.borrow_mut().box_send(self, send, screen);
+        self.box_went(decided, now);
     }
 
     /// The drain let the box's send go no further: the slot frees, and the box says why unless
@@ -632,10 +725,23 @@ impl Shell {
     }
 }
 
+/// A press custody decided, with what its dispatch needs. No `Debug`: it carries the words.
+struct Pressing {
+    visit: Visit,
+    source: Source,
+    words: String,
+    consent: Option<TaskReplacement>,
+}
+
 /// Where a press went.
 enum Decided {
     Sent,
-    Pictured(String, Target, Result<(Ticked, ScreenCheck), Unpictured>),
+    Pictured(
+        String,
+        Target,
+        Result<(Ticked, ScreenCheck), Unpictured>,
+        Visit,
+    ),
     Drains(DrainSend, Option<(RunId, bool)>),
     Nothing,
 }
