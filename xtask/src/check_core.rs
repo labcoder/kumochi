@@ -372,6 +372,9 @@ fn stage_faults(source: &str, forbidden: &[&str]) -> Vec<usize> {
         .collect()
 }
 
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) mod shipped;
+
 /// `cargo tree`'s lines for a selection on `target` (`all` for every one), one per line.
 fn tree(root: &Path, target: &str, selection: &[&str]) -> Result<String> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());

@@ -736,6 +736,10 @@ fn build_args(shell: Shell, features: Option<&'static str>) -> Vec<&'static str>
 
 /// The Dev shell and brain binaries Cargo builds now, by executable name.
 fn build(shell: Shell, features: Option<&'static str>) -> Result<Vec<(String, PathBuf)>> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .context("xtask lives inside the workspace")?;
+    let shipped = crate::check_core::shipped::Shipped::check(root, build_args(shell, features))?;
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let mut metadata = Command::new(&cargo);
     metadata.args(["metadata", "--format-version", "1", "--no-deps", "--locked"]);
@@ -743,7 +747,7 @@ fn build(shell: Shell, features: Option<&'static str>) -> Result<Vec<(String, Pa
         serde_json::from_slice(&bounded("cargo metadata", &mut metadata, None, TOOL_WAIT)?)
             .context("Cargo's metadata")?;
     let mut command = Command::new(cargo);
-    command.args(build_args(shell, features));
+    command.args(shipped.args());
     let shown = features.map_or_default(|list| format!(" --features {list}"));
     let package = shell.package().0;
     // Cargo's diagnostics name local paths, so `bounded` withholds them.
