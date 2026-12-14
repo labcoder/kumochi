@@ -3183,13 +3183,15 @@ mod tests {
 
     /// A shown 200×140 app window with a composition of its own, a probe
     /// at its left that only a whole frame draws, and a view at its right
-    /// whose changes are the damage.
+    /// whose changes are the damage, with a probe of its own that every
+    /// frame draws.
     struct ComposingWindow {
         app: Rc<crate::app::AppView>,
         window: Rc<AppWindow>,
         composition: Rc<Composition>,
         probe: Rc<Probe>,
         changing: NshView,
+        inside: Rc<Probe>,
     }
 
     impl ComposingWindow {
@@ -3222,6 +3224,12 @@ mod tests {
             changing.insert_before(&window.view, None);
             changing.state_mut().frame = bounds(140.0, 10.0, 40.0, 40.0);
             changing.state_mut().style.background_color = Color(0x2244_88ff);
+            let inside = Rc::new(Probe {
+                draws: Cell::new(0),
+                visual: None,
+            });
+            let item: Rc<dyn Hosted> = inside.clone();
+            changing.set_native(&item, bounds(0.0, 0.0, 40.0, 40.0));
             // SAFETY: shows the test window without stealing focus.
             let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
             Some(ComposingWindow {
@@ -3230,6 +3238,7 @@ mod tests {
                 composition,
                 probe,
                 changing,
+                inside,
             })
         }
 
@@ -3299,7 +3308,9 @@ mod tests {
             return;
         };
         let drawn = w.settle();
+        let inside = w.inside.draws.get();
         w.change(0xee22_22ff);
+        assert_eq!(w.inside.draws.get(), inside + 1, "the frame was drawn");
         assert_eq!(
             w.probe.draws.get(),
             drawn,
@@ -3371,5 +3382,44 @@ mod tests {
         w.paint();
         assert!(w.window.composed.borrow().is_empty(), "nothing is placed");
         assert_eq!(w.composition.layer_state_for_test(0), Some((false, None)));
+    }
+
+    /// An item in a subtree drawn with perspective is not shown (a visual
+    /// takes no perspective), and what follows it stays in the base: a
+    /// layer started for it would be dropped by the frame that drew it.
+    #[test]
+    fn an_item_under_perspective_starts_no_layer() {
+        use nsh_core::TransformKind;
+
+        let Some(w) = ComposingWindow::new() else {
+            return;
+        };
+        let tilted = NshView::new(100, ViewKind::View);
+        tilted.insert_before(&w.window.view, Some(&w.changing));
+        tilted.state_mut().frame = bounds(100.0, 70.0, 90.0, 60.0);
+        {
+            let mut s = tilted.state_mut();
+            let _ = s.style.transform.push(TransformKind::Perspective, 400.0);
+            let _ = s.style.transform.push(TransformKind::RotateX, 30.0);
+        }
+        // SAFETY: a plain call on the composition's live device.
+        let visual = unsafe { w.composition.device().CreateVisual() }.unwrap();
+        let item: Rc<dyn Hosted> = Rc::new(Probe {
+            draws: Cell::new(0),
+            visual: Some(visual),
+        });
+        tilted.set_native(&item, bounds(10.0, 10.0, 40.0, 40.0));
+        w.window.damage.whole();
+        w.paint();
+        assert!(w.inside.draws.get() > 0, "the frame was drawn");
+        assert!(
+            w.window.composed.borrow().is_empty(),
+            "the item is not shown"
+        );
+        assert_eq!(
+            w.composition.layer_state_for_test(0),
+            None,
+            "no layer was made"
+        );
     }
 }

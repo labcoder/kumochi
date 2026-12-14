@@ -3230,7 +3230,9 @@ long as the composition lives, and a transparent window's composition lives as l
 The frame that first places an item may be partial, so it asks for a whole frame after it: what it
 left outside the damage is in the base, under the item. The layers' swap chains, two
 window-sized buffers each, go with the last composed item instead of staying until the window
-hides. Shader views on their own visual (OSC-1683) build on this.
+hides. An item inside a subtree drawn with perspective is not shown, since a visual takes no
+perspective, and starts no layer: upstream still started one, which the release would drop in the
+frame that drew it. Shader views on their own visual (OSC-1683) build on this.
 
 The shared scroll owner distinguishes actual reader movement, including the continuation
 of a wheel, drag or key animation, from scroll commands and layout clamps. On Windows a

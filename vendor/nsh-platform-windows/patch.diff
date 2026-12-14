@@ -742,7 +742,7 @@ index af2d434..ae2d432 100644
      /// as a browser does, and showing it again brings them back.
      #[test]
 diff --git a/src/app_window.rs b/src/app_window.rs
-index dd30890..d1a9458 100644
+index dd30890..7062083 100644
 --- a/src/app_window.rs
 +++ b/src/app_window.rs
 @@ -1,3 +1,4 @@
@@ -922,7 +922,7 @@ index dd30890..d1a9458 100644
      release_owner(surface, window);
      // SAFETY: cancelling any pending timers on the window being destroyed.
      unsafe {
-@@ -3090,4 +3156,220 @@ mod tests {
+@@ -3090,4 +3156,270 @@ mod tests {
          // SAFETY: destroying the test app host window.
          let _ = unsafe { DestroyWindow(app.hwnd()) };
      }
@@ -953,13 +953,15 @@ index dd30890..d1a9458 100644
 +
 +    /// A shown 200×140 app window with a composition of its own, a probe
 +    /// at its left that only a whole frame draws, and a view at its right
-+    /// whose changes are the damage.
++    /// whose changes are the damage, with a probe of its own that every
++    /// frame draws.
 +    struct ComposingWindow {
 +        app: Rc<crate::app::AppView>,
 +        window: Rc<AppWindow>,
 +        composition: Rc<Composition>,
 +        probe: Rc<Probe>,
 +        changing: NshView,
++        inside: Rc<Probe>,
 +    }
 +
 +    impl ComposingWindow {
@@ -992,6 +994,12 @@ index dd30890..d1a9458 100644
 +            changing.insert_before(&window.view, None);
 +            changing.state_mut().frame = bounds(140.0, 10.0, 40.0, 40.0);
 +            changing.state_mut().style.background_color = Color(0x2244_88ff);
++            let inside = Rc::new(Probe {
++                draws: Cell::new(0),
++                visual: None,
++            });
++            let item: Rc<dyn Hosted> = inside.clone();
++            changing.set_native(&item, bounds(0.0, 0.0, 40.0, 40.0));
 +            // SAFETY: shows the test window without stealing focus.
 +            let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
 +            Some(ComposingWindow {
@@ -1000,6 +1008,7 @@ index dd30890..d1a9458 100644
 +                composition,
 +                probe,
 +                changing,
++                inside,
 +            })
 +        }
 +
@@ -1069,7 +1078,9 @@ index dd30890..d1a9458 100644
 +            return;
 +        };
 +        let drawn = w.settle();
++        let inside = w.inside.draws.get();
 +        w.change(0xee22_22ff);
++        assert_eq!(w.inside.draws.get(), inside + 1, "the frame was drawn");
 +        assert_eq!(
 +            w.probe.draws.get(),
 +            drawn,
@@ -1141,6 +1152,45 @@ index dd30890..d1a9458 100644
 +        w.paint();
 +        assert!(w.window.composed.borrow().is_empty(), "nothing is placed");
 +        assert_eq!(w.composition.layer_state_for_test(0), Some((false, None)));
++    }
++
++    /// An item in a subtree drawn with perspective is not shown (a visual
++    /// takes no perspective), and what follows it stays in the base: a
++    /// layer started for it would be dropped by the frame that drew it.
++    #[test]
++    fn an_item_under_perspective_starts_no_layer() {
++        use nsh_core::TransformKind;
++
++        let Some(w) = ComposingWindow::new() else {
++            return;
++        };
++        let tilted = NshView::new(100, ViewKind::View);
++        tilted.insert_before(&w.window.view, Some(&w.changing));
++        tilted.state_mut().frame = bounds(100.0, 70.0, 90.0, 60.0);
++        {
++            let mut s = tilted.state_mut();
++            let _ = s.style.transform.push(TransformKind::Perspective, 400.0);
++            let _ = s.style.transform.push(TransformKind::RotateX, 30.0);
++        }
++        // SAFETY: a plain call on the composition's live device.
++        let visual = unsafe { w.composition.device().CreateVisual() }.unwrap();
++        let item: Rc<dyn Hosted> = Rc::new(Probe {
++            draws: Cell::new(0),
++            visual: Some(visual),
++        });
++        tilted.set_native(&item, bounds(10.0, 10.0, 40.0, 40.0));
++        w.window.damage.whole();
++        w.paint();
++        assert!(w.inside.draws.get() > 0, "the frame was drawn");
++        assert!(
++            w.window.composed.borrow().is_empty(),
++            "the item is not shown"
++        );
++        assert_eq!(
++            w.composition.layer_state_for_test(0),
++            None,
++            "no layer was made"
++        );
 +    }
  }
 diff --git a/src/chrome.rs b/src/chrome.rs
@@ -2087,11 +2137,11 @@ index 64f0e21..1d17e80 100644
  }
  
 diff --git a/src/render.rs b/src/render.rs
-index 81580bb..680025e 100644
+index 81580bb..e48962b 100644
 --- a/src/render.rs
 +++ b/src/render.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: partial frames of composing windows (docs/development/shell-nsh.md).
++// Modified for Kumochi: partial frames of composing windows and dropped projected items (docs/development/shell-nsh.md).
  //! Drawing a surface's view tree with Direct2D.
  //!
  //! [`frame`] draws the whole tree of a surface into its window's swap
@@ -2104,7 +2154,28 @@ index 81580bb..680025e 100644
          let window = self.window?;
          let clip = self.clip_bounds();
          Some(D2D_RECT_F {
-@@ -1928,8 +1929,8 @@ pub(crate) fn frame(surface: &Rc<Surface>) -> bool {
+@@ -1642,13 +1643,14 @@ fn draw_projected(cx: &mut DrawCx<'_>, view: &NshView, world: Mat4, opacity: f32
+     // is applied only to this render traversal so the live view tree's
+     // projected transform stays intact for `view.to_window()` / IME queries.
+     let base = Mat4::new().translate(-area.origin.x.0, -area.origin.y.0);
+-    let composed = cx.composed.len();
+-    let drawn = crate::decor::layer::draw_into(cx, &image, scale, true, |inner| {
+-        draw_view_inner(inner, view, base, Mat4::new(), true);
++    // Web views in it are placed in the bitmap's coordinates, not the
++    // window's: they are not shown (a visual takes no perspective) and
++    // start no layer for what follows.
++    let drawn = cx.uncomposed(|cx| {
++        crate::decor::layer::draw_into(cx, &image, scale, true, |inner| {
++            draw_view_inner(inner, view, base, Mat4::new(), true);
++        })
+     });
+-    // Web views in it were placed in the bitmap's coordinates, not the
+-    // window's: they are not shown (a visual takes no perspective).
+-    cx.composed.truncate(composed);
+     if !drawn {
+         return;
+     }
+@@ -1928,8 +1930,8 @@ pub(crate) fn frame(surface: &Rc<Surface>) -> bool {
      // without one the frame is the one swap chain, drawn and presented as
      // always.
      let composition = surface.composition();
@@ -2115,7 +2186,7 @@ index 81580bb..680025e 100644
      let damage = surface.take_damage();
      // So does one that shows backdrops: a frame finds where they go by
      // drawing their views.
-@@ -1939,7 +1940,7 @@ pub(crate) fn frame(surface: &Rc<Surface>) -> bool {
+@@ -1939,7 +1941,7 @@ pub(crate) fn frame(surface: &Rc<Surface>) -> bool {
          .as_ref()
          .is_some_and(|b| b.has_backdrops());
      let changed = damage
@@ -2124,7 +2195,7 @@ index 81580bb..680025e 100644
          .map(|rects| merged(pixel_rects(&rects, scale, size)));
      // All of it outside the window (an animation scrolled away): the window
      // already shows this frame, and drawing it whole would cost every frame.
-@@ -2003,7 +2004,11 @@ pub(crate) fn frame(surface: &Rc<Surface>) -> bool {
+@@ -2003,7 +2005,11 @@ pub(crate) fn frame(surface: &Rc<Surface>) -> bool {
              }
              drop(swap);
              surface.items_placed(drawn.items, redraw.as_deref());
@@ -2137,7 +2208,7 @@ index 81580bb..680025e 100644
              if let Some(base) = surface.base.borrow().as_deref() {
                  base.backdrops_placed(&drawn.backdrops);
              }
-@@ -2356,11 +2361,12 @@ pub(crate) fn window_frame(surface: &Rc<Surface>, frame: WindowFrame<'_>) -> boo
+@@ -2356,11 +2362,12 @@ pub(crate) fn window_frame(surface: &Rc<Surface>, frame: WindowFrame<'_>) -> boo
          }
      };
      // What changed, in pixels (`None`: everything), as the main window's
@@ -2152,7 +2223,7 @@ index 81580bb..680025e 100644
          .map(|rects| merged(pixel_rects(&rects, scale, size)));
      if changed.as_ref().is_some_and(Vec::is_empty) && chain.shows_a_frame() {
          return false;
-@@ -2421,13 +2427,17 @@ pub(crate) fn window_frame(surface: &Rc<Surface>, frame: WindowFrame<'_>) -> boo
+@@ -2421,13 +2428,17 @@ pub(crate) fn window_frame(surface: &Rc<Surface>, frame: WindowFrame<'_>) -> boo
              }
              drop(swap);
              crate::surface::items_placed(hwnd, placed, drawn.items, redraw.as_deref());
@@ -2172,7 +2243,7 @@ index 81580bb..680025e 100644
              if let Some(base) = base {
                  base.backdrops_placed(&drawn.backdrops);
              }
-@@ -2854,7 +2864,7 @@ pub(crate) fn snapshot(
+@@ -2854,7 +2865,7 @@ pub(crate) fn snapshot(
  }
  
  #[cfg(test)]
@@ -2181,7 +2252,7 @@ index 81580bb..680025e 100644
      use nsh_core::{BoxShadow, Edges, Effects, NodeId, TransformKind};
  
      use super::*;
-@@ -2935,7 +2945,7 @@ mod tests {
+@@ -2935,7 +2946,7 @@ mod tests {
      }
  
      /// A target bitmap of `size` pixels and a way to read it back.
@@ -2190,7 +2261,7 @@ index 81580bb..680025e 100644
          let props = D2D1_BITMAP_PROPERTIES1 {
              pixelFormat: D2D1_PIXEL_FORMAT {
                  format: DXGI_FORMAT_B8G8R8A8_UNORM,
-@@ -2954,7 +2964,7 @@ mod tests {
+@@ -2954,7 +2965,7 @@ mod tests {
          unsafe { gfx.dc.CreateBitmap(size, None, 0, &props) }.unwrap()
      }
  
@@ -2199,7 +2270,7 @@ index 81580bb..680025e 100644
          let props = D2D1_BITMAP_PROPERTIES1 {
              pixelFormat: D2D1_PIXEL_FORMAT {
                  format: DXGI_FORMAT_B8G8R8A8_UNORM,
-@@ -5470,19 +5480,6 @@ mod tests {
+@@ -5470,19 +5481,6 @@ mod tests {
          (text, layout, measured)
      }
  
@@ -2219,7 +2290,7 @@ index 81580bb..680025e 100644
      #[test]
      fn translating_subtree_caches_and_skips_descendant_draws() {
          let Ok(gfx) = gfx::get() else {
-@@ -5575,12 +5572,11 @@ mod tests {
+@@ -5575,12 +5573,11 @@ mod tests {
      }
  
      #[test]
@@ -2234,7 +2305,7 @@ index 81580bb..680025e 100644
          let white = Color::rgba(255, 255, 255, 255);
  
          for scale in [1.0f32, 1.25, 1.5, 2.0] {
-@@ -5664,7 +5660,7 @@ mod tests {
+@@ -5664,7 +5661,7 @@ mod tests {
                  let got = read_opaque(&gfx, &cached_bmp, size);
                  let want = read_opaque(&gfx, &uncached_bmp, size);
  
@@ -2243,7 +2314,7 @@ index 81580bb..680025e 100644
                  let x0 = ((40.0 + 12.0) * scale).floor() as u32;
                  let x1 = ((40.0 + 12.0 + measured.width.0) * scale)
                      .ceil()
-@@ -5698,19 +5694,17 @@ mod tests {
+@@ -5698,19 +5695,17 @@ mod tests {
                      "scale {scale} tier_self_bg {tier_self_bg}: cached text differed from uncached"
                  );
                  assert!(ink > 0, "expected rendered text ink at scale {scale}");
@@ -2268,7 +2339,7 @@ index 81580bb..680025e 100644
          let Ok(gfx) = gfx::get() else {
              return;
          };
-@@ -5742,7 +5736,7 @@ mod tests {
+@@ -5742,7 +5737,7 @@ mod tests {
          );
          pane.state_mut().style.background_color = Color::TRANSPARENT;
  
@@ -2277,7 +2348,7 @@ index 81580bb..680025e 100644
          let tv = view(
              Some(&pane),
              8,
-@@ -5781,7 +5775,7 @@ mod tests {
+@@ -5781,7 +5776,7 @@ mod tests {
              None,
          )
          .unwrap();
@@ -2286,7 +2357,7 @@ index 81580bb..680025e 100644
          assert_eq!(motion_cache_bytes_for_test(), 0);
  
          let direct = opaque_target(&gfx, size);
-@@ -5790,24 +5784,26 @@ mod tests {
+@@ -5790,24 +5785,26 @@ mod tests {
          let want = read_opaque(&gfx, &direct, size);
          assert_eq!(got, want);
  

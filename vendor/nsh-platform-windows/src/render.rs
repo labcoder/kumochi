@@ -1,4 +1,4 @@
-// Modified for Kumochi: partial frames of composing windows (docs/development/shell-nsh.md).
+// Modified for Kumochi: partial frames of composing windows and dropped projected items (docs/development/shell-nsh.md).
 //! Drawing a surface's view tree with Direct2D.
 //!
 //! [`frame`] draws the whole tree of a surface into its window's swap
@@ -1643,13 +1643,14 @@ fn draw_projected(cx: &mut DrawCx<'_>, view: &NshView, world: Mat4, opacity: f32
     // is applied only to this render traversal so the live view tree's
     // projected transform stays intact for `view.to_window()` / IME queries.
     let base = Mat4::new().translate(-area.origin.x.0, -area.origin.y.0);
-    let composed = cx.composed.len();
-    let drawn = crate::decor::layer::draw_into(cx, &image, scale, true, |inner| {
-        draw_view_inner(inner, view, base, Mat4::new(), true);
+    // Web views in it are placed in the bitmap's coordinates, not the
+    // window's: they are not shown (a visual takes no perspective) and
+    // start no layer for what follows.
+    let drawn = cx.uncomposed(|cx| {
+        crate::decor::layer::draw_into(cx, &image, scale, true, |inner| {
+            draw_view_inner(inner, view, base, Mat4::new(), true);
+        })
     });
-    // Web views in it were placed in the bitmap's coordinates, not the
-    // window's: they are not shown (a visual takes no perspective).
-    cx.composed.truncate(composed);
     if !drawn {
         return;
     }
