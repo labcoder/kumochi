@@ -90,6 +90,13 @@ fresh neutral are separate from the preference. A readable profile with a missin
 override keeps the default without a migration. An unreadable profile or indeterminate write is
 unverified and cannot arm a shortcut; reconnect does not replace the brain's verified disk read.
 
+One router in shell-nsh (`listener.rs`) decides, for every system, whether the armed keys feed
+the focused section or the default chord. An editor's press passes only from the route that
+rendered it, from a window in front, and while it's the editor's newest press. Capture, practice
+and the save check then focus the keys on that window; the default route leases the chord to a
+new epoch only once the keys prove neutral. The router holds the keys weakly, and a system lends
+it only its windows and its keys' focused scope through `Listen`.
+
 On Windows, the focused section reuses the dock's single Raw Input registration and physical
 device bank. Starting it checks that the editor is owned and in front. For each eligible record
 it checks the current layout and exact down set against the desktop's current key state. Presses

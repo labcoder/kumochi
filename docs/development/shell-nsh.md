@@ -2685,6 +2685,9 @@ thread:
   `src/keys.rs`: a system's keys lend it the talk Esc, whether the last Esc give-back is trusted,
   the talk shortcut's state (`Legacy`), the pointer and the input stamp. The hold runs the hook
   its keys gave it once, at the first loss: Windows' gives plain Esc back, the Mac's drops its tap.
+  The talk shortcut's state comes from the shared shortcut router, `Router<L: Listen>` in
+  `src/listener.rs`, which also routes an editor's presses and focuses the armed keys on it;
+  `platform/windows/shortcut.rs` lends it the editor's window and the Raw Input focused scope.
   Plain Esc, its press, and the deferred rebuild stay in `platform/windows/keys.rs`;
   `deliver` returns a double tap's open so the keys tell the pump the hold's effects, then a plain
   Esc, then the open. A hold is admitted as in the GPUI shell: on the link's generation, when
