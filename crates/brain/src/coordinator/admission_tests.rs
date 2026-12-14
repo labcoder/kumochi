@@ -346,14 +346,15 @@ fn a_stopped_run_takes_no_build_result() {
     assert_eq!(core.handle(built(R, 1, &[T])), Err(Stale));
 }
 
-/// A build already bound to a local route gathers no drawings, picture models or key results,
-/// which that route never sends, while the same build bound to `ChatGPT` gathers all three.
+/// A build already bound to a local route gathers the thread's drawings and the picture models,
+/// which its request now carries, but no key results, which it never sends; the same build bound
+/// to `ChatGPT` gathers all three.
 #[test]
 #[expect(
     clippy::too_many_lines,
     reason = "one scenario: a drawn scene, pictures, a key result and the build"
 )]
-fn a_known_local_build_gathers_nothing_a_local_route_never_sends() {
+fn a_known_local_build_gathers_its_drawings_but_no_key_results() {
     use std::sync::Arc;
 
     use kumochi_protocol::message::{ConnectionKind, ModelSlug, RunId};
@@ -365,7 +366,7 @@ fn a_known_local_build_gathers_nothing_a_local_route_never_sends() {
     use crate::store::{RunEnd, Store};
     use crate::test_support::Scratch;
 
-    for (kind, gathers) in [
+    for (kind, keyed) in [
         (ConnectionKind::ChatGpt, true),
         (ConnectionKind::LocalChat, false),
     ] {
@@ -440,19 +441,15 @@ fn a_known_local_build_gathers_nothing_a_local_route_never_sends() {
             crate::drawing::Digest::default(),
             "the scene is drawn"
         );
-        let expected = if gathers {
-            let route = crate::context::Route {
-                kind: ConnectionKind::ChatGpt,
-                tag: ConnectionTag(0),
-            };
-            (
-                on_screen,
-                vec![(route, vec![ModelSlug::new("m").expect("slug")])],
-                seeded,
-            )
-        } else {
-            (crate::drawing::Digest::default(), Vec::new(), Vec::new())
+        let route = crate::context::Route {
+            kind: ConnectionKind::ChatGpt,
+            tag: ConnectionTag(0),
         };
+        let expected = (
+            on_screen,
+            vec![(route, vec![ModelSlug::new("m").expect("slug")])],
+            if keyed { seeded } else { Vec::new() },
+        );
         assert_eq!(
             (
                 context.drawings.clone(),

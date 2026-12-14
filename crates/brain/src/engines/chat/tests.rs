@@ -124,6 +124,37 @@ fn a_call_with_no_text_before_it_gets_an_empty_assistant_message() {
     );
 }
 
+/// The screen's lines join the user message they follow, each as a `Kumochi note:`, beside its
+/// picture or without one. Mutation: send them as their own message.
+#[test]
+fn a_screens_lines_join_their_user_message_as_notes() {
+    let pictured = encoded(vec![
+        said(Role::User, "Look"),
+        InputItem::Image(picture()),
+        said(Role::Developer, "A picture."),
+        said(Role::Developer, "Pointed."),
+    ]);
+    assert_eq!(
+        pictured.as_deref(),
+        Ok(concat!(
+            r#"{"model":"local-model","messages":[{"role":"system","content":"Be brief."},"#,
+            r#"{"role":"user","content":[{"type":"text","text":"Look\n\nKumochi note:\nA picture.\n\nKumochi note:\nPointed."},"#,
+            r#"{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,/9j/"}}]}],"stream":true}"#,
+        ))
+    );
+    let unseen = encoded(vec![
+        said(Role::User, "Look"),
+        said(Role::Developer, "None."),
+    ]);
+    assert_eq!(
+        unseen.as_deref(),
+        Ok(concat!(
+            r#"{"model":"local-model","messages":[{"role":"system","content":"Be brief."},"#,
+            r#"{"role":"user","content":"Look\n\nKumochi note:\nNone."}],"stream":true}"#,
+        ))
+    );
+}
+
 #[test]
 fn what_a_chat_body_cannot_carry_is_refused() {
     let call = CallId::new("call_0").expect("call");
@@ -131,8 +162,16 @@ fn what_a_chat_body_cannot_carry_is_refused() {
         br#"{"type":"function_call","call_id":"call_0","name":"draw","arguments":"{}"}"#.to_vec();
     let rows: Vec<(&str, Vec<InputItem>)> = vec![
         (
-            "developer line",
-            vec![said(Role::User, "Hi"), said(Role::Developer, "Note")],
+            "developer line with no user message",
+            vec![said(Role::Developer, "Note"), said(Role::User, "Hi")],
+        ),
+        (
+            "developer line after an answer",
+            vec![
+                said(Role::User, "Hi"),
+                said(Role::Assistant, "Hello"),
+                said(Role::Developer, "Note"),
+            ],
         ),
         (
             "history call",

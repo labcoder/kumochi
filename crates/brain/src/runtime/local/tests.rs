@@ -11,6 +11,7 @@ use tokio::time::timeout;
 
 use super::{Brain, SavedServer};
 use crate::connections::local::Failure;
+use crate::connections::local::catalog::Listed;
 use crate::connections::local::endpoint::LoopbackEndpoint;
 use crate::context::ConnectionTag;
 use crate::coordinator::{Availability, Ready};
@@ -69,6 +70,7 @@ fn saved(endpoint: LoopbackEndpoint, model: &str, tag: u64) -> SavedServer {
         endpoint,
         model: ModelSlug::new(model).expect("slug"),
         tag: ConnectionTag(tag),
+        pictures: false,
     }
 }
 
@@ -123,7 +125,7 @@ async fn settle(brain: &mut Brain) {
     .expect("the check answered");
 }
 
-fn answer(brain: &mut Brain, generation: u64, result: Result<bool, Failure>) {
+fn answer(brain: &mut Brain, generation: u64, result: Result<Listed, Failure>) {
     brain
         .account_input(Event::LocalChecked { generation, result }, None)
         .expect("handled");
@@ -163,6 +165,79 @@ async fn a_check_makes_the_saved_server_ready_only_when_it_lists_the_model() {
     brain.close().await;
 }
 
+/// Its model listed as taking pictures, under `tag`.
+fn seeing(tag: u64) -> Availability {
+    let Availability::Ready(ready) = ready(tag) else {
+        unreachable!("ready")
+    };
+    Availability::Ready(Ready {
+        images: vec![ModelSlug::new("local-model").expect("slug")],
+        ..ready
+    })
+}
+
+/// A local model takes pictures only while its saver says so and its list doesn't say it reads
+/// text alone: turned off, they stop before the check answers; turned on, they wait for it. The
+/// server itself keeps serving throughout, and the recorded `llama-server` list narrows it.
+#[tokio::test]
+async fn a_local_model_takes_pictures_only_as_its_saver_and_its_list_allow() {
+    let scratch = Scratch::new("local-check-pictures");
+    let mut brain = test_support::brain(&scratch, "");
+    let endpoint = refusing().await;
+    let pictured = |pictures| SavedServer {
+        pictures,
+        ..saved(endpoint, "local-model", 5)
+    };
+    let check = |brain: &mut Brain, pictures, answered: Option<Listed>| {
+        brain
+            .check_local_server(Some(pictured(pictures)), None)
+            .expect("checking");
+        let before = now(brain);
+        if let Some(listed) = answered {
+            answer(brain, brain.local.generation, Ok(listed));
+        }
+        (before, now(brain))
+    };
+    assert_eq!(
+        check(&mut brain, true, Some(Listed::Yes)),
+        (Availability::Finding, seeing(5))
+    );
+    let serving = fence(&brain);
+    assert_eq!(
+        check(&mut brain, false, Some(Listed::Yes)),
+        (ready(5), ready(5)),
+        "turned off, before the answer"
+    );
+    assert_eq!(
+        check(&mut brain, true, Some(Listed::Yes)),
+        (ready(5), seeing(5)),
+        "turned on, only once listed"
+    );
+    assert_eq!(
+        check(&mut brain, true, Some(Listed::TextOnly)),
+        (seeing(5), ready(5))
+    );
+    assert!(serving.open());
+
+    let (listener, endpoint) = bound().await;
+    serve(listener, 1);
+    brain
+        .check_local_server(
+            Some(SavedServer {
+                pictures: true,
+                ..saved(endpoint, "local-model", 6)
+            }),
+            None,
+        )
+        .expect("checking");
+    // Answers the earlier checks' probes sent before they ended change nothing.
+    while now(&brain) == Availability::Finding {
+        settle(&mut brain).await;
+    }
+    assert_eq!(now(&brain), ready(6));
+    brain.close().await;
+}
+
 /// An answer counts once, and only for the check still out: a stale or repeated one, success or
 /// failure, changes nothing.
 #[tokio::test]
@@ -178,7 +253,7 @@ async fn a_stale_or_repeated_answer_changes_nothing() {
     brain
         .check_local_server(Some(saved(endpoint, "local-model", 5)), None)
         .expect("checking");
-    answer(&mut brain, first, Ok(true));
+    answer(&mut brain, first, Ok(Listed::Yes));
     assert_eq!(now(&brain), Availability::Finding);
     assert!(brain.local.server.is_none());
     settle(&mut brain).await;
@@ -187,7 +262,7 @@ async fn a_stale_or_repeated_answer_changes_nothing() {
     let second = brain.local.generation;
     answer(&mut brain, first, Err(Failure::Transport));
     answer(&mut brain, second, Err(Failure::Transport));
-    answer(&mut brain, second, Ok(true));
+    answer(&mut brain, second, Ok(Listed::Yes));
     assert_eq!(now(&brain), ready(5));
     assert!(serving.open());
     brain
@@ -196,7 +271,7 @@ async fn a_stale_or_repeated_answer_changes_nothing() {
     settle(&mut brain).await;
     assert_eq!(now(&brain), unfinished());
     let settled = brain.local.generation;
-    answer(&mut brain, settled, Ok(true));
+    answer(&mut brain, settled, Ok(Listed::Yes));
     assert_eq!(now(&brain), unfinished());
     assert!(brain.local.server.is_none());
     brain.close().await;
@@ -334,7 +409,7 @@ async fn removal_and_shutdown_end_a_check_that_has_not_answered() {
                 now(&brain),
                 Availability::Unavailable(ErrorKey::LocalOff.into())
             );
-            answer(&mut brain, generation, Ok(true));
+            answer(&mut brain, generation, Ok(Listed::Yes));
             assert_eq!(
                 now(&brain),
                 Availability::Unavailable(ErrorKey::LocalOff.into())

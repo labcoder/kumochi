@@ -25,7 +25,7 @@ use tokio::sync::{oneshot, watch};
 
 use crate::config::DefaultIntent;
 use crate::context::ConnectionTag;
-use crate::coordinator::{ClearMainKey, Input, ScreenGrantRefusal, StoreOp};
+use crate::coordinator::{ClearMainKey, Input, LocalArrival, ScreenGrantRefusal, StoreOp};
 use crate::dispatch::Committed;
 use crate::platform::SessionLock;
 use crate::store::{
@@ -982,7 +982,9 @@ fn serve_op(
             Ok(
                 match turn_route(store, thread, local_default, local, screen)? {
                     Err(reason) => Input::TurnRefused { run, reason },
-                    Ok(Some(tag)) if !store.begin_local_turn(thread, tag, run, &text)? => {
+                    Ok(Some(tag))
+                        if !store.begin_local_turn(thread, tag, run, &text, screen)? =>
+                    {
                         Input::TurnRefused {
                             run,
                             reason: crate::coordinator::model_unavailable(),
@@ -1005,6 +1007,7 @@ fn serve_op(
             local,
             replaced,
         } => write(store, purger, acks, run, "repeat", |store| {
+            let local = local.map(|tag| LocalArrival { tag, screen: false });
             let reason = match turn_route(store, thread, local_default, local, None)? {
                 Err(reason) => reason,
                 Ok(tag) => match store.begin_repeat(thread, run, event, how, tag, replaced)? {
@@ -1142,20 +1145,23 @@ fn clear(store: &mut Store, scenes: Vec<SceneId>) -> Input {
 }
 
 /// Where a turn of `thread` is stored: bound to the local server `local` names, on the saved
-/// route, or refused. A local task's turn is kept only bound to the server it arrived under; one
-/// that inherits a local default, or a default that can't be read and may name it, never.
+/// route, or refused. A local task's turn is kept only bound to the server it arrived under, and
+/// with a screen only when the screen was taken for that server, which takes pictures. One that
+/// inherits a local default, or a default that can't be read and may name it, never.
 fn turn_route(
     store: &Store,
     thread: ThreadId,
     local_default: DefaultIntent,
-    local: Option<u64>,
+    local: Option<LocalArrival>,
     screen: Option<HeldScreen>,
 ) -> Result<Result<Option<ConnectionTag>, UserError>, StoreError> {
     Ok(match (store.saved_route(thread)?, local_default) {
         (Some(ConnectionKind::LocalChat), _) => match local {
             None => Err(ErrorKey::LocalOff.into()),
-            Some(_) if screen.is_some() => Err(ErrorKey::ScreenUnavailable.into()),
-            Some(tag) => Ok(Some(ConnectionTag(tag))),
+            Some(local) if screen.is_some() && !local.screen => {
+                Err(ErrorKey::ScreenUnavailable.into())
+            }
+            Some(local) => Ok(Some(ConnectionTag(local.tag))),
         },
         (None, DefaultIntent::Local) => Err(ErrorKey::LocalOff.into()),
         (None, DefaultIntent::Unknown) => Err(ErrorKey::ConfigUnreadable.into()),

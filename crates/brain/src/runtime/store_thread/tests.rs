@@ -2297,9 +2297,13 @@ fn an_invalid_picture_authorization_leaves_an_owed_correction_for_the_next_valid
 }
 
 /// A local task's turn is stored only bound to the server it arrived under: the first stamps a
-/// fresh task, the same server continues it, and another server, no ready server or a screen
-/// keeps nothing.
+/// fresh task, the same server continues it, and so does a screen taken for that server while it
+/// takes pictures; another server, no ready server or any other screen keeps nothing.
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one table of turns, then what each kept in every table"
+)]
 async fn a_local_turn_is_stored_only_bound_to_its_server() {
     use kumochi_protocol::message::{Action, ErrorKey, HeldScreen, UserError};
 
@@ -2316,22 +2320,30 @@ async fn a_local_turn_is_stored_only_bound_to_its_server() {
     let (acks, mut replies) = mpsc::unbounded_channel();
     let custody = crate::test_support::custody(&store);
     let thread = StoreThread::spawn(store, custody, acks, Schedule::default()).expect("thread");
-    let turn = |run, text: &str, local, screen| StoreOp::BeginTurn {
+    let turn = |run, text: &str, local: Option<(u64, bool)>, screen| StoreOp::BeginTurn {
         thread: ThreadId(2),
         title: None,
         run,
         text: text.into(),
         screen,
         local_default: crate::config::DefaultIntent::Other,
-        local,
+        local: local.map(|(tag, screen)| crate::coordinator::LocalArrival { tag, screen }),
         replaced: None,
         generation: None,
     };
     for (op, run, refused) in [
-        (turn(RunId(1), "storedfirst", Some(7), None), RunId(1), None),
-        (turn(RunId(2), "storedagain", Some(7), None), RunId(2), None),
         (
-            turn(RunId(3), "refusedmoved", Some(9), None),
+            turn(RunId(1), "storedfirst", Some((7, false)), None),
+            RunId(1),
+            None,
+        ),
+        (
+            turn(RunId(2), "storedagain", Some((7, false)), None),
+            RunId(2),
+            None,
+        ),
+        (
+            turn(RunId(3), "refusedmoved", Some((9, false)), None),
             RunId(3),
             Some(
                 UserError::new(
@@ -2351,11 +2363,21 @@ async fn a_local_turn_is_stored_only_bound_to_its_server() {
             turn(
                 RunId(5),
                 "refusedscreen",
-                Some(7),
+                Some((7, false)),
                 Some(HeldScreen::Attached),
             ),
             RunId(5),
             Some(ErrorKey::ScreenUnavailable.into()),
+        ),
+        (
+            turn(
+                RunId(6),
+                "storedscreen",
+                Some((7, true)),
+                Some(HeldScreen::Attached),
+            ),
+            RunId(6),
+            None,
         ),
     ] {
         assert!(thread.send(op));
@@ -2373,6 +2395,7 @@ async fn a_local_turn_is_stored_only_bound_to_its_server() {
         ("refusedmoved", Vec::new()),
         ("refusedoff", Vec::new()),
         ("refusedscreen", Vec::new()),
+        ("storedscreen", vec![ThreadId(2)]),
     ] {
         assert_eq!(
             store.pages().search_ids(marker).expect("search"),
@@ -2384,7 +2407,15 @@ async fn a_local_turn_is_stored_only_bound_to_its_server() {
         .conn_for_tests()
         .query_row("SELECT count(*) FROM runs", [], |row| row.get(0))
         .expect("runs");
-    assert_eq!(runs, 2);
+    assert_eq!(runs, 3);
+    let held: Option<String> = store
+        .conn_for_tests()
+        .query_row("SELECT screen FROM runs WHERE id = 6", [], |row| row.get(0))
+        .expect("the screened run");
+    assert!(
+        held.is_some(),
+        "a screen taken for this server is kept with its turn"
+    );
 }
 
 /// The default's note is answered with the conversation it landed in, so the shell rereads it.

@@ -219,27 +219,39 @@ impl Drawing {
     }
 }
 
-/// A round's native item as a run that took up a screen hold's picture stores it: a `draw` call
-/// naming the screen surface keeps its records with every box target replaced when it is one
-/// screen scene the surface admits, and none otherwise; one whose arguments don't read or parse
-/// whole keeps none. Any other item is stored as it came.
+/// A round's native item as a run that took up a screen hold's picture stores it: a `draw` call,
+/// a Responses `function_call` or a Chat Completions `function` call, naming the screen surface
+/// keeps its records with every box target replaced when it is one screen scene the surface
+/// admits, and none otherwise; one whose arguments don't read or parse whole keeps none. Any other
+/// item is stored as it came.
 pub(crate) fn stored_item(item: Opaque) -> Opaque {
     let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(item.bytes()) else {
         return item;
     };
-    if value["type"] != "function_call" || value["name"] != DRAW {
+    let call = match value["type"].as_str() {
+        Some("function_call") => "",
+        Some("function") => "/function",
+        _ => return item,
+    };
+    let arguments = format!("{call}/arguments");
+    let name = value.pointer(&format!("{call}/name"));
+    if name.and_then(serde_json::Value::as_str) != Some(DRAW) {
         return item;
     }
-    let Some(records) = kept(value["arguments"].as_str().unwrap_or_default().as_bytes()) else {
+    let written = value
+        .pointer(&arguments)
+        .and_then(serde_json::Value::as_str);
+    let Some(records) = kept(written.unwrap_or_default().as_bytes()) else {
         return item;
     };
     let mut with = |records: Vec<serde_json::Value>| {
-        value["arguments"] = serde_json::json!({ "records": records }).to_string().into();
+        *value.pointer_mut(&arguments)? =
+            serde_json::json!({ "records": records }).to_string().into();
         Opaque::new(serde_json::to_vec(&value).ok()?).ok()
     };
     // shortcut: the last fallback keeps the item as it came, which holds no box only because the
-    // Responses parser serialises each item from a `serde_json::Value` before `Opaque::new`, whose
-    // only refusal is length, so emptying its arguments shrinks it; recheck for another producer.
+    // Responses parser and the chat mapper each serialise an item before `Opaque::new`, whose only
+    // refusal is length, so emptying its arguments shrinks it; recheck for another producer.
     with(records).or_else(|| with(Vec::new())).unwrap_or(item)
 }
 

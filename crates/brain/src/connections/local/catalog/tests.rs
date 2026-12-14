@@ -7,7 +7,9 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
-use super::{CATALOG_DEADLINE, MAX_CATALOG_BYTES, MAX_ID_BYTES, MAX_LISTED, listed, lists};
+use super::{
+    CATALOG_DEADLINE, Entry, Listed, MAX_CATALOG_BYTES, MAX_ID_BYTES, MAX_LISTED, listed, lists,
+};
 use crate::connections::local::Failure;
 use crate::connections::local::endpoint::LoopbackEndpoint;
 use crate::connections::model::budget::Budget;
@@ -65,7 +67,7 @@ async fn check(response: Vec<u8>) -> Result<Vec<String>, Failure> {
         .await
         .expect("served")
         .expect("server");
-    ids
+    ids.map(|entries| entries.into_iter().map(|entry| entry.id).collect())
 }
 
 /// A 200 whose body is `json`, framed by its length.
@@ -97,7 +99,13 @@ async fn each_recorded_server_lists_its_exact_ids_from_the_exact_request() {
         CATALOG_DEADLINE,
     )
     .await;
-    assert_eq!(ids, Ok(vec!["local-model".to_owned()]));
+    assert_eq!(
+        ids,
+        Ok(vec![Entry {
+            id: "local-model".to_owned(),
+            text_only: true,
+        }])
+    );
     let request = timeout(BOUND, server)
         .await
         .expect("served")
@@ -122,9 +130,9 @@ async fn each_recorded_server_lists_its_exact_ids_from_the_exact_request() {
 #[tokio::test]
 async fn a_model_is_listed_only_by_its_exact_id() {
     for (model, expected) in [
-        ("local-model:latest", true),
-        ("local-model", false),
-        ("openbmb/minicpm5-2b", false),
+        ("local-model:latest", Listed::Yes),
+        ("local-model", Listed::No),
+        ("openbmb/minicpm5-2b", Listed::No),
     ] {
         let (listener, endpoint) = listener().await;
         let server = serve(listener, OLLAMA.to_vec());
@@ -189,6 +197,76 @@ async fn the_body_may_reach_its_cap_and_not_one_byte_past_it() {
     }
     chunked.extend_from_slice(b"0\r\n\r\n");
     assert_eq!(check(chunked).await, Err(Failure::Protocol));
+}
+
+async fn listed_as(response: Vec<u8>, model: &str) -> Result<Listed, Failure> {
+    let (listener, endpoint) = listener().await;
+    let server = serve(listener, response);
+    let found = lists(endpoint, &Fence::default(), &Budget::default(), model).await;
+    timeout(BOUND, server)
+        .await
+        .expect("served")
+        .expect("server");
+    found
+}
+
+/// Only the saved model's own modalities, when given and naming no `image` exactly, list it as
+/// text alone; none or null say nothing, and its first entry is the one read. `llama-server`'s
+/// recording lists its model as text alone.
+#[tokio::test]
+async fn modalities_without_image_list_a_model_as_text_only() {
+    assert_eq!(
+        listed_as(LLAMA.to_vec(), "local-model").await,
+        Ok(Listed::TextOnly)
+    );
+    let text = r#""architecture":{"input_modalities":["text"]}"#;
+    for (data, expected) in [
+        (r#"{"id":"m"}"#.to_owned(), Listed::Yes),
+        (r#"{"id":"m","architecture":null}"#.to_owned(), Listed::Yes),
+        (r#"{"id":"m","architecture":{}}"#.to_owned(), Listed::Yes),
+        (
+            r#"{"id":"m","architecture":{"input_modalities":null}}"#.to_owned(),
+            Listed::Yes,
+        ),
+        (
+            r#"{"architecture":{"input_modalities":["text","image"]},"id":"m"}"#.to_owned(),
+            Listed::Yes,
+        ),
+        (format!(r#"{{"id":"x",{text}}},{{"id":"m"}}"#), Listed::Yes),
+        (format!(r#"{{"id":"m",{text}}}"#), Listed::TextOnly),
+        (
+            format!(r#"{{"id":"m",{text}}},{{"id":"m"}}"#),
+            Listed::TextOnly,
+        ),
+        (
+            r#"{"id":"m","architecture":{"input_modalities":[]}}"#.to_owned(),
+            Listed::TextOnly,
+        ),
+        (
+            r#"{"id":"m","architecture":{"input_modalities":["IMAGE","images"]}}"#.to_owned(),
+            Listed::TextOnly,
+        ),
+        (format!(r#"{{"id":"x",{text}}}"#), Listed::No),
+    ] {
+        let found = listed_as(ok(&format!(r#"{{"data":[{data}]}}"#)), "m").await;
+        assert_eq!(found, Ok(expected), "{data}");
+    }
+}
+
+/// Modalities in any other shape make the list unreadable, whichever model they're on.
+#[tokio::test]
+async fn modalities_that_break_their_shape_are_unreadable() {
+    for entry in [
+        r#"{"id":"m","architecture":{"input_modalities":["image"],"input_modalities":["text"]}}"#,
+        r#"{"id":"m","architecture":{},"architecture":{}}"#,
+        r#"{"id":"m","architecture":["image"]}"#,
+        r#"{"id":"m","architecture":{"input_modalities":"image"}}"#,
+        r#"{"id":"m","architecture":{"input_modalities":[7]}}"#,
+        r#"{"id":"x","architecture":{"input_modalities":{}}},{"id":"m"}"#,
+    ] {
+        let found = listed_as(ok(&format!(r#"{{"data":[{entry}]}}"#)), "m").await;
+        assert_eq!(found, Err(Failure::Protocol), "{entry}");
+    }
 }
 
 #[tokio::test]

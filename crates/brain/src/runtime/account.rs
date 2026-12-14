@@ -115,10 +115,12 @@ pub(crate) enum Event {
         epoch: u64,
         proof: Proof,
     },
-    /// The local server check started under `generation` answered: whether its model is listed.
+    /// The local server check started under `generation` answered: what its list says of its
+    /// model.
     LocalChecked {
         generation: u64,
-        result: Result<bool, crate::connections::local::Failure>,
+        result:
+            Result<crate::connections::local::catalog::Listed, crate::connections::local::Failure>,
     },
 }
 

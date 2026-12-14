@@ -1007,70 +1007,110 @@ fn a_picture_its_route_cant_take_goes_as_model_cant_see_before_any_send() {
     )));
 }
 
-/// A local route takes no screen: a held turn on it fails before any request starts, rather
-/// than going without its screen.
+/// A held screen on a local route goes to its server only while the local switch is on and the
+/// server's saved capabilities list its model as taking pictures, and only then may the store keep
+/// it with the turn; otherwise it goes as not included, as on every route. Mutations: leave the
+/// local switch out of `PictureRoutes::allows`, or tell the store every local screen was taken
+/// for its server.
 #[test]
-fn a_held_screen_on_a_local_route_fails_the_run_before_any_send() {
-    use crate::context::{Jpeg, Screen};
-    let mut core = fresh();
-    core.handle(Input::Engines(
-        ConnectionKind::LocalChat,
-        Availability::Ready(Ready {
-            connection: ConnectionTag(0),
-            models: vec![ModelInfo {
-                slug: ModelSlug::new("captured").unwrap(),
-                display_name: ModelName::new("captured model").unwrap(),
-                supported_efforts: EffortSet::new([Effort::High]),
-            }],
-            trusted_draw: false,
-            images: Vec::new(),
-        }),
-    ))
-    .unwrap();
-    let local = ModelChoice {
-        connection: ConnectionKind::LocalChat,
-        ..choice("captured", Effort::High)
-    };
-    let StoreOp::ReadHold(read) = core
-        .prepare_hold(
-            KEY,
-            Some(T),
-            12,
-            RunSnapshot {
-                choice: Some(local.clone()),
-                ..defaults()
-            },
-            Arc::new(AtomicBool::new(false)),
-        )
-        .unwrap()
-    else {
-        panic!("hold read")
-    };
-    let mut snapshot = read.snapshot;
-    snapshot.generation = Some(Generation(0));
-    let image = Jpeg::new(vec![0xFF, 0xD8, 0xFF, 0xD9]).unwrap();
-    core.submit_hold(
-        snapshot,
-        "words".into(),
-        Some(Screen::Picture(
-            image,
-            None,
-            crate::context::Geometry::FIXTURE,
-        )),
-    )
-    .unwrap();
-    core.handle(Input::TurnStored { run: R }).unwrap();
-    let Input::ContextBuilt(mut done) = screened(engine_key(&core, R), &[T]) else {
-        unreachable!()
-    };
-    done.result.as_mut().unwrap().request.choice = Some(local);
-    let effects = core.handle(Input::ContextBuilt(done)).unwrap();
-    assert_eq!(starts(&effects), 0);
-    assert!(effects.iter().any(|effect| matches!(
-        effect,
-        Effect::Control(ControlToShell::RunState { error: Some(error), .. })
-            if error.key() == kumochi_protocol::message::ErrorKey::ScreenUnavailable
-    )));
+fn a_held_screen_goes_to_a_local_server_only_while_it_takes_pictures() {
+    use crate::context::{InputItem, Jpeg, Role, Screen};
+    for (switch, listed) in [(true, true), (true, false), (false, true)] {
+        let mut core = fresh();
+        core.set_pictures(crate::coordinator::PictureRoutes::SHIPPED.local(switch));
+        let captured = ModelSlug::new("captured").unwrap();
+        core.handle(Input::Engines(
+            ConnectionKind::LocalChat,
+            Availability::Ready(Ready {
+                connection: ConnectionTag(0),
+                models: vec![ModelInfo {
+                    slug: captured.clone(),
+                    display_name: ModelName::new("captured model").unwrap(),
+                    supported_efforts: EffortSet::new([Effort::High]),
+                }],
+                trusted_draw: false,
+                images: if listed { vec![captured] } else { Vec::new() },
+            }),
+        ))
+        .unwrap();
+        let local = ModelChoice {
+            connection: ConnectionKind::LocalChat,
+            ..choice("captured", Effort::High)
+        };
+        let StoreOp::ReadHold(read) = core
+            .prepare_hold(
+                KEY,
+                Some(T),
+                12,
+                RunSnapshot {
+                    choice: Some(local.clone()),
+                    ..defaults()
+                },
+                Arc::new(AtomicBool::new(false)),
+            )
+            .unwrap()
+        else {
+            panic!("hold read")
+        };
+        let mut snapshot = read.snapshot;
+        snapshot.generation = Some(Generation(0));
+        let image = Jpeg::new(vec![0xFF, 0xD8, 0xFF, 0xD9]).unwrap();
+        let submitted = core
+            .submit_hold(
+                snapshot,
+                "words".into(),
+                Some(Screen::Picture(
+                    image.clone(),
+                    None,
+                    crate::context::Geometry::FIXTURE,
+                )),
+            )
+            .unwrap();
+        let arrived = submitted.iter().find_map(|effect| match effect {
+            Effect::Store(StoreOp::BeginTurn { local, .. }) => Some(*local),
+            _ => None,
+        });
+        let screen = switch && listed;
+        let kept = crate::coordinator::LocalArrival { tag: 0, screen };
+        assert_eq!(
+            arrived,
+            Some(Some(kept)),
+            "the store keeps the turn's screen"
+        );
+        core.handle(Input::TurnStored { run: R }).unwrap();
+        let Input::ContextBuilt(mut done) = screened(engine_key(&core, R), &[T]) else {
+            unreachable!()
+        };
+        done.result.as_mut().unwrap().request.choice = Some(local);
+        let effects = core.handle(Input::ContextBuilt(done)).unwrap();
+        let input = effects
+            .iter()
+            .find_map(|effect| match effect {
+                Effect::StartEngine { request } => Some(request.request.input.clone()),
+                _ => None,
+            })
+            .expect("the run goes on");
+        let words = InputItem::Message {
+            role: Role::User,
+            text: "words".to_owned(),
+        };
+        if switch && listed {
+            assert_eq!(input[..2], [words, InputItem::Image(image)]);
+            assert!(matches!(
+                &input[2..],
+                [InputItem::Message {
+                    role: Role::Developer,
+                    ..
+                }]
+            ));
+        } else {
+            let cant_see = InputItem::Message {
+                role: Role::Developer,
+                text: "The screen was not included: this model can't be sent images.".to_owned(),
+            };
+            assert_eq!(input, [words, cant_see], "{switch} {listed}");
+        }
+    }
 }
 
 /// A coordinator whose engines are ready with `model` listed.
