@@ -3281,7 +3281,9 @@ frames have the placement's pixels, the clips around it are rectangles and it is
 no view reads what is behind it, and its frames are shared with the window's device. The main
 window never hosts. A frame that finds it moved, resized or no longer eligible sends its frames
 back to shared textures. The visual stays placed until one of them can be drawn, and that frame
-drops it. Promoting draws a whole window frame that places the visual and still draws the
+drops it. A pass the window's frame draws offscreen (a filter, a perspective, a motion cache's
+capture) can show no visual, so a fill it meets leaves the same way, its visual kept where the
+window last placed it; a window holding a hosted fill is not motion-cached. Promoting draws a whole window frame that places the visual and still draws the
 fill's shared frame under it. Only after that frame do the fill's frames go to the visual, and
 the window frame after the visual shows one stops drawing the fill; a frame that finds the
 visual already showing composes it without drawing. Acquiring a frame never waits: the renderer's

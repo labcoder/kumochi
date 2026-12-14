@@ -804,3 +804,82 @@ fn a_failed_round_write_stays_failed_after_an_ack() {
         Err(Stale)
     );
 }
+
+/// Chat shows a turn in the order the shell heard it, and the saved rows that replace it must
+/// keep that order: text before the draw call, the call, then the step's unspoken `say`.
+#[test]
+fn a_draw_call_is_stored_where_the_shell_heard_it_start() {
+    use crate::store::EventKind;
+    use kumochi_protocol::message::Work;
+
+    let scratch = Scratch::new("closing-call-order");
+    let mut store = store(&scratch);
+    let mut core = offered(vec![T]);
+    let said = args(Some(
+        serde_json::json!({"id":"s3","say":"Look here.","start":"now",
+        "put":[{"shape":{"id":"c","kind":"rect","box":[40,0,10,10]}}]}),
+    ));
+    let said = String::from_utf8(said).expect("JSON fixture");
+    let call = id("d1");
+    let mut effects = Vec::new();
+    for event in [
+        TurnEvent::TextDelta("First.".into()),
+        TurnEvent::ToolCallStarted {
+            call: call.clone(),
+            name: ToolName::Draw,
+        },
+        TurnEvent::ToolArgsDelta {
+            call: call.clone(),
+            delta: said.clone(),
+        },
+        TurnEvent::ToolCallReady { call, args: said },
+    ] {
+        let key = super::super::super::engine_key(&core, R);
+        effects.extend(core.handle(Input::Engine { key, event }).expect("current"));
+    }
+    let mut stored = drain(&mut core, &mut store, effects);
+    let key = super::super::super::engine_key(&core, R);
+    let event = TurnEvent::Finished(Finish::Completed);
+    stored.extend(core.handle(Input::Engine { key, event }).expect("current"));
+    let calls: Vec<_> = stored
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Store(StoreOp::CommitCall(call)) => Some(call.clone()),
+            _ => None,
+        })
+        .collect();
+    for call in calls {
+        let outcome = store.commit_call(&call).expect("durable result");
+        let committed = Input::CallCommitted {
+            key: call.key,
+            outcome,
+            then: None,
+        };
+        stored.extend(core.handle(committed).expect("result acknowledgement"));
+    }
+    let heard: Vec<_> = stored
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Data(DataToShell::AssistantText { delta, .. }) => Some(Some(delta.as_str())),
+            Effect::Data(DataToShell::Work {
+                work: Work::CallStarted { .. },
+                ..
+            }) => Some(None),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(heard, [Some("First."), None, Some("\n\nLook here.")]);
+    let reply = written(&stored)[0].text.as_ref().expect("the reply");
+    assert_eq!(
+        reply
+            .events()
+            .iter()
+            .map(|event| (event.kind, event.text))
+            .collect::<Vec<_>>(),
+        [
+            (EventKind::AssistantText, Some("First.")),
+            (EventKind::ToolCall, None),
+            (EventKind::AssistantText, Some("\n\nLook here.")),
+        ]
+    );
+}

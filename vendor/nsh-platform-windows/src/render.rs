@@ -36,6 +36,8 @@
 
 mod motion_cache;
 
+#[cfg(test)]
+pub(crate) use motion_cache::cacheable_for_test;
 use std::{cell::RefCell, rc::Rc};
 
 use nsh_core::{
@@ -179,6 +181,12 @@ pub(crate) struct DrawCx<'a> {
     /// The composed items (web views) reached in this pass, in paint
     /// order, with where they go.
     pub(crate) composed: Vec<Composed>,
+    /// The window's composition, in its pass and the passes it draws
+    /// offscreen: where a fill's visual may stay placed ([`Self::keep`]).
+    composes: Option<&'a Composition>,
+    /// A pass drawn offscreen for another (filters, 3D transforms, motion
+    /// caches): what it draws reaches the window only as a picture.
+    pub(crate) inner: bool,
     /// The views with `windows={{ backdrop }}` a see-through window's pass
     /// reached, in paint order, with where they go ([`crate::backdrop`]);
     /// `None` in other passes.
@@ -241,6 +249,8 @@ pub(crate) struct Composed {
     pub(crate) item: Rc<dyn Hosted>,
     /// Where it goes.
     pub(crate) at: Placement,
+    /// Placed in window pixels by a pass drawn offscreen ([`DrawCx::keep`]).
+    kept: bool,
 }
 
 /// The layers a window's pass draws into ([`DrawCx::realize`]).
@@ -300,6 +310,8 @@ impl<'a> DrawCx<'a> {
             alpha: 1.0,
             fade: 1.0,
             composed: Vec::new(),
+            composes: None,
+            inner: false,
             backdrops: None,
             split: None,
             clip_base: None,
@@ -339,6 +351,9 @@ impl<'a> DrawCx<'a> {
         cx.clip_base = Some(self.clip_bounds());
         cx.group_area = self.group_area;
         cx.records = self.records;
+        cx.hosts = self.hosts;
+        cx.composes = self.composes;
+        cx.inner = true;
         cx.surface_key = self.surface_key;
         cx.whole_change = self.whole_change;
         cx.window_background = self.window_background;
@@ -389,21 +404,31 @@ impl<'a> DrawCx<'a> {
     /// A composed item goes at `at` ([`DrawCx::placement`]): what follows
     /// goes into the next layer.
     pub(crate) fn compose_at(&mut self, item: &Rc<dyn Hosted>, at: Placement) {
+        self.push_composed(item, at, false);
+    }
+
+    /// A fill's visual a pass drawn offscreen met, kept at `at` (where the
+    /// window last placed it, in window pixels whatever the pass draws in):
+    /// what follows goes above it.
+    pub(crate) fn keep(&mut self, item: &Rc<dyn Hosted>, at: Placement) {
+        self.push_composed(item, at, true);
+    }
+
+    fn push_composed(&mut self, item: &Rc<dyn Hosted>, at: Placement, kept: bool) {
         self.composed.push(Composed {
             item: item.clone(),
             at,
+            kept,
         });
         if let Some(split) = &mut self.split {
             split.pending = true;
         }
     }
 
-    /// Whether the pass splits its drawing around the items of
-    /// `composition`: they can be composed in it.
+    /// Whether the items of `composition` can be composed in the window
+    /// this pass draws for.
     pub(crate) fn composes_in(&self, composition: &Composition) -> bool {
-        self.split
-            .as_ref()
-            .is_some_and(|s| std::ptr::eq(s.composition, composition))
+        self.composes.is_some_and(|c| std::ptr::eq(c, composition))
     }
 
     /// Whether every clip pushed is a rectangle (what a composed item's
@@ -522,14 +547,20 @@ impl<'a> DrawCx<'a> {
     /// content): the composed items (web views) it reaches are left out.
     /// Their pages are not in the picture, so they are not placed (hidden,
     /// [`crate::surface::Surface::composed_placed`]) and what follows
-    /// starts no layer above them.
+    /// starts no layer above them. Fills' visuals it kept, placed in window
+    /// pixels, stay ([`Self::keep`]).
     pub(crate) fn uncomposed<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
         let len = self.composed.len();
         let pending = self.split.as_ref().map(|s| s.pending);
         let r = f(self);
-        self.composed.truncate(len);
+        let (mut i, mut kept) = (0, false);
+        self.composed.retain(|c| {
+            i += 1;
+            kept |= i > len && c.kept;
+            i <= len || c.kept
+        });
         if let (Some(split), Some(pending)) = (&mut self.split, pending) {
-            split.pending = pending;
+            split.pending = pending || kept;
         }
         r
     }
@@ -2767,6 +2798,7 @@ pub(crate) fn draw_into(
         None => surface.size(),
     };
     cx.window = Some(rect_f(0.0, 0.0, w, h));
+    cx.composes = composition;
     cx.split = composition.map(|composition| Split {
         composition,
         size: pixels,
