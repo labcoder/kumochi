@@ -701,6 +701,11 @@ impl Portal {
         self.commit();
     }
 
+    /// Where its visuals were last put ([`Self::place`]), while placed.
+    pub(crate) fn placed(&self) -> Option<Placement> {
+        self.applied.get()
+    }
+
     /// The web view was not drawn: its visual is out of the tree until it
     /// is drawn again (the next arrangement leaves it out).
     pub(crate) fn hidden(&self) {
