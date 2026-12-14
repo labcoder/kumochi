@@ -1036,6 +1036,22 @@ fn a_rollback_deferred_for_a_sibling_runs_again_when_the_sibling_settles() {
     assert_eq!(c.veto(Veto::Stop), [moved(SlotKey::Task(T), first)]);
 
     let mut c = Custody::default();
+    let first = unkept_behind_a_sibling(&mut c);
+    let _ = c.heard(named(2, 6, T), none);
+    assert_eq!(
+        c.heard(ended(6, T, End::Unkept), words("two")),
+        [
+            moved(SlotKey::Task(T), first),
+            Told::Home {
+                slot: first,
+                why: Why::NotSent,
+                write: None
+            }
+        ],
+        "the sibling's own unkept end rolls the task back"
+    );
+
+    let mut c = Custody::default();
     let _ = unkept_behind_a_sibling(&mut c);
     let _ = c.heard(named(2, 6, T), none);
     let answering = Heard::Answering {
@@ -1179,4 +1195,105 @@ fn a_waiting_editor_that_unmounts_before_its_takeover_lands_leaves_the_words_par
     assert_eq!(c.leave(unapplied, Content::default()), None);
     assert_eq!(c.answered(takeover.id, Answer::Declined(unapplied)), None);
     assert_eq!(parked(&c, SlotKey::Kumo), "one");
+}
+
+#[test]
+fn a_frame_taken_after_its_field_left_typed_on_marks_the_parked_words_sent() {
+    let mut c = Custody::default();
+    let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+    let sends = permit(c.press(kumo, Kind::Pictured, &facts()));
+    assert_eq!(c.leave(typed(kumo, 1), "pic x".into()), None);
+    assert_eq!(c.sent(sends, 1).clear, None, "no field is left to clear");
+    let _ = c.heard(named(1, 5, MAIN), none);
+    let (again, draft) = mount(&mut c, 2, PANEL, Field::Box, SlotKey::Kumo);
+    assert_eq!(draft, "pic x");
+    assert_eq!(
+        c.press(again, Kind::Plain, &facts()),
+        Pressed::Kept(Keep::Sent)
+    );
+    let _ = permit(c.press(typed(again, 1), Kind::Plain, &facts()));
+}
+
+#[test]
+fn two_returns_to_one_slot_join_in_its_item() {
+    let mut c = Custody::default();
+    let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+    let cleared = send(&mut c, kumo, 1);
+    let _ = c.heard(named(1, 5, MAIN), none);
+    let pictured = typed(cleared, 1);
+    let _waits = permit(c.press(pictured, Kind::Pictured, &facts()));
+    assert_eq!(c.leave(pictured, "pic".into()), None);
+    let _ = c.heard(ended(5, MAIN, End::SignIn), words("one"));
+    assert_eq!(c.held(SlotKey::Kumo), Some(Why::NotSent));
+    let _ = c.lost(PAIR, |_| panic!("no claim is left"));
+    let item = c.slot(SlotKey::Kumo).and_then(|slot| slot.unsent.clone());
+    assert_eq!(
+        item.map(|item| item.words.into_string()),
+        Some("one\n\npic".to_owned())
+    );
+}
+
+#[test]
+fn restore_waits_while_the_field_holds_sent_words() {
+    let mut c = Custody::default();
+    let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+    let sends = permit(c.press(kumo, Kind::Plain, &facts()));
+    let clear = c.sent(sends, 1).clear.expect("clears");
+    let typed_on = typed(kumo, 1);
+    assert_eq!(c.answered(clear.id, Answer::Declined(typed_on)), None);
+    let _ = c.heard(refused(PAIR, 1, Some(MAIN)), words("one"));
+    assert_eq!(c.held(SlotKey::Kumo), Some(Why::NotSent));
+    assert_eq!(
+        c.restore(typed_on, "one x"),
+        None,
+        "the field already shows the words"
+    );
+    let restored = c
+        .restore(typed(typed_on, 1), "x")
+        .expect("restores once the user edits past them");
+    assert_eq!(restored.words.as_str(), "one\n\nx");
+}
+
+#[test]
+fn a_leave_after_a_withdrawn_write_landed_parks_what_it_replaced() {
+    let mut c = Custody::default();
+    let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+    let _ = send(&mut c, kumo, 1);
+    let offered = home_write(c.heard(refused(PAIR, 1, Some(MAIN)), words("x"))).expect("offered");
+    assert_eq!(c.veto(Veto::ClearMain), NOTHING);
+    // The write landed, and the field closed before its answer arrived.
+    assert_eq!(c.leave(at(EditorId(1), &offered), "x".into()), None);
+    assert_eq!(
+        parked(&c, SlotKey::Kumo),
+        "",
+        "the cleared words stay cleared"
+    );
+}
+
+#[test]
+fn a_former_writer_waiting_again_cant_press_with_its_old_source() {
+    let mut c = Custody::default();
+    let first = boxed(&mut c, 1, SlotKey::Kumo);
+    assert_eq!(c.leave(first, Content::default()), None);
+    let (second, _) = mount(&mut c, 2, WINDOW, Field::Box, SlotKey::Kumo);
+    let pane = c.pane();
+    assert!(matches!(
+        c.enter(first.editor, PANEL, Field::Box, SlotKey::Kumo, pane),
+        Entered::Deferred { .. }
+    ));
+    assert_eq!(
+        c.press(typed(first, 1), Kind::Plain, &facts()),
+        Pressed::Stale
+    );
+    let _ = permit(c.press(typed(second, 1), Kind::Plain, &facts()));
+}
+
+#[test]
+fn a_name_for_a_task_that_already_has_a_slot_keeps_the_new_draft() {
+    let mut c = Custody::default();
+    c.intent(Shown::Detail(SlotKey::Task(T)));
+    let _task = boxed(&mut c, 2, SlotKey::Task(T));
+    let first = new_sent(&mut c);
+    assert_eq!(c.heard(named(1, 5, T), none), NOTHING);
+    assert!(c.slot(first).is_some(), "the New draft stays");
 }

@@ -414,8 +414,7 @@ impl Slot {
             && self.out.is_none()
             && self.parked.is_empty()
             && self.sent_in_field.is_none()
-            && self.generation == spent
-            && self.seen == 0;
+            && self.generation == spent;
         if !untouched {
             self.unsent = Some(match self.unsent.take() {
                 Some(item) => Unsent {
