@@ -36,7 +36,8 @@ pub(crate) const MAX_ID_BYTES: usize = 256;
 pub(crate) enum Listed {
     /// Not listed by its exact id.
     No,
-    /// Listed, with `architecture.input_modalities` naming no `image` on any of its entries.
+    /// Listed, with `architecture.input_modalities` naming no `image`, or an `architecture` that
+    /// breaks its shape, on any of its entries.
     TextOnly,
     /// Listed, with nothing saying it can't see.
     Yes,

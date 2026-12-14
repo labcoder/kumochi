@@ -302,8 +302,8 @@ async fn modalities_without_image_list_a_model_as_text_only() {
 }
 
 /// An `architecture` in any shape but the documented one can only narrow: on the saved model's
-/// own entry, whichever order its members come in, the model reads text alone; on another
-/// model's entry, before or after the saved one, it changes nothing.
+/// own entry, whichever order its members come in and beside another entry for it, the model reads
+/// text alone; on another model's entry, before or after the saved one, it changes nothing.
 #[tokio::test]
 async fn modalities_that_break_their_shape_narrow_only_their_own_model() {
     for architecture in [
@@ -333,6 +333,14 @@ async fn modalities_that_break_their_shape_narrow_only_their_own_model() {
             (
                 format!(r#"{{"id":"m"}},{{"id":"x",{architecture}}}"#),
                 Listed::Yes,
+            ),
+            (
+                format!(r#"{{"id":"m",{architecture}}},{{"id":"m"}}"#),
+                Listed::TextOnly,
+            ),
+            (
+                format!(r#"{{"id":"m"}},{{"id":"m",{architecture}}}"#),
+                Listed::TextOnly,
             ),
         ] {
             let found = listed_as(ok(&format!(r#"{{"data":[{data}]}}"#)), "m").await;

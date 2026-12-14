@@ -996,10 +996,12 @@ sequenceDiagram
   absent or null; when given, the modalities are a list of strings, and the model reads text alone
   unless one is exactly `image`. An `architecture` in any other shape (a repeated `architecture`
   or `input_modalities`, a non-object, modalities that aren't a list of strings) can only narrow:
-  its own model reads text alone, and no other model's answer changes, so one odd entry never
-  retires the server. Nothing of them is kept but that answer. An empty id or one over 256 bytes is skipped. A repeated id lists the
-  model once, as text alone when any of its entries says so. A missing `data`, a non-string id or malformed JSON is `Protocol`. The model counts as
-  listed only by its exact id, so Ollama's `local-model:latest` doesn't list `local-model`.
+  its own model reads text alone, and no other model's answer changes, so one odd `architecture`
+  never retires the server. Nothing of them is kept but that answer. An empty id or one over 256
+  bytes is skipped. A repeated id lists the model once, as text alone when any of its entries says
+  so. A missing `data`, a missing or non-string id, nesting deeper than 128 levels or malformed
+  JSON is `Protocol`. The model counts as listed only by its exact id, so Ollama's
+  `local-model:latest` doesn't list `local-model`.
   The task returns only what the list says of the model (`Listed::No`, `TextOnly` or `Yes`), so
   no server id reaches an event, a log or an error. `llama-server` lists `["text","image","video"]`
   with the model's projector loaded, which reads as `Yes`, and `["text"]` without it, which
