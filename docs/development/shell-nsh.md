@@ -192,8 +192,8 @@ through the one shared lease, as a Carbon hot key (`MacEscape` in shell-core's
 so a press queued before Esc went back, or for an earlier hold, is dropped. A press
 ends the drag and its preview; with no drag holding Esc it is the drawing's, told to the pump as
 `NativeEvent::PlainEscape` (the typing panel's own while that panel is the key window), and so is
-each change in the drawing's refusal. The Mac has no dock keys, so `Keys::escape` is the
-pointer's `draw`. The hot key is exclusive and takes Esc before the key window sees it, so, as on
+each change in the drawing's refusal. The Mac's dock keys never hold plain Esc, so `Keys::escape`
+is the pointer's `draw`. The hot key is exclusive and takes Esc before the key window sees it, so, as on
 Windows (OSC-1486), a drawing holds it only while no window of ours that takes the keyboard is
 key: shell-core's `KeyWatch` hears this app's `NSWindowDidBecomeKey` and `NSWindowDidResignKey`
 notifications, and `dock::front` keeps the key window's number: a window that becomes key is

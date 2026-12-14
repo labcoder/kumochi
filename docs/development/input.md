@@ -223,7 +223,7 @@ sequenceDiagram
 
 ### The Mac's key events
 
-The Mac hears the chord through an event tap (below; nothing arms it yet). Its events reach the same
+The Mac hears the chord through an event tap (below). Its events reach the same
 `Gesture` through shell-core's `platform::mac_keys::decode`, a pure function that every system's
 tests run. It takes the flags last seen, the raw event (`Raw`: a modifier change, a key down or
 up, the tap disabled, sleep or the session resigning, or the deadline) and whether secure input
@@ -284,9 +284,12 @@ through each system's decoder and expects the same decisions.
   being tracked doesn't stall a chord edge or a deadline.
 - **The flags start as the keyboard's.** `prev` is seeded from `CGEventSourceFlagsState` at arm,
   so a chord already down when the tap starts makes no press, as Windows refuses a stale make.
-- **Each event's timing.** A chord key's press carries its event's mach timestamp scaled to
-  nanoseconds with `mach_timebase_info`. That is the Mac's keyboard clock, `CLOCK_UPTIME_RAW`
-  nanoseconds, which also stamps the voice's readiness; ticks are only ordered, never added to. A
+- **Each event's timing.** A chord key's press carries its event's `CGEventTimestamp`, unscaled:
+  `CGEventTypes.h` says it counts nanoseconds since startup, which is the Mac's keyboard clock,
+  `CLOCK_UPTIME_RAW` nanoseconds, that also stamps the voice's readiness. Ticks are only ordered,
+  never added to. Were the stamp mach ticks instead, every press would read as before the voice
+  was ready and no hold would start, so a wrong unit fails loudly; the desk checklist measures it
+  once on a real press. A
   keyboard event carries the exact re-arm read: `CGEventSourceKeyState` for each keycode and
   `CGEventSourceFlagsState`, through `exact_chord`, refusing with `Refusal::Chord`. The Mac's
   layout is always current, since a keycode is a physical position.
@@ -295,6 +298,12 @@ through each system's decoder and expects the same decisions.
 - **Resets and loss.** A disabled tap, sleep and the session resigning deliver `Reset`. A disabled
   tap is enabled again while the grant holds. A revoked grant, seen at a tick, at a disabled tap or
   as the app becomes active, delivers `Reset` and tells `lost` once; nothing is delivered after.
+  The tick and the app becoming active also read whether the tap is still enabled, in case a
+  revoke doesn't change the grant this process reads; a tap found disabled is heard as disabled.
+  A tap that isn't enabled once made is refused. The grant and the port are the tap's own
+  (`granted`, `Port`), so tests stand in for both.
+- **Only a listened kind is read.** A tap-disabled notice is decoded from its kind alone; its
+  event's fields are never read.
 - **Teardown.** Dropping the keys delivers `Reset` unless they're already lost, then disables and
   invalidates the tap, takes its source off the run loop, invalidates the timer and removes the
   observers.
