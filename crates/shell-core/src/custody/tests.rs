@@ -75,7 +75,12 @@ fn apply(c: &mut Custody, write: &Write) -> Source {
 /// Presses from `source`, has Link accept the frame as `turn`, and applies the clear.
 /// What a test sends as turn `turn` unless it names its words.
 fn said(turn: u32) -> Content {
-    ["", "one", "two", "three", "four"][turn as usize].into()
+    match turn {
+        1 => "one",
+        2 => "two",
+        _ => "more",
+    }
+    .into()
 }
 
 fn send(c: &mut Custody, source: Source, turn: u32) -> Source {
