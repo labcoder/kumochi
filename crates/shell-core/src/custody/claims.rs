@@ -1,19 +1,15 @@
 //! The claims ledger: where each sent turn's words come home, how a run's name and end move a
 //! New draft to its task and back, and what a lost pair returns.
 
-use kumochi_protocol::message::{Content, RunId, ThreadId};
+use kumochi_protocol::message::{RunId, ThreadId};
 
 use super::slot::Claim;
 use super::{Custody, End, Heard, Kind, Provisional, Retirement, SlotKey, Ticket, Told, Why};
 
 impl Custody {
-    /// Settles one event; `words` reads a sent turn's text from `Runs`' ledger by pair and turn.
+    /// Settles one event.
     #[must_use]
-    pub fn heard(
-        &mut self,
-        event: Heard,
-        words: impl FnOnce(u64, u32) -> Option<Content>,
-    ) -> Vec<Told> {
+    pub fn heard(&mut self, event: Heard) -> Vec<Told> {
         let mut told = Vec::new();
         let (pair, run, why) = match event {
             Heard::Ready { pair } => {
@@ -32,7 +28,7 @@ impl Custody {
                 if let Some(at) = self.claims.iter().position(matches) {
                     let claim = self.claims.remove(at);
                     self.settle(&mut told);
-                    self.home(claim, Why::NotSent, words, &mut told);
+                    self.home(claim, Why::NotSent, &mut told);
                 }
                 return told;
             }
@@ -90,7 +86,7 @@ impl Custody {
         let claim = at.map(|at| self.claims.remove(at));
         self.settle(&mut told);
         if let (Some(claim), Some(why)) = (claim, why) {
-            self.home(claim, why, words, &mut told);
+            self.home(claim, why, &mut told);
         }
         told
     }
@@ -154,13 +150,7 @@ impl Custody {
     }
 
     /// Brings a settled claim's words home to its slot, wherever a rekey just moved it.
-    fn home(
-        &mut self,
-        mut claim: Claim,
-        why: Why,
-        words: impl FnOnce(u64, u32) -> Option<Content>,
-        told: &mut Vec<Told>,
-    ) {
+    fn home(&mut self, mut claim: Claim, why: Why, told: &mut Vec<Told>) {
         for moved in told.iter() {
             if let Told::Moved { from, to } = *moved
                 && from == claim.slot
@@ -174,10 +164,7 @@ impl Custody {
         let Some((slot, mint)) = self.minting(claim.slot) else {
             return;
         };
-        let Some(text) = words(claim.pair, claim.turn) else {
-            return;
-        };
-        let write = slot.home(claim.spent, why, text, || mint.write());
+        let write = slot.home(claim.spent, why, claim.words, || mint.write());
         told.push(Told::Home {
             slot: claim.slot,
             why,
@@ -189,11 +176,7 @@ impl Custody {
     /// number the next brain reuses never shows them, then its waiting permits are released as
     /// refused and every claim on it comes home as delivery unknown. Nothing is sent. A hold on it
     /// ends locally.
-    pub fn lost(
-        &mut self,
-        pair: u64,
-        mut words: impl FnMut(u32) -> Option<Content>,
-    ) -> (Vec<Told>, Retirement) {
+    pub fn lost(&mut self, pair: u64) -> (Vec<Told>, Retirement) {
         let mut told = Vec::new();
         while let Some(at) = self.provisional.iter().position(|p| p.pair == pair) {
             let p = self.provisional.remove(at);
@@ -221,12 +204,7 @@ impl Custody {
         self.claims = kept;
         self.settle(&mut told);
         for claim in lost {
-            self.home(
-                claim,
-                Why::DeliveryUnknown,
-                |_, turn| words(turn),
-                &mut told,
-            );
+            self.home(claim, Why::DeliveryUnknown, &mut told);
         }
         (told, self.lose(pair))
     }

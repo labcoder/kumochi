@@ -3,7 +3,8 @@
 `kumochi_shell_core::custody` owns the user's unsent words: which conversation they are for, who holds
 them, and when a press may send them. It is plain state with no I/O and no UI type, so every rule is
 unit-tested. The NativeShell pump will keep one `Custody` beside `Runs`; until then nothing calls it.
-`Runs` still keeps a sent turn's text; custody keeps only the text-free claim that says where it comes home.
+A sent turn's words live in its claim, so only custody's own rules decide whether they come home; `Runs`
+keeps a claimed turn's words for Retry alone (runs.md, "Claimed turns").
 
 Custody lives on the pump; editors live on the UI thread. Nothing here assumes the two run in one step:
 every write custody issues is answered by the editor, and every event the editor posts carries where its
@@ -26,15 +27,15 @@ field stood when it was made.
 One holder at a time:
 - a mounted editor's field holds the live draft of its slot;
 - the slot holds them while no editor is mounted (`parked`), and holds the one unsent item;
-- `Runs`' ledger holds a sent turn's text until its run answers or ends.
+- a sent turn's claim holds its words until its run answers or ends, or a veto or a newer send drops it.
 
 | Move | Transition |
 |---|---|
 | parked → editor | `enter` returns `Entered::Took { write, source }`, the takeover with the parked words |
 | editor → parked | `leave(source, words)`: the field's final snapshot, always kept; with `source.edits > 0` the generation moves, even for an empty snapshot |
 | editor → editor | `enter` while another editor writes returns `Deferred { writer, source }`; that editor's `leave` returns the takeover `Write` |
-| editor → ledger | `press` returns a `Permit`; `sent(permit, turn)` once Link accepted the frame returns the clear |
-| ledger → home | `heard` and `lost`, through the home rule below |
+| editor → claim | `press` returns a `Permit`; `sent(permit, turn, words)` once Link accepted the frame returns the clear |
+| claim → home | `heard` and `lost`, through the home rule below |
 
 ### The write handshake
 
@@ -46,6 +47,8 @@ in flight, and until its answer nothing the writer sends is current.
 A takeover's words stay the slot's until it is applied. An editor that unmounts before its takeover reaches
 it leaves with the `source` its `Entered` gave it and never answers that write; a takeover still unanswered
 at the leave, or declined, never reached the field, so the leave parks its words ahead of the snapshot.
+Such a leave hands back an empty field and changes no draft, so it moves no generation: a refused turn
+from that slot still finds it untouched and refills it.
 
 ~~~mermaid
 sequenceDiagram
@@ -60,7 +63,7 @@ sequenceDiagram
 
 - **A leave never loses words.** The writer's final snapshot is parked. At exactly the source of the write
   in flight, the snapshot is what that write replaces, so what the write makes is parked instead: a send's
-  clear parks nothing (the ledger holds those words) and leaves any returned item where it is; a carrying
+  clear parks nothing (the claim holds those words) and leaves any returned item where it is; a carrying
   write parks the item's words. At exactly a waiting permit's source, the snapshot is the words being sent:
   the permit holds them, `sent` spends them and `unsent` brings them home.
 - **A withdrawn write is put back.** Main clear drops an item even while a write carries it to a field. If
@@ -151,7 +154,10 @@ another slot's claim.
 **Home** is one rule. If the slot is still at the generation the send spent, untouched, with no item, no
 write in flight and nothing parked: with no editor mounted the words are parked; with one, they are offered
 as a `Write` conditioned on that editor being untouched at the spent generation, and held as the slot's
-item until its answer. Otherwise they become the slot's one unsent item, shown with Restore.
+item until its answer; `held(slot)` reports the item only once no write carries it, so the notice doesn't
+flash for that round trip. Otherwise they become the slot's one unsent item, shown with Restore.
+`idle(slot)` says a slot holds nothing at all (no editor, draft, item, permit or sent turn), so the pump
+can stop showing it without losing words.
 `restore(source, field)` offers the item's words, then a blank line, then the field's words, and the item
 stays reserved until the answer. Nothing evicts an item: a press is refused while one is held and a slot has
 at most one claim. Canned words (Carry on, Repeat) never come home.
