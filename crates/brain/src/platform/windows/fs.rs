@@ -249,13 +249,29 @@ mod tests {
     }
 
     #[test]
-    fn confirming_needs_no_handle_on_the_published_file() {
-        let scratch = crate::scratch::dir("confirm-held");
+    fn confirming_flushes_the_published_file_itself() {
+        let scratch = crate::scratch::dir("confirm-missing");
+        assert_eq!(
+            confirm_file(&scratch.join("history.db"))
+                .expect_err("nothing to flush")
+                .kind(),
+            io::ErrorKind::NotFound
+        );
+    }
+
+    #[test]
+    fn confirming_waits_out_a_brief_hold_on_the_published_file() {
+        let scratch = crate::scratch::dir("confirm-brief-hold");
         let db = scratch.join("history.db");
         fs::write(&db, b"copy").expect("published");
         let held = hold(&db);
-        confirm_file(&db).expect("confirmed through its folder");
-        drop(held);
+        let release = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(200));
+            drop(held);
+        });
+        let confirmed = confirm_file(&db);
+        release.join().expect("released");
+        confirmed.expect("confirmed once the hold ended");
     }
 
     #[test]
