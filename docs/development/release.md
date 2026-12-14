@@ -118,7 +118,7 @@ not its web-story fonts. New embedded fonts or a new asset license require revie
 Parakeet's CC-BY-4.0 model attribution includes its ONNX/int8 conversion.
 Phonon and Juniper notices use the retained Gradium Phonon Apache-2.0 grant, not
 GPUI's separately attributed Apache text. The native
-runtime's existing Eigen MPL-2.0 and Boost BSL-1.0 exceptions do not broaden crate policy.
+runtime's Eigen MPL-2.0 exception and the allowed Boost BSL-1.0 (third-party native binaries only, listed in the notices) do not broaden crate policy.
 The full retained ONNX Runtime notice includes optional components; carrying that notice
 does not establish their presence or an exact-build SBOM. The additional prerequisites
 in [voice-natives.md](voice-natives.md) still apply before packaging the DLLs.

@@ -147,7 +147,7 @@ unchanged and Kumochi retains.
 | DLPack `5c210da4` | Apache-2.0 | header-only | yes |
 | MurmurHash3, in ORT's own `contrib_ops/cpu/murmur_hash3.cc` | public domain (ORT's notice heads it MIT) | seen | **no**: public domain isn't on the list |
 | **Eigen** `1d8b82b0` from eigen-mirror/eigen, with ORT's `cmake/patches/eigen/s390x-build.patch` and `s390x-build-werror.patch` | **MPL-2.0** | yes, header-only (the CPU thread pool and kernels) | **no**: a named MPL-2.0 exception in `xtask/src/notices/licenses.rs` |
-| **Boost** mp11 `boost-1.82.0` | **BSL-1.0** | header-only | **no**, but `xtask/src/notices/licenses.rs` currently admits BSL-1.0 for this bundle, pending the owner's decision (item 13 of the 2026-11-04 decisions) |
+| **Boost** mp11 `boost-1.82.0` | **BSL-1.0** | header-only | allowed for third-party native binaries (owner, 2026-12-14) and listed in the notices; `xtask/src/notices/licenses.rs` admits it for native-binary assets only |
 | mimalloc v2.1.1 | MIT | no: ORT's mimalloc option is off and no mimalloc string appears | yes |
 | FP16, FXdiv, psimd, pthreadpool, XNNPACK, KleidiAI, dnnl, MKL | various | no: XNNPACK-EP and other provider dependencies, off in this build; only provider names appear | n/a |
 
@@ -175,8 +175,8 @@ the two DLLs.
   above come from the pinned build scripts and string searches, not from the builds' own records;
 - a check that the notice bundle beside the DLLs is complete against that evidence: ORT's full
   `ThirdPartyNotices.txt` and every other required upstream license and NOTICE text;
-- the owner's decisions on Boost's BSL-1.0, utf8proc's Unicode data notice and MurmurHash3's
-  public-domain dedication;
+- the owner's decisions on utf8proc's Unicode data notice and MurmurHash3's public-domain
+  dedication;
 - the module-list check after load, warm-up and decode, and the clean-machine prerequisite check.
 
 ## The GPU runtime
