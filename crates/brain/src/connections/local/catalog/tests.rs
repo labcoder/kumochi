@@ -17,6 +17,10 @@ use crate::connections::model::fence::Fence;
 
 const LLAMA: &[u8] = include_bytes!("../../../../fixtures/local/llama-server-b12774-models.http");
 const OLLAMA: &[u8] = include_bytes!("../../../../fixtures/local/ollama-0.40.19-models.http");
+const LLAMA_VISION: &[u8] =
+    include_bytes!("../../../../fixtures/local/llama-server-b12774-vision-models.http");
+const OLLAMA_VISION: &[u8] =
+    include_bytes!("../../../../fixtures/local/ollama-0.40.19-vision-models.http");
 /// How long a test waits to be sure something didn't happen.
 const QUIET: Duration = Duration::from_millis(200);
 /// The most a test waits, so a regression fails rather than hangs.
@@ -54,6 +58,12 @@ fn serve(listener: TcpListener, response: Vec<u8>) -> JoinHandle<Vec<u8>> {
 }
 
 async fn check(response: Vec<u8>) -> Result<Vec<String>, Failure> {
+    listing(response)
+        .await
+        .map(|entries| entries.into_iter().map(|entry| entry.id).collect())
+}
+
+async fn listing(response: Vec<u8>) -> Result<Vec<Entry>, Failure> {
     let (listener, endpoint) = listener().await;
     let server = serve(listener, response);
     let ids = listed(
@@ -67,7 +77,7 @@ async fn check(response: Vec<u8>) -> Result<Vec<String>, Failure> {
         .await
         .expect("served")
         .expect("server");
-    ids.map(|entries| entries.into_iter().map(|entry| entry.id).collect())
+    ids
 }
 
 /// A 200 whose body is `json`, framed by its length.
@@ -123,6 +133,39 @@ async fn each_recorded_server_lists_its_exact_ids_from_the_exact_request() {
             "local-model:latest".to_owned(),
             "openbmb/minicpm5-2b:q4_K_M".to_owned()
         ])
+    );
+}
+
+fn not_text_only(id: &str) -> Entry {
+    Entry {
+        id: id.to_owned(),
+        text_only: false,
+    }
+}
+
+/// The lists from each server with a vision model and its projector loaded. llama-server names
+/// `["text","image","video"]`; Ollama names no modalities, so even its projector-less
+/// `local-text` isn't declared text-only.
+#[tokio::test]
+async fn each_recorded_vision_server_lists_its_vision_model_as_not_text_only() {
+    assert_eq!(
+        listing(LLAMA_VISION.to_vec()).await,
+        Ok(vec![not_text_only("local-model")])
+    );
+    assert_eq!(
+        listing(OLLAMA_VISION.to_vec()).await,
+        Ok(vec![
+            not_text_only("local-text:latest"),
+            not_text_only("local-model:latest")
+        ])
+    );
+    assert_eq!(
+        listed_as(LLAMA_VISION.to_vec(), "local-model").await,
+        Ok(Listed::Yes)
+    );
+    assert_eq!(
+        listed_as(OLLAMA_VISION.to_vec(), "local-model:latest").await,
+        Ok(Listed::Yes)
     );
 }
 

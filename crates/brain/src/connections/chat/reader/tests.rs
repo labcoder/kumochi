@@ -11,6 +11,18 @@ const DOCUMENTED_CALL: &[u8] =
     include_bytes!("../../../../fixtures/local/synthetic-documented-tool-call.sse");
 const WHOLE_CALL: &[u8] =
     include_bytes!("../../../../fixtures/local/synthetic-whole-tool-call.sse");
+const LLAMA_SERVER_CALL: &[u8] =
+    include_bytes!("../../../../fixtures/local/llama-server-b12774-tool-call.sse");
+const OLLAMA_CALL: &[u8] =
+    include_bytes!("../../../../fixtures/local/ollama-0.40.19-tool-call.sse");
+const LLAMA_SERVER_ANSWER: &[u8] =
+    include_bytes!("../../../../fixtures/local/llama-server-b12774-tool-result-answer.sse");
+const OLLAMA_ANSWER: &[u8] =
+    include_bytes!("../../../../fixtures/local/ollama-0.40.19-tool-result-answer.sse");
+const LLAMA_SERVER_PICTURE: &[u8] =
+    include_bytes!("../../../../fixtures/local/llama-server-b12774-picture.sse");
+const OLLAMA_PICTURE: &[u8] =
+    include_bytes!("../../../../fixtures/local/ollama-0.40.19-picture.sse");
 
 fn chunk(choice: &str) -> String {
     format!("data: {{\"object\":\"chat.completion.chunk\",\"choices\":[{choice}]}}\n\n")
@@ -182,6 +194,68 @@ fn a_call_that_arrives_whole_in_one_delta_reads_the_same() {
             Ok(End::ToolCalls)
         )
     );
+}
+
+/// llama-server streams a call's argument pieces after a start that carries the first one;
+/// Ollama sends the call whole in one delta. Both end on `tool_calls` after reasoning only.
+#[test]
+fn recorded_calls_start_once_and_keep_every_argument_byte_however_they_are_split() {
+    for (recorded, id, pieces, args) in [
+        (
+            LLAMA_SERVER_CALL,
+            "zTRP3o3FWgFLK1H6Omk6a67X5bJj14JX",
+            33,
+            r#"{"shapes":[{"kind": "circle", "x": 100, "y": 200, "color": "red"}]}"#,
+        ),
+        (
+            OLLAMA_CALL,
+            "l1Z9tktqRHKDagAN9cmdDPBUuBrcNpL2",
+            1,
+            r#"{"shapes":[{"color":"red","kind":"circle","x":100,"y":200}]}"#,
+        ),
+    ] {
+        let (got, end) = whole_and_split(recorded);
+        assert_eq!(end, Ok(End::ToolCalls), "{id}");
+        assert_eq!(got.first(), Some(&started(0, id)), "{id}");
+        let joined: Vec<&str> = got[1..]
+            .iter()
+            .map(|piece| match piece {
+                Got::Arguments(0, delta) => delta.as_str(),
+                other => panic!("{id}: {other:?} after the start"),
+            })
+            .collect();
+        assert_eq!(
+            (joined.len(), joined.concat()),
+            (pieces, args.to_owned()),
+            "{id}"
+        );
+    }
+}
+
+#[test]
+fn recorded_answers_after_a_result_or_a_picture_hand_out_only_their_text() {
+    for (recorded, answer) in [
+        (
+            LLAMA_SERVER_ANSWER,
+            "I have drawn a red circle at x 100, y 200 on your screen.",
+        ),
+        (
+            OLLAMA_ANSWER,
+            "I've drawn a red circle at x 100, y 200 on your screen.",
+        ),
+        (LLAMA_SERVER_PICTURE, "It is a red circle."),
+        (OLLAMA_PICTURE, "It is a red circle."),
+    ] {
+        let (got, end) = whole_and_split(recorded);
+        let text: Vec<&str> = got
+            .iter()
+            .map(|piece| match piece {
+                Got::Text(text) => text.as_str(),
+                other => panic!("{answer}: {other:?} in an answer"),
+            })
+            .collect();
+        assert_eq!((text.concat(), end), (answer.to_owned(), Ok(End::Stop)));
+    }
 }
 
 #[test]
