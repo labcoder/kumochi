@@ -5,7 +5,8 @@ use std::ffi::OsString;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
-use super::models::{self, PartialFile, Seal};
+use super::models::{self, Seal};
+use crate::PartialFile;
 use crate::Untrusted;
 
 fn anchor() -> Result<PathBuf, Untrusted> {
