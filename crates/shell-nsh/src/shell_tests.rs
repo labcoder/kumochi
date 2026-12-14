@@ -2757,7 +2757,7 @@ fn keys_lost_for_the_grant_name_input_monitoring_in_the_peek_and_the_editor() {
             lost.hint
         ),
         (
-            "Kumochi needs Input Monitoring to hear your shortcut.",
+            "Kumochi needs Input Monitoring.",
             "Check your shortcut settings.",
             true,
             None
@@ -2766,8 +2766,8 @@ fn keys_lost_for_the_grant_name_input_monitoring_in_the_peek_and_the_editor() {
     assert_eq!(
         section.description(),
         format!(
-            "{DEFAULT}\nTurn on Kumochi in Privacy & Security › Input Monitoring, then reopen \
-             Kumochi."
+            "{DEFAULT}\nTurn on Kumochi in Privacy & Security › Input Monitoring, then quit and \
+             reopen Kumochi."
         )
     );
 }

@@ -201,7 +201,9 @@ impl MacKeys {
         deliver: Deliver,
         lost: Box<dyn Fn(KeysRefused)>,
     ) -> Result<Self, KeysRefused> {
-        admit(granted, || Self::make(deliver, lost))
+        admit(granted, || {
+            Self::make(deliver, lost).map_err(|why| blame(why, granted))
+        })
     }
 
     /// Keys with no tap, timer or observer: only `reset` and dropping them deliver anything.
@@ -444,7 +446,7 @@ impl Tap {
         }
         port.enable();
         if !port.enabled() {
-            self.lose(KeysRefused::Disabled);
+            self.lose(blame(KeysRefused::Disabled, &self.granted));
         }
     }
 
@@ -474,6 +476,16 @@ fn admit<T>(
         make()
     } else {
         Err(KeysRefused::NotGranted)
+    }
+}
+
+/// `why` the tap failed after the grant was read, unless the grant is gone now: then a revoke in
+/// between is the likelier cause, and only granting it again can help.
+fn blame(why: KeysRefused, granted: impl FnOnce() -> bool) -> KeysRefused {
+    if granted() {
+        why
+    } else {
+        KeysRefused::NotGranted
     }
 }
 

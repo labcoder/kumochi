@@ -273,10 +273,11 @@ through each system's decoder and expects the same decisions.
   can't time a hold; it serves only the talk Esc and plain Esc.
 - **Lost, not unwired.** Without the grant the tap isn't made: the keys tell the pump
   `KeysLost(KeysLoss::NotGranted)`, the peek says Kumochi needs Input Monitoring, and the
-  disabled shortcut editor says to turn Kumochi on there and reopen it. A later revoke does the
-  same. A tap the system won't enable again, or one that can't be made, is `KeysLoss::Failed`:
-  the peek says Kumochi can't hear the shortcut, and the editor gets the Unavailable line, as on
-  Windows, whose keys only ever fail that way. Only a build whose `REPORT` lacks `Keys` is
+  disabled shortcut editor says to turn Kumochi on there and quit and reopen it. A later revoke
+  does the same. A tap the system won't enable again, or one that can't be made, is
+  `KeysLoss::Failed`, unless the grant reads as gone by then: a revoke in that gap is
+  `NotGranted`. For `Failed` the peek says Kumochi can't hear the shortcut, and the editor gets
+  the Unavailable line, as on Windows, whose keys only ever fail that way. Only a build whose `REPORT` lacks `Keys` is
   `Unwired`, which is no failure.
 
 - **No prompt but the user's.** `arm` reads Input Monitoring with `CGPreflightListenEventAccess`
