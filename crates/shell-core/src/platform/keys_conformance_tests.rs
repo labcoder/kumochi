@@ -248,7 +248,7 @@ mod mac {
         }
     }
 
-    /// Mutations: map right Control's keycode to the chord's; drop Esc's own slot.
+    /// Mutations: read left Control from right Control's bit; decode the deadline as nothing.
     #[test]
     fn the_macs_keys_make_the_shared_decisions() {
         conforms(Mac::default);

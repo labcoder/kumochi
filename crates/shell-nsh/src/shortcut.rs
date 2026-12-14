@@ -429,6 +429,35 @@ pub(super) mod tests {
         static ACTIONS: RefCell<Vec<Action>> = const { RefCell::new(Vec::new()) };
     }
 
+    /// Only a route newer than every one before it advances the ratchet, and it ends the current
+    /// lease. Mutations: never newer; keep the lease.
+    #[test]
+    fn only_a_newer_route_advances_the_ratchet_and_ends_the_lease() {
+        let _binding = TEST_BINDING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let before = (
+            REQUESTED.swap(5, Ordering::SeqCst),
+            ACTIVE.swap(9, Ordering::SeqCst),
+        );
+        let ratchet = || {
+            (
+                REQUESTED.load(Ordering::SeqCst),
+                ACTIVE.load(Ordering::SeqCst),
+            )
+        };
+        assert_eq!([advance(4), advance(5)], [false; 2]);
+        assert_eq!(
+            ratchet(),
+            (5, 9),
+            "an old or the same route leaves the lease"
+        );
+        assert!(advance(6));
+        assert_eq!(ratchet(), (6, 0));
+        REQUESTED.store(before.0, Ordering::SeqCst);
+        ACTIVE.store(before.1, Ordering::SeqCst);
+    }
+
     #[test]
     fn a_build_without_a_listener_says_so_where_a_lost_one_says_unavailable() {
         let listener_gone = Section {
