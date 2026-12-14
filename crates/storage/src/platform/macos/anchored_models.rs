@@ -6,8 +6,8 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 
 use super::models::{self, Seal};
-use crate::PartialFile;
 use crate::Untrusted;
+use crate::{PartialFile, PublishRefused};
 
 fn anchor() -> Result<PathBuf, Untrusted> {
     #[cfg(test)]
@@ -127,16 +127,28 @@ pub fn discard_model_partial(
     models::discard_entry(&anchor()?, file, parent, path)
 }
 
-/// Seals and publishes `file`, whose name is `target`'s plus `.part`, without replacing a final.
+/// Seals and publishes `file`, whose name is `target`'s plus `.part`, without replacing a final,
+/// and returns a read-only descriptor of the final.
 ///
 /// # Errors
-/// Refuses invalid names, changed objects or failed publication as in [`crate::seal_and_publish`].
-/// A flush can fail after the final is visible.
-pub fn publish_model(file: PartialFile, parent: &File, target: &Path) -> Result<(), Untrusted> {
-    let mut name = OsString::from(target.file_name().ok_or(Untrusted::Unsafe)?);
+/// Refuses invalid names, changed objects or failed publication as in [`crate::seal_and_publish`],
+/// handing back what it left. A flush can fail after the final is visible.
+pub fn publish_model(
+    file: PartialFile,
+    parent: &File,
+    target: &Path,
+) -> Result<File, PublishRefused> {
+    let mut name = match target.file_name() {
+        Some(name) => OsString::from(name),
+        None => return Err(PublishRefused::partial(Untrusted::Unsafe, file)),
+    };
     name.push(".part");
+    let support = match anchor() {
+        Ok(support) => support,
+        Err(why) => return Err(PublishRefused::partial(why, file)),
+    };
     models::seal_and_publish(
-        &anchor()?,
+        &support,
         file,
         parent,
         &target.with_file_name(name),

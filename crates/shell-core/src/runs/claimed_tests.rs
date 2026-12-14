@@ -1,0 +1,138 @@
+//! A turn sent under input custody: custody holds its words, so `Runs` gives none back through
+//! a refusal or an unkept end, and keeps them only for Retry.
+
+use kumochi_protocol::message::{
+    Action, AudioSession, Content, DataToBrain, ErrorKey, Incarnation, Phase, RunId, RunOrigin,
+    ThreadId, UserError, WorkingTask,
+};
+
+use super::{Refused, Runs};
+
+const MAIN: ThreadId = ThreadId(1);
+
+fn connected() -> Runs {
+    let mut runs = Runs::default();
+    runs.met(Incarnation(1));
+    runs.connected(1);
+    runs.settings(MAIN);
+    runs.apply_scenes(&[]).expect("valid");
+    runs
+}
+
+fn claimed(runs: &mut Runs, text: &str) -> u32 {
+    runs.submit_claimed(text, AudioSession::QueuedRequired, None, |_| true)
+        .expect("sent")
+}
+
+fn failed(runs: &mut Runs, turn: u32, error: UserError) -> Option<Content> {
+    let typed = Some(RunOrigin::Typed { turn });
+    runs.apply_run_state(RunId(1), MAIN, Phase::Thinking, None, typed);
+    runs.apply_run_state(RunId(1), MAIN, Phase::Failed, Some(error), None)
+        .0
+        .restore
+}
+
+#[test]
+fn a_refused_send_and_stop_it_gives_its_words_back_only_unclaimed() {
+    for claim in [false, true] {
+        let mut runs = connected();
+        let working = WorkingTask {
+            thread: ThreadId(8),
+            run: RunId(2),
+        };
+        runs.apply_state(working.run, working.thread, Phase::Thinking, None);
+        assert!(runs.select_thread(Some(ThreadId(3))));
+        let offer = runs
+            .offer_task_replacement("stop it")
+            .expect("admitted")
+            .expect("a task works");
+        let mut frame = None;
+        let send = |sent| {
+            frame = Some(sent);
+            true
+        };
+        let audio = AudioSession::QueuedRequired;
+        if claim {
+            assert_eq!(
+                runs.submit_claimed("stop it", audio, Some(offer), send),
+                Ok(1)
+            );
+        } else {
+            assert_eq!(
+                runs.confirm_task_replacement(offer, "stop it", audio, send),
+                Ok(())
+            );
+        }
+        assert!(
+            matches!(
+                &frame,
+                Some(DataToBrain::ReplaceTask { turn: 1, target: Some(ThreadId(3)), working: w, text })
+                    if *w == working && text.as_str() == "stop it"
+            ),
+            "{frame:?}"
+        );
+        assert_eq!(
+            runs.refused(1, Some(ThreadId(3)))
+                .map(|t| t.as_str().to_owned()),
+            (!claim).then(|| "stop it".to_owned()),
+            "claimed: {claim}"
+        );
+    }
+}
+
+#[test]
+fn an_unkept_or_sign_in_end_restores_nothing_of_a_claimed_turn() {
+    for key in [ErrorKey::ConfigUnreadable, ErrorKey::SignInNeeded] {
+        let mut runs = connected();
+        let turn = claimed(&mut runs, "words");
+        assert_eq!(failed(&mut runs, turn, key.into()), None, "{key:?}");
+
+        let mut runs = connected();
+        runs.submit("words", |_| true).expect("sent");
+        assert_eq!(
+            failed(&mut runs, 1, key.into()),
+            Some(Content::from("words")),
+            "unclaimed, {key:?} restores"
+        );
+    }
+}
+
+#[test]
+fn a_claimed_turn_keeps_its_words_for_retry() {
+    let mut runs = connected();
+    let turn = claimed(&mut runs, "words");
+    let retry =
+        UserError::new(ErrorKey::AccountOffline, Vec::new(), vec![Action::Retry]).expect("bounded");
+    assert_eq!(failed(&mut runs, turn, retry), None);
+    assert!(runs.retry_ready(RunId(1)));
+}
+
+#[test]
+fn a_refused_claimed_send_keeps_the_older_recovery_and_its_turn() {
+    let mut runs = connected();
+    runs.submit("older", |_| true).expect("sent");
+    let typed = Some(RunOrigin::Typed { turn: 1 });
+    runs.apply_run_state(RunId(1), MAIN, Phase::Thinking, None, typed);
+    assert_eq!(
+        runs.submit_claimed("new", AudioSession::QueuedRequired, None, |_| false),
+        Err(Refused::Offline)
+    );
+    assert_eq!(
+        runs.apply_run_state(
+            RunId(1),
+            MAIN,
+            Phase::Failed,
+            Some(ErrorKey::SessionEnded.into()),
+            None
+        )
+        .0
+        .restore,
+        Some(Content::from("older")),
+        "a queued session forgets nothing until a turn is accepted"
+    );
+    assert_eq!(
+        claimed(&mut runs, "again"),
+        2,
+        "the refused send used no turn"
+    );
+}

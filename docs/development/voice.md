@@ -187,8 +187,11 @@ untrusted input:
    plus one byte into a fresh `.part` file, then checked for its exact length and SHA-256. A
    missing pin refuses the whole run.
 5. Only when every pin has passed is the old set deleted and are the `.part` files published under
-   their names. If one publish fails, the ones already published and every `.part` left are
-   removed. So the set is all or none within one run. A crash partway through publishing can still
+   their names. Each publish hands back the final's handle, kept until the set is whole. If one
+   publish fails, what it left (its partial, or its final when the rename went through), the
+   libraries this run published and every `.part` left are removed, each through its held handle,
+   so a file that arrived at a name in between is never deleted. So the set is all or none within
+   one run. A crash partway through publishing can still
    leave a partial set: start-up doesn't count it whole, and the worker that loads the libraries
    must verify all twenty itself before it loads any.
 
@@ -610,7 +613,9 @@ not its name, so the Mac guarantee comes from somewhere else:
   with `RENAME_EXCL`, so an arrival at the final name is kept. It then flushes the folder and the
   file, whose full flush also empties the drive's cache. A failed rename puts the partial back at
   0600 only when its name still gives it with one link and the final name is shown not to;
-  otherwise it stays sealed. Every partial's name ends `.part` and no final's does, ignoring ASCII
+  otherwise it stays sealed. Before the rename it opens a read handle through the `.part` name and
+  checks it is the partial; that handle is the final's, so nothing at the public name is opened.
+  Every partial's name ends `.part` and no final's does, ignoring ASCII
   case. So `open_private_write` opens a sealed `.part` file, a publish stopped
   between seal and rename, read-only and locked, and `resume_private_write` unseals it later,
   adding a checked writer for the same file without transferring the lock.
@@ -658,7 +663,7 @@ runs on a temporary file and the rest are native. That a Mac discard refuses a r
 | `open_model_write` | Locked: an owned partial is `Io`, a missing one `Missing`; no truncation |
 | `resume_model_write` | Returns the same owner, writable |
 | dropping the owner | Frees the lock, keeps the bytes, deletes nothing |
-| `publish_model` | Never replaces an arrival at the final name (`Io`) |
+| `publish_model` | Returns the final's handle. Never replaces an arrival at the final name (`Io`). A refusal (`PublishRefused`) hands back what it left: the partial's owner, or the final's handle after the rename |
 | `discard_model_partial`, `discard_model` | Delete only the held object |
 
 What stays different, and why:
@@ -668,6 +673,11 @@ What stays different, and why:
 - The cursor after a resume is unspecified, since the Mac may add a separate writer. Callers seek
   first, as the downloader's hash and its unpack do.
 - A held final blocks replacement on Windows. The Mac checks identity when it discards one.
+- The final's handle that `publish_model` returns exists only for a discard. On Windows it's the
+  partial's own descriptor, unlocked, with write and delete access and read-only sharing, so while
+  it's held nothing can replace the final or load it. On the Mac it's a fresh read-only
+  descriptor, opened through the `.part` name and shown to be the partial. Only the Mac returns
+  `Left::Final`, for a flush that fails after the rename; every Windows refusal comes before it.
 - Removal: on Windows a missing component anywhere counts as removed, a hard-linked file is
   deleted by its one name, and a read-only file is refused (`Io`). On the Mac the parent chain must
   be admitted, a file with another name or any ACL is refused, and permission bits don't matter.

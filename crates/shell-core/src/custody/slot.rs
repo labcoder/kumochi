@@ -29,8 +29,8 @@ pub enum End {
     Other,
 }
 
-/// Text-free: the text is in `Runs`' ledger under the same pair and turn.
-#[derive(Clone, Copy, Debug)]
+/// A sent turn's words, held until custody's own rules settle them.
+#[derive(Clone)]
 pub(super) struct Claim {
     pub(super) slot: SlotKey,
     pub(super) pair: u64,
@@ -40,6 +40,22 @@ pub(super) struct Claim {
     pub(super) spent: Gen,
     pub(super) kind: Kind,
     pub(super) run: Option<RunId>,
+    pub(super) words: Content,
+}
+
+impl fmt::Debug for Claim {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Claim")
+            .field("slot", &self.slot)
+            .field("pair", &self.pair)
+            .field("turn", &self.turn)
+            .field("target", &self.target)
+            .field("spent", &self.spent)
+            .field("kind", &self.kind)
+            .field("run", &self.run)
+            .field("len", &self.words.len())
+            .finish()
+    }
 }
 
 #[derive(Clone)]
@@ -192,6 +208,27 @@ impl Slot {
         current
     }
 
+    /// The unsent item, once no write is still carrying it into a field.
+    pub(super) fn held(&self) -> Option<Why> {
+        let carrying = self
+            .out
+            .as_ref()
+            .is_some_and(|out| out.purpose == Purpose::Carry);
+        self.unsent
+            .as_ref()
+            .filter(|_| !carrying)
+            .map(|item| item.why)
+    }
+
+    /// No editor, draft, item or permit: nothing of the slot's would be lost if it stopped showing.
+    pub(super) fn idle(&self) -> bool {
+        // An editor waits only behind a writer, so no writer means none waits.
+        self.writer.is_none()
+            && self.parked.is_empty()
+            && self.unsent.is_none()
+            && self.reserved.is_none()
+    }
+
     /// The field still holds words already sent, untouched since its clear was declined.
     pub(super) fn holds_sent(&self, source: Source) -> bool {
         self.sent_in_field == Some((source.basis, source.edits))
@@ -276,6 +313,14 @@ impl Slot {
             // Answers come before a leave, so an unanswered takeover never reached the field.
             Some(out) if out.purpose == Purpose::Take => {
                 sent |= self.sent_in_field.is_some();
+                // A field that never had the takeover hands back nothing, so the draft is unchanged.
+                if words.is_empty() {
+                    at = Source {
+                        basis: out.generation,
+                        edits: 0,
+                        ..source
+                    };
+                }
                 join(out.words, &words)
             }
             Some(out) if source.basis == out.generation || source == out.cond => {

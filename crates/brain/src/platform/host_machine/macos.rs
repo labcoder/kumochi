@@ -7,8 +7,8 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
 use kumochi_storage::{
-    Seal, Untrusted, create_private_dir, create_private_file, discard_entry, hold_private_chain,
-    open_private_write, open_sealed, seal_and_publish,
+    Left, PublishRefused, Seal, Untrusted, create_private_dir, create_private_file, discard_entry,
+    hold_private_chain, open_sealed, seal_and_publish,
 };
 use rustix::fs::{AtFlags, Stat, fstat, statat};
 use sha2::{Digest as _, Sha256};
@@ -155,17 +155,21 @@ pub(in crate::platform::host_machine) fn publish(
     let stage = folder.join(stage_name()?);
     let mut file =
         create_private_file(root, &stage).map_err(|_| io::ErrorKind::PermissionDenied)?;
-    let published = file
-        .write_all(bytes)
-        .map_err(|_| Untrusted::Io)
-        .and_then(|()| {
-            let target = folder.join(ANCHOR);
-            seal_and_publish(root, file, held, &stage, &target, Seal::ReadOnly)
-        });
-    let Err(error) = published else {
-        return Ok(());
+    let refused = if file.write_all(bytes).is_err() {
+        PublishRefused {
+            why: Untrusted::Io,
+            left: Left::Partial(file),
+        }
+    } else {
+        let target = folder.join(ANCHOR);
+        match seal_and_publish(root, file, held, &stage, &target, Seal::ReadOnly) {
+            Ok(_) => return Ok(()),
+            Err(refused) => refused,
+        }
     };
-    if let Ok(file) = open_private_write(root, &stage) {
+    let error = refused.why;
+    // A final whose flush failed stays, as a published anchor; only an unpublished partial goes.
+    if let Left::Partial(file) = refused.left {
         discard_entry(root, file, held, &stage).map_err(|_| io::ErrorKind::PermissionDenied)?;
     }
     Err(
