@@ -584,34 +584,52 @@ fn a_shader_refused_after_mount_shows_the_plain_body_and_both_eyes() {
     assert_ne!(body, left);
 }
 
-/// Until the renderer reports the cloud's first shaded frame, the plain Kumo stays under it, and
-/// the report deletes it: its view and the silhouette's four shapes and two eyes. Mutation: drop
-/// the underlay, or never set `ready`.
+/// Kumo waits for the cloud's first shaded frame: nothing stands in for a frame that comes within
+/// 500 ms, and past that the plain Kumo (its view, the silhouette's four shapes and two eyes)
+/// stands in until the frame deletes it. Mutation: drop the `late` gate, a bound that never
+/// fires, or never set `ready`.
 #[test]
-fn the_plain_kumo_shows_under_the_cloud_until_its_first_shaded_frame() {
+fn kumo_waits_for_its_first_shaded_frame_and_shows_the_plain_one_only_past_the_bound() {
+    fn count(items: &[MountItem], kind: fn(&MountItem) -> bool) -> usize {
+        items.iter().filter(|item| kind(item)).count()
+    }
+    let created = |items: &[MountItem]| count(items, |i| matches!(i, MountItem::Create { .. }));
+    let deleted = |items: &[MountItem]| count(items, |i| matches!(i, MountItem::Delete { .. }));
+    let shaded = |peek: &mut Mounted, (id, revision)| {
+        let payload = peek
+            .core
+            .shader_first_frame(id, revision)
+            .expect("the cloud's first frame");
+        assert!(peek.core.component_event(id, EventKind::Ready, &payload));
+        peek.step()
+    };
     DRAWS.set(false);
-    let (mut peek, first) = mount("working", &[]);
-    let (id, revision) = cloud_layer(&first);
-    // The first step starts the view's task, which asks for its first frame.
-    assert!(peek.step().is_empty());
-    assert!(matches!(*layers(&peek.step()), [Some(_)]));
-    let payload = peek
-        .core
-        .shader_first_frame(id, revision)
-        .expect("the cloud's first frame");
-    assert!(peek.core.component_event(id, EventKind::Ready, &payload));
-    let shaded = peek.step();
-    assert_eq!(
-        shaded
-            .iter()
-            .filter(|item| matches!(item, MountItem::Delete { .. }))
-            .count(),
-        7
-    );
-    for step in 0..30 {
-        let items = peek.step();
-        assert!(matches!(*layers(&items), [Some(_)]), "step {step}");
-        assert_eq!(items.len(), 1, "step {step}");
+    {
+        let (mut peek, first) = mount("working", &[]);
+        let layer = cloud_layer(&first);
+        // The mount's tasks start, the wait's timer among them.
+        assert_eq!(created(&peek.step_by(Duration::ZERO)), 0);
+        assert_eq!(created(&peek.step_by(Duration::from_millis(499))), 0);
+        assert_eq!(deleted(&shaded(&mut peek, layer)), 0, "nothing stood in");
+        let after: usize = (0..120).map(|_| created(&peek.step())).sum();
+        assert_eq!(after, 0, "and nothing stands in after the first frame");
+    }
+    {
+        let (mut peek, first) = mount("working", &[]);
+        let layer = cloud_layer(&first);
+        // The mount's tasks start, the wait's timer among them.
+        assert_eq!(created(&peek.step_by(Duration::ZERO)), 0);
+        assert_eq!(created(&peek.step_by(Duration::from_millis(499))), 0);
+        assert_eq!(
+            created(&peek.step_by(Duration::from_millis(1))),
+            7,
+            "past the bound the plain Kumo stands in"
+        );
+        assert_eq!(
+            deleted(&shaded(&mut peek, layer)),
+            7,
+            "until the first frame"
+        );
     }
 }
 

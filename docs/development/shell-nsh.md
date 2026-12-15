@@ -3345,8 +3345,9 @@ greyscale-antialiased on every target since 0.9 (ClearType level 0), so the patc
 motion-cache text tests assert no colour fringes; upstream's versions skip that check on every
 host. A file request whose worker thread can't start is answered failed at once
 (`file_requests::answer_unstarted`); upstream only logs it, so Open folder's caller waited for
-good and never showed its failure line. CI doesn't run the vendored tests: `cargo test -p nsh-platform-windows --lib` does, with
-NativeShell's `examples/gallery` fonts and animations copied to `examples/gallery` at the
+good and never showed its failure line. Of the vendored tests, CI runs only this backend's reader
+rows (`scroll::tests::reader`, below). The rest run with `cargo test -p nsh-platform-windows --lib`,
+with NativeShell's `examples/gallery` fonts and animations copied to `examples/gallery` at the
 repository root.
 
 A window with a DirectComposition tree draws only what changed unless its last frame placed a
@@ -3402,7 +3403,11 @@ Mac a named viewport can opt in with `on_reader_scroll`. Its receipt carries the
 id, viewport, offset, displacement and the leading visible cell's mounted row id, size
 and signed inset. A recycled cell needs a named row at its outer view (or inside single-child
 wrappers). Without a mounted, unambiguously placed row the receipt carries movement but no
-row; it never consults a newer engine layout. The engine rejects an obsolete visit before
+row; it never consults a newer engine layout. Both backends find that row with the carried
+`nsh-core` walk, `scroll::first_marked_row`, reading their views through its `ReaderCell` trait.
+`scroll::check_reader_rows` holds the cases each backend's `reader_rows_pass_the_shared_cases`
+runs on its own views; CI runs the Windows backend's (OSC-1715), and on a Mac
+`cargo test -p nsh-platform-macos --lib reader_rows` runs the Mac backend's. The engine rejects an obsolete visit before
 changing the viewport. A stale mapping carries only direction; a partial mount cannot
 authorize paging. The handler may measure the offset only when the engine installed it and
 no newer command superseded it. The ordinary coalesced `on_scroll` is unchanged.
