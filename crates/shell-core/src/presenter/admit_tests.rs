@@ -34,7 +34,13 @@ fn only_the_exact_registration_on_this_pair_can_release_an_early_commit() {
         begin(presenter, LIVE, now);
         let step = Deferred::new(commit_frame(LIVE, 0, rect("early")), 0);
         let effects = presenter
-            .data_with_disposition(GENERATION, step, DATA_WINDOW, None, now)
+            .data_with_disposition(
+                GENERATION,
+                step,
+                DATA_WINDOW,
+                crate::runs::Registration::Unknown,
+                now,
+            )
             .unwrap();
         assert!(effects.is_empty());
         assert_eq!(presenter.deadline(), None);

@@ -1003,9 +1003,15 @@ fn a_speech_promise_waits_for_ui_registration_before_binding_once() {
         }),
     };
     assert!(
-        p.data_with_disposition(GENERATION, Deferred::new(frame, 0), FRAME, None, now)
-            .unwrap()
-            .is_empty()
+        p.data_with_disposition(
+            GENERATION,
+            Deferred::new(frame, 0),
+            FRAME,
+            crate::runs::Registration::Unknown,
+            now
+        )
+        .unwrap()
+        .is_empty()
     );
     assert!(p.conductor_view(now).is_none());
     let effects = p

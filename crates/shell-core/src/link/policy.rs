@@ -12,7 +12,7 @@ use kumochi_protocol::message::{
 use super::output::Denied;
 use super::{LinkEvent, LinkState, Session};
 use crate::presenter::{Broken, Effect, Presenter};
-use crate::runs::{Applied, RunDisposition, Runs};
+use crate::runs::{Applied, Registration, RunDisposition, Runs};
 
 /// How many times a speaker `Stop` is offered to a busy owner before its session ends: a
 /// policy, not a measured bound.
@@ -117,19 +117,19 @@ pub fn focus(
     current == Some(generation) && runs.focus(run, thread)
 }
 
-/// Only a current pair's step commit can await its run's first state (`None`).
+/// Only a current pair's step commit can await its run's first state.
 /// Stale frames still reach the presenter, which drops them off the UI thread.
 pub fn scene_disposition(
     runs: &Runs,
     current: Option<u64>,
     generation: u64,
     frame: &DataToShell,
-) -> Option<RunDisposition> {
+) -> Registration {
     match frame {
         DataToShell::SceneStepCommit { run, .. } if current == Some(generation) => {
             runs.scene_disposition(*run)
         }
-        _ => Some(RunDisposition::Live),
+        _ => Registration::Named(RunDisposition::Live),
     }
 }
 
@@ -141,11 +141,14 @@ pub fn registered(
     run: RunId,
     applied: &Applied,
 ) -> Option<Result<Vec<Effect>, Broken>> {
-    let disposition = applied.registration?;
     session.filter(|pair| pair.generation() == generation && pair.open())?;
-    presenter
-        .has_held_frames()
-        .then(|| presenter.registered(generation, run, disposition, Instant::now()))
+    match applied.registration {
+        Registration::Unknown => None,
+        Registration::Invalid => Some(Err(Broken::Window)),
+        Registration::Named(disposition) => presenter
+            .has_held_frames()
+            .then(|| presenter.registered(generation, run, disposition, Instant::now())),
+    }
 }
 
 /// The credit a current pair's removed or replaced scenes free in the runs.
@@ -323,24 +326,22 @@ impl Sent {
 
 /// A refused or cancelled run's stop, resolved at the point where it is applied.
 pub enum RunStop {
-    Hold { run: RunId, revealed: Vec<u32> },
+    Exact { run: RunId, revealed: Vec<u32> },
     Ordinary(ControlToBrain),
 }
 
 impl RunStop {
     pub fn owed(origin: Option<RunOrigin>, message: ControlToBrain) -> Self {
         match (origin, message) {
-            (Some(RunOrigin::Hold { .. }), ControlToBrain::Stop { run, revealed }) => {
-                Self::Hold { run, revealed }
-            }
+            (Some(_), ControlToBrain::Stop { run, revealed }) => Self::Exact { run, revealed },
             (_, message) => Self::Ordinary(message),
         }
     }
 }
 
-/// A hold run's owed stop: its scenes' `StopScenes` when that cuts anything, else the run's
+/// A newly named run's owed stop: its scenes' `StopScenes` when that cuts anything, else the run's
 /// `Stop` in its place, so the brain hears one of them.
-pub fn hold_run_stop(
+pub fn named_run_stop(
     presenter: &mut Presenter,
     run: RunId,
     revealed: Vec<u32>,
@@ -376,7 +377,7 @@ mod tests {
     };
     use crate::link::output::Denied;
     use crate::link::{LinkEvent, LinkState};
-    use crate::runs::{Applied, RunDisposition, Runs};
+    use crate::runs::{Applied, Registration, RunDisposition, Runs};
 
     #[test]
     fn a_link_state_leads_and_brings_the_models_up_only_on_a_connected_pair() {
@@ -483,7 +484,7 @@ mod tests {
     }
 
     #[test]
-    fn a_current_pairs_step_for_a_stopped_run_is_stopped_and_any_other_frame_live() {
+    fn only_a_current_pairs_step_uses_the_runs_registration() {
         let mut runs = Runs::default();
         runs.apply_state(RUN, ThreadId(1), Phase::Answering, None);
         assert!(runs.fence_run(RUN).is_some());
@@ -496,16 +497,16 @@ mod tests {
         };
         assert_eq!(
             scene_disposition(&runs, Some(1), 1, &commit(RUN)),
-            Some(RunDisposition::Stopped)
+            Registration::Named(RunDisposition::Stopped)
         );
         assert_eq!(
             scene_disposition(&runs, Some(2), 1, &commit(RUN)),
-            Some(RunDisposition::Live),
+            Registration::Named(RunDisposition::Live),
             "another pair's frame"
         );
         assert_eq!(
             scene_disposition(&runs, Some(1), 1, &commit(RunId(6))),
-            None
+            Registration::Unknown
         );
         assert_eq!(
             scene_disposition(
@@ -514,7 +515,7 @@ mod tests {
                 1,
                 &DataToShell::ScenesRemoved { scenes: Vec::new() }
             ),
-            Some(RunDisposition::Live)
+            Registration::Named(RunDisposition::Live)
         );
     }
 
@@ -535,7 +536,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_hold_run_stop_uses_its_own_scene_stop_path() {
+    fn a_cancelled_hold_or_typed_turn_uses_its_own_scene_stop_path() {
         let stop = || ControlToBrain::Stop {
             run: RUN,
             revealed: vec![2],
@@ -543,13 +544,17 @@ mod tests {
         let hold = Some(RunOrigin::Hold {
             gesture: GestureId(1),
         });
-        let RunStop::Hold { run, revealed } = RunStop::owed(hold, stop()) else {
+        let RunStop::Exact { run, revealed } = RunStop::owed(hold, stop()) else {
             panic!("a Hold must not stop a newer drawing");
         };
         assert_eq!((run, revealed), (RUN, vec![2]));
         let typed = Some(RunOrigin::Typed { turn: 1 });
-        let RunStop::Ordinary(message) = RunStop::owed(typed, stop()) else {
-            panic!("a typed stop uses the ordinary path");
+        let RunStop::Exact { run, revealed } = RunStop::owed(typed, stop()) else {
+            panic!("a cancelled typed turn must not stop a newer drawing");
+        };
+        assert_eq!((run, revealed), (RUN, vec![2]));
+        let RunStop::Ordinary(message) = RunStop::owed(None, stop()) else {
+            panic!("a stop with no input origin uses the ordinary path");
         };
         assert_eq!(message, stop());
         assert!(matches!(

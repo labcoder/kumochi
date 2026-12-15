@@ -2544,6 +2544,13 @@ fn captured_stop_preserves_an_older_moving_scene_and_a_pending_typed_turn(cx: &m
             .expect("queued before voice recognition");
     });
     let (deliver, at) = natively_pending(&watching, cx);
+    state(
+        &watching,
+        6,
+        Phase::Thinking,
+        Some(RunOrigin::Typed { turn: 9 }),
+        cx,
+    );
     state(&watching, RUN, Phase::Thinking, HOLD, cx);
     let older = SceneId(41);
     draw(&watching, 6, older, cx);

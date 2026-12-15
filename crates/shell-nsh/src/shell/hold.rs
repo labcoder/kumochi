@@ -476,18 +476,18 @@ impl Shell {
         let now = Instant::now();
         self.apply_hold(steps, now);
         self.spoken_settle(Some((run, phase)), now);
-        // A released hold's run named after its retirement is stopped through the drawings, as
-        // the GPUI shell stops it: its scenes are cut, or its own stop goes in their place.
+        // A cancelled input can be named while an unrelated scene is waiting behind it.
         let session = (self.session.clone()).filter(|s| s.generation() == generation);
         if let Some((stop, session)) = applied.stop.take().zip(session) {
             match RunStop::owed(origin, stop) {
-                RunStop::Hold { run, revealed } if matches!(self.scenes, Scenes::Drawn(_)) => {
+                RunStop::Exact { run, revealed } if matches!(self.scenes, Scenes::Drawn(_)) => {
                     self.drive(|driver| {
-                        let effects = policy::hold_run_stop(driver.presenter(), run, revealed, now);
+                        let effects =
+                            policy::named_run_stop(driver.presenter(), run, revealed, now);
                         scene_effects(driver, effects);
                     });
                 }
-                RunStop::Hold { run, revealed } => {
+                RunStop::Exact { run, revealed } => {
                     self.tell_stop(session, ControlToBrain::Stop { run, revealed });
                 }
                 RunStop::Ordinary(stop) => {

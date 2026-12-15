@@ -12,7 +12,7 @@ use kumochi_shell_core::link::{LinkHandle, Session};
 use kumochi_shell_core::presence::frame_rate::FrameLoop;
 use kumochi_shell_core::presenter::owner::{self, Port};
 use kumochi_shell_core::presenter::{Completion, Presenter, Sample};
-use kumochi_shell_core::runs::{Applied, RunDisposition};
+use kumochi_shell_core::runs::{Applied, Registration};
 use kumochi_shell_core::settings::Settings;
 
 use super::cover::HostDriver;
@@ -88,7 +88,7 @@ impl Driver<'_> {
         generation: u64,
         frame: Deferred<DataToShell>,
         bytes: u32,
-        disposition: impl Into<Option<RunDisposition>>,
+        disposition: impl Into<Registration>,
     ) {
         if self.generation() == Some(generation) {
             self.place();

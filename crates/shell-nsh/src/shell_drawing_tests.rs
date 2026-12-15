@@ -1406,6 +1406,65 @@ fn submitted_drawing(
 }
 
 #[test]
+fn stopping_a_named_turn_before_its_first_scene_still_cancels_its_commit() {
+    use kumochi_protocol::message::SceneFailure;
+    use kumochi_shell_core::presenter::fixture::failed;
+
+    let now = Instant::now();
+    let jobs = Jobs::default();
+    let (mut shell, heard, stage, visit, _sent) = submitted_drawing(&jobs, now);
+    let pair = shell.session.clone().expect("connected");
+    let before = pair.granted();
+    shell.apply(typed_state(RUN, 1, Phase::Thinking));
+    shell.native(NativeEvent::Compose(visit, chat::compose::Input::Stop), now);
+    shell.chat_settle(now);
+    assert_eq!(
+        controls(&heard),
+        [ControlToBrain::Stop {
+            run: RUN,
+            revealed: vec![]
+        }]
+    );
+    shell.apply(scene(1, begin(A), 10));
+    shell.apply(scene(1, commit_frame(A, 0, step(STILL_A)), 20));
+    assert_eq!(prepare(&mut shell, &jobs), 1, "mirror only");
+    shell.drawn();
+    assert_eq!(opens(&stage), []);
+    assert_eq!(controls(&heard), [failed(A, 0, SceneFailure::Cancelled)]);
+    assert_eq!(pair.granted(), before + 30);
+    assert!(pair.open());
+}
+
+#[test]
+fn a_commit_missing_its_earlier_registration_breaks_only_that_pair() {
+    let jobs = Jobs::default();
+    let (mut shell, heard, stage) = escapable(&jobs);
+    let pair = shell.session.clone().expect("connected");
+    let before = pair.granted();
+    shell.apply(typed_state(
+        kumochi_protocol::message::RunId(6),
+        2,
+        Phase::Thinking,
+    ));
+    shell.apply(scene(1, begin(A), 10));
+    shell.apply(scene(1, commit_frame(A, 0, step(STILL_A)), 20));
+    let ends: Vec<_> = shell
+        .owed
+        .iter()
+        .filter_map(|act| match act {
+            Owed::Act(Act::End(_, session)) => Some(session.generation()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ends, [pair.generation()]);
+    assert!(shell.session.is_none());
+    assert_eq!(pair.granted(), before + 10);
+    assert_eq!(prepare(&mut shell, &jobs), 0);
+    assert_eq!(controls(&heard), []);
+    assert_eq!(opens(&stage), []);
+}
+
+#[test]
 fn a_stopped_turn_never_opens_its_scene_whichever_pipe_arrives_first() {
     use kumochi_protocol::message::SceneFailure;
     use kumochi_shell_core::presenter::fixture::failed;
@@ -1457,17 +1516,18 @@ fn a_stopped_turn_never_opens_its_scene_whichever_pipe_arrives_first() {
         assert_eq!(prepare(&mut shell, &jobs), 1, "{order}: mirror only");
         shell.drawn();
         assert_eq!(opens(&stage), [], "{order}");
-        assert_eq!(
-            controls(&heard),
-            [
+        let expected = if order == "state first" {
+            vec![
                 ControlToBrain::Stop {
                     run: RUN,
-                    revealed: Vec::new()
+                    revealed: Vec::new(),
                 },
                 failed(A, 0, SceneFailure::Cancelled),
-            ],
-            "{order}"
-        );
+            ]
+        } else {
+            vec![stopped(A, 0)]
+        };
+        assert_eq!(controls(&heard), expected, "{order}");
         assert_eq!(
             pair.granted(),
             before + if order == "data ended" { 35 } else { 30 }
@@ -1478,8 +1538,7 @@ fn a_stopped_turn_never_opens_its_scene_whichever_pipe_arrives_first() {
 
 #[test]
 fn the_next_turns_drawing_waits_for_its_own_name_not_the_stopped_turns() {
-    use kumochi_protocol::message::{RunId, SceneFailure};
-    use kumochi_shell_core::presenter::fixture::failed;
+    use kumochi_protocol::message::RunId;
 
     let now = Instant::now();
     let jobs = Jobs::default();
@@ -1519,16 +1578,7 @@ fn the_next_turns_drawing_waits_for_its_own_name_not_the_stopped_turns() {
     assert_eq!(pair.granted(), before + 10);
     shell.apply(typed_state(RUN, 1, Phase::Thinking));
     assert_eq!(prepare(&mut shell, &jobs), 1);
-    assert_eq!(
-        controls(&heard),
-        [
-            ControlToBrain::Stop {
-                run: RUN,
-                revealed: Vec::new()
-            },
-            failed(A, 0, SceneFailure::Cancelled),
-        ]
-    );
+    assert_eq!(controls(&heard), [stopped(A, 0)]);
     assert_eq!(pair.granted(), before + 40);
     shell.drawn();
     let [Asked::Barrier { request }] = stage.controls()[..] else {

@@ -28,10 +28,10 @@ use hold::Hold;
 pub use hold::{HoldRelease, HoldState, ScreenLine, ScreenNotice, ScreenTarget};
 pub use repeat::{Asking, RepeatDecision, RepeatRefusal};
 
-use kumochi_protocol::frame::Pipe;
+use kumochi_protocol::frame::{HEADER_LEN, Pipe};
 use kumochi_protocol::message::{
-    Action, AudioSession, Content, ControlToBrain, ControlToShell, DataToBrain, DataToShell,
-    Deleted, ErrorKey, GestureId, Incarnation, MAX_PAGE_BYTES, MAX_PENDING_DELETES,
+    Action, AudioSession, Content, ControlToBrain, ControlToShell, DATA_WINDOW, DataToBrain,
+    DataToShell, Deleted, ErrorKey, GestureId, Incarnation, MAX_PAGE_BYTES, MAX_PENDING_DELETES,
     MAX_PENDING_TURNS, MAX_VISIBLE_SCENES, ModelChoice, Phase, RunId, RunOrigin, SceneDescriptor,
     SceneId, ScreenChoice, TaskRun, TaskRunOutcome, ThreadId, ThreadKind, ThreadRow, UserError,
     WorkingTask,
@@ -76,6 +76,24 @@ pub struct RunTail {
 pub enum RunDisposition {
     Live,
     Stopped,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Registration {
+    #[default]
+    Unknown,
+    Named(RunDisposition),
+    Invalid,
+}
+
+impl From<RunDisposition> for Registration {
+    fn from(disposition: RunDisposition) -> Self {
+        Self::Named(disposition)
+    }
+}
+
+fn registration_limit() -> usize {
+    usize::try_from(DATA_WINDOW).expect("data window fits") / HEADER_LEN
 }
 
 struct PendingStop {
@@ -237,7 +255,7 @@ impl fmt::Debug for Shown {
 #[derive(Default, PartialEq, Eq)]
 pub struct Applied {
     /// The first state's scene verdict, before either ending can retire the stop.
-    pub registration: Option<RunDisposition>,
+    pub registration: Registration,
     pub input_ended: bool,
     pub hold: Option<HoldState>,
     /// A `Stop` for a run Esc cancelled before it was named.
@@ -326,6 +344,8 @@ pub enum Target {
 pub struct Runs {
     answer_text: AnswerText,
     pending_stops: BTreeMap<RunId, PendingStop>,
+    /// First registrations on this pair whose ordered data end hasn't arrived yet.
+    registrations: VecDeque<RunId>,
     connection: Option<u64>,
     hold: Option<Hold>,
     hold_high: u32,
@@ -984,8 +1004,14 @@ impl Runs {
         }
     }
 
-    pub(crate) fn scene_disposition(&self, run: RunId) -> Option<RunDisposition> {
-        (run <= self.answered).then(|| self.owned_disposition(run))
+    pub(crate) fn scene_disposition(&self, run: RunId) -> Registration {
+        if run > self.answered {
+            Registration::Unknown
+        } else if self.registrations.binary_search(&run).is_ok() {
+            Registration::Named(self.owned_disposition(run))
+        } else {
+            Registration::Invalid
+        }
     }
 
     pub fn stop_owned(&mut self, tail: RunTail) -> Option<ControlToBrain> {
@@ -1070,7 +1096,7 @@ impl Runs {
     /// finished entering), and returns what to tell the brain after. A cancelled turn's `Stop`
     /// comes from [`Runs::apply_state`] once its run is named.
     pub fn stop(&mut self) -> Stopped {
-        let run = self.stoppable();
+        let run = self.stoppable().and_then(|run| self.fence_run(run));
         let pictured = self
             .submitted
             .iter()
@@ -1082,14 +1108,6 @@ impl Runs {
         self.cancel_hold();
         self.forget_texts(|_| true);
         self.cancelled = self.submitted.len();
-        let run = run.map(|run| {
-            self.fence = run;
-            self.speech_stopped(run);
-            ControlToBrain::Stop {
-                run,
-                revealed: self.drawing.revealed(run),
-            }
-        });
         Stopped { run, pictured }
     }
 
@@ -1261,6 +1279,7 @@ impl Runs {
         self.hold_cancel = None;
         self.detach_preview();
         self.answered = RunId(0);
+        self.registrations.clear();
         self.selected_admission = None;
         self.fence = RunId(0);
         self.clear = clear::Clear::default();
@@ -1413,6 +1432,9 @@ impl Runs {
 
     /// The link connected, as connection `generation`.
     pub fn connected(&mut self, generation: u64) {
+        if self.connection != Some(generation) {
+            self.registrations.clear();
+        }
         self.choice.connected(generation);
         self.expression = None;
         self.connection = Some(generation);
@@ -1426,6 +1448,7 @@ impl Runs {
     /// The link lost the brain: nothing of the runs it knew can arrive any more, and the turns
     /// it hadn't answered never will be.
     pub fn disconnected(&mut self) {
+        self.registrations.clear();
         self.choice.disconnected();
         self.cancel_hold();
         self.hold_cancel = None;
@@ -1562,11 +1585,12 @@ impl Runs {
             if self.target == Target::Task(thread) && !deleted {
                 self.selected_admission = Some(run);
             }
-            applied.registration = Some(if stopped || applied.stop.is_some() || deleted {
-                RunDisposition::Stopped
-            } else {
-                RunDisposition::Live
-            });
+            applied.registration =
+                Registration::Named(if stopped || applied.stop.is_some() || deleted {
+                    RunDisposition::Stopped
+                } else {
+                    RunDisposition::Live
+                });
             if run > self.fence && !stopped {
                 let live = Live {
                     run,
@@ -1661,13 +1685,20 @@ impl Runs {
             pending.control_closed = true;
             self.retire_stop(run);
         }
-        if !stopped && applied.registration == Some(RunDisposition::Stopped) {
+        if !stopped && applied.registration == Registration::Named(RunDisposition::Stopped) {
             let _stop = self.stop_owned(RunTail {
                 run,
                 thread,
                 control_closed: matches!(phase, Phase::Done | Phase::Interrupted | Phase::Failed),
                 data_ended: applied.input_ended,
             });
+        }
+        if newly_named && !applied.input_ended {
+            if self.registrations.len() == registration_limit() {
+                applied.registration = Registration::Invalid;
+            } else {
+                self.registrations.push_back(run);
+            }
         }
         applied.visible = run > self.fence && !stopped;
         applied
@@ -1676,6 +1707,11 @@ impl Runs {
     /// A data frame of `bytes` on the pipe. Returns the credit to grant for it now: none while
     /// it's held for its run's first `RunState`.
     pub fn apply_data(&mut self, message: DataToShell, bytes: u32) -> u32 {
+        if let DataToShell::RunEnd { run } = &message
+            && let Ok(at) = self.registrations.binary_search(run)
+        {
+            self.registrations.remove(at);
+        }
         let run = run_of(&message);
         if run.is_some_and(|run| self.cleared_run_data(run)) {
             return bytes;

@@ -275,15 +275,16 @@ impl Presenter {
             return Ok(());
         };
         let placed = placeable(begin, self.display);
-        if self.cleared.contains(&scene) || self.watch.shows(scene) {
+        let cut = self.scenes.get(&scene).map_or(Cut::Open, |state| state.cut);
+        if self.cleared.contains(&scene)
+            || self.watch.shows(scene)
+            || cut == Cut::Outstanding
+            || self.stopped_begins.contains(&Some(scene))
+        {
             return Ok(());
         }
-        if disposition == RunDisposition::Stopped {
-            if self
-                .scenes
-                .get(&scene)
-                .is_none_or(|state| state.cut == Cut::Open)
-            {
+        if disposition == RunDisposition::Stopped || self.fenced.is_some_and(|fence| run <= fence) {
+            if cut == Cut::Open {
                 self.retire(scene, out);
                 self.forget_skipped(scene, out);
             }

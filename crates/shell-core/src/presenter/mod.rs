@@ -88,7 +88,7 @@ pub use timing::{DrawKey, DrawTiming};
 use watch::Watch;
 
 use crate::platform::screen_watch::{Changed, Sources};
-use crate::runs::RunDisposition;
+use crate::runs::{Registration, RunDisposition};
 
 /// The layout algorithm this shell prepares with; the brain stores it with each scene.
 const LAYOUT_VERSION: u32 = 2;
@@ -354,7 +354,7 @@ impl Presenter {
         generation: u64,
         frame: Deferred<DataToShell>,
         bytes: u32,
-        disposition: impl Into<Option<RunDisposition>>,
+        disposition: impl Into<Registration>,
         now: Instant,
     ) -> Result<Vec<Effect>, Broken> {
         let mut out = Out::default();

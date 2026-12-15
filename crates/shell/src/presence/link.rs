@@ -428,9 +428,9 @@ impl Presence {
         }
         if let Some(stop) = applied.stop.take() {
             match RunStop::owed(origin, stop) {
-                RunStop::Hold { run, revealed } => {
+                RunStop::Exact { run, revealed } => {
                     let effects =
-                        policy::hold_run_stop(&mut self.presenter, run, revealed, Instant::now());
+                        policy::named_run_stop(&mut self.presenter, run, revealed, Instant::now());
                     self.scene_effects(effects, cx);
                 }
                 RunStop::Ordinary(stop) => self.stop_run(stop, cx),

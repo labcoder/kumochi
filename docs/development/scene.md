@@ -2066,9 +2066,20 @@ commits on the still-open pair. Stopped steps can advance the mirror for a cut b
 prepare or show. Snapshots, other data owners, control and work already admitted keep going.
 
 Later scene frames wait behind an unnamed commit. A later first registration on ordered
-control proves a missing name and breaks the pair; a data `RunEnd` does not. Silence alone
-can hold the bounded queue until a clear or disconnection. The admission deadline does
-not run while the commit waits for registration.
+control proves a missing name and breaks the pair, whichever pipe arrived first. Preview
+IDs can leave gaps: the chat high-water mark alone never proves a registration. A data
+`RunEnd` cannot release a waiting commit. Silence alone can hold the bounded queue until
+a clear or disconnection. The admission deadline does not run while waiting for a name.
+
+`Runs` retains exact IDs only from first registration to raw `RunEnd` on this pair.
+The data reader and both UI consumers preserve the order of a commit and its end. A
+commit already in the presenter keeps its own verdict even after that end. A first state
+whose end arrived early needs no retained ID. The limit is one data window divided by
+the frame header size (131,072 IDs). Each end in flight costs at least six bytes; each
+queued end also costs a queue entry. At turn admission the 512 KiB credit window and
+512 KiB brain queue therefore leave room under that limit for the current run, ending
+runs and the 64 drawing frames held for deletion. A peer withholding ends past the limit
+breaks the drawing pair rather than evicting a name that could still be needed.
 
 One ordered admission lane holds a read-only `SceneRead` on a worker. It builds a protected
 `DetachedCandidate` without a global budget; only the non-cloneable `SceneBinding` can
@@ -2319,7 +2330,7 @@ running/ready/queued work, the lane and received run-bearing commits identify ow
 a bare begin or recovered snapshot does not. Other scenes and unrelated or unbound replacement
 retirement survive. The first tagged successor commit binds retirement before discarding only
 that matching bank. A scene remains the atomic cut unit, not a per-run partition.
-The automatic stop for a hold cancelled before its first naming state uses this same exact
+The automatic stop for a hold or typed turn cancelled before its first naming state uses this exact
 scene ownership, even with newer Presenter work present. With no owned cut it retains the
 original exact Stop rather than making a global or promoted scene-stop decision.
 

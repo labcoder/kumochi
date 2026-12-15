@@ -15,8 +15,8 @@ use kumochi_protocol::message::{DataToShell, RunId, SceneId};
 use kumochi_scene::deferred::Deferred;
 
 use super::{
-    AdmitJob, Broken, DEADLINE, Effect, MAX_WORKERS, Out, Phase, Presenter, RetirementLane,
-    RunDisposition, wire_bytes,
+    AdmitJob, Broken, DEADLINE, Effect, MAX_WORKERS, Out, Phase, Presenter, Registration,
+    RetirementLane, RunDisposition, wire_bytes,
 };
 
 #[derive(Clone, Copy)]
@@ -74,16 +74,18 @@ impl Presenter {
     pub(super) fn classify(
         &mut self,
         frame: &DataToShell,
-        disposition: Option<RunDisposition>,
+        disposition: Registration,
         now: Instant,
         out: &mut Out,
     ) -> Result<Held, Broken> {
         let disposition = match (frame, disposition) {
-            (_, Some(disposition)) => disposition,
-            (DataToShell::SceneStepCommit { scene, .. }, None) if self.cleared.contains(scene) => {
+            (_, Registration::Named(disposition)) => disposition,
+            (DataToShell::SceneStepCommit { scene, .. }, _) if self.cleared.contains(scene) => {
                 RunDisposition::Stopped
             }
-            (DataToShell::SceneStepCommit { .. }, None) => return Ok(Held::AwaitingName),
+            (DataToShell::SceneStepCommit { .. }, Registration::Unknown) => {
+                return Ok(Held::AwaitingName);
+            }
             _ => return Err(Broken::Order),
         };
         if self
