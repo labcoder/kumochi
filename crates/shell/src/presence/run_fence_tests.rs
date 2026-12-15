@@ -1508,11 +1508,11 @@ fn scene_step(owner: &Entity<Presence>, run: u64, scene: u64, cx: &mut TestAppCo
     }
 }
 
-#[gpui::test]
-fn recognition_fences_a_spoken_run_the_presenter_saw_before_its_run_state(cx: &mut TestAppContext) {
-    kumochi_scene::deferred::start().expect("the dropper starts");
-    let (owner, _data, controls) = ready(cx);
-    let _kept = owner.update(cx, |owner, _| {
+fn seed_spoken_drawing(
+    owner: &Entity<Presence>,
+    cx: &mut TestAppContext,
+) -> (Receiver<Command>, Arc<Tail>) {
+    owner.update(cx, |owner, cx| {
         owner.presenter.connected(1);
         owner
             .presenter
@@ -1527,9 +1527,6 @@ fn recognition_fences_a_spoken_run_the_presenter_saw_before_its_run_state(cx: &m
             spoken: 6,
             ..SPOKEN
         });
-        (commands, tail)
-    });
-    owner.update(cx, |owner, cx| {
         for (bytes, frame) in frames(6, 1) {
             let effects = owner.presenter.data(
                 1,
@@ -1539,7 +1536,15 @@ fn recognition_fences_a_spoken_run_the_presenter_saw_before_its_run_state(cx: &m
             );
             owner.scene_effects(effects, cx);
         }
-    });
+        (commands, tail)
+    })
+}
+
+#[gpui::test]
+fn recognition_fences_a_spoken_run_the_presenter_saw_before_its_run_state(cx: &mut TestAppContext) {
+    kumochi_scene::deferred::start().expect("the dropper starts");
+    let (owner, _data, controls) = ready(cx);
+    let _kept = seed_spoken_drawing(&owner, cx);
     owner.update(cx, |owner, _| {
         assert_eq!(owner.runs.stoppable(), None, "no RunState of run 6 yet");
         assert_eq!(
