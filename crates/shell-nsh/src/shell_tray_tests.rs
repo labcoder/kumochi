@@ -128,6 +128,16 @@ fn scoped_gate_only_the_first_tray_quit_can_name_the_connected_generation() {
             .iter()
             .any(|owed| matches!(owed, Owed::Act(Act::TrayQuit(_))))
     );
+    let (mut shell, _) = connected(now);
+    let pick = open(&mut shell);
+    shell.native(NativeEvent::Picked(Pick::Quit), now);
+    shell.tray_reply_for::<true>(pick, now);
+    assert!(matches!(shell.owed.last(), Some(Owed::Act(Act::Quit))));
+    let (mut shell, _) = connected(now);
+    let pick = open(&mut shell);
+    assert!(shell.link.begin_quit());
+    shell.tray_reply_for::<true>(pick, now);
+    assert!(!shell.quit, "the link already owns Quit");
 }
 
 #[test]

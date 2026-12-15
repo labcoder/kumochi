@@ -159,7 +159,7 @@ impl Shell {
                 self.tray.pending = None;
                 if SCOPED
                     && pick == Some(Pick::Quit)
-                    && !self.quit
+                    && !self.quitting_or_restarting()
                     && self.attention.working().is_none()
                     && let Some(session) = self.session.as_ref().filter(|s| s.open())
                 {
