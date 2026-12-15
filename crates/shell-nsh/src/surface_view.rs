@@ -32,6 +32,7 @@ use crate::platform::shell::chat::tasks::{Cards, Opened};
 use crate::platform::shell::{NativeEvent, SettingsPress, chat, connections};
 use crate::ui::button::{Kind, compact};
 use crate::ui::focus;
+use crate::ui::kumo::view::{HeaderKumo, header_face};
 
 #[derive(Clone, Copy)]
 pub(super) struct ViewState {
@@ -223,6 +224,8 @@ pub(super) struct Mount {
     pub(super) mood: Option<Signal<Mood>>,
     pub(super) settings: Option<Settings>,
     pub(super) window: Option<WindowRef>,
+    /// The header's own Kumo; none where the overlay draws him there.
+    pub(super) kumo: Option<HeaderKumo>,
     pub(super) chat: Option<ChatMount>,
 }
 
@@ -536,6 +539,7 @@ fn host_controls(
     header: Header,
     state: ViewState,
     press: impl Fn(ViewPress) + 'static,
+    kumo: Option<(HeaderKumo, Settings)>,
 ) -> (impl IntoElement, impl IntoElement) {
     let floating = matches!(host, HostKind::Window);
     let Header {
@@ -560,10 +564,12 @@ fn host_controls(
         }
     });
     (
-        view().size(px(40.0)).child(when(
-            move || floating && admitted.get(),
-            crate::ui::kumo::view::header_face,
-        )),
+        view().size(px(40.0)).children(kumo.map(|(kumo, settings)| {
+            when(
+                move || admitted.get(),
+                move || header_face(kumo.clone(), settings.appearance.saved, settings.heard),
+            )
+        })),
         view()
             .flex_1()
             .h_full()
@@ -592,6 +598,7 @@ impl Mount {
             mood,
             settings,
             window,
+            kumo,
             chat,
         } = self;
         let Header {
@@ -726,7 +733,7 @@ impl Mount {
                     move || state.tasks.needs_you(),
                 ),
                 choose,
-                host_controls(host, header, state, move_host),
+                host_controls(host, header, state, move_host, kumo.zip(settings)),
             ))
             .child(
                 view()

@@ -259,7 +259,8 @@ pub struct Graph<H: Host> {
     listener: u32,
     owner: u32,
     /// The innermost running computation ([`NONE`] outside any run,
-    /// [`DISPOSED`] once it was disposed while it ran).
+    /// [`DISPOSED`] once it was disposed while it ran, [`UNOWNED`] while
+    /// host code holds what it lets go: [`enter_hold`]).
     running: u32,
     /// Nodes let go while a computation ran, each with its generation, in
     /// disposal order: they keep their slots and values until the outermost
@@ -1550,7 +1551,11 @@ pub fn dispose<H: Host>(h: H, id: u32) {
     n.disposing = false;
     n.state = CLEAN;
     n.orphaned = false;
-    if n.handle || graph.running != NONE {
+    // Only what a read finds keeps its slot during a run. A root or an effect
+    // is freed at once, so a root made again in its place (a region's run)
+    // takes the same slot, where what was made under the old one finds it.
+    let read = matches!(n.kind, Kind::Signal | Kind::Memo);
+    if n.handle || (read && graph.running != NONE) {
         // A memo let go before it had a value keeps its function: a read
         // later in the run computes it once ([`read`]).
         let keep_func = !n.handle && n.kind == Kind::Memo && n.updated_at.is_none();
@@ -1566,6 +1571,25 @@ pub fn dispose<H: Host>(h: H, id: u32) {
         drop(context);
     } else {
         graph.release(id).free(h);
+    }
+}
+
+/// Makes host code that runs outside any computation (an event listener, a
+/// timer, a task) hold what it lets go as a run does: a node it disposes
+/// keeps its last value until [`leave_hold`] and the outermost run return,
+/// so a listener closing its own view can still read what the view showed.
+#[inline(never)]
+pub(crate) fn enter_hold<H: Host>(h: H) -> (u32, u32) {
+    g(h).enter_running(UNOWNED)
+}
+
+/// Ends [`enter_hold`]: frees what was let go once nothing runs.
+#[inline(never)]
+pub(crate) fn leave_hold<H: Host>(h: H, saved: (u32, u32)) {
+    let graph = g(h);
+    graph.leave_running(saved);
+    if graph.running == NONE && !graph.retired.is_empty() {
+        release_retired(h);
     }
 }
 

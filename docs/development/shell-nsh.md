@@ -1489,7 +1489,11 @@ sidebar and the panel's Tasks; the wide layout uses 28-point Chat margins, a 190
 Tasks in columns (see Tasks in a wide window). NativeShell remembers the placement
 under `popout`, keeps a reachable title strip in place and otherwise centers it on the primary
 work area. The normal frame retains native minimize, maximize and close; the empty header
-space drags it too.
+space drags it too. The window is opaque whatever the Backdrop setting, which is the dock's.
+Its header draws its own Kumo (`kumo::view::header_face`, through `surface_view::Mount::kumo`):
+the peek's facts, shaded at a header's pace (`Focus::Ambient`: Balanced's floor of at least 30
+frames a second, every refresh under Uncapped, as frame-rate.md says, and no blink at rest, so a
+settled header wakes nothing), and plain where shaders don't draw.
 
 ### Chat
 
@@ -3402,11 +3406,16 @@ use, so Cargo runs its unit tests from the workspace. The `under` test runs only
 The `nsh-core` patch finishes a computation that a read earlier in its own run disposed, such as a
 list letting a row go while one of the row's memos catches up (OSC-1727). Upstream stops that run
 with `resume_unwind`, and Kumochi's release profile is `panic = "abort"`, so the shell ended there.
-Now a node disposed while any run is on the stack keeps its slot, generation and last value until
-the outermost run returns (`release_retired`), so the rest of the run reads what it last saw. A memo
+Now a signal or memo disposed while any run is on the stack keeps its slot, generation and last
+value until the outermost run returns (`release_retired`), so the rest of the run reads what it
+last saw. Roots and effects are still freed at once: a region's run makes its root again in the
+slot the old one freed, where what was made under it finds the new one (`Graph::parent`). A memo
 let go before it had a value computes once, untracked, on its first read. Probes (`try_get`,
 `try_set`, `is_live`, element refs and animated values) already call such a node gone. `set` on
-such a signal is dropped, while `update` stores its value, observed by no one. A run that replaces N rows peaks at about 2N slots until it returns. The same
+such a signal is dropped, while `update` stores its value, observed by no one. A run that replaces N rows peaks at about 2N slots until it returns.
+App code the core calls outside any run (a listener, timer, task or method, through `caught`) holds
+what it lets go the same way until it returns (`enter_hold`), so a listener that closes its own
+view can still read the view's signals (OSC-1732); after it returns they are gone. The same
 abort makes the component-failure display test-only in release: any other panic in a component
 still ends the shell, and so would one inside `svg::guarded`, which Kumochi doesn't use for
 untrusted SVG today.

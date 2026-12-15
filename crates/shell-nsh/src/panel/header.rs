@@ -46,6 +46,7 @@ impl Panel {
             mood: self.mood,
             settings: self.settings,
             window: None,
+            kumo: None,
             chat,
         }
         .bodies(
