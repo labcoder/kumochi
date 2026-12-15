@@ -2307,8 +2307,10 @@ unconfirmed task is always sent, is in [Labels and inline rename](panels.md#labe
   question (`ui::question`: Cancel first and focused). Delete takes the question before it posts
   `TasksInput::Delete`, so a second press finds nothing. The pump admits it only from the shown
   Tasks visit, for a listed task, and `Runs::confirm_delete` refuses a full table or a task already
-  holding a slot, so a stale or repeated press changes nothing. The confirm cancels a hold, takes a
-  slot (input returns to Kumo, so the tab follows to the overview), and the link holds the delete.
+  holding a slot, so a stale or repeated press changes nothing. The confirm retires only a hold on
+  that task (custody's `retire_on`, carried out as in [custody.md](custody.md#the-pump)), takes a
+  slot (input on that task returns to Kumo, so the tab follows to the overview), and the link holds
+  the delete without cancelling another task's hold (`LinkHandle::hold_delete`).
 - **When it goes.** Held deletes go once the connection's `ScenesV1` (or legacy `Scenes`) is
   heard, so the brain's removal of the task's scenes follows a known membership; a full control
   queue retries 250 ms later on the pump's wake. A new connection resends what's unanswered.

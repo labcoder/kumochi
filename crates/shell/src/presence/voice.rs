@@ -673,8 +673,8 @@ impl Presence {
                     self.error = None;
                     self.refusal = None;
                 }
-                // The dock's Kumo follows the notice, not the turn.
-                Step::TurnEnded(_) => {}
+                // The dock's Kumo follows the notice, not the turn; custody's retirement isn't GPUI's.
+                Step::TurnEnded(_) | Step::Cancelled(..) => {}
                 Step::Dock => self.refresh_dock(cx),
                 Step::ShowAnswer => {
                     if self.show_voice_answer(cx).is_err() {
