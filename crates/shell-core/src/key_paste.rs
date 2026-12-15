@@ -291,6 +291,15 @@ impl KeyPaste {
         self.stage.attempt()
     }
 
+    /// A matching reply always leaves its phase, even on refusal or expiry.
+    pub(crate) fn pending_reply(&self) -> impl Eq + use<> {
+        (
+            mem::discriminant(&self.stage),
+            self.removal(),
+            self.reconciling(),
+        )
+    }
+
     pub fn can_paste(&self) -> bool {
         self.available()
             && self.view != Some(KeyView::UnsupportedPlatform)

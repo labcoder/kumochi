@@ -1112,6 +1112,81 @@ fn a_paste_reads_asks_writes_and_saves_through_the_model_past_stale_and_duplicat
 }
 
 #[test]
+fn a_timed_out_read_cannot_retire_the_next_paste() {
+    let now = Instant::now();
+    let provider = Provider::ClaudeKey;
+    let mut model = pasting(now, KeyView::Missing);
+    let paste = action(&model, now, provider, ActionKind::PasteKey);
+    let old = model.paste(&paste, now).unwrap().attempt();
+    assert!(model.expire_key(old.deadline));
+    let next = action(&model, old.deadline, provider, ActionKind::PasteKey);
+    let refused = Err(ClipboardRefusal::Changed);
+    model.key_clipboard_read(old, refused, old.deadline, unexpected);
+    let read = model.paste(&next, old.deadline).expect("the new Paste");
+    model.key_clipboard_read(old, Ok(pasted()), old.deadline, unexpected);
+    assert!(read.is_current());
+    assert_eq!(read.attempt().request, old.request + 1);
+    let denied = Err(ClipboardRefusal::TooLong);
+    model.key_clipboard_read(read.attempt(), denied, old.deadline, unexpected);
+    assert!(!read.is_current());
+    assert_eq!(
+        key_lines(&model, old.deadline).1,
+        Some(Text::AnthropicClipboardTooLong)
+    );
+}
+
+#[test]
+fn a_timed_out_write_cannot_retire_the_next_paste() {
+    let now = Instant::now();
+    let provider = Provider::ClaudeKey;
+    let mut model = pasting(now, KeyView::Missing);
+    let paste = action(&model, now, provider, ActionKind::PasteKey);
+    let old = model.paste(&paste, now).unwrap().attempt();
+    model.key_clipboard_read(old, Ok(pasted()), now, |_| true);
+    let write = model
+        .receive(&key_reply(CURRENT, planned(old.request)), now, unexpected)
+        .unwrap()
+        .simulate_write(now);
+    assert!(model.expire_key(old.deadline));
+    let next = action(&model, old.deadline, provider, ActionKind::PasteKey);
+    model.key_written(&write, old.deadline, unexpected);
+    let read = model.paste(&next, old.deadline).expect("the new Paste");
+    assert_eq!(read.attempt().request, old.request + 1);
+}
+
+#[test]
+fn ignored_key_replies_preserve_the_current_paste() {
+    let now = Instant::now();
+    let mut model = pasting(now, KeyView::Ready);
+    let paste = action(&model, now, Provider::ClaudeKey, ActionKind::PasteKey);
+    for reply in [
+        planned(1),
+        ControlToShell::AnthropicKeyStageDone {
+            plan: PLAN,
+            result: Ok(()),
+        },
+        ControlToShell::AnthropicKeyRemoved {
+            request: 1,
+            result: Ok(()),
+        },
+        ControlToShell::AnthropicKeyReconciled {
+            request: 1,
+            read: None,
+        },
+    ] {
+        assert!(
+            model
+                .receive(&key_reply(CURRENT, reply), now, unexpected)
+                .is_none()
+        );
+        assert_eq!(
+            action(&model, now, Provider::ClaudeKey, ActionKind::PasteKey),
+            paste
+        );
+    }
+}
+
+#[test]
 fn a_paste_expires_at_its_deadline_and_its_late_write_sends_nothing() {
     let now = Instant::now();
     let provider = Provider::ClaudeKey;

@@ -99,7 +99,9 @@ without directing the user to Paste. A press owes the app a `ReadKey` and a wake
 The app captures `KeyClipboardRead` as it handles that effect, runs the read in the blocking pool
 and sends the result back as `KeyClipboard`. The brain's plan owes a `WriteKey`, which the app runs
 the same way and answers with `KeyWritten`. `KeyPaste` stays the one state machine, the pump expires the paste when it
-settles at the deadline, and every carrier of the key prints only its name.
+settles at the deadline, and every carrier of the key prints only its name. A read, write or
+brain reply retires the key row's actions only when it advances or ends the pending operation,
+including a refusal or expiry. A late or duplicate result can't invalidate a newer Paste.
 A typed key takes the same path. `Connections::enter_key` accepts one only under the row's current
 Paste action, so typing is open exactly where Paste is, and `KeyPaste::entered` opens its own
 attempt at the submit: the same 2,048-byte bound on the raw text, the same validation and the same
