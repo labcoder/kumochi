@@ -495,6 +495,7 @@ fn a_release_with_no_sources_does_none_of_the_watch_s_work(cx: &mut TestAppConte
 
 #[gpui::test]
 fn a_scene_that_comes_before_the_hold_s_run_is_named_is_never_the_hold_s(cx: &mut TestAppContext) {
+    without_desktop(cx);
     // An earlier hold's run had a screen scene queued, which arrives under this release
     // before either hold's first state: nothing of it shows, and the watch goes on.
     let watching = released(true, cx);
@@ -516,8 +517,19 @@ fn a_scene_that_comes_before_the_hold_s_run_is_named_is_never_the_hold_s(cx: &mu
             cut: kumochi_shell_core::presenter::fixture::zero_cut(),
         }])]
     );
+    watching.ready.owner.read_with(cx, |owner, _| {
+        assert_eq!(owner.presenter.marks_owner(), None);
+    });
     mark(&watching, MARKS, RUN + 1, DISPLAY, cx);
-    assert_eq!(told(&watching), [], "the hold's own marks");
+    assert_eq!(
+        told(&watching),
+        [Told::Sent(ControlToBrain::ClearDrawing {
+            scene_ids: vec![OTHER],
+        })]
+    );
+    watching.ready.owner.read_with(cx, |owner, _| {
+        assert_eq!(owner.presenter.marks_owner(), Some((RunId(RUN + 1), MARKS)));
+    });
 }
 
 #[gpui::test]
