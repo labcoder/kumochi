@@ -3245,7 +3245,7 @@ that test red.
 ## The NativeShell pin
 
 The framework is consumed from upstream, `github.com/longbridge/nsh`, at one pinned revision:
-NativeShell v0.9.0, `24aaed6cad66d4456cbaae5145694dd9c1aafae0`. Four of its packages are carried
+NativeShell v0.9.0, `24aaed6cad66d4456cbaae5145694dd9c1aafae0`. Five of its packages are carried
 patched under `vendor/` (below). The pin is written in three `[workspace.dependencies]` entries
 in the root `Cargo.toml`, `nsh-core`, the Windows backend `nsh-platform-windows` and `nsh-base`, for the theme, with the
 same revision; the backend's and `nsh-base`'s default features are off, and the update and
@@ -3279,6 +3279,19 @@ so the machine chose the compiler, and one that loaded but failed stopped Direct
 starting. FXC needs nothing installed beside the app; DXC's NCSA licence is outside `deny.toml`'s list. Other back ends
 ignore the setting. The drawing renderer pins the same compiler ([render.md](render.md#drawing-with-the-gpu)).
 
+On Windows the shader renderer is built with Direct3D 12 and OpenGL only. It asks Direct3D 12
+alone first, then Direct3D 12 and OpenGL together (`backend_order`). That second request picks
+one adapter, and a non-CPU OpenGL adapter ranks ahead of WARP, so a machine whose only Direct3D
+12 adapter is WARP (Haswell's integrated GPUs, many virtual machines) can still draw on its GPU
+when its OpenGL driver works. Nothing retries another adapter after that pick, and a device it
+refuses leaves shaders unavailable. Vulkan is left out to keep the download small (OSC-1695).
+The trade-off: a machine where Vulkan used to be chosen and work, with no hardware Direct3D 12
+adapter, now gets OpenGL if its device opens, else Kumo's plain pose; WARP draws only when it
+is the adapter picked. The
+engine's patch moves `vulkan` to a non-Windows dependency table, and `vendor/nsh-gpu` (the
+published 0.9.0 with its `patch.diff`) asks wgpu for no back ends itself, which would otherwise
+turn Vulkan back on. Other systems keep it.
+
 The Windows backend's patch also releases an idle shader device. Upstream keeps a surface's
 device from its first shader mount until the window closes, with a hot driver thread at rest.
 Once a device is open, a UI-thread timer checks it every 60 s (`SHADER_IDLE_MS`). When no view,
@@ -3308,8 +3321,9 @@ since the last frame is copied, and a program that reads no clock (`Shader::anim
 only a direct `nsh.time` read) sees `nsh.time` as 0, so Kumo's built-ins are copied only when its
 size or scale changes.
 
-`nsh-core`, `nsh-engine`, `nsh-platform-windows` and `nsh-platform-macos` are carried under `vendor/`. Their published
-0.9.0 packages identify source revision `82eb033`, whose sources of these four packages are
+`nsh-core`, `nsh-engine`, `nsh-gpu`, `nsh-platform-windows` and `nsh-platform-macos` are carried under
+`vendor/`. Their published 0.9.0 packages identify source revision `82eb033`, whose sources of these
+five packages are
 identical to the `24aaed6c` tag. Each `patch.diff` records the
 changes from that package, including restoring its NativeShell sibling dependencies to the
 same git revision. The root patches the existing `longbridge/nsh` source rather than adding
