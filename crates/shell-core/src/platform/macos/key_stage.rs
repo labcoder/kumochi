@@ -27,8 +27,11 @@ mod tests {
 
     #[test]
     fn a_process_without_the_shells_entitlements_is_refused_before_any_item_call() {
-        let key = PastedAnthropicKey::new(Zeroizing::new(format!("sk-ant-api{}", "x".repeat(90))))
-            .expect("valid fixture");
+        let key = PastedAnthropicKey::new(kumochi_protocol::Secret::new(Zeroizing::new(format!(
+            "sk-ant-api{}",
+            "x".repeat(90)
+        ))))
+        .expect("valid fixture");
         let permit = StagePermit::new(KeyStagePlan {
             id: KeyStageId([0xab; 16]),
             len: 99,
