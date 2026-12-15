@@ -3008,10 +3008,12 @@ storage layer admits it: the user's own, through plain names, and no junction or
 profile. It never creates the folder: on Windows storage's `existing_product_folder` looks it
 up without making anything, as the Mac's `Support::product_folder` does. The answer is a
 `ProfileFolder` holding what admitted it, which the root keeps until NativeShell's `open_path`
-answers, so Explorer or Finder shows that one path. On Windows the held folder is opened without
-delete sharing, so it can't be renamed or replaced under its name before the open; a Mac
-descriptor can't pin a name, so there the open follows the admission by one hop off the blocking
-pool. The file manager looks the name up again itself in either case. Nothing else can be named,
+answers, or for 5 s if it doesn't, so Explorer or Finder shows that one path. On Windows the
+held handle may list the folder and shares read and write but not delete, so the folder itself
+can't be renamed or removed before the open, while Explorer can still list it and open what's in
+it; folders above it aren't pinned, so a moved or junctioned application data folder still works.
+A Mac descriptor can't pin a name, so there the open follows the admission by one hop off the
+blocking pool. The file manager looks the name up again itself in either case. Nothing else can be named,
 and the path isn't logged.
 If the folder isn't there or the system refuses, `NativeEvent::ProfileFolderFailed` puts a fixed
 line under the row until the next press or Settings visit.

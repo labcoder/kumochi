@@ -38,9 +38,9 @@ use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CreateDirectoryW, DELETE, FILE_ALL_ACCESS, FILE_APPEND_DATA,
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO,
     FILE_DELETE_CHILD, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_NAME_NORMALIZED,
-    FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FILE_WRITE_EA, FileAttributeTagInfo,
+    FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY,
+    FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FILE_WRITE_EA, FileAttributeTagInfo,
     GetFileInformationByHandle, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
     READ_CONTROL, SYNCHRONIZE, VOLUME_NAME_DOS, WRITE_DAC, WRITE_OWNER,
 };
@@ -166,14 +166,21 @@ pub fn product_folder(path: &Path) -> Result<(), Untrusted> {
         std::fs::create_dir_all(parent).map_err(|_| Untrusted::Io)?;
     }
     create_owner_only(path, Existing::Use)?;
-    existing_product_folder(path).map(drop)
+    admit_product_folder(path, 0).map(drop)
 }
 
 /// The product folder already at `path`, admitted by [`product_folder`]'s checks and held:
-/// `Missing` when there's none, and nothing is ever made. The folder is opened without delete
-/// sharing, so it can't be renamed or removed while it's held.
+/// `Missing` when there's none, and nothing is ever made. The handle may list the folder, so it
+/// takes part in share checks; with read and write shared but not delete, the folder can't be
+/// renamed or removed while it's held, and others can still list it and open what's in it.
 pub fn existing_product_folder(path: &Path) -> Result<File, Untrusted> {
-    let opened = open(path, Kind::Folder, 0)?;
+    admit_product_folder(path, FILE_LIST_DIRECTORY)
+}
+
+/// Opens the folder at `path` with `access` beside the checks' own, then checks it as a product
+/// folder.
+fn admit_product_folder(path: &Path, access: u32) -> Result<File, Untrusted> {
+    let opened = open(path, Kind::Folder, access)?;
     check_not_reparse(&opened)?;
     if attributes(&opened)? & FILE_ATTRIBUTE_DIRECTORY == 0 {
         return Err(Untrusted::Unsafe);
@@ -942,7 +949,8 @@ mod tests {
     /// The non-creating lookup admits only a product folder already there, as `product_folder`
     /// would, and holds it: a missing one, or one under a missing root, is `Missing` and nothing
     /// is made; a file or an open folder is refused; the held folder can't be moved until it's
-    /// dropped. Mutations: create the folder when it's missing; share delete on the held folder.
+    /// dropped, and is still listed and written meanwhile. Mutations: create the folder when it's
+    /// missing; hold it without list access (it pins nothing); share delete on the held folder.
     #[test]
     fn an_existing_product_folder_is_admitted_held_and_never_made() {
         let scratch = super::super::trusted_scratch("existing-product-folder");
@@ -977,9 +985,18 @@ mod tests {
         set_dacl(&folder, |user| format!("D:P(A;OICI;FA;;;{user})"));
         let held = existing_product_folder(&folder).expect("an existing trusted folder");
         let moved = scratch.join("moved");
-        assert!(
-            std::fs::rename(&folder, &moved).is_err(),
+        let pinned = std::fs::rename(&folder, &moved).map_err(|error| error.raw_os_error());
+        let sharing = windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
+        assert_eq!(
+            pinned,
+            Err(Some(sharing.cast_signed())),
             "pinned while held"
+        );
+        std::fs::read_dir(&folder).expect("still listed while held");
+        std::fs::write(folder.join("inside"), b"kept").expect("a file made in it while held");
+        assert_eq!(
+            std::fs::read(folder.join("inside")).expect("read while held"),
+            b"kept"
         );
         drop(held);
         std::fs::rename(&folder, &moved).expect("free once dropped");

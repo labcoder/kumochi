@@ -109,9 +109,10 @@ pub const fn profile_folder() -> Option<ProfileFolder> {
 }
 
 /// The admitted profile folder and what admitted it, held until it drops: keep it until the open
-/// answers. On Windows the held folder can't be renamed or removed, so the open names the folder
-/// that was admitted. A Mac descriptor can't pin a name, so there the open follows the admission
-/// by one hop off the blocking pool. Either way the file manager looks the name up again itself.
+/// answers. On Windows the held folder itself can't be renamed or removed, so the open names the
+/// folder that was admitted; folders above it aren't pinned. A Mac descriptor can't pin a name, so
+/// there the open follows the admission by one hop off the blocking pool. Either way the file
+/// manager looks the name up again itself.
 #[must_use = "dropping the folder releases what admitted it"]
 pub struct ProfileFolder {
     path: std::path::PathBuf,
