@@ -790,6 +790,13 @@ impl Nav {
         }
     }
 
+    pub(crate) fn finish_retired(&mut self, surface: &Surface) {
+        self.finish(
+            surface,
+            |motion| matches!(motion, Motion::Shader { overlay, .. } if overlay.retired()),
+        );
+    }
+
     /// Puts the views of `motion` where they are at eased progress `e`.
     fn apply(&self, surface: &Surface, motion: &Motion, e: f32) {
         match motion {
@@ -1080,6 +1087,7 @@ impl Nav {
             .take()
             .filter(|(id, _)| Some(*id) == old && Some(*id) != new && find(*id).is_none())
             .map(|(_, image)| image);
+        self.finish_retired(surface);
         let leaving_animation = old
             .and_then(|id| self.screens.get(&id))
             .map(|s| s.config.animation);
@@ -1192,6 +1200,7 @@ impl Nav {
             crate::text_input::cover_screen(entering, false);
         }
         st.top = below.clone();
+        self.finish_retired(surface);
         let animation = self.screens.get(&top).map(|s| s.config.animation);
         let shader = self.shader(surface, top);
         let own = Self::screen_motion(surface, animation.unwrap_or_default());
@@ -1531,6 +1540,40 @@ pub(crate) fn go_back(surface: &Rc<Surface>) -> bool {
 #[cfg(test)]
 pub(crate) fn test_back(surface: &Rc<Surface>, stack: NodeId) {
     surface.nav.borrow_mut().back(surface, stack);
+}
+
+#[cfg(test)]
+pub(crate) fn test_back_shader(surface: &Rc<Surface>, stack: &NshView) -> Rc<crate::shader::Mark> {
+    let mut nav = surface.nav.borrow_mut();
+    nav.back(surface, stack.id());
+    let mut motions = nav.transitions.take(|m| m.stack() == Some(stack.id()));
+    let motion = motions.pop().unwrap();
+    let Motion::Pop {
+        leaving: Leaving::View(upper),
+        below: Some(lower),
+        ..
+    } = &motion
+    else {
+        panic!("a retained native pop")
+    };
+    set_shift(lower, (0.0, 0.0));
+    let mark = crate::shader::Mark::detached_output(surface, stack);
+    let overlay = crate::shader::NavOverlay::detached_back(stack, upper, mark.clone());
+    nav.transitions.push(
+        Duration::from_secs(1),
+        Motion::Shader {
+            overlay: Box::new(overlay),
+            motion: Box::new(motion),
+        },
+    );
+    mark
+}
+
+#[cfg(test)]
+pub(crate) fn test_finish_motions(surface: &Surface) {
+    let mut nav = surface.nav.borrow_mut();
+    nav.tick(surface, 0.0);
+    nav.tick(surface, 2.0);
 }
 
 fn go_back_in(surface: &Rc<Surface>, root: &NshView) -> bool {

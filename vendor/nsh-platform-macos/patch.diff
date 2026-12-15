@@ -283,7 +283,7 @@ index 33d8e4a..8535f78 100644
      /// the default labels (#3770).
      #[test]
 diff --git a/src/input.rs b/src/input.rs
-index 192784d..5b11dd2 100644
+index 192784d..34d87a2 100644
 --- a/src/input.rs
 +++ b/src/input.rs
 @@ -1,3 +1,4 @@
@@ -291,16 +291,19 @@ index 192784d..5b11dd2 100644
  //! Pointer and keyboard input of a surface: hit testing, touches for the
  //! JS responder system, presses, hover / pressed states, cursors, native
  //! pan / pinch / rotation values, and routing mouse wheel, trackpad and
-@@ -389,6 +390,8 @@ fn update_hover_tracking(surface: &Surface, view: &NshView) {
+@@ -389,6 +390,11 @@ fn update_hover_tracking(surface: &Surface, view: &NshView) {
  /// view can outlive its component (a JS cycle through its ref), whose
  /// handlers must not run.
  pub(crate) fn removed(surface: &Surface, view: &NshView) {
 +    view.state_mut().removed = true;
-+    crate::text_input::retire_sensitive(view);
++    if view.state().input_count != 0 {
++        crate::text_input::retire_sensitive(view);
++        surface.nav.borrow_mut().finish_retired(surface);
++    }
      let input = &surface.input;
      if view.state().style().cursor == Cursor::Grabbing {
          input.cursor_dirty.set(true);
-@@ -940,6 +943,7 @@ fn clear_root_pointer(surface: &Surface, root: &NshView) {
+@@ -940,6 +946,7 @@ fn clear_root_pointer(surface: &Surface, root: &NshView) {
  /// A hidden or minimized window no longer owns the pointer or retained hover.
  pub(crate) fn window_hidden(surface: &Surface, root: NodeId) {
      if let Some(view) = crate::window::root_view(surface, root) {
@@ -308,7 +311,7 @@ index 192784d..5b11dd2 100644
          clear_root_pointer(surface, &view);
      }
  }
-@@ -1143,6 +1147,7 @@ pub(crate) fn enter(surface: &Surface, window: Option<NshView>) -> Option<NshVie
+@@ -1143,6 +1150,7 @@ pub(crate) fn enter(surface: &Surface, window: Option<NshView>) -> Option<NshVie
  /// input's, the input goes back to the surface's root, so a repick never
  /// picks in a detached root.
  pub(crate) fn window_closed(surface: &Surface, root: &NshView) {
@@ -316,7 +319,7 @@ index 192784d..5b11dd2 100644
      clear_root_pointer(surface, root);
      let mut window_root = surface.input.window_root.borrow_mut();
      if window_root.as_ref() == Some(root) {
-@@ -1560,7 +1565,11 @@ pub(crate) fn is_key_control(view: &NshView) -> bool {
+@@ -1560,7 +1568,11 @@ pub(crate) fn is_key_control(view: &NshView) -> bool {
  /// it as Tab moves it there (its `becomeFirstResponder` sets `focus:` and
  /// reports `onFocus`), if it is a stop of Tab ([`is_key_stop`]).
  pub(crate) fn focus_control(surface: &Surface, view: &NshView) {
@@ -2220,10 +2223,10 @@ index c6bf889..2abc783 100644
      };
 diff --git a/src/text_input/sensitive.rs b/src/text_input/sensitive.rs
 new file mode 100644
-index 0000000..f89b97e
+index 0000000..249280a
 --- /dev/null
 +++ b/src/text_input/sensitive.rs
-@@ -0,0 +1,705 @@
+@@ -0,0 +1,710 @@
 +// Added for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 +//! A single-line responder without a field editor, undo storage or a text input client.
 +
@@ -2696,6 +2699,11 @@ index 0000000..f89b97e
 +                || action == Some(sel!(selectAll:))) && self.editable().is_some()
 +        }
 +
++        #[unsafe(method(acceptsFirstMouse:))]
++        fn accepts_first_mouse(&self, _event: Option<&NSEvent>) -> bool {
++            true
++        }
++
 +        #[unsafe(method(mouseDown:))]
 +        fn mouse_down(&self, event: &NSEvent) {
 +            if self.editable().is_some()
@@ -2931,10 +2939,10 @@ index 0000000..f89b97e
 +mod tests;
 diff --git a/src/text_input/sensitive/tests.rs b/src/text_input/sensitive/tests.rs
 new file mode 100644
-index 0000000..59366c8
+index 0000000..da80128
 --- /dev/null
 +++ b/src/text_input/sensitive/tests.rs
-@@ -0,0 +1,680 @@
+@@ -0,0 +1,725 @@
 +// Added for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 +use super::*;
 +
@@ -3466,7 +3474,6 @@ index 0000000..59366c8
 +
 +#[test]
 +fn sensitive_departure_detaches_only_the_transition_output_that_sampled_it() {
-+    use crate::shader::Mark;
 +    use nsh_core::{MountItem, ROOT_ID};
 +
 +    let _guard = crate::text::detached_views_lock();
@@ -3489,17 +3496,22 @@ index 0000000..59366c8
 +    let outer = add(ROOT_ID, 2, ViewKind::Stack);
 +    let page = add(2, 3, ViewKind::Screen);
 +    let child = add(3, 4, ViewKind::Stack);
-+    add(4, 5, ViewKind::Screen);
++    let lower = add(4, 5, ViewKind::Screen);
 +    insert(5, PARENT);
++    let upper = add(4, 8, ViewKind::Screen);
 +    let other = add(ROOT_ID, 6, ViewKind::Stack);
++    add(6, 30, ViewKind::Screen);
++    let unrelated_upper = add(6, 31, ViewKind::Screen);
 +    crate::navigation::end_batch(&surface);
-+    let unrelated = Mark::detached_output(&surface, &other);
-+    let output = || {
++    let unrelated = crate::navigation::test_back_shader(&surface, &other);
++    let pop = || {
++        let output = crate::navigation::test_back_shader(&surface, &child);
 +        field.update(|draft| draft.fill("abc", None)).0.unwrap();
 +        field.update(|draft| draft.show(true));
-+        Mark::detached_output(&surface, &child)
++        output
 +    };
-+    let first = output();
++    let first = pop();
++    assert!(!upper.state().nav_hidden && !lower.state().nav_hidden);
 +    assert!(first.attached());
 +    add(outer.id(), 7, ViewKind::Screen);
 +    crate::navigation::end_batch(&surface);
@@ -3507,15 +3519,47 @@ index 0000000..59366c8
 +    assert!(!page.state().nav_hidden);
 +    assert!(first.retired());
 +    assert!(!first.attached());
++    assert!(upper.state().nav_hidden);
++    assert!(!lower.state().nav_hidden);
++    let dismissals = || {
++        surface
++            .detached_events
++            .borrow()
++            .iter()
++            .filter(|(id, kind, _)| *id == upper.id() && *kind == EventKind::Dismiss)
++            .count()
++    };
++    assert_eq!(dismissals(), 1);
 +    assert!(unrelated.attached());
++    assert!(!unrelated_upper.state().nav_hidden);
 +    insert(2, 3);
++    let next_upper = add(4, 9, ViewKind::Screen);
 +    crate::navigation::end_batch(&surface);
-+    let second = output();
++    let second = pop();
++    assert!(!next_upper.state().nav_hidden);
 +    crate::navigation::test_back(&surface, outer.id());
++    assert!(next_upper.state().nav_hidden);
 +    assert!(second.retired());
 +    assert!(!second.attached());
 +    assert!(!unrelated.retired());
 +    assert!(unrelated.attached());
++    crate::navigation::test_finish_motions(&surface);
++    assert_eq!(dismissals(), 1);
++    assert!(upper.state().nav_hidden);
++    assert!(!lower.state().nav_hidden);
++    assert!(unrelated_upper.state().nav_hidden);
++    assert!(!unrelated.attached());
++}
++
++#[test]
++fn sensitive_content_accepts_first_mouse_like_its_pad() {
++    let _guard = crate::text::detached_views_lock();
++    let (_surface, _owner, field) = mounted_field();
++    let input = field.editable().unwrap();
++    assert!(input.pad.acceptsFirstMouse(None));
++    assert!(field.acceptsFirstMouse(None));
++    assert!(!input.focused.get());
++    assert!(!field.ivars().draft.borrow().shown);
 +}
 +
 +#[test]
@@ -3574,10 +3618,19 @@ index 0000000..59366c8
 +        [(NODE, EventKind::SensitiveChange, returned.to_payload())]
 +    );
 +    let child = surface.mounter.borrow().views[&4].clone();
-+    let output = crate::shader::Mark::detached_output(&surface, &child);
++    apply(MountItem::Create {
++        id: 13,
++        kind: ViewKind::Screen,
++    });
++    insert(4, 13);
++    crate::navigation::end_batch(&surface);
++    let output = crate::navigation::test_back_shader(&surface, &child);
++    let popped = surface.mounter.borrow().views[&13].clone();
++    assert!(!popped.state().nav_hidden);
 +    apply(MountItem::Remove { id: 3 });
 +    assert!(output.retired());
 +    assert!(!output.attached());
++    assert!(popped.state().nav_hidden);
 +}
 +
 +#[test]
@@ -4430,7 +4483,7 @@ index 51833cd..4b0bcce 100644
      ordered_out(window) || watch.full_screen.get().hiding()
  }
 diff --git a/src/shader.rs b/src/shader.rs
-index 64e28e1..8fc77fd 100644
+index 64e28e1..150e346 100644
 --- a/src/shader.rs
 +++ b/src/shader.rs
 @@ -1,3 +1,4 @@
@@ -4446,7 +4499,7 @@ index 64e28e1..8fc77fd 100644
      host: NshView,
      upper: Retained<objc2_app_kit::NSView>,
      /// What the upper side shows, when it is a picture navigation hosts
-@@ -2042,6 +2042,56 @@ pub(crate) struct NavOverlay {
+@@ -2042,9 +2042,79 @@ pub(crate) struct NavOverlay {
  pub(crate) struct Mark {
      host: Retained<objc2_app_kit::NSView>,
      dirty: Cell<bool>,
@@ -4503,7 +4556,30 @@ index 64e28e1..8fc77fd 100644
  }
 
  impl NavOverlay {
-@@ -2064,19 +2114,10 @@ impl NavOverlay {
++    pub(crate) fn retired(&self) -> bool {
++        self.mark.retired()
++    }
++
++    #[cfg(test)]
++    pub(crate) fn detached_back(host: &NshView, upper: &NshView, mark: Rc<Mark>) -> Self {
++        Self {
++            view: RefCell::default(),
++            host: host.clone(),
++            upper: Retained::from(upper.ns()),
++            image: None,
++            backwards: true,
++            duration: std::time::Duration::from_secs(1),
++            picture: (1, 1, 1.0),
++            frames: Cell::new(0),
++            mark,
++            canvas: RefCell::new(None),
++        }
++    }
++
+     /// Starts the shader over `host`, whose upper side is `upper` (a view
+     /// in it, showing `image` when it is a picture); `None`: there is no
+     /// GPU device, or nothing to show.
+@@ -2064,19 +2134,10 @@ impl NavOverlay {
          let mut view = surface_view();
          view.set_layer(Some(shader.layer.clone()));
          view.set_size(size, picture.2 as f32);
@@ -4524,7 +4600,7 @@ index 64e28e1..8fc77fd 100644
              host: host.clone(),
              upper: Retained::from(upper),
              image,
-@@ -2089,9 +2130,10 @@ impl NavOverlay {
+@@ -2089,9 +2150,10 @@ impl NavOverlay {
          };
          // SAFETY: an immutable Core Animation constant.
          overlay
@@ -4536,7 +4612,7 @@ index 64e28e1..8fc77fd 100644
          // Until its first frame: what showed. Coming, the lower side (the
          // host as it is, the upper side left out); going, the views at rest
          // show it (the upper side on top).
-@@ -2108,13 +2150,15 @@ impl NavOverlay {
+@@ -2108,13 +2170,15 @@ impl NavOverlay {
              .flatten();
          let contents = image.as_deref().map(crate::decor::image_object);
          crate::surface::quiet(|| {
@@ -4555,7 +4631,7 @@ index 64e28e1..8fc77fd 100644
          });
          Some(overlay)
      }
-@@ -2134,12 +2178,12 @@ impl NavOverlay {
+@@ -2134,12 +2198,12 @@ impl NavOverlay {
          let canvas = Canvas::of(canvas, self.picture)?;
          Some(canvas.render(&host, (0.0, 0.0), |context| {
              use objc2_core_graphics::CGContext;
@@ -4571,17 +4647,17 @@ index 64e28e1..8fc77fd 100644
              if with_upper {
                  CGContext::save_g_state(Some(context));
                  CGContext::translate_ctm(Some(context), at.x, at.y);
-@@ -2180,6 +2224,9 @@ impl NavOverlay {
+@@ -2180,6 +2244,9 @@ impl NavOverlay {
      /// clock ended it renders nothing more and shows the frames still on
      /// their way ([`LINGER`] keeps it up for them).
      pub(crate) fn tick(&self, surface: &Surface) {
-+        if self.mark.retired() {
++        if self.retired() {
 +            return;
 +        }
          let Some(renderer) = surface.shaders.renderer() else {
              return;
          };
-@@ -2190,7 +2237,7 @@ impl NavOverlay {
+@@ -2190,7 +2257,7 @@ impl NavOverlay {
          let now = Instant::now();
          if !first && !view.transitioning(now) {
              if view.collect_frame(renderer) {
@@ -4590,7 +4666,7 @@ index 64e28e1..8fc77fd 100644
              }
              return;
          }
-@@ -2210,14 +2257,14 @@ impl NavOverlay {
+@@ -2210,14 +2277,14 @@ impl NavOverlay {
              }
          }
          if view.render(renderer, now) {
@@ -4608,7 +4684,7 @@ index 64e28e1..8fc77fd 100644
  }
 
 diff --git a/src/navigation.rs b/src/navigation.rs
-index 653cf5b..606cf20 100644
+index 653cf5b..1a58ab8 100644
 --- a/src/navigation.rs
 +++ b/src/navigation.rs
 @@ -1,3 +1,4 @@
@@ -4649,7 +4725,21 @@ index 653cf5b..606cf20 100644
      }
 
      /// Ends the transitions `which` selects at once.
-@@ -1067,6 +1068,11 @@ impl Nav {
+@@ -789,6 +790,13 @@ impl Nav {
+         }
+     }
+
++    pub(crate) fn finish_retired(&mut self, surface: &Surface) {
++        self.finish(
++            surface,
++            |motion| matches!(motion, Motion::Shader { overlay, .. } if overlay.retired()),
++        );
++    }
++
+     /// Puts the views of `motion` where they are at eased progress `e`.
+     fn apply(&self, surface: &Surface, motion: &Motion, e: f32) {
+         match motion {
+@@ -1067,6 +1075,11 @@ impl Nav {
          let prev = st.screens.reconcile(&ids);
          let desired = st.screens.shown().to_vec();
          let (old, new) = (prev.last().copied(), desired.last().copied());
@@ -4661,7 +4751,15 @@ index 653cf5b..606cf20 100644
          let frame = stack.state().frame;
          // The image the top screen showed when the app removed it.
          let image = st
-@@ -1179,6 +1185,12 @@ impl Nav {
+@@ -1074,6 +1087,7 @@ impl Nav {
+             .take()
+             .filter(|(id, _)| Some(*id) == old && Some(*id) != new && find(*id).is_none())
+             .map(|(_, image)| image);
++        self.finish_retired(surface);
+         let leaving_animation = old
+             .and_then(|id| self.screens.get(&id))
+             .map(|s| s.config.animation);
+@@ -1179,7 +1193,14 @@ impl Nav {
          let children = stack.child_views();
          let find = |id: NodeId| children.iter().find(|c| c.id() == id).cloned();
          let below = st.screens.top().and_then(find);
@@ -4672,9 +4770,11 @@ index 653cf5b..606cf20 100644
 +            crate::text_input::cover_screen(entering, false);
 +        }
          st.top = below.clone();
++        self.finish_retired(surface);
          let animation = self.screens.get(&top).map(|s| s.config.animation);
          let shader = self.shader(surface, top);
-@@ -1516,6 +1528,11 @@ pub(crate) fn go_back(surface: &Rc<Surface>) -> bool {
+         let own = Self::screen_motion(surface, animation.unwrap_or_default());
+@@ -1516,6 +1537,45 @@ pub(crate) fn go_back(surface: &Rc<Surface>) -> bool {
      go_back_in(surface, &root)
  }
 
@@ -4683,10 +4783,44 @@ index 653cf5b..606cf20 100644
 +    surface.nav.borrow_mut().back(surface, stack);
 +}
 +
++#[cfg(test)]
++pub(crate) fn test_back_shader(surface: &Rc<Surface>, stack: &NshView) -> Rc<crate::shader::Mark> {
++    let mut nav = surface.nav.borrow_mut();
++    nav.back(surface, stack.id());
++    let mut motions = nav.transitions.take(|m| m.stack() == Some(stack.id()));
++    let motion = motions.pop().unwrap();
++    let Motion::Pop {
++        leaving: Leaving::View(upper),
++        below: Some(lower),
++        ..
++    } = &motion
++    else {
++        panic!("a retained native pop")
++    };
++    set_shift(lower, (0.0, 0.0));
++    let mark = crate::shader::Mark::detached_output(surface, stack);
++    let overlay = crate::shader::NavOverlay::detached_back(stack, upper, mark.clone());
++    nav.transitions.push(
++        Duration::from_secs(1),
++        Motion::Shader {
++            overlay: Box::new(overlay),
++            motion: Box::new(motion),
++        },
++    );
++    mark
++}
++
++#[cfg(test)]
++pub(crate) fn test_finish_motions(surface: &Surface) {
++    let mut nav = surface.nav.borrow_mut();
++    nav.tick(surface, 0.0);
++    nav.tick(surface, 2.0);
++}
++
  fn go_back_in(surface: &Rc<Surface>, root: &NshView) -> bool {
      match surface.nav.try_borrow_mut() {
          Ok(mut nav) => crate::surface::quiet(|| nav.go_back(surface, root)),
-@@ -1926,9 +1943,15 @@ pub(crate) fn surface_resized(surface: &Surface, _width: f32, _height: f32) {
+@@ -1926,9 +1986,15 @@ pub(crate) fn surface_resized(surface: &Surface, _width: f32, _height: f32) {
  pub(crate) fn end_batch(surface: &Rc<Surface>) {
      let mut nav = surface.nav.borrow_mut();
      nav.follow_appearance(surface);

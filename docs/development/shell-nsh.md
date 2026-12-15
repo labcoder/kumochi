@@ -3474,13 +3474,16 @@ empty it. Logical removal retires the responder and its tickets immediately, eve
 is animating out or the input pad is hosted above that ancestor. When a stack changes its top,
 the outgoing screen can still move, but its sensitive pads and their layers hide before motion.
 Any navigation shader that could have pictured the retiring field loses its output layer and
-stops sampling or collecting frames. A returning page publishes its fresh empty, hidden draft
+stops sampling or collecting frames. Navigation settles that motion immediately so a popped
+page cannot obscure the new top. A returning page publishes its fresh empty, hidden draft
 only after all changed stacks agree on their tops. Reattaching also starts a new epoch. This follows
 mounted ancestry, not a portal hosted elsewhere. A sensitive input never becomes an ordinary
 editor again.
 
-Blur, keyboard dismissal or a newer accepted focus in the same window cancels pending sensitive
-autofocus. An explicit focus request for a returning page waits for stack reconciliation.
+The field accepts the first mouse click like its pad, then checks editing eligibility before
+moving focus or the caret. Blur, keyboard dismissal or a newer accepted focus in the same
+window cancels pending sensitive autofocus. An explicit focus request for a returning page
+waits for stack reconciliation.
 A held key belongs to one uninterrupted responder visit, independent of draft edits. After
 responder, window or app focus loss, the monitor suppresses its repeats until release or a
 fresh press. No product field is enabled by this patch. Run `cargo test -p nsh-platform-macos

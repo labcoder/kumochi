@@ -529,7 +529,6 @@ fn sensitive_nested_return_respects_coverage_and_later_focus_intent() {
 
 #[test]
 fn sensitive_departure_detaches_only_the_transition_output_that_sampled_it() {
-    use crate::shader::Mark;
     use nsh_core::{MountItem, ROOT_ID};
 
     let _guard = crate::text::detached_views_lock();
@@ -552,17 +551,22 @@ fn sensitive_departure_detaches_only_the_transition_output_that_sampled_it() {
     let outer = add(ROOT_ID, 2, ViewKind::Stack);
     let page = add(2, 3, ViewKind::Screen);
     let child = add(3, 4, ViewKind::Stack);
-    add(4, 5, ViewKind::Screen);
+    let lower = add(4, 5, ViewKind::Screen);
     insert(5, PARENT);
+    let upper = add(4, 8, ViewKind::Screen);
     let other = add(ROOT_ID, 6, ViewKind::Stack);
+    add(6, 30, ViewKind::Screen);
+    let unrelated_upper = add(6, 31, ViewKind::Screen);
     crate::navigation::end_batch(&surface);
-    let unrelated = Mark::detached_output(&surface, &other);
-    let output = || {
+    let unrelated = crate::navigation::test_back_shader(&surface, &other);
+    let pop = || {
+        let output = crate::navigation::test_back_shader(&surface, &child);
         field.update(|draft| draft.fill("abc", None)).0.unwrap();
         field.update(|draft| draft.show(true));
-        Mark::detached_output(&surface, &child)
+        output
     };
-    let first = output();
+    let first = pop();
+    assert!(!upper.state().nav_hidden && !lower.state().nav_hidden);
     assert!(first.attached());
     add(outer.id(), 7, ViewKind::Screen);
     crate::navigation::end_batch(&surface);
@@ -570,15 +574,47 @@ fn sensitive_departure_detaches_only_the_transition_output_that_sampled_it() {
     assert!(!page.state().nav_hidden);
     assert!(first.retired());
     assert!(!first.attached());
+    assert!(upper.state().nav_hidden);
+    assert!(!lower.state().nav_hidden);
+    let dismissals = || {
+        surface
+            .detached_events
+            .borrow()
+            .iter()
+            .filter(|(id, kind, _)| *id == upper.id() && *kind == EventKind::Dismiss)
+            .count()
+    };
+    assert_eq!(dismissals(), 1);
     assert!(unrelated.attached());
+    assert!(!unrelated_upper.state().nav_hidden);
     insert(2, 3);
+    let next_upper = add(4, 9, ViewKind::Screen);
     crate::navigation::end_batch(&surface);
-    let second = output();
+    let second = pop();
+    assert!(!next_upper.state().nav_hidden);
     crate::navigation::test_back(&surface, outer.id());
+    assert!(next_upper.state().nav_hidden);
     assert!(second.retired());
     assert!(!second.attached());
     assert!(!unrelated.retired());
     assert!(unrelated.attached());
+    crate::navigation::test_finish_motions(&surface);
+    assert_eq!(dismissals(), 1);
+    assert!(upper.state().nav_hidden);
+    assert!(!lower.state().nav_hidden);
+    assert!(unrelated_upper.state().nav_hidden);
+    assert!(!unrelated.attached());
+}
+
+#[test]
+fn sensitive_content_accepts_first_mouse_like_its_pad() {
+    let _guard = crate::text::detached_views_lock();
+    let (_surface, _owner, field) = mounted_field();
+    let input = field.editable().unwrap();
+    assert!(input.pad.acceptsFirstMouse(None));
+    assert!(field.acceptsFirstMouse(None));
+    assert!(!input.focused.get());
+    assert!(!field.ivars().draft.borrow().shown);
 }
 
 #[test]
@@ -637,10 +673,19 @@ fn sensitive_outer_return_publishes_only_the_final_inner_top() {
         [(NODE, EventKind::SensitiveChange, returned.to_payload())]
     );
     let child = surface.mounter.borrow().views[&4].clone();
-    let output = crate::shader::Mark::detached_output(&surface, &child);
+    apply(MountItem::Create {
+        id: 13,
+        kind: ViewKind::Screen,
+    });
+    insert(4, 13);
+    crate::navigation::end_batch(&surface);
+    let output = crate::navigation::test_back_shader(&surface, &child);
+    let popped = surface.mounter.borrow().views[&13].clone();
+    assert!(!popped.state().nav_hidden);
     apply(MountItem::Remove { id: 3 });
     assert!(output.retired());
     assert!(!output.attached());
+    assert!(popped.state().nav_hidden);
 }
 
 #[test]

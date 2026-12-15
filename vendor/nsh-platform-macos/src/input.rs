@@ -391,7 +391,10 @@ fn update_hover_tracking(surface: &Surface, view: &NshView) {
 /// handlers must not run.
 pub(crate) fn removed(surface: &Surface, view: &NshView) {
     view.state_mut().removed = true;
-    crate::text_input::retire_sensitive(view);
+    if view.state().input_count != 0 {
+        crate::text_input::retire_sensitive(view);
+        surface.nav.borrow_mut().finish_retired(surface);
+    }
     let input = &surface.input;
     if view.state().style().cursor == Cursor::Grabbing {
         input.cursor_dirty.set(true);

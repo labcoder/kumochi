@@ -2095,6 +2095,26 @@ pub(crate) fn retire_overlays(surface: &Surface, owner: &NshView, pad: &objc2_ap
 }
 
 impl NavOverlay {
+    pub(crate) fn retired(&self) -> bool {
+        self.mark.retired()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn detached_back(host: &NshView, upper: &NshView, mark: Rc<Mark>) -> Self {
+        Self {
+            view: RefCell::default(),
+            host: host.clone(),
+            upper: Retained::from(upper.ns()),
+            image: None,
+            backwards: true,
+            duration: std::time::Duration::from_secs(1),
+            picture: (1, 1, 1.0),
+            frames: Cell::new(0),
+            mark,
+            canvas: RefCell::new(None),
+        }
+    }
+
     /// Starts the shader over `host`, whose upper side is `upper` (a view
     /// in it, showing `image` when it is a picture); `None`: there is no
     /// GPU device, or nothing to show.
@@ -2224,7 +2244,7 @@ impl NavOverlay {
     /// clock ended it renders nothing more and shows the frames still on
     /// their way ([`LINGER`] keeps it up for them).
     pub(crate) fn tick(&self, surface: &Surface) {
-        if self.mark.retired() {
+        if self.retired() {
             return;
         }
         let Some(renderer) = surface.shaders.renderer() else {

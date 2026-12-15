@@ -470,6 +470,11 @@ define_class!(
                 || action == Some(sel!(selectAll:))) && self.editable().is_some()
         }
 
+        #[unsafe(method(acceptsFirstMouse:))]
+        fn accepts_first_mouse(&self, _event: Option<&NSEvent>) -> bool {
+            true
+        }
+
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &NSEvent) {
             if self.editable().is_some()
