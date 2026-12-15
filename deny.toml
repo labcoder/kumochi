@@ -68,6 +68,18 @@ deny = ["updater", "loader", "websocket"]
 [[bans.features]]
 crate = "nsh-engine"
 deny = ["net", "updater", "js-core"]
+[[bans.features]]
+crate = "nsh-core"
+deny = ["svg"]
+reason = "OSC-1731: resvg panics abort a release shell; needs a supervised worker first"
+[[bans.features]]
+crate = "nsh-platform-windows"
+deny = ["svg"]
+reason = "OSC-1731: resvg panics abort a release shell; needs a supervised worker first"
+[[bans.features]]
+crate = "nsh-platform-macos"
+deny = ["svg"]
+reason = "OSC-1731: resvg panics abort a release shell; needs a supervised worker first"
 
 [sources]
 unknown-registry = "deny"
