@@ -3364,7 +3364,10 @@ Mac a named viewport can opt in with `on_reader_scroll`. Its receipt carries the
 id, viewport, offset, displacement and the leading visible cell's mounted row id, size
 and signed inset. A recycled cell needs a named row at its outer view (or inside single-child
 wrappers). Without a mounted, unambiguously placed row the receipt carries movement but no
-row; it never consults a newer engine layout. The engine rejects an obsolete visit before
+row; it never consults a newer engine layout. Both backends find that row with the carried
+`nsh-core` walk, `scroll::first_marked_row`, reading their views through its `ReaderCell` trait.
+`scroll::check_reader_rows` holds the cases each backend's `reader_rows_pass_the_shared_cases`
+runs on its own views; CI runs the Windows backend's (OSC-1715). The engine rejects an obsolete visit before
 changing the viewport. A stale mapping carries only direction; a partial mount cannot
 authorize paging. The handler may measure the offset only when the engine installed it and
 no newer command superseded it. The ordinary coalesced `on_scroll` is unchanged.

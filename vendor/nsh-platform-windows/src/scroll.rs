@@ -205,7 +205,8 @@ impl ScrollHost for Host<'_> {
     }
 }
 
-/// The first visible native cell and its marked row, never the core's newer layout.
+/// The first visible native cell and its marked row, never the core's newer layout
+/// ([`shared::first_marked_row`]).
 fn first_marked_row(
     view: &NshView,
     state: &ViewState,
@@ -214,63 +215,57 @@ fn first_marked_row(
     if scroll.zoom != 1.0 || scroll.mirrored {
         return None;
     }
-    let size = state.frame.size;
-    let along = |x, y| if scroll.horizontal { x } else { y };
-    let visible = |x, y, s: Size<Points>| {
-        s.width.0 > 0.0
-            && s.height.0 > 0.0
-            && x < size.width.0
-            && y < size.height.0
-            && x + s.width.0 > 0.0
-            && y + s.height.0 > 0.0
-    };
-    let (mut cell, mut x, mut y) = view.with_children(|cells| {
-        let mut first = None;
-        for cell in cells {
-            let c = cell.state();
-            if c.concealed || c.style.hidden || c.opacity() <= 0.0 {
-                continue;
-            }
-            if c.transform().is_some() {
-                return None;
-            }
-            let (x, y) = state.child_origin(c.frame, c.shift);
-            if visible(x, y, c.frame.size)
-                && first
-                    .as_ref()
-                    .is_none_or(|&(_, fx, fy)| along(x, y) < along(fx, fy))
-            {
-                first = Some((cell.clone(), x, y));
-            }
-        }
-        first
-    })?;
-    loop {
-        let c = cell.state();
-        if c.concealed
-            || c.style.hidden
-            || c.opacity() <= 0.0
-            || c.transform().is_some()
-            || !visible(x, y, c.frame.size)
-        {
+    view.with_children(|cells| {
+        shared::first_marked_row(
+            state.frame.size,
+            scroll.horizontal,
+            cells.iter().map(|cell| {
+                let (x, y) = {
+                    let c = cell.state();
+                    state.child_origin(c.frame, c.shift)
+                };
+                (cell.clone(), point(Points(x), Points(y)))
+            }),
+        )
+    })
+}
+
+impl shared::ReaderCell for NshView {
+    fn drawn(&self) -> bool {
+        let c = self.state();
+        !(c.concealed || c.style.hidden || c.opacity() <= 0.0)
+    }
+
+    fn transformed(&self) -> bool {
+        self.state().transform().is_some()
+    }
+
+    fn size(&self) -> Size<Points> {
+        self.state().frame.size
+    }
+
+    fn row(&self) -> Option<String> {
+        self.state()
+            .props
+            .native_id
+            .as_ref()
+            .map(|id| id.to_string())
+    }
+
+    fn only_child(&self) -> Option<(Self, Point<Points>)> {
+        let c = self.state();
+        if c.scroll.is_some() {
             return None;
         }
-        if let Some(id) = &c.props.native_id {
-            return Some((id.to_string(), Points(-along(x, y)), c.frame.size));
-        }
-        // A recycled cell can wrap the marked row. Never pick an arbitrary descendant's id.
-        let child = cell.with_children(|children| match children {
-            [row] if c.scroll.is_none() => Some(row.clone()),
+        let row = self.with_children(|children| match children {
+            [row] => Some(row.clone()),
             _ => None,
         })?;
-        let (dx, dy) = {
-            let row = child.state();
-            c.child_origin(row.frame, row.shift)
+        let (x, y) = {
+            let r = row.state();
+            c.child_origin(r.frame, r.shift)
         };
-        drop(c);
-        cell = child;
-        x += dx;
-        y += dy;
+        Some((row, point(Points(x), Points(y))))
     }
 }
 
@@ -897,6 +892,53 @@ mod tests {
             s.horizontal = horizontal;
         }
         view
+    }
+
+    /// The shared reader-row cases on Windows views
+    /// ([`nsh_core::scroll::check_reader_rows`]).
+    #[test]
+    fn reader_rows_pass_the_shared_cases() {
+        use nsh_core::scroll::ReaderFixture;
+        fn mount(parent: &NshView, fixtures: &[ReaderFixture], next: &mut nsh_core::NodeId) {
+            for f in fixtures {
+                *next += 1;
+                let kind = if f.scrolls {
+                    ViewKind::Scroll
+                } else {
+                    ViewKind::View
+                };
+                let view = NshView::new(*next, kind);
+                {
+                    let mut state = view.state_mut();
+                    state.frame = Bounds {
+                        origin: f.origin,
+                        size: f.size,
+                    };
+                    state.style.hidden = f.hidden;
+                    if f.transformed {
+                        state
+                            .style
+                            .transform
+                            .push(nsh_core::TransformKind::TranslateY, 1.0);
+                    }
+                    state.props.native_id = f.row.map(Into::into);
+                }
+                view.insert_before(parent, None);
+                mount(&view, &f.children, next);
+            }
+        }
+        nsh_core::scroll::check_reader_rows(|y, fixtures| {
+            let view = scroll_view(300.0, 100.0, (300.0, 2000.0), false);
+            {
+                let mut state = view.state_mut();
+                let s = state.scroll.as_mut().unwrap();
+                s.behavior.content_inset.top = Points(20.0);
+                s.y = Points(y);
+            }
+            mount(&view, fixtures, &mut 2);
+            let state = view.state();
+            first_marked_row(&view, &state, state.scroll.as_ref().unwrap())
+        });
     }
 
     #[test]

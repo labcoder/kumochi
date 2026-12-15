@@ -59,13 +59,13 @@
 use std::{f32::consts::PI, rc::Rc};
 
 use nsh_core::{
-    Command, EventKind, EventPayload, Points, ScrollBehavior, Size, StickyCell, ViewKind,
+    Command, EventKind, EventPayload, Point, Points, ScrollBehavior, Size, StickyCell, ViewKind,
     element::ReaderScrollEvent,
     geometry::{point, size},
     scroll::{
-        ease_out, indicator_alpha, indicator_hold_left, indicator_span_within, projected, rate,
-        reveal_focus_delta, snap_duration, sticky_shift, thumb_place, thumb_scroll,
-        wheel_glide::Glide,
+        ReaderCell, ease_out, indicator_alpha, indicator_hold_left, indicator_span_within,
+        projected, rate, reveal_focus_delta, snap_duration, sticky_shift, thumb_place,
+        thumb_scroll, wheel_glide::Glide,
     },
 };
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained};
@@ -1621,7 +1621,7 @@ fn reader_sample<C: Cell>(
 }
 
 /// The first visible cell's marked row in `state`'s viewport, how far the
-/// viewport starts into it, and its size.
+/// viewport starts into it, and its size ([`nsh_core::scroll::first_marked_row`]).
 fn first_marked_row<C: Cell>(
     state: &ViewState,
     cells: Vec<C>,
@@ -1630,74 +1630,67 @@ fn first_marked_row<C: Cell>(
     if s.zoom != 1.0 || s.mirrored {
         return None;
     }
-    let viewport = state.frame.size;
-    let along = |x: f32, y: f32| if s.horizontal { x } else { y };
-    let visible = |x: f32, y: f32, c: Size<Points>| {
-        c.width.0 > 0.0
-            && c.height.0 > 0.0
-            && x < viewport.width.0
-            && y < viewport.height.0
-            && x + c.width.0 > 0.0
-            && y + c.height.0 > 0.0
-    };
-    let hidden = |c: &ViewState| c.nav_hidden || c.style().hidden || c.opacity() <= 0.0;
     // The container's bounds origin ([`bounds_origin`], unzoomed and unmirrored).
     let inset = s.behavior.content_inset.map(|v| v.0);
     let room = centered(state);
     let (ox, oy) = (s.x - inset.left - room.x, s.y - inset.top - room.y);
-    let mut first: Option<(C, f32, f32)> = None;
-    for cell in cells {
-        let at = {
-            let c = cell.look();
-            if hidden(&c) {
-                continue;
-            }
-            if c.transform().is_some() {
-                return None;
-            }
-            let (x, y) = (
-                c.frame.origin.x.0 + c.shift.0 - ox,
-                c.frame.origin.y.0 + c.shift.1 - oy,
-            );
-            (visible(x, y, c.frame.size)
-                && first
-                    .as_ref()
-                    .is_none_or(|&(_, fx, fy)| along(x, y) < along(fx, fy)))
-            .then_some((x, y))
-        };
-        if let Some((x, y)) = at {
-            first = Some((cell, x, y));
-        }
-    }
-    let (mut cell, mut x, mut y) = first?;
-    loop {
-        let (row, dx, dy) = {
-            let c = cell.look();
-            if hidden(&c) || c.transform().is_some() || !visible(x, y, c.frame.size) {
-                return None;
-            }
-            if let Some(id) = &c.props().native_id {
-                return Some((id.to_string(), Points(-along(x, y)), c.frame.size));
-            }
-            if c.scroll.is_some() {
-                return None;
-            }
-            // A recycled cell can wrap the marked row. Never pick an arbitrary descendant's id.
-            let Ok([row]) = <[C; 1]>::try_from(cell.cells()) else {
-                return None;
-            };
-            let (dx, dy) = {
-                let r = row.look();
-                (
-                    r.frame.origin.x.0 + r.shift.0,
-                    r.frame.origin.y.0 + r.shift.1,
+    nsh_core::scroll::first_marked_row(
+        state.frame.size,
+        s.horizontal,
+        cells.into_iter().map(|cell| {
+            let at = {
+                let c = cell.look();
+                point(
+                    Points(c.frame.origin.x.0 + c.shift.0 - ox),
+                    Points(c.frame.origin.y.0 + c.shift.1 - oy),
                 )
             };
-            (row, dx, dy)
+            (Mounted(cell), at)
+        }),
+    )
+}
+
+/// A [`Cell`] as the shared row walk reads it.
+struct Mounted<C>(C);
+
+impl<C: Cell> ReaderCell for Mounted<C> {
+    fn drawn(&self) -> bool {
+        let c = self.0.look();
+        !(c.nav_hidden || c.style().hidden || c.opacity() <= 0.0)
+    }
+
+    fn transformed(&self) -> bool {
+        self.0.look().transform().is_some()
+    }
+
+    fn size(&self) -> Size<Points> {
+        self.0.look().frame.size
+    }
+
+    fn row(&self) -> Option<String> {
+        self.0
+            .look()
+            .props()
+            .native_id
+            .as_ref()
+            .map(|id| id.to_string())
+    }
+
+    fn only_child(&self) -> Option<(Self, Point<Points>)> {
+        if self.0.look().scroll.is_some() {
+            return None;
+        }
+        let Ok([row]) = <[C; 1]>::try_from(self.0.cells()) else {
+            return None;
         };
-        cell = row;
-        x += dx;
-        y += dy;
+        let at = {
+            let r = row.look();
+            point(
+                Points(r.frame.origin.x.0 + r.shift.0),
+                Points(r.frame.origin.y.0 + r.shift.1),
+            )
+        };
+        Some((Mounted(row), at))
     }
 }
 
@@ -4670,6 +4663,51 @@ mod tests {
     }
 
     struct Node(ViewState, Vec<Node>);
+
+    /// The shared reader-row cases on Mac view states
+    /// ([`nsh_core::scroll::check_reader_rows`]).
+    #[test]
+    fn reader_rows_pass_the_shared_cases() {
+        use nsh_core::scroll::ReaderFixture;
+        fn mount(fixtures: &[ReaderFixture]) -> Vec<Node> {
+            fixtures
+                .iter()
+                .map(|f| {
+                    let kind = if f.scrolls {
+                        ViewKind::Scroll
+                    } else {
+                        ViewKind::View
+                    };
+                    let mut state = ViewState::new(3, kind);
+                    state.frame = nsh_core::Bounds {
+                        origin: f.origin,
+                        size: f.size,
+                    };
+                    state.style_box_mut().hidden = f.hidden;
+                    if f.transformed {
+                        state
+                            .style_box_mut()
+                            .transform
+                            .push(nsh_core::TransformKind::TranslateY, 1.0);
+                    }
+                    state.props_mut().native_id = f.row.map(Into::into);
+                    Node(state, mount(&f.children))
+                })
+                .collect()
+        }
+        nsh_core::scroll::check_reader_rows(|y, fixtures| {
+            let mut viewport = ViewState::new(2, ViewKind::Scroll);
+            viewport.frame.size = size(Points(300.0), Points(100.0));
+            {
+                let s = viewport.scroll.as_mut().unwrap();
+                s.content = (300.0, 2000.0);
+                s.behavior.content_inset.top = Points(20.0);
+                s.y = y;
+            }
+            let cells = mount(fixtures);
+            first_marked_row(&viewport, cells.iter().collect())
+        });
+    }
 
     impl Cell for &Node {
         fn look(&self) -> impl std::ops::Deref<Target = ViewState> + '_ {

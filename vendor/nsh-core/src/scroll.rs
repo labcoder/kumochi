@@ -619,6 +619,192 @@ pub fn reading_order<T>(axis: Axis, children: &mut [T], origin: impl Fn(&T) -> P
     });
 }
 
+// The reader's row.
+
+/// A mounted view the reader's row walk looks at ([`first_marked_row`]),
+/// as a backend's view tree holds it.
+pub trait ReaderCell: Sized {
+    /// Whether it is drawn: not hidden, concealed or fully transparent.
+    fn drawn(&self) -> bool;
+    /// Whether a transform moves it from its frame.
+    fn transformed(&self) -> bool;
+    /// Its frame's size.
+    fn size(&self) -> Size<Points>;
+    /// Its marked row (`native_id`).
+    fn row(&self) -> Option<String>;
+    /// Its one child and where that child is in it; `None` when it scrolls
+    /// its children or has no child or several.
+    fn only_child(&self) -> Option<(Self, Point<Points>)>;
+}
+
+/// The marked row a reader sees first in a scroll viewport of `size`: its
+/// id, how far the viewport starts into it, and its size. `cells` are the
+/// viewport's children at their places in it. The first drawn, visible cell
+/// along the axis names it, itself or through single-child wrappers (a
+/// recycled cell can wrap the marked row; never an arbitrary descendant's).
+/// `None` when no such row is unambiguously placed, as when a transform
+/// moves a cell.
+pub fn first_marked_row<C: ReaderCell>(
+    size: Size<Points>,
+    horizontal: bool,
+    cells: impl IntoIterator<Item = (C, Point<Points>)>,
+) -> Option<(String, Points, Size<Points>)> {
+    let along = |at: Point<Points>| if horizontal { at.x.0 } else { at.y.0 };
+    let visible = |at: Point<Points>, s: Size<Points>| {
+        s.width.0 > 0.0
+            && s.height.0 > 0.0
+            && at.x.0 < size.width.0
+            && at.y.0 < size.height.0
+            && at.x.0 + s.width.0 > 0.0
+            && at.y.0 + s.height.0 > 0.0
+    };
+    let mut first: Option<(C, Point<Points>)> = None;
+    for (cell, at) in cells {
+        if !cell.drawn() {
+            continue;
+        }
+        if cell.transformed() {
+            return None;
+        }
+        if visible(at, cell.size())
+            && first
+                .as_ref()
+                .is_none_or(|(_, first)| along(at) < along(*first))
+        {
+            first = Some((cell, at));
+        }
+    }
+    let (mut cell, mut at) = first?;
+    loop {
+        if !cell.drawn() || cell.transformed() || !visible(at, cell.size()) {
+            return None;
+        }
+        if let Some(id) = cell.row() {
+            return Some((id, Points(-along(at)), cell.size()));
+        }
+        let (child, d) = cell.only_child()?;
+        at = point(Points(at.x.0 + d.x.0), Points(at.y.0 + d.y.0));
+        cell = child;
+    }
+}
+
+/// A cell of [`check_reader_rows`]'s cases, at `origin` in its parent.
+#[doc(hidden)]
+#[derive(Debug, Clone, Default)]
+pub struct ReaderFixture {
+    pub origin: Point<Points>,
+    pub size: Size<Points>,
+    pub hidden: bool,
+    pub transformed: bool,
+    pub scrolls: bool,
+    pub row: Option<&'static str>,
+    pub children: Vec<ReaderFixture>,
+}
+
+/// Checks a backend's reader row against the shared cases. `mount` mounts
+/// `cells` in a vertical scroll view of 300 × 100 points with a 20-point
+/// top content inset, scrolled to `y` (0 at the inset's start), and returns
+/// its reader sample's row ([`first_marked_row`]).
+#[doc(hidden)]
+pub fn check_reader_rows(
+    mut mount: impl FnMut(f32, &[ReaderFixture]) -> Option<(String, Points, Size<Points>)>,
+) {
+    let cell = |y: f32, h: f32, row: Option<&'static str>, children| ReaderFixture {
+        origin: point(Points(5.0), Points(y)),
+        size: Size {
+            width: Points(290.0),
+            height: Points(h),
+        },
+        row,
+        children,
+        ..ReaderFixture::default()
+    };
+    let marked = |y: f32, h: f32, id| cell(y, h, Some(id), vec![]);
+    let wrapper = |y, children| cell(y, 50.0, None, children);
+    let inner = |id| ReaderFixture {
+        origin: point(Points(0.0), Points(2.0)),
+        size: Size {
+            width: Points(290.0),
+            height: Points(48.0),
+        },
+        row: Some(id),
+        ..ReaderFixture::default()
+    };
+    let hidden = ReaderFixture {
+        hidden: true,
+        ..marked(95.0, 60.0, "hidden")
+    };
+    let row = |id: &str, inset: f32, h: f32| {
+        Some((
+            id.to_owned(),
+            Points(inset),
+            Size {
+                width: Points(290.0),
+                height: Points(h),
+            },
+        ))
+    };
+    // The viewport starts 110 points into the content: a hidden cell is
+    // passed over, and a recycled cell's one child is the row.
+    assert_eq!(
+        mount(
+            130.0,
+            &[
+                hidden,
+                wrapper(100.0, vec![inner("row-A")]),
+                marked(150.0, 50.0, "row-B")
+            ]
+        ),
+        row("row-A", 8.0, 48.0),
+        "the wrapped row under the hidden cell"
+    );
+    // The first along the axis, not in the tree.
+    assert_eq!(
+        mount(
+            130.0,
+            &[marked(150.0, 50.0, "row-B"), marked(100.0, 50.0, "row-A")]
+        ),
+        row("row-A", 10.0, 50.0),
+        "the first on screen"
+    );
+    // A row starting below the viewport's top: a negative inset. An empty
+    // cell above it is not a row.
+    assert_eq!(
+        mount(
+            130.0,
+            &[marked(100.0, 0.0, "empty"), marked(120.0, 50.0, "row-C")]
+        ),
+        row("row-C", -10.0, 50.0),
+        "an empty cell and a row below the top"
+    );
+    // No unambiguous row: two children, a scroll view, nothing on screen.
+    assert_eq!(
+        mount(130.0, &[wrapper(100.0, vec![inner("a"), inner("b")])]),
+        None,
+        "a wrapper of two"
+    );
+    let scrolling = ReaderFixture {
+        scrolls: true,
+        ..wrapper(100.0, vec![inner("row-A")])
+    };
+    assert_eq!(mount(130.0, &[scrolling]), None, "a nested scroll view");
+    assert_eq!(
+        mount(130.0, &[marked(0.0, 50.0, "above")]),
+        None,
+        "nothing on screen"
+    );
+    // A transform moves a cell from its frame: no row is placed for sure.
+    let moved = ReaderFixture {
+        transformed: true,
+        ..marked(150.0, 50.0, "moved")
+    };
+    assert_eq!(
+        mount(130.0, &[marked(100.0, 50.0, "row-A"), moved]),
+        None,
+        "a transformed cell"
+    );
+}
+
 // The state.
 
 impl ScrollState {
