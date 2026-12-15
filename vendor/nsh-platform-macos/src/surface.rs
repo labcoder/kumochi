@@ -1,4 +1,4 @@
-// Modified for Kumochi: committed reader scroll samples (docs/development/shell-nsh.md).
+// Modified for Kumochi: committed reader scroll samples and sensitive inputs (docs/development/shell-nsh.md).
 //! One surface: an engine thread and the views it mounts on the main
 //! thread.
 //!
@@ -546,7 +546,20 @@ impl Surface {
         });
         crate::keyboard::install(&surface);
         crate::input::install(&surface);
+        crate::text_input::install_sensitive();
         surface
+    }
+
+    pub(crate) fn find_view<T>(id: NodeId, find: impl Fn(&NshView) -> Option<T>) -> Option<T> {
+        SURFACES.with_borrow(|surfaces| {
+            surfaces
+                .values()
+                .filter_map(Weak::upgrade)
+                .find_map(|surface| {
+                    let mounter = surface.mounter.try_borrow().ok()?;
+                    find(mounter.views.get(&id)?)
+                })
+        })
     }
 
     /// A surface without the process-wide event monitors, for unit tests

@@ -1,3 +1,4 @@
+// Modified for Kumochi: isolate sensitive keystrokes (docs/development/shell-nsh.md).
 //! Raw hardware key transitions for focused custom views: `on_key_down` /
 //! `on_key_up`, and the capture rules mounted on them
 //! (`capture_keys`, `ViewProps::key_capture`).
@@ -79,6 +80,8 @@ use crate::{surface::Surface, view::NshView};
 /// A surface's raw keyboard state.
 #[derive(Default)]
 pub(crate) struct KeyboardState {
+    /// Neither the keymap nor a later responder gets a protected key's repeat or release.
+    sensitive: Cell<u128>,
     /// The local monitor of this surface, while it runs.
     monitor: RefCell<Option<Retained<AnyObject>>>,
     /// The modifier keys held, by virtual key code: the next `flagsChanged`
@@ -154,6 +157,19 @@ pub(crate) fn install(surface: &Rc<Surface>) {
 fn press(surface: &Rc<Surface>, event: &NSEvent) -> bool {
     match event.r#type() {
         NSEventType::KeyDown => {
+            let protected = &surface.keyboard.sensitive;
+            let bit = 1u128.checked_shl(event.keyCode().into()).unwrap_or(0);
+            if event
+                .window(surface.mtm)
+                .is_some_and(|w| crate::text_input::sensitive_focused(&w))
+            {
+                protected.set(protected.get() | bit);
+                return false;
+            }
+            if event.isARepeat() && protected.get() & bit != 0 {
+                return true;
+            }
+            protected.set(protected.get() & !bit);
             // The app's shortcuts keep their precedence: a binding that
             // fires consumes the key before any view or menu sees it.
             if crate::keymap::pressed(surface, event) {
@@ -166,7 +182,11 @@ fn press(surface: &Rc<Surface>, event: &NSEvent) -> bool {
             }
             key_down(surface, event)
         }
-        NSEventType::KeyUp => key_up(surface, event),
+        NSEventType::KeyUp => {
+            let protected = &surface.keyboard.sensitive;
+            let bit = 1u128.checked_shl(event.keyCode().into()).unwrap_or(0);
+            protected.replace(protected.get() & !bit) & bit != 0 || key_up(surface, event)
+        }
         NSEventType::FlagsChanged => {
             flags_changed(surface, event);
             false
@@ -259,6 +279,10 @@ fn first_input(view: &NshView) -> Option<NshView> {
                 continue;
             }
             if state.kind == ViewKind::Input {
+                // The source view has already heard this typing key. Never forward it as a secret.
+                if state.input.as_ref().is_some_and(|i| i.sensitive()) {
+                    continue;
+                }
                 drop(state);
                 return Some(child);
             }
@@ -771,7 +795,7 @@ const SPACE: u16 = 49;
 const CAPS_LOCK: u16 = 57;
 
 /// The app's named keys in their DOM spellings (`KeyboardEvent.key`).
-fn named_name(code: u16) -> Option<&'static str> {
+pub(crate) fn named_name(code: u16) -> Option<&'static str> {
     Some(match code {
         36 | 76 => "Enter",
         48 => "Tab",

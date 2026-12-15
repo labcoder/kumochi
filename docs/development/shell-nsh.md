@@ -3397,6 +3397,24 @@ shown, so End or Latest is never followed by an older reader move carrying the c
 use, so Cargo runs its unit tests from the workspace. The `under` test runs only on a Mac:
 `cargo test -p nsh-platform-macos --lib under`.
 
+The macOS patch implements `sensitive::Editors` for a single line. `Surface::new` installs the
+main-thread handler; a ticket finds a mounted editor by node and process-wide epoch, not by
+whichever window has focus. `text_input::sensitive` uses its own `NSView` responder in the
+ordinary input pad. AppKit's shared field editor can keep undo, handle Services and read the
+pasteboard before notifying a delegate; swapping a secure field for an ordinary field on reveal
+would also expose the text to accessibility. This responder has no field editor, text input
+client, drag source or undo history. It accepts keyboard characters directly and uses the core's
+text boundaries for selection. Paste asks once without inspecting the pasteboard. A fill replaces
+the selected range only if the result fits `maxLength` in UTF-16 units, then shows bullets.
+
+The draft lives in `SensitiveText`. Reveal draws the line with Core Text; it does **not** enable
+dictation or give accessibility a value in this stage. The element stays a secure text field.
+The OS's key events and temporary strings and glyphs used for drawing are outside the buffers
+we can wipe. Losing focus hides the text; taking, clearing, cancelling and removing the input
+empty it. A sensitive input never becomes an ordinary editor again. No product field is enabled
+by this patch. Run `cargo test -p nsh-platform-macos --lib sensitive` with the pinned gallery
+font available under `examples/gallery/fonts/`; these checks do not exercise VoiceOver or speech.
+
 The `nsh-core` patch also carries a sensitive input (`Input::sensitive`, `nsh_core::sensitive`) for
 the Anthropic key field (OSC-1736). It's dormant until a backend installs its `sensitive::Editors`,
 and `sensitive::supported()` stays false until then. Sensitivity is fixed for the mount. It makes

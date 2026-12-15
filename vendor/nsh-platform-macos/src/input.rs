@@ -1,3 +1,4 @@
+// Modified for Kumochi: end sensitive edits on removal (docs/development/shell-nsh.md).
 //! Pointer and keyboard input of a surface: hit testing, touches for the
 //! JS responder system, presses, hover / pressed states, cursors, native
 //! pan / pinch / rotation values, and routing mouse wheel, trackpad and
@@ -389,6 +390,7 @@ fn update_hover_tracking(surface: &Surface, view: &NshView) {
 /// view can outlive its component (a JS cycle through its ref), whose
 /// handlers must not run.
 pub(crate) fn removed(surface: &Surface, view: &NshView) {
+    crate::text_input::clear_sensitive(view);
     let input = &surface.input;
     if view.state().style().cursor == Cursor::Grabbing {
         input.cursor_dirty.set(true);
@@ -940,6 +942,7 @@ fn clear_root_pointer(surface: &Surface, root: &NshView) {
 /// A hidden or minimized window no longer owns the pointer or retained hover.
 pub(crate) fn window_hidden(surface: &Surface, root: NodeId) {
     if let Some(view) = crate::window::root_view(surface, root) {
+        crate::text_input::clear_sensitive(&view);
         clear_root_pointer(surface, &view);
     }
 }
@@ -1143,6 +1146,7 @@ pub(crate) fn enter(surface: &Surface, window: Option<NshView>) -> Option<NshVie
 /// input's, the input goes back to the surface's root, so a repick never
 /// picks in a detached root.
 pub(crate) fn window_closed(surface: &Surface, root: &NshView) {
+    crate::text_input::clear_sensitive(root);
     clear_root_pointer(surface, root);
     let mut window_root = surface.input.window_root.borrow_mut();
     if window_root.as_ref() == Some(root) {
