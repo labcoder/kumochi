@@ -1572,8 +1572,8 @@ fn a_stop_names_a_typed_run_only_for_a_turn_sent_by_its_press() {
 }
 
 /// Design v3: a Stop that showed R4, delivered once G1's adopted run R7 moves, stops R7 for G1
-/// and never R4; no hold, or another, is no proof. Mutation: prove a hold's run by
-/// `held == hold`, so no hold matches an unheld press.
+/// and never R4; no hold, or another, is no proof, and an unheld run is no hold's. Mutation:
+/// prove a hold's run by `held == hold`, so an unheld run matches a press with no hold.
 #[test]
 fn a_stop_pressed_for_a_hold_names_its_adopted_run_and_not_the_shown_one() {
     let mut runs = ready();
@@ -1591,6 +1591,11 @@ fn a_stop_pressed_for_a_hold_names_its_adopted_run_and_not_the_shown_one() {
         "another hold"
     );
     assert_eq!(runs.stoppable_for(shown, 0, None), None, "no hold");
+
+    let mut runs = ready();
+    runs.apply_state(RunId(8), ThreadId(1), Phase::Thinking, None);
+    assert_eq!(runs.stoppable(), Some(RunId(8)));
+    assert_eq!(runs.stoppable_for(shown, 0, None), None, "an unheld run, no hold");
 }
 
 /// G1's retirement cancels and takes only G1's hold and debt: G2's hold, and then its owed
