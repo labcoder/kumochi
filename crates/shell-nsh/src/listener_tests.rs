@@ -22,7 +22,7 @@ use crate::platform::shortcut::{CLOSED_THROUGH, Event, advance};
 const FRONT: NodeId = 7;
 
 /// What a focused scope tells.
-type Tell = Box<dyn Fn(keys::Event, Instant)>;
+type Tell = Box<dyn Fn(keys::Event, Instant) -> Option<Instant>>;
 
 /// Keys that log what the router asks of them and keep the focused scope's `tell`.
 #[derive(Default)]
@@ -40,8 +40,12 @@ impl Keys {
 
     /// Hands `event` to the focused scope, which must exist.
     fn observe(&self, event: keys::Event) {
+        let _deadline = self.observe_at(event, Instant::now());
+    }
+
+    fn observe_at(&self, event: keys::Event, at: Instant) -> Option<Instant> {
         let focused = self.focused.borrow();
-        (focused.as_ref().expect("a focused scope"))(event, Instant::now());
+        (focused.as_ref().expect("a focused scope"))(event, at)
     }
 }
 
@@ -66,7 +70,11 @@ impl Listen for Fake {
         keys.neutral.get()
     }
 
-    fn focus(keys: &Keys, window: &NodeId, tell: impl Fn(keys::Event, Instant) + 'static) -> bool {
+    fn focus(
+        keys: &Keys,
+        window: &NodeId,
+        tell: impl Fn(keys::Event, Instant) -> Option<Instant> + 'static,
+    ) -> bool {
         keys.asked.borrow_mut().push(format!("focus {window}"));
         let can = keys.can_focus.get();
         if can {
@@ -251,6 +259,75 @@ fn a_superseded_press_cancels_its_practice() {
             Event::Practiced(6, Practiced::Cancelled),
         ]
     );
+}
+
+#[test]
+fn the_practice_route_schedules_a_hold_without_arming_the_live_shortcut() {
+    use kumochi_protocol::message::ShortcutChord;
+    use kumochi_shell_core::input::{Edge, PhysicalKey, TalkHeld};
+    use std::time::Duration;
+
+    let (_ratchet, router, told) = wired(5);
+    let keys = Rc::new(Keys::default());
+    keys.can_focus.set(true);
+    router.armed(&keys, ());
+    router.install(Route {
+        serial: 5,
+        target: Target::Default,
+    });
+    let live = Arc::new(AtomicBool::new(true));
+    router.press(1, Some(FRONT), 5, Action::Try, Some(Arc::clone(&live)));
+    assert!(advance(6));
+    router.install(Route {
+        serial: 6,
+        target: Target::Practice(1, ShortcutChord::new(1, Some(6)).unwrap()),
+    });
+    let t = Instant::now();
+    let due = t + Duration::from_millis(300);
+    let ctrl = PhysicalKey::new(1).unwrap();
+    let f6 = PhysicalKey::new(2).unwrap();
+    let held = TalkHeld([Some(ctrl), Some(f6), None, None]);
+    assert_eq!(keys.observe_at(keys::Event::Neutral, t), None);
+    assert_eq!(
+        keys.observe_at(
+            keys::Event::Key {
+                id: ctrl,
+                key: keys::Key::Modifier(keys::Modifier::LeftControl),
+                edge: Edge::Down,
+                held: TalkHeld([Some(ctrl), None, None, None]),
+            },
+            t
+        ),
+        None
+    );
+    assert_eq!(
+        keys.observe_at(
+            keys::Event::Key {
+                id: f6,
+                key: keys::Key::Function(6),
+                edge: Edge::Down,
+                held
+            },
+            t
+        ),
+        Some(due)
+    );
+    assert_eq!(
+        keys.observe_at(keys::Event::Deadline { due, held }, due),
+        None
+    );
+    assert!(matches!(router.legacy(), Legacy::Suspended));
+    assert_eq!(
+        heard(&told),
+        [
+            act(1, 5, Action::Try),
+            Event::Checked(6, Listener::Ready),
+            Event::Practiced(6, Practiced::HoldDetected),
+        ]
+    );
+    live.store(false, Ordering::Release);
+    assert_eq!(keys.observe_at(keys::Event::Neutral, due), None);
+    assert_eq!(heard(&told), [Event::Practiced(6, Practiced::Cancelled)]);
 }
 
 /// The default route leases the chord once the keys prove neutral, and once only; any other

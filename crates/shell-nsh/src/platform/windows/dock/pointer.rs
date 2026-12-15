@@ -43,10 +43,10 @@ struct Hold {
 }
 
 fn timer_id(stamp: u64) -> Option<usize> {
-    // Timer one belongs to keys; the highest ID belongs to the tray.
+    // IDs 1 and 2 belong to the live keys and practice; the highest ID belongs to the tray.
     usize::try_from(stamp)
         .ok()?
-        .checked_add(1)
+        .checked_add(2)
         .filter(|&id| id < usize::MAX)
 }
 

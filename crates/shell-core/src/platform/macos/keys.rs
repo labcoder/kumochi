@@ -196,7 +196,20 @@ struct Tap {
 struct Scope {
     focused: Focused,
     front: Box<dyn Fn() -> bool>,
-    tell: Box<dyn Fn(shortcut::Event, Instant)>,
+    tell: Box<dyn Fn(shortcut::Event, Instant) -> Option<Instant>>,
+    deadline: Option<Instant>,
+}
+
+impl Scope {
+    fn seen(&self, stamp: Option<u64>) -> Seen {
+        let now = keyboard_ticks();
+        Seen {
+            front: (self.front)(),
+            secure: secure_input(),
+            stamp,
+            now,
+        }
+    }
 }
 
 impl MacKeys {
@@ -292,20 +305,20 @@ impl MacKeys {
     pub fn focus_shortcut(
         &self,
         front: impl Fn() -> bool + 'static,
-        tell: impl Fn(shortcut::Event, Instant) + 'static,
+        tell: impl Fn(shortcut::Event, Instant) -> Option<Instant> + 'static,
     ) -> bool {
         if !self.can_focus_shortcut() || !front() {
             return false;
         }
         let (focused, told) = Focused::start(keyboard_ticks(), keyboard_neutral);
-        if let Some(event) = told {
-            tell(event, Instant::now());
-        }
+        let deadline = told.and_then(|event| tell(event, Instant::now()));
         self.tap.scope.replace(Some(Scope {
             focused,
             front: Box::new(front),
             tell: Box::new(tell),
+            deadline,
         }));
+        self.tap.schedule();
         true
     }
 
@@ -459,24 +472,43 @@ impl Tap {
         let Some(scope) = scope.as_mut() else {
             return;
         };
-        let now = keyboard_ticks();
-        let seen = Seen {
-            front: (scope.front)(),
-            secure: secure_input(),
-            stamp,
-            now,
-        };
+        let seen = scope.seen(stamp);
         if let Some(event) = scope.focused.read(raw, seen, keyboard_neutral, key_down) {
-            let age = stamp.and_then(|stamp| mac_focused::age(stamp, now));
-            (scope.tell)(event, age.and_then(|age| at.checked_sub(age)).unwrap_or(at));
+            let age = stamp.and_then(|stamp| mac_focused::age(stamp, seen.now));
+            scope.deadline =
+                (scope.tell)(event, age.and_then(|age| at.checked_sub(age)).unwrap_or(at));
         }
     }
 
-    /// Sets the timer for the deadline, or the grant tick while a chord key is down; else never.
+    fn fire_focused(&self, now: Instant) {
+        let mut scope = self.scope.borrow_mut();
+        let Some(scope) = scope.as_mut() else {
+            return;
+        };
+        let Some(due) = scope.deadline.filter(|&due| due <= now) else {
+            return;
+        };
+        let flags = || Flags(CGEventSource::flags_state(CGEventSourceStateID::HIDSystemState).0);
+        let seen = scope.seen(None);
+        scope.deadline = scope
+            .focused
+            .deadline(due, seen, flags, key_down)
+            .and_then(|proof| (scope.tell)(proof, now));
+    }
+
+    /// Sets the timer for the next live or focused deadline, or the live grant tick.
     fn schedule(&self) {
         let now = Instant::now();
+        let focused = self
+            .scope
+            .borrow()
+            .as_ref()
+            .and_then(|scope| scope.deadline);
         let date = mac_keys::TALK
             .next_fire(self.deadline.get(), self.prev.get(), now)
+            .into_iter()
+            .chain(focused)
+            .min()
             .map_or(NEVER, |at| {
                 CFAbsoluteTimeGetCurrent() + at.saturating_duration_since(now).as_secs_f64()
             });
@@ -490,7 +522,9 @@ impl Tap {
         if !self.check() {
             return;
         }
-        if self.deadline.get().is_some_and(|due| due <= Instant::now()) {
+        let now = Instant::now();
+        self.fire_focused(now);
+        if self.deadline.get().is_some_and(|due| due <= now) {
             self.hear(Raw::Deadline, None);
         } else {
             self.schedule();
