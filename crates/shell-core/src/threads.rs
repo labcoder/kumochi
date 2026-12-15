@@ -1098,7 +1098,12 @@ impl Threads {
     }
 
     fn list_request(&mut self) -> Option<DataToBrain> {
-        if self.list_pending.is_some() || self.deferred_search.is_some() || self.tasks_held() {
+        // A search too long to send claims no slot: nothing would answer it.
+        if self.list_pending.is_some()
+            || self.deferred_search.is_some()
+            || self.search_error.is_some()
+            || self.tasks_held()
+        {
             return None;
         }
         let read = self
