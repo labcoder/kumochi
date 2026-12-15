@@ -80,9 +80,11 @@ Require both events in this run's private logs:
   the complete write on its connected generation, orderly control EOF without a known
   transport fault and that child's timely zero exit.
 
-Only in this mode, Quit stops new data and credit writes, waits out an in-flight
-data write and is the last control frame, even with a Pong already queued behind it.
-The control reader still waits for the peer's EOF.
+Only in this mode, Quit closes the data queue and waits for its writer to finish.
+The wait and final write share one cutoff: the earlier of the remaining Quit budget,
+the shell deadline and the control write timeout. If the writer stalls, abort the
+pair rather than send a late Quit. A successful Quit is the last control frame, even
+with a Pong queued behind it. The control reader still waits for the peer's EOF.
 
 Also require a zero shell exit and a naturally empty outer Job before the launch deadline.
 An automatic Quit, missing event, timeout, interruption, sweep or uncertain cleanup is not

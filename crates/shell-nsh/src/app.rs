@@ -956,11 +956,9 @@ fn leave(
                 Begun::Finish(link) => {
                     let decided = link.clone();
                     // Quit goes on however the wait ended.
-                    let _ended = blocking(move || match (tray, GATE_DEADLINE.get()) {
-                        (Some(generation), Some(&limit)) => {
-                            link.finish_gate_quit(generation, asked, limit);
-                        }
-                        _ => link.finish_quit(),
+                    let _ended = blocking(move || match GATE_DEADLINE.get() {
+                        Some(&limit) => link.finish_gate_quit(tray, asked, limit),
+                        None => link.finish_quit(),
                     })
                     .await;
                     decided.restarting()
