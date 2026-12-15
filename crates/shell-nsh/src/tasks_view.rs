@@ -6,7 +6,7 @@ use std::rc::Rc;
 use kumochi_protocol::message::{Phase, ThreadId};
 use kumochi_shell_core::custody::SlotKey;
 use kumochi_shell_core::strings::{Strings, Text};
-use kumochi_shell_core::tasks::{Ago, Group, List, Open, Pending, Sleeping, ago};
+use kumochi_shell_core::tasks::{Ago, Group, List, Open, Pending, Sleeping, Tally, ago};
 use nsh_base::{button, theme};
 use nsh_core::element::{
     Accessible, AdaptiveColor, Element, ElementRef, FontWeight, IntoElement, IntoReactive,
@@ -185,7 +185,7 @@ pub(crate) fn content(
     provide_context(Reply(reply));
     keep_focus(reply, move || state.answering.get().is_some(), home);
     let (searched, hide, show, unhide) = (send.clone(), send.clone(), send.clone(), send.clone());
-    let (start, begin, laid) = (send.clone(), send.clone(), send);
+    let (start, begin, laid, turn) = (send.clone(), send.clone(), send.clone(), send);
     let empty = move || cards.with(none_yet);
     let hidden_when_empty = move |s: StyleRefinement| if empty() { s.hidden() } else { s };
     let hidden = move || cards.with(|c| c.hidden);
@@ -310,7 +310,8 @@ pub(crate) fn content(
                                 || false,
                                 move || hide(TasksInput::Sleeping(Sleeping::Hidden)),
                             ))
-                        })),
+                        }))
+                        .child(pager::pager(cards, |open| open == Open::Overview, turn)),
                 ),
         )
 }
@@ -480,6 +481,13 @@ fn none_yet(cards: &Cards) -> bool {
         && cards.hidden == 0
         && cards.searched.is_none()
         && !cards.too_long
+        && !elsewhere(cards)
+}
+
+/// The shown page holds no card, but a turn is offered or, outside a search, the list's other
+/// pages hold tasks.
+fn elsewhere(cards: &Cards) -> bool {
+    cards.pager.is_some() || (cards.searched.is_none() && cards.tally != Tally::default())
 }
 
 /// The empty state, centred: the title, its line close under it, then New task.
@@ -541,7 +549,9 @@ fn status(cards: &Cards, strings: &Strings) -> (String, String) {
         List::Failed => one(Text::ThreadsFailed),
         _ if cards.too_long => one(Text::ThreadSearchTooLong),
         List::Loading => one(Text::TasksLoading),
-        List::Ready if !cards.groups.is_empty() || cards.hidden > 0 => Default::default(),
+        List::Ready if !cards.groups.is_empty() || cards.hidden > 0 || elsewhere(cards) => {
+            Default::default()
+        }
         List::Ready => match &cards.searched {
             Some(words) => (strings.with_words(Text::TasksNoMatch, words), String::new()),
             None => (
@@ -1019,6 +1029,8 @@ fn dot(group: Group, size: f32) -> impl IntoElement {
 
 #[path = "tasks_view/board.rs"]
 mod board;
+#[path = "tasks_view/pager.rs"]
+mod pager;
 pub(crate) use board::sidebar;
 
 #[path = "tasks_view/stopped.rs"]

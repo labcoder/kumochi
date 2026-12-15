@@ -7,7 +7,7 @@ use kumochi_shell_core::custody::{
 use kumochi_shell_core::presence::typing::{Admission, Submission};
 use kumochi_shell_core::tasks::Tally;
 use nsh_core::element::{Component, NoEvent, Root, Runtime, Scope};
-use nsh_core::{Core, EventKind, EventPayload, MountItem, Points, Size as Extent};
+use nsh_core::{Core, EventKind, EventPayload, LiveRegion, MountItem, Points, Size as Extent};
 
 use super::*;
 use crate::platform::TextEngine;
@@ -408,10 +408,26 @@ fn nothing_mounts_an_empty_line() {
     );
     let (_, items) = mounted(quiet);
     let texts = texts(&items);
+    let empty: Vec<_> = items
+        .iter()
+        .filter_map(|item| match item {
+            MountItem::Text { id, text, .. } if text.text.is_empty() => Some(*id),
+            _ => None,
+        })
+        .collect();
+    // The page-turn failure's live line waits mounted and empty, so its failure is announced.
+    let [waiting] = empty[..] else {
+        panic!("only the failure's live line is empty: {texts:?}");
+    };
+    let region = parent_of(&items, waiting);
+    assert!(items.iter().any(|item| matches!(
+        item, MountItem::ViewProps { id, props }
+            if *id == region && props.accessibility.live_region == LiveRegion::Polite
+    )));
     assert_eq!(
-        texts.iter().filter(|text| text.is_empty()).count(),
-        0,
-        "{texts:?}"
+        frame_of(&items, region).size.height,
+        Points(0.0),
+        "it takes no room"
     );
     assert!(texts.contains(&"Trip to Lisbon".to_owned()));
 }

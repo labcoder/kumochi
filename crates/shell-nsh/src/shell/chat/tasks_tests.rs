@@ -1,9 +1,11 @@
 //! The Tasks tab's reads through the pump: Browse lists tasks only while a tab shows them.
 
 use kumochi_protocol::message::{
-    DataToBrain, DockPosition, PageOf, TaskCounts, TaskSeek, ThreadKind, ThreadRow,
+    DataToBrain, DockPosition, PageOf, TaskCounts, TaskEdge, TaskResult, TaskSeek, TaskTotals,
+    ThreadCursor, ThreadKind, ThreadRow,
 };
 use kumochi_shell_core::tasks::{self, Group, List, Open, Pending, Sleeping};
+use kumochi_shell_core::threads::Turn;
 
 use kumochi_protocol::message::{RunOrigin, ScreenChoice};
 use kumochi_shell_core::custody::{Answer, EditorId, Entered, SlotKey, Source, Write};
@@ -15,7 +17,7 @@ use super::*;
 use crate::platform::shell::chat::boxed::{BoxInput, BoxTold};
 use crate::platform::shell::chat::compose::{self, Told};
 use crate::platform::shell::chat::tasks::{
-    Card, CardLine, Cards, Opened, SEARCH_DELAY, Stopped, StoppedBy,
+    Card, CardLine, Cards, Opened, Pager, SEARCH_DELAY, Stopped, StoppedBy,
 };
 use crate::platform::shell::chat::{self, Host, TasksInput, Visit};
 
@@ -2878,6 +2880,152 @@ fn a_card_reply_reads_the_working_task_beside_its_own_task() {
     );
     assert_eq!(target(&shell), Target::Task(ThreadId(3)));
     assert_eq!(typed(&sent), []);
+}
+
+pub(super) fn edge(id: u64) -> TaskEdge {
+    TaskEdge {
+        key: ThreadCursor {
+            updated_ms: 5,
+            id: ThreadId(id),
+            rank_bits: 0,
+        },
+        revision: 9,
+    }
+}
+
+pub(super) fn paged(
+    shell: &mut Shell,
+    request: u32,
+    id: u64,
+    (previous, next): (Option<TaskEdge>, Option<TaskEdge>),
+) {
+    let _ = shell.apply(LinkEvent::Data {
+        generation: 1,
+        message: DataToShell::TaskPage {
+            request,
+            result: TaskResult::Window {
+                tasks: vec![task(id, TaskState::Done, wall_ms())],
+                previous,
+                next,
+                totals: TaskTotals::default(),
+            },
+        },
+        bytes: 10,
+    });
+}
+
+fn offered(shell: &mut Shell) -> Option<Box<Pager>> {
+    cards_posted(shell, Instant::now())
+        .pop()
+        .expect("the overview changed")
+        .pager
+}
+
+fn turn(shell: &mut Shell, visit: &Visit, pager: &Pager, turn: Turn) {
+    let input = TasksInput::Page(Box::new(pager.clone()), turn);
+    let _ = shell.native(NativeEvent::Tasks(visit.clone(), input), Instant::now());
+    shell.chat_settle(Instant::now());
+}
+
+fn seek(request: u32, seek: TaskSeek) -> DataToBrain {
+    DataToBrain::PageRequest {
+        request,
+        page: PageOf::Tasks { search: None, seek },
+    }
+}
+
+/// Mutations: let a turn through while its read is out; take a turn offered on an older page;
+/// take a press made while typed words wait.
+#[test]
+fn a_turn_reads_once_and_only_from_the_page_and_visit_it_was_offered_on() {
+    let (mut shell, visit, sent) = tasks_shown();
+    paged(&mut shell, 1, 4, (None, Some(edge(4))));
+    let first = offered(&mut shell).expect("More tasks on the first page");
+    assert_eq!(
+        (
+            first.open,
+            first.paging.previous,
+            first.paging.next,
+            first.loading
+        ),
+        (Open::Overview, false, true, false)
+    );
+    turn(&mut shell, &visit, &first, Turn::More);
+    assert_eq!(reads(&sent), [seek(2, TaskSeek::After(edge(4)))]);
+    let reading = offered(&mut shell).expect("the turns wait");
+    assert!(reading.loading);
+    turn(&mut shell, &visit, &first, Turn::More);
+    turn(&mut shell, &visit, &reading, Turn::More);
+    assert_eq!(
+        reads(&sent),
+        Vec::new(),
+        "one read per press until it lands"
+    );
+    paged(&mut shell, 2, 3, (Some(edge(3)), None));
+    let second = offered(&mut shell).expect("Previous tasks on the last page");
+    assert_eq!(
+        (second.paging.previous, second.paging.next, second.loading),
+        (true, false, false)
+    );
+    turn(&mut shell, &visit, &first, Turn::Previous);
+    turn(
+        &mut shell,
+        &Visit::new(Host::Panel(1)),
+        &second,
+        Turn::Previous,
+    );
+    assert_eq!(
+        reads(&sent),
+        Vec::new(),
+        "the first page's control and another visit turn nothing"
+    );
+    turn(&mut shell, &visit, &second, Turn::Previous);
+    assert_eq!(reads(&sent), [seek(3, TaskSeek::Before(edge(3)))]);
+    let _ = shell.apply(LinkEvent::Data {
+        generation: 1,
+        message: DataToShell::PageFailed { request: 3 },
+        bytes: 10,
+    });
+    let cards = cards_posted(&mut shell, Instant::now())
+        .pop()
+        .expect("the overview changed");
+    let shown: Vec<ThreadId> = cards
+        .groups
+        .iter()
+        .flat_map(|(_, cards)| cards.iter().map(|card| card.id))
+        .collect();
+    assert_eq!(shown, [ThreadId(3)], "a failed turn keeps the shown page");
+    let failed = cards.pager.expect("Retry");
+    assert!(failed.paging.retry);
+    turn(&mut shell, &visit, &failed, Turn::Retry);
+    assert_eq!(reads(&sent), [seek(4, TaskSeek::Before(edge(3)))]);
+    paged(&mut shell, 4, 4, (None, Some(edge(4))));
+    let last = offered(&mut shell).expect("More tasks on page 4");
+    let at = Instant::now();
+    let typed = TasksInput::Search("trip".into());
+    let _ = shell.native(NativeEvent::Tasks(visit.clone(), typed), at);
+    let pressed = TasksInput::Page(last, Turn::More);
+    let _ = shell.native(NativeEvent::Tasks(visit.clone(), pressed), at);
+    let waiting = cards_posted(&mut shell, at)
+        .pop()
+        .expect("the overview changed");
+    assert_eq!(waiting.pager, None, "no turn while typed words wait");
+    assert_eq!(
+        reads(&sent),
+        [],
+        "a press made before the pager went turns nothing"
+    );
+    drop(cards_posted(&mut shell, at + SEARCH_DELAY));
+    assert_eq!(
+        reads(&sent),
+        [DataToBrain::PageRequest {
+            request: 5,
+            page: PageOf::Tasks {
+                search: Some("trip".into()),
+                seek: TaskSeek::First,
+            },
+        }]
+    );
 }
 
 /// A confirmed delete retires only a hold for the deleted task: deleting another task leaves a

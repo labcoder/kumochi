@@ -6,15 +6,22 @@ use kumochi_protocol::message::{
     ThreadRow,
 };
 
-use super::{Pending, Read, Threads};
+use super::{PageAt, Pending, Read, Threads};
 
-/// The page Browse shows: the seek that read it, which a refresh reads again, the edge after it
-/// and the list's totals. A changed list or a new search starts it again from the first page.
+/// The page Browse shows: the seek that read it, which a refresh reads again, its edges and the
+/// list's totals. A changed list or a new search starts it again from the first page.
 #[derive(Debug)]
 pub(super) struct TaskWindow {
     shown: TaskSeek,
+    /// The read that installed the shown page: the page a turn was offered on.
+    request: Option<u32>,
+    previous: Option<TaskEdge>,
     next: Option<TaskEdge>,
     totals: Option<TaskTotals>,
+    /// Where the accepted page turn reads.
+    turn: TaskSeek,
+    /// The read that failed while the shown page was current, for Retry.
+    failed: Option<Read>,
     /// A delete is unanswered: no page replaces the one that holds its card until it is.
     held: bool,
 }
@@ -23,19 +30,40 @@ impl Default for TaskWindow {
     fn default() -> Self {
         Self {
             shown: TaskSeek::First,
+            request: None,
+            previous: None,
             next: None,
             totals: None,
+            turn: TaskSeek::First,
+            failed: None,
             held: false,
         }
     }
 }
 
+/// The page turns Browse offers on the page it shows, which `shown` names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Paging {
+    shown: u32,
+    pub previous: bool,
+    pub next: bool,
+    pub retry: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Turn {
+    Previous,
+    More,
+    Retry,
+}
+
 impl TaskWindow {
-    /// Where `read` starts: More past the next edge, any refresh where the shown page did.
+    /// Where `read` starts: a page turn where it was asked, any refresh where the shown page did.
     fn seek(&self, read: Read) -> TaskSeek {
         match read {
-            Read::More => self.next.map_or(TaskSeek::First, TaskSeek::After),
-            Read::Repair | Read::Refresh | Read::Renamed(_) => self.shown,
+            Read::More => self.turn,
+            Read::Renamed(PageAt::Tasks(seek)) => seek,
+            Read::Repair | Read::Refresh | Read::Renamed(PageAt::Threads(_)) => self.shown,
             Read::First | Read::Newer | Read::NoteAnchor | Read::WindowRefresh(_) => {
                 TaskSeek::First
             }
@@ -84,15 +112,22 @@ impl Threads {
         }
     }
 
-    /// While a delete is unanswered no new page is read or installed, so its card stays for
-    /// its answer; a read owed meanwhile waits for it.
+    /// While the pump holds Browse for unanswered deletes no new page is read or installed; a
+    /// read owed meanwhile waits for it. The hold's end reads the shown page once, so an idle
+    /// page learns what the deletes changed.
     pub fn hold_tasks(&mut self, deleting: &[ThreadId]) {
-        if let Some(window) = &mut self.tasks {
-            window.held = !deleting.is_empty();
+        let Some(window) = &mut self.tasks else {
+            return;
+        };
+        let released = window.held && deleting.is_empty();
+        window.held = !deleting.is_empty();
+        if released && self.list_pending.is_none() {
+            self.list_needed.get_or_insert(Read::Repair);
         }
     }
 
-    pub(super) fn tasks_held(&self) -> bool {
+    /// A delete is unanswered, so the page waits and no turn is taken.
+    pub fn tasks_held(&self) -> bool {
         self.tasks.as_ref().is_some_and(|window| window.held)
     }
 
@@ -136,27 +171,48 @@ impl Threads {
             self.list_needed.get_or_insert(Read::Repair);
             return;
         }
-        match result {
-            // shortcut: no Previous yet, so the edge before the page goes unused; its control
-            // comes with the page controls.
-            TaskResult::Window {
-                tasks,
-                next,
-                totals,
-                ..
-            } => {
+        // A rename's page that isn't the shown one only refreshes the rows it holds, and answers
+        // its own failed read.
+        let elsewhere = match pending.read {
+            Read::Renamed(PageAt::Tasks(seek)) => (seek != window.shown).then_some(seek),
+            _ => None,
+        };
+        if elsewhere.is_some() && window.failed == Some(pending.read) {
+            window.failed = None;
+        }
+        match (result, elsewhere) {
+            (TaskResult::Window { tasks, .. }, Some(_)) => self.took(request, &pending, &tasks),
+            (TaskResult::Changed, Some(seek)) => self.forget_task_page(seek),
+            (
+                TaskResult::Window {
+                    tasks,
+                    previous,
+                    next,
+                    totals,
+                },
+                None,
+            ) => {
+                let shown = pending.seek.unwrap_or(TaskSeek::First);
+                // Another page's failed rename read keeps its Retry: this page can't answer it.
+                let failed = window.failed.filter(
+                    |read| matches!(read, Read::Renamed(PageAt::Tasks(seek)) if *seek != shown),
+                );
                 *window = TaskWindow {
-                    shown: pending.seek.unwrap_or(TaskSeek::First),
+                    shown,
+                    request: Some(request),
+                    previous,
                     next,
                     totals: Some(totals),
-                    held: false,
+                    failed,
+                    ..TaskWindow::default()
                 };
                 self.took(request, &pending, &tasks);
                 self.rows = tasks;
             }
             // The shown page stays until the first page replaces it.
-            TaskResult::Changed => {
+            (TaskResult::Changed, None) => {
                 window.shown = TaskSeek::First;
+                window.previous = None;
                 window.next = None;
                 self.list_needed = Some(Read::First);
             }
@@ -165,11 +221,72 @@ impl Threads {
         self.failed = false;
     }
 
-    /// Whether a page lies past the shown one.
-    pub fn more_tasks(&self) -> bool {
-        self.tasks
+    /// A page not shown no longer reads as it was read, so its rows' renames read the shown page,
+    /// once now and on later notices.
+    fn forget_task_page(&mut self, seek: TaskSeek) {
+        let gone = PageAt::Tasks(seek);
+        self.pages.retain(|_, at| *at != gone);
+        self.reread.retain(|at| *at != gone);
+        for rename in self.unconfirmed.values_mut().flatten() {
+            if rename.after == gone {
+                rename.after = PageAt::Threads(None);
+            }
+        }
+        self.list_needed.get_or_insert(Read::Repair);
+    }
+
+    /// The turns offered on the shown page; none while hidden, offline or before a page lands.
+    pub fn task_paging(&self) -> Option<Paging> {
+        let window = self
+            .tasks
             .as_ref()
-            .is_some_and(|window| window.next.is_some())
+            .filter(|_| self.shown && self.connected)?;
+        let paging = Paging {
+            shown: window.request?,
+            previous: window.previous.is_some(),
+            next: window.next.is_some(),
+            retry: window.failed.is_some(),
+        };
+        (paging.previous || paging.next || paging.retry).then_some(paging)
+    }
+
+    /// Turns the page `paging` was offered on; refused once another page or read replaced it.
+    pub fn turn_tasks(&mut self, paging: Paging, turn: Turn) -> bool {
+        if self.listing() || self.tasks_held() || self.task_paging() != Some(paging) {
+            return false;
+        }
+        let Some(window) = &mut self.tasks else {
+            return false;
+        };
+        let read = match turn {
+            Turn::Previous => window.previous.map(|edge| {
+                window.turn = TaskSeek::Before(edge);
+                Read::More
+            }),
+            Turn::More => window.next.map(|edge| {
+                window.turn = TaskSeek::After(edge);
+                Read::More
+            }),
+            Turn::Retry => window.failed,
+        };
+        let Some(read) = read else {
+            return false;
+        };
+        window.failed = None;
+        self.list_needed = Some(read);
+        true
+    }
+
+    /// A list read failed while the shown page was current: Retry sends it again. Rows kept from
+    /// before a restart have no read of their own, so the failed one names them.
+    pub(super) fn task_read_failed(&mut self, request: u32, read: Read) {
+        let listed = self.listed;
+        if let Some(window) = &mut self.tasks {
+            window.failed = Some(read);
+            if listed {
+                window.request.get_or_insert(request);
+            }
+        }
     }
 
     /// Records one landed page's rows, as every list reply does.
@@ -191,7 +308,10 @@ impl Threads {
             {
                 self.moved.remove(&row.id);
             }
-            self.pages.insert(row.id, pending.after);
+            let at = pending
+                .seek
+                .map_or(PageAt::Threads(pending.after), PageAt::Tasks);
+            self.pages.insert(row.id, at);
         }
     }
 }

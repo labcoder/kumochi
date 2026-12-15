@@ -3,16 +3,23 @@
 
 use std::cell::RefCell;
 
-use kumochi_protocol::message::{TaskCounts, ThreadId};
+use async_channel::Receiver;
+
+use kumochi_protocol::message::{
+    DataToShell, TaskCounts, TaskEdge, TaskResult, TaskTotals, ThreadCursor, ThreadId,
+};
 use kumochi_shell_core::tasks::{Tally, wide};
-use nsh_core::element::{Component, NoEvent, Root, Scope};
+use kumochi_shell_core::threads::{Paging, Threads, Turn};
+use nsh_core::element::{Component, NoEvent, Root, Scope, spawn};
 use nsh_core::{
-    Core, EllipsizeMode, EventKind, EventPayload, MountItem, Points, PressEvent, Size as Extent,
+    Core, EllipsizeMode, EventKind, EventPayload, LiveRegion, MountItem, Points, PressEvent,
+    Size as Extent,
 };
 
 use super::tests::{frame_of, parent_of, pressable, text_with, texts};
 use super::*;
 use crate::platform::TextEngine;
+use crate::platform::shell::chat::tasks::Pager;
 use crate::ui::theme as palette;
 
 const SHOWN_MS: i64 = 1_800_000_000_000;
@@ -29,6 +36,7 @@ enum Part {
 thread_local! {
     static MOUNT: RefCell<Option<(Cards, f32, Part)>> = const { RefCell::new(None) };
     static SENT: RefCell<Vec<TasksInput>> = const { RefCell::new(Vec::new()) };
+    static NEXT: RefCell<Option<Receiver<Cards>>> = const { RefCell::new(None) };
 }
 
 /// `MOUNT`'s part of the tab, laid out for its width, telling `SENT` what it sends.
@@ -42,6 +50,13 @@ impl Component for Tab {
         let (cards, width, part) = MOUNT.take().expect("what to mount");
         let state = TasksState::fixture();
         state.cards.set(cards);
+        if let Some(next) = NEXT.take() {
+            spawn(async move {
+                while let Ok(cards) = next.recv().await {
+                    state.cards.set(cards);
+                }
+            });
+        }
         let laid = move || wide(width);
         let send = |input| SENT.with_borrow_mut(|all| all.push(input));
         match part {
@@ -518,4 +533,225 @@ fn the_tiles_and_headers_count_the_whole_list_not_this_page() {
         ["Needs you", "120"],
         "the column's header counts every task it holds"
     );
+}
+
+fn edge(id: u64) -> TaskEdge {
+    TaskEdge {
+        key: ThreadCursor {
+            updated_ms: 5,
+            id: ThreadId(id),
+            rank_bits: 0,
+        },
+        revision: 9,
+    }
+}
+
+/// The turns a real Browse offers on a page with these edges, and on that page once a turn failed.
+fn offered(previous: Option<TaskEdge>, next: Option<TaskEdge>) -> (Paging, Paging) {
+    let (mut browse, _) = Threads::task_pair();
+    browse.connected();
+    browse.show();
+    let _ = browse.requests();
+    let _ = browse.receive(
+        DataToShell::TaskPage {
+            request: 1,
+            result: TaskResult::Window {
+                tasks: Vec::new(),
+                previous,
+                next,
+                totals: TaskTotals::default(),
+            },
+        },
+        0,
+    );
+    let paging = browse.task_paging().expect("a turn");
+    assert!(browse.turn_tasks(paging, Turn::More));
+    let _ = browse.requests();
+    let _ = browse.receive(DataToShell::PageFailed { request: 2 }, 0);
+    (paging, browse.task_paging().expect("Retry"))
+}
+
+fn paged(open: Open, paging: Paging) -> Cards {
+    let cards = if open == Open::Overview {
+        board_cards()
+    } else {
+        trip_open()
+    };
+    Cards {
+        pager: Some(Box::new(Pager {
+            open,
+            paging,
+            loading: false,
+        })),
+        ..cards
+    }
+}
+
+/// Each turn sent, as the placement and page it was offered on and the turn pressed.
+fn turned(sent: Vec<TasksInput>) -> Vec<(Open, Paging, Turn)> {
+    sent.into_iter()
+        .map(|input| match input {
+            TasksInput::Page(pager, turn) => (pager.open, pager.paging, turn),
+            other => panic!("not a turn: {other:?}"),
+        })
+        .collect()
+}
+
+/// Mutations: offer the turns in both places; leave a turn pressable while its read is out.
+#[test]
+fn the_page_turns_show_where_the_tab_is_and_send_the_turn_pressed() {
+    let (both, retry) = offered(Some(edge(9)), Some(edge(4)));
+    for width in [920.0, 520.0] {
+        let (mut core, items) = mounted(paged(Open::Overview, both), width, Part::Overview);
+        let all = said(&items);
+        assert_eq!(
+            all[all.len() - 2..],
+            ["Previous tasks", "More tasks"],
+            "at {width}, under the overview"
+        );
+        assert_eq!(
+            turned(press(&mut core, &items, "More tasks")),
+            [(Open::Overview, both, Turn::More)]
+        );
+    }
+    let (_, items) = mounted(paged(Open::Overview, both), 920.0, Part::Sidebar);
+    assert!(!said(&items).contains(&"More tasks".to_owned()));
+    let open = Open::Task(ThreadId(2));
+    let (mut core, items) = mounted(paged(open, both), 920.0, Part::Sidebar);
+    assert_eq!(
+        turned(press(&mut core, &items, "Previous tasks")),
+        [(open, both, Turn::Previous)],
+        "with a task open, the sidebar turns the page"
+    );
+    let (_, items) = mounted(paged(open, both), 920.0, Part::Overview);
+    assert!(!said(&items).contains(&"More tasks".to_owned()));
+    let (mut core, items) = mounted(paged(Open::Overview, retry), 920.0, Part::Overview);
+    let all = said(&items);
+    assert_eq!(
+        all[all.len() - 4..],
+        [
+            "Couldn't load that page.",
+            "Previous tasks",
+            "More tasks",
+            "Retry"
+        ]
+    );
+    assert_eq!(
+        turned(press(&mut core, &items, "Retry")),
+        [(Open::Overview, retry, Turn::Retry)]
+    );
+    let mut loading = paged(Open::Overview, both);
+    if let Some(pager) = &mut loading.pager {
+        pager.loading = true;
+    }
+    let (_, items) = mounted(loading, 920.0, Part::Overview);
+    let more = super::edits_tests::pressable(&items, "More tasks");
+    assert_eq!(
+        super::edits_tests::disabled(&items, more),
+        Some(true),
+        "a turn waits while its read is out"
+    );
+}
+
+/// A single page's Retry alone, after a refresh of it failed.
+fn retry_only() -> Paging {
+    let (mut browse, _) = Threads::task_pair();
+    browse.connected();
+    browse.show();
+    let _ = browse.requests();
+    let _ = browse.receive(
+        kumochi_shell_core::tasks::task_page_for_tests(1, Vec::new()),
+        0,
+    );
+    assert_eq!(browse.task_paging(), None, "a single page offers no turn");
+    browse.changed();
+    let _ = browse.requests();
+    let _ = browse.receive(DataToShell::PageFailed { request: 2 }, 0);
+    browse.task_paging().expect("Retry")
+}
+
+/// Mutations: mount the failure line only once a read failed, or only while a turn is offered;
+/// either way some readers don't announce it.
+#[test]
+fn a_failed_read_changes_the_text_already_in_its_live_region_with_or_without_turns() {
+    let (both, retry) = offered(Some(edge(9)), Some(edge(4)));
+    let unturned = Cards {
+        pager: None,
+        ..board_cards()
+    };
+    for (before, after) in [
+        (paged(Open::Overview, both), retry),
+        (unturned, retry_only()),
+    ] {
+        failure_changes_its_line(before, paged(Open::Overview, after));
+    }
+}
+
+fn failure_changes_its_line(before: Cards, after: Cards) {
+    let (next, cards) = async_channel::unbounded();
+    NEXT.set(Some(cards));
+    let (mut core, idle) = mounted(before, 920.0, Part::Overview);
+    next.try_send(after).expect("the mounted tab listens");
+    core.run_component_tasks();
+    let failed = core.commit().expect("the failure shows").items;
+    let line = failed
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Text { id, text, .. } if text.text == "Couldn't load that page." => {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .expect("the failure line");
+    assert!(
+        idle.iter().any(|item| matches!(
+            item, MountItem::Text { id, text, .. } if *id == line && text.text.is_empty()
+        )),
+        "the failure changes a line the reader already knows"
+    );
+    let region = parent_of(&idle, line);
+    assert!(idle.iter().any(|item| matches!(
+        item, MountItem::ViewProps { id, props }
+            if *id == region && props.accessibility.live_region == LiveRegion::Polite
+    )));
+    assert_eq!(
+        (
+            frame_of(&idle, region).size.height,
+            frame_of(&failed, region).size.height.0 > 0.0
+        ),
+        (Points(0.0), true),
+        "the empty line takes no room"
+    );
+}
+
+/// Mutation: call a page the deletes emptied "No tasks yet", which hides its turns.
+#[test]
+fn an_emptied_page_keeps_its_turns_and_never_says_there_are_no_tasks() {
+    let (_, retry) = offered(Some(edge(9)), Some(edge(4)));
+    let emptied = Cards {
+        groups: Vec::new(),
+        hidden: 0,
+        tally: Tally {
+            done: 3,
+            ..Tally::default()
+        },
+        ..paged(Open::Overview, retry)
+    };
+    for width in [920.0, 520.0] {
+        let all = said(&mounted(emptied.clone(), width, Part::Overview).1);
+        assert_eq!(
+            all[all.len() - 4..],
+            [
+                "Couldn't load that page.",
+                "Previous tasks",
+                "More tasks",
+                "Retry"
+            ],
+            "at {width}"
+        );
+        assert!(
+            !all.contains(&"No tasks yet".to_owned()),
+            "at {width}: {all:?}"
+        );
+    }
 }

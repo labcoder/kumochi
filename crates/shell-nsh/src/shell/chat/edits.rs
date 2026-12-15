@@ -13,6 +13,7 @@ use kumochi_shell_core::threads::Rename;
 
 use super::super::{Next, Owed, Shell};
 use super::Visit;
+use super::tasks::DELETE_HOLD;
 
 /// How soon deletes the control queue had no room for are tried again [guess].
 const DELETE_RETRY: Duration = Duration::from_millis(250);
@@ -33,9 +34,9 @@ impl Shell {
                 return;
             }
             m.overview.failed = None;
+            m.overview.held_until = None;
             m.overview.dirty = true;
-            let m = &mut *m;
-            m.browse.hold_tasks(m.runs.deleting());
+            m.hold_list(now);
             m.refresh();
             // Only a hold for this task goes; one for another conversation stays.
             let retired = m.compose.boxes.custody.retire_on(SlotKey::Task(thread));
@@ -59,6 +60,15 @@ impl Shell {
         }
         if self.link.send_deletes(&session) {
             m.overview.delete_at = None;
+            let generation = session.generation();
+            if !m.runs.deleting().is_empty()
+                && m.overview.held_until.is_none_or(|(on, _)| on != generation)
+            {
+                let at = now + DELETE_HOLD;
+                m.overview.held_until = Some((generation, at));
+                m.hold_list(now);
+                self.owed.push(Owed::Next(Next::Wake(at)));
+            }
         } else if m.overview.delete_at.is_none() {
             let at = now + DELETE_RETRY;
             m.overview.delete_at = Some(at);
@@ -137,8 +147,7 @@ impl Shell {
             if outcome != Deleted::NotHidden {
                 m.threads.deleted(thread);
             }
-            let m = &mut *m;
-            m.browse.hold_tasks(m.runs.deleting());
+            m.hold_list(Instant::now());
             m.overview.dirty = true;
             m.refresh();
         }

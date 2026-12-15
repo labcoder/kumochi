@@ -15,7 +15,9 @@ use windows::Win32::{
             VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT,
             VK_RWIN, VK_SHIFT,
         },
-        WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId, RI_KEY_E0},
+        WindowsAndMessaging::{
+            GetForegroundWindow, GetWindowThreadProcessId, KillTimer, RI_KEY_E0, SetTimer,
+        },
     },
 };
 
@@ -24,13 +26,15 @@ use super::{
         physical::Physical,
         raw::{RawKey, foreground_layout},
     },
-    Keys, queued_keyboard_tick,
+    Keys, PROXY, queued_keyboard_tick,
 };
 use crate::input::{
     Edge, Event as Legacy, PhysicalKey, TalkHeld,
     shortcut::{Event, Key, Modifier},
 };
 use crate::platform::delivery::EventTime;
+
+pub(super) const PRACTICE_TIMER: usize = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum EscapeRoute {
@@ -71,10 +75,12 @@ fn escape_route(
 
 pub(super) struct Focused {
     owner: HWND,
+    proxy: HWND,
     layout: HKL,
     origin: Cell<(u64, Instant)>,
     state: Cell<State>,
-    tell: Box<dyn Fn(Event, Instant)>,
+    deadline: Cell<Option<Instant>>,
+    tell: Box<dyn Fn(Event, Instant) -> Option<Instant>>,
 }
 
 impl Keys {
@@ -86,7 +92,15 @@ impl Keys {
 
     /// Observe keyboard edges only for an owned, foreground editor. The callback receives no
     /// printable text. Returning false never starts the scope or reports neutral.
-    pub fn focus_shortcut(&self, owner: HWND, tell: impl Fn(Event, Instant) + 'static) -> bool {
+    pub fn focus_shortcut(
+        &self,
+        owner: HWND,
+        tell: impl Fn(Event, Instant) -> Option<Instant> + 'static,
+    ) -> bool {
+        let proxy = PROXY.get();
+        if proxy.is_invalid() {
+            return false;
+        }
         let Some(layout) = self.focused_layout(owner) else {
             return false;
         };
@@ -97,14 +111,16 @@ impl Keys {
         };
         let focused = Rc::new(Focused {
             owner,
+            proxy,
             layout,
             origin: Cell::new((crate::platform::keyboard_ticks(), Instant::now())),
             state: Cell::new(state),
+            deadline: Cell::new(None),
             tell: Box::new(tell),
         });
         self.focused.replace(Some(Rc::clone(&focused)));
         if state == State::Reading {
-            (focused.tell)(Event::Neutral, focused.origin.get().1);
+            focused.observed(Event::Neutral, focused.origin.get().1);
         }
         true
     }
@@ -148,6 +164,12 @@ impl Keys {
     pub(super) fn focused_lost(&self, now: Instant) {
         if let Some(focused) = self.focused_scope() {
             focused.lost(now);
+        }
+    }
+
+    pub(super) fn focused_deadline(&self, now: Instant) {
+        if let Some(focused) = self.focused_scope() {
+            focused.fire(&self.physical, now);
         }
     }
 
@@ -198,6 +220,7 @@ impl Focused {
                     // The focused control owns plain Escape and returns focus; the raw copy
                     // suspends this attempt without racing that notification.
                     self.state.set(State::WaitingForEscape);
+                    self.disarm();
                     return Some(None);
                 }
                 EscapeRoute::Cancel => return None,
@@ -217,7 +240,7 @@ impl Focused {
                 {
                     self.state.set(State::Reading);
                     self.origin.set((crate::platform::keyboard_ticks(), now));
-                    (self.tell)(Event::Neutral, now);
+                    self.observed(Event::Neutral, now);
                 }
                 return Some(None);
             }
@@ -235,15 +258,7 @@ impl Focused {
                     physical.shortcut_held()?,
                 )
             };
-            let mut expected = [0; 4];
-            for (out, (_, slot)) in expected.iter_mut().zip(held.iter().flatten()) {
-                *out = virtual_key(*slot, self.layout)?;
-            }
-            if (edge == Edge::Down) != held.iter().flatten().any(|&(owner, _)| owner == id)
-                || expected.contains(&VK_RMENU.0)
-                || !exact_async(&expected)
-                || !self.foreground_current()
-            {
+            if (edge == Edge::Down) != held.iter().flatten().any(|&(owner, _)| owner == id) {
                 return None;
             }
             Some(Some((
@@ -251,26 +266,94 @@ impl Focused {
                     id,
                     key,
                     edge,
-                    held: TalkHeld(held.map(|key| key.map(|(id, _)| id))),
+                    held: self.proof(held)?,
                 },
                 occurred,
             )))
         })();
         match event {
-            Some(Some((event, occurred))) => (self.tell)(event, occurred),
+            Some(Some((event, occurred))) => self.observed(event, occurred),
             Some(None) => {}
             None => self.lost(now),
         }
     }
 
+    fn proof(&self, held: [Option<(PhysicalKey, u16)>; 4]) -> Option<TalkHeld<4>> {
+        let mut expected = [0; 4];
+        for (out, (_, slot)) in expected.iter_mut().zip(held.iter().flatten()) {
+            *out = virtual_key(*slot, self.layout)?;
+        }
+        (!expected.contains(&VK_RMENU.0) && exact_async(&expected) && self.foreground_current())
+            .then(|| TalkHeld(held.map(|key| key.map(|(id, _)| id))))
+    }
+
+    fn fire(&self, physical: &RefCell<Physical>, now: Instant) {
+        let Some(due) = self.deadline.get().filter(|&due| due <= now) else {
+            return;
+        };
+        self.disarm();
+        let event = (|| {
+            if !self.foreground_current() {
+                return None;
+            }
+            let held = physical.borrow().shortcut_held()?;
+            Some(Event::Deadline {
+                due,
+                held: self.proof(held)?,
+            })
+        })();
+        if let Some(event) = event {
+            self.observed(event, now);
+        } else {
+            self.lost(now);
+        }
+    }
+
+    fn observed(&self, event: Event, at: Instant) {
+        let next = (self.tell)(event, at);
+        if self.deadline.get() == next {
+            return;
+        }
+        self.disarm();
+        if let Some(due) = next {
+            let millis = due
+                .saturating_duration_since(Instant::now())
+                .as_micros()
+                .div_ceil(1000);
+            let millis = u32::try_from(millis).unwrap_or(u32::MAX).max(1);
+            // SAFETY: the armed listener's proxy belongs to this thread.
+            if unsafe { SetTimer(Some(self.proxy), PRACTICE_TIMER, millis, None) } == 0 {
+                self.lost(Instant::now());
+            } else {
+                self.deadline.set(Some(due));
+            }
+        }
+    }
+
+    fn disarm(&self) {
+        if self.deadline.take().is_some() {
+            // SAFETY: this scope armed the timer on the proxy on this thread.
+            if let Err(error) = unsafe { KillTimer(Some(self.proxy), PRACTICE_TIMER) } {
+                tracing::debug!(%error, "the focused shortcut deadline was already gone");
+            }
+        }
+    }
+
     fn lost(&self, now: Instant) {
+        self.disarm();
         if self.state.replace(State::Lost) != State::Lost {
-            (self.tell)(Event::Uncertain, now);
+            let _deadline = (self.tell)(Event::Uncertain, now);
         }
     }
 
     fn foreground_current(&self) -> bool {
         owned_foreground(self.owner) && foreground_layout() == Some(self.layout)
+    }
+}
+
+impl Drop for Focused {
+    fn drop(&mut self) {
+        self.disarm();
     }
 }
 

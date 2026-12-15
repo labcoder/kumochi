@@ -6,6 +6,7 @@ use kumochi_render::HostEnd;
 use kumochi_scene::geom::{Rect, Vec2};
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::{DisplayTop, DockArea};
+use kumochi_shell_core::runs::RunDisposition;
 
 use super::*;
 use crate::platform::shell::DockGeometry;
@@ -344,9 +345,14 @@ fn the_started_owner_prepares_a_labelled_step_on_its_own_threads() {
     };
     driver.connected();
     driver.described(1, &Bounded::default());
-    driver.scene(1, Deferred::new(begin(A), 0), 10);
+    driver.scene(1, Deferred::new(begin(A), 0), 10, RunDisposition::Live);
     let labelled = r#"{"step":{"id":"s","put":[{"shape":{"id":"a","kind":"rect","box":[0,0,120,40],"label":"Hello"}}]}}"#;
-    driver.scene(1, Deferred::new(commit_frame(A, 0, step(labelled)), 0), 20);
+    driver.scene(
+        1,
+        Deferred::new(commit_frame(A, 0, step(labelled)), 0),
+        20,
+        RunDisposition::Live,
+    );
     while let Ok(done) = answers.recv_timeout(Duration::from_secs(5)) {
         driver.prepared(done);
         if driver.drawings.sample.is_some_and(|sample| sample.visible) {

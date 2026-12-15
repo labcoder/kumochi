@@ -415,6 +415,9 @@ impl Section {
         } else {
             match (self.route.target, self.feedback) {
                 (Target::Capture(_), _) => Some(Text::ShortcutInstructions),
+                (_, Some(Feedback::Practiced(Practiced::HoldDetected | Practiced::Held))) => {
+                    Some(Text::ShortcutHeld)
+                }
                 (Target::Practice(..), _) => Some(Text::ShortcutPractice),
                 (_, Some(Feedback::Cancelled | Feedback::Practiced(Practiced::Cancelled))) => {
                     Some(Text::ShortcutCancelled)
@@ -422,7 +425,6 @@ impl Section {
                 (_, Some(Feedback::Refused)) => Some(Text::ShortcutRefused),
                 (_, Some(Feedback::ListenerUnavailable)) => Some(Text::ShortcutUnavailable),
                 (_, Some(Feedback::SaveFailed)) => Some(Text::ShortcutNotSaved),
-                (_, Some(Feedback::Practiced(Practiced::Held))) => Some(Text::ShortcutHeld),
                 (_, Some(Feedback::Practiced(Practiced::DoubleTap))) => {
                     Some(Text::ShortcutDoubleTap)
                 }
@@ -559,6 +561,26 @@ pub(super) mod tests {
         );
         assert!(advance(6));
         assert_eq!(ratchet(), (6, 0));
+    }
+
+    #[test]
+    fn the_practice_status_shows_a_hold_without_retiring_its_route() {
+        let mut binding = Binding::default();
+        binding.authoritative(1, ShortcutView::Default);
+        binding.act(1, Action::Try);
+        let route = binding.route();
+        assert_eq!(binding.checked(route.serial, Listener::Ready), None);
+        binding.practiced(route.serial, Practiced::HoldDetected);
+        let holding = Section::project(&binding, KeysState::Armed);
+        assert_eq!(holding.route, route);
+        assert_eq!(holding.description().lines().nth(1), Some("Hold detected."));
+        binding.practiced(route.serial, Practiced::Held);
+        let released = Section::project(&binding, KeysState::Armed);
+        assert_eq!(released.route.target, Target::Default);
+        assert_eq!(
+            released.description().lines().nth(1),
+            Some("Hold detected.")
+        );
     }
 
     #[test]
