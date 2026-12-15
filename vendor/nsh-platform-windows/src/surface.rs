@@ -1000,6 +1000,7 @@ impl Surface {
         self.control.borrow_mut().take();
         self.engine.borrow_mut().take();
         self.rx.borrow_mut().take();
+        crate::text_input::sensitive::retire_within(self, &self.root);
         self.mounter.borrow_mut().clear();
         self.native.clear();
         crate::system::clear(self);

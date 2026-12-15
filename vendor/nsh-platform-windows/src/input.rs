@@ -1,3 +1,4 @@
+// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 //! Pointer, wheel and keyboard input of a surface: hit testing over the
 //! views, touches for the JS responder system, presses, hover / pressed
 //! states, cursors, native pan / pinch / rotation values, routing wheel,
@@ -344,6 +345,7 @@ pub(crate) struct Input {
     /// A key with Alt was taken: Alt's release must not open the window
     /// menu.
     alt_combo: Cell<bool>,
+    sensitive_keys: [Cell<u64>; 4],
     /// The Menu key or Shift+F10 opened a context menu: the
     /// `WM_CONTEXTMENU` Windows sends the window after the key is answered
     /// ([`keyboard_context_menu_opened`]), so that it does not go on to the
@@ -1722,6 +1724,25 @@ pub(crate) fn wheel(surface: &Rc<Surface>, event: WheelEvent) {
 /// and runs nothing else.
 pub(crate) fn key(surface: &Rc<Surface>, event: KeyEvent) -> bool {
     let input = &surface.input;
+    if let Some(word) = input.sensitive_keys.get(usize::from(event.vk / 64)) {
+        let bit = 1 << (event.vk % 64);
+        if !event.down {
+            if word.replace(word.get() & !bit) & bit != 0 {
+                return true;
+            }
+        } else if sensitive_repeat(surface, &event) {
+            return true;
+        } else if !MODIFIER_KEYS.contains(&event.vk) {
+            let protected = crate::text_input::focused(surface)
+                .as_ref()
+                .is_some_and(crate::text_input::is_sensitive);
+            word.set(if protected {
+                word.get() | bit
+            } else {
+                word.get() & !bit
+            });
+        }
+    }
     if MODIFIER_KEYS.contains(&event.vk) && !event.repeat {
         modifiers_changed(surface, event.modifiers);
     } else if event.down {
@@ -1775,6 +1796,18 @@ pub(crate) fn key(surface: &Rc<Surface>, event: KeyEvent) -> bool {
         input.alt_combo.set(true);
     }
     handled
+}
+
+pub(crate) fn sensitive_repeat(surface: &Surface, event: &KeyEvent) -> bool {
+    event.repeat
+        && surface
+            .input
+            .sensitive_keys
+            .get(usize::from(event.vk / 64))
+            .is_some_and(|word| word.get() & (1 << (event.vk % 64)) != 0)
+        && !crate::text_input::focused(surface)
+            .as_ref()
+            .is_some_and(crate::text_input::is_sensitive)
 }
 
 /// Whether a key (the Menu key or Shift+F10) opened a context menu since

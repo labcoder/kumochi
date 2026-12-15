@@ -1,3 +1,4 @@
+// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 //! The UI Automation providers: [`Root`] for the window's content (the
 //! fragment root, hosted by the window's own provider) and [`Element`] for
 //! each exposed view, with the control patterns.
@@ -1214,6 +1215,10 @@ impl IInvokeProvider_Impl for Element_Impl {
 impl IValueProvider_Impl for Element_Impl {
     fn SetValue(&self, value: &PCWSTR) -> Result<()> {
         let t = self.enabled()?;
+        // A sensitive input refuses before the value is copied out of UIA's string.
+        if crate::text_input::is_sensitive(&t.view) {
+            return Err(not_enabled());
+        }
         // SAFETY: UIA passes a NUL-terminated string.
         let text = unsafe { value.to_string() }.map_err(|_| not_supported())?;
         if crate::text_input::set_accessible_value(&t.surface, &t.view, &text) {

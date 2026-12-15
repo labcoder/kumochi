@@ -315,6 +315,7 @@ pub(crate) struct InputState {
     record_count: Cell<u32>,
     /// A sensitive input's state ([`sensitive`]); `None` for any other input.
     sensitive: Cell<Option<nsh_core::sensitive::SensitiveState>>,
+    sensitive_attached: Cell<bool>,
 }
 
 /// Creates and configures a windowless RichEdit control with `bits`.
@@ -432,6 +433,7 @@ impl InputState {
                 #[cfg(test)]
                 record_count: Cell::new(0),
                 sensitive: Cell::new(None),
+                sensitive_attached: Cell::new(false),
             }
         })
     }
@@ -1822,6 +1824,11 @@ fn input_of(view: &NshView) -> Option<Rc<InputState>> {
     view.state().input.clone()
 }
 
+/// Whether `view` is a sensitive input ([`sensitive`]): its value is never set from outside.
+pub(crate) fn is_sensitive(view: &NshView) -> bool {
+    input_of(view).is_some_and(|input| input.is_sensitive())
+}
+
 /// The field's text, whether it is read-only and whether it is secure, for
 /// UI Automation's Value pattern ([`crate::access`]).
 #[allow(dead_code)] // For `crate::access`'s Value pattern.
@@ -1834,8 +1841,8 @@ pub(crate) fn accessible_value(view: &NshView) -> Option<crate::access::FieldVal
         } else {
             input.text()
         },
-        read_only: !config.editable,
-        password: config.secure,
+        read_only: !config.editable || input.is_sensitive(),
+        password: config.secure || input.is_sensitive(),
     })
 }
 
@@ -1888,7 +1895,10 @@ pub(crate) fn insert_text(view: &NshView, text: &str) {
 pub(crate) fn focused(surface: &Surface) -> Option<NshView> {
     let view = FOCUS.with(|f| f.borrow().get(&surface.key()).and_then(|f| f.view.clone()))?;
     // A field the app removed loses the focus quietly (its node is gone).
-    if view.attached() && view.state().input.is_some() {
+    if view.attached()
+        && view.state().input.is_some()
+        && (!is_sensitive(&view) || sensitive::live(surface, &view))
+    {
         return Some(view);
     }
     drop_quietly(surface, &view);
@@ -1996,8 +2006,8 @@ fn set_focus(surface: &Rc<Surface>, view: Option<&NshView>) {
     }
     // A sensitive field out of its window, or animating out, takes no keys.
     if let Some(view) = view
-        && input_of(view).is_some_and(|input| input.is_sensitive())
-        && !sensitive::live(view)
+        && is_sensitive(view)
+        && !sensitive::live(surface, view)
     {
         return;
     }
@@ -2019,6 +2029,10 @@ fn set_focus(surface: &Rc<Surface>, view: Option<&NshView>) {
             input.select_on_up.set(false);
             input.with_editor(|e| e.set_focus(false));
             process(surface, old, &input);
+            if input.is_sensitive() {
+                // Losing the focus hides it, and no ticket from before reaches it.
+                input.announce(Some(false));
+            }
         }
         FOCUS.with(|f| f.borrow_mut().entry(surface.key()).or_default().view = None);
         crate::input::set_state(surface, old, state::FOCUSED, false);
@@ -2061,7 +2075,7 @@ fn update_ime(surface: &Surface) {
         .filter(|v| {
             input_of(v).is_some_and(|input| {
                 let c = input.config.borrow();
-                c.editable && !c.secure && !c.sensitive
+                c.editable && !c.secure && !input.is_sensitive()
             })
         })
         .map(|v| crate::app_window::hwnd_showing(surface, &v));
@@ -2145,6 +2159,9 @@ pub(crate) fn ime(
 ) -> Option<LRESULT> {
     let view = focused(surface)?;
     let input = input_of(&view)?;
+    if input.is_sensitive() {
+        return Some(LRESULT(0));
+    }
     let lparam = if msg == WM_IME_SETCONTEXT {
         // The composition is drawn in the field, not in the IME's own
         // window.
@@ -2391,12 +2408,17 @@ fn char_count(units: &[u16]) -> usize {
 /// Return submitted the input (`blur`: and unfocuses it).
 fn submit(surface: &Rc<Surface>, view: &NshView, input: &InputState, blur: bool) {
     key_press(surface, view, "Enter");
+    // A sensitive field's blur goes first: the submit then finds the epoch the blur reported.
+    let blur_first = blur && input.is_sensitive();
+    if blur_first {
+        set_focus(surface, None);
+    }
     let text = input.text();
     let count = input.count.get();
     send(surface, view, EventKind::SubmitEditing, || {
         EventPayload::Text { text, count }
     });
-    if blur {
+    if blur && !blur_first {
         set_focus(surface, None);
     }
 }
@@ -2453,14 +2475,17 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
     input.record_retries.set(0);
     input.placeholder.borrow_mut().take();
     *input.config.borrow_mut() = config.clone();
-    if config.sensitive {
-        input.become_sensitive();
+    if config.sensitive || input.is_sensitive() {
+        input.become_sensitive(surface);
+        let mut c = input.config.borrow_mut();
+        c.sensitive = true;
+        c.secure = true;
     }
     if input.scale.get() == 0.0 {
         input.scale.set(surface.scale());
     }
     input.apply_formats();
-    if editable_changed && input.focused.get() {
+    if (editable_changed || input.is_sensitive()) && input.focused.get() {
         update_ime(surface);
     }
     let first = !input.configured.replace(true);
@@ -2694,19 +2719,29 @@ pub(crate) fn char_input(surface: &Rc<Surface>, text: &str) {
     let Some(input) = input_of(&view) else {
         return;
     };
-    let text: String = text.chars().filter(|c| !c.is_control()).collect();
-    if text.is_empty() || !input.config.borrow().editable {
+    if !input.config.borrow().editable {
+        return;
+    }
+    let filtered;
+    let text = if text.chars().any(char::is_control) {
+        let mut clean = String::with_capacity(text.len());
+        clean.extend(text.chars().filter(|c| !c.is_control()));
+        filtered = nsh_core::sensitive::SensitiveText::new(clean);
+        filtered.as_str()
+    } else {
+        text
+    };
+    if text.is_empty() {
         return;
     }
     input.follow(&view);
-    let fit = input.fit(&text);
+    let fit = input.fit(text);
     uncut(&input, || {
         for unit in fit.encode_utf16() {
             input.send(WM_CHAR, unit as usize, 1);
         }
     });
-    let changed = process(surface, &view, &input);
-    if changed && !input.is_sensitive() {
+    if process(surface, &view, &input) && !input.is_sensitive() {
         key_press(surface, &view, key_of(fit));
     }
 }
@@ -2725,6 +2760,9 @@ pub(crate) fn window_focus(surface: &Rc<Surface>, focused_window: bool) {
         input.with_editor(|e| e.set_focus(focused_window));
         process(surface, &view, &input);
         view.changed();
+    }
+    if !focused_window {
+        sensitive::window_left(surface);
     }
     if focused_window {
         update_ime(surface);
@@ -2990,6 +3028,9 @@ pub(crate) fn context_menu(surface: &Rc<Surface>, view: &NshView, at: Option<(f3
         let view = target.clone();
         Rc::new(move |s: &Rc<Surface>| {
             if let Some(input) = input_of(&view) {
+                if input.is_sensitive() && matches!(msg, WM_CUT | WM_COPY) {
+                    return;
+                }
                 input.send(msg, wparam, lparam);
                 process(s, &view, &input);
             }
@@ -3037,10 +3078,11 @@ pub(crate) fn context_menu(surface: &Rc<Surface>, view: &NshView, at: Option<(f3
                 Some(MenuRole::Paste),
                 "",
                 editable
-                    && (sensitive
-                        || crate::system::clipboard_has_text()
-                        || (view.state().events.contains(EventKind::Paste)
-                            && crate::system::clipboard_has_image())),
+                    && paste_available(&input, || {
+                        crate::system::clipboard_has_text()
+                            || (view.state().events.contains(EventKind::Paste)
+                                && crate::system::clipboard_has_image())
+                    }),
                 paste_action,
             ),
             item(
@@ -3210,6 +3252,10 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
                 return true;
             }
             if !m.ctrl && !m.alt && !event.repeat {
+                if input.is_sensitive() {
+                    input.empty();
+                    input.announce(Some(false));
+                }
                 key_press(surface, &view, "Escape");
             }
             false
@@ -3263,9 +3309,10 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
 /// `pasteBehavior` says. The clipboard is read only here, on the user's
 /// paste.
 fn paste(surface: &Surface, view: &NshView, input: &InputState) {
-    if input.is_sensitive() {
-        return sensitive::paste_requested(surface, view);
-    }
+    paste_content(surface, view, input, || clipboard_paste(view));
+}
+
+fn clipboard_paste(view: &NshView) -> nsh_core::PasteEvent {
     let text = crate::system::clipboard_text();
     let mut paste = nsh_core::PasteEvent::new(text.unwrap_or_default());
     if view.state().events.contains(EventKind::Paste) {
@@ -3275,7 +3322,15 @@ fn paste(surface: &Surface, view: &NshView, input: &InputState) {
         }
         paste.uris = crate::system::clipboard_files();
     }
-    paste_content(surface, view, input, paste);
+    paste
+}
+
+fn requests_paste(input: &InputState) -> bool {
+    input.is_sensitive() || input.config.borrow().paste_behavior == nsh_core::PasteBehavior::Request
+}
+
+fn paste_available(input: &InputState, probe: impl FnOnce() -> bool) -> bool {
+    requests_paste(input) || probe()
 }
 
 /// Pastes `paste` into `view` as the user's paste of it does: reports it
@@ -3285,11 +3340,14 @@ fn paste_content(
     surface: &Surface,
     view: &NshView,
     input: &InputState,
-    paste: nsh_core::PasteEvent,
+    read: impl FnOnce() -> nsh_core::PasteEvent,
 ) {
-    if input.is_sensitive() {
-        return;
+    if requests_paste(input) {
+        return send(surface, view, EventKind::PasteRequest, || {
+            EventPayload::None
+        });
     }
+    let paste = read();
     let text = paste.text.clone();
     if view.state().events.contains(EventKind::Paste) {
         surface.event(
@@ -3320,7 +3378,7 @@ pub(crate) fn paste_focused(
     if !input.config.borrow().editable {
         return Err("the focused input is read-only".into());
     }
-    paste_content(surface, &view, &input, content);
+    paste_content(surface, &view, &input, || content);
     Ok(())
 }
 

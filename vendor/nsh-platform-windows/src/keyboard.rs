@@ -1,3 +1,4 @@
+// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 //! Keyboard focus for custom views, and the hardware key events they hear.
 //!
 //! Windows gives the keyboard to a text field NSH hosts or to a web view's
@@ -1248,7 +1249,8 @@ pub(crate) fn suppress_translation(msg: &mut MSG) -> bool {
         time: None,
     };
     let window = crate::window::app_window_root(msg.hwnd).unwrap_or(nsh_core::ROOT_ID);
-    if !captured_now(&surface, window, &event) {
+    if !crate::input::sensitive_repeat(&surface, &event) && !captured_now(&surface, window, &event)
+    {
         return false;
     }
     msg.message = if sys {

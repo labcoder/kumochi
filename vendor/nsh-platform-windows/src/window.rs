@@ -1,3 +1,4 @@
+// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 //! The Win32 side of a surface: its window, the window procedure, wake-ups
 //! from other threads and the frame ticker.
 //!
@@ -1852,12 +1853,16 @@ fn handle(
                 data.surrogate.set(unit);
                 return Some(LRESULT(0));
             }
-            let text = if (0xDC00..0xE000).contains(&unit) {
-                String::from_utf16_lossy(&[data.surrogate.replace(0), unit])
-            } else {
-                String::from_utf16_lossy(&[unit])
-            };
-            crate::text_input::char_input(surface, &text);
+            let high = data.surrogate.replace(0);
+            let pair = [high, unit];
+            let first = usize::from(high == 0 || !(0xDC00..0xE000).contains(&unit));
+            for c in char::decode_utf16(pair[first..].iter().copied()) {
+                crate::text_input::char_input(
+                    surface,
+                    c.unwrap_or(char::REPLACEMENT_CHARACTER)
+                        .encode_utf8(&mut [0; 4]),
+                );
+            }
             return Some(LRESULT(0));
         }
         WM_IME_SETCONTEXT

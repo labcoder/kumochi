@@ -876,17 +876,24 @@ impl Editor {
     /// Replaces the text (no undo, no notification but `EN_CHANGE`), returning
     /// `true` iff `TxSetText` succeeded.
     pub(crate) fn try_set_text(&self, text: &str) -> bool {
+        let wide: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
+        self.try_set_units(&wide)
+    }
+
+    pub(crate) fn try_set_units(&self, wide: &[u16]) -> bool {
+        if wide.last() != Some(&0) {
+            return false;
+        }
         #[cfg(test)]
         if FAIL_NEXT_SET_TEXT.with(|f| f.replace(false)) {
             return false;
         }
         self.host().visual_dirty.set(true);
         self.host().text_empty.set(None);
-        let wide: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
         // SAFETY: a NUL-terminated string that outlives the call.
         let ok = unsafe { self.services.TxSetText(PCWSTR(wide.as_ptr())) }.is_ok();
         if ok {
-            self.host().text_empty.set(Some(text.is_empty()));
+            self.host().text_empty.set(Some(wide.len() == 1));
         }
         ok
     }
@@ -977,11 +984,7 @@ impl Editor {
             &ask as *const _ as usize,
             units.as_mut_ptr() as isize,
         );
-        let mut read = &units[..(copied.0.max(0) as usize).min(len)];
-        if self.host().props.borrow().bits & TXTBIT_RICHTEXT != 0 {
-            read = read.strip_suffix(&[u16::from(b'\r')]).unwrap_or(read);
-        }
-        let done = handled.then(|| f(read));
+        let done = (handled && copied.0 == len as isize).then(|| f(&units[..len]));
         nsh_core::sensitive::wipe_units(&mut units);
         done
     }

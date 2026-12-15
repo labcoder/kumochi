@@ -1,3 +1,4 @@
+// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 //! Navigation stacks, screens, modals.
 //!
 //! A stack's screens are its child views; only the top one shows (and the
@@ -236,6 +237,12 @@ fn is_back_key(vk: u16, m: Modifiers) -> bool {
 /// list: the image a screen or modal leaves as once the app tore its views
 /// down.
 fn record(surface: &Surface, view: &NshView) -> Option<Picture> {
+    if crate::text_input::sensitive::within(surface, view)
+        .next()
+        .is_some()
+    {
+        return None;
+    }
     let gfx = crate::gfx::get().ok()?;
     let scale = surface.scale();
     let dark = crate::system::dark(surface);
@@ -1182,6 +1189,8 @@ impl Nav {
         let restore = m.restore.take();
         let restore_focus = m.restore_focus.take();
         let restore_link = m.restore_link.take();
+        // Before its image is recorded for the way out.
+        crate::text_input::removed(surface, &view);
         let host = m.host.take().unwrap_or_else(|| surface.root.clone());
         let own = modal_motion(m.config.animation, reduce_motion(surface));
         let shader = self.shader(surface, id);

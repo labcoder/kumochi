@@ -3430,29 +3430,28 @@ with the patches applied: `cargo test -p nsh-core --lib sensitive`, and
 `READY`, so `androids_event_codes_follow_the_kinds` leaves out the two appended kinds; upstreaming
 them needs two lines there.
 
-The `nsh-platform-windows` patch installs Windows' editors (`text_input::sensitive`) when a surface
-is made, so `sensitive::supported()` is true on Windows. A sensitive input turns sensitive once, on
-its first config: RichEdit keeps no undo (`EM_SETUNDOLIMIT` 0), runs no text service (`SES_USECTF`
-cleared, so no IME, dictation or spelling), and starts empty and hidden. Its text is gated where it
-is read: `InputState::units` answers nothing, so no text event, accessibility value, submit or
-`current_text` sees it, and the field never moves to a new editor for a font switch. Where another
-field reports `onChangeText`, it reports `SensitiveChange` with a fresh epoch, and typed characters
-send no `onKeyPress`. A paste (keys or menu) sends `PasteRequest` without touching the clipboard,
-and the menu offers Paste without probing it. Copy and cut are off, hidden or shown: the menu items,
-Ctrl+C, Ctrl+X, Ctrl+Insert and Shift+Delete. `show` sets or clears RichEdit's password bit. `take`
-copies the text with `EM_GETTEXTEX` into a buffer it wipes, hands it over as `SensitiveText`, and
-empties the field. Every read of a sensitive field's text, `maxLength`'s counts included, goes
-through such a wiped copy (`Editor::with_text_wiped`). `maxLength` counts characters (Unicode
-scalar values) as on every other field: `fill` replaces the selection whole, or is refused as
-`TooLong` with nothing changed, and wipes its UTF-16 copy; a lower limit keeps a longer draft,
-which deletions shorten. When the field or a view around it leaves its window (`Remove` or
-`Delete`, animated or not), it loses the focus, is emptied and hidden, and moves to an epoch no
-one hears; until it's back in its window and not animating out, no ticket reaches it and it
-takes no focus. A field shown again reports a new epoch with its next edit. A dropped field
-empties its editor.
-Accessibility still reports the field as a password with no value, shown or not. CI's
-`nsh-platform-windows` test step runs `text_input::sensitive`, with NativeShell's gallery fonts
-copied in as that step does.
+On Windows, creating a surface installs the sensitive editors on its UI thread. The field starts
+empty and masked. A promotion discards any old composition and pending ordinary values. RichEdit
+has undo, text services and spelling disabled. The adapter blocks IME input, value writes and
+ordinary text reads. UI Automation sees a password with no value even when revealed, and refuses
+replacement before conversion. Dictation and accessibility disclosure on reveal are not active.
+
+The first live mount and each reattachment report a fresh `SensitiveChange` before the first edit.
+Edits, selection changes and blur invalidate tickets. Blur masks the field before a submit, and
+deactivating a window masks and invalidates all its fields, even unfocused and already masked ones.
+Escape clears the draft. Removal of the field or any ancestor, modal dismissal and retained window
+hide or close retire the field synchronously. Navigation skips transition images of sensitive
+subtrees. A ticket requires a live editor and no outstanding change or selection notification.
+If clearing fails the editor and its cached drawing are discarded; no draft is handed out twice.
+
+`WM_CHAR` decodes on the stack. Repeats and releases of protected presses cannot follow the focus
+to ordinary listeners. Copy and cut stay off even when shown. A sensitive input or an ordinary
+`pasteBehavior: request` field asks for paste without reading or probing the clipboard.
+`Editor::with_text_wiped` reads UTF-16 into wiped scratch, never an ordinary text value.
+`fill` checks editability, representability, and the Unicode scalar limit after replacing the
+selection. It verifies the whole native write and restores the prior draft and selection on
+failure. Lowering the limit doesn't truncate a draft or block deletions. CI runs
+`text_input::sensitive` and focused ordinary RichEdit checks with the pinned gallery fonts.
 
 The `nsh-core` patch finishes a computation that a read earlier in its own run disposed, such as a
 list letting a row go while one of the row's memos catches up (OSC-1727). Upstream stops that run
