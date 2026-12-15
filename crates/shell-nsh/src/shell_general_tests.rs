@@ -11,8 +11,8 @@ use kumochi_shell_core::settings::Field;
 use super::erase_tests::{placed_with_a_profile, sent};
 use super::tests::settings_at;
 use super::{NativeEvent, Next, Op, Owed, SettingsPress, Shell, TypingEvent};
-use crate::platform::LoginState;
 use crate::platform::settings_view::{GeneralPress, LoginBusy, LoginDisplay, NameInput};
+use crate::platform::{LoginChange, LoginState};
 
 fn panel_press(shell: &mut Shell, generation: u64, press: GeneralPress, now: Instant) -> bool {
     let event = TypingEvent::Settings(1, SettingsPress::General { generation, press });
@@ -217,7 +217,7 @@ fn esc_while_a_name_saves_dismisses_the_panel() {
 }
 
 /// What General's sign-in row asked of the root since the last look: `None` reads the entry.
-fn login_asks(shell: &mut Shell) -> Vec<Option<LoginState>> {
+fn login_asks(shell: &mut Shell) -> Vec<Option<LoginChange>> {
     let asks = shell.owed.drain(..).filter_map(|owed| match owed {
         Owed::Next(Next::Login(change)) => Some(change),
         _ => None,
@@ -279,7 +279,7 @@ fn open_at_login_follows_the_system_s_entry() {
         "another settings view"
     );
     assert_eq!(press(&mut shell, 1, off.clone()), [], "already off");
-    assert_eq!(press(&mut shell, 1, on.clone()), [Some(LoginState::On)]);
+    assert_eq!(press(&mut shell, 1, on.clone()), [Some(LoginChange::On)]);
     assert_eq!(shell.screen.general.login.busy, Some(LoginBusy::Changing));
     assert_eq!(press(&mut shell, 1, on.clone()), [], "one change at a time");
     assert_eq!(
@@ -293,7 +293,7 @@ fn open_at_login_follows_the_system_s_entry() {
         (Some(LoginState::Off), None, true),
         "back to the entry, with the reason"
     );
-    assert_eq!(press(&mut shell, 1, on.clone()), [Some(LoginState::On)]);
+    assert_eq!(press(&mut shell, 1, on.clone()), [Some(LoginChange::On)]);
     assert!(!shell.screen.general.login.refused, "a new try");
     let shown = read_back(&mut shell, Some(LoginState::On), false);
     assert_eq!((shown.state, shown.refused), (Some(LoginState::On), false));

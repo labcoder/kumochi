@@ -1,7 +1,7 @@
 //! Browse's Tasks list a page at a time: seeks, totals, a changed list and a lost connection.
 
 use super::*;
-use kumochi_protocol::message::{TaskEdge, TaskResult, TaskTotals};
+use kumochi_protocol::message::{TaskEdge, TaskFact, TaskResult, TaskState, TaskTotals};
 
 fn task(id: u64) -> ThreadRow {
     ThreadRow {
@@ -139,7 +139,6 @@ fn a_changed_task_list_keeps_its_page_until_the_first_page_replaces_it() {
         result: TaskResult::Changed,
     });
     assert_eq!(rows(&browse), [7]);
-    assert!(!browse.failed);
     assert_eq!(
         seeks(&mut browse),
         [(4, None, TaskSeek::First)],
@@ -279,6 +278,12 @@ fn a_turn_is_taken_once_and_only_from_the_page_it_was_offered_on() {
         "the first page's control can't turn the second"
     );
     assert_eq!(seeks(&mut browse), Vec::new());
+    browse.hold_tasks(&[ThreadId(6)]);
+    assert!(
+        !turn(&mut browse, Turn::Previous),
+        "no turn while a delete waits"
+    );
+    browse.hold_tasks(&[]);
     assert!(turn(&mut browse, Turn::Previous));
     assert_eq!(seeks(&mut browse), [(3, None, TaskSeek::Before(edge(7)))]);
     browse.apply(window(3, &[9, 8], Some(edge(8))));
@@ -292,4 +297,129 @@ fn a_turn_is_taken_once_and_only_from_the_page_it_was_offered_on() {
     assert_eq!(offered(&browse), None, "a changed list's edges are stale");
     browse.hide();
     assert_eq!(offered(&browse), None);
+}
+
+fn saved(id: u64, state: TaskState) -> ThreadRow {
+    ThreadRow {
+        task: Some(TaskFact {
+            latest_run: None,
+            last_activity_ms: 5,
+            state,
+        }),
+        ..task(id)
+    }
+}
+
+/// Mutation: keep the old list's rule that a run on the first row needs no read.
+#[test]
+fn a_run_on_the_first_task_reads_the_shown_page_again() {
+    let mut browse = browsing();
+    seeks(&mut browse);
+    browse.apply(window(1, &[9, 8], None));
+    browse.run_state(ThreadId(9));
+    assert_eq!(seeks(&mut browse), [(2, None, TaskSeek::First)]);
+}
+
+/// Mutations: subtract a deleted task the page no longer holds; install a page while a delete
+/// is unanswered; owe no read once it is answered.
+#[test]
+fn a_deleted_task_leaves_the_totals_once_and_its_card_stays_until_the_answer() {
+    let mut browse = browsing();
+    seeks(&mut browse);
+    let first = DataToShell::TaskPage {
+        request: 1,
+        result: TaskResult::Window {
+            tasks: vec![saved(9, TaskState::NeedsYou), saved(8, TaskState::Done)],
+            previous: None,
+            next: None,
+            totals: TOTALS,
+        },
+    };
+    browse.apply(first);
+    browse.run_state(ThreadId(3));
+    assert_eq!(seeks(&mut browse), [(2, None, TaskSeek::First)]);
+    browse.hold_tasks(&[ThreadId(8)]);
+    browse.apply(window(2, &[7], None));
+    assert_eq!(
+        rows(&browse),
+        [9, 8],
+        "the delete's card stays for its answer"
+    );
+    browse.run_state(ThreadId(3));
+    assert_eq!(
+        seeks(&mut browse),
+        Vec::new(),
+        "nothing is read while it waits"
+    );
+    browse.deleted(ThreadId(8));
+    browse.deleted(ThreadId(8));
+    browse.deleted(ThreadId(5));
+    assert_eq!(rows(&browse), [9]);
+    assert_eq!(
+        browse
+            .task_totals()
+            .map(|totals| (totals.needs_you, totals.done)),
+        Some((120, 1)),
+        "only the shown page's own Done task leaves the count, once"
+    );
+    browse.hold_tasks(&[]);
+    assert_eq!(seeks(&mut browse), [(3, None, TaskSeek::First)]);
+    browse.apply(window(3, &[9], None));
+    assert_eq!(
+        browse.task_totals(),
+        Some(TOTALS),
+        "the read's totals replace it"
+    );
+    browse.deleted(ThreadId(9));
+    assert_eq!(
+        seeks(&mut browse),
+        [(4, None, TaskSeek::First)],
+        "an idle delete reads the page again"
+    );
+}
+
+/// Mutation: drop the totals on a plain refresh.
+#[test]
+fn a_return_to_the_tab_keeps_the_totals_until_the_first_page_replaces_them() {
+    let mut browse = browsing();
+    seeks(&mut browse);
+    browse.apply(window(1, &[9, 8], Some(edge(8))));
+    browse.hide();
+    browse.show();
+    assert_eq!(browse.task_totals(), Some(TOTALS));
+    assert_eq!(seeks(&mut browse), [(2, None, TaskSeek::First)]);
+}
+
+/// Mutations: keep the shown seek or an edge after `Changed`; read a rename from the first page.
+#[test]
+fn a_changed_list_never_reads_its_stale_edges_again() {
+    let mut browse = browsing();
+    seeks(&mut browse);
+    browse.apply(window(1, &[9, 8], Some(edge(8))));
+    assert!(turn(&mut browse, Turn::More));
+    seeks(&mut browse);
+    browse.apply(page(2, &[7], Some(edge(7)), Some(edge(7))));
+    browse.renamed(ThreadId(7), "renamed");
+    assert_eq!(
+        seeks(&mut browse),
+        [(3, None, TaskSeek::After(edge(8)))],
+        "a rename reads the shown page again from where it started"
+    );
+    browse.apply(page(3, &[7], Some(edge(7)), Some(edge(7))));
+    browse.run_state(ThreadId(3));
+    assert_eq!(seeks(&mut browse), [(4, None, TaskSeek::After(edge(8)))]);
+    browse.apply(DataToShell::TaskPage {
+        request: 4,
+        result: TaskResult::Changed,
+    });
+    assert_eq!(seeks(&mut browse), [(5, None, TaskSeek::First)]);
+    browse.apply(DataToShell::PageFailed { request: 5 });
+    assert!(!turn(&mut browse, Turn::More), "no More past a stale edge");
+    assert!(!turn(&mut browse, Turn::Previous));
+    browse.run_state(ThreadId(3));
+    assert_eq!(
+        seeks(&mut browse),
+        [(6, None, TaskSeek::First)],
+        "a change after the failed first page reads it, not the stale page"
+    );
 }

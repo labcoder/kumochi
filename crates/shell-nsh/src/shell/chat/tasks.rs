@@ -454,7 +454,7 @@ impl super::Model {
             paging: self.browse.task_paging()?,
             visit: self.tasks.clone()?,
             open: self.overview.open,
-            loading: self.browse.listing(),
+            loading: self.browse.listing() || self.browse.tasks_held(),
         }))
     }
 

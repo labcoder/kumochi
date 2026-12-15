@@ -34,6 +34,8 @@ impl Shell {
             }
             m.overview.failed = None;
             m.overview.dirty = true;
+            let m = &mut *m;
+            m.browse.hold_tasks(m.runs.deleting());
             m.refresh();
         }
         self.hold_cancel();
@@ -132,6 +134,8 @@ impl Shell {
             if outcome != Deleted::NotHidden {
                 m.threads.deleted(thread);
             }
+            let m = &mut *m;
+            m.browse.hold_tasks(m.runs.deleting());
             m.overview.dirty = true;
             m.refresh();
         }

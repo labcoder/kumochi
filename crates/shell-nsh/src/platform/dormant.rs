@@ -153,7 +153,7 @@ impl<T: Dormant> super::Login for T {
         None
     }
 
-    fn set_login(_to: super::LoginState) -> bool {
+    fn set_login(_to: super::LoginChange) -> bool {
         false
     }
 }

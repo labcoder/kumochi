@@ -2,15 +2,14 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use windows::Win32::System::Registry::{REG_BINARY, RegDeleteKeyW, RegDeleteTreeW};
+use windows::Win32::System::Registry::{REG_BINARY, RegDeleteTreeW};
 
 use super::*;
 
 const COMMAND: &str = r#""C:\Programs\Kumochi\kumochi.exe""#;
 
-const TESTS: &str = r"Software\Kumochi Tests";
-
-/// A scratch Run key and Startup apps key, removed with their parents when dropped.
+/// A scratch Run key and Startup apps key under a top-level key of their own, removed when
+/// dropped. No key is shared, so one test's cleanup can't delete a key another is writing under.
 struct Scratch {
     parent: HSTRING,
     entry: Entry,
@@ -20,7 +19,7 @@ impl Scratch {
     fn new() -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let parent = format!(
-            r"{TESTS}\login-{}-{}",
+            r"Software\Kumochi Tests login-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         );
@@ -74,9 +73,6 @@ impl Drop for Scratch {
     fn drop(&mut self) {
         // SAFETY: the scratch parent's name is a live NUL-terminated wide string.
         let removed = unsafe { RegDeleteTreeW(self.entry.root, &self.parent) };
-        // SAFETY: the tests' key name is a live NUL-terminated wide string.
-        // Another test's scratch keys may still be under it; the last one out removes it.
-        let _others_remain = unsafe { RegDeleteKeyW(self.entry.root, &HSTRING::from(TESTS)) };
         assert!(
             removed.is_ok() || std::thread::panicking(),
             "removed the scratch keys"
@@ -91,13 +87,13 @@ fn on_writes_the_quoted_path_and_off_removes_it() {
     let scratch = Scratch::new();
     let entry = &scratch.entry;
     assert_eq!(entry.state(COMMAND), Some(LoginState::Off));
-    assert!(entry.set(LoginState::On, COMMAND));
+    assert!(entry.set(LoginChange::On, COMMAND));
     assert_eq!(entry.run_value(), Ok(Some(COMMAND.to_owned())));
     assert_eq!(entry.state(COMMAND), Some(LoginState::On));
-    assert!(entry.set(LoginState::Off, COMMAND));
+    assert!(entry.set(LoginChange::Off, COMMAND));
     assert_eq!(entry.run_value(), Ok(None));
     assert!(
-        entry.set(LoginState::Off, COMMAND),
+        entry.set(LoginChange::Off, COMMAND),
         "nothing left to remove"
     );
     assert_eq!(entry.state(COMMAND), Some(LoginState::Off));
@@ -109,7 +105,7 @@ fn on_takes_over_another_copy_s_value() {
     let scratch = Scratch::new();
     scratch.put(r#""D:\old\kumochi.exe""#);
     assert_eq!(scratch.entry.state(COMMAND), Some(LoginState::Off));
-    assert!(scratch.entry.set(LoginState::On, COMMAND));
+    assert!(scratch.entry.set(LoginChange::On, COMMAND));
     assert_eq!(scratch.entry.state(COMMAND), Some(LoginState::On));
 }
 
@@ -122,16 +118,16 @@ fn a_startup_apps_choice_is_the_user_s() {
     scratch.put(r#""D:\old\kumochi.exe""#);
     scratch.approve(3);
     assert_eq!(entry.state(COMMAND), Some(LoginState::OffInStartupApps));
-    assert!(!entry.set(LoginState::On, COMMAND), "refused");
+    assert!(!entry.set(LoginChange::On, COMMAND), "refused");
     assert_eq!(
         entry.run_value(),
         Ok(Some(r#""D:\old\kumochi.exe""#.to_owned())),
         "nothing written"
     );
-    assert!(entry.set(LoginState::Off, COMMAND));
+    assert!(entry.set(LoginChange::Off, COMMAND));
     assert_eq!(entry.approved_flag(), Ok(Some(3)), "their record stays");
     scratch.approve(2);
-    assert!(entry.set(LoginState::On, COMMAND), "turned back on there");
+    assert!(entry.set(LoginChange::On, COMMAND), "turned back on there");
     assert_eq!(entry.state(COMMAND), Some(LoginState::On));
 }
 

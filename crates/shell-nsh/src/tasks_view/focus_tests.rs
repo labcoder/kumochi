@@ -262,3 +262,52 @@ fn a_question_that_closes_returns_the_focus_to_the_field_only_from_inside_it() {
         );
     }
 }
+
+/// Task 2's reply open, and "Repair" showing a page without its card, then one with it again.
+struct Displaced;
+
+impl Component for Displaced {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        let state = TasksState::fixture();
+        state.cards.set(shown());
+        let send = CardDesk::new(state, |_| {})
+            .parked(ThreadId(2), "21 to 25")
+            .send();
+        state.toggle(ThreadId(2));
+        let tab = element_ref();
+        provide_context(Home(tab));
+        view()
+            .size_full()
+            .child(button().accessibility_label("Tasks tab").element_ref(&tab))
+            .child(button().accessibility_label("Repair").on_press(move || {
+                let mut cards = shown();
+                cards.groups.retain(|(group, _)| *group != Group::NeedsYou);
+                state.show(cards);
+            }))
+            .child(button().accessibility_label("Return").on_press(move || {
+                state.show(shown());
+            }))
+            .child(content(state, || false, send))
+    }
+}
+
+/// Mutation: keep `answering` when its card leaves the page.
+#[test]
+fn a_reply_whose_card_leaves_the_page_gives_its_focus_to_the_tab_and_stays_closed() {
+    for (held, to_tab) in [("Reply to Trip to Lisbon", true), ("Search tasks", false)] {
+        let (mut core, mut items) = core_of::<Displaced>();
+        focus_on(&mut core, &mut items, held);
+        let moved = pressed(&mut core, &mut items, "Repair");
+        let tab = find(&core, &items, "Tasks tab");
+        assert_eq!(moved, if to_tab { vec![tab] } else { Vec::new() }, "{held}");
+        let moved = pressed(&mut core, &mut items, "Return");
+        assert_eq!(
+            moved,
+            Vec::<NodeId>::new(),
+            "the returning card's reply stays closed and takes no focus"
+        );
+    }
+}

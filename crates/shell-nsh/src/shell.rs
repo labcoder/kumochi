@@ -668,7 +668,7 @@ pub(crate) enum Next {
     /// Open one of About's documents.
     Document(crate::platform::settings_view::Document),
     /// Read the system's sign-in entry, after making it `On` or `Off` when one is asked.
-    Login(Option<LoginState>),
+    Login(Option<crate::platform::LoginChange>),
     /// Open the profile's folder in the system's file manager.
     ProfileFolder,
     /// The bind's first final outcome, for its log line.
