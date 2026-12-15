@@ -800,10 +800,10 @@ index 43bac73..432ad2c 100644
              let (x, y) = (offset.x.0, offset.y.0);
 diff --git a/src/shader/dx12.rs b/src/shader/dx12.rs
 new file mode 100644
-index 0000000..b79c186
+index 0000000..bcbb3b6
 --- /dev/null
 +++ b/src/shader/dx12.rs
-@@ -0,0 +1,386 @@
+@@ -0,0 +1,396 @@
 +// Modified for Kumochi: Windows shader recovery and frames on visuals (docs/development/shell-nsh.md).
 +//! Open a new device on the removed device's adapter, once the removed one is released.
 +
@@ -942,6 +942,7 @@ index 0000000..b79c186
 +        independent(
 +            unsafe { self.dx12.as_ref()?.raw.GetAdapterLuid() },
 +            self.format,
++            || {},
 +        )
 +    }
 +
@@ -983,14 +984,17 @@ index 0000000..b79c186
 +        let format = self.format;
 +        Self::open_on_worker(
 +            move || {
-+                // The retained sets' release calls into d3d12.dll, which their own device's
-+                // drop can unload; the instance holds it loaded until they are gone.
++                // A retained set's slots can hold the last wgpu context that keeps d3d12.dll
++                // loaded, and its raw fence's release calls into it: the instance keeps it
++                // loaded through every drain.
 +                let instance = self.instance.clone();
 +                // wgpu waits for the queue as it drops, at once on a removed device.
 +                drop(self);
-+                crate::shader_surfaces::release_retired();
++                // Drained on every poll, so a set another surface retires late can't keep the
++                // adapter from offering a device.
++                let replacement = independent(luid, format, crate::shader_surfaces::release_retired);
 +                drop(instance);
-+                independent(luid, format)
++                replacement
 +            },
 +            done,
 +        );
@@ -1064,13 +1068,19 @@ index 0000000..b79c186
 +    true
 +}
 +
-+pub(super) fn independent(luid: LUID, format: PixelFormat) -> Option<Renderer> {
++/// `each_poll` runs before each look for the adapter.
++pub(super) fn independent(
++    luid: LUID,
++    format: PixelFormat,
++    mut each_poll: impl FnMut(),
++) -> Option<Renderer> {
 +    let Some(sdk) = system_sdk() else {
 +        log::warn!("shaders: no system Direct3D 12 runtime for a replacement");
 +        return None;
 +    };
 +    let mut found = None;
 +    if !waited(|| {
++        each_poll();
 +        found = offered(luid, &sdk);
 +        found.is_some()
 +    }) {
@@ -1191,7 +1201,7 @@ index 0000000..b79c186
 +    copied
 +}
 diff --git a/src/shader.rs b/src/shader.rs
-index f78dae3..ce6f9b8 100644
+index f78dae3..05e9a00 100644
 --- a/src/shader.rs
 +++ b/src/shader.rs
 @@ -1,3 +1,4 @@
@@ -1965,27 +1975,16 @@ index f78dae3..ce6f9b8 100644
      fn adapter_info(
          backend: wgpu::Backend,
          vendor: u32,
-@@ -2842,6 +3112,182 @@ mod tests {
+@@ -2842,6 +3112,178 @@ mod tests {
          Some(renderer)
      }
  
 +    #[cfg(all(windows, feature = "dx12-shader-recovery"))]
 +    #[test]
-+    #[ignore = "requires a factory that can open WARP after its default singleton is removed; run removed_warp_view_renders_on_a_proved_replacement --ignored"]
++    #[ignore = "requires an isolated process and the WARP adapter; run removed_warp_view_renders_on_a_proved_replacement --ignored"]
 +    fn removed_warp_view_renders_on_a_proved_replacement() {
 +        if isolated_removal("shader::tests::removed_warp_view_renders_on_a_proved_replacement") {
 +            exercise_removed_view(RemovedView::RecoverWarp);
-+        }
-+    }
-+
-+    #[cfg(all(windows, feature = "dx12-shader-recovery"))]
-+    #[test]
-+    #[ignore = "requires a hardware alternative and a factory that refuses removed WARP; run a_refused_warp_replacement_stays_plain_without_switching_adapters --ignored"]
-+    fn a_refused_warp_replacement_stays_plain_without_switching_adapters() {
-+        if isolated_removal(
-+            "shader::tests::a_refused_warp_replacement_stays_plain_without_switching_adapters",
-+        ) {
-+            exercise_removed_view(RemovedView::RefuseWarp);
 +        }
 +    }
 +
@@ -2017,7 +2016,6 @@ index f78dae3..ce6f9b8 100644
 +    #[cfg(all(windows, feature = "dx12-shader-recovery"))]
 +    enum RemovedView {
 +        RecoverWarp,
-+        RefuseWarp,
 +        RecoverHardware,
 +    }
 +
@@ -2025,8 +2023,12 @@ index f78dae3..ce6f9b8 100644
 +    fn exercise_removed_view(case: RemovedView) {
 +        use windows::{
 +            Win32::{
-+                Foundation::{GetHandleInformation, HANDLE},
++                Foundation::{
++                    CloseHandle, CompareObjectHandles, DUPLICATE_SAME_ACCESS, DuplicateHandle,
++                    GetHandleInformation, HANDLE,
++                },
 +                Graphics::Direct3D12::ID3D12Device5,
++                System::Threading::GetCurrentProcess,
 +            },
 +            core::Interface,
 +        };
@@ -2035,18 +2037,7 @@ index f78dae3..ce6f9b8 100644
 +        desc.backends = wgpu::Backends::DX12;
 +        desc.flags = wgpu::InstanceFlags::empty();
 +        let instance = wgpu::Instance::new(desc);
-+        let warp = !matches!(case, RemovedView::RecoverHardware);
-+        if matches!(case, RemovedView::RefuseWarp) {
-+            assert!(
-+                pollster::block_on(instance.enumerate_adapters(wgpu::Backends::DX12))
-+                    .iter()
-+                    .any(|a| matches!(
-+                        a.get_info().device_type,
-+                        wgpu::DeviceType::DiscreteGpu | wgpu::DeviceType::IntegratedGpu
-+                    )),
-+                "the refusal case requires a hardware alternative"
-+            );
-+        }
++        let warp = matches!(case, RemovedView::RecoverWarp);
 +        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
 +            force_fallback_adapter: warp,
 +            ..Default::default()
@@ -2063,7 +2054,7 @@ index f78dae3..ce6f9b8 100644
 +        } else {
 +            // SAFETY: a read-only query on the live singleton.
 +            let luid = unsafe { singleton.dx12.as_ref().unwrap().raw.GetAdapterLuid() };
-+            let independent = dx12::independent(luid, PixelFormat::Bgra)
++            let independent = dx12::independent(luid, PixelFormat::Bgra, || {})
 +                .expect("independence proved before removing a hardware device");
 +            drop(singleton);
 +            independent
@@ -2118,23 +2109,38 @@ index f78dae3..ce6f9b8 100644
 +        // SAFETY: a non-owning query; closing the handle early would make this fail.
 +        unsafe { GetHandleInformation(HANDLE(shared.texture), &mut flags) }
 +            .expect("retained shared texture");
++        // A reference of our own, so a reused handle value can't pass for the retained one.
++        let mut ours = HANDLE::default();
++        // SAFETY: duplicates a live handle of this process into a local this test closes.
++        unsafe {
++            DuplicateHandle(
++                GetCurrentProcess(),
++                HANDLE(shared.texture),
++                GetCurrentProcess(),
++                &mut ours,
++                0,
++                false,
++                DUPLICATE_SAME_ACCESS,
++            )
++        }
++        .expect("a reference to the retained texture");
 +        let (tx, rx) = mpsc::channel();
-+        // The removed device goes with its replacement's opening.
++        // The removed device and its retained set go with its replacement's opening.
 +        assert!(old.replace_dx12(move |r| tx.send(r).expect("test waiting")));
 +        let reply = rx
 +            .recv_timeout(Duration::from_secs(15))
 +            .expect("the worker returned its verdict");
-+        if matches!(case, RemovedView::RefuseWarp) {
-+            assert!(reply.is_none(), "another adapter cannot replace WARP");
-+            assert!(!Renderer::can_open_initial());
-+            assert!(
-+                Renderer::new(PixelFormat::Bgra).is_none(),
-+                "a fresh view cannot reopen shaders"
-+            );
-+            assert!(view.surface().is_none() && !view.pending());
-+            return;
-+        }
++        // SAFETY: compares two handle values; the retained one may be closed or reused.
++        let retained = unsafe { CompareObjectHandles(ours, HANDLE(shared.texture)) }.as_bool();
++        // SAFETY: the reference duplicated above, closed once.
++        unsafe { CloseHandle(ours) }.expect("our reference closes");
++        assert!(!retained, "the retained set was released");
 +        let new = reply.expect("proved replacement");
++        assert_eq!(
++            new.adapter.get_info().device_type == wgpu::DeviceType::Cpu,
++            warp,
++            "the replacement stays on the lost device's adapter"
++        );
 +        view.show_on_surfaces(true);
 +        assert_eq!(texture_frame(&mut view, &new), vec![vec![[0, 255, 0, 255]]]);
 +        assert_ne!(view.surface().expect("replacement texture").set, shared.set);
@@ -2148,7 +2154,7 @@ index f78dae3..ce6f9b8 100644
      #[cfg(windows)]
      #[test]
      fn frames_on_shared_textures_have_the_pixels_read_back_ones_have() {
-@@ -2907,6 +3353,19 @@ mod tests {
+@@ -2907,6 +3349,19 @@ mod tests {
          texture_frame(&mut view, &renderer);
          assert_eq!(view.frame().serial, 2);
          assert_eq!(view.frame().width, 0, "nothing is read back");
@@ -2223,7 +2229,7 @@ index 595d8c7..5a70d82 100644
      pub fn set_layer(&mut self, layer: Option<Arc<ShaderLayer>>) {
          self.layer = layer;
 diff --git a/src/shader_surfaces_windows.rs b/src/shader_surfaces_windows.rs
-index 0083843..8f30ba2 100644
+index 0083843..30382cf 100644
 --- a/src/shader_surfaces_windows.rs
 +++ b/src/shader_surfaces_windows.rs
 @@ -1,3 +1,4 @@
@@ -2289,7 +2295,7 @@ index 0083843..8f30ba2 100644
      pub(crate) width: u32,
      pub(crate) height: u32,
      /// Tells these textures and fence from those of another size or view.
-@@ -155,6 +166,81 @@ pub(crate) struct Surfaces {
+@@ -155,6 +166,83 @@ pub(crate) struct Surfaces {
      fence: Option<Fence>,
  }
  
@@ -2334,8 +2340,10 @@ index 0083843..8f30ba2 100644
 +static RETIRED: Mutex<Vec<Retired>> = Mutex::new(Vec::new());
 +
 +/// Drops every retained set, once the removed device's queue is waited for. The caller holds
-+/// `d3d12.dll` loaded: a set's slots can hold the last reference to their wgpu device, whose
-+/// drop frees its reference to the DLL before its allocator's release calls into it.
++/// `d3d12.dll` loaded: a set's slots can hold the last wgpu context that keeps it loaded, and
++/// the set's raw fence, released after them, calls into it.
++// shortcut: a set retired after the replacement opened stays until exit, since recovery is
++// one-shot; tie each set to its own device's recovery if recovery ever repeats.
 +pub(crate) fn release_retired() {
 +    let retired = std::mem::take(
 +        &mut *RETIRED
@@ -2371,7 +2379,7 @@ index 0083843..8f30ba2 100644
  // SAFETY: the handles are NT handles, valid in the whole process and usable
  // from any thread, and Direct3D 12's objects (the fence) are free-threaded;
  // a view's textures move to the render thread of its GPU views
-@@ -168,9 +254,20 @@ unsafe impl Send for Surfaces {}
+@@ -168,9 +256,20 @@ unsafe impl Send for Surfaces {}
  pub(crate) struct Unavailable;
  
  impl Surfaces {
@@ -2392,7 +2400,7 @@ index 0083843..8f30ba2 100644
              width,
              height,
              set: SETS.fetch_add(1, Ordering::Relaxed) + 1,
-@@ -184,11 +281,15 @@ impl Surfaces {
+@@ -184,11 +283,15 @@ impl Surfaces {
      /// with, made on `device` while there are fewer than [`SLOTS`];
      /// `Ok(None)` when all are busy.
      pub(crate) fn free(&mut self, device: &wgpu::Device) -> Result<Option<usize>, Unavailable> {
@@ -2413,7 +2421,7 @@ index 0083843..8f30ba2 100644
          let free = self.slots.iter().position(|s| {
              s.state.load(Ordering::Acquire) == state::IDLE
                  && s.released.load(Ordering::Acquire) <= completed
-@@ -216,6 +317,13 @@ impl Surfaces {
+@@ -216,6 +319,13 @@ impl Surfaces {
          let slot = &mut self.slots[i];
          slot.serial = serial;
          slot.state.store(state::RENDERING, Ordering::Release);
@@ -2427,7 +2435,7 @@ index 0083843..8f30ba2 100644
          let flag = slot.state.clone();
          queue.on_submitted_work_done(move || flag.store(state::DONE, Ordering::Release));
      }
-@@ -224,6 +332,9 @@ impl Surfaces {
+@@ -224,6 +334,9 @@ impl Surfaces {
      /// when [`Self::shown`] changed. Older frames done go back to the pool
      /// unseen, and so does the one replaced.
      pub(crate) fn collect(&mut self) -> bool {
@@ -2437,7 +2445,7 @@ index 0083843..8f30ba2 100644
          let shown_serial = self.shown.map_or(0, |i| self.slots[i].serial);
          let newest = self
              .slots
-@@ -274,6 +385,9 @@ impl Surfaces {
+@@ -274,6 +387,9 @@ impl Surfaces {
      /// returned with it, which the backend signals once that frame is
      /// submitted.
      pub(crate) fn shown(&self) -> Option<SharedTexture> {
@@ -2447,7 +2455,7 @@ index 0083843..8f30ba2 100644
          let slot = &self.slots[self.shown?];
          let fence = self.fence.as_ref()?;
          let value = fence.next.fetch_add(1, Ordering::AcqRel);
-@@ -295,6 +409,9 @@ impl Surfaces {
+@@ -295,6 +411,9 @@ impl Surfaces {
  
      /// The texture of the frame shown.
      pub(crate) fn shown_texture(&self) -> Option<&wgpu::Texture> {

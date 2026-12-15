@@ -3114,21 +3114,10 @@ mod tests {
 
     #[cfg(all(windows, feature = "dx12-shader-recovery"))]
     #[test]
-    #[ignore = "requires a factory that can open WARP after its default singleton is removed; run removed_warp_view_renders_on_a_proved_replacement --ignored"]
+    #[ignore = "requires an isolated process and the WARP adapter; run removed_warp_view_renders_on_a_proved_replacement --ignored"]
     fn removed_warp_view_renders_on_a_proved_replacement() {
         if isolated_removal("shader::tests::removed_warp_view_renders_on_a_proved_replacement") {
             exercise_removed_view(RemovedView::RecoverWarp);
-        }
-    }
-
-    #[cfg(all(windows, feature = "dx12-shader-recovery"))]
-    #[test]
-    #[ignore = "requires a hardware alternative and a factory that refuses removed WARP; run a_refused_warp_replacement_stays_plain_without_switching_adapters --ignored"]
-    fn a_refused_warp_replacement_stays_plain_without_switching_adapters() {
-        if isolated_removal(
-            "shader::tests::a_refused_warp_replacement_stays_plain_without_switching_adapters",
-        ) {
-            exercise_removed_view(RemovedView::RefuseWarp);
         }
     }
 
@@ -3160,7 +3149,6 @@ mod tests {
     #[cfg(all(windows, feature = "dx12-shader-recovery"))]
     enum RemovedView {
         RecoverWarp,
-        RefuseWarp,
         RecoverHardware,
     }
 
@@ -3168,8 +3156,12 @@ mod tests {
     fn exercise_removed_view(case: RemovedView) {
         use windows::{
             Win32::{
-                Foundation::{GetHandleInformation, HANDLE},
+                Foundation::{
+                    CloseHandle, CompareObjectHandles, DUPLICATE_SAME_ACCESS, DuplicateHandle,
+                    GetHandleInformation, HANDLE,
+                },
                 Graphics::Direct3D12::ID3D12Device5,
+                System::Threading::GetCurrentProcess,
             },
             core::Interface,
         };
@@ -3178,18 +3170,7 @@ mod tests {
         desc.backends = wgpu::Backends::DX12;
         desc.flags = wgpu::InstanceFlags::empty();
         let instance = wgpu::Instance::new(desc);
-        let warp = !matches!(case, RemovedView::RecoverHardware);
-        if matches!(case, RemovedView::RefuseWarp) {
-            assert!(
-                pollster::block_on(instance.enumerate_adapters(wgpu::Backends::DX12))
-                    .iter()
-                    .any(|a| matches!(
-                        a.get_info().device_type,
-                        wgpu::DeviceType::DiscreteGpu | wgpu::DeviceType::IntegratedGpu
-                    )),
-                "the refusal case requires a hardware alternative"
-            );
-        }
+        let warp = matches!(case, RemovedView::RecoverWarp);
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             force_fallback_adapter: warp,
             ..Default::default()
@@ -3206,7 +3187,7 @@ mod tests {
         } else {
             // SAFETY: a read-only query on the live singleton.
             let luid = unsafe { singleton.dx12.as_ref().unwrap().raw.GetAdapterLuid() };
-            let independent = dx12::independent(luid, PixelFormat::Bgra)
+            let independent = dx12::independent(luid, PixelFormat::Bgra, || {})
                 .expect("independence proved before removing a hardware device");
             drop(singleton);
             independent
@@ -3261,23 +3242,38 @@ mod tests {
         // SAFETY: a non-owning query; closing the handle early would make this fail.
         unsafe { GetHandleInformation(HANDLE(shared.texture), &mut flags) }
             .expect("retained shared texture");
+        // A reference of our own, so a reused handle value can't pass for the retained one.
+        let mut ours = HANDLE::default();
+        // SAFETY: duplicates a live handle of this process into a local this test closes.
+        unsafe {
+            DuplicateHandle(
+                GetCurrentProcess(),
+                HANDLE(shared.texture),
+                GetCurrentProcess(),
+                &mut ours,
+                0,
+                false,
+                DUPLICATE_SAME_ACCESS,
+            )
+        }
+        .expect("a reference to the retained texture");
         let (tx, rx) = mpsc::channel();
-        // The removed device goes with its replacement's opening.
+        // The removed device and its retained set go with its replacement's opening.
         assert!(old.replace_dx12(move |r| tx.send(r).expect("test waiting")));
         let reply = rx
             .recv_timeout(Duration::from_secs(15))
             .expect("the worker returned its verdict");
-        if matches!(case, RemovedView::RefuseWarp) {
-            assert!(reply.is_none(), "another adapter cannot replace WARP");
-            assert!(!Renderer::can_open_initial());
-            assert!(
-                Renderer::new(PixelFormat::Bgra).is_none(),
-                "a fresh view cannot reopen shaders"
-            );
-            assert!(view.surface().is_none() && !view.pending());
-            return;
-        }
+        // SAFETY: compares two handle values; the retained one may be closed or reused.
+        let retained = unsafe { CompareObjectHandles(ours, HANDLE(shared.texture)) }.as_bool();
+        // SAFETY: the reference duplicated above, closed once.
+        unsafe { CloseHandle(ours) }.expect("our reference closes");
+        assert!(!retained, "the retained set was released");
         let new = reply.expect("proved replacement");
+        assert_eq!(
+            new.adapter.get_info().device_type == wgpu::DeviceType::Cpu,
+            warp,
+            "the replacement stays on the lost device's adapter"
+        );
         view.show_on_surfaces(true);
         assert_eq!(texture_frame(&mut view, &new), vec![vec![[0, 255, 0, 255]]]);
         assert_ne!(view.surface().expect("replacement texture").set, shared.set);

@@ -136,6 +136,7 @@ impl Renderer {
         independent(
             unsafe { self.dx12.as_ref()?.raw.GetAdapterLuid() },
             self.format,
+            || {},
         )
     }
 
@@ -177,14 +178,17 @@ impl Renderer {
         let format = self.format;
         Self::open_on_worker(
             move || {
-                // The retained sets' release calls into d3d12.dll, which their own device's
-                // drop can unload; the instance holds it loaded until they are gone.
+                // A retained set's slots can hold the last wgpu context that keeps d3d12.dll
+                // loaded, and its raw fence's release calls into it: the instance keeps it
+                // loaded through every drain.
                 let instance = self.instance.clone();
                 // wgpu waits for the queue as it drops, at once on a removed device.
                 drop(self);
-                crate::shader_surfaces::release_retired();
+                // Drained on every poll, so a set another surface retires late can't keep the
+                // adapter from offering a device.
+                let replacement = independent(luid, format, crate::shader_surfaces::release_retired);
                 drop(instance);
-                independent(luid, format)
+                replacement
             },
             done,
         );
@@ -258,13 +262,19 @@ fn waited(mut done: impl FnMut() -> bool) -> bool {
     true
 }
 
-pub(super) fn independent(luid: LUID, format: PixelFormat) -> Option<Renderer> {
+/// `each_poll` runs before each look for the adapter.
+pub(super) fn independent(
+    luid: LUID,
+    format: PixelFormat,
+    mut each_poll: impl FnMut(),
+) -> Option<Renderer> {
     let Some(sdk) = system_sdk() else {
         log::warn!("shaders: no system Direct3D 12 runtime for a replacement");
         return None;
     };
     let mut found = None;
     if !waited(|| {
+        each_poll();
         found = offered(luid, &sdk);
         found.is_some()
     }) {
