@@ -92,6 +92,9 @@ pub enum TaskResult {
     },
     /// The list no longer reads as the seek's result, so the reader starts again from First.
     Changed,
+    /// The search matches more than one read goes through, so it lists nothing: the reader asks
+    /// for more words.
+    Narrow,
 }
 
 /// A task list's tasks by saved state, over every task it holds, not only those on the page.
@@ -614,12 +617,17 @@ mod tests {
             request: 9,
             result: TaskResult::Changed,
         };
+        let narrow = DataToShell::TaskPage {
+            request: 9,
+            result: TaskResult::Narrow,
+        };
         for (page, bytes) in [
             (
                 window,
                 &[29, 9, 0, 0, 0, 1, 10, 7, 0, 0xac, 2, 1, 2, 3, 4, 10][..],
             ),
             (changed, &[29, 9, 1]),
+            (narrow, &[29, 9, 2]),
         ] {
             assert_eq!(postcard::to_allocvec(&page).expect("page"), bytes);
             assert_eq!(postcard::from_bytes::<DataToShell>(bytes), Ok(page.clone()));

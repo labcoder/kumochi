@@ -24,6 +24,8 @@ pub(super) struct TaskWindow {
     failed: Option<Read>,
     /// A delete is unanswered: no page replaces the one that holds its card until it is.
     held: bool,
+    /// The search has too many hits to list, so no page shows.
+    narrow: bool,
 }
 
 impl Default for TaskWindow {
@@ -37,6 +39,7 @@ impl Default for TaskWindow {
             turn: TaskSeek::First,
             failed: None,
             held: false,
+            narrow: false,
         }
     }
 }
@@ -92,13 +95,14 @@ impl Threads {
         self.tasks.as_ref().and_then(|window| window.totals)
     }
 
-    /// Browse's Tasks list starts again from the first page. Its totals stay until that page
-    /// replaces them, so the counts don't drop to the shown rows meanwhile.
+    /// Browse starts again from the first page. The current query keeps its Narrow result or
+    /// totals until a page replaces them. A query edit clears `listed` before restarting.
     pub(super) fn restart_tasks(&mut self) {
         if let Some(window) = &mut self.tasks {
             *window = TaskWindow {
                 totals: window.totals,
                 held: window.held,
+                narrow: self.listed && window.narrow,
                 ..TaskWindow::default()
             };
         }
@@ -124,6 +128,12 @@ impl Threads {
         if released && self.list_pending.is_none() {
             self.list_needed.get_or_insert(Read::Repair);
         }
+    }
+
+    /// The search has too many hits to list: Browse shows no page, turn or totals, and asks for
+    /// more words.
+    pub fn task_narrow(&self) -> bool {
+        self.tasks.as_ref().is_some_and(|window| window.narrow)
     }
 
     /// A delete is unanswered, so the page waits and no turn is taken.
@@ -181,8 +191,22 @@ impl Threads {
             window.failed = None;
         }
         match (result, elsewhere) {
+            (TaskResult::Narrow, _) => {
+                *window = TaskWindow {
+                    request: Some(request),
+                    narrow: true,
+                    ..TaskWindow::default()
+                };
+                self.rows = Vec::new();
+                self.list_needed = None;
+                self.reread.clear();
+                self.forget_task_pages(|_| true);
+            }
             (TaskResult::Window { tasks, .. }, Some(_)) => self.took(request, &pending, &tasks),
-            (TaskResult::Changed, Some(seek)) => self.forget_task_page(seek),
+            (TaskResult::Changed, Some(seek)) => {
+                self.forget_task_pages(|at| *at == seek);
+                self.list_needed.get_or_insert(Read::Repair);
+            }
             (
                 TaskResult::Window {
                     tasks,
@@ -221,26 +245,26 @@ impl Threads {
         self.failed = false;
     }
 
-    /// A page not shown no longer reads as it was read, so its rows' renames read the shown page,
-    /// once now and on later notices.
-    fn forget_task_page(&mut self, seek: TaskSeek) {
-        let gone = PageAt::Tasks(seek);
-        self.pages.retain(|_, at| *at != gone);
-        self.reread.retain(|at| *at != gone);
+    /// Task pages that no longer read as they were read, so their rows' renames read the shown
+    /// page, on later notices too.
+    fn forget_task_pages(&mut self, gone: impl Fn(&TaskSeek) -> bool) {
+        let gone = |at: &PageAt| matches!(at, PageAt::Tasks(seek) if gone(seek));
+        self.pages.retain(|_, at| !gone(at));
+        self.reread.retain(|at| !gone(at));
         for rename in self.unconfirmed.values_mut().flatten() {
-            if rename.after == gone {
+            if gone(&rename.after) {
                 rename.after = PageAt::Threads(None);
             }
         }
-        self.list_needed.get_or_insert(Read::Repair);
     }
 
-    /// The turns offered on the shown page; none while hidden, offline or before a page lands.
+    /// The turns offered on the shown page; none while hidden, offline, narrowed or before a page
+    /// lands.
     pub fn task_paging(&self) -> Option<Paging> {
         let window = self
             .tasks
             .as_ref()
-            .filter(|_| self.shown && self.connected)?;
+            .filter(|window| self.shown && self.connected && !window.narrow)?;
         let paging = Paging {
             shown: window.request?,
             previous: window.previous.is_some(),

@@ -9,6 +9,7 @@ use kumochi_protocol::message::{
 };
 use rusqlite::params;
 
+use super::task_page::{SEARCH_HITS, TaskRead};
 use crate::store::{Failure, RunEnd, Store};
 use crate::test_support::Scratch;
 
@@ -321,6 +322,107 @@ fn a_search_lists_and_counts_only_its_matching_tasks() {
 }
 
 /// 51 tasks changed at the same time, so the list is by descending id: 52 down to 2.
+/// What a search read within `hits` index hits found: its tasks' ids, Changed or Narrow.
+fn within(store: &Store, seek: TaskSeek, hits: usize) -> Result<Vec<u64>, &'static str> {
+    match (store.pages())
+        .task_rows(Some("needle"), seek, NOW, hits)
+        .expect("read")
+    {
+        TaskRead::Page(page) => Ok(page.rows.iter().map(|(row, _)| row.id.0).collect()),
+        TaskRead::Changed => Err("changed"),
+        TaskRead::Narrow => Err("narrow"),
+    }
+}
+
+fn hit_count(store: &Store) -> i64 {
+    store
+        .conn
+        .query_row(
+            "SELECT count(*) FROM events_fts WHERE events_fts MATCH '\"needle\"'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("hits")
+}
+
+/// Mutations: let the budget's own last hit narrow the search; count only shown hits; check a
+/// continuation's revision before the budget.
+#[test]
+fn a_search_past_its_hit_budget_is_narrowed_instead_of_listed() {
+    let scratch = Scratch::new("task-page-narrow");
+    let mut store = opened(&scratch);
+    store.main_thread().expect("main");
+    let mut matching: Vec<u64> = (0..3)
+        .map(|_| said(&mut store, "needle", RunEnd::Done).0)
+        .collect();
+    matching.reverse();
+    assert_eq!(hit_count(&store), 3);
+    assert_eq!(within(&store, TaskSeek::First, 3), Ok(matching.clone()));
+    assert_eq!(within(&store, TaskSeek::First, 2), Err("narrow"));
+    let unshown = said(&mut store, "other words", RunEnd::Done);
+    store
+        .conn
+        .execute(
+            "INSERT INTO events (thread, kind, text, created_ms) VALUES (?1, 'note', 'needle', 1)",
+            params![i64::try_from(unshown.0).expect("id")],
+        )
+        .expect("an unshown hit");
+    assert_eq!(hit_count(&store), 4);
+    assert_eq!(
+        within(&store, TaskSeek::First, 3),
+        Err("narrow"),
+        "a hit the list doesn't show still costs the read"
+    );
+    assert_eq!(within(&store, TaskSeek::First, 4), Ok(matching.clone()));
+    let TaskRead::Page(first) = (store.pages())
+        .task_rows(Some("needle"), TaskSeek::First, NOW, 4)
+        .expect("read")
+    else {
+        panic!("a page");
+    };
+    let edge = TaskEdge {
+        key: first.rows[0].1,
+        revision: first.revision,
+    };
+    assert_eq!(
+        within(&store, TaskSeek::After(edge), 4),
+        Ok(matching[1..].to_vec())
+    );
+    said(&mut store, "needle", RunEnd::Done);
+    assert_eq!(
+        within(&store, TaskSeek::After(edge), 4),
+        Err("narrow"),
+        "past the budget the list has no result to have changed from"
+    );
+}
+
+/// Mutation: answer a narrowed search as a changed list.
+#[test]
+fn a_search_one_hit_past_the_budget_answers_narrow() {
+    let scratch = Scratch::new("task-page-narrow-wire");
+    let mut store = opened(&scratch);
+    store.main_thread().expect("main");
+    let task = said(&mut store, "needle", RunEnd::Done);
+    store
+        .conn
+        .execute(
+            "WITH RECURSIVE n(i) AS (SELECT 2 UNION ALL SELECT i + 1 FROM n WHERE i < ?2)
+             INSERT INTO events (thread, kind, text, created_ms) SELECT ?1, 'user', 'needle', 1 FROM n",
+            params![i64::try_from(task.0).expect("id"), i64::try_from(SEARCH_HITS).expect("cap")],
+        )
+        .expect("hits up to the budget");
+    assert_eq!(hit_count(&store), i64::try_from(SEARCH_HITS).expect("cap"));
+    assert_eq!(
+        row_ids(&page(&store, Some("needle"), TaskSeek::First).tasks),
+        [task.0]
+    );
+    said(&mut store, "needle", RunEnd::Done);
+    assert_eq!(
+        result(&store, Some("needle"), TaskSeek::First),
+        TaskResult::Narrow
+    );
+}
+
 fn tied(name: &str) -> (Scratch, Store) {
     let (scratch, store, _) = seeded(name, 51);
     store
@@ -465,10 +567,64 @@ fn twenty_thousand_tasks_page_and_count_in_one_read() {
 }
 
 /// Prints the plain list's query plan, then how long a First and a deep After take at growing
-/// store sizes.
+/// store sizes, then how long a search's First takes at growing hit counts and fan-out, with each
+/// search's wall-clock window so a sampler can attribute memory to it.
 #[test]
 #[ignore = "a measurement, run by hand: cargo test -p kumochi-brain --lib measure_task_pages -- --ignored --nocapture"]
 fn measure_task_pages() {
+    measure_plain_pages();
+    // Hits, the tasks they spread over, and the budgets each is read under.
+    let cases: [(u32, u32, &[usize]); 8] = [
+        (10_000, 1_000, &[10_000, 9_999]),
+        (50_000, 5_000, &[50_000, 49_999]),
+        (100_000, 10_000, &[100_000, 99_999]),
+        (200_000, 20_000, &[200_000, 199_999]),
+        (500_000, 50_000, &[SEARCH_HITS]),
+        (1_000_000, 100_000, &[SEARCH_HITS]),
+        (200_000, 200_000, &[SEARCH_HITS]),
+        (1_000_000, 1_000_000, &[SEARCH_HITS]),
+    ];
+    let wall = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("after 1970")
+            .as_millis()
+    };
+    for (hits, tasks, budgets) in cases {
+        let (_scratch, store, ids) = seeded("task-page-measure-search", tasks);
+        store
+            .conn
+            .execute(
+                "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i + 1 < ?1)
+                 INSERT INTO events (thread, kind, text, created_ms)
+                 SELECT ?2 + i % ?3, 'user', 'needle in the report', 1 FROM n",
+                params![
+                    hits,
+                    i64::try_from(ids[0]).expect("id"),
+                    i64::try_from(ids.len()).expect("tasks")
+                ],
+            )
+            .expect("hits");
+        for &budget in budgets {
+            let (from, start) = (wall(), Instant::now());
+            let mut narrowed = false;
+            for _ in 0..10 {
+                let read = (store.pages())
+                    .task_rows(Some("needle"), TaskSeek::First, NOW, budget)
+                    .expect("read");
+                narrowed = matches!(read, TaskRead::Narrow);
+            }
+            let each = start.elapsed() / 10;
+            let to = wall();
+            let what = if narrowed { "narrowed" } else { "listed" };
+            println!(
+                "{hits} hits over {tasks} tasks, budget {budget}: {what} in {each:?} per read, from {from} to {to} ms"
+            );
+        }
+    }
+}
+
+fn measure_plain_pages() {
     for count in [1_000, 10_000, 50_000] {
         let (_scratch, store, ids) = seeded("task-page-measure", count);
         if count == 1_000 {

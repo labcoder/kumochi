@@ -188,6 +188,8 @@ pub enum List {
     Loading,
     Failed,
     Ready,
+    /// A search with too many hits to list: it asks for more words instead.
+    Narrow,
 }
 
 #[derive(Debug)]
@@ -276,6 +278,8 @@ pub fn overview<'a>(
     }
     let list = if !browse.online() {
         List::Offline
+    } else if browse.listed && browse.task_narrow() {
+        List::Narrow
     } else if browse.listed {
         List::Ready
     } else if browse.failed {

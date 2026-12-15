@@ -87,7 +87,7 @@ impl TasksState {
         let listed = |thread| {
             (cards.groups.iter()).any(|(_, group)| group.iter().any(|card| card.id == thread))
         };
-        if cards.list == List::Ready {
+        if matches!(cards.list, List::Ready | List::Narrow) {
             if (self.notice).with_untracked(|n| n.is_some_and(|(thread, _)| !listed(thread))) {
                 self.notice.set(None);
             }
@@ -549,6 +549,8 @@ fn status(cards: &Cards, strings: &Strings) -> (String, String) {
         List::Failed => one(Text::ThreadsFailed),
         _ if cards.too_long => one(Text::ThreadSearchTooLong),
         List::Loading => one(Text::TasksLoading),
+        // The pager's live line says it, so it's announced as well as shown.
+        List::Narrow => Default::default(),
         List::Ready if !cards.groups.is_empty() || cards.hidden > 0 || elsewhere(cards) => {
             Default::default()
         }

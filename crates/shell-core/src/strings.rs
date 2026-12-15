@@ -269,6 +269,7 @@ texts! {
     TasksNone => "tasks-none",
     TasksNoneLine => "tasks-none-line",
     TasksNoMatch => "tasks-no-match",
+    TasksNarrow => "tasks-narrow",
     TasksNeedYou => "tasks-need-you",
     TasksNeedsYou => "tasks-group-needs-you",
     TasksWorking => "tasks-group-working",
