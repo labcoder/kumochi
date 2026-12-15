@@ -1073,3 +1073,29 @@ fn bench_reactive_updates() {
         check_links();
     }
 }
+
+/// A node a run lets go keeps its slot, generation and value until the outermost run returns, so
+/// a read later in that run finds its last value; then the slot is freed.
+#[test]
+fn a_node_let_go_during_a_run_keeps_its_slot_until_the_outermost_run_returns() {
+    let trigger = signal(0);
+    let (row, sibling) = with_root(Test, || graph().owned_signal(7, Equals::Default));
+    let generation = graph().generation(sibling);
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let s = seen.clone();
+    let reader = computed(move || {
+        if get(trigger) == 1 {
+            dispose_owner(Test, row);
+            let kept = graph().live(sibling, generation, u32::MAX);
+            s.borrow_mut().push((kept, get(sibling)));
+        }
+        0
+    });
+    set(trigger, 1);
+    assert_eq!(*seen.borrow(), [(true, 7)]);
+    assert!(
+        !graph().live(sibling, generation, u32::MAX),
+        "freed once the run returned"
+    );
+    dispose(Test, reader);
+}

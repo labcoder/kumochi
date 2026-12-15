@@ -3339,6 +3339,18 @@ shown, so End or Latest is never followed by an older reader move carrying the c
 use, so Cargo runs its unit tests from the workspace. The `under` test runs only on a Mac:
 `cargo test -p nsh-platform-macos --lib under`.
 
+The `nsh-core` patch finishes a computation that a read earlier in its own run disposed, such as a
+list letting a row go while one of the row's memos catches up (OSC-1727). Upstream stops that run
+with `resume_unwind`, and Kumochi's release profile is `panic = "abort"`, so the shell ended there.
+Now a node disposed while any run is on the stack keeps its slot, generation and last value until
+the outermost run returns (`release_retired`), so the rest of the run reads what it last saw. A memo
+let go before it had a value computes once, untracked, on its first read. Probes (`try_get`,
+`try_set`, `is_live`, element refs and animated values) already call such a node gone. `set` on
+such a signal is dropped, while `update` stores its value, observed by no one. A run that replaces N rows peaks at about 2N slots until it returns. The same
+abort makes the component-failure display test-only in release: any other panic in a component
+still ends the shell, and so would one inside `svg::guarded`, which Kumochi doesn't use for
+untrusted SVG today.
+
 The core's patch also adds `ListLayout::follow_end_while`, `follow_end` as a bound setting that
 `None` turns off. Upstream sets following only as a list is made, so Chat made its list again each
 time the reader arrived at the end or left it, and the tasks that list's scope owned, such as Page

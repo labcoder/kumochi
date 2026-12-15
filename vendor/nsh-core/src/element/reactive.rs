@@ -148,10 +148,6 @@ thread_local! {
     static CURRENT: Cell<*mut r::Graph<Rust>> = const { Cell::new(std::ptr::null_mut()) };
 }
 
-/// Unwinds a computation that was disposed while it ran ([`Handle::expect`]):
-/// its result is no one's, so it stops quietly rather than as a failure.
-struct DisposedRun;
-
 // SAFETY: the graph is the one entered on this thread; the graph's
 // functions and the handles here take only short borrows of it.
 unsafe impl r::Host for Rust {
@@ -207,9 +203,6 @@ unsafe impl r::Host for Rust {
     fn call(self, f: &Func, prev: Value) -> Option<Value> {
         match std::panic::catch_unwind(AssertUnwindSafe(|| f.run(prev))) {
             Ok(value) => Some(value),
-            // The run was let go: `run_computation` discards whatever it
-            // returns.
-            Err(panic) if panic.is::<DisposedRun>() => None,
             Err(panic) => {
                 let message = super::component::panic_message(panic);
                 // SAFETY: a short borrow.
@@ -369,16 +362,22 @@ impl Handle {
         }
     }
 
+    /// Whether its node was not let go: false once its owner was disposed.
     fn live(self) -> bool {
+        graph().present(self.id, self.generation)
+    }
+
+    /// Whether its node still holds its slot: also while a node let go
+    /// during a run keeps its last value until the outermost run returns.
+    fn in_slot(self) -> bool {
         graph().live(self.id, self.generation, u32::MAX)
     }
 
     /// The node, or a panic naming where the handle was made.
     #[track_caller]
     fn expect(self, what: &str) -> u32 {
-        let g = graph();
-        if !g.live(self.id, self.generation, u32::MAX) {
-            disposed_handle(g.running_disposed(), what);
+        if !self.in_slot() {
+            disposed_handle(what);
         }
         self.id
     }
@@ -387,13 +386,7 @@ impl Handle {
 #[cold]
 #[inline(never)]
 #[track_caller]
-fn disposed_handle(running_disposed: bool, what: &str) -> ! {
-    // A read in a computation that a read before it disposed (a list
-    // letting the row go while one of the row's memos catches up):
-    // its sibling handles are gone with it. The run stops, unseen.
-    if running_disposed {
-        std::panic::resume_unwind(Box::new(DisposedRun));
-    }
+fn disposed_handle(what: &str) -> ! {
     panic!("{what} read or written after its owner was disposed");
 }
 
@@ -459,6 +452,10 @@ enum WriteCheck {
 #[inline(never)]
 fn check_signal_write(handle: Handle, value: &dyn Any) -> WriteCheck {
     let id = handle.id;
+    // Let go during this run: nothing observes it, so the write goes nowhere.
+    if graph().disposed(id) {
+        return WriteCheck::Gone;
+    }
     if let Some(equal) = graph().custom_equals(id).copied() {
         let old = graph().value(id).clone();
         let unchanged = old.as_deref().is_some_and(|old| equal(old, value));
@@ -533,7 +530,7 @@ fn read_value<T: 'static, R>(
 fn read_any(handle: Handle, what: &str, tracked: bool, ty: TypeId) -> ReadValue {
     let g = graph();
     if !g.live(handle.id, handle.generation, u32::MAX) {
-        disposed_handle(g.running_disposed(), what);
+        disposed_handle(what);
     }
     let id = handle.id;
     let value = if tracked {
@@ -746,7 +743,7 @@ impl<T: 'static> Kept<T> {
         // ends with `f`, which does not reach the graph.
         let graph = unsafe { &*graph };
         let Handle { id, generation } = self.handle;
-        if !graph.live(id, generation, u32::MAX) {
+        if !graph.present(id, generation) {
             return None;
         }
         graph.value(id).as_ref().map(f)
@@ -777,7 +774,7 @@ fn make_signal<T: 'static>(value: T, equals: Equals<Compare>) -> Signal<T> {
 }
 
 /// A signal node of the current owner; under [`DISPOSED`] one disposed at
-/// once, its handle naming nothing.
+/// once (within a run, it keeps its value until the outermost run returns).
 #[inline(never)]
 fn owned_signal(value: Value, equals: Equals<Compare>) -> Handle {
     let graph = graph();
@@ -802,6 +799,9 @@ fn take_signal_value(handle: Handle) -> Value {
 fn finish_signal_update(handle: Handle, value: Rc<dyn Any>) {
     if handle.live() {
         r::write(Rust, handle.id, Some(value));
+    } else if handle.in_slot() {
+        // Let go during this run: the value goes back, observed by no one.
+        drop(graph().replace_value(handle.id, Some(value)));
     }
 }
 
