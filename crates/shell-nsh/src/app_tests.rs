@@ -352,3 +352,47 @@ fn the_window_grant_admits_the_dock_its_panel_both_app_windows_and_the_quit_ques
     );
     assert!(access.allows_application(), "the root owns explicit quit");
 }
+
+/// The admitted profile folder is held only until the open answers or its bound passes: an open
+/// that never answers can't keep it, and a late answer still counts. Mutation: hold the folder
+/// until the open answers.
+#[test]
+fn the_profile_folder_is_released_at_the_open_s_answer_or_its_bound() {
+    struct Held(Rc<std::cell::Cell<bool>>);
+    impl Drop for Held {
+        fn drop(&mut self) {
+            self.0.set(true);
+        }
+    }
+    let mut cx = Context::from_waker(Waker::noop());
+    let released = Rc::new(std::cell::Cell::new(false));
+    let (answer, answers) = async_channel::bounded::<bool>(1);
+    let open = async move { answers.recv().await.unwrap_or(false) };
+    let mut waiting = pin!(opened_holding(
+        Held(Rc::clone(&released)),
+        open,
+        std::future::pending()
+    ));
+    assert_eq!(waiting.as_mut().poll(&mut cx), Poll::Pending);
+    assert!(!released.get(), "held while the open is out");
+    answer.try_send(true).expect("room for the answer");
+    assert_eq!(waiting.as_mut().poll(&mut cx), Poll::Ready(true));
+    assert!(released.get(), "released at the answer");
+
+    let released = Rc::new(std::cell::Cell::new(false));
+    let (answer, answers) = async_channel::bounded::<bool>(1);
+    let open = async move { answers.recv().await.unwrap_or(false) };
+    let mut late = pin!(opened_holding(
+        Held(Rc::clone(&released)),
+        open,
+        std::future::ready(())
+    ));
+    assert_eq!(late.as_mut().poll(&mut cx), Poll::Pending);
+    assert!(released.get(), "released at the bound, the open still out");
+    answer.try_send(true).expect("room for the answer");
+    assert_eq!(
+        late.as_mut().poll(&mut cx),
+        Poll::Ready(true),
+        "the late answer counts"
+    );
+}

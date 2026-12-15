@@ -260,6 +260,7 @@ fn a_first_sentence_speech_reaches_after_its_work_arrived_changes_the_rows() {
         started: Some(SegmentId(0)),
         finished: None,
         silent: false,
+        heard: false,
     };
     shell
         .chat
@@ -477,6 +478,7 @@ fn the_histories_follow_the_scene_the_presenter_has_on_screen() {
                         events: vec![step.clone()],
                         next: None,
                     },
+                    PageOf::Tasks { .. } => panic!("chat reads no task page"),
                 }
             })
             .collect()

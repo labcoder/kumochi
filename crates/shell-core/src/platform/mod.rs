@@ -90,6 +90,52 @@ pub use windows::{data_dir, keyboard_ticks, session_id};
 #[cfg(target_os = "macos")]
 pub(crate) use macos::keyboard_ticks;
 
+/// The profile's folder, for the system's file manager to open: this edition's product folder in
+/// the per-user data root, only while it's there and admitted, held as [`ProfileFolder`]. Reads
+/// the file system, so never on the UI thread.
+#[cfg(target_os = "macos")]
+pub use macos::profile_folder;
+
+/// The profile's folder, for the system's file manager to open: this edition's product folder in
+/// the per-user data root, only while it's there and admitted, held as [`ProfileFolder`]. Reads
+/// the file system, so never on the UI thread.
+#[cfg(windows)]
+pub use windows::profile_folder;
+
+/// No system here keeps a profile folder the shell knows.
+#[cfg(not(any(windows, target_os = "macos")))]
+pub const fn profile_folder() -> Option<ProfileFolder> {
+    None
+}
+
+/// The admitted profile folder and what admitted it, held until it drops: keep it until the open
+/// answers. On Windows the held folder itself can't be renamed or removed, so the open names the
+/// folder that was admitted; folders above it aren't pinned. A Mac descriptor can't pin a name, so
+/// there the open follows the admission by one hop off the blocking pool. Either way the file
+/// manager looks the name up again itself.
+#[must_use = "dropping the folder releases what admitted it"]
+pub struct ProfileFolder {
+    path: std::path::PathBuf,
+    _held: Box<dyn Send>,
+}
+
+impl ProfileFolder {
+    #[cfg_attr(
+        not(any(windows, target_os = "macos")),
+        expect(dead_code, reason = "no system here keeps a profile folder")
+    )]
+    fn new(path: std::path::PathBuf, held: impl Send + 'static) -> Self {
+        Self {
+            path,
+            _held: Box::new(held),
+        }
+    }
+
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+}
+
 #[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) const fn keyboard_ticks() -> u64 {
     0

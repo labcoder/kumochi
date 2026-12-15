@@ -54,6 +54,7 @@ pub fn scene_naming(message: &DataToShell) -> Option<Naming<'_>> {
         | DataToShell::StepCommit { .. }
         | DataToShell::RunEnd { .. }
         | DataToShell::ThreadList { .. }
+        | DataToShell::TaskPage { .. }
         | DataToShell::Page { .. }
         | DataToShell::PageFailed { .. }
         | DataToShell::SceneSnapshot { .. }

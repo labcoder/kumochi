@@ -2373,7 +2373,8 @@ async fn read_data<const WATCH_FATAL: bool>(
                     | kumochi_protocol::message::PageOf::EventsAfter { thread, .. } => {
                         Some(*thread)
                     }
-                    kumochi_protocol::message::PageOf::Threads { .. } => None,
+                    kumochi_protocol::message::PageOf::Threads { .. }
+                    | kumochi_protocol::message::PageOf::Tasks { .. } => None,
                 };
                 let Some(key) = queue.borrow_mut().admit_thread_page(epoch, request, thread) else {
                     return Ended::Broken("too many unanswered page requests");
@@ -2731,6 +2732,7 @@ impl<'a, 't> Link<'a, 't> {
             | DataToShell::Transcript(Transcript { run, .. })
             | DataToShell::SpeechPcm(SpeechPcm { run, .. }) => Owner::Run(*run),
             DataToShell::ThreadList { .. }
+            | DataToShell::TaskPage { .. }
             | DataToShell::Page { .. }
             | DataToShell::PageFailed { .. }
             | DataToShell::IssueCardRead { .. }

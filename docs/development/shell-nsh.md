@@ -251,15 +251,14 @@ The pop-out and the quit question still answer dormant.
 `Dock::tooltip`, which the root's status effect calls on the engine thread, so the item exists
 from the root's mount, while the link is still starting.
 - **Clicks.** The item has no menu of its own. A click sends `TrayMenu`, and the pump admits the
-  menu, holding capture, as it does on Windows. `Dock::tray_menu` then opens `popup_menu` at the
-  pointer. To NativeShell that is where it last saw a pointer event in one of the app's windows,
-  in that window's root view, or, if it holds no pointer (none yet, or forgotten when a hovered
-  window began letting clicks through), the mouse's screen location in that same root view. A
-  menu-bar click is not one of its pointer events, so the menu can open where the pointer last
-  crossed the dock rather than under the item (a first-light check). The pick goes
+  menu, holding capture, as it does on Windows. `Dock::tray_menu` then opens `popup_menu` with
+  no place, and the vendored backend puts it under the item while the mouse is on it, as a menu
+  of the item's own opens (see [the NativeShell pin](#the-nativeshell-pin)). The click's point is
+  unused. The pick goes
   back as `MenuClosed` once the menu closes, chosen or dismissed. The Mac
-  never sends `TrayClicked`, so a click only ever asks for the menu. A secondary click does
-  nothing yet: NativeShell sends it to the item's own menu, which it doesn't have (OSC-1433).
+  never sends `TrayClicked`, so a click only ever asks for the menu. A secondary click (or a
+  Control-click) asks too: the vendored backend reports one like a primary click when the item
+  has no menu of its own, where upstream sends it to that menu and so drops it (OSC-1433).
 - **Rows.** The rows match Windows' tray menu: the peek's Stop or Clear and an enabled Retry
   first, Open, Open as window, Settings, the dock positions with the placed one checked, then a
   disabled Retry and Quit.
@@ -268,7 +267,7 @@ from the root's mount, while the link is still starting.
   re-exports it.
 - **The dock's keys.** `REPORT` wires `Keys`, so `macos/keys.rs` makes the event tap once, and
   shell-core's `MacKeys` feeds the shared `Hold` (see [the dock's keys](#the-docks-keys)), whose talk Esc is a Carbon hot key on
-  Control+Option+Esc (`MacEscape::register_talk`); its press ends the gesture with a `Reset`. A
+  Control+Command+Esc (`MacEscape::register_talk`); its press ends the gesture with a `Reset`. A
   refused or lost tap tells the pump `KeysLost` and loses the hold, and a lost hold drops the tap.
   Plain Esc stays the pointer's own lease (`EscapeSource::Own`). The tap is also the shortcut
   router's listener (`macos/shortcut.rs`), so the default chord counts only on the router's
@@ -522,8 +521,33 @@ points. A custom point shows **Custom position** and describes its nearest prese
 selecting it; only an explicit pick requests a save. The projection follows pending and refused
 saves through the existing Settings state. A `GeneralPress` carries a name's text, so Settings
 presses aren't `Copy`, and its Debug
-prints only lengths. Show in the taskbar and Open when Windows starts aren't drawn: NativeShell has
-no taskbar entry to show, and starting with the system waits on its own work. Kumo's frame rate is
+prints only lengths. Show in the taskbar isn't drawn: NativeShell has no taskbar entry to show.
+**Open when Windows starts** is a switch over the system's own sign-in entry, its only record:
+nothing is saved beside it, so a choice the user made in Task Manager is what the row reads.
+
+- The platform's `Login` trait owns the entry. On Windows (`platform/windows/login.rs`) it is the
+  per-user Run value, named for the edition (`ProductIdentity::display_name`, so a Dev build
+  never touches an installed Kumochi) and holding this executable's quoted path, read with Task
+  Manager's Startup apps record of it (`login_state`). The Mac's `SMAppService` status is the
+  same contract, but its backend is dormant: `LOGIN` is false, nothing asks the system, and the
+  row isn't drawn.
+- General showing asks `GeneralPress::ReadLogin` where the system keeps an entry (as Voice asks
+  for its microphones), since Startup apps can change it meanwhile; a switch press asks
+  `OpenAtLogin` under the settings view it was pressed on. The pump keeps one read or change out
+  at a time (`LoginDisplay::busy`) and owes `Next::Login`, which the root runs on the blocking
+  pool: change, then read back. `NativeEvent::Login` brings the entry read back, which is the
+  row's state, whether the change was refused ("Windows said no to that one.") and whether the
+  read failed ("Couldn't read this from Windows.").
+- A user's Startup apps choice is theirs. The entry reads `OffInStartupApps`, the switch is
+  inert and says to turn it back on there, the adapter refuses to write over it, and nothing ever
+  touches that record. A disabled record left without a Run value reads Off, since Task Manager
+  lists no entry to turn back on; turning on writes the value, the read-back shows the Startup
+  apps line, and Task Manager now lists it. A Run value opening another path reads Off, and
+  turning on takes it over for this executable.
+- The installer doesn't remove the Run value yet: uninstalling leaves it pointing at a removed
+  executable, which Windows skips.
+
+Kumo's frame rate is
 a dropdown row under General; it saves with the appearance and shows Saving… and a refusal in its
 notes. A voice model's row is one line, what it does, its
 status and its size (`Strings::voice_model_line`, from the catalog's `installed_bytes`); the
@@ -1442,8 +1466,9 @@ host takes a stamp that decides only which host is admitted; which box writes th
 custody's, so an older editor can't overwrite them after a handover.
 
 Open as window asks `presence::wanted::Surfaces` for a window generation. The native owner
-reports `Shown` only after the new window is visible and focused; the reducer then hides the
-old panel. Back to the dock asks for a panel on the current tab and keeps the window until
+reports `Shown` and shows the contents once the new window is visible; the reducer then hides the
+old panel. Focus never gates that: Windows can refuse it to a window opened after the tray menu
+closes, and the requested tab's focus then waits for the first real focus. Back to the dock asks for a panel on the current tab and keeps the window until
 the panel reports `Activated`. A refused panel leaves the window open. Close hides the pop-out
 without quitting; close confirms the native window is hidden, not just minimized. Minimize leaves
 the dock at rest, and the shortcut, peek or tray open restores the existing window on the requested
@@ -1518,8 +1543,9 @@ repeat on its delivery line: Try again for one that was never sent, whatever its
 repeat carries no screenshot), and Ask again for one that may have been read (a broken-off
 answer, an unproven delivery, or no recorded delivery). Not delivered offers none: its cause's
 move mends it. The button's name is its label and the message's words. A press goes to the pump as
-`chat::Input::Repeat`, which asks `Runs` and decides it as a send is decided: it waits for its
-pair's `TextReady`, and one that would stop another task's run asks the box's question first,
+`chat::Input::Repeat`, which asks `Runs` and presses it through custody as a canned press
+(`Custody::press_canned`, sent as `Claimed::Repeat`): it waits for its pair's `TextReady`, and
+one that would stop another task's run asks the box's question first,
 whose Send and stop it sends the repeat and whose Not now spends the press. While it goes the
 button reads Sending… and can't be pressed, so the press hands the focus to the message box, as
 Send's does; a refusal shows its reason beside it, in a polite
@@ -1776,7 +1802,7 @@ sequenceDiagram
 
 - **One decision.** Custody's `press` decides a box's press from the pump's `Facts` (the pair's
   admission, main and the working task) and the press's source; a card's reply is decided the same
-  way. A repeat and Carry on still ask `presence::typing::decide` until they move onto custody. An offer carries F-5.4's one-use `TaskReplacement`, bound to the pair, target, working run
+  way. A repeat and Carry on are custody's canned presses, decided the same way with no source. An offer carries F-5.4's one-use `TaskReplacement`, bound to the pair, target, working run
   and draft; only `Runs::confirm_task_replacement` sends it, as a `ReplaceTask` naming that run.
 - **The question closes by itself.** After every pump event `compose_settle` drops it unless its
   visit is current and `Runs::replacement_stands` holds: a finished task, another selection, a new
@@ -2002,8 +2028,9 @@ A press goes on only from a card last posted under Needs you on the current Task
 overview open and words (`Model::card_ready`); another reply holding input's target is `TurnBusy`.
 Then custody decides it as any press, reading the working task as it would be with the card's task
 the target (`Runs::working_beside`), and lends nothing until it does: a stale source, a held item,
-a busy slot or a pair that can't take turns keeps the words with the box's notices, shown under the
-card (`TasksState::told`), and moves nothing. A press that waits for its pair's `TextReady` lends
+a busy slot or a pair that can't take turns keeps the words with the box's notices, told by the
+card's task (`BoxTold::Unsent`, never `Kept`, which is the box's) and shown under the card
+(`TasksState::told`) also if its field closed first, and moves nothing. A press that waits for its pair's `TextReady` lends
 only when its resume goes. Only a reply custody lets go or asks about lends input's target to the
 card's task (`Model::card_lend`, below); one whose task can't be targeted is `TurnBusy`. A reply that would stop another task's run asks the box's question
 under its field (`typing::replace_question`): the pump keeps custody's `Offer` and the one-use
@@ -2019,8 +2046,11 @@ or a pair that closed before the brain answered, brings the words home through c
 box's, also when the field has closed. Custody's `Told::Home` names the field that sent them, so
 the pump tells that card (`BoxTold::Unsent`): "Not sent. Your message is kept." or "Delivery
 unknown; check history." shows under it whether or not its field is open, without opening it or
-taking the focus, until the field is edited, sends, or is opened again. The notice is keyed by
-task, so another card's field never shows it. Esc on the card's question declines it as Not now
+taking the focus, until the field is edited, sends, or is opened again, or the card leaves a
+ready list (`TasksState::show`). A list offline or loading keeps it, so the "Delivery unknown" a lost
+pair gave a card still shows when the card comes back on the new pair. The notice is keyed by task, so another card's field never shows it.
+A focused field's keys reach only that field, so the reply reports Esc itself, through the
+host's `focus::Escape`, as the box does. Esc on the card's question declines it as Not now
 does; only the next Esc stops what moves.
 `Runs` keeps one target, so the reply selects the card's task, and the task stays the target until
 the brain answers that turn: one `select_thread` there and one `back_to_kumo` back, since each
@@ -2212,10 +2242,14 @@ each keep 8 points under their last row, so the fade along the conversation's to
 bar's foot, not its button. The line comes from Browse's row:
 "Stopped when you sent to <task>.", "Stopped when you asked in chat." or, for a stop this
 connection didn't make, "Stopped before it finished.", with **Carry on**. Carry on posts
-`TasksInput::CarryOn`; the pump pins it with `Runs::offer_carry_on` and sends "Carry on." as a new
-turn in that task, or, while another task works, opens the box's question with the same
-`CarryOn` (`Question::CarryOn`), which Send and stop it spends. A refusal is the box's notice, and
-gives nothing back to the box: `Runs::carry_on` forgets the sent words. The button is spent once
+`TasksInput::CarryOn`; the pump pins it with `Runs::offer_carry_on` and presses it through custody
+on the task's slot (`press_canned`), sending "Carry on." as a new turn in that task, or, while
+another task works, opening the box's question with the same `CarryOn` (`Question::Canned`), which
+Send and stop it spends. The slot stays reserved until the brain names the run, so the task's box
+pressed meanwhile is busy. A refusal, also one the brain gives after the frame ("Not sent. Try
+again."), shows under the line, politely, only while the head shows that task stopped on the run that offered
+the press (`Stopped::refused`), and goes once the brain names the run of a Carry on that went;
+no box is told and nothing comes back to one: `Runs::carry_on` forgets the sent words. The button is spent once
 per projection and hands the focus to the box. The peek's warning goes as soon as the task it
 names stops working (`Chat::hold_stops` checks `hold_warning`).
 
@@ -2247,6 +2281,9 @@ waiting in Tasks." with **Carry on** (`Chat::stopped_row`, drawn by `chat_view/r
   `on_task` shows Browse's task only while input is its own, so a task left open in Tasks doesn't
   take over. The lend ends in `tasks_settle` once no turn to the task is owed and no question
   about it is open, and input follows the tab again. A press once the task moved on sends nothing.
+  A refusal, a press while the first one goes included, shows under the note
+  (`StoppedRow::refused`) and nowhere else, only while the note still offers Carry on, and goes once
+  the brain names the run of the Carry on that went.
 
 #### Rename and delete
 
@@ -2839,7 +2876,14 @@ applies each call's steps at once.
   hold's at its recognition, so a newer hold refused at recognition leaves an older hold's tail to
   cross.
 - **Peek.** The turn begins at Listening (`PeekEvent::TurnBegan`) and ends with the hold
-  (`TurnEnded`, its ending from the last notice). While Listening, Kumo listens and line one says
+  (`TurnEnded`, its ending from the last notice). A run that takes the hold over (`Answering`
+  or `Done`) still releases its input there, but when its speech is bound on the open pair and
+  can sound, the turn stays with that run (`owner::answered_ending`): it ends `Spoken`, the
+  1.5 s linger, once the run is `Done` with its frontier `heard`; `Dropped` once its reply
+  shows with no speech announced before it (`Shown::speaks`, so a text- or drawing-only reply
+  ends the turn at its first text or step, as before), the run fails or stops, its speech stops
+  or can't sound, another run takes the pair's output, or the pair goes. A newer hold takes the turn
+  over without ending it. While Listening, Kumo listens and line one says
   so over the glance row. A notice whose turn ends `Failed` (`owner::ending`) opens the peek for
   the failure's linger (`PeekEvent::Failed`); until it passes, or a newer hold begins, Kumo's run
   is failed and line one is the notice's sentence in the destructive colour. A cancel, or a hold
@@ -2956,8 +3000,24 @@ keyboard or a live screen offer. Without both, no shortcut screenshot can be tak
 this session; the saved choice may apply after a restart. With both, the copy describes what an
 eligible default hold may send and notes that the local Claude Code process may keep a copy.
 This does not grant capture: the hold still needs its setting, recipient, cover and watch checks.
-Paper's Your files row with Open folder isn't drawn: no shell has a way to open the profile's
-folder yet. "Your data" holds Clear Kumo's chat, then Delete everything.
+"Your data" holds Clear Kumo's chat, then Delete everything. Privacy ends with Your files: its
+Open folder sends `PrivacyPress::OpenFolder`, which the pump admits like the switch and turns
+into `Next::ProfileFolder`. The root asks shell-core's `platform::profile_folder` on the blocking
+pool for this edition's product folder in the per-user data root (`%LOCALAPPDATA%` on Windows,
+Application Support on the Mac). It answers only while that folder exists and is admitted as the
+storage layer admits it: the user's own, through plain names, and no junction or link out of the
+profile. It never creates the folder: on Windows storage's `existing_product_folder` looks it
+up without making anything, as the Mac's `Support::product_folder` does. The answer is a
+`ProfileFolder` holding what admitted it, which the root keeps until NativeShell's `open_path`
+answers, or for 5 s if it doesn't, so Explorer or Finder shows that one path. On Windows the
+held handle may list the folder and shares read and write but not delete, so the folder itself
+can't be renamed or removed before the open, while Explorer can still list it and open what's in
+it; folders above it aren't pinned, so a moved or junctioned application data folder still works.
+A Mac descriptor can't pin a name, so there the open follows the admission by one hop off the
+blocking pool. The file manager looks the name up again itself in either case. Nothing else can be named,
+and the path isn't logged.
+If the folder isn't there or the system refuses, `NativeEvent::ProfileFolderFailed` puts a fixed
+line under the row until the next press or Settings visit.
 
 - Both ask first through `ui::question`: a solid alert dialog with Cancel first, which takes the
   focus, and the destructive answer last. Escape and Cancel close it; the backdrop does nothing.
@@ -3184,7 +3244,7 @@ that test red.
 ## The NativeShell pin
 
 The framework is consumed from upstream, `github.com/longbridge/nsh`, at one pinned revision:
-NativeShell v0.9.0, `24aaed6cad66d4456cbaae5145694dd9c1aafae0`. Three of its packages are carried
+NativeShell v0.9.0, `24aaed6cad66d4456cbaae5145694dd9c1aafae0`. Four of its packages are carried
 patched under `vendor/` (below). The pin is written in three `[workspace.dependencies]` entries
 in the root `Cargo.toml`, `nsh-core`, the Windows backend `nsh-platform-windows` and `nsh-base`, for the theme, with the
 same revision; the backend's and `nsh-base`'s default features are off, and the update and
@@ -3197,11 +3257,18 @@ tests on Windows and macOS). `deny.toml` bans its `updater`,
 `websocket`, `dev`, `js`, `zlib` and `crypto`. Unlike the Windows backend, it has no `net`,
 `webview` or `media` features: its URL-loading, web view and media code is always compiled. A
 remote image or web view is refused only by the capabilities the root declares, which grant no
-network host, so keep them that way. It's used from the git source, not carried under `vendor/`.
+network host, so keep them that way. It's carried under `vendor/` too (below).
 
 The backend enables `dx12-shader-recovery` for Kumo. It implies `shader` and requires the
 removal-safe wgpu-core used by the drawing renderer (see [render.md](render.md#the-carried-wgpu-core)).
 An ordinary build with `shader` alone does not opt into automatic teardown and replacement.
+Direct3D 12 opened no new device on an adapter while the process's own removed device on it
+lived, and a driver reset removes that one. So a replacement opens only after every view has let
+go of the lost device (`Surface::lose_shader`) and the recovery worker has dropped it
+(`Renderer::replace_dx12`). Then the worker waits up to two seconds for the adapter to be offered
+again: some references outlive that drop, and which ones is not shown yet. A shared texture's
+slots and fence that `Surfaces::drop` keeps also keep the device, so a fill drawn from shared
+textures when its device is removed gets no replacement yet (a follow-up to OSC-1690).
 
 The engine's patch also pins the shader renderer's Direct3D 12 compiler to Windows' FXC
 (`d3dcompiler_47.dll`). Every instance it opens, the first device's, a recovery replacement's and
@@ -3248,8 +3315,8 @@ since the last frame is copied, and a program that reads no clock (`Shader::anim
 only a direct `nsh.time` read) sees `nsh.time` as 0, so Kumo's built-ins are copied only when its
 size or scale changes.
 
-`nsh-core`, `nsh-engine` and `nsh-platform-windows` are carried under `vendor/`. Their published
-0.9.0 packages identify source revision `82eb033`, whose sources of these three packages are
+`nsh-core`, `nsh-engine`, `nsh-platform-windows` and `nsh-platform-macos` are carried under `vendor/`. Their published
+0.9.0 packages identify source revision `82eb033`, whose sources of these four packages are
 identical to the `24aaed6c` tag. Each `patch.diff` records the
 changes from that package, including restoring its NativeShell sibling dependencies to the
 same git revision. The root patches the existing `longbridge/nsh` source rather than adding
@@ -3258,6 +3325,24 @@ upgrade, re-vendor the packages and their Apache licence, reapply or retire the 
 and rerun the two Windows shader suites in NativeShell's source tree, where its test-only
 gallery and compatibility fixtures live.
 
+The macOS backend's patch opens a context menu given no place under the menu bar item while the
+mouse is on it (`tray::under_item`, OSC-1468). Upstream places such a menu where the backend last
+saw a pointer event in one of the app's windows, and a menu bar click isn't one, so the menu bar
+item's menu could open over the dock. It also reports a secondary click on an item with no menu
+of its own like a primary one (`tray::opens_menu`, OSC-1433); upstream sends it to that menu, so
+Kumochi's item, which has none, never heard it. Those two fixes are upstream-shaped: a later pin
+that has them retires them. The patch also gives Chat the typed reader samples the Windows
+backend sends (OSC-1672). The Mac backend has its own scroll engine, which only reported
+offsets, so Chat never saw reading on the Mac: it kept following, and a window handoff or changed
+rows restored to the end. Like the carried `nsh-core` engine, it now tells reader input (wheel,
+trackpad and its glide, thumb, keys, selection autoscroll, release snaps) from commands, reveals,
+clamps and zoom. A reader move on a viewport with a `reader_scope` sends its first visible marked
+row and inset (`scroll::reader_sample`). A counted scroll command drops trackpad input not yet
+shown, so End or Latest is never followed by an older reader move carrying the command's count.
+`cargo test -p nsh-platform-macos --lib reader_input` and `--lib a_counted_command` check them. The patch also drops the package's dev-dependencies, which only its integration tests
+use, so Cargo runs its unit tests from the workspace. The `under` test runs only on a Mac:
+`cargo test -p nsh-platform-macos --lib under`.
+
 The Windows backend's patch keeps the process's multithreaded apartment alive
 (`CoIncrementMTAUsage`) once `richedit::lib` loads `msftedit.dll`. msftedit keeps COM objects
 such as the spell checker for the whole process; without that hold, when the last apartment
@@ -3265,7 +3350,9 @@ ends COM unloads their DLLs while msftedit still uses them. The backend's three 
 tests run only with the `svg` feature, which Kumochi's build leaves off. Text on Windows is
 greyscale-antialiased on every target since 0.9 (ClearType level 0), so the patch makes the
 motion-cache text tests assert no colour fringes; upstream's versions skip that check on every
-host. CI doesn't run the vendored tests: `cargo test -p nsh-platform-windows --lib` does, with
+host. A file request whose worker thread can't start is answered failed at once
+(`file_requests::answer_unstarted`); upstream only logs it, so Open folder's caller waited for
+good and never showed its failure line. CI doesn't run the vendored tests: `cargo test -p nsh-platform-windows --lib` does, with
 NativeShell's `examples/gallery` fonts and animations copied to `examples/gallery` at the
 repository root.
 
@@ -3289,7 +3376,9 @@ frames have the placement's pixels, the clips around it are rectangles and it is
 no view reads what is behind it, and its frames are shared with the window's device. The main
 window never hosts. A frame that finds it moved, resized or no longer eligible sends its frames
 back to shared textures. The visual stays placed until one of them can be drawn, and that frame
-drops it. Promoting draws a whole window frame that places the visual and still draws the
+drops it. A pass the window's frame draws offscreen (a filter, a perspective, a motion cache's
+capture) can show no visual, so a fill it meets leaves the same way, its visual kept where the
+window last placed it; a window holding a hosted fill is not motion-cached. Promoting draws a whole window frame that places the visual and still draws the
 fill's shared frame under it. Only after that frame do the fill's frames go to the visual, and
 the window frame after the visual shows one stops drawing the fill; a frame that finds the
 visual already showing composes it without drawing. Acquiring a frame never waits: the renderer's
@@ -3299,7 +3388,8 @@ its configuration (a refused one, a lost device) or fails to give a texture thre
 row is dropped, and the fill is drawn again; an opaque window never asks to host. Hiding or
 closing the window, removing the layer and replacing the Direct3D 12 device end hosting at once:
 the visual's content is cleared and committed before the surface goes, so a hidden dock holds no
-swap chain. Snapshots draw fills only from textures, so they miss a hosted one (a `shortcut:`
+swap chain. A fill whose window hid renders one frame to shared textures right away, collected as
+it comes back into sight, so the window's first frame after the show draws it. Snapshots draw fills only from textures, so they miss a hosted one (a `shortcut:`
 in `host.rs`). The hosting tests (`app_window/hosting_tests.rs`) need a GPU, so all of them are
 `#[ignore]`d: each runs by name with `--ignored`, locally, not in CI, and fails rather than skips
 without one. Some use nsh-engine's `test-support` hooks
@@ -3314,8 +3404,8 @@ hold, and checks that a display capture of its rectangle reads only a solid back
 checks that hosting ends and resumes on the replacement.
 
 The shared scroll owner distinguishes actual reader movement, including the continuation
-of a wheel, drag or key animation, from scroll commands and layout clamps. On Windows a
-named viewport can opt in with `on_reader_scroll`. Its receipt carries the mounted host
+of a wheel, drag or key animation, from scroll commands and layout clamps. On Windows and the
+Mac a named viewport can opt in with `on_reader_scroll`. Its receipt carries the mounted host
 id, viewport, offset, displacement and the leading visible cell's mounted row id, size
 and signed inset. A recycled cell needs a named row at its outer view (or inside single-child
 wrappers). Without a mounted, unambiguously placed row the receipt carries movement but no

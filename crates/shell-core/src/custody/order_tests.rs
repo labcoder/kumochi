@@ -627,7 +627,11 @@ impl World {
                 };
                 let before = format!("{:?}", self.c);
                 let facts = self.facts(None);
-                let pressed = self.c.press(self.editors[i].source, kind, &facts);
+                let pressed = if kind == Kind::Canned {
+                    self.c.press_canned(self.editors[i].slot, &facts)
+                } else {
+                    self.c.press(self.editors[i].source, kind, &facts)
+                };
                 self.pressed(i, pressed, kind, &before);
             }
             Step::Ask(which) => {

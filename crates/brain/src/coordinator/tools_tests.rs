@@ -264,16 +264,17 @@ fn same_tool_calls_settle_in_answer_order_with_their_own_outcomes() {
         rows,
         [
             crate::store::ToolCallEvent {
-                call: 1,
-                tool: Tool::Other,
-                outcome: CallOutcome::Error
-            },
-            crate::store::ToolCallEvent {
                 call: 0,
                 tool: Tool::Other,
                 outcome: CallOutcome::Done
             },
-        ]
+            crate::store::ToolCallEvent {
+                call: 1,
+                tool: Tool::Other,
+                outcome: CallOutcome::Error
+            },
+        ],
+        "stored in the order they started, as the shell lists them"
     );
 }
 

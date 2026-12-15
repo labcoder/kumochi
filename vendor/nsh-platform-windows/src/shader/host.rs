@@ -125,6 +125,7 @@ impl Hosted for HostedShader {
             && let Some(shader) = state.shader.as_mut()
         {
             end(shader);
+            super::hid(shader, self.id);
         }
     }
 }
@@ -141,15 +142,25 @@ pub(super) fn fill(
     draw: impl FnOnce(&mut DrawCx<'_>) -> bool,
 ) {
     if !cx.hosts {
-        // Not a pass that may compose it (a snapshot, a picture drawn
-        // offscreen, a window that cannot): it decides nothing. A hosted fill
-        // has no frame in a texture; looking for one forgets the frame it had
-        // opened, so the window's next frame finds it ineligible and leaves
-        // hosting the usual way, its visual kept until a frame can be drawn.
+        // Not a frame of a window that may compose it (a snapshot, a window
+        // that cannot): it decides nothing. A hosted fill has no frame in a
+        // texture; looking for one forgets the frame it had opened, so the
+        // window's next frame finds it ineligible and leaves hosting the usual
+        // way, its visual kept until a frame can be drawn.
         // shortcut: snapshots (`nsh test --attach`, popup pictures, synth
         // screenshots) miss a hosted fill; copy its last presented buffer into
         // a shared texture when one asks, if they need it.
         draw(cx);
+        return;
+    }
+    #[cfg(test)]
+    let draw = |cx: &mut DrawCx<'_>| {
+        let drawn = draw(cx);
+        BITMAPS.with(|b| b.set(b.get() + u32::from(drawn)));
+        drawn
+    };
+    if cx.inner {
+        offscreen(cx, state, shader, draw);
         return;
     }
     let at = cx.placement(cx.transform, size, state.radii());
@@ -163,12 +174,6 @@ pub(super) fn fill(
         None => 0,
     };
     shader.settle.set((hostable, serial, still));
-    #[cfg(test)]
-    let draw = |cx: &mut DrawCx<'_>| {
-        let drawn = draw(cx);
-        BITMAPS.with(|b| b.set(b.get() + u32::from(drawn)));
-        drawn
-    };
     match &shader.host {
         Host::Drawn => {
             if draw(cx) && still >= SETTLE && !shader.host_refused {
@@ -208,6 +213,46 @@ pub(super) fn fill(
                 cx.compose_at(&(item.clone() as Rc<dyn Hosted>), at);
             }
         }
+    }
+}
+
+/// A fill in a pass the window's frame draws offscreen (a filter, a
+/// perspective, a motion cache's capture), where its visual can show
+/// neither: it leaves hosting, its visual kept where the window last placed
+/// it until a frame of it can be drawn there. It never settles there.
+fn offscreen(
+    cx: &mut DrawCx<'_>,
+    state: &ViewState,
+    shader: &ShaderState,
+    draw: impl FnOnce(&mut DrawCx<'_>) -> bool,
+) {
+    shader.settle.set((None, shader.view.frame().serial, 0));
+    match &shader.host {
+        Host::Drawn => {
+            draw(cx);
+        }
+        Host::Promoting(_) if !shader.view.visual_shown() => {
+            draw(cx);
+            ask(&shader.surface, state.id, Ask::Drop);
+        }
+        Host::Promoting(item) | Host::Hosted(item) => {
+            ask(&shader.surface, state.id, Ask::Leave);
+            keep(cx, item);
+        }
+        Host::Leaving(item) => {
+            if draw(cx) {
+                ask(&shader.surface, state.id, Ask::Drop);
+            } else {
+                keep(cx, item);
+            }
+        }
+    }
+}
+
+/// Keeps `item`'s visual where the window last placed it.
+fn keep(cx: &mut DrawCx<'_>, item: &Rc<HostedShader>) {
+    if let Some(at) = (item.portal.placed()).filter(|_| cx.composes_in(item.portal.composition())) {
+        cx.keep(&(item.clone() as Rc<dyn Hosted>), at);
     }
 }
 

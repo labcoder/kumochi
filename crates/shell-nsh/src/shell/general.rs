@@ -7,8 +7,9 @@ use kumochi_shell_core::settings::Save;
 
 use super::tray::{Decision, Reply};
 use super::voice_settings::{Admission, SettingsHost};
-use super::{Pick, Request, Shell};
-use crate::platform::settings_view::{GeneralPress, NameInput};
+use super::{Next, Owed, Pick, Request, Shell};
+use crate::platform::settings_view::{GeneralPress, LoginBusy, NameInput};
+use crate::platform::{LoginChange, LoginState};
 
 impl Shell {
     pub(super) fn general_pressed(
@@ -42,6 +43,26 @@ impl Shell {
                     .filter(|session| session.open() && session.generation() == generation)
                     .map(|session| (&self.link, session));
                 self.prefs.apply_save(Save::WarnOnWorkingQuit(on), pair);
+            }
+            GeneralPress::OpenAtLogin(on) => {
+                let from = if on { LoginState::Off } else { LoginState::On };
+                if self.login.offered && self.login.busy.is_none() && self.login.state == Some(from)
+                {
+                    self.login.busy = Some(LoginBusy::Changing);
+                    self.login.refused = false;
+                    let to = if on {
+                        LoginChange::On
+                    } else {
+                        LoginChange::Off
+                    };
+                    self.owed.push(Owed::Next(Next::Login(Some(to))));
+                }
+            }
+            GeneralPress::ReadLogin => {
+                if self.login.offered && self.login.busy.is_none() {
+                    self.login.busy = Some(LoginBusy::Reading);
+                    self.owed.push(Owed::Next(Next::Login(None)));
+                }
             }
         }
         None

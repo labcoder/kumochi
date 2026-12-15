@@ -2161,6 +2161,21 @@ impl Session {
         self.io.speaking.store(speech);
     }
 
+    /// Binds `run`'s speech to this pair; the returned hook publishes its frontier as its worker
+    /// would.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn speak_for_tests(&self, run: RunId) -> impl Fn(crate::speaker::Frontier) + use<> {
+        let (changed, _woken) = async_channel::bounded(1);
+        let speech = crate::speaker::queued::Speech::new(
+            changed,
+            crate::voice::level::VoiceLevel::default(),
+        );
+        self.io
+            .speaking
+            .store(Some(Arc::new((run, speech.clone()))));
+        move |level| speech.reached(level)
+    }
+
     /// The credit granted and not yet sent.
     pub fn granted(&self) -> u32 {
         self.io.bytes.load(Ordering::SeqCst)

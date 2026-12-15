@@ -1,6 +1,6 @@
 //! The menu bar item, through `NativeShell`'s tray. It's set as the root mounts with no menu of its
 //! own: a click asks the pump, which admits the menu, and with it holds capture, before the menu
-//! opens at the pointer, and hears the pick when it closes. Its rows match Windows' tray menu.
+//! opens under the item, and hears the pick when it closes. Its rows match Windows' tray menu.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -37,10 +37,9 @@ fn shown() -> MutexGuard<'static, Shown> {
     SHOWN.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-// shortcut: NativeShell sends a secondary click to the item's own menu, which it doesn't have, so
-// only a primary click asks; route both once NativeShell reports it (OSC-1433).
-/// Sets the item with `text` as its tooltip, on the engine thread. A click asks the pump for the
-/// menu; the point is unused, since the menu opens at the pointer.
+/// Sets the item with `text` as its tooltip, on the engine thread. A click, primary or secondary
+/// (the vendored backend reports a secondary one, since the item has no menu of its own), asks the
+/// pump for the menu; the point is unused, since the menu opens under the item.
 pub(super) fn tooltip(text: String, natives: &Sender<NativeEvent>) {
     let natives = natives.clone();
     set_tray(tray().tooltip(text).on_click(move |_| {
@@ -63,8 +62,10 @@ pub(super) fn placed(position: usize) {
     shown().position = position;
 }
 
-/// Opens the admitted menu for `ticket` at the pointer, on the engine thread, from a task `root`
+/// Opens the admitted menu for `ticket` under the item, on the engine thread, from a task `root`
 /// owns, and tells `natives` what was picked once it closes; with no item, it closes unpicked.
+/// It gives the menu no place: the vendored backend then opens it under the item while the mouse is
+/// on it, where a click left it (OSC-1468), and a place would override that.
 pub(super) fn menu(
     ticket: Ticket,
     escape: Option<Escape>,
@@ -461,13 +462,14 @@ mod tests {
 
         ask.try_send(Ticket::new(1)).expect("asked");
         core.run_component_tasks();
-        let items = desktop(core.commit())
+        let (items, at) = desktop(core.commit())
             .into_iter()
             .find_map(|command| match command {
-                DesktopCommand::PopupMenu { items, .. } => Some(items),
+                DesktopCommand::PopupMenu { items, at } => Some((items, at)),
                 _ => None,
             })
             .expect("the menu");
+        assert_eq!(at, None, "the backend places it under the item");
         let MenuItem::Action(retry) = &items[0] else {
             panic!("Retry leads: {items:?}");
         };

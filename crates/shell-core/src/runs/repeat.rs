@@ -89,6 +89,13 @@ impl Runs {
         }
     }
 
+    /// The asked repeat won't go, for `why`: its row says so.
+    pub fn refuse_asked_repeat(&mut self, why: RepeatRefusal) {
+        if let Some(event) = self.repeat_asked() {
+            self.repeating = Some(Repeating::Refused { event, why });
+        }
+    }
+
     /// Drops the asked repeat, as the task question's Not now does.
     pub fn drop_repeat(&mut self) {
         self.repeating

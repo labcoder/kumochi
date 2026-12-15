@@ -104,7 +104,8 @@ impl Drop for Packet {
 pub(crate) struct Speech {
     base: Instant,
     until: Arc<AtomicU64>,
-    /// The playback frontier, packed: started and finished as id + 1 (0 for none), and silent.
+    /// The playback frontier, packed: started and finished as id + 1 (0 for none), heard and
+    /// silent.
     frontier: Arc<AtomicU64>,
     changed: async_channel::Sender<()>,
     /// What the speaker plays, shared by every run of one output owner.
@@ -163,17 +164,21 @@ impl Speech {
     }
 
     /// Publishes how far playback has got, waking the reader only when it moved.
-    fn reached(&self, level: crate::speaker::Frontier) {
+    pub(crate) fn reached(&self, level: crate::speaker::Frontier) {
         let mark = |id: Option<SegmentId>| id.map_or(0, |id| u64::from(id.0) + 1);
         let silent = level.silent || self.frontier.load(Ordering::Acquire) >> 63 == 1;
-        let packed = mark(level.started) | mark(level.finished) << 32 | u64::from(silent) << 63;
+        let packed = mark(level.started)
+            | mark(level.finished) << 32
+            | u64::from(level.heard) << 62
+            | u64::from(silent) << 63;
         if self.frontier.swap(packed, Ordering::AcqRel) != packed {
             let _woken = self.changed.try_send(());
         }
     }
 
-    /// No more sound comes for this run: its playback stopped, by Esc, a revoke or a fault.
-    fn silenced(&self) {
+    /// No more sound comes for this run: its playback stopped, by Esc, a revoke or a fault, or
+    /// it was bound with talk-back off.
+    pub(crate) fn silenced(&self) {
         if self.frontier.fetch_or(1 << 63, Ordering::AcqRel) >> 63 == 0 {
             let _woken = self.changed.try_send(());
         }
@@ -191,8 +196,9 @@ impl Speech {
         crate::speaker::Frontier {
             run,
             started: mark(packed),
-            finished: mark(packed >> 32 & 0x7fff_ffff),
+            finished: mark(packed >> 32 & 0x3fff_ffff),
             silent: packed >> 63 == 1,
+            heard: packed >> 62 & 1 == 1,
         }
     }
 

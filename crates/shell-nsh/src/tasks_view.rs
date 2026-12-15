@@ -12,7 +12,7 @@ use nsh_core::element::{
     Accessible, AdaptiveColor, Element, ElementRef, FontWeight, IntoElement, IntoReactive,
     ParentElement, ReadSignal, SharedString, Signal, StyleRefinement, Styled, cleanup, computed,
     each, effect, element_ref, px, request_animation_frame, scroll, signal, stored, text,
-    untracked, view, when,
+    untracked, use_context, view, when,
 };
 use nsh_core::{LiveRegion, SubmitBehavior};
 
@@ -75,6 +75,20 @@ impl TasksState {
             asking: signal(None),
             ..self
         }
+    }
+
+    /// The pump's cards. A notice goes with its card, so one whose card left a ready list doesn't
+    /// show again if the card comes back; a list offline or loading keeps it.
+    pub(crate) fn show(self, cards: Cards) {
+        let listed = |thread| {
+            (cards.groups.iter()).any(|(_, group)| group.iter().any(|card| card.id == thread))
+        };
+        if cards.list == List::Ready
+            && (self.notice).with_untracked(|n| n.is_some_and(|(thread, _)| !listed(thread)))
+        {
+            self.notice.set(None);
+        }
+        self.cards.set(cards);
     }
 
     /// The pump's answer to a rename: none closes the editor; a reason keeps it open under it.
@@ -780,6 +794,7 @@ fn reply<S: Fn(TasksInput) + Clone + 'static>(
     let open_label = strings.get(Text::TasksOpenTask);
     let field = element_ref();
     drop(request_animation_frame(move |_| field.focus()));
+    let escape = use_context::<focus::Escape>();
     view()
         .element_ref(&part)
         .flex_col()
@@ -820,6 +835,13 @@ fn reply<S: Fn(TasksInput) + Clone + 'static>(
                         .on_submit(move |_: &str| {
                             if sendable() {
                                 editor.press();
+                            }
+                        })
+                        .on_key_press(move |key: &str| {
+                            if key == "Escape"
+                                && let Some(focus::Escape(escape)) = &escape
+                            {
+                                escape();
                             }
                         })
                         .flex_1()

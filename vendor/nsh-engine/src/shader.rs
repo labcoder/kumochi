@@ -3200,9 +3200,10 @@ mod tests {
         let old = if warp {
             singleton
         } else {
-            let independent =
-                dx12::independent(&singleton.dx12.as_ref().unwrap().raw, PixelFormat::Bgra)
-                    .expect("independence proved before removing a hardware device");
+            // SAFETY: a read-only query on the live singleton.
+            let luid = unsafe { singleton.dx12.as_ref().unwrap().raw.GetAdapterLuid() };
+            let independent = dx12::independent(luid, PixelFormat::Bgra)
+                .expect("independence proved before removing a hardware device");
             drop(singleton);
             independent
         };
@@ -3257,9 +3258,8 @@ mod tests {
         unsafe { GetHandleInformation(HANDLE(shared.texture), &mut flags) }
             .expect("retained shared texture");
         let (tx, rx) = mpsc::channel();
+        // The removed device goes with its replacement's opening.
         assert!(old.replace_dx12(move |r| tx.send(r).expect("test waiting")));
-        assert!(!old.replace_dx12(|_| panic!("duplicate admission")));
-        drop(old);
         let reply = rx
             .recv_timeout(Duration::from_secs(15))
             .expect("the worker returned its verdict");
@@ -3281,7 +3281,6 @@ mod tests {
         assert!(new.dx12_removed());
         view.reset_renderer();
         assert!(!new.replace_dx12(|_| panic!("second loss was not terminal")));
-        drop(new);
         assert!(view.surface().is_none());
     }
 

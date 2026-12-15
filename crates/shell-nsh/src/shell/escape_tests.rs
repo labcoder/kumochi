@@ -380,6 +380,7 @@ fn started(shell: &mut Shell, segment: u32) {
         started: Some(SegmentId(segment)),
         finished: segment.checked_sub(1).map(SegmentId),
         silent: false,
+        heard: false,
     };
     shell.chat.runs_mut().frontier(level, Instant::now());
 }

@@ -33,6 +33,9 @@ pub struct Frontier {
     /// No sound is coming: the worker paces this run with no physical route, or its playback
     /// stopped. Once set, it stays set.
     pub silent: bool,
+    /// Every sample the run admitted so far was presented on a physical route, at least one was,
+    /// and no stop was asked. Lost, discarded or stopped audio clears it for good.
+    pub heard: bool,
 }
 
 /// Commands observed by the capture-inhibit fixtures.

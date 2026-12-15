@@ -1018,6 +1018,9 @@ impl OutputOwner {
                 }
             }
             let silent = !preview && owner.talk_back == Some(false);
+            if silent {
+                speech.silenced();
+            }
             owner.active = Some(Active {
                 id: run,
                 preview,

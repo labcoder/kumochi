@@ -11,3 +11,4 @@
 /vendor/nsh-engine/** -text
 /vendor/nsh-gpu/** -text
 /vendor/nsh-platform-windows/** -text
+/vendor/nsh-platform-macos/** -text

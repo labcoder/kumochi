@@ -973,10 +973,10 @@ fn card_told(
             Owed::Next(Next::Compose(Told::Box(BoxTold::Write(write)))) if write.editor.0 > 100 => {
                 writes.push((ThreadId(write.editor.0 - 100), write));
             }
-            Owed::Next(Next::Compose(Told::Box(BoxTold::Kept { editor, text })))
+            Owed::Next(Next::Compose(Told::Box(BoxTold::Kept { editor, .. })))
                 if editor.0 > 100 =>
             {
-                told.push((ThreadId(editor.0 - 100), Submission::Refused(text)));
+                panic!("a card's refusal is told by its task, not its field");
             }
             Owed::Next(Next::Compose(Told::Box(BoxTold::Unsent { thread, text }))) => {
                 told.push((thread, Submission::Refused(text)));
@@ -2146,7 +2146,6 @@ fn box_told(shell: &mut Shell) -> (Vec<Submission>, Option<bool>) {
     let (mut told, mut asking) = (Vec::new(), None);
     for owed in shell.owed.drain(..) {
         match owed {
-            Owed::Next(Next::Compose(Told::Answered { submission, .. })) => told.push(submission),
             Owed::Next(Next::Compose(Told::Box(BoxTold::Clear { .. }))) => {
                 told.push(Submission::Sent);
             }
@@ -2160,8 +2159,28 @@ fn box_told(shell: &mut Shell) -> (Vec<Submission>, Option<bool>) {
     (told, asking)
 }
 
-/// Carry on sends one new turn into the stopped task; pressed again before the brain answers,
-/// nothing more goes. Mutation: skip `offer_carry_on`'s check, or send to Kumo's thread.
+/// What one settle told the open task's head and the boxes: the head's Carry on refusal as last
+/// posted, and how many tells any box got.
+fn carry_on_told(shell: &mut Shell) -> (Option<Text>, usize) {
+    shell.chat_settle(Instant::now());
+    let (mut head, mut boxed) = (None, 0);
+    for owed in shell.owed.drain(..) {
+        match owed {
+            Owed::Next(Next::Tasks(cards)) => {
+                if let Opened::Task { stopped, .. } = cards.open {
+                    head = stopped.and_then(|stopped| stopped.refused);
+                }
+            }
+            Owed::Next(Next::Compose(Told::Box(_))) => boxed += 1,
+            _ => {}
+        }
+    }
+    (head, boxed)
+}
+
+/// Carry on sends one new turn into the stopped task and tells no box; pressed again before the
+/// brain answers, nothing more goes and its head says why until the brain names the run.
+/// Mutation: skip `offer_carry_on`'s check, or send to Kumo's thread.
 #[test]
 fn carry_on_sends_one_turn_into_the_stopped_task() {
     let (mut shell, visit, sent) = stopped_open();
@@ -2171,10 +2190,7 @@ fn carry_on_sends_one_turn_into_the_stopped_task() {
             Instant::now(),
         );
     }
-    assert_eq!(
-        box_told(&mut shell).0,
-        [Submission::Sent, Submission::Refused(Text::TurnBusy)]
-    );
+    assert_eq!(carry_on_told(&mut shell), (Some(Text::TurnBusy), 0));
     assert_eq!(
         typed(&sent),
         [DataToBrain::TextSubmit {
@@ -2184,10 +2200,95 @@ fn carry_on_sends_one_turn_into_the_stopped_task() {
             text: "Carry on.".into(),
         }]
     );
+    let _ = shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RunId(9),
+        thread: ThreadId(3),
+        phase: Phase::Thinking,
+        error: None,
+        origin: Some(RunOrigin::Typed { turn: 1 }),
+    });
+    assert_eq!(carry_on_told(&mut shell), (None, 0));
 }
 
-/// A task whose latest run wasn't stopped has nothing to carry on. Mutation: offer Carry on
-/// for any latest run.
+/// A Carry on holds its task's slot as a send does: the task's box pressed right after is kept
+/// busy, and goes once the brain names the carry-on's run. Mutation: give the Carry on's permit
+/// back unsent instead of `sent`.
+#[test]
+fn a_carry_on_holds_its_tasks_slot_until_its_run_is_named() {
+    let (mut shell, visit, sent) = stopped_open();
+    let field = box_field(&mut shell, &visit);
+    let _ = shell.native(
+        NativeEvent::Tasks(visit.clone(), TasksInput::CarryOn),
+        Instant::now(),
+    );
+    assert_eq!(carry_on_told(&mut shell), (None, 0));
+    box_press_at(&mut shell, &visit, field, "more");
+    assert_eq!(
+        box_told(&mut shell).0,
+        [Submission::Refused(Text::TurnBusy)]
+    );
+    let _ = shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RunId(9),
+        thread: ThreadId(3),
+        phase: Phase::Thinking,
+        error: None,
+        origin: Some(RunOrigin::Typed { turn: 1 }),
+    });
+    box_press_at(&mut shell, &visit, field, "more");
+    assert_eq!(box_told(&mut shell).0, [Submission::Sent]);
+    assert_eq!(typed(&sent).len(), 2);
+}
+
+/// A head's Carry on refusal goes with the head's task: another task's head never shows it, and
+/// coming back shows nothing. Mutation: keep a head's refusal across tasks.
+#[test]
+fn a_heads_carry_on_refusal_goes_with_its_task() {
+    let (mut shell, visit, _sent) = stopped_open();
+    for _ in 0..2 {
+        let _ = shell.native(
+            NativeEvent::Tasks(visit.clone(), TasksInput::CarryOn),
+            Instant::now(),
+        );
+    }
+    assert_eq!(carry_on_told(&mut shell), (Some(Text::TurnBusy), 0));
+    let refused = |opened: Option<Opened>| match opened {
+        Some(Opened::Task { stopped, .. }) => stopped.and_then(|stopped| stopped.refused),
+        _ => panic!("a task opens"),
+    };
+    let four = intend(
+        &mut shell,
+        &visit,
+        TasksInput::Open(Open::Task(ThreadId(4))),
+    );
+    assert_eq!(refused(four), None);
+    let three = intend(
+        &mut shell,
+        &visit,
+        TasksInput::Open(Open::Task(ThreadId(3))),
+    );
+    assert_eq!(refused(three), None);
+}
+
+/// A head's Carry on refusal goes with the stopped run whose Carry on it refused: once the task
+/// stops on another run, its head says nothing. Mutation: key a head's refusal by its task alone.
+#[test]
+fn a_heads_carry_on_refusal_goes_with_its_stopped_run() {
+    let (mut shell, visit, sent) = stopped_open();
+    for _ in 0..2 {
+        let _ = shell.native(
+            NativeEvent::Tasks(visit.clone(), TasksInput::CarryOn),
+            Instant::now(),
+        );
+    }
+    assert_eq!(carry_on_told(&mut shell), (Some(Text::TurnBusy), 0));
+    relist(&mut shell, &sent, None, vec![stopped_task(7)]);
+    assert_eq!(carry_on_told(&mut shell), (None, 0));
+}
+
+/// A task whose latest run wasn't stopped has nothing to carry on, and with its stopped line
+/// gone nothing says so. Mutation: offer Carry on for any latest run.
 #[test]
 fn carry_on_for_a_run_that_wasnt_stopped_is_refused() {
     let (mut shell, visit, sent) = stopped_open();
@@ -2201,10 +2302,7 @@ fn carry_on_for_a_run_that_wasnt_stopped_is_refused() {
         NativeEvent::Tasks(visit, TasksInput::CarryOn),
         Instant::now(),
     );
-    assert_eq!(
-        box_told(&mut shell).0,
-        [Submission::Refused(Text::TurnBusy)]
-    );
+    assert_eq!(carry_on_told(&mut shell), (None, 0));
     assert_eq!(typed(&sent), []);
 }
 
@@ -2231,7 +2329,9 @@ fn task_4_stopped(
     relist(shell, sent, out, vec![stopped_task(5), four]);
     match intend(shell, visit, TasksInput::Open(Open::Task(ThreadId(4)))) {
         Some(Opened::Task {
-            stopped: Some(Stopped { run: RunId(2), by }),
+            stopped: Some(Stopped {
+                run: RunId(2), by, ..
+            }),
             ..
         }) => Some(by),
         _ => None,
@@ -2262,14 +2362,15 @@ fn carried_on_over_task_4() -> (Shell, Visit, Receiver<DataToBrain>, Vec<DataToB
         NativeEvent::Compose(visit.clone(), compose::Input::Box(confirm)),
         Instant::now(),
     );
-    assert_eq!(box_told(&mut shell).0, [Submission::Sent]);
+    assert_eq!(carry_on_told(&mut shell), (None, 0));
     let frames = reads(&sent);
     (shell, visit, sent, frames)
 }
 
-/// A Carry on the brain refuses gives nothing back to the box, and the task it would have
-/// stopped, stopped later some other way, says only that it stopped. Mutations: drop the forget
-/// in `Runs::carry_on`, or record the replacement when it's sent.
+/// A Carry on the brain refuses gives nothing back to any box and says so on its head, and the
+/// task it would have stopped, stopped later some other way, says only that it stopped.
+/// Mutations: drop the forget in `Runs::carry_on`, record the replacement when it's sent, or
+/// drop `carry_on_refused`.
 #[test]
 fn a_refused_carry_on_gives_nothing_back_and_records_no_stop() {
     let (mut shell, visit, sent, frames) = carried_on_over_task_4();
@@ -2278,15 +2379,7 @@ fn a_refused_carry_on_gives_nothing_back_and_records_no_stop() {
         turn: 1,
         thread: Some(ThreadId(3)),
     });
-    shell.chat_settle(Instant::now());
-    assert!(
-        !shell
-            .owed
-            .iter()
-            .any(|owed| matches!(owed, Owed::Next(Next::Compose(Told::Restore { .. })))),
-        "no Carry on words in the box"
-    );
-    shell.owed.clear();
+    assert_eq!(carry_on_told(&mut shell), (Some(Text::TurnNotSent), 0));
     // StoppedBy carries a title, so it has no Debug to compare with.
     assert!(
         task_4_stopped(&mut shell, &visit, &sent, list_read(&frames)) == Some(StoppedBy::Unknown)
@@ -2360,7 +2453,7 @@ fn carry_on_while_another_task_works_asks_first_and_names_the_task_it_stopped() 
             words,
         },
     );
-    assert_eq!(box_told(&mut shell).0, [Submission::Sent]);
+    assert_eq!(carry_on_told(&mut shell), (None, 0));
     let frames = reads(&sent);
     assert_eq!(
         frames
@@ -2400,6 +2493,7 @@ fn carry_on_while_another_task_works_asks_first_and_names_the_task_it_stopped() 
             stopped: Some(Stopped {
                 run: RunId(2),
                 by: StoppedBy::Task("sentinel name".into()),
+                refused: Some(Text::TurnBusy),
             }),
         }
     );

@@ -811,11 +811,102 @@ fn a_tasks_draft_is_never_written_to_kumos_editor() {
 fn carry_on_words_never_return_as_a_draft() {
     let mut c = Custody::default();
     let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 2);
-    let carry = permit(c.press(kumo, Kind::Canned, &facts()));
+    let carry = permit(c.press_canned(SlotKey::Kumo, &facts()));
     assert_eq!(c.sent(carry, 1, said(1)), Sent::default());
     assert_eq!(c.heard(refused(PAIR, 1, Some(MAIN))), NOTHING);
     assert_eq!(c.held(SlotKey::Kumo), None);
     let _ = permit(c.press(kumo, Kind::Plain, &facts()));
+}
+
+/// A canned press holds its slot as any send does: a box press there is `Busy` until the run is
+/// named, also on a slot no field ever entered. Mutation: skip the reservation for canned.
+#[test]
+fn a_canned_press_holds_its_slot_until_its_run_is_named() {
+    let mut c = Custody::default();
+    let carry = permit(c.press_canned(SlotKey::Task(A), &facts()));
+    assert_eq!(carry.target(), Some(A));
+    assert_eq!(
+        c.press_canned(SlotKey::Task(A), &facts()),
+        Pressed::Kept(Keep::Busy),
+        "one press at a time"
+    );
+    assert_eq!(c.sent(carry, 1, said(1)), Sent::default());
+    show(&mut c, Shown::Detail(SlotKey::Task(A)));
+    let a = typed(boxed(&mut c, 1, SlotKey::Task(A)), 1);
+    assert_eq!(c.press(a, Kind::Plain, &facts()), Pressed::Kept(Keep::Busy));
+    assert_eq!(c.heard(named(1, 5, A)), NOTHING);
+    let _ = permit(c.press(a, Kind::Plain, &facts()));
+}
+
+/// A canned press isn't the field's words, so the slot's unsent item and sent words still in its
+/// field don't hold it, and it marks nothing sent: a plain press after it goes. Mutation: apply
+/// `Held` to canned presses.
+#[test]
+fn a_canned_press_with_a_held_item_still_sends() {
+    let mut c = Custody::default();
+    let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+    let sends = permit(c.press(kumo, Kind::Plain, &facts()));
+    let _clear = c.sent(sends, 1, "one".into());
+    let _ = c.heard(refused(PAIR, 1, Some(MAIN)));
+    assert_eq!(c.leave(kumo, "one".into()), None);
+    assert_eq!(c.held(SlotKey::Kumo), Some(Why::NotSent));
+    let carry = permit(c.press_canned(SlotKey::Kumo, &facts()));
+    assert_eq!(c.sent(carry, 2, said(2)), Sent::default());
+    assert_eq!(c.held(SlotKey::Kumo), Some(Why::NotSent), "the item stays");
+}
+
+/// A canned press that waits for its pair resumes once, by its ticket alone; a second resume, or
+/// a box's resume with that ticket, is stale. Mutation: keep the intent after its resume.
+#[test]
+fn a_waiting_canned_press_resumes_once() {
+    let mut c = Custody::default();
+    let kumo = boxed(&mut c, 1, SlotKey::Kumo);
+    let waits = Facts {
+        admission: Admission::Wait,
+        ..facts()
+    };
+    assert_eq!(c.press_canned(SlotKey::Kumo, &waits), Pressed::Waiting);
+    let resumes = || {
+        let mut c = c.clone();
+        let [Told::Resume(ticket)] =
+            <[Told; 1]>::try_from(c.heard(Heard::Ready { pair: PAIR })).expect("its pair opened")
+        else {
+            panic!("a resume");
+        };
+        (c, ticket)
+    };
+    let (mut boxed_c, ticket) = resumes();
+    assert_eq!(
+        boxed_c.resume(kumo, ticket, Kind::Plain, &facts()),
+        Pressed::Stale,
+        "a field can't present a canned press's ticket"
+    );
+    let (mut c, ticket) = resumes();
+    let again = Ticket(ticket.0);
+    let _ = permit(c.resume_canned(ticket, &facts()));
+    assert_eq!(c.resume_canned(again, &facts()), Pressed::Stale);
+}
+
+/// A canned press's question is answered by its offer alone, once; a box can't answer it, and
+/// declining it ends it. Mutation: confirm a canned offer from any source.
+#[test]
+fn a_canned_question_confirms_once() {
+    let mut c = Custody::default();
+    let kumo = boxed(&mut c, 1, SlotKey::Kumo);
+    let working = Facts {
+        working: Some(WORKING_B),
+        ..facts()
+    };
+    let Pressed::Asked(offer) = c.press_canned(SlotKey::Kumo, &working) else {
+        panic!("it asks first");
+    };
+    let mut declined = c.clone();
+    declined.decline_canned(&offer);
+    assert_eq!(declined.confirm_canned(&offer, &working), Pressed::Stale);
+    assert_eq!(c.confirm(kumo, &offer, &working), Pressed::Stale);
+    let carry = permit(c.confirm_canned(&offer, &working));
+    assert_eq!(carry.replaces(), Some(WORKING_B));
+    assert_eq!(c.confirm_canned(&offer, &working), Pressed::Stale);
 }
 
 #[test]

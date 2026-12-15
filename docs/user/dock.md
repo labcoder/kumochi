@@ -56,7 +56,8 @@ letting go places it there. While you drag, Kumochi holds [Esc](escape.md) from 
 it cancels the drag so the dock goes back to its place. If another app already holds Esc, the
 drag doesn't start on Windows; on the Mac it goes on without Esc.
 
-In NativeShell, right-click the icon for the tray menu. **Open as window** opens Chat in a
+In NativeShell, right-click the icon for the tray menu; on the Mac, click the menu bar icon
+either way. **Open as window** opens Chat in a
 separate window, and **Settings** opens Settings there. **Retry** appears for a failed
 background connection after automatic retries end.
 

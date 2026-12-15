@@ -170,6 +170,9 @@ pub struct Shown {
     pub turn: turn::Turn,
     /// How much of the delivered reply may show while Kumo speaks it.
     pub pacing: pacing::Pacing,
+    /// Whether the brain said the reply speaks before its first text or drawing step came, which
+    /// the data pipe orders: set once, by whichever came first.
+    pub speaks: Option<bool>,
 }
 
 impl Shown {
@@ -180,6 +183,7 @@ impl Shown {
         Self {
             turn: turn::Turn::replied(bytes),
             pacing: pacing::Pacing::replied(bytes),
+            speaks: (bytes != 0).then_some(false),
             ..Self::default()
         }
     }
@@ -224,6 +228,7 @@ impl fmt::Debug for Shown {
             .field("cut", &self.cut)
             .field("done", &self.done)
             .field("turn", &self.turn)
+            .field("speaks", &self.speaks)
             .finish()
     }
 }
@@ -1702,6 +1707,9 @@ impl Runs {
             DataToShell::AssistantText { run, delta } => {
                 let retention = self.answer_text;
                 if let Some(shown) = self.view(run) {
+                    if !delta.is_empty() {
+                        shown.speaks.get_or_insert(false);
+                    }
                     shown.turn.text(delta.len());
                     shown.pacing.text(shown.turn.reply(), Instant::now());
                     match retention {
@@ -1726,7 +1734,8 @@ impl Runs {
                 index,
                 step,
             } => {
-                if self.view(run).is_some() {
+                if let Some(shown) = self.view(run) {
+                    shown.speaks.get_or_insert(false);
                     self.drawing.step(run, scene, index, step);
                     self.answered_from(run);
                 }
@@ -1741,6 +1750,7 @@ impl Runs {
             DataToShell::ReplySpeech { run, spoken } => {
                 if let Some(shown) = self.view(run) {
                     if spoken {
+                        shown.speaks.get_or_insert(true);
                         shown.pacing.spoken();
                     } else {
                         shown.pacing.ended();
@@ -1771,6 +1781,7 @@ impl Runs {
             | DataToShell::HoldStored { .. }
             | DataToShell::EventsChanged { .. }
             | DataToShell::ThreadList { .. }
+            | DataToShell::TaskPage { .. }
             | DataToShell::Page { .. }
             | DataToShell::PageFailed { .. }
             | DataToShell::SceneSnapshot { .. }
@@ -1866,6 +1877,7 @@ fn run_of(message: &DataToShell) -> Option<RunId> {
         DataToShell::Transcript(transcript) => Some(transcript.run),
         DataToShell::SpeechPcm(pcm) => Some(pcm.run),
         DataToShell::ThreadList { .. }
+        | DataToShell::TaskPage { .. }
         | DataToShell::Page { .. }
         | DataToShell::PageFailed { .. }
         | DataToShell::SceneSnapshot { .. }

@@ -13,6 +13,7 @@ fn level(started: Option<u32>, finished: Option<u32>) -> Frontier {
         started: started.map(SegmentId),
         finished: finished.map(SegmentId),
         silent: false,
+        heard: false,
     }
 }
 

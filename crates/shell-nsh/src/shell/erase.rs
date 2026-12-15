@@ -83,6 +83,7 @@ impl Shell {
         self.openings += 1;
         self.opening = Some(self.openings);
         self.clear_said = None;
+        self.folder_failed = false;
         self.about.failed = false;
     }
 
@@ -301,8 +302,7 @@ impl Shell {
         let appearance_saving = self.prefs.appearance_saving();
         let appearance_error = self.prefs.appearance_not_saved();
         let voice = self.voice_display();
-        let general = copy::WORDS
-            .with(|words| GeneralDisplay::new(&self.prefs, words, self.tray.quit_action()));
+        let general = self.general_display();
         let privacy = self.privacy_display();
         let old = &self.screen;
         if old.page == self.page
@@ -348,9 +348,17 @@ impl Shell {
         self.owed.push(Owed::Next(Next::Screen(screen)));
     }
 
+    fn general_display(&self) -> GeneralDisplay {
+        copy::WORDS.with(|words| GeneralDisplay {
+            login: self.login,
+            ..GeneralDisplay::new(&self.prefs, words, self.tray.quit_action())
+        })
+    }
+
     fn privacy_display(&self) -> PrivacyDisplay {
         PrivacyDisplay {
             screen_hold_wired: matches!(self.scenes, Scenes::Drawn(_)) && self.counter.is_some(),
+            folder_failed: self.folder_failed,
             ..PrivacyDisplay::new(&self.prefs, &self.chat.runs(), self.clear_said)
         }
     }

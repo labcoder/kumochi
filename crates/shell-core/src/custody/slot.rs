@@ -98,7 +98,8 @@ struct Out {
 struct Reserved {
     id: u64,
     pair: u64,
-    source: Source,
+    /// The pressing field's; a canned press has none.
+    source: Option<Source>,
     kind: Kind,
     field: Field,
     /// The pressing field's words, when it left at exactly the pressed source, with the
@@ -352,7 +353,7 @@ impl Slot {
                 sent |= out.is_some_and(|out| out.purpose == Purpose::Clear);
                 match &self.reserved {
                     Some(reserved)
-                        if reserved.source == source && reserved.kind != Kind::Canned =>
+                        if reserved.source == Some(source) && reserved.kind != Kind::Canned =>
                     {
                         left = Some(words);
                         sent = false;
@@ -378,7 +379,14 @@ impl Slot {
     }
 
     /// Reserves the slot for a permit made at `source`.
-    pub(super) fn reserve(&mut self, id: u64, pair: u64, source: Source, kind: Kind, field: Field) {
+    pub(super) fn reserve(
+        &mut self,
+        id: u64,
+        pair: u64,
+        source: Option<Source>,
+        kind: Kind,
+        field: Field,
+    ) {
         self.reserved = Some(Reserved {
             id,
             pair,
@@ -418,12 +426,12 @@ impl Slot {
         if let Some((_, spent)) = reserved.left {
             return (None, spent);
         }
-        if reserved.kind == Kind::Canned {
+        let Some(source) = reserved.source.filter(|_| reserved.kind != Kind::Canned) else {
             return (None, self.generation);
-        }
-        let clearable = self.writer == Some(reserved.source.editor)
+        };
+        let clearable = self.writer == Some(source.editor)
             && self.out.is_none()
-            && reserved.source.basis == self.generation;
+            && source.basis == self.generation;
         if !clearable {
             self.sent_in_field = Some((self.generation, self.seen));
             return (None, self.generation);
@@ -432,7 +440,7 @@ impl Slot {
         let clear = self.offer(
             id,
             generation,
-            reserved.source,
+            source,
             Purpose::Clear,
             Content::default(),
             Content::default(),

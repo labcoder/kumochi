@@ -21,6 +21,15 @@ use crate::store::{Side, StoreError};
 const FIRST_RETRY: Duration = Duration::from_millis(50);
 const LAST_RETRY: Duration = Duration::from_secs(1);
 
+/// The end of a page's lease that its read leaves free, so a read that runs out still has its
+/// `PageFailed` written while the lease stands [guess].
+pub(super) const PAGE_ANSWER: Duration = Duration::from_millis(500);
+
+/// A page read's control: the lease's, ending [`PAGE_ANSWER`] before it.
+fn answerable(lease: &crate::recall::control::Control) -> crate::recall::control::Control {
+    lease.until(lease.end.checked_sub(PAGE_ANSWER).unwrap_or(lease.end))
+}
+
 /// A page read, a context build or a title job's read, stamped with how many other ops were
 /// accepted before it.
 #[derive(Debug)]
@@ -209,6 +218,10 @@ pub(super) fn spawn_reader(
                         .position(|gate: &super::Gate| (gate.matches)(&op));
                     at.map(|at| gates.remove(at))
                 };
+                let page = match &op {
+                    StoreOp::ReadPage { key, .. } => Some(answerable(&key.control)),
+                    _ => None,
+                };
                 let control = match &op {
                     StoreOp::ReadCall(call) => &call.control,
                     StoreOp::ReadHold(read) => &read.control,
@@ -216,7 +229,7 @@ pub(super) fn spawn_reader(
                     StoreOp::BuildContext(read) => &read.control,
                     StoreOp::CompactContext(read) => &read.control,
                     StoreOp::ReadJob(read) => &read.control,
-                    StoreOp::ReadPage { key, .. } => &key.control,
+                    StoreOp::ReadPage { key, .. } => page.as_ref().unwrap_or(&key.control),
                     StoreOp::ReadCards { cards } => &cards.key.control,
                     StoreOp::ReadModel(read) => &read.control,
                     _ => unreachable!("only reads reach the reader"),
@@ -302,7 +315,7 @@ pub(super) fn spawn_reader(
                     StoreOp::ReadPage { key, page } => {
                         let request = key.request;
                         let reply = if open {
-                            side.read_until(&key.control, |conn, control| {
+                            side.read_until(&answerable(&key.control), |conn, control| {
                                 control
                                     .with_handler(conn, |conn, scope| {
                                         scope
