@@ -145,6 +145,19 @@ impl<T: Dormant> Watch for T {
     }
 }
 
+/// No sign-in entry is kept, so General shows no row for one, and nothing asks the system.
+impl<T: Dormant> super::Login for T {
+    const LOGIN: bool = false;
+
+    fn login() -> Option<super::LoginState> {
+        None
+    }
+
+    fn set_login(_to: super::LoginState) -> bool {
+        false
+    }
+}
+
 /// Nothing is said and no microphone is listed.
 impl<T: Dormant> Aids for T {
     // shortcut: no package places the documents beside the executable here, so About offers

@@ -391,6 +391,51 @@ pub(crate) trait Aids {
     fn microphones(natives: &Sender<NativeEvent>, work: Work);
 }
 
+/// Whether Kumochi opens when the user signs in, as the system's own entry says. The entry is the
+/// setting's only record: nothing is saved beside it, so a choice the user made in the system's
+/// own settings is what the row reads, and nothing here ever overrides it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LoginState {
+    On,
+    Off,
+    /// The entry is there, but the user turned it off in the system's startup settings (Task
+    /// Manager's Startup apps on Windows): only they can turn it back on, there.
+    OffInStartupApps,
+}
+
+/// The system's entry that opens Kumochi at sign-in: the Run value on Windows; on the Mac, later,
+/// `SMAppService`'s main app status, whose contract is the same.
+pub(crate) trait Login {
+    /// Whether this backend keeps the entry; General shows its row only where it does.
+    const LOGIN: bool;
+
+    /// The entry as the system holds it now, or `None` when it can't be read. Blocks, so never
+    /// on the UI thread.
+    fn login() -> Option<LoginState>;
+
+    /// Makes the entry `to`: `On` adds it, `Off` removes it. `false` when the system refused,
+    /// or when the user turned it off in the system's startup settings, which only they may undo.
+    /// Blocks, so never on the UI thread.
+    fn set_login(to: LoginState) -> bool;
+}
+
+/// The state a Run value `run` gives, with `approved`, the first byte of Startup apps' record of
+/// it: odd once the user turned it off there. A value that isn't `command`, this executable's
+/// quoted path, opens another copy, so it isn't this one's entry.
+// shortcut: Startup apps' record isn't documented; Task Manager marks a disabled entry with an odd
+// first byte, as Windows 10 and 11 do; read it through an API once Windows offers one.
+#[cfg_attr(
+    not(any(windows, test)),
+    expect(dead_code, reason = "only Windows keeps a Run value")
+)]
+pub(crate) fn login_state(run: Option<&str>, command: &str, approved: Option<u8>) -> LoginState {
+    match (run, approved) {
+        (Some(_), Some(flag)) if flag & 1 == 1 => LoginState::OffInStartupApps,
+        (Some(value), _) if value == command => LoginState::On,
+        _ => LoginState::Off,
+    }
+}
+
 /// The marker component a window's content mounts so its backend can find that window. Each backend
 /// registers its own component under this name.
 pub(crate) const WINDOW_MARKER: &str = "shell/window-marker";
@@ -518,5 +563,57 @@ mod tests {
             })
             .collect();
         assert_eq!(laid_out, [("Kumo", true)], "one text, measured");
+    }
+}
+
+#[cfg(test)]
+mod login_tests {
+    use super::{LoginState, login_state};
+
+    /// The entry is on only while the Run value opens this executable and Startup apps hasn't
+    /// turned it off; a choice made there reads as that, whatever the value holds. Mutations: read
+    /// any value as on; read the even "enabled" byte as off; let a disabled record read on.
+    #[test]
+    fn the_run_value_and_startup_apps_give_the_entry_s_state() {
+        let command = r#""C:\Users\me\AppData\Local\Programs\Kumochi\kumochi.exe""#;
+        let other = r#""D:\old\kumochi.exe""#;
+        for (name, run, approved, want) in [
+            ("no value", None, None, LoginState::Off),
+            ("a stale disabled record", None, Some(3), LoginState::Off),
+            ("this executable", Some(command), None, LoginState::On),
+            (
+                "enabled in Startup apps",
+                Some(command),
+                Some(2),
+                LoginState::On,
+            ),
+            (
+                "enabled, another byte",
+                Some(command),
+                Some(6),
+                LoginState::On,
+            ),
+            (
+                "disabled in Startup apps",
+                Some(command),
+                Some(3),
+                LoginState::OffInStartupApps,
+            ),
+            (
+                "disabled, another byte",
+                Some(command),
+                Some(7),
+                LoginState::OffInStartupApps,
+            ),
+            ("another copy", Some(other), None, LoginState::Off),
+            (
+                "another copy, disabled",
+                Some(other),
+                Some(3),
+                LoginState::OffInStartupApps,
+            ),
+        ] {
+            assert_eq!((name, login_state(run, command, approved)), (name, want));
+        }
     }
 }

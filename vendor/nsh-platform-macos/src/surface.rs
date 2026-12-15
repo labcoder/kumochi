@@ -1,3 +1,4 @@
+// Modified for Kumochi: committed reader scroll samples (docs/development/shell-nsh.md).
 //! One surface: an engine thread and the views it mounts on the main
 //! thread.
 //!
@@ -686,6 +687,16 @@ impl Surface {
     /// Sends an event to JS.
     pub(crate) fn event(&self, id: NodeId, kind: EventKind, payload: EventPayload) {
         self.control(|c| c.dispatch_event(id, kind, payload));
+    }
+
+    /// Sends one ordered offset and reader sample; ordinary scroll reports still drive `onScroll`.
+    pub(crate) fn reader_scrolled(
+        &self,
+        id: NodeId,
+        applied: u32,
+        sample: nsh_core::element::ReaderScrollEvent,
+    ) {
+        self.control(|c| c.reader_scrolled(id, applied, sample));
     }
 
     /// Shows fatal app errors with `f` (development hosts).
