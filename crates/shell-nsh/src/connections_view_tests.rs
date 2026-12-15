@@ -7,9 +7,10 @@ use kumochi_protocol::message::{
 use kumochi_shell_core::connections::Connections;
 use kumochi_shell_core::link::LinkEvent;
 use nsh_core::element::{Component, NoEvent, Root, Scope};
-use nsh_core::{ApproxTextEngine, Core, EventKind, MountItem, Points, Size};
+use nsh_core::{Core, EventKind, MountItem, Points, Size};
 
 use super::{Mode, Mount, Projection, Settings};
+use crate::platform::TextEngine;
 
 struct ProviderRows;
 
@@ -69,7 +70,10 @@ fn narrow_connections_keep_all_offered_actions_in_bounds_and_in_tab_order() {
     // 360pt Welcome minus the 28pt window padding on each side.
     for (mode, width) in [(Mode::Settings, 332.0), (Mode::Welcome, 304.0)] {
         for key in [KeyView::Ready, KeyView::Rejected(KeyRejection::Refused)] {
-            let mut core = Core::new(ApproxTextEngine, Size::new(Points(width), Points(900.0)));
+            let mut core = Core::new(
+                TextEngine::default(),
+                Size::new(Points(width), Points(900.0)),
+            );
             core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
             core.set_tree_order_tracking(true);
             GIVEN.set(Some((mode, key)));
@@ -120,8 +124,10 @@ fn narrow_connections_keep_all_offered_actions_in_bounds_and_in_tab_order() {
                 let strip = frame(parent);
                 assert!(
                     button.origin.x >= Points(0.0)
+                        && button.origin.y >= Points(0.0)
                         && button.size.width > Points(0.0)
                         && button.right() <= strip.size.width
+                        && button.bottom() <= strip.size.height
                         && strip.right() <= Points(width),
                     "{label}: {button:?} outside {strip:?} at {width}pt"
                 );

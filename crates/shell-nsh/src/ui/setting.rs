@@ -42,6 +42,11 @@ pub(crate) fn row<C: IntoElement>(
         )
 }
 
+/// Peer actions keep their order and move onto another line when space runs out.
+pub(crate) fn action_strip() -> View {
+    view().w_full().flex_row().flex_wrap().gap(px(8.0))
+}
+
 /// A Settings section's heading, as Paper sizes it.
 pub(crate) fn title(content: String) -> impl IntoElement {
     heading(content, Size::TextHeading, Size::LeadingHeading)
