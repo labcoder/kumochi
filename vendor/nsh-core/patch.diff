@@ -1273,6 +1273,416 @@ index 0023932..8383136 100644
      },
      flow::{Each, If, IntoElements, Reset, catch_error, dynamic, each, when},
      host::{
+diff --git a/src/element/reactive.rs b/src/element/reactive.rs
+index 465d4f80..c845ade7 100644
+--- a/src/element/reactive.rs
++++ b/src/element/reactive.rs
+@@ -148,10 +148,6 @@ thread_local! {
+     static CURRENT: Cell<*mut r::Graph<Rust>> = const { Cell::new(std::ptr::null_mut()) };
+ }
+ 
+-/// Unwinds a computation that was disposed while it ran ([`Handle::expect`]):
+-/// its result is no one's, so it stops quietly rather than as a failure.
+-struct DisposedRun;
+-
+ // SAFETY: the graph is the one entered on this thread; the graph's
+ // functions and the handles here take only short borrows of it.
+ unsafe impl r::Host for Rust {
+@@ -207,9 +203,6 @@ unsafe impl r::Host for Rust {
+     fn call(self, f: &Func, prev: Value) -> Option<Value> {
+         match std::panic::catch_unwind(AssertUnwindSafe(|| f.run(prev))) {
+             Ok(value) => Some(value),
+-            // The run was let go: `run_computation` discards whatever it
+-            // returns.
+-            Err(panic) if panic.is::<DisposedRun>() => None,
+             Err(panic) => {
+                 let message = super::component::panic_message(panic);
+                 // SAFETY: a short borrow.
+@@ -369,16 +362,22 @@ impl Handle {
+         }
+     }
+ 
++    /// Whether its node was not let go: false once its owner was disposed.
+     fn live(self) -> bool {
++        graph().present(self.id, self.generation)
++    }
++
++    /// Whether its node still holds its slot: also while a node let go
++    /// during a run keeps its last value until the outermost run returns.
++    fn in_slot(self) -> bool {
+         graph().live(self.id, self.generation, u32::MAX)
+     }
+ 
+     /// The node, or a panic naming where the handle was made.
+     #[track_caller]
+     fn expect(self, what: &str) -> u32 {
+-        let g = graph();
+-        if !g.live(self.id, self.generation, u32::MAX) {
+-            disposed_handle(g.running_disposed(), what);
++        if !self.in_slot() {
++            disposed_handle(what);
+         }
+         self.id
+     }
+@@ -387,13 +386,7 @@ impl Handle {
+ #[cold]
+ #[inline(never)]
+ #[track_caller]
+-fn disposed_handle(running_disposed: bool, what: &str) -> ! {
+-    // A read in a computation that a read before it disposed (a list
+-    // letting the row go while one of the row's memos catches up):
+-    // its sibling handles are gone with it. The run stops, unseen.
+-    if running_disposed {
+-        std::panic::resume_unwind(Box::new(DisposedRun));
+-    }
++fn disposed_handle(what: &str) -> ! {
+     panic!("{what} read or written after its owner was disposed");
+ }
+ 
+@@ -459,6 +452,10 @@ enum WriteCheck {
+ #[inline(never)]
+ fn check_signal_write(handle: Handle, value: &dyn Any) -> WriteCheck {
+     let id = handle.id;
++    // Let go during this run: nothing observes it, so the write goes nowhere.
++    if graph().disposed(id) {
++        return WriteCheck::Gone;
++    }
+     if let Some(equal) = graph().custom_equals(id).copied() {
+         let old = graph().value(id).clone();
+         let unchanged = old.as_deref().is_some_and(|old| equal(old, value));
+@@ -533,7 +530,7 @@ fn read_value<T: 'static, R>(
+ fn read_any(handle: Handle, what: &str, tracked: bool, ty: TypeId) -> ReadValue {
+     let g = graph();
+     if !g.live(handle.id, handle.generation, u32::MAX) {
+-        disposed_handle(g.running_disposed(), what);
++        disposed_handle(what);
+     }
+     let id = handle.id;
+     let value = if tracked {
+@@ -746,7 +743,7 @@ impl<T: 'static> Kept<T> {
+         // ends with `f`, which does not reach the graph.
+         let graph = unsafe { &*graph };
+         let Handle { id, generation } = self.handle;
+-        if !graph.live(id, generation, u32::MAX) {
++        if !graph.present(id, generation) {
+             return None;
+         }
+         graph.value(id).as_ref().map(f)
+@@ -777,7 +774,7 @@ fn make_signal<T: 'static>(value: T, equals: Equals<Compare>) -> Signal<T> {
+ }
+ 
+ /// A signal node of the current owner; under [`DISPOSED`] one disposed at
+-/// once, its handle naming nothing.
++/// once (within a run, it keeps its value until the outermost run returns).
+ #[inline(never)]
+ fn owned_signal(value: Value, equals: Equals<Compare>) -> Handle {
+     let graph = graph();
+@@ -802,6 +799,9 @@ fn take_signal_value(handle: Handle) -> Value {
+ fn finish_signal_update(handle: Handle, value: Rc<dyn Any>) {
+     if handle.live() {
+         r::write(Rust, handle.id, Some(value));
++    } else if handle.in_slot() {
++        // Let go during this run: the value goes back, observed by no one.
++        drop(graph().replace_value(handle.id, Some(value)));
+     }
+ }
+ 
+diff --git a/src/element/reactive/tests.rs b/src/element/reactive/tests.rs
+index 0591f592..de047d3d 100644
+--- a/src/element/reactive/tests.rs
++++ b/src/element/reactive/tests.rs
+@@ -143,24 +143,26 @@ fn a_stored_value_of_a_disposed_owner_is_skipped_by_try_with() {
+ }
+ 
+ #[test]
+-fn a_computation_disposed_while_it_runs_stops_quietly() {
++fn a_computation_disposed_while_it_runs_finishes_on_its_siblings_last_values() {
+     let runtime = Runtime::default();
+     let _entered = runtime.enter();
++    let before = graph().slots().0;
+     let owner_cell: Rc<Cell<Option<Owner>>> = Rc::default();
+-    let ran = Rc::new(Cell::new(false));
+-    let (set_owner, still_ran) = (owner_cell.clone(), ran.clone());
++    let seen: Rc<Cell<Option<(i32, i32, Option<i32>)>>> = Rc::default();
++    let (set_owner, saw) = (owner_cell.clone(), seen.clone());
+     let (owner, trigger) = create_root(move || {
+         let trigger = signal(0);
+         let gone = computed(move || trigger.get() + 1);
+-        let (set_owner, still_ran) = (set_owner.clone(), still_ran.clone());
++        let sibling = signal(5);
++        let (set_owner, saw) = (set_owner.clone(), saw.clone());
+         computed(move || {
+             let n = trigger.get();
+             if n == 1 {
+                 // The list letting a row go while one of its memos runs.
+                 set_owner.get().expect("the owner").dispose();
+-                // A sibling of the running memo went with it.
+-                gone.get();
+-                still_ran.set(true);
++                // Its siblings went with it, yet keep their last values until the run is over
++                // (`gone` ran first in this round, on 1); a probe already calls them gone.
++                saw.set(Some((gone.get(), sibling.get(), sibling.try_get())));
+             }
+             n
+         });
+@@ -168,11 +170,20 @@ fn a_computation_disposed_while_it_runs_stops_quietly() {
+     });
+     owner_cell.set(Some(owner));
+     trigger.set(1);
+-    assert!(!ran.get(), "the run stopped once its owner was disposed");
++    assert_eq!(
++        seen.get(),
++        Some((2, 5, None)),
++        "the run finished on the last values"
++    );
+     assert!(
+         runtime.take_failures().is_empty(),
+         "a run let go by its own read is no failure"
+     );
++    assert_eq!(
++        graph().slots().0,
++        before,
++        "every slot went once the run returned"
++    );
+ }
+ 
+ #[test]
+@@ -194,13 +205,13 @@ fn a_live_run_reading_a_disposed_node_is_still_a_failure() {
+ }
+ 
+ #[test]
+-fn a_computation_disposed_in_a_nested_read_stops_quietly() {
++fn a_computation_disposed_in_a_nested_read_finishes_after_the_nested_run_returns() {
+     let runtime = Runtime::default();
+     let _entered = runtime.enter();
+     let (outer, (a, b)) = create_root(|| (signal(0), signal(0)));
+     let row_owner: Rc<Cell<Option<Owner>>> = Rc::default();
+-    let ran = Rc::new(Cell::new(false));
+-    let (dispose_row, still_ran) = (row_owner.clone(), ran.clone());
++    let seen: Rc<Cell<Option<i32>>> = Rc::default();
++    let (dispose_row, saw) = (row_owner.clone(), seen.clone());
+     let killer = outer.run(move || {
+         computed(move || {
+             let n = b.get();
+@@ -211,16 +222,15 @@ fn a_computation_disposed_in_a_nested_read_stops_quietly() {
+         })
+     });
+     let (owner, ()) = create_root(move || {
+-        let sibling = signal(0);
+-        let still_ran = still_ran.clone();
++        let sibling = signal(3);
++        let saw = saw.clone();
+         computed(move || {
+             let n = a.get();
+             if n == 1 {
+-                // Nested live memo disposes this row's owner.
++                // Nested live memo disposes this row's owner and returns.
+                 killer.get();
+-                // Back in the disposed row memo: reading a sibling stops quietly.
+-                sibling.get();
+-                still_ran.set(true);
++                // Back in the disposed row memo: its sibling keeps its slot until this run is over.
++                saw.set(Some(sibling.get()));
+             }
+             n
+         });
+@@ -230,7 +240,7 @@ fn a_computation_disposed_in_a_nested_read_stops_quietly() {
+         a.set(1);
+         b.set(1);
+     });
+-    assert!(!ran.get(), "the outer run stopped once its owner went");
++    assert_eq!(seen.get(), Some(3), "the outer run finished");
+     assert!(
+         runtime.take_failures().is_empty(),
+         "disposal during a nested read is no failure"
+@@ -238,6 +248,112 @@ fn a_computation_disposed_in_a_nested_read_stops_quietly() {
+     outer.dispose();
+ }
+ 
++#[test]
++fn a_memo_made_after_its_run_was_let_go_computes_once_when_read() {
++    let runtime = Runtime::default();
++    let _entered = runtime.enter();
++    let owner_cell: Rc<Cell<Option<Owner>>> = Rc::default();
++    let seen = Rc::new(RefCell::new(Vec::new()));
++    let runs = Rc::new(Cell::new(0));
++    let (set_owner, saw, counted) = (owner_cell.clone(), seen.clone(), runs.clone());
++    let (owner, trigger) = create_root(move || {
++        let trigger = signal(0);
++        let sibling = signal(5);
++        let (set_owner, saw, counted) = (set_owner.clone(), saw.clone(), counted.clone());
++        computed(move || {
++            let n = trigger.get();
++            if n == 1 {
++                set_owner.get().expect("the owner").dispose();
++                let counted = counted.clone();
++                // Made under no live owner: it has no value until it is read.
++                let late = computed(move || {
++                    counted.set(counted.get() + 1);
++                    sibling.get() * 2
++                });
++                saw.borrow_mut().extend([late.get(), late.get()]);
++            }
++            n
++        });
++        trigger
++    });
++    owner_cell.set(Some(owner));
++    trigger.set(1);
++    assert_eq!(*seen.borrow(), [10, 10]);
++    assert_eq!(runs.get(), 1, "computed on its first read only");
++    assert!(runtime.take_failures().is_empty());
++}
++
++#[test]
++fn a_memo_whose_first_run_lets_its_owner_go_keeps_that_runs_value() {
++    let runtime = Runtime::default();
++    let _entered = runtime.enter();
++    let owner_cell: Rc<Cell<Option<Owner>>> = Rc::default();
++    let seen = Rc::new(RefCell::new(Vec::new()));
++    let runs = Rc::new(Cell::new(0));
++    let (set_owner, saw, counted) = (owner_cell.clone(), seen.clone(), runs.clone());
++    let (owner, trigger) = create_root(move || {
++        let trigger = signal(0);
++        let (set_owner, saw, counted) = (set_owner.clone(), saw.clone(), counted.clone());
++        computed(move || {
++            let n = trigger.get();
++            if n == 1 {
++                let (set_owner, counted) = (set_owner.clone(), counted.clone());
++                let first = computed(move || {
++                    counted.set(counted.get() + 1);
++                    set_owner.get().expect("the owner").dispose();
++                    42
++                });
++                saw.borrow_mut().extend([first.get(), first.get()]);
++            }
++            n
++        });
++        trigger
++    });
++    owner_cell.set(Some(owner));
++    trigger.set(1);
++    assert_eq!(*seen.borrow(), [42, 42]);
++    assert_eq!(runs.get(), 1, "its one run's value, not a second run");
++    assert!(runtime.take_failures().is_empty());
++}
++
++#[test]
++fn a_node_let_go_in_one_run_is_gone_for_the_next() {
++    let runtime = Runtime::default();
++    let _entered = runtime.enter();
++    let owner_cell: Rc<Cell<Option<Owner>>> = Rc::default();
++    let leaked: Rc<Cell<Option<Signal<i32>>>> = Rc::default();
++    let (set_owner, leak) = (owner_cell.clone(), leaked.clone());
++    let (owner, trigger) = create_root(move || {
++        let trigger = signal(0);
++        let sibling = signal(5);
++        let (set_owner, leak) = (set_owner.clone(), leak.clone());
++        computed(move || {
++            let n = trigger.get();
++            if n == 1 {
++                set_owner.get().expect("the owner").dispose();
++                leak.set(Some(sibling));
++            }
++            n
++        });
++        trigger
++    });
++    owner_cell.set(Some(owner));
++    trigger.set(1);
++    assert!(runtime.take_failures().is_empty());
++    let sibling = leaked.get().expect("the run handed its sibling out");
++    let (later, ()) = create_root(move || {
++        computed(move || sibling.get());
++    });
++    let failures = runtime.take_failures();
++    assert_eq!(failures.len(), 1, "{failures:?}");
++    assert!(
++        failures[0].1.contains("after its owner was disposed"),
++        "{}",
++        failures[0].1
++    );
++    later.dispose();
++}
++
+ #[test]
+ #[should_panic(expected = "after its owner was disposed")]
+ fn reading_a_disposed_signal_panics() {
+@@ -801,13 +917,19 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
+     let cleaned = Rc::new(Cell::new(false));
+     let leaked_signal: Rc<Cell<Option<Signal<i32>>>> = Rc::default();
+     let runs = Rc::new(RefCell::new(0));
+-    let (c, ls, r) = (cleaned.clone(), leaked_signal.clone(), runs.clone());
++    let slots_in_effect = Rc::new(Cell::new(0));
++    let (c, ls, r, sl) = (
++        cleaned.clone(),
++        leaked_signal.clone(),
++        runs.clone(),
++        slots_in_effect.clone(),
++    );
+     let watched = outer.run(move || {
+         let watched = signal(0);
+-        let (c, ls, r) = (c.clone(), ls.clone(), r.clone());
++        let (c, ls, r, sl) = (c.clone(), ls.clone(), r.clone(), sl.clone());
+         effect(move || {
+             let before_owner = Owner::current();
+-            let before_slots = graph().slots().0;
++            sl.set(graph().slots().0);
+             let c2 = c.clone();
+             let ls2 = ls.clone();
+             let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+@@ -820,7 +942,6 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
+             }));
+             assert!(caught.is_err());
+             assert_eq!(Owner::current(), before_owner);
+-            assert_eq!(graph().slots().0, before_slots, "failed root left no slots");
+             // Listener was restored.
+             watched.get();
+             *r.borrow_mut() += 1;
+@@ -828,6 +949,12 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
+         watched
+     });
+     assert!(!graph().in_round());
++    // Let go during the effect's run, the failed root's slots go when that run returns.
++    assert_eq!(
++        graph().slots().0,
++        slots_in_effect.get(),
++        "failed root left no slots"
++    );
+     assert!(cleaned.get(), "cleanup of failed root ran");
+     assert_eq!(
+         leaked_signal.get().expect("signal made").try_get(),
+@@ -841,7 +968,7 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
+ }
+ 
+ #[test]
+-fn disposed_run_unwinds_cleanly_through_all_guards() {
++fn a_disposed_run_finishes_through_all_guards() {
+     #[derive(Clone, Copy)]
+     enum Kind {
+         Batch,
+@@ -897,15 +1024,18 @@ fn disposed_run_unwinds_cleanly_through_all_guards() {
+         });
+         owner_cell.set(Some(owner));
+         trigger.set(1);
+-        assert!(!still_ran.get(), "run stopped quietly");
++        assert!(still_ran.get(), "the run finished");
+         assert!(
+             runtime.take_failures().is_empty(),
+-            "DisposedRun through guard must not record a failure"
++            "a run let go inside a guard records no failure"
+         );
+         assert!(!graph().in_round(), "round closed cleanly");
+         assert_eq!(graph().listener(), NONE, "listener restored cleanly");
+         if matches!(kind, Kind::CreateRoot) {
+-            assert!(root_cleaned.get(), "partial root disposed on DisposedRun");
++            assert!(
++                !root_cleaned.get(),
++                "a root the finished run made is its caller's to dispose"
++            );
+         }
+         other_owner.dispose();
+         outer.dispose();
 diff --git a/src/element/scrollable.rs b/src/element/scrollable.rs
 index 211a93a..11ee615 100644
 --- a/src/element/scrollable.rs
@@ -1375,6 +1785,246 @@ index b82ecd1..6654bc3 100644
              reads_active_descendants: false,
              os: Os::default(),
              platform: None,
+diff --git a/src/reactive.rs b/src/reactive.rs
+index b2b68639..7109d6c7 100644
+--- a/src/reactive.rs
++++ b/src/reactive.rs
+@@ -261,6 +261,11 @@ pub struct Graph<H: Host> {
+     /// The innermost running computation ([`NONE`] outside any run,
+     /// [`DISPOSED`] once it was disposed while it ran).
+     running: u32,
++    /// Nodes let go while a computation ran, each with its generation, in
++    /// disposal order: they keep their slots and values until the outermost
++    /// run returns, so the rest of that run reads their last values
++    /// ([`release_retired`]).
++    retired: Vec<(u32, u32)>,
+     /// Solid's `Updates`: computations to run in this round (`None`: not
+     /// in a round).
+     updates: Option<Vec<u32>>,
+@@ -293,6 +298,7 @@ impl<H: Host> Graph<H> {
+             listener: NONE,
+             owner: NONE,
+             running: NONE,
++            retired: Vec::new(),
+             updates: None,
+             effects: None,
+             spare: Vec::new(),
+@@ -467,6 +473,16 @@ impl<H: Host> Graph<H> {
+             .is_some_and(|n| n.generation & mask == generation & mask && n.kind != Kind::Free)
+     }
+ 
++    /// Whether handle (`id`, `generation`) names a node that was not let go:
++    /// unlike [`Self::live`], false for a node let go during a run, which
++    /// keeps its slot until the outermost run returns.
++    pub fn present(&self, id: u32, generation: u32) -> bool {
++        self.live(id, generation, u32::MAX) && {
++            let n = &self.nodes[id as usize];
++            !n.disposed || n.disposing
++        }
++    }
++
+     /// The slots in use and all slots (freed ones are reused).
+     pub fn slots(&self) -> (usize, usize) {
+         (self.nodes.len() - self.free.len(), self.nodes.len())
+@@ -518,12 +534,18 @@ impl<H: Host> Graph<H> {
+         self.nodes[id as usize].state != CLEAN
+     }
+ 
+-    /// Whether `id` is a live memo that needs updating before its value is
+-    /// read (stale, pending, or failed on its last run).
++    /// Whether `id` is a memo that needs updating before its value is read:
++    /// live and stale, pending, or failed on its last run, or let go before
++    /// it had a value ([`read`]).
+     #[inline]
+     pub(crate) fn needs_update(&self, id: u32) -> bool {
+         let n = &self.nodes[id as usize];
+-        n.kind == Kind::Memo && !n.disposed && (n.state != CLEAN || n.failed)
++        n.kind == Kind::Memo
++            && if n.disposed {
++                n.updated_at.is_none()
++            } else {
++                n.state != CLEAN || n.failed
++            }
+     }
+ 
+     /// Node `id`'s generation when it has observers to notify after a write.
+@@ -703,12 +725,6 @@ impl<H: Host> Graph<H> {
+         };
+     }
+ 
+-    /// Whether the innermost running computation was disposed while it ran.
+-    #[inline]
+-    pub(crate) fn running_disposed(&self) -> bool {
+-        self.running == DISPOSED
+-    }
+-
+     /// Whether a live owner owns what runs now.
+     pub fn has_owner(&self) -> bool {
+         self.is_live_owner(self.owner)
+@@ -1255,6 +1271,10 @@ fn run_computation<H: Host>(h: H, id: u32, time: u64) {
+     graph.leave_listener(listener);
+     graph.leave_owner(owner);
+     graph.leave_running(running);
++    if graph.running == NONE && !graph.retired.is_empty() {
++        release_retired(h);
++    }
++    let graph = g(h);
+     // The run let the node go (its owner was disposed: a list letting a
+     // cell's content go) and its slot was freed, maybe made another node
+     // since: the result is no one's.
+@@ -1295,8 +1315,15 @@ fn run_computation<H: Host>(h: H, id: u32, time: u64) {
+     };
+     let n = &mut graph.nodes[id as usize];
+     if n.disposed {
+-        // Disposed while running (its owner re-ran).
+-        h.free(next);
++        // Disposed while running (its owner re-ran). A memo's first value
++        // stays for reads later in the outermost run.
++        if n.kind == Kind::Memo && n.updated_at.is_none() {
++            n.updated_at = Some(time);
++            let old = std::mem::replace(&mut n.value, next);
++            h.free(old);
++        } else {
++            h.free(next);
++        }
+         return;
+     }
+     if n.updated_at.is_none_or(|t| t <= time) {
+@@ -1397,7 +1424,9 @@ fn notify_observers<H: Host>(h: H, id: u32) {
+ /// another reference to the value.
+ pub fn read<H: Host>(h: H, id: u32) -> H::Value {
+     let n = &g(h).nodes[id as usize];
+-    if n.kind == Kind::Memo && !n.disposed && (n.state != CLEAN || n.failed) {
++    if n.kind == Kind::Memo && n.disposed && n.updated_at.is_none() {
++        first_value(h, id);
++    } else if n.kind == Kind::Memo && !n.disposed && (n.state != CLEAN || n.failed) {
+         let (generation, last) = (n.generation, h.dup(&n.value));
+         if n.state == STALE || n.failed {
+             update_computation(h, id);
+@@ -1422,6 +1451,39 @@ pub fn read<H: Host>(h: H, id: u32) -> H::Value {
+     h.dup(&graph.nodes[id as usize].value)
+ }
+ 
++/// Computes memo `id`, let go during a run before it had a value, once:
++/// untracked, under [`DISPOSED`] (what it makes goes at once), and without
++/// notifying, as nothing observes it any more.
++#[inline(never)]
++fn first_value<H: Host>(h: H, id: u32) {
++    let graph = g(h);
++    let n = &mut graph.nodes[id as usize];
++    let Some(func) = n.func.take() else {
++        return;
++    };
++    let prev = h.dup(&n.value);
++    let generation = n.generation;
++    let listener = graph.enter_listener(NONE);
++    let owner = graph.enter_owner(DISPOSED);
++    let result = h.call(&func, prev);
++    h.free_func(func);
++    let graph = g(h);
++    graph.leave_listener(listener);
++    graph.leave_owner(owner);
++    let Some(next) = result else {
++        return;
++    };
++    if graph.left(id, generation) {
++        h.free(next);
++        return;
++    }
++    let exec = graph.exec;
++    let n = &mut graph.nodes[id as usize];
++    n.updated_at = Some(exec);
++    let old = std::mem::replace(&mut n.value, next);
++    h.free(old);
++}
++
+ /// Solid's `cleanNode`: unlinks the node's sources, disposes what it owns
+ /// and runs its cleanups.
+ fn clean_node<H: Host>(h: H, id: u32) {
+@@ -1487,9 +1549,16 @@ pub fn dispose<H: Host>(h: H, id: u32) {
+     n.disposing = false;
+     n.state = CLEAN;
+     n.orphaned = false;
+-    if n.handle {
+-        let func = n.func.take();
++    if n.handle || graph.running != NONE {
++        // A memo let go before it had a value keeps its function: a read
++        // later in the run computes it once ([`read`]).
++        let keep_func = !n.handle && n.kind == Kind::Memo && n.updated_at.is_none();
++        let func = if keep_func { None } else { n.func.take() };
+         let context = n.context.take();
++        if !n.handle {
++            let generation = n.generation;
++            graph.retired.push((id, generation));
++        }
+         if let Some(f) = func {
+             h.free_func(f);
+         }
+@@ -1499,6 +1568,30 @@ pub fn dispose<H: Host>(h: H, id: u32) {
+     }
+ }
+ 
++/// Frees the nodes let go during the outermost run, which just returned, in
++/// the order they went. What a freed value runs as it drops finds no run on
++/// the stack, so what it lets go is freed at once.
++#[inline(never)]
++fn release_retired<H: Host>(h: H) {
++    const MAX_RETIRED: usize = 4096;
++    let mut retired = std::mem::take(&mut g(h).retired);
++    for &(id, generation) in &retired {
++        let held = {
++            let graph = g(h);
++            if graph.left(id, generation) {
++                continue;
++            }
++            graph.release(id)
++        };
++        held.free(h);
++    }
++    retired.clear();
++    let graph = g(h);
++    if graph.retired.capacity() == 0 && retired.capacity() <= MAX_RETIRED {
++        graph.retired = retired;
++    }
++}
++
+ /// Makes a memo of `func` under the current owner and runs it at once
+ /// (inside a round too: what is made while rendering reads it right away,
+ /// as in Solid without transitions). With `handle`, something outside the
+diff --git a/src/reactive/tests.rs b/src/reactive/tests.rs
+index 3548b43f..851563bc 100644
+--- a/src/reactive/tests.rs
++++ b/src/reactive/tests.rs
+@@ -1073,3 +1073,29 @@ fn bench_reactive_updates() {
+         check_links();
+     }
+ }
++
++/// A node a run lets go keeps its slot, generation and value until the outermost run returns, so
++/// a read later in that run finds its last value; then the slot is freed.
++#[test]
++fn a_node_let_go_during_a_run_keeps_its_slot_until_the_outermost_run_returns() {
++    let trigger = signal(0);
++    let (row, sibling) = with_root(Test, || graph().owned_signal(7, Equals::Default));
++    let generation = graph().generation(sibling);
++    let seen = Rc::new(RefCell::new(Vec::new()));
++    let s = seen.clone();
++    let reader = computed(move || {
++        if get(trigger) == 1 {
++            dispose_owner(Test, row);
++            let kept = graph().live(sibling, generation, u32::MAX);
++            s.borrow_mut().push((kept, get(sibling)));
++        }
++        0
++    });
++    set(trigger, 1);
++    assert_eq!(*seen.borrow(), [(true, 7)]);
++    assert!(
++        !graph().live(sibling, generation, u32::MAX),
++        "freed once the run returned"
++    );
++    dispose(Test, reader);
++}
 diff --git a/src/scroll.rs b/src/scroll.rs
 index 63aed7a..be2aa75 100644
 --- a/src/scroll.rs

@@ -261,6 +261,11 @@ pub struct Graph<H: Host> {
     /// The innermost running computation ([`NONE`] outside any run,
     /// [`DISPOSED`] once it was disposed while it ran).
     running: u32,
+    /// Nodes let go while a computation ran, each with its generation, in
+    /// disposal order: they keep their slots and values until the outermost
+    /// run returns, so the rest of that run reads their last values
+    /// ([`release_retired`]).
+    retired: Vec<(u32, u32)>,
     /// Solid's `Updates`: computations to run in this round (`None`: not
     /// in a round).
     updates: Option<Vec<u32>>,
@@ -293,6 +298,7 @@ impl<H: Host> Graph<H> {
             listener: NONE,
             owner: NONE,
             running: NONE,
+            retired: Vec::new(),
             updates: None,
             effects: None,
             spare: Vec::new(),
@@ -467,6 +473,16 @@ impl<H: Host> Graph<H> {
             .is_some_and(|n| n.generation & mask == generation & mask && n.kind != Kind::Free)
     }
 
+    /// Whether handle (`id`, `generation`) names a node that was not let go:
+    /// unlike [`Self::live`], false for a node let go during a run, which
+    /// keeps its slot until the outermost run returns.
+    pub fn present(&self, id: u32, generation: u32) -> bool {
+        self.live(id, generation, u32::MAX) && {
+            let n = &self.nodes[id as usize];
+            !n.disposed || n.disposing
+        }
+    }
+
     /// The slots in use and all slots (freed ones are reused).
     pub fn slots(&self) -> (usize, usize) {
         (self.nodes.len() - self.free.len(), self.nodes.len())
@@ -518,12 +534,18 @@ impl<H: Host> Graph<H> {
         self.nodes[id as usize].state != CLEAN
     }
 
-    /// Whether `id` is a live memo that needs updating before its value is
-    /// read (stale, pending, or failed on its last run).
+    /// Whether `id` is a memo that needs updating before its value is read:
+    /// live and stale, pending, or failed on its last run, or let go before
+    /// it had a value ([`read`]).
     #[inline]
     pub(crate) fn needs_update(&self, id: u32) -> bool {
         let n = &self.nodes[id as usize];
-        n.kind == Kind::Memo && !n.disposed && (n.state != CLEAN || n.failed)
+        n.kind == Kind::Memo
+            && if n.disposed {
+                n.updated_at.is_none()
+            } else {
+                n.state != CLEAN || n.failed
+            }
     }
 
     /// Node `id`'s generation when it has observers to notify after a write.
@@ -701,12 +723,6 @@ impl<H: Host> Graph<H> {
                 DISPOSED
             }
         };
-    }
-
-    /// Whether the innermost running computation was disposed while it ran.
-    #[inline]
-    pub(crate) fn running_disposed(&self) -> bool {
-        self.running == DISPOSED
     }
 
     /// Whether a live owner owns what runs now.
@@ -1255,6 +1271,10 @@ fn run_computation<H: Host>(h: H, id: u32, time: u64) {
     graph.leave_listener(listener);
     graph.leave_owner(owner);
     graph.leave_running(running);
+    if graph.running == NONE && !graph.retired.is_empty() {
+        release_retired(h);
+    }
+    let graph = g(h);
     // The run let the node go (its owner was disposed: a list letting a
     // cell's content go) and its slot was freed, maybe made another node
     // since: the result is no one's.
@@ -1295,8 +1315,15 @@ fn run_computation<H: Host>(h: H, id: u32, time: u64) {
     };
     let n = &mut graph.nodes[id as usize];
     if n.disposed {
-        // Disposed while running (its owner re-ran).
-        h.free(next);
+        // Disposed while running (its owner re-ran). A memo's first value
+        // stays for reads later in the outermost run.
+        if n.kind == Kind::Memo && n.updated_at.is_none() {
+            n.updated_at = Some(time);
+            let old = std::mem::replace(&mut n.value, next);
+            h.free(old);
+        } else {
+            h.free(next);
+        }
         return;
     }
     if n.updated_at.is_none_or(|t| t <= time) {
@@ -1397,7 +1424,9 @@ fn notify_observers<H: Host>(h: H, id: u32) {
 /// another reference to the value.
 pub fn read<H: Host>(h: H, id: u32) -> H::Value {
     let n = &g(h).nodes[id as usize];
-    if n.kind == Kind::Memo && !n.disposed && (n.state != CLEAN || n.failed) {
+    if n.kind == Kind::Memo && n.disposed && n.updated_at.is_none() {
+        first_value(h, id);
+    } else if n.kind == Kind::Memo && !n.disposed && (n.state != CLEAN || n.failed) {
         let (generation, last) = (n.generation, h.dup(&n.value));
         if n.state == STALE || n.failed {
             update_computation(h, id);
@@ -1420,6 +1449,39 @@ pub fn read<H: Host>(h: H, id: u32) -> H::Value {
         graph.track(id);
     }
     h.dup(&graph.nodes[id as usize].value)
+}
+
+/// Computes memo `id`, let go during a run before it had a value, once:
+/// untracked, under [`DISPOSED`] (what it makes goes at once), and without
+/// notifying, as nothing observes it any more.
+#[inline(never)]
+fn first_value<H: Host>(h: H, id: u32) {
+    let graph = g(h);
+    let n = &mut graph.nodes[id as usize];
+    let Some(func) = n.func.take() else {
+        return;
+    };
+    let prev = h.dup(&n.value);
+    let generation = n.generation;
+    let listener = graph.enter_listener(NONE);
+    let owner = graph.enter_owner(DISPOSED);
+    let result = h.call(&func, prev);
+    h.free_func(func);
+    let graph = g(h);
+    graph.leave_listener(listener);
+    graph.leave_owner(owner);
+    let Some(next) = result else {
+        return;
+    };
+    if graph.left(id, generation) {
+        h.free(next);
+        return;
+    }
+    let exec = graph.exec;
+    let n = &mut graph.nodes[id as usize];
+    n.updated_at = Some(exec);
+    let old = std::mem::replace(&mut n.value, next);
+    h.free(old);
 }
 
 /// Solid's `cleanNode`: unlinks the node's sources, disposes what it owns
@@ -1487,15 +1549,46 @@ pub fn dispose<H: Host>(h: H, id: u32) {
     n.disposing = false;
     n.state = CLEAN;
     n.orphaned = false;
-    if n.handle {
-        let func = n.func.take();
+    if n.handle || graph.running != NONE {
+        // A memo let go before it had a value keeps its function: a read
+        // later in the run computes it once ([`read`]).
+        let keep_func = !n.handle && n.kind == Kind::Memo && n.updated_at.is_none();
+        let func = if keep_func { None } else { n.func.take() };
         let context = n.context.take();
+        if !n.handle {
+            let generation = n.generation;
+            graph.retired.push((id, generation));
+        }
         if let Some(f) = func {
             h.free_func(f);
         }
         drop(context);
     } else {
         graph.release(id).free(h);
+    }
+}
+
+/// Frees the nodes let go during the outermost run, which just returned, in
+/// the order they went. What a freed value runs as it drops finds no run on
+/// the stack, so what it lets go is freed at once.
+#[inline(never)]
+fn release_retired<H: Host>(h: H) {
+    const MAX_RETIRED: usize = 4096;
+    let mut retired = std::mem::take(&mut g(h).retired);
+    for &(id, generation) in &retired {
+        let held = {
+            let graph = g(h);
+            if graph.left(id, generation) {
+                continue;
+            }
+            graph.release(id)
+        };
+        held.free(h);
+    }
+    retired.clear();
+    let graph = g(h);
+    if graph.retired.capacity() == 0 && retired.capacity() <= MAX_RETIRED {
+        graph.retired = retired;
     }
 }
 

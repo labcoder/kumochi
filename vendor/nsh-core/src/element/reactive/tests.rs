@@ -143,24 +143,26 @@ fn a_stored_value_of_a_disposed_owner_is_skipped_by_try_with() {
 }
 
 #[test]
-fn a_computation_disposed_while_it_runs_stops_quietly() {
+fn a_computation_disposed_while_it_runs_finishes_on_its_siblings_last_values() {
     let runtime = Runtime::default();
     let _entered = runtime.enter();
+    let before = graph().slots().0;
     let owner_cell: Rc<Cell<Option<Owner>>> = Rc::default();
-    let ran = Rc::new(Cell::new(false));
-    let (set_owner, still_ran) = (owner_cell.clone(), ran.clone());
+    let seen: Rc<Cell<Option<(i32, i32, Option<i32>)>>> = Rc::default();
+    let (set_owner, saw) = (owner_cell.clone(), seen.clone());
     let (owner, trigger) = create_root(move || {
         let trigger = signal(0);
         let gone = computed(move || trigger.get() + 1);
-        let (set_owner, still_ran) = (set_owner.clone(), still_ran.clone());
+        let sibling = signal(5);
+        let (set_owner, saw) = (set_owner.clone(), saw.clone());
         computed(move || {
             let n = trigger.get();
             if n == 1 {
                 // The list letting a row go while one of its memos runs.
                 set_owner.get().expect("the owner").dispose();
-                // A sibling of the running memo went with it.
-                gone.get();
-                still_ran.set(true);
+                // Its siblings went with it, yet keep their last values until the run is over
+                // (`gone` ran first in this round, on 1); a probe already calls them gone.
+                saw.set(Some((gone.get(), sibling.get(), sibling.try_get())));
             }
             n
         });
@@ -168,10 +170,19 @@ fn a_computation_disposed_while_it_runs_stops_quietly() {
     });
     owner_cell.set(Some(owner));
     trigger.set(1);
-    assert!(!ran.get(), "the run stopped once its owner was disposed");
+    assert_eq!(
+        seen.get(),
+        Some((2, 5, None)),
+        "the run finished on the last values"
+    );
     assert!(
         runtime.take_failures().is_empty(),
         "a run let go by its own read is no failure"
+    );
+    assert_eq!(
+        graph().slots().0,
+        before,
+        "every slot went once the run returned"
     );
 }
 
@@ -194,13 +205,13 @@ fn a_live_run_reading_a_disposed_node_is_still_a_failure() {
 }
 
 #[test]
-fn a_computation_disposed_in_a_nested_read_stops_quietly() {
+fn a_computation_disposed_in_a_nested_read_finishes_after_the_nested_run_returns() {
     let runtime = Runtime::default();
     let _entered = runtime.enter();
     let (outer, (a, b)) = create_root(|| (signal(0), signal(0)));
     let row_owner: Rc<Cell<Option<Owner>>> = Rc::default();
-    let ran = Rc::new(Cell::new(false));
-    let (dispose_row, still_ran) = (row_owner.clone(), ran.clone());
+    let seen: Rc<Cell<Option<i32>>> = Rc::default();
+    let (dispose_row, saw) = (row_owner.clone(), seen.clone());
     let killer = outer.run(move || {
         computed(move || {
             let n = b.get();
@@ -211,16 +222,15 @@ fn a_computation_disposed_in_a_nested_read_stops_quietly() {
         })
     });
     let (owner, ()) = create_root(move || {
-        let sibling = signal(0);
-        let still_ran = still_ran.clone();
+        let sibling = signal(3);
+        let saw = saw.clone();
         computed(move || {
             let n = a.get();
             if n == 1 {
-                // Nested live memo disposes this row's owner.
+                // Nested live memo disposes this row's owner and returns.
                 killer.get();
-                // Back in the disposed row memo: reading a sibling stops quietly.
-                sibling.get();
-                still_ran.set(true);
+                // Back in the disposed row memo: its sibling keeps its slot until this run is over.
+                saw.set(Some(sibling.get()));
             }
             n
         });
@@ -230,12 +240,118 @@ fn a_computation_disposed_in_a_nested_read_stops_quietly() {
         a.set(1);
         b.set(1);
     });
-    assert!(!ran.get(), "the outer run stopped once its owner went");
+    assert_eq!(seen.get(), Some(3), "the outer run finished");
     assert!(
         runtime.take_failures().is_empty(),
         "disposal during a nested read is no failure"
     );
     outer.dispose();
+}
+
+#[test]
+fn a_memo_made_after_its_run_was_let_go_computes_once_when_read() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let owner_cell: Rc<Cell<Option<Owner>>> = Rc::default();
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let runs = Rc::new(Cell::new(0));
+    let (set_owner, saw, counted) = (owner_cell.clone(), seen.clone(), runs.clone());
+    let (owner, trigger) = create_root(move || {
+        let trigger = signal(0);
+        let sibling = signal(5);
+        let (set_owner, saw, counted) = (set_owner.clone(), saw.clone(), counted.clone());
+        computed(move || {
+            let n = trigger.get();
+            if n == 1 {
+                set_owner.get().expect("the owner").dispose();
+                let counted = counted.clone();
+                // Made under no live owner: it has no value until it is read.
+                let late = computed(move || {
+                    counted.set(counted.get() + 1);
+                    sibling.get() * 2
+                });
+                saw.borrow_mut().extend([late.get(), late.get()]);
+            }
+            n
+        });
+        trigger
+    });
+    owner_cell.set(Some(owner));
+    trigger.set(1);
+    assert_eq!(*seen.borrow(), [10, 10]);
+    assert_eq!(runs.get(), 1, "computed on its first read only");
+    assert!(runtime.take_failures().is_empty());
+}
+
+#[test]
+fn a_memo_whose_first_run_lets_its_owner_go_keeps_that_runs_value() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let owner_cell: Rc<Cell<Option<Owner>>> = Rc::default();
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let runs = Rc::new(Cell::new(0));
+    let (set_owner, saw, counted) = (owner_cell.clone(), seen.clone(), runs.clone());
+    let (owner, trigger) = create_root(move || {
+        let trigger = signal(0);
+        let (set_owner, saw, counted) = (set_owner.clone(), saw.clone(), counted.clone());
+        computed(move || {
+            let n = trigger.get();
+            if n == 1 {
+                let (set_owner, counted) = (set_owner.clone(), counted.clone());
+                let first = computed(move || {
+                    counted.set(counted.get() + 1);
+                    set_owner.get().expect("the owner").dispose();
+                    42
+                });
+                saw.borrow_mut().extend([first.get(), first.get()]);
+            }
+            n
+        });
+        trigger
+    });
+    owner_cell.set(Some(owner));
+    trigger.set(1);
+    assert_eq!(*seen.borrow(), [42, 42]);
+    assert_eq!(runs.get(), 1, "its one run's value, not a second run");
+    assert!(runtime.take_failures().is_empty());
+}
+
+#[test]
+fn a_node_let_go_in_one_run_is_gone_for_the_next() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let owner_cell: Rc<Cell<Option<Owner>>> = Rc::default();
+    let leaked: Rc<Cell<Option<Signal<i32>>>> = Rc::default();
+    let (set_owner, leak) = (owner_cell.clone(), leaked.clone());
+    let (owner, trigger) = create_root(move || {
+        let trigger = signal(0);
+        let sibling = signal(5);
+        let (set_owner, leak) = (set_owner.clone(), leak.clone());
+        computed(move || {
+            let n = trigger.get();
+            if n == 1 {
+                set_owner.get().expect("the owner").dispose();
+                leak.set(Some(sibling));
+            }
+            n
+        });
+        trigger
+    });
+    owner_cell.set(Some(owner));
+    trigger.set(1);
+    assert!(runtime.take_failures().is_empty());
+    let sibling = leaked.get().expect("the run handed its sibling out");
+    let (later, ()) = create_root(move || {
+        computed(move || sibling.get());
+    });
+    let failures = runtime.take_failures();
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert!(
+        failures[0].1.contains("after its owner was disposed"),
+        "{}",
+        failures[0].1
+    );
+    later.dispose();
 }
 
 #[test]
@@ -801,13 +917,19 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
     let cleaned = Rc::new(Cell::new(false));
     let leaked_signal: Rc<Cell<Option<Signal<i32>>>> = Rc::default();
     let runs = Rc::new(RefCell::new(0));
-    let (c, ls, r) = (cleaned.clone(), leaked_signal.clone(), runs.clone());
+    let slots_in_effect = Rc::new(Cell::new(0));
+    let (c, ls, r, sl) = (
+        cleaned.clone(),
+        leaked_signal.clone(),
+        runs.clone(),
+        slots_in_effect.clone(),
+    );
     let watched = outer.run(move || {
         let watched = signal(0);
-        let (c, ls, r) = (c.clone(), ls.clone(), r.clone());
+        let (c, ls, r, sl) = (c.clone(), ls.clone(), r.clone(), sl.clone());
         effect(move || {
             let before_owner = Owner::current();
-            let before_slots = graph().slots().0;
+            sl.set(graph().slots().0);
             let c2 = c.clone();
             let ls2 = ls.clone();
             let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
@@ -820,7 +942,6 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
             }));
             assert!(caught.is_err());
             assert_eq!(Owner::current(), before_owner);
-            assert_eq!(graph().slots().0, before_slots, "failed root left no slots");
             // Listener was restored.
             watched.get();
             *r.borrow_mut() += 1;
@@ -828,6 +949,12 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
         watched
     });
     assert!(!graph().in_round());
+    // Let go during the effect's run, the failed root's slots go when that run returns.
+    assert_eq!(
+        graph().slots().0,
+        slots_in_effect.get(),
+        "failed root left no slots"
+    );
     assert!(cleaned.get(), "cleanup of failed root ran");
     assert_eq!(
         leaked_signal.get().expect("signal made").try_get(),
@@ -841,7 +968,7 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
 }
 
 #[test]
-fn disposed_run_unwinds_cleanly_through_all_guards() {
+fn a_disposed_run_finishes_through_all_guards() {
     #[derive(Clone, Copy)]
     enum Kind {
         Batch,
@@ -897,15 +1024,18 @@ fn disposed_run_unwinds_cleanly_through_all_guards() {
         });
         owner_cell.set(Some(owner));
         trigger.set(1);
-        assert!(!still_ran.get(), "run stopped quietly");
+        assert!(still_ran.get(), "the run finished");
         assert!(
             runtime.take_failures().is_empty(),
-            "DisposedRun through guard must not record a failure"
+            "a run let go inside a guard records no failure"
         );
         assert!(!graph().in_round(), "round closed cleanly");
         assert_eq!(graph().listener(), NONE, "listener restored cleanly");
         if matches!(kind, Kind::CreateRoot) {
-            assert!(root_cleaned.get(), "partial root disposed on DisposedRun");
+            assert!(
+                !root_cleaned.get(),
+                "a root the finished run made is its caller's to dispose"
+            );
         }
         other_owner.dispose();
         outer.dispose();
