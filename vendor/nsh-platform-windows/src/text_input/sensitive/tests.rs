@@ -1210,6 +1210,44 @@ fn typeahead_never_reads_an_editors_queued_character() {
 }
 
 #[test]
+fn uia_value_fails_for_passwords_even_while_revealed() {
+    use windows::Win32::UI::Accessibility::UIA_E_NOTSUPPORTED;
+
+    let s = Surface::new(Default::default());
+    s.record_events();
+    let (field, _) = mount_input(&s, 114, nsh_core::ROOT_ID, InputConfig::default());
+    focus(&field);
+    char_input(&s, "ordinary");
+    let (password, value) = s.uia_value(&field);
+    assert!(!password);
+    assert_eq!(value.unwrap().to_string(), "ordinary");
+    let password_result = || {
+        let (password, value) = s.uia_value(&field);
+        assert!(password);
+        value.map(|_| ()).map_err(|e| e.code().0)
+    };
+    config(
+        &s,
+        &field,
+        &InputConfig {
+            secure: true,
+            ..Default::default()
+        },
+    );
+    let secure = password_result();
+    config(&s, &field, &sensitive_config(None));
+    sync(&s);
+    char_input(&s, MARKER);
+    let masked = password_result();
+    let state = heard(&s, &mut Log::new(), 114);
+    assert_eq!((state.filled, state.shown), (true, false));
+    assert!(WindowsEditors.show(ticket(114, state), true).unwrap().shown);
+    let shown = password_result();
+    blur_all(&s);
+    assert_eq!([secure, masked, shown], [Err(UIA_E_NOTSUPPORTED as i32); 3]);
+}
+
+#[test]
 fn a_menu_role_cannot_replace_a_protected_physical_press() {
     let s = Surface::new(Default::default());
     s.record_events();

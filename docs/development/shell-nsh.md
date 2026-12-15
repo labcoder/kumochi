@@ -3514,8 +3514,9 @@ On Windows, creating a surface installs the sensitive editors on its UI thread. 
 empty and masked. A promotion discards any old composition and pending ordinary values. It also
 replaces a GDI editor with DirectWrite, using a fallback face for GDI-only fonts. RichEdit
 has undo, text services and spelling disabled. The adapter blocks IME input, value writes and
-ordinary text reads. UI Automation sees a password with no value even when revealed, and refuses
-replacement before conversion. Dictation and accessibility disclosure on reveal are not active.
+ordinary text reads. UI Automation reports a password even when revealed. Its Value pattern
+returns `UIA_E_NOTSUPPORTED` for password reads, not a successful empty string. Sensitive fields
+refuse replacement before conversion. Dictation and accessibility disclosure on reveal are not active.
 
 The draft belongs to one visible native window root, not to the listener. Autofocus waits for
 first admission. The first live mount, a new listener and each reattachment report fresh state
