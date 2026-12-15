@@ -1,4 +1,4 @@
-// Modified for Kumochi: ordered native reader scroll samples (docs/development/shell-nsh.md).
+// Modified for Kumochi: ordered native reader scroll samples; sensitive inputs (docs/development/shell-nsh.md).
 //! Rust components in the core ([`crate::element`]): creating instances,
 //! expanding their views into nodes (once: what changes later comes as
 //! patches, [`super::views`]), placing JS children and slots, and routing
@@ -4082,8 +4082,8 @@ impl<M: TextEngine> Core<M> {
         } else {
             None
         };
-        let bound = super::views::Bound::take(&mut el)
-            .map(|bound| self.bind_parts(host, host, bound, &mut el));
+        let bound = super::views::Bound::take(&mut el);
+        let bound = self.bind_el(host, host, bound, &mut el);
         inst.handlers.clear();
         inst.event_handlers.clear();
         inst.responders.clear();
@@ -6211,7 +6211,7 @@ impl<M: TextEngine> Core<M> {
             (Some(p), None) => (p.attrs, p.style, p.classes),
             (None, _) => (Attrs::default(), StyleRefinement::default(), (None, None)),
         };
-        let bound = bound.map(|bound| self.bind_parts(host, node, bound, &mut el));
+        let bound = self.bind_el(host, node, bound, &mut el);
         self.apply_slot_attrs(node, host, &el.attrs, &old_attrs, Some(&mut *inst));
         let classes = self.apply_el_styles(
             node,
@@ -6382,7 +6382,7 @@ impl<M: TextEngine> Core<M> {
         } else {
             old_list
         };
-        let bound = bound.map(|bound| self.bind_parts(host, id, bound, &mut el));
+        let bound = self.bind_el(host, id, bound, &mut el);
         let (component, virtual_list) = match std::mem::replace(&mut el.kind, ElKind::Plain) {
             ElKind::Component(c) => (Some(c), None),
             ElKind::VirtualList(list) => (None, Some(list)),
@@ -7336,6 +7336,11 @@ impl<M: TextEngine> Core<M> {
     /// A native event on node `id`: true when a component handled it (its
     /// own parts' events never reach JS, which does not know them).
     pub fn component_event(&mut self, id: NodeId, kind: EventKind, payload: &EventPayload) -> bool {
+        // Sealed here too, for hosts that dispatch without the engine; a dropped event is handled.
+        let Some(payload) = self.seal_sensitive(id, kind, payload) else {
+            return true;
+        };
+        let payload = &*payload;
         let _entered = self.components.runtime.enter();
         self.flush_js_children();
         // A Rust text block's final layout, for its `on_text_layout`.
@@ -10325,4 +10330,49 @@ fn page_content(url: &str) -> bool {
     let scheme = url.split(':').next().unwrap_or_default();
     url.contains(':')
         && (scheme.eq_ignore_ascii_case("data") || scheme.eq_ignore_ascii_case("blob"))
+}
+
+impl Components {
+    /// Runs `f` on every attribute store the views keep of node `id`: as applied in a view or a
+    /// region, and as its bindings last applied it.
+    fn each_attrs_of(&mut self, id: NodeId, mut f: impl FnMut(&mut Attrs)) {
+        fn walk(e: &mut Expanded, id: NodeId, f: &mut impl FnMut(&mut Attrs)) {
+            if e.id == id {
+                f(&mut e.attrs);
+            }
+            for child in &mut e.children {
+                walk(child, id, f);
+            }
+        }
+        for inst in self.instances.values_mut() {
+            if let Some(root) = &mut inst.root {
+                walk(root, id, &mut f);
+            }
+            if let Some(bound) = inst.bound.get_mut(&id) {
+                f(&mut bound.attrs);
+            }
+        }
+        for region in self.regions.values_mut() {
+            for e in &mut region.children {
+                walk(e, id, &mut f);
+            }
+        }
+    }
+
+    /// Node `id` turned sensitive: the views keep none of the text values they gave it.
+    pub(super) fn forget_text_values(&mut self, id: NodeId) {
+        self.each_attrs_of(id, |attrs| {
+            attrs
+                .props
+                .retain(|p| !crate::element::host::is_text_value(p));
+        });
+    }
+
+    /// The props the views keep of node `id`, applied or bound, as debug text.
+    #[cfg(test)]
+    pub(super) fn kept_props(&mut self, id: NodeId) -> String {
+        let mut out = String::new();
+        self.each_attrs_of(id, |attrs| out.push_str(&format!("{:?}", attrs.props)));
+        out
+    }
 }

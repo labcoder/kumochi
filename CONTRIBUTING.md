@@ -43,6 +43,7 @@ The commands are in `AGENTS.md`. CI (`.github/workflows/ci.yml`, Windows) runs f
 - Cloud runs: `cloud-ci` PRs into main, `batch/**` pushes, manual dispatch, daily main checks.
 - For a labelled PR, changes confined to `crates/shell/{src,tests}/` or `crates/shell-nsh/{src,tests}/` (including NativeShell's `theme.json` and `docs/development/shell-nsh.md`) run clippy and tests for the affected shell(s). GPUI runs its Windows vsync test too. Formatting and the workspace policy checks still run.
 - CI checks both the PR's diff from the merge base and what the tested merge changes on main. Both old and new paths count on a rename. Shared code, manifests, the lockfile, workflow edits and any other path select the full suite, as do batches, scheduled and manual runs. A failed comparison fails CI rather than skipping checks.
+- A change under `vendor/` also selects the pinned NativeShell core and engine library tests in the Windows variants lane. The tests and their separate build cache are skipped when no compared path is under `vendor/`.
 - The full suite checks NativeShell and first light in parallel with the workspace and GPUI vsync tests. Runs on `main` execute the same tests in one job to warm the shared test cache; other refs only restore it. Deny runs for dependency, toolchain, Cargo and CI configuration changes, and on every scheduled or manual run.
 
 ## Commits and pull requests

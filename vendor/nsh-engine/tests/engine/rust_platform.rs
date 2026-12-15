@@ -1,3 +1,4 @@
+// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 //! The platform's services for Rust components on the engine: the fonts
 //! the UI sets' crates ship are registered before the first render, tasks
 //! wait for display frames, components set the layout direction and read
@@ -349,6 +350,69 @@ fn functions_run_on_the_platforms_main_thread_and_answer_the_engine() {
     let calling = order.iter().position(|t| t == "calling").unwrap();
     let task = order.iter().position(|t| t == "task").unwrap();
     assert!(calling < task, "{order:?}");
+    drop(engine);
+}
+
+/// Each sensitive operation, asked with no editors installed, and a fill whose deadline passes
+/// while it waits for the main thread.
+#[component]
+fn SensitiveOps() -> impl IntoElement {
+    use nsh_core::sensitive::{self, SensitiveText, Ticket};
+    let shown = signal(String::from("asking"));
+    spawn(async move {
+        let ticket = Ticket { node: 1, epoch: 1 };
+        let key = || SensitiveText::new("sk-fill".to_owned());
+        let in_ms = |ms| nsh_core::time::now() + Duration::from_millis(ms);
+        let take = sensitive::take(ticket).await.map(|r| r.map(drop));
+        let show = sensitive::show(ticket, true).await.map(|r| r.map(drop));
+        let clear = sensitive::clear(ticket).await.map(|r| r.map(drop));
+        let fresh = sensitive::fill(ticket, key(), in_ms(60_000))
+            .await
+            .map(|r| r.map(drop));
+        // Fresh when it is queued; the main thread runs it 100 ms later.
+        let late = sensitive::fill(ticket, key(), in_ms(50))
+            .await
+            .map(|r| r.map(drop));
+        shown.set(format!("{take:?} {show:?} {clear:?} {fresh:?} {late:?}"));
+    });
+    text(move || shown.get())
+}
+
+#[test]
+fn sensitive_operations_fail_closed_and_a_late_fill_is_stale() {
+    let (tx, rx) = crossbeam_channel::unbounded();
+    let (main_tx, main_rx) = crossbeam_channel::unbounded::<ToMain>();
+    let clock = nsh_core::time::Clock::manual(std::time::SystemTime::UNIX_EPOCH);
+    let main_clock = clock.clone();
+    std::thread::spawn(move || {
+        let _clock = main_clock.enter();
+        for message in main_rx {
+            match message {
+                ToMain::Batch(batch) => {
+                    let _ = tx.send(batch);
+                }
+                // A busy main thread: each task runs 100 ms after it was queued.
+                ToMain::Task(task) => {
+                    main_clock.advance_to(main_clock.now() + Duration::from_millis(100));
+                    task.run();
+                }
+            }
+        }
+    });
+    let engine = Engine::start(
+        EngineConfig {
+            clock,
+            ..config(App::Rust(Root::of::<SensitiveOps>()))
+        },
+        || ApproxTextEngine,
+        MainThreadSink(main_tx),
+    )
+    .unwrap();
+    let unsupported = "Ok(Err(Unsupported))";
+    let expected =
+        format!("{unsupported} {unsupported} {unsupported} {unsupported} Ok(Err(Stale))");
+    let (texts, ..) = until(&rx, &expected);
+    assert_eq!(texts.last(), Some(&expected));
     drop(engine);
 }
 

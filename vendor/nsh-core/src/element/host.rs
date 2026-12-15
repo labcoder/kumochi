@@ -1,3 +1,4 @@
+// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 //! The host elements beyond views, texts and images: inputs, scroll views,
 //! navigation stacks and their screens, modals, canvases, web views, videos
 //! and the embedder's native components, with their props and typed events. Their props are the
@@ -84,12 +85,24 @@ crate::static_reactive!(StatusBarSetting: StatusBarSetting, crate::StatusBarStyl
 crate::static_reactive!(Placement: Placement);
 crate::static_reactive!(Align: Align);
 
-/// Sets `prop` among `props`, replacing one of its kind.
+/// Sets `prop` among `props`, replacing one of its kind. A sensitive input keeps no text value,
+/// whichever the builder set first ([`crate::sensitive`]).
 pub(crate) fn set_in(props: &mut Vec<Prop>, prop: Prop) {
+    if is_text_value(&prop) && props.contains(&Prop::Sensitive(true)) {
+        return;
+    }
+    if prop == Prop::Sensitive(true) {
+        props.retain(|p| !is_text_value(p));
+    }
     match props.iter_mut().find(|p| same_kind(p, &prop)) {
         Some(p) => *p = prop,
         None => props.push(prop),
     }
+}
+
+/// A prop that holds an input's text: a sensitive input keeps none ([`crate::sensitive`]).
+pub(crate) fn is_text_value(prop: &Prop) -> bool {
+    matches!(prop, Prop::Value(_) | Prop::DefaultValue(_))
 }
 
 /// Sets the prop `prop` makes of `value`: now when it is static, else as a
@@ -853,6 +866,34 @@ impl Input {
         self.bind_prop(behavior, |behavior: SubmitBehavior| {
             Prop::SubmitBehavior(Some(behavior))
         })
+    }
+
+    /// Makes the input hold a secret ([`crate::sensitive`]), for as long as it is mounted: hidden
+    /// until [`crate::sensitive::show`], no undo, and no text in any value, event or command. Only
+    /// set it where [`crate::sensitive::supported`] holds.
+    pub fn sensitive(self) -> Self {
+        self.bind_prop(true, Prop::Sensitive)
+    }
+
+    /// A sensitive input's state changed: whether it holds text, shows it, and its epoch.
+    pub fn on_sensitive_change<M>(
+        self,
+        listener: impl IntoListener<crate::sensitive::SensitiveState, M>,
+    ) -> Self {
+        self.listen(
+            EventKind::SensitiveChange,
+            listener.into_listener(),
+            events::sensitive_state,
+        )
+    }
+
+    /// The user pasted into an input whose `pasteBehavior` is `Request`: nothing was read.
+    pub fn on_paste_request<M>(self, listener: impl IntoListener<(), M>) -> Self {
+        self.listen(
+            EventKind::PasteRequest,
+            listener.into_listener(),
+            events::unit,
+        )
     }
 
     /// What a paste does (`pasteBehavior`; default: insert its text).
