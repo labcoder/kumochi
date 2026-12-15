@@ -1,4 +1,4 @@
-// Modified for Kumochi: Windows shader recovery, idle device release, reader scroll samples and partial frames of composing windows (docs/development/shell-nsh.md).
+// Modified for Kumochi: Windows shader recovery, idle device release, reader scroll samples and partial frames of composing windows; sensitive inputs (docs/development/shell-nsh.md).
 //! One surface: an engine thread and the views it mounts on the window's
 //! (main) thread.
 //!
@@ -370,6 +370,7 @@ pub(crate) struct Surface {
 impl Surface {
     /// A surface with no app and no window yet.
     pub(crate) fn new(environment: Environment) -> Rc<Surface> {
+        crate::text_input::sensitive::install();
         let key = NEXT_KEY.fetch_add(1, Ordering::Relaxed);
         let root = NshView::new(ROOT_ID, nsh_core::ViewKind::View);
         let mounter = Mounter::new(root.clone());

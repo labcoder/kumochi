@@ -1,3 +1,4 @@
+// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 //! Text inputs: Windows' own text box, a windowless RichEdit control
 //! ([`crate::richedit`]), hosted in the input's view at the content box the
 //! core laid out (inside padding and border) and drawn with Direct2D into
@@ -160,6 +161,8 @@ use crate::{
     view::{Hosted, ItemPointer, NshView, WeakView},
 };
 
+pub(crate) mod sensitive;
+
 /// `EM_SETSEL`.
 const EM_SETSEL: u32 = 0x00B1;
 /// `EM_CANUNDO`.
@@ -180,6 +183,9 @@ const MK_CONTROL: usize = 0x0008;
 #[cfg(feature = "dev")]
 pub(crate) fn current_text(view: &crate::view::NshView) -> Option<String> {
     let input = view.state().input.clone()?;
+    if input.is_sensitive() {
+        return None;
+    }
     Some(input.text())
 }
 
@@ -307,6 +313,8 @@ pub(crate) struct InputState {
     /// Number of times `record()` re-recorded RichEdit into a command list.
     #[cfg(test)]
     record_count: Cell<u32>,
+    /// A sensitive input's state ([`sensitive`]); `None` for any other input.
+    sensitive: Cell<Option<nsh_core::sensitive::SensitiveState>>,
 }
 
 /// Creates and configures a windowless RichEdit control with `bits`.
@@ -423,6 +431,7 @@ impl InputState {
                 record_retries: Cell::new(0),
                 #[cfg(test)]
                 record_count: Cell::new(0),
+                sensitive: Cell::new(None),
             }
         })
     }
@@ -462,6 +471,10 @@ impl InputState {
 
     /// The text, its line breaks `\n`, in UTF-16 units.
     fn units(&self) -> Vec<u16> {
+        // A sensitive input's text leaves RichEdit only through `sensitive::WindowsEditors::take`.
+        if self.is_sensitive() {
+            return Vec::new();
+        }
         let Some(mut units) = self.with_editor(Editor::text_units) else {
             return Vec::new();
         };
@@ -504,6 +517,10 @@ impl InputState {
         let Some(max) = self.config.borrow().max_length else {
             return text;
         };
+        if self.is_sensitive() {
+            // RichEdit's own limit cuts it ([`InputState::limit`]): its text is never read.
+            return text;
+        }
         let units = self.units();
         let (a, b) = self.selection();
         let start = (a.min(b) as usize).min(units.len());
@@ -527,6 +544,9 @@ impl InputState {
         let Some(max) = self.config.borrow().max_length else {
             return i32::MAX as u32;
         };
+        if self.is_sensitive() {
+            return sensitive::limit(max);
+        }
         let units = self.units();
         let room = (max as usize).saturating_sub(char_count(&units));
         (units.len() + room).min(i32::MAX as usize) as u32
@@ -588,6 +608,13 @@ impl InputState {
         }
         if self.use_gdi.get() {
             bits &= !TXTBIT_D2DDWRITE;
+        }
+        if let Some(state) = self.sensitive.get() {
+            if state.shown {
+                bits &= !TXTBIT_USEPASSWORD;
+            } else {
+                bits |= TXTBIT_USEPASSWORD;
+            }
         }
         bits
     }
@@ -917,7 +944,9 @@ impl InputState {
     /// before swapping `self.editor` so any read/write error keeps the previous
     /// editor intact and preserves `pending_gdi` for retry at the next safe point.
     fn ensure_editor_mode(&self, use_gdi: bool) {
-        if self.use_gdi.get() == use_gdi {
+        // shortcut: a sensitive input never copies its text into a new editor, so it keeps
+        // DirectWrite and draws a GDI-only memory font with a fallback; wipe the copy to allow it.
+        if self.use_gdi.get() == use_gdi || self.sensitive.get().is_some() {
             self.pending_gdi.set(None);
             return;
         }
@@ -1151,8 +1180,11 @@ impl InputState {
         );
         // Spelling (and the touch keyboard's suggestions) where the app
         // wants corrections: never in a password, shown or not.
-        let spell =
-            config.auto_correct && !config.secure && !config.visible_password() && config.editable;
+        let spell = config.auto_correct
+            && !config.secure
+            && !config.sensitive
+            && !config.visible_password()
+            && config.editable;
         drop(config);
         if !composing && self.applied_lcid.get() != target_lcid {
             apply_lcid_to(e, target_lcid.unwrap_or(0));
@@ -1176,6 +1208,9 @@ impl InputState {
         let Some(max) = self.config.borrow().max_length else {
             return i32::MAX as u32;
         };
+        if self.is_sensitive() {
+            return sensitive::limit(max);
+        }
         let mut units = e.text_units();
         for u in &mut units {
             if *u == u16::from(b'\r') {
@@ -1813,7 +1848,8 @@ pub(crate) fn set_accessible_value(surface: &Rc<Surface>, view: &NshView, text: 
     let Some(input) = input_of(view) else {
         return false;
     };
-    if !input.config.borrow().editable {
+    // A sensitive input takes text only through `nsh_core::sensitive::fill`.
+    if !input.config.borrow().editable || input.is_sensitive() {
         return false;
     }
     let text = pasted(text, input.multiline());
@@ -1832,7 +1868,7 @@ pub(crate) fn insert_text(view: &NshView, text: &str) {
     let Some(input) = input_of(view) else {
         return;
     };
-    if !input.config.borrow().editable || input.is_composing() {
+    if !input.config.borrow().editable || input.is_composing() || input.is_sensitive() {
         return;
     }
     let text = pasted(text, input.multiline());
@@ -2018,7 +2054,7 @@ fn update_ime(surface: &Surface) {
         .filter(|v| {
             input_of(v).is_some_and(|input| {
                 let c = input.config.borrow();
-                c.editable && !c.secure
+                c.editable && !c.secure && !c.sensitive
             })
         })
         .map(|v| crate::app_window::hwnd_showing(surface, &v));
@@ -2246,6 +2282,9 @@ fn process(surface: &Surface, view: &NshView, input: &InputState) -> bool {
     let Some(notes) = input.with_editor(Editor::take_notes) else {
         return false;
     };
+    if input.is_sensitive() {
+        return sensitive::process(surface, view, input, &notes);
+    }
     let started = notes
         .composition_start
         .map(|(start, end, len)| (start, len.saturating_sub(end)));
@@ -2327,7 +2366,7 @@ fn replace_selection(input: &InputState, text: &str) {
 /// RichEdit's limit lifted, so that its count of UTF-16 units does not cut
 /// it again; then sets the limit for the text it made.
 fn uncut(input: &InputState, insert: impl FnOnce()) {
-    if input.config.borrow().max_length.is_none() {
+    if input.config.borrow().max_length.is_none() || input.is_sensitive() {
         insert();
         return;
     }
@@ -2394,7 +2433,7 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
                 || old.locale != config.locale
                 || input.font_generation.get() != crate::text::font_generation(),
             old.editable != config.editable || old.secure != config.secure,
-            old.secure != config.secure,
+            old.secure != config.secure || (config.sensitive && !input.is_sensitive()),
         )
     };
     if font_changed {
@@ -2407,6 +2446,9 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
     input.record_retries.set(0);
     input.placeholder.borrow_mut().take();
     *input.config.borrow_mut() = config.clone();
+    if config.sensitive {
+        input.become_sensitive();
+    }
     if input.scale.get() == 0.0 {
         input.scale.set(surface.scale());
     }
@@ -2480,6 +2522,10 @@ pub(crate) fn value(view: &NshView, text: &str, count: u32) -> bool {
     let Some(input) = input_of(view) else {
         return false;
     };
+    // A sensitive input is empty when mounted and takes text only through `sensitive::fill`.
+    if input.is_sensitive() {
+        return false;
+    }
     if input.is_composing() {
         input.pending.replace(Some((text.to_owned(), count)));
         return false;
@@ -2653,7 +2699,7 @@ pub(crate) fn char_input(surface: &Rc<Surface>, text: &str) {
         }
     });
     let changed = process(surface, &view, &input);
-    if changed {
+    if changed && !input.is_sensitive() {
         key_press(surface, &view, key_of(fit));
     }
 }
@@ -2927,8 +2973,9 @@ pub(crate) fn context_menu(surface: &Rc<Surface>, view: &NshView, at: Option<(f3
         let c = input.config.borrow();
         (c.editable, c.secure)
     };
+    let sensitive = input.is_sensitive();
     let (start, end) = input.selection();
-    let len = input.units().len() as u32;
+    let len = input.with_editor(Editor::text_len).flatten().unwrap_or(0) as u32;
     let selected = start != end;
     let can_undo = input.send(EM_CANUNDO, 0, 0).0.0 != 0;
     let target = view.clone();
@@ -2970,20 +3017,21 @@ pub(crate) fn context_menu(surface: &Rc<Surface>, view: &NshView, at: Option<(f3
             item(
                 Some(MenuRole::Cut),
                 "",
-                editable && selected && !secure,
+                editable && selected && !secure && !sensitive,
                 command(WM_CUT, 0, 0),
             ),
             item(
                 Some(MenuRole::Copy),
                 "",
-                selected && !secure,
+                selected && !secure && !sensitive,
                 command(WM_COPY, 0, 0),
             ),
             item(
                 Some(MenuRole::Paste),
                 "",
                 editable
-                    && (crate::system::clipboard_has_text()
+                    && (sensitive
+                        || crate::system::clipboard_has_text()
                         || (view.state().events.contains(EventKind::Paste)
                             && crate::system::clipboard_has_image())),
                 paste_action,
@@ -3087,6 +3135,13 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
     };
     let vk = event.vk;
     input.follow(&view);
+    // A sensitive input never copies or cuts, hidden or shown.
+    let copies =
+        (m.ctrl && !m.alt && (vk == 0x43 || vk == 0x58 || (vk == VK_INSERT.0 && !m.shift)))
+            || (m.shift && !m.ctrl && vk == VK_DELETE.0);
+    if copies && input.is_sensitive() {
+        return true;
+    }
     // Keys RichEdit takes as they are.
     let forward = |input: &InputState| {
         send_key(input, vk, m);
@@ -3107,7 +3162,7 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
             if !editable {
                 return true;
             }
-            let empty = input.units().is_empty();
+            let empty = input.with_editor(Editor::is_empty).unwrap_or(true);
             send_key(&input, vk, m);
             // Backspace in an empty field deletes nothing but is still a
             // key press; Shift+Delete cuts, which is no key press.
@@ -3201,6 +3256,9 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
 /// `pasteBehavior` says. The clipboard is read only here, on the user's
 /// paste.
 fn paste(surface: &Surface, view: &NshView, input: &InputState) {
+    if input.is_sensitive() {
+        return sensitive::paste_requested(surface, view);
+    }
     let text = crate::system::clipboard_text();
     let mut paste = nsh_core::PasteEvent::new(text.unwrap_or_default());
     if view.state().events.contains(EventKind::Paste) {
@@ -3222,6 +3280,9 @@ fn paste_content(
     input: &InputState,
     paste: nsh_core::PasteEvent,
 ) {
+    if input.is_sensitive() {
+        return;
+    }
     let text = paste.text.clone();
     if view.state().events.contains(EventKind::Paste) {
         surface.event(

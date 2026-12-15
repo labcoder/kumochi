@@ -3430,6 +3430,23 @@ with the patches applied: `cargo test -p nsh-core --lib sensitive`, and
 `READY`, so `androids_event_codes_follow_the_kinds` leaves out the two appended kinds; upstreaming
 them needs two lines there.
 
+The `nsh-platform-windows` patch installs Windows' editors (`text_input::sensitive`) when a surface
+is made, so `sensitive::supported()` is true on Windows. A sensitive input turns sensitive once, on
+its first config: RichEdit keeps no undo (`EM_SETUNDOLIMIT` 0), runs no text service (`SES_USECTF`
+cleared, so no IME, dictation or spelling), and starts empty and hidden. Its text is gated where it
+is read: `InputState::units` answers nothing, so no text event, accessibility value, submit or
+`current_text` sees it, and the field never moves to a new editor for a font switch. Where another
+field reports `onChangeText`, it reports `SensitiveChange` with a fresh epoch, and typed characters
+send no `onKeyPress`. A paste (keys or menu) sends `PasteRequest` without touching the clipboard,
+and the menu offers Paste without probing it. Copy and cut are off, hidden or shown: the menu items,
+Ctrl+C, Ctrl+X, Ctrl+Insert and Shift+Delete. `show` sets or clears RichEdit's password bit. `take`
+copies the text with `EM_GETTEXTEX` into a buffer it wipes, hands it over as `SensitiveText`, and
+empties the field; `fill` replaces the selection unless it would pass `maxLength` (UTF-16 units,
+a `shortcut:` noted in the code) and wipes its UTF-16 copy. A dropped field empties its editor.
+Accessibility still reports the field as a password with no value, shown or not. CI's
+`nsh-platform-windows` test step runs `text_input::sensitive`, with NativeShell's gallery fonts
+copied in as that step does.
+
 The `nsh-core` patch finishes a computation that a read earlier in its own run disposed, such as a
 list letting a row go while one of the row's memos catches up (OSC-1727). Upstream stops that run
 with `resume_unwind`, and Kumochi's release profile is `panic = "abort"`, so the shell ended there.

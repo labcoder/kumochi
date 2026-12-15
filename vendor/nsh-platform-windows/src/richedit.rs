@@ -1,3 +1,4 @@
+// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 //! A windowless RichEdit control: the text services of `msftedit.dll`
 //! (`ITextServices2`, the editor Office and Windows' own windowless text
 //! boxes are built on) behind a text host of ours (`ITextHost2`).
@@ -49,8 +50,10 @@ use windows::{
         UI::{
             Controls::RichEdit::{
                 CHARFORMAT2W, CHARFORMATW, CHARRANGE, EM_EXGETSEL, EM_EXSETSEL, EM_GETSCROLLPOS,
-                EM_SETSCROLLPOS, ITextServices2, PARAFORMAT, PARAFORMAT2, TXTBACK_TRANSPARENT,
-                TXTBACKSTYLE, TXTBIT_CLIENTRECTCHANGE, TXTBIT_RICHTEXT, TXTVIEW_ACTIVE,
+                EM_GETTEXTEX, EM_GETTEXTLENGTHEX, EM_SETSCROLLPOS, GETTEXTEX, GETTEXTLENGTHEX,
+                GT_DEFAULT, GTL_NUMCHARS, GTL_PRECISE, ITextServices2, PARAFORMAT, PARAFORMAT2,
+                TXTBACK_TRANSPARENT, TXTBACKSTYLE, TXTBIT_CLIENTRECTCHANGE, TXTBIT_RICHTEXT,
+                TXTVIEW_ACTIVE,
             },
             Input::Ime::{HIMC, ImmGetContext, ImmReleaseContext},
             WindowsAndMessaging::{
@@ -687,10 +690,10 @@ impl Editor {
         if let Some(empty) = self.host().text_empty.get() {
             return empty;
         }
-        let Some(units) = try_text_of(&self.services, self.host().props.borrow().bits) else {
+        let Some(len) = self.text_len() else {
             return false;
         };
-        let empty = units.is_empty();
+        let empty = len == 0;
         self.host().text_empty.set(Some(empty));
         empty
     }
@@ -935,11 +938,61 @@ impl Editor {
     /// takes in, is left out.
     pub(crate) fn selection(&self) -> (u32, u32) {
         let len = if self.host().props.borrow().bits & TXTBIT_RICHTEXT != 0 {
-            self.text_units().len()
+            self.text_len().unwrap_or(0)
         } else {
             0
         };
         self.try_selection(len).unwrap_or((0, 0))
+    }
+
+    /// The text's length in UTF-16 units, as [`Editor::text_units`] has it,
+    /// asked without reading the text (`EM_GETTEXTLENGTHEX`); `None` when the
+    /// services cannot answer.
+    pub(crate) fn text_len(&self) -> Option<usize> {
+        let ask = GETTEXTLENGTHEX {
+            flags: GTL_PRECISE | GTL_NUMCHARS,
+            codepage: 1200,
+        };
+        let (len, handled) = self.send(EM_GETTEXTLENGTHEX, &ask as *const _ as usize, 0);
+        (handled && len.0 >= 0).then_some(len.0 as usize)
+    }
+
+    /// The text of a sensitive input (`nsh_core::sensitive`), lines broken
+    /// by `\n`, copied (`EM_GETTEXTEX`) into a scratch buffer wiped before it
+    /// is freed; never through `TxGetText`'s string. `None` when the services
+    /// cannot answer.
+    pub(crate) fn sensitive_text(&self) -> Option<nsh_core::sensitive::SensitiveText> {
+        use nsh_core::sensitive::{SensitiveText, wipe_units};
+        let len = self.text_len()?;
+        let mut units = vec![0_u16; len + 1];
+        let ask = GETTEXTEX {
+            cb: (units.len() * 2).try_into().ok()?,
+            flags: GT_DEFAULT,
+            codepage: 1200,
+            lpDefaultChar: windows::core::PCSTR::null(),
+            lpUsedDefChar: std::ptr::null_mut(),
+        };
+        let (copied, handled) = self.send(
+            EM_GETTEXTEX,
+            &ask as *const _ as usize,
+            units.as_mut_ptr() as isize,
+        );
+        let mut read = &units[..(copied.0.max(0) as usize).min(len)];
+        if self.host().props.borrow().bits & TXTBIT_RICHTEXT != 0 {
+            read = read.strip_suffix(&[u16::from(b'\r')]).unwrap_or(read);
+        }
+        // A unit is at most three bytes of UTF-8: the text never reallocates.
+        let mut text = String::with_capacity(read.len() * 3);
+        for c in char::decode_utf16(read.iter().copied()) {
+            text.push(match c {
+                Ok('\r') => '\n',
+                Ok(c) => c,
+                Err(_) => char::REPLACEMENT_CHARACTER,
+            });
+        }
+        wipe_units(&mut units);
+        let text = SensitiveText::new(text);
+        handled.then_some(text)
     }
 
     /// The vertical scroll: minimum, maximum, position and page (pixels).
