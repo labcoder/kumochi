@@ -501,4 +501,9 @@ impl Shell {
         let m = self.chat.0.borrow();
         m.compose.shown.as_ref().and_then(|shown| shown.slot)
     }
+
+    /// The composer the view was last told.
+    pub(crate) fn composer_for_tests(&self) -> Option<Composer> {
+        self.chat.0.borrow().compose.shown.clone()
+    }
 }
