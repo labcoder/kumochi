@@ -1,5 +1,5 @@
-// Modified for Kumochi: ordered native reader scroll samples; test hooks kept out of release builds
-// (docs/development/shell-nsh.md).
+// Modified for Kumochi: ordered native reader scroll samples; test hooks kept out of release builds;
+// sensitive inputs (docs/development/shell-nsh.md).
 //! The engine thread of one surface.
 //!
 //! The engine owns a [`nsh_core::Core`] on a dedicated thread and runs one
@@ -5218,6 +5218,15 @@ fn handle<M: TextEngine>(script: Option<&Script>, state: &mut State<M>, message:
                 && matches!(**window, nsh_core::desktop::WindowEvent::Reopen)
             {
                 state.core.reopened();
+            }
+            // A sensitive input's text never reaches a listener.
+            let sealed = match state.core.seal_sensitive(id, event, &payload) {
+                None => return true,
+                Some(std::borrow::Cow::Owned(sealed)) => Some(sealed),
+                Some(std::borrow::Cow::Borrowed(_)) => None,
+            };
+            if let Some(sealed) = sealed {
+                payload = sealed;
             }
             if state.trace {
                 log::info!(target: "nsh::perf", "event {event:?} on view {id}");

@@ -1497,6 +1497,7 @@ mod detail {
                 mood: None,
                 settings: None,
                 window: None,
+                kumo: None,
                 chat: Some(chat),
             }
             .bodies(|_| {}, || {}, || {})

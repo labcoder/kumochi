@@ -1489,7 +1489,11 @@ sidebar and the panel's Tasks; the wide layout uses 28-point Chat margins, a 190
 Tasks in columns (see Tasks in a wide window). NativeShell remembers the placement
 under `popout`, keeps a reachable title strip in place and otherwise centers it on the primary
 work area. The normal frame retains native minimize, maximize and close; the empty header
-space drags it too.
+space drags it too. The window is opaque whatever the Backdrop setting, which is the dock's.
+Its header draws its own Kumo (`kumo::view::header_face`, through `surface_view::Mount::kumo`):
+the peek's facts, shaded at a header's pace (`Focus::Ambient`: Balanced's floor of at least 30
+frames a second, every refresh under Uncapped, as frame-rate.md says, and no blink at rest, so a
+settled header wakes nothing), and plain where shaders don't draw.
 
 ### Chat
 
@@ -3392,6 +3396,39 @@ shown, so End or Latest is never followed by an older reader move carrying the c
 `cargo test -p nsh-platform-macos --lib reader_input` and `--lib a_counted_command` check them. The patch also drops the package's dev-dependencies, which only its integration tests
 use, so Cargo runs its unit tests from the workspace. The `under` test runs only on a Mac:
 `cargo test -p nsh-platform-macos --lib under`.
+
+The `nsh-core` patch also carries a sensitive input (`Input::sensitive`, `nsh_core::sensitive`) for
+the Anthropic key field (OSC-1736). It's dormant until a backend installs its `sensitive::Editors`,
+and `sensitive::supported()` stays false until then. Sensitivity is fixed for the mount. It makes
+the input secure and clears any value it had. From then on the core keeps no value for it and
+refuses `secure`, `value`, `defaultValue` and `Command::InsertText`. An insert queued before the
+input turned sensitive is dropped too, and no attribute store keeps a `value` or `defaultValue` for
+it: not the builder, in either order, nor a view reusing its node with an ordinary builder, nor a
+binding's later runs (`Core::seal_attrs`), and an input turned sensitive after it was bound loses
+the values the views kept for it. Every event passes `Core::seal_sensitive` before any listener hears
+it: the engine asks for every native event, and `Core::component_event` asks for hosts that
+dispatch without the engine. The seal is an allow-list. On a sensitive input it drops edits,
+compositions, pastes and drops. A submit keeps only its count, a key event keeps only a named key
+or the letter of a Ctrl or Cmd shortcut's fresh press (never with Alt or AltGr, never a release or
+a repeat, whose modifiers can come after the letter) and no code, and any other event
+passes only if it holds no string. On every node `SensitiveChange` carries exactly `filled`,
+`shown` and a whole `epoch`, and `PasteRequest` carries nothing. The text moves only through
+`take`, `fill`, `show` and `clear`. Each runs in order on the main thread after the turn that asked
+(`run_on_main_thread`). A fill that runs at or past its deadline, on that thread's clock, is refused as `Stale` before the
+input changes, and a backend refuses any operation as `Stale` when the input's epoch moved on
+since the app's `Ticket`. Epochs come from one process-wide counter, so a ticket can't match
+another input or incarnation. With no editors installed, every operation answers `Unsupported`.
+`SensitiveText` wipes its whole buffer on drop and prints `***`. The wipe (`sensitive::wipe`) is
+hand-rolled with volatile writes and a fence, as `zeroize` does it, because a vendored manifest
+can't add a dependency the vendored CI step would build. `pasteBehavior: request` asks a backend
+to report a paste as `onPasteRequest`, with nothing read, so the app reads the clipboard through
+its own bounded reader. The backends adopt it with their editors; until then they treat it as
+`report`, whose text the seal drops. `ui::sensitive_tests` checks the seal in this repository's
+CI. NativeShell's own checks need its fixtures, so they run in NativeShell's source tree at the pin
+with the patches applied: `cargo test -p nsh-core --lib sensitive`, and
+`cargo test -p nsh-engine --test engine sensitive`, set up as above. Android's `Native.java` stops at
+`READY`, so `androids_event_codes_follow_the_kinds` leaves out the two appended kinds; upstreaming
+them needs two lines there.
 
 The `nsh-core` patch finishes a computation that a read earlier in its own run disposed, such as a
 list letting a row go while one of the row's memos catches up (OSC-1727). Upstream stops that run
