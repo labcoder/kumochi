@@ -53,8 +53,8 @@ pub use issues::{
 };
 pub use pages::{
     DeliveryProof, EventId, HistoryFailure, HistoryFailureCause, MAX_LAST_LINE_BYTES, PageEvent,
-    PageEventKind, PageOf, RepeatHow, TaskCounts, TaskFact, TaskRun, TaskRunOutcome, TaskState,
-    ThreadCursor, ThreadRow, WorkingTask,
+    PageEventKind, PageOf, RepeatHow, TaskCounts, TaskEdge, TaskFact, TaskResult, TaskRun,
+    TaskRunOutcome, TaskSeek, TaskState, TaskTotals, ThreadCursor, ThreadRow, WorkingTask,
 };
 pub use scenes::{
     MAX_SCENE_LOG_ENTRIES, MAX_SCENE_SNAPSHOT_BYTES, MAX_SCENE_STAGING_BYTES, SceneCut, SceneCuts,
@@ -1442,6 +1442,13 @@ pub enum DataToShell {
         /// The expression, or neutral to clear a withdrawn reply's hint.
         mood: ReplyMood,
     },
+    /// A bounded page of a task list, answering [`PageOf::Tasks`].
+    TaskPage {
+        /// The request this answers.
+        request: u32,
+        /// The page, or that its seek's list changed.
+        result: TaskResult,
+    },
 }
 
 #[cfg(test)]
@@ -1914,6 +1921,34 @@ mod tests {
             HEADER_LEN + 1 + 5 + 1 + MAX_PAGE_ROWS * row_len + 1 + 30
         );
         assert!(bytes.len() <= MAX_PAGE_BYTES);
+        let DataToShell::ThreadList { threads, next, .. } = list.clone() else {
+            unreachable!("built above")
+        };
+        let edge = next.map(|key| super::TaskEdge {
+            key,
+            revision: u64::MAX,
+        });
+        let tasks = DataToShell::TaskPage {
+            request: u32::MAX,
+            result: super::TaskResult::Window {
+                tasks: threads,
+                previous: edge,
+                next: edge,
+                totals: super::TaskTotals {
+                    needs_you: u32::MAX,
+                    done: u32::MAX,
+                    earlier: u32::MAX,
+                    sleeping: u32::MAX,
+                    as_of_ms: i64::MIN,
+                },
+            },
+        };
+        let task_bytes = frame::encode(&tasks, Pipe::Data).unwrap();
+        assert_eq!(
+            task_bytes.len(),
+            HEADER_LEN + 1 + 5 + 1 + 1 + MAX_PAGE_ROWS * row_len + 2 * (1 + 30 + 10) + 4 * 5 + 10
+        );
+        assert!(task_bytes.len() <= MAX_PAGE_BYTES);
         assert_eq!(
             frame::read(&mut bytes.as_slice(), Pipe::Data).unwrap(),
             Some(list)
