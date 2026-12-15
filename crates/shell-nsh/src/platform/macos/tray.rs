@@ -4,18 +4,29 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
 use async_channel::Sender;
 use kumochi_shell_core::escape::Escape;
 use kumochi_shell_core::presence::tray::{TrayMenu, TrayPick};
+use nsh_core::ImageSource;
 use nsh_core::desktop::TrayAnchor;
 use nsh_core::element::desktop::{MenuItem, popup_tray_menu, set_tray, tray};
 use nsh_core::element::{Owner, spawn};
+use nsh_core::image::ImageData;
 
 use crate::platform::shell::NativeEvent;
 use crate::platform::shell::tray::{Reply, Ticket};
 use crate::platform::tray_menu::{Labels, picked};
+
+static TRAY_ICON: LazyLock<ImageSource> = LazyLock::new(|| {
+    ImageSource::default().with_bytes(
+        "image/png",
+        ImageData::new(include_bytes!(
+            "../../../../../assets/icon/tray-dark-32.png"
+        )),
+    )
+});
 
 /// What the next menu shows: `set` is written on the engine thread, the rest on the UI thread, and
 /// the engine thread reads it all when a menu opens.
@@ -43,11 +54,16 @@ fn shown() -> MutexGuard<'static, Shown> {
 /// pump for the menu with the clicked item's binding and center.
 pub(super) fn tooltip(text: String, natives: &Sender<NativeEvent>) {
     let natives = natives.clone();
-    set_tray(tray().tooltip(text).on_click(move |event| {
-        if let Some(anchor) = event.anchor {
-            natives.try_send(NativeEvent::TrayMenu(anchor)).ok();
-        }
-    }));
+    set_tray(
+        tray()
+            .template_icon(TRAY_ICON.clone())
+            .tooltip(text)
+            .on_click(move |event| {
+                if let Some(anchor) = event.anchor {
+                    natives.try_send(NativeEvent::TrayMenu(anchor)).ok();
+                }
+            }),
+    );
     shown().set = true;
 }
 
@@ -480,6 +496,13 @@ mod tests {
             })
             .expect("the item");
         assert_eq!((item.tooltip.as_str(), item.menu.len()), ("Kumochi", 0));
+        assert!(item.icon_template, "AppKit tints the tray artwork");
+        let icon = item.icon.expect("Kumochi artwork instead of the app icon");
+        let artwork = icon.data.expect("the menu bar icon travels with the app");
+        assert_eq!(
+            artwork.bytes(),
+            include_bytes!("../../../../../assets/icon/tray-dark-32.png")
+        );
         assert!(offer(Some(5)), "the item is set");
         placed(2);
 

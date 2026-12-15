@@ -261,6 +261,9 @@ The pop-out and the quit question still answer dormant.
 **The menu bar item.** `macos/tray.rs` shows the tray through NativeShell's `set_tray`. It's set by
 `Dock::tooltip`, which the root's status effect calls on the engine thread, so the item exists
 from the root's mount, while the link is still starting.
+- **Icon.** The Mac adapter embeds the shipped `assets/icon/tray-dark-32.png` and opts in to
+  NativeShell's tray template. AppKit tints it for the menu bar at 18 points without the SVG
+  decoder. Ordinary color icons and the application icon are unchanged.
 - **Clicks.** The item has no permanent menu. A click sends `TrayMenu` with the clicked item's
   binding and center in screen points. The pump admits the menu, holding capture, as it does on Windows.
   `Dock::tray_menu` then opens `popup_tray_menu` for that item, even if the pointer has moved.
