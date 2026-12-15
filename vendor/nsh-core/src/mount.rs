@@ -1,4 +1,4 @@
-// Modified for Kumochi: ordered native reader scroll samples (docs/development/shell-nsh.md).
+// Modified for Kumochi: ordered native reader scroll samples; sensitive inputs (docs/development/shell-nsh.md).
 use std::sync::Arc;
 
 use nsh_macros::PropEnum;
@@ -652,6 +652,9 @@ pub struct InputConfig {
     pub placeholder_color: Option<Color>,
     /// Hide the characters (passwords).
     pub secure: bool,
+    /// The input holds a secret ([`crate::sensitive`]): fixed at creation, `secure` until the app
+    /// shows it through [`crate::sensitive::show`], and its text never leaves the native editor.
+    pub sensitive: bool,
     /// Keyboard layout.
     pub keyboard: KeyboardType,
     /// The keyboard's look (iOS).
@@ -728,6 +731,13 @@ impl InputConfig {
         }
     }
 
+    /// Whether accessibility may read the text: a sensitive input only while the user shows it
+    /// (`shown`, the native state; the one switch for that policy), another input unless it is
+    /// `secure`.
+    pub fn exposes_text(&self, shown: bool) -> bool {
+        if self.sensitive { shown } else { !self.secure }
+    }
+
     /// A password shown as plain text: the input holds a password
     /// ([`InputConfig::auto_fill`] `current-password` or `new-password`)
     /// but is not `secure`, as after a "show password" toggle. Platforms
@@ -750,6 +760,7 @@ impl Default for InputConfig {
             placeholder: String::new(),
             placeholder_color: None,
             secure: false,
+            sensitive: false,
             keyboard: KeyboardType::Default,
             keyboard_appearance: KeyboardAppearance::Default,
             return_key: ReturnKeyType::Default,

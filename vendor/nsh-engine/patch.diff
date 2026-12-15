@@ -728,12 +728,12 @@ index 5f356aa..d138d3c 100644
              match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
                  power_preference: wgpu::PowerPreference::HighPerformance,
 diff --git a/src/lib.rs b/src/lib.rs
-index 43bac73..432ad2c 100644
+index 43bac73..c8d445a 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -1,3 +1,5 @@
-+// Modified for Kumochi: ordered native reader scroll samples; test hooks kept out of release builds
-+// (docs/development/shell-nsh.md).
++// Modified for Kumochi: ordered native reader scroll samples; test hooks kept out of release builds;
++// sensitive inputs (docs/development/shell-nsh.md).
  //! The engine thread of one surface.
  //!
  //! The engine owns a [`nsh_core::Core`] on a dedicated thread and runs one
@@ -786,7 +786,19 @@ index 43bac73..432ad2c 100644
          reads_active_descendants: env.reads_active_descendants,
          rtl: env.rtl,
          pixel_ratio: env.pixel_ratio,
-@@ -5301,6 +5324,11 @@ fn handle<M: TextEngine>(script: Option<&Script>, state: &mut State<M>, message:
+@@ -5196,6 +5219,11 @@ fn handle<M: TextEngine>(script: Option<&Script>, state: &mut State<M>, message:
+             {
+                 state.core.reopened();
+             }
++            // A sensitive input's text never reaches a listener.
++            payload = match state.core.seal_sensitive(id, event, payload) {
++                Some(payload) => payload,
++                None => return true,
++            };
+             if state.trace {
+                 log::info!(target: "nsh::perf", "event {event:?} on view {id}");
+             }
+@@ -5301,6 +5329,11 @@ fn handle<M: TextEngine>(script: Option<&Script>, state: &mut State<M>, message:
                  log::info!(target: "nsh::perf", "event js: {}µs", start.elapsed().as_micros());
              }
          }
@@ -2557,4 +2569,54 @@ index 1ab888c..46e9d98 100644
 +    assert_eq!(READER_FLAGS.take(), Some((false, false)));
 +    let at = core.list_scroll_position(list).unwrap();
 +    assert_eq!((at.index, at.offset), (6, px(0.0)));
++}
+diff --git a/tests/engine/rust_inputs.rs b/tests/engine/rust_inputs.rs
+index 3380129..5190489 100644
+--- a/tests/engine/rust_inputs.rs
++++ b/tests/engine/rust_inputs.rs
+@@ -306,3 +306,45 @@ fn a_rich_editors_accessory_stays_empty_off_ios() {
+     assert!(!seen.shows("Bold"));
+     assert_eq!(seen.accessories.get(&notes), Some(&None));
+ }
++
++/// A sensitive input, and every change and key its listeners heard.
++#[component]
++fn KeyField() -> impl IntoElement {
++    let heard = signal(Vec::<String>::new());
++    view()
++        .flex_1()
++        .child(
++            nsh_core::element::input()
++                .sensitive()
++                .on_change(move |v: &str| heard.update(|h| h.push(format!("change {v}"))))
++                .on_key_press(move |key: &str| heard.update(|h| h.push(format!("key {key}")))),
++        )
++        .child(text(move || {
++            format!("heard: {}", heard.with(|h| h.join(", ")))
++        }))
++}
++
++#[test]
++fn a_sensitive_inputs_text_never_reaches_its_listeners() {
++    let (engine, rx, mut seen) =
++        start_root(Root::of::<KeyField>(), nsh_core::platform::Os::Windows);
++    let input = seen.of(ViewKind::Input);
++    let control = engine.control();
++    for key in ["k", "Enter"] {
++        control.dispatch_event(
++            input,
++            EventKind::KeyPress,
++            EventPayload::Map(vec![("key", PayloadValue::Str(key.into()))]),
++        );
++    }
++    control.dispatch_event(
++        input,
++        EventKind::ChangeText,
++        EventPayload::Text {
++            text: "sk-secret".into(),
++            count: 1,
++        },
++    );
++    seen.drain(&rx);
++    assert!(seen.shows("heard: key Enter"), "{:?}", seen.texts);
 +}

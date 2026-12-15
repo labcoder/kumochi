@@ -76639,3 +76639,137 @@ fn canvas_current_color_paints_with_the_text_color() {
         CanvasOp::FillStyle(Paint::Color(Color(0xff00_00ff)))
     );
 }
+
+/// `input_core`'s input, made sensitive, committed.
+fn sensitive_core() -> Core<FakeEngine> {
+    let mut c = input_core();
+    c.apply(Op::SetProp {
+        id: 2,
+        prop: Prop::Sensitive(true),
+    })
+    .unwrap();
+    c.commit();
+    c
+}
+
+fn input_values(batch: &MountBatch) -> Vec<&str> {
+    batch
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            MountItem::InputValue { id: 2, text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn turning_sensitive_clears_a_plain_value_natively() {
+    let mut c = input_core();
+    c.apply(Op::SetProp {
+        id: 2,
+        prop: Prop::Value("plain".into()),
+    })
+    .unwrap();
+    c.commit();
+    c.apply(Op::SetProp {
+        id: 2,
+        prop: Prop::Sensitive(true),
+    })
+    .unwrap();
+    let batch = c.commit().unwrap();
+    assert_eq!(input_values(&batch), [""]);
+    assert!(batch.items.iter().any(|i| matches!(i,
+        MountItem::Input { id: 2, config } if config.sensitive && config.secure)));
+}
+
+#[test]
+fn a_sensitive_input_takes_no_text_from_props_commands_or_edits() {
+    let mut c = sensitive_core();
+    for prop in [
+        Prop::Value("sk-value".into()),
+        Prop::DefaultValue("sk-default".into()),
+        Prop::Secure(false),
+        Prop::Sensitive(false),
+    ] {
+        c.apply(Op::SetProp { id: 2, prop }).unwrap();
+    }
+    c.apply(Op::Command {
+        id: 2,
+        command: Command::InsertText("sk-insert".into()),
+    })
+    .unwrap();
+    c.input_changed(2, "sk-typed", 1);
+    assert!(c.commit().is_none());
+    let input = c.nodes[c.key(2).unwrap() as usize].input.as_ref().unwrap();
+    assert_eq!(input.value, "");
+    assert!(input.config.sensitive && input.config.secure);
+    // Other commands still reach it.
+    c.apply(Op::Command {
+        id: 2,
+        command: Command::Focus,
+    })
+    .unwrap();
+    let batch = c.commit().unwrap();
+    assert!(matches!(
+        batch.items.last(),
+        Some(MountItem::Command {
+            id: 2,
+            command: Command::Focus
+        })
+    ));
+}
+
+#[test]
+fn a_sensitive_input_events_carry_no_text() {
+    let c = sensitive_core();
+    let text = || EventPayload::Text {
+        text: "sk-secret".into(),
+        count: 3,
+    };
+    for kind in [
+        EventKind::ChangeText,
+        EventKind::CompositionChange,
+        EventKind::Paste,
+        EventKind::TextDrop,
+    ] {
+        assert_eq!(c.seal_sensitive(2, kind, text()), None, "{kind:?}");
+    }
+    assert_eq!(
+        c.seal_sensitive(2, EventKind::SubmitEditing, text()),
+        Some(EventPayload::Text {
+            text: String::new(),
+            count: 3
+        })
+    );
+    let press = |key: &str| EventPayload::Map(vec![("key", PayloadValue::Str(key.into()))]);
+    assert_eq!(c.seal_sensitive(2, EventKind::KeyPress, press("k")), None);
+    assert_eq!(
+        c.seal_sensitive(2, EventKind::KeyPress, press("Enter")),
+        Some(press("Enter"))
+    );
+    let key = |name: &str, ctrl: bool| {
+        let mut key = crate::KeyEvent::default();
+        key.key = crate::element::SharedString::from(name.to_owned());
+        key.code = crate::element::SharedString::from("KeyK".to_owned());
+        key.modifiers.ctrl = ctrl;
+        EventPayload::Key(key)
+    };
+    let Some(EventPayload::Key(typed)) = c.seal_sensitive(2, EventKind::KeyDown, key("k", false))
+    else {
+        panic!("a key down still arrives");
+    };
+    assert_eq!((&*typed.key, &*typed.code), ("Unidentified", ""));
+    // A shortcut keeps its key, so Ctrl+V and Ctrl+A still work.
+    let Some(EventPayload::Key(shortcut)) = c.seal_sensitive(2, EventKind::KeyUp, key("v", true))
+    else {
+        panic!("a shortcut still arrives");
+    };
+    assert_eq!(&*shortcut.key, "v");
+    // An ordinary input's events pass as they are.
+    let c = input_core();
+    assert_eq!(
+        c.seal_sensitive(2, EventKind::ChangeText, text()),
+        Some(text())
+    );
+}

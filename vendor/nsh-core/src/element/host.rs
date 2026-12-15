@@ -855,6 +855,30 @@ impl Input {
         })
     }
 
+    /// Makes the input hold a secret ([`crate::sensitive`]), for as long as it is mounted: hidden
+    /// until [`crate::sensitive::show`], no undo, and no text in any value, event or command. Only
+    /// set it where [`crate::sensitive::supported`] holds.
+    pub fn sensitive(self) -> Self {
+        self.bind_prop(true, Prop::Sensitive)
+    }
+
+    /// A sensitive input's state changed: whether it holds text, shows it, and its epoch.
+    pub fn on_sensitive_change<M>(
+        self,
+        listener: impl IntoListener<crate::sensitive::SensitiveState, M>,
+    ) -> Self {
+        self.listen(
+            EventKind::SensitiveChange,
+            listener.into_listener(),
+            events::sensitive_state,
+        )
+    }
+
+    /// The user pasted into an input whose `pasteBehavior` is `Request`: nothing was read.
+    pub fn on_paste_request<M>(self, listener: impl IntoListener<(), M>) -> Self {
+        self.listen(EventKind::PasteRequest, listener.into_listener(), events::unit)
+    }
+
     /// What a paste does (`pasteBehavior`; default: insert its text).
     /// [`Self::on_paste`] hears what was pasted either way.
     pub fn paste_behavior(self, behavior: impl IntoReactive<PasteBehavior>) -> Self {

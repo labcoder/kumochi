@@ -306,3 +306,45 @@ fn a_rich_editors_accessory_stays_empty_off_ios() {
     assert!(!seen.shows("Bold"));
     assert_eq!(seen.accessories.get(&notes), Some(&None));
 }
+
+/// A sensitive input, and every change and key its listeners heard.
+#[component]
+fn KeyField() -> impl IntoElement {
+    let heard = signal(Vec::<String>::new());
+    view()
+        .flex_1()
+        .child(
+            nsh_core::element::input()
+                .sensitive()
+                .on_change(move |v: &str| heard.update(|h| h.push(format!("change {v}"))))
+                .on_key_press(move |key: &str| heard.update(|h| h.push(format!("key {key}")))),
+        )
+        .child(text(move || {
+            format!("heard: {}", heard.with(|h| h.join(", ")))
+        }))
+}
+
+#[test]
+fn a_sensitive_inputs_text_never_reaches_its_listeners() {
+    let (engine, rx, mut seen) =
+        start_root(Root::of::<KeyField>(), nsh_core::platform::Os::Windows);
+    let input = seen.of(ViewKind::Input);
+    let control = engine.control();
+    for key in ["k", "Enter"] {
+        control.dispatch_event(
+            input,
+            EventKind::KeyPress,
+            EventPayload::Map(vec![("key", PayloadValue::Str(key.into()))]),
+        );
+    }
+    control.dispatch_event(
+        input,
+        EventKind::ChangeText,
+        EventPayload::Text {
+            text: "sk-secret".into(),
+            count: 1,
+        },
+    );
+    seen.drain(&rx);
+    assert!(seen.shows("heard: key Enter"), "{:?}", seen.texts);
+}

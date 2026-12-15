@@ -1,4 +1,4 @@
-// Modified for Kumochi: ordered native reader scroll samples (docs/development/shell-nsh.md).
+// Modified for Kumochi: ordered native reader scroll samples; sensitive inputs (docs/development/shell-nsh.md).
 use std::sync::Arc;
 
 use crate::{
@@ -285,6 +285,8 @@ events! {
     BackProgress = "onBackProgress" as "": "A step of the system's back gesture that no modal takes, while the app listens (root only; Android 14 and later; payload: [`BackProgressEvent::payload`], `phase`, `progress` and `edge`).",
     FloatingCursor = "onFloatingCursor" as "": "The keyboard's trackpad (UIKit's floating cursor: the space bar held, two fingers on an iPad's keyboard) started, moved or ended on an input that listens, and leaves the input's own caret where it is: a Rust component that draws the caret itself, such as `RichEditor`, moves it (iOS 17 and later; payload: `phase`, `\"start\"`, `\"move\"` or `\"end\"`; `position`, but at the end, the trackpad's point in the input, which moves as the finger does).",
     Ready = "onReady": "A shader fill or effect drew its first frame for the current source (no payload; reported by the backend, once per source).",
+    SensitiveChange = "onSensitiveChange" as "": "A sensitive input's state changed (payload: `filled`, `shown`, `epoch`; never its text).",
+    PasteRequest = "onPasteRequest" as "": "The user pasted into an input whose `pasteBehavior` is `Request` (no payload; nothing was read).",
 }
 
 /// What an input holds, for the system's autofill and suggestions
@@ -1842,6 +1844,9 @@ pub enum PasteBehavior {
     /// Inserts nothing: the app does what it wants with `onPaste`'s text,
     /// images and files.
     Report,
+    /// Reads nothing and inserts nothing: reports `onPasteRequest` once, with no payload, for the
+    /// app to read the clipboard its own way (a sensitive input's bounded reader).
+    Request,
 }
 
 /// A bar button UIKit draws itself, with the system's look, symbol or
@@ -3892,6 +3897,10 @@ pub enum Prop {
     /// `masked`: the text is hidden (passwords).
     #[prop(js = "masked", on = INPUT)]
     Secure(bool),
+    /// `sensitive`: the input holds a secret ([`crate::sensitive`]). Read once, at creation: its
+    /// text then never leaves the native editor except through the sensitive operations.
+    #[prop(js = "sensitive", once, on = INPUT)]
+    Sensitive(bool),
     /// `keyboardType`: the keyboard layout.
     #[prop(js = "keyboardType", on = INPUT)]
     KeyboardType(KeyboardType),

@@ -1,4 +1,4 @@
-// Modified for Kumochi: ordered native reader scroll samples (docs/development/shell-nsh.md).
+// Modified for Kumochi: ordered native reader scroll samples; sensitive inputs (docs/development/shell-nsh.md).
 mod append_text;
 mod canvas_render;
 mod classes;
@@ -123,6 +123,13 @@ const MAX_VIRTUAL_ROUNDS: u32 = 8;
 /// measured with unbroken (`broken_runs`): longer than a line of any input,
 /// so ordinary text measures as it is shown.
 const MEASURED_RUN: usize = 1024;
+
+/// Keys a sensitive input's key events may still name: none of them types a character.
+const NAMED_KEYS: &[&str] = &[
+    "Enter", "Tab", "Escape", "Backspace", "Delete", "ArrowLeft", "ArrowRight", "ArrowUp",
+    "ArrowDown", "Home", "End", "PageUp", "PageDown", "Shift", "Control", "Alt", "Meta",
+    "CapsLock",
+];
 /// Dirty flags, processed once per commit.
 mod dirty {
     /// Emit [`crate::MountItem::ViewStyle`].
@@ -3534,6 +3541,10 @@ impl<M: TextEngine> Core<M> {
         let Some(input) = self.nodes[key as usize].input.as_mut() else {
             return;
         };
+        // A sensitive input's text stays in its native editor, whatever a backend reports.
+        if input.config.sensitive {
+            return;
+        }
         input.count = count;
         if input.value != text {
             input.value.clear();
@@ -3552,11 +3563,67 @@ impl<M: TextEngine> Core<M> {
         let Some(input) = self.nodes[key as usize].input.as_mut() else {
             return;
         };
-        if input.composing.as_deref() == shown {
+        if input.config.sensitive || input.composing.as_deref() == shown {
             return;
         }
         input.composing = shown.map(str::to_owned);
         self.measure_input(key);
+    }
+
+    /// What a sensitive input's event may carry ([`crate::sensitive`]): never its text. Its edits,
+    /// compositions, pastes and drops go no further, a submit carries no text, and keys keep only
+    /// their names and shortcuts. Every other node's event passes as it is.
+    pub fn seal_sensitive(
+        &self,
+        id: NodeId,
+        kind: EventKind,
+        payload: EventPayload,
+    ) -> Option<EventPayload> {
+        let sensitive = self
+            .key(id)
+            .ok()
+            .and_then(|key| self.nodes[key as usize].input.as_ref())
+            .is_some_and(|input| input.config.sensitive);
+        if !sensitive {
+            return Some(payload);
+        }
+        match (kind, payload) {
+            (
+                EventKind::ChangeText
+                | EventKind::CompositionChange
+                | EventKind::Paste
+                | EventKind::TextDrop,
+                _,
+            ) => None,
+            (EventKind::SubmitEditing, EventPayload::Text { count, .. }) => {
+                Some(EventPayload::Text {
+                    text: String::new(),
+                    count,
+                })
+            }
+            (EventKind::KeyPress, payload) => {
+                let named = match &payload {
+                    EventPayload::Map(entries) => entries.iter().find_map(|(name, value)| match value {
+                        PayloadValue::Str(key) if *name == "key" => {
+                            NAMED_KEYS.iter().copied().find(|named| *named == key.as_str())
+                        }
+                        _ => None,
+                    }),
+                    _ => None,
+                };
+                named.map(|key| EventPayload::Map(vec![("key", PayloadValue::Str(key.into()))]))
+            }
+            (EventKind::KeyDown | EventKind::KeyUp, EventPayload::Key(mut key)) => {
+                let shortcut =
+                    (key.modifiers.ctrl || key.modifiers.cmd) && !key.modifiers.alt_graph;
+                if !shortcut && !NAMED_KEYS.contains(&&*key.key) {
+                    key.key = crate::element::SharedString::new_static("Unidentified");
+                    key.code = crate::element::SharedString::default();
+                }
+                Some(EventPayload::Key(key))
+            }
+            (_, payload) => Some(payload),
+        }
     }
 
     /// Applies one op from JS.
@@ -3930,8 +3997,15 @@ impl<M: TextEngine> Core<M> {
                 Ok(())
             }
             Op::Command { id, command } => {
-                self.key(id)?;
-                self.commands.push((id, command));
+                let key = self.key(id)?;
+                // A sensitive input takes text only through `sensitive::fill`.
+                let sensitive = self.nodes[key as usize]
+                    .input
+                    .as_ref()
+                    .is_some_and(|input| input.config.sensitive);
+                if !(sensitive && matches!(command, Command::InsertText(_))) {
+                    self.commands.push((id, command));
+                }
                 Ok(())
             }
         }
@@ -8660,7 +8734,9 @@ impl<M: TextEngine> Core<M> {
                 }
             }
             Prop::Value(value) => {
-                if let Some(input) = node.input.as_mut() {
+                if let Some(input) = node.input.as_mut()
+                    && !input.config.sensitive
+                {
                     input.value_set = true;
                     if input.value != value {
                         input.value = value;
@@ -8672,6 +8748,7 @@ impl<M: TextEngine> Core<M> {
             Prop::DefaultValue(value) => {
                 if let Some(input) = node.input.as_mut()
                     && !input.value_set
+                    && !input.config.sensitive
                 {
                     input.value_set = true;
                     input.value = value;
@@ -8679,6 +8756,20 @@ impl<M: TextEngine> Core<M> {
                     self.measure_input(key);
                 }
             }
+            Prop::Sensitive(true) => {
+                // Sensitivity never turns off, and whatever value came before it goes.
+                if let Some(input) = node.input.as_mut()
+                    && !input.config.sensitive
+                {
+                    input.config.sensitive = true;
+                    input.config.secure = true;
+                    input.value.clear();
+                    input.composing = None;
+                    flags |= dirty::INPUT | dirty::INPUT_VALUE;
+                    self.measure_input(key);
+                }
+            }
+            Prop::Sensitive(false) => {}
             prop => {
                 let Some(input) = node.input.as_mut() else {
                     return Ok(());
@@ -8699,6 +8790,8 @@ impl<M: TextEngine> Core<M> {
                         c.placeholder_color = color;
                         false
                     }
+                    // A sensitive input shows its text only through `sensitive::show`.
+                    Prop::Secure(_) if c.sensitive => return Ok(()),
                     Prop::Secure(secure) => {
                         c.secure = secure;
                         false

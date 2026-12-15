@@ -1,4 +1,4 @@
-// Modified for Kumochi: native reader scroll samples (docs/development/shell-nsh.md).
+// Modified for Kumochi: native reader scroll samples; sensitive inputs (docs/development/shell-nsh.md).
 //! Typed native events: what the `on_*` methods of elements hand their
 //! listeners, decoded from the platform's [`EventPayload`].
 
@@ -583,6 +583,21 @@ pub(crate) fn sheet_detent(p: &EventPayload) -> Option<Cow<'_, crate::SheetDeten
 /// Events without data.
 pub(crate) fn unit(_: &EventPayload) -> Option<Cow<'_, ()>> {
     Some(Cow::Owned(()))
+}
+
+pub(crate) fn sensitive_state(
+    p: &EventPayload,
+) -> Option<Cow<'_, crate::sensitive::SensitiveState>> {
+    let Some(PayloadValue::Number(epoch)) = field(p, "epoch") else {
+        return None;
+    };
+    Some(Cow::Owned(crate::sensitive::SensitiveState {
+        filled: flag(p, "filled"),
+        shown: flag(p, "shown"),
+        // shortcut: an epoch past 2^53 loses precision in the payload's f64; a process never
+        // makes that many.
+        epoch: *epoch as u64,
+    }))
 }
 
 pub(crate) fn overlay_position(p: &EventPayload) -> Option<Cow<'_, OverlayPosition>> {
