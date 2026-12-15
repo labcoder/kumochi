@@ -496,6 +496,21 @@ fn a_column_counts_the_cards_it_shows_so_the_tiles_add_up_to_the_visible_tasks()
     assert_eq!(Column::Working.count([(Group::Done, 3)]), 0);
 }
 
+fn shown<'a>(
+    browse: &'a Threads,
+    (attention, runs): (&'a Attention, &'a Runs),
+    sleeping: Sleeping,
+) -> super::Overview<'a> {
+    overview(
+        browse,
+        attention,
+        runs,
+        None,
+        (GENERATION, wall()),
+        sleeping,
+    )
+}
+
 #[test]
 fn the_tally_counts_every_listed_task_moving_only_the_cards_shown_elsewhere() {
     use kumochi_protocol::message::{DataToBrain, DataToShell, TaskResult, TaskTotals};
@@ -538,20 +553,6 @@ fn the_tally_counts_every_listed_task_moving_only_the_cards_shown_elsewhere() {
         || panic!("run phases read no clock"),
     );
     let runs = connected_runs();
-    fn shown<'a>(
-        browse: &'a Threads,
-        (attention, runs): (&'a Attention, &'a Runs),
-        sleeping: Sleeping,
-    ) -> super::Overview<'a> {
-        overview(
-            browse,
-            attention,
-            runs,
-            None,
-            (GENERATION, wall()),
-            sleeping,
-        )
-    }
     let hidden = shown(&browse, (&attention, &runs), Sleeping::Hidden);
     assert_eq!(
         ids(&hidden.groups),
