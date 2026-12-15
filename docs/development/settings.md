@@ -146,7 +146,9 @@ the saved choice to match the catalog.
 **Picker** (`shell-core/picker.rs`): the model and thinking picker, the one popover both the
 message box's chip and Settings › Models open. `Picker` holds one open popover's search, what it
 has picked and where the keys are; its host draws `rows` (the catalogs in the order above,
-filtered by name or slug) and `levels`, and sends each `Outcome`'s choice. The levels are always
+filtered by name or slug) and `levels`, and sends each `Outcome`'s choice. NativeShell pairs the
+popover background with its semantic foreground for choice labels and ticks in both appearances.
+Hover and keyboard highlight change the fill, not the ink. The levels are always
 the picked model's, never the highlighted one's, so they can't change under a pointer on its way
 to them, and a search that hides the picked model leaves them alone. A model click picks it and
 stays open, keeping the level when the model lists it, else the nearest below (`effective_effort`;
