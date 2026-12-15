@@ -182,9 +182,6 @@ version = "2.5"
 [dependencies.wuff]
 version = "0.2.10"
 
-[dependencies.zeroize]
-version = "1.8"
-
 [dev-dependencies.futures-util]
 version = "0.3"
 features = ["sink"]

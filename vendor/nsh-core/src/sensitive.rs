@@ -9,21 +9,21 @@ use std::{
     cell::RefCell,
     fmt,
     rc::Rc,
-    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering, compiler_fence},
 };
-
-pub use zeroize::Zeroizing;
 
 use crate::{
     EventKind, EventPayload, NodeId, PayloadValue, main_thread::OnMainThread, time::Instant,
 };
 
-/// Text from or for a sensitive input. Prints `SensitiveText(***)` and wipes its bytes on drop.
-pub struct SensitiveText(Zeroizing<String>);
+/// Text from or for a sensitive input. Prints `SensitiveText(***)` and wipes its whole buffer on
+/// drop ([`wipe`]).
+pub struct SensitiveText(String);
 
 impl SensitiveText {
-    /// Takes `text` as it is, without copying it.
-    pub fn new(text: Zeroizing<String>) -> Self {
+    /// Takes `text` as it is, without copying it. Build `text` once, at the capacity it needs:
+    /// a buffer it left behind when it grew is freed unwiped, as with `zeroize`.
+    pub fn new(text: String) -> Self {
         Self(text)
     }
 
@@ -31,6 +31,33 @@ impl SensitiveText {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+impl Drop for SensitiveText {
+    fn drop(&mut self) {
+        wipe_text(&mut self.0);
+    }
+}
+
+/// Empties `text` and wipes its whole buffer; returns the wiped buffer, freed with it.
+fn wipe_text(text: &mut String) -> Vec<u8> {
+    let mut bytes = std::mem::take(text).into_bytes();
+    wipe(&mut bytes);
+    bytes
+}
+
+/// Empties `buffer` and overwrites its whole capacity with zeros, in writes the compiler keeps.
+// shortcut: hand-rolled wipe because vendored manifests can't add dependencies under the vendored
+// CI step; switch to zeroize if that's ever supported.
+pub fn wipe<T: Copy + Default>(buffer: &mut Vec<T>) {
+    // Elements are `Copy`: clearing drops nothing and leaves every slot spare.
+    buffer.clear();
+    for slot in buffer.spare_capacity_mut() {
+        // SAFETY: `slot` is an exclusively borrowed, aligned element of the buffer's allocation.
+        unsafe { std::ptr::write_volatile(slot.as_mut_ptr(), T::default()) };
+    }
+    // The writes stay ahead of the buffer's release.
+    compiler_fence(Ordering::SeqCst);
 }
 
 impl fmt::Debug for SensitiveText {
@@ -305,9 +332,41 @@ mod tests {
     const MARKER: &str = "sk-ant-MARKER-7f3a";
 
     #[test]
+    fn a_wipe_zeroes_the_whole_capacity() {
+        let mut buffer = vec![0xAA_u8; 64];
+        buffer.truncate(10);
+        wipe(&mut buffer);
+        assert!(buffer.is_empty());
+        let spare = buffer.spare_capacity_mut();
+        assert!(spare.len() >= 64);
+        // SAFETY: `wipe` wrote every spare slot.
+        let wiped = spare.iter().map(|b| unsafe { b.assume_init() });
+        assert!(wiped.take(64).all(|b| b == 0));
+    }
+
+    #[test]
+    fn a_dropped_sensitive_text_leaves_its_buffer_zeroed() {
+        let mut text = String::with_capacity(48);
+        text.push_str(MARKER);
+        let mut taken = SensitiveText::new(text);
+        // What dropping it does, with the buffer kept to look at.
+        let mut wiped = wipe_text(&mut taken.0);
+        assert!(taken.as_str().is_empty());
+        assert!(wiped.capacity() >= 48);
+        let spare = wiped.spare_capacity_mut();
+        // SAFETY: `wipe` wrote every spare slot.
+        assert!(
+            spare
+                .iter()
+                .take(48)
+                .all(|b| unsafe { b.assume_init() } == 0)
+        );
+    }
+
+    #[test]
     fn sensitive_text_and_its_carriers_print_no_text() {
         let taken: Result<(SensitiveText, SensitiveState), Refused> = Ok((
-            SensitiveText::new(Zeroizing::new(MARKER.to_owned())),
+            SensitiveText::new(MARKER.to_owned()),
             SensitiveState::default(),
         ));
         let printed = format!("{taken:?} {taken:#?}");
@@ -541,7 +600,7 @@ mod tests {
     #[test]
     fn operations_fail_closed_without_editors_and_reach_installed_ones() {
         let ticket = Ticket { node: 2, epoch: 1 };
-        let text = || SensitiveText::new(Zeroizing::new("k".to_owned()));
+        let text = || SensitiveText::new("k".to_owned());
         // Each test thread starts with none installed.
         let without = std::thread::spawn(move || with_editors(|e| e.fill(ticket, &text())))
             .join()

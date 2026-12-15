@@ -361,7 +361,7 @@ fn SensitiveOps() -> impl IntoElement {
     let shown = signal(String::from("asking"));
     spawn(async move {
         let ticket = Ticket { node: 1, epoch: 1 };
-        let key = || SensitiveText::new(sensitive::Zeroizing::new("sk-fill".to_owned()));
+        let key = || SensitiveText::new("sk-fill".to_owned());
         let in_ms = |ms| nsh_core::time::now() + Duration::from_millis(ms);
         let take = sensitive::take(ticket).await.map(|r| r.map(drop));
         let show = sensitive::show(ticket, true).await.map(|r| r.map(drop));

@@ -3414,7 +3414,9 @@ passes only if it holds no string. On every node `SensitiveChange` carries exact
 input changes, and a backend refuses any operation as `Stale` when the input's epoch moved on
 since the app's `Ticket`. Epochs come from one process-wide counter, so a ticket can't match
 another input or incarnation. With no editors installed, every operation answers `Unsupported`.
-`SensitiveText` wipes its bytes on drop and prints `***`. `pasteBehavior: request` asks a backend
+`SensitiveText` wipes its whole buffer on drop and prints `***`. The wipe (`sensitive::wipe`) is
+hand-rolled with volatile writes and a fence, as `zeroize` does it, because a vendored manifest
+can't add a dependency the vendored CI step would build. `pasteBehavior: request` asks a backend
 to report a paste as `onPasteRequest`, with nothing read, so the app reads the clipboard through
 its own bounded reader. The backends adopt it with their editors; until then they treat it as
 `report`, whose text the seal drops. `ui::sensitive_tests` checks the seal in this repository's
