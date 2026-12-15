@@ -31,7 +31,7 @@ fn Scrolling() -> impl IntoElement {
     let offset = animated_value(0.0);
     let pulled = animated_value(0.0);
     let log = signal(String::from("idle"));
-    let list = element_ref();
+    let list_ref = element_ref();
     let legacy = signal(0);
     view()
         .flex_1()
@@ -61,12 +61,12 @@ fn Scrolling() -> impl IntoElement {
                 || 50_usize,
                 |at| text(format!("row {}", at.index())).h(px(40.0)),
             )
-            .element_ref(&list)
+            .element_ref(&list_ref)
             .native_id("pages")
             .on_reader_scroll(Some(37), move |e: &ReaderScrollEvent| {
                 READER_FLAGS.set(Some((e.offset_installed, e.geometry_available)));
                 let installed = e.offset_installed;
-                let measured = list.measure_scroll_position();
+                let measured = list_ref.measure_scroll_position();
                 spawn(async move {
                     if let Some(p) = measured.await {
                         log.set(format!("reader {installed}: {} + {}", p.index, p.offset.0));
