@@ -3352,9 +3352,25 @@ identical to the `24aaed6c` tag. Each `patch.diff` records the
 changes from that package, including restoring its NativeShell sibling dependencies to the
 same git revision. The root patches the existing `longbridge/nsh` source rather than adding
 a fork. `cargo xtask check-vendor` checks the resolved paths and patch records. On an
-upgrade, re-vendor the packages and their Apache licence, reapply or retire the patches,
-and rerun the two Windows shader suites in NativeShell's source tree, where its test-only
-gallery and compatibility fixtures live.
+upgrade, re-vendor the packages and their Apache licence, then reapply or retire the patches.
+
+Kumochi's workspace doesn't run the vendored core and engine tests. Like the Windows shader
+suites, they need a disposable NativeShell source tree at the pin. It supplies the gallery
+and compatibility fonts, engine example apps, and the Android `Native.java` event table.
+This checks the real Java codes against every Rust kind without building Android.
+Keep the source-tree manifests and licence: the recorded manifest and licence changes are
+against the published packages, not the source tree. With `nsh_src` set to the absolute path
+of the clean pinned tree, run from Kumochi's root:
+
+```sh
+for crate in nsh-core nsh-engine nsh-gpu nsh-platform-macos nsh-platform-windows; do
+    git -C "$nsh_src" apply --directory="crates/$crate" \
+        --exclude='*/Cargo.toml' --exclude='*/LICENSE-APACHE' "$PWD/vendor/$crate/patch.diff" || exit 1
+done
+cargo test --locked --manifest-path "$nsh_src/Cargo.toml" -p nsh-core -p nsh-engine \
+    --features nsh-core/shader --lib
+cargo test --locked --manifest-path "$nsh_src/Cargo.toml" -p nsh-engine --test engine
+```
 
 The macOS backend's patch opens a context menu given no place under the menu bar item while the
 mouse is on it (`tray::under_item`, OSC-1468). Upstream places such a menu where the backend last
