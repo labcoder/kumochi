@@ -13,7 +13,7 @@ use kumochi_scene::{
     text::Finite,
 };
 
-use super::{Broken, Effect, Out, Presenter, watch::Watch};
+use super::{Broken, Cut, Effect, Held, Out, Presenter, RunDisposition, watch::Watch};
 use crate::input::TalkHeld;
 use crate::platform::screen_watch::{Changed, Sources};
 
@@ -247,20 +247,19 @@ impl Presenter {
         }
     }
 
-    /// Judges a screen scene's first mark as its frame arrives, in the pipe's order, so a
+    /// Judges a screen scene's first mark after registration, in the pipe's order, so a
     /// change counts even while the scene's frames wait to be applied. A skipped scene goes
     /// whole: it never installs a step or paints, a begin still held never installs, and the
     /// brain hears `SceneSkipped`. A scene whose view can't be placed is skipped as well, and
     /// the marks that were up are cleared under the word `display`.
     pub(super) fn judge(
         &mut self,
-        frame: &DataToShell,
+        run: RunId,
+        scene: SceneId,
+        disposition: RunDisposition,
         now: Instant,
         out: &mut Out,
     ) -> Result<(), Broken> {
-        let DataToShell::SceneStepCommit { run, scene, .. } = *frame else {
-            return Ok(());
-        };
         // The scene's header, if it is a screen scene: mirrored, or begun by a frame still held.
         let begin = match self.scenes.get(&scene) {
             Some(mirrored) => mirrored.screen.then(|| mirrored.state.view().header()),
@@ -279,6 +278,17 @@ impl Presenter {
         if self.cleared.contains(&scene) || self.watch.shows(scene) {
             return Ok(());
         }
+        if disposition == RunDisposition::Stopped {
+            if self
+                .scenes
+                .get(&scene)
+                .is_none_or(|state| state.cut == Cut::Open)
+            {
+                self.retire(scene, out);
+                self.forget_skipped(scene, out);
+            }
+            return Ok(());
+        }
         // A scene that can't be placed counts as a changed screen. The marks that were up go
         // only once its own skip is settled: cleared first, it would be remembered as cleared
         // and the brain would hear no `SceneSkipped` for it.
@@ -288,7 +298,7 @@ impl Presenter {
             if displaced {
                 left();
             }
-            for other in self.screens() {
+            for other in self.screens(|state| matches!(state, Held::Judged(_))) {
                 if other != scene {
                     self.retire(other, out);
                     self.forget(other, out);
@@ -306,7 +316,7 @@ impl Presenter {
         if unplaced {
             self.clear_screens("display", now, out)?;
         }
-        self.drain(now, out)
+        Ok(())
     }
 
     /// Clears every screen scene as the shell's own clear, and lets the frames held behind one
@@ -317,7 +327,7 @@ impl Presenter {
         now: Instant,
         out: &mut Out,
     ) -> Result<(), Broken> {
-        let screens = self.screens();
+        let screens = self.screens(|_| true);
         if screens.is_empty() {
             return Ok(());
         }
@@ -349,15 +359,19 @@ impl Presenter {
     }
 
     /// Every screen scene not cleared: mirrored, or begun by a frame still held.
-    fn screens(&self) -> Vec<SceneId> {
-        let held = self.held.iter().filter_map(|(frame, _, _)| match &**frame {
-            DataToShell::SceneBegin { scene, header }
-                if on_screen(header) && !self.cleared.contains(scene) =>
-            {
-                Some(*scene)
-            }
-            _ => None,
-        });
+    fn screens(&self, include: impl Fn(Held) -> bool) -> Vec<SceneId> {
+        let held = self
+            .held
+            .iter()
+            .take_while(|(_, _, state)| include(*state))
+            .filter_map(|(frame, _, _)| match &**frame {
+                DataToShell::SceneBegin { scene, header }
+                    if on_screen(header) && !self.cleared.contains(scene) =>
+                {
+                    Some(*scene)
+                }
+                _ => None,
+            });
         self.scenes
             .iter()
             .filter(|(_, scene)| scene.screen)

@@ -15,7 +15,7 @@ use kumochi_brain::store::Store;
 #[cfg(all(windows, debug_assertions))]
 use kumochi_protocol::message::ControlToShell;
 
-use super::{Applied, HoldState, Refused, Runs, TEXT_KEPT, Target};
+use super::{Applied, HoldState, Refused, RunDisposition, Runs, TEXT_KEPT, Target};
 use crate::drawing::{Chunk, Effect};
 use crate::escape::{Activity, Escape, Panel, decide};
 
@@ -228,6 +228,7 @@ fn unowned_runs_show_and_stop_without_taking_pending_text_or_focus() {
             assert_eq!(
                 applied,
                 Applied {
+                    registration: Some(RunDisposition::Live),
                     credit: BYTES,
                     visible: true,
                     ..Applied::default()
@@ -431,6 +432,24 @@ fn a_stopped_turns_refusal_returns_new_without_its_text() {
 }
 
 #[test]
+fn a_deleting_threads_first_state_and_later_commit_agree_until_both_endings() {
+    use kumochi_protocol::message::Deleted;
+
+    let mut runs = answering(1);
+    let thread = ThreadId(9);
+    let run = RunId(2);
+    assert!(runs.confirm_delete(thread));
+    let first = runs.apply_state(run, thread, Phase::Thinking, None);
+    assert_eq!(first.registration, Some(RunDisposition::Stopped));
+    assert_eq!(first.stop, None);
+    assert_eq!(runs.scene_disposition(run), Some(RunDisposition::Stopped));
+    assert_eq!(runs.deleted(thread, Deleted::Removed, Some(run)), 0);
+    assert_eq!(runs.scene_disposition(run), Some(RunDisposition::Stopped));
+    assert_eq!(data(&mut runs, DataToShell::RunEnd { run }), BYTES);
+    assert_eq!(runs.owned_disposition(run), RunDisposition::Live);
+}
+
+#[test]
 fn newer_keyed_answers_never_borrow_older_cancelled_or_deleted_prefixes() {
     use kumochi_protocol::message::Deleted;
 
@@ -472,6 +491,7 @@ fn newer_keyed_answers_never_borrow_older_cancelled_or_deleted_prefixes() {
                 Some(RunOrigin::Typed { turn: 1 })
             ),
             Applied {
+                registration: Some(RunDisposition::Stopped),
                 input_ended: false,
                 hold: None,
                 stop: Some(stop(21)),
@@ -815,6 +835,7 @@ fn three_queued_turns_a_switch_and_esc_never_move_focus_on_late_states() {
                 Some(RunOrigin::Typed { turn })
             ),
             Applied {
+                registration: Some(RunDisposition::Stopped),
                 input_ended: false,
                 hold: None,
                 stop: Some(stop(run)),
@@ -1217,6 +1238,7 @@ fn a_failure_applied_after_esc_is_not_shown() {
         failed(&mut runs, Some(RunOrigin::Typed { turn: 1 })),
         (
             Applied {
+                registration: Some(RunDisposition::Stopped),
                 input_ended: false,
                 hold: None,
                 stop: Some(stop(1)),
@@ -1449,6 +1471,7 @@ fn data_before_its_run_state_is_held_until_the_state_names_it() {
     assert_eq!(
         applied,
         Applied {
+            registration: Some(RunDisposition::Live),
             input_ended: false,
             hold: None,
             stop: None,
@@ -1482,6 +1505,7 @@ fn esc_cancels_a_turn_whose_run_isnt_named_yet() {
     assert_eq!(
         applied,
         Applied {
+            registration: Some(RunDisposition::Stopped),
             input_ended: false,
             hold: None,
             stop: Some(stop(1)),
@@ -1507,6 +1531,7 @@ fn esc_cancels_a_turn_whose_run_isnt_named_yet() {
             Some(RunOrigin::Typed { turn: 2 })
         ),
         Applied {
+            registration: Some(RunDisposition::Live),
             input_ended: false,
             hold: None,
             stop: None,
@@ -1546,6 +1571,7 @@ fn esc_stops_the_known_run_and_cancels_the_turn_queued_behind_it() {
             Some(RunOrigin::Typed { turn: 2 })
         ),
         Applied {
+            registration: Some(RunDisposition::Stopped),
             input_ended: false,
             hold: None,
             stop: Some(stop(5)),
@@ -1825,6 +1851,7 @@ fn a_reconnect_forgets_turns_esc_cancelled_and_their_held_data() {
             Some(RunOrigin::Typed { turn: 1 })
         ),
         Applied {
+            registration: Some(RunDisposition::Live),
             input_ended: false,
             hold: None,
             stop: None,
@@ -1884,6 +1911,7 @@ fn esc_stops_then_clears_then_dismisses_with_a_cancelled_turn_pending() {
             Some(RunOrigin::Typed { turn: 1 })
         ),
         Applied {
+            registration: Some(RunDisposition::Stopped),
             input_ended: false,
             hold: None,
             stop: Some(stop(5)),

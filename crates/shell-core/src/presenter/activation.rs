@@ -421,7 +421,7 @@ impl Presenter {
         let held = self
             .held
             .iter()
-            .filter(|(_, _, disposition)| *disposition == super::RunDisposition::Live)
+            .filter(|(_, _, disposition)| disposition.live())
             .filter_map(|(frame, _, _)| match &**frame {
                 DataToShell::SceneStepCommit { run, scene, .. } if Some(*scene) != excluded => {
                     Some(*run)
@@ -459,7 +459,7 @@ impl Presenter {
         if self.lane.as_ref().is_some_and(|lane| {
             lane.disposition == super::RunDisposition::Live && open_run(lane.run)
         }) || self.held.iter().any(|(frame, _, disposition)| {
-            *disposition == super::RunDisposition::Live
+            disposition.live()
                 && matches!(&**frame, DataToShell::SceneStepCommit { run, .. } if open_run(*run))
         }) {
             return true;

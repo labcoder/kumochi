@@ -2229,7 +2229,10 @@ impl Shell {
                 data_ended: false,
             };
             self.hold_run(generation, tail, phase, origin, &mut applied);
-            self.drive(|driver| driver.marks_run(run, origin, applied.visible));
+            self.drive(|driver| {
+                driver.marks_run(run, origin, applied.visible);
+                driver.registered(generation, run, &applied);
+            });
         }
         self.compose_heard(&event);
         self.ask_fixture();

@@ -127,9 +127,6 @@ impl Watch {
                 changed,
                 ..
             } if run > after && named.is_none_or(|named| named == run) => {
-                // shortcut: the hold's own scene is skipped too when it comes before its
-                // run's first state, with the skipped line; hold such a scene back until the
-                // name comes if that order is ever seen in use.
                 if changed || named.is_none() {
                     self.skipped = Some(run);
                     return false;

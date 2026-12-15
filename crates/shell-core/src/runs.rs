@@ -236,6 +236,8 @@ impl fmt::Debug for Shown {
 /// What applying a `RunState` asks of the caller.
 #[derive(Default, PartialEq, Eq)]
 pub struct Applied {
+    /// The first state's scene verdict, before either ending can retire the stop.
+    pub registration: Option<RunDisposition>,
     pub input_ended: bool,
     pub hold: Option<HoldState>,
     /// A `Stop` for a run Esc cancelled before it was named.
@@ -252,6 +254,7 @@ pub struct Applied {
 impl fmt::Debug for Applied {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Applied")
+            .field("registration", &self.registration)
             .field("stop", &self.stop)
             .field("credit", &self.credit)
             .field("input_ended", &self.input_ended)
@@ -981,6 +984,10 @@ impl Runs {
         }
     }
 
+    pub(crate) fn scene_disposition(&self, run: RunId) -> Option<RunDisposition> {
+        (run <= self.answered).then(|| self.owned_disposition(run))
+    }
+
     pub fn stop_owned(&mut self, tail: RunTail) -> Option<ControlToBrain> {
         let stoppable = self.stoppable() == Some(tail.run);
         self.speech_stopped(tail.run);
@@ -1510,7 +1517,6 @@ impl Runs {
             .any(|live| live.run == run && live.data_ended);
         applied.hold =
             self.apply_hold_state(run, thread, phase, origin, disposition, &mut applied.stop);
-        let automatic_hold_stop = applied.stop.is_some();
         if newly_named {
             self.answered = run;
             // A turn sent before its thread's delete never targets it, and shows nothing.
@@ -1556,6 +1562,11 @@ impl Runs {
             if self.target == Target::Task(thread) && !deleted {
                 self.selected_admission = Some(run);
             }
+            applied.registration = Some(if stopped || applied.stop.is_some() || deleted {
+                RunDisposition::Stopped
+            } else {
+                RunDisposition::Live
+            });
             if run > self.fence && !stopped {
                 let live = Live {
                     run,
@@ -1650,7 +1661,7 @@ impl Runs {
             pending.control_closed = true;
             self.retire_stop(run);
         }
-        if newly_named && automatic_hold_stop {
+        if !stopped && applied.registration == Some(RunDisposition::Stopped) {
             let _stop = self.stop_owned(RunTail {
                 run,
                 thread,

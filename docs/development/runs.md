@@ -132,7 +132,9 @@ or synchronizing deletes, including when turn numbers restart on reconnect. Run 
 only for a new brain incarnation. Removing a keyed pending entry decrements each Esc or
 deletion prefix only when that original position belonged to the prefix. Older cancelled or
 deleted submissions retain their own metadata until their response; a cancelled submit's
-first state owes exactly one Stop for its own run. A delayed state after an explicit switch
+first state owes exactly one Stop for its own run. A cancelled turn and a retired hold keep
+their exact stop through both endings. `Applied::registration` carries the first state's
+scene decision even if an early `RunEnd` lets that stop retire immediately. A delayed state after an explicit switch
 still answers its own turn but doesn't move input. Esc cancels work, not the target or
 revision. Settings updates replace names and the main id without changing the input draft,
 keyboard focus, viewed history, target or revision. Voice uses a separate metadata-only

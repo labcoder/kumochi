@@ -938,8 +938,10 @@ flowchart LR
 
 - **Intake.** `connected` starts the presenter on the session's generation. `described` passes the
   connection's `ScenesV1`, or an empty list for a legacy `Scenes`. `scene` passes every scene
-  frame as a live run's (`Presenter::data`), stale ones included, so the presenter drops them and
-  the session earns only what it credits. `ended` forgets the session and its drawings without
+  frame with the runs' classification, stale ones included so the presenter drops them.
+  A commit can await its run's first state in the [scene queue](scene.md). After the stop and
+  watch updates, `registered` resumes it only on the same open session. The session earns
+  only what the presenter credits. `ended` forgets the session and its drawings without
   ending it (`owner::forget_scene_connection`). `connected` and `ended` then redraw, as the GPUI
   shell does after every link change, so the host follows a presenter the change emptied.
 - **Controls.** `send_control` sends on the open session. `send_stop` sends through `Sent::send`:

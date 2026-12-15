@@ -171,6 +171,51 @@ fn skipped(scene: SceneId) -> ControlToBrain {
 }
 
 #[test]
+fn a_waiting_mark_is_judged_after_its_name_and_before_later_marks() {
+    use crate::runs::RunDisposition;
+    use kumochi_scene::deferred::Deferred;
+
+    for changed in [false, true] {
+        let (mut p, now, log) = watched();
+        release(&mut p, AFTER, now);
+        data(&mut p, begin_frame(MARKS), now).unwrap();
+        let frame = Deferred::new(mark_frame(RUN, MARKS), 0);
+        assert!(
+            p.data_with_disposition(GENERATION, frame, FRAME, None, now)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(arrive(&mut p, begin_frame(SECOND), now).unwrap().is_empty());
+        assert!(
+            arrive(&mut p, mark_frame(AFTER, SECOND), now)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(p.marks_owner(), None);
+        assert_eq!(p.marks_skipped(), None);
+        if changed {
+            set(&log);
+        }
+        p.screen_run(RUN, now);
+        let effects = p
+            .registered(GENERATION, RUN, RunDisposition::Live, now)
+            .unwrap();
+        if changed {
+            assert_eq!(controls(&effects), [&skipped(MARKS), &skipped(SECOND)]);
+            assert_eq!(credit(&effects), 3 * FRAME);
+            assert_eq!(p.marks_owner(), None);
+        } else {
+            assert_eq!(controls(&effects), [] as [&ControlToBrain; 0]);
+            assert_eq!(p.marks_owner(), Some((RUN, MARKS)));
+            let effects = p.completed(only_admission(effects).run(), now).unwrap();
+            assert_eq!(controls(&effects), [&skipped(SECOND)]);
+            assert_eq!(credit(&effects), 3 * FRAME);
+            assert_eq!(only_job(effects).scene(), MARKS);
+        }
+    }
+}
+
+#[test]
 fn a_first_mark_is_shown_while_nothing_changed_since_the_release() {
     let (presenter, _, log, effects) = shown();
     assert_eq!(only_job(effects).scene(), MARKS);

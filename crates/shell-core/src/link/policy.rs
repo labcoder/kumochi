@@ -10,7 +10,7 @@ use kumochi_protocol::message::{
 };
 
 use super::output::Denied;
-use super::{LinkEvent, LinkState};
+use super::{LinkEvent, LinkState, Session};
 use crate::presenter::{Broken, Effect, Presenter};
 use crate::runs::{Applied, RunDisposition, Runs};
 
@@ -117,20 +117,35 @@ pub fn focus(
     current == Some(generation) && runs.focus(run, thread)
 }
 
-/// A scene frame's run disposition: a current pair's step commit for a stopped run is
-/// `Stopped`. Stale frames still reach the presenter, which drops them off the UI thread.
+/// Only a current pair's step commit can await its run's first state (`None`).
+/// Stale frames still reach the presenter, which drops them off the UI thread.
 pub fn scene_disposition(
     runs: &Runs,
     current: Option<u64>,
     generation: u64,
     frame: &DataToShell,
-) -> RunDisposition {
+) -> Option<RunDisposition> {
     match frame {
         DataToShell::SceneStepCommit { run, .. } if current == Some(generation) => {
-            runs.owned_disposition(*run)
+            runs.scene_disposition(*run)
         }
-        _ => RunDisposition::Live,
+        _ => Some(RunDisposition::Live),
     }
+}
+
+/// A stop or a watch update may have ended the pair while applying its first state.
+pub fn registered(
+    presenter: &mut Presenter,
+    session: Option<&Session>,
+    generation: u64,
+    run: RunId,
+    applied: &Applied,
+) -> Option<Result<Vec<Effect>, Broken>> {
+    let disposition = applied.registration?;
+    session.filter(|pair| pair.generation() == generation && pair.open())?;
+    presenter
+        .has_held_frames()
+        .then(|| presenter.registered(generation, run, disposition, Instant::now()))
 }
 
 /// The credit a current pair's removed or replaced scenes free in the runs.
@@ -481,16 +496,16 @@ mod tests {
         };
         assert_eq!(
             scene_disposition(&runs, Some(1), 1, &commit(RUN)),
-            RunDisposition::Stopped
+            Some(RunDisposition::Stopped)
         );
         assert_eq!(
             scene_disposition(&runs, Some(2), 1, &commit(RUN)),
-            RunDisposition::Live,
+            Some(RunDisposition::Live),
             "another pair's frame"
         );
         assert_eq!(
             scene_disposition(&runs, Some(1), 1, &commit(RunId(6))),
-            RunDisposition::Live
+            None
         );
         assert_eq!(
             scene_disposition(
@@ -499,7 +514,7 @@ mod tests {
                 1,
                 &DataToShell::ScenesRemoved { scenes: Vec::new() }
             ),
-            RunDisposition::Live
+            Some(RunDisposition::Live)
         );
     }
 

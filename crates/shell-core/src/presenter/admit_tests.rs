@@ -26,6 +26,77 @@ use super::{
 const OTHER: SceneId = SceneId(21);
 
 #[test]
+fn only_the_exact_registration_on_this_pair_can_release_an_early_commit() {
+    use crate::runs::RunDisposition;
+
+    let (mut presenter, now) = live();
+    let wait = |presenter: &mut Presenter| {
+        begin(presenter, LIVE, now);
+        let step = Deferred::new(commit_frame(LIVE, 0, rect("early")), 0);
+        let effects = presenter
+            .data_with_disposition(GENERATION, step, DATA_WINDOW, None, now)
+            .unwrap();
+        assert!(effects.is_empty());
+        assert_eq!(presenter.deadline(), None);
+    };
+    wait(&mut presenter);
+    assert!(
+        presenter
+            .registered(GENERATION, RunId(4), RunDisposition::Live, now)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        presenter
+            .registered(GENERATION + 1, RUN, RunDisposition::Live, now)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(presenter.tick(ms(now, 500)).unwrap().is_empty());
+    let effects = presenter.clear(now).unwrap();
+    assert_eq!(credit(&effects), DATA_WINDOW);
+    assert_eq!(controls(&effects), [&clear_drawing(vec![LIVE])]);
+    assert!(
+        presenter
+            .registered(GENERATION, RUN, RunDisposition::Live, now)
+            .unwrap()
+            .is_empty()
+    );
+
+    let (mut presenter, _) = live();
+    wait(&mut presenter);
+    let later = DataToShell::ScenesRemoved {
+        scenes: vec![OTHER],
+    };
+    assert_eq!(
+        presenter
+            .data(GENERATION, Deferred::new(later, 0), 1, now)
+            .err(),
+        Some(Broken::Window)
+    );
+
+    let (mut presenter, _) = live();
+    wait(&mut presenter);
+    assert!(matches!(
+        presenter.registered(GENERATION, RunId(6), RunDisposition::Live, now),
+        Err(Broken::Order)
+    ));
+    presenter.disconnected();
+    presenter.connected(GENERATION + 1);
+    let effects = presenter
+        .described(GENERATION + 1, &Bounded::default(), now)
+        .unwrap();
+    assert!(effects.is_empty());
+    assert!(
+        presenter
+            .registered(GENERATION, RUN, RunDisposition::Live, now)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(!presenter.holds_scenes());
+}
+
+#[test]
 fn owned_stop_classifies_running_ready_installed_and_queued_work_without_stopping_another_scene() {
     for stage in ["running", "ready", "installed", "queued"] {
         let (mut presenter, now) = live();

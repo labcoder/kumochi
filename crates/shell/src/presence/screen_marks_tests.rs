@@ -499,18 +499,23 @@ fn a_scene_that_comes_before_the_hold_s_run_is_named_is_never_the_hold_s(cx: &mu
     // before either hold's first state: nothing of it shows, and the watch goes on.
     let watching = released(true, cx);
     mark(&watching, OTHER, RUN, DISPLAY, cx);
-    assert_eq!(told(&watching), [skipped(OTHER)]);
+    assert_eq!(told(&watching), [], "the first mark waits for its name");
+    watching.ready.owner.read_with(cx, |owner, _| {
+        assert_eq!(owner.presenter.marks_shown(), None);
+    });
     // The earlier hold's state names nothing. This hold's own run still shows its marks.
     let another = Some(RunOrigin::Hold {
         gesture: GestureId(9),
     });
     state(&watching, RUN, Phase::Thinking, another, cx);
     state(&watching, RUN + 1, Phase::Thinking, HOLD, cx);
-    let stop = ControlToBrain::Stop {
-        run: RunId(RUN),
-        revealed: Vec::new(),
-    };
-    assert_eq!(told(&watching), [Told::Sent(stop)]);
+    assert_eq!(
+        told(&watching),
+        [stopped(vec![SceneCut {
+            scene: OTHER,
+            cut: kumochi_shell_core::presenter::fixture::zero_cut(),
+        }])]
+    );
     mark(&watching, MARKS, RUN + 1, DISPLAY, cx);
     assert_eq!(told(&watching), [], "the hold's own marks");
 }
@@ -866,6 +871,13 @@ fn only_the_run_the_hold_named_marks_the_screen(cx: &mut TestAppContext) {
     state(&watching, RUN, Phase::Thinking, HOLD, cx);
     assert_eq!(sources(&watching), [], "still listening");
     // A newer run that isn't the hold's.
+    state(
+        &watching,
+        RUN + 1,
+        Phase::Thinking,
+        Some(RunOrigin::Typed { turn: 9 }),
+        cx,
+    );
     mark(&watching, OTHER, RUN + 1, DISPLAY, cx);
     assert_eq!(told(&watching), [skipped(OTHER)]);
     mark(&watching, MARKS, RUN, DISPLAY, cx);
@@ -1500,7 +1512,7 @@ fn terminal_microphone_receipt_does_not_take_the_drawing_s_deferred_clear(cx: &m
             })]
         );
         if changed_drawing {
-            draw(&watching, 4, OTHER, cx);
+            seed_drawing(&watching, 4, OTHER, cx);
             owner.read_with(cx, |owner, _| {
                 assert_eq!(scene_ids(&owner.presenter), [OTHER, DRAWN]);
             });
@@ -1749,8 +1761,7 @@ fn esc_takes_a_pending_hold_s_marks_and_cancels_it(cx: &mut TestAppContext) {
 /// An earlier answer's ordinary drawing, on the overlay.
 const DRAWN: SceneId = SceneId(40);
 
-/// `run` draws `scene` on the overlay: its begin and its first step, which is shown.
-fn draw(watching: &Watching, run: u64, scene: SceneId, cx: &mut TestAppContext) {
+fn drawing_frames(run: u64, scene: SceneId) -> [DataToShell; 2] {
     let begin = format!(
         r#"{{"begin":{{"v":1,"scene":"s{}","surface":"overlay","alt":""}}}}"#,
         scene.0
@@ -1767,7 +1778,7 @@ fn draw(watching: &Watching, run: u64, scene: SceneId, cx: &mut TestAppContext) 
         begin,
         layout_version: 2,
     };
-    for frame in [
+    [
         DataToShell::SceneBegin { scene, header },
         DataToShell::SceneStepCommit {
             run,
@@ -1776,13 +1787,30 @@ fn draw(watching: &Watching, run: u64, scene: SceneId, cx: &mut TestAppContext) 
             step,
             speech: None,
         },
-    ] {
+    ]
+}
+
+fn draw(watching: &Watching, run: u64, scene: SceneId, cx: &mut TestAppContext) {
+    for frame in drawing_frames(run, scene) {
         let event = LinkEvent::SceneData {
             generation: 1,
             frame: Deferred::new(frame, 0),
             bytes: 0,
         };
         receive(&watching.ready.owner, event, cx);
+    }
+    cx.run_until_parked();
+}
+
+/// Seed a classified drawing independently of the hold and run state under test.
+fn seed_drawing(watching: &Watching, run: u64, scene: SceneId, cx: &mut TestAppContext) {
+    for frame in drawing_frames(run, scene) {
+        watching.ready.owner.update(cx, |owner, cx| {
+            let effects = owner
+                .presenter
+                .data(1, Deferred::new(frame, 0), 0, Instant::now());
+            owner.scene_effects(effects, cx);
+        });
     }
     cx.run_until_parked();
 }
@@ -2547,7 +2575,7 @@ fn captured_stop_preserves_an_older_moving_scene_and_a_pending_typed_turn(cx: &m
 #[gpui::test]
 fn captured_stop_does_not_promote_its_receipt_to_a_newer_presenter_run(cx: &mut TestAppContext) {
     let (watching, deliver, at) = thinking(cx);
-    draw(&watching, RUN + 1, OTHER, cx);
+    seed_drawing(&watching, RUN + 1, OTHER, cx);
     told(&watching);
     press_deferred(&deliver, at, cx);
     state(&watching, RUN, Phase::Answering, None, cx);
@@ -2572,8 +2600,8 @@ fn captured_cancel_before_first_state_never_promotes_its_automatic_stop(cx: &mut
     });
     let (deliver, at) = natively_pending(&watching, cx);
     let older = SceneId(41);
-    draw(&watching, 6, older, cx);
-    draw(&watching, RUN + 1, OTHER, cx);
+    seed_drawing(&watching, 6, older, cx);
+    seed_drawing(&watching, RUN + 1, OTHER, cx);
     watching.ready.owner.read_with(cx, |owner, _| {
         assert!(owner.presenter.live_work(Instant::now()));
         assert_eq!(owner.presenter.stoppable_run(), Some(RunId(RUN + 1)));
@@ -2709,9 +2737,9 @@ fn automatic_hold_stop_cuts_pre_named_work_and_tags_later_commits(cx: &mut TestA
     let (deliver, at) = natively_pending(&watching, cx);
     let owned = SceneId(42);
     let older = SceneId(41);
-    draw(&watching, 6, older, cx);
-    draw(&watching, RUN, owned, cx);
-    draw(&watching, RUN + 1, OTHER, cx);
+    seed_drawing(&watching, 6, older, cx);
+    seed_drawing(&watching, RUN, owned, cx);
+    seed_drawing(&watching, RUN + 1, OTHER, cx);
     told(&watching);
     press_deferred(&deliver, at, cx);
     cx.run_until_parked();
