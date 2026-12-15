@@ -894,7 +894,7 @@ impl World {
 
     fn veto(&mut self, veto: Veto) {
         match veto {
-            Veto::Stop => self.dispose(|_| true),
+            Veto::Stop | Veto::StopFor(_) => self.dispose(|_| true),
             Veto::Delete(thread) => {
                 let key = SlotKey::Task(thread);
                 self.dispose(|entry| entry.target == Some(thread) || entry.home == key);

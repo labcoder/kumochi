@@ -139,7 +139,7 @@ impl Opened {
         let mut told = Vec::new();
         for owed in self.shell.owed.drain(..) {
             match owed {
-                Owed::Next(Next::Composer(shown)) => composer = Some(shown),
+                Owed::Next(Next::Composer(shown)) => composer = Some(*shown),
                 Owed::Next(Next::Compose(answer)) => told.push(answer),
                 _ => {}
             }
@@ -307,7 +307,7 @@ fn an_open_chat_shows_an_online_box_with_nothing_working() {
     );
     shell.chat_settle(Instant::now());
     let shown = shell.owed.drain(..).find_map(|owed| match owed {
-        Owed::Next(Next::Composer(shown)) => Some(shown),
+        Owed::Next(Next::Composer(shown)) => Some(*shown),
         _ => None,
     });
     assert_eq!(
@@ -706,7 +706,7 @@ fn esc_before_a_sent_turns_run_starts_stops_that_run_when_it_arrives() {
 #[test]
 fn what_the_box_is_told_never_prints_its_words() {
     const MARK: &str = "sentinel-7f3a";
-    let carried = [Next::Composer(Composer {
+    let carried = [Next::Composer(Box::new(Composer {
         online: true,
         working: false,
         stop: None,
@@ -717,7 +717,7 @@ fn what_the_box_is_told_never_prints_its_words() {
         chip: ChipShown::default(),
         slot: None,
         held: None,
-    })];
+    }))];
     for next in carried {
         let shown = format!("{next:?}");
         assert!(!shown.contains(MARK), "{shown}");

@@ -396,7 +396,7 @@ impl Component for EmptyApp {
                 Next::Tasks(cards) => shared_view.show_tasks(cards),
                 Next::Renamed(thread, notice) => shared_view.renamed(thread, notice),
                 Next::Compose(told) => shared_view.told(told),
-                Next::Composer(composer) => shared_view.composer(composer),
+                Next::Composer(composer) => shared_view.composer(*composer),
                 Next::DockPlaced(placed) => {
                     geometry.set(placed);
                     panel.placed(placed);

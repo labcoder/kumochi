@@ -286,7 +286,7 @@ impl Shell {
         let visited =
             self.admits_chat(visit.host()) && self.chat.0.borrow().visit.as_ref() == Some(visit);
         if let Input::Stop(stop) = input {
-            return self.stop_for(stop, visited);
+            return self.stop_for(stop, visited.then_some(visit));
         }
         if !visited {
             return;
@@ -298,10 +298,9 @@ impl Shell {
                     m.close_question();
                 }
             }
-            Input::Stop(_) => {}
             Input::Pick(input) => self.pick(pick::PickAt::Chat, input),
             Input::ScreenCheck(on) => self.tick_screen(on),
-            Input::Box(_) => {}
+            Input::Stop(_) | Input::Box(_) => {}
         }
     }
 
@@ -394,14 +393,14 @@ impl Shell {
     /// drawing and speaker; then the hold it was pressed for alone is retired, and the turns sent
     /// by then are cancelled. Later turns, and another hold, keep going. A press whose visit is
     /// gone retires only its hold.
-    fn stop_for(&mut self, stop: StopFor, visited: bool) {
+    fn stop_for(&mut self, stop: StopFor, visit: Option<&Visit>) {
         let hold = stop.hold.map(|gesture| (gesture, stop.pair));
         let end_hold = |chat: &Chat| {
             if let Some((gesture, pair)) = hold {
                 chat.retire(chat.custody(|custody| custody.end(gesture, pair)));
             }
         };
-        if !visited {
+        if visit.is_none() {
             return end_hold(&self.chat);
         }
         if let Some(waiting) = stop.waiting {
@@ -427,7 +426,7 @@ impl Shell {
                 run.and_then(|run| m.runs.fence_run(run))
             };
             if let Some(ControlToBrain::Stop { run, revealed }) = fenced {
-                self.stop_pressed(session, run, revealed);
+                self.stop_pressed(&session, run, revealed);
             }
         }
         self.chat.0.borrow_mut().veto(Veto::StopFor(hold));
@@ -596,7 +595,7 @@ impl Shell {
         self.owed
             .extend(told.into_iter().map(|told| Owed::Next(Next::Compose(told))));
         if let Some(shown) = shown.filter(|_| changed) {
-            self.owed.push(Owed::Next(Next::Composer(shown)));
+            self.owed.push(Owed::Next(Next::Composer(Box::new(shown))));
         }
     }
 }

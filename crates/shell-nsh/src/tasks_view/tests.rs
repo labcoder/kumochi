@@ -1452,7 +1452,7 @@ mod detail {
                     match next {
                         Next::ChatChanged => conversation.changed(),
                         Next::Tasks(cards) => state.show_tasks(cards),
-                        Next::Composer(composer) => state.composer(composer),
+                        Next::Composer(composer) => state.composer(*composer),
                         Next::Compose(told) => {
                             if let Told::Box(told) = &told
                                 && state.editors().field(told) == Field::Card

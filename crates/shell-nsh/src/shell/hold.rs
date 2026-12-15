@@ -514,7 +514,7 @@ impl Shell {
 
     /// [`Self::stop_named`] for a box's Stop: the speaker stop it offers stands for the one
     /// its hold's retirement would offer in the same event.
-    pub(super) fn stop_pressed(&mut self, session: Session, run: RunId, revealed: Vec<u32>) {
+    pub(super) fn stop_pressed(&mut self, session: &Session, run: RunId, revealed: Vec<u32>) {
         self.hold.offered = None;
         self.stop_named(session.clone(), run, revealed, Instant::now());
         self.hold.quieted =
