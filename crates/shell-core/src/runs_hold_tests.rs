@@ -1595,7 +1595,11 @@ fn a_stop_pressed_for_a_hold_names_its_adopted_run_and_not_the_shown_one() {
     let mut runs = ready();
     runs.apply_state(RunId(8), ThreadId(1), Phase::Thinking, None);
     assert_eq!(runs.stoppable(), Some(RunId(8)));
-    assert_eq!(runs.stoppable_for(shown, 0, None), None, "an unheld run, no hold");
+    assert_eq!(
+        runs.stoppable_for(shown, 0, None),
+        None,
+        "an unheld run, no hold"
+    );
 }
 
 /// G1's retirement cancels and takes only G1's hold and debt: G2's hold, and then its owed
