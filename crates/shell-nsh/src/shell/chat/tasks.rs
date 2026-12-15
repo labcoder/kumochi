@@ -15,7 +15,9 @@ use kumochi_shell_core::link::{LinkEvent, Session};
 use kumochi_shell_core::presence::wanted::Tab;
 use kumochi_shell_core::runs::{Target, TaskReplacement};
 use kumochi_shell_core::strings::Text;
-use kumochi_shell_core::tasks::{self, Group, Line, List, Open, Overview, Pending, Sleeping};
+use kumochi_shell_core::tasks::{
+    self, Group, Line, List, Open, Overview, Pending, Sleeping, Tally,
+};
 
 use super::super::{Next, Owed, Shell};
 use super::Visit;
@@ -45,8 +47,10 @@ pub(crate) struct Cards {
     /// The search can't be sent, so no list comes.
     pub(crate) too_long: bool,
     pub(crate) sleeping: Sleeping,
-    /// The sleeping tasks this page holds and Sleeping hides: what "Show sleeping" brings in.
+    /// The sleeping tasks Sleeping hides: what "Show sleeping" brings in.
     pub(crate) hidden: u32,
+    /// Every listed task by the group it shows in: the tiles and group headers.
+    pub(crate) tally: Tally,
     /// When this was projected, in Unix milliseconds: the cards' times are read against it.
     pub(crate) shown_ms: i64,
     /// The overview, a new task, or the task the tab shows.
@@ -77,6 +81,7 @@ impl Default for Cards {
             too_long: false,
             sleeping: Sleeping::Hidden,
             hidden: 0,
+            tally: Tally::default(),
             shown_ms: 0,
             open: Opened::Overview,
             named: false,
@@ -100,6 +105,7 @@ impl fmt::Debug for Cards {
             .field("too_long", &self.too_long)
             .field("sleeping", &self.sleeping)
             .field("hidden", &self.hidden)
+            .field("tally", &self.tally)
             .field("shown_ms", &self.shown_ms)
             .field("open", &self.open)
             .field("named", &self.named)
@@ -682,6 +688,7 @@ fn project(overview: &Overview<'_>) -> Cards {
         counts: overview.counts,
         list: overview.list,
         hidden: overview.hidden,
+        tally: overview.tally,
         ..Cards::default()
     }
 }

@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use kumochi_protocol::Secret;
 use kumochi_protocol::constants::{self, ANTHROPIC_GENERATION_KIND, CREDENTIAL_SERVICE};
 use kumochi_protocol::message::{KeyRejection, KeyStageId, KeyStagePlan, validate_anthropic_key};
 use zeroize::Zeroizing;
@@ -31,16 +32,20 @@ pub(crate) const STORE_NAME: Text = Text::CredentialStoreMacos;
 #[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) const STORE_NAME: Text = Text::CredentialStoreOther;
 
-pub(crate) struct PastedAnthropicKey(Zeroizing<String>);
+pub(crate) struct PastedAnthropicKey(Secret<Zeroizing<String>>);
 
 impl PastedAnthropicKey {
-    pub(crate) fn new(text: Zeroizing<String>) -> Result<Self, KeyRejection> {
-        validate_anthropic_key(&text)?;
+    pub(crate) fn new(text: Secret<Zeroizing<String>>) -> Result<Self, KeyRejection> {
+        validate_anthropic_key(text.expose())?;
         Ok(Self(text))
     }
 
     pub(crate) fn len(&self) -> u16 {
-        u16::try_from(self.0.trim().len()).expect("validated key length fits u16")
+        u16::try_from(self.trimmed().len()).expect("validated key length fits u16")
+    }
+
+    fn trimmed(&self) -> &str {
+        self.0.expose().trim()
     }
 }
 
@@ -131,7 +136,7 @@ pub(crate) fn write_stage(
 ) -> Result<KeyStageId, StageError> {
     let plan = permit.0;
     let layout = plan.layout().ok_or(StageError::InvalidPlan)?;
-    let bytes = key.0.trim().as_bytes();
+    let bytes = key.trimmed().as_bytes();
     if layout.bytes() != bytes.len() {
         return Err(StageError::LengthMismatch);
     }
@@ -192,10 +197,10 @@ mod tests {
     }
 
     fn key(len: usize) -> PastedAnthropicKey {
-        PastedAnthropicKey::new(Zeroizing::new(format!(
+        PastedAnthropicKey::new(Secret::new(Zeroizing::new(format!(
             "sk-ant-api{}",
             "x".repeat(len - 10)
-        )))
+        ))))
         .expect("valid fixture")
     }
 
@@ -236,8 +241,10 @@ mod tests {
     #[test]
     fn trimmed_length_and_bytes_are_used() {
         let writer = FakeWriter::default();
-        let key = PastedAnthropicKey::new(Zeroizing::new("\u{2003}sk-ant-api1234567\r\n".into()))
-            .expect("valid fixture");
+        let key = PastedAnthropicKey::new(Secret::new(Zeroizing::new(
+            "\u{2003}sk-ant-api1234567\r\n".into(),
+        )))
+        .expect("valid fixture");
         assert_eq!(key.len(), 17);
         assert_eq!(writer.write(permit(17), key), Ok(KeyStageId([0xab; 16])));
         assert_eq!(writer.writes.borrow()[0].1, b"sk-ant-api1234567");
@@ -287,13 +294,13 @@ mod tests {
             "sk-ant-api123456 x".into(),
         ] {
             assert_eq!(
-                PastedAnthropicKey::new(Zeroizing::new(text)).unwrap_err(),
+                PastedAnthropicKey::new(Secret::new(Zeroizing::new(text))).unwrap_err(),
                 KeyRejection::Format
             );
         }
         let sentinel = "sk-ant-api-SENTINEL";
-        let carrier =
-            PastedAnthropicKey::new(Zeroizing::new(sentinel.into())).expect("valid fixture");
+        let carrier = PastedAnthropicKey::new(Secret::new(Zeroizing::new(sentinel.into())))
+            .expect("valid fixture");
         let debug = format!("{carrier:?}");
         assert_eq!(debug, "PastedAnthropicKey(***)");
         assert!(!debug.contains(sentinel));

@@ -1,9 +1,9 @@
 //! The Tasks tab's reads through the pump: Browse lists tasks only while a tab shows them.
 
 use kumochi_protocol::message::{
-    DataToBrain, DockPosition, PageOf, TaskCounts, ThreadKind, ThreadRow,
+    DataToBrain, DockPosition, PageOf, TaskCounts, TaskSeek, ThreadKind, ThreadRow,
 };
-use kumochi_shell_core::tasks::{Group, List, Open, Pending, Sleeping};
+use kumochi_shell_core::tasks::{self, Group, List, Open, Pending, Sleeping};
 
 use kumochi_protocol::message::{RunOrigin, ScreenChoice};
 use kumochi_shell_core::custody::{Answer, EditorId, Entered, SlotKey, Source, Write};
@@ -26,9 +26,9 @@ pub(super) fn reads(sent: &Receiver<DataToBrain>) -> Vec<DataToBrain> {
 pub(super) fn list(request: u32) -> DataToBrain {
     DataToBrain::PageRequest {
         request,
-        page: PageOf::Threads {
+        page: PageOf::Tasks {
             search: None,
-            after: None,
+            seek: TaskSeek::First,
         },
     }
 }
@@ -60,9 +60,9 @@ fn the_tasks_tab_reads_the_list_while_shown_and_its_replies_are_credited() {
     assert_eq!(reads(&sent), [list(1)]);
     let _ = shell.apply(LinkEvent::Data {
         generation: 1,
-        message: DataToShell::ThreadList {
-            request: 1,
-            threads: vec![ThreadRow {
+        message: tasks::task_page_for_tests(
+            1,
+            vec![ThreadRow {
                 id: ThreadId(2),
                 title: "A task".into(),
                 updated_ms: 5,
@@ -71,8 +71,7 @@ fn the_tasks_tab_reads_the_list_while_shown_and_its_replies_are_credited() {
                 task: None,
                 last_line: String::new(),
             }],
-            next: None,
-        },
+        ),
         bytes: 30,
     });
     assert_eq!(pair.granted(), 30);
@@ -97,11 +96,7 @@ fn the_tasks_tab_reads_the_list_while_shown_and_its_replies_are_credited() {
     );
     let _ = shell.apply(LinkEvent::Data {
         generation: 1,
-        message: DataToShell::ThreadList {
-            request: 2,
-            threads: Vec::new(),
-            next: None,
-        },
+        message: tasks::task_page_for_tests(2, Vec::new()),
         bytes: 40,
     });
     assert_eq!(
@@ -152,11 +147,7 @@ fn a_reconnect_reads_the_shown_list_again_and_a_stale_leave_keeps_it_shown() {
     );
     let _ = shell.apply(LinkEvent::Data {
         generation: 2,
-        message: DataToShell::ThreadList {
-            request: 2,
-            threads: Vec::new(),
-            next: None,
-        },
+        message: tasks::task_page_for_tests(2, Vec::new()),
         bytes: 25,
     });
     assert_eq!(pair.granted(), 25);
@@ -246,11 +237,7 @@ pub(super) fn shown_on(
 pub(super) fn listed(shell: &mut Shell, request: u32, threads: Vec<ThreadRow>) {
     let _ = shell.apply(LinkEvent::Data {
         generation: 1,
-        message: DataToShell::ThreadList {
-            request,
-            threads,
-            next: None,
-        },
+        message: tasks::task_page_for_tests(request, threads),
         bytes: 10,
     });
 }
@@ -395,9 +382,9 @@ fn a_search_is_read_once_typing_rests_and_its_results_say_they_are_a_search() {
         reads(&sent),
         [DataToBrain::PageRequest {
             request: 2,
-            page: PageOf::Threads {
+            page: PageOf::Tasks {
                 search: Some("lisbon".into()),
-                after: None,
+                seek: TaskSeek::First,
             },
         }]
     );
@@ -1315,9 +1302,9 @@ fn words_committed_while_no_visit_was_current_are_searched_once_the_tab_is_enter
         reads(&sent),
         [DataToBrain::PageRequest {
             request: 3,
-            page: PageOf::Threads {
+            page: PageOf::Tasks {
                 search: Some("lisbon".into()),
-                after: None,
+                seek: TaskSeek::First,
             },
         }]
     );
@@ -1582,7 +1569,7 @@ fn a_completion_while_the_tab_is_away_is_acknowledged_once_its_list_returns() {
         .find_map(|frame| match frame {
             DataToBrain::PageRequest {
                 request,
-                page: PageOf::Threads { .. },
+                page: PageOf::Tasks { .. },
             } => Some(request),
             _ => None,
         })
@@ -2098,7 +2085,7 @@ fn list_read(frames: &[DataToBrain]) -> Option<u32> {
     frames.iter().rev().find_map(|frame| match frame {
         DataToBrain::PageRequest {
             request,
-            page: PageOf::Threads { .. },
+            page: PageOf::Tasks { .. },
         } => Some(*request),
         _ => None,
     })
@@ -2891,4 +2878,63 @@ fn a_card_reply_reads_the_working_task_beside_its_own_task() {
     );
     assert_eq!(target(&shell), Target::Task(ThreadId(3)));
     assert_eq!(typed(&sent), []);
+}
+
+/// A confirmed delete retires only a hold for the deleted task: deleting another task leaves a
+/// live hold in task 3's box untouched, and deleting task 3 cancels it once. Mutation: retire any
+/// hold at a delete.
+#[test]
+fn a_delete_retires_only_a_hold_for_its_own_task() {
+    use kumochi_protocol::message::{ControlToBrain, GestureId};
+
+    use crate::platform::shell::hold::tests::listening;
+
+    const HOLD: GestureId = GestureId(1);
+    for (deleted, retired) in [(4, false), (3, true)] {
+        let (mut shell, visit, _sent) = stopped_open();
+        let now = Instant::now();
+        let controls = shell.link.record_controls();
+        let _join = listening(&mut shell, HOLD, now);
+        while controls.try_recv().is_ok() {}
+        let delete = TasksInput::Delete(ThreadId(deleted));
+        assert!(
+            shell
+                .native(NativeEvent::Tasks(visit, delete), now)
+                .is_none()
+        );
+        shell.chat_settle(now);
+        let sent: Vec<_> = std::iter::from_fn(|| controls.try_recv().ok()).collect();
+        let cancels = (sent.iter())
+            .filter(|sent| **sent == ControlToBrain::GestureCancel { gesture: HOLD })
+            .count();
+        assert_eq!(
+            (shell.hold.state.live(HOLD), cancels),
+            (!retired, usize::from(retired)),
+            "deleting task {deleted}"
+        );
+    }
+}
+
+/// Losing the Tasks host while a hold listens in its task's box retires the hold in that same
+/// settle: one cancel, and the hold is over. Mutation: follow the box before the host's loss.
+#[test]
+fn losing_the_tasks_host_cancels_its_listening_hold_in_the_same_settle() {
+    use kumochi_protocol::message::{ControlToBrain, GestureId};
+
+    use crate::platform::shell::hold::tests::listening;
+
+    const HOLD: GestureId = GestureId(1);
+    let (mut shell, _visit, _sent) = stopped_open();
+    let now = Instant::now();
+    let controls = shell.link.record_controls();
+    let _join = listening(&mut shell, HOLD, now);
+    while controls.try_recv().is_ok() {}
+    let lost = kumochi_shell_core::presence::wanted::Front::Other;
+    let lost = NativeEvent::Typing(crate::platform::shell::TypingEvent::Deactivated(1, lost));
+    let _ = shell.native(lost, now);
+    shell.chat_settle(now);
+    let cancels = std::iter::from_fn(|| controls.try_recv().ok())
+        .filter(|sent| *sent == ControlToBrain::GestureCancel { gesture: HOLD })
+        .count();
+    assert_eq!((shell.hold.state.live(HOLD), cancels), (false, 1));
 }

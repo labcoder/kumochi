@@ -1,0 +1,368 @@
+//! Browse's Tasks list a page at a time: seeks, totals, a changed list and a lost connection.
+
+use super::*;
+use kumochi_protocol::message::{TaskEdge, TaskFact, TaskResult, TaskState, TaskTotals};
+
+fn task(id: u64) -> ThreadRow {
+    ThreadRow {
+        id: ThreadId(id),
+        title: format!("task {id}"),
+        updated_ms: 5,
+        kind: ThreadKind::Thread,
+        choice: None,
+        task: None,
+        last_line: String::new(),
+    }
+}
+
+fn edge(id: u64) -> TaskEdge {
+    TaskEdge {
+        key: ThreadCursor {
+            updated_ms: 5,
+            id: ThreadId(id),
+            rank_bits: 0,
+        },
+        revision: 77,
+    }
+}
+
+const TOTALS: TaskTotals = TaskTotals {
+    needs_you: 120,
+    done: 2,
+    earlier: 3,
+    sleeping: 4,
+    as_of_ms: 9,
+};
+
+fn window(request: u32, ids: &[u64], next: Option<TaskEdge>) -> DataToShell {
+    DataToShell::TaskPage {
+        request,
+        result: TaskResult::Window {
+            tasks: ids.iter().copied().map(task).collect(),
+            previous: None,
+            next,
+            totals: TOTALS,
+        },
+    }
+}
+
+/// Each request as its id, words and seek; anything but a task page fails the test.
+fn seeks(browse: &mut Threads) -> Vec<(u32, Option<String>, TaskSeek)> {
+    browse
+        .requests()
+        .into_iter()
+        .map(|request| match request {
+            DataToBrain::PageRequest {
+                request,
+                page: PageOf::Tasks { search, seek },
+            } => (request, search, seek),
+            other => panic!("not a task page: {other:?}"),
+        })
+        .collect()
+}
+
+fn rows(browse: &Threads) -> Vec<u64> {
+    browse.rows.iter().map(|row| row.id.0).collect()
+}
+
+fn browsing() -> Threads {
+    let (mut browse, _) = Threads::task_pair();
+    browse.connected();
+    browse.show();
+    browse
+}
+
+#[test]
+fn browse_shows_one_task_page_at_a_time_with_the_whole_lists_totals() {
+    let mut browse = browsing();
+    assert_eq!(seeks(&mut browse), [(1, None, TaskSeek::First)]);
+    browse.apply(window(1, &[9, 8], Some(edge(8))));
+    assert_eq!(rows(&browse), [9, 8]);
+    assert_eq!(browse.task_totals(), Some(TOTALS));
+    browse.more_threads();
+    assert_eq!(seeks(&mut browse), [(2, None, TaskSeek::After(edge(8)))]);
+    browse.apply(window(2, &[7], None));
+    assert_eq!(rows(&browse), [7], "the next page replaces the shown one");
+    browse.more_threads();
+    assert_eq!(
+        seeks(&mut browse),
+        Vec::new(),
+        "nothing lies past the last page"
+    );
+    for request in 3..8 {
+        browse.run_state(ThreadId(3));
+        assert_eq!(
+            seeks(&mut browse),
+            [(request, None, TaskSeek::After(edge(8)))],
+            "a change reads the shown page again from where it started, each reply freeing its slot"
+        );
+        browse.apply(window(request, &[7], None));
+    }
+}
+
+#[test]
+fn a_changed_task_list_keeps_its_page_until_the_first_page_replaces_it() {
+    let mut browse = browsing();
+    seeks(&mut browse);
+    browse.apply(window(1, &[9, 8], Some(edge(8))));
+    browse.more_threads();
+    seeks(&mut browse);
+    browse.apply(window(2, &[7], None));
+    browse.run_state(ThreadId(3));
+    assert_eq!(seeks(&mut browse), [(3, None, TaskSeek::After(edge(8)))]);
+    browse.apply(DataToShell::TaskPage {
+        request: 3,
+        result: TaskResult::Changed,
+    });
+    assert_eq!(rows(&browse), [7]);
+    assert_eq!(
+        seeks(&mut browse),
+        [(4, None, TaskSeek::First)],
+        "the shown page's edge is stale, so reading it again would only answer Changed"
+    );
+    browse.apply(window(4, &[6], None));
+    assert_eq!(rows(&browse), [6]);
+    browse.changed();
+    assert_eq!(seeks(&mut browse), [(5, None, TaskSeek::First)]);
+}
+
+#[test]
+fn a_task_search_reads_its_first_page_and_checks_the_widest_seek_it_could_send() {
+    let mut browse = browsing();
+    seeks(&mut browse);
+    browse.apply(window(1, &[9, 8], Some(edge(8))));
+    browse.search("  needle ");
+    assert_eq!(browse.task_totals(), None, "the old list's totals went");
+    assert_eq!(
+        seeks(&mut browse),
+        [(2, Some("needle".to_owned()), TaskSeek::First)]
+    );
+    let widest = TaskEdge {
+        key: ThreadCursor {
+            updated_ms: i64::MAX,
+            id: ThreadId(u64::MAX),
+            rank_bits: u64::MAX,
+        },
+        revision: u64::MAX,
+    };
+    let sendable = |words: &str| {
+        let page = DataToBrain::PageRequest {
+            request: u32::MAX,
+            page: PageOf::Tasks {
+                search: Some(words.to_owned()),
+                seek: TaskSeek::After(widest),
+            },
+        };
+        frame::encode(&page, Pipe::Data).is_ok()
+    };
+    let (mut fits, mut over) = (1, 1 << 20);
+    assert!(sendable("a") && !sendable(&"a".repeat(over)));
+    while over - fits > 1 {
+        let mid = usize::midpoint(fits, over);
+        if sendable(&"a".repeat(mid)) {
+            fits = mid;
+        } else {
+            over = mid;
+        }
+    }
+    let longest = "a".repeat(fits);
+    browse.search(&longest);
+    assert!(browse.search_error.is_none());
+    browse.search(&format!("{longest}a"));
+    assert!(browse.search_error.is_some());
+    let (mut threads, _) = Threads::bounded_pair();
+    threads.search(&format!("{longest}a"));
+    assert!(
+        threads.search_error.is_none(),
+        "the plain list's shorter request still fits, so only Browse's seek decides"
+    );
+}
+
+/// The brain's hard lease closes the link when a page read outlives it, with that page in flight.
+#[test]
+fn a_lost_connection_drops_the_page_in_flight_and_reads_the_first_page_again() {
+    let mut browse = browsing();
+    seeks(&mut browse);
+    browse.apply(window(1, &[9, 8], Some(edge(8))));
+    browse.more_threads();
+    assert_eq!(seeks(&mut browse), [(2, None, TaskSeek::After(edge(8)))]);
+    browse.disconnected();
+    assert_eq!(browse.task_totals(), None);
+    for request in 3..7 {
+        browse.connected();
+        assert_eq!(
+            seeks(&mut browse),
+            [(request, None, TaskSeek::First)],
+            "no lost page keeps a read slot"
+        );
+        browse.disconnected();
+    }
+    browse.connected();
+    assert_eq!(seeks(&mut browse), [(7, None, TaskSeek::First)]);
+    browse.apply(window(2, &[7], None));
+    assert_eq!(
+        rows(&browse),
+        [9, 8],
+        "the lost page's late reply is ignored"
+    );
+    assert_eq!(browse.task_totals(), None);
+    browse.apply(window(7, &[5], None));
+    assert_eq!(rows(&browse), [5]);
+    assert_eq!(browse.task_totals(), Some(TOTALS));
+}
+
+#[test]
+fn a_failed_task_page_keeps_the_shown_one() {
+    let mut browse = browsing();
+    seeks(&mut browse);
+    browse.apply(window(1, &[9, 8], Some(edge(8))));
+    browse.more_threads();
+    seeks(&mut browse);
+    browse.apply(DataToShell::PageFailed { request: 2 });
+    assert!(browse.failed);
+    assert_eq!(rows(&browse), [9, 8]);
+    assert_eq!(browse.task_totals(), Some(TOTALS));
+}
+
+fn saved(id: u64, state: TaskState) -> ThreadRow {
+    ThreadRow {
+        task: Some(TaskFact {
+            latest_run: None,
+            last_activity_ms: 5,
+            state,
+        }),
+        ..task(id)
+    }
+}
+
+/// Mutation: keep the old list's rule that a run on the first row needs no read.
+#[test]
+fn a_run_on_the_first_task_reads_the_shown_page_again() {
+    let mut browse = browsing();
+    seeks(&mut browse);
+    browse.apply(window(1, &[9, 8], None));
+    browse.run_state(ThreadId(9));
+    assert_eq!(seeks(&mut browse), [(2, None, TaskSeek::First)]);
+}
+
+/// Mutations: subtract a deleted task the page no longer holds; install a page while a delete
+/// is unanswered; owe no read once it is answered.
+#[test]
+fn a_deleted_task_leaves_the_totals_once_and_its_card_stays_until_the_answer() {
+    let mut browse = browsing();
+    seeks(&mut browse);
+    let first = DataToShell::TaskPage {
+        request: 1,
+        result: TaskResult::Window {
+            tasks: vec![saved(9, TaskState::NeedsYou), saved(8, TaskState::Done)],
+            previous: None,
+            next: None,
+            totals: TOTALS,
+        },
+    };
+    browse.apply(first);
+    browse.run_state(ThreadId(3));
+    assert_eq!(seeks(&mut browse), [(2, None, TaskSeek::First)]);
+    browse.hold_tasks(&[ThreadId(8)]);
+    browse.apply(window(2, &[7], None));
+    assert_eq!(
+        rows(&browse),
+        [9, 8],
+        "the delete's card stays for its answer"
+    );
+    browse.run_state(ThreadId(3));
+    assert_eq!(
+        seeks(&mut browse),
+        Vec::new(),
+        "nothing is read while it waits"
+    );
+    browse.deleted(ThreadId(8));
+    browse.deleted(ThreadId(8));
+    browse.deleted(ThreadId(5));
+    assert_eq!(rows(&browse), [9]);
+    assert_eq!(
+        browse
+            .task_totals()
+            .map(|totals| (totals.needs_you, totals.done)),
+        Some((120, 1)),
+        "only the shown page's own Done task leaves the count, once"
+    );
+    browse.hold_tasks(&[]);
+    assert_eq!(seeks(&mut browse), [(3, None, TaskSeek::First)]);
+    browse.apply(window(3, &[9], None));
+    assert_eq!(
+        browse.task_totals(),
+        Some(TOTALS),
+        "the read's totals replace it"
+    );
+    browse.deleted(ThreadId(9));
+    assert_eq!(
+        seeks(&mut browse),
+        [(4, None, TaskSeek::First)],
+        "an idle delete reads the page again"
+    );
+}
+
+/// Mutation: let a list read claim its slot while the search is too long to send.
+#[test]
+fn a_search_too_long_to_send_claims_no_slot_and_its_correction_reads() {
+    let mut browse = browsing();
+    seeks(&mut browse);
+    browse.apply(window(1, &[9, 8], None));
+    browse.hold_tasks(&[ThreadId(8)]);
+    browse.search(&"a".repeat(1 << 20));
+    assert!(browse.search_error.is_some());
+    browse.deleted(ThreadId(8));
+    browse.hold_tasks(&[]);
+    browse.run_state(ThreadId(9));
+    browse.more_threads();
+    assert_eq!(
+        browse.requests().len(),
+        0,
+        "a repair owed under that search can't be sent, so it claims nothing"
+    );
+    browse.search("needle");
+    assert_eq!(
+        seeks(&mut browse),
+        [(2, Some("needle".to_owned()), TaskSeek::First)]
+    );
+}
+
+/// Mutation: drop the totals on a plain refresh.
+#[test]
+fn a_return_to_the_tab_keeps_the_totals_until_the_first_page_replaces_them() {
+    let mut browse = browsing();
+    seeks(&mut browse);
+    browse.apply(window(1, &[9, 8], Some(edge(8))));
+    browse.hide();
+    browse.show();
+    assert_eq!(browse.task_totals(), Some(TOTALS));
+    assert_eq!(seeks(&mut browse), [(2, None, TaskSeek::First)]);
+}
+
+/// Mutations: keep the shown seek or the next edge after `Changed`.
+#[test]
+fn a_changed_list_never_reads_its_stale_edges_again() {
+    let mut browse = browsing();
+    seeks(&mut browse);
+    browse.apply(window(1, &[9, 8], Some(edge(8))));
+    browse.more_threads();
+    seeks(&mut browse);
+    browse.apply(window(2, &[7], Some(edge(7))));
+    browse.run_state(ThreadId(3));
+    assert_eq!(seeks(&mut browse), [(3, None, TaskSeek::After(edge(8)))]);
+    browse.apply(DataToShell::TaskPage {
+        request: 3,
+        result: TaskResult::Changed,
+    });
+    assert_eq!(seeks(&mut browse), [(4, None, TaskSeek::First)]);
+    browse.apply(DataToShell::PageFailed { request: 4 });
+    browse.more_threads();
+    assert_eq!(seeks(&mut browse), Vec::new(), "no More past a stale edge");
+    browse.run_state(ThreadId(3));
+    assert_eq!(
+        seeks(&mut browse),
+        [(5, None, TaskSeek::First)],
+        "a change after the failed first page reads it, not the stale page"
+    );
+}

@@ -29,7 +29,7 @@ use super::shell::chat::{
     Chat, Input, StoppedRow, Visit,
     issues::{IssueQuestion, IssueRow},
 };
-use crate::ui::button::{Kind, compact, floating};
+use crate::ui::button::{FLOATING_HEIGHT, Kind, compact, floating};
 use crate::ui::control::focus_ring;
 use crate::ui::question::question;
 use crate::ui::text::{body, muted};
@@ -632,6 +632,7 @@ impl List {
             .content_padding_x(px(LIST_SIDE))
             .content_padding_top(px(LIST_TOP))
             .footer(view().h(px(LIST_BOTTOM)).element_ref(&self.bottom))
+            .follow_end_while(move || follow.get().then_some(px(1.0)))
             .size_full()
             .role(AccessibilityRole::List)
             .focusable(move || self.active.get())
@@ -679,11 +680,6 @@ impl List {
                     self.width.set(bounds.size.width);
                 }
             });
-            let list = if follow.get() {
-                list.follow_end(px(1.0))
-            } else {
-                list
-            };
             // Rows scrolled under the top fade out over its inset; at rest the fade covers no row.
             view().size_full().child(list).mask_linear(
                 deg(180.0),
@@ -778,36 +774,7 @@ pub(crate) fn content(
         .size_full()
         .flex_col()
         .child(view().flex_1().min_h(px(0.0)).child(list.rows()))
-        .child(when(
-            move || {
-                conversation.page.with(|p| match p.tail {
-                    Tail::Evicted => true,
-                    Tail::Newest => conversation.reading.get() != Reading::Following,
-                    Tail::Unknown => false,
-                })
-            },
-            move || {
-                let visit = list.visit.get();
-                let label = move || {
-                    conversation.page.with(|p| {
-                        conversation.strings.with(|s| {
-                            if p.writing {
-                                s.with_names(Text::ChatAnsweringLatest, &p.assistant)
-                            } else {
-                                s.get(Text::ChatLatest)
-                            }
-                        })
-                    })
-                };
-                view()
-                    .items_center()
-                    .child(floating(label, Kind::Secondary).on_press(move || {
-                        if list.accepts(visit) {
-                            list.latest();
-                        }
-                    }))
-            },
-        ))
+        .child(latest(list))
         .child(dynamic(move || {
             conversation
                 .page
@@ -817,6 +784,41 @@ pub(crate) fn content(
         .child(dynamic(move || {
             question.get().map(|shown| issue_question(list, shown))
         }))
+}
+
+/// Latest's slot below the list keeps its height while Latest comes and goes: a slot that came
+/// with it resized the list each time arriving at the end hid it, moving the extent under the
+/// reader's thumb, and an overlay would cover the last line (OSC-1735).
+fn latest(list: List) -> impl IntoElement {
+    let conversation = list.conversation;
+    view().h(px(FLOATING_HEIGHT)).items_center().child(when(
+        move || {
+            conversation.page.with(|p| match p.tail {
+                Tail::Evicted => true,
+                Tail::Newest => conversation.reading.get() != Reading::Following,
+                Tail::Unknown => false,
+            })
+        },
+        move || {
+            let visit = list.visit.get();
+            let label = move || {
+                conversation.page.with(|p| {
+                    conversation.strings.with(|s| {
+                        if p.writing {
+                            s.with_names(Text::ChatAnsweringLatest, &p.assistant)
+                        } else {
+                            s.get(Text::ChatLatest)
+                        }
+                    })
+                })
+            };
+            floating(label, Kind::Secondary).on_press(move || {
+                if list.accepts(visit) {
+                    list.latest();
+                }
+            })
+        },
+    ))
 }
 
 /// File issue's question over the conversation: the exact card it files, Cancel first. Esc and

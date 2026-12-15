@@ -14,9 +14,10 @@ use super::{
     Cancel, Discard, FailureReason, FailureStage, Offer, Recognition, Refused, Revoked, RunStep,
     Stamp, State, StatusStep, Unsent, discard,
 };
+use crate::custody::Enqueued;
 use crate::link::{InputCancel, LinkHandle, Session};
 use crate::platform::microphone::{Generation, MicError, Mode};
-use crate::presence::teardown::{cancel_tracked_input, drain_hold_cancel};
+use crate::presence::teardown::{cancel_tracked_input, enqueue_hold_cancel};
 use crate::presence::wanted::Ending;
 use crate::runs::{Applied, Runs, ScreenNotice, ScreenTarget};
 use crate::speaker::Frontier;
@@ -69,6 +70,8 @@ pub enum Step {
     /// The screen release failed: its line says so, its watch drops it and presence is
     /// uncovered from its lease.
     ReleaseFailed(GestureId, LeaseGeneration),
+    /// An ended hold's cancel on the pair `u64`, and what its enqueue did.
+    Cancelled(GestureId, u64, Enqueued),
 }
 
 /// One call's steps, with no allocation.
@@ -329,9 +332,18 @@ impl Owner<'_> {
             return;
         };
         tracing::debug!(stage = ?FailureStage::Admission, ?reason, "held speech input refused");
+        for step in self.refuse(cx, &ticket) {
+            steps.push(step);
+        }
+    }
+
+    /// The host refused `ticket` at its last check: the brain is told nothing.
+    pub fn refuse(&mut self, cx: &Ctx<'_>, ticket: &Ticket) -> Steps {
+        let mut steps = Steps::default();
         unused(self.gates, cx.link, &ticket.token, Some(&ticket.session));
         cx.link.clear_input(ticket.gesture);
         steps.push(self.notice(Text::HoldFailed));
+        steps
     }
 
     /// After every refusal, tells the brain with the screen target read for [`Step::Begin`].
@@ -467,7 +479,18 @@ impl Owner<'_> {
             unused(self.gates, cx.link, token, Some(session));
         }
         cx.runs.cancel_hold();
-        drain(cx, covered.into_iter().chain(&deferred));
+        let enqueued = enqueue(cx, covered.into_iter().chain(&deferred));
+        if let Some((gesture, session)) = ended.gesture.zip(cx.session) {
+            let pair = session.generation();
+            // A press's own cancel for this hold went on its pair, not deferred: the brain was told.
+            let target = |cancel: &InputCancel| cancel.target() == (gesture, pair);
+            let sent = covered.is_some_and(target) && !deferred.as_ref().is_some_and(target);
+            let enqueued = match enqueued {
+                Enqueued::Covered if sent => Enqueued::Accepted,
+                enqueued => enqueued,
+            };
+            steps.push(Step::Cancelled(gesture, pair, enqueued));
+        }
         steps.push(self.notice(ended.notice));
         if ended.gesture.is_some() && self.state.pending.is_none() {
             steps.push(Step::TurnEnded(None));
@@ -685,12 +708,22 @@ pub fn unused(gates: &Gates, link: &LinkHandle, token: &Generation, session: Opt
 
 /// Sends the runs' owed hold cancel unless `covered` did; a refused one ends the session.
 pub fn drain<'a>(cx: &mut Ctx<'_>, covered: impl IntoIterator<Item = &'a InputCancel>) -> bool {
-    let sent = drain_hold_cancel(cx.link, cx.session, cx.runs, covered);
-    if !sent && let Some(session) = cx.session {
+    enqueue(cx, covered) != Enqueued::Failed
+}
+
+/// [`drain`], saying what became of the cancel.
+pub fn enqueue<'a>(
+    cx: &mut Ctx<'_>,
+    covered: impl IntoIterator<Item = &'a InputCancel>,
+) -> Enqueued {
+    let enqueued = enqueue_hold_cancel(cx.link, cx.session, cx.runs, covered);
+    if enqueued == Enqueued::Failed
+        && let Some(session) = cx.session
+    {
         tracing::warn!(stage = ?FailureStage::Release, reason = ?FailureReason::CancelDrain, "held speech input failed");
         cx.link.end(session);
     }
-    sent
+    enqueued
 }
 
 #[cfg(test)]
