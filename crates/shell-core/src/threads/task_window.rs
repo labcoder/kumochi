@@ -95,13 +95,14 @@ impl Threads {
         self.tasks.as_ref().and_then(|window| window.totals)
     }
 
-    /// Browse's Tasks list starts again from the first page. Its totals stay until that page
-    /// replaces them, so the counts don't drop to the shown rows meanwhile.
+    /// Browse starts again from the first page. The current query keeps its Narrow result or
+    /// totals until a page replaces them. A query edit clears `listed` before restarting.
     pub(super) fn restart_tasks(&mut self) {
         if let Some(window) = &mut self.tasks {
             *window = TaskWindow {
                 totals: window.totals,
                 held: window.held,
+                narrow: self.listed && window.narrow,
                 ..TaskWindow::default()
             };
         }
@@ -190,8 +191,6 @@ impl Threads {
             window.failed = None;
         }
         match (result, elsewhere) {
-            // Any page of the search answering Narrow narrows the whole search: nothing it listed
-            // stands, and no page of it is read again until its words change.
             (TaskResult::Narrow, _) => {
                 *window = TaskWindow {
                     request: Some(request),
@@ -199,6 +198,8 @@ impl Threads {
                     ..TaskWindow::default()
                 };
                 self.rows = Vec::new();
+                self.list_needed = None;
+                self.reread.clear();
                 self.forget_task_pages(|_| true);
             }
             (TaskResult::Window { tasks, .. }, Some(_)) => self.took(request, &pending, &tasks),

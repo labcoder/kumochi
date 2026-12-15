@@ -341,6 +341,62 @@ fn a_narrowed_search_never_offers_retry() {
 }
 
 #[test]
+fn a_narrowed_rename_read_retires_the_retry_its_notice_overtook() {
+    let mut browse = browsing();
+    browse.search("the");
+    let words = || Some("the".to_owned());
+    assert_eq!(seeks(&mut browse), [(1, words(), TaskSeek::First)]);
+    browse.apply(window(1, &[9, 8], Some(edge(8))));
+    assert!(turn(&mut browse, Turn::More));
+    let old = TaskSeek::After(edge(8));
+    assert_eq!(seeks(&mut browse), [(2, words(), old)]);
+    browse.apply(page(2, &[7], Some(edge(7)), None));
+    assert!(turn(&mut browse, Turn::Previous));
+    assert_eq!(
+        seeks(&mut browse),
+        [(3, words(), TaskSeek::Before(edge(7)))]
+    );
+    browse.apply(window(3, &[9, 8], Some(edge(8))));
+
+    browse.renamed(ThreadId(7), "flight");
+    assert_eq!(seeks(&mut browse), [(4, words(), old)]);
+    browse.apply(DataToShell::PageFailed { request: 4 });
+    assert!(turn(&mut browse, Turn::Retry));
+    browse.changed();
+    assert_eq!(seeks(&mut browse), [(5, words(), old)]);
+    browse.apply(DataToShell::TaskPage {
+        request: 5,
+        result: TaskResult::Narrow,
+    });
+    assert_eq!(offered(&browse), None);
+    assert_eq!(
+        browse.row(ThreadId(7)).map(|row| row.title.as_str()),
+        Some("task 7")
+    );
+    assert_eq!(seeks(&mut browse), [], "Narrow retires the unclaimed Retry");
+
+    browse.changed();
+    assert_eq!(seeks(&mut browse), [(6, words(), TaskSeek::First)]);
+    browse.changed();
+    browse.apply(DataToShell::TaskPage {
+        request: 6,
+        result: TaskResult::Narrow,
+    });
+    assert_eq!(seeks(&mut browse), [], "Narrow also retires an owed First");
+    browse.changed();
+    assert_eq!(seeks(&mut browse), [(7, words(), TaskSeek::First)]);
+    let mut renamed = task(7);
+    renamed.title = "flight".into();
+    browse.apply(crate::tasks::task_page_for_tests(7, vec![renamed]));
+    assert_eq!(
+        browse.row(ThreadId(7)).map(|row| row.title.as_str()),
+        Some("flight")
+    );
+    browse.changed();
+    assert_eq!(seeks(&mut browse), [], "the rename is now confirmed");
+}
+
+#[test]
 fn a_failed_task_page_keeps_the_shown_one() {
     let mut browse = browsing();
     seeks(&mut browse);

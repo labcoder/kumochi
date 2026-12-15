@@ -14,10 +14,9 @@ use crate::store::StoreError;
 const EVERY_TASK: &str = "SELECT thread AS id, title, updated_ms, kind, model, effort, connection,
         0.0 AS score, activity_ms, priority FROM task_facts";
 
-/// The most index hits one search read goes through. A search with more answers
-/// [`TaskResult::Narrow`](kumochi_protocol::message::TaskResult::Narrow) instead of a page. At
-/// this many a read took 231 ms on the reference machine, well inside a page read's 1.5 s
-/// (docs/development/store.md).
+/// The largest raw match count eligible for a page. One more materialized hit yields
+/// [`TaskResult::Narrow`](kumochi_protocol::message::TaskResult::Narrow); this does not bound
+/// FTS5's internal ranking work.
 pub(super) const SEARCH_HITS: usize = 200_000;
 
 /// The search's index hits, at most one past the read's budget. Every hit counts, shown or not,
@@ -166,8 +165,9 @@ fn reversed(term: &str) -> String {
 
 impl Pages<'_> {
     /// Up to [`MAX_PAGE_ROWS`] live tasks from `seek`, in list order, with the totals over every
-    /// task the list holds at `now` and the edges to the tasks on either side. A search reads at
-    /// most `hits` index hits.
+    /// task the list holds at `now` and the edges to the tasks on either side. A search can return
+    /// a page with at most `hits` raw matches. It materializes up to `hits + 1` for grouping,
+    /// without bounding FTS5's internal ranking work.
     ///
     /// # Errors
     /// Fails with a content-free error when SQLite fails or a rank isn't finite.
