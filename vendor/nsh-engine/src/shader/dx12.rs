@@ -161,15 +161,11 @@ impl Renderer {
     /// Opens and proves an independent replacement on the same adapter, off the calling thread,
     /// once this removed device is released there: Direct3D 12 opened no new device on an adapter
     /// while the process's own removed device on it lived, so the caller hands over its last
-    /// reference. The shared textures a frame was submitted to keep it as well, until
-    /// `at_rest` shows every device that opened them is done with them.
+    /// reference. The shared textures a frame was submitted to keep it as well, so they go
+    /// there too (`release_retired`).
     /// `false` means no attempt was admitted and `done` was dropped. A refused attempt
     /// (`done(None)`) or loss of its replacement is terminal: all surfaces share one attempt.
-    pub fn replace_dx12(
-        self,
-        at_rest: impl Fn() -> bool + Send + 'static,
-        done: impl FnOnce(Option<Renderer>) + Send + 'static,
-    ) -> bool {
+    pub fn replace_dx12(self, done: impl FnOnce(Option<Renderer>) + Send + 'static) -> bool {
         let Some(old) = self.dx12.as_ref() else {
             return false;
         };
@@ -181,13 +177,13 @@ impl Renderer {
         let format = self.format;
         Self::open_on_worker(
             move || {
+                // The retained sets' release calls into d3d12.dll, which their own device's
+                // drop can unload; the instance holds it loaded until they are gone.
+                let instance = self.instance.clone();
                 // wgpu waits for the queue as it drops, at once on a removed device.
                 drop(self);
-                if waited(&at_rest) {
-                    crate::shader_surfaces::release_retired();
-                } else {
-                    log::warn!("shaders: the lost device's shared textures are still read");
-                }
+                crate::shader_surfaces::release_retired();
+                drop(instance);
                 independent(luid, format)
             },
             done,

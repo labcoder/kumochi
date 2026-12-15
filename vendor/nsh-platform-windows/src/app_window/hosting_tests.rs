@@ -665,7 +665,7 @@ fn a_removed_own_device_is_released_and_replaced() {
 
 /// The same with the fill drawn by its window from shared textures when the
 /// device goes: the textures a frame went to keep the removed device until
-/// the window's device is done with them, and then they go too.
+/// the device's replacement opens, which releases them.
 #[cfg(all(feature = "dx12-shader-recovery", feature = "test-support"))]
 #[test]
 #[ignore = "requires a GPU and a process of its own; run cargo test -p nsh-platform-windows --lib a_removed_drawn_device_is_released_and_replaced -- --ignored"]
@@ -705,6 +705,10 @@ fn removed_and_replaced(w: &Hosting, hosted: bool) {
         }
         assert!(bitmaps_for_test() > drawn, "its window drew it");
         assert_eq!(w.host(), "drawn");
+        assert!(
+            crate::shader::opened_for_test(w.surface()),
+            "from shared textures"
+        );
     }
     let old = w.surface().shader_renderer().expect("the device");
     assert!(old.remove_dx12_for_test(), "a DX12 device, removed");

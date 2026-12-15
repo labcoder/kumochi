@@ -34,7 +34,7 @@ use std::sync::{
 };
 
 use windows::Win32::{
-    Foundation::{CloseHandle, GENERIC_ALL, HANDLE, HMODULE},
+    Foundation::{CloseHandle, GENERIC_ALL, HANDLE},
     Graphics::{
         Direct3D12::{
             D3D12_FENCE_FLAG_SHARED, D3D12_HEAP_FLAG_SHARED, D3D12_HEAP_PROPERTIES,
@@ -45,9 +45,7 @@ use windows::Win32::{
         },
         Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC},
     },
-    System::LibraryLoader::GetModuleHandleExW,
 };
-use windows::core::{Owned, w};
 
 use crate::shader_frame::SharedTexture;
 
@@ -182,12 +180,11 @@ impl Drop for Surfaces {
             },
         ) {
             // A removed fence proves neither producer nor consumer rest. Keep both sides
-            // of the shared allocation, including the NT handles, until the consumer's own
-            // fences show it is (`release_retired`). They keep the removed device too.
+            // of the shared allocation, including the NT handles, until the removed device's
+            // queue is waited for (`release_retired`). They keep that device too.
             let retired = Retired {
                 _slots: std::mem::take(&mut self.slots),
                 _fence: self.fence.take(),
-                _runtime: runtime(),
             };
             RETIRED
                 .lock()
@@ -197,23 +194,11 @@ impl Drop for Surfaces {
     }
 }
 
-/// A lost device's textures and fence that a frame was submitted to, kept until their consumer
-/// is at rest.
+/// A lost device's textures and fence that a frame was submitted to. The window's device holds
+/// its own opened copies, so nothing waits for it.
 struct Retired {
     _slots: Vec<Slot>,
     _fence: Option<Fence>,
-    /// Direct3D 12's loader, which their release calls into: wgpu frees it with the lost
-    /// device's instance. Dropped after them.
-    _runtime: Option<Owned<HMODULE>>,
-}
-
-/// A reference to the loaded `d3d12.dll`.
-fn runtime() -> Option<Owned<HMODULE>> {
-    let mut module = HMODULE::default();
-    // SAFETY: takes a reference to a module this process loaded, written to a local.
-    unsafe { GetModuleHandleExW(0, w!("d3d12.dll"), &mut module) }.ok()?;
-    // SAFETY: the call above took one reference, which `Owned` frees once.
-    Some(unsafe { Owned::new(module) })
 }
 
 // SAFETY: as for `Surfaces`: NT handles and free-threaded Direct3D 12 objects, only dropped.
@@ -221,17 +206,16 @@ unsafe impl Send for Retired {}
 
 static RETIRED: Mutex<Vec<Retired>> = Mutex::new(Vec::new());
 
-/// Drops every retained set; how many there were. Only once every device that opened them
-/// is done with them.
-// shortcut: releases the GPU views' (`crate::gpu`) sets as well, which nothing proves at rest;
-// Kumochi mounts none. Tag each set with its consumer when one does.
-pub(crate) fn release_retired() -> usize {
+/// Drops every retained set, once the removed device's queue is waited for. The caller holds
+/// `d3d12.dll` loaded: a set's slots can hold the last reference to their wgpu device, whose
+/// drop frees its reference to the DLL before its allocator's release calls into it.
+pub(crate) fn release_retired() {
     let retired = std::mem::take(
         &mut *RETIRED
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner),
     );
-    retired.len()
+    drop(retired);
 }
 
 fn retain_submitted(

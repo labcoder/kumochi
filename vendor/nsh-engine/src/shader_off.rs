@@ -58,11 +58,7 @@ impl Renderer {
 
     /// No replacement can be opened without a renderer.
     #[cfg(windows)]
-    pub fn replace_dx12(
-        self,
-        _at_rest: impl Fn() -> bool + Send + 'static,
-        _done: impl FnOnce(Option<Renderer>) + Send + 'static,
-    ) -> bool {
+    pub fn replace_dx12(self, _done: impl FnOnce(Option<Renderer>) + Send + 'static) -> bool {
         false
     }
     /// `None`: this build has no renderer.

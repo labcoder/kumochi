@@ -3228,9 +3228,8 @@ mod tests {
         unsafe { GetHandleInformation(HANDLE(shared.texture), &mut flags) }
             .expect("retained shared texture");
         let (tx, rx) = mpsc::channel();
-        // The removed device and its retained texture, which nothing opened, go with its
-        // replacement's opening.
-        assert!(old.replace_dx12(|| true, move |r| tx.send(r).expect("test waiting")));
+        // The removed device goes with its replacement's opening.
+        assert!(old.replace_dx12(move |r| tx.send(r).expect("test waiting")));
         let reply = rx
             .recv_timeout(Duration::from_secs(15))
             .expect("the worker returned its verdict");
@@ -3251,7 +3250,7 @@ mod tests {
         remove_at_rest(&new);
         assert!(new.dx12_removed());
         view.reset_renderer();
-        assert!(!new.replace_dx12(|| true, |_| panic!("second loss was not terminal")));
+        assert!(!new.replace_dx12(|_| panic!("second loss was not terminal")));
         assert!(view.surface().is_none());
     }
 
