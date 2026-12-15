@@ -2748,3 +2748,90 @@ index e582581..0f6941b 100644
              modal_exiting: false,
              nav_hidden: false,
              id,
+diff --git a/src/app.rs b/src/app.rs
+index 3287f81..7c63228 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -191,6 +191,10 @@ pub struct AppOptions {
+     /// runs, so the Dock never shows an accessory app.
+     /// [`background`](Self::background) takes precedence.
+     pub activation_policy: ActivationPolicy,
++    /// Standalone handler for Quit from the app menu, keyboard or Dock.
++    /// When set, the app decides whether to quit. System termination still
++    /// follows the configured quit request listener.
++    pub on_user_quit: Option<fn()>,
+     /// Hides the standalone window on close while retaining its engine. In
+     /// window model v2 the host never shows; a Dock reopen reaches the app's
+     /// `reopen` listeners, which open or focus the window they want (an
+@@ -281,6 +285,7 @@ impl Default for AppOptions {
+             keep_size: false,
+             background: false,
+             activation_policy: ActivationPolicy::Regular,
++            on_user_quit: None,
+             keep_alive_on_close: false,
+             components: Default::default(),
+             appearance: Appearance::System,
+@@ -687,6 +692,7 @@ struct Running {
+     keep_alive_on_close: bool,
+     quit_options: QuitRequestOptions,
+     quit_requests: QuitRequests,
++    on_user_quit: Option<fn()>,
+     /// It runs in the background ([`AppOptions::background`]).
+     #[cfg(feature = "dev")]
+     background: bool,
+@@ -945,7 +951,8 @@ define_class!(
+
+         #[unsafe(method(applicationShouldTerminate:))]
+         fn should_terminate(&self, app: &NSApplication) -> NSApplicationTerminateReply {
+-            if let Some(reply) = ask_quit(system_quit()) {
++            let handler = RUNNING.with_borrow(|running| running.as_ref()?.on_user_quit);
++            if let Some(reply) = termination_request(system_quit(), handler) {
+                 return reply;
+             }
+             finish_running(app);
+@@ -1133,6 +1140,14 @@ pub(crate) fn restart_app() {
+     });
+ }
+
++fn termination_request(system: bool, handler: Option<fn()>) -> Option<NSApplicationTerminateReply> {
++    if !system && let Some(ask) = handler {
++        ask();
++        return Some(NSApplicationTerminateReply::TerminateCancel);
++    }
++    ask_quit(system)
++}
++
+ /// Reports a standalone quit request without waiting for the engine.
+ /// System requests keep AppKit's termination pending until answered.
+ fn ask_quit(system: bool) -> Option<NSApplicationTerminateReply> {
+@@ -1477,6 +1492,7 @@ pub fn run_app(source: AppSource, mut options: AppOptions) -> std::process::Exit
+             keep_alive_on_close: options.keep_alive_on_close,
+             quit_options: QuitRequestOptions::default(),
+             quit_requests: QuitRequests::default(),
++            on_user_quit: options.on_user_quit,
+             #[cfg(feature = "dev")]
+             background: options.background,
+             #[cfg(feature = "dev")]
+@@ -1558,6 +1574,22 @@ mod tests {
+
+     use super::{ActivationPolicy, AppOptions, AppSource, Bundle, activation_policy, secondary};
+
++    #[test]
++    fn only_ordinary_termination_is_redirected_to_the_host() {
++        use objc2_app_kit::NSApplicationTerminateReply;
++        use std::cell::Cell;
++        thread_local!(static ASKED: Cell<u8> = const { Cell::new(0) });
++        let ask = || ASKED.set(ASKED.get() + 1);
++        assert_eq!(super::termination_request(true, Some(ask)), None);
++        assert_eq!(ASKED.get(), 0);
++        assert_eq!(super::termination_request(false, None), None);
++        assert_eq!(
++            super::termination_request(false, Some(ask)),
++            Some(NSApplicationTerminateReply::TerminateCancel)
++        );
++        assert_eq!(ASKED.get(), 1);
++    }
++
+     /// The app's policy, unless it runs in the background, which never
+     /// activates it.
+     #[test]

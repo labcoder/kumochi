@@ -140,6 +140,49 @@ fn a_cancel_cannot_quit_or_reopen_until_that_question_withdraws() {
     );
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn native_user_quit_asks_during_work_and_only_confirmation_ends_the_shell() {
+    use crate::platform::{Os, Surfaces, macos};
+
+    let now = Instant::now();
+    let (mut shell, _) = connected(now);
+    working(&mut shell);
+    let (route, events) = async_channel::unbounded();
+    <Os as Surfaces>::watch(route);
+    let native = macos::app_options()
+        .on_user_quit
+        .expect("a native user quit route");
+    let ask = |shell: &mut Shell| {
+        native();
+        shell.native(events.try_recv().expect("the native request"), now);
+        let [Ask::Question(ticket)] = asks(shell)[..] else {
+            panic!("the working task needs confirmation");
+        };
+        assert!(!shell.quit);
+        ticket
+    };
+    let first = ask(&mut shell);
+    answer(&mut shell, first, Decision::Cancel, now);
+    assert_eq!(asks(&mut shell), [Ask::Dismiss(first)]);
+    shell.native(NativeEvent::Tray(Reply::QuestionClosed(first)), now);
+    assert!(!shell.quit);
+    let second = ask(&mut shell);
+    assert_ne!(first, second);
+    answer(&mut shell, second, Decision::Quit { suppress: false }, now);
+    native();
+    shell.native(events.try_recv().expect("another native request"), now);
+    assert!(shell.quit);
+    assert_eq!(
+        shell
+            .owed
+            .iter()
+            .filter(|owed| matches!(owed, Owed::Act(Act::Quit)))
+            .count(),
+        1
+    );
+}
+
 #[test]
 fn checked_quit_needs_the_confirmed_setting_and_a_new_connection_uses_it() {
     let now = Instant::now();

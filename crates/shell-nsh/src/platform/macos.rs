@@ -28,12 +28,10 @@ use nsh_core::element::{Root, blocking, computed, effect, run_on_main_thread, sp
 use nsh_platform_macos::objc2::MainThreadMarker;
 use nsh_platform_macos::objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
 use nsh_platform_macos::objc2_foundation::{NSUserDefaults, ns_string};
-use nsh_platform_macos::{
-    ActivationPolicy, AppOptions, AppSource, CacheOptions, Components, run_app,
-};
+use nsh_platform_macos::{ActivationPolicy, AppOptions, AppSource, CacheOptions, run_app};
 
 use super::dormant::Dormant;
-use super::shell::NativeEvent;
+use super::shell::{NativeEvent, Pick};
 use super::{EscapeSource, Host, Keys, NormalWindows, Scheme, Timers};
 use crate::launch::{Launch, LaunchError};
 
@@ -183,28 +181,29 @@ impl Host for Mac {
     /// Starts the app on the main thread as an accessory until a normal window opens; a logout's
     /// quit ends the process in `AppKit` instead.
     fn run(root: Root) -> ExitCode {
-        let components = Components::default();
+        let options = app_options();
         let mtm = MainThreadMarker::new().expect("main runs the app on the main thread");
-        binding::register(&components, mtm);
+        binding::register(&options.components, mtm);
         let _displays = DisplayWatch::new(dock::displays_changed, mtm);
         let _keys = KeyWatch::new(|key| pointer::front(dock::front(key)), mtm);
         // Always `SUCCESS` on the Mac: the ending is read from the slot.
-        let _ran = run_app(
-            AppSource::Rust(root),
-            AppOptions {
-                app_id: constants::SHELL_APP_ID.to_owned(),
-                title: constants::DISPLAY_NAME.to_owned(),
-                activation_policy: ActivationPolicy::Accessory,
-                cache: CacheOptions::off(),
-                components,
-                ..AppOptions::default()
-            },
-        );
+        let _ran = run_app(AppSource::Rust(root), options);
         let ending = slot().ending();
         if let Some(line) = ending_line(ending, LINK.get().and_then(LinkHandle::refusal)) {
             let _unwritten = writeln!(std::io::stderr(), "{line}");
         }
         ending
+    }
+}
+
+pub(super) fn app_options() -> AppOptions {
+    AppOptions {
+        app_id: constants::SHELL_APP_ID.to_owned(),
+        title: constants::DISPLAY_NAME.to_owned(),
+        activation_policy: ActivationPolicy::Accessory,
+        on_user_quit: Some(|| binding::tell(NativeEvent::Picked(Pick::Quit))),
+        cache: CacheOptions::off(),
+        ..AppOptions::default()
     }
 }
 

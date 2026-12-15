@@ -106,8 +106,11 @@ before its first frame. Only its first shown or minimized state admits that open
 switching away or hiding the entire app later doesn't retire it. A Dock reopen focuses an existing
 normal window, preferring a non-minimized one, never the ambient dock, panel or quit dialog.
 
-The root asks NativeShell for
-the system's quit requests too, so logout, restart and shutdown run the one quit. The quit's last
+The Mac runner's `on_user_quit` hook sends Quit from the Dock, app menu or Command-Q to the
+same pump decision as tray Quit, including the working-task warning and Cancel. AppKit's
+ordinary termination request is cancelled while the shell decides. NativeShell distinguishes
+system termination before calling that hook: logout, restart and shutdown still reach the
+root's quit listener and run the one quit, with the system reply pending. The quit's last
 step, `Host::release`, empties the slot on the blocking pool: the log closes, then the lock is
 released. The quit writes nothing after it; a later line from NativeShell's teardown or the link's
 worker is dropped. Closing joins the log's writer, which only the backstop's quit grace bounds. An ordinary quit then returns from `run_app`, which always
