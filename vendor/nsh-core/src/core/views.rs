@@ -256,6 +256,19 @@ impl<T> Runs<T> {
 }
 
 impl<M: TextEngine> Core<M> {
+    /// Takes element `el` in for node `id` (of `host`'s view): a sensitive input keeps no text
+    /// value in it ([`Self::seal_attrs`]), then its bound parts are bound ([`Self::bind_parts`]).
+    pub(super) fn bind_el(
+        &mut self,
+        host: NodeId,
+        id: NodeId,
+        bound: Option<Bound>,
+        el: &mut ElNode,
+    ) -> Option<Option<Rc<()>>> {
+        self.seal_attrs(id, &mut el.attrs);
+        bound.map(|bound| self.bind_parts(host, id, bound, el))
+    }
+
     /// Binds the bound parts of node `id` (of `host`'s view) under the
     /// current owner and puts what they read now into `el`, whose parts are
     /// then applied together; their later runs queue patches against what
@@ -314,6 +327,7 @@ impl<M: TextEngine> Core<M> {
             owner
         });
         if !bound.attrs.is_empty() {
+            let sealed = self.seal_attrs(id, &mut el.attrs);
             let base = el.attrs.clone();
             let parts = bound.attrs;
             let patches = patches.clone();
@@ -322,6 +336,11 @@ impl<M: TextEngine> Core<M> {
                 let mut attrs = base.clone();
                 for part in &parts {
                     part(&mut attrs);
+                }
+                if sealed {
+                    attrs
+                        .props
+                        .retain(|p| !crate::element::host::is_text_value(p));
                 }
                 runs.run(attrs, |attrs| {
                     patches.borrow_mut().push(Patch::Attrs {
@@ -755,6 +774,8 @@ impl<M: TextEngine> Core<M> {
                 }
             }
             Patch::Attrs { host, id, attrs } => {
+                let mut attrs = *attrs;
+                self.seal_attrs(id, &mut attrs);
                 // The root: what the views and components above give it
                 // goes after its own.
                 let cx = if id == host {
@@ -773,7 +794,6 @@ impl<M: TextEngine> Core<M> {
                 let Some(node) = inst.bound.get_mut(&id) else {
                     return;
                 };
-                let attrs = *attrs;
                 let old = std::mem::replace(&mut node.attrs, attrs.clone());
                 // The app's classes changed: the styles go again.
                 let restyle = (attrs.class != old.class).then(|| {

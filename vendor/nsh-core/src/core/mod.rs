@@ -1,4 +1,4 @@
-// Modified for Kumochi: ordered native reader scroll samples (docs/development/shell-nsh.md).
+// Modified for Kumochi: ordered native reader scroll samples; sensitive inputs (docs/development/shell-nsh.md).
 mod append_text;
 mod canvas_render;
 mod classes;
@@ -3534,6 +3534,10 @@ impl<M: TextEngine> Core<M> {
         let Some(input) = self.nodes[key as usize].input.as_mut() else {
             return;
         };
+        // A sensitive input's text stays in its native editor, whatever a backend reports.
+        if input.config.sensitive {
+            return;
+        }
         input.count = count;
         if input.value != text {
             input.value.clear();
@@ -3552,11 +3556,49 @@ impl<M: TextEngine> Core<M> {
         let Some(input) = self.nodes[key as usize].input.as_mut() else {
             return;
         };
-        if input.composing.as_deref() == shown {
+        if input.config.sensitive || input.composing.as_deref() == shown {
             return;
         }
         input.composing = shown.map(str::to_owned);
         self.measure_input(key);
+    }
+
+    /// What an event may carry on its way to any listener ([`crate::sensitive::seal`]): a sensitive
+    /// input's never carries its text, and a metadata-only event carries exactly its fields. The
+    /// engine and [`Self::component_event`] both ask, so no native event reaches a listener unsealed.
+    pub fn seal_sensitive<'a>(
+        &self,
+        id: NodeId,
+        kind: EventKind,
+        payload: &'a EventPayload,
+    ) -> Option<std::borrow::Cow<'a, EventPayload>> {
+        let metadata = matches!(kind, EventKind::SensitiveChange | EventKind::PasteRequest);
+        if !metadata && !self.key(id).is_ok_and(|key| self.sensitive_input(key)) {
+            return Some(std::borrow::Cow::Borrowed(payload));
+        }
+        crate::sensitive::seal(kind, payload).map(std::borrow::Cow::Owned)
+    }
+
+    /// Keeps no text value in `attrs` for node `id` when it is a sensitive input, mounted so or
+    /// made so by `attrs`: a builder reusing the node, or a binding, gives one to no attribute
+    /// store ([`crate::sensitive`]). Returns whether it is one.
+    pub(super) fn seal_attrs(&self, id: NodeId, attrs: &mut crate::element::Attrs) -> bool {
+        let sensitive = attrs.props.contains(&Prop::Sensitive(true))
+            || self.key(id).is_ok_and(|key| self.sensitive_input(key));
+        if sensitive {
+            attrs
+                .props
+                .retain(|p| !crate::element::host::is_text_value(p));
+        }
+        sensitive
+    }
+
+    /// Whether node `key` is a sensitive input ([`crate::sensitive`]).
+    fn sensitive_input(&self, key: Key) -> bool {
+        self.nodes[key as usize]
+            .input
+            .as_ref()
+            .is_some_and(|input| input.config.sensitive)
     }
 
     /// Applies one op from JS.
@@ -3930,8 +3972,11 @@ impl<M: TextEngine> Core<M> {
                 Ok(())
             }
             Op::Command { id, command } => {
-                self.key(id)?;
-                self.commands.push((id, command));
+                let key = self.key(id)?;
+                // A sensitive input takes text only through `sensitive::fill`.
+                if !(self.sensitive_input(key) && matches!(command, Command::InsertText(_))) {
+                    self.commands.push((id, command));
+                }
                 Ok(())
             }
         }
@@ -4809,6 +4854,10 @@ impl<M: TextEngine> Core<M> {
                 // silence as the writer having stopped.
                 continue;
             };
+            // Queued before the input turned sensitive, text still goes nowhere.
+            if matches!(command, Command::InsertText(_)) && self.sensitive_input(key) {
+                continue;
+            }
             // A culled view is made for it.
             if !self.nodes[key as usize].created && !self.uncull(key) {
                 continue;
@@ -8660,7 +8709,9 @@ impl<M: TextEngine> Core<M> {
                 }
             }
             Prop::Value(value) => {
-                if let Some(input) = node.input.as_mut() {
+                if let Some(input) = node.input.as_mut()
+                    && !input.config.sensitive
+                {
                     input.value_set = true;
                     if input.value != value {
                         input.value = value;
@@ -8672,6 +8723,7 @@ impl<M: TextEngine> Core<M> {
             Prop::DefaultValue(value) => {
                 if let Some(input) = node.input.as_mut()
                     && !input.value_set
+                    && !input.config.sensitive
                 {
                     input.value_set = true;
                     input.value = value;
@@ -8679,6 +8731,22 @@ impl<M: TextEngine> Core<M> {
                     self.measure_input(key);
                 }
             }
+            Prop::Sensitive(true) => {
+                // Sensitivity never turns off, and whatever value came before it goes.
+                if let Some(input) = node.input.as_mut()
+                    && !input.config.sensitive
+                {
+                    input.config.sensitive = true;
+                    input.config.secure = true;
+                    input.value.clear();
+                    input.composing = None;
+                    flags |= dirty::INPUT | dirty::INPUT_VALUE;
+                    self.measure_input(key);
+                    let id = self.nodes[key as usize].id;
+                    self.components.forget_text_values(id);
+                }
+            }
+            Prop::Sensitive(false) => {}
             prop => {
                 let Some(input) = node.input.as_mut() else {
                     return Ok(());
@@ -8699,6 +8767,8 @@ impl<M: TextEngine> Core<M> {
                         c.placeholder_color = color;
                         false
                     }
+                    // A sensitive input shows its text only through `sensitive::show`.
+                    Prop::Secure(_) if c.sensitive => return Ok(()),
                     Prop::Secure(secure) => {
                         c.secure = secure;
                         false
