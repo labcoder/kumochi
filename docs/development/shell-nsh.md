@@ -141,9 +141,13 @@ window:
   pump sends one only after this Place's deadline, so the newer ask wins.
 - **Read back.** Like Windows' readback, Place answers `Done` only once the window reads back at
   its frame and visible; otherwise it hides the window and answers `Os`. A bar preview's move
-  reads back the same way and hides the dock if it doesn't stick. Hide answers `Os` if the window
-  still reads back visible. Unlike Windows, it checks once, with no retries, and doesn't read the
-  window level. A pointer panel moved off its requested frame orders out instead of taking clicks elsewhere.
+  reads back the same way. If the preview fails, the dock cancels the drag and releases its Esc
+  hold, then frames the window once at the saved position. A hidden dock is shown again only
+  if its frame matches first. The dock checks frame and visibility after showing it before
+  restoring input. If the saved frame also fails, the dock hides. Hide answers `Os`
+  if the window still reads back visible. Unlike Windows, the Mac doesn't retry a refused
+  frame or read the window level. A pointer panel moved off its requested frame orders out
+  instead of taking clicks elsewhere.
 - **Hide** orders the window out, forgets what was presented, and tells `DockPlaced(None)` if the
   dock was placed.
 - **Retire** forgets the binding, then hides.
@@ -156,7 +160,7 @@ window:
   (`DockGeometry::confirmed_after`), so the announcer reads it the same way on both systems.
 
 **The dock's pointer.** The dock's window passes every click through. `macos/pointer.rs` owns
-up to three clear, non-activating `NSPanel`s of its own at the dock's level on every workspace.
+up to three clear, non-activating click panels (`NSPanel`) at the dock's level on every workspace.
 They cover the band at rest, the corridor and the card when the peek is open, and the band alone
 once a panel grew from the peek. Only the pill's rectangle reaches beyond the work area.
 The wider band or corridor stops at the menu bar and any side Dock. Hover and clicks use only
@@ -173,6 +177,13 @@ the pump hears hover only over a dock it knows; a Hide tells the leave first. Th
 rectangles, where Windows' proxy has a per-pixel mask: the card's rounded corners take the pointer
 and do nothing. Everything else outside the band, corridor and card passes it through, Kumo
 included where it lies outside them.
+
+When a camera cutout pushes the centred bar down, a fourth, click-through panel tracks only
+entry and exit from the display top to the bottom of the mark. It extends the band's usual
+16-point margin beyond each side of the cutout, so either approach can reveal the peek.
+Its `ActiveAlways` tracking area feeds the same hover decision, never a press or drag.
+The panel needs the same frame and visibility confirmation, and goes away on Hide, during a
+preview or when the typing panel grows. No pointer polling or global event monitor is needed.
 
 **The bar's drag on the Mac.** A press on the band or corridor also presses shell-core's
 `BarDrag`, as on Windows. `AppKit` sends the pressing panel the drag and its release wherever the

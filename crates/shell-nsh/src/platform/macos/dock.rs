@@ -201,34 +201,44 @@ pub(super) fn while_placing<R>(run: impl FnOnce() -> R) -> R {
     ran
 }
 
-/// The dock placed as `g` where it shows now: at the bar's preview, keeping its place.
-fn shown(g: DockGeometry) -> Option<DockGeometry> {
-    DockGeometry::shown(g.position, pointer::preview(), g.area, g.scale, None)
+/// Where the dock needs to move if the bar's preview changed.
+fn next_move() -> Option<DockGeometry> {
+    let g = PLACED.get()?;
+    let preview = pointer::preview();
+    if preview == g.preview {
+        return None;
+    }
+    DockGeometry::shown(g.position, preview, g.area, g.scale, None)
 }
 
 /// Moves the placed dock in its window to where the bar's preview shows it, or back to its
 /// place, once no Place is running. Moving the window lays the root out, as a Place does, so a
 /// Hide or newer Place inside it supersedes the move, and a preview changed inside it moves again.
 pub(super) fn moved() {
-    while let Some(placed) = PLACED.get().filter(|_| !busy())
-        && let Some(g) = shown(placed).filter(|g| g.preview != placed.preview)
+    let mut restore = None;
+    while !busy()
+        && let Some(g) = restore.take().or_else(next_move)
     {
         let turn = begin();
-        let outer = PLACING.replace(true);
-        let framed = reframe(g);
-        PLACING.set(outer);
+        PLACING.set(true);
+        let confirmed = reframe(g) && current(turn) && !DISPLAYS_CHANGED.get() && kept(g);
+        PLACING.set(false);
         if DISPLAYS_CHANGED.take() {
             displays_changed();
             return;
         }
-        if !framed {
-            return;
-        }
         if !current(turn) {
             redraw();
-        } else if kept(g) {
+        } else if confirmed {
             draw(g);
+        } else if g.preview.is_some()
+            && let Some(saved) = placing(g.position, g.area, g.scale)
+        {
+            restore = Some(saved);
         } else {
+            if let Some(window) = SURFACE.get().and_then(binding::window) {
+                window.orderOut(None);
+            }
             hidden();
             return;
         }
@@ -262,30 +272,34 @@ fn reframe(g: DockGeometry) -> bool {
     true
 }
 
-/// Whether the window reads back at `g`'s frame and visible; if not, orders it out.
+/// Whether the window reads back at `g`'s frame and visible, showing it again at its saved place.
 #[cfg(not(test))]
 fn kept(g: DockGeometry) -> bool {
     let Some((window, frame)) = framing(g) else {
         return false;
     };
-    let kept = window.frame() == frame && window.isVisible();
-    if !kept {
-        window.orderOut(None);
+    if g.preview.is_none() && show_saved((!window.isVisible()).then(|| window.frame()), frame) {
+        window.orderFrontRegardless();
     }
-    kept
+    window.frame() == frame && window.isVisible()
+}
+
+fn show_saved(hidden_frame: Option<NSRect>, wanted: NSRect) -> bool {
+    hidden_frame == Some(wanted)
 }
 
 #[cfg(test)]
 thread_local! {
     /// What a test runs inside the next reframe, as the root's layout would.
     static INSIDE: Cell<Option<fn()>> = const { Cell::new(None) };
-    /// The next reframe doesn't read back, as a window `AppKit` moved elsewhere wouldn't.
-    static STRAYS: Cell<bool> = const { Cell::new(false) };
+    static STRAYS: Cell<u8> = const { Cell::new(0) };
+    static FRAMED: Cell<Option<[i32; 4]>> = const { Cell::new(None) };
 }
 
 /// Without `AppKit`: the window goes where it's framed.
 #[cfg(test)]
-fn reframe(_g: DockGeometry) -> bool {
+fn reframe(g: DockGeometry) -> bool {
+    FRAMED.set(Some(g.envelope));
     if let Some(inside) = INSIDE.take() {
         inside();
     }
@@ -294,8 +308,12 @@ fn reframe(_g: DockGeometry) -> bool {
 
 /// Without `AppKit`: the window reads back unless the test made it stray.
 #[cfg(test)]
-fn kept(_g: DockGeometry) -> bool {
-    !STRAYS.take()
+fn kept(g: DockGeometry) -> bool {
+    if let Some(remaining) = STRAYS.get().checked_sub(1) {
+        STRAYS.set(remaining);
+        FRAMED.set(None);
+    }
+    FRAMED.get() == Some(g.envelope)
 }
 
 /// Confirms the dock shows at `g` as the pump wants it drawn.
@@ -722,14 +740,50 @@ mod tests {
     }
 
     #[test]
+    fn only_a_hidden_dock_at_its_saved_frame_can_be_ordered_front_again() {
+        let saved = NSRect::new(NSPoint::new(488.0, 200.0), NSSize::new(584.0, 656.0));
+        let shifted = NSRect::new(NSPoint::new(488.0, 176.0), saved.size);
+        assert!(show_saved(Some(saved), saved));
+        assert!(!show_saved(Some(shifted), saved));
+        assert!(!show_saved(None, saved));
+    }
+
+    #[test]
+    fn a_refused_preview_restores_the_saved_frame_and_ends_only_that_drag() {
+        let (placed, heard) = a_placed_dock();
+        present(OPEN);
+        STRAYS.set(1);
+        pointer::drag(BAR, SIDE);
+        assert_eq!(FRAMED.get(), Some(placed.envelope));
+        assert_eq!(pointer::acts_on(), Some(opened(placed, 1)));
+        assert_eq!(pointer::preview(), None);
+        assert_eq!(pointer::native::ESCAPES.get(), 0);
+        pointer::let_go(SIDE);
+        assert_eq!(heard_placements(&heard), [Some(opened(placed, 1))]);
+
+        pointer::drag(BAR, SIDE);
+        assert_eq!(pointer::native::ESCAPES.get(), 1);
+        assert_eq!(heard_placements(&heard), [Some(previewing(placed))]);
+        STRAYS.set(1);
+        pointer::drag_to([2555, 700]);
+        assert_eq!(FRAMED.get(), Some(placed.envelope));
+        assert_eq!(pointer::acts_on(), Some(opened(placed, 2)));
+        assert_eq!(pointer::preview(), None);
+        assert_eq!(pointer::native::ESCAPES.get(), 0);
+        assert_eq!(heard_placements(&heard), [Some(opened(placed, 2))]);
+    }
+
+    #[test]
     fn a_preview_move_that_does_not_read_back_hides_the_dock() {
         let (placed, heard) = a_placed_dock();
         present(OPEN);
-        STRAYS.set(true);
+        STRAYS.set(2);
         pointer::drag(BAR, SIDE);
+        assert_eq!(STRAYS.get(), 0, "both preview and saved frame were refused");
         assert_eq!(heard_placements(&heard), [Some(opened(placed, 1)), None]);
         assert_eq!(PLACED.get(), None);
         assert_eq!(pointer::preview(), None);
+        assert_eq!(pointer::native::ESCAPES.get(), 0);
     }
 
     #[test]

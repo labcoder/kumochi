@@ -6,7 +6,6 @@ use kumochi_render::HostEnd;
 use kumochi_scene::geom::{Rect, Vec2};
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::{DisplayTop, DockArea};
-use kumochi_shell_core::runs::RunDisposition;
 
 use super::*;
 use crate::platform::shell::DockGeometry;
@@ -327,6 +326,8 @@ fn a_new_scene_after_a_removal_takes_the_best_stage_and_a_stale_frame_places_not
 #[cfg(windows)]
 #[test]
 fn the_started_owner_prepares_a_labelled_step_on_its_own_threads() {
+    use kumochi_shell_core::runs::RunDisposition;
+
     kumochi_scene::deferred::start().expect("the dropper starts");
     let (answered, answers) = std::sync::mpsc::channel();
     let (mut drawings, _events) = Drawings::start(system_dark, move |done| {
