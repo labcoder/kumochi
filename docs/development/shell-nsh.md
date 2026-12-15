@@ -1615,7 +1615,10 @@ or restore acknowledgment is not a choice to follow. Ambiguous movement detaches
 the last measured message or end across host changes until it can be measured. While following,
 the list stays within one point of the newest end. Page Up and Page Down request adjacent pages;
 End goes to Latest, retiring any older in-flight request. A tall row keeps its relative depth
-when it rewraps.
+when it rewraps. Latest has a slot of its own below the list that keeps its height while Latest
+comes and goes, so it covers no row, and following is a bound list setting (`follow_end_while`).
+Arriving at the end or leaving it then changes neither the list's height, which would move the
+extent under the scrollbar's thumb, nor the scope that owns its pending measurements (OSC-1735).
 
 #### Answers as rich text
 
@@ -3363,6 +3366,15 @@ such a signal is dropped, while `update` stores its value, observed by no one. A
 abort makes the component-failure display test-only in release: any other panic in a component
 still ends the shell, and so would one inside `svg::guarded`, which Kumochi doesn't use for
 untrusted SVG today.
+
+The core's patch also adds `ListLayout::follow_end_while`, `follow_end` as a bound setting that
+`None` turns off. Upstream sets following only as a list is made, so Chat made its list again each
+time the reader arrived at the end or left it, and the tasks that list's scope owned, such as Page
+Up's measurement, were dropped (OSC-1735). Following also starts from the end a laid-out list has
+when it is turned on, so a row growing in that commit is followed; upstream anchors at the grown
+end and stays a line short. And a reported offset at either end of the range is taken as it is:
+within its 2 pt rounding slack (`PIN_SLACK`) upstream keeps the core's own offset, so a reader's
+last 2 pt to the end left the list 2 pt short of it, and a 1 pt threshold unmet.
 
 The Windows backend's patch keeps the process's multithreaded apartment alive
 (`CoIncrementMTAUsage`) once `richedit::lib` loads `msftedit.dll`. msftedit keeps COM objects
