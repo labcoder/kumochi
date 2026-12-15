@@ -372,6 +372,80 @@ fn handshake(
     )
 }
 
+#[cfg(windows)]
+fn connect_gate(
+    brain: &Path,
+    session: u32,
+    word: &Arc<super::SpawnWord>,
+    audio: AudioSession,
+    deadline: Instant,
+    quitting: impl Fn() -> bool,
+    mut text_metrics: impl FnMut(Instant) -> DrawingText,
+) -> Result<(Connection, Option<super::ChildOwner>), LinkError> {
+    check_attempt(Some(deadline))?;
+    let (owner, pid) =
+        super::windows::launch_gate(brain, word, deadline).map_err(LinkError::Launch)?;
+    let ready = || {
+        check_attempt(Some(deadline))?;
+        if quitting() {
+            return Err(LinkError::Quitting);
+        }
+        if owner.has_ended() {
+            return Err(LinkError::NotOurBrain);
+        }
+        Ok(())
+    };
+    let leg = |pipe: Pipe| {
+        ready()?;
+        let name = super::GateRun::name(pipe.name(session))
+            .map_err(|e| LinkError::Io(std::io::Error::other(e)))?;
+        let client = open_if(&name, brain, Some(deadline), |client| {
+            gate_server(client, pid)
+        })?;
+        ready()?;
+        Ok(client)
+    };
+    let pause =
+        || thread::sleep(RETRY_DELAY.min(deadline.saturating_duration_since(Instant::now())));
+    let control = loop {
+        match leg(Pipe::Control) {
+            Err(LinkError::NoBrain) => pause(),
+            result => break result?,
+        }
+    };
+    let capability = loop {
+        ready()?;
+        match credential::read(session) {
+            Err(CredentialError::Store(keyring::Error::NoEntry)) => pause(),
+            result => break result?,
+        }
+    };
+    ready()?;
+    let connection = handshake_pair(
+        control,
+        Hello {
+            build_id: BUILD_ID.to_owned(),
+            capability,
+        },
+        audio,
+        None,
+        Some(deadline),
+        text_metrics(deadline),
+        || leg(Pipe::Data),
+    )?;
+    ready()?;
+    Ok((connection, Some(owner)))
+}
+
+#[cfg(windows)]
+fn gate_server(client: &PipeClient, pid: u32) -> Result<(), LinkError> {
+    if client.server_pid().map_err(LinkError::Io)? == pid {
+        Ok(())
+    } else {
+        Err(LinkError::NotOurBrain)
+    }
+}
+
 /// A brain built before the queued greeting can't decode it, so it closes without saying it is
 /// from another build. After a queued greeting goes unanswered, the Legacy Hello every build reads
 /// asks again on a fresh control leg, so such a brain answers `BuildMismatch` and exits. Any
@@ -485,8 +559,8 @@ pub(crate) fn connect(
     )]
     session: u32,
     #[cfg_attr(
-        not(target_os = "macos"),
-        expect(unused_variables, reason = "only the pair starts a child")
+        not(any(windows, target_os = "macos")),
+        expect(unused_variables, reason = "no native child on this platform")
     )]
     word: &Arc<super::SpawnWord>,
     audio: AudioSession,
@@ -514,6 +588,19 @@ pub(crate) fn connect(
     )]
     mode: StartMode,
 ) -> Result<(Connection, Option<super::ChildOwner>), Failed> {
+    #[cfg(windows)]
+    if kumochi_protocol::constants::SCOPED_GATE {
+        return connect_gate(
+            brain,
+            session,
+            word,
+            audio,
+            deadline,
+            quitting,
+            text_metrics,
+        )
+        .map_err(Failed::from);
+    }
     #[cfg(not(target_os = "macos"))]
     {
         connect_brain(
@@ -978,6 +1065,16 @@ pub(crate) fn open(
     brain: &Path,
     attempt: Option<Instant>,
 ) -> Result<PipeClient, LinkError> {
+    open_if(name, brain, attempt, |_| Ok(()))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn open_if(
+    name: &str,
+    brain: &Path,
+    attempt: Option<Instant>,
+    check: impl FnOnce(&PipeClient) -> Result<(), LinkError>,
+) -> Result<PipeClient, LinkError> {
     check_attempt(attempt)?;
     let pipe = PipeClient::open(name).map_err(|error| match error.raw_os_error() {
         _ if error.kind() == std::io::ErrorKind::NotFound => LinkError::NoBrain,
@@ -985,6 +1082,7 @@ pub(crate) fn open(
         _ => LinkError::Io(error),
     })?;
     check_attempt(attempt)?;
+    check(&pipe)?;
     let server = pipe.server_image().map_err(LinkError::Io)?;
     if !server.as_os_str().eq_ignore_ascii_case(brain.as_os_str()) {
         return Err(LinkError::NotOurBrain);

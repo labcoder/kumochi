@@ -1,6 +1,22 @@
 use super::*;
 
 #[test]
+fn scoped_gate_rejects_a_different_server_even_with_the_right_image() {
+    let pid = std::process::id();
+    for (_server, client) in probe_legs("scoped-gate") {
+        assert_eq!(
+            client.server_image().unwrap(),
+            std::env::current_exe().unwrap()
+        );
+        assert!(matches!(gate_server(&client, pid), Ok(())));
+        assert!(matches!(
+            gate_server(&client, pid.wrapping_add(1)),
+            Err(LinkError::NotOurBrain)
+        ));
+    }
+}
+
+#[test]
 fn a_missing_pipe_only_launches_again_after_a_build_mismatch() {
     let name = format!(
         r"\\.\pipe\{}-test-connect-{}",

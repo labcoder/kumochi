@@ -48,7 +48,7 @@ pub use platform::macos::{
 };
 #[cfg(windows)]
 pub use platform::windows::{
-    AppDataError, Marker, SQLITE_FILES, Today, admit_leaf, check_leaf, check_model_final,
+    AppDataError, GateRun, Marker, SQLITE_FILES, Today, admit_leaf, check_leaf, check_model_final,
     create_model_dir, create_model_write, discard_model, discard_model_partial,
     existing_product_folder, hold_chain, hold_file, hold_model_creation, hold_or_create_plain,
     hold_plain, keep_model_final, known_folder, local_app_data, mark, mark_len, marker, model_file,

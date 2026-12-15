@@ -93,10 +93,14 @@ impl PipeClient {
     /// # Errors
     /// Fails when the server's process can't be queried.
     pub(crate) fn server_image(&self) -> io::Result<PathBuf> {
+        process_image(self.server_pid()?)
+    }
+
+    pub(crate) fn server_pid(&self) -> io::Result<u32> {
         let mut pid = 0;
         // SAFETY: the handle is open for the borrow and `pid` is a writable u32.
         unsafe { GetNamedPipeServerProcessId(self.raw(), &raw mut pid) }?;
-        process_image(pid)
+        Ok(pid)
     }
 
     /// Bounds each later read and write; `None` waits forever. A transfer that times out is

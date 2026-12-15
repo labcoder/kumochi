@@ -172,6 +172,20 @@ mod tests {
     }
 
     #[test]
+    fn scoped_gate_refuses_a_reused_profile_without_opening_its_logs() {
+        let run = run("gate-reused");
+        let settings = run.pair.roaming.join(DATA_DIR);
+        fs::create_dir(&settings).unwrap();
+        fs::write(settings.join(CONFIG_FILE), b"kept").unwrap();
+        assert_eq!(
+            super::super::gate::claim_empty(&run.pair),
+            Err(AppDataError::InvalidOverride)
+        );
+        assert!(!run.pair.local.join(DATA_DIR).exists());
+        assert_eq!(fs::read(settings.join(CONFIG_FILE)).unwrap(), b"kept");
+    }
+
+    #[test]
     fn a_product_folder_others_may_add_to_or_inherit_write_in_refuses() {
         for (half, others) in [
             ("local", "(A;;0x4;;;WD)"),

@@ -283,6 +283,9 @@ impl Pipes {
             let session = self
                 .session(identity, brain, tap, Instant::now() + HANDSHAKE_TIMEOUT)
                 .await;
+            if kumochi_protocol::constants::SCOPED_GATE {
+                return session.map_err(|error| IpcError::Accept(io::Error::other(error)));
+            }
             self.renew()?;
             // From admission on, only the admitted shell's own process decides a relaunch.
             if self.served.is_some() {
@@ -614,7 +617,7 @@ pub(crate) async fn ended(shell: Option<&platform::ShellProcess>) {
 }
 
 fn create(session: u32, pipe: Pipe, instance: Instance) -> Result<PipeServer, IpcError> {
-    platform::create_owner_only(&pipe.name(session), instance)
+    platform::instance_pipe(pipe, session, instance)
         .map_err(|source| IpcError::Create { pipe, source })
 }
 

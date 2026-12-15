@@ -40,7 +40,11 @@ pub(crate) fn prepare(
     mode: Mode,
 ) -> Result<(Arc<Job>, Prepared), BrainError> {
     kernel_contained(mode)?;
-    let models = super::data_dir().map(|data| data.join(kumochi_protocol::voice::MODELS_DIR));
+    let models = if kumochi_protocol::constants::SCOPED_GATE {
+        None
+    } else {
+        super::data_dir().map(|data| data.join(kumochi_protocol::voice::MODELS_DIR))
+    };
     let stuck = models
         .as_deref()
         .map_or_default(|models| brain.finish_removals(models));

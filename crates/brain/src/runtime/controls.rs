@@ -99,6 +99,9 @@ pub(super) async fn read_control<const WATCH_FATAL: bool>(
                 return Ended::Quit { deadline };
             }
             Ok(Some(sized)) => {
+                if kumochi_protocol::constants::SCOPED_GATE && !gate_control(&sized.0) {
+                    return Ended::Broken("unexpected scoped Gate request");
+                }
                 #[cfg(draw_replay)]
                 mark_shown(&sized.0);
                 if WATCH_FATAL {
@@ -124,6 +127,37 @@ pub(super) async fn read_control<const WATCH_FATAL: bool>(
                 return Ended::Lost;
             }
         }
+    }
+}
+
+fn gate_control(message: &ControlToBrain) -> bool {
+    matches!(
+        message,
+        ControlToBrain::Pong
+            | ControlToBrain::ReadModel { .. }
+            | ControlToBrain::AudioOutput { .. }
+            | ControlToBrain::QueuedAudioOutput(..)
+            | ControlToBrain::AudioOutputUnavailable { .. }
+            | ControlToBrain::FocusHint { .. }
+            | ControlToBrain::ScreenOfferFor(None)
+    )
+}
+
+#[test]
+fn scoped_gate_rejects_account_and_profile_changes_before_dispatch() {
+    use kumochi_protocol::message::{AccountOp, SettingsOp};
+
+    assert!(gate_control(&ControlToBrain::Pong));
+    for frame in [
+        ControlToBrain::AccountOp(AccountOp::SignIn),
+        ControlToBrain::AccountOp(AccountOp::LoadModels),
+        ControlToBrain::Settings(SettingsOp::SetTalkBack(true)),
+        ControlToBrain::EraseProfile {
+            request: 1,
+            remove_models: true,
+        },
+    ] {
+        assert!(!gate_control(&frame));
     }
 }
 

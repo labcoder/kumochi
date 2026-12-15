@@ -867,6 +867,16 @@ pub(crate) enum QuitEnding {
     Ended(Option<QuitEnd>),
 }
 
+impl QuitEnding {
+    fn delivered(self, generation: u64, observed: Instant, deadline: Instant) -> bool {
+        observed < deadline
+            && matches!(self, Self::Ended(Some(QuitEnd {
+                generation: Some(connected),
+                outcome: QuitOutcome::Clean,
+            })) if connected == generation)
+    }
+}
+
 /// How Quit ended the attempt it ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct QuitEnd {
@@ -1592,6 +1602,21 @@ impl LinkHandle {
         self.finish_quit_by(Instant::now() + CONNECT_TIMEOUT + QUIT_TIMEOUT);
     }
 
+    /// Finishes the scoped tray request off the UI thread. Only the connected generation that
+    /// delivered it and observed its child exit in time can supply the shell's half of the proof.
+    pub fn finish_gate_quit(&self, generation: u64, asked: Instant, limit: Instant) {
+        let deadline = asked + CONNECT_TIMEOUT + QUIT_TIMEOUT;
+        self.finish_quit_by(deadline);
+        if kumochi_protocol::constants::SCOPED_GATE
+            && !self.restarting()
+            && self
+                .quit_end()
+                .delivered(generation, Instant::now(), deadline.min(limit))
+        {
+            tracing::info!("scoped gate tray quit delivered and child exited");
+        }
+    }
+
     /// [`Self::finish_quit`], waiting for the link to end only until `deadline`.
     pub(crate) fn finish_quit_by(&self, deadline: Instant) {
         let Some(worker) = &self.worker else {
@@ -1626,10 +1651,6 @@ impl LinkHandle {
 
     /// How the last Quit ended the attempt it ended, with that attempt's generation once it was
     /// Connected. Read it after [`Self::finish_quit`]; it's Pending while the link thread runs.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "R2-D's first-turn route reads it")
-    )]
     pub(crate) fn quit_end(&self) -> QuitEnding {
         if self
             .worker
@@ -2323,7 +2344,11 @@ fn prepare_with(
         session,
         audio,
         shared: Arc::new(Shared::prepared(narration)),
-        relaunch,
+        relaunch: if kumochi_protocol::constants::SCOPED_GATE {
+            Relaunch::Never
+        } else {
+            relaunch
+        },
         at_ready,
         mode,
     };

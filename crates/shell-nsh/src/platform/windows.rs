@@ -96,7 +96,7 @@ impl super::Host for Windows {
         kumochi_shell_core::settings::VoiceModels::BOTH;
 
     /// The brain erases Credential Manager's entries, Kumochi's folders and its Claude Code folder.
-    const DELETE_EVERYTHING: bool = true;
+    const DELETE_EVERYTHING: bool = !constants::SCOPED_GATE;
 
     /// The binding of its own windows, the dock's keys and plain Esc, which fail together, the
     /// pointer's screen watch and the renderer's drawing stage.
@@ -135,6 +135,11 @@ impl super::Host for Windows {
 
 /// The GPUI shell's own start: the same lock and log, so the two shells exclude each other.
 fn start(launch: Result<Launch, LaunchError>) -> Result<(Launch, InstanceLock), ExitCode> {
+    if constants::SCOPED_GATE
+        && (launch.is_err() || kumochi_shell_core::platform::GateRun::shell().is_err())
+    {
+        return Err(ExitCode::FAILURE);
+    }
     startup::start(InstanceLock::admit_current_session, launch, || {
         logging::init(constants::SHELL_LOG)
     })

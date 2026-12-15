@@ -408,7 +408,9 @@ impl Brain {
         account.github.restore_default(config.github_default());
         account.github.tuning = config.github_tuning();
         let connections = &mut account.connections;
-        connections.configure_transport(config.model_tuning());
+        if !kumochi_protocol::constants::SCOPED_GATE {
+            connections.configure_transport(config.model_tuning());
+        }
         #[cfg(debug_assertions)]
         let mut fixture_engine = false;
         #[cfg(any(
@@ -1271,6 +1273,7 @@ impl Brain {
         queue.borrow_mut().end_reads();
         // An erase's end isn't a loss: nothing the shell sent after it is waited for.
         if reading
+            && !kumochi_protocol::constants::SCOPED_GATE
             && !quitting
             && self.erase_ended().is_none()
             && (!WATCH_FATAL || !matches!(ended, Ended::Fatal(_)))
@@ -2312,6 +2315,15 @@ async fn read_data<const WATCH_FATAL: bool>(
     let probe = audio_fixture::probe();
     loop {
         let message = ipc::read::<DataToBrain>(pipe, Pipe::Data).await;
+        if kumochi_protocol::constants::SCOPED_GATE
+            && let Ok(Some(frame)) = &message
+            && !matches!(
+                frame,
+                DataToBrain::Credit { .. } | DataToBrain::PageRequest { .. }
+            )
+        {
+            return Ended::Broken("unexpected scoped Gate request");
+        }
         let fatal = if WATCH_FATAL {
             fence.and_then(Fence::check)
         } else {

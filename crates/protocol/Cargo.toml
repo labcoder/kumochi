@@ -11,6 +11,7 @@ publish.workspace = true
 # The gate tools' identity (OSC-680). Enabled only on a gate tool's command line, never here or in
 # another manifest: a workspace build would then ship it.
 gate-identity = []
+scoped-gate = []
 
 [dependencies]
 kumochi-scene.workspace = true

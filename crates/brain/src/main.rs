@@ -96,7 +96,26 @@ fn route(mut args: impl Iterator<Item = OsString>) -> Route {
     }
 }
 
+fn gate_shell(mut args: impl Iterator<Item = OsString>) -> Option<std::num::NonZeroU32> {
+    if args.next()? != PARENT_BOUND {
+        return None;
+    }
+    let arg = args.next()?;
+    let raw = arg.to_str()?.strip_prefix(constants::GATE_SHELL_ARG)?;
+    let pid = raw.parse::<std::num::NonZeroU32>().ok()?;
+    (args.next().is_none() && raw == pid.to_string()).then_some(pid)
+}
+
 fn main() -> ExitCode {
+    if constants::SCOPED_GATE {
+        let Some(pid) = gate_shell(std::env::args_os().skip(1)) else {
+            return ExitCode::from(BAD_ARGUMENTS);
+        };
+        if kumochi_brain::platform::admit_gate(pid).is_err() {
+            return ExitCode::from(REFUSED);
+        }
+        return run_detached();
+    }
     let route = route(std::env::args_os().skip(1));
     let mode = if matches!(route, Route::ParentBound(_)) {
         Mode::ParentBound

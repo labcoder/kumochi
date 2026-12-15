@@ -202,6 +202,23 @@ pub const EDITION: &str = if cfg!(feature = "gate-identity") {
 /// compile time, so it never builds into a Dev or release product.
 pub const GATE_IDENTITY: bool = cfg!(feature = "gate-identity");
 
+/// A one-shot Windows test pair, never an ordinary Gate tool or a shipping build.
+pub const SCOPED_GATE: bool = cfg!(feature = "scoped-gate");
+const _: () = assert!(
+    !SCOPED_GATE
+        || (GATE_IDENTITY
+            && !cfg!(debug_assertions)
+            && matches!(crate::platform::Os::CURRENT, crate::platform::Os::Windows)),
+    "scoped-gate requires a Windows release build with explicit gate-identity"
+);
+
+/// The one-shot launch's public ID.
+pub const GATE_RUN_ENV: &str = "KUMOCHI_GATE_RUN";
+/// Private run parents below Known Local `AppData`, outside the ordinary gate tools' recovery.
+pub const SCOPED_GATE_DIR: &str = "kumochi-gate-scoped";
+/// The initiating shell PID after `--parent-bound` in a scoped pair.
+pub const GATE_SHELL_ARG: &str = "--gate-shell=";
+
 mod draw_admission;
 pub use draw_admission::{DrawRefusal, Side, StartMode, draw_admission};
 

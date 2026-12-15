@@ -6,7 +6,7 @@ use std::sync::{Arc, atomic::AtomicBool};
 
 use kumochi_protocol::BUILD_ID;
 use kumochi_protocol::constants::{
-    CREDENTIAL_SERVICE, SESSION_LOCK, SHELL_EXE, STORE_FILE, VOICE_CONTAINER,
+    CREDENTIAL_SERVICE, SCOPED_GATE, SESSION_LOCK, SHELL_EXE, STORE_FILE, VOICE_CONTAINER,
 };
 use kumochi_protocol::message::{
     CAPABILITY_LEN, Capability, Category, EraseState, Incarnation, Remaining, RunId, ThreadId,
@@ -95,6 +95,7 @@ pub(super) async fn run_admitted(
     let profile = super::profile_lock(&store.with_file_name(SESSION_LOCK))?;
     let receipt = match erase::owed(profile.data_dir()) {
         Ok(None) => None,
+        Ok(Some(_)) if SCOPED_GATE => return Err(BrainError::EraseOwed),
         Ok(Some(_)) => {
             let maintained = lifecycle
                 .maintain(
@@ -124,12 +125,16 @@ pub(super) async fn run_admitted(
     tracing::info!(target: STARTUP_LOG_TARGET, incarnation = ?identity.incarnation, build = BUILD_ID, "listening");
     let brain = lifecycle.stages.brain.as_mut().expect("started brain");
     let ended = serve(&mut lifecycle.pipes, &identity, brain).await;
-    let erased = brain.erase_ended().is_some();
+    let erased = brain.erase_ended();
     let settlement = Box::pin(lifecycle.settle(&ended, Job::shut_down, credential::delete)).await;
+    if SCOPED_GATE {
+        scoped_exit(ended, settlement, erased)?;
+        return Ok(None);
+    }
     detached_exit(ended, settlement)?;
     let shell = lifecycle.pipes.served().cloned();
     Ok(
-        (erased && Box::pin(lifecycle.restarts(settlement, shell)).await)
+        (erased.is_some() && Box::pin(lifecycle.restarts(settlement, shell)).await)
             .then_some(Restart(identity.shell_image)),
     )
 }
@@ -143,6 +148,35 @@ struct Settlement {
     /// Deleting the published capability, which has none either; Confirmed when nothing was
     /// published.
     item: Stage,
+}
+
+impl Settlement {
+    fn stages(self) -> [Stage; 6] {
+        let Shutdown {
+            store,
+            settings,
+            claude,
+            account,
+            quit: _,
+        } = self.runtime;
+        [store, settings, claude, account, self.helpers, self.item]
+    }
+}
+
+fn scoped_exit(
+    ended: Result<Option<tokio::time::Instant>, ipc::IpcError>,
+    settlement: Settlement,
+    erased: Option<tokio::time::Instant>,
+) -> Result<(), BrainError> {
+    if ended?.is_none()
+        || erased.is_some()
+        || settlement.runtime.quit != Some(Quit::Complete)
+        || settlement.stages() != [Stage::Confirmed; 6]
+    {
+        return Err(BrainError::GateIncomplete);
+    }
+    tracing::info!(target: STARTUP_LOG_TARGET, "scoped gate brain settled");
+    Ok(())
 }
 
 /// Detached keeps the result of serving, whatever settled after it.
@@ -204,6 +238,9 @@ impl Lifecycle {
         )?;
         stages.jobs = Some(jobs);
         checkpoint(Checkpoint::Helpers, stages)?;
+        if SCOPED_GATE {
+            return Ok(self);
+        }
         // shortcut: a parent loss after voice starts doesn't stop the Claude lane or the screen
         // worker; fence each start when containment lands.
         let brain = self.stages.brain.as_mut().expect("built brain");
@@ -289,21 +326,10 @@ impl Lifecycle {
         settlement: Settlement,
         shell: Option<platform::ShellProcess>,
     ) -> bool {
-        let Settlement {
-            runtime,
-            helpers,
-            item,
-        } = settlement;
-        let settled = [
-            runtime.store,
-            runtime.settings,
-            runtime.claude,
-            runtime.account,
-            helpers,
-            item,
-        ]
-        .iter()
-        .all(|stage| *stage <= Stage::Late);
+        let settled = settlement
+            .stages()
+            .iter()
+            .all(|stage| *stage <= Stage::Late);
         let ended = match shell {
             None => true,
             Some(shell) => {
@@ -347,6 +373,7 @@ impl Lifecycle {
         let jobs = self.stages.jobs.take().expect("serving helpers");
         let helpers = helper_shutdown(tokio::task::spawn_blocking(move || shut_down(&jobs)).await);
         let item = match std::mem::take(&mut self.published).then(|| delete(self.session)) {
+            None if SCOPED_GATE => Stage::Unconfirmed,
             None | Some(Ok(())) => Stage::Confirmed,
             Some(Err(error)) => {
                 tracing::warn!(target: STARTUP_LOG_TARGET, %error, "couldn't delete the instance capability");
@@ -552,6 +579,9 @@ fn erase_profile(lock: &Arc<SessionLock>, models: erase::Models) -> Result<u32, 
 /// maintenance start share: Claude Code's base must be `local` and the roaming folder apart from
 /// it, as `erase::run` requires. Otherwise what's left: a folder that's missing or misplaced.
 pub(crate) fn erase_roots(local: &Path) -> Result<erase::Profile, Category> {
+    if SCOPED_GATE {
+        return Err(Category::Other);
+    }
     let roaming = platform::config_dir().ok_or(Category::Settings)?;
     let claude = native_workers::claude_base().ok_or(Category::ClaudeSignIn)?;
     let profile = erase::Profile { roaming, claude };
@@ -684,7 +714,11 @@ impl OpenedState {
         let main_thread = store.main_thread()?;
         let high_water = store.high_water()?;
         let scenes = store.scenes()?;
-        let config = Config::load(config_dir(), main_thread);
+        let config = if SCOPED_GATE {
+            gate_seed(main_thread)
+        } else {
+            Config::load(config_dir(), main_thread)
+        };
         #[cfg(all(windows, feature = "gate-draw-replay", not(debug_assertions)))]
         super::require_draw_model(&config)?;
         Ok(Self {
@@ -699,6 +733,13 @@ impl OpenedState {
             budget,
         })
     }
+}
+
+fn gate_seed(main_thread: ThreadId) -> Config {
+    Config::parse(
+        "onboarded = true\n[claude_code]\nenabled = false\n[voice]\ntalk_back = false\nscreen_holds = false\nshow_screen = false",
+        main_thread,
+    ).expect("the scoped Gate seed is a fixed table")
 }
 
 fn start_accounts(

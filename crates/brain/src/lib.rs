@@ -92,6 +92,12 @@ const _: () = assert!(
 
 const STARTUP_LOG_TARGET: &str = module_path!();
 
+const _: () = assert!(
+    !kumochi_protocol::constants::SCOPED_GATE
+        || !cfg!(any(feature = "gate-fixture", feature = "gate-draw-replay")),
+    "a scoped Gate pair admits no fixture engines"
+);
+
 /// How long a relaunched shell the brain can't watch gets to connect: past the shell's own
 /// 10 s connect deadline, and short enough that three such losses plus the backoff still fit
 /// in the one-minute crash window [guess].
@@ -165,6 +171,9 @@ pub enum BrainError {
     /// The brain's log or the scene thread couldn't start.
     #[error("can't start logging")]
     Logging,
+    /// A disposable Gate pair ended without a confirmed Quit.
+    #[error("scoped Gate Quit was not confirmed")]
+    GateIncomplete,
 }
 
 impl BrainError {
@@ -198,6 +207,7 @@ impl BrainError {
             Self::Model(_) => ("model", None),
             Self::EraseOwed => ("erase_owed", None),
             Self::Logging => ("logging", None),
+            Self::GateIncomplete => ("gate_incomplete", None),
         }
     }
 
@@ -456,6 +466,11 @@ fn accounts(
     use std::sync::Arc;
 
     let net = account_net();
+    if kumochi_protocol::constants::SCOPED_GATE {
+        return runtime::account::Accounts::history_only(net, oauth, tokens)
+            .map(|accounts| (accounts, Arc::default()))
+            .map_err(BrainError::Accounts);
+    }
     let worker = connections::account::Worker::system(Arc::clone(&net.clock), profile);
     let held = worker.held();
     let accounts = runtime::account::Accounts::spawn(worker, net, oauth, tokens)
@@ -762,6 +777,12 @@ async fn native_library_entries_return_unsupported() {
 /// [`kumochi_protocol::constants::FIXTURE_ENV`], that script answers every run; otherwise the
 /// account's Responses engine answers within `budget`, once the account is ready.
 fn engine(tuning: config::tuning::ModelTuning, budget: Budget) -> Result<Selected, BrainError> {
+    if kumochi_protocol::constants::SCOPED_GATE {
+        return Ok(Selected::Account {
+            engine: Box::new(engines::Unserved::model_unavailable()),
+            asks: tokio::sync::mpsc::unbounded_channel().1,
+        });
+    }
     #[cfg(debug_assertions)]
     if let Some(path) = std::env::var_os(kumochi_protocol::constants::FIXTURE_ENV) {
         let script = std::fs::read_to_string(path).map_err(BrainError::Fixture)?;
@@ -811,6 +832,9 @@ async fn serve(
                 return Ok(None);
             }
             Session::ShellLost | Session::Restart | Session::Refused => {
+                if kumochi_protocol::constants::SCOPED_GATE {
+                    return Ok(None);
+                }
                 let Some(delay) = relaunch_delay(brain, &session).await else {
                     continue;
                 };

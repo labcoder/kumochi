@@ -4,11 +4,77 @@ use std::io;
 use std::os::windows::process::CommandExt as _;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, OnceLock};
+use std::time::Instant;
 
+use kumochi_protocol::constants::{GATE_SHELL_ARG, PARENT_BOUND};
 use windows::Win32::Foundation::ERROR_ACCESS_DENIED;
 use windows::Win32::System::Threading::{
     CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS,
 };
+
+use crate::platform::child::{ChildOwner, Exit, Observation, Os, Report, SpawnWord};
+
+struct GateChild {
+    command: Command,
+    pid: Arc<OnceLock<u32>>,
+    process: Option<Child>,
+}
+
+impl Os for GateChild {
+    fn auto_reaps(&self) -> bool {
+        false
+    }
+
+    fn spawn(&mut self) -> io::Result<()> {
+        let child = self.command.spawn()?;
+        self.pid
+            .set(child.id())
+            .expect("the owner spawns just once");
+        self.process = Some(child);
+        Ok(())
+    }
+
+    fn poll(&mut self) -> Observation {
+        match self.process.as_mut().expect("spawned").try_wait() {
+            Ok(None) => Observation::Running,
+            Ok(Some(status)) => status.code().map_or(Observation::Lost, |code| {
+                Observation::Reaped(Exit::Code(code))
+            }),
+            Err(_) => Observation::Lost,
+        }
+    }
+
+    fn kill(&mut self) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+pub(crate) fn launch_gate(
+    exe: &Path,
+    word: &Arc<SpawnWord>,
+    deadline: Instant,
+) -> io::Result<(ChildOwner, u32)> {
+    let mut command = command(exe);
+    command
+        .creation_flags(DETACHED_PROCESS.0 | CREATE_NEW_PROCESS_GROUP.0)
+        .arg(PARENT_BOUND)
+        .arg(format!("{GATE_SHELL_ARG}{}", std::process::id()));
+    let pid = Arc::new(OnceLock::new());
+    let os = GateChild {
+        command,
+        pid: Arc::clone(&pid),
+        process: None,
+    };
+    let owner = ChildOwner::start(os, Arc::clone(word), crate::link::QUIT_TIMEOUT)?;
+    match owner.spawned(deadline) {
+        Ok(Report::Spawned) if Instant::now() < deadline => {
+            Ok((owner, *pid.get().expect("reported spawn")))
+        }
+        Ok(Report::NotSpawned(error)) => Err(io::Error::other(error)),
+        _ => Err(io::ErrorKind::TimedOut.into()),
+    }
+}
 
 /// Starts `exe` with no console, outside the shell's process group, and outside any job the
 /// shell is in where that job allows it, so the brain outlives whatever started the shell.

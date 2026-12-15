@@ -10,6 +10,40 @@ use kumochi_protocol::message::{AudioSession, ControlToBrain, Incarnation, Narra
 use super::{LinkEvent, LinkHandle, LinkState, QuitEnding, Session, Shared, prepare_disconnected};
 
 #[test]
+fn scoped_gate_requires_a_connected_generation_even_after_a_whole_quit_write() {
+    use super::{Attempt, QuitEnd, QuitOutcome};
+    use crate::platform::{Exit, Settled};
+
+    let attempt = Attempt::default();
+    let zero = Settled::Reaped(Exit::Code(0));
+    let delivered = |attempt: &Attempt, settled| {
+        QuitEnding::Ended(Some(QuitEnd {
+            generation: attempt.generation.get().copied(),
+            outcome: QuitOutcome::of(Some(attempt), settled),
+        }))
+    };
+    let now = Instant::now();
+    let deadline = now + Duration::from_secs(1);
+    attempt.quit_written.store(true, Ordering::Release);
+    assert!(!delivered(&attempt, zero).delivered(7, now, deadline));
+    attempt.generation.set(7).unwrap();
+    let clean = delivered(&attempt, zero);
+    assert!(clean.delivered(7, now, deadline));
+    assert!(!clean.delivered(6, now, deadline));
+    assert!(!clean.delivered(7, deadline, deadline));
+    for settled in [
+        Settled::Reaped(Exit::Code(1)),
+        Settled::Unsettled,
+        Settled::Lost,
+    ] {
+        assert!(!delivered(&attempt, settled).delivered(7, now, deadline));
+    }
+    attempt.quit_written.store(false, Ordering::Release);
+    assert!(!delivered(&attempt, zero).delivered(7, now, deadline));
+    assert!(!QuitEnding::Pending.delivered(7, now, deadline));
+}
+
+#[test]
 fn unavailable_transport_reports_failed_without_retry_or_quit_work() {
     let (events, states) = bounded(1);
     let link = prepare_disconnected(&events).unwrap();

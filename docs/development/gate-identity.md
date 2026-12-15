@@ -8,14 +8,14 @@ the build, not the environment.
 So these tools run a third identity, `Kumochi Gate`, chosen when the binaries are built, and
 never the installed `Kumochi` or the developer's `Kumochi Dev`.
 
-A Gate build takes its profile folders from the override pair, `KUMOCHI_GATE_LOCALAPPDATA` and
+An ordinary Gate build takes its profile folders from the override pair, `KUMOCHI_GATE_LOCALAPPDATA` and
 `KUMOCHI_GATE_APPDATA`, both set to existing folders below the real Local AppData, or else from
 the Known Folders. Its Claude Code base and staging folder follow the same local root, so an
 overridden run writes nothing to the real `Kumochi Gate` folder. It refuses one variable alone,
 and a `LOCALAPPDATA` or `APPDATA` redirected without the pair, which is how a launcher from before
 the override would isolate it. Debug builds honour the same pair; release builds without the
 gate identity never read it. The resolver is described in [architecture](architecture.md).
-Fresh Windows authorities use a nonsecret host anchor in `Kumochi Gate Host Anchor` under the
+Ordinary Gate authorities use a nonsecret host anchor in `Kumochi Gate Host Anchor` under the
 real Local AppData Known Folder. This stable, edition-specific sibling is outside all launch
 overrides and is never removed by gate cleanup.
 
@@ -39,6 +39,45 @@ overrides and is never removed by gate cleanup.
 - A gate build is never shipped. There's no packaging task yet; the one that comes must refuse the
   gate identity. The brain and the shell log their identity (the data folder's name) at start, and
   `cold-start` and `gate-session` write it into `identity.txt`.
+
+## One disposable Windows pair
+
+`kumochi-protocol/scoped-gate` is a separate, non-shipping Windows opt-in for a single
+NativeShell and brain. Build both in release mode with **both** that feature and
+`kumochi-protocol/gate-identity`; neither enables the other. Do not mix these images with
+ordinary Gate images or use the gate tools' recovery: that cleanup owns different names.
+
+The launch owner must pin both sibling images (`kumochi-nsh.exe` staged as `kumochi.exe`,
+and `kumochid.exe`), start the deadline before launch, and keep the pair inside one
+non-breakaway Job. Reserve a fresh, private
+`kumochi-gate-scoped\<id>` below Known Local AppData by exclusive creation. The public ID
+is a random nonzero 128-bit value written as 32 lowercase hex digits. Never reuse it, even
+after interruption. Set `KUMOCHI_GATE_RUN` to the ID and the two override variables to
+exactly that parent's empty `local` and `roaming` folders, respectively. Stage no files
+there. The only shell flag is the required `--quit-after-ms=<1..=120000>`. Do not set
+fixture, recording or live-check overrides.
+
+The shell claims its product folder exclusively. The child inherits the scope, checks
+the initiating shell's held lock and claims the run-local anchor folder exclusively.
+Both pipe names and the session capability account append `-run-<id>-<shell PID>`.
+The label is not authentication. Both legs still
+require the expected processes, images, build and random capability. No second child,
+repair or relaunch is allowed. The seed is onboarded, in memory and accountless. The
+host anchor uses normal custody under `local`, not Known Local AppData. The run has no
+authority over the ordinary voice container, login setting or profile erase.
+
+Require both events in this run's private logs:
+
+- `scoped gate brain settled` after a served, non-erase Quit, complete clear and confirmed
+  store, settings, Claude, account, helper Job and deletion of the exact published item;
+- `scoped gate tray quit delivered and child exited` after the first accepted tray Quit,
+  the complete write on its connected generation and that child's timely zero exit.
+
+Also require a zero shell exit and a naturally empty outer Job before the launch deadline.
+An automatic Quit, missing event, timeout, interruption, sweep or uncertain cleanup is not
+a pass. Stop and preserve the run: forced exit can leave the run's own capability behind.
+Never scan or clear other targets. These checks do not prove renderer retirement or
+isolate concurrent activity by another process acting as the same user.
 
 ## Starting a gate tool
 

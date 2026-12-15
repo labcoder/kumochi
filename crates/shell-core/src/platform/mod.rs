@@ -63,6 +63,8 @@ pub(crate) use connect::{Connection, Failed, HANDSHAKE_TIMEOUT, RETRY_DELAY, con
 #[cfg(debug_assertions)]
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use connect::{handshake_pair, open};
+#[cfg(windows)]
+pub use kumochi_storage::GateRun;
 #[cfg(target_os = "macos")]
 pub(crate) use macos::PipeClient;
 #[cfg(target_os = "macos")]
@@ -179,7 +181,13 @@ pub(crate) fn instance_lock_path() -> Result<std::path::PathBuf, crate::instance
         kumochi_storage::product_folder(&data_dir).map_err(|_| SessionLockError::DataDirectory)?;
         let session = session_id().map_err(SessionLockError::Session)?;
         let name = kumochi_protocol::constants::SHELL_LOCK;
-        let path = data_dir.join(format!("{name}-{session}.lock"));
+        let path = if kumochi_protocol::constants::SCOPED_GATE {
+            let lock = GateRun::name(format!("{name}-{session}"))
+                .map_err(|_| SessionLockError::DataDirectory)?;
+            data_dir.join(format!("{lock}.lock"))
+        } else {
+            data_dir.join(format!("{name}-{session}.lock"))
+        };
         kumochi_storage::admit_leaf(&path).map_err(|_| SessionLockError::DataDirectory)?;
         Ok(path)
     }
