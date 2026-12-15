@@ -1,3 +1,4 @@
+// Modified for Kumochi: following the end as a bound setting (docs/development/shell-nsh.md).
 //! Lists of a component's own rows ([`list`]): virtualized and
 //! recycled like `List`, the rows rendered in Rust. The core binds the
 //! cells itself (no JS), within the commit that needs them. The layout
@@ -90,6 +91,14 @@ pub trait ListLayout: Sized {
     fn follow_end(self, threshold: impl IntoReactive<Points>) -> Self {
         self.layout(threshold, |c, threshold: Points| {
             c.follow_end = Some(threshold.0.max(0.0));
+        })
+    }
+
+    /// [`Self::follow_end`] that a binding turns on and off without making
+    /// the list again: `None` doesn't follow (a reader who left the end).
+    fn follow_end_while(self, threshold: impl IntoReactive<Option<Points>>) -> Self {
+        self.layout(threshold, |c, threshold: Option<Points>| {
+            c.follow_end = threshold.map(|t| t.0.max(0.0));
         })
     }
 

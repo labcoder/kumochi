@@ -211,6 +211,11 @@ impl Custody {
         self.retire(|hold| hold.is(gesture, pair))
     }
 
+    /// The user deleted the task `slot` is: a hold for it is retired at the press.
+    pub fn retire_on(&mut self, slot: SlotKey) -> Retirement {
+        self.retire(|hold| hold.slot == slot)
+    }
+
     /// An adopted hold's run answered or ended: the run owns it now.
     pub(super) fn ran(&mut self, pair: u64, run: RunId) {
         self.hold = self.hold.filter(|hold| {

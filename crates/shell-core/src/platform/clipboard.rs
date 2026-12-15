@@ -15,7 +15,9 @@ use zeroize::Zeroizing;
 )]
 pub(in crate::platform) mod board;
 
-pub(crate) const MAX_KEY_CLIPBOARD_BYTES: usize = 2048;
+/// The most raw UTF-8 bytes a key may arrive as, before trimming or validation, from the clipboard
+/// or the entry field alike. A field converts and copies its text only within this bound.
+pub const MAX_KEY_CLIPBOARD_BYTES: usize = 2048;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ClipboardRefusal {

@@ -24,14 +24,14 @@ fn spoken() -> (Shell, Receiver<ControlToBrain>) {
 }
 
 /// The output presents `run` on pair 1 until `until`, or nothing.
-pub(super) fn speak(shell: &Shell, lease: Option<(u64, Instant)>) {
+pub(in crate::platform::shell) fn speak(shell: &Shell, lease: Option<(u64, Instant)>) {
     shell.link.output().speech_for_tests(|speech| {
         speech.lease = lease.map(|(run, until)| (1, RunId(run), until));
     });
 }
 
 /// The speaker stops of the lease's run so far, each true for a local one.
-pub(super) fn speaker_stops(shell: &Shell) -> Vec<(RunId, bool)> {
+pub(in crate::platform::shell) fn speaker_stops(shell: &Shell) -> Vec<(RunId, bool)> {
     shell
         .link
         .output()

@@ -16,7 +16,7 @@ use crate::ui::theme::Size;
 use super::Settings;
 use crate::ui::button::{Kind, action, action_button, compact};
 use crate::ui::dropdown::dropdown;
-use crate::ui::setting::title;
+use crate::ui::setting::{action_strip, title};
 use crate::ui::text::{body, heading, muted};
 use crate::ui::theme::length;
 
@@ -204,31 +204,26 @@ fn provider_row(row: Row, press: impl Fn(Provider, Action) + Clone + 'static) ->
                 .children(row.saved.map(|saved| muted(strings.get(saved))))
                 .children(row.notice.map(|notice| muted(strings.get(notice)))),
         )
-        .child(
-            view()
-                .flex_row()
-                .gap(px(8.0))
-                .children(row.actions.into_iter().map(|item| {
-                    let label = strings.get(item.label());
-                    let name = format!("{}, {label}", strings.get(provider.title()));
-                    let (kind, dense) = match item.kind() {
-                        ActionKind::PasteKey | ActionKind::CancelSignIn => (Kind::Secondary, false),
-                        ActionKind::CopyCode => (Kind::Link, false),
-                        ActionKind::Check => (Kind::Link, true),
-                        ActionKind::Disconnect => (Kind::Secondary, true),
-                        ActionKind::SignIn => (Kind::Primary, false),
-                    };
-                    let press = press.clone();
-                    let button = if dense {
-                        compact(label, kind, || false)
-                    } else {
-                        action_button(label, kind, || false)
-                    };
-                    button
-                        .on_press(move || press(provider, item.clone()))
-                        .accessibility_label(name)
-                })),
-        )
+        .child(action_strip().children(row.actions.into_iter().map(|item| {
+            let label = strings.get(item.label());
+            let name = format!("{}, {label}", strings.get(provider.title()));
+            let (kind, dense) = match item.kind() {
+                ActionKind::PasteKey | ActionKind::CancelSignIn => (Kind::Secondary, false),
+                ActionKind::CopyCode => (Kind::Link, false),
+                ActionKind::Check => (Kind::Link, true),
+                ActionKind::Disconnect => (Kind::Secondary, true),
+                ActionKind::SignIn => (Kind::Primary, false),
+            };
+            let press = press.clone();
+            let button = if dense {
+                compact(label, kind, || false)
+            } else {
+                action_button(label, kind, || false)
+            };
+            button
+                .on_press(move || press(provider, item.clone()))
+                .accessibility_label(name)
+        })))
 }
 
 fn github_details(
@@ -366,3 +361,7 @@ fn confirm(
                 ),
         )
 }
+
+#[cfg(test)]
+#[path = "connections_view_tests.rs"]
+mod tests;

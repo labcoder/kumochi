@@ -273,6 +273,16 @@ NativeShell's chat model (`shell/chat/boxed.rs`) wires custody in and decides no
   Esc, Stop and a committed main clear also take back a press waiting on the drain: its permit goes
   back through `unsent`, so nothing is sent after the cancel. They take back a press waiting for its
   pair's `TextReady` too (`withdraw`), a card's as well as a box's, so its ticket resumes nothing.
+- Holds go through custody too. `Step::Begin` asks `hold` after the box's move is followed and any
+  retirement it made is carried out, so that cancel is never owed against the new hold; `Owed` or
+  `Nowhere` refuses the hold as a failed admission does. One executor, `Shell::carry_out`
+  (`shell/hold.rs`), consumes each `Retirement`: a hold the voice owner still holds ends there
+  (`Owner::end`, whose `Step::Cancelled` reports the cancel's enqueue), and any other gets its one
+  `GestureCancel` from `owner::enqueue`. `published` then decides the rest: `Follow::Quiet` queues
+  exactly the adopted run's speaker stop, and a refused cancel has already ended its pair. The settle,
+  a confirmed delete (`retire_on`, only that task's hold) and a new hold all retire through it.
+  A run named after its released hold was retired is stopped through `tell_stop`, so its speaker
+  stop follows, or a refusal seals the pair.
 - The box shows the slot `Runs` targets. While a card's reply holds the target, it shows the detail
   the Tasks view has open, or Kumo's chat, never the lent task's slot.
 - Carry on and a repeat are canned presses (`shell/chat/canned.rs`). The pump keeps the press with the

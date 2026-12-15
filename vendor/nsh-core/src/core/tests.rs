@@ -5594,13 +5594,20 @@ fn follow_end_keeps_its_place_while_the_last_row_reveals() {
 /// List 2 (follow_end 80 pt, `animated` as given) at its end with 100
 /// rows of 50 pt; returns the core and the cell showing the last row.
 fn list_following_its_end(animated: bool) -> (Core<FakeEngine>, u32) {
+    list_at_its_end(Some((80.0, animated)))
+}
+
+/// List 2 (with `follow`'s follow_end, if any) at its end with 100 rows of
+/// 50 pt; returns the core and the cell showing the last row.
+fn list_at_its_end(follow: Option<(f32, bool)>) -> (Core<FakeEngine>, u32) {
     let mut c = core();
     estimated_list(&mut c);
+    let (threshold, animated) = follow.map_or((None, false), |(t, a)| (Some(px(t)), a));
     apply(
         &mut c,
         vec![Op::SetProp {
             id: 2,
-            prop: Prop::FollowEnd(Some(px(80.0)), animated),
+            prop: Prop::FollowEnd(threshold, animated),
         }],
     );
     c.commit();
@@ -5656,6 +5663,48 @@ fn last_row_resized(
         }
     }
     (to, by)
+}
+
+#[test]
+fn follow_end_turned_on_at_the_end_follows_a_row_growing_in_the_same_commit() {
+    // Kumochi, OSC-1735: a reader arrives at the end as a streamed line
+    // lands; anchoring at the grown end would leave the list a line short.
+    let (mut c, last) = list_at_its_end(None);
+    apply(
+        &mut c,
+        vec![Op::SetProp {
+            id: 2,
+            prop: Prop::FollowEnd(Some(px(1.0)), false),
+        }],
+    );
+    assert_eq!(last_row_resized(&mut c, last, 70.0), (vec![], vec![20.0]));
+    // Turned on away from the end, it keeps what is visible.
+    let (mut c, last) = list_at_its_end(None);
+    let end = 100.0 * 50.0 - 400.0;
+    c.set_scroll_offset(2, point(px(0.0), px(end - 100.0)), u32::MAX);
+    c.commit();
+    apply(
+        &mut c,
+        vec![Op::SetProp {
+            id: 2,
+            prop: Prop::FollowEnd(Some(px(1.0)), false),
+        }],
+    );
+    assert_eq!(last_row_resized(&mut c, last, 70.0), (vec![], vec![]));
+}
+
+#[test]
+fn follow_end_follows_from_an_end_reached_by_a_step_within_the_rounding_slack() {
+    // Kumochi, OSC-1735: the last 2 pt of a reader's scroll are within
+    // `PIN_SLACK`; keeping the core's offset 2 pt short of the end left a
+    // 1 pt threshold unmet.
+    let (mut c, last) = list_at_its_end(Some((1.0, false)));
+    let end = 100.0 * 50.0 - 400.0;
+    for at in [end - 100.0, end - 2.0, end] {
+        c.set_scroll_offset(2, point(px(0.0), px(at)), u32::MAX);
+        c.commit();
+    }
+    assert_eq!(last_row_resized(&mut c, last, 70.0), (vec![], vec![20.0]));
 }
 
 #[test]
