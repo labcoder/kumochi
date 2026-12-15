@@ -176,6 +176,101 @@ fn a_cancel_cannot_quit_or_reopen_until_that_question_withdraws() {
     );
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn native_user_quit_asks_during_work_and_only_confirmation_ends_the_shell() {
+    use crate::platform::{Os, Surfaces, macos};
+
+    let now = Instant::now();
+    let (mut shell, _) = connected(now);
+    working(&mut shell);
+    let (route, events) = async_channel::unbounded();
+    <Os as Surfaces>::watch(route);
+    let native = macos::app_options()
+        .on_user_quit
+        .expect("a native user quit route");
+    let ask = |shell: &mut Shell| {
+        native();
+        shell.native(events.try_recv().expect("the native request"), now);
+        let [Ask::Question(ticket)] = asks(shell)[..] else {
+            panic!("the working task needs confirmation");
+        };
+        assert!(!shell.quit);
+        ticket
+    };
+    let first = ask(&mut shell);
+    answer(&mut shell, first, Decision::Cancel, now);
+    assert_eq!(asks(&mut shell), [Ask::Dismiss(first)]);
+    shell.native(NativeEvent::Tray(Reply::QuestionUnproved(first)), now);
+    assert!(!shell.quit);
+    assert!(shell.tray.blocks_capture());
+    let second = ask(&mut shell);
+    assert_ne!(first, second);
+    answer(&mut shell, second, Decision::Quit { suppress: false }, now);
+    native();
+    shell.native(events.try_recv().expect("another native request"), now);
+    assert!(shell.quit);
+    assert_eq!(
+        shell
+            .owed
+            .iter()
+            .filter(|owed| matches!(owed, Owed::Act(Act::Quit)))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn quit_waits_for_the_matching_menu_close_and_is_not_replayed_twice() {
+    let now = Instant::now();
+    let (mut shell, _heard) = connected(now);
+    working(&mut shell);
+    let at = crate::platform::test_tray_anchor([1900, 1030]);
+    let open = |shell: &mut Shell| {
+        shell.native(NativeEvent::TrayMenu(at), now);
+        let [Ask::Menu(ticket, _, _)] = asks(shell)[..] else {
+            panic!("a menu was admitted");
+        };
+        ticket
+    };
+    let close = |ticket| NativeEvent::Tray(Reply::MenuClosed(ticket, None));
+    let old = open(&mut shell);
+    shell.native(close(old), now);
+    let current = open(&mut shell);
+    let quit = || NativeEvent::Picked(Pick::Quit);
+    shell.native(quit(), now);
+    shell.native(quit(), now);
+    shell.native(close(old), now);
+    assert_eq!(asks(&mut shell), []);
+    shell.native(close(current), now);
+    let [Ask::Question(ticket)] = asks(&mut shell)[..] else {
+        panic!("the matching close must release exactly one quit request");
+    };
+    shell.native(close(current), now);
+    shell.native(quit(), now);
+    assert_eq!(asks(&mut shell), []);
+    answer(&mut shell, ticket, Decision::Quit { suppress: true }, now);
+    shell.native(quit(), now);
+    assert_eq!(asks(&mut shell), [Ask::Saving(ticket)]);
+    assert!(!shell.quit);
+    assert!(shell.link.begin_quit());
+    saved_choice(&mut shell, 1, Update::Answer);
+    assert!(!shell.quit, "the late save cannot begin another quit");
+
+    let (mut ending, _heard) = connected(now);
+    working(&mut ending);
+    let menu = open(&mut ending);
+    ending.native(quit(), now);
+    assert!(ending.link.begin_quit());
+    ending.native(close(menu), now);
+    ending.native(quit(), now);
+    assert!(!ending.owed.iter().any(|owed| matches!(
+        owed,
+        Owed::Next(Next::Tray(Ask::Question(_))) | Owed::Act(Act::Quit)
+    )));
+    assert!(!ending.tray.blocks_capture(), "the menu ticket retired");
+}
+
 #[test]
 fn checked_quit_needs_the_confirmed_setting_and_a_new_connection_uses_it() {
     let now = Instant::now();

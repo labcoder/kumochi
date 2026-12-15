@@ -75,8 +75,8 @@ flowchart LR
 - **Layout.** `Kumochi Dev.app/Contents/MacOS/kumochi`, with the brain nested at
   `Contents/Helpers/kumochid.app` as a background-only app (`LSBackgroundOnly`). With
   `--shell nsh` the shell's executable is `kumochi-shell-nsh`'s `kumochi-nsh`, carried under the
-  same name `kumochi`, and its `Info.plist` sets `LSUIElement`: a menu bar app with no Dock icon
-  or app menu from launch, before its code sets the same accessory policy. Each app embeds
+  same name `kumochi`, and its `Info.plist` sets `LSUIElement`: it launches as a menu bar app,
+  then [joins the Dock](shell-nsh.md#the-mac-first-light) only while a normal window is open. Each app embeds
   its own profile at `Contents/embedded.provisionprofile`. The shell's `Info.plist` carries
   `NSMicrophoneUsageDescription`, the text macOS shows when Kumochi first asks for microphone
   access: `mac-microphone-usage` from `locales/en/shell.ftl`, which must stay one plain line.

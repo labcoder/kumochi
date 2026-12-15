@@ -3218,3 +3218,322 @@ index 381d335..a34951f 100644
      /// An ICO of PNGs `sides` pixels square, in that order, as favicons
      /// are.
      fn ico(sides: &[usize]) -> Vec<u8> {
+diff --git a/src/app.rs b/src/app.rs
+index 3287f81..cb02760 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -191,6 +191,10 @@ pub struct AppOptions {
+     /// runs, so the Dock never shows an accessory app.
+     /// [`background`](Self::background) takes precedence.
+     pub activation_policy: ActivationPolicy,
++    /// Standalone handler for Quit from the app menu, keyboard or Dock.
++    /// When set, the app decides whether to quit. System termination still
++    /// follows the configured quit request listener.
++    pub on_user_quit: Option<fn()>,
+     /// Hides the standalone window on close while retaining its engine. In
+     /// window model v2 the host never shows; a Dock reopen reaches the app's
+     /// `reopen` listeners, which open or focus the window they want (an
+@@ -281,6 +285,7 @@ impl Default for AppOptions {
+             keep_size: false,
+             background: false,
+             activation_policy: ActivationPolicy::Regular,
++            on_user_quit: None,
+             keep_alive_on_close: false,
+             components: Default::default(),
+             appearance: Appearance::System,
+@@ -687,6 +692,7 @@ struct Running {
+     keep_alive_on_close: bool,
+     quit_options: QuitRequestOptions,
+     quit_requests: QuitRequests,
++    on_user_quit: Option<fn()>,
+     /// It runs in the background ([`AppOptions::background`]).
+     #[cfg(feature = "dev")]
+     background: bool,
+@@ -945,7 +951,8 @@ define_class!(
+
+         #[unsafe(method(applicationShouldTerminate:))]
+         fn should_terminate(&self, app: &NSApplication) -> NSApplicationTerminateReply {
+-            if let Some(reply) = ask_quit(system_quit()) {
++            let handler = RUNNING.with_borrow(|running| running.as_ref()?.on_user_quit);
++            if let Some(reply) = termination_request(system_quit(), handler) {
+                 return reply;
+             }
+             finish_running(app);
+@@ -1133,6 +1140,14 @@ pub(crate) fn restart_app() {
+     });
+ }
+
++fn termination_request(system: bool, handler: Option<fn()>) -> Option<NSApplicationTerminateReply> {
++    if !system && let Some(ask) = handler {
++        ask();
++        return Some(NSApplicationTerminateReply::TerminateCancel);
++    }
++    ask_quit(system)
++}
++
+ /// Reports a standalone quit request without waiting for the engine.
+ /// System requests keep AppKit's termination pending until answered.
+ fn ask_quit(system: bool) -> Option<NSApplicationTerminateReply> {
+@@ -1235,22 +1250,46 @@ fn system_quit() -> bool {
+     let Some(class) = AnyClass::get(c"NSAppleEventManager") else {
+         return false;
+     };
+-    // SAFETY: Foundation's shared Apple event manager and the event it
+-    // handles now (nil outside one), on the main thread.
+-    let event: Option<Retained<AnyObject>> = unsafe {
+-        let manager: Option<Retained<AnyObject>> = msg_send![class, sharedAppleEventManager];
+-        match manager {
+-            Some(manager) => msg_send![&manager, currentAppleEvent],
+-            None => None,
+-        }
++    // SAFETY: Foundation's shared Apple event manager on the main thread.
++    let manager: Option<Retained<AnyObject>> = unsafe { msg_send![class, sharedAppleEventManager] };
++    let Some(manager) = manager else {
++        return false;
+     };
++    // SAFETY: the manager's current NSAppleEventDescriptor, nil outside an event.
++    let event: Option<Retained<AnyObject>> = unsafe { msg_send![&manager, currentAppleEvent] };
+     let Some(event) = event else {
+         return false;
+     };
+-    // SAFETY: an `NSAppleEventDescriptor`'s attribute, nil when absent.
+-    let reason: Option<Retained<AnyObject>> =
++    // SAFETY: NSAppleEventDescriptor returns an AEEventClass (UInt32).
++    let class: u32 = unsafe { msg_send![&event, eventClass] };
++    // SAFETY: NSAppleEventDescriptor returns an AEEventID (UInt32).
++    let id: u32 = unsafe { msg_send![&event, eventID] };
++    // SAFETY: the event's optional NSAppleEventDescriptor parameter.
++    let parameter: Option<Retained<AnyObject>> =
++        unsafe { msg_send![&event, paramDescriptorForKeyword: QUIT_REASON] };
++    // SAFETY: the event's optional NSAppleEventDescriptor attribute.
++    let attribute: Option<Retained<AnyObject>> =
+         unsafe { msg_send![&event, attributeDescriptorForKeyword: QUIT_REASON] };
+-    reason.is_some()
++    let code = |reason: Retained<AnyObject>| {
++        // SAFETY: NSAppleEventDescriptor returns a DescType (UInt32).
++        let kind: u32 = unsafe { msg_send![&reason, descriptorType] };
++        if kind == u32::from_be_bytes(*b"enum") {
++            // SAFETY: this enumerated descriptor's OSType is a UInt32.
++            unsafe { msg_send![&reason, enumCodeValue] }
++        } else {
++            // SAFETY: Foundation coerces the descriptor to an OSType (UInt32).
++            unsafe { msg_send![&reason, typeCodeValue] }
++        }
++    };
++    session_ending(class, id, parameter.map(code), attribute.map(code))
++}
++
++fn session_ending(class: u32, id: u32, parameter: Option<u32>, attribute: Option<u32>) -> bool {
++    class == u32::from_be_bytes(*b"aevt")
++        && id == u32::from_be_bytes(*b"quit")
++        && parameter
++            .or(attribute)
++            .is_some_and(|reason| matches!(&reason.to_be_bytes(), b"shut" | b"rest" | b"rlgo"))
+ }
+
+ /// Ends the standalone event loop, returning process ownership to its caller.
+@@ -1477,6 +1516,7 @@ pub fn run_app(source: AppSource, mut options: AppOptions) -> std::process::Exit
+             keep_alive_on_close: options.keep_alive_on_close,
+             quit_options: QuitRequestOptions::default(),
+             quit_requests: QuitRequests::default(),
++            on_user_quit: options.on_user_quit,
+             #[cfg(feature = "dev")]
+             background: options.background,
+             #[cfg(feature = "dev")]
+@@ -1558,6 +1598,44 @@ mod tests {
+
+     use super::{ActivationPolicy, AppOptions, AppSource, Bundle, activation_policy, secondary};
+
++    #[test]
++    fn only_session_ending_quit_reasons_bypass_user_confirmation() {
++        use super::session_ending;
++        let class = u32::from_be_bytes(*b"aevt");
++        let quit = u32::from_be_bytes(*b"quit");
++        let all = Some(u32::from_be_bytes(*b"quia"));
++        assert!(!session_ending(class, quit, None, None));
++        for reason in [*b"shut", *b"rest", *b"rlgo"] {
++            let code = Some(u32::from_be_bytes(reason));
++            assert!(session_ending(class, quit, code, None));
++            assert!(session_ending(class, quit, None, code));
++            assert!(!session_ending(class, quit, all, code));
++            assert!(!session_ending(class, 0, code, None));
++            assert!(!session_ending(0, quit, None, code));
++        }
++        for ordinary in [*b"quia", *b"logo", *b"????"] {
++            let code = Some(u32::from_be_bytes(ordinary));
++            assert!(!session_ending(class, quit, code, None));
++            assert!(!session_ending(class, quit, None, code));
++        }
++    }
++
++    #[test]
++    fn only_ordinary_termination_is_redirected_to_the_host() {
++        use objc2_app_kit::NSApplicationTerminateReply;
++        use std::cell::Cell;
++        thread_local!(static ASKED: Cell<u8> = const { Cell::new(0) });
++        let ask = || ASKED.set(ASKED.get() + 1);
++        assert_eq!(super::termination_request(true, Some(ask)), None);
++        assert_eq!(ASKED.get(), 0);
++        assert_eq!(super::termination_request(false, None), None);
++        assert_eq!(
++            super::termination_request(false, Some(ask)),
++            Some(NSApplicationTerminateReply::TerminateCancel)
++        );
++        assert_eq!(ASKED.get(), 1);
++    }
++
+     /// The app's policy, unless it runs in the background, which never
+     /// activates it.
+     #[test]
+diff --git a/src/window.rs b/src/window.rs
+index bcb0a2c..554f9b2 100644
+--- a/src/window.rs
++++ b/src/window.rs
+@@ -629,6 +629,10 @@ impl Sight {
+     fn placed(self) -> bool {
+         self.shown && !self.minimized && self.on_screen
+     }
++
++    fn can_reopen(self, active: bool, has_key: bool, hidden: Option<bool>) -> bool {
++        active && !has_key && hidden == Some(false) && (self.shown || self.minimized)
++    }
+ }
+
+ /// The root view the surface's display link is made from
+@@ -1237,20 +1241,23 @@ fn set_look(
+     }
+ }
+
++fn outside_mount(request: &WindowRequest) -> bool {
++    matches!(
++        request,
++        WindowRequest::SetMode(_) | WindowRequest::SetPlacement(_) | WindowRequest::Reopen
++    )
++}
++
+ /// A request to window `id`.
+ fn request(surface: &Rc<Surface>, id: NodeId, request: &WindowRequest) {
+-    // A mode or a placement asked for by a batch, which holds the mounter,
++    // A mode, placement or reopen asked for by a batch, which holds the mounter,
+     // waits for the main queue's next turn. Leaving full screen, AppKit
+     // resizes the window within `toggleFullScreen:`: in the batch, that
+     // resize could not wait for the layout at the windowed size
+     // (`Surface::await_layout`), and the shrink animation showed the full
+     // screen content (#3494). A zoom runs its animation's run loop within
+     // `zoom:` (#3175).
+-    if matches!(
+-        request,
+-        WindowRequest::SetMode(_) | WindowRequest::SetPlacement(_)
+-    ) && surface.mounter.try_borrow_mut().is_err()
+-    {
++    if outside_mount(request) && surface.mounter.try_borrow_mut().is_err() {
+         let key = surface.key();
+         let request = request.clone();
+         DispatchQueue::main().exec_async(move || {
+@@ -1268,6 +1275,26 @@ fn request(surface: &Rc<Surface>, id: NodeId, request: &WindowRequest) {
+         WindowRequest::Show => show(surface, id, &window, false),
+         WindowRequest::Hide => hide(surface, id, &window),
+         WindowRequest::Focus => show(surface, id, &window, true),
++        WindowRequest::Reopen => {
++            let app = NSApplication::sharedApplication(mtm);
++            let current = || {
++                let hidden = with_watch(surface, id, |watch| {
++                    crate::window_state::hidden(watch, &window)
++                });
++                Sight::of(&window, &app).can_reopen(
++                    app.isActive() && !app.isHidden(),
++                    app.keyWindow().is_some(),
++                    hidden,
++                )
++            };
++            if current() {
++                let direct =
++                    direct_restore(window.isMiniaturized(), true, window.canBecomeKeyWindow());
++                make_key(&window, direct, || {
++                    window_of(surface, id).as_deref() == Some(&*window) && current()
++                });
++            }
++        }
+         WindowRequest::Close => close_request(surface, id, &window),
+         WindowRequest::Minimize => {
+             window.miniaturize(None);
+@@ -1411,6 +1438,17 @@ fn direct_restore(minimized: bool, key: bool, can_become_key: bool) -> bool {
+     minimized && key && can_become_key
+ }
+
++fn make_key(window: &NSWindow, direct: bool, after_restore: impl FnOnce() -> bool) {
++    if direct {
++        window.deminiaturize(None);
++        if after_restore() {
++            window.makeKeyWindow();
++        }
++    } else {
++        window.makeKeyAndOrderFront(None);
++    }
++}
++
+ /// Orders `window` front: the app activates first when it may (ordering a
+ /// window front in an inactive app leaves it behind the front app's), the
+ /// window becomes key when it may.
+@@ -1424,12 +1462,7 @@ fn order_front(surface: &Surface, window: &NSWindow, activate: bool, key: bool,
+     }
+     activation(app.isActive(), in_background(surface.mtm), activate, focus).apply(&app);
+     if key && can_become_key {
+-        if direct {
+-            window.deminiaturize(None);
+-            window.makeKeyWindow();
+-        } else {
+-            window.makeKeyAndOrderFront(None);
+-        }
++        make_key(window, direct, || true);
+         became_key(surface, window);
+     } else {
+         window.orderFront(None);
+@@ -2999,6 +3032,36 @@ mod tests {
+         assert!(!direct_restore(true, true, false));
+     }
+
++    #[test]
++    fn a_dock_restore_leaves_the_mounter_free_for_nested_layout() {
++        assert!(outside_mount(&WindowRequest::Reopen));
++        assert!(!outside_mount(&WindowRequest::Focus));
++    }
++
++    #[test]
++    fn a_delayed_reopen_cannot_reclaim_activation_or_displace_a_key_window() {
++        let mut target = Sight {
++            shown: false,
++            minimized: false,
++            on_screen: true,
++            occluded: true,
++        };
++        assert!(!target.can_reopen(true, false, Some(false)));
++        target.minimized = true;
++        assert!(target.can_reopen(true, false, Some(false)));
++        assert!(!target.can_reopen(false, false, Some(false)));
++        assert!(!target.can_reopen(true, true, Some(false)));
++        target.shown = true;
++        target.minimized = false;
++        assert!(target.can_reopen(true, false, Some(false)));
++        assert!(!target.can_reopen(false, false, Some(false)));
++        assert!(
++            !target.can_reopen(true, false, Some(true)),
++            "full-screen hide pending"
++        );
++        assert!(!target.can_reopen(true, false, None), "no watch");
++    }
++
+     #[test]
+     fn panels_are_sheets_of_windows_in_sight_else_shown_alone() {
+         let seen = Sight {
+diff --git a/src/window_state.rs b/src/window_state.rs
+index 51833cd..4b0bcce 100644
+--- a/src/window_state.rs
++++ b/src/window_state.rs
+@@ -320,5 +320,5 @@ fn enter_full_screen(watch: &Watch, window: &NSWindow) {
+ /// `window`, observed with `watch`, is hidden: ordered out, or hidden by
+ /// the app and on its way out of full screen ([`hide`]).
+-fn hidden(watch: &Watch, window: &NSWindow) -> bool {
++pub(crate) fn hidden(watch: &Watch, window: &NSWindow) -> bool {
+     ordered_out(window) || watch.full_screen.get().hiding()
+ }

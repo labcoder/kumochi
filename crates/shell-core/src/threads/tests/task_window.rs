@@ -235,6 +235,167 @@ fn a_lost_connection_drops_the_page_in_flight_and_reads_the_first_page_again() {
     assert_eq!(browse.task_totals(), Some(TOTALS));
 }
 
+/// Mutations: keep the shown page's rows, edges or totals under a narrow answer; read a narrowed
+/// search again from the turn that narrowed it; keep it narrowed under new words.
+#[test]
+fn a_narrowed_search_shows_no_page_turn_or_totals_until_its_words_change() {
+    let mut browse = browsing();
+    seeks(&mut browse);
+    browse.apply(window(1, &[9, 8], Some(edge(8))));
+    browse.search("the");
+    let the = || Some("the".to_owned());
+    assert_eq!(seeks(&mut browse), [(2, the(), TaskSeek::First)]);
+    browse.apply(window(2, &[5, 4], Some(edge(4))));
+    assert!(turn(&mut browse, Turn::More));
+    assert_eq!(seeks(&mut browse), [(3, the(), TaskSeek::After(edge(4)))]);
+    browse.apply(DataToShell::TaskPage {
+        request: 3,
+        result: TaskResult::Narrow,
+    });
+    assert!(browse.task_narrow());
+    assert_eq!(rows(&browse), Vec::<u64>::new());
+    assert_eq!(browse.task_totals(), None);
+    assert_eq!(offered(&browse), None, "no edge, total or Retry to offer");
+    browse.hold_tasks(&[ThreadId(4)]);
+    browse.hold_tasks(&[]);
+    assert_eq!(
+        seeks(&mut browse),
+        [(4, the(), TaskSeek::First)],
+        "a narrowed search has no page to read again"
+    );
+    browse.apply(DataToShell::TaskPage {
+        request: 4,
+        result: TaskResult::Narrow,
+    });
+    browse.search("the clouds");
+    assert!(!browse.task_narrow());
+    assert_eq!(
+        seeks(&mut browse),
+        [(5, Some("the clouds".to_owned()), TaskSeek::First)]
+    );
+}
+
+/// Mutations: narrow only the page that answered; keep a renamed row's cached page; read again
+/// after Narrow.
+#[test]
+fn a_renamed_tasks_page_answering_narrow_narrows_the_search_and_its_renames_read_first() {
+    let mut browse = browsing();
+    browse.search("the");
+    let the = || Some("the".to_owned());
+    assert_eq!(seeks(&mut browse), [(1, the(), TaskSeek::First)]);
+    browse.apply(window(1, &[9, 8], Some(edge(8))));
+    assert!(turn(&mut browse, Turn::More));
+    assert_eq!(seeks(&mut browse), [(2, the(), TaskSeek::After(edge(8)))]);
+    browse.apply(page(2, &[7], Some(edge(7)), None));
+    assert!(turn(&mut browse, Turn::Previous));
+    assert_eq!(seeks(&mut browse), [(3, the(), TaskSeek::Before(edge(7)))]);
+    browse.apply(page(3, &[9, 8], None, Some(edge(8))));
+    browse.renamed(ThreadId(7), "flight");
+    assert_eq!(
+        seeks(&mut browse),
+        [(4, the(), TaskSeek::After(edge(8)))],
+        "the renamed task's own page is read"
+    );
+    browse.apply(DataToShell::TaskPage {
+        request: 4,
+        result: TaskResult::Narrow,
+    });
+    assert!(browse.task_narrow());
+    assert_eq!(
+        (rows(&browse), browse.task_totals(), offered(&browse)),
+        (Vec::new(), None, None),
+        "nothing the shown page listed stands"
+    );
+    assert_eq!(
+        seeks(&mut browse),
+        Vec::new(),
+        "a narrowed search reads nothing"
+    );
+    browse.changed();
+    assert_eq!(
+        seeks(&mut browse),
+        [(5, the(), TaskSeek::First)],
+        "the rename's notice reads First, not its old page"
+    );
+}
+
+/// Mutation: offer Retry for a narrowed search's failed read.
+#[test]
+fn a_narrowed_search_never_offers_retry() {
+    let mut browse = browsing();
+    browse.search("the");
+    seeks(&mut browse);
+    browse.apply(DataToShell::TaskPage {
+        request: 1,
+        result: TaskResult::Narrow,
+    });
+    browse.hold_tasks(&[ThreadId(4)]);
+    browse.hold_tasks(&[]);
+    assert_eq!(
+        seeks(&mut browse),
+        [(2, Some("the".to_owned()), TaskSeek::First)]
+    );
+    browse.apply(DataToShell::PageFailed { request: 2 });
+    assert!(browse.task_narrow());
+    assert_eq!(offered(&browse), None);
+}
+
+#[test]
+fn a_narrowed_rename_read_retires_the_retry_its_notice_overtook() {
+    let mut browse = browsing();
+    browse.search("the");
+    let words = || Some("the".to_owned());
+    assert_eq!(seeks(&mut browse), [(1, words(), TaskSeek::First)]);
+    browse.apply(window(1, &[9, 8], Some(edge(8))));
+    assert!(turn(&mut browse, Turn::More));
+    let old = TaskSeek::After(edge(8));
+    assert_eq!(seeks(&mut browse), [(2, words(), old)]);
+    browse.apply(page(2, &[7], Some(edge(7)), None));
+    assert!(turn(&mut browse, Turn::Previous));
+    assert_eq!(
+        seeks(&mut browse),
+        [(3, words(), TaskSeek::Before(edge(7)))]
+    );
+    browse.apply(window(3, &[9, 8], Some(edge(8))));
+
+    browse.renamed(ThreadId(7), "flight");
+    assert_eq!(seeks(&mut browse), [(4, words(), old)]);
+    browse.apply(DataToShell::PageFailed { request: 4 });
+    assert!(turn(&mut browse, Turn::Retry));
+    browse.changed();
+    assert_eq!(seeks(&mut browse), [(5, words(), old)]);
+    browse.apply(DataToShell::TaskPage {
+        request: 5,
+        result: TaskResult::Narrow,
+    });
+    assert_eq!(offered(&browse), None);
+    assert_eq!(
+        browse.row(ThreadId(7)).map(|row| row.title.as_str()),
+        Some("task 7")
+    );
+    assert_eq!(seeks(&mut browse), [], "Narrow retires the unclaimed Retry");
+
+    browse.changed();
+    assert_eq!(seeks(&mut browse), [(6, words(), TaskSeek::First)]);
+    browse.changed();
+    browse.apply(DataToShell::TaskPage {
+        request: 6,
+        result: TaskResult::Narrow,
+    });
+    assert_eq!(seeks(&mut browse), [], "Narrow also retires an owed First");
+    browse.changed();
+    assert_eq!(seeks(&mut browse), [(7, words(), TaskSeek::First)]);
+    let mut renamed = task(7);
+    renamed.title = "flight".into();
+    browse.apply(crate::tasks::task_page_for_tests(7, vec![renamed]));
+    assert_eq!(
+        browse.row(ThreadId(7)).map(|row| row.title.as_str()),
+        Some("flight")
+    );
+    browse.changed();
+    assert_eq!(seeks(&mut browse), [], "the rename is now confirmed");
+}
+
 #[test]
 fn a_failed_task_page_keeps_the_shown_one() {
     let mut browse = browsing();

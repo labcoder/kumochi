@@ -332,6 +332,31 @@ reads (`store/pages.rs`). A kind a newer brain wrote is skipped, so an older bra
 rest of that thread; a shown row whose fields are malformed still fails the page. A new shown kind
 joins with one line in that list.
 
+A task page's search materializes at most `SEARCH_HITS + 1` (200,001) ranked hits before the
+join and grouping, counting hits in notes and tool calls that it doesn't list. It answers
+`Narrow` when the extra hit is present. This bounds the rows handed to the join and grouping,
+not all FTS5 work: BM25 computes document frequencies over all matches for each query phrase,
+including matches beyond the cap. The existing 1.5 s read budget (the 2 s lease less
+`PAGE_ANSWER`) still covers the wait behind earlier store work and SQL.
+
+On the reference machine, `measure_task_pages` kept the cap at 200,000 for these cases. It used
+an opt-level 3 test build (release builds refuse the test hooks) and 10 reads per case, with no
+other builds and roughly 20–25% CPU load before the run. Memory is the largest sampled rise in
+private process bytes over the sample just before the read window. It includes SQLite's temporary
+work but is not an isolated SQLite allocator peak.
+
+| Matching events | Matching tasks | Result | Mean read | Sampled private rise |
+|---|---:|---|---:|---:|
+| 200,000 | 20,000 | Window | 227 ms | 15 MiB |
+| 500,000 | 50,000 | Narrow | 278 ms | 16 MiB |
+| 1,000,000 | 100,000 | Narrow | 357 ms | 16 MiB |
+| 200,000 | 200,000 | Window | 488 ms | 19 MiB |
+| 1,000,000 | 1,000,000 | Narrow | 516 ms | 18 MiB |
+
+The reads stayed below the 1.5 s budget on average in these fixtures. With the same cap, more
+phrase matches still cost time, and wider task fan-out adds grouping and per-task work. These
+are measurements of the SQL read, not guarantees for a cold store or a contended page lease.
+
 The plain task list and ranked search attach task facts after selecting their rows. In the same
 snapshot, an indexed lookup reads each selected task's latest run by ID. Activity is the latest
 of the stored thread update, run start and real terminal time; the time written by crash recovery

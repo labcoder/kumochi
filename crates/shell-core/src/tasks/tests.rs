@@ -1,8 +1,8 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kumochi_protocol::message::{
-    Phase, RunId, RunOrigin, TaskCounts, TaskFact, TaskRun, TaskRunOutcome, TaskState, ThreadId,
-    ThreadKind, ThreadRow,
+    DataToBrain, DataToShell, PageOf, Phase, RunId, RunOrigin, TaskCounts, TaskFact, TaskResult,
+    TaskRun, TaskRunOutcome, TaskSeek, TaskState, ThreadId, ThreadKind, ThreadRow,
 };
 
 use super::{
@@ -179,6 +179,108 @@ fn a_search_shows_sleeping_hits_and_the_list_reports_why_it_is_empty() {
     let found = overview(&browse, &attention, &runs, None, now, Sleeping::Hidden);
     assert_eq!(found.list, List::Ready);
     assert_eq!(ids(&found.groups), [(Group::Sleeping, vec![6])]);
+}
+
+/// Mutation: list a narrowed search as Ready, so it reads as one that matched nothing.
+#[test]
+fn a_narrowed_search_lists_nothing_and_says_why() {
+    let (mut browse, _) = Threads::task_pair();
+    browse.connected();
+    browse.show();
+    browse.requests();
+    browse.apply(super::task_page_for_tests(
+        1,
+        vec![row(4, TaskState::Done, AT - 10, "")],
+    ));
+    browse.search("the");
+    browse.requests();
+    browse.apply(kumochi_protocol::message::DataToShell::TaskPage {
+        request: 2,
+        result: kumochi_protocol::message::TaskResult::Narrow,
+    });
+    let attention = Attention::paired_for_tests(GENERATION, MAIN);
+    let runs = connected_runs();
+    let shown = overview(
+        &browse,
+        &attention,
+        &runs,
+        None,
+        (GENERATION, wall()),
+        Sleeping::Hidden,
+    );
+    assert_eq!(shown.list, List::Narrow);
+    assert!(shown.groups.is_empty());
+    assert_eq!((shown.tally, shown.hidden), (Tally::default(), 0));
+}
+
+fn narrow_survives_restart(restart: impl Fn(&mut Threads)) {
+    let (mut browse, _) = Threads::task_pair();
+    browse.connected();
+    browse.show();
+    browse.search("the");
+    let first = |request, words: &str| {
+        [DataToBrain::PageRequest {
+            request,
+            page: PageOf::Tasks {
+                search: Some(words.to_owned()),
+                seek: TaskSeek::First,
+            },
+        }]
+    };
+    let attention = Attention::paired_for_tests(GENERATION, MAIN);
+    let runs = connected_runs();
+    let shown = |browse: &Threads| {
+        let overview = overview(
+            browse,
+            &attention,
+            &runs,
+            None,
+            (GENERATION, wall()),
+            Sleeping::Hidden,
+        );
+        (overview.list, ids(&overview.groups))
+    };
+
+    assert_eq!(browse.requests(), first(1, "the"));
+    browse.apply(DataToShell::TaskPage {
+        request: 1,
+        result: TaskResult::Narrow,
+    });
+    restart(&mut browse);
+    assert_eq!(browse.requests(), first(2, "the"));
+    assert_eq!(shown(&browse), (List::Narrow, vec![]));
+    browse.apply(super::task_page_for_tests(
+        2,
+        vec![row(4, TaskState::Done, AT - 10, "")],
+    ));
+    assert_eq!(shown(&browse), (List::Ready, vec![(Group::Done, vec![4])]));
+
+    restart(&mut browse);
+    assert_eq!(browse.requests(), first(3, "the"));
+    assert_eq!(shown(&browse), (List::Ready, vec![(Group::Done, vec![4])]));
+    browse.apply(DataToShell::TaskPage {
+        request: 3,
+        result: TaskResult::Narrow,
+    });
+    browse.search("the clouds");
+    assert_eq!(browse.requests(), first(4, "the clouds"));
+    assert_eq!(shown(&browse), (List::Loading, vec![]));
+}
+
+#[test]
+fn returning_to_the_same_narrowed_search_keeps_its_result_until_first_answers() {
+    narrow_survives_restart(|browse| {
+        browse.hide();
+        browse.show();
+    });
+}
+
+#[test]
+fn reconnecting_to_the_same_narrowed_search_keeps_its_result_until_first_answers() {
+    narrow_survives_restart(|browse| {
+        browse.disconnected();
+        browse.connected();
+    });
 }
 
 #[test]

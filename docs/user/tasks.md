@@ -6,6 +6,7 @@ scroll, and Older messages loads earlier history.
 Page Up and Page Down scroll the focused messages area.
 
 Search matches a phrase in stored message text. Clear the search to return to recent tasks.
+When a search has too many matches to list, Tasks says so and asks you to add words to it.
 A shortened message is labelled; reading the rest of that one message isn't supported yet.
 
 Kumo is the assistant's conversation, pinned first in the recent list and never deletable. It

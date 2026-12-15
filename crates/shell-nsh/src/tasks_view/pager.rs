@@ -1,8 +1,9 @@
 //! Previous tasks, More tasks and Retry: the turns Browse offers on the page it shows, under the
-//! overview or, with a task open in a wide window, in the sidebar.
+//! overview or, with a task open in a wide window, in the sidebar. A narrowed search's line shows
+//! in the same place.
 
 use kumochi_shell_core::strings::{Strings, Text};
-use kumochi_shell_core::tasks::Open;
+use kumochi_shell_core::tasks::{List, Open};
 use kumochi_shell_core::threads::Turn;
 use nsh_core::LiveRegion;
 use nsh_core::element::{
@@ -11,7 +12,7 @@ use nsh_core::element::{
 use nsh_core::geometry::Length;
 
 use crate::platform::shell::chat::TasksInput;
-use crate::platform::shell::chat::tasks::{Cards, Pager};
+use crate::platform::shell::chat::tasks::{Cards, Opened, Pager};
 use crate::ui::button::{Kind, action_button};
 use crate::ui::focus::{self, keep_focus};
 use crate::ui::text::muted;
@@ -31,14 +32,20 @@ pub(super) fn pager(
         })
     };
     let strings = Strings::english();
-    let failed = strings.get(Text::TasksPageFailed);
-    // The live line stays mounted, empty and folded away, so a failure, with turns or none,
-    // changes its text, which every reader announces; a line mounted already holding it is only
-    // read on arrival by some.
+    let (failed, narrow) = (
+        strings.get(Text::TasksPageFailed),
+        strings.get(Text::TasksNarrow),
+    );
+    // The live line stays mounted, empty and folded away, so a failure, with turns or none, or a
+    // narrowed search changes its text, which every reader announces; a line mounted already
+    // holding it is only read on arrival by some. A narrowed search offers no turn.
     let failing = move || offered().is_some_and(|pager| pager.paging.retry);
+    let narrowed = move || cards.with(|c| c.list == List::Narrow && placed(open(&c.open)));
     let said = move || {
         if failing() {
             failed.clone()
+        } else if narrowed() {
+            narrow.clone()
         } else {
             String::new()
         }
@@ -51,7 +58,7 @@ pub(super) fn pager(
                 .accessibility_live_region(|| LiveRegion::Polite)
                 .overflow_hidden()
                 .h(move || {
-                    if failing() {
+                    if failing() || narrowed() {
                         Length::Auto
                     } else {
                         px(0.0).into()
@@ -70,6 +77,14 @@ pub(super) fn pager(
                 .child(button(offered, Turn::More, &strings, send.clone()))
                 .child(button(offered, Turn::Retry, &strings, send)),
         )
+}
+
+fn open(opened: &Opened) -> Open {
+    match opened {
+        Opened::Overview => Open::Overview,
+        Opened::New => Open::New,
+        Opened::Task { id, .. } => Open::Task(*id),
+    }
 }
 
 /// One turn's button, there while the shown page offers it and disabled while a read is out. If
