@@ -40,6 +40,11 @@ mod fullscreen;
 mod keys;
 #[expect(
     unsafe_code,
+    reason = "reads and writes this edition's Run value in the user's registry"
+)]
+mod login;
+#[expect(
+    unsafe_code,
     reason = "reads the apps' and taskbar's color scheme from the registry"
 )]
 mod scheme;

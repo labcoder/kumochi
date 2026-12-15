@@ -9,7 +9,7 @@ use nsh_base::theme;
 use nsh_core::LiveRegion;
 use nsh_core::element::{
     Accessible, ElementTarget, Interactive, IntoElement, ParentElement, Signal, Styled, computed,
-    dynamic, input_modality, px, view,
+    dynamic, input_modality, px, view, when,
 };
 use nsh_core::geometry::Length;
 use nsh_core::platform::InputModality;
@@ -17,6 +17,7 @@ use nsh_core::platform::InputModality;
 use super::super::erase::Screen;
 use super::PreferencePress;
 use super::voice::{Preference, feedback};
+use crate::platform::LoginState;
 use crate::platform::shell::tray::{QuitAction, Ticket};
 use crate::ui::button::{Kind, action, action_with_focus};
 use crate::ui::control::focus_ring;
@@ -36,6 +37,46 @@ pub(crate) struct GeneralDisplay {
     pub(crate) position_notice: Option<Text>,
     pub(crate) quit_warning: Preference<bool>,
     pub(crate) quit_action: QuitAction,
+    pub(crate) login: LoginDisplay,
+}
+
+/// Open when Windows starts: the system's entry as last read, the one read or change in flight,
+/// whether the system refused the last change, and whether the last read failed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct LoginDisplay {
+    /// Whether this system keeps the entry, so the row shows.
+    pub(crate) offered: bool,
+    pub(crate) state: Option<LoginState>,
+    pub(crate) busy: Option<LoginBusy>,
+    pub(crate) refused: bool,
+    pub(crate) unread: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LoginBusy {
+    Reading,
+    Changing,
+}
+
+impl LoginDisplay {
+    /// What the switch shows: unreadable, or turned off in Startup apps, leaves it inert.
+    fn preference(self) -> Preference<bool> {
+        Preference {
+            choice: self.state.map(|state| state == LoginState::On),
+            read_only: self.state != Some(LoginState::On) && self.state != Some(LoginState::Off),
+            pending: self.busy == Some(LoginBusy::Changing),
+            send_error: if self.state == Some(LoginState::OffInStartupApps) {
+                Some(Text::SettingsLoginStartupApps)
+            } else if self.refused {
+                Some(Text::SettingsLoginRefused)
+            } else if self.unread {
+                Some(Text::SettingsLoginUnread)
+            } else {
+                None
+            },
+            error: None,
+        }
+    }
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -69,6 +110,7 @@ impl GeneralDisplay {
             nearest_position,
             position_notice: prefs.dock_notice(),
             quit_action,
+            login: LoginDisplay::default(),
             quit_warning: Preference {
                 choice: prefs.view().map(|view| view.warn_on_working_quit),
                 pending: prefs.quit_warning_pending(),
@@ -106,6 +148,9 @@ pub(crate) enum GeneralPress {
     Quit,
     CancelQuit(Ticket),
     WarnOnWorkingQuit(bool),
+    OpenAtLogin(bool),
+    /// General shows: read the system's sign-in entry again, since Startup apps can change it.
+    ReadLogin,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -128,6 +173,8 @@ impl fmt::Debug for GeneralPress {
             Self::Quit => f.write_str("Quit"),
             Self::CancelQuit(_) => f.write_str("CancelQuit"),
             Self::WarnOnWorkingQuit(on) => write!(f, "WarnOnWorkingQuit({on})"),
+            Self::OpenAtLogin(on) => write!(f, "OpenAtLogin({on})"),
+            Self::ReadLogin => f.write_str("ReadLogin"),
         }
     }
 }
@@ -164,6 +211,10 @@ pub(super) fn content(
         .child(language())
         .child(position(screen, press.clone()))
         .child(super::frame_rate(screen, appearance, save))
+        .child(when(move || screen.with(|s| s.general.login.offered), {
+            let press = press.clone();
+            move || open_at_login(screen, press.clone())
+        }))
         .child(quit_warning(screen, press.clone()))
         .child(view().pt(px(16.0)).items_end().child(dynamic(move || {
             let shown = offered.get();
@@ -298,6 +349,40 @@ fn position(screen: Signal<Screen>, press: impl Fn(GeneralPress) + 'static) -> i
     })
 }
 
+/// Open when Windows starts: a switch over the system's entry, inert while it can't be read or
+/// the user turned it off in Startup apps, with why under it.
+fn open_at_login(
+    screen: Signal<Screen>,
+    press: impl Fn(GeneralPress) + 'static,
+) -> impl IntoElement {
+    let label = Strings::english().get(Text::SettingsOpenAtLogin);
+    let shown = computed(move || screen.with(|s| s.general.login.preference()));
+    let unavailable = move || {
+        let shown = shown.get();
+        screen.with(|s| s.appearance_generation.is_none())
+            || shown.read_only
+            || shown.choice.is_none()
+            || screen.with(|s| s.general.login.busy.is_some())
+    };
+    let status = computed(move || feedback(&shown.get()));
+    let notes = view()
+        .accessibility_live_region(|| LiveRegion::Polite)
+        .child(caption(move || status.get().unwrap_or_default()));
+    row(label.clone(), notes, move |notes| {
+        switch(
+            label,
+            move || shown.get().choice == Some(true),
+            unavailable,
+            move |on| {
+                if !unavailable() {
+                    press(GeneralPress::OpenAtLogin(on));
+                }
+            },
+        )
+        .accessibility_described_by(move || Option::<ElementTarget>::from(notes))
+    })
+}
+
 fn quit_warning(
     screen: Signal<Screen>,
     press: impl Fn(GeneralPress) + 'static,
@@ -341,6 +426,63 @@ fn quit_warning(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The switch shows the entry read back: inert until it's read and while Startup apps holds
+    /// it off, Saving… only while a change is out, and why under it, Startup apps' reason first.
+    /// Mutations: let a Startup apps choice be switched; show Saving… while reading; put the
+    /// refusal before Startup apps; say nothing for a failed read.
+    #[test]
+    fn the_sign_in_switch_shows_the_entry_read_back() {
+        let shown = |state, busy, refused| {
+            let login = LoginDisplay {
+                offered: true,
+                state,
+                busy,
+                refused,
+                unread: false,
+            };
+            let shown = login.preference();
+            (
+                shown.choice,
+                shown.read_only,
+                shown.pending,
+                shown.send_error,
+            )
+        };
+        let on = Some(LoginState::On);
+        let off = Some(LoginState::Off);
+        let held = Some(LoginState::OffInStartupApps);
+        let reading = Some(LoginBusy::Reading);
+        let changing = Some(LoginBusy::Changing);
+        let refused = Some(Text::SettingsLoginRefused);
+        let startup = Some(Text::SettingsLoginStartupApps);
+        assert_eq!(shown(None, reading, false), (None, true, false, None));
+        assert_eq!(shown(on, None, false), (Some(true), false, false, None));
+        assert_eq!(
+            shown(off, reading, false),
+            (Some(false), false, false, None)
+        );
+        assert_eq!(
+            shown(off, changing, false),
+            (Some(false), false, true, None)
+        );
+        assert_eq!(shown(off, None, true), (Some(false), false, false, refused));
+        assert_eq!(
+            shown(held, None, false),
+            (Some(false), true, false, startup)
+        );
+        assert_eq!(shown(held, None, true), (Some(false), true, false, startup));
+        let unread = LoginDisplay {
+            offered: true,
+            unread: true,
+            ..LoginDisplay::default()
+        }
+        .preference();
+        assert_eq!(
+            (unread.choice, unread.read_only, unread.send_error),
+            (None, true, Some(Text::SettingsLoginUnread))
+        );
+    }
 
     #[test]
     fn general_s_debug_never_prints_a_name() {

@@ -521,8 +521,33 @@ points. A custom point shows **Custom position** and describes its nearest prese
 selecting it; only an explicit pick requests a save. The projection follows pending and refused
 saves through the existing Settings state. A `GeneralPress` carries a name's text, so Settings
 presses aren't `Copy`, and its Debug
-prints only lengths. Show in the taskbar and Open when Windows starts aren't drawn: NativeShell has
-no taskbar entry to show, and starting with the system waits on its own work. Kumo's frame rate is
+prints only lengths. Show in the taskbar isn't drawn: NativeShell has no taskbar entry to show.
+**Open when Windows starts** is a switch over the system's own sign-in entry, its only record:
+nothing is saved beside it, so a choice the user made in Task Manager is what the row reads.
+
+- The platform's `Login` trait owns the entry. On Windows (`platform/windows/login.rs`) it is the
+  per-user Run value, named for the edition (`ProductIdentity::display_name`, so a Dev build
+  never touches an installed Kumochi) and holding this executable's quoted path, read with Task
+  Manager's Startup apps record of it (`login_state`). The Mac's `SMAppService` status is the
+  same contract, but its backend is dormant: `LOGIN` is false, nothing asks the system, and the
+  row isn't drawn.
+- General showing asks `GeneralPress::ReadLogin` where the system keeps an entry (as Voice asks
+  for its microphones), since Startup apps can change it meanwhile; a switch press asks
+  `OpenAtLogin` under the settings view it was pressed on. The pump keeps one read or change out
+  at a time (`LoginDisplay::busy`) and owes `Next::Login`, which the root runs on the blocking
+  pool: change, then read back. `NativeEvent::Login` brings the entry read back, which is the
+  row's state, whether the change was refused ("Windows said no to that one.") and whether the
+  read failed ("Couldn't read this from Windows.").
+- A user's Startup apps choice is theirs. The entry reads `OffInStartupApps`, the switch is
+  inert and says to turn it back on there, the adapter refuses to write over it, and nothing ever
+  touches that record. A disabled record left without a Run value reads Off, since Task Manager
+  lists no entry to turn back on; turning on writes the value, the read-back shows the Startup
+  apps line, and Task Manager now lists it. A Run value opening another path reads Off, and
+  turning on takes it over for this executable.
+- The installer doesn't remove the Run value yet: uninstalling leaves it pointing at a removed
+  executable, which Windows skips.
+
+Kumo's frame rate is
 a dropdown row under General; it saves with the appearance and shows Saving… and a refusal in its
 notes. A voice model's row is one line, what it does, its
 status and its size (`Strings::voice_model_line`, from the catalog's `installed_bytes`); the
@@ -3290,8 +3315,16 @@ mouse is on it (`tray::under_item`, OSC-1468). Upstream places such a menu where
 saw a pointer event in one of the app's windows, and a menu bar click isn't one, so the menu bar
 item's menu could open over the dock. It also reports a secondary click on an item with no menu
 of its own like a primary one (`tray::opens_menu`, OSC-1433); upstream sends it to that menu, so
-Kumochi's item, which has none, never heard it. The patch is upstream-shaped: a later pin that has
-it retires it. The patch also drops the package's dev-dependencies, which only its integration tests
+Kumochi's item, which has none, never heard it. Those two fixes are upstream-shaped: a later pin
+that has them retires them. The patch also gives Chat the typed reader samples the Windows
+backend sends (OSC-1672). The Mac backend has its own scroll engine, which only reported
+offsets, so Chat never saw reading on the Mac: it kept following, and a window handoff or changed
+rows restored to the end. Like the carried `nsh-core` engine, it now tells reader input (wheel,
+trackpad and its glide, thumb, keys, selection autoscroll, release snaps) from commands, reveals,
+clamps and zoom. A reader move on a viewport with a `reader_scope` sends its first visible marked
+row and inset (`scroll::reader_sample`). A counted scroll command drops trackpad input not yet
+shown, so End or Latest is never followed by an older reader move carrying the command's count.
+`cargo test -p nsh-platform-macos --lib reader_input` and `--lib a_counted_command` check them. The patch also drops the package's dev-dependencies, which only its integration tests
 use, so Cargo runs its unit tests from the workspace. The `under` test runs only on a Mac:
 `cargo test -p nsh-platform-macos --lib under`.
 
@@ -3353,8 +3386,8 @@ hold, and checks that a display capture of its rectangle reads only a solid back
 checks that hosting ends and resumes on the replacement.
 
 The shared scroll owner distinguishes actual reader movement, including the continuation
-of a wheel, drag or key animation, from scroll commands and layout clamps. On Windows a
-named viewport can opt in with `on_reader_scroll`. Its receipt carries the mounted host
+of a wheel, drag or key animation, from scroll commands and layout clamps. On Windows and the
+Mac a named viewport can opt in with `on_reader_scroll`. Its receipt carries the mounted host
 id, viewport, offset, displacement and the leading visible cell's mounted row id, size
 and signed inset. A recycled cell needs a named row at its outer view (or inside single-child
 wrappers). Without a mounted, unambiguously placed row the receipt carries movement but no

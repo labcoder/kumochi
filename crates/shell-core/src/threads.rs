@@ -1283,7 +1283,8 @@ impl Threads {
                 }
             }
             DataToShell::PageFailed { request } => self.read_failed(request),
-            DataToShell::IssueCard(_)
+            DataToShell::TaskPage { .. }
+            | DataToShell::IssueCard(_)
             | DataToShell::IssueCardRead { .. }
             | DataToShell::IssueCardsDone { .. }
             | DataToShell::IssueReview { .. }

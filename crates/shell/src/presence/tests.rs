@@ -320,6 +320,7 @@ fn answer_history(
                     }
                 }
                 PageOf::EventsAfter { .. } => panic!("no newer page has been requested"),
+                PageOf::Tasks { .. } => panic!("the GPUI shell reads no task page"),
             };
             LinkEvent::Data {
                 generation: 1,
