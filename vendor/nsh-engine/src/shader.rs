@@ -2956,13 +2956,17 @@ mod tests {
         }
     }
 
-    /// Windows leaves Vulkan out, so a machine whose only Direct3D 12 adapter is
-    /// WARP reaches its GPU through OpenGL in the last entry: here OpenGL alone
-    /// opens a hardware device, and the last entry lists no Vulkan adapter.
+    /// Windows builds wgpu without Vulkan, and OpenGL alone draws a frame on a
+    /// hardware device with the renderer's own device request. This shows an
+    /// OpenGL frame on the machine that runs it, not which adapter a mixed
+    /// request picks elsewhere (a WARP-only machine stays a desk check).
     #[cfg(windows)]
     #[test]
-    #[ignore = "requires a GPU with an OpenGL driver, and nsh-engine as a workspace member (Kumochi vendors it outside); run cargo test -p nsh-engine --features shader --lib opengl_alone_opens_a_hardware_device -- --ignored"]
-    fn opengl_alone_opens_a_hardware_device() {
+    #[ignore = "requires a GPU with an OpenGL driver, and nsh-engine as a workspace member (Kumochi vendors it outside); run cargo test -p nsh-engine --features shader --lib opengl_alone_renders_on_a_hardware_device -- --ignored"]
+    fn opengl_alone_renders_on_a_hardware_device() {
+        let built = wgpu::Instance::enabled_backend_features();
+        assert!(!built.contains(wgpu::Backends::VULKAN), "{built:?}");
+        assert!(built.contains(wgpu::Backends::DX12 | wgpu::Backends::GL), "{built:?}");
         let flags = wgpu::InstanceFlags::empty();
         let gl = wgpu::Instance::new(shader_instance_descriptor(wgpu::Backends::GL, flags));
         let adapter = pollster::block_on(gl.request_adapter(&wgpu::RequestAdapterOptions {
@@ -2973,16 +2977,16 @@ mod tests {
         let info = adapter.get_info();
         assert_eq!(info.backend, wgpu::Backend::Gl);
         assert_ne!(info.device_type, wgpu::DeviceType::Cpu, "{}", info.name);
-        assert!(takes(&info, true));
-        Renderer::request_device(&adapter).expect("its device");
-        let last = *backend_order().last().expect("an entry");
-        let every = wgpu::Instance::new(shader_instance_descriptor(last, flags));
-        let backends: Vec<_> = pollster::block_on(every.enumerate_adapters(last))
-            .iter()
-            .map(|adapter| adapter.get_info().backend)
-            .collect();
-        assert!(backends.contains(&wgpu::Backend::Gl), "{backends:?}");
-        assert!(!backends.contains(&wgpu::Backend::Vulkan), "{backends:?}");
+        let (device, queue) = Renderer::request_device(&adapter).expect("its device");
+        let renderer = Renderer::from_device(PixelFormat::Bgra, device, queue, gl, adapter);
+        let mut view = ShaderView::default();
+        view.set_size(size(px(1.0), px(1.0)), 1.0);
+        let source = "fn shade(uv: vec2f) -> vec4f { return vec4f(1.0, 0.5, 0.0, 1.0); }";
+        view.set_layer(Some(layer(source, &[])));
+        // Bgra: blue, green, red, alpha.
+        let [b, g, r, a] = pixel(&frame(&mut view, &renderer), 0, 0);
+        assert_eq!((b, r, a), (0, 255, 255));
+        assert!((126..=129).contains(&g), "{g}");
     }
 
     fn adapter_info(
