@@ -323,7 +323,7 @@ fn an_unanswered_delete_holds_the_list_only_for_its_bound_and_keeps_its_card() {
     shell.owed.clear();
     let at = Instant::now();
     let _ = shell.native(
-        NativeEvent::Tasks(visit.clone(), TasksInput::Delete(ThreadId(4))),
+        NativeEvent::Tasks(visit, TasksInput::Delete(ThreadId(4))),
         at,
     );
     assert_eq!(deletes(&heard), [(4, false)]);
@@ -346,7 +346,10 @@ fn an_unanswered_delete_holds_the_list_only_for_its_bound_and_keeps_its_card() {
         vec![task(3, TaskState::NeedsYou, wall_ms())],
     );
     let end = at + DELETE_HOLD;
-    shell.chat_settle(end - Duration::from_millis(1));
+    shell.chat_settle(
+        end.checked_sub(Duration::from_millis(1))
+            .expect("an instant before the hold ends"),
+    );
     assert_eq!(list_reads(&sent), Vec::<u32>::new(), "held until its bound");
     shell.chat_settle(end);
     let [after] = list_reads(&sent)[..] else {
