@@ -652,7 +652,7 @@ index ae5519b..c393e23 100644
          }
      }
 diff --git a/src/core/mod.rs b/src/core/mod.rs
-index 6c63e63..edc6dc5 100644
+index 6c63e63..d563c5f 100644
 --- a/src/core/mod.rs
 +++ b/src/core/mod.rs
 @@ -1,3 +1,5 @@
@@ -792,7 +792,18 @@ index 6c63e63..edc6dc5 100644
              // A culled view is made for it.
              if !self.nodes[key as usize].created && !self.uncull(key) {
                  continue;
-@@ -7643,6 +7701,7 @@ impl<M: TextEngine> Core<M> {
+@@ -6678,6 +6736,10 @@ impl<M: TextEngine> Core<M> {
+             DesktopCommand::SetMenu(Some(items)) | DesktopCommand::PopupMenu { items, .. } => {
+                 *items = checked(items, &mut check);
+             }
++            #[cfg(target_os = "macos")]
++            DesktopCommand::PopupTrayMenu { items, .. } => {
++                *items = checked(items, &mut check);
++            }
+             DesktopCommand::SetTray(Some(tray)) => {
+                 check(&mut tray.icon);
+                 tray.menu = checked(&tray.menu, &mut check);
+@@ -7643,6 +7705,7 @@ impl<M: TextEngine> Core<M> {
                      let b = &mut scroll.behavior;
                      match prop {
                          ScrollProp::Paging(on) => b.paging = on,
@@ -800,7 +811,7 @@ index 6c63e63..edc6dc5 100644
                          ScrollProp::SnapInterval(v) => b.snap_interval = v.max(Points::ZERO),
                          ScrollProp::SnapOffsets(v) => b.snap_offsets = v,
                          ScrollProp::SnapAlignment(a) => b.snap_alignment = a,
-@@ -8650,7 +8709,9 @@ impl<M: TextEngine> Core<M> {
+@@ -8650,7 +8713,9 @@ impl<M: TextEngine> Core<M> {
                  }
              }
              Prop::Value(value) => {
@@ -811,7 +822,7 @@ index 6c63e63..edc6dc5 100644
                      input.value_set = true;
                      if input.value != value {
                          input.value = value;
-@@ -8662,6 +8723,7 @@ impl<M: TextEngine> Core<M> {
+@@ -8662,6 +8727,7 @@ impl<M: TextEngine> Core<M> {
              Prop::DefaultValue(value) => {
                  if let Some(input) = node.input.as_mut()
                      && !input.value_set
@@ -819,7 +830,7 @@ index 6c63e63..edc6dc5 100644
                  {
                      input.value_set = true;
                      input.value = value;
-@@ -8669,6 +8731,22 @@ impl<M: TextEngine> Core<M> {
+@@ -8669,6 +8735,22 @@ impl<M: TextEngine> Core<M> {
                      self.measure_input(key);
                  }
              }
@@ -842,7 +853,7 @@ index 6c63e63..edc6dc5 100644
              prop => {
                  let Some(input) = node.input.as_mut() else {
                      return Ok(());
-@@ -8689,6 +8767,8 @@ impl<M: TextEngine> Core<M> {
+@@ -8689,6 +8771,8 @@ impl<M: TextEngine> Core<M> {
                          c.placeholder_color = color;
                          false
                      }
@@ -851,7 +862,7 @@ index 6c63e63..edc6dc5 100644
                      Prop::Secure(secure) => {
                          c.secure = secure;
                          false
-@@ -11367,8 +11447,13 @@ impl<M: TextEngine> Core<M> {
+@@ -11367,8 +11451,13 @@ impl<M: TextEngine> Core<M> {
              };
              let mut flags = std::mem::take(&mut node.dirty);
              node.queued = false;
@@ -867,7 +878,7 @@ index 6c63e63..edc6dc5 100644
                      flags |= dirty::TEXT_MOUNT;
                  }
                  // Whether it shows characters (`terminal_layout::Role`).
-@@ -12165,7 +12250,28 @@ impl<M: TextEngine> Core<M> {
+@@ -12165,7 +12254,28 @@ impl<M: TextEngine> Core<M> {
              .layout
              .expect("text block has layout");
          let colors_at_draw = self.text_engine.draws_colors_from_text();
@@ -896,7 +907,7 @@ index 6c63e63..edc6dc5 100644
          cx.deferred = deferred;
          cx.spacers = spacers;
          let pretty_changed = cx.pretty.is_some() != pretty;
-@@ -12173,14 +12279,15 @@ impl<M: TextEngine> Core<M> {
+@@ -12173,14 +12283,15 @@ impl<M: TextEngine> Core<M> {
              cx.pretty = pretty.then(|| Box::new(Pretty::new()));
              cx.laid_out = None;
          }
@@ -914,7 +925,7 @@ index 6c63e63..edc6dc5 100644
              && !inserted
              && cx.alignments == alignments
              && cx.options == options
-@@ -12194,7 +12301,8 @@ impl<M: TextEngine> Core<M> {
+@@ -12194,7 +12305,8 @@ impl<M: TextEngine> Core<M> {
          // from the text: its typesetting, measurements and final layout all
          // stand; the new text is mounted with the layout drawn (a fitted
          // text has a layout of its own text, made again).
@@ -924,7 +935,7 @@ index 6c63e63..edc6dc5 100644
              && cx.alignments == alignments
              && cx.options == options
              && colors_at_draw
-@@ -12213,11 +12321,16 @@ impl<M: TextEngine> Core<M> {
+@@ -12213,11 +12325,16 @@ impl<M: TextEngine> Core<M> {
              return true;
          }
          cx.metadata_changed = false;
@@ -943,7 +954,7 @@ index 6c63e63..edc6dc5 100644
          // Platform typesetting state embeds colors too (unless it draws
          // them from the text, above): rebuild it.
          cx.prepared = None;
-@@ -12227,7 +12340,9 @@ impl<M: TextEngine> Core<M> {
+@@ -12227,7 +12344,9 @@ impl<M: TextEngine> Core<M> {
              p.reset();
          }
          if !same_layout {
@@ -954,7 +965,7 @@ index 6c63e63..edc6dc5 100644
              cx.cache = None;
              cx.baseline = None;
              cx.same_lines = None;
-@@ -13684,9 +13799,7 @@ impl<M: TextEngine> Core<M> {
+@@ -13684,9 +13803,7 @@ impl<M: TextEngine> Core<M> {
                      // a window's resize does to most text, typeset for nothing.
                      Some(l) if keeps_lines(cx, l, size) => (l.layout.clone(), false),
                      _ => {
@@ -965,7 +976,7 @@ index 6c63e63..edc6dc5 100644
                          let layout =
                              engine.layout(prepared, Size::new(typeset(size.width), size.height));
                          (layout, true)
-@@ -13712,8 +13825,9 @@ impl<M: TextEngine> Core<M> {
+@@ -13712,8 +13829,9 @@ impl<M: TextEngine> Core<M> {
              // Release the platform typesetting state (CTFramesetter, PangoLayout,
              // IDWriteTextLayout) once final layout is produced. Live window
              // resizes keep it until `set_resizing(false)` to avoid re-preparing
@@ -977,7 +988,7 @@ index 6c63e63..edc6dc5 100644
                  cx.prepared = None;
              }
          }
-@@ -13726,7 +13840,9 @@ impl<M: TextEngine> Core<M> {
+@@ -13726,7 +13844,9 @@ impl<M: TextEngine> Core<M> {
          {
              let mut prepared = std::mem::take(&mut self.measure_cache.prepared_layouts);
              for layout in prepared.drain(..) {
@@ -988,7 +999,7 @@ index 6c63e63..edc6dc5 100644
                      cx.prepared = None;
                  }
              }
-@@ -15447,9 +15563,7 @@ fn lines_in_box<M: TextEngine>(
+@@ -15447,9 +15567,7 @@ fn lines_in_box<M: TextEngine>(
      if measured.height.0 <= height.0 + SLACK {
          return None;
      }
@@ -999,7 +1010,7 @@ index 6c63e63..edc6dc5 100644
      let layout = engine.layout(prepared, Size::new(width, measured.height));
      let lines = engine.lines(&layout);
      let (fit, total) = match lines.as_slice() {
-@@ -15812,9 +15926,7 @@ fn text_baseline<M: TextEngine>(
+@@ -15812,9 +15930,7 @@ fn text_baseline<M: TextEngine>(
      {
          return baseline;
      }
@@ -1010,7 +1021,7 @@ index 6c63e63..edc6dc5 100644
      let baseline = engine.first_baseline(prepared, Points(width));
      cx.baseline = Some((width, baseline));
      baseline
-@@ -16023,10 +16135,11 @@ fn measure_text<M: TextEngine>(
+@@ -16023,10 +16139,11 @@ fn measure_text<M: TextEngine>(
          return size;
      }
      let typed = max_width.map(Points);
@@ -1023,7 +1034,7 @@ index 6c63e63..edc6dc5 100644
              Some(size) => size,
              None => {
                  cx.estimated = true;
-@@ -16045,7 +16158,7 @@ fn measure_text<M: TextEngine>(
+@@ -16045,7 +16162,7 @@ fn measure_text<M: TextEngine>(
      }
      // A limit on lines cuts the last one to the width.
      let greedy = engine.breaks_lines_greedily() && cx.text.max_lines == 0;
@@ -1032,7 +1043,7 @@ index 6c63e63..edc6dc5 100644
          Some(size) => size,
          None => {
              // Far from the screen during a resize: it keeps its height for
-@@ -16059,9 +16172,10 @@ fn measure_text<M: TextEngine>(
+@@ -16059,9 +16176,10 @@ fn measure_text<M: TextEngine>(
                      last.height,
                  );
              }
@@ -1046,7 +1057,7 @@ index 6c63e63..edc6dc5 100644
              // Round the width up to a device pixel so the text is never
              // laid out narrower than it measured (and wraps).
              let ratio = cache.pixel_ratio();
-@@ -16099,7 +16213,9 @@ fn measure_text<M: TextEngine>(
+@@ -16099,7 +16217,9 @@ fn measure_text<M: TextEngine>(
                  }
              };
              cache.measures += measures;
@@ -4568,3 +4579,80 @@ index 0000000..3c7813f
 +        assert!(second > first && first >= 1);
 +    }
 +}
+diff --git a/src/desktop.rs b/src/desktop.rs
+index b42a664..94cbff3 100644
+--- a/src/desktop.rs
++++ b/src/desktop.rs
+@@ -1477,6 +1477,14 @@ pub enum DesktopCommand {
+         /// Where its top left corner goes.
+         at: Option<Point<Points>>,
+     },
++    /// A deferred menu of the clicked status item, not a context menu at the pointer.
++    #[cfg(target_os = "macos")]
++    PopupTrayMenu {
++        /// Its items.
++        items: Arc<[MenuItem]>,
++        /// A point inside the clicked item, in whole screen points.
++        anchor: Point<i32>,
++    },
+     /// Closes the context menu [`DesktopCommand::PopupMenu`] showed, if
+     /// it is still open, with nothing chosen. The core sends it when the
+     /// owner that showed the menu goes, so its choices could no longer
+diff --git a/src/element/desktop.rs b/src/element/desktop.rs
+index 9ec4f2b..6037c29 100644
+--- a/src/element/desktop.rs
++++ b/src/element/desktop.rs
+@@ -1730,7 +1730,7 @@ pub fn set_application_menu(items: impl Into<Option<Vec<MenuItem>>>) {
+ /// (at once off desktops), so a button that opened it can look pressed
+ /// until then; it need not be awaited.
+ pub fn popup_menu(items: Vec<MenuItem>) -> Answer<()> {
+-    popup(items, None)
++    popup(items, |items| DesktopCommand::PopupMenu { items, at: None })
+ }
+
+ /// As [`popup_menu`], with the menu's top left corner at `at` (the
+@@ -1738,10 +1738,31 @@ pub fn popup_menu(items: Vec<MenuItem>) -> Answer<()> {
+ /// [`on_context_menu`](super::Interactive::on_context_menu)'s
+ /// `page_position`; TS: `Menu.popup(items, at)`).
+ pub fn popup_menu_at(items: Vec<MenuItem>, at: Point<Points>) -> Answer<()> {
+-    popup(items, Some(at))
++    popup(items, |items| DesktopCommand::PopupMenu {
++        items,
++        at: Some(at),
++    })
+ }
+
+-fn popup(items: Vec<MenuItem>, at: Option<Point<Points>>) -> Answer<()> {
++/// As [`popup_menu`], but attached to the status item clicked at `anchor`
++/// (screen points from [`TrayClickEvent::bounds`]). Dismissed if it is gone.
++#[cfg(target_os = "macos")]
++pub fn popup_tray_menu(items: Vec<MenuItem>, anchor: Point<i32>) -> Answer<()> {
++    if super::access().is_some_and(|access| !access.allows_application()) {
++        let (answer, slot) = Answer::new();
++        slot.borrow_mut().deliver(());
++        return answer;
++    }
++    popup(items, |items| DesktopCommand::PopupTrayMenu {
++        items,
++        anchor,
++    })
++}
++
++fn popup(
++    items: Vec<MenuItem>,
++    command: impl FnOnce(std::sync::Arc<[desktop::MenuItem]>) -> DesktopCommand,
++) -> Answer<()> {
+     let (answer, slot) = Answer::new();
+     if !desktop_os() {
+         slot.borrow_mut().deliver(());
+@@ -1789,9 +1810,6 @@ fn popup(items: Vec<MenuItem>, at: Option<Point<Points>>) -> Answer<()> {
+             }
+         }
+     });
+-    super::desktop_command(DesktopCommand::PopupMenu {
+-        items: items.into(),
+-        at,
+-    });
++    super::desktop_command(command(items.into()));
+     answer
+ }

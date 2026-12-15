@@ -1730,7 +1730,7 @@ pub fn set_application_menu(items: impl Into<Option<Vec<MenuItem>>>) {
 /// (at once off desktops), so a button that opened it can look pressed
 /// until then; it need not be awaited.
 pub fn popup_menu(items: Vec<MenuItem>) -> Answer<()> {
-    popup(items, None)
+    popup(items, |items| DesktopCommand::PopupMenu { items, at: None })
 }
 
 /// As [`popup_menu`], with the menu's top left corner at `at` (the
@@ -1738,10 +1738,31 @@ pub fn popup_menu(items: Vec<MenuItem>) -> Answer<()> {
 /// [`on_context_menu`](super::Interactive::on_context_menu)'s
 /// `page_position`; TS: `Menu.popup(items, at)`).
 pub fn popup_menu_at(items: Vec<MenuItem>, at: Point<Points>) -> Answer<()> {
-    popup(items, Some(at))
+    popup(items, |items| DesktopCommand::PopupMenu {
+        items,
+        at: Some(at),
+    })
 }
 
-fn popup(items: Vec<MenuItem>, at: Option<Point<Points>>) -> Answer<()> {
+/// As [`popup_menu`], but attached to the status item clicked at `anchor`
+/// (screen points from [`TrayClickEvent::bounds`]). Dismissed if it is gone.
+#[cfg(target_os = "macos")]
+pub fn popup_tray_menu(items: Vec<MenuItem>, anchor: Point<i32>) -> Answer<()> {
+    if super::access().is_some_and(|access| !access.allows_application()) {
+        let (answer, slot) = Answer::new();
+        slot.borrow_mut().deliver(());
+        return answer;
+    }
+    popup(items, |items| DesktopCommand::PopupTrayMenu {
+        items,
+        anchor,
+    })
+}
+
+fn popup(
+    items: Vec<MenuItem>,
+    command: impl FnOnce(std::sync::Arc<[desktop::MenuItem]>) -> DesktopCommand,
+) -> Answer<()> {
     let (answer, slot) = Answer::new();
     if !desktop_os() {
         slot.borrow_mut().deliver(());
@@ -1789,10 +1810,7 @@ fn popup(items: Vec<MenuItem>, at: Option<Point<Points>>) -> Answer<()> {
             }
         }
     });
-    super::desktop_command(DesktopCommand::PopupMenu {
-        items: items.into(),
-        at,
-    });
+    super::desktop_command(command(items.into()));
     answer
 }
 

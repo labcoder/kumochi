@@ -10,6 +10,8 @@
 //!   the screen (its button's window), and a secondary click (or Control and
 //!   a primary one, as everywhere on macOS) opens the menu; without a menu it
 //!   is reported as a primary one ([`opens_menu`]).
+//! - A deferred tray menu opens as the clicked status item's own menu,
+//!   even after the pointer has moved ([`popup`]).
 //! - A context menu the app opens without a place while the mouse is on the
 //!   item, as from its `onClick`, opens under the item ([`under_item`]), as
 //!   the item's own menu does: a menu bar click is none of the root's pointer
@@ -29,7 +31,7 @@ use nsh_core::{
     EventKind, EventPayload, ImageSource, PayloadValue, ROOT_ID, ResizeMode,
     color::Rgba,
     desktop::{MenuItem, Tray, TrayTitlePlacement, TrayTitleRun},
-    geometry::{Bounds, Points, size},
+    geometry::{Bounds, Point, Points, size},
     image::Want,
 };
 use objc2::{
@@ -382,9 +384,34 @@ fn under(item: NSRect, mouse: NSPoint) -> Option<NSPoint> {
     on.then_some(min)
 }
 
-/// A secondary click, with an `onClick`: the item shows its menu for as long
-/// as the click's tracking lasts, as AppKit highlights the item and places
-/// the menu only for a menu of its own.
+/// Keep the clicked item, not a borrow of the tray or a sample of the mouse.
+pub(crate) fn target(surface: &Surface) -> Option<Retained<NSStatusItem>> {
+    ITEM.with_borrow(|item| {
+        let item = item.as_ref().filter(|item| item.owner == surface.key())?;
+        Some(item.status.clone())
+    })
+}
+
+pub(crate) fn popup(surface: &Surface, status: &NSStatusItem, anchor: Point<i32>, menu: &NSMenu) {
+    let mtm = surface.mtm;
+    if let Some(live) = target(surface)
+        && std::ptr::eq(&*live, status)
+        && let Some(window) = status.button(mtm).and_then(|button| button.window())
+        && window.screen().is_some()
+        && clicked_item(window.frame(), window_state::primary_height(mtm), anchor)
+    {
+        track(status, menu, mtm);
+    }
+}
+
+/// The screen point identifies the item, not the menu's top. On a notched
+/// display the status window can end inside the menu bar.
+fn clicked_item(frame: NSRect, primary_height: f64, anchor: Point<i32>) -> bool {
+    let click = NSPoint::new(f64::from(anchor.x), primary_height - f64::from(anchor.y));
+    under(frame, click).is_some()
+}
+
+/// A secondary click, with an `onClick` and a menu of the item's own.
 fn open_menu(mtm: MainThreadMarker) {
     // Not kept borrowed: the app can set the tray while the menu tracks.
     let Some((status, menu)) = ITEM.with(|i| {
@@ -394,20 +421,24 @@ fn open_menu(mtm: MainThreadMarker) {
     }) else {
         return;
     };
-    status.setMenu(Some(&menu));
+    track(&status, &menu, mtm);
+}
+
+/// AppKit highlights the item and fits the menu below the menu bar only
+/// for a menu of its own. Tracking can re-enter `set` or `release`.
+fn track(status: &NSStatusItem, menu: &NSMenu, mtm: MainThreadMarker) {
+    status.setMenu(Some(menu));
     if let Some(button) = status.button(mtm) {
         // SAFETY: a click without a sender. Returns once the menu closed.
         unsafe { button.performClick(None) };
     }
     // The item as the app has it now.
-    ITEM.with(|i| {
-        let item = i.borrow();
-        status.setMenu(
-            item.as_ref()
-                .filter(|item| item.click == 0)
-                .and_then(|item| item.menu.as_deref()),
-        );
+    let restore = ITEM.with_borrow(|item| {
+        item.as_ref()
+            .filter(|item| std::ptr::eq(&*item.status, status) && item.click == 0)
+            .and_then(|item| item.menu.clone())
     });
+    status.setMenu(restore.as_deref());
 }
 
 /// The app of the surface with `key` stopped or removed its tray: its item
@@ -451,6 +482,18 @@ mod tests {
         assert!(!opens_menu(true, false));
         assert!(!opens_menu(false, true));
         assert!(!opens_menu(false, false));
+    }
+
+    #[test]
+    fn a_deferred_click_stays_with_its_item_after_the_pointer_moves() {
+        let primary = NSRect::new(NSPoint::new(1200.0, 876.0), NSSize::new(30.0, 24.0));
+        let notched = NSRect::new(NSPoint::new(-420.0, 1090.0), NSSize::new(30.0, 24.0));
+        let anchor = Point::new(-405, -202);
+        let moved = NSPoint::new(1215.0, 888.0);
+        assert_eq!(under(notched, moved), None);
+        assert!(clicked_item(notched, 900.0, anchor));
+        assert!(!clicked_item(primary, 900.0, anchor));
+        assert!(clicked_item(primary, 900.0, Point::new(1215, 12)));
     }
 
     /// A menu opened while the mouse is on the item, its top edge included,

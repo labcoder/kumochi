@@ -1477,6 +1477,14 @@ pub enum DesktopCommand {
         /// Where its top left corner goes.
         at: Option<Point<Points>>,
     },
+    /// A deferred menu of the clicked status item, not a context menu at the pointer.
+    #[cfg(target_os = "macos")]
+    PopupTrayMenu {
+        /// Its items.
+        items: Arc<[MenuItem]>,
+        /// A point inside the clicked item, in whole screen points.
+        anchor: Point<i32>,
+    },
     /// Closes the context menu [`DesktopCommand::PopupMenu`] showed, if
     /// it is still open, with nothing chosen. The core sends it when the
     /// owner that showed the menu goes, so its choices could no longer
