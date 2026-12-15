@@ -1849,16 +1849,19 @@ sequenceDiagram
   Esc from the field that stops or clears takes the focus back too, since the pin's navigation takes
   it on Esc.
 - **Stop.** The box's Stop stops only the work it was pressed for. The press carries a `StopFor`
-  from the composer the view was last told: its pair, the hold taking input, the run shown, the
-  newest turn sent, and what waits by identity (custody's intent, the send waiting on the drain,
-  the pictured send's cover). `compose::press_stop` resolves the route first: with no visit it
-  does nothing. Otherwise it revokes that hold's input through the view's `InputFence` (a link
-  handle that can only revoke), so no captured audio crosses before the pump hears, and posts the
-  press. At delivery, on the same pair, the run is stopped only with proof that it is that work:
+  from the composer the view was last told: its pair, the hold taking input or still waiting on
+  the speech it cut, the run shown, the newest turn sent, and what waits by identity (custody's
+  intent, and by permit the send waiting on the drain and the pictured send's cover, so a press
+  sent again is never taken for an older one). The mounted chat's Stop route
+  (`ChatMount::composing`) checks the visit first: with none it does nothing. Otherwise
+  `compose::press_stop` revokes that hold's input through the view's `InputFence` (a link handle
+  that can only revoke), so no captured audio crosses before the pump hears, and posts the press. At delivery, on the same pair, the run is stopped only with proof that it is that work:
   it is the shown run, it answers a turn sent by then, or it is that hold's (`Runs::stoppable_for`).
+  A hold still waiting on the drain gives way first, so stopping that speech never lets it go on.
   It is fenced and stopped by name with its own drawing and speaker (`stop_pressed`), and only
-  then is its hold alone retired (`Veto::StopFor`), with that hold's cancel owed once. Turns sent
-  by then are cancelled (`Runs::cancel_through`); a later turn keeps going, and so do a newer
+  then is its hold alone retired (`Veto::StopFor`), with that hold's cancel owed once; the veto ends
+  only that pair's claims for turns sent by then. Those turns are cancelled
+  (`Runs::cancel_through`); a later turn keeps its words and goes on, and so do a newer
   waiting send, a later cover and another hold. A cancelled turn named late owns its stop, so its
   late commits are stopped as a retired hold's are. A press whose visit is gone by delivery ends
   only its hold. Esc keeps its own order and stops whatever moves.

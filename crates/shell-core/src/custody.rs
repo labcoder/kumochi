@@ -140,6 +140,11 @@ pub struct Permit {
 }
 
 impl Permit {
+    /// Unique to the press it permits.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
     /// The frame's thread; `None` starts a new task.
     pub fn target(&self) -> Option<ThreadId> {
         self.target
@@ -293,9 +298,13 @@ pub enum Told {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Veto {
     Stop,
-    /// The box's Stop: like [`Veto::Stop`], but it retires only the hold it was pressed for, by
-    /// its gesture and pair, and leaves the waiting intent to [`Custody::withdraw_of`].
-    StopFor(Option<(GestureId, u64)>),
+    /// The box's Stop: only what it was pressed for on `pair`, the claims of turns through
+    /// `through` and the hold `hold`. The waiting intent is left to [`Custody::withdraw_of`].
+    StopFor {
+        pair: u64,
+        through: u32,
+        hold: Option<GestureId>,
+    },
     Delete(ThreadId),
     ClearMain,
     Erase,
@@ -822,18 +831,22 @@ impl Custody {
     /// Returns the rollbacks that ending them settles, and the hold's retirement.
     pub fn veto(&mut self, veto: Veto) -> (Vec<Told>, Retirement) {
         let key = match veto {
-            Veto::Stop | Veto::StopFor(_) => {
+            Veto::Stop => {
                 self.claims.clear();
-                if veto == Veto::Stop {
-                    self.pending = None;
-                }
+                self.pending = None;
                 let mut told = Vec::new();
                 self.settle(&mut told);
-                let retired = match veto {
-                    Veto::StopFor(Some((gesture, pair))) => self.end(gesture, pair),
-                    Veto::StopFor(None) => Retirement::NOTHING,
-                    _ => self.retire(|_| true),
-                };
+                return (told, self.retire(|_| true));
+            }
+            Veto::StopFor {
+                pair,
+                through,
+                hold,
+            } => {
+                self.claims.retain(|c| c.pair != pair || c.turn > through);
+                let mut told = Vec::new();
+                self.settle(&mut told);
+                let retired = hold.map_or(Retirement::NOTHING, |gesture| self.end(gesture, pair));
                 return (told, retired);
             }
             Veto::Erase => {

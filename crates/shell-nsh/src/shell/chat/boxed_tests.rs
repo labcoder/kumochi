@@ -1591,3 +1591,40 @@ fn a_repeat_whose_wait_lost_its_pair_does_not_swallow_the_next_repeat() {
     assert_eq!(run(true, false), (0, offline));
     assert_eq!(run(true, true), (1, Asking::Sending));
 }
+
+/// CAPS-1379: a Stop delivered twice, pressed for a send waiting on the drain, leaves that same
+/// send pressed again from the same unchanged field: each press waits by its own permit.
+/// Mutation: match the waiting send by its pair alone.
+#[test]
+fn a_duplicate_stop_leaves_a_send_pressed_again_on_the_drain() {
+    let t0 = Instant::now();
+    let (mut chat, typed) = pressed_over_speech(t0);
+    drop(chat.box_told());
+    let Input::Stop(first) = chat.shell.stop_for_tests() else {
+        unreachable!("a Stop");
+    };
+    assert!(first.drain.is_some(), "the press waits on the drain");
+    chat.ask_at(Input::Stop(first), t0);
+    drop(chat.box_told());
+    chat.ask_at(
+        Input::Box(BoxInput::Press {
+            source: typed,
+            words: "over speech".into(),
+        }),
+        t0,
+    );
+    assert!(
+        chat.box_told().is_empty(),
+        "the words wait in the field again"
+    );
+    assert_eq!(chat.turns(), []);
+
+    chat.ask_at(Input::Stop(first), t0);
+    pair_reads(&chat, TurnBlock::Open, None);
+    tick(&mut chat.shell, t0 + RECHECK);
+    assert_eq!(
+        texts(&chat.turns()),
+        [(1, "over speech")],
+        "the second press goes"
+    );
+}

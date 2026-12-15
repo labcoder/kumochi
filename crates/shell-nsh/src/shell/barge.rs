@@ -8,7 +8,6 @@ use std::time::Instant;
 
 use kumochi_protocol::geometry::PhysicalPoint;
 use kumochi_protocol::message::{GestureId, RunId};
-use kumochi_shell_core::custody::Source;
 use kumochi_shell_core::link::Session;
 use kumochi_shell_core::link::output::TurnBlock;
 use kumochi_shell_core::platform::microphone::{Generation, Mode};
@@ -112,20 +111,48 @@ impl Shell {
         self.apply_barge(steps, now);
     }
 
-    /// The send waiting on the drain on `pair`, by where its box pressed it.
-    pub(in crate::platform::shell) fn drain_waiting(&self, pair: u64) -> Option<Source> {
+    /// The send waiting on the drain on `pair`, by its permit.
+    pub(in crate::platform::shell) fn drain_waiting(&self, pair: u64) -> Option<u64> {
         (self.hold.barge.typed())
-            .filter(|typed| typed.pair() == pair)
-            .map(DrainSend::source)
+            .map(DrainSend::press)
+            .filter(|(waits_on, _)| *waits_on == pair)
+            .and_then(|(_, permit)| permit)
     }
 
-    /// The box's Stop gives up only the send it was pressed for, the one waiting on the drain
-    /// from `source`: a newer one keeps its place.
-    pub(in crate::platform::shell) fn drain_gave_way(&mut self, source: Source, now: Instant) {
-        if (self.hold.barge.typed()).is_some_and(|typed| typed.source() == source) {
+    /// The hold recognized over speech on `pair`, waiting on its drain.
+    pub(in crate::platform::shell) fn hold_waiting(&self, pair: u64) -> Option<GestureId> {
+        (self.hold.barge.held())
+            .filter(|held| held.stamp.session == pair)
+            .map(|held| held.gesture)
+    }
+
+    /// The box's Stop gives up only the send it was pressed for, waiting on the drain on `pair`
+    /// with `permit`: a newer one keeps its place.
+    pub(in crate::platform::shell) fn drain_gave_way(
+        &mut self,
+        pair: u64,
+        permit: u64,
+        now: Instant,
+    ) {
+        if self.drain_waiting(pair) == Some(permit) {
             let steps = self.hold.barge.drop_typed(&self.hold.gates);
             self.apply_barge(steps, now);
         }
+    }
+
+    /// The box's Stop ends the hold `gesture` it was pressed for while it waits on the drain, so
+    /// stopping the speech never lets it go on. False when it doesn't wait there.
+    pub(in crate::platform::shell) fn drain_hold_gave_way(
+        &mut self,
+        gesture: GestureId,
+        now: Instant,
+    ) -> bool {
+        if self.hold.barge.gesture() != Some(gesture) {
+            return false;
+        }
+        let steps = self.hold.barge.drop_hold(&self.hold.gates, Some(gesture));
+        self.apply_barge(steps, now);
+        true
     }
 
     /// One wake for the drain, read in one pass right before it decides.

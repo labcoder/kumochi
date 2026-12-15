@@ -75,8 +75,8 @@ pub(crate) struct StopFor {
     pub(crate) run: Option<RunId>,
     pub(crate) newest: u32,
     pub(crate) waiting: Option<u64>,
-    pub(crate) drain: Option<Source>,
-    pub(crate) cover: Option<u32>,
+    pub(crate) drain: Option<u64>,
+    pub(crate) cover: Option<u64>,
 }
 
 impl StopFor {
@@ -87,15 +87,16 @@ impl StopFor {
             pair,
             hold: (custody.holding())
                 .filter(|(_, held)| *held == pair)
-                .map(|(gesture, _)| gesture),
+                .map(|(gesture, _)| gesture)
+                .or_else(|| shell.hold_waiting(pair)),
             run: m.runs.stoppable(),
             newest: m.runs.newest_submission(),
             waiting: custody.waiting(),
             drain: shell.drain_waiting(pair),
             cover: (m.compose.covering.as_ref())
-                .map(ScreenSend::covers)
+                .map(ScreenSend::press)
                 .filter(|(covered, _)| *covered == pair)
-                .map(|(_, turn)| turn),
+                .and_then(|(_, permit)| permit),
         }
     }
 }
@@ -394,10 +395,14 @@ impl Shell {
     /// by then are cancelled. Later turns, and another hold, keep going. A press whose visit is
     /// gone retires only its hold.
     fn stop_for(&mut self, stop: StopFor, visit: Option<&Visit>) {
-        let hold = stop.hold.map(|gesture| (gesture, stop.pair));
+        let now = Instant::now();
+        // A hold still waiting on the speech it cut ends first, so stopping that speech never
+        // lets it go on; one custody holds ends once its run is stopped.
+        let waited = (stop.hold).is_some_and(|gesture| self.drain_hold_gave_way(gesture, now));
+        let hold = stop.hold.filter(|_| !waited);
         let end_hold = |chat: &Chat| {
-            if let Some((gesture, pair)) = hold {
-                chat.retire(chat.custody(|custody| custody.end(gesture, pair)));
+            if let Some(gesture) = hold {
+                chat.retire(chat.custody(|custody| custody.end(gesture, stop.pair)));
             }
         };
         if visit.is_none() {
@@ -406,14 +411,12 @@ impl Shell {
         if let Some(waiting) = stop.waiting {
             self.chat.custody(|custody| custody.withdraw_of(waiting));
         }
-        if let Some(drain) = stop.drain {
-            self.drain_gave_way(drain, Instant::now());
+        if let Some(permit) = stop.drain {
+            self.drain_gave_way(stop.pair, permit, now);
         }
-        let covering = (self.chat.0.borrow().compose.covering.as_ref()).map(ScreenSend::covers);
+        let covering = (self.chat.0.borrow().compose.covering.as_ref()).map(ScreenSend::press);
         // Its own cover ends the press, as Esc's does; the hold its press fenced still ends.
-        if stop
-            .cover
-            .is_some_and(|turn| covering == Some((stop.pair, turn)))
+        if (stop.cover).is_some_and(|permit| covering == Some((stop.pair, Some(permit))))
             && self.cancel_cover()
         {
             return end_hold(&self.chat);
@@ -429,7 +432,11 @@ impl Shell {
                 self.stop_pressed(&session, run, revealed);
             }
         }
-        self.chat.0.borrow_mut().veto(Veto::StopFor(hold));
+        self.chat.0.borrow_mut().veto(Veto::StopFor {
+            pair: stop.pair,
+            through: stop.newest,
+            hold,
+        });
         let pictured = (session.as_ref())
             .and_then(|_| self.chat.0.borrow_mut().runs.cancel_through(stop.newest));
         if let Some((pictured, session)) = pictured.zip(session)

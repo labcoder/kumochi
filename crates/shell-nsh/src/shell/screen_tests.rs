@@ -2817,3 +2817,39 @@ fn a_ticked_press_after_esc_covers_again_once_restored() {
     typed.ask(chat::compose::Input::Box(again), now);
     assert!(typed.shell.covering(), "{:?}", typed.told_box(now));
 }
+
+/// A Stop that arrives again after its cover ended and the same press covered once more is for
+/// the first press only: the second cover stays, its lease kept. Mutation: match the cover by its
+/// pair alone.
+#[test]
+fn a_duplicate_stop_leaves_the_cover_pressed_again() {
+    let now = Instant::now();
+    let mut typed = typed_ready(now);
+    typed.send_pictured(WORDS, now);
+    let excludes = snapshots(&mut typed.shell, now);
+    land(&mut typed.shell, excludes, now);
+    let exclude = drawing_exclude(&typed.stage);
+    let chat::compose::Input::Stop(first) = typed.shell.stop_for_tests() else {
+        unreachable!("a stop")
+    };
+    typed.ask(chat::compose::Input::Stop(first), now);
+    drawing_excluded(&mut typed.shell, &typed.stage, exclude, now);
+    restored(&mut typed, now);
+    assert_eq!(typed.shell.capture.stand(), Stand::Idle);
+    let source = typed.at.expect("pressed");
+    let words = WORDS.into();
+    let again = chat::boxed::BoxInput::Press { source, words };
+    typed.ask(chat::compose::Input::Box(again), now);
+    assert!(typed.shell.covering(), "the press covers again");
+    let chat::compose::Input::Stop(second) = typed.shell.stop_for_tests() else {
+        unreachable!("a stop")
+    };
+    assert_ne!(first.cover, second.cover, "{first:?} {second:?}");
+    typed.ask(chat::compose::Input::Stop(first), now);
+    assert!(typed.shell.covering(), "the second cover stays");
+    assert_ne!(
+        typed.shell.capture.stand(),
+        Stand::Idle,
+        "its lease is kept"
+    );
+}

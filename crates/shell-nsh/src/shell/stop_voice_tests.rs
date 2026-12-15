@@ -13,6 +13,7 @@ use kumochi_render::fixture as stage;
 use kumochi_shell_core::link::policy::STOP_RETRY;
 use kumochi_shell_core::presenter::Completion;
 use kumochi_shell_core::presenter::fixture as drawing;
+use kumochi_shell_core::runs::RunDisposition;
 use kumochi_shell_core::speaker::Command;
 use kumochi_shell_core::voice::source::forward;
 
@@ -103,40 +104,66 @@ impl VoiceBox {
 
     /// Kumo's box mounted as editor 9 and `words` sent from it: turn 1 goes.
     fn send(&mut self, words: &str, now: Instant) {
+        let _source = self.send_as(9, false, words, now);
+    }
+
+    /// Kumo's box mounted as editor `editor`, the slot's unsent item restored first when
+    /// `restore`, and `words` sent from it: turn 1 goes. Returns the source it pressed from.
+    fn send_as(
+        &mut self,
+        editor: u64,
+        restore: bool,
+        words: &str,
+        now: Instant,
+    ) -> kumochi_shell_core::custody::Source {
         use kumochi_shell_core::custody::{Answer, EditorId, Entered, SlotKey, Source};
 
         use super::super::super::chat::boxed::{BoxInput, BoxTold};
 
         let visit = self.visit.clone();
         let boxed = move |input| NativeEvent::Compose(visit.clone(), compose::Input::Box(input));
-        let (editor, pane) = (EditorId(9), self.shell.chat.box_pane_for_tests());
+        let (editor, pane) = (EditorId(editor), self.shell.chat.box_pane_for_tests());
         let enter = boxed(BoxInput::Enter {
             editor,
             slot: SlotKey::Kumo,
             pane,
         });
         self.deliver(enter, now);
-        let took = |owed: Owed| match owed {
-            Owed::Next(Next::Compose(compose::Told::Box(BoxTold::Entered {
-                entered: Entered::Took { write, .. },
-                ..
-            }))) => Some(write),
-            _ => None,
-        };
-        let write = (self.shell.owed.drain(..).find_map(took)).expect("the box takes Kumo's slot");
-        let at = Source {
+        let write = (self.shell.owed.drain(..))
+            .find_map(|owed| match owed {
+                Owed::Next(Next::Compose(compose::Told::Box(BoxTold::Entered {
+                    entered: Entered::Took { write, .. },
+                    ..
+                }))) => Some(write),
+                _ => None,
+            })
+            .expect("the box takes Kumo's slot");
+        let mut at = Source {
             editor,
             basis: write.generation,
             edits: 0,
         };
-        let answer = Answer::Applied(at);
-        self.deliver(
-            boxed(BoxInput::Answered {
-                id: write.id,
-                answer,
-            }),
-            now,
-        );
+        let answered = |at| BoxInput::Answered {
+            id: write.id,
+            answer: Answer::Applied(at),
+        };
+        self.deliver(boxed(answered(at)), now);
+        if restore {
+            let field = String::new();
+            self.deliver(boxed(BoxInput::Restore { source: at, field }), now);
+            let write = (self.shell.owed.drain(..))
+                .find_map(|owed| match owed {
+                    Owed::Next(Next::Compose(compose::Told::Box(BoxTold::Write(write)))) => {
+                        Some(write)
+                    }
+                    _ => None,
+                })
+                .expect("the unsent item is restored");
+            at.basis = write.generation;
+            let answer = Answer::Applied(at);
+            let id = write.id;
+            self.deliver(boxed(BoxInput::Answered { id, answer }), now);
+        }
         let source = Source { edits: 1, ..at };
         let words = words.into();
         self.deliver(boxed(BoxInput::Press { source, words }), now);
@@ -145,6 +172,7 @@ impl VoiceBox {
             .filter(|frame| matches!(frame, DataToBrain::TextSubmit { turn: 1, .. }))
             .count();
         assert_eq!(turns, 1, "turn 1 goes");
+        source
     }
 
     /// A start that counts its attempts and starts nothing.
@@ -894,10 +922,10 @@ fn a_late_named_hold_stops_only_its_drawing_and_fences_its_late_commit() {
 }
 
 /// H3: turn 1 cancelled by the box's Stop before it is named, then named late as R5 beside R6's
-/// moving scene: one exact stop cuts R5's own scene alone, R5's late commit is admitted once and
-/// cancelled back, credited, with nothing prepared after, and R6's scene takes its next step;
-/// with R5's `RunEnd` before its terminal state and after it. Mutation: a cancelled typed turn
-/// named late records no owned stop.
+/// moving scene: one exact stop cuts R5's own scene alone. R5 stays stopped after either ending
+/// alone, and its late commit is admitted, cancelled back and credited, never prepared; after
+/// both endings the stop retires. R6's next step is admitted and prepared. Both ending orders.
+/// Mutation: a cancelled typed turn named late records no owned stop.
 #[test]
 fn a_cancelled_turn_named_late_stops_only_its_drawing_and_cancels_its_late_commit() {
     for end_first in [false, true] {
@@ -935,42 +963,60 @@ fn a_cancelled_turn_named_late_stops_only_its_drawing_and_cancels_its_late_commi
         drop(voice.controls());
 
         let pair = voice.shell.session.clone().expect("pair 1");
-        let granted = pair.granted();
-        voice.shell.apply(LinkEvent::SceneData {
-            generation: 1,
-            frame: kumochi_scene::deferred::Deferred::new(
-                drawing::commit_frame(late, 0, drawing::rect("late")),
-                0,
-            ),
-            bytes: drawing::FRAME,
-        });
-        let admitted = work.try_recv().expect("the late commit is admitted once");
-        voice.deliver(NativeEvent::Prepared(Box::new(admitted)), now);
-        assert!(
-            work.is_empty(),
-            "{end_first}: nothing of R5's commit is prepared after"
-        );
-        let told = voice.controls();
-        let failed: Vec<_> = (told.iter())
-            .filter(|sent| matches!(sent, ControlToBrain::StepFailed { .. }))
-            .collect();
-        assert_eq!(
-            failed,
-            [&drawing::failed(late, 0, SceneFailure::Cancelled)],
-            "{end_first}: {told:?}"
-        );
-        assert_eq!(
-            pair.granted(),
-            granted + drawing::FRAME,
-            "{end_first}: credited"
-        );
+        let late_commit = |voice: &mut VoiceBox| {
+            let granted = pair.granted();
+            voice.shell.apply(LinkEvent::SceneData {
+                generation: 1,
+                frame: kumochi_scene::deferred::Deferred::new(
+                    drawing::commit_frame(late, 0, drawing::rect("late")),
+                    0,
+                ),
+                bytes: drawing::FRAME,
+            });
+            let admitted = work.try_recv().expect("the late commit is admitted");
+            voice.deliver(NativeEvent::Prepared(Box::new(admitted)), now);
+            assert!(work.is_empty(), "{end_first}: R5's step is never prepared");
+            let told = voice.controls();
+            let failed: Vec<_> = (told.iter())
+                .filter(|sent| matches!(sent, ControlToBrain::StepFailed { .. }))
+                .collect();
+            assert_eq!(
+                failed,
+                [&drawing::failed(late, 0, SceneFailure::Cancelled)],
+                "{end_first}: {told:?}"
+            );
+            assert_eq!(
+                pair.granted(),
+                granted + drawing::FRAME,
+                "{end_first}: credited"
+            );
+        };
+        let disposition = |voice: &VoiceBox| voice.shell.chat.runs().owned_disposition(RUN);
+        // A commit is legal only before R5's `RunEnd`; the stop holds until both endings are in.
         if end_first {
+            late_commit(&mut voice);
             run_end(&mut voice.shell, 1, RUN);
+            assert_eq!(
+                disposition(&voice),
+                RunDisposition::Stopped,
+                "after RunEnd alone"
+            );
             state(&mut voice.shell, 1, RUN, Phase::Done, None);
         } else {
             state(&mut voice.shell, 1, RUN, Phase::Done, None);
+            assert_eq!(
+                disposition(&voice),
+                RunDisposition::Stopped,
+                "after Done alone"
+            );
+            late_commit(&mut voice);
             run_end(&mut voice.shell, 1, RUN);
         }
+        assert_eq!(
+            disposition(&voice),
+            RunDisposition::Live,
+            "{end_first}: retired after both"
+        );
         voice.shell.chat_settle(now);
         assert!(
             stops(&voice.controls()).is_empty(),
@@ -989,9 +1035,53 @@ fn a_cancelled_turn_named_late_stops_only_its_drawing_and_cancels_its_late_commi
             frame: kumochi_scene::deferred::Deferred::new(next, 0),
             bytes: drawing::FRAME,
         });
-        assert!(
-            work.try_recv().is_ok(),
-            "{end_first}: R6's next step prepares"
+        let admitted = work.try_recv().expect("R6's next step is admitted");
+        voice.deliver(NativeEvent::Prepared(Box::new(admitted)), now);
+        let prepared = work.try_recv().expect("and then prepared");
+        voice.deliver(NativeEvent::Prepared(Box::new(prepared)), now);
+        assert!(work.is_empty(), "{end_first}: R6's step needs nothing more");
+    }
+}
+
+/// A Stop pressed on pair 1 for typed turn 1's R5, delivered on pair 2 after R5 ended, while pair
+/// 2's own typed turn 1 answers as R6, stops nothing: R6 still moves. Mutation: drop the stop's
+/// pair filter (`session.generation() == stop.pair`).
+#[test]
+fn a_stop_from_an_old_pair_leaves_the_new_pair_s_turn_of_the_same_number() {
+    let typed = Some(RunOrigin::Typed { turn: 1 });
+    for branch in BRANCHES {
+        let now = Instant::now();
+        let mut voice = VoiceBox::open(branch, now);
+        let first = voice.send_as(9, false, "first", now);
+        state(&mut voice.shell, 1, RUN, Phase::Answering, typed);
+        let stop = voice.press(now);
+        state(&mut voice.shell, 1, RUN, Phase::Done, None);
+        run_end(&mut voice.shell, 1, RUN);
+        voice.shell.apply(LinkEvent::State(LinkState::Reconnecting));
+        voice.shell.link.set_recorded_generation(2);
+        let pair = Session::detached(2, Incarnation(2));
+        voice.shell.apply(LinkEvent::Connected(pair));
+        voice.shell.apply(settings_at(2, DockPosition::Center));
+        let enter = NativeEvent::Chat(voice.visit.clone(), chat::Input::Enter);
+        voice.deliver(enter, now);
+        let left = chat::boxed::BoxInput::Leave {
+            source: first,
+            words: Default::default(),
+        };
+        let left = NativeEvent::Compose(voice.visit.clone(), compose::Input::Box(left));
+        voice.deliver(left, now);
+        let _second = voice.send_as(10, true, "second", now);
+        state(&mut voice.shell, 2, LATER, Phase::Answering, typed);
+        assert_eq!(voice.shell.chat.runs().stoppable(), Some(LATER));
+        drop(voice.controls());
+
+        voice.deliver(stop, now);
+        let told = voice.controls();
+        assert_eq!(stops(&told), Vec::<&ControlToBrain>::new(), "{branch:?}");
+        assert_eq!(
+            voice.shell.chat.runs().stoppable(),
+            Some(LATER),
+            "{branch:?}: pair 2's turn still moves"
         );
     }
 }

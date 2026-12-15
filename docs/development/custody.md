@@ -169,7 +169,7 @@ another slot's claim.
 | Named, then a sign-in failure before answering (`End::SignIn`) | pair and run | Home as not sent. The task stays: the brain may have stored the turn. |
 | The pair is lost | pair | Unconfirmed promotions go back to their New drafts first (`Told::Moved`), so a thread number the next brain reuses never shows them. Its waiting permits are released as refused, and every claim comes home as delivery unknown. Nothing is sent. |
 | Answering, done, any other end | pair and run | The claim ends. Answering or done also confirms a promoted New. |
-| Esc, the box's Stop, delete, main clear, erase (`veto`) | — | The claims end with nothing to return. Delete, main clear and erase also drop the slot's item. Esc and Stop return the rollbacks they settle. Esc retires any hold and the waiting intent; Stop (`Veto::StopFor`) retires only the hold it was pressed for, by gesture and pair, and leaves the waiting intent to `withdraw_of`. |
+| Esc, the box's Stop, delete, main clear, erase (`veto`) | — | The claims end with nothing to return. Delete, main clear and erase also drop the slot's item. Esc and Stop return the rollbacks they settle. Esc retires any hold and the waiting intent; Stop (`Veto::StopFor`) ends only its pair's claims for turns sent by the press, so a later turn keeps its words; it retires only the hold it was pressed for, by gesture and pair, and leaves the waiting intent to `withdraw_of`. |
 
 **Home** is one rule. If the slot is still at the generation the send spent, untouched, with no item, no
 write in flight and nothing parked: with no editor mounted the words are parked; with one, they are offered

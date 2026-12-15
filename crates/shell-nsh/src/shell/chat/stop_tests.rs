@@ -100,3 +100,37 @@ fn a_newer_waiting_send_survives_a_stale_stop() {
     chat.confirm("second");
     assert_eq!(chat.turns().len(), 1, "the waiting send goes");
 }
+
+/// CAPS-1379: a stale Stop, delivered after turn 2 was sent, keeps turn 2's words: refused,
+/// they come home to the box once. Mutation: `Veto::StopFor` clears every claim.
+#[test]
+fn a_stale_stop_keeps_a_later_turn_s_words() {
+    let mut chat = chat_open();
+    let _ = chat.send("first");
+    let _ = chat.shell.apply(typed_state(5, 1, Phase::Thinking));
+    let _ = chat.shell.apply(typed_state(5, 1, Phase::Answering));
+    let stop = chat.stop_press();
+    let _ = chat.shell.apply(typed_state(5, 1, Phase::Done));
+    let _ = chat.shell.apply(LinkEvent::Data {
+        generation: 1,
+        message: DataToShell::RunEnd { run: RunId(5) },
+        bytes: 1,
+    });
+    let _ = chat.send("second");
+    drop(chat.turns());
+    chat.ask(stop);
+    drop(chat.step());
+
+    let _ = chat.shell.apply(LinkEvent::TurnRefused {
+        generation: 1,
+        turn: 2,
+        thread: Some(ThreadId(1)),
+    });
+    let homes: Vec<_> = (chat.box_told().into_iter())
+        .filter_map(|told| match told {
+            BoxTold::Write(write) => Some(write.words.as_str().to_owned()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(homes, ["second"], "turn 2's words come home once");
+}

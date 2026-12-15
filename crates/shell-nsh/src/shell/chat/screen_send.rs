@@ -55,9 +55,9 @@ pub(super) fn taken(
 }
 
 impl ScreenSend {
-    /// The pair and turn it covers for: its identity.
-    pub(super) fn covers(&self) -> (u64, u32) {
-        (self.pair, self.turn)
+    /// Its press, by its pair and permit.
+    pub(super) fn press(&self) -> (u64, Option<u64>) {
+        (self.pair, self.owed.id())
     }
 }
 

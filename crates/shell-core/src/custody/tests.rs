@@ -1990,3 +1990,27 @@ fn a_withdrawn_wait_never_resumes_and_a_question_stays() {
     c.withdraw();
     assert!(matches!(c.confirm(kumo, &offer, &asks), Pressed::Send(_)));
 }
+
+/// The box's Stop takes back only the waiting press it saw: a newer press waiting in its place
+/// stays and resumes on the pair's ready. Mutation: `withdraw_of` closes any pending intent.
+#[test]
+fn a_stop_takes_back_only_the_wait_it_saw() {
+    let mut c = Custody::default();
+    let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+    let waits = Facts {
+        admission: Admission::Wait,
+        ..facts()
+    };
+    assert_eq!(c.press(kumo, Kind::Plain, &waits), Pressed::Waiting);
+    let seen = c.waiting().expect("the press waits");
+    let again = typed(kumo, 1);
+    assert_eq!(c.press(again, Kind::Plain, &waits), Pressed::Waiting);
+    let newer = c.waiting().expect("the newer press waits");
+    assert_ne!(newer, seen);
+    c.withdraw_of(seen);
+    assert_eq!(c.waiting(), Some(newer), "the newer press still waits");
+    assert_eq!(
+        c.heard(Heard::Ready { pair: PAIR }),
+        [Told::Resume(Ticket(newer))]
+    );
+}
