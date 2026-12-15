@@ -143,14 +143,16 @@ impl Popout {
         }
         let existing = self.window.borrow().clone();
         if let Some(window) = existing {
-            if fresh {
-                if let Some(state) = window.state() {
-                    window.set_placement(state.placement);
-                }
-                if let Some(mounted) = self.mounted.borrow().as_ref() {
+            if fresh && let Some(state) = window.state() {
+                window.set_placement(state.placement);
+            }
+            // The tab shows at once, though a refused focus (the tray's foreground lock) delays
+            // its field until the first real focus.
+            if let Some(mounted) = self.mounted.borrow().as_ref() {
+                if fresh {
                     mounted.header.admitted.set(false);
-                    mounted.header.navigation.set(self.view.selected(tab));
                 }
+                mounted.header.navigation.set(self.view.selected(tab));
             }
             window.focus();
             if !fresh {
