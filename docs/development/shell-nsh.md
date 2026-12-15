@@ -3286,7 +3286,8 @@ one adapter, and a non-CPU OpenGL adapter ranks ahead of WARP, so a machine whos
 when its OpenGL driver works. Nothing retries another adapter after that pick, and a device it
 refuses leaves shaders unavailable. Vulkan is left out to keep the download small (OSC-1695).
 The trade-off: a machine where Vulkan used to be chosen and work, with no hardware Direct3D 12
-adapter, now gets OpenGL if its driver is usable, else WARP, else Kumo's plain pose. The
+adapter, now gets OpenGL if its device opens, else Kumo's plain pose; WARP draws only when it
+is the adapter picked. The
 engine's patch moves `vulkan` to a non-Windows dependency table, and `vendor/nsh-gpu` (the
 published 0.9.0 with its `patch.diff`) asks wgpu for no back ends itself, which would otherwise
 turn Vulkan back on. Other systems keep it.
