@@ -1026,9 +1026,9 @@ flowchart LR
   keys, and an input counter. So the Mac stays voice only.
 - **Not wired yet.** Narration, the plain escape, activity and run changes do nothing: this shell asks for plain narration and has no run state to update. Where it doesn't
   draw, the shell starts neither the drawing owner nor `text_profiles`, so it measures
-  nothing, opens no host and refuses every drawing. What the next parts inherit:
-  - Every frame is a live run's (`RunDisposition::Live`), so a stopped run's late commit is still
-    prepared and shown until this shell records stopped runs and maps them through `scene_disposition`.
+  nothing, opens no host and refuses every drawing. Where it draws, each scene frame carries its
+  run's `scene_disposition`, so a stopped run's later commit is admitted and dropped, and a hold's
+  run named after its hold ended is stopped through `hold_run_stop`, as the GPUI shell does.
 - **Draw timing.** A Gate build's `--draw-timing` gives the pump the replay's question. It
   stands in for a hold: once its pair admits turns, `ask_fixture` wakes the stage as a hold's
   start does and sends the question once the stage has reported `Warmed` (or stopped, so a
