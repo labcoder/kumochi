@@ -205,7 +205,7 @@ fn a_waiting_mark_is_judged_after_its_name_and_before_later_marks() {
             assert_eq!(credit(&effects), 3 * FRAME);
             assert_eq!(p.marks_owner(), None);
         } else {
-            assert_eq!(controls(&effects), [] as [&ControlToBrain; 0]);
+            assert_eq!(controls(&effects).len(), 0);
             assert_eq!(p.marks_owner(), Some((RUN, MARKS)));
             let effects = p.completed(only_admission(effects).run(), now).unwrap();
             assert_eq!(controls(&effects), [&skipped(SECOND)]);
