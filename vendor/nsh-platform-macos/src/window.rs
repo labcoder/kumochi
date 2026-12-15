@@ -629,6 +629,10 @@ impl Sight {
     fn placed(self) -> bool {
         self.shown && !self.minimized && self.on_screen
     }
+
+    fn can_reopen(self, active: bool, has_key: bool) -> bool {
+        active && !has_key && (self.shown || self.minimized)
+    }
 }
 
 /// The root view the surface's display link is made from
@@ -1268,6 +1272,13 @@ fn request(surface: &Rc<Surface>, id: NodeId, request: &WindowRequest) {
         WindowRequest::Show => show(surface, id, &window, false),
         WindowRequest::Hide => hide(surface, id, &window),
         WindowRequest::Focus => show(surface, id, &window, true),
+        WindowRequest::Reopen => {
+            let app = NSApplication::sharedApplication(mtm);
+            let sight = Sight::of(&window, &app);
+            if sight.can_reopen(app.isActive() && !app.isHidden(), app.keyWindow().is_some()) {
+                window.makeKeyAndOrderFront(None);
+            }
+        }
         WindowRequest::Close => close_request(surface, id, &window),
         WindowRequest::Minimize => {
             window.miniaturize(None);
@@ -2997,6 +3008,25 @@ mod tests {
         assert!(!direct_restore(false, true, true));
         assert!(!direct_restore(true, false, true));
         assert!(!direct_restore(true, true, false));
+    }
+
+    #[test]
+    fn a_delayed_reopen_cannot_reclaim_activation_or_displace_a_key_window() {
+        let mut target = Sight {
+            shown: false,
+            minimized: false,
+            on_screen: true,
+            occluded: true,
+        };
+        assert!(!target.can_reopen(true, false));
+        target.minimized = true;
+        assert!(target.can_reopen(true, false));
+        assert!(!target.can_reopen(false, false));
+        assert!(!target.can_reopen(true, true));
+        target.shown = true;
+        target.minimized = false;
+        assert!(target.can_reopen(true, false));
+        assert!(!target.can_reopen(false, false));
     }
 
     #[test]

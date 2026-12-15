@@ -1047,6 +1047,9 @@ pub enum WindowRequest {
     /// Shows it, brings it to the front of its level and focuses it (the
     /// app activates).
     Focus,
+    /// Raises or restores it on an OS reopen, without activating the app.
+    #[cfg(target_os = "macos")]
+    Reopen,
     /// Closes it, whatever `closeOnPress` says (the main window: as the
     /// user closing it, the app ends with its last window).
     Close,

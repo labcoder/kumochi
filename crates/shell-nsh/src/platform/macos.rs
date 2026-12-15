@@ -168,7 +168,7 @@ impl Host for Mac {
             if let Some((state, window)) = target
                 && !state.focused
             {
-                window.focus();
+                window.reopen();
             }
         });
     }

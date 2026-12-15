@@ -84,7 +84,12 @@ mod mac_switcher {
         core.reopened();
         commands(core)
             .filter_map(|(id, command)| {
-                (command == DesktopCommand::Request(WindowRequest::Focus)).then_some(id)
+                assert_ne!(
+                    command,
+                    DesktopCommand::Request(WindowRequest::Focus),
+                    "a delayed reopen must never force activation"
+                );
+                (command == DesktopCommand::Request(WindowRequest::Reopen)).then_some(id)
             })
             .collect()
     }

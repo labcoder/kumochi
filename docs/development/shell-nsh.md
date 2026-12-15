@@ -103,8 +103,11 @@ Mac switcher. NativeShell's `taskbar` attribute alone doesn't put the app in the
 the switcher asks AppKit for regular activation policy while either window is open, and accessory
 again when the last one closes or returns to the dock. NativeShell can report a hidden app window
 before its first frame. Only its first shown or minimized state admits that opening to the switcher;
-switching away or hiding the entire app later doesn't retire it. A Dock reopen focuses an existing
+switching away or hiding the entire app later doesn't retire it. A Dock reopen targets an existing
 normal window, preferring a non-minimized one, never the ambient dock, panel or quit dialog.
+NativeShell's Mac-only `Reopen` request rechecks that the app is active and unhidden with no key
+window before raising or restoring its target. Unlike explicit `Focus`, it never activates the app,
+so a delayed request can't take back the keyboard after a switch away.
 
 The Mac runner's `on_user_quit` hook sends Quit from the Dock, app menu or Command-Q to the
 same pump decision as tray Quit, including the working-task warning and Cancel. AppKit's
@@ -2939,8 +2942,9 @@ applies each call's steps at once.
 
 ## Quit
 
-The tray asks for confirmation only when the current brain says a task is Working and the
-confirmed warning preference is enabled. An ordinary reply is not a task. The separate question
+The tray, Settings and native Mac user Quit share one confirmation decision: ask only when
+the current brain says a task is Working and the confirmed warning preference is enabled.
+An ordinary reply is not a task. The separate question
 opens centered on the primary display with Cancel focused; Escape and the close button cancel.
 **Don't show this again** starts unchecked and is saved only when the user presses Quit. For a
 checked Quit, the pump waits up to two seconds for the current connection's authoritative settings

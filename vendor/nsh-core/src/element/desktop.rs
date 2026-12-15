@@ -342,6 +342,12 @@ impl WindowRef {
         self.command(DesktopCommand::Request(WindowRequest::Focus));
     }
 
+    /// Answers a Dock or Finder reopen while the app still has activation.
+    #[cfg(target_os = "macos")]
+    pub fn reopen(&self) {
+        self.command(DesktopCommand::Request(WindowRequest::Reopen));
+    }
+
     /// Closes it, whatever `close_on_press` says. A [`window`] reports it
     /// to [`Window::on_open_change`] with [`WindowCloseCause::Close`], so
     /// the app's `open` state follows. Only this window closes; the app's
