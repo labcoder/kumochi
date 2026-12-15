@@ -57,8 +57,18 @@ pub(crate) fn request(surface: &Rc<Surface>, id: u32, request: &FileRequest) {
                 .unwrap_or_else(|e| EventPayload::file_failed(id, e.message()));
             control.dispatch_event(ROOT_ID, EventKind::FileRequest, answer);
         });
+    answer_unstarted(spawned, id, |answer| {
+        surface.event(ROOT_ID, EventKind::FileRequest, answer);
+    });
+}
+
+/// Answers request `id` through `answer` with the failure when its thread
+/// couldn't start, so whoever awaits it isn't left waiting for good
+/// (Modified for Kumochi).
+fn answer_unstarted<T>(spawned: std::io::Result<T>, id: u32, answer: impl FnOnce(EventPayload)) {
     if let Err(e) = spawned {
         log::warn!("cannot carry out a file request: {e}");
+        answer(EventPayload::file_failed(id, e.to_string()));
     }
 }
 
@@ -333,4 +343,27 @@ fn trash(path: &Path) -> windows::core::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A request whose thread can't start is answered failed at once, so
+    /// whoever awaits it doesn't wait for good; one that started isn't
+    /// answered here (Modified for Kumochi). Mutation: only log the failure.
+    #[test]
+    fn a_request_whose_thread_cannot_start_is_answered_failed() {
+        // No address space holds a stack this size, so the thread can't start.
+        let unstarted = std::thread::Builder::new().stack_size(1 << 62).spawn(|| {});
+        let mut answered = Vec::new();
+        answer_unstarted(unstarted, 7, |answer| answered.push(answer));
+        let [EventPayload::FileRequest { id, paths, error }] = answered.as_slice() else {
+            panic!("one failed answer, got {answered:?}");
+        };
+        assert_eq!((*id, paths.len(), error.is_some()), (7, 0, true));
+        let mut answered = Vec::new();
+        answer_unstarted(Ok(()), 7, |answer| answered.push(answer));
+        assert_eq!(answered, []);
+    }
 }
