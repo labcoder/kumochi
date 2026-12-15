@@ -542,7 +542,7 @@ impl<H: Host> Graph<H> {
         let n = &self.nodes[id as usize];
         n.kind == Kind::Memo
             && if n.disposed {
-                n.updated_at.is_none()
+                !n.disposing && n.updated_at.is_none()
             } else {
                 n.state != CLEAN || n.failed
             }
@@ -986,6 +986,7 @@ impl<H: Host> Graph<H> {
             n.kind = Kind::Free;
         }
         self.companions.clear();
+        self.retired.clear();
     }
 
     /// Makes live root `root` go with live owner `owner` ([`dispose_with`]).
@@ -1237,8 +1238,8 @@ pub fn update_computation<H: Host>(h: H, id: u32) {
     n.failed = false;
     n.orphaned = false;
     clean_node(h, id);
-    // A cleanup let the node go: nothing runs in its slot.
-    if g(h).left(id, generation) {
+    // A cleanup let the node go: nothing runs in its slot, nor in a retired one.
+    if g(h).left(id, generation) || g(h).nodes[id as usize].disposed {
         return;
     }
     let exec = g(h).exec;
@@ -1424,7 +1425,7 @@ fn notify_observers<H: Host>(h: H, id: u32) {
 /// another reference to the value.
 pub fn read<H: Host>(h: H, id: u32) -> H::Value {
     let n = &g(h).nodes[id as usize];
-    if n.kind == Kind::Memo && n.disposed && n.updated_at.is_none() {
+    if n.kind == Kind::Memo && n.disposed && !n.disposing && n.updated_at.is_none() {
         first_value(h, id);
     } else if n.kind == Kind::Memo && !n.disposed && (n.state != CLEAN || n.failed) {
         let (generation, last) = (n.generation, h.dup(&n.value));

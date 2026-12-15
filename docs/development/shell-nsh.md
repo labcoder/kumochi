@@ -3341,8 +3341,8 @@ with `resume_unwind`, and Kumochi's release profile is `panic = "abort"`, so the
 Now a node disposed while any run is on the stack keeps its slot, generation and last value until
 the outermost run returns (`release_retired`), so the rest of the run reads what it last saw. A memo
 let go before it had a value computes once, untracked, on its first read. Probes (`try_get`,
-`try_set`, `is_live`, element refs and animated values) already call such a node gone, and a write
-to it goes nowhere. A run that replaces N rows peaks at about 2N slots until it returns. The same
+`try_set`, `is_live`, element refs and animated values) already call such a node gone. `set` on
+such a signal is dropped, while `update` stores its value, observed by no one. A run that replaces N rows peaks at about 2N slots until it returns. The same
 abort makes the component-failure display test-only in release: any other panic in a component
 still ends the shell, and so would one inside `svg::guarded`, which Kumochi doesn't use for
 untrusted SVG today.

@@ -264,13 +264,14 @@ fn a_memo_made_after_its_run_was_let_go_computes_once_when_read() {
             let n = trigger.get();
             if n == 1 {
                 set_owner.get().expect("the owner").dispose();
-                let counted = counted.clone();
+                let (counted, made) = (counted.clone(), counted.clone());
                 // Made under no live owner: it has no value until it is read.
                 let late = computed(move || {
                     counted.set(counted.get() + 1);
                     sibling.get() * 2
                 });
-                saw.borrow_mut().extend([late.get(), late.get()]);
+                saw.borrow_mut()
+                    .extend([made.get(), late.get_untracked(), late.get()]);
             }
             n
         });
@@ -278,7 +279,7 @@ fn a_memo_made_after_its_run_was_let_go_computes_once_when_read() {
     });
     owner_cell.set(Some(owner));
     trigger.set(1);
-    assert_eq!(*seen.borrow(), [10, 10]);
+    assert_eq!(*seen.borrow(), [0, 10, 10], "no run before the first read");
     assert_eq!(runs.get(), 1, "computed on its first read only");
     assert!(runtime.take_failures().is_empty());
 }
@@ -993,10 +994,16 @@ fn a_disposed_run_finishes_through_all_guards() {
         let owner_cell: Rc<Cell<Option<Owner>>> = Rc::default();
         let root_cleaned = Rc::new(Cell::new(false));
         let still_ran = Rc::new(Cell::new(false));
-        let (oc, rc, sr) = (owner_cell.clone(), root_cleaned.clone(), still_ran.clone());
+        let made_root: Rc<Cell<Option<Owner>>> = Rc::default();
+        let (oc, rc, sr, mr) = (
+            owner_cell.clone(),
+            root_cleaned.clone(),
+            still_ran.clone(),
+            made_root.clone(),
+        );
         let (owner, ()) = create_root(move || {
             let sibling = signal(1);
-            let (oc, rc, sr) = (oc.clone(), rc.clone(), sr.clone());
+            let (oc, rc, sr, mr) = (oc.clone(), rc.clone(), sr.clone(), mr.clone());
             computed(move || {
                 let n = trigger.get();
                 if n == 1 {
@@ -1011,10 +1018,11 @@ fn a_disposed_run_finishes_through_all_guards() {
                         Kind::OwnerRun => other_owner.run(dispose_and_read),
                         Kind::CreateRoot => {
                             let rc = rc.clone();
-                            let _ = create_root(move || {
+                            let (root, ()) = create_root(move || {
                                 cleanup(move || rc.set(true));
                                 dispose_and_read();
                             });
+                            mr.set(Some(root));
                         }
                     }
                     sr.set(true);
@@ -1036,6 +1044,11 @@ fn a_disposed_run_finishes_through_all_guards() {
                 !root_cleaned.get(),
                 "a root the finished run made is its caller's to dispose"
             );
+            made_root
+                .get()
+                .expect("the run returned its root")
+                .dispose();
+            assert!(root_cleaned.get(), "its caller disposes it");
         }
         other_owner.dispose();
         outer.dispose();

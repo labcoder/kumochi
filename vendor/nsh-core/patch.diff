@@ -1388,7 +1388,7 @@ index 465d4f80..c845ade7 100644
  }
  
 diff --git a/src/element/reactive/tests.rs b/src/element/reactive/tests.rs
-index 0591f592..de047d3d 100644
+index 0591f592..2f9891d5 100644
 --- a/src/element/reactive/tests.rs
 +++ b/src/element/reactive/tests.rs
 @@ -143,24 +143,26 @@ fn a_stored_value_of_a_disposed_owner_is_skipped_by_try_with() {
@@ -1495,7 +1495,7 @@ index 0591f592..de047d3d 100644
      assert!(
          runtime.take_failures().is_empty(),
          "disposal during a nested read is no failure"
-@@ -238,6 +248,112 @@ fn a_computation_disposed_in_a_nested_read_stops_quietly() {
+@@ -238,6 +248,113 @@ fn a_computation_disposed_in_a_nested_read_stops_quietly() {
      outer.dispose();
  }
  
@@ -1515,13 +1515,14 @@ index 0591f592..de047d3d 100644
 +            let n = trigger.get();
 +            if n == 1 {
 +                set_owner.get().expect("the owner").dispose();
-+                let counted = counted.clone();
++                let (counted, made) = (counted.clone(), counted.clone());
 +                // Made under no live owner: it has no value until it is read.
 +                let late = computed(move || {
 +                    counted.set(counted.get() + 1);
 +                    sibling.get() * 2
 +                });
-+                saw.borrow_mut().extend([late.get(), late.get()]);
++                saw.borrow_mut()
++                    .extend([made.get(), late.get_untracked(), late.get()]);
 +            }
 +            n
 +        });
@@ -1529,7 +1530,7 @@ index 0591f592..de047d3d 100644
 +    });
 +    owner_cell.set(Some(owner));
 +    trigger.set(1);
-+    assert_eq!(*seen.borrow(), [10, 10]);
++    assert_eq!(*seen.borrow(), [0, 10, 10], "no run before the first read");
 +    assert_eq!(runs.get(), 1, "computed on its first read only");
 +    assert!(runtime.take_failures().is_empty());
 +}
@@ -1608,7 +1609,7 @@ index 0591f592..de047d3d 100644
  #[test]
  #[should_panic(expected = "after its owner was disposed")]
  fn reading_a_disposed_signal_panics() {
-@@ -801,13 +917,19 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
+@@ -801,13 +918,19 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
      let cleaned = Rc::new(Cell::new(false));
      let leaked_signal: Rc<Cell<Option<Signal<i32>>>> = Rc::default();
      let runs = Rc::new(RefCell::new(0));
@@ -1631,7 +1632,7 @@ index 0591f592..de047d3d 100644
              let c2 = c.clone();
              let ls2 = ls.clone();
              let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-@@ -820,7 +942,6 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
+@@ -820,7 +943,6 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
              }));
              assert!(caught.is_err());
              assert_eq!(Owner::current(), before_owner);
@@ -1639,7 +1640,7 @@ index 0591f592..de047d3d 100644
              // Listener was restored.
              watched.get();
              *r.borrow_mut() += 1;
-@@ -828,6 +949,12 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
+@@ -828,6 +950,12 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
          watched
      });
      assert!(!graph().in_round());
@@ -1652,7 +1653,7 @@ index 0591f592..de047d3d 100644
      assert!(cleaned.get(), "cleanup of failed root ran");
      assert_eq!(
          leaked_signal.get().expect("signal made").try_get(),
-@@ -841,7 +968,7 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
+@@ -841,7 +969,7 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
  }
  
  #[test]
@@ -1661,7 +1662,39 @@ index 0591f592..de047d3d 100644
      #[derive(Clone, Copy)]
      enum Kind {
          Batch,
-@@ -897,15 +1024,18 @@ fn disposed_run_unwinds_cleanly_through_all_guards() {
+@@ -866,10 +994,16 @@ fn disposed_run_unwinds_cleanly_through_all_guards() {
+         let owner_cell: Rc<Cell<Option<Owner>>> = Rc::default();
+         let root_cleaned = Rc::new(Cell::new(false));
+         let still_ran = Rc::new(Cell::new(false));
+-        let (oc, rc, sr) = (owner_cell.clone(), root_cleaned.clone(), still_ran.clone());
++        let made_root: Rc<Cell<Option<Owner>>> = Rc::default();
++        let (oc, rc, sr, mr) = (
++            owner_cell.clone(),
++            root_cleaned.clone(),
++            still_ran.clone(),
++            made_root.clone(),
++        );
+         let (owner, ()) = create_root(move || {
+             let sibling = signal(1);
+-            let (oc, rc, sr) = (oc.clone(), rc.clone(), sr.clone());
++            let (oc, rc, sr, mr) = (oc.clone(), rc.clone(), sr.clone(), mr.clone());
+             computed(move || {
+                 let n = trigger.get();
+                 if n == 1 {
+@@ -884,10 +1018,11 @@ fn disposed_run_unwinds_cleanly_through_all_guards() {
+                         Kind::OwnerRun => other_owner.run(dispose_and_read),
+                         Kind::CreateRoot => {
+                             let rc = rc.clone();
+-                            let _ = create_root(move || {
++                            let (root, ()) = create_root(move || {
+                                 cleanup(move || rc.set(true));
+                                 dispose_and_read();
+                             });
++                            mr.set(Some(root));
+                         }
+                     }
+                     sr.set(true);
+@@ -897,15 +1032,23 @@ fn disposed_run_unwinds_cleanly_through_all_guards() {
          });
          owner_cell.set(Some(owner));
          trigger.set(1);
@@ -1680,6 +1713,11 @@ index 0591f592..de047d3d 100644
 +                !root_cleaned.get(),
 +                "a root the finished run made is its caller's to dispose"
 +            );
++            made_root
++                .get()
++                .expect("the run returned its root")
++                .dispose();
++            assert!(root_cleaned.get(), "its caller disposes it");
          }
          other_owner.dispose();
          outer.dispose();
@@ -1786,7 +1824,7 @@ index b82ecd1..6654bc3 100644
              os: Os::default(),
              platform: None,
 diff --git a/src/reactive.rs b/src/reactive.rs
-index b2b68639..7109d6c7 100644
+index b2b68639..47d91f01 100644
 --- a/src/reactive.rs
 +++ b/src/reactive.rs
 @@ -261,6 +261,11 @@ pub struct Graph<H: Host> {
@@ -1841,7 +1879,7 @@ index b2b68639..7109d6c7 100644
 -        n.kind == Kind::Memo && !n.disposed && (n.state != CLEAN || n.failed)
 +        n.kind == Kind::Memo
 +            && if n.disposed {
-+                n.updated_at.is_none()
++                !n.disposing && n.updated_at.is_none()
 +            } else {
 +                n.state != CLEAN || n.failed
 +            }
@@ -1861,7 +1899,26 @@ index b2b68639..7109d6c7 100644
      /// Whether a live owner owns what runs now.
      pub fn has_owner(&self) -> bool {
          self.is_live_owner(self.owner)
-@@ -1255,6 +1271,10 @@ fn run_computation<H: Host>(h: H, id: u32, time: u64) {
+@@ -970,6 +986,7 @@ impl<H: Host> Graph<H> {
+             n.kind = Kind::Free;
+         }
+         self.companions.clear();
++        self.retired.clear();
+     }
+ 
+     /// Makes live root `root` go with live owner `owner` ([`dispose_with`]).
+@@ -1221,8 +1238,8 @@ pub fn update_computation<H: Host>(h: H, id: u32) {
+     n.failed = false;
+     n.orphaned = false;
+     clean_node(h, id);
+-    // A cleanup let the node go: nothing runs in its slot.
+-    if g(h).left(id, generation) {
++    // A cleanup let the node go: nothing runs in its slot, nor in a retired one.
++    if g(h).left(id, generation) || g(h).nodes[id as usize].disposed {
+         return;
+     }
+     let exec = g(h).exec;
+@@ -1255,6 +1272,10 @@ fn run_computation<H: Host>(h: H, id: u32, time: u64) {
      graph.leave_listener(listener);
      graph.leave_owner(owner);
      graph.leave_running(running);
@@ -1872,7 +1929,7 @@ index b2b68639..7109d6c7 100644
      // The run let the node go (its owner was disposed: a list letting a
      // cell's content go) and its slot was freed, maybe made another node
      // since: the result is no one's.
-@@ -1295,8 +1315,15 @@ fn run_computation<H: Host>(h: H, id: u32, time: u64) {
+@@ -1295,8 +1316,15 @@ fn run_computation<H: Host>(h: H, id: u32, time: u64) {
      };
      let n = &mut graph.nodes[id as usize];
      if n.disposed {
@@ -1890,18 +1947,18 @@ index b2b68639..7109d6c7 100644
          return;
      }
      if n.updated_at.is_none_or(|t| t <= time) {
-@@ -1397,7 +1424,9 @@ fn notify_observers<H: Host>(h: H, id: u32) {
+@@ -1397,7 +1425,9 @@ fn notify_observers<H: Host>(h: H, id: u32) {
  /// another reference to the value.
  pub fn read<H: Host>(h: H, id: u32) -> H::Value {
      let n = &g(h).nodes[id as usize];
 -    if n.kind == Kind::Memo && !n.disposed && (n.state != CLEAN || n.failed) {
-+    if n.kind == Kind::Memo && n.disposed && n.updated_at.is_none() {
++    if n.kind == Kind::Memo && n.disposed && !n.disposing && n.updated_at.is_none() {
 +        first_value(h, id);
 +    } else if n.kind == Kind::Memo && !n.disposed && (n.state != CLEAN || n.failed) {
          let (generation, last) = (n.generation, h.dup(&n.value));
          if n.state == STALE || n.failed {
              update_computation(h, id);
-@@ -1422,6 +1451,39 @@ pub fn read<H: Host>(h: H, id: u32) -> H::Value {
+@@ -1422,6 +1452,39 @@ pub fn read<H: Host>(h: H, id: u32) -> H::Value {
      h.dup(&graph.nodes[id as usize].value)
  }
  
@@ -1941,7 +1998,7 @@ index b2b68639..7109d6c7 100644
  /// Solid's `cleanNode`: unlinks the node's sources, disposes what it owns
  /// and runs its cleanups.
  fn clean_node<H: Host>(h: H, id: u32) {
-@@ -1487,9 +1549,16 @@ pub fn dispose<H: Host>(h: H, id: u32) {
+@@ -1487,9 +1550,16 @@ pub fn dispose<H: Host>(h: H, id: u32) {
      n.disposing = false;
      n.state = CLEAN;
      n.orphaned = false;
@@ -1960,7 +2017,7 @@ index b2b68639..7109d6c7 100644
          if let Some(f) = func {
              h.free_func(f);
          }
-@@ -1499,6 +1568,30 @@ pub fn dispose<H: Host>(h: H, id: u32) {
+@@ -1499,6 +1569,30 @@ pub fn dispose<H: Host>(h: H, id: u32) {
      }
  }
  
