@@ -6,13 +6,13 @@ use std::rc::Rc;
 use kumochi_protocol::message::{Phase, ThreadId};
 use kumochi_shell_core::custody::SlotKey;
 use kumochi_shell_core::strings::{Strings, Text};
-use kumochi_shell_core::tasks::{Ago, Group, List, Open, Pending, Sleeping, ago};
+use kumochi_shell_core::tasks::{Ago, Group, List, Open, Pending, Sleeping, Tally, ago};
 use nsh_base::{button, theme};
 use nsh_core::element::{
     Accessible, AdaptiveColor, Element, ElementRef, FontWeight, IntoElement, IntoReactive,
     ParentElement, ReadSignal, SharedString, Signal, StyleRefinement, Styled, cleanup, computed,
-    each, effect, element_ref, px, request_animation_frame, scroll, signal, stored, text,
-    untracked, use_context, view, when,
+    each, effect, element_ref, provide_context, px, request_animation_frame, scroll, signal,
+    stored, text, untracked, use_context, view, when,
 };
 use nsh_core::{LiveRegion, SubmitBehavior};
 
@@ -27,6 +27,10 @@ use crate::ui::control::{Pressable, clear};
 use crate::ui::focus::{self, keep_focus};
 use crate::ui::text::{body, heading, muted};
 use crate::ui::theme::{Size, Tone, length, text_input};
+
+/// The one open reply field's part, which the overview watches for the focus.
+#[derive(Clone, Copy)]
+struct Reply(ElementRef);
 
 /// What both hosts' Tasks tabs show: the pump's projection, the search field's words and the one
 /// open reply field.
@@ -77,16 +81,24 @@ impl TasksState {
         }
     }
 
-    /// The pump's cards. A notice goes with its card, so one whose card left a ready list doesn't
-    /// show again if the card comes back; a list offline or loading keeps it.
+    /// The pump's cards. A notice goes with its card, and an open reply with its card's Needs you,
+    /// so neither shows again if the card comes back; a list offline or loading keeps them.
     pub(crate) fn show(self, cards: Cards) {
         let listed = |thread| {
             (cards.groups.iter()).any(|(_, group)| group.iter().any(|card| card.id == thread))
         };
-        if cards.list == List::Ready
-            && (self.notice).with_untracked(|n| n.is_some_and(|(thread, _)| !listed(thread)))
-        {
-            self.notice.set(None);
+        if cards.list == List::Ready {
+            if (self.notice).with_untracked(|n| n.is_some_and(|(thread, _)| !listed(thread))) {
+                self.notice.set(None);
+            }
+            let asks = |thread| {
+                (cards.groups.iter()).any(|(group, held)| {
+                    *group == Group::NeedsYou && held.iter().any(|card| card.id == thread)
+                })
+            };
+            if (self.answering).with_untracked(|open| open.is_some_and(|thread| !asks(thread))) {
+                self.answering.set(None);
+            }
         }
         self.cards.set(cards);
     }
@@ -149,8 +161,6 @@ impl TasksState {
     }
 }
 
-// shortcut: only Browse's first page shows, so "Show sleeping" counts the sleeping tasks on that
-// page, not the brain's count across every page; see the follow-up for paging and per-state counts.
 // The wide overview lays the same groups out in columns (`board`) while `wide` holds.
 #[expect(
     clippy::too_many_lines,
@@ -168,9 +178,14 @@ pub(crate) fn content(
     let (listed, on_board) = (element_ref(), element_ref());
     let boarding = move || wide() && cards.with(|c| !c.groups.is_empty());
     keep_focus(listed, move || !wide(), home.clone());
-    keep_focus(on_board, boarding, home);
+    keep_focus(on_board, boarding, home.clone());
+    // The open reply, wherever its card is: a page that drops the card drops the reply with it,
+    // and the focus it held moves to the tab from here, since the card's own watch goes too.
+    let reply = element_ref();
+    provide_context(Reply(reply));
+    keep_focus(reply, move || state.answering.get().is_some(), home);
     let (searched, hide, show, unhide) = (send.clone(), send.clone(), send.clone(), send.clone());
-    let (start, begin, laid) = (send.clone(), send.clone(), send);
+    let (start, begin, laid, turn) = (send.clone(), send.clone(), send.clone(), send);
     let empty = move || cards.with(none_yet);
     let hidden_when_empty = move |s: StyleRefinement| if empty() { s.hidden() } else { s };
     let hidden = move || cards.with(|c| c.hidden);
@@ -295,7 +310,8 @@ pub(crate) fn content(
                                 || false,
                                 move || hide(TasksInput::Sleeping(Sleeping::Hidden)),
                             ))
-                        })),
+                        }))
+                        .child(pager::pager(cards, |open| open == Open::Overview, turn)),
                 ),
         )
 }
@@ -465,6 +481,13 @@ fn none_yet(cards: &Cards) -> bool {
         && cards.hidden == 0
         && cards.searched.is_none()
         && !cards.too_long
+        && !elsewhere(cards)
+}
+
+/// The shown page holds no card, but a turn is offered or, outside a search, the list's other
+/// pages hold tasks.
+fn elsewhere(cards: &Cards) -> bool {
+    cards.pager.is_some() || (cards.searched.is_none() && cards.tally != Tally::default())
 }
 
 /// The empty state, centred: the title, its line close under it, then New task.
@@ -526,7 +549,9 @@ fn status(cards: &Cards, strings: &Strings) -> (String, String) {
         List::Failed => one(Text::ThreadsFailed),
         _ if cards.too_long => one(Text::ThreadSearchTooLong),
         List::Loading => one(Text::TasksLoading),
-        List::Ready if !cards.groups.is_empty() || cards.hidden > 0 => Default::default(),
+        List::Ready if !cards.groups.is_empty() || cards.hidden > 0 || elsewhere(cards) => {
+            Default::default()
+        }
         List::Ready => match &cards.searched {
             Some(words) => (strings.with_words(Text::TasksNoMatch, words), String::new()),
             None => (
@@ -581,7 +606,7 @@ fn group_view<S: Fn(TasksInput) + Clone + 'static>(
                         .text_color(move || ink(group)),
                 )
                 .child(muted(move || {
-                    item.with(|(_, cards)| cards.len().to_string())
+                    state.cards.with(|c| c.tally.of(group).to_string())
                 }))
                 .child(view().flex_1())
                 .child(when(hidable, move || {
@@ -624,9 +649,8 @@ fn card_view(
     let id = card.with_untracked(|card| card.id);
     let pending = move || card.with(|card| card.pending);
     let open = move || group == Group::NeedsYou && state.answering.get() == Some(id);
-    // A reply that closes (sent, or the card leaving) takes the focus in it away; it goes to the tab.
-    let part = element_ref();
-    keep_focus(part, open, focus::home());
+    // The overview hands the focus a closing reply held to the tab.
+    let part = use_context::<Reply>().map_or_else(element_ref, |Reply(part)| part);
     let (replied, named) = (Rc::clone(&strings), Rc::clone(&strings));
     let notice = notice_line(state, id, &strings);
     let opens = send.clone();
@@ -1005,6 +1029,8 @@ fn dot(group: Group, size: f32) -> impl IntoElement {
 
 #[path = "tasks_view/board.rs"]
 mod board;
+#[path = "tasks_view/pager.rs"]
+mod pager;
 pub(crate) use board::sidebar;
 
 #[path = "tasks_view/stopped.rs"]

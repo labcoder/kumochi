@@ -254,7 +254,12 @@ impl Binding {
             return;
         };
         if self.current(serial, Target::Practice(owner, chord)) {
-            self.move_to(Stage::Idle, Some(Feedback::Practiced(outcome)));
+            let feedback = Some(Feedback::Practiced(outcome));
+            if outcome == Practiced::HoldDetected {
+                self.feedback = feedback;
+            } else {
+                self.move_to(Stage::Idle, feedback);
+            }
         }
     }
 

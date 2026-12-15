@@ -1026,9 +1026,9 @@ flowchart LR
   keys, and an input counter. So the Mac stays voice only.
 - **Not wired yet.** Narration, the plain escape, activity and run changes do nothing: this shell asks for plain narration and has no run state to update. Where it doesn't
   draw, the shell starts neither the drawing owner nor `text_profiles`, so it measures
-  nothing, opens no host and refuses every drawing. What the next parts inherit:
-  - Every frame is a live run's (`RunDisposition::Live`), so a stopped run's late commit is still
-    prepared and shown until this shell records stopped runs and maps them through `scene_disposition`.
+  nothing, opens no host and refuses every drawing. Where it draws, each scene frame carries its
+  run's `scene_disposition`, so a stopped run's later commit is admitted and dropped, and a hold's
+  run named after its hold ended is stopped through `hold_run_stop`, as the GPUI shell does.
 - **Draw timing.** A Gate build's `--draw-timing` gives the pump the replay's question. It
   stands in for a hold: once its pair admits turns, `ask_fixture` wakes the stage as a hold's
   start does and sends the question once the stage has reported `Warmed` (or stopped, so a
@@ -1976,8 +1976,8 @@ line with an ellipsis, so a long summary never takes the title's room; Working's
 time sit on the title's row. Working holds one card at most, with "One task works at a time."
 under it.
 Sleeping labels use muted foreground for legibility; their decorative crescent stays subtle.
-Sleeping is hidden until "Show sleeping · n", where n counts the sleeping tasks this page holds
-(`Overview::hidden`), not the brain's count across every page. Hide beside Sleeping's header puts
+Sleeping is hidden until "Show sleeping · n", where n counts every sleeping task the list holds
+(`Overview::hidden`, from the page's `TaskTotals`). Hide beside Sleeping's header puts
 it away, or "Hide sleeping" at the foot while the page holds none; a sleeping search hit shows
 while Sleeping is hidden, with no Hide. The choice lives in the pump for the session, so the panel
 and the window share it. Before or
@@ -2121,8 +2121,17 @@ back the words and a notice. Nothing sends them again automatically. An edit, an
 explicit retry of restored words uses a fresh draft. Closing and reopening the same card keeps
 its draft. Losing the pair, deleting the task or naming the run retires the receipt.
 
-shortcut: the overview shows Browse's first page; card times refresh with each change or visit,
-not on a timer.
+"Previous tasks" and "More tasks" (`tasks_view/pager.rs`) sit under the overview, list or board,
+or, with a task open in a wide window, in the sidebar. Each shows while the shown page offers its
+turn. A press carries the `Pager` it was offered with: the visit, the open target and the
+`Paging`. The pump turns the page only if that is still what it offers, so a double press, a
+press on an older page or one from another visit reads nothing. Every turn is disabled while a
+read is out or a delete waits. A failed read keeps the shown page and adds "Couldn't load that
+page." (a polite live region) and Retry, which sends that read again with a new request. A turn
+that goes or is disabled while it holds the focus hands the focus to the Tasks tab.
+
+shortcut: card times refresh with each change or visit, not on a timer. The turns are buttons
+only; reaching a page's end by scrolling reads nothing (OSC-1586's reader-scroll follow-up).
 
 #### Tasks in a wide window
 
@@ -2131,10 +2140,10 @@ groups out in columns, under the same search and New task with a "Tasks" heading
 at the 520-point minimum, the window shows the panel's list. `tasks::columns` gives the columns
 left to right: Needs you, Working and Done always, so a card never moves sideways as another column
 empties, and Sleeping last while the overview carries its group. `Column::groups` stacks Earlier
-under Done. Above the columns, a tile per column shows the count of the cards the column shows on
-this page (`Column::count`: Done's and Earlier's together), so the tiles add up to the visible
-tasks. A column's header still counts its own group, so Done's tile reads Earlier's count more than
-Done's header, which is intended; the brain's `TaskCounts` has no Working or Done count. A column
+under Done. Above the columns, a tile per column counts every listed task the column would show
+(`Column::count` over `Cards::tally`: Done's and Earlier's together), not only this page's. A
+column's header counts its own group, so Done's tile reads Earlier's count more than Done's
+header, which is intended. A column
 card shows its title, its line and its time, and the whole card opens its task, a Needs you one too:
 there is no answer in place in columns. While Sleeping is shown, Hide sits on its column and "Hide
 sleeping" at the foot.
@@ -2317,6 +2326,8 @@ unconfirmed task is always sent, is in [Labels and inline rename](panels.md#labe
 - **When it goes.** Held deletes go once the connection's `ScenesV1` (or legacy `Scenes`) is
   heard, so the brain's removal of the task's scenes follows a known membership; a full control
   queue retries 250 ms later on the pump's wake. A new connection resends what's unanswered.
+  Browse's list waits for the answer for at most `DELETE_HOLD` (20 s [guess]) after the send on
+  that connection; then a wake reads it again and the Deleting card stays from the rows read.
 - **The answer.** Hidden or Removed: `Runs` fences the task's runs and returns held credit, the
   link settles the delete, Browse drops the task and the drawing owner drops a replacement it was
   waiting for. NotHidden: the card says "Couldn't delete the task. It's still here; try again."
@@ -2336,7 +2347,10 @@ unconfirmed task is always sent, is in [Labels and inline rename](panels.md#labe
   fields, since the platform reports a focused view's focus and clears it when the view is
   removed. It reads that as the condition turns false, before the commit that removes the part
   (the part's own focus-out comes after), and moves the focus a frame later. A focus anywhere
-  else, such as Search or the message box, never moves.
+  else, such as Search or the message box, never moves. The reply's part belongs to the
+  overview, not its card: a page that drops the card drops the card's watch with it, so the
+  overview watches the one open reply, and `TasksState::show` closes a reply whose card left
+  Needs you, so it doesn't reopen and take the focus if the card comes back.
 - **Rename in place.** Rename swaps the name for a field, focused with its words selected, with
   Save and Cancel. Enter or Save posts `TasksInput::Rename`; the pump checks it with
   `Threads::prepare_rename` (the brain's own `ThreadTitle` rule: not blank, at most 80 characters,
@@ -3272,9 +3286,14 @@ Direct3D 12 opened no new device on an adapter while the process's own removed d
 lived, and a driver reset removes that one. So a replacement opens only after every view has let
 go of the lost device (`Surface::lose_shader`) and the recovery worker has dropped it
 (`Renderer::replace_dx12`). Then the worker waits up to two seconds for the adapter to be offered
-again: some references outlive that drop, and which ones is not shown yet. A shared texture's
-slots and fence that `Surfaces::drop` keeps also keep the device, so a fill drawn from shared
-textures when its device is removed gets no replacement yet (a follow-up to OSC-1690).
+again: some references outlive that drop, and which ones is not shown yet. The shared textures
+and fence a frame went to keep the device as well. `Surfaces::drop` keeps them, since a removed
+fence proves neither side at rest, and the worker releases them (`release_retired`) once the
+removed device's queue is waited for, before it waits for the adapter. Nothing waits for the
+window's device: it holds its own opened copies, as on every resize, and its copy of a removed
+fence reads the maximum at once. The worker holds the lost device's instance, and with it
+`d3d12.dll`, across that release: the slots can hold the last reference to their wgpu device,
+which frees its reference to the DLL before its allocator's release calls into it.
 
 The engine's patch also pins the shader renderer's Direct3D 12 compiler to Windows' FXC
 (`d3dcompiler_47.dll`). Every instance it opens, the first device's, a recovery replacement's and
@@ -3333,9 +3352,26 @@ identical to the `24aaed6c` tag. Each `patch.diff` records the
 changes from that package, including restoring its NativeShell sibling dependencies to the
 same git revision. The root patches the existing `longbridge/nsh` source rather than adding
 a fork. `cargo xtask check-vendor` checks the resolved paths and patch records. On an
-upgrade, re-vendor the packages and their Apache licence, reapply or retire the patches,
-and rerun the two Windows shader suites in NativeShell's source tree, where its test-only
-gallery and compatibility fixtures live.
+upgrade, re-vendor the packages and their Apache licence, then reapply or retire the patches.
+
+Kumochi's workspace doesn't run the vendored core and engine tests. Like the Windows shader
+suites, they need a disposable NativeShell source tree at the pin. It supplies the gallery
+and compatibility fonts, engine example apps, and the Android `Native.java` event table.
+This checks the real Java codes against every Rust kind without building Android.
+Keep the source-tree manifests and licence: the recorded manifest and licence changes are
+against the published packages, not the source tree. With `nsh_src` set to the absolute path
+of the clean pinned tree, run from Kumochi's root:
+
+```sh
+for crate in nsh-core nsh-engine nsh-gpu nsh-platform-macos nsh-platform-windows; do
+    git -C "$nsh_src" apply --directory="crates/$crate" \
+        --exclude='*/Cargo.toml' --exclude='*/LICENSE-APACHE' "$PWD/vendor/$crate/patch.diff" || exit 1
+done
+cargo test --locked --manifest-path "$nsh_src/Cargo.toml" -p nsh-core -p nsh-engine \
+    --features nsh-core/shader --lib
+cargo test --locked --manifest-path "$nsh_src/Cargo.toml" -p nsh-engine \
+    --features websocket --test engine
+```
 
 The macOS backend's patch opens a context menu given no place under the menu bar item while the
 mouse is on it (`tray::under_item`, OSC-1468). Upstream places such a menu where the backend last
@@ -3382,10 +3418,9 @@ its own bounded reader. The backends adopt it with their editors; until then the
 `report`, whose text the seal drops. `ui::sensitive_tests` checks the seal in this repository's
 CI. NativeShell's own checks need its fixtures, so they run in NativeShell's source tree at the pin
 with the patches applied: `cargo test -p nsh-core --lib sensitive`, and
-`cargo test -p nsh-engine --test engine sensitive` (`--test engine` needs `rust_scrolling.rs`
-reverted to the pin, since the carried copy doesn't compile there). The two appended event kinds
-make the pin's `androids_event_codes_follow_the_kinds` fail, because Android's `Native.java`
-stops at `READY`. Upstreaming the kinds needs two lines there.
+`cargo test -p nsh-engine --test engine sensitive`, set up as above. Android's `Native.java` stops at
+`READY`, so `androids_event_codes_follow_the_kinds` leaves out the two appended kinds; upstreaming
+them needs two lines there.
 
 The `nsh-core` patch finishes a computation that a read earlier in its own run disposed, such as a
 list letting a row go while one of the row's memos catches up (OSC-1727). Upstream stops that run

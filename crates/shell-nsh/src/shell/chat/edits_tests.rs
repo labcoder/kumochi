@@ -7,13 +7,13 @@ use kumochi_protocol::message::{
 };
 use kumochi_shell_core::runs::Target;
 use kumochi_shell_core::strings::Text;
-use kumochi_shell_core::tasks::{Open, Pending};
+use kumochi_shell_core::tasks::{self, Open, Pending};
 
 use super::tasks::{
-    cards_posted, intend, listed, openable, reads, shown_on, target, task, wall_ms,
+    cards_posted, edge, intend, listed, openable, paged, reads, shown_on, target, task, wall_ms,
 };
 use super::*;
-use crate::platform::shell::chat::tasks::{Cards, Opened};
+use crate::platform::shell::chat::tasks::{Cards, DELETE_HOLD, Opened, SEARCH_DELAY};
 use crate::platform::shell::chat::{Host, TasksInput, Visit};
 
 fn scenes(generation: u64) -> LinkEvent {
@@ -212,6 +212,232 @@ fn a_removed_task_leaves_the_overview_frees_its_slot_and_is_never_sent_again() {
     assert_eq!(deletes(&heard), [], "the answered delete is settled");
 }
 
+/// Each list read sent, as its request.
+fn list_reads(sent: &Receiver<DataToBrain>) -> Vec<u32> {
+    reads(sent)
+        .into_iter()
+        .filter_map(|read| match read {
+            DataToBrain::PageRequest {
+                request,
+                page: PageOf::Tasks { .. },
+            } => Some(request),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Mutations: install a page while a delete waits; owe no read once it is answered; drop a
+/// refused card the next page doesn't hold; keep it in a search.
+#[test]
+fn a_page_that_lands_while_a_delete_waits_keeps_its_card_and_the_list_is_read_after() {
+    let (mut shell, visit, sent, _heard) = openable();
+    let _ = shell.apply(scenes(1));
+    let _ = shell.apply(LinkEvent::ThreadsChanged);
+    shell.chat_settle(Instant::now());
+    let [before] = list_reads(&sent)[..] else {
+        panic!("one list read");
+    };
+    delete(&mut shell, &visit, 4);
+    listed(
+        &mut shell,
+        before,
+        vec![task(3, TaskState::NeedsYou, wall_ms())],
+    );
+    let cards = shown(&mut shell);
+    assert_eq!(listed_ids(&cards), [3, 4], "the late page left the card");
+    assert_eq!(cards.pending(ThreadId(4)), Pending::Deleting);
+    let _ = shell.apply(LinkEvent::ThreadsChanged);
+    shell.chat_settle(Instant::now());
+    assert_eq!(
+        list_reads(&sent),
+        Vec::<u32>::new(),
+        "nothing is read meanwhile"
+    );
+    answered(&mut shell, ThreadId(4), Deleted::NotHidden);
+    shell.chat_settle(Instant::now());
+    let [after] = list_reads(&sent)[..] else {
+        panic!("one list read once it is answered");
+    };
+    let now = wall_ms();
+    listed(
+        &mut shell,
+        after,
+        vec![
+            task(3, TaskState::NeedsYou, now - 20),
+            task(4, TaskState::Done, now - 30),
+        ],
+    );
+    let cards = shown(&mut shell);
+    assert_eq!(listed_ids(&cards), [3, 4]);
+    assert_eq!(
+        cards.pending(ThreadId(4)),
+        Pending::DeleteFailed,
+        "Try again stays"
+    );
+    let _ = shell.apply(LinkEvent::ThreadsChanged);
+    shell.chat_settle(Instant::now());
+    let [again] = list_reads(&sent)[..] else {
+        panic!("one list read");
+    };
+    listed(
+        &mut shell,
+        again,
+        vec![task(3, TaskState::NeedsYou, now - 20)],
+    );
+    let cards = shown(&mut shell);
+    assert_eq!(
+        (listed_ids(&cards), cards.pending(ThreadId(4))),
+        (vec![3, 4], Pending::DeleteFailed),
+        "the refusal stays on a page that no longer holds its task"
+    );
+    let at = Instant::now();
+    let typed = TasksInput::Search("porto".into());
+    let _ = shell.native(NativeEvent::Tasks(visit, typed), at);
+    drop(cards_posted(&mut shell, at + SEARCH_DELAY));
+    let [found] = list_reads(&sent)[..] else {
+        panic!("one search read");
+    };
+    listed(
+        &mut shell,
+        found,
+        vec![task(3, TaskState::NeedsYou, now - 20)],
+    );
+    assert_eq!(
+        listed_ids(&shown(&mut shell)),
+        [3],
+        "a search shows only its hits"
+    );
+}
+
+/// Mutations: never end the hold; end it at once; end it without a wake; drop a deleting card the
+/// page left out; don't hold again on a new connection.
+#[test]
+fn an_unanswered_delete_holds_the_list_only_for_its_bound_and_keeps_its_card() {
+    let (mut shell, visit, sent, heard) = openable();
+    let _ = shell.apply(scenes(1));
+    let _ = shell.apply(LinkEvent::ThreadsChanged);
+    shell.chat_settle(Instant::now());
+    let [before] = list_reads(&sent)[..] else {
+        panic!("one list read");
+    };
+    shell.owed.clear();
+    let at = Instant::now();
+    let _ = shell.native(
+        NativeEvent::Tasks(visit, TasksInput::Delete(ThreadId(4))),
+        at,
+    );
+    assert_eq!(deletes(&heard), [(4, false)]);
+    let wakes: Vec<Instant> = shell
+        .owed
+        .iter()
+        .filter_map(|owed| match owed {
+            Owed::Next(Next::Wake(at)) => Some(*at),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        wakes,
+        [at + DELETE_HOLD],
+        "the pump wakes when the hold ends"
+    );
+    listed(
+        &mut shell,
+        before,
+        vec![task(3, TaskState::NeedsYou, wall_ms())],
+    );
+    let end = at + DELETE_HOLD;
+    shell.chat_settle(
+        end.checked_sub(Duration::from_millis(1))
+            .expect("an instant before the hold ends"),
+    );
+    assert_eq!(list_reads(&sent), Vec::<u32>::new(), "held until its bound");
+    shell.chat_settle(end);
+    let [after] = list_reads(&sent)[..] else {
+        panic!("one list read once the hold ends");
+    };
+    listed(
+        &mut shell,
+        after,
+        vec![task(3, TaskState::NeedsYou, wall_ms())],
+    );
+    let cards = cards_posted(&mut shell, end)
+        .pop()
+        .expect("the overview changed");
+    assert_eq!(
+        (listed_ids(&cards), cards.pending(ThreadId(4))),
+        (vec![3, 4], Pending::Deleting),
+        "the unanswered delete keeps its card though the page left it out"
+    );
+    let _ = shell.apply(LinkEvent::Connected(session(2)));
+    let _ = shell.apply(scenes(2));
+    assert_eq!(deletes(&heard), [(4, true)]);
+    shell.chat_settle(Instant::now());
+    for request in list_reads(&sent) {
+        let _ = shell.apply(LinkEvent::Data {
+            generation: 2,
+            message: tasks::task_page_for_tests(request, vec![task(3, TaskState::NeedsYou, 5)]),
+            bytes: 10,
+        });
+    }
+    let _ = shell.apply(LinkEvent::ThreadsChanged);
+    shell.chat_settle(Instant::now());
+    assert_eq!(
+        list_reads(&sent),
+        Vec::<u32>::new(),
+        "its resend on a new connection holds the list again"
+    );
+    let _ = shell.apply(LinkEvent::ThreadDeleted {
+        generation: 2,
+        thread: ThreadId(4),
+        outcome: Deleted::Hidden,
+        last_run: None,
+    });
+    assert_eq!(listed_ids(&shown(&mut shell)), [3]);
+}
+
+/// Mutation: end the hold without reading the shown page.
+#[test]
+fn an_idle_page_s_delete_hold_ends_with_one_read_and_its_turn_offered_again() {
+    let (mut link, sent) = LinkHandle::recording();
+    let heard = link.record_controls();
+    let (mut shell, visit, sent) = shown_on((link, sent));
+    paged(&mut shell, 1, 4, (None, Some(edge(4))));
+    let _ = shell.apply(scenes(1));
+    drop(cards_posted(&mut shell, Instant::now()));
+    let at = Instant::now();
+    let _ = shell.native(
+        NativeEvent::Tasks(visit, TasksInput::Delete(ThreadId(4))),
+        at,
+    );
+    assert_eq!(deletes(&heard), [(4, false)]);
+    let held = cards_posted(&mut shell, at)
+        .pop()
+        .expect("the delete shows");
+    assert_eq!(
+        held.pager.map(|pager| (pager.paging.next, pager.loading)),
+        Some((true, true)),
+        "More waits while the delete holds the list"
+    );
+    let end = at + DELETE_HOLD;
+    shell.chat_settle(end);
+    let [repair] = list_reads(&sent)[..] else {
+        panic!("one read of the shown page once the hold ends");
+    };
+    paged(&mut shell, repair, 4, (None, Some(edge(4))));
+    let cards = cards_posted(&mut shell, end)
+        .pop()
+        .expect("the page landed");
+    assert_eq!(
+        (
+            cards.pending(ThreadId(4)),
+            cards.pager.map(|pager| (pager.paging.next, pager.loading))
+        ),
+        (Pending::Deleting, Some((true, false))),
+        "More is offered again and the unanswered delete still shows"
+    );
+    assert_eq!(list_reads(&sent), Vec::<u32>::new(), "read once");
+}
+
 #[test]
 fn a_rename_is_checked_by_the_titles_rule_then_sent_and_the_list_read_again() {
     let (mut shell, visit, sent, heard) = openable();
@@ -261,7 +487,7 @@ fn a_rename_is_checked_by_the_titles_rule_then_sent_and_the_list_read_again() {
         reads(&sent).iter().any(|read| matches!(
             read,
             DataToBrain::PageRequest {
-                page: PageOf::Threads { .. },
+                page: PageOf::Tasks { .. },
                 ..
             }
         )),

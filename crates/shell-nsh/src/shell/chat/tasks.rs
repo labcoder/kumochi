@@ -15,7 +15,10 @@ use kumochi_shell_core::link::{LinkEvent, Session};
 use kumochi_shell_core::presence::wanted::Tab;
 use kumochi_shell_core::runs::{Target, TaskReplacement};
 use kumochi_shell_core::strings::Text;
-use kumochi_shell_core::tasks::{self, Group, Line, List, Open, Overview, Pending, Sleeping};
+use kumochi_shell_core::tasks::{
+    self, Group, Line, List, Open, Overview, Pending, Sleeping, Tally,
+};
+use kumochi_shell_core::threads::Paging;
 
 use super::super::{Next, Owed, Shell};
 use super::Visit;
@@ -23,6 +26,10 @@ use super::compose::Asking;
 
 /// How long typing rests before a search is read.
 pub(crate) const SEARCH_DELAY: Duration = Duration::from_millis(150);
+
+/// How long Browse's list waits on a sent delete's answer before it is read again; the brain
+/// refuses a delete its send lease holds by 15 s [guess].
+pub(crate) const DELETE_HOLD: Duration = Duration::from_secs(20);
 
 /// A card's one-task question: custody's offer to the press made at `source`, and the
 /// replacement Send and stop it confirms.
@@ -33,6 +40,16 @@ pub(super) struct Question {
     replacement: TaskReplacement,
 }
 
+/// The page turns the tab offers, for the placement they were offered in: a press carries them
+/// back, so it turns only the page they were offered on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Pager {
+    pub(crate) open: Open,
+    pub(crate) paging: Paging,
+    /// A read is queued or in flight, so every turn waits.
+    pub(crate) loading: bool,
+}
+
 /// What the Tasks tab shows, as the pump last projected it. Its Debug prints no task's words.
 #[derive(Clone, PartialEq)]
 pub(crate) struct Cards {
@@ -40,13 +57,16 @@ pub(crate) struct Cards {
     /// The brain's counts: the tab's number and "Show sleeping"; none before they arrive.
     pub(crate) counts: Option<TaskCounts>,
     pub(crate) list: List,
+    pub(crate) pager: Option<Box<Pager>>,
     /// The words the list was searched for, trimmed: what a no-match quotes while the field changes.
     pub(crate) searched: Option<String>,
     /// The search can't be sent, so no list comes.
     pub(crate) too_long: bool,
     pub(crate) sleeping: Sleeping,
-    /// The sleeping tasks this page holds and Sleeping hides: what "Show sleeping" brings in.
+    /// The sleeping tasks Sleeping hides: what "Show sleeping" brings in.
     pub(crate) hidden: u32,
+    /// Every listed task by the group it shows in: the tiles and group headers.
+    pub(crate) tally: Tally,
     /// When this was projected, in Unix milliseconds: the cards' times are read against it.
     pub(crate) shown_ms: i64,
     /// The overview, a new task, or the task the tab shows.
@@ -73,10 +93,12 @@ impl Default for Cards {
             groups: Vec::new(),
             counts: None,
             list: List::Offline,
+            pager: None,
             searched: None,
             too_long: false,
             sleeping: Sleeping::Hidden,
             hidden: 0,
+            tally: Tally::default(),
             shown_ms: 0,
             open: Opened::Overview,
             named: false,
@@ -96,10 +118,12 @@ impl fmt::Debug for Cards {
             .field("groups", &groups)
             .field("counts", &self.counts)
             .field("list", &self.list)
+            .field("pager", &self.pager)
             .field("searched_len", &self.searched.as_ref().map(String::len))
             .field("too_long", &self.too_long)
             .field("sleeping", &self.sleeping)
             .field("hidden", &self.hidden)
+            .field("tally", &self.tally)
             .field("shown_ms", &self.shown_ms)
             .field("open", &self.open)
             .field("named", &self.named)
@@ -253,6 +277,9 @@ pub(super) struct Pump {
     pub(super) described: Option<u64>,
     /// When deletes the control queue had no room for are tried again.
     pub(super) delete_at: Option<Instant>,
+    /// The connection the unanswered deletes were last sent on, and when Browse's list stops
+    /// waiting for their answers; none until a confirmed delete is sent.
+    pub(super) held_until: Option<(u64, Instant)>,
 }
 
 impl Pump {
@@ -326,6 +353,10 @@ impl Shell {
             self.acknowledge(&row);
         }
         let mut m = self.chat.0.borrow_mut();
+        if m.overview.held_until.is_some_and(|(_, at)| now >= at) && m.browse.tasks_held() {
+            m.hold_list(now);
+            m.requests = true;
+        }
         if let Some((_, words)) = m.overview.search_at.take_if(|(at, _)| now >= *at) {
             m.browse.search(&words);
             m.requests = true;
@@ -351,6 +382,7 @@ impl Shell {
             m.overview.sleeping,
         );
         let cards = Cards {
+            pager: m.pager(),
             searched: m.browse.query().map(str::to_owned),
             too_long: m.browse.search_error.is_some(),
             sleeping: m.overview.sleeping,
@@ -401,6 +433,26 @@ impl Shell {
 }
 
 impl super::Model {
+    /// Browse's list waits for the unanswered deletes' answers, until their hold ends; their
+    /// cards stay either way.
+    pub(super) fn hold_list(&mut self, now: Instant) {
+        let waits = self.overview.held_until.is_none_or(|(_, at)| now < at);
+        self.browse
+            .hold_tasks(if waits { self.runs.deleting() } else { &[] });
+    }
+
+    /// No turn while a typed search waits to be read: the page it would turn is going.
+    pub(super) fn pager(&self) -> Option<Box<Pager>> {
+        if self.overview.search_at.is_some() {
+            return None;
+        }
+        Some(Box::new(Pager {
+            paging: self.browse.task_paging()?,
+            open: self.overview.open,
+            loading: self.browse.listing() || self.browse.tasks_held(),
+        }))
+    }
+
     /// The open task's stopped line, from Browse's row and the replacement `Runs` recorded.
     fn stopped(&self, id: ThreadId) -> Option<Stopped> {
         let run = self
@@ -682,6 +734,7 @@ fn project(overview: &Overview<'_>) -> Cards {
         counts: overview.counts,
         list: overview.list,
         hidden: overview.hidden,
+        tally: overview.tally,
         ..Cards::default()
     }
 }

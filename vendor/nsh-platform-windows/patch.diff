@@ -1291,10 +1291,10 @@ index dd30890..05c9bfd 100644
  }
 diff --git a/src/app_window/hosting_tests.rs b/src/app_window/hosting_tests.rs
 new file mode 100644
-index 0000000..cee7c20
+index 0000000..aab0268
 --- /dev/null
 +++ b/src/app_window/hosting_tests.rs
-@@ -0,0 +1,1011 @@
+@@ -0,0 +1,1052 @@
 +// Modified for Kumochi: shader views on visuals (docs/development/shell-nsh.md).
 +//! A fill shader in a see-through window of the app's own: hosted on a
 +//! visual of its own once it settles, drawn again when it moves, and shown
@@ -1936,7 +1936,7 @@ index 0000000..cee7c20
 +    surface.set_shader_renderer_for_test(apart);
 +    let w = Hosting::on(app, MOVING).expect("a shader device");
 +    w.surface().drain();
-+    removed_and_replaced(&w);
++    removed_and_replaced(&w, true);
 +    w.surface().stop();
 +}
 +
@@ -1956,16 +1956,57 @@ index 0000000..cee7c20
 +        )));
 +    let w = Hosting::on(app, MOVING).expect("a shader device");
 +    w.surface().drain();
-+    removed_and_replaced(&w);
++    removed_and_replaced(&w, true);
 +    w.surface().stop();
 +}
 +
-+/// Hosts `w`'s fill, removes its device, and checks the fill is drawn, then
-+/// hosted again on a replacement that renders.
++/// The same with the fill drawn by its window from shared textures when the
++/// device goes: the textures a frame went to keep the removed device until
++/// the device's replacement opens, which releases them.
 +#[cfg(all(feature = "dx12-shader-recovery", feature = "test-support"))]
-+fn removed_and_replaced(w: &Hosting) {
-+    let _ = w.run_until("hosted");
-+    assert_eq!(w.host(), "hosted");
++#[test]
++#[ignore = "requires a GPU and a process of its own; run cargo test -p nsh-platform-windows --lib a_removed_drawn_device_is_released_and_replaced -- --ignored"]
++fn a_removed_drawn_device_is_released_and_replaced() {
++    if !alone("app_window::hosting_tests::a_removed_drawn_device_is_released_and_replaced") {
++        return;
++    }
++    let app = crate::app::AppView::new(None, Default::default()).unwrap();
++    app.surface()
++        .start(nsh_engine::EngineConfig::new(nsh_engine::App::Rust(
++            nsh_core::element::Root::new::<Still>(|| ()),
++        )));
++    let w = Hosting::on(app, MOVING).expect("a shader device");
++    w.surface().drain();
++    removed_and_replaced(&w, false);
++    w.surface().stop();
++}
++
++/// Hosts `w`'s fill (or has its window draw it once, unhosted), removes its
++/// device, and checks the fill is drawn, then hosted again on a replacement
++/// that renders.
++#[cfg(all(feature = "dx12-shader-recovery", feature = "test-support"))]
++fn removed_and_replaced(w: &Hosting, hosted: bool) {
++    if hosted {
++        let _ = w.run_until("hosted");
++        assert_eq!(w.host(), "hosted");
++    } else {
++        let drawn = bitmaps_for_test();
++        for _ in 0..400 {
++            if w.window.invalid.get() {
++                w.paint();
++            }
++            if bitmaps_for_test() > drawn {
++                break;
++            }
++            w.tick();
++        }
++        assert!(bitmaps_for_test() > drawn, "its window drew it");
++        assert_eq!(w.host(), "drawn");
++        assert!(
++            crate::shader::opened_for_test(w.surface()),
++            "from shared textures"
++        );
++    }
 +    let old = w.surface().shader_renderer().expect("the device");
 +    assert!(old.remove_dx12_for_test(), "a DX12 device, removed");
 +    // Every holder lets go of a removed device before its replacement opens.
@@ -4751,7 +4792,7 @@ index 0000000..94235fc
 +    }
 +}
 diff --git a/src/shader.rs b/src/shader.rs
-index f0545e4..dd873ca 100644
+index f0545e4..7f6e66a 100644
 --- a/src/shader.rs
 +++ b/src/shader.rs
 @@ -1,3 +1,4 @@
@@ -4787,10 +4828,25 @@ index f0545e4..dd873ca 100644
  }
  
  /// A frame as a Direct2D bitmap.
-@@ -463,6 +478,47 @@ pub(crate) fn clear_thread_cache() {
+@@ -463,6 +478,62 @@ pub(crate) fn clear_thread_cache() {
      let _ = SIGNALS.try_with(|s| s.borrow_mut().clear());
  }
  
++/// Whether one of `surface`'s views holds shared textures it opened (tests only).
++#[cfg(test)]
++pub(crate) fn opened_for_test(surface: &Surface) -> bool {
++    surface
++        .shader_views
++        .borrow()
++        .iter()
++        .filter_map(|v| v.upgrade())
++        .any(|view| {
++            view.try_state()
++                .and_then(|state| state.shader.as_ref().map(|s| s.opened.borrow().is_some()))
++                .unwrap_or(false)
++        })
++}
++
 +/// Disconnects every view from the removed generation; the replacement reattaches live layers
 +/// ([`renderer_opened`]). A deletion can leave its view painting after the mounter has
 +/// forgotten its id, so detach by view identity.
@@ -4835,7 +4891,7 @@ index f0545e4..dd873ca 100644
  fn is_screen(role: Option<ShaderRole>) -> bool {
      matches!(
          role,
-@@ -527,7 +583,12 @@ pub(crate) fn set(surface: &Rc<Surface>, view: &NshView, layer: Option<Arc<Shade
+@@ -527,7 +598,12 @@ pub(crate) fn set(surface: &Rc<Surface>, view: &NshView, layer: Option<Arc<Shade
              return;
          }
          let shader = state.shader.get_or_insert_with(Default::default);
@@ -4849,7 +4905,7 @@ index f0545e4..dd873ca 100644
          if layer.is_some() && shader.renderer.is_none() {
              shader.renderer = surface.shader_renderer();
              // A texture on another adapter fails to open and sends the view
-@@ -535,9 +596,11 @@ pub(crate) fn set(surface: &Rc<Surface>, view: &NshView, layer: Option<Arc<Shade
+@@ -535,9 +611,11 @@ pub(crate) fn set(surface: &Rc<Surface>, view: &NshView, layer: Option<Arc<Shade
              shader.view.show_on_surfaces(true);
          }
          if layer.is_none() {
@@ -4861,7 +4917,7 @@ index f0545e4..dd873ca 100644
          }
          shader.owner = (screen && layer.is_some()).then(|| view.id());
          shader.given = [None; 4];
-@@ -633,9 +696,11 @@ pub(crate) fn resized(view: &NshView) {
+@@ -633,9 +711,11 @@ pub(crate) fn resized(view: &NshView) {
                  shader.pictured = None;
                  true
              }
@@ -4874,7 +4930,7 @@ index f0545e4..dd873ca 100644
          }
      };
      if redraw {
-@@ -834,10 +899,14 @@ fn tick(view: &NshView) {
+@@ -834,10 +914,14 @@ fn tick(view: &NshView) {
          (surface, initial_deadline, tick_gen)
      };
      let id = view.id();
@@ -4889,7 +4945,7 @@ index f0545e4..dd873ca 100644
          let stale = view
              .state()
              .shader
-@@ -915,13 +984,14 @@ fn frame(surface: &Rc<Surface>, view: &NshView) -> crate::surface::Next {
+@@ -915,13 +999,14 @@ fn frame(surface: &Rc<Surface>, view: &NshView) -> crate::surface::Next {
              return Next::Done;
          };
          let had_transition = shader.view.has_transition();
@@ -4910,7 +4966,7 @@ index f0545e4..dd873ca 100644
          let now = Instant::now();
          let new = shader
              .view
-@@ -932,6 +1002,9 @@ fn frame(surface: &Rc<Surface>, view: &NshView) -> crate::surface::Next {
+@@ -932,6 +1017,9 @@ fn frame(surface: &Rc<Surface>, view: &NshView) -> crate::surface::Next {
              surface.control(|control| control.shader_first_frame(id, revision));
          }
          let ended = had_transition && !shader.view.has_transition();
@@ -4920,7 +4976,7 @@ index f0545e4..dd873ca 100644
          if collapsed {
              *shader.drawn.get_mut() = None;
              *shader.opened.get_mut() = None;
-@@ -959,6 +1032,12 @@ fn frame(surface: &Rc<Surface>, view: &NshView) -> crate::surface::Next {
+@@ -959,6 +1047,12 @@ fn frame(surface: &Rc<Surface>, view: &NshView) -> crate::surface::Next {
      }
  }
  
@@ -4933,7 +4989,7 @@ index f0545e4..dd873ca 100644
  /// Whether `view` may show: attached to its surface, with neither it nor
  /// an ancestor hidden or concealed (screens below the top one).
  fn in_sight(view: &NshView) -> bool {
-@@ -992,6 +1071,19 @@ fn in_sight_on(surface: &Surface, view: &NshView) -> bool {
+@@ -992,6 +1086,19 @@ fn in_sight_on(surface: &Surface, view: &NshView) -> bool {
      hwnd.is_invalid() || (crate::system::window_shown(hwnd) && crate::presence::screen_seen())
  }
  
@@ -4953,7 +5009,7 @@ index f0545e4..dd873ca 100644
  /// Starts the shader views that came into sight (before every frame of a
  /// window is drawn), and sends those whose shared texture could not be
  /// opened back to reading their frames back.
-@@ -1040,8 +1132,16 @@ pub(crate) fn reveal() {
+@@ -1040,8 +1147,16 @@ pub(crate) fn reveal() {
          shown
      });
      for view in shown {
@@ -4971,7 +5027,7 @@ index f0545e4..dd873ca 100644
          }
          tick(&view);
      }
-@@ -1063,10 +1163,17 @@ fn draw_bitmap(cx: &DrawCx<'_>, bitmap: &ID2D1Bitmap1, frame: Size<Points>, o: f
+@@ -1063,10 +1178,17 @@ fn draw_bitmap(cx: &DrawCx<'_>, bitmap: &ID2D1Bitmap1, frame: Size<Points>, o: f
      };
  }
  
@@ -4991,7 +5047,7 @@ index f0545e4..dd873ca 100644
      let Some(shader) = state.shader.as_ref() else {
          return;
      };
-@@ -1077,12 +1184,15 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
+@@ -1077,12 +1199,15 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
      if w <= 0.0 || h <= 0.0 {
          return;
      }
@@ -8114,7 +8170,7 @@ index f51d4f2..3a3eb32 100644
          || state.style.windows_backdrop.is_some()
          || state.style.blend_mode != BlendMode::Normal
 diff --git a/src/file_requests.rs b/src/file_requests.rs
-index 59b682139..04a81d66c 100644
+index 59b6821..04a81d6 100644
 --- a/src/file_requests.rs
 +++ b/src/file_requests.rs
 @@ -57,8 +57,18 @@ pub(crate) fn request(surface: &Rc<Surface>, id: u32, request: &FileRequest) {

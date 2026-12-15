@@ -4658,7 +4658,12 @@ mod tests {
                 Some((name, value.parse().ok()?))
             })
             .collect();
+        // Kumochi's sensitive input appends these; Android has no sensitive editors to send them.
+        let kumochi = [EventKind::SensitiveChange, EventKind::PasteRequest];
         for (index, kind) in EventKind::ALL.iter().enumerate() {
+            if kumochi.contains(kind) {
+                continue;
+            }
             let prop = kind.prop_name().trim_start_matches("on");
             let mut name = String::new();
             for (i, c) in prop.chars().enumerate() {
@@ -4675,7 +4680,7 @@ mod tests {
         }
         assert_eq!(
             codes.len(),
-            EventKind::ALL.len(),
+            EventKind::ALL.len() - kumochi.len(),
             "Native.java has codes of no kind"
         );
     }

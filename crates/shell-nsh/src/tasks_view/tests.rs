@@ -5,8 +5,9 @@ use kumochi_shell_core::custody::{
     Answer, Custody, EditorId, Entered, Facts, Field, Host, Kind, Pressed, Shown, Source,
 };
 use kumochi_shell_core::presence::typing::{Admission, Submission};
+use kumochi_shell_core::tasks::Tally;
 use nsh_core::element::{Component, NoEvent, Root, Runtime, Scope};
-use nsh_core::{Core, EventKind, EventPayload, MountItem, Points, Size as Extent};
+use nsh_core::{Core, EventKind, EventPayload, LiveRegion, MountItem, Points, Size as Extent};
 
 use super::*;
 use crate::platform::TextEngine;
@@ -28,9 +29,25 @@ fn card(id: u64, title: &str, line: Option<CardLine>) -> Card {
 /// When the overview in these tests was projected.
 const SHOWN_MS: i64 = 1_800_000_000_000;
 
+/// The whole list as these cards: each group's cards and `sleeping` hidden ones.
 fn ready(groups: Vec<(Group, Vec<Card>)>, sleeping: u32) -> Cards {
+    let mut tally = Tally {
+        sleeping,
+        ..Tally::default()
+    };
+    for (group, cards) in &groups {
+        let count = u32::try_from(cards.len()).expect("a few cards");
+        match group {
+            Group::NeedsYou => tally.needs_you += count,
+            Group::Working => tally.working += count,
+            Group::Done => tally.done += count,
+            Group::Earlier => tally.earlier += count,
+            Group::Sleeping => {}
+        }
+    }
     Cards {
         groups,
+        tally,
         counts: Some(TaskCounts {
             needs_you: 1,
             sleeping,
@@ -391,10 +408,26 @@ fn nothing_mounts_an_empty_line() {
     );
     let (_, items) = mounted(quiet);
     let texts = texts(&items);
+    let empty: Vec<_> = items
+        .iter()
+        .filter_map(|item| match item {
+            MountItem::Text { id, text, .. } if text.text.is_empty() => Some(*id),
+            _ => None,
+        })
+        .collect();
+    // The page-turn failure's live line waits mounted and empty, so its failure is announced.
+    let [waiting] = empty[..] else {
+        panic!("only the failure's live line is empty: {texts:?}");
+    };
+    let region = parent_of(&items, waiting);
+    assert!(items.iter().any(|item| matches!(
+        item, MountItem::ViewProps { id, props }
+            if *id == region && props.accessibility.live_region == LiveRegion::Polite
+    )));
     assert_eq!(
-        texts.iter().filter(|text| text.is_empty()).count(),
-        0,
-        "{texts:?}"
+        frame_of(&items, region).size.height,
+        Points(0.0),
+        "it takes no room"
     );
     assert!(texts.contains(&"Trip to Lisbon".to_owned()));
 }

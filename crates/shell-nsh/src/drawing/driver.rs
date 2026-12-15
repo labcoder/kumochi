@@ -12,6 +12,7 @@ use kumochi_shell_core::link::{LinkHandle, Session};
 use kumochi_shell_core::presence::frame_rate::FrameLoop;
 use kumochi_shell_core::presenter::owner::{self, Port};
 use kumochi_shell_core::presenter::{Completion, Presenter, Sample};
+use kumochi_shell_core::runs::RunDisposition;
 use kumochi_shell_core::settings::Settings;
 
 use super::cover::HostDriver;
@@ -67,18 +68,26 @@ impl Driver<'_> {
     }
 
     /// One scene frame, stale ones included, so the presenter drops them: it earns what the
-    /// presenter credits. Esc's stop of a drawing held or moving reaches the presenter, which drops
-    /// its run's later commits; no other stop is recorded in the runs here, so every frame is a
-    /// live run's to them and none goes through `scene_disposition`.
+    /// presenter credits. `disposition` is the runs' for its run (`scene_disposition`), so a
+    /// stopped run's later commit is admitted and dropped.
     /// A frame of the current session places the drawings first, so a new one takes the best stage.
-    pub(crate) fn scene(&mut self, generation: u64, frame: Deferred<DataToShell>, bytes: u32) {
+    pub(crate) fn scene(
+        &mut self,
+        generation: u64,
+        frame: Deferred<DataToShell>,
+        bytes: u32,
+        disposition: RunDisposition,
+    ) {
         if self.generation() == Some(generation) {
             self.place();
         }
-        let effects = self
-            .drawings
-            .presenter
-            .data(generation, frame, bytes, Instant::now());
+        let effects = self.drawings.presenter.data_with_disposition(
+            generation,
+            frame,
+            bytes,
+            disposition,
+            Instant::now(),
+        );
         owner::scene_effects(self, effects);
     }
 

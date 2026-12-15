@@ -265,6 +265,7 @@ props::ViewProps.long_press_delay                                # time
 scroll::KeyMove::Pages.0                                         # a number of viewports
 scroll::KeyMove::sign ->                                         # a direction, -1 or 1
 scroll::Live.alpha                                               # an opacity, 0..1
+scroll::ReaderViewport.zoom                                      # a zoom scale factor, matching ScrollState.zoom
 scroll::ScrollHost::report_zoom(scale)                           # a zoom scale factor
 scroll::ScrollHost::now ->                                       # time
 scroll::ScrollState.zoom                                         # a zoom scale factor

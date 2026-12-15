@@ -265,12 +265,13 @@ fn same_keys(expected: TalkHeld<4>, proof: TalkHeld<4>) -> bool {
 /// Feedback only; no live input effect leaves a practice attempt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Practiced {
+    HoldDetected,
     Held,
     DoubleTap,
     Cancelled,
 }
 
-/// One focused rehearsal. Success is shown only when every participant has released.
+/// One focused rehearsal. A hold can be acknowledged before the attempt ends on release.
 #[derive(Debug)]
 pub struct Practice {
     shortcut: Shortcut,
@@ -288,6 +289,21 @@ impl Practice {
         }
     }
 
+    /// The next check while the chord is down and can still become a hold.
+    #[must_use]
+    pub fn deadline(&self) -> Option<Instant> {
+        if !self.ended
+            && matches!(
+                self.shortcut.timing.phase,
+                Phase::Active { holding: false, .. }
+            )
+        {
+            self.shortcut.deadline()
+        } else {
+            None
+        }
+    }
+
     pub fn observe(&mut self, event: Event, now: Instant) -> Option<Practiced> {
         if self.ended {
             return None;
@@ -299,6 +315,8 @@ impl Practice {
         }
         if reduced.effects.contains(&Some(Effect::HoldEnded)) {
             self.pending = Some(Practiced::Held);
+        } else if reduced.effects.contains(&Some(Effect::HoldStarted)) {
+            return Some(Practiced::HoldDetected);
         }
         if reduced.effects.contains(&Some(Effect::OpenInput)) {
             self.pending = Some(Practiced::DoubleTap);

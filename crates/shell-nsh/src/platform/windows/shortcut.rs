@@ -54,7 +54,7 @@ impl Listen for super::Windows {
     fn focus(
         keys: &Keys,
         window: &HWND,
-        tell: impl Fn(shortcut_keys::Event, Instant) + 'static,
+        tell: impl Fn(shortcut_keys::Event, Instant) -> Option<Instant> + 'static,
     ) -> bool {
         keys.focus_shortcut(*window, tell)
     }
