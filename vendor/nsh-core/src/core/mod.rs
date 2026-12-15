@@ -6736,6 +6736,10 @@ impl<M: TextEngine> Core<M> {
             DesktopCommand::SetMenu(Some(items)) | DesktopCommand::PopupMenu { items, .. } => {
                 *items = checked(items, &mut check);
             }
+            #[cfg(target_os = "macos")]
+            DesktopCommand::PopupTrayMenu { items, .. } => {
+                *items = checked(items, &mut check);
+            }
             DesktopCommand::SetTray(Some(tray)) => {
                 check(&mut tray.icon);
                 tray.menu = checked(&tray.menu, &mut check);

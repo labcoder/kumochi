@@ -1730,7 +1730,7 @@ pub fn set_application_menu(items: impl Into<Option<Vec<MenuItem>>>) {
 /// (at once off desktops), so a button that opened it can look pressed
 /// until then; it need not be awaited.
 pub fn popup_menu(items: Vec<MenuItem>) -> Answer<()> {
-    popup(items, None)
+    popup(items, |items| DesktopCommand::PopupMenu { items, at: None })
 }
 
 /// As [`popup_menu`], with the menu's top left corner at `at` (the
@@ -1738,10 +1738,31 @@ pub fn popup_menu(items: Vec<MenuItem>) -> Answer<()> {
 /// [`on_context_menu`](super::Interactive::on_context_menu)'s
 /// `page_position`; TS: `Menu.popup(items, at)`).
 pub fn popup_menu_at(items: Vec<MenuItem>, at: Point<Points>) -> Answer<()> {
-    popup(items, Some(at))
+    popup(items, |items| DesktopCommand::PopupMenu {
+        items,
+        at: Some(at),
+    })
 }
 
-fn popup(items: Vec<MenuItem>, at: Option<Point<Points>>) -> Answer<()> {
+/// As [`popup_menu`], but attached to the clicked status item
+/// ([`TrayClickEvent::anchor`]). Dismissed if it is gone.
+#[cfg(target_os = "macos")]
+pub fn popup_tray_menu(items: Vec<MenuItem>, anchor: desktop::TrayAnchor) -> Answer<()> {
+    if super::access().is_some_and(|access| !access.allows_application()) {
+        let (answer, slot) = Answer::new();
+        slot.borrow_mut().deliver(());
+        return answer;
+    }
+    popup(items, |items| DesktopCommand::PopupTrayMenu {
+        items,
+        anchor,
+    })
+}
+
+fn popup(
+    items: Vec<MenuItem>,
+    command: impl FnOnce(std::sync::Arc<[desktop::MenuItem]>) -> DesktopCommand,
+) -> Answer<()> {
     let (answer, slot) = Answer::new();
     if !desktop_os() {
         slot.borrow_mut().deliver(());
@@ -1789,10 +1810,7 @@ fn popup(items: Vec<MenuItem>, at: Option<Point<Points>>) -> Answer<()> {
             }
         }
     });
-    super::desktop_command(DesktopCommand::PopupMenu {
-        items: items.into(),
-        at,
-    });
+    super::desktop_command(command(items.into()));
     answer
 }
 
@@ -1805,6 +1823,9 @@ pub struct TrayClickEvent {
     /// beside it. `None` when the system does not say where the icon is
     /// (always on Linux).
     pub bounds: Option<Bounds<Points>>,
+    /// The clicked item for [`popup_tray_menu`], if it was attached.
+    #[cfg(target_os = "macos")]
+    pub anchor: Option<desktop::TrayAnchor>,
 }
 
 /// The app's icon in the system tray, for [`set_tray`] (TS:
@@ -1821,7 +1842,7 @@ pub struct Tray {
     on_click: Option<TrayClick>,
 }
 
-type TrayClick = Rc<dyn Fn(&TrayClickEvent)>;
+pub(crate) type TrayClick = Rc<dyn Fn(&TrayClickEvent)>;
 
 /// A tray icon to give to [`set_tray`]: the app's icon, its name as the
 /// tooltip, no menu.
@@ -1933,8 +1954,7 @@ pub fn set_tray(tray: impl Into<Option<Tray>>) {
     let items = decode(tray.menu, super::os() == Os::MacOs, &owner, &mut handlers);
     let click = tray.on_click.map(|f| {
         let id = menus.borrow_mut().next_id();
-        let handler: super::menus::TrayClickHandler =
-            Rc::new(move |bounds| owner.run(|| f(&TrayClickEvent { bounds })));
+        let handler: TrayClick = Rc::new(move |event| owner.run(|| f(event)));
         (id, handler)
     });
     let command = desktop::Tray {

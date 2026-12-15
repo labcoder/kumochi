@@ -261,12 +261,12 @@ The pop-out and the quit question still answer dormant.
 **The menu bar item.** `macos/tray.rs` shows the tray through NativeShell's `set_tray`. It's set by
 `Dock::tooltip`, which the root's status effect calls on the engine thread, so the item exists
 from the root's mount, while the link is still starting.
-- **Clicks.** The item has no menu of its own. A click sends `TrayMenu`, and the pump admits the
-  menu, holding capture, as it does on Windows. `Dock::tray_menu` then opens `popup_menu` with
-  no place, and the vendored backend puts it under the item while the mouse is on it, as a menu
-  of the item's own opens (see [the NativeShell pin](#the-nativeshell-pin)). The click's point is
-  unused. The pick goes
-  back as `MenuClosed` once the menu closes, chosen or dismissed. The Mac
+- **Clicks.** The item has no permanent menu. A click sends `TrayMenu` with the clicked item's
+  binding and center in screen points. The pump admits the menu, holding capture, as it does on Windows.
+  `Dock::tray_menu` then opens `popup_tray_menu` for that item, even if the pointer has moved.
+  AppKit fits the menu below the menu bar, including on a notched display. A missing target
+  dismisses the menu instead of opening it elsewhere. `MenuClosed` carries the pick or dismissal.
+  The Mac
   never sends `TrayClicked`, so a click only ever asks for the menu. A secondary click (or a
   Control-click) asks too: the vendored backend reports one like a primary click when the item
   has no menu of its own, where upstream sends it to that menu and so drops it (OSC-1433).
@@ -3394,13 +3394,18 @@ cargo test --locked --manifest-path "$nsh_src/Cargo.toml" -p nsh-engine \
     --features websocket --test engine
 ```
 
-The macOS backend's patch opens a context menu given no place under the menu bar item while the
-mouse is on it (`tray::under_item`, OSC-1468). Upstream places such a menu where the backend last
-saw a pointer event in one of the app's windows, and a menu bar click isn't one, so the menu bar
-item's menu could open over the dock. It also reports a secondary click on an item with no menu
+The macOS backend's `tray::under_item` (OSC-1468) places an ordinary unpositioned context menu
+below the status window while the pointer is on it. That is not a deferred tray click: the
+pointer can move during admission, and a status window's bottom need not be the menu bar's.
+The Rust `nsh-core` patch adds a macOS-only `PopupTrayMenu` command (OSC-1740) using the same
+menu handlers, icon checks, owner cancellation and close answer as a context menu. A surface's
+binding changes when it acquires the item, not on a tooltip update. At dispatch the backend
+checks ownership, that binding and the clicked point against the live window, so a replacement
+in the same slot cannot inherit the click. It temporarily attaches the menu and restores the
+current binding when tracking returns. A refusal still answers unpicked, but only tracking can
+consume an app press. The backend also reports a secondary click on an item with no menu
 of its own like a primary one (`tray::opens_menu`, OSC-1433); upstream sends it to that menu, so
-Kumochi's item, which has none, never heard it. Those two fixes are upstream-shaped: a later pin
-that has them retires them. The patch also gives Chat the typed reader samples the Windows
+Kumochi's item, which has none, never heard it. The patch also gives Chat the typed reader samples the Windows
 backend sends (OSC-1672). The Mac backend has its own scroll engine, which only reported
 offsets, so Chat never saw reading on the Mac: it kept following, and a window handoff or changed
 rows restored to the end. Like the carried `nsh-core` engine, it now tells reader input (wheel,
@@ -3409,8 +3414,8 @@ clamps and zoom. A reader move on a viewport with a `reader_scope` sends its fir
 row and inset (`scroll::reader_sample`). A counted scroll command drops trackpad input not yet
 shown, so End or Latest is never followed by an older reader move carrying the command's count.
 `cargo test -p nsh-platform-macos --lib reader_input` and `--lib a_counted_command` check them. The patch also drops the package's dev-dependencies, which only its integration tests
-use, so Cargo runs its unit tests from the workspace. The `under` test runs only on a Mac:
-`cargo test -p nsh-platform-macos --lib under`.
+use, so Cargo runs its unit tests from the workspace. The tray tests run only on a Mac:
+`cargo test -p nsh-platform-macos --lib tray::tests`.
 
 The macOS patch implements `sensitive::Editors` for a single line. `Surface::new` installs the
 main-thread handler; a ticket finds a mounted editor by node and process-wide epoch, not by

@@ -9372,7 +9372,17 @@ impl<M: TextEngine> Core<M> {
                         }),
                         _ => None,
                     };
-                    let result = caught(|| click(bounds));
+                    let event = crate::element::desktop::TrayClickEvent {
+                        bounds,
+                        #[cfg(target_os = "macos")]
+                        anchor: bounds.zip(number("trayBinding")).map(|(bounds, binding)| {
+                            crate::desktop::TrayAnchor {
+                                center: bounds.center().map(|p| p.to_device_pixels(1.0).0),
+                                binding: binding as u32,
+                            }
+                        }),
+                    };
+                    let result = caught(|| click(&event));
                     self.apply_actions();
                     if let Err(message) = result {
                         log::error!(target: "js", "the tray's click failed: {message}");

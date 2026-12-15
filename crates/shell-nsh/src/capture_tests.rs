@@ -783,7 +783,7 @@ fn the_tray_menu_revokes_capture_and_waits_for_its_matching_end() {
     granted(&mut shell, 0, now);
     shell.capture.publish(LeaseGeneration(1), 1, HOLD);
 
-    let at = [1900, 1030];
+    let at = crate::platform::test_tray_anchor([1900, 1030]);
     shell.native(NativeEvent::TrayMenu(at), now);
     assert_eq!(
         sent(&heard),

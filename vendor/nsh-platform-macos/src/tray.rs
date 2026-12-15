@@ -10,6 +10,8 @@
 //!   the screen (its button's window), and a secondary click (or Control and
 //!   a primary one, as everywhere on macOS) opens the menu; without a menu it
 //!   is reported as a primary one ([`opens_menu`]).
+//! - A deferred tray menu opens as the clicked status item's own menu,
+//!   even after the pointer has moved ([`popup`]).
 //! - A context menu the app opens without a place while the mouse is on the
 //!   item, as from its `onClick`, opens under the item ([`under_item`]), as
 //!   the item's own menu does: a menu bar click is none of the root's pointer
@@ -28,7 +30,7 @@ use std::{cell::RefCell, sync::Arc};
 use nsh_core::{
     EventKind, EventPayload, ImageSource, PayloadValue, ROOT_ID, ResizeMode,
     color::Rgba,
-    desktop::{MenuItem, Tray, TrayTitlePlacement, TrayTitleRun},
+    desktop::{MenuItem, Tray, TrayAnchor, TrayTitlePlacement, TrayTitleRun},
     geometry::{Bounds, Points, size},
     image::Want,
 };
@@ -119,7 +121,14 @@ pub(crate) fn set(surface: &Surface, tray: Option<&Tray>) {
     let mtm = surface.mtm;
     let mut loads = Vec::new();
     let menu = (!tray.menu.is_empty()).then(|| chrome::menu(surface, "", &tray.menu, &mut loads));
-    let mut item = ITEM.with(|i| i.borrow_mut().take()).unwrap_or_else(|| {
+    let previous = ITEM.take();
+    let binding = &surface.chrome.tray_binding;
+    binding.set(next_binding(
+        binding.get(),
+        previous.as_ref().map(|item| item.owner),
+        surface.key(),
+    ));
+    let mut item = previous.unwrap_or_else(|| {
         let status =
             NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
         Item {
@@ -166,6 +175,14 @@ pub(crate) fn set(surface: &Surface, tray: Option<&Tray>) {
         item.icon_load = set_icon(surface, &item.status, tray.icon.as_ref());
     }
     ITEM.with(|i| *i.borrow_mut() = Some(item));
+}
+
+fn next_binding(current: u32, previous_owner: Option<u64>, owner: u64) -> u32 {
+    if previous_owner == Some(owner) {
+        current
+    } else {
+        current.checked_add(1).expect("tray binding exhausted")
+    }
 }
 
 /// `surface`'s labels changed: the menu of its tray, if it set the tray,
@@ -340,7 +357,13 @@ fn report_click(mtm: MainThreadMarker) {
     if click != 0
         && let Some(surface) = Surface::with_key(owner)
     {
-        let mut payload = vec![("id", PayloadValue::Number(f64::from(click)))];
+        let mut payload = vec![
+            ("id", PayloadValue::Number(f64::from(click))),
+            (
+                "trayBinding",
+                PayloadValue::Number(f64::from(surface.chrome.tray_binding.get())),
+            ),
+        ];
         if let Some(bounds) = bounds(&status, mtm) {
             payload.push(("bounds", PayloadValue::Bounds(bounds)));
         }
@@ -382,9 +405,39 @@ fn under(item: NSRect, mouse: NSPoint) -> Option<NSPoint> {
     on.then_some(min)
 }
 
-/// A secondary click, with an `onClick`: the item shows its menu for as long
-/// as the click's tracking lasts, as AppKit highlights the item and places
-/// the menu only for a menu of its own.
+/// Only a live binding can enter tracking. No borrow of the tray crosses it.
+pub(crate) fn popup(surface: &Surface, anchor: TrayAnchor, menu: &NSMenu) -> bool {
+    let mtm = surface.mtm;
+    let live = ITEM.with_borrow(|item| {
+        let item = item.as_ref().filter(|item| item.owner == surface.key())?;
+        Some(item.status.clone())
+    });
+    if let Some(status) = live
+        && let Some(window) = status.button(mtm).and_then(|button| button.window())
+        && window.screen().is_some()
+        && clicked_item(
+            window.frame(),
+            window_state::primary_height(mtm),
+            anchor,
+            surface.chrome.tray_binding.get(),
+        )
+    {
+        return track(&status, menu, mtm);
+    }
+    false
+}
+
+/// The screen point identifies the item, not the menu's top. On a notched
+/// display the status window can end inside the menu bar.
+fn clicked_item(frame: NSRect, primary_height: f64, anchor: TrayAnchor, live: u32) -> bool {
+    let click = NSPoint::new(
+        f64::from(anchor.center.x),
+        primary_height - f64::from(anchor.center.y),
+    );
+    anchor.binding == live && under(frame, click).is_some()
+}
+
+/// A secondary click, with an `onClick` and a menu of the item's own.
 fn open_menu(mtm: MainThreadMarker) {
     // Not kept borrowed: the app can set the tray while the menu tracks.
     let Some((status, menu)) = ITEM.with(|i| {
@@ -394,20 +447,26 @@ fn open_menu(mtm: MainThreadMarker) {
     }) else {
         return;
     };
-    status.setMenu(Some(&menu));
-    if let Some(button) = status.button(mtm) {
-        // SAFETY: a click without a sender. Returns once the menu closed.
-        unsafe { button.performClick(None) };
-    }
+    track(&status, &menu, mtm);
+}
+
+/// AppKit highlights the item and fits the menu below the menu bar only
+/// for a menu of its own. Tracking can re-enter `set` or `release`.
+fn track(status: &NSStatusItem, menu: &NSMenu, mtm: MainThreadMarker) -> bool {
+    let Some(button) = status.button(mtm) else {
+        return false;
+    };
+    status.setMenu(Some(menu));
+    // SAFETY: a click without a sender. Returns once the menu closed.
+    unsafe { button.performClick(None) };
     // The item as the app has it now.
-    ITEM.with(|i| {
-        let item = i.borrow();
-        status.setMenu(
-            item.as_ref()
-                .filter(|item| item.click == 0)
-                .and_then(|item| item.menu.as_deref()),
-        );
+    let restore = ITEM.with_borrow(|item| {
+        item.as_ref()
+            .filter(|item| std::ptr::eq(&*item.status, status) && item.click == 0)
+            .and_then(|item| item.menu.clone())
     });
+    status.setMenu(restore.as_deref());
+    true
 }
 
 /// The app of the surface with `key` stopped or removed its tray: its item
@@ -425,7 +484,7 @@ pub(crate) fn release(key: u64) {
 
 #[cfg(test)]
 mod tests {
-    use nsh_core::color::rgb;
+    use nsh_core::{Point, color::rgb};
 
     use super::*;
 
@@ -451,6 +510,33 @@ mod tests {
         assert!(!opens_menu(true, false));
         assert!(!opens_menu(false, true));
         assert!(!opens_menu(false, false));
+    }
+
+    #[test]
+    fn a_deferred_click_stays_with_its_item_after_the_pointer_moves() {
+        let primary = NSRect::new(NSPoint::new(1200.0, 876.0), NSSize::new(30.0, 24.0));
+        let notched = NSRect::new(NSPoint::new(-420.0, 1090.0), NSSize::new(30.0, 24.0));
+        let anchor = TrayAnchor {
+            center: Point::new(-405, -202),
+            binding: 1,
+        };
+        let moved = NSPoint::new(1215.0, 888.0);
+        assert_eq!(under(notched, moved), None);
+        let updated = next_binding(1, Some(7), 7);
+        assert!(clicked_item(notched, 900.0, anchor, updated));
+        assert!(!clicked_item(primary, 900.0, anchor, updated));
+        let plain = TrayAnchor {
+            center: Point::new(1215, 12),
+            binding: 1,
+        };
+        assert!(clicked_item(primary, 900.0, plain, updated));
+        for previous in [None, Some(8)] {
+            let replacement = next_binding(updated, previous, 7);
+            assert!(
+                !clicked_item(notched, 900.0, anchor, replacement),
+                "replacement in the same slot"
+            );
+        }
     }
 
     /// A menu opened while the mouse is on the item, its top edge included,

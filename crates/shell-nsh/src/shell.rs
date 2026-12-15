@@ -233,7 +233,7 @@ pub(crate) enum NativeEvent {
         input: WelcomeInput,
     },
     TrayClicked,
-    TrayMenu([i32; 2]),
+    TrayMenu(crate::platform::TrayAnchor),
     Tray(tray::Reply),
     /// The typing panel reported on one of its openings.
     Typing(TypingEvent),
