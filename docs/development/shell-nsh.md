@@ -1976,8 +1976,8 @@ line with an ellipsis, so a long summary never takes the title's room; Working's
 time sit on the title's row. Working holds one card at most, with "One task works at a time."
 under it.
 Sleeping labels use muted foreground for legibility; their decorative crescent stays subtle.
-Sleeping is hidden until "Show sleeping · n", where n counts the sleeping tasks this page holds
-(`Overview::hidden`), not the brain's count across every page. Hide beside Sleeping's header puts
+Sleeping is hidden until "Show sleeping · n", where n counts every sleeping task the list holds
+(`Overview::hidden`, from the page's `TaskTotals`). Hide beside Sleeping's header puts
 it away, or "Hide sleeping" at the foot while the page holds none; a sleeping search hit shows
 while Sleeping is hidden, with no Hide. The choice lives in the pump for the session, so the panel
 and the window share it. Before or
@@ -2121,7 +2121,7 @@ back the words and a notice. Nothing sends them again automatically. An edit, an
 explicit retry of restored words uses a fresh draft. Closing and reopening the same card keeps
 its draft. Losing the pair, deleting the task or naming the run retires the receipt.
 
-shortcut: the overview shows Browse's first page; card times refresh with each change or visit,
+shortcut: the overview shows one Browse page, with no Previous control yet; card times refresh with each change or visit,
 not on a timer.
 
 #### Tasks in a wide window
@@ -2131,10 +2131,10 @@ groups out in columns, under the same search and New task with a "Tasks" heading
 at the 520-point minimum, the window shows the panel's list. `tasks::columns` gives the columns
 left to right: Needs you, Working and Done always, so a card never moves sideways as another column
 empties, and Sleeping last while the overview carries its group. `Column::groups` stacks Earlier
-under Done. Above the columns, a tile per column shows the count of the cards the column shows on
-this page (`Column::count`: Done's and Earlier's together), so the tiles add up to the visible
-tasks. A column's header still counts its own group, so Done's tile reads Earlier's count more than
-Done's header, which is intended; the brain's `TaskCounts` has no Working or Done count. A column
+under Done. Above the columns, a tile per column counts every listed task the column would show
+(`Column::count` over `Cards::tally`: Done's and Earlier's together), not only this page's. A
+column's header counts its own group, so Done's tile reads Earlier's count more than Done's
+header, which is intended. A column
 card shows its title, its line and its time, and the whole card opens its task, a Needs you one too:
 there is no answer in place in columns. While Sleeping is shown, Hide sits on its column and "Hide
 sleeping" at the foot.
@@ -2336,7 +2336,10 @@ unconfirmed task is always sent, is in [Labels and inline rename](panels.md#labe
   fields, since the platform reports a focused view's focus and clears it when the view is
   removed. It reads that as the condition turns false, before the commit that removes the part
   (the part's own focus-out comes after), and moves the focus a frame later. A focus anywhere
-  else, such as Search or the message box, never moves.
+  else, such as Search or the message box, never moves. The reply's part belongs to the
+  overview, not its card: a page that drops the card drops the card's watch with it, so the
+  overview watches the one open reply, and `TasksState::show` closes a reply whose card left
+  Needs you, so it doesn't reopen and take the focus if the card comes back.
 - **Rename in place.** Rename swaps the name for a field, focused with its words selected, with
   Save and Cancel. Enter or Save posts `TasksInput::Rename`; the pump checks it with
   `Threads::prepare_rename` (the brain's own `ThreadTitle` rule: not blank, at most 80 characters,

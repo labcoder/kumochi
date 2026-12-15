@@ -5,6 +5,7 @@ use kumochi_shell_core::custody::{
     Answer, Custody, EditorId, Entered, Facts, Field, Host, Kind, Pressed, Shown, Source,
 };
 use kumochi_shell_core::presence::typing::{Admission, Submission};
+use kumochi_shell_core::tasks::Tally;
 use nsh_core::element::{Component, NoEvent, Root, Runtime, Scope};
 use nsh_core::{Core, EventKind, EventPayload, MountItem, Points, Size as Extent};
 
@@ -28,9 +29,25 @@ fn card(id: u64, title: &str, line: Option<CardLine>) -> Card {
 /// When the overview in these tests was projected.
 const SHOWN_MS: i64 = 1_800_000_000_000;
 
+/// The whole list as these cards: each group's cards and `sleeping` hidden ones.
 fn ready(groups: Vec<(Group, Vec<Card>)>, sleeping: u32) -> Cards {
+    let mut tally = Tally {
+        sleeping,
+        ..Tally::default()
+    };
+    for (group, cards) in &groups {
+        let count = u32::try_from(cards.len()).expect("a few cards");
+        match group {
+            Group::NeedsYou => tally.needs_you += count,
+            Group::Working => tally.working += count,
+            Group::Done => tally.done += count,
+            Group::Earlier => tally.earlier += count,
+            Group::Sleeping => {}
+        }
+    }
     Cards {
         groups,
+        tally,
         counts: Some(TaskCounts {
             needs_you: 1,
             sleeping,

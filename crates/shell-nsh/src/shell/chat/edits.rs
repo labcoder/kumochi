@@ -34,6 +34,8 @@ impl Shell {
             }
             m.overview.failed = None;
             m.overview.dirty = true;
+            let m = &mut *m;
+            m.browse.hold_tasks(m.runs.deleting());
             m.refresh();
             // Only a hold for this task goes; one for another conversation stays.
             let retired = m.compose.boxes.custody.retire_on(SlotKey::Task(thread));
@@ -135,6 +137,8 @@ impl Shell {
             if outcome != Deleted::NotHidden {
                 m.threads.deleted(thread);
             }
+            let m = &mut *m;
+            m.browse.hold_tasks(m.runs.deleting());
             m.overview.dirty = true;
             m.refresh();
         }

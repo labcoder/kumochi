@@ -394,7 +394,7 @@ impl Model {
 
 impl Chat {
     pub(crate) fn new(day_at: fn(i64) -> Day) -> Self {
-        let (browse, mut threads) = Threads::bounded_pair();
+        let (browse, mut threads) = Threads::task_pair();
         threads.show();
         Self(Rc::new(RefCell::new(Model {
             threads,
@@ -813,6 +813,7 @@ pub(super) fn takes(message: &DataToShell) -> bool {
             | DataToShell::ReplySpeech { .. }
             | DataToShell::ReplySegment { .. }
             | DataToShell::ThreadList { .. }
+            | DataToShell::TaskPage { .. }
             | DataToShell::Page { .. }
             | DataToShell::PageFailed { .. }
             | DataToShell::IssueCardRead { .. }
@@ -1125,6 +1126,7 @@ impl Shell {
             }
             DataToShell::Page { request, .. }
             | DataToShell::ThreadList { request, .. }
+            | DataToShell::TaskPage { request, .. }
             | DataToShell::PageFailed { request }
             | DataToShell::IssueCardRead { request, .. }
             | DataToShell::IssueCardsDone { request, .. }
