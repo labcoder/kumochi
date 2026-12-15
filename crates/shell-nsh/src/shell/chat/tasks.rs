@@ -27,6 +27,10 @@ use super::compose::Asking;
 /// How long typing rests before a search is read.
 pub(crate) const SEARCH_DELAY: Duration = Duration::from_millis(150);
 
+/// How long Browse's list waits on a sent delete's answer before it is read again; the brain
+/// refuses a delete its send lease holds by 15 s [guess].
+pub(crate) const DELETE_HOLD: Duration = Duration::from_secs(20);
+
 /// A card's one-task question: custody's offer to the press made at `source`, and the
 /// replacement Send and stop it confirms.
 pub(super) struct Question {
@@ -273,6 +277,9 @@ pub(super) struct Pump {
     pub(super) described: Option<u64>,
     /// When deletes the control queue had no room for are tried again.
     pub(super) delete_at: Option<Instant>,
+    /// The connection the unanswered deletes were last sent on, and when Browse's list stops
+    /// waiting for their answers; none until a confirmed delete is sent.
+    pub(super) held_until: Option<(u64, Instant)>,
 }
 
 impl Pump {
@@ -346,6 +353,10 @@ impl Shell {
             self.acknowledge(&row);
         }
         let mut m = self.chat.0.borrow_mut();
+        if m.overview.held_until.is_some_and(|(_, at)| now >= at) && m.browse.tasks_held() {
+            m.hold_list(now);
+            m.requests = true;
+        }
         if let Some((_, words)) = m.overview.search_at.take_if(|(at, _)| now >= *at) {
             m.browse.search(&words);
             m.requests = true;
@@ -422,6 +433,14 @@ impl Shell {
 }
 
 impl super::Model {
+    /// Browse's list waits for the unanswered deletes' answers, until their hold ends; their
+    /// cards stay either way.
+    pub(super) fn hold_list(&mut self, now: Instant) {
+        let waits = self.overview.held_until.is_none_or(|(_, at)| now < at);
+        self.browse
+            .hold_tasks(if waits { self.runs.deleting() } else { &[] });
+    }
+
     /// No turn while a typed search waits to be read: the page it would turn is going.
     pub(super) fn pager(&self) -> Option<Box<Pager>> {
         if self.overview.search_at.is_some() {

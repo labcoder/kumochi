@@ -2319,6 +2319,8 @@ unconfirmed task is always sent, is in [Labels and inline rename](panels.md#labe
 - **When it goes.** Held deletes go once the connection's `ScenesV1` (or legacy `Scenes`) is
   heard, so the brain's removal of the task's scenes follows a known membership; a full control
   queue retries 250 ms later on the pump's wake. A new connection resends what's unanswered.
+  Browse's list waits for the answer for at most `DELETE_HOLD` (20 s [guess]) after the send on
+  that connection; then a wake reads it again and the Deleting card stays from the rows read.
 - **The answer.** Hidden or Removed: `Runs` fences the task's runs and returns held credit, the
   link settles the delete, Browse drops the task and the drawing owner drops a replacement it was
   waiting for. NotHidden: the card says "Couldn't delete the task. It's still here; try again."

@@ -76,8 +76,9 @@ Done, Earlier and Sleeping.
 - A working card's line is the run's live phase (`Attention::working_phase`). Any other card's
   line is the row's `last_line`, when there is one.
 - A card is Deleting while `Runs` holds its delete slot, or DeleteFailed when it is the task whose
-  delete the shell last saw answered with nothing changed. Outside a search, that card stays with
-  Try again even when the page read since doesn't hold it, until the next delete.
+  delete the shell last saw answered with nothing changed. Outside a search, a Deleting card and
+  the DeleteFailed one, with Try again, stay even when the page read since doesn't hold them; the
+  DeleteFailed one until the next delete.
 - Sleeping shows only when the session's `Sleeping::Shown` is on, or during a search.
 - The tab's number comes from the brain's `TaskCounts`. Each group's count (`Overview::tally`) and
   "Show sleeping" come from the shown page's `TaskTotals`, which count the whole list, with the
@@ -331,8 +332,10 @@ NativeShell's Browse reads task pages instead (`threads/task_window.rs`). Every 
 first task's included, and every committed change read the shown page again from the seek that
 read it, and the reply replaces it whole, with its totals; nothing is spliced. A deleted task
 leaves the totals once if the shown page counted it, and the page is read again. While a delete
-is unanswered no page is read or installed, so its card stays for the answer, and the page is
-read once the answer comes. A plain refresh keeps the totals until its first page lands; a new
+is unanswered no page is read or installed, and the page is read once the answer comes. The wait
+is bounded: 20 s [guess] after the deletes are sent on a connection, past the brain's 15 s send
+lease deadline, the pump's wake reads the page anyway, and the Deleting card stays from the rows
+already read. A plain refresh keeps the totals until its first page lands; a new
 search or a lost connection drops them. A search too long to send reads nothing and claims no read
 slot, so a read owed meanwhile waits for words that fit.
 
