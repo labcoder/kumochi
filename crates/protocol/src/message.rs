@@ -53,8 +53,8 @@ pub use issues::{
 };
 pub use pages::{
     DeliveryProof, EventId, HistoryFailure, HistoryFailureCause, MAX_LAST_LINE_BYTES, PageEvent,
-    PageEventKind, PageOf, RepeatHow, TaskCounts, TaskFact, TaskRun, TaskRunOutcome, TaskSeek,
-    TaskState, TaskTotals, ThreadCursor, ThreadRow, WorkingTask,
+    PageEventKind, PageOf, RepeatHow, TaskCounts, TaskEdge, TaskFact, TaskResult, TaskRun,
+    TaskRunOutcome, TaskSeek, TaskState, TaskTotals, ThreadCursor, ThreadRow, WorkingTask,
 };
 pub use scenes::{
     MAX_SCENE_LOG_ENTRIES, MAX_SCENE_SNAPSHOT_BYTES, MAX_SCENE_STAGING_BYTES, SceneCut, SceneCuts,
@@ -1446,14 +1446,8 @@ pub enum DataToShell {
     TaskPage {
         /// The request this answers.
         request: u32,
-        /// Tasks in list order. An empty page has no edges.
-        tasks: Vec<ThreadRow>,
-        /// Read the tasks before this page from this key, or none come before it.
-        previous: Option<ThreadCursor>,
-        /// Read the tasks after this page from this key, or none follow it.
-        next: Option<ThreadCursor>,
-        /// The whole list's tasks by state, from the same read.
-        totals: TaskTotals,
+        /// The page, or that its seek's list changed.
+        result: TaskResult,
     },
 }
 
@@ -1930,23 +1924,29 @@ mod tests {
         let DataToShell::ThreadList { threads, next, .. } = list.clone() else {
             unreachable!("built above")
         };
+        let edge = next.map(|key| super::TaskEdge {
+            key,
+            revision: u64::MAX,
+        });
         let tasks = DataToShell::TaskPage {
             request: u32::MAX,
-            tasks: threads,
-            previous: next,
-            next,
-            totals: super::TaskTotals {
-                needs_you: u32::MAX,
-                done: u32::MAX,
-                earlier: u32::MAX,
-                sleeping: u32::MAX,
-                as_of_ms: i64::MIN,
+            result: super::TaskResult::Window {
+                tasks: threads,
+                previous: edge,
+                next: edge,
+                totals: super::TaskTotals {
+                    needs_you: u32::MAX,
+                    done: u32::MAX,
+                    earlier: u32::MAX,
+                    sleeping: u32::MAX,
+                    as_of_ms: i64::MIN,
+                },
             },
         };
         let task_bytes = frame::encode(&tasks, Pipe::Data).unwrap();
         assert_eq!(
             task_bytes.len(),
-            HEADER_LEN + 1 + 5 + 1 + MAX_PAGE_ROWS * row_len + 2 * (1 + 30) + 4 * 5 + 10
+            HEADER_LEN + 1 + 5 + 1 + 1 + MAX_PAGE_ROWS * row_len + 2 * (1 + 30 + 10) + 4 * 5 + 10
         );
         assert!(task_bytes.len() <= MAX_PAGE_BYTES);
         assert_eq!(

@@ -30,7 +30,7 @@ ring = "0.17"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-manual-roots"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 # hooks: the progress handler that stops a purge's copy.
-rusqlite = { version = "0.41", default-features = false, features = ["bundled", "hooks"] }
+rusqlite = { version = "0.41", default-features = false, features = ["bundled", "functions", "hooks"] }
 # Tool schemas, from the structs that parse each tool's arguments.
 schemars = "1.2"
 serde.workspace = true

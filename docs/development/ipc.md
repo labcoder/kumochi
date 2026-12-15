@@ -676,7 +676,7 @@ flowchart LR
 |---|---|---|
 | `PageRequest` | Shell to brain, data | `request`, `PageOf::Threads { search, after }`, `PageOf::Events { thread, before }`, `PageOf::EventsAfter { thread, after }` or `PageOf::Tasks { search, seek }` |
 | `ThreadList` | Brain to shell, data | `request`, thread rows (`id`, `title`, `updated_ms`, `kind`, optional `choice`, optional `task`, `last_line`), `next` |
-| `TaskPage` | Brain to shell, data | `request`, task rows as in `ThreadList`, `previous`, `next`, `TaskTotals` (`needs_you`, `done`, `earlier`, `sleeping`, `as_of_ms`) |
+| `TaskPage` | Brain to shell, data | `request` and a `TaskResult`: `Window` (task rows as in `ThreadList`, `previous` and `next` as `TaskEdge`s, `TaskTotals` with `needs_you`, `done`, `earlier`, `sleeping`, `as_of_ms`) or `Changed` |
 | `Page` | Brain to shell, data | `request`, `thread`, events (`id`, `created_ms`, optional `run`, `kind`, `text`, `cut`), `next` |
 | `PageFailed` | Brain to shell, data | `request`; the read failed and the brain logged its kind |
 
@@ -695,16 +695,42 @@ outcome. A crash recovery timestamp does not count as activity. Reads do not ack
 Done; the separate compare-to-latest write is described under [thread ops](#thread-ops).
 
 A task page reads the Tasks list in both directions. `PageOf::Tasks` (tag 3) seeks `First`,
-`After` a row's cursor or `Before` one; its reply `TaskPage` (data tag 29) lists up to 50 tasks
-in list order, never Kumo's chat, with `previous` and `next` set only when a task lies beyond
-that edge. The same statement counts every task the list holds into `TaskTotals`, so the totals
-and rows come from one snapshot at `as_of_ms`; a search counts only its matching tasks. A search
-ranks and continues as the threads search does, and its words never print in `Debug`. When the frame is too big, the rows farthest from the seek go first and that edge
-moves in. Both tags are appended, so every existing frame's bytes are unchanged.
+`After` a sent page's `next` edge or `Before` its `previous` one; its reply `TaskPage` (data
+tag 29) lists up to 50 tasks in list order, never Kumo's chat, with each edge set only when a
+task lies beyond it. The same statement counts every task the list holds into `TaskTotals`, so
+the totals and rows come from one snapshot at `as_of_ms`; a search counts only its matching
+tasks. A search ranks as the threads search does, and its words never print in `Debug`. When
+the frame is too big, the rows farthest from the seek go first and that edge moves in. Both
+tags are appended, so every existing frame's bytes are unchanged.
+
+```mermaid
+sequenceDiagram
+  Shell->>Brain: Tasks First
+  Brain-->>Shell: Window, edges at revision R
+  Shell->>Brain: Tasks After(edge at R)
+  alt the list still reads as R
+    Brain-->>Shell: Window from the edge
+  else a task moved, appeared, went or rescored
+    Brain-->>Shell: Changed
+    Shell->>Brain: Tasks First
+  end
+```
+
+An edge names the result it came from: `revision` is a digest of every listed task's id and
+order key (its `updated_ms`, or its rank in a search), summed as one hash per task in the same
+statement. A seek whose list no longer has that digest answers `Changed` instead of a page, so
+a task that crossed the edge between reads is never skipped, repeated or mistaken for the end.
+Facts that don't move a task, such as its saved state, leave the revision as it was.
 With no list index, the read scans every live task with two index lookups each and sorts for
-the page: about 14 ms at 10,000 tasks and 72 ms at 50,000 on an M-series Mac
-([guess] for Windows), inside the page read's 2 s deadline, which fails the read rather than
-holding the reader. A `(updated_ms, id)` index (OSC-1586's follow-up) makes it a seek.
+the page: about 18 ms at 10,000 tasks and 86 ms at 50,000 on an M-series Mac
+([guess] for Windows). A `(updated_ms, id)` index (OSC-1586's follow-up) would make the rows a
+seek, but the totals and the revision still count every task, so they stay linear until they
+come from kept counts.
+
+A page read runs under its 2 s lease less `PAGE_ANSWER` (500 ms [guess]): its wait behind
+earlier store work and its SQL stop there and answer `PageFailed`, which the lease still lets
+the writer send. A page that is answered but not written by the lease's end, as when the shell
+stops reading, still ends the connection.
 
 - **Credit.** The brain may send 512 KiB of data frames, headers included, before the shell
   grants more with `Credit`. That holds the largest frame the pipe allows, so no frame is too

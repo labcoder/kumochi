@@ -258,6 +258,7 @@ impl Side {
                 | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
         conn.execute_batch("PRAGMA query_only = 1; PRAGMA temp_store = MEMORY;")?;
+        super::pages::register(&conn)?;
         Ok(conn)
     }
 

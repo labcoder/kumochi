@@ -2,8 +2,8 @@ use kumochi_protocol::frame::{self, FrameError, Pipe};
 use kumochi_protocol::message::{
     DataToShell, DeliveryProof, EventId, HeldScreen, HistoryFailure, MAX_LAST_LINE_BYTES,
     MAX_PAGE_BYTES, MAX_PAGE_ROWS, MAX_TITLE_CHARS, PageEvent, PageEventKind, PageOf, RunId,
-    SceneId, TaskCounts, TaskFact, TaskRun, TaskRunOutcome, TaskSeek, TaskState, ThreadCursor,
-    ThreadId, ThreadKind, ThreadRow,
+    SceneId, TaskCounts, TaskEdge, TaskFact, TaskResult, TaskRun, TaskRunOutcome, TaskSeek,
+    TaskState, ThreadCursor, ThreadId, ThreadKind, ThreadRow,
 };
 use markdown::mdast::{Code, Html, Image, ImageReference, InlineCode, Node, Text};
 use rusqlite::{Connection, OptionalExtension as _, Row, params};
@@ -69,6 +69,7 @@ fn issue_draft(body: Option<&[u8]>) -> Result<kumochi_protocol::message::DraftId
 }
 
 mod task_page;
+pub(super) use task_page::register;
 #[cfg(test)]
 mod task_page_tests;
 #[cfg(test)]
@@ -288,6 +289,7 @@ impl Pages<'_> {
             }
         );
         let mut cursors = Vec::new();
+        let mut revision = 0;
         let mut reply = match page {
             PageOf::Threads { search, after } => {
                 let (mut threads, next);
@@ -313,17 +315,23 @@ impl Pages<'_> {
             }
             PageOf::Tasks { search, seek } => {
                 let now = clock();
-                let page = self.task_rows(search.as_deref(), seek, now)?;
-                let mut tasks: Vec<_>;
-                (tasks, cursors) = page.rows.into_iter().unzip();
-                self.attach_task_facts(&mut tasks, now)?;
-                DataToShell::TaskPage {
-                    request,
-                    tasks,
-                    previous: page.previous,
-                    next: page.next,
-                    totals: page.totals,
-                }
+                let result = match self.task_rows(search.as_deref(), seek, now)? {
+                    Some(page) => {
+                        revision = page.revision;
+                        let edge = |key| TaskEdge { key, revision };
+                        let mut tasks: Vec<_>;
+                        (tasks, cursors) = page.rows.into_iter().unzip();
+                        self.attach_task_facts(&mut tasks, now)?;
+                        TaskResult::Window {
+                            tasks,
+                            previous: page.previous.map(edge),
+                            next: page.next.map(edge),
+                            totals: page.totals,
+                        }
+                    }
+                    None => TaskResult::Changed,
+                };
+                DataToShell::TaskPage { request, result }
             }
         };
         while !fits(&reply)? {
@@ -336,19 +344,27 @@ impl Pages<'_> {
                 }
                 // The farthest task from where the page started goes, and its edge moves in.
                 DataToShell::TaskPage {
-                    tasks,
-                    previous,
-                    next,
+                    result:
+                        TaskResult::Window {
+                            tasks,
+                            previous,
+                            next,
+                            ..
+                        },
                     ..
                 } if cursors.len() > 1 => {
+                    let edge = |key: &ThreadCursor| TaskEdge {
+                        key: *key,
+                        revision,
+                    };
                     if backward {
                         tasks.remove(0);
                         cursors.remove(0);
-                        *previous = cursors.first().copied();
+                        *previous = cursors.first().map(edge);
                     } else {
                         tasks.pop();
                         cursors.pop();
-                        *next = cursors.last().copied();
+                        *next = cursors.last().map(edge);
                     }
                 }
                 DataToShell::Page { events, next, .. } if events.len() > 1 => {
@@ -993,9 +1009,11 @@ fn fits(reply: &DataToShell) -> Result<bool, StoreError> {
 
 fn single_text(reply: &mut DataToShell) -> Result<&mut String, StoreError> {
     match reply {
-        DataToShell::ThreadList { threads, .. } | DataToShell::TaskPage { tasks: threads, .. } => {
-            threads.last_mut().map(|row| &mut row.title)
-        }
+        DataToShell::ThreadList { threads, .. }
+        | DataToShell::TaskPage {
+            result: TaskResult::Window { tasks: threads, .. },
+            ..
+        } => threads.last_mut().map(|row| &mut row.title),
         DataToShell::Page { events, .. } => events.first_mut().map(|event| {
             event.cut = true;
             &mut event.text

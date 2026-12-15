@@ -1,8 +1,11 @@
 //! A task-only page and its list's totals, read by one statement so they agree.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
+
 use kumochi_protocol::message::{MAX_PAGE_ROWS, TaskSeek, TaskTotals, ThreadCursor, ThreadRow};
-use rusqlite::params;
-use rusqlite::types::Value;
+use rusqlite::functions::{Aggregate, Context, FunctionFlags};
+use rusqlite::types::{Value, ValueRef};
+use rusqlite::{Connection, params};
 
 use super::{Pages, bounded_id, phrase, task_awake_since, thread_row};
 use crate::store::StoreError;
@@ -19,24 +22,73 @@ const MATCHING_TASKS: &str = "SELECT f.thread AS id, f.title, f.updated_ms, f.ki
           WHERE events_fts MATCH ?5 AND e.kind NOT IN ('note', 'tool_call') GROUP BY e.thread) m
     JOIN task_facts f ON f.thread = m.thread";
 
-/// A page of tasks in list order with their keys, the list's totals, and the page's edges.
+/// A page of tasks in list order with their keys, the list's totals, the page's edges, and the
+/// result they came from.
 pub(super) struct TaskRows {
     pub(super) rows: Vec<(ThreadRow, ThreadCursor)>,
     pub(super) totals: TaskTotals,
     pub(super) previous: Option<ThreadCursor>,
     pub(super) next: Option<ThreadCursor>,
+    pub(super) revision: u64,
+}
+
+/// `task_digest(id, key)`: a wrapping sum of each row's hash, so a list's revision is the same
+/// exactly when it holds the same tasks at the same order keys, whatever order SQLite feeds them.
+struct Digest;
+
+impl Aggregate<u64, i64> for Digest {
+    fn init(&self, _: &mut Context<'_>) -> rusqlite::Result<u64> {
+        Ok(0)
+    }
+
+    fn step(&self, row: &mut Context<'_>, sum: &mut u64) -> rusqlite::Result<()> {
+        let mut hasher = DefaultHasher::new();
+        for at in 0..row.len() {
+            match row.get_raw(at) {
+                ValueRef::Integer(value) => value.hash(&mut hasher),
+                ValueRef::Real(value) => value.to_bits().hash(&mut hasher),
+                _ => {
+                    return Err(rusqlite::Error::InvalidFunctionParameterType(
+                        at,
+                        row.get_raw(at).data_type(),
+                    ));
+                }
+            }
+        }
+        *sum = sum.wrapping_add(hasher.finish());
+        Ok(())
+    }
+
+    fn finalize(&self, _: &mut Context<'_>, sum: Option<u64>) -> rusqlite::Result<i64> {
+        Ok(sum.unwrap_or(0).cast_signed())
+    }
+}
+
+/// Lets `conn` read task pages.
+///
+/// # Errors
+/// Fails when SQLite refuses the function.
+pub(crate) fn register(conn: &Connection) -> rusqlite::Result<()> {
+    conn.create_aggregate_function(
+        "task_digest",
+        2,
+        FunctionFlags::SQLITE_UTF8
+            | FunctionFlags::SQLITE_DETERMINISTIC
+            | FunctionFlags::SQLITE_DIRECTONLY,
+        Digest,
+    )
 }
 
 /// The statement for a plain or ranked list, read forward or back from its pivot. The list is
-/// read once: its totals, whether any task stands on the pivot's other side, and the page's
-/// nearest rows plus one more.
+/// read once: its totals and revision, whether any task stands on the pivot's other side, and the
+/// page's nearest rows plus one more.
 pub(super) fn statement(search: Option<&str>, seek: TaskSeek) -> String {
     let ranked = search.is_some();
     let backward = matches!(seek, TaskSeek::Before(_));
     let (tasks, key, after, before, order) = if ranked {
         (
             MATCHING_TASKS,
-            "coalesce((SELECT score FROM tasks WHERE id = ?3), ?2)",
+            "score",
             "t.score > p.k OR (t.score = p.k AND t.id < p.id)",
             "t.score < p.k OR (t.score = p.k AND t.id > p.id)",
             ["score", "id DESC"],
@@ -44,7 +96,7 @@ pub(super) fn statement(search: Option<&str>, seek: TaskSeek) -> String {
     } else {
         (
             EVERY_TASK,
-            "?2",
+            "updated_ms",
             "(t.updated_ms, t.id) < (p.k, p.id)",
             "(t.updated_ms, t.id) > (p.k, p.id)",
             ["updated_ms DESC", "id DESC"],
@@ -58,19 +110,20 @@ pub(super) fn statement(search: Option<&str>, seek: TaskSeek) -> String {
     let [first, second] = order;
     format!(
         "WITH tasks AS MATERIALIZED ({tasks}),
-         pivot AS (SELECT {key} AS k, ?3 AS id),
+         pivot AS (SELECT ?2 AS k, ?3 AS id),
          page AS (SELECT t.id, t.title, t.updated_ms, t.kind, t.model, t.effort, t.connection,
                   t.score FROM tasks t, pivot p WHERE p.id IS NULL OR {beyond}
                   ORDER BY t.{first}, t.{second} LIMIT ?4),
          totals AS (SELECT count(*) FILTER (WHERE activity_ms >= ?1 AND priority = 2) AS needs_you,
                     count(*) FILTER (WHERE activity_ms >= ?1 AND priority = 1) AS done,
                     count(*) FILTER (WHERE activity_ms >= ?1 AND priority = 0) AS earlier,
-                    count(*) FILTER (WHERE activity_ms < ?1) AS sleeping FROM tasks),
+                    count(*) FILTER (WHERE activity_ms < ?1) AS sleeping,
+                    task_digest(id, {key}) AS revision FROM tasks),
          near AS (SELECT p.id IS NOT NULL AND EXISTS (
                       SELECT 1 FROM tasks t WHERE NOT ({beyond})) AS near FROM pivot p)
          SELECT page.id, page.title, page.updated_ms, page.kind, page.model, page.effort,
                 page.connection, page.score, totals.needs_you, totals.done, totals.earlier,
-                totals.sleeping, near.near
+                totals.sleeping, near.near, totals.revision
          FROM totals, near LEFT JOIN page ON 1 ORDER BY page.{first}, page.{second}"
     )
 }
@@ -85,9 +138,8 @@ fn reversed(term: &str) -> String {
 
 impl Pages<'_> {
     /// Up to [`MAX_PAGE_ROWS`] live tasks from `seek`, in list order, with the totals over every
-    /// task the list holds at `now` and the edges to the tasks on either side. A ranked list
-    /// compares a continuation with its task's rank as it is now, or the rank it carried once the
-    /// task no longer matches, as the threads search does.
+    /// task the list holds at `now` and the edges to the tasks on either side, or none when the
+    /// list no longer reads as the result the seek's edge came from.
     ///
     /// # Errors
     /// Fails with a content-free error when SQLite fails or a rank isn't finite.
@@ -96,8 +148,8 @@ impl Pages<'_> {
         search: Option<&str>,
         seek: TaskSeek,
         now: i64,
-    ) -> Result<TaskRows, StoreError> {
-        let (pivot, backward) = match seek {
+    ) -> Result<Option<TaskRows>, StoreError> {
+        let (edge, backward) = match seek {
             TaskSeek::First => (None, false),
             TaskSeek::After(key) => (Some(key), false),
             TaskSeek::Before(key) => (Some(key), true),
@@ -110,11 +162,13 @@ impl Pages<'_> {
             },
             previous: None,
             next: None,
+            revision: 0,
         };
         if search.is_some_and(|words| words.contains('\0')) {
-            return Ok(page);
+            return Ok(Some(page));
         }
         let ranked = search.is_some();
+        let pivot = edge.map(|edge| edge.key);
         let key = match pivot {
             Some(key) if ranked => {
                 let rank = f64::from_bits(key.rank_bits);
@@ -150,6 +204,10 @@ impl Pages<'_> {
             page.totals.earlier = count(10)?;
             page.totals.sleeping = count(11)?;
             near = row.get(12).map_err(|_| StoreError::Read)?;
+            page.revision = row
+                .get::<_, i64>(13)
+                .map_err(|_| StoreError::Read)?
+                .cast_unsigned();
             if row
                 .get::<_, Option<i64>>(0)
                 .map_err(|_| StoreError::Read)?
@@ -169,6 +227,9 @@ impl Pages<'_> {
             };
             page.rows.push((task, cursor));
         }
+        if edge.is_some_and(|edge| edge.revision != page.revision) {
+            return Ok(None);
+        }
         let more = page.rows.len() > MAX_PAGE_ROWS;
         page.rows.truncate(MAX_PAGE_ROWS);
         if backward {
@@ -179,6 +240,6 @@ impl Pages<'_> {
         let (before, after) = if backward { (more, near) } else { (near, more) };
         page.previous = first.filter(|_| before);
         page.next = last.filter(|_| after);
-        Ok(page)
+        Ok(Some(page))
     }
 }

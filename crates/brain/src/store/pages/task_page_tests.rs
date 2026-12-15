@@ -4,8 +4,8 @@ use std::time::Instant;
 
 use kumochi_protocol::frame::{self, Pipe};
 use kumochi_protocol::message::{
-    DataToShell, MAX_PAGE_BYTES, MAX_PAGE_ROWS, PageOf, RunId, TaskFact, TaskSeek, TaskState,
-    TaskTotals, ThreadCursor, ThreadId, ThreadRow,
+    DataToShell, MAX_PAGE_BYTES, MAX_PAGE_ROWS, PageOf, RunId, TaskEdge, TaskFact, TaskResult,
+    TaskSeek, TaskState, TaskTotals, ThreadCursor, ThreadId, ThreadRow,
 };
 use rusqlite::params;
 
@@ -92,12 +92,12 @@ fn totals_of(ids: &[u64]) -> TaskTotals {
 
 struct Page {
     tasks: Vec<ThreadRow>,
-    previous: Option<ThreadCursor>,
-    next: Option<ThreadCursor>,
+    previous: Option<TaskEdge>,
+    next: Option<TaskEdge>,
     totals: TaskTotals,
 }
 
-fn page(store: &Store, search: Option<&str>, seek: TaskSeek) -> Page {
+fn result(store: &Store, search: Option<&str>, seek: TaskSeek) -> TaskResult {
     let read = PageOf::Tasks {
         search: search.map(str::to_owned),
         seek,
@@ -107,15 +107,21 @@ fn page(store: &Store, search: Option<&str>, seek: TaskSeek) -> Page {
         .read_page_with_clock(9, read, || NOW)
         .expect("page");
     assert!(frame::encode(&reply, Pipe::Data).expect("frame").len() <= MAX_PAGE_BYTES);
-    let DataToShell::TaskPage {
-        request: 9,
+    let DataToShell::TaskPage { request: 9, result } = reply else {
+        panic!("a task page");
+    };
+    result
+}
+
+fn page(store: &Store, search: Option<&str>, seek: TaskSeek) -> Page {
+    let TaskResult::Window {
         tasks,
         previous,
         next,
         totals,
-    } = reply
+    } = result(store, search, seek)
     else {
-        panic!("a task page");
+        panic!("a window");
     };
     Page {
         tasks,
@@ -143,16 +149,16 @@ fn walk(store: &Store, search: Option<&str>) -> (Vec<Vec<u64>>, Vec<Vec<u64>>, V
         forward.push(row_ids(&read.tasks));
         totals.push(read.totals);
         match read.next {
-            Some(key) => {
-                assert_eq!(Some(key.id), read.tasks.last().map(|row| row.id));
-                seek = TaskSeek::After(key);
+            Some(edge) => {
+                assert_eq!(Some(edge.key.id), read.tasks.last().map(|row| row.id));
+                seek = TaskSeek::After(edge);
             }
             None => break read,
         }
     };
-    while let Some(key) = last.previous {
-        assert_eq!(Some(key.id), last.tasks.first().map(|row| row.id));
-        last = page(store, search, TaskSeek::Before(key));
+    while let Some(edge) = last.previous {
+        assert_eq!(Some(edge.key.id), last.tasks.first().map(|row| row.id));
+        last = page(store, search, TaskSeek::Before(edge));
         assert!(last.next.is_some(), "a page read back has a page after it");
         back.insert(0, row_ids(&last.tasks));
         totals.push(last.totals);
@@ -262,6 +268,15 @@ fn a_search_lists_and_counts_only_its_matching_tasks() {
         matching.push(said(&mut store, "needle", end).0);
         said(&mut store, "other words", RunEnd::Done);
     }
+    let unshown = said(&mut store, "other words", RunEnd::Done);
+    store
+        .conn
+        .execute(
+            "INSERT INTO events (thread, kind, text, created_ms)
+             VALUES (?1, 'note', 'needle', 1), (?1, 'tool_call', 'needle', 1)",
+            params![i64::try_from(unshown.0).expect("id")],
+        )
+        .expect("unshown matches");
     let gone = said(&mut store, "needle", RunEnd::Done);
     store
         .conn
@@ -287,11 +302,99 @@ fn a_search_lists_and_counts_only_its_matching_tasks() {
         as_of_ms: NOW,
     };
     assert!(totals.iter().all(|read| *read == expected), "{totals:?}");
+    let edge = page(&store, Some("needle"), TaskSeek::First).next;
+    said(&mut store, "needle", RunEnd::Done);
+    assert_eq!(
+        result(&store, Some("needle"), TaskSeek::After(edge.expect("more"))),
+        TaskResult::Changed,
+        "a new match changes the ranked list"
+    );
     let none = page(&store, Some("nowhere"), TaskSeek::First);
     assert_eq!(row_ids(&none.tasks), Vec::<u64>::new());
     assert_eq!(
         none.totals,
         TaskTotals {
+            as_of_ms: NOW,
+            ..TaskTotals::default()
+        }
+    );
+}
+
+/// 51 tasks changed at the same time, so the list is by descending id: 52 down to 2.
+fn tied(name: &str) -> (Scratch, Store) {
+    let (scratch, store, _) = seeded(name, 51);
+    store
+        .conn
+        .execute(
+            "UPDATE threads SET updated_ms = ?1 WHERE kind = 'thread'",
+            [NOW],
+        )
+        .expect("tied");
+    (scratch, store)
+}
+
+fn touch(store: &Store, id: u64) {
+    store
+        .conn
+        .execute(
+            "UPDATE threads SET updated_ms = ?1 WHERE id = ?2",
+            params![NOW + 1, i64::try_from(id).expect("id")],
+        )
+        .expect("touched");
+}
+
+#[test]
+fn a_task_that_crosses_an_edge_changes_the_list_instead_of_ending_it() {
+    let (_scratch, store) = tied("task-page-cross-after");
+    let first = page(&store, None, TaskSeek::First);
+    assert_eq!(row_ids(&first.tasks), (3..=52).rev().collect::<Vec<_>>());
+    touch(&store, 2);
+    assert_eq!(
+        result(&store, None, TaskSeek::After(first.next.expect("more"))),
+        TaskResult::Changed,
+        "task 2 moved above the edge, so nothing after it is the list's rest"
+    );
+}
+
+#[test]
+fn a_task_that_crosses_back_over_an_edge_changes_the_list_instead_of_repeating() {
+    let (_scratch, store) = tied("task-page-cross-before");
+    let first = page(&store, None, TaskSeek::First);
+    let last = page(&store, None, TaskSeek::After(first.next.expect("more")));
+    assert_eq!(row_ids(&last.tasks), [2]);
+    touch(&store, 2);
+    assert_eq!(
+        result(
+            &store,
+            None,
+            TaskSeek::Before(last.previous.expect("before"))
+        ),
+        TaskResult::Changed,
+        "task 2 moved to the top, so the page before it would show it again"
+    );
+    let fresh = page(&store, None, TaskSeek::First);
+    assert_eq!(
+        row_ids(&fresh.tasks)[..2],
+        [2, 52],
+        "starting again shows it once"
+    );
+}
+
+#[test]
+fn a_task_is_awake_exactly_until_its_quiet_time_has_passed() {
+    let (_scratch, store, _) = seeded("task-page-quiet", 0);
+    store
+        .conn
+        .execute(
+            "INSERT INTO threads (title, created_ms, updated_ms) VALUES ('task', 1, ?1), ('task', 1, ?2)",
+            [NOW - TaskFact::QUIET_MS, NOW - TaskFact::QUIET_MS - 1],
+        )
+        .expect("tasks");
+    assert_eq!(
+        page(&store, None, TaskSeek::First).totals,
+        TaskTotals {
+            earlier: 1,
+            sleeping: 1,
             as_of_ms: NOW,
             ..TaskTotals::default()
         }
@@ -314,7 +417,7 @@ fn a_cut_task_page_keeps_its_far_edge_in_either_direction() {
     assert!(sent > 1 && sent < MAX_PAGE_ROWS, "{sent}");
     assert_eq!(row_ids(&first.tasks), expected[..sent]);
     assert_eq!(
-        first.next.map(|key| key.id),
+        first.next.map(|edge| edge.key.id),
         first.tasks.last().map(|row| row.id)
     );
     let next = first.next.expect("more");
@@ -332,10 +435,10 @@ fn a_cut_task_page_keeps_its_far_edge_in_either_direction() {
         "the cut drops the farthest tasks, so the page still reaches its pivot"
     );
     assert_eq!(
-        back.previous.map(|key| key.id),
+        back.previous.map(|edge| edge.key.id),
         back.tasks.first().map(|row| row.id)
     );
-    assert_eq!(back.next.map(|key| key.id.0), Some(expected[at - 1]));
+    assert_eq!(back.next.map(|edge| edge.key.id.0), Some(expected[at - 1]));
 }
 
 #[test]
@@ -346,10 +449,13 @@ fn twenty_thousand_tasks_page_and_count_in_one_read() {
     assert_eq!(row_ids(&first.tasks), expected[..50]);
     assert_eq!(first.totals, totals_of(&ids));
     let pivot = &expected[12_345];
-    let key = ThreadCursor {
-        updated_ms: if pivot % 4 == 3 { 1 } else { NOW },
-        id: ThreadId(*pivot),
-        rank_bits: 0,
+    let key = TaskEdge {
+        key: ThreadCursor {
+            updated_ms: if pivot % 4 == 3 { 1 } else { NOW },
+            id: ThreadId(*pivot),
+            rank_bits: 0,
+        },
+        revision: first.next.expect("more").revision,
     };
     let deep = page(&store, None, TaskSeek::After(key));
     assert_eq!(row_ids(&deep.tasks), expected[12_346..12_396]);
@@ -377,10 +483,16 @@ fn measure_task_pages() {
             }
         }
         let middle = listed(&ids)[ids.len() / 2];
-        let key = ThreadCursor {
-            updated_ms: if middle % 4 == 3 { 1 } else { NOW },
-            id: ThreadId(middle),
-            rank_bits: 0,
+        let key = TaskEdge {
+            key: ThreadCursor {
+                updated_ms: if middle % 4 == 3 { 1 } else { NOW },
+                id: ThreadId(middle),
+                rank_bits: 0,
+            },
+            revision: page(&store, None, TaskSeek::First)
+                .next
+                .expect("more")
+                .revision,
         };
         for (name, seek) in [("first", TaskSeek::First), ("after", TaskSeek::After(key))] {
             let start = Instant::now();

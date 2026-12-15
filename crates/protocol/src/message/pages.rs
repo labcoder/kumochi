@@ -61,10 +61,37 @@ pub enum PageOf {
 pub enum TaskSeek {
     /// The list's first tasks.
     First,
-    /// The tasks right after this key, which is not repeated.
-    After(ThreadCursor),
-    /// The tasks right before this key, which is not repeated, still in list order.
-    Before(ThreadCursor),
+    /// The tasks right after this edge, which is not repeated.
+    After(TaskEdge),
+    /// The tasks right before this edge, which is not repeated, still in list order.
+    Before(TaskEdge),
+}
+
+/// One end of a sent task page, valid only while its list still reads as the same result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskEdge {
+    /// The sent task at this end.
+    pub key: ThreadCursor,
+    /// The list result the page came from: a digest of every task's id and order key.
+    pub revision: u64,
+}
+
+/// A task page, or why there is none.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TaskResult {
+    /// The tasks from the seek.
+    Window {
+        /// Tasks in list order. An empty page has no edges.
+        tasks: Vec<ThreadRow>,
+        /// Read the tasks before this page from this edge, or none come before it.
+        previous: Option<TaskEdge>,
+        /// Read the tasks after this page from this edge, or none follow it.
+        next: Option<TaskEdge>,
+        /// The whole list's tasks by state, from the same read.
+        totals: TaskTotals,
+    },
+    /// The list no longer reads as the seek's result, so the reader starts again from First.
+    Changed,
 }
 
 /// A task list's tasks by saved state, over every task it holds, not only those on the page.
@@ -536,15 +563,18 @@ mod tests {
         use crate::frame::Pipe;
         use crate::tap::{Direction, Record};
 
-        let key = ThreadCursor {
-            updated_ms: 5,
-            id: ThreadId(7),
-            rank_bits: 0,
+        let edge = TaskEdge {
+            key: ThreadCursor {
+                updated_ms: 5,
+                id: ThreadId(7),
+                rank_bits: 0,
+            },
+            revision: 300,
         };
         for (seek, tail) in [
             (TaskSeek::First, &[0][..]),
-            (TaskSeek::After(key), &[1, 10, 7, 0]),
-            (TaskSeek::Before(key), &[2, 10, 7, 0]),
+            (TaskSeek::After(edge), &[1, 10, 7, 0, 0xac, 2]),
+            (TaskSeek::Before(edge), &[2, 10, 7, 0, 0xac, 2]),
         ] {
             let request = PageOf::Tasks {
                 search: Some("needle".to_owned()),
@@ -565,28 +595,38 @@ mod tests {
             assert!(!shown.contains("needle"), "{shown}");
             assert!(!shown.contains(&format!("{:?}", b"needle")), "{shown}");
         }
-        let page = DataToShell::TaskPage {
+        let window = DataToShell::TaskPage {
             request: 9,
-            tasks: Vec::new(),
-            previous: None,
-            next: Some(key),
-            totals: TaskTotals {
-                needs_you: 1,
-                done: 2,
-                earlier: 3,
-                sleeping: 4,
-                as_of_ms: 5,
+            result: TaskResult::Window {
+                tasks: Vec::new(),
+                previous: None,
+                next: Some(edge),
+                totals: TaskTotals {
+                    needs_you: 1,
+                    done: 2,
+                    earlier: 3,
+                    sleeping: 4,
+                    as_of_ms: 5,
+                },
             },
         };
-        let bytes = [29, 9, 0, 0, 1, 10, 7, 0, 1, 2, 3, 4, 10];
-        assert_eq!(postcard::to_allocvec(&page).expect("page"), bytes);
-        assert_eq!(
-            postcard::from_bytes::<DataToShell>(&bytes),
-            Ok(page.clone())
-        );
-        let tap = Record::of(Pipe::Data, Direction::ToShell, &page, bytes.len()).expect("tap");
-        assert_eq!(tap.payload, None);
-        assert_eq!(tap.describe(), "TaskPage (13 bytes)");
+        let changed = DataToShell::TaskPage {
+            request: 9,
+            result: TaskResult::Changed,
+        };
+        for (page, bytes) in [
+            (
+                window,
+                &[29, 9, 0, 0, 0, 1, 10, 7, 0, 0xac, 2, 1, 2, 3, 4, 10][..],
+            ),
+            (changed, &[29, 9, 1]),
+        ] {
+            assert_eq!(postcard::to_allocvec(&page).expect("page"), bytes);
+            assert_eq!(postcard::from_bytes::<DataToShell>(bytes), Ok(page.clone()));
+            let tap = Record::of(Pipe::Data, Direction::ToShell, &page, bytes.len()).expect("tap");
+            assert_eq!(tap.payload, None);
+            assert_eq!(tap.describe(), format!("TaskPage ({} bytes)", bytes.len()));
+        }
     }
 
     #[test]
