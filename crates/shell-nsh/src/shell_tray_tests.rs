@@ -535,7 +535,16 @@ fn mounted_general(
             }
             .bodies(
                 |press| {
-                    if let ViewPress::Settings(press) = press {
+                    // General's read of the sign-in entry has its own tests.
+                    if let ViewPress::Settings(press) = press
+                        && !matches!(
+                            press,
+                            SettingsPress::General {
+                                press: crate::platform::settings_view::GeneralPress::ReadLogin,
+                                ..
+                            }
+                        )
+                    {
                         GENERAL_PRESSES.with_borrow_mut(|all| all.push(press));
                     }
                 },

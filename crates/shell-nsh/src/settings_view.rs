@@ -47,7 +47,7 @@ pub(crate) use about::{AboutDisplay, Document};
 use connections_view::Mode;
 #[cfg(test)]
 pub(crate) use general::NameDisplay;
-pub(crate) use general::{GeneralDisplay, GeneralPress, NameInput};
+pub(crate) use general::{GeneralDisplay, GeneralPress, LoginBusy, LoginDisplay, NameInput};
 pub(crate) use privacy::{PrivacyDisplay, PrivacyPress};
 #[cfg(test)]
 pub(crate) use voice::Preference;
@@ -154,6 +154,20 @@ pub(super) fn content(
             recheck_microphone(
                 generation,
                 PreferencePress::Voice(VoicePress::RefreshMicrophone),
+            );
+        }
+    });
+    let login_offered = computed(move || screen.with(|s| s.general.login.offered));
+    let read_login = preference.clone();
+    effect(move || {
+        if visible()
+            && section() == Section::General
+            && login_offered.get()
+            && let Some(generation) = displayed_generation.get()
+        {
+            read_login(
+                generation,
+                PreferencePress::General(GeneralPress::ReadLogin),
             );
         }
     });
