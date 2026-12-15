@@ -5,7 +5,10 @@
 //! paste ([`EventKind::PasteRequest`]) without touching the clipboard, and never copies or cuts.
 //! Its text leaves RichEdit only through [`Editors::take`], into a wiped buffer.
 
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::{Rc, Weak},
+};
 
 use nsh_core::{
     EventKind,
@@ -13,22 +16,17 @@ use nsh_core::{
 };
 use windows::Win32::UI::Controls::RichEdit::{EM_SETEDITSTYLE, EM_SETUNDOLIMIT, SES_USECTF};
 
-use super::{EM_REPLACESEL, InputState, input_of, report_caret, send};
+use super::{EM_REPLACESEL, InputState, report_caret, send, uncut};
 use crate::{
     richedit::{Editor, Notes},
     surface::Surface,
     view::NshView,
 };
 
-/// RichEdit's limit for a sensitive input's \`maxLength\`.
-// shortcut: counts UTF-16 units, so a character outside the BMP takes two; counting characters
-// would read the text after every edit. Upgrade if a secret format needs such characters.
-pub(super) fn limit(max: u32) -> u32 {
-    max.min(i32::MAX as u32)
-}
-
 thread_local! {
     static INSTALLED: Cell<bool> = const { Cell::new(false) };
+    /// This thread's sensitive inputs: where a ticket finds its field.
+    static INPUTS: RefCell<Vec<Weak<InputState>>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Installs Windows' editors on this UI thread, once.
@@ -61,9 +59,14 @@ impl InputState {
             epoch: sensitive::next_epoch(),
         }));
         self.drawn.borrow_mut().take();
+        INPUTS.with(|inputs| {
+            let mut inputs = inputs.borrow_mut();
+            inputs.retain(|input| input.strong_count() > 0);
+            inputs.push(self.me.clone());
+        });
     }
 
-    /// A change the contract lists: a fresh epoch, whether it holds text, and \`shown\` when it
+    /// A change the contract lists: a fresh epoch, whether it holds text, and `shown` when it
     /// changes.
     fn moved(&self, shown: Option<bool>) -> SensitiveState {
         let old = self.sensitive.get().unwrap_or_default();
@@ -107,6 +110,7 @@ pub(super) fn process(
     let changed = notes.changed || notes.composition_end;
     if changed {
         input.with_editor(Editor::invalidate_empty);
+        input.follow_limit();
     }
     input.keep_left();
     if changed || notes.selection {
@@ -134,15 +138,52 @@ impl Drop for InputState {
     }
 }
 
-/// Finds the field a ticket is for, on any surface of this thread, while its epoch is the ticket's.
+/// The field is in its window and not animating out: what a ticket or the focus may reach.
+pub(super) fn live(view: &NshView) -> bool {
+    let mut current = Some(view.clone());
+    while let Some(v) = current {
+        if v.state().live.as_ref().is_some_and(|l| l.dying()) {
+            return false;
+        }
+        current = v.parent_view();
+    }
+    view.attached()
+}
+
+/// `view` (a field or any view around fields) left its window, maybe animating out: each sensitive
+/// field in it is emptied and hidden, and moves to an epoch no one hears, so no ticket reaches it.
+/// A field shown again (a modal's) reports a new epoch with its next edit.
+pub(super) fn retire_within(surface: &Surface, view: &NshView) {
+    let inputs: Vec<Rc<InputState>> =
+        INPUTS.with(|inputs| inputs.borrow().iter().filter_map(Weak::upgrade).collect());
+    for input in inputs {
+        let inside = input.surface == surface.key()
+            && input
+                .view
+                .upgrade()
+                .is_some_and(|field| crate::input::holds(view, &field));
+        if inside {
+            input.empty();
+            input.moved(Some(false));
+        }
+    }
+}
+
+/// Finds the live field a ticket is for, on any surface of this thread, while its epoch is the
+/// ticket's.
 fn find(ticket: Ticket) -> Result<(NshView, Rc<InputState>), Refused> {
-    Surface::all()
-        .iter()
-        .filter_map(|surface| surface.view(ticket.node))
-        .find_map(|view| {
-            let input = input_of(&view)?;
-            let current = input.sensitive.get()?.epoch == ticket.epoch;
-            current.then_some((view, input))
+    let inputs: Vec<Rc<InputState>> =
+        INPUTS.with(|inputs| inputs.borrow().iter().filter_map(Weak::upgrade).collect());
+    inputs
+        .into_iter()
+        .find_map(|input| {
+            let current = input.id == ticket.node
+                && input
+                    .sensitive
+                    .get()
+                    .is_some_and(|s| s.epoch == ticket.epoch);
+            let view = input.view.upgrade().filter(|view| current && live(view))?;
+            Some((view, input))
         })
         .ok_or(Refused::Stale)
 }
@@ -169,20 +210,20 @@ impl Editors for WindowsEditors {
         wide.extend(text.as_str().encode_utf16().chain(Some(0)));
         let max = input.config.borrow().max_length;
         if let Some(max) = max {
-            let len = input.with_editor(Editor::text_len).flatten().unwrap_or(0);
-            let (start, end) = input.selection();
-            let kept = len.saturating_sub((end - start) as usize);
-            if kept + wide.len() - 1 > limit(max) as usize {
+            let chars = text.as_str().chars().count();
+            if input.kept_chars().saturating_add(chars) > max as usize {
                 wipe_units(&mut wide);
                 return Err(Refused::TooLong);
             }
         }
         input.moved(Some(false));
-        // No undo step: the text goes in as the field's own.
-        input.with_editor(|e| {
-            e.send(EM_REPLACESEL, 0, wide.as_ptr() as isize);
-            e.take_notes();
-            e.invalidate_empty();
+        // Whole, under RichEdit's limit in UTF-16 units too, and with no undo step.
+        uncut(&input, || {
+            input.with_editor(|e| {
+                e.send(EM_REPLACESEL, 0, wide.as_ptr() as isize);
+                e.take_notes();
+                e.invalidate_empty();
+            });
         });
         wipe_units(&mut wide);
         let state = input.moved(None);
@@ -212,14 +253,37 @@ mod tests {
         EventPayload, InputConfig, MountItem, NodeId,
         geometry::{Bounds, Point, Points, Size},
     };
-    use windows::Win32::UI::Controls::RichEdit::TXTBIT_USEPASSWORD;
-
-    use super::{
-        super::{EM_CANUNDO, blur_all, char_input, focus, paste, submit},
-        *,
+    use windows::Win32::UI::{
+        Controls::RichEdit::TXTBIT_USEPASSWORD, Input::KeyboardAndMouse::VK_BACK,
     };
 
+    use super::{
+        super::{
+            EM_CANUNDO, EM_SETSEL, blur_all, char_input, config, focus, focused, input_of, paste,
+            send_key, submit,
+        },
+        *,
+    };
+    use crate::input::Modifiers;
+
     const MARKER: &str = "zq7Kx";
+
+    fn mount<const N: usize>(surface: &Rc<Surface>, items: [MountItem; N]) {
+        let mut m = surface.mounter.borrow_mut();
+        for item in &items {
+            m.apply(surface, item);
+        }
+        m.end_batch(surface);
+    }
+
+    fn sensitive_config(max_length: Option<u32>) -> InputConfig {
+        InputConfig {
+            sensitive: true,
+            secure: true,
+            max_length,
+            ..Default::default()
+        }
+    }
 
     /// A focused sensitive input on `surface`, listening to every event it may send.
     fn sensitive_input(
@@ -227,36 +291,37 @@ mod tests {
         id: NodeId,
         max_length: Option<u32>,
     ) -> (NshView, Rc<InputState>) {
-        let config = InputConfig {
-            sensitive: true,
-            secure: true,
-            max_length,
-            ..Default::default()
-        };
-        let mut m = surface.mounter.borrow_mut();
-        for item in [
-            MountItem::Create {
-                id,
-                kind: nsh_core::ViewKind::Input,
-            },
-            MountItem::Insert {
-                parent: nsh_core::ROOT_ID,
-                child: id,
-                before: None,
-            },
-            MountItem::Input {
-                id,
-                config: Box::new(config),
-            },
-            MountItem::InputContent {
-                id,
-                content: Bounds::new(Point::default(), Size::new(Points(200.0), Points(40.0))),
-            },
-        ] {
-            m.apply(surface, &item);
-        }
-        m.end_batch(surface);
-        drop(m);
+        sensitive_input_in(surface, id, nsh_core::ROOT_ID, max_length)
+    }
+
+    fn sensitive_input_in(
+        surface: &Rc<Surface>,
+        id: NodeId,
+        parent: NodeId,
+        max_length: Option<u32>,
+    ) -> (NshView, Rc<InputState>) {
+        mount(
+            surface,
+            [
+                MountItem::Create {
+                    id,
+                    kind: nsh_core::ViewKind::Input,
+                },
+                MountItem::Insert {
+                    parent,
+                    child: id,
+                    before: None,
+                },
+                MountItem::Input {
+                    id,
+                    config: Box::new(sensitive_config(max_length)),
+                },
+                MountItem::InputContent {
+                    id,
+                    content: Bounds::new(Point::default(), Size::new(Points(200.0), Points(40.0))),
+                },
+            ],
+        );
         let view = surface.view(id).expect("view");
         for kind in [
             EventKind::SensitiveChange,
@@ -376,6 +441,97 @@ mod tests {
                 true
             ),
             Err(Refused::Stale)
+        );
+        blur_all(&surface);
+    }
+
+    #[test]
+    fn a_sensitive_inputs_length_counts_characters_and_a_fill_goes_in_whole_or_not_at_all() {
+        let surface = Surface::new(Default::default());
+        let (view, input) = sensitive_input(&surface, 42, Some(4));
+        let editors = WindowsEditors;
+        let fill = |text: &str| {
+            editors
+                .fill(ticket(42, &input), &SensitiveText::new(text.into()))
+                .map(|state| state.filled)
+        };
+        let take = || {
+            let (text, _) = editors.take(ticket(42, &input)).expect("take");
+            text.as_str().to_owned()
+        };
+        // Four characters in six UTF-16 units: exactly the limit, then one over.
+        assert_eq!(fill("a😀b😀"), Ok(true));
+        assert_eq!(fill("c"), Err(Refused::TooLong));
+        assert_eq!(take(), "a😀b😀");
+        char_input(&surface, "😀😀😀😀😀");
+        assert_eq!(take(), "😀😀😀😀", "typing stops at four characters");
+        // Replacing a selection counts what stays.
+        assert_eq!(fill("abcd"), Ok(true));
+        input.send(EM_SETSEL, 1, 3);
+        assert_eq!(fill("😀😀😀"), Err(Refused::TooLong));
+        assert_eq!(take(), "abcd", "a refused fill changes nothing");
+        assert_eq!(fill("abcd"), Ok(true));
+        input.send(EM_SETSEL, 1, 3);
+        assert_eq!(fill("😀😀"), Ok(true));
+        assert_eq!(take(), "a😀😀d");
+        // A lower limit keeps the draft and its deletions, and takes nothing more.
+        assert_eq!(fill("abcd"), Ok(true));
+        config(&surface, &view, &sensitive_config(Some(2)));
+        assert_eq!(fill("x"), Err(Refused::TooLong));
+        send_key(&input, VK_BACK.0, Modifiers::default());
+        super::super::process(&surface, &view, &input);
+        assert_eq!(take(), "abc");
+        blur_all(&surface);
+    }
+
+    #[test]
+    fn a_sensitive_input_retires_when_it_or_a_view_around_it_leaves() {
+        let surface = Surface::new(Default::default());
+        mount(
+            &surface,
+            [
+                MountItem::Create {
+                    id: 50,
+                    kind: nsh_core::ViewKind::View,
+                },
+                MountItem::Insert {
+                    parent: nsh_core::ROOT_ID,
+                    child: 50,
+                    before: None,
+                },
+            ],
+        );
+        let (view, input) = sensitive_input_in(&surface, 51, 50, None);
+        let editors = WindowsEditors;
+        char_input(&surface, "abc");
+        let heard = ticket(51, &input);
+        mount(&surface, [MountItem::Remove { id: 50 }]);
+        assert_eq!(focused(&surface), None);
+        assert_eq!(editors.take(heard).map(|_| ()), Err(Refused::Stale));
+        assert!(input.with_editor(Editor::is_empty).expect("editor"));
+        let unheard = ticket(51, &input);
+        assert_ne!(unheard, heard);
+        assert_eq!(
+            editors.show(unheard, true).map(|_| ()),
+            Err(Refused::Stale),
+            "a field out of its window takes no operation"
+        );
+        focus(&view);
+        assert!(
+            !input.focused.get(),
+            "a field out of its window takes no keys"
+        );
+        mount(
+            &surface,
+            [MountItem::Insert {
+                parent: nsh_core::ROOT_ID,
+                child: 50,
+                before: None,
+            }],
+        );
+        assert_eq!(
+            editors.show(unheard, true).map(|state| state.shown),
+            Ok(true)
         );
         blur_all(&surface);
     }

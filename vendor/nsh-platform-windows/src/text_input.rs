@@ -517,16 +517,25 @@ impl InputState {
         let Some(max) = self.config.borrow().max_length else {
             return text;
         };
-        if self.is_sensitive() {
-            // RichEdit's own limit cuts it ([`InputState::limit`]): its text is never read.
-            return text;
-        }
-        let units = self.units();
+        clip_chars(text, (max as usize).saturating_sub(self.kept_chars()))
+    }
+
+    /// The characters (Unicode scalar values) outside the selection; all
+    /// of them, so no room, when a sensitive input's text can't be read.
+    fn kept_chars(&self) -> usize {
         let (a, b) = self.selection();
-        let start = (a.min(b) as usize).min(units.len());
-        let end = (a.max(b) as usize).min(units.len());
-        let kept = char_count(&units[..start]) + char_count(&units[end..]);
-        clip_chars(text, (max as usize).saturating_sub(kept))
+        let kept = |units: &[u16]| {
+            let start = (a.min(b) as usize).min(units.len());
+            let end = (a.max(b) as usize).min(units.len());
+            char_count(&units[..start]) + char_count(&units[end..])
+        };
+        if self.is_sensitive() {
+            return self
+                .with_editor(|e| e.with_text_wiped(kept))
+                .flatten()
+                .unwrap_or(usize::MAX);
+        }
+        kept(&self.units())
     }
 
     /// RichEdit's limit (`TxGetMaxLength`) for `maxLength`. RichEdit counts
@@ -541,15 +550,8 @@ impl InputState {
     /// cut their text by characters first ([`InputState::fit`]) and lift
     /// the limit ([`uncut`]), so they fill the room exactly.
     fn limit(&self) -> u32 {
-        let Some(max) = self.config.borrow().max_length else {
-            return i32::MAX as u32;
-        };
-        if self.is_sensitive() {
-            return sensitive::limit(max);
-        }
-        let units = self.units();
-        let room = (max as usize).saturating_sub(char_count(&units));
-        (units.len() + room).min(i32::MAX as usize) as u32
+        self.with_editor(|e| self.limit_of(e))
+            .unwrap_or_else(|| self.config.borrow().max_length.unwrap_or(i32::MAX as u32))
     }
 
     fn set_limit(&self, units: u32) {
@@ -1208,17 +1210,14 @@ impl InputState {
         let Some(max) = self.config.borrow().max_length else {
             return i32::MAX as u32;
         };
-        if self.is_sensitive() {
-            return sensitive::limit(max);
-        }
-        let mut units = e.text_units();
-        for u in &mut units {
-            if *u == u16::from(b'\r') {
-                *u = u16::from(b'\n');
-            }
-        }
-        let room = (max as usize).saturating_sub(char_count(&units));
-        (units.len() + room).min(i32::MAX as usize) as u32
+        let count = |units: &[u16]| (units.len(), char_count(units));
+        let (units, chars) = if self.is_sensitive() {
+            e.with_text_wiped(count).unwrap_or((0, 0))
+        } else {
+            count(&e.text_units())
+        };
+        let room = (max as usize).saturating_sub(chars);
+        (units + room).min(i32::MAX as usize) as u32
     }
 
     /// Reports how far several lines scrolled, the text's height and the
@@ -1943,6 +1942,7 @@ pub(crate) fn removed(surface: &Surface, view: &NshView) {
         drop_quietly(surface, &field);
         crate::input::set_state(surface, &field, state::FOCUSED, false);
     }
+    sensitive::retire_within(surface, view);
 }
 
 /// The focused `field` loses the focus without a word.
@@ -1992,6 +1992,13 @@ fn window_active(surface: &Surface) -> bool {
 fn set_focus(surface: &Rc<Surface>, view: Option<&NshView>) {
     let old = focused(surface);
     if old.as_ref() == view {
+        return;
+    }
+    // A sensitive field out of its window, or animating out, takes no keys.
+    if let Some(view) = view
+        && input_of(view).is_some_and(|input| input.is_sensitive())
+        && !sensitive::live(view)
+    {
         return;
     }
     if let Some(view) = view {
@@ -2366,7 +2373,7 @@ fn replace_selection(input: &InputState, text: &str) {
 /// RichEdit's limit lifted, so that its count of UTF-16 units does not cut
 /// it again; then sets the limit for the text it made.
 fn uncut(input: &InputState, insert: impl FnOnce()) {
-    if input.config.borrow().max_length.is_none() || input.is_sensitive() {
+    if input.config.borrow().max_length.is_none() {
         insert();
         return;
     }

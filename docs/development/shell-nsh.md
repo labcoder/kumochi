@@ -3441,8 +3441,15 @@ send no `onKeyPress`. A paste (keys or menu) sends `PasteRequest` without touchi
 and the menu offers Paste without probing it. Copy and cut are off, hidden or shown: the menu items,
 Ctrl+C, Ctrl+X, Ctrl+Insert and Shift+Delete. `show` sets or clears RichEdit's password bit. `take`
 copies the text with `EM_GETTEXTEX` into a buffer it wipes, hands it over as `SensitiveText`, and
-empties the field; `fill` replaces the selection unless it would pass `maxLength` (UTF-16 units,
-a `shortcut:` noted in the code) and wipes its UTF-16 copy. A dropped field empties its editor.
+empties the field. Every read of a sensitive field's text, `maxLength`'s counts included, goes
+through such a wiped copy (`Editor::with_text_wiped`). `maxLength` counts characters (Unicode
+scalar values) as on every other field: `fill` replaces the selection whole, or is refused as
+`TooLong` with nothing changed, and wipes its UTF-16 copy; a lower limit keeps a longer draft,
+which deletions shorten. When the field or a view around it leaves its window (`Remove` or
+`Delete`, animated or not), it loses the focus, is emptied and hidden, and moves to an epoch no
+one hears; until it's back in its window and not animating out, no ticket reaches it and it
+takes no focus. A field shown again reports a new epoch with its next edit. A dropped field
+empties its editor.
 Accessibility still reports the field as a password with no value, shown or not. CI's
 `nsh-platform-windows` test step runs `text_input::sensitive`, with NativeShell's gallery fonts
 copied in as that step does.

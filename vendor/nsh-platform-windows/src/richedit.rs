@@ -957,12 +957,12 @@ impl Editor {
         (handled && len.0 >= 0).then_some(len.0 as usize)
     }
 
-    /// The text of a sensitive input (`nsh_core::sensitive`), lines broken
-    /// by `\n`, copied (`EM_GETTEXTEX`) into a scratch buffer wiped before it
-    /// is freed; never through `TxGetText`'s string. `None` when the services
+    /// Runs `f` on the text's UTF-16 units, as [`Editor::text_units`] has
+    /// them, copied (`EM_GETTEXTEX`) into a scratch buffer wiped after it;
+    /// never through `TxGetText`'s string. How a sensitive input
+    /// (`nsh_core::sensitive`) reads its text. `None` when the services
     /// cannot answer.
-    pub(crate) fn sensitive_text(&self) -> Option<nsh_core::sensitive::SensitiveText> {
-        use nsh_core::sensitive::{SensitiveText, wipe_units};
+    pub(crate) fn with_text_wiped<R>(&self, f: impl FnOnce(&[u16]) -> R) -> Option<R> {
         let len = self.text_len()?;
         let mut units = vec![0_u16; len + 1];
         let ask = GETTEXTEX {
@@ -981,18 +981,26 @@ impl Editor {
         if self.host().props.borrow().bits & TXTBIT_RICHTEXT != 0 {
             read = read.strip_suffix(&[u16::from(b'\r')]).unwrap_or(read);
         }
-        // A unit is at most three bytes of UTF-8: the text never reallocates.
-        let mut text = String::with_capacity(read.len() * 3);
-        for c in char::decode_utf16(read.iter().copied()) {
-            text.push(match c {
-                Ok('\r') => '\n',
-                Ok(c) => c,
-                Err(_) => char::REPLACEMENT_CHARACTER,
-            });
-        }
-        wipe_units(&mut units);
-        let text = SensitiveText::new(text);
-        handled.then_some(text)
+        let done = handled.then(|| f(read));
+        nsh_core::sensitive::wipe_units(&mut units);
+        done
+    }
+
+    /// The text of a sensitive input, lines broken by `\n`
+    /// ([`Editor::with_text_wiped`]).
+    pub(crate) fn sensitive_text(&self) -> Option<nsh_core::sensitive::SensitiveText> {
+        self.with_text_wiped(|units| {
+            // A unit is at most three bytes of UTF-8: the text never reallocates.
+            let mut text = String::with_capacity(units.len() * 3);
+            for c in char::decode_utf16(units.iter().copied()) {
+                text.push(match c {
+                    Ok('\r') => '\n',
+                    Ok(c) => c,
+                    Err(_) => char::REPLACEMENT_CHARACTER,
+                });
+            }
+            nsh_core::sensitive::SensitiveText::new(text)
+        })
     }
 
     /// The vertical scroll: minimum, maximum, position and page (pixels).
