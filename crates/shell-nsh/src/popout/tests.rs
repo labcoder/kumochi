@@ -1,14 +1,16 @@
 use kumochi_shell_core::presence::wanted::{Effect, Event, Surfaces};
+use kumochi_shell_core::voice::level::VoiceLevel;
 use nsh_core::desktop::{
     DesktopCommand, Display, DisplayId, OpenWindow, WindowMode, WindowPlacement,
 };
-use nsh_core::element::{Component, Environment, NoEvent, Root, Runtime, Scope, point};
+use nsh_core::element::{Component, Environment, NoEvent, Root, Runtime, Scope, computed, point};
 use nsh_core::geometry::Bounds;
 use nsh_core::platform::Os;
 use nsh_core::storage::Storage;
 use nsh_core::{Command, Core, MountItem, Points};
 
 use super::*;
+use crate::platform::shell::Told;
 
 fn generation() -> Generation {
     let [Some(Effect::ShowWindow { generation, .. }), ..] =
@@ -63,6 +65,10 @@ impl<const REFUSED_SHORTCUT: bool> Component for BackgroundRestore<REFUSED_SHORT
             view,
             signal(Mood::Ready),
             Settings::new(crate::platform::shortcut_section),
+            HeaderKumo {
+                facts: computed(|| Told::UNLINKED),
+                spoken: VoiceLevel::default(),
+            },
         );
         let generation = generation();
         popout.life.set(Some(Life {
@@ -160,6 +166,10 @@ fn minimized_state_is_not_a_hide_receipt_and_a_late_receipt_cannot_close_a_reope
         ViewState::new(),
         signal(Mood::Ready),
         Settings::new(crate::platform::shortcut_section),
+        HeaderKumo {
+            facts: computed(|| Told::UNLINKED),
+            spoken: VoiceLevel::default(),
+        },
     );
     let generation = generation();
     popout.life.set(Some(Life {
@@ -196,6 +206,10 @@ fn an_unconfirmed_hide_closes_the_window_and_a_confirmed_one_keeps_it() {
         ViewState::new(),
         signal(Mood::Ready),
         Settings::new(crate::platform::shortcut_section),
+        HeaderKumo {
+            facts: computed(|| Told::UNLINKED),
+            spoken: VoiceLevel::default(),
+        },
     );
     let generation = generation();
     for (hidden, kept) in [(true, true), (false, false)] {
@@ -226,6 +240,10 @@ fn minimizing_a_window_before_its_first_focus_refuses_the_arrival() {
         ViewState::new(),
         signal(Mood::Ready),
         Settings::new(crate::platform::shortcut_section),
+        HeaderKumo {
+            facts: computed(|| Told::UNLINKED),
+            spoken: VoiceLevel::default(),
+        },
     );
     let generation = generation();
     popout.life.set(Some(Life {
@@ -338,6 +356,10 @@ impl Component for OpeningWithoutFocus {
             view,
             signal(Mood::Ready),
             Settings::new(crate::platform::shortcut_section),
+            HeaderKumo {
+                facts: computed(|| Told::UNLINKED),
+                spoken: VoiceLevel::default(),
+            },
         );
         let generation = generation();
         popout.life.set(Some(Life {
@@ -412,6 +434,10 @@ impl Component for ReusedWithoutFocus {
             view,
             signal(Mood::Ready),
             Settings::new(crate::platform::shortcut_section),
+            HeaderKumo {
+                facts: computed(|| Told::UNLINKED),
+                spoken: VoiceLevel::default(),
+            },
         );
         let generation = generation();
         popout.life.set(Some(Life {

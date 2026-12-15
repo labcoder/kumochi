@@ -356,6 +356,89 @@ fn a_node_let_go_in_one_run_is_gone_for_the_next() {
 }
 
 #[test]
+fn a_listener_that_closes_its_own_view_reads_its_last_values() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let before = graph().slots().0;
+    let (view, (count, double)) = create_root(|| {
+        let count = signal(3);
+        (count, computed(move || count.get() * 2))
+    });
+    let seen: Rc<Cell<Option<(i32, i32, Option<i32>)>>> = Rc::default();
+    let saw = seen.clone();
+    let close: crate::element::Listener<()> = view.run(|| {
+        (move |_: &()| {
+            // The close button: the view goes, then the listener reads what it showed.
+            view.dispose();
+            saw.set(Some((count.get(), double.get(), count.try_get())));
+        })
+        .into()
+    });
+    let called = crate::element::component::caught(|| close.call(&()));
+    assert_eq!(called, Ok(()));
+    assert_eq!(seen.get(), Some((3, 6, None)));
+    assert_eq!(
+        graph().slots().0,
+        before,
+        "the view's slots went once it returned"
+    );
+    // Once the listener returned, the view's signals are gone for later code.
+    let later = crate::element::component::caught(|| count.get());
+    assert!(
+        later
+            .as_ref()
+            .is_err_and(|m| m.contains("after its owner was disposed")),
+        "{later:?}"
+    );
+}
+
+#[test]
+fn a_listener_that_closes_its_view_through_state_reads_its_last_values() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let before = graph().slots().0;
+    let shown: Rc<Cell<Option<(Signal<i32>, Memo<i32>)>>> = Rc::default();
+    let made = shown.clone();
+    let (app, open) = create_root(|| {
+        let open = signal(true);
+        // The view: made by an effect while `open` holds, let go when the effect runs again.
+        effect(move || {
+            if open.get() {
+                let count = signal(3);
+                made.set(Some((count, computed(move || count.get() * 2))));
+            }
+        });
+        open
+    });
+    let (count, double) = shown.get().expect("the view was made");
+    let seen: Rc<Cell<Option<(i32, i32, Option<i32>)>>> = Rc::default();
+    let saw = seen.clone();
+    let close: crate::element::Listener<()> = app.run(|| {
+        (move |_: &()| {
+            open.set(false);
+            saw.set(Some((count.get(), double.get(), count.try_get())));
+        })
+        .into()
+    });
+    let called = crate::element::component::caught(|| close.call(&()));
+    assert_eq!(called, Ok(()));
+    assert_eq!(seen.get(), Some((3, 6, None)));
+    let later = crate::element::component::caught(|| count.get());
+    assert!(
+        later
+            .as_ref()
+            .is_err_and(|m| m.contains("after its owner was disposed")),
+        "{later:?}"
+    );
+    app.dispose();
+    assert_eq!(
+        graph().slots().0,
+        before,
+        "nothing is left once the app goes"
+    );
+}
+
+#[test]
 #[should_panic(expected = "after its owner was disposed")]
 fn reading_a_disposed_signal_panics() {
     let runtime = Runtime::default();

@@ -1,3 +1,4 @@
+// Modified for Kumochi: share the detached test fixture (docs/development/shell-nsh.md).
 //! Texts painted off the main thread.
 //!
 //! A content layer drawn by its delegate (`drawLayer:inContext:`) is drawn
@@ -1371,7 +1372,7 @@ pub(super) fn show(layer: &CALayer, raster: &Raster) -> bool {
 pub(crate) const UNIT: CGRect = CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(1.0, 1.0));
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::{
         cell::RefCell,
         rc::Rc,
@@ -2410,7 +2411,7 @@ mod tests {
     /// The detached AppKit hierarchies of these tests, one at a time: no
     /// window or application ever joins them, and no two tests touch AppKit's
     /// class/object state at once.
-    fn detached_views_lock() -> MutexGuard<'static, ()> {
+    pub(crate) fn detached_views_lock() -> MutexGuard<'static, ()> {
         static DETACHED_VIEWS: Mutex<()> = Mutex::new(());
         DETACHED_VIEWS
             .lock()
@@ -2419,7 +2420,7 @@ mod tests {
 
     /// A surface with a root that visibility passes treat as shown, without
     /// opening a window. The view hierarchy never leaves the test thread.
-    fn mounted_surface() -> Rc<crate::surface::Surface> {
+    pub(crate) fn mounted_surface() -> Rc<crate::surface::Surface> {
         // SAFETY: the marker is used only for a detached hierarchy: the test
         // opens no window, starts no application or event monitor, and keeps
         // every view on this thread.

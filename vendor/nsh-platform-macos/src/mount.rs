@@ -1,3 +1,4 @@
+// Modified for Kumochi: sensitive input reattachment (docs/development/shell-nsh.md).
 //! Applies mount items to the views, in order. Each kind of content has
 //! its module ([`crate::text`], [`crate::image`], [`crate::scroll`],
 //! [`crate::text_input`], [`crate::navigation`], ...); this file only
@@ -467,10 +468,22 @@ impl Mounter {
                 let (Some(parent), Some(child)) = (self.get(*parent), self.get(*child)) else {
                     return;
                 };
+                let returning =
+                    child.state().input_count != 0 && !crate::text_input::admitted(child);
+                let inserted = || {
+                    child.state_mut().removed = false;
+                    if returning && crate::text_input::admitted(child) {
+                        crate::text_input::clear_sensitive(child);
+                    }
+                };
                 match child.kind() {
-                    ViewKind::Modal => return crate::navigation::present(surface, child),
+                    ViewKind::Modal => {
+                        crate::navigation::present(surface, child);
+                        return inserted();
+                    }
                     ViewKind::HeaderItem => {
-                        return crate::navigation::header_item(surface, parent, child);
+                        crate::navigation::header_item(surface, parent, child);
+                        return inserted();
                     }
                     ViewKind::InputAccessory => {
                         return crate::text_input::accessory(surface, parent, child);
@@ -484,13 +497,14 @@ impl Mounter {
                 if child.parent_view().as_ref() == Some(parent)
                     && child.restack_focused(parent, before)
                 {
-                    return;
+                    return inserted();
                 }
                 if child.has_parent() {
                     child.unparent();
                 }
                 child.insert_before(parent, before);
                 crate::transition::inserted(surface, child, self.layout_animation.as_ref());
+                inserted();
                 if parent.kind() == ViewKind::Stack {
                     crate::navigation::stack_changed(surface, parent, Some(child));
                 }

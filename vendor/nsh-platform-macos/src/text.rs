@@ -1,3 +1,4 @@
+// Modified for Kumochi: reuse detached test views (docs/development/shell-nsh.md).
 //! CoreText text engine: typesets on the engine thread, draws on the main
 //! thread from finished `CTLine`s, so every text is laid out once.
 
@@ -46,6 +47,8 @@ use objc2_core_text::{
 };
 
 mod raster;
+#[cfg(test)]
+pub(crate) use raster::tests::{detached_views_lock, mounted_surface};
 
 pub(crate) use raster::{
     Raster, Rasters, State as RasterState, UNIT as UNIT_RECT, prerender,

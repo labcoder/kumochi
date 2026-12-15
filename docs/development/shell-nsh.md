@@ -141,9 +141,13 @@ window:
   pump sends one only after this Place's deadline, so the newer ask wins.
 - **Read back.** Like Windows' readback, Place answers `Done` only once the window reads back at
   its frame and visible; otherwise it hides the window and answers `Os`. A bar preview's move
-  reads back the same way and hides the dock if it doesn't stick. Hide answers `Os` if the window
-  still reads back visible. Unlike Windows, it checks once, with no retries, and doesn't read the
-  window level. A pointer panel moved off its requested frame orders out instead of taking clicks elsewhere.
+  reads back the same way. If the preview fails, the dock cancels the drag and releases its Esc
+  hold, then frames the window once at the saved position. A hidden dock is shown again only
+  if its frame matches first. The dock checks frame and visibility after showing it before
+  restoring input. If the saved frame also fails, the dock hides. Hide answers `Os`
+  if the window still reads back visible. Unlike Windows, the Mac doesn't retry a refused
+  frame or read the window level. A pointer panel moved off its requested frame orders out
+  instead of taking clicks elsewhere.
 - **Hide** orders the window out, forgets what was presented, and tells `DockPlaced(None)` if the
   dock was placed.
 - **Retire** forgets the binding, then hides.
@@ -156,7 +160,7 @@ window:
   (`DockGeometry::confirmed_after`), so the announcer reads it the same way on both systems.
 
 **The dock's pointer.** The dock's window passes every click through. `macos/pointer.rs` owns
-up to three clear, non-activating `NSPanel`s of its own at the dock's level on every workspace.
+up to three clear, non-activating click panels (`NSPanel`) at the dock's level on every workspace.
 They cover the band at rest, the corridor and the card when the peek is open, and the band alone
 once a panel grew from the peek. Only the pill's rectangle reaches beyond the work area.
 The wider band or corridor stops at the menu bar and any side Dock. Hover and clicks use only
@@ -173,6 +177,13 @@ the pump hears hover only over a dock it knows; a Hide tells the leave first. Th
 rectangles, where Windows' proxy has a per-pixel mask: the card's rounded corners take the pointer
 and do nothing. Everything else outside the band, corridor and card passes it through, Kumo
 included where it lies outside them.
+
+When a camera cutout pushes the centred bar down, a fourth, click-through panel tracks only
+entry and exit from the display top to the bottom of the mark. It extends the band's usual
+16-point margin beyond each side of the cutout, so either approach can reveal the peek.
+Its `ActiveAlways` tracking area feeds the same hover decision, never a press or drag.
+The panel needs the same frame and visibility confirmation, and goes away on Hide, during a
+preview or when the typing panel grows. No pointer polling or global event monitor is needed.
 
 **The bar's drag on the Mac.** A press on the band or corridor also presses shell-core's
 `BarDrag`, as on Windows. `AppKit` sends the pressing panel the drag and its release wherever the
@@ -1489,7 +1500,11 @@ sidebar and the panel's Tasks; the wide layout uses 28-point Chat margins, a 190
 Tasks in columns (see Tasks in a wide window). NativeShell remembers the placement
 under `popout`, keeps a reachable title strip in place and otherwise centers it on the primary
 work area. The normal frame retains native minimize, maximize and close; the empty header
-space drags it too.
+space drags it too. The window is opaque whatever the Backdrop setting, which is the dock's.
+Its header draws its own Kumo (`kumo::view::header_face`, through `surface_view::Mount::kumo`):
+the peek's facts, shaded at a header's pace (`Focus::Ambient`: Balanced's floor of at least 30
+frames a second, every refresh under Uncapped, as frame-rate.md says, and no blink at rest, so a
+settled header wakes nothing), and plain where shaders don't draw.
 
 ### Chat
 
@@ -3307,11 +3322,15 @@ go of the lost device (`Surface::lose_shader`) and the recovery worker has dropp
 again: some references outlive that drop, and which ones is not shown yet. The shared textures
 and fence a frame went to keep the device as well. `Surfaces::drop` keeps them, since a removed
 fence proves neither side at rest, and the worker releases them (`release_retired`) once the
-removed device's queue is waited for, before it waits for the adapter. Nothing waits for the
+removed device's queue is waited for: before each look for the adapter, so a set another
+surface retires late can't keep it from offering a device, and once more when it stops looking,
+whether it found the adapter, gave up or couldn't load the system runtime. A set retired after
+that last drain stays until exit, since recovery is one-shot. Nothing waits for the
 window's device: it holds its own opened copies, as on every resize, and its copy of a removed
 fence reads the maximum at once. The worker holds the lost device's instance, and with it
-`d3d12.dll`, across that release: the slots can hold the last reference to their wgpu device,
-which frees its reference to the DLL before its allocator's release calls into it.
+`d3d12.dll`, across those releases: a set's slots can hold the last wgpu context that keeps the
+DLL loaded, and the set's raw fence, released after them, calls into it. Without the instance
+the release faults in `D3D12Core.dll`.
 
 The engine's patch also pins the shader renderer's Direct3D 12 compiler to Windows' FXC
 (`d3dcompiler_47.dll`). Every instance it opens, the first device's, a recovery replacement's and
@@ -3372,10 +3391,12 @@ same git revision. The root patches the existing `longbridge/nsh` source rather 
 a fork. `cargo xtask check-vendor` checks the resolved paths and patch records. On an
 upgrade, re-vendor the packages and their Apache licence, then reapply or retire the patches.
 
-Kumochi's workspace doesn't run the vendored core and engine tests. Like the Windows shader
-suites, they need a disposable NativeShell source tree at the pin. It supplies the gallery
-and compatibility fonts, engine example apps, and the Android `Native.java` event table.
-This checks the real Java codes against every Rust kind without building Android.
+Ordinary workspace tests don't run the vendored core and engine tests. CI runs their library
+tests only for changes under `vendor/`, in a disposable NativeShell source tree at the pin.
+It verifies that the recorded patches reproduce the vendored source and unit ledgers.
+The source tree supplies the gallery and compatibility fonts, engine example apps, and the
+Android `Native.java` event table. This checks the real Java codes against every Rust kind
+without building Android. To also run the engine integration target, use the commands below.
 Keep the source-tree manifests and licence: the recorded manifest and licence changes are
 against the published packages, not the source tree. With `nsh_src` set to the absolute path
 of the clean pinned tree, run from Kumochi's root:
@@ -3409,14 +3430,76 @@ shown, so End or Latest is never followed by an older reader move carrying the c
 use, so Cargo runs its unit tests from the workspace. The `under` test runs only on a Mac:
 `cargo test -p nsh-platform-macos --lib under`.
 
+The macOS patch implements `sensitive::Editors` for a single line. `Surface::new` installs the
+main-thread handler; a ticket finds a mounted editor by node and process-wide epoch, not by
+whichever window has focus. `text_input::sensitive` uses its own `NSView` responder in the
+ordinary input pad. AppKit's shared field editor can keep undo, handle Services and read the
+pasteboard before notifying a delegate; swapping a secure field for an ordinary field on reveal
+would also expose the text to accessibility. This responder has no field editor, text input
+client, drag source or undo history. It accepts keyboard characters directly and uses the core's
+text boundaries for selection. Paste asks once without inspecting the pasteboard. A fill replaces
+the selected range only if the result fits `maxLength` in Unicode scalar values, then shows
+bullets. UTF-16 offsets address the native selection, never the limit. Selection, word deletion
+and the caret after a splice keep whole clusters. Lowering the limit does not truncate a draft
+or prevent deleting from it.
+
+The draft lives in `SensitiveText`. Reveal draws the line with Core Text; it does **not** enable
+dictation or give accessibility a value in this stage. The element stays a secure text field.
+The OS's key events and temporary strings and glyphs used for drawing are outside the buffers
+we can wipe. Losing focus hides the text; taking, clearing, cancelling and removing the input
+empty it. Logical removal retires the responder and its tickets immediately, even if an ancestor
+is animating out or the input pad is hosted above that ancestor. Reattaching starts a new epoch
+with an empty, hidden draft. A sensitive input never becomes an ordinary editor again. No product
+field is enabled by this patch. Run `cargo test -p nsh-platform-macos --lib sensitive` with the
+pinned gallery font available under `examples/gallery/fonts/`. The detached tests exercise
+mounted views and the paste selector, not real window focus, VoiceOver or speech.
+
+The `nsh-core` patch also carries a sensitive input (`Input::sensitive`, `nsh_core::sensitive`) for
+the Anthropic key field (OSC-1736). It's dormant until a backend installs its `sensitive::Editors`,
+and `sensitive::supported()` stays false until then. Sensitivity is fixed for the mount. It makes
+the input secure and clears any value it had. From then on the core keeps no value for it and
+refuses `secure`, `value`, `defaultValue` and `Command::InsertText`. An insert queued before the
+input turned sensitive is dropped too, and no attribute store keeps a `value` or `defaultValue` for
+it: not the builder, in either order, nor a view reusing its node with an ordinary builder, nor a
+binding's later runs (`Core::seal_attrs`), and an input turned sensitive after it was bound loses
+the values the views kept for it. Every event passes `Core::seal_sensitive` before any listener hears
+it: the engine asks for every native event, and `Core::component_event` asks for hosts that
+dispatch without the engine. The seal is an allow-list. On a sensitive input it drops edits,
+compositions, pastes and drops. A submit keeps only its count, a key event keeps only a named key
+or the letter of a Ctrl or Cmd shortcut's fresh press (never with Alt or AltGr, never a release or
+a repeat, whose modifiers can come after the letter) and no code, and any other event
+passes only if it holds no string. On every node `SensitiveChange` carries exactly `filled`,
+`shown` and a whole `epoch`, and `PasteRequest` carries nothing. The text moves only through
+`take`, `fill`, `show` and `clear`. Each runs in order on the main thread after the turn that asked
+(`run_on_main_thread`). A fill that runs at or past its deadline, on that thread's clock, is refused as `Stale` before the
+input changes, and a backend refuses any operation as `Stale` when the input's epoch moved on
+since the app's `Ticket`. Epochs come from one process-wide counter, so a ticket can't match
+another input or incarnation. With no editors installed, every operation answers `Unsupported`.
+`SensitiveText` wipes its whole buffer on drop and prints `***`. The wipe (`sensitive::wipe`) is
+hand-rolled with volatile writes and a fence, as `zeroize` does it, because a vendored manifest
+can't add a dependency the vendored CI step would build. `pasteBehavior: request` asks a backend
+to report a paste as `onPasteRequest`, with nothing read, so the app reads the clipboard through
+its own bounded reader. The backends adopt it with their editors; until then they treat it as
+`report`, whose text the seal drops. `ui::sensitive_tests` checks the seal in this repository's
+CI. NativeShell's own checks need its fixtures, so they run in NativeShell's source tree at the pin
+with the patches applied: `cargo test -p nsh-core --lib sensitive`, and
+`cargo test -p nsh-engine --test engine sensitive`, set up as above. Android's `Native.java` stops at
+`READY`, so `androids_event_codes_follow_the_kinds` leaves out the two appended kinds; upstreaming
+them needs two lines there.
+
 The `nsh-core` patch finishes a computation that a read earlier in its own run disposed, such as a
 list letting a row go while one of the row's memos catches up (OSC-1727). Upstream stops that run
 with `resume_unwind`, and Kumochi's release profile is `panic = "abort"`, so the shell ended there.
-Now a node disposed while any run is on the stack keeps its slot, generation and last value until
-the outermost run returns (`release_retired`), so the rest of the run reads what it last saw. A memo
+Now a signal or memo disposed while any run is on the stack keeps its slot, generation and last
+value until the outermost run returns (`release_retired`), so the rest of the run reads what it
+last saw. Roots and effects are still freed at once: a region's run makes its root again in the
+slot the old one freed, where what was made under it finds the new one (`Graph::parent`). A memo
 let go before it had a value computes once, untracked, on its first read. Probes (`try_get`,
 `try_set`, `is_live`, element refs and animated values) already call such a node gone. `set` on
-such a signal is dropped, while `update` stores its value, observed by no one. A run that replaces N rows peaks at about 2N slots until it returns. The same
+such a signal is dropped, while `update` stores its value, observed by no one. A run that replaces N rows peaks at about 2N slots until it returns.
+App code the core calls outside any run (a listener, timer, task or method, through `caught`) holds
+what it lets go the same way until it returns (`enter_hold`), so a listener that closes its own
+view can still read the view's signals (OSC-1732); after it returns they are gone. The same
 abort makes the component-failure display test-only in release: any other panic in a component
 still ends the shell, and so would one inside `svg::guarded`, which Kumochi doesn't use for
 untrusted SVG today.

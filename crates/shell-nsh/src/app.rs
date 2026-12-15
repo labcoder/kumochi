@@ -59,7 +59,8 @@ use crate::platform::{
 use crate::platform::{
     check_source, clipboard, dock_view, hold_source, panel, popout, surface_view,
 };
-use crate::ui::kumo::{Preset, view::displayed_facts};
+use crate::ui::kumo::Preset;
+use crate::ui::kumo::view::{HeaderKumo, displayed_facts};
 use crate::ui::theme;
 
 static NEXT_OPENING: AtomicU64 = AtomicU64::new(0);
@@ -324,7 +325,20 @@ impl Component for EmptyApp {
             settings,
             shared_view,
         );
-        let popout = popout::Popout::new(root, natives.clone(), shared_view, mood, settings);
+        let spoken = link
+            .as_ref()
+            .map_or_default(|link| link.output().spoken_level());
+        let popout = popout::Popout::new(
+            root,
+            natives.clone(),
+            shared_view,
+            mood,
+            settings,
+            HeaderKumo {
+                facts,
+                spoken: spoken.clone(),
+            },
+        );
         let quit_question = quit_question::QuitQuestion::new(root, natives.clone());
         let owner = Rc::new(Quit::new(backstop.clone(), link.clone()));
         let asker = |owner: &Rc<Quit>| {
@@ -357,9 +371,6 @@ impl Component for EmptyApp {
         let copy = signal(shell::PeekCopy::default());
         let speech = Os::announce_start(link.clone(), root);
         playback_wakes(link.as_ref(), &natives, root);
-        let spoken = link
-            .as_ref()
-            .map_or_default(|link| link.output().spoken_level());
         let quit_panel = Rc::clone(&panel);
         let acts = move |act: Act| match act {
             Act::Opened => backstop.tell(Order::Connected(Instant::now())),

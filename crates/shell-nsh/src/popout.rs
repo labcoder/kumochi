@@ -28,6 +28,7 @@ use crate::platform::shell::{ANSWER, NativeEvent, WindowAsk, WindowEvent, chat};
 use crate::platform::shortcut::PairedLease;
 use crate::platform::surface_view::{Header, Mount, ViewPress, ViewState};
 use crate::platform::{ADOPTED, Os, Panels as _, WINDOW_MARKER};
+use crate::ui::kumo::view::HeaderKumo;
 
 fn declaration() -> Window {
     let declared = window()
@@ -88,6 +89,7 @@ pub(super) struct Popout {
     view: ViewState,
     mood: Signal<Mood>,
     settings: Settings,
+    kumo: HeaderKumo,
 }
 
 impl Popout {
@@ -97,6 +99,7 @@ impl Popout {
         view: ViewState,
         mood: Signal<Mood>,
         settings: Settings,
+        kumo: HeaderKumo,
     ) -> Rc<Self> {
         Rc::new(Self {
             root,
@@ -109,6 +112,7 @@ impl Popout {
             view,
             mood,
             settings,
+            kumo,
         })
     }
 
@@ -429,6 +433,7 @@ impl Popout {
             mood: Some(self.mood),
             settings: Some(self.settings),
             window: Some(window),
+            kumo: Some(self.kumo.clone()),
             chat,
         }
         .bodies(self.press(), || {}, {

@@ -18,7 +18,8 @@ In NativeShell, open **Settings…** from the tray or press Ctrl+, in the active
 and Down in the sidebar to choose a section, then Tab into its controls. Under **Appearance**,
 **Theme** offers **Match system**, **Dusk**, or **Day**. You can also choose a **Backdrop** of
 **Blurred** or **Solid** where the system supports blur. If blur isn't available, the dock uses
-Solid without changing your preference. Each choice is a picture of it over a round button; use the
+Solid without changing your preference. The backdrop is for the dock's peek and panel; Kumochi's
+own window, from **Open as window**, is always solid. Each choice is a picture of it over a round button; use the
 arrow keys to change a focused choice. **General** has **Kumo’s name** and **Your name**, which
 save when you press Enter or leave the field. Esc puts the saved name back, and the next Esc
 closes the panel. **Language** offers
