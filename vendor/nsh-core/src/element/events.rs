@@ -588,16 +588,7 @@ pub(crate) fn unit(_: &EventPayload) -> Option<Cow<'_, ()>> {
 pub(crate) fn sensitive_state(
     p: &EventPayload,
 ) -> Option<Cow<'_, crate::sensitive::SensitiveState>> {
-    let Some(PayloadValue::Number(epoch)) = field(p, "epoch") else {
-        return None;
-    };
-    Some(Cow::Owned(crate::sensitive::SensitiveState {
-        filled: flag(p, "filled"),
-        shown: flag(p, "shown"),
-        // shortcut: an epoch past 2^53 loses precision in the payload's f64; a process never
-        // makes that many.
-        epoch: *epoch as u64,
-    }))
+    crate::sensitive::SensitiveState::from_payload(p).map(Cow::Owned)
 }
 
 pub(crate) fn overlay_position(p: &EventPayload) -> Option<Cow<'_, OverlayPosition>> {

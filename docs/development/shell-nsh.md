@@ -3355,6 +3355,35 @@ shown, so End or Latest is never followed by an older reader move carrying the c
 use, so Cargo runs its unit tests from the workspace. The `under` test runs only on a Mac:
 `cargo test -p nsh-platform-macos --lib under`.
 
+The `nsh-core` patch also carries a sensitive input (`Input::sensitive`, `nsh_core::sensitive`) for
+the Anthropic key field (OSC-1736). It's dormant until a backend installs its `sensitive::Editors`,
+and `sensitive::supported()` stays false until then. Sensitivity is fixed for the mount. It makes
+the input secure and clears any value it had. From then on the core keeps no value for it and
+refuses `secure`, `value`, `defaultValue` and `Command::InsertText`. An insert queued before the
+input turned sensitive is dropped too, and the builder keeps no `value` or `defaultValue` beside
+`sensitive`, in either order. Every event passes `Core::seal_sensitive` before any listener hears
+it: the engine asks for every native event, and `Core::component_event` asks for hosts that
+dispatch without the engine. The seal is an allow-list. On a sensitive input it drops edits,
+compositions, pastes and drops. A submit keeps only its count, a key event keeps only a named key
+or the letter of a Ctrl or Cmd shortcut (never with Alt or AltGr) and no code, and any other event
+passes only if it holds no string. On every node `SensitiveChange` carries exactly `filled`,
+`shown` and a whole `epoch`, and `PasteRequest` carries nothing. The text moves only through
+`take`, `fill`, `show` and `clear`. Each runs in order on the main thread after the turn that asked
+(`run_on_main_thread`). A fill that runs at or past its deadline is refused as `Stale` before the
+input changes, and a backend refuses any operation as `Stale` when the input's epoch moved on
+since the app's `Ticket`. Epochs come from one process-wide counter, so a ticket can't match
+another input or incarnation. With no editors installed, every operation answers `Unsupported`.
+`SensitiveText` wipes its bytes on drop and prints `***`. `pasteBehavior: request` asks a backend
+to report a paste as `onPasteRequest`, with nothing read, so the app reads the clipboard through
+its own bounded reader. The backends adopt it with their editors; until then they treat it as
+`report`, whose text the seal drops. `ui::sensitive_tests` checks the seal in this repository's
+CI. NativeShell's own checks need its fixtures, so they run in NativeShell's source tree at the pin
+with the patches applied: `cargo test -p nsh-core --lib sensitive`, and
+`cargo test -p nsh-engine --test engine sensitive` (`--test engine` needs `rust_scrolling.rs`
+reverted to the pin, since the carried copy doesn't compile there). The two appended event kinds
+make the pin's `androids_event_codes_follow_the_kinds` fail, because Android's `Native.java`
+stops at `READY`. Upstreaming the kinds needs two lines there.
+
 The `nsh-core` patch finishes a computation that a read earlier in its own run disposed, such as a
 list letting a row go while one of the row's memos catches up (OSC-1727). Upstream stops that run
 with `resume_unwind`, and Kumochi's release profile is `panic = "abort"`, so the shell ended there.
@@ -3480,26 +3509,6 @@ removal can admit one independent device on the same adapter; a core-only loss, 
 or second loss refuses shaders until restart. A fresh window cannot reset that admission.
 Restoring availability waits for the surface to apply the fallback and for the new device
 to return the expected bytes from a GPU copy.
-
-The `nsh-core` patch also carries a sensitive input (`Input::sensitive`, `nsh_core::sensitive`) for
-the Anthropic key field (OSC-1736). It's dormant until a backend installs its `sensitive::Editors`,
-and `sensitive::supported()` stays false until then. Sensitivity is fixed for the mount. It makes
-the input secure and clears any value it had. From then on the core refuses `value`,
-`defaultValue`, `secure` and `Command::InsertText` for it and keeps no value of its own, so it
-measures the input as an empty or placeholder field. Before a listener hears an event, the engine
-seals it (`Core::seal_sensitive`): the input's edits, compositions, pastes and drops go no
-further, a submit carries no text, and a key event keeps only a named key or a shortcut's key.
-The text moves only through `take`, `fill`, `show` and `clear`. Each runs in order on the main
-thread after the turn that asked (`run_on_main_thread`), and a backend refuses it as `Stale`
-when the input's epoch moved on since the app's `Ticket`. Epochs come from one process-wide
-counter, so a ticket can't match another input or incarnation. With no editors installed,
-every operation answers `Unsupported`. `SensitiveText` wipes its bytes on drop and prints
-`***`. `pasteBehavior: request` asks a backend to report a paste as `onPasteRequest`, with nothing
-read, so the app reads the clipboard through its own bounded reader. The backends adopt it with
-their editors; until then they treat it as `report`, whose text the core drops for a sensitive
-input. Its checks need NativeShell's test fixtures, so they run in NativeShell's source tree at the
-pin with the patches applied: `cargo test -p nsh-core --lib sensitive` and
-`cargo test -p nsh-engine --test engine sensitive`.
 
 Move all four together in a dedicated change. This app embeds NativeShell directly; it
 doesn't launch through the `nsh` CLI, which checks a Rust app's pin against its own revision.

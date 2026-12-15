@@ -1,3 +1,4 @@
+// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 //! Platform-independent core of nsh.
 //!
 //! The core receives [`Op`]s from the JS renderer, maintains the shadow tree,

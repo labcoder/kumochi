@@ -5220,10 +5220,14 @@ fn handle<M: TextEngine>(script: Option<&Script>, state: &mut State<M>, message:
                 state.core.reopened();
             }
             // A sensitive input's text never reaches a listener.
-            payload = match state.core.seal_sensitive(id, event, payload) {
-                Some(payload) => payload,
+            let sealed = match state.core.seal_sensitive(id, event, &payload) {
                 None => return true,
+                Some(std::borrow::Cow::Owned(sealed)) => Some(sealed),
+                Some(std::borrow::Cow::Borrowed(_)) => None,
             };
+            if let Some(sealed) = sealed {
+                payload = sealed;
+            }
             if state.trace {
                 log::info!(target: "nsh::perf", "event {event:?} on view {id}");
             }

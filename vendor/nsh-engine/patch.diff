@@ -728,7 +728,7 @@ index 5f356aa..d138d3c 100644
              match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
                  power_preference: wgpu::PowerPreference::HighPerformance,
 diff --git a/src/lib.rs b/src/lib.rs
-index 43bac73..c8d445a 100644
+index 43bac73..406a374 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -1,3 +1,5 @@
@@ -786,19 +786,23 @@ index 43bac73..c8d445a 100644
          reads_active_descendants: env.reads_active_descendants,
          rtl: env.rtl,
          pixel_ratio: env.pixel_ratio,
-@@ -5196,6 +5219,11 @@ fn handle<M: TextEngine>(script: Option<&Script>, state: &mut State<M>, message:
+@@ -5196,6 +5219,15 @@ fn handle<M: TextEngine>(script: Option<&Script>, state: &mut State<M>, message:
              {
                  state.core.reopened();
              }
 +            // A sensitive input's text never reaches a listener.
-+            payload = match state.core.seal_sensitive(id, event, payload) {
-+                Some(payload) => payload,
++            let sealed = match state.core.seal_sensitive(id, event, &payload) {
 +                None => return true,
++                Some(std::borrow::Cow::Owned(sealed)) => Some(sealed),
++                Some(std::borrow::Cow::Borrowed(_)) => None,
 +            };
++            if let Some(sealed) = sealed {
++                payload = sealed;
++            }
              if state.trace {
                  log::info!(target: "nsh::perf", "event {event:?} on view {id}");
              }
-@@ -5301,6 +5329,11 @@ fn handle<M: TextEngine>(script: Option<&Script>, state: &mut State<M>, message:
+@@ -5301,6 +5333,11 @@ fn handle<M: TextEngine>(script: Option<&Script>, state: &mut State<M>, message:
                  log::info!(target: "nsh::perf", "event js: {}µs", start.elapsed().as_micros());
              }
          }
@@ -2571,10 +2575,15 @@ index 1ab888c..46e9d98 100644
 +    assert_eq!((at.index, at.offset), (6, px(0.0)));
 +}
 diff --git a/tests/engine/rust_inputs.rs b/tests/engine/rust_inputs.rs
-index 3380129..5190489 100644
+index 3380129..d260fee 100644
 --- a/tests/engine/rust_inputs.rs
 +++ b/tests/engine/rust_inputs.rs
-@@ -306,3 +306,45 @@ fn a_rich_editors_accessory_stays_empty_off_ios() {
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
+ //! A Rust component's input on the engine: its bar over the keyboard is an
+ //! input accessory holding its content, and the selection, keys and text
+ //! the platform reports reach the listeners decoded. A rich editor's bar is
+@@ -306,3 +307,65 @@ fn a_rich_editors_accessory_stays_empty_off_ios() {
      assert!(!seen.shows("Bold"));
      assert_eq!(seen.accessories.get(&notes), Some(&None));
  }
@@ -2589,7 +2598,10 @@ index 3380129..5190489 100644
 +            nsh_core::element::input()
 +                .sensitive()
 +                .on_change(move |v: &str| heard.update(|h| h.push(format!("change {v}"))))
-+                .on_key_press(move |key: &str| heard.update(|h| h.push(format!("key {key}")))),
++                .on_key_press(move |key: &str| heard.update(|h| h.push(format!("key {key}"))))
++                .on_sensitive_change(move |s: &nsh_core::sensitive::SensitiveState| {
++                    heard.update(|h| h.push(format!("state {} {} {}", s.filled, s.shown, s.epoch)))
++                }),
 +        )
 +        .child(text(move || {
 +            format!("heard: {}", heard.with(|h| h.join(", ")))
@@ -2617,6 +2629,95 @@ index 3380129..5190489 100644
 +            count: 1,
 +        },
 +    );
++    let state = |fields: &[(&'static str, PayloadValue)]| EventPayload::Map(fields.to_vec());
++    let (filled, shown, epoch) = (
++        ("filled", PayloadValue::Bool(true)),
++        ("shown", PayloadValue::Bool(false)),
++        ("epoch", PayloadValue::Number(7.0)),
++    );
++    // A state without `shown` is no state, never a hidden one.
++    for fields in [
++        vec![filled.clone(), epoch.clone()],
++        vec![filled, shown, epoch],
++    ] {
++        control.dispatch_event(input, EventKind::SensitiveChange, state(&fields));
++    }
 +    seen.drain(&rx);
-+    assert!(seen.shows("heard: key Enter"), "{:?}", seen.texts);
++    assert!(
++        seen.shows("heard: key Enter, state true false 7"),
++        "{:?}",
++        seen.texts
++    );
 +}
+diff --git a/tests/engine/rust_platform.rs b/tests/engine/rust_platform.rs
+index 4c49b6d..aa22992 100644
+--- a/tests/engine/rust_platform.rs
++++ b/tests/engine/rust_platform.rs
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
+ //! The platform's services for Rust components on the engine: the fonts
+ //! the UI sets' crates ship are registered before the first render, tasks
+ //! wait for display frames, components set the layout direction and read
+@@ -352,6 +353,62 @@ fn functions_run_on_the_platforms_main_thread_and_answer_the_engine() {
+     drop(engine);
+ }
+ 
++/// Each sensitive operation, asked with no editors installed, and a fill whose deadline passes
++/// while it waits for the main thread.
++#[component]
++fn SensitiveOps() -> impl IntoElement {
++    use nsh_core::sensitive::{self, SensitiveText, Ticket};
++    let shown = signal(String::from("asking"));
++    spawn(async move {
++        let ticket = Ticket { node: 1, epoch: 1 };
++        let key = || SensitiveText::new(sensitive::Zeroizing::new("sk-fill".to_owned()));
++        let soon = Instant::now() + Duration::from_millis(50);
++        let take = sensitive::take(ticket).await.map(|r| r.map(drop));
++        let show = sensitive::show(ticket, true).await.map(|r| r.map(drop));
++        let clear = sensitive::clear(ticket).await.map(|r| r.map(drop));
++        let fresh = sensitive::fill(ticket, key(), Instant::now() + Duration::from_secs(60))
++            .await
++            .map(|r| r.map(drop));
++        let late = sensitive::fill(ticket, key(), soon)
++            .await
++            .map(|r| r.map(drop));
++        shown.set(format!("{take:?} {show:?} {clear:?} {fresh:?} {late:?}"));
++    });
++    text(move || shown.get())
++}
++
++#[test]
++fn sensitive_operations_fail_closed_and_a_late_fill_is_stale() {
++    let (tx, rx) = crossbeam_channel::unbounded();
++    let (main_tx, main_rx) = crossbeam_channel::unbounded::<ToMain>();
++    std::thread::spawn(move || {
++        for message in main_rx {
++            match message {
++                ToMain::Batch(batch) => {
++                    let _ = tx.send(batch);
++                }
++                // A busy main thread: each task waits past the late fill's deadline.
++                ToMain::Task(task) => {
++                    std::thread::sleep(Duration::from_millis(100));
++                    task.run();
++                }
++            }
++        }
++    });
++    let engine = Engine::start(
++        config(App::Rust(Root::of::<SensitiveOps>())),
++        || ApproxTextEngine,
++        MainThreadSink(main_tx),
++    )
++    .unwrap();
++    let unsupported = "Ok(Err(Unsupported))";
++    let expected =
++        format!("{unsupported} {unsupported} {unsupported} {unsupported} Ok(Err(Stale))");
++    let (texts, ..) = until(&rx, &expected);
++    assert_eq!(texts.last(), Some(&expected));
++    drop(engine);
++}
++
+ /// A Rust app's root, laid out in the surface's direction.
+ #[component]
+ fn Direction() -> impl IntoElement {

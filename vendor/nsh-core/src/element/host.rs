@@ -1,3 +1,4 @@
+// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 //! The host elements beyond views, texts and images: inputs, scroll views,
 //! navigation stacks and their screens, modals, canvases, web views, videos
 //! and the embedder's native components, with their props and typed events. Their props are the
@@ -84,8 +85,16 @@ crate::static_reactive!(StatusBarSetting: StatusBarSetting, crate::StatusBarStyl
 crate::static_reactive!(Placement: Placement);
 crate::static_reactive!(Align: Align);
 
-/// Sets `prop` among `props`, replacing one of its kind.
+/// Sets `prop` among `props`, replacing one of its kind. A sensitive input keeps no text value,
+/// whichever the builder set first ([`crate::sensitive`]).
 pub(crate) fn set_in(props: &mut Vec<Prop>, prop: Prop) {
+    let text = |p: &Prop| matches!(p, Prop::Value(_) | Prop::DefaultValue(_));
+    if text(&prop) && props.contains(&Prop::Sensitive(true)) {
+        return;
+    }
+    if prop == Prop::Sensitive(true) {
+        props.retain(|p| !text(p));
+    }
     match props.iter_mut().find(|p| same_kind(p, &prop)) {
         Some(p) => *p = prop,
         None => props.push(prop),
@@ -876,7 +885,11 @@ impl Input {
 
     /// The user pasted into an input whose `pasteBehavior` is `Request`: nothing was read.
     pub fn on_paste_request<M>(self, listener: impl IntoListener<(), M>) -> Self {
-        self.listen(EventKind::PasteRequest, listener.into_listener(), events::unit)
+        self.listen(
+            EventKind::PasteRequest,
+            listener.into_listener(),
+            events::unit,
+        )
     }
 
     /// What a paste does (`pasteBehavior`; default: insert its text).

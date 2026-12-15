@@ -1,3 +1,4 @@
+// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 //! The platform's services for Rust components on the engine: the fonts
 //! the UI sets' crates ship are registered before the first render, tasks
 //! wait for display frames, components set the layout direction and read
@@ -349,6 +350,62 @@ fn functions_run_on_the_platforms_main_thread_and_answer_the_engine() {
     let calling = order.iter().position(|t| t == "calling").unwrap();
     let task = order.iter().position(|t| t == "task").unwrap();
     assert!(calling < task, "{order:?}");
+    drop(engine);
+}
+
+/// Each sensitive operation, asked with no editors installed, and a fill whose deadline passes
+/// while it waits for the main thread.
+#[component]
+fn SensitiveOps() -> impl IntoElement {
+    use nsh_core::sensitive::{self, SensitiveText, Ticket};
+    let shown = signal(String::from("asking"));
+    spawn(async move {
+        let ticket = Ticket { node: 1, epoch: 1 };
+        let key = || SensitiveText::new(sensitive::Zeroizing::new("sk-fill".to_owned()));
+        let soon = Instant::now() + Duration::from_millis(50);
+        let take = sensitive::take(ticket).await.map(|r| r.map(drop));
+        let show = sensitive::show(ticket, true).await.map(|r| r.map(drop));
+        let clear = sensitive::clear(ticket).await.map(|r| r.map(drop));
+        let fresh = sensitive::fill(ticket, key(), Instant::now() + Duration::from_secs(60))
+            .await
+            .map(|r| r.map(drop));
+        let late = sensitive::fill(ticket, key(), soon)
+            .await
+            .map(|r| r.map(drop));
+        shown.set(format!("{take:?} {show:?} {clear:?} {fresh:?} {late:?}"));
+    });
+    text(move || shown.get())
+}
+
+#[test]
+fn sensitive_operations_fail_closed_and_a_late_fill_is_stale() {
+    let (tx, rx) = crossbeam_channel::unbounded();
+    let (main_tx, main_rx) = crossbeam_channel::unbounded::<ToMain>();
+    std::thread::spawn(move || {
+        for message in main_rx {
+            match message {
+                ToMain::Batch(batch) => {
+                    let _ = tx.send(batch);
+                }
+                // A busy main thread: each task waits past the late fill's deadline.
+                ToMain::Task(task) => {
+                    std::thread::sleep(Duration::from_millis(100));
+                    task.run();
+                }
+            }
+        }
+    });
+    let engine = Engine::start(
+        config(App::Rust(Root::of::<SensitiveOps>())),
+        || ApproxTextEngine,
+        MainThreadSink(main_tx),
+    )
+    .unwrap();
+    let unsupported = "Ok(Err(Unsupported))";
+    let expected =
+        format!("{unsupported} {unsupported} {unsupported} {unsupported} Ok(Err(Stale))");
+    let (texts, ..) = until(&rx, &expected);
+    assert_eq!(texts.last(), Some(&expected));
     drop(engine);
 }
 

@@ -5,15 +5,18 @@
 //! on the main thread after the batch of the turn that asked, and is refused there when the input
 //! moved on since the app last heard from it ([`Ticket`]).
 
-use std::cell::RefCell;
-use std::fmt;
-use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::{
+    cell::RefCell,
+    fmt,
+    rc::Rc,
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+};
 
-use zeroize::Zeroizing;
+pub use zeroize::Zeroizing;
 
-use crate::NodeId;
-use crate::main_thread::OnMainThread;
+use crate::{
+    EventKind, EventPayload, NodeId, PayloadValue, main_thread::OnMainThread, time::Instant,
+};
 
 /// Text from or for a sensitive input. Prints `SensitiveText(***)` and wipes its bytes on drop.
 pub struct SensitiveText(Zeroizing<String>);
@@ -58,6 +61,148 @@ pub struct SensitiveState {
     pub shown: bool,
     /// Its epoch now: the next operation's [`Ticket::epoch`].
     pub epoch: u64,
+}
+
+impl SensitiveState {
+    /// The state a `SensitiveChange` payload carries: exactly `filled`, `shown` and a whole
+    /// `epoch` the payload's number holds exactly; anything else is no state.
+    pub fn from_payload(payload: &EventPayload) -> Option<Self> {
+        let EventPayload::Map(entries) = payload else {
+            return None;
+        };
+        let (mut filled, mut shown, mut epoch) = (None, None, None);
+        for (name, value) in entries {
+            match (*name, value) {
+                ("filled", PayloadValue::Bool(b)) if filled.is_none() => filled = Some(*b),
+                ("shown", PayloadValue::Bool(b)) if shown.is_none() => shown = Some(*b),
+                ("epoch", PayloadValue::Number(n))
+                    if epoch.is_none() && n.fract() == 0.0 && (0.0..=MAX_EXACT).contains(n) =>
+                {
+                    epoch = Some(*n as u64);
+                }
+                _ => return None,
+            }
+        }
+        Some(Self {
+            filled: filled?,
+            shown: shown?,
+            epoch: epoch?,
+        })
+    }
+
+    /// The payload a backend sends it in.
+    pub fn to_payload(self) -> EventPayload {
+        EventPayload::Map(vec![
+            ("filled", PayloadValue::Bool(self.filled)),
+            ("shown", PayloadValue::Bool(self.shown)),
+            // shortcut: exact only below 2^53; a process never makes that many epochs.
+            ("epoch", PayloadValue::Number(self.epoch as f64)),
+        ])
+    }
+}
+
+/// The largest whole number an f64 payload holds exactly.
+const MAX_EXACT: f64 = 9_007_199_254_740_992.0;
+
+/// Keys a sensitive input's key events may still name: none of them types a character.
+const NAMED_KEYS: &[&str] = &[
+    "Enter",
+    "Tab",
+    "Escape",
+    "Backspace",
+    "Delete",
+    "ArrowLeft",
+    "ArrowRight",
+    "ArrowUp",
+    "ArrowDown",
+    "Home",
+    "End",
+    "PageUp",
+    "PageDown",
+    "Shift",
+    "Control",
+    "Alt",
+    "Meta",
+    "CapsLock",
+];
+
+/// What an event on a sensitive input may carry: never its text, and nothing a backend added. Its
+/// edits, compositions, pastes and drops go no further, a submit carries no text, key events keep
+/// only named keys and the letter or digit of a Ctrl or Cmd shortcut, metadata events carry exactly
+/// their fields, and any other event passes only when it holds no string.
+pub(crate) fn seal(kind: EventKind, payload: &EventPayload) -> Option<EventPayload> {
+    match (kind, payload) {
+        (
+            EventKind::ChangeText
+            | EventKind::CompositionChange
+            | EventKind::Paste
+            | EventKind::TextDrop,
+            _,
+        ) => None,
+        (EventKind::SensitiveChange, _) => {
+            SensitiveState::from_payload(payload).map(SensitiveState::to_payload)
+        }
+        (EventKind::PasteRequest, _) => Some(EventPayload::None),
+        (EventKind::SubmitEditing, EventPayload::Text { count, .. }) => Some(EventPayload::Text {
+            text: String::new(),
+            count: *count,
+        }),
+        (EventKind::KeyPress, EventPayload::Map(entries)) => match entries.as_slice() {
+            [("key", PayloadValue::Str(key)), ..] => NAMED_KEYS
+                .iter()
+                .find(|named| **named == *key)
+                .map(|named| EventPayload::Map(vec![("key", PayloadValue::Str((*named).into()))])),
+            _ => None,
+        },
+        (EventKind::KeyDown | EventKind::KeyUp, EventPayload::Key(key)) => {
+            let mut key = key.clone();
+            let named = NAMED_KEYS.contains(&&*key.key);
+            let shortcut = (key.modifiers.ctrl || key.modifiers.cmd)
+                && !key.modifiers.alt
+                && !key.modifiers.alt_graph
+                && matches!(key.key.as_bytes(), [b] if b.is_ascii_alphanumeric());
+            if !named && !shortcut {
+                key.key = crate::element::SharedString::new_static("Unidentified");
+            }
+            key.code = crate::element::SharedString::default();
+            Some(EventPayload::Key(key))
+        }
+        (
+            EventKind::SubmitEditing | EventKind::KeyPress | EventKind::KeyDown | EventKind::KeyUp,
+            _,
+        ) => None,
+        (_, payload) => holds_no_string(payload).then(|| payload.clone()),
+    }
+}
+
+fn holds_no_string(payload: &EventPayload) -> bool {
+    let plain = |value: &PayloadValue| {
+        matches!(
+            value,
+            PayloadValue::Number(_)
+                | PayloadValue::Bool(_)
+                | PayloadValue::Null
+                | PayloadValue::Point(_)
+                | PayloadValue::Size(_)
+                | PayloadValue::Bounds(_)
+        )
+    };
+    match payload {
+        EventPayload::None
+        | EventPayload::Layout(_)
+        | EventPayload::Pan { .. }
+        | EventPayload::PanCancelled { .. }
+        | EventPayload::Scroll(_)
+        | EventPayload::Touch(_)
+        | EventPayload::Mouse(_)
+        | EventPayload::ContextMenu(_)
+        | EventPayload::Wheel(_)
+        | EventPayload::Pinch(_)
+        | EventPayload::Press(_) => true,
+        EventPayload::Value(value) => plain(value),
+        EventPayload::Map(entries) => entries.iter().all(|(_, value)| plain(value)),
+        _ => false,
+    }
 }
 
 /// Why a sensitive operation did nothing.
@@ -111,9 +256,19 @@ pub fn take(ticket: Ticket) -> OnMainThread<Result<(SensitiveText, SensitiveStat
     on_main(move |editors| editors.take(ticket))
 }
 
-/// Fills the input; see [`Editors::fill`]. `text` is wiped once the fill ran or was dropped.
-pub fn fill(ticket: Ticket, text: SensitiveText) -> OnMainThread<Result<SensitiveState, Refused>> {
-    on_main(move |editors| editors.fill(ticket, &text))
+/// Fills the input; see [`Editors::fill`]. A fill that runs at or past `deadline` is refused as
+/// [`Refused::Stale`] before the input changes. `text` is wiped once the fill ran or was dropped.
+pub fn fill(
+    ticket: Ticket,
+    text: SensitiveText,
+    deadline: Instant,
+) -> OnMainThread<Result<SensitiveState, Refused>> {
+    crate::element::run_on_main_thread(move || {
+        if Instant::now() >= deadline {
+            return Err(Refused::Stale);
+        }
+        with_editors(|editors| editors.fill(ticket, &text))
+    })
 }
 
 /// Shows or hides the input's text; see [`Editors::show`].
@@ -152,13 +307,197 @@ mod tests {
         ));
         let printed = format!("{taken:?} {taken:#?}");
         assert!(!printed.contains(MARKER), "{printed}");
+        let bytes = format!("{:?}", MARKER.as_bytes());
         assert!(
-            !printed
-                .as_bytes()
-                .windows(MARKER.len())
-                .any(|w| w == MARKER.as_bytes())
+            !printed.contains(bytes.trim_matches(['[', ']'])),
+            "{printed}"
         );
         assert!(printed.contains("SensitiveText(***)"));
+    }
+
+    fn state(fields: Vec<(&'static str, PayloadValue)>) -> Option<SensitiveState> {
+        SensitiveState::from_payload(&EventPayload::Map(fields))
+    }
+
+    #[test]
+    fn a_sensitive_state_has_exactly_its_three_fields() {
+        let (filled, shown) = (
+            ("filled", PayloadValue::Bool(true)),
+            ("shown", PayloadValue::Bool(false)),
+        );
+        let epoch = |n: f64| ("epoch", PayloadValue::Number(n));
+        let exact = SensitiveState {
+            filled: true,
+            shown: false,
+            epoch: 9,
+        };
+        assert_eq!(
+            state(vec![filled.clone(), shown.clone(), epoch(9.0)]),
+            Some(exact)
+        );
+        assert_eq!(
+            SensitiveState::from_payload(&exact.to_payload()),
+            Some(exact)
+        );
+        for malformed in [
+            vec![filled.clone(), epoch(9.0)],
+            vec![shown.clone(), epoch(9.0)],
+            vec![filled.clone(), shown.clone()],
+            vec![filled.clone(), shown.clone(), epoch(9.5)],
+            vec![filled.clone(), shown.clone(), epoch(-1.0)],
+            vec![filled.clone(), shown.clone(), epoch(MAX_EXACT * 2.0)],
+            vec![filled.clone(), shown.clone(), epoch(9.0), epoch(10.0)],
+            vec![
+                filled.clone(),
+                shown.clone(),
+                epoch(9.0),
+                ("text", PayloadValue::Str(MARKER.into())),
+            ],
+            vec![
+                ("filled", PayloadValue::Number(1.0)),
+                shown.clone(),
+                epoch(9.0),
+            ],
+        ] {
+            assert_eq!(state(malformed.clone()), None, "{malformed:?}");
+        }
+        assert_eq!(SensitiveState::from_payload(&EventPayload::None), None);
+    }
+
+    fn key(name: &str, set: impl Fn(&mut crate::keymap::Modifiers)) -> EventPayload {
+        let mut key = crate::KeyEvent::default();
+        key.key = crate::element::SharedString::from(name.to_owned());
+        key.code = crate::element::SharedString::from("KeyK".to_owned());
+        set(&mut key.modifiers);
+        EventPayload::Key(key)
+    }
+
+    fn sealed_key(kind: EventKind, payload: &EventPayload) -> (String, String) {
+        match seal(kind, payload) {
+            Some(EventPayload::Key(key)) => (key.key.to_string(), key.code.to_string()),
+            other => panic!("a key event still arrives: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_sensitive_inputs_events_carry_no_text() {
+        let text = EventPayload::Text {
+            text: MARKER.into(),
+            count: 3,
+        };
+        for kind in [
+            EventKind::ChangeText,
+            EventKind::CompositionChange,
+            EventKind::Paste,
+            EventKind::TextDrop,
+        ] {
+            assert_eq!(seal(kind, &text), None, "{kind:?}");
+        }
+        assert_eq!(
+            seal(EventKind::SubmitEditing, &text),
+            Some(EventPayload::Text {
+                text: String::new(),
+                count: 3
+            })
+        );
+        let press = |key: &str| EventPayload::Map(vec![("key", PayloadValue::Str(key.into()))]);
+        assert_eq!(seal(EventKind::KeyPress, &press("k")), None);
+        assert_eq!(
+            seal(EventKind::KeyPress, &press("Enter")),
+            Some(press("Enter"))
+        );
+        // A typed key loses its character and its code.
+        let none = |_: &mut crate::keymap::Modifiers| {};
+        assert_eq!(
+            sealed_key(EventKind::KeyDown, &key("k", none)),
+            ("Unidentified".into(), String::new())
+        );
+        assert_eq!(
+            sealed_key(EventKind::KeyDown, &key("Enter", none)),
+            ("Enter".into(), String::new())
+        );
+        // A shortcut keeps its letter, so Ctrl+V and Ctrl+A still work.
+        assert_eq!(
+            sealed_key(EventKind::KeyUp, &key("v", |m| m.ctrl = true)),
+            ("v".into(), String::new())
+        );
+        // Ctrl+Alt and AltGr type characters, and so does a shortcut's longer "key".
+        for typed in [
+            key("@", |m| {
+                m.ctrl = true;
+                m.alt = true;
+            }),
+            key("q", |m| {
+                m.ctrl = true;
+                m.alt = true;
+            }),
+            key("q", |m| {
+                m.ctrl = true;
+                m.alt_graph = true;
+            }),
+            key("sk", |m| m.ctrl = true),
+        ] {
+            assert_eq!(sealed_key(EventKind::KeyDown, &typed).0, "Unidentified");
+        }
+    }
+
+    #[test]
+    fn a_sensitive_inputs_other_events_pass_only_without_strings() {
+        let numbers = EventPayload::Map(vec![
+            ("start", PayloadValue::Number(0.0)),
+            ("end", PayloadValue::Number(3.0)),
+        ]);
+        assert_eq!(
+            seal(EventKind::SelectionChange, &numbers),
+            Some(numbers.clone())
+        );
+        assert_eq!(
+            seal(EventKind::Focus, &EventPayload::None),
+            Some(EventPayload::None)
+        );
+        let string = EventPayload::Map(vec![("start", PayloadValue::Str(MARKER.into()))]);
+        assert_eq!(seal(EventKind::SelectionChange, &string), None);
+        assert_eq!(
+            seal(
+                EventKind::Focus,
+                &EventPayload::Value(PayloadValue::Str(MARKER.into()))
+            ),
+            None
+        );
+        // A metadata event's shape is fixed, and a known kind in another shape goes nowhere.
+        let pasted = EventPayload::Text {
+            text: MARKER.into(),
+            count: 1,
+        };
+        assert_eq!(
+            seal(EventKind::PasteRequest, &pasted),
+            Some(EventPayload::None)
+        );
+        let mapped = EventPayload::Map(vec![("text", PayloadValue::Str(MARKER.into()))]);
+        for kind in [
+            EventKind::SubmitEditing,
+            EventKind::KeyPress,
+            EventKind::KeyDown,
+            EventKind::SensitiveChange,
+        ] {
+            assert_eq!(seal(kind, &mapped), None, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_sensitive_inputs_builder_keeps_no_text_value() {
+        use crate::element::{Element as _, input};
+        for mut built in [
+            input().value(MARKER).sensitive(),
+            input().sensitive().value(MARKER),
+            input().default_value(MARKER).sensitive(),
+            input().sensitive().default_value(MARKER),
+            input().sensitive().value(|| MARKER.to_owned()),
+        ] {
+            let props = built.node().resolved_attrs().props;
+            assert!(props.contains(&crate::Prop::Sensitive(true)));
+            assert!(!format!("{props:?}").contains(MARKER), "{props:?}");
+        }
     }
 
     struct Fake;

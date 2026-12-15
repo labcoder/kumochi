@@ -1,3 +1,4 @@
+// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 use std::cell::Cell;
 
 use super::*;
@@ -76700,9 +76701,13 @@ fn a_sensitive_input_takes_no_text_from_props_commands_or_edits() {
     })
     .unwrap();
     c.input_changed(2, "sk-typed", 1);
+    c.input_composing(2, Some("sk-composing"));
     assert!(c.commit().is_none());
     let input = c.nodes[c.key(2).unwrap() as usize].input.as_ref().unwrap();
-    assert_eq!(input.value, "");
+    assert_eq!(
+        (input.value.as_str(), input.composing.as_deref()),
+        ("", None)
+    );
     assert!(input.config.sensitive && input.config.secure);
     // Other commands still reach it.
     c.apply(Op::Command {
@@ -76721,55 +76726,119 @@ fn a_sensitive_input_takes_no_text_from_props_commands_or_edits() {
 }
 
 #[test]
-fn a_sensitive_input_events_carry_no_text() {
+fn a_sensitive_input_is_sealed_and_an_ordinary_one_is_not() {
     let c = sensitive_core();
-    let text = || EventPayload::Text {
+    let text = EventPayload::Text {
         text: "sk-secret".into(),
         count: 3,
     };
-    for kind in [
-        EventKind::ChangeText,
-        EventKind::CompositionChange,
-        EventKind::Paste,
-        EventKind::TextDrop,
-    ] {
-        assert_eq!(c.seal_sensitive(2, kind, text()), None, "{kind:?}");
-    }
+    assert_eq!(c.seal_sensitive(2, EventKind::ChangeText, &text), None);
     assert_eq!(
-        c.seal_sensitive(2, EventKind::SubmitEditing, text()),
+        c.seal_sensitive(2, EventKind::SubmitEditing, &text)
+            .map(std::borrow::Cow::into_owned),
         Some(EventPayload::Text {
             text: String::new(),
             count: 3
         })
     );
-    let press = |key: &str| EventPayload::Map(vec![("key", PayloadValue::Str(key.into()))]);
-    assert_eq!(c.seal_sensitive(2, EventKind::KeyPress, press("k")), None);
-    assert_eq!(
-        c.seal_sensitive(2, EventKind::KeyPress, press("Enter")),
-        Some(press("Enter"))
-    );
-    let key = |name: &str, ctrl: bool| {
-        let mut key = crate::KeyEvent::default();
-        key.key = crate::element::SharedString::from(name.to_owned());
-        key.code = crate::element::SharedString::from("KeyK".to_owned());
-        key.modifiers.ctrl = ctrl;
-        EventPayload::Key(key)
-    };
-    let Some(EventPayload::Key(typed)) = c.seal_sensitive(2, EventKind::KeyDown, key("k", false))
-    else {
-        panic!("a key down still arrives");
-    };
-    assert_eq!((&*typed.key, &*typed.code), ("Unidentified", ""));
-    // A shortcut keeps its key, so Ctrl+V and Ctrl+A still work.
-    let Some(EventPayload::Key(shortcut)) = c.seal_sensitive(2, EventKind::KeyUp, key("v", true))
-    else {
-        panic!("a shortcut still arrives");
-    };
-    assert_eq!(&*shortcut.key, "v");
-    // An ordinary input's events pass as they are.
+    // An ordinary input's events pass as they are, without a copy.
     let c = input_core();
+    assert!(matches!(
+        c.seal_sensitive(2, EventKind::ChangeText, &text),
+        Some(std::borrow::Cow::Borrowed(passed)) if *passed == text
+    ));
+    // Metadata events carry exactly their fields on every node.
+    let extra = EventPayload::Map(vec![
+        ("filled", PayloadValue::Bool(true)),
+        ("shown", PayloadValue::Bool(false)),
+        ("epoch", PayloadValue::Number(4.0)),
+        ("text", PayloadValue::Str("sk-secret".into())),
+    ]);
     assert_eq!(
-        c.seal_sensitive(2, EventKind::ChangeText, text()),
-        Some(text())
+        c.seal_sensitive(2, EventKind::SensitiveChange, &extra),
+        None
     );
+}
+
+#[test]
+fn an_insert_queued_before_the_input_turned_sensitive_is_dropped() {
+    let mut c = input_core();
+    c.commit();
+    apply(
+        &mut c,
+        vec![
+            Op::Command {
+                id: 2,
+                command: Command::InsertText("sk-queued".into()),
+            },
+            Op::SetProp {
+                id: 2,
+                prop: Prop::Sensitive(true),
+            },
+            Op::Command {
+                id: 2,
+                command: Command::Focus,
+            },
+        ],
+    );
+    let batch = c.commit().unwrap();
+    let commands: Vec<_> = batch
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            MountItem::Command { id: 2, command } => Some(command.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(commands, [Command::Focus]);
+}
+
+mod sensitive_components {
+    use super::*;
+    use crate::prelude::*;
+
+    /// A sensitive input, and every change, key and submit its listeners heard.
+    #[component]
+    fn KeyField() -> impl IntoElement {
+        let heard = signal(Vec::<String>::new());
+        view()
+            .child(
+                input()
+                    .sensitive()
+                    .on_change(move |v: &str| heard.update(|h| h.push(format!("change {v}"))))
+                    .on_key_press(move |key: &str| heard.update(|h| h.push(format!("key {key}")))),
+            )
+            .child(text(move || {
+                format!("heard: {}", heard.with(|h| h.join(", ")))
+            }))
+    }
+
+    #[test]
+    fn a_host_dispatching_without_the_engine_is_sealed_too() {
+        let mut c = core();
+        c.mount_root(&crate::element::Root::of::<KeyField>());
+        let batch = c.commit().unwrap();
+        let input = batch
+            .items
+            .iter()
+            .find_map(|i| match i {
+                MountItem::Create {
+                    id,
+                    kind: ViewKind::Input,
+                } => Some(*id),
+                _ => None,
+            })
+            .expect("the input");
+        let changed = EventPayload::Text {
+            text: "sk-marker".into(),
+            count: 1,
+        };
+        assert!(c.component_event(input, EventKind::ChangeText, &changed));
+        for key in ["k", "Enter"] {
+            let press = EventPayload::Map(vec![("key", PayloadValue::Str(key.into()))]);
+            c.component_event(input, EventKind::KeyPress, &press);
+        }
+        let batch = c.commit().unwrap();
+        assert_eq!(super::views::texts(&batch), ["heard: key Enter"]);
+    }
 }

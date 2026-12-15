@@ -731,13 +731,6 @@ impl InputConfig {
         }
     }
 
-    /// Whether accessibility may read the text: a sensitive input only while the user shows it
-    /// (`shown`, the native state; the one switch for that policy), another input unless it is
-    /// `secure`.
-    pub fn exposes_text(&self, shown: bool) -> bool {
-        if self.sensitive { shown } else { !self.secure }
-    }
-
     /// A password shown as plain text: the input holds a password
     /// ([`InputConfig::auto_fill`] `current-password` or `new-password`)
     /// but is not `secure`, as after a "show password" toggle. Platforms

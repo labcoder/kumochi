@@ -1,3 +1,4 @@
+// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 //! A Rust component's input on the engine: its bar over the keyboard is an
 //! input accessory holding its content, and the selection, keys and text
 //! the platform reports reach the listeners decoded. A rich editor's bar is
@@ -317,7 +318,10 @@ fn KeyField() -> impl IntoElement {
             nsh_core::element::input()
                 .sensitive()
                 .on_change(move |v: &str| heard.update(|h| h.push(format!("change {v}"))))
-                .on_key_press(move |key: &str| heard.update(|h| h.push(format!("key {key}")))),
+                .on_key_press(move |key: &str| heard.update(|h| h.push(format!("key {key}"))))
+                .on_sensitive_change(move |s: &nsh_core::sensitive::SensitiveState| {
+                    heard.update(|h| h.push(format!("state {} {} {}", s.filled, s.shown, s.epoch)))
+                }),
         )
         .child(text(move || {
             format!("heard: {}", heard.with(|h| h.join(", ")))
@@ -345,6 +349,23 @@ fn a_sensitive_inputs_text_never_reaches_its_listeners() {
             count: 1,
         },
     );
+    let state = |fields: &[(&'static str, PayloadValue)]| EventPayload::Map(fields.to_vec());
+    let (filled, shown, epoch) = (
+        ("filled", PayloadValue::Bool(true)),
+        ("shown", PayloadValue::Bool(false)),
+        ("epoch", PayloadValue::Number(7.0)),
+    );
+    // A state without `shown` is no state, never a hidden one.
+    for fields in [
+        vec![filled.clone(), epoch.clone()],
+        vec![filled, shown, epoch],
+    ] {
+        control.dispatch_event(input, EventKind::SensitiveChange, state(&fields));
+    }
     seen.drain(&rx);
-    assert!(seen.shows("heard: key Enter"), "{:?}", seen.texts);
+    assert!(
+        seen.shows("heard: key Enter, state true false 7"),
+        "{:?}",
+        seen.texts
+    );
 }

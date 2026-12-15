@@ -123,13 +123,6 @@ const MAX_VIRTUAL_ROUNDS: u32 = 8;
 /// measured with unbroken (`broken_runs`): longer than a line of any input,
 /// so ordinary text measures as it is shown.
 const MEASURED_RUN: usize = 1024;
-
-/// Keys a sensitive input's key events may still name: none of them types a character.
-const NAMED_KEYS: &[&str] = &[
-    "Enter", "Tab", "Escape", "Backspace", "Delete", "ArrowLeft", "ArrowRight", "ArrowUp",
-    "ArrowDown", "Home", "End", "PageUp", "PageDown", "Shift", "Control", "Alt", "Meta",
-    "CapsLock",
-];
 /// Dirty flags, processed once per commit.
 mod dirty {
     /// Emit [`crate::MountItem::ViewStyle`].
@@ -3570,60 +3563,28 @@ impl<M: TextEngine> Core<M> {
         self.measure_input(key);
     }
 
-    /// What a sensitive input's event may carry ([`crate::sensitive`]): never its text. Its edits,
-    /// compositions, pastes and drops go no further, a submit carries no text, and keys keep only
-    /// their names and shortcuts. Every other node's event passes as it is.
-    pub fn seal_sensitive(
+    /// What an event may carry on its way to any listener ([`crate::sensitive::seal`]): a sensitive
+    /// input's never carries its text, and a metadata-only event carries exactly its fields. The
+    /// engine and [`Self::component_event`] both ask, so no native event reaches a listener unsealed.
+    pub fn seal_sensitive<'a>(
         &self,
         id: NodeId,
         kind: EventKind,
-        payload: EventPayload,
-    ) -> Option<EventPayload> {
-        let sensitive = self
-            .key(id)
-            .ok()
-            .and_then(|key| self.nodes[key as usize].input.as_ref())
-            .is_some_and(|input| input.config.sensitive);
-        if !sensitive {
-            return Some(payload);
+        payload: &'a EventPayload,
+    ) -> Option<std::borrow::Cow<'a, EventPayload>> {
+        let metadata = matches!(kind, EventKind::SensitiveChange | EventKind::PasteRequest);
+        if !metadata && !self.key(id).is_ok_and(|key| self.sensitive_input(key)) {
+            return Some(std::borrow::Cow::Borrowed(payload));
         }
-        match (kind, payload) {
-            (
-                EventKind::ChangeText
-                | EventKind::CompositionChange
-                | EventKind::Paste
-                | EventKind::TextDrop,
-                _,
-            ) => None,
-            (EventKind::SubmitEditing, EventPayload::Text { count, .. }) => {
-                Some(EventPayload::Text {
-                    text: String::new(),
-                    count,
-                })
-            }
-            (EventKind::KeyPress, payload) => {
-                let named = match &payload {
-                    EventPayload::Map(entries) => entries.iter().find_map(|(name, value)| match value {
-                        PayloadValue::Str(key) if *name == "key" => {
-                            NAMED_KEYS.iter().copied().find(|named| *named == key.as_str())
-                        }
-                        _ => None,
-                    }),
-                    _ => None,
-                };
-                named.map(|key| EventPayload::Map(vec![("key", PayloadValue::Str(key.into()))]))
-            }
-            (EventKind::KeyDown | EventKind::KeyUp, EventPayload::Key(mut key)) => {
-                let shortcut =
-                    (key.modifiers.ctrl || key.modifiers.cmd) && !key.modifiers.alt_graph;
-                if !shortcut && !NAMED_KEYS.contains(&&*key.key) {
-                    key.key = crate::element::SharedString::new_static("Unidentified");
-                    key.code = crate::element::SharedString::default();
-                }
-                Some(EventPayload::Key(key))
-            }
-            (_, payload) => Some(payload),
-        }
+        crate::sensitive::seal(kind, payload).map(std::borrow::Cow::Owned)
+    }
+
+    /// Whether node `key` is a sensitive input ([`crate::sensitive`]).
+    fn sensitive_input(&self, key: Key) -> bool {
+        self.nodes[key as usize]
+            .input
+            .as_ref()
+            .is_some_and(|input| input.config.sensitive)
     }
 
     /// Applies one op from JS.
@@ -3999,11 +3960,7 @@ impl<M: TextEngine> Core<M> {
             Op::Command { id, command } => {
                 let key = self.key(id)?;
                 // A sensitive input takes text only through `sensitive::fill`.
-                let sensitive = self.nodes[key as usize]
-                    .input
-                    .as_ref()
-                    .is_some_and(|input| input.config.sensitive);
-                if !(sensitive && matches!(command, Command::InsertText(_))) {
+                if !(self.sensitive_input(key) && matches!(command, Command::InsertText(_))) {
                     self.commands.push((id, command));
                 }
                 Ok(())
@@ -4883,6 +4840,10 @@ impl<M: TextEngine> Core<M> {
                 // silence as the writer having stopped.
                 continue;
             };
+            // Queued before the input turned sensitive, text still goes nowhere.
+            if matches!(command, Command::InsertText(_)) && self.sensitive_input(key) {
+                continue;
+            }
             // A culled view is made for it.
             if !self.nodes[key as usize].created && !self.uncull(key) {
                 continue;

@@ -1,4 +1,4 @@
-// Modified for Kumochi: ordered native reader scroll samples (docs/development/shell-nsh.md).
+// Modified for Kumochi: ordered native reader scroll samples; sensitive inputs (docs/development/shell-nsh.md).
 //! Rust components in the core ([`crate::element`]): creating instances,
 //! expanding their views into nodes (once: what changes later comes as
 //! patches, [`super::views`]), placing JS children and slots, and routing
@@ -7336,6 +7336,11 @@ impl<M: TextEngine> Core<M> {
     /// A native event on node `id`: true when a component handled it (its
     /// own parts' events never reach JS, which does not know them).
     pub fn component_event(&mut self, id: NodeId, kind: EventKind, payload: &EventPayload) -> bool {
+        // Sealed here too, for hosts that dispatch without the engine; a dropped event is handled.
+        let Some(payload) = self.seal_sensitive(id, kind, payload) else {
+            return true;
+        };
+        let payload = &*payload;
         let _entered = self.components.runtime.enter();
         self.flush_js_children();
         // A Rust text block's final layout, for its `on_text_layout`.
