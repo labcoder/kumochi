@@ -278,14 +278,14 @@ fn kept(g: DockGeometry) -> bool {
     let Some((window, frame)) = framing(g) else {
         return false;
     };
-    if g.preview.is_none() && show_saved(window.isVisible(), window.frame(), frame) {
+    if g.preview.is_none() && show_saved((!window.isVisible()).then(|| window.frame()), frame) {
         window.orderFrontRegardless();
     }
     window.frame() == frame && window.isVisible()
 }
 
-fn show_saved(visible: bool, actual: NSRect, wanted: NSRect) -> bool {
-    !visible && actual == wanted
+fn show_saved(hidden_frame: Option<NSRect>, wanted: NSRect) -> bool {
+    hidden_frame == Some(wanted)
 }
 
 #[cfg(test)]
@@ -743,9 +743,9 @@ mod tests {
     fn only_a_hidden_dock_at_its_saved_frame_can_be_ordered_front_again() {
         let saved = NSRect::new(NSPoint::new(488.0, 200.0), NSSize::new(584.0, 656.0));
         let shifted = NSRect::new(NSPoint::new(488.0, 176.0), saved.size);
-        assert!(show_saved(false, saved, saved));
-        assert!(!show_saved(false, shifted, saved));
-        assert!(!show_saved(true, saved, saved));
+        assert!(show_saved(Some(saved), saved));
+        assert!(!show_saved(Some(shifted), saved));
+        assert!(!show_saved(None, saved));
     }
 
     #[test]
