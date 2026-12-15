@@ -397,44 +397,62 @@ fn an_opening_window_shows_its_contents_when_visible_though_focus_never_comes() 
     )));
 }
 
+struct ReusedWithoutFocus;
+
+impl Component for ReusedWithoutFocus {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        let (natives, reports) = async_channel::unbounded();
+        let view = ViewState::new();
+        let popout = Popout::new(
+            Owner::detached(),
+            natives,
+            view,
+            signal(Mood::Ready),
+            Settings::new(crate::platform::shortcut_section),
+        );
+        let generation = generation();
+        popout.life.set(Some(Life {
+            generation,
+            stage: Stage::Shown,
+        }));
+        popout
+            .window
+            .replace(Some(nsh_core::element::desktop::main_window()));
+        let header = Header::mounted(view.selected(Tab::Tasks));
+        header.admitted.set(true);
+        popout.mounted.replace(Some(Rc::new(Mounted {
+            header,
+            field: element_ref(),
+            writer: Cell::default(),
+        })));
+        popout.show(generation, Tab::Settings);
+        assert_eq!(header.navigation.get_untracked().tab(), Tab::Settings);
+        assert!(header.admitted.get_untracked(), "the contents stay shown");
+        assert_eq!(
+            popout.focus_tab.get(),
+            Some(Tab::Settings),
+            "the field still waits for focus"
+        );
+        assert!(reports.is_empty(), "a reuse reports nothing new");
+        nsh_core::element::text("reused")
+    }
+}
+
 /// A tray open that reuses a shown pop-out for another tab shows that tab at once, though focus
 /// is refused; only the tab's field waits for focus. Mutation: select the tab only on a fresh
 /// generation.
 #[test]
 fn a_reused_window_shows_the_requested_tab_though_focus_never_comes() {
-    let runtime = Runtime::default();
-    let _entered = runtime.enter();
-    let (natives, reports) = async_channel::unbounded();
-    let view = ViewState::new();
-    let popout = Popout::new(
-        Owner::detached(),
-        natives,
-        view,
-        signal(Mood::Ready),
-        Settings::new(crate::platform::shortcut_section),
+    let mut core = Core::new(
+        crate::platform::TextEngine::default(),
+        size(px(520.0), px(600.0)),
     );
-    let generation = generation();
-    popout.life.set(Some(Life {
-        generation,
-        stage: Stage::Shown,
-    }));
-    popout
-        .window
-        .replace(Some(nsh_core::element::desktop::main_window()));
-    let header = Header::mounted(view.selected(Tab::Tasks));
-    header.admitted.set(true);
-    popout.mounted.replace(Some(Rc::new(Mounted {
-        header,
-        field: element_ref(),
-        writer: Cell::default(),
-    })));
-    popout.show(generation, Tab::Settings);
-    assert_eq!(header.navigation.get_untracked().tab(), Tab::Settings);
-    assert!(header.admitted.get_untracked(), "the contents stay shown");
-    assert_eq!(
-        popout.focus_tab.get(),
-        Some(Tab::Settings),
-        "the field still waits for focus"
-    );
-    assert!(reports.is_empty(), "a reuse reports nothing new");
+    core.mount_root(&Root::new::<ReusedWithoutFocus>(|| ()));
+    let batch = core.commit().expect("the reused window fixture mounted");
+    assert!(batch.items.iter().any(|item| matches!(item,
+        MountItem::Text { text, .. } if text.text == "reused"
+    )));
 }
