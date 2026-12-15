@@ -381,6 +381,31 @@ fn a_deleted_task_leaves_the_totals_once_and_its_card_stays_until_the_answer() {
     );
 }
 
+/// Mutation: let a list read claim its slot while the search is too long to send.
+#[test]
+fn a_search_too_long_to_send_claims_no_slot_and_its_correction_reads() {
+    let mut browse = browsing();
+    seeks(&mut browse);
+    browse.apply(window(1, &[9, 8], None));
+    browse.hold_tasks(&[ThreadId(8)]);
+    browse.search(&"a".repeat(1 << 20));
+    assert!(browse.search_error.is_some());
+    browse.deleted(ThreadId(8));
+    browse.hold_tasks(&[]);
+    browse.run_state(ThreadId(9));
+    browse.more_threads();
+    assert_eq!(
+        browse.requests().len(),
+        0,
+        "a repair owed under that search can't be sent, so it claims nothing"
+    );
+    browse.search("needle");
+    assert_eq!(
+        seeks(&mut browse),
+        [(2, Some("needle".to_owned()), TaskSeek::First)]
+    );
+}
+
 /// Mutation: drop the totals on a plain refresh.
 #[test]
 fn a_return_to_the_tab_keeps_the_totals_until_the_first_page_replaces_them() {

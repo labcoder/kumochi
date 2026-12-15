@@ -13,7 +13,7 @@ use super::tasks::{
     cards_posted, intend, listed, openable, reads, shown_on, target, task, wall_ms,
 };
 use super::*;
-use crate::platform::shell::chat::tasks::{Cards, Opened};
+use crate::platform::shell::chat::tasks::{Cards, Opened, SEARCH_DELAY};
 use crate::platform::shell::chat::{Host, TasksInput, Visit};
 
 fn scenes(generation: u64) -> LinkEvent {
@@ -226,7 +226,8 @@ fn list_reads(sent: &Receiver<DataToBrain>) -> Vec<u32> {
         .collect()
 }
 
-/// Mutations: install a page while a delete waits; owe no read once it is answered.
+/// Mutations: install a page while a delete waits; owe no read once it is answered; drop a
+/// refused card the next page doesn't hold; keep it in a search.
 #[test]
 fn a_page_that_lands_while_a_delete_waits_keeps_its_card_and_the_list_is_read_after() {
     let (mut shell, visit, sent, _heard) = openable();
@@ -272,6 +273,39 @@ fn a_page_that_lands_while_a_delete_waits_keeps_its_card_and_the_list_is_read_af
         cards.pending(ThreadId(4)),
         Pending::DeleteFailed,
         "Try again stays"
+    );
+    let _ = shell.apply(LinkEvent::ThreadsChanged);
+    shell.chat_settle(Instant::now());
+    let [again] = list_reads(&sent)[..] else {
+        panic!("one list read");
+    };
+    listed(
+        &mut shell,
+        again,
+        vec![task(3, TaskState::NeedsYou, now - 20)],
+    );
+    let cards = shown(&mut shell);
+    assert_eq!(
+        (listed_ids(&cards), cards.pending(ThreadId(4))),
+        (vec![3, 4], Pending::DeleteFailed),
+        "the refusal stays on a page that no longer holds its task"
+    );
+    let at = Instant::now();
+    let typed = TasksInput::Search("porto".into());
+    let _ = shell.native(NativeEvent::Tasks(visit, typed), at);
+    drop(cards_posted(&mut shell, at + SEARCH_DELAY));
+    let [found] = list_reads(&sent)[..] else {
+        panic!("one search read");
+    };
+    listed(
+        &mut shell,
+        found,
+        vec![task(3, TaskState::NeedsYou, now - 20)],
+    );
+    assert_eq!(
+        listed_ids(&shown(&mut shell)),
+        [3],
+        "a search shows only its hits"
     );
 }
 

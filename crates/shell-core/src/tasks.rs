@@ -207,7 +207,8 @@ pub struct Overview<'a> {
 }
 
 /// The overview of the current pair's listed tasks, newest activity first within each group.
-/// `failed` is the task whose delete was answered with nothing changed.
+/// `failed` is the task whose delete was answered with nothing changed: outside a search its card
+/// stays, with Try again, even when the page read since doesn't hold it.
 pub fn overview<'a>(
     browse: &'a Threads,
     attention: &Attention,
@@ -220,15 +221,21 @@ pub fn overview<'a>(
     let mut hidden = 0_u32;
     let totals = browse.task_totals();
     let mut tally = totals.map_or_default(Tally::from);
+    let refused = failed
+        .filter(|id| !searching && browse.rows.iter().all(|row| row.id != *id))
+        .and_then(|id| browse.row(id));
     let mut cards: Vec<(Group, Card<'a>)> = browse
         .rows
         .iter()
-        .filter_map(|row| {
+        .map(|row| (row, true))
+        .chain(refused.map(|row| (row, false)))
+        .filter_map(|(row, on_page)| {
             let (group, line) = match attention.state(generation, row, wall)? {
                 Status::Working(_) => (Group::Working, attention.working_phase().map(Line::Phase)),
                 Status::Saved(state) => (group(state), said(row)),
             };
             match (totals, row.task) {
+                _ if !on_page => {}
                 (Some(_), Some(read)) => tally.moved(self::group(read.state), group),
                 (None, _) => *tally.slot(group) += 1,
                 (Some(_), None) => {}
