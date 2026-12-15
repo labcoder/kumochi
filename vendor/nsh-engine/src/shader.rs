@@ -2961,7 +2961,7 @@ mod tests {
     /// opens a hardware device, and the last entry lists no Vulkan adapter.
     #[cfg(windows)]
     #[test]
-    #[ignore = "requires a GPU with an OpenGL driver; run cargo test -p nsh-engine --lib opengl_alone_opens_a_hardware_device -- --ignored"]
+    #[ignore = "requires a GPU with an OpenGL driver, and nsh-engine as a workspace member (Kumochi vendors it outside); run cargo test -p nsh-engine --features shader --lib opengl_alone_opens_a_hardware_device -- --ignored"]
     fn opengl_alone_opens_a_hardware_device() {
         let flags = wgpu::InstanceFlags::empty();
         let gl = wgpu::Instance::new(shader_instance_descriptor(wgpu::Backends::GL, flags));
