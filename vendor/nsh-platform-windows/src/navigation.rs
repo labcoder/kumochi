@@ -868,6 +868,7 @@ impl Nav {
                 match leaving {
                     Leaving::View(v) => {
                         set_concealed(surface, &v, true);
+                        v.state_mut().popping = false;
                         set_shift(&v, (0.0, 0.0));
                         set_fade(&v, 1.0);
                     }
@@ -965,7 +966,10 @@ impl Nav {
     fn tick(&mut self, surface: &Surface, now: f64) {
         for tick in self.transitions.tick(now) {
             match tick {
-                Tick::Ended(motion) => self.end(surface, motion),
+                Tick::Ended(motion) => {
+                    self.end(surface, motion);
+                    crate::text_input::sensitive::sync(surface);
+                }
                 Tick::At(i, e) => Self::frame(surface, &self.transitions[i], e),
             }
         }
@@ -1126,8 +1130,13 @@ impl Nav {
             .map(|s| (s.config.animation, self.shader(surface, top)))
             .unwrap_or_default();
         let own = screen_motion(animation, reduce_motion(surface));
-        match (own.is_some() || shader.is_some(), find(top)) {
+        let leaving = find(top);
+        if let Some(view) = &leaving {
+            crate::text_input::sensitive::retire_within(surface, view);
+        }
+        match (own.is_some() || shader.is_some(), leaving) {
             (true, Some(leaving)) => {
+                leaving.state_mut().popping = true;
                 let fade = own.is_some_and(|(_, fade)| fade);
                 if let Some(b) = &below {
                     set_concealed(surface, b, false);
@@ -1149,6 +1158,7 @@ impl Nav {
                 surface.event(top, EventKind::Dismiss, EventPayload::None);
             }
         }
+        crate::text_input::sensitive::sync(surface);
     }
 
     /// The stack going back acts on: the innermost shown one that can pop
@@ -1190,7 +1200,7 @@ impl Nav {
         let restore_focus = m.restore_focus.take();
         let restore_link = m.restore_link.take();
         // Before its image is recorded for the way out.
-        crate::text_input::removed(surface, &view);
+        crate::text_input::sensitive::retire_within(surface, &view);
         let host = m.host.take().unwrap_or_else(|| surface.root.clone());
         let own = modal_motion(m.config.animation, reduce_motion(surface));
         let shader = self.shader(surface, id);

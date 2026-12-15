@@ -181,6 +181,7 @@ impl Mounter {
                     .and_then(|b| self.views.get(b))
                     .filter(|b| b.parent_view().as_ref() == Some(parent));
                 child.insert_before(parent, before.as_ref());
+                crate::text_input::sensitive::reparented(surface, child);
                 crate::text::retire_unshown_selection(surface.key());
                 crate::transition::inserted(surface, child, self.layout_animation.as_ref());
                 if parent.kind() == ViewKind::Stack {

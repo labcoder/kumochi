@@ -1119,7 +1119,11 @@ impl Surface {
     pub(crate) fn set_environment(&self, mut environment: Environment) {
         // The embedding app's settings over the system's.
         self.host_environment.get().apply(&mut environment);
-        if self.environment.replace(environment) != environment {
+        let old = self.environment.replace(environment);
+        if old != environment {
+            if old.window_state != environment.window_state {
+                crate::text_input::sensitive::sync(self);
+            }
             self.publish_environment();
             crate::system::environment_applied(self);
         }
@@ -1375,6 +1379,7 @@ impl Surface {
             self.request_paint();
         }
         crate::app_window::sync_visibility(self);
+        crate::text_input::sensitive::sync(self);
         crate::text_input::update_blink();
         // Re-evaluate hidden shaders whenever visibility, uncloak, session, or
         // display state changes — a shell-uncloaked window still holds its

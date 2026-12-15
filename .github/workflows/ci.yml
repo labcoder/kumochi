@@ -226,7 +226,7 @@ jobs:
           TMP: ${{ runner.temp }}
       # The carried backend's reader rows, which Chat's reading place rests on (OSC-1715), and its
       # file-request worker's answer when its thread can't start (#1479).
-      - name: Test (the Windows backend's reader rows and file requests)
+      - name: Test (the Windows backend's reader rows, file requests and text input)
         if: matrix.lane != 'workspace' && steps.select.outputs.full == 'true'
         shell: bash
         run: |
@@ -235,7 +235,7 @@ jobs:
           [[ ${#fonts[@]} -eq 1 && -d "${fonts[0]}" ]] || { echo "want one NativeShell checkout: ${fonts[*]}"; exit 1; }
           mkdir -p examples/gallery
           cp -R "${fonts[0]}" examples/gallery/
-          cargo test -p nsh-platform-windows --locked --lib -- scroll::tests::reader file_requests::tests text_input::sensitive text_input::tests::rich_text_ richedit::tests::try_selection_and_try_set_selection
+          cargo test -p nsh-platform-windows --locked --lib -- scroll::tests::reader file_requests::tests text_input::sensitive text_input::tests::rich_text_ richedit::tests::try_selection_and_try_set_selection keymap::tests::
         env:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}

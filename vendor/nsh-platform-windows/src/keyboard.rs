@@ -1249,7 +1249,8 @@ pub(crate) fn suppress_translation(msg: &mut MSG) -> bool {
         time: None,
     };
     let window = crate::window::app_window_root(msg.hwnd).unwrap_or(nsh_core::ROOT_ID);
-    if !crate::input::sensitive_repeat(&surface, &event) && !captured_now(&surface, window, &event)
+    if !crate::input::sensitive_repeat_in(&surface, window, &event)
+        && !captured_now(&surface, window, &event)
     {
         return false;
     }

@@ -205,7 +205,7 @@ fn key(vk: u16, down: bool) -> KeyEvent {
         extended: false,
         sys: false,
         translated: false,
-        time: None,
+        time: Some(1),
     }
 }
 
@@ -810,4 +810,420 @@ fn a_field_richedit_cannot_empty_hands_out_nothing_and_takes_nothing_more() {
     crate::richedit::fail_next_set_text();
     assert_eq!(editors.clear(ticket(65, filled)), Err(Refused::Stale));
     assert!(input.editor.borrow().is_none());
+}
+
+#[test]
+fn moving_an_ancestor_to_another_root_retires_but_reordering_does_not() {
+    use crate::app_window::{root_view, selection_fixture_window};
+    let s = Surface::new(Default::default());
+    s.record_events();
+    selection_fixture_window(&s, 90);
+    container(&s, 91);
+    container(&s, 92);
+    s.view(92)
+        .unwrap()
+        .insert_before(&root_view(&s, 90).unwrap(), None);
+    let (field, input) = mount_input(&s, 93, 91, sensitive_config(None));
+    focus(&field);
+    char_input(&s, MARKER);
+    let mut log = Log::new();
+    let shown = WindowsEditors
+        .show(ticket(93, heard(&s, &mut log, 93)), true)
+        .unwrap();
+    let move_to = |parent| {
+        mount(
+            &s,
+            [MountItem::Insert {
+                parent,
+                child: 91,
+                before: None,
+            }],
+        )
+    };
+    move_to(nsh_core::ROOT_ID);
+    assert!(s.take_events().is_empty());
+    assert_eq!(input.with_editor(Editor::is_empty), Some(false));
+    move_to(92);
+    assert_eq!(WindowsEditors.clear(ticket(93, shown)), Err(Refused::Stale));
+    let current = heard(&s, &mut log, 93);
+    assert_ne!(current.epoch, shown.epoch);
+    assert_eq!((current.filled, current.shown), (false, false));
+    assert_eq!(
+        text(WindowsEditors.take(ticket(93, current))),
+        Ok(String::new())
+    );
+    assert_eq!(focused(&s), None);
+    s.windows.borrow_mut().clear();
+}
+
+fn main_visible(s: &Surface, visible: bool, minimized: bool) {
+    let mut env = s.environment.get();
+    let mut state = nsh_core::desktop::WindowState::new(Default::default(), Default::default());
+    state.visible = visible;
+    state.minimized = minimized;
+    env.window_state = Some(state);
+    s.set_environment(env);
+}
+
+#[test]
+fn a_hidden_or_minimized_host_renews_tickets_only_when_back() {
+    let s = Surface::new(Default::default());
+    s.record_events();
+    let (field, input) = sensitive_input(&s, 94, None);
+    let mut log = Log::new();
+    for (visible, minimized) in [(false, false), (true, true)] {
+        focus(&field);
+        char_input(&s, MARKER);
+        let shown = WindowsEditors
+            .show(ticket(94, heard(&s, &mut log, 94)), true)
+            .unwrap();
+        main_visible(&s, visible, minimized);
+        assert_eq!(input.with_editor(Editor::is_empty), Some(true));
+        assert_eq!(WindowsEditors.clear(ticket(94, shown)), Err(Refused::Stale));
+        focus(&field);
+        char_input(&s, "late");
+        assert_eq!(focused(&s), None);
+        assert!(s.take_events().is_empty());
+        main_visible(&s, true, false);
+        let state = heard(&s, &mut log, 94);
+        assert_ne!(state.epoch, shown.epoch);
+        assert_eq!((state.filled, state.shown), (false, false));
+        assert_eq!(
+            text(WindowsEditors.take(ticket(94, state))),
+            Ok(String::new())
+        );
+    }
+}
+
+#[test]
+fn observing_the_field_does_not_own_its_lifetime() {
+    let s = Surface::new(Default::default());
+    s.record_events();
+    let (field, input) = sensitive_input(&s, 95, None);
+    focus(&field);
+    char_input(&s, MARKER);
+    let listeners = field.state().events;
+    mount(
+        &s,
+        [MountItem::Events {
+            id: 95,
+            events: EventMask::default(),
+        }],
+    );
+    assert_eq!(input.with_editor(Editor::is_empty), Some(false));
+    main_visible(&s, false, false);
+    assert_eq!(input.with_editor(Editor::is_empty), Some(true));
+    main_visible(&s, true, false);
+    focus(&field);
+    char_input(&s, "fresh");
+    main_visible(&s, false, false);
+    assert_eq!(input.with_editor(Editor::is_empty), Some(true));
+    main_visible(&s, true, false);
+    s.take_events();
+    mount(
+        &s,
+        [MountItem::Events {
+            id: 95,
+            events: listeners,
+        }],
+    );
+    assert!(!heard(&s, &mut Log::new(), 95).filled);
+}
+
+#[test]
+fn autofocus_waits_for_first_admission_and_never_replays_after_exit() {
+    let s = Surface::new(Default::default());
+    main_visible(&s, false, false);
+    let cfg = InputConfig {
+        auto_focus: true,
+        ..sensitive_config(None)
+    };
+    let (field, _) = mount_input(&s, 96, nsh_core::ROOT_ID, cfg.clone());
+    mount_input(&s, 97, nsh_core::ROOT_ID, cfg);
+    mount(&s, [MountItem::Remove { id: 97 }]);
+    assert_eq!(focused(&s), None);
+    main_visible(&s, true, false);
+    assert_eq!(focused(&s), Some(field));
+    main_visible(&s, false, false);
+    main_visible(&s, true, false);
+    mount(
+        &s,
+        [MountItem::Insert {
+            parent: nsh_core::ROOT_ID,
+            child: 97,
+            before: None,
+        }],
+    );
+    assert_eq!(focused(&s), None);
+    crate::app_window::selection_fixture_window(&s, 98);
+    container(&s, 99);
+    s.view(99)
+        .unwrap()
+        .insert_before(&crate::app_window::root_view(&s, 98).unwrap(), None);
+    let opening = s.windows.take();
+    let (secondary, _) = mount_input(
+        &s,
+        108,
+        99,
+        InputConfig {
+            auto_focus: true,
+            ..sensitive_config(None)
+        },
+    );
+    assert_eq!(focused(&s), None);
+    s.windows.replace(opening);
+    sync(&s);
+    assert_eq!(focused(&s), Some(secondary));
+    blur_all(&s);
+    sync(&s);
+    assert_eq!(focused(&s), None);
+    s.windows.borrow_mut().clear();
+}
+
+#[test]
+fn native_back_retires_the_outgoing_screen_during_the_pop() {
+    use nsh_core::ViewKind;
+    let s = Surface::new(Default::default());
+    s.record_events();
+    let insert = |parent, child| MountItem::Insert {
+        parent,
+        child,
+        before: None,
+    };
+    mount(
+        &s,
+        [
+            MountItem::Create {
+                id: 100,
+                kind: ViewKind::Stack,
+            },
+            insert(nsh_core::ROOT_ID, 100),
+            MountItem::Frame {
+                id: 100,
+                frame: crate::geom::rect(0.0, 0.0, 320.0, 240.0),
+            },
+            MountItem::Create {
+                id: 101,
+                kind: ViewKind::Screen,
+            },
+            insert(100, 101),
+            MountItem::Create {
+                id: 102,
+                kind: ViewKind::Screen,
+            },
+            insert(100, 102),
+        ],
+    );
+    let (field, input) = mount_input(&s, 103, 102, sensitive_config(None));
+    focus(&field);
+    char_input(&s, MARKER);
+    let state = heard(&s, &mut Log::new(), 103);
+    assert!(crate::navigation::go_back(&s));
+    assert!(!s.view(102).unwrap().state().concealed);
+    assert_eq!(input.with_editor(Editor::is_empty), Some(true));
+    sync(&s);
+    focus(&field);
+    assert_eq!(focused(&s), None);
+    assert_eq!(
+        WindowsEditors.clear(ticket(103, state)),
+        Err(Refused::Stale)
+    );
+}
+
+#[test]
+fn ordinary_modal_dismissal_still_delivers_one_blur() {
+    let s = Surface::new(Default::default());
+    s.record_events();
+    mount(
+        &s,
+        [
+            MountItem::Create {
+                id: 104,
+                kind: nsh_core::ViewKind::Modal,
+            },
+            MountItem::ModalConfig {
+                id: 104,
+                config: nsh_core::ModalConfig {
+                    animation: nsh_core::ModalAnimation::None,
+                    close_on_escape: true,
+                    ..Default::default()
+                },
+            },
+            MountItem::Insert {
+                parent: nsh_core::ROOT_ID,
+                child: 104,
+                before: None,
+            },
+        ],
+    );
+    let (field, _) = mount_input(&s, 105, 104, InputConfig::default());
+    field.state_mut().events.set(EventKind::Blur, true);
+    focus(&field);
+    assert!(crate::navigation::go_back(&s));
+    assert_eq!(
+        s.take_events()
+            .iter()
+            .filter(|(id, kind, _)| *id == 105 && *kind == EventKind::Blur)
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn a_sensitive_promotion_leaves_gdi_before_reveal() {
+    let s = Surface::new(Default::default());
+    s.record_events();
+    let (field, input) = mount_input(&s, 106, nsh_core::ROOT_ID, InputConfig::default());
+    input.ensure_editor_mode(true);
+    assert!(input.use_gdi.get());
+    config(&s, &field, &sensitive_config(None));
+    sync(&s);
+    let filled = WindowsEditors
+        .fill(
+            ticket(106, heard(&s, &mut Log::new(), 106)),
+            &SensitiveText::new(MARKER.into()),
+        )
+        .unwrap();
+    WindowsEditors.show(ticket(106, filled), true).unwrap();
+    assert!(!input.use_gdi.get());
+    assert_ne!(
+        input.with_editor(|e| e.props().bits).unwrap() & super::super::TXTBIT_D2DDWRITE,
+        0
+    );
+}
+
+#[test]
+fn multiline_fill_preserves_lf_and_rejects_cr_without_moving_the_selection() {
+    let s = Surface::new(Default::default());
+    s.record_events();
+    let (field, input) = mount_input(
+        &s,
+        107,
+        nsh_core::ROOT_ID,
+        InputConfig {
+            multiline: true,
+            ..sensitive_config(None)
+        },
+    );
+    let mut log = Log::new();
+    WindowsEditors
+        .fill(
+            ticket(107, heard(&s, &mut log, 107)),
+            &SensitiveText::new("a\nb".into()),
+        )
+        .unwrap();
+    set_selection(&field, 1, 2);
+    let before = ticket(107, heard(&s, &mut log, 107));
+    for refused in ["\r", "\r\n"] {
+        assert_eq!(
+            WindowsEditors.fill(before, &SensitiveText::new(refused.into())),
+            Err(Refused::Stale)
+        );
+        assert_eq!(input.selection(), (1, 2));
+    }
+    assert_eq!(text(WindowsEditors.take(before)), Ok("a\nb".into()));
+}
+
+#[test]
+fn protected_presses_follow_the_original_editor_across_windows_and_surfaces() {
+    use crate::app_window::{enter, root_view, selection_fixture_window};
+    let s = Surface::new(Default::default());
+    let other = Surface::new(Default::default());
+    selection_fixture_window(&s, 110);
+    let root = root_view(&s, 110).unwrap();
+    for target in [&root, &other.root, &s.root] {
+        target.state_mut().events.set(EventKind::KeyDown, true);
+        target.state_mut().events.set(EventKind::KeyUp, true);
+    }
+    s.record_events();
+    other.record_events();
+    let (first, _) = sensitive_input(&s, 111, None);
+    let (second, _) = sensitive_input(&s, 112, None);
+    let press = || crate::input::key(&s, key(0x41, true));
+    let repeat = || KeyEvent {
+        repeat: true,
+        ..key(0x41, true)
+    };
+    focus(&first);
+    press();
+    assert!(!crate::input::sensitive_repeat(&s, &repeat()));
+    assert!(crate::input::sensitive_repeat_in(&s, 110, &repeat()));
+    {
+        let _window = enter(&s, 110).unwrap();
+        assert!(crate::input::sensitive_repeat(&s, &repeat()));
+        s.take_events();
+        assert!(crate::input::key(&s, repeat()));
+        assert!(s.take_events().is_empty());
+    }
+    focus(&second);
+    assert!(crate::input::sensitive_repeat(&s, &repeat()));
+    assert!(crate::input::key(&s, repeat()));
+    mount(
+        &s,
+        [
+            MountItem::Remove { id: 111 },
+            MountItem::Insert {
+                parent: nsh_core::ROOT_ID,
+                child: 111,
+                before: None,
+            },
+        ],
+    );
+    focus(&first);
+    assert!(crate::input::sensitive_repeat(&s, &repeat()));
+    assert!(crate::input::sensitive_repeat(&other, &repeat()));
+    assert!(crate::input::key(&other, repeat()));
+    assert!(crate::input::key(&other, key(0x41, false)));
+    assert!(other.take_events().is_empty());
+    assert!(!crate::input::sensitive_repeat(&other, &repeat()));
+    blur_all(&s);
+    s.windows.borrow_mut().clear();
+}
+
+#[test]
+fn typeahead_never_reads_an_editors_queued_character() {
+    use nsh_core::keymap::{KeyBinding, KeyMatch, Keymap, Keystroke, When};
+    let s = Surface::new(Default::default());
+    let binding = KeyBinding::new(
+        42,
+        Keystroke::parse_with("a", false).unwrap(),
+        When::Auto,
+        true,
+    );
+    let table = Keymap::new(vec![]).with_typed(vec![binding]);
+    let event = KeyEvent {
+        translated: true,
+        ..key(0x41, true)
+    };
+    assert_eq!(
+        crate::keymap::typed(&s, &table, &event, nsh_core::ROOT_ID, false, || Some(
+            "a".into()
+        )),
+        KeyMatch::Fire(42)
+    );
+    assert_eq!(
+        crate::keymap::typed(&s, &table, &event, nsh_core::ROOT_ID, true, || panic!(
+            "read an excluded character"
+        )),
+        KeyMatch::None
+    );
+}
+
+#[test]
+fn a_menu_role_cannot_replace_a_protected_physical_press() {
+    let s = Surface::new(Default::default());
+    s.record_events();
+    s.root.state_mut().events.set(EventKind::KeyUp, true);
+    let (field, _) = sensitive_input(&s, 113, None);
+    focus(&field);
+    crate::input::key(&s, key(0x41, true));
+    blur_all(&s);
+    let mut menu = key(0x41, true);
+    menu.scan = 0;
+    menu.time = None;
+    menu.modifiers.ctrl = true;
+    crate::input::key(&s, menu);
+    s.take_events();
+    assert!(crate::input::key(&s, key(0x41, false)));
+    assert!(s.take_events().is_empty());
 }

@@ -19,8 +19,14 @@ use super::{InputState, char_count, make_editor, notify_composition, report_care
 use crate::{
     richedit::{Editor, Notes},
     surface::Surface,
-    view::NshView,
+    view::{NshView, WeakView},
 };
+
+pub(super) struct Admission {
+    root: WeakView,
+    generation: u64,
+    observed: bool,
+}
 
 thread_local! {
     static INSTALLED: Cell<bool> = const { Cell::new(false) };
@@ -52,7 +58,10 @@ impl InputState {
         self.sensitive.set(Some(SensitiveState::default()));
         if composing {
             notify_composition(surface, CPS_CANCEL);
-            // Cancelling IMM need not end the old editor's TSF composition.
+        }
+        let was_gdi = self.use_gdi.replace(false);
+        if composing || was_gdi {
+            // Neither a pending TSF composition nor the GDI raster path can carry over.
             self.editor.replace(make_editor(
                 surface.hwnd(),
                 self.id,
@@ -76,7 +85,7 @@ impl InputState {
         self.with_editor(|e| {
             e.send(EM_SETUNDOLIMIT, 0, 0);
             e.send(EM_SETEDITSTYLE, 0, SES_USECTF as isize);
-            if composing && self.focused.get() && self.active.get() {
+            if (composing || was_gdi) && self.focused.get() && self.active.get() {
                 e.set_focus(true);
             }
         });
@@ -106,9 +115,8 @@ impl InputState {
 
     pub(super) fn announce(&self, shown: Option<bool>) {
         let state = self.moved(shown);
-        if self.sensitive_attached.get()
-            && let (Some(surface), Some(view)) =
-                (Surface::by_key(self.surface), self.view.upgrade())
+        if let (Some(surface), Some(view)) = (Surface::by_key(self.surface), self.view.upgrade())
+            && self.admitted(&surface, &view).is_some()
         {
             send(&surface, &view, EventKind::SensitiveChange, || {
                 state.to_payload()
@@ -128,13 +136,25 @@ impl InputState {
         self.drawn.borrow_mut().take();
         if !emptied {
             self.editor.replace(None);
-            self.sensitive_attached.set(false);
+            self.admission.take();
         }
         emptied
     }
 
-    fn retire(&self, view: &NshView) {
-        self.sensitive_attached.set(false);
+    fn admitted(&self, surface: &Surface, view: &NshView) -> Option<u64> {
+        let admission = self.admission.borrow();
+        let admission = admission.as_ref()?;
+        let root = live_root(surface, view)?;
+        admission.root.ptr_eq(&root).then_some(admission.generation)
+    }
+
+    fn retire(&self, surface: &Surface, view: &NshView) {
+        self.pending_focus.set(false);
+        self.admission.take();
+        if self.focused.get() {
+            super::drop_quietly(surface, view);
+            crate::input::set_state(surface, view, super::state::FOCUSED, false);
+        }
         self.empty();
         self.moved(Some(false));
         view.changed();
@@ -172,12 +192,16 @@ impl Drop for InputState {
     }
 }
 
-pub(super) fn live(surface: &Surface, view: &NshView) -> bool {
+fn live_root(surface: &Surface, view: &NshView) -> Option<NshView> {
     let mut root = view.clone();
     loop {
         let state = root.state();
-        if state.style.hidden || state.concealed || state.live.as_ref().is_some_and(|l| l.dying()) {
-            return false;
+        if state.style.hidden
+            || state.concealed
+            || state.popping
+            || state.live.as_ref().is_some_and(|l| l.dying())
+        {
+            return None;
         }
         drop(state);
         match root.parent_view() {
@@ -185,7 +209,34 @@ pub(super) fn live(surface: &Surface, view: &NshView) -> bool {
             None => break,
         }
     }
-    view.attached() && crate::app_window::accepts_selection(surface, &root)
+    if !view.attached() || !crate::app_window::accepts_selection(surface, &root) {
+        return None;
+    }
+    if root == surface.root
+        && surface
+            .environment
+            .get()
+            .window_state
+            .is_some_and(|s| !s.visible || s.minimized)
+    {
+        return None;
+    }
+    let hwnd = crate::app_window::hwnd_showing(surface, &root);
+    (hwnd.is_invalid() || crate::window::is_paintable(hwnd)).then_some(root)
+}
+
+pub(super) fn live(surface: &Surface, view: &NshView) -> bool {
+    super::input_of(view)
+        .and_then(|i| i.admitted(surface, view))
+        .is_some()
+}
+
+pub(crate) fn key_owner(surface: &Surface, window: nsh_core::NodeId) -> Option<u64> {
+    let field = super::focused(surface)?;
+    let input = super::input_of(&field)?;
+    let admission = input.admission.borrow();
+    let owner = admission.as_ref()?;
+    (owner.root.upgrade()?.id() == window).then_some(owner.generation)
 }
 
 pub(crate) fn sync(surface: &Surface) {
@@ -196,13 +247,33 @@ pub(crate) fn sync(surface: &Surface) {
         let Some(field) = input.view.upgrade() else {
             continue;
         };
-        let attached = input.editor.borrow().is_some()
-            && live(surface, &field)
-            && field.state().events.contains(EventKind::SensitiveChange);
-        if attached && !input.sensitive_attached.replace(true) {
-            input.announce(Some(false));
-        } else if !attached && input.sensitive_attached.get() {
-            input.retire(&field);
+        let root = live_root(surface, &field);
+        if input
+            .admission
+            .borrow()
+            .as_ref()
+            .is_some_and(|old| root.as_ref().is_none_or(|r| !old.root.ptr_eq(r)))
+        {
+            input.retire(surface, &field);
+        }
+        let Some(root) = root.filter(|_| input.editor.borrow().is_some()) else {
+            continue;
+        };
+        let observing = field.state().events.contains(EventKind::SensitiveChange);
+        let changed = {
+            let mut slot = input.admission.borrow_mut();
+            let current = slot.get_or_insert_with(|| Admission {
+                root: root.downgrade(),
+                generation: sensitive::next_epoch(),
+                observed: false,
+            });
+            std::mem::replace(&mut current.observed, observing) != observing
+        };
+        if changed {
+            input.announce(None);
+        }
+        if input.pending_focus.take() {
+            super::focus(&field);
         }
     }
 }
@@ -221,7 +292,15 @@ pub(crate) fn within(
 
 pub(crate) fn retire_within(surface: &Surface, view: &NshView) {
     for (input, field) in within(surface, view) {
-        input.retire(&field);
+        input.retire(surface, &field);
+    }
+}
+
+pub(crate) fn reparented(surface: &Surface, view: &NshView) {
+    for (input, field) in within(surface, view) {
+        if input.admission.borrow().is_some() && input.admitted(surface, &field).is_none() {
+            input.retire(surface, &field);
+        }
     }
 }
 
@@ -233,14 +312,18 @@ pub(super) fn window_left(surface: &Surface) {
 
 fn find(ticket: Ticket) -> Result<(NshView, Rc<InputState>), Refused> {
     inputs()
-        .filter(|input| input.id == ticket.node && input.sensitive_attached.get())
+        .filter(|input| input.id == ticket.node)
         .find_map(|input| {
-            let current = input.sensitive.get()?.epoch == ticket.epoch;
+            if input.sensitive.get()?.epoch != ticket.epoch
+                || !input.admission.borrow().as_ref()?.observed
+            {
+                return None;
+            }
             let surface = Surface::by_key(input.surface)?;
             let view = input
                 .view
                 .upgrade()
-                .filter(|view| current && live(&surface, view))?;
+                .filter(|view| input.admitted(&surface, view).is_some())?;
             let notes = input.with_editor(Editor::take_notes)?;
             if notes.changed || notes.selection || notes.composition_end {
                 process(&surface, &view, &input, &notes);
@@ -270,8 +353,8 @@ impl Editors for WindowsEditors {
             (c.editable, c.multiline, c.max_length)
         };
         if !editable
-            || text.as_str().contains('\0')
-            || (!multiline && text.as_str().contains(['\r', '\n']))
+            || text.as_str().contains(['\0', '\r'])
+            || (!multiline && text.as_str().contains('\n'))
         {
             return Err(Refused::Stale);
         }
@@ -317,7 +400,7 @@ impl Editors for WindowsEditors {
             .ok_or(Refused::Stale)?;
         if lost {
             input.editor.replace(None);
-            input.sensitive_attached.set(false);
+            input.admission.take();
             input.drawn.borrow_mut().take();
             view.changed();
         }

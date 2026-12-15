@@ -1362,6 +1362,7 @@ unsafe extern "system" fn window_proc(
         };
         if let Some(root) = root {
             crate::text::retire_selection_within(surface.key(), &root);
+            crate::text_input::sensitive::retire_within(surface, &root);
         }
     }
     // A window of the app's own hides or goes: in a background app the

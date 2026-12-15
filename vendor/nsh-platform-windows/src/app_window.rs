@@ -194,7 +194,7 @@ impl AppWindow {
     pub(super) fn mark_hidden(&self, surface: &Surface) {
         self.hidden.set(true);
         crate::text::retire_selection_within(surface.key(), &self.view);
-        crate::text_input::removed(surface, &self.view);
+        crate::text_input::sensitive::retire_within(surface, &self.view);
     }
 }
 

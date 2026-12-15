@@ -315,7 +315,8 @@ pub(crate) struct InputState {
     record_count: Cell<u32>,
     /// A sensitive input's state ([`sensitive`]); `None` for any other input.
     sensitive: Cell<Option<nsh_core::sensitive::SensitiveState>>,
-    sensitive_attached: Cell<bool>,
+    admission: RefCell<Option<sensitive::Admission>>,
+    pending_focus: Cell<bool>,
 }
 
 /// Creates and configures a windowless RichEdit control with `bits`.
@@ -433,7 +434,8 @@ impl InputState {
                 #[cfg(test)]
                 record_count: Cell::new(0),
                 sensitive: Cell::new(None),
-                sensitive_attached: Cell::new(false),
+                admission: RefCell::default(),
+                pending_focus: Cell::new(false),
             }
         })
     }
@@ -2489,7 +2491,11 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
         update_ime(surface);
     }
     let first = !input.configured.replace(true);
-    if first && config.auto_focus {
+    if input.is_sensitive() {
+        input
+            .pending_focus
+            .set(config.auto_focus && (first || input.pending_focus.get()));
+    } else if first && config.auto_focus {
         auto_focus(surface, view);
     }
     place(view, &input);
@@ -2510,6 +2516,9 @@ fn auto_focus(surface: &Rc<Surface>, view: &NshView) {
     let mut frames = 0;
     surface.on_draw_frame(move |surface, _| {
         frames += 1;
+        if is_sensitive(&view) {
+            return false;
+        }
         if view.attached() {
             focus_selecting(surface, &view);
             return false;

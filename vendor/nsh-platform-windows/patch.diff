@@ -774,7 +774,7 @@ index af2d434..ae2d432 100644
      /// as a browser does, and showing it again brings them back.
      #[test]
 diff --git a/src/app_window.rs b/src/app_window.rs
-index dd30890..c666e61 100644
+index dd30890..a62666d 100644
 --- a/src/app_window.rs
 +++ b/src/app_window.rs
 @@ -1,3 +1,4 @@
@@ -826,7 +826,7 @@ index dd30890..c666e61 100644
 +    pub(super) fn mark_hidden(&self, surface: &Surface) {
 +        self.hidden.set(true);
 +        crate::text::retire_selection_within(surface.key(), &self.view);
-+        crate::text_input::removed(surface, &self.view);
++        crate::text_input::sensitive::retire_within(surface, &self.view);
 +    }
 +}
 +
@@ -2581,7 +2581,7 @@ index 0227bf3..bd08a6b 100644
      fn svg_tints_through_alpha() {
          // `tintColor` is a color matrix over the premultiplied pixels: the
 diff --git a/src/input.rs b/src/input.rs
-index e57039c..b104d9f 100644
+index e57039c..c328d17 100644
 --- a/src/input.rs
 +++ b/src/input.rs
 @@ -1,3 +1,4 @@
@@ -2589,15 +2589,7 @@ index e57039c..b104d9f 100644
  //! Pointer, wheel and keyboard input of a surface: hit testing over the
  //! views, touches for the JS responder system, presses, hover / pressed
  //! states, cursors, native pan / pinch / rotation values, routing wheel,
-@@ -344,6 +345,7 @@ pub(crate) struct Input {
-     /// A key with Alt was taken: Alt's release must not open the window
-     /// menu.
-     alt_combo: Cell<bool>,
-+    sensitive_keys: [Cell<u64>; 4],
-     /// The Menu key or Shift+F10 opened a context menu: the
-     /// `WM_CONTEXTMENU` Windows sends the window after the key is answered
-     /// ([`keyboard_context_menu_opened`]), so that it does not go on to the
-@@ -571,6 +573,12 @@ pub(crate) fn after_ms(ms: u64, f: impl FnOnce() + 'static) -> bool {
+@@ -571,6 +572,12 @@ pub(crate) fn after_ms(ms: u64, f: impl FnOnce() + 'static) -> bool {
      true
  }
  
@@ -2610,7 +2602,7 @@ index e57039c..b104d9f 100644
  unsafe extern "system" fn on_timer(
      _hwnd: windows::Win32::Foundation::HWND,
      _msg: u32,
-@@ -689,6 +697,7 @@ pub(crate) fn removed(surface: &Rc<Surface>, view: &NshView) {
+@@ -689,6 +696,7 @@ pub(crate) fn removed(surface: &Rc<Surface>, view: &NshView) {
          input.link_hovered.borrow_mut().take();
      }
      crate::text_input::removed(surface, view);
@@ -2618,7 +2610,7 @@ index e57039c..b104d9f 100644
  }
  
  /// Whether node `id` is `root` or a mounted descendant of `root`.
-@@ -1025,6 +1034,7 @@ pub(crate) fn events_changed(surface: &Rc<Surface>, view: &NshView) {
+@@ -1025,6 +1033,7 @@ pub(crate) fn events_changed(surface: &Rc<Surface>, view: &NshView) {
  
  /// The view's props changed.
  pub(crate) fn props_changed(surface: &Rc<Surface>, view: &NshView) {
@@ -2626,52 +2618,66 @@ index e57039c..b104d9f 100644
      // `pointerEvents`, `hitSlop` and `delayLongPress` are
      // read from the state when a pointer goes down.
      let marks = {
-@@ -1714,6 +1724,25 @@ pub(crate) fn wheel(surface: &Rc<Surface>, event: WheelEvent) {
+@@ -1714,6 +1723,27 @@ pub(crate) fn wheel(surface: &Rc<Surface>, event: WheelEvent) {
  /// and runs nothing else.
  pub(crate) fn key(surface: &Rc<Surface>, event: KeyEvent) -> bool {
      let input = &surface.input;
-+    if let Some(word) = input.sensitive_keys.get(usize::from(event.vk / 64)) {
-+        let bit = 1 << (event.vk % 64);
-+        if !event.down {
-+            if word.replace(word.get() & !bit) & bit != 0 {
-+                return true;
++    if event.time.is_some()
++        && !MODIFIER_KEYS.contains(&event.vk)
++        && SENSITIVE_KEYS.with(|keys| {
++            let Some(owner) = keys.get(usize::from(event.vk)) else {
++                return false;
++            };
++            if !event.down {
++                return owner.take().is_some();
 +            }
-+        } else if sensitive_repeat(surface, &event) {
-+            return true;
-+        } else if !MODIFIER_KEYS.contains(&event.vk) {
-+            let protected = crate::text_input::focused(surface)
-+                .as_ref()
-+                .is_some_and(crate::text_input::is_sensitive);
-+            word.set(if protected {
-+                word.get() | bit
-+            } else {
-+                word.get() & !bit
-+            });
-+        }
++            if event.repeat {
++                return sensitive_repeat(surface, &event);
++            }
++            owner.set(crate::text_input::sensitive::key_owner(
++                surface,
++                surface.input_root().id(),
++            ));
++            false
++        })
++    {
++        return true;
 +    }
      if MODIFIER_KEYS.contains(&event.vk) && !event.repeat {
          modifiers_changed(surface, event.modifiers);
      } else if event.down {
-@@ -1769,6 +1798,18 @@ pub(crate) fn key(surface: &Rc<Surface>, event: KeyEvent) -> bool {
+@@ -1769,6 +1799,30 @@ pub(crate) fn key(surface: &Rc<Surface>, event: KeyEvent) -> bool {
      handled
  }
  
++thread_local! {
++    // One message queue across windows. Keep only the editor admission until key-up.
++    static SENSITIVE_KEYS: [Cell<Option<u64>>; 256] = const { [const { Cell::new(None) }; 256] };
++}
++
 +pub(crate) fn sensitive_repeat(surface: &Surface, event: &KeyEvent) -> bool {
++    sensitive_repeat_in(surface, surface.input_root().id(), event)
++}
++
++pub(crate) fn sensitive_repeat_in(
++    surface: &Surface,
++    window: nsh_core::NodeId,
++    event: &KeyEvent,
++) -> bool {
 +    event.repeat
-+        && surface
-+            .input
-+            .sensitive_keys
-+            .get(usize::from(event.vk / 64))
-+            .is_some_and(|word| word.get() & (1 << (event.vk % 64)) != 0)
-+        && !crate::text_input::focused(surface)
-+            .as_ref()
-+            .is_some_and(crate::text_input::is_sensitive)
++        && SENSITIVE_KEYS.with(|keys| {
++            keys.get(usize::from(event.vk))
++                .and_then(Cell::get)
++                .is_some_and(|owner| {
++                    Some(owner) != crate::text_input::sensitive::key_owner(surface, window)
++                })
++        })
 +}
 +
  /// Whether a key (the Menu key or Shift+F10) opened a context menu since
  /// the last time this was asked: Windows then sends the window a
  /// `WM_CONTEXTMENU` of its own for the key, which the window answers
-@@ -1782,36 +1823,63 @@ pub(crate) fn keyboard_context_menu_opened(surface: &Surface) -> bool {
+@@ -1782,36 +1836,63 @@ pub(crate) fn keyboard_context_menu_opened(surface: &Surface) -> bool {
  /// Tab and Shift + Tab move the keyboard focus between the stops, in tree
  /// order (GTK's focus chain does this on Linux), within the newest modal
  /// of the window the input is in: the text fields and the focusable custom
@@ -2749,7 +2755,7 @@ index e57039c..b104d9f 100644
  fn collect_stops(view: &NshView, out: &mut Vec<NshView>) {
      let skipped = |view: &NshView| {
          let s = view.state();
-@@ -1840,7 +1908,9 @@ fn collect_stops(view: &NshView, out: &mut Vec<NshView>) {
+@@ -1840,7 +1921,9 @@ fn collect_stops(view: &NshView, out: &mut Vec<NshView>) {
          let field = view.state().kind == ViewKind::Input;
          // A field in a `display: none` view has no area, as a custom stop
          // there has none (`keyboard::has_area`).
@@ -2760,7 +2766,7 @@ index e57039c..b104d9f 100644
      }));
  }
  
-@@ -3270,7 +3340,7 @@ fn scroll_wheel(surface: &Rc<Surface>, view: &NshView, dx: f32, dy: f32) {
+@@ -3270,7 +3353,7 @@ fn scroll_wheel(surface: &Rc<Surface>, view: &NshView, dx: f32, dy: f32) {
  }
  
  /// Whether `view` is still shown in its surface.
@@ -2770,7 +2776,7 @@ index e57039c..b104d9f 100644
          return false;
      }
 diff --git a/src/keyboard.rs b/src/keyboard.rs
-index ae0306f..020199c 100644
+index ae0306f..8d0755c 100644
 --- a/src/keyboard.rs
 +++ b/src/keyboard.rs
 @@ -1,3 +1,4 @@
@@ -3101,17 +3107,18 @@ index ae0306f..020199c 100644
      }
      true
  }
-@@ -1103,7 +1249,8 @@ pub(crate) fn suppress_translation(msg: &mut MSG) -> bool {
+@@ -1103,7 +1249,9 @@ pub(crate) fn suppress_translation(msg: &mut MSG) -> bool {
          time: None,
      };
      let window = crate::window::app_window_root(msg.hwnd).unwrap_or(nsh_core::ROOT_ID);
 -    if !captured_now(&surface, window, &event) {
-+    if !crate::input::sensitive_repeat(&surface, &event) && !captured_now(&surface, window, &event)
++    if !crate::input::sensitive_repeat_in(&surface, window, &event)
++        && !captured_now(&surface, window, &event)
 +    {
          return false;
      }
      msg.message = if sys {
-@@ -1885,4 +2032,200 @@ mod tests {
+@@ -1885,4 +2033,200 @@ mod tests {
          apply(&surface, &[MountItem::Delete { id: 4 }]);
          assert!(focused_in(&surface, ROOT_ID).is_none());
      }
@@ -3336,7 +3343,7 @@ index 56c93f5..a1d6ff4 100644
  #[cfg(feature = "dev")]
  mod agent;
 diff --git a/src/mount.rs b/src/mount.rs
-index f733857..30b168d 100644
+index f733857..ae0919a 100644
 --- a/src/mount.rs
 +++ b/src/mount.rs
 @@ -1,3 +1,4 @@
@@ -3352,15 +3359,16 @@ index f733857..30b168d 100644
          crate::system::end_batch(surface);
          // Overlays shown, moved or gone: their popup windows follow.
          crate::popup::sync(surface);
-@@ -179,6 +181,7 @@ impl Mounter {
+@@ -179,6 +181,8 @@ impl Mounter {
                      .and_then(|b| self.views.get(b))
                      .filter(|b| b.parent_view().as_ref() == Some(parent));
                  child.insert_before(parent, before.as_ref());
++                crate::text_input::sensitive::reparented(surface, child);
 +                crate::text::retire_unshown_selection(surface.key());
                  crate::transition::inserted(surface, child, self.layout_animation.as_ref());
                  if parent.kind() == ViewKind::Stack {
                      crate::navigation::stack_changed(surface, parent, Some(child));
-@@ -236,6 +239,10 @@ impl Mounter {
+@@ -236,6 +240,10 @@ impl Mounter {
                      return;
                  }
                  let old = std::mem::replace(&mut view.state_mut().frame, *frame);
@@ -3371,7 +3379,7 @@ index f733857..30b168d 100644
                  let same_size = old.size == frame.size;
                  if same_size {
                      view.moved_translation_only();
-@@ -264,6 +271,9 @@ impl Mounter {
+@@ -264,6 +272,9 @@ impl Mounter {
              MountItem::ViewStyle { id, style } => {
                  let Some(view) = &self.get(*id) else { return };
                  let old = std::mem::replace(&mut view.state_mut().style, style.clone());
@@ -3382,7 +3390,7 @@ index f733857..30b168d 100644
                  if old.cursor != style.cursor {
                      crate::input::cursor_changed(surface);
 diff --git a/src/navigation.rs b/src/navigation.rs
-index 64f0e21..7f19f81 100644
+index 64f0e21..706523f 100644
 --- a/src/navigation.rs
 +++ b/src/navigation.rs
 @@ -1,3 +1,4 @@
@@ -3421,17 +3429,60 @@ index 64f0e21..7f19f81 100644
      /// The root view of the window of the app's own it is presented in
      /// (`ModalConfig::window`); `None`: the main window's.
      host: Option<NshView>,
-@@ -1177,6 +1188,9 @@ impl Nav {
+@@ -857,6 +868,7 @@ impl Nav {
+                 match leaving {
+                     Leaving::View(v) => {
+                         set_concealed(surface, &v, true);
++                        v.state_mut().popping = false;
+                         set_shift(&v, (0.0, 0.0));
+                         set_fade(&v, 1.0);
+                     }
+@@ -954,7 +966,10 @@ impl Nav {
+     fn tick(&mut self, surface: &Surface, now: f64) {
+         for tick in self.transitions.tick(now) {
+             match tick {
+-                Tick::Ended(motion) => self.end(surface, motion),
++                Tick::Ended(motion) => {
++                    self.end(surface, motion);
++                    crate::text_input::sensitive::sync(surface);
++                }
+                 Tick::At(i, e) => Self::frame(surface, &self.transitions[i], e),
+             }
+         }
+@@ -1115,8 +1130,13 @@ impl Nav {
+             .map(|s| (s.config.animation, self.shader(surface, top)))
+             .unwrap_or_default();
+         let own = screen_motion(animation, reduce_motion(surface));
+-        match (own.is_some() || shader.is_some(), find(top)) {
++        let leaving = find(top);
++        if let Some(view) = &leaving {
++            crate::text_input::sensitive::retire_within(surface, view);
++        }
++        match (own.is_some() || shader.is_some(), leaving) {
+             (true, Some(leaving)) => {
++                leaving.state_mut().popping = true;
+                 let fade = own.is_some_and(|(_, fade)| fade);
+                 if let Some(b) = &below {
+                     set_concealed(surface, b, false);
+@@ -1138,6 +1158,7 @@ impl Nav {
+                 surface.event(top, EventKind::Dismiss, EventPayload::None);
+             }
+         }
++        crate::text_input::sensitive::sync(surface);
+     }
+ 
+     /// The stack going back acts on: the innermost shown one that can pop
+@@ -1177,6 +1198,9 @@ impl Nav {
          let Some(view) = m.view.take() else { return };
          let restore = m.restore.take();
          let restore_focus = m.restore_focus.take();
 +        let restore_link = m.restore_link.take();
 +        // Before its image is recorded for the way out.
-+        crate::text_input::removed(surface, &view);
++        crate::text_input::sensitive::retire_within(surface, &view);
          let host = m.host.take().unwrap_or_else(|| surface.root.clone());
          let own = modal_motion(m.config.animation, reduce_motion(surface));
          let shader = self.shader(surface, id);
-@@ -1212,11 +1226,10 @@ impl Nav {
+@@ -1212,11 +1236,10 @@ impl Nav {
          if !restored
              && let Some(focus) = restore_focus
              && focus.attached()
@@ -3444,7 +3495,7 @@ index 64f0e21..7f19f81 100644
          }
          match image {
              Some(picture) => {
-@@ -1636,9 +1649,11 @@ pub(crate) fn present(surface: &Rc<Surface>, view: &NshView) {
+@@ -1636,9 +1659,11 @@ pub(crate) fn present(surface: &Rc<Surface>, view: &NshView) {
      // window keeps its own focus throughout.
      let window = m.config.window;
      let focus = crate::keyboard::focused_in(surface, window);
@@ -3456,7 +3507,7 @@ index 64f0e21..7f19f81 100644
      m.view = Some(view.clone());
      m.closed = false;
      m.reported = Reported::default();
-@@ -1704,10 +1719,10 @@ pub(crate) fn release(surface: &Rc<Surface>, view: &NshView) {
+@@ -1704,10 +1729,10 @@ pub(crate) fn release(surface: &Rc<Surface>, view: &NshView) {
      let id = view.id();
      nav.order.retain(|&m| m != id);
      nav.presenting.retain(|&m| m != id);
@@ -3471,7 +3522,7 @@ index 64f0e21..7f19f81 100644
      drop(nav);
      view.unparent();
      set_fade(view, 1.0);
-@@ -1722,10 +1737,23 @@ pub(crate) fn release(surface: &Rc<Surface>, view: &NshView) {
+@@ -1722,10 +1747,23 @@ pub(crate) fn release(surface: &Rc<Surface>, view: &NshView) {
      // back when the modal leaves for its own window.
      if let Some(focus) = restore_focus
          && focus.attached()
@@ -5324,7 +5375,7 @@ index f0545e4..7f6e66a 100644
  
  /// Whether `state` draws its children through its shader now
 diff --git a/src/surface.rs b/src/surface.rs
-index ad903ef..50dbf39 100644
+index ad903ef..10d5131 100644
 --- a/src/surface.rs
 +++ b/src/surface.rs
 @@ -1,3 +1,4 @@
@@ -5755,11 +5806,17 @@ index ad903ef..50dbf39 100644
      /// A queue as an engine's ([`Surface::start`]'s sink) for a test
      /// without one: what it is sent wakes the window and is drained there.
      #[cfg(test)]
-@@ -896,11 +1120,25 @@ impl Surface {
+@@ -895,12 +1119,30 @@ impl Surface {
+     pub(crate) fn set_environment(&self, mut environment: Environment) {
          // The embedding app's settings over the system's.
          self.host_environment.get().apply(&mut environment);
-         if self.environment.replace(environment) != environment {
+-        if self.environment.replace(environment) != environment {
 -            self.control(|c| c.set_environment(environment));
++        let old = self.environment.replace(environment);
++        if old != environment {
++            if old.window_state != environment.window_state {
++                crate::text_input::sensitive::sync(self);
++            }
 +            self.publish_environment();
              crate::system::environment_applied(self);
          }
@@ -5782,7 +5839,7 @@ index ad903ef..50dbf39 100644
      /// Tells the engine the window size and scale the app sees
      /// (`windowSize()`, `pixelRatio()`, the size classes): its primary
      /// window's, the first of its own windows still open
-@@ -924,7 +1162,7 @@ impl Surface {
+@@ -924,7 +1166,7 @@ impl Surface {
          // (`set_environment` applies it again), which a live resize would
          // otherwise do on every step.
          self.environment.set(env);
@@ -5791,7 +5848,15 @@ index ad903ef..50dbf39 100644
      }
  
      /// The window's client area is `pixels` big at `scale` pixels per point.
-@@ -1193,6 +1431,7 @@ impl Surface {
+@@ -1137,6 +1379,7 @@ impl Surface {
+             self.request_paint();
+         }
+         crate::app_window::sync_visibility(self);
++        crate::text_input::sensitive::sync(self);
+         crate::text_input::update_blink();
+         // Re-evaluate hidden shaders whenever visibility, uncloak, session, or
+         // display state changes — a shell-uncloaked window still holds its
+@@ -1193,6 +1436,7 @@ impl Surface {
                  self.0.set(false);
              }
          }
@@ -5799,7 +5864,7 @@ index ad903ef..50dbf39 100644
          self.invalid.set(false);
          let deferred = {
              self.painting.set(true);
-@@ -1290,14 +1529,28 @@ impl Surface {
+@@ -1290,14 +1534,28 @@ impl Surface {
  
      /// The composed items the frame just shown drew, where they go, and
      /// the layers it drew (how many items are below each): tells them, and
@@ -5831,7 +5896,7 @@ index ad903ef..50dbf39 100644
      }
  
      /// Applies what the engine sent (`WM_NSH_WAKE`).
-@@ -1339,6 +1592,7 @@ impl Surface {
+@@ -1339,6 +1597,7 @@ impl Surface {
              .as_ref()
              .map(|_| std::time::Instant::now());
          self.pending.borrow().store(false, Ordering::Release);
@@ -5839,7 +5904,7 @@ index ad903ef..50dbf39 100644
          let messages: Vec<Message> = match &*self.rx.borrow() {
              Some(rx) => rx.try_iter().collect(),
              None => return,
-@@ -1367,6 +1621,9 @@ impl Surface {
+@@ -1367,6 +1626,9 @@ impl Surface {
      /// Handles what the engine sent; true when it applied a batch.
      fn handle(self: &Rc<Self>, message: Message) -> bool {
          match message {
@@ -5849,7 +5914,7 @@ index ad903ef..50dbf39 100644
              Message::Batch(batch) => {
                  self.apply(&batch);
                  return true;
-@@ -1699,6 +1956,7 @@ impl Surface {
+@@ -1699,6 +1961,7 @@ impl Surface {
          if self.mounter.try_borrow_mut().is_err() {
              return;
          }
@@ -5857,7 +5922,7 @@ index ad903ef..50dbf39 100644
          let started = self
              .fps
              .borrow()
-@@ -1809,20 +2067,25 @@ pub(crate) fn items_placed(
+@@ -1809,20 +2072,25 @@ pub(crate) fn items_placed(
  /// The composed items a window's frame drew (`last`: what its last frame
  /// drew), where they go, and its layers: tells them, and the ones no
  /// longer drawn, and stacks them in `composition`
@@ -5886,7 +5951,7 @@ index ad903ef..50dbf39 100644
      }
      for item in &old {
          if !composed.iter().any(|c| Rc::ptr_eq(&c.item, item)) {
-@@ -1836,7 +2099,11 @@ pub(crate) fn composed_placed(
+@@ -1836,7 +2104,11 @@ pub(crate) fn composed_placed(
      }
      if let Some(composition) = composition {
          composition.arrange(&visuals, layers);
@@ -5898,7 +5963,7 @@ index ad903ef..50dbf39 100644
  }
  
  /// What changed in a window since its last frame: the main window's
-@@ -2195,6 +2462,66 @@ mod tests {
+@@ -2195,6 +2467,66 @@ mod tests {
          assert!(!surface.wants_frames());
      }
  
@@ -5965,7 +6030,7 @@ index ad903ef..50dbf39 100644
      #[test]
      fn a_sent_shader_wake_returns_to_the_loop_before_installing() {
          let surface = Surface::new(Environment::default());
-@@ -2288,6 +2615,18 @@ mod tests {
+@@ -2288,6 +2620,18 @@ mod tests {
              *surface.shader_device.borrow(),
              ShaderDevice::Unopened
          ));
@@ -5984,7 +6049,7 @@ index ad903ef..50dbf39 100644
      }
  
      #[test]
-@@ -2653,6 +2992,78 @@ mod tests {
+@@ -2653,6 +2997,78 @@ mod tests {
          nsh_core::prelude::view()
      }
  
@@ -8304,7 +8369,7 @@ index 0000000..52fdf7b
 +    }
 +}
 diff --git a/src/text_input.rs b/src/text_input.rs
-index d0da5e7..8a2bc68 100644
+index d0da5e7..c656721 100644
 --- a/src/text_input.rs
 +++ b/src/text_input.rs
 @@ -1,3 +1,4 @@
@@ -8331,26 +8396,28 @@ index d0da5e7..8a2bc68 100644
      Some(input.text())
  }
  
-@@ -307,6 +313,9 @@ pub(crate) struct InputState {
+@@ -307,6 +313,10 @@ pub(crate) struct InputState {
      /// Number of times `record()` re-recorded RichEdit into a command list.
      #[cfg(test)]
      record_count: Cell<u32>,
 +    /// A sensitive input's state ([`sensitive`]); `None` for any other input.
 +    sensitive: Cell<Option<nsh_core::sensitive::SensitiveState>>,
-+    sensitive_attached: Cell<bool>,
++    admission: RefCell<Option<sensitive::Admission>>,
++    pending_focus: Cell<bool>,
  }
  
  /// Creates and configures a windowless RichEdit control with `bits`.
-@@ -423,6 +432,8 @@ impl InputState {
+@@ -423,6 +433,9 @@ impl InputState {
                  record_retries: Cell::new(0),
                  #[cfg(test)]
                  record_count: Cell::new(0),
 +                sensitive: Cell::new(None),
-+                sensitive_attached: Cell::new(false),
++                admission: RefCell::default(),
++                pending_focus: Cell::new(false),
              }
          })
      }
-@@ -462,6 +473,10 @@ impl InputState {
+@@ -462,6 +475,10 @@ impl InputState {
  
      /// The text, its line breaks `\n`, in UTF-16 units.
      fn units(&self) -> Vec<u16> {
@@ -8361,7 +8428,7 @@ index d0da5e7..8a2bc68 100644
          let Some(mut units) = self.with_editor(Editor::text_units) else {
              return Vec::new();
          };
-@@ -504,12 +519,25 @@ impl InputState {
+@@ -504,12 +521,25 @@ impl InputState {
          let Some(max) = self.config.borrow().max_length else {
              return text;
          };
@@ -8392,7 +8459,7 @@ index d0da5e7..8a2bc68 100644
      }
  
      /// RichEdit's limit (`TxGetMaxLength`) for `maxLength`. RichEdit counts
-@@ -524,12 +552,8 @@ impl InputState {
+@@ -524,12 +554,8 @@ impl InputState {
      /// cut their text by characters first ([`InputState::fit`]) and lift
      /// the limit ([`uncut`]), so they fill the room exactly.
      fn limit(&self) -> u32 {
@@ -8407,7 +8474,7 @@ index d0da5e7..8a2bc68 100644
      }
  
      fn set_limit(&self, units: u32) {
-@@ -589,6 +613,13 @@ impl InputState {
+@@ -589,6 +615,13 @@ impl InputState {
          if self.use_gdi.get() {
              bits &= !TXTBIT_D2DDWRITE;
          }
@@ -8421,7 +8488,7 @@ index d0da5e7..8a2bc68 100644
          bits
      }
  
-@@ -917,7 +948,9 @@ impl InputState {
+@@ -917,7 +950,9 @@ impl InputState {
      /// before swapping `self.editor` so any read/write error keeps the previous
      /// editor intact and preserves `pending_gdi` for retry at the next safe point.
      fn ensure_editor_mode(&self, use_gdi: bool) {
@@ -8432,7 +8499,7 @@ index d0da5e7..8a2bc68 100644
              self.pending_gdi.set(None);
              return;
          }
-@@ -1151,8 +1184,11 @@ impl InputState {
+@@ -1151,8 +1186,11 @@ impl InputState {
          );
          // Spelling (and the touch keyboard's suggestions) where the app
          // wants corrections: never in a password, shown or not.
@@ -8446,7 +8513,7 @@ index d0da5e7..8a2bc68 100644
          drop(config);
          if !composing && self.applied_lcid.get() != target_lcid {
              apply_lcid_to(e, target_lcid.unwrap_or(0));
-@@ -1176,14 +1212,14 @@ impl InputState {
+@@ -1176,14 +1214,14 @@ impl InputState {
          let Some(max) = self.config.borrow().max_length else {
              return i32::MAX as u32;
          };
@@ -8469,7 +8536,7 @@ index d0da5e7..8a2bc68 100644
      }
  
      /// Reports how far several lines scrolled, the text's height and the
-@@ -1788,6 +1824,11 @@ fn input_of(view: &NshView) -> Option<Rc<InputState>> {
+@@ -1788,6 +1826,11 @@ fn input_of(view: &NshView) -> Option<Rc<InputState>> {
      view.state().input.clone()
  }
  
@@ -8481,7 +8548,7 @@ index d0da5e7..8a2bc68 100644
  /// The field's text, whether it is read-only and whether it is secure, for
  /// UI Automation's Value pattern ([`crate::access`]).
  #[allow(dead_code)] // For `crate::access`'s Value pattern.
-@@ -1800,8 +1841,8 @@ pub(crate) fn accessible_value(view: &NshView) -> Option<crate::access::FieldVal
+@@ -1800,8 +1843,8 @@ pub(crate) fn accessible_value(view: &NshView) -> Option<crate::access::FieldVal
          } else {
              input.text()
          },
@@ -8492,7 +8559,7 @@ index d0da5e7..8a2bc68 100644
      })
  }
  
-@@ -1813,7 +1854,8 @@ pub(crate) fn set_accessible_value(surface: &Rc<Surface>, view: &NshView, text:
+@@ -1813,7 +1856,8 @@ pub(crate) fn set_accessible_value(surface: &Rc<Surface>, view: &NshView, text:
      let Some(input) = input_of(view) else {
          return false;
      };
@@ -8502,7 +8569,7 @@ index d0da5e7..8a2bc68 100644
          return false;
      }
      let text = pasted(text, input.multiline());
-@@ -1832,7 +1874,7 @@ pub(crate) fn insert_text(view: &NshView, text: &str) {
+@@ -1832,7 +1876,7 @@ pub(crate) fn insert_text(view: &NshView, text: &str) {
      let Some(input) = input_of(view) else {
          return;
      };
@@ -8511,7 +8578,7 @@ index d0da5e7..8a2bc68 100644
          return;
      }
      let text = pasted(text, input.multiline());
-@@ -1853,7 +1895,10 @@ pub(crate) fn insert_text(view: &NshView, text: &str) {
+@@ -1853,7 +1897,10 @@ pub(crate) fn insert_text(view: &NshView, text: &str) {
  pub(crate) fn focused(surface: &Surface) -> Option<NshView> {
      let view = FOCUS.with(|f| f.borrow().get(&surface.key()).and_then(|f| f.view.clone()))?;
      // A field the app removed loses the focus quietly (its node is gone).
@@ -8523,7 +8590,7 @@ index d0da5e7..8a2bc68 100644
          return Some(view);
      }
      drop_quietly(surface, &view);
-@@ -1907,6 +1952,7 @@ pub(crate) fn removed(surface: &Surface, view: &NshView) {
+@@ -1907,6 +1954,7 @@ pub(crate) fn removed(surface: &Surface, view: &NshView) {
          drop_quietly(surface, &field);
          crate::input::set_state(surface, &field, state::FOCUSED, false);
      }
@@ -8531,7 +8598,7 @@ index d0da5e7..8a2bc68 100644
  }
  
  /// The focused `field` loses the focus without a word.
-@@ -1958,6 +2004,13 @@ fn set_focus(surface: &Rc<Surface>, view: Option<&NshView>) {
+@@ -1958,6 +2006,13 @@ fn set_focus(surface: &Rc<Surface>, view: Option<&NshView>) {
      if old.as_ref() == view {
          return;
      }
@@ -8545,7 +8612,7 @@ index d0da5e7..8a2bc68 100644
      if let Some(view) = view {
          // A custom view of this window gives its keyboard focus to the
          // field, as the field's gives way to the view's
-@@ -1976,6 +2029,10 @@ fn set_focus(surface: &Rc<Surface>, view: Option<&NshView>) {
+@@ -1976,6 +2031,10 @@ fn set_focus(surface: &Rc<Surface>, view: Option<&NshView>) {
              input.select_on_up.set(false);
              input.with_editor(|e| e.set_focus(false));
              process(surface, old, &input);
@@ -8556,7 +8623,7 @@ index d0da5e7..8a2bc68 100644
          }
          FOCUS.with(|f| f.borrow_mut().entry(surface.key()).or_default().view = None);
          crate::input::set_state(surface, old, state::FOCUSED, false);
-@@ -2018,7 +2075,7 @@ fn update_ime(surface: &Surface) {
+@@ -2018,7 +2077,7 @@ fn update_ime(surface: &Surface) {
          .filter(|v| {
              input_of(v).is_some_and(|input| {
                  let c = input.config.borrow();
@@ -8565,7 +8632,7 @@ index d0da5e7..8a2bc68 100644
              })
          })
          .map(|v| crate::app_window::hwnd_showing(surface, &v));
-@@ -2102,6 +2159,9 @@ pub(crate) fn ime(
+@@ -2102,6 +2161,9 @@ pub(crate) fn ime(
  ) -> Option<LRESULT> {
      let view = focused(surface)?;
      let input = input_of(&view)?;
@@ -8575,7 +8642,7 @@ index d0da5e7..8a2bc68 100644
      let lparam = if msg == WM_IME_SETCONTEXT {
          // The composition is drawn in the field, not in the IME's own
          // window.
-@@ -2246,6 +2306,9 @@ fn process(surface: &Surface, view: &NshView, input: &InputState) -> bool {
+@@ -2246,6 +2308,9 @@ fn process(surface: &Surface, view: &NshView, input: &InputState) -> bool {
      let Some(notes) = input.with_editor(Editor::take_notes) else {
          return false;
      };
@@ -8585,7 +8652,7 @@ index d0da5e7..8a2bc68 100644
      let started = notes
          .composition_start
          .map(|(start, end, len)| (start, len.saturating_sub(end)));
-@@ -2345,12 +2408,17 @@ fn char_count(units: &[u16]) -> usize {
+@@ -2345,12 +2410,17 @@ fn char_count(units: &[u16]) -> usize {
  /// Return submitted the input (`blur`: and unfocuses it).
  fn submit(surface: &Rc<Surface>, view: &NshView, input: &InputState, blur: bool) {
      key_press(surface, view, "Enter");
@@ -8604,7 +8671,7 @@ index d0da5e7..8a2bc68 100644
          set_focus(surface, None);
      }
  }
-@@ -2394,7 +2462,7 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
+@@ -2394,7 +2464,7 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
                  || old.locale != config.locale
                  || input.font_generation.get() != crate::text::font_generation(),
              old.editable != config.editable || old.secure != config.secure,
@@ -8613,7 +8680,7 @@ index d0da5e7..8a2bc68 100644
          )
      };
      if font_changed {
-@@ -2407,11 +2475,17 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
+@@ -2407,15 +2477,25 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
      input.record_retries.set(0);
      input.placeholder.borrow_mut().take();
      *input.config.borrow_mut() = config.clone();
@@ -8632,7 +8699,26 @@ index d0da5e7..8a2bc68 100644
          update_ime(surface);
      }
      let first = !input.configured.replace(true);
-@@ -2480,6 +2554,10 @@ pub(crate) fn value(view: &NshView, text: &str, count: u32) -> bool {
+-    if first && config.auto_focus {
++    if input.is_sensitive() {
++        input
++            .pending_focus
++            .set(config.auto_focus && (first || input.pending_focus.get()));
++    } else if first && config.auto_focus {
+         auto_focus(surface, view);
+     }
+     place(view, &input);
+@@ -2436,6 +2516,9 @@ fn auto_focus(surface: &Rc<Surface>, view: &NshView) {
+     let mut frames = 0;
+     surface.on_draw_frame(move |surface, _| {
+         frames += 1;
++        if is_sensitive(&view) {
++            return false;
++        }
+         if view.attached() {
+             focus_selecting(surface, &view);
+             return false;
+@@ -2480,6 +2563,10 @@ pub(crate) fn value(view: &NshView, text: &str, count: u32) -> bool {
      let Some(input) = input_of(view) else {
          return false;
      };
@@ -8643,7 +8729,7 @@ index d0da5e7..8a2bc68 100644
      if input.is_composing() {
          input.pending.replace(Some((text.to_owned(), count)));
          return false;
-@@ -2641,19 +2719,29 @@ pub(crate) fn char_input(surface: &Rc<Surface>, text: &str) {
+@@ -2641,19 +2728,29 @@ pub(crate) fn char_input(surface: &Rc<Surface>, text: &str) {
      let Some(input) = input_of(&view) else {
          return;
      };
@@ -8678,7 +8764,7 @@ index d0da5e7..8a2bc68 100644
          key_press(surface, &view, key_of(fit));
      }
  }
-@@ -2673,6 +2761,9 @@ pub(crate) fn window_focus(surface: &Rc<Surface>, focused_window: bool) {
+@@ -2673,6 +2770,9 @@ pub(crate) fn window_focus(surface: &Rc<Surface>, focused_window: bool) {
          process(surface, &view, &input);
          view.changed();
      }
@@ -8688,7 +8774,7 @@ index d0da5e7..8a2bc68 100644
      if focused_window {
          update_ime(surface);
      }
-@@ -2927,8 +3018,9 @@ pub(crate) fn context_menu(surface: &Rc<Surface>, view: &NshView, at: Option<(f3
+@@ -2927,8 +3027,9 @@ pub(crate) fn context_menu(surface: &Rc<Surface>, view: &NshView, at: Option<(f3
          let c = input.config.borrow();
          (c.editable, c.secure)
      };
@@ -8699,7 +8785,7 @@ index d0da5e7..8a2bc68 100644
      let selected = start != end;
      let can_undo = input.send(EM_CANUNDO, 0, 0).0.0 != 0;
      let target = view.clone();
-@@ -2936,6 +3028,9 @@ pub(crate) fn context_menu(surface: &Rc<Surface>, view: &NshView, at: Option<(f3
+@@ -2936,6 +3037,9 @@ pub(crate) fn context_menu(surface: &Rc<Surface>, view: &NshView, at: Option<(f3
          let view = target.clone();
          Rc::new(move |s: &Rc<Surface>| {
              if let Some(input) = input_of(&view) {
@@ -8709,7 +8795,7 @@ index d0da5e7..8a2bc68 100644
                  input.send(msg, wparam, lparam);
                  process(s, &view, &input);
              }
-@@ -2970,22 +3065,24 @@ pub(crate) fn context_menu(surface: &Rc<Surface>, view: &NshView, at: Option<(f3
+@@ -2970,22 +3074,24 @@ pub(crate) fn context_menu(surface: &Rc<Surface>, view: &NshView, at: Option<(f3
              item(
                  Some(MenuRole::Cut),
                  "",
@@ -8739,7 +8825,7 @@ index d0da5e7..8a2bc68 100644
                  paste_action,
              ),
              item(
-@@ -3087,6 +3184,13 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
+@@ -3087,6 +3193,13 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
      };
      let vk = event.vk;
      input.follow(&view);
@@ -8753,7 +8839,7 @@ index d0da5e7..8a2bc68 100644
      // Keys RichEdit takes as they are.
      let forward = |input: &InputState| {
          send_key(input, vk, m);
-@@ -3107,7 +3211,7 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
+@@ -3107,7 +3220,7 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
              if !editable {
                  return true;
              }
@@ -8762,7 +8848,7 @@ index d0da5e7..8a2bc68 100644
              send_key(&input, vk, m);
              // Backspace in an empty field deletes nothing but is still a
              // key press; Shift+Delete cuts, which is no key press.
-@@ -3148,6 +3252,10 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
+@@ -3148,6 +3261,10 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
                  return true;
              }
              if !m.ctrl && !m.alt && !event.repeat {
@@ -8773,7 +8859,7 @@ index d0da5e7..8a2bc68 100644
                  key_press(surface, &view, "Escape");
              }
              false
-@@ -3201,6 +3309,10 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
+@@ -3201,6 +3318,10 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
  /// `pasteBehavior` says. The clipboard is read only here, on the user's
  /// paste.
  fn paste(surface: &Surface, view: &NshView, input: &InputState) {
@@ -8784,7 +8870,7 @@ index d0da5e7..8a2bc68 100644
      let text = crate::system::clipboard_text();
      let mut paste = nsh_core::PasteEvent::new(text.unwrap_or_default());
      if view.state().events.contains(EventKind::Paste) {
-@@ -3210,7 +3322,15 @@ fn paste(surface: &Surface, view: &NshView, input: &InputState) {
+@@ -3210,7 +3331,15 @@ fn paste(surface: &Surface, view: &NshView, input: &InputState) {
          }
          paste.uris = crate::system::clipboard_files();
      }
@@ -8801,7 +8887,7 @@ index d0da5e7..8a2bc68 100644
  }
  
  /// Pastes `paste` into `view` as the user's paste of it does: reports it
-@@ -3220,8 +3340,14 @@ fn paste_content(
+@@ -3220,8 +3349,14 @@ fn paste_content(
      surface: &Surface,
      view: &NshView,
      input: &InputState,
@@ -8817,7 +8903,7 @@ index d0da5e7..8a2bc68 100644
      let text = paste.text.clone();
      if view.state().events.contains(EventKind::Paste) {
          surface.event(
-@@ -3252,7 +3378,7 @@ pub(crate) fn paste_focused(
+@@ -3252,7 +3387,7 @@ pub(crate) fn paste_focused(
      if !input.config.borrow().editable {
          return Err("the focused input is read-only".into());
      }
@@ -8826,7 +8912,7 @@ index d0da5e7..8a2bc68 100644
      Ok(())
  }
  
-@@ -4691,6 +4817,9 @@ mod tests {
+@@ -4691,6 +4826,9 @@ mod tests {
      fn registered_font_resolves_and_renders_after_input_creation() {
          use nsh_core::TextEngine;
  
@@ -8836,7 +8922,7 @@ index d0da5e7..8a2bc68 100644
          let surface = Surface::new(Default::default());
          let (view, input, cfg) =
              make_input_with_family(&surface, 201, "PacifInp, Consolas, monospace", "gpMM");
-@@ -5239,6 +5368,10 @@ mod tests {
+@@ -5239,6 +5377,10 @@ mod tests {
  
      #[test]
      fn failed_composition_end_migration_preserves_pending_gdi_until_retry_succeeds() {
@@ -8848,11 +8934,11 @@ index d0da5e7..8a2bc68 100644
          surface.resized((400, 200), 1.0);
          let (view, input, cfg) = make_input_with_family(&surface, 502, "Segoe UI", "alpha beta");
 diff --git a/src/view.rs b/src/view.rs
-index 5303d08..16ae28b 100644
+index 5303d08..55c269e 100644
 --- a/src/view.rs
 +++ b/src/view.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: shader views on visuals (docs/development/shell-nsh.md).
++// Modified for Kumochi: shader views on visuals and sensitive inputs (docs/development/shell-nsh.md).
  //! `NshView`: the retained view of one node.
  //!
  //! The core lays everything out, so a view never measures itself: it sits
@@ -8867,8 +8953,24 @@ index 5303d08..16ae28b 100644
      /// True when the item takes the pointer as it comes (every button,
      /// every move while one is down, no presses or drags of its views): a
      /// web view's page.
+@@ -203,6 +208,7 @@ pub(crate) struct ViewState {
+     pub(crate) fade: f32,
+     /// Not drawn and not hit (screens below the top one of a stack).
+     pub(crate) concealed: bool,
++    pub(crate) popping: bool,
+     /// Scroll state (scroll views).
+     pub(crate) scroll: Option<ScrollState>,
+     /// Text content (text views).
+@@ -242,6 +248,7 @@ impl ViewState {
+             shift: (0.0, 0.0),
+             fade: 1.0,
+             concealed: false,
++            popping: false,
+             // Its children are drawn, hit and exposed through the zoom
+             // ([`ViewState::child_place`]).
+             scroll: matches!(kind, ViewKind::Scroll).then(|| {
 diff --git a/src/window.rs b/src/window.rs
-index 92c5669..98dc8e7 100644
+index 92c5669..fae8e94 100644
 --- a/src/window.rs
 +++ b/src/window.rs
 @@ -1,3 +1,4 @@
@@ -8876,7 +8978,7 @@ index 92c5669..98dc8e7 100644
  //! The Win32 side of a surface: its window, the window procedure, wake-ups
  //! from other threads and the frame ticker.
  //!
-@@ -1350,6 +1351,19 @@ unsafe extern "system" fn window_proc(
+@@ -1350,6 +1351,20 @@ unsafe extern "system" fn window_proc(
          }
      }
      let surface = data.surface.upgrade();
@@ -8891,12 +8993,13 @@ index 92c5669..98dc8e7 100644
 +        };
 +        if let Some(root) = root {
 +            crate::text::retire_selection_within(surface.key(), &root);
++            crate::text_input::sensitive::retire_within(surface, &root);
 +        }
 +    }
      // A window of the app's own hides or goes: in a background app the
      // main window gets the keyboard if this one would have had it.
      if data.window.is_some()
-@@ -1473,9 +1487,7 @@ fn handle(
+@@ -1473,9 +1488,7 @@ fn handle(
      if matches!(msg, WM_NSH_KEYDOWN | WM_NSH_SYSKEYDOWN) {
          // A window of the app's own handles its input in its own root, as
          // the key arm below does.
@@ -8907,7 +9010,7 @@ index 92c5669..98dc8e7 100644
          let event = key_event(msg, wparam, lparam);
          let sys = event.sys;
          if crate::input::key(surface, event) {
-@@ -1553,9 +1565,9 @@ fn handle(
+@@ -1553,9 +1566,9 @@ fn handle(
      let _root = match data.window {
          Some(id) => match crate::app_window::handle(surface, id, hwnd, msg, wparam, lparam) {
              Some(result) => return result,
@@ -8919,7 +9022,7 @@ index 92c5669..98dc8e7 100644
      };
      let scale = match data.window {
          Some(_) => dpi(hwnd) as f32 / 96.0,
-@@ -1841,12 +1853,16 @@ fn handle(
+@@ -1841,12 +1854,16 @@ fn handle(
                  data.surrogate.set(unit);
                  return Some(LRESULT(0));
              }
@@ -9036,10 +9139,10 @@ index 59b6821..04a81d6 100644
 +}
 diff --git a/src/text_input/sensitive.rs b/src/text_input/sensitive.rs
 new file mode 100644
-index 0000000..db31509
+index 0000000..a5f6efd
 --- /dev/null
 +++ b/src/text_input/sensitive.rs
-@@ -0,0 +1,352 @@
+@@ -0,0 +1,435 @@
 +// Added for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 +//! Windows' [`Editors`]. RichEdit owns the draft; the app receives state, never text events.
 +
@@ -9061,8 +9164,14 @@ index 0000000..db31509
 +use crate::{
 +    richedit::{Editor, Notes},
 +    surface::Surface,
-+    view::NshView,
++    view::{NshView, WeakView},
 +};
++
++pub(super) struct Admission {
++    root: WeakView,
++    generation: u64,
++    observed: bool,
++}
 +
 +thread_local! {
 +    static INSTALLED: Cell<bool> = const { Cell::new(false) };
@@ -9094,7 +9203,10 @@ index 0000000..db31509
 +        self.sensitive.set(Some(SensitiveState::default()));
 +        if composing {
 +            notify_composition(surface, CPS_CANCEL);
-+            // Cancelling IMM need not end the old editor's TSF composition.
++        }
++        let was_gdi = self.use_gdi.replace(false);
++        if composing || was_gdi {
++            // Neither a pending TSF composition nor the GDI raster path can carry over.
 +            self.editor.replace(make_editor(
 +                surface.hwnd(),
 +                self.id,
@@ -9118,7 +9230,7 @@ index 0000000..db31509
 +        self.with_editor(|e| {
 +            e.send(EM_SETUNDOLIMIT, 0, 0);
 +            e.send(EM_SETEDITSTYLE, 0, SES_USECTF as isize);
-+            if composing && self.focused.get() && self.active.get() {
++            if (composing || was_gdi) && self.focused.get() && self.active.get() {
 +                e.set_focus(true);
 +            }
 +        });
@@ -9148,9 +9260,8 @@ index 0000000..db31509
 +
 +    pub(super) fn announce(&self, shown: Option<bool>) {
 +        let state = self.moved(shown);
-+        if self.sensitive_attached.get()
-+            && let (Some(surface), Some(view)) =
-+                (Surface::by_key(self.surface), self.view.upgrade())
++        if let (Some(surface), Some(view)) = (Surface::by_key(self.surface), self.view.upgrade())
++            && self.admitted(&surface, &view).is_some()
 +        {
 +            send(&surface, &view, EventKind::SensitiveChange, || {
 +                state.to_payload()
@@ -9170,13 +9281,25 @@ index 0000000..db31509
 +        self.drawn.borrow_mut().take();
 +        if !emptied {
 +            self.editor.replace(None);
-+            self.sensitive_attached.set(false);
++            self.admission.take();
 +        }
 +        emptied
 +    }
 +
-+    fn retire(&self, view: &NshView) {
-+        self.sensitive_attached.set(false);
++    fn admitted(&self, surface: &Surface, view: &NshView) -> Option<u64> {
++        let admission = self.admission.borrow();
++        let admission = admission.as_ref()?;
++        let root = live_root(surface, view)?;
++        admission.root.ptr_eq(&root).then_some(admission.generation)
++    }
++
++    fn retire(&self, surface: &Surface, view: &NshView) {
++        self.pending_focus.set(false);
++        self.admission.take();
++        if self.focused.get() {
++            super::drop_quietly(surface, view);
++            crate::input::set_state(surface, view, super::state::FOCUSED, false);
++        }
 +        self.empty();
 +        self.moved(Some(false));
 +        view.changed();
@@ -9214,12 +9337,16 @@ index 0000000..db31509
 +    }
 +}
 +
-+pub(super) fn live(surface: &Surface, view: &NshView) -> bool {
++fn live_root(surface: &Surface, view: &NshView) -> Option<NshView> {
 +    let mut root = view.clone();
 +    loop {
 +        let state = root.state();
-+        if state.style.hidden || state.concealed || state.live.as_ref().is_some_and(|l| l.dying()) {
-+            return false;
++        if state.style.hidden
++            || state.concealed
++            || state.popping
++            || state.live.as_ref().is_some_and(|l| l.dying())
++        {
++            return None;
 +        }
 +        drop(state);
 +        match root.parent_view() {
@@ -9227,7 +9354,34 @@ index 0000000..db31509
 +            None => break,
 +        }
 +    }
-+    view.attached() && crate::app_window::accepts_selection(surface, &root)
++    if !view.attached() || !crate::app_window::accepts_selection(surface, &root) {
++        return None;
++    }
++    if root == surface.root
++        && surface
++            .environment
++            .get()
++            .window_state
++            .is_some_and(|s| !s.visible || s.minimized)
++    {
++        return None;
++    }
++    let hwnd = crate::app_window::hwnd_showing(surface, &root);
++    (hwnd.is_invalid() || crate::window::is_paintable(hwnd)).then_some(root)
++}
++
++pub(super) fn live(surface: &Surface, view: &NshView) -> bool {
++    super::input_of(view)
++        .and_then(|i| i.admitted(surface, view))
++        .is_some()
++}
++
++pub(crate) fn key_owner(surface: &Surface, window: nsh_core::NodeId) -> Option<u64> {
++    let field = super::focused(surface)?;
++    let input = super::input_of(&field)?;
++    let admission = input.admission.borrow();
++    let owner = admission.as_ref()?;
++    (owner.root.upgrade()?.id() == window).then_some(owner.generation)
 +}
 +
 +pub(crate) fn sync(surface: &Surface) {
@@ -9238,13 +9392,33 @@ index 0000000..db31509
 +        let Some(field) = input.view.upgrade() else {
 +            continue;
 +        };
-+        let attached = input.editor.borrow().is_some()
-+            && live(surface, &field)
-+            && field.state().events.contains(EventKind::SensitiveChange);
-+        if attached && !input.sensitive_attached.replace(true) {
-+            input.announce(Some(false));
-+        } else if !attached && input.sensitive_attached.get() {
-+            input.retire(&field);
++        let root = live_root(surface, &field);
++        if input
++            .admission
++            .borrow()
++            .as_ref()
++            .is_some_and(|old| root.as_ref().is_none_or(|r| !old.root.ptr_eq(r)))
++        {
++            input.retire(surface, &field);
++        }
++        let Some(root) = root.filter(|_| input.editor.borrow().is_some()) else {
++            continue;
++        };
++        let observing = field.state().events.contains(EventKind::SensitiveChange);
++        let changed = {
++            let mut slot = input.admission.borrow_mut();
++            let current = slot.get_or_insert_with(|| Admission {
++                root: root.downgrade(),
++                generation: sensitive::next_epoch(),
++                observed: false,
++            });
++            std::mem::replace(&mut current.observed, observing) != observing
++        };
++        if changed {
++            input.announce(None);
++        }
++        if input.pending_focus.take() {
++            super::focus(&field);
 +        }
 +    }
 +}
@@ -9263,7 +9437,15 @@ index 0000000..db31509
 +
 +pub(crate) fn retire_within(surface: &Surface, view: &NshView) {
 +    for (input, field) in within(surface, view) {
-+        input.retire(&field);
++        input.retire(surface, &field);
++    }
++}
++
++pub(crate) fn reparented(surface: &Surface, view: &NshView) {
++    for (input, field) in within(surface, view) {
++        if input.admission.borrow().is_some() && input.admitted(surface, &field).is_none() {
++            input.retire(surface, &field);
++        }
 +    }
 +}
 +
@@ -9275,14 +9457,18 @@ index 0000000..db31509
 +
 +fn find(ticket: Ticket) -> Result<(NshView, Rc<InputState>), Refused> {
 +    inputs()
-+        .filter(|input| input.id == ticket.node && input.sensitive_attached.get())
++        .filter(|input| input.id == ticket.node)
 +        .find_map(|input| {
-+            let current = input.sensitive.get()?.epoch == ticket.epoch;
++            if input.sensitive.get()?.epoch != ticket.epoch
++                || !input.admission.borrow().as_ref()?.observed
++            {
++                return None;
++            }
 +            let surface = Surface::by_key(input.surface)?;
 +            let view = input
 +                .view
 +                .upgrade()
-+                .filter(|view| current && live(&surface, view))?;
++                .filter(|view| input.admitted(&surface, view).is_some())?;
 +            let notes = input.with_editor(Editor::take_notes)?;
 +            if notes.changed || notes.selection || notes.composition_end {
 +                process(&surface, &view, &input, &notes);
@@ -9312,8 +9498,8 @@ index 0000000..db31509
 +            (c.editable, c.multiline, c.max_length)
 +        };
 +        if !editable
-+            || text.as_str().contains('\0')
-+            || (!multiline && text.as_str().contains(['\r', '\n']))
++            || text.as_str().contains(['\0', '\r'])
++            || (!multiline && text.as_str().contains('\n'))
 +        {
 +            return Err(Refused::Stale);
 +        }
@@ -9359,7 +9545,7 @@ index 0000000..db31509
 +            .ok_or(Refused::Stale)?;
 +        if lost {
 +            input.editor.replace(None);
-+            input.sensitive_attached.set(false);
++            input.admission.take();
 +            input.drawn.borrow_mut().take();
 +            view.changed();
 +        }
@@ -9394,10 +9580,10 @@ index 0000000..db31509
 +mod tests;
 diff --git a/src/text_input/sensitive/tests.rs b/src/text_input/sensitive/tests.rs
 new file mode 100644
-index 0000000..065c4f9
+index 0000000..aaa4527
 --- /dev/null
 +++ b/src/text_input/sensitive/tests.rs
-@@ -0,0 +1,813 @@
+@@ -0,0 +1,1229 @@
 +// Added for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 +use nsh_core::{
 +    EventMask, EventPayload, InputConfig, MountItem, NodeId, PasteBehavior,
@@ -9605,7 +9791,7 @@ index 0000000..065c4f9
 +        extended: false,
 +        sys: false,
 +        translated: false,
-+        time: None,
++        time: Some(1),
 +    }
 +}
 +
@@ -10211,3 +10397,514 @@ index 0000000..065c4f9
 +    assert_eq!(editors.clear(ticket(65, filled)), Err(Refused::Stale));
 +    assert!(input.editor.borrow().is_none());
 +}
++
++#[test]
++fn moving_an_ancestor_to_another_root_retires_but_reordering_does_not() {
++    use crate::app_window::{root_view, selection_fixture_window};
++    let s = Surface::new(Default::default());
++    s.record_events();
++    selection_fixture_window(&s, 90);
++    container(&s, 91);
++    container(&s, 92);
++    s.view(92)
++        .unwrap()
++        .insert_before(&root_view(&s, 90).unwrap(), None);
++    let (field, input) = mount_input(&s, 93, 91, sensitive_config(None));
++    focus(&field);
++    char_input(&s, MARKER);
++    let mut log = Log::new();
++    let shown = WindowsEditors
++        .show(ticket(93, heard(&s, &mut log, 93)), true)
++        .unwrap();
++    let move_to = |parent| {
++        mount(
++            &s,
++            [MountItem::Insert {
++                parent,
++                child: 91,
++                before: None,
++            }],
++        )
++    };
++    move_to(nsh_core::ROOT_ID);
++    assert!(s.take_events().is_empty());
++    assert_eq!(input.with_editor(Editor::is_empty), Some(false));
++    move_to(92);
++    assert_eq!(WindowsEditors.clear(ticket(93, shown)), Err(Refused::Stale));
++    let current = heard(&s, &mut log, 93);
++    assert_ne!(current.epoch, shown.epoch);
++    assert_eq!((current.filled, current.shown), (false, false));
++    assert_eq!(
++        text(WindowsEditors.take(ticket(93, current))),
++        Ok(String::new())
++    );
++    assert_eq!(focused(&s), None);
++    s.windows.borrow_mut().clear();
++}
++
++fn main_visible(s: &Surface, visible: bool, minimized: bool) {
++    let mut env = s.environment.get();
++    let mut state = nsh_core::desktop::WindowState::new(Default::default(), Default::default());
++    state.visible = visible;
++    state.minimized = minimized;
++    env.window_state = Some(state);
++    s.set_environment(env);
++}
++
++#[test]
++fn a_hidden_or_minimized_host_renews_tickets_only_when_back() {
++    let s = Surface::new(Default::default());
++    s.record_events();
++    let (field, input) = sensitive_input(&s, 94, None);
++    let mut log = Log::new();
++    for (visible, minimized) in [(false, false), (true, true)] {
++        focus(&field);
++        char_input(&s, MARKER);
++        let shown = WindowsEditors
++            .show(ticket(94, heard(&s, &mut log, 94)), true)
++            .unwrap();
++        main_visible(&s, visible, minimized);
++        assert_eq!(input.with_editor(Editor::is_empty), Some(true));
++        assert_eq!(WindowsEditors.clear(ticket(94, shown)), Err(Refused::Stale));
++        focus(&field);
++        char_input(&s, "late");
++        assert_eq!(focused(&s), None);
++        assert!(s.take_events().is_empty());
++        main_visible(&s, true, false);
++        let state = heard(&s, &mut log, 94);
++        assert_ne!(state.epoch, shown.epoch);
++        assert_eq!((state.filled, state.shown), (false, false));
++        assert_eq!(
++            text(WindowsEditors.take(ticket(94, state))),
++            Ok(String::new())
++        );
++    }
++}
++
++#[test]
++fn observing_the_field_does_not_own_its_lifetime() {
++    let s = Surface::new(Default::default());
++    s.record_events();
++    let (field, input) = sensitive_input(&s, 95, None);
++    focus(&field);
++    char_input(&s, MARKER);
++    let listeners = field.state().events;
++    mount(
++        &s,
++        [MountItem::Events {
++            id: 95,
++            events: EventMask::default(),
++        }],
++    );
++    assert_eq!(input.with_editor(Editor::is_empty), Some(false));
++    main_visible(&s, false, false);
++    assert_eq!(input.with_editor(Editor::is_empty), Some(true));
++    main_visible(&s, true, false);
++    focus(&field);
++    char_input(&s, "fresh");
++    main_visible(&s, false, false);
++    assert_eq!(input.with_editor(Editor::is_empty), Some(true));
++    main_visible(&s, true, false);
++    s.take_events();
++    mount(
++        &s,
++        [MountItem::Events {
++            id: 95,
++            events: listeners,
++        }],
++    );
++    assert!(!heard(&s, &mut Log::new(), 95).filled);
++}
++
++#[test]
++fn autofocus_waits_for_first_admission_and_never_replays_after_exit() {
++    let s = Surface::new(Default::default());
++    main_visible(&s, false, false);
++    let cfg = InputConfig {
++        auto_focus: true,
++        ..sensitive_config(None)
++    };
++    let (field, _) = mount_input(&s, 96, nsh_core::ROOT_ID, cfg.clone());
++    mount_input(&s, 97, nsh_core::ROOT_ID, cfg);
++    mount(&s, [MountItem::Remove { id: 97 }]);
++    assert_eq!(focused(&s), None);
++    main_visible(&s, true, false);
++    assert_eq!(focused(&s), Some(field));
++    main_visible(&s, false, false);
++    main_visible(&s, true, false);
++    mount(
++        &s,
++        [MountItem::Insert {
++            parent: nsh_core::ROOT_ID,
++            child: 97,
++            before: None,
++        }],
++    );
++    assert_eq!(focused(&s), None);
++    crate::app_window::selection_fixture_window(&s, 98);
++    container(&s, 99);
++    s.view(99)
++        .unwrap()
++        .insert_before(&crate::app_window::root_view(&s, 98).unwrap(), None);
++    let opening = s.windows.take();
++    let (secondary, _) = mount_input(
++        &s,
++        108,
++        99,
++        InputConfig {
++            auto_focus: true,
++            ..sensitive_config(None)
++        },
++    );
++    assert_eq!(focused(&s), None);
++    s.windows.replace(opening);
++    sync(&s);
++    assert_eq!(focused(&s), Some(secondary));
++    blur_all(&s);
++    sync(&s);
++    assert_eq!(focused(&s), None);
++    s.windows.borrow_mut().clear();
++}
++
++#[test]
++fn native_back_retires_the_outgoing_screen_during_the_pop() {
++    use nsh_core::ViewKind;
++    let s = Surface::new(Default::default());
++    s.record_events();
++    let insert = |parent, child| MountItem::Insert {
++        parent,
++        child,
++        before: None,
++    };
++    mount(
++        &s,
++        [
++            MountItem::Create {
++                id: 100,
++                kind: ViewKind::Stack,
++            },
++            insert(nsh_core::ROOT_ID, 100),
++            MountItem::Frame {
++                id: 100,
++                frame: crate::geom::rect(0.0, 0.0, 320.0, 240.0),
++            },
++            MountItem::Create {
++                id: 101,
++                kind: ViewKind::Screen,
++            },
++            insert(100, 101),
++            MountItem::Create {
++                id: 102,
++                kind: ViewKind::Screen,
++            },
++            insert(100, 102),
++        ],
++    );
++    let (field, input) = mount_input(&s, 103, 102, sensitive_config(None));
++    focus(&field);
++    char_input(&s, MARKER);
++    let state = heard(&s, &mut Log::new(), 103);
++    assert!(crate::navigation::go_back(&s));
++    assert!(!s.view(102).unwrap().state().concealed);
++    assert_eq!(input.with_editor(Editor::is_empty), Some(true));
++    sync(&s);
++    focus(&field);
++    assert_eq!(focused(&s), None);
++    assert_eq!(
++        WindowsEditors.clear(ticket(103, state)),
++        Err(Refused::Stale)
++    );
++}
++
++#[test]
++fn ordinary_modal_dismissal_still_delivers_one_blur() {
++    let s = Surface::new(Default::default());
++    s.record_events();
++    mount(
++        &s,
++        [
++            MountItem::Create {
++                id: 104,
++                kind: nsh_core::ViewKind::Modal,
++            },
++            MountItem::ModalConfig {
++                id: 104,
++                config: nsh_core::ModalConfig {
++                    animation: nsh_core::ModalAnimation::None,
++                    close_on_escape: true,
++                    ..Default::default()
++                },
++            },
++            MountItem::Insert {
++                parent: nsh_core::ROOT_ID,
++                child: 104,
++                before: None,
++            },
++        ],
++    );
++    let (field, _) = mount_input(&s, 105, 104, InputConfig::default());
++    field.state_mut().events.set(EventKind::Blur, true);
++    focus(&field);
++    assert!(crate::navigation::go_back(&s));
++    assert_eq!(
++        s.take_events()
++            .iter()
++            .filter(|(id, kind, _)| *id == 105 && *kind == EventKind::Blur)
++            .count(),
++        1
++    );
++}
++
++#[test]
++fn a_sensitive_promotion_leaves_gdi_before_reveal() {
++    let s = Surface::new(Default::default());
++    s.record_events();
++    let (field, input) = mount_input(&s, 106, nsh_core::ROOT_ID, InputConfig::default());
++    input.ensure_editor_mode(true);
++    assert!(input.use_gdi.get());
++    config(&s, &field, &sensitive_config(None));
++    sync(&s);
++    let filled = WindowsEditors
++        .fill(
++            ticket(106, heard(&s, &mut Log::new(), 106)),
++            &SensitiveText::new(MARKER.into()),
++        )
++        .unwrap();
++    WindowsEditors.show(ticket(106, filled), true).unwrap();
++    assert!(!input.use_gdi.get());
++    assert_ne!(
++        input.with_editor(|e| e.props().bits).unwrap() & super::super::TXTBIT_D2DDWRITE,
++        0
++    );
++}
++
++#[test]
++fn multiline_fill_preserves_lf_and_rejects_cr_without_moving_the_selection() {
++    let s = Surface::new(Default::default());
++    s.record_events();
++    let (field, input) = mount_input(
++        &s,
++        107,
++        nsh_core::ROOT_ID,
++        InputConfig {
++            multiline: true,
++            ..sensitive_config(None)
++        },
++    );
++    let mut log = Log::new();
++    WindowsEditors
++        .fill(
++            ticket(107, heard(&s, &mut log, 107)),
++            &SensitiveText::new("a\nb".into()),
++        )
++        .unwrap();
++    set_selection(&field, 1, 2);
++    let before = ticket(107, heard(&s, &mut log, 107));
++    for refused in ["\r", "\r\n"] {
++        assert_eq!(
++            WindowsEditors.fill(before, &SensitiveText::new(refused.into())),
++            Err(Refused::Stale)
++        );
++        assert_eq!(input.selection(), (1, 2));
++    }
++    assert_eq!(text(WindowsEditors.take(before)), Ok("a\nb".into()));
++}
++
++#[test]
++fn protected_presses_follow_the_original_editor_across_windows_and_surfaces() {
++    use crate::app_window::{enter, root_view, selection_fixture_window};
++    let s = Surface::new(Default::default());
++    let other = Surface::new(Default::default());
++    selection_fixture_window(&s, 110);
++    let root = root_view(&s, 110).unwrap();
++    for target in [&root, &other.root, &s.root] {
++        target.state_mut().events.set(EventKind::KeyDown, true);
++        target.state_mut().events.set(EventKind::KeyUp, true);
++    }
++    s.record_events();
++    other.record_events();
++    let (first, _) = sensitive_input(&s, 111, None);
++    let (second, _) = sensitive_input(&s, 112, None);
++    let press = || crate::input::key(&s, key(0x41, true));
++    let repeat = || KeyEvent {
++        repeat: true,
++        ..key(0x41, true)
++    };
++    focus(&first);
++    press();
++    assert!(!crate::input::sensitive_repeat(&s, &repeat()));
++    assert!(crate::input::sensitive_repeat_in(&s, 110, &repeat()));
++    {
++        let _window = enter(&s, 110).unwrap();
++        assert!(crate::input::sensitive_repeat(&s, &repeat()));
++        s.take_events();
++        assert!(crate::input::key(&s, repeat()));
++        assert!(s.take_events().is_empty());
++    }
++    focus(&second);
++    assert!(crate::input::sensitive_repeat(&s, &repeat()));
++    assert!(crate::input::key(&s, repeat()));
++    mount(
++        &s,
++        [
++            MountItem::Remove { id: 111 },
++            MountItem::Insert {
++                parent: nsh_core::ROOT_ID,
++                child: 111,
++                before: None,
++            },
++        ],
++    );
++    focus(&first);
++    assert!(crate::input::sensitive_repeat(&s, &repeat()));
++    assert!(crate::input::sensitive_repeat(&other, &repeat()));
++    assert!(crate::input::key(&other, repeat()));
++    assert!(crate::input::key(&other, key(0x41, false)));
++    assert!(other.take_events().is_empty());
++    assert!(!crate::input::sensitive_repeat(&other, &repeat()));
++    blur_all(&s);
++    s.windows.borrow_mut().clear();
++}
++
++#[test]
++fn typeahead_never_reads_an_editors_queued_character() {
++    use nsh_core::keymap::{KeyBinding, KeyMatch, Keymap, Keystroke, When};
++    let s = Surface::new(Default::default());
++    let binding = KeyBinding::new(
++        42,
++        Keystroke::parse_with("a", false).unwrap(),
++        When::Auto,
++        true,
++    );
++    let table = Keymap::new(vec![]).with_typed(vec![binding]);
++    let event = KeyEvent {
++        translated: true,
++        ..key(0x41, true)
++    };
++    assert_eq!(
++        crate::keymap::typed(&s, &table, &event, nsh_core::ROOT_ID, false, || Some(
++            "a".into()
++        )),
++        KeyMatch::Fire(42)
++    );
++    assert_eq!(
++        crate::keymap::typed(&s, &table, &event, nsh_core::ROOT_ID, true, || panic!(
++            "read an excluded character"
++        )),
++        KeyMatch::None
++    );
++}
++
++#[test]
++fn a_menu_role_cannot_replace_a_protected_physical_press() {
++    let s = Surface::new(Default::default());
++    s.record_events();
++    s.root.state_mut().events.set(EventKind::KeyUp, true);
++    let (field, _) = sensitive_input(&s, 113, None);
++    focus(&field);
++    crate::input::key(&s, key(0x41, true));
++    blur_all(&s);
++    let mut menu = key(0x41, true);
++    menu.scan = 0;
++    menu.time = None;
++    menu.modifiers.ctrl = true;
++    crate::input::key(&s, menu);
++    s.take_events();
++    assert!(crate::input::key(&s, key(0x41, false)));
++    assert!(s.take_events().is_empty());
++}
+diff --git a/src/keymap.rs b/src/keymap.rs
+index 6ec08f4..c87a47a 100644
+--- a/src/keymap.rs
++++ b/src/keymap.rs
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
+ //! The app's keyboard shortcuts (`nsh/keymap`): the table the engine
+ //! mounts ([`MountItem::Keymap`](nsh_core::MountItem::Keymap)), matched on
+ //! every key down the window gets ([`crate::input::key`]): after the dialogs
+@@ -76,7 +77,11 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
+         );
+     }
+     let found = match found {
+-        KeyMatch::None if table.takes_typed() => typed(surface, &table, event, window, editing),
++        KeyMatch::None if table.takes_typed() => {
++            typed(surface, &table, event, window, editing, || {
++                queued_text(surface)
++            })
++        }
+         found => found,
+     };
+     if found.consumed() && event.translated {
+@@ -96,42 +101,25 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
+ /// queues no `WM_CHAR` for it) type none. AltGr is Ctrl+Alt here: with
+ /// both held, a key that types a character typed it on the layout's AltGr
+ /// level. Reports the binding it fires.
+-fn typed(
++pub(crate) fn typed(
+     surface: &Surface,
+     table: &Keymap,
+     event: &KeyEvent,
+     window: nsh_core::NodeId,
+     editing: bool,
++    queued: impl FnOnce() -> Option<String>,
+ ) -> KeyMatch {
+-    if !event.translated || event.sys || event.vk == VK_PROCESSKEY {
++    if editing || !event.translated || event.sys || event.vk == VK_PROCESSKEY {
+         return KeyMatch::None;
+     }
+-    let mut msg = MSG::default();
+-    // SAFETY: a look at this thread's queue (no removal), with a local out
+-    // value.
+-    let queued = unsafe {
+-        PeekMessageW(
+-            &mut msg,
+-            Some(keyboard_window(surface)),
+-            WM_CHAR,
+-            WM_CHAR,
+-            PM_NOREMOVE,
+-        )
+-    };
+-    let Some(text) = queued
+-        .as_bool()
+-        .then(|| typed_text(msg.wParam.0 as u16))
+-        .flatten()
+-    else {
++    let Some(text) = queued() else {
+         return KeyMatch::None;
+     };
+-    let mut focus = KeyFocus::default();
+-    focus.editing = editing;
+     let found = table.find_typed(
+         window,
+         &text,
+         typed_modifiers(event.modifiers),
+-        focus,
++        KeyFocus::default(),
+         event.repeat,
+         false,
+     );
+@@ -145,6 +133,24 @@ fn typed(
+     found
+ }
+ 
++fn queued_text(surface: &Surface) -> Option<String> {
++    let mut msg = MSG::default();
++    // SAFETY: a look at this thread's queue (no removal), with a local out value.
++    let queued = unsafe {
++        PeekMessageW(
++            &mut msg,
++            Some(keyboard_window(surface)),
++            WM_CHAR,
++            WM_CHAR,
++            PM_NOREMOVE,
++        )
++    };
++    queued
++        .as_bool()
++        .then(|| typed_text(msg.wParam.0 as u16))
++        .flatten()
++}
++
+ /// `VK_PROCESSKEY`: a key the input method took.
+ const VK_PROCESSKEY: u16 = 0xE5;
+ 

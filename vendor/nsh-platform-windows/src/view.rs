@@ -1,4 +1,4 @@
-// Modified for Kumochi: shader views on visuals (docs/development/shell-nsh.md).
+// Modified for Kumochi: shader views on visuals and sensitive inputs (docs/development/shell-nsh.md).
 //! `NshView`: the retained view of one node.
 //!
 //! The core lays everything out, so a view never measures itself: it sits
@@ -208,6 +208,7 @@ pub(crate) struct ViewState {
     pub(crate) fade: f32,
     /// Not drawn and not hit (screens below the top one of a stack).
     pub(crate) concealed: bool,
+    pub(crate) popping: bool,
     /// Scroll state (scroll views).
     pub(crate) scroll: Option<ScrollState>,
     /// Text content (text views).
@@ -247,6 +248,7 @@ impl ViewState {
             shift: (0.0, 0.0),
             fade: 1.0,
             concealed: false,
+            popping: false,
             // Its children are drawn, hit and exposed through the zoom
             // ([`ViewState::child_place`]).
             scroll: matches!(kind, ViewKind::Scroll).then(|| {

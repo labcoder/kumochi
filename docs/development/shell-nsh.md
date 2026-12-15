@@ -3481,26 +3481,33 @@ with the patches applied: `cargo test -p nsh-core --lib sensitive`, and
 them needs two lines there.
 
 On Windows, creating a surface installs the sensitive editors on its UI thread. The field starts
-empty and masked. A promotion discards any old composition and pending ordinary values. RichEdit
+empty and masked. A promotion discards any old composition and pending ordinary values. It also
+replaces a GDI editor with DirectWrite, using a fallback face for GDI-only fonts. RichEdit
 has undo, text services and spelling disabled. The adapter blocks IME input, value writes and
 ordinary text reads. UI Automation sees a password with no value even when revealed, and refuses
 replacement before conversion. Dictation and accessibility disclosure on reveal are not active.
 
-The first live mount and each reattachment report a fresh `SensitiveChange` before the first edit.
+The draft belongs to one visible native window root, not to the listener. Autofocus waits for
+first admission. The first live mount, a new listener and each reattachment report fresh state
+through `SensitiveChange`. Reordering within a root preserves the draft; moving to another clears it.
 Edits, selection changes and blur invalidate tickets. Blur masks the field before a submit, and
 deactivating a window masks and invalidates all its fields, even unfocused and already masked ones.
-Escape clears the draft. Removal of the field or any ancestor, modal dismissal and retained window
-hide or close retire the field synchronously. Navigation skips transition images of sensitive
-subtrees. A ticket requires a live editor and no outstanding change or selection notification.
+Escape clears the draft. Removal of the field or any ancestor, modal dismissal, accepted Back and
+window hide, minimize or close retire the field synchronously, before any exit animation.
+Navigation skips transition images of sensitive subtrees. A ticket requires a live editor and
+no outstanding change or selection notification.
 If clearing fails the editor and its cached drawing are discarded; no draft is handed out twice.
 
-`WM_CHAR` decodes on the stack. Repeats and releases of protected presses cannot follow the focus
-to ordinary listeners. Copy and cut stay off even when shown. A sensitive input or an ordinary
-`pasteBehavior: request` field asks for paste without reading or probing the clipboard.
+`WM_CHAR` decodes on the stack. Typeahead never reads an editor's queued character. The UI thread
+keeps protected presses with the original editor through key-up across windows and surfaces;
+synthetic menu actions don't change that ownership. Copy and cut stay off even when shown.
+A sensitive input or an ordinary `pasteBehavior: request` field asks for paste without reading
+or probing the clipboard.
 `Editor::with_text_wiped` reads UTF-16 into wiped scratch, never an ordinary text value.
 `fill` checks editability, representability, and the Unicode scalar limit after replacing the
-selection. It verifies the whole native write and restores the prior draft and selection on
-failure. Lowering the limit doesn't truncate a draft or block deletions. CI runs
+selection. Multiline fills accept LF, not CR, so the text round-trips. The adapter verifies
+the whole native write and restores the prior draft and selection on failure. Lowering the
+limit doesn't truncate a draft or block deletions. CI runs
 `text_input::sensitive` and focused ordinary RichEdit checks with the pinned gallery fonts.
 
 The `nsh-core` patch finishes a computation that a read earlier in its own run disposed, such as a
