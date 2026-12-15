@@ -719,6 +719,9 @@ was stored before its check settles. Its notice is `KeyPaste::notice`, naming th
 format, rejection, offline, save or removal failure, or else `KeyPaste::status_text`. Other
 rows have none of these yet.
 
+In NativeShell, provider actions wrap within the available width in both Settings and Welcome.
+Wrapping keeps the original tab order. Welcome still omits Disconnect and the GitHub row.
+
 The shell sets the link generation before forwarding account events in link order. The model
 discards stale generations and returns typed operations through the same control dispatcher as
 the existing accounts surface; it does not discover credentials, perform network or clipboard
