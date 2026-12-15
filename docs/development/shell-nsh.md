@@ -1466,8 +1466,10 @@ host takes a stamp that decides only which host is admitted; which box writes th
 custody's, so an older editor can't overwrite them after a handover.
 
 Open as window asks `presence::wanted::Surfaces` for a window generation. The native owner
-reports `Shown` only after the new window is visible and focused; the reducer then hides the
-old panel. Back to the dock asks for a panel on the current tab and keeps the window until
+reports `Shown` and shows the contents once the new window is visible; the reducer then hides the
+old panel. Focus never gates that: Windows can refuse it to a window opened after the tray menu
+closes, and the requested tab's field focus then waits for the first real focus. A tray open that
+reuses a shown window selects its tab at once, with the same wait for the field. Back to the dock asks for a panel on the current tab and keeps the window until
 the panel reports `Activated`. A refused panel leaves the window open. Close hides the pop-out
 without quitting; close confirms the native window is hidden, not just minimized. Minimize leaves
 the dock at rest, and the shortcut, peek or tray open restores the existing window on the requested
@@ -1613,7 +1615,10 @@ or restore acknowledgment is not a choice to follow. Ambiguous movement detaches
 the last measured message or end across host changes until it can be measured. While following,
 the list stays within one point of the newest end. Page Up and Page Down request adjacent pages;
 End goes to Latest, retiring any older in-flight request. A tall row keeps its relative depth
-when it rewraps.
+when it rewraps. Latest has a slot of its own below the list that keeps its height while Latest
+comes and goes, so it covers no row, and following is a bound list setting (`follow_end_while`).
+Arriving at the end or leaving it then changes neither the list's height, which would move the
+extent under the scrollbar's thumb, nor the scope that owns its pending measurements (OSC-1735).
 
 #### Answers as rich text
 
@@ -2314,8 +2319,10 @@ unconfirmed task is always sent, is in [Labels and inline rename](panels.md#labe
   question (`ui::question`: Cancel first and focused). Delete takes the question before it posts
   `TasksInput::Delete`, so a second press finds nothing. The pump admits it only from the shown
   Tasks visit, for a listed task, and `Runs::confirm_delete` refuses a full table or a task already
-  holding a slot, so a stale or repeated press changes nothing. The confirm cancels a hold, takes a
-  slot (input returns to Kumo, so the tab follows to the overview), and the link holds the delete.
+  holding a slot, so a stale or repeated press changes nothing. The confirm retires only a hold on
+  that task (custody's `retire_on`, carried out as in [custody.md](custody.md#the-pump)), takes a
+  slot (input on that task returns to Kumo, so the tab follows to the overview), and the link holds
+  the delete without cancelling another task's hold (`LinkHandle::hold_delete`).
 - **When it goes.** Held deletes go once the connection's `ScenesV1` (or legacy `Scenes`) is
   heard, so the brain's removal of the task's scenes follows a known membership; a full control
   queue retries 250 ms later on the pump's wake. A new connection resends what's unanswered.
@@ -3257,7 +3264,7 @@ that test red.
 ## The NativeShell pin
 
 The framework is consumed from upstream, `github.com/longbridge/nsh`, at one pinned revision:
-NativeShell v0.9.0, `24aaed6cad66d4456cbaae5145694dd9c1aafae0`. Four of its packages are carried
+NativeShell v0.9.0, `24aaed6cad66d4456cbaae5145694dd9c1aafae0`. Five of its packages are carried
 patched under `vendor/` (below). The pin is written in three `[workspace.dependencies]` entries
 in the root `Cargo.toml`, `nsh-core`, the Windows backend `nsh-platform-windows` and `nsh-base`, for the theme, with the
 same revision; the backend's and `nsh-base`'s default features are off, and the update and
@@ -3291,6 +3298,19 @@ so the machine chose the compiler, and one that loaded but failed stopped Direct
 starting. FXC needs nothing installed beside the app; DXC's NCSA licence is outside `deny.toml`'s list. Other back ends
 ignore the setting. The drawing renderer pins the same compiler ([render.md](render.md#drawing-with-the-gpu)).
 
+On Windows the shader renderer is built with Direct3D 12 and OpenGL only. It asks Direct3D 12
+alone first, then Direct3D 12 and OpenGL together (`backend_order`). That second request picks
+one adapter, and a non-CPU OpenGL adapter ranks ahead of WARP, so a machine whose only Direct3D
+12 adapter is WARP (Haswell's integrated GPUs, many virtual machines) can still draw on its GPU
+when its OpenGL driver works. Nothing retries another adapter after that pick, and a device it
+refuses leaves shaders unavailable. Vulkan is left out to keep the download small (OSC-1695).
+The trade-off: a machine where Vulkan used to be chosen and work, with no hardware Direct3D 12
+adapter, now gets OpenGL if its device opens, else Kumo's plain pose; WARP draws only when it
+is the adapter picked. The
+engine's patch moves `vulkan` to a non-Windows dependency table, and `vendor/nsh-gpu` (the
+published 0.9.0 with its `patch.diff`) asks wgpu for no back ends itself, which would otherwise
+turn Vulkan back on. Other systems keep it.
+
 The Windows backend's patch also releases an idle shader device. Upstream keeps a surface's
 device from its first shader mount until the window closes, with a hot driver thread at rest.
 Once a device is open, a UI-thread timer checks it every 60 s (`SHADER_IDLE_MS`). When no view,
@@ -3320,8 +3340,9 @@ since the last frame is copied, and a program that reads no clock (`Shader::anim
 only a direct `nsh.time` read) sees `nsh.time` as 0, so Kumo's built-ins are copied only when its
 size or scale changes.
 
-`nsh-core`, `nsh-engine`, `nsh-platform-windows` and `nsh-platform-macos` are carried under `vendor/`. Their published
-0.9.0 packages identify source revision `82eb033`, whose sources of these four packages are
+`nsh-core`, `nsh-engine`, `nsh-gpu`, `nsh-platform-windows` and `nsh-platform-macos` are carried under
+`vendor/`. Their published 0.9.0 packages identify source revision `82eb033`, whose sources of these
+five packages are
 identical to the `24aaed6c` tag. Each `patch.diff` records the
 changes from that package, including restoring its NativeShell sibling dependencies to the
 same git revision. The root patches the existing `longbridge/nsh` source rather than adding
@@ -3348,6 +3369,27 @@ shown, so End or Latest is never followed by an older reader move carrying the c
 use, so Cargo runs its unit tests from the workspace. The `under` test runs only on a Mac:
 `cargo test -p nsh-platform-macos --lib under`.
 
+The `nsh-core` patch finishes a computation that a read earlier in its own run disposed, such as a
+list letting a row go while one of the row's memos catches up (OSC-1727). Upstream stops that run
+with `resume_unwind`, and Kumochi's release profile is `panic = "abort"`, so the shell ended there.
+Now a node disposed while any run is on the stack keeps its slot, generation and last value until
+the outermost run returns (`release_retired`), so the rest of the run reads what it last saw. A memo
+let go before it had a value computes once, untracked, on its first read. Probes (`try_get`,
+`try_set`, `is_live`, element refs and animated values) already call such a node gone. `set` on
+such a signal is dropped, while `update` stores its value, observed by no one. A run that replaces N rows peaks at about 2N slots until it returns. The same
+abort makes the component-failure display test-only in release: any other panic in a component
+still ends the shell, and so would one inside `svg::guarded`, which Kumochi doesn't use for
+untrusted SVG today.
+
+The core's patch also adds `ListLayout::follow_end_while`, `follow_end` as a bound setting that
+`None` turns off. Upstream sets following only as a list is made, so Chat made its list again each
+time the reader arrived at the end or left it, and the tasks that list's scope owned, such as Page
+Up's measurement, were dropped (OSC-1735). Following also starts from the end a laid-out list has
+when it is turned on, so a row growing in that commit is followed; upstream anchors at the grown
+end and stays a line short. And a reported offset at either end of the range is taken as it is:
+within its 2 pt rounding slack (`PIN_SLACK`) upstream keeps the core's own offset, so a reader's
+last 2 pt to the end left the list 2 pt short of it, and a 1 pt threshold unmet.
+
 The Windows backend's patch keeps the process's multithreaded apartment alive
 (`CoIncrementMTAUsage`) once `richedit::lib` loads `msftedit.dll`. msftedit keeps COM objects
 such as the spell checker for the whole process; without that hold, when the last apartment
@@ -3357,8 +3399,9 @@ greyscale-antialiased on every target since 0.9 (ClearType level 0), so the patc
 motion-cache text tests assert no colour fringes; upstream's versions skip that check on every
 host. A file request whose worker thread can't start is answered failed at once
 (`file_requests::answer_unstarted`); upstream only logs it, so Open folder's caller waited for
-good and never showed its failure line. CI doesn't run the vendored tests: `cargo test -p nsh-platform-windows --lib` does, with
-NativeShell's `examples/gallery` fonts and animations copied to `examples/gallery` at the
+good and never showed its failure line. Of the vendored tests, CI runs only this backend's reader
+rows (`scroll::tests::reader`, below). The rest run with `cargo test -p nsh-platform-windows --lib`,
+with NativeShell's `examples/gallery` fonts and animations copied to `examples/gallery` at the
 repository root.
 
 A window with a DirectComposition tree draws only what changed unless its last frame placed a
@@ -3414,7 +3457,11 @@ Mac a named viewport can opt in with `on_reader_scroll`. Its receipt carries the
 id, viewport, offset, displacement and the leading visible cell's mounted row id, size
 and signed inset. A recycled cell needs a named row at its outer view (or inside single-child
 wrappers). Without a mounted, unambiguously placed row the receipt carries movement but no
-row; it never consults a newer engine layout. The engine rejects an obsolete visit before
+row; it never consults a newer engine layout. Both backends find that row with the carried
+`nsh-core` walk, `scroll::first_marked_row`, reading their views through its `ReaderCell` trait.
+`scroll::check_reader_rows` holds the cases each backend's `reader_rows_pass_the_shared_cases`
+runs on its own views; CI runs the Windows backend's (OSC-1715), and on a Mac
+`cargo test -p nsh-platform-macos --lib reader_rows` runs the Mac backend's. The engine rejects an obsolete visit before
 changing the viewport. A stale mapping carries only direction; a partial mount cannot
 authorize paging. The handler may measure the offset only when the engine installed it and
 no newer command superseded it. The ordinary coalesced `on_scroll` is unchanged.

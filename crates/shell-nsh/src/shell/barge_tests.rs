@@ -263,6 +263,35 @@ fn a_refused_cut_hold_stops_nothing() {
     assert_eq!(speaking.stops(), []);
 }
 
+/// The wake's read refuses a hold on the Tasks overview, where no box would take it, so the
+/// drain stops no speech for a hold custody would then refuse. Mutation: leave the overview out
+/// of the wake's read.
+#[test]
+fn the_wake_s_read_refuses_a_hold_on_the_tasks_overview() {
+    use kumochi_shell_core::presence::wanted::{Tab, WindowReport};
+
+    use crate::platform::shell::WindowEvent;
+    use crate::platform::shell::chat::{Host, TasksInput, Visit};
+    use crate::platform::shell::tests::{active, open};
+
+    let mut speaking = Speaking::new();
+    let (shell, now) = (&mut speaking.shell, Instant::now());
+    drop(open(shell));
+    active(shell, 1);
+    shell.window_event(WindowEvent::Open(1, Tab::Tasks), now);
+    let generation = shell.popout().expect("the window was asked").generation;
+    shell.window_event(WindowEvent::Report(generation, WindowReport::Shown), now);
+    let enter = TasksInput::Enter(String::new());
+    let visit = Visit::new(Host::Window(generation));
+    assert!(
+        shell
+            .native(NativeEvent::Tasks(visit, enter), now)
+            .is_none()
+    );
+    shell.chat_settle(now);
+    assert_eq!(shell.hold_refusal(), Some(Text::HoldFailed));
+}
+
 /// A hold whose generation went before the pump heard of it ends silently: nothing stops, no
 /// notice shows and its Esc goes back. Mutation: hand a stale hold to the drain, whose read
 /// ends it cancelled.

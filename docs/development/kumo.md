@@ -470,16 +470,21 @@ flowchart LR
   the device on the pin's `nsh-shader-device` thread and builds Kumo's pipeline on
   `nsh-shader-pipelines`, off the UI thread: 176 to 185 ms from the first ask to the first
   shaded frame (release Gate build on the reference machine, five trials, 9 December 2026),
-  measured while wgpu took DXC there. The FXC pin ([shell-nsh.md](shell-nsh.md)) adds about
-  170 ms of cold pipeline compile; a desk re-measure is pending. A
+  measured while wgpu took DXC there. Under the FXC pin ([shell-nsh.md](shell-nsh.md)) a peek
+  mounted on a cold device took 331 to 392 ms from the cloud's mount to its first shaded frame
+  (release Gate builds of 132455a4 and 44339d1e, eleven launches held open on Working, 15
+  December 2026), so the chord's head start no longer covers it all. A
   peek opened by the pointer has no earlier intent, since entering the bar opens it at once, so
-  the plain Kumo shows under its cloud for that long while the 150 ms reveal runs, until the
-  shader view reports its first frame (`on_ready`). Once no view has held or taken the device
+  Kumo's body waits for the shader view's first frame (`on_ready`) while the 150 ms reveal
+  runs; the card and word don't. Only if that frame takes longer than 500 ms
+  (`FIRST_FRAME_WITHIN`, about 100 ms over the slowest of those launches) does
+  the plain Kumo stand in under the cloud until it comes, so a first frame in time shows no
+  switch of style (OSC-1729). Once no view has held or taken the device
   across two of the surface's 60-second checks, it is released, so the next peek opens it again.
 - **Mounted tests.** `ui/kumo/mounted_tests.rs` mounts the peek on NativeShell's `Core` with
   no window and no GPU, on a clock that moves a display frame at a time. It shows one new layer
   for the renderer a step while Kumo moves, nothing mounted beside the peek once it settles, the
-  plain Kumo under the cloud until its first frame, a refused pipeline turning it plain, the
+  plain Kumo standing in only past the first frame's bound, a refused pipeline turning it plain, the
   chord's warm-up point for one second, a
   still Done turning Ready on its timer, no frame and no timer left once Kumo settles or the
   peek closes, the placement's words at the offsets in the uploaded buffer, and a listening
@@ -536,9 +541,9 @@ Known limits:
   memory (it measures 61) and a settled Quiet step to zero. It counts the frame, the view's
   packing and tasks, and the commit on the thread that steps the core. What the platform does
   with a commit, including the renderer's copy of the uniforms, is outside this count.
-  So are the steps before the cloud's first shaded frame (about 180 ms on a cold device under
-  DXC, and about 170 ms more with FXC until the desk re-measure), when the plain Kumo underlay
-  restyles on every moving step; that cost is not measured.
+  So are the steps before the cloud's first shaded frame (331 to 392 ms on a cold device under
+  FXC), and past the 500 ms bound the
+  plain Kumo's restyling on every moving step; that cost is not measured.
 - Round 3's lean, Working's sweep, its variable halo and its moving puffs have no channel in the
   presenter, so the shader doesn't draw them; they wait for the presenter, not a second table.
 

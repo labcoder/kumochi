@@ -180,9 +180,11 @@ impl Shell {
     }
 
     /// What an ordinary hold would be refused for now beside its pair: hold-to-talk off or its
-    /// model unavailable, a task it would replace, or a screen change or voice stop still owed.
+    /// model unavailable, no box to go to, a task it would replace, or a screen change or voice
+    /// stop still owed.
     fn hold_refusal(&self) -> Option<Text> {
         (self.prefs.hold_to_talk_notice())
+            .or_else(|| self.chat.hold_nowhere().then_some(Text::HoldFailed))
             .or_else(|| self.chat.runs().task_replacement_notice())
             .or_else(|| {
                 (self.prefs.show_screen_pending() || self.link.voice_stop_pending())

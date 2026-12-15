@@ -146,7 +146,9 @@ the saved choice to match the catalog.
 **Picker** (`shell-core/picker.rs`): the model and thinking picker, the one popover both the
 message box's chip and Settings › Models open. `Picker` holds one open popover's search, what it
 has picked and where the keys are; its host draws `rows` (the catalogs in the order above,
-filtered by name or slug) and `levels`, and sends each `Outcome`'s choice. The levels are always
+filtered by name or slug) and `levels`, and sends each `Outcome`'s choice. NativeShell pairs the
+popover background with its semantic foreground for choice labels and ticks in both appearances.
+Hover and keyboard highlight change the fill, not the ink. The levels are always
 the picked model's, never the highlighted one's, so they can't change under a pointer on its way
 to them, and a search that hides the picked model leaves them alone. A model click picks it and
 stays open, keeping the level when the model lists it, else the nearest below (`effective_effort`;
@@ -590,6 +592,10 @@ no shell is connected, and Quit and close write what's left before they end.
 
 ## Voice section
 
+NativeShell uses the same wrapping action strip for Voice model actions and Connections.
+Voice keeps ordinary single-action rows compact; multiple actions or enlarged text get a
+full-width strip beneath the model status.
+
 `shell-core::settings::Settings::voice_section` projects the saved choices and the current
 brain's `VoiceView` into one framework-free section. Use voice saves the hold-to-talk choice,
 Speak answers aloud saves talk-back, and Free up memory when idle sets the speech-input unload
@@ -716,6 +722,9 @@ stored key's check is Checking or Unconfirmed and no removal runs, so both shell
 was stored before its check settles. Its notice is `KeyPaste::notice`, naming the clipboard,
 format, rejection, offline, save or removal failure, or else `KeyPaste::status_text`. Other
 rows have none of these yet.
+
+In NativeShell, provider actions wrap within the available width in both Settings and Welcome.
+Wrapping keeps the original tab order. Welcome still omits Disconnect and the GitHub row.
 
 The shell sets the link generation before forwarding account events in link order. The model
 discards stale generations and returns typed operations through the same control dispatcher as
