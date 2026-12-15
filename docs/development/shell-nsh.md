@@ -1614,10 +1614,10 @@ or restore acknowledgment is not a choice to follow. Ambiguous movement detaches
 the last measured message or end across host changes until it can be measured. While following,
 the list stays within one point of the newest end. Page Up and Page Down request adjacent pages;
 End goes to Latest, retiring any older in-flight request. A tall row keeps its relative depth
-when it rewraps. Latest floats over the list's bottom edge, and following is a bound list setting
-(`follow_end_while`), so arriving at the end or leaving it changes neither the list's height, which
-would move the extent under the scrollbar's thumb, nor the scope that owns its pending
-measurements (OSC-1735).
+when it rewraps. Latest has a slot of its own below the list that keeps its height while Latest
+comes and goes, so it covers no row, and following is a bound list setting (`follow_end_while`).
+Arriving at the end or leaving it then changes neither the list's height, which would move the
+extent under the scrollbar's thumb, nor the scope that owns its pending measurements (OSC-1735).
 
 #### Answers as rich text
 
@@ -3341,7 +3341,11 @@ use, so Cargo runs its unit tests from the workspace. The `under` test runs only
 The core's patch also adds `ListLayout::follow_end_while`, `follow_end` as a bound setting that
 `None` turns off. Upstream sets following only as a list is made, so Chat made its list again each
 time the reader arrived at the end or left it, and the tasks that list's scope owned, such as Page
-Up's measurement, were dropped (OSC-1735).
+Up's measurement, were dropped (OSC-1735). Following also starts from the end a laid-out list has
+when it is turned on, so a row growing in that commit is followed; upstream anchors at the grown
+end and stays a line short. And a list within its offset slack of the end (`PIN_SLACK`, 2 pt) is at
+the end whatever the threshold: the core keeps its own offset for a step that small, so the last
+2 pt of a reader's scroll used to leave a 1 pt threshold unmet.
 
 The Windows backend's patch keeps the process's multithreaded apartment alive
 (`CoIncrementMTAUsage`) once `richedit::lib` loads `msftedit.dll`. msftedit keeps COM objects

@@ -20,7 +20,7 @@ use nsh_core::element::{
 };
 use nsh_core::geometry::{Bounds, Points, Size, deg, percentage};
 use nsh_core::{
-    KeyCapture, KeyEvent, PointerEvents,
+    KeyCapture, KeyEvent,
     keymap::{Key, Keystroke, Modifiers},
 };
 use time::{Date, UtcDateTime, macros::format_description};
@@ -29,7 +29,7 @@ use super::shell::chat::{
     Chat, Input, StoppedRow, Visit,
     issues::{IssueQuestion, IssueRow},
 };
-use crate::ui::button::{Kind, compact, floating};
+use crate::ui::button::{FLOATING_HEIGHT, Kind, compact, floating};
 use crate::ui::control::focus_ring;
 use crate::ui::question::question;
 use crate::ui::text::{body, muted};
@@ -773,14 +773,8 @@ pub(crate) fn content(
     view()
         .size_full()
         .flex_col()
-        .child(
-            view()
-                .flex_1()
-                .min_h(px(0.0))
-                .relative()
-                .child(list.rows())
-                .child(latest(list)),
-        )
+        .child(view().flex_1().min_h(px(0.0)).child(list.rows()))
+        .child(latest(list))
         .child(dynamic(move || {
             conversation
                 .page
@@ -792,11 +786,12 @@ pub(crate) fn content(
         }))
 }
 
-/// Latest floats over the list's bottom edge: taking height would resize the list each time
-/// arriving at the end hides it, moving the extent under the reader's thumb (OSC-1735).
+/// Latest's slot below the list keeps its height while Latest comes and goes: a slot that came
+/// with it resized the list each time arriving at the end hid it, moving the extent under the
+/// reader's thumb, and an overlay would cover the last line (OSC-1735).
 fn latest(list: List) -> impl IntoElement {
     let conversation = list.conversation;
-    when(
+    view().h(px(FLOATING_HEIGHT)).items_center().child(when(
         move || {
             conversation.page.with(|p| match p.tail {
                 Tail::Evicted => true,
@@ -817,20 +812,13 @@ fn latest(list: List) -> impl IntoElement {
                     })
                 })
             };
-            view()
-                .absolute()
-                .left(px(0.0))
-                .right(px(0.0))
-                .bottom(px(0.0))
-                .items_center()
-                .pointer_events(PointerEvents::BoxNone)
-                .child(floating(label, Kind::Secondary).on_press(move || {
-                    if list.accepts(visit) {
-                        list.latest();
-                    }
-                }))
+            floating(label, Kind::Secondary).on_press(move || {
+                if list.accepts(visit) {
+                    list.latest();
+                }
+            })
         },
-    )
+    ))
 }
 
 /// File issue's question over the conversation: the exact card it files, Cancel first. Esc and

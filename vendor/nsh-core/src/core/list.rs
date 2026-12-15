@@ -1,3 +1,4 @@
+// Modified for Kumochi: following the end from where it is turned on (docs/development/shell-nsh.md).
 //! Virtualized list state: item sizes, offsets, the render window and cell
 //! recycling. Pure bookkeeping; the core feeds it measurements and scroll
 //! offsets and applies its decisions to the tree.
@@ -2101,8 +2102,15 @@ impl ListState {
             return;
         }
         if threshold != self.follow_end {
+            // Turned on in a laid-out list: from the end it has now, so a row
+            // growing in this commit is followed (Kumochi, OSC-1735).
+            let turned_on = self.follow_end.is_none() && !self.inverted && !self.bottom();
+            self.anchored_end = if turned_on && self.viewport > 0.0 {
+                self.own_end()
+            } else {
+                f32::NAN
+            };
             self.follow_end = threshold;
-            self.anchored_end = f32::NAN;
             self.dirty = true;
         }
     }
@@ -2308,7 +2316,9 @@ impl ListState {
             let end = self.own_end();
             let bottom = self.bottom();
             let threshold = match self.follow_end {
-                Some(threshold) => threshold,
+                // An offset within a platform's rounding is the core's own
+                // (`moved_to`): at the end by that slack is at the end.
+                Some(threshold) => threshold.max(PIN_SLACK),
                 None if bottom => PIN_SLACK,
                 None => return 0.0,
             };

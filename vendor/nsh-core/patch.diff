@@ -533,6 +533,43 @@ index 3f98e58..78c5e8d 100644
      /// Whether node `id` has a listener for `event` (a JS handler or a Rust
      /// component's), as the platform sees it mounted. The engine skips
      /// nodes without one when it fans a key notification out.
+diff --git a/src/core/list.rs b/src/core/list.rs
+index ae5519b..7138830 100644
+--- a/src/core/list.rs
++++ b/src/core/list.rs
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: following the end from where it is turned on (docs/development/shell-nsh.md).
+ //! Virtualized list state: item sizes, offsets, the render window and cell
+ //! recycling. Pure bookkeeping; the core feeds it measurements and scroll
+ //! offsets and applies its decisions to the tree.
+@@ -2101,8 +2102,15 @@ impl ListState {
+             return;
+         }
+         if threshold != self.follow_end {
++            // Turned on in a laid-out list: from the end it has now, so a row
++            // growing in this commit is followed (Kumochi, OSC-1735).
++            let turned_on = self.follow_end.is_none() && !self.inverted && !self.bottom();
++            self.anchored_end = if turned_on && self.viewport > 0.0 {
++                self.own_end()
++            } else {
++                f32::NAN
++            };
+             self.follow_end = threshold;
+-            self.anchored_end = f32::NAN;
+             self.dirty = true;
+         }
+     }
+@@ -2308,7 +2316,9 @@ impl ListState {
+             let end = self.own_end();
+             let bottom = self.bottom();
+             let threshold = match self.follow_end {
+-                Some(threshold) => threshold,
++                // An offset within a platform's rounding is the core's own
++                // (`moved_to`): at the end by that slack is at the end.
++                Some(threshold) => threshold.max(PIN_SLACK),
+                 None if bottom => PIN_SLACK,
+                 None => return 0.0,
+             };
 diff --git a/src/core/mod.rs b/src/core/mod.rs
 index 6c63e63..b07dc66 100644
 --- a/src/core/mod.rs
@@ -800,10 +837,91 @@ index 6c63e63..b07dc66 100644
                  cx.same_lines = Some(SameLines {
                      narrowest: size.width.0,
 diff --git a/src/core/tests.rs b/src/core/tests.rs
-index f7b1e56..7bda403 100644
+index f7b1e56..8b81d76 100644
 --- a/src/core/tests.rs
 +++ b/src/core/tests.rs
-@@ -15165,15 +15165,20 @@ fn a_part_projected_focused_follows_a_press_moving_the_focus() {
+@@ -5594,16 +5594,24 @@ fn follow_end_keeps_its_place_while_the_last_row_reveals() {
+ /// List 2 (follow_end 80 pt, `animated` as given) at its end with 100
+ /// rows of 50 pt; returns the core and the cell showing the last row.
+ fn list_following_its_end(animated: bool) -> (Core<FakeEngine>, u32) {
++    list_at_its_end(Some((80.0, animated)))
++}
++
++/// List 2 (with `follow`'s follow_end, if any) at its end with 100 rows of
++/// 50 pt; returns the core and the cell showing the last row.
++fn list_at_its_end(follow: Option<(f32, bool)>) -> (Core<FakeEngine>, u32) {
+     let mut c = core();
+     estimated_list(&mut c);
+-    apply(
+-        &mut c,
+-        vec![Op::SetProp {
+-            id: 2,
+-            prop: Prop::FollowEnd(Some(px(80.0)), animated),
+-        }],
+-    );
+-    c.commit();
++    if let Some((threshold, animated)) = follow {
++        apply(
++            &mut c,
++            vec![Op::SetProp {
++                id: 2,
++                prop: Prop::FollowEnd(Some(px(threshold)), animated),
++            }],
++        );
++        c.commit();
++    }
+     let (mut next_id, mut cells) = (100, Vec::new());
+     render_binds(&mut c, &mut next_id, &mut cells, 50.0);
+     c.commit();
+@@ -5658,6 +5666,47 @@ fn last_row_resized(
+     (to, by)
+ }
+ 
++#[test]
++fn follow_end_turned_on_at_the_end_follows_a_row_growing_in_the_same_commit() {
++    // Kumochi, OSC-1735: a reader arrives at the end as a streamed line
++    // lands; anchoring at the grown end would leave the list a line short.
++    let (mut c, last) = list_at_its_end(None);
++    apply(
++        &mut c,
++        vec![Op::SetProp {
++            id: 2,
++            prop: Prop::FollowEnd(Some(px(1.0)), false),
++        }],
++    );
++    assert_eq!(last_row_resized(&mut c, last, 70.0), (vec![], vec![20.0]));
++    // Turned on away from the end, it keeps what is visible.
++    let (mut c, last) = list_at_its_end(None);
++    let end = 100.0 * 50.0 - 400.0;
++    c.set_scroll_offset(2, point(px(0.0), px(end - 100.0)), u32::MAX);
++    c.commit();
++    apply(
++        &mut c,
++        vec![Op::SetProp {
++            id: 2,
++            prop: Prop::FollowEnd(Some(px(1.0)), false),
++        }],
++    );
++    assert_eq!(last_row_resized(&mut c, last, 70.0), (vec![], vec![]));
++}
++
++#[test]
++fn follow_end_counts_an_end_within_a_platforms_rounding_as_the_end() {
++    // Kumochi, OSC-1735: the last 2 pt of a reader's scroll stay within
++    // `PIN_SLACK`, so the core keeps its offset 2 pt short of the end.
++    let (mut c, last) = list_at_its_end(Some((1.0, false)));
++    let end = 100.0 * 50.0 - 400.0;
++    for at in [end - 100.0, end - 2.0, end] {
++        c.set_scroll_offset(2, point(px(0.0), px(at)), u32::MAX);
++        c.commit();
++    }
++    assert_eq!(last_row_resized(&mut c, last, 70.0), (vec![], vec![22.0]));
++}
++
+ #[test]
+ fn follow_end_animated_animates_a_large_step_of_the_end() {
+     // A chart appears in the last row: 300 pt at once.
+@@ -15165,15 +15214,20 @@ fn a_part_projected_focused_follows_a_press_moving_the_focus() {
  }
  
  #[test]
@@ -827,7 +945,7 @@ index f7b1e56..7bda403 100644
  }
  
  #[test]
-@@ -15208,6 +15213,9 @@ fn an_input_that_edits_shows_its_focus_whatever_gave_it() {
+@@ -15208,6 +15262,9 @@ fn an_input_that_edits_shows_its_focus_whatever_gave_it() {
          ],
      );
      c.commit();
@@ -837,7 +955,7 @@ index f7b1e56..7bda403 100644
      c.set_input_modality(InputModality::Pointer);
      c.set_states(2, FOCUSED);
      c.commit();
-@@ -43503,11 +43511,12 @@ fn a_click_into_a_field_shows_its_focus_but_leaves_its_tooltip_to_the_pointer()
+@@ -43503,11 +43560,12 @@ fn a_click_into_a_field_shows_its_focus_but_leaves_its_tooltip_to_the_pointer()
  }
  
  #[test]
@@ -853,7 +971,7 @@ index f7b1e56..7bda403 100644
      for os in [crate::platform::Os::Windows, crate::platform::Os::Linux] {
          let mut c = core_on(os);
          add(
-@@ -43521,11 +43530,47 @@ fn a_focus_before_any_input_shows_its_ring_but_no_tooltip() {
+@@ -43521,11 +43579,47 @@ fn a_focus_before_any_input_shows_its_ring_but_no_tooltip() {
          c.commit();
          c.set_states(2, FOCUSED);
          c.commit();

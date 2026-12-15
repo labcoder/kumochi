@@ -1304,7 +1304,7 @@ fn latest_returns_to_the_true_end_without_following_a_reader_near_it() {
 }
 
 #[test]
-fn latest_floats_over_the_list_so_reaching_the_end_keeps_its_viewport_and_extent() {
+fn latests_slot_keeps_the_lists_viewport_and_extent_as_reaching_the_end_hides_it() {
     let mut m = Mounted::new(1);
     let height = |m: &Mounted| {
         m.core
@@ -1318,22 +1318,99 @@ fn latest_floats_over_the_list_so_reaching_the_end_keeps_its_viewport_and_extent
     let (viewport, end) = (height(&m), m.end());
     m.scroll(end - 120.0);
     m.reading(HistoryEdge::Inside);
-    assert!(
-        m.button("Latest ↓").is_some(),
-        "reading above the end offers Latest"
-    );
+    let latest = m
+        .button("Latest ↓")
+        .expect("reading above the end offers Latest");
     assert_eq!(height(&m), viewport, "Latest takes no height from the list");
     assert_eq!(m.end(), end, "the scroll extent under the thumb stays put");
+    let (list, pill) = (
+        m.core.measure(m.list()).expect("mounted list"),
+        m.core.measure(latest).expect("mounted Latest"),
+    );
+    assert!(
+        pill.page.y.0 >= list.page.y.0 + viewport.0,
+        "Latest at {} covers rows above the list's bottom at {}",
+        pill.page.y.0,
+        list.page.y.0 + viewport.0
+    );
 
     m.scroll(end);
     m.settle();
-    let Ok(Input::Scrolled(_, Reading::Following, HistoryEdge::Newer)) = m.inputs.try_recv() else {
-        panic!("arriving at the end follows it");
-    };
-    assert!(m.inputs.is_empty(), "one arrival, no pause from a resize");
+    arrived(&mut m);
     assert_eq!(m.button("Latest ↓"), None);
     assert_eq!((height(&m), m.end()), (viewport, end));
     assert_eq!(m.physical_sample().offset.y.0, end, "still at the end");
+}
+
+/// Kumo's live answer in `m` grows by `delta`, shown at the next publish.
+fn stream(m: &mut Mounted, delta: &str) {
+    m.chat.fixture_update(|_, runs| {
+        runs.apply_state(RunId(7), MAIN, Phase::Answering, None);
+        runs.apply_data(
+            DataToShell::AssistantText {
+                run: RunId(7),
+                delta: delta.into(),
+            },
+            1,
+        );
+    });
+}
+
+/// The one input a reader's arrival at the end sends, applied.
+fn arrived(m: &mut Mounted) {
+    let Ok(input @ Input::Scrolled(_, Reading::Following, HistoryEdge::Newer)) =
+        m.inputs.try_recv()
+    else {
+        panic!("arriving at the end follows it");
+    };
+    assert!(m.inputs.is_empty(), "one arrival");
+    m.chat.fixture_input(input);
+}
+
+#[test]
+fn a_reader_arriving_at_the_end_follows_the_answer_streaming_there() {
+    const LATEST: &str = "Kumo is answering ↓";
+    let mut m = Mounted::new(1);
+    stream(&mut m, "a new answer");
+    m.change(Change::Publish);
+    let end = m.end();
+    m.scroll(end - 120.0);
+    m.reading(HistoryEdge::Inside);
+    // The last 2 pt are within a platform's rounding of where the list was.
+    m.scroll(end - 2.0);
+    m.reading(HistoryEdge::Inside);
+    m.scroll(end);
+    m.settle();
+    arrived(&mut m);
+    assert_eq!(m.button(LATEST), None);
+    stream(&mut m, "\nanother line\na third line\none more line");
+    m.change(Change::Publish);
+    assert!(m.end() > end + 20.0, "the answer moved the end");
+    assert!(
+        (m.physical_sample().offset.y.0 - m.end()).abs() <= 1.0,
+        "a two-step arrival follows the answer"
+    );
+
+    m.scroll(m.end() - 120.0);
+    m.reading(HistoryEdge::Inside);
+    assert!(m.button(LATEST).is_some(), "leaving the end still detaches");
+
+    // The arrival and the next line land in the same turn.
+    let end = m.end();
+    let sample = m.sample_to(end);
+    stream(&mut m, "\nand a line that lands with the arrival");
+    m.changes
+        .try_send(Change::Publish)
+        .expect("mounted change receiver");
+    m.native_reader(sample);
+    m.settle();
+    arrived(&mut m);
+    assert!(m.end() > end + 10.0, "the line moved the end");
+    assert!(
+        (m.physical_sample().offset.y.0 - m.end()).abs() <= 1.0,
+        "growth committed with the arrival is followed"
+    );
+    assert_eq!(m.button(LATEST), None);
 }
 
 #[test]

@@ -94,6 +94,9 @@ pub(crate) fn compact_link_with_confirmation(
 }
 
 /// A compact pill that floats over content, like Latest.
+/// A [`floating`] button's height, for a slot that holds one.
+pub(crate) const FLOATING_HEIGHT: f32 = Size::Compact.metrics().height;
+
 pub(crate) fn floating(label: impl IntoReactive<SharedString>, kind: Kind) -> ButtonElement {
     let metrics = Size::Compact.metrics();
     let radius = metrics.height / 2.0;
