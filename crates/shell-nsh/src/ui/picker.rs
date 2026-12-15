@@ -385,7 +385,10 @@ mod tests {
                 .iter()
                 .find_map(|item| match item {
                     MountItem::ViewProps { id, props }
-                        if props.accessibility.label.as_deref() == Some("Selected") => Some(*id),
+                        if props.accessibility.label.as_deref() == Some("Selected") =>
+                    {
+                        Some(*id)
+                    }
                     _ => None,
                 })
                 .expect("the selected row");

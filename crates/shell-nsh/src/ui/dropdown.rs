@@ -48,7 +48,9 @@ pub(crate) fn dropdown(
             }
         })
         .offset(px(4.0))
-        .popup_class("p-1 rounded-md border border-border bg-popover text-popover-foreground shadow-md")
+        .popup_class(
+            "p-1 rounded-md border border-border bg-popover text-popover-foreground shadow-md",
+        )
         .item_class("px-2 py-1.5 rounded-md focus:bg-accent selected:font-medium")
         .trigger(
             pressable_view(view(), clear, || theme().foreground)
@@ -140,7 +142,11 @@ mod tests {
                     core.component_event(id, kind, &payload);
                 }
             }
-            items.extend(core.commit().expect("the laid-out trigger opens the list").items);
+            items.extend(
+                core.commit()
+                    .expect("the laid-out trigger opens the list")
+                    .items,
+            );
             for label in ["First", "Second"] {
                 let ink = items
                     .iter()
