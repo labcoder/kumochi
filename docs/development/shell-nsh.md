@@ -141,9 +141,13 @@ window:
   pump sends one only after this Place's deadline, so the newer ask wins.
 - **Read back.** Like Windows' readback, Place answers `Done` only once the window reads back at
   its frame and visible; otherwise it hides the window and answers `Os`. A bar preview's move
-  reads back the same way and hides the dock if it doesn't stick. Hide answers `Os` if the window
-  still reads back visible. Unlike Windows, it checks once, with no retries, and doesn't read the
-  window level. A pointer panel moved off its requested frame orders out instead of taking clicks elsewhere.
+  reads back the same way. If the preview fails, the dock cancels the drag and releases its Esc
+  hold, then frames the window once at the saved position. A hidden dock is shown again only
+  if its frame matches first. The dock checks frame and visibility after showing it before
+  restoring input. If the saved frame also fails, the dock hides. Hide answers `Os`
+  if the window still reads back visible. Unlike Windows, the Mac doesn't retry a refused
+  frame or read the window level. A pointer panel moved off its requested frame orders out
+  instead of taking clicks elsewhere.
 - **Hide** orders the window out, forgets what was presented, and tells `DockPlaced(None)` if the
   dock was placed.
 - **Retire** forgets the binding, then hides.

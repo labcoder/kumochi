@@ -427,6 +427,11 @@ pub(super) fn settle(stamp: u64) -> bool {
 #[cfg(test)]
 pub(super) fn drag(from: [i32; 2], to: [i32; 2]) {
     hear(Contact::Down(from));
+    drag_to(to);
+}
+
+#[cfg(test)]
+pub(super) fn drag_to(to: [i32; 2]) {
     hear(Contact::Dragged(to));
 }
 
@@ -758,7 +763,7 @@ pub(super) mod native {
     thread_local! {
         pub(in crate::platform::macos) static AT: Cell<Option<[i32; 2]>> = const { Cell::new(None) };
         /// The plain Esc registrations held now.
-        pub(super) static ESCAPES: Cell<u32> = const { Cell::new(0) };
+        pub(in crate::platform::macos) static ESCAPES: Cell<u32> = const { Cell::new(0) };
         /// The plain Esc registrations asked for.
         pub(super) static ASKED: Cell<u32> = const { Cell::new(0) };
         /// Whether the system refuses plain Esc.
