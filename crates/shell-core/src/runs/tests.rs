@@ -451,6 +451,8 @@ fn scene_registration_is_exact_and_lasts_until_the_raw_end_on_this_pair() {
     assert_eq!(runs.scene_disposition(RunId(3)), Registration::Invalid);
     assert_eq!(runs.scene_disposition(RunId(1)), live);
     assert_eq!(data(&mut runs, end(7)), 0);
+    assert_eq!(runs.scene_disposition(RunId(7)), Registration::Invalid);
+    assert_eq!(runs.scene_disposition(RunId(8)), Registration::Unknown);
     assert_eq!(
         runs.apply_state(RunId(7), ThreadId(1), Phase::Thinking, None)
             .registration,

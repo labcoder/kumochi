@@ -1005,13 +1005,19 @@ impl Runs {
     }
 
     pub(crate) fn scene_disposition(&self, run: RunId) -> Registration {
-        if run > self.answered {
+        if run > self.answered && !self.held_end(run) {
             Registration::Unknown
         } else if self.registrations.binary_search(&run).is_ok() {
             Registration::Named(self.owned_disposition(run))
         } else {
             Registration::Invalid
         }
+    }
+
+    fn held_end(&self, run: RunId) -> bool {
+        self.held.iter().any(
+            |(message, _)| matches!(message, DataToShell::RunEnd { run: ended } if *ended == run),
+        )
     }
 
     pub fn stop_owned(&mut self, tail: RunTail) -> Option<ControlToBrain> {
@@ -1072,9 +1078,7 @@ impl Runs {
                 thread: None,
                 control_closed: false,
                 // Its `RunEnd` may already be held for its first `RunState`.
-                data_ended: self.held.iter().any(
-                    |(message, _)| matches!(message, DataToShell::RunEnd { run: ended } if *ended == run),
-                ),
+                data_ended: self.held_end(run),
             })
         } else {
             return None;

@@ -1437,31 +1437,37 @@ fn stopping_a_named_turn_before_its_first_scene_still_cancels_its_commit() {
 
 #[test]
 fn a_commit_missing_its_earlier_registration_breaks_only_that_pair() {
-    let jobs = Jobs::default();
-    let (mut shell, heard, stage) = escapable(&jobs);
-    let pair = shell.session.clone().expect("connected");
-    let before = pair.granted();
-    shell.apply(typed_state(
-        kumochi_protocol::message::RunId(6),
-        2,
-        Phase::Thinking,
-    ));
-    shell.apply(scene(1, begin(A), 10));
-    shell.apply(scene(1, commit_frame(A, 0, step(STILL_A)), 20));
-    let ends: Vec<_> = shell
-        .owed
-        .iter()
-        .filter_map(|act| match act {
-            Owed::Act(Act::End(_, session)) => Some(session.generation()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(ends, [pair.generation()]);
-    assert!(shell.session.is_none());
-    assert_eq!(pair.granted(), before + 10);
-    assert_eq!(prepare(&mut shell, &jobs), 0);
-    assert_eq!(controls(&heard), []);
-    assert_eq!(opens(&stage), []);
+    for proof in [
+        typed_state(kumochi_protocol::message::RunId(6), 2, Phase::Thinking),
+        LinkEvent::Data {
+            generation: 1,
+            message: DataToShell::RunEnd { run: RUN },
+            bytes: 5,
+        },
+    ] {
+        let jobs = Jobs::default();
+        let (mut shell, heard, stage) = escapable(&jobs);
+        let pair = shell.session.clone().expect("connected");
+        let before = pair.granted();
+        shell.apply(proof);
+        shell.apply(scene(1, begin(A), 10));
+        shell.apply(scene(1, commit_frame(A, 0, step(STILL_A)), 20));
+        let ends: Vec<_> = shell
+            .owed
+            .iter()
+            .filter_map(|act| match act {
+                Owed::Act(Act::End(_, session)) => Some(session.generation()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ends, [pair.generation()]);
+        assert!(shell.session.is_none());
+        shell.apply(typed_state(RUN, 1, Phase::Thinking));
+        assert_eq!(pair.granted(), before + 10);
+        assert_eq!(prepare(&mut shell, &jobs), 0);
+        assert_eq!(controls(&heard), []);
+        assert_eq!(opens(&stage), []);
+    }
 }
 
 #[test]
@@ -1585,6 +1591,13 @@ fn the_next_turns_drawing_waits_for_its_own_name_not_the_stopped_turns() {
         panic!("only the stopped scene's cut precedes the next drawing");
     };
     shell.stage(stage.cleared(request));
+    shell.apply(LinkEvent::Data {
+        generation: 1,
+        message: DataToShell::RunEnd { run },
+        bytes: 5,
+    });
+    assert_eq!(prepare(&mut shell, &jobs), 0);
+    assert_eq!(pair.granted(), before + 40);
     shell.apply(typed_state(run, 2, Phase::Thinking));
     show(&mut shell, &jobs, &stage);
     assert_eq!(
@@ -1602,7 +1615,7 @@ fn the_next_turns_drawing_waits_for_its_own_name_not_the_stopped_turns() {
             },
         ]
     );
-    assert_eq!(pair.granted(), before + 60);
+    assert_eq!(pair.granted(), before + 65);
     assert!(pair.open());
 }
 

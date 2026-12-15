@@ -2073,8 +2073,9 @@ a clear or disconnection. The admission deadline does not run while waiting for 
 
 `Runs` retains exact IDs only from first registration to raw `RunEnd` on this pair.
 The data reader and both UI consumers preserve the order of a commit and its end. A
-commit already in the presenter keeps its own verdict even after that end. A first state
-whose end arrived early needs no retained ID. The limit is one data window divided by
+commit already in the presenter keeps its own verdict even after that end. An early end
+prevents any new commit for that run, but the first state still resolves a commit received
+before the end and needs no retained ID. The limit is one data window divided by
 the frame header size (131,072 IDs). Each end in flight costs at least six bytes; each
 queued end also costs a queue entry. At turn admission the 512 KiB credit window and
 512 KiB brain queue therefore leave room under that limit for the current run, ending
