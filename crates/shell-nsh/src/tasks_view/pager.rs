@@ -5,10 +5,10 @@ use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::tasks::Open;
 use kumochi_shell_core::threads::Turn;
 use nsh_core::LiveRegion;
-use nsh_core::geometry::Length;
 use nsh_core::element::{
     Accessible, Element, IntoElement, ParentElement, Signal, Styled, element_ref, px, view, when,
 };
+use nsh_core::geometry::Length;
 
 use crate::platform::shell::chat::TasksInput;
 use crate::platform::shell::chat::tasks::{Cards, Pager};

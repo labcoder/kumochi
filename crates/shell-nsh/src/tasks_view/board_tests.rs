@@ -719,6 +719,9 @@ fn an_emptied_page_keeps_its_turns_and_never_says_there_are_no_tasks() {
             ],
             "at {width}"
         );
-        assert!(!all.contains(&"No tasks yet".to_owned()), "at {width}: {all:?}");
+        assert!(
+            !all.contains(&"No tasks yet".to_owned()),
+            "at {width}: {all:?}"
+        );
     }
 }

@@ -410,7 +410,9 @@ fn an_idle_page_s_delete_hold_ends_with_one_read_and_its_turn_offered_again() {
         at,
     );
     assert_eq!(deletes(&heard), [(4, false)]);
-    let held = cards_posted(&mut shell, at).pop().expect("the delete shows");
+    let held = cards_posted(&mut shell, at)
+        .pop()
+        .expect("the delete shows");
     assert_eq!(
         held.pager.map(|pager| (pager.paging.next, pager.loading)),
         Some((true, true)),
@@ -422,7 +424,9 @@ fn an_idle_page_s_delete_hold_ends_with_one_read_and_its_turn_offered_again() {
         panic!("one read of the shown page once the hold ends");
     };
     paged(&mut shell, repair, 4, (None, Some(edge(4))));
-    let cards = cards_posted(&mut shell, end).pop().expect("the page landed");
+    let cards = cards_posted(&mut shell, end)
+        .pop()
+        .expect("the page landed");
     assert_eq!(
         (
             cards.pending(ThreadId(4)),

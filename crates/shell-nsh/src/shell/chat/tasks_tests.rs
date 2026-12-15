@@ -3010,7 +3010,11 @@ fn a_turn_reads_once_and_only_from_the_page_and_visit_it_was_offered_on() {
         .pop()
         .expect("the overview changed");
     assert_eq!(waiting.pager, None, "no turn while typed words wait");
-    assert_eq!(reads(&sent), [], "a press made before the pager went turns nothing");
+    assert_eq!(
+        reads(&sent),
+        [],
+        "a press made before the pager went turns nothing"
+    );
     drop(cards_posted(&mut shell, at + SEARCH_DELAY));
     assert_eq!(
         reads(&sent),

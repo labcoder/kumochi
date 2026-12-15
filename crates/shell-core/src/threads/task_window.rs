@@ -297,7 +297,9 @@ impl Threads {
             {
                 self.moved.remove(&row.id);
             }
-            let at = pending.seek.map_or(PageAt::Threads(pending.after), PageAt::Tasks);
+            let at = pending
+                .seek
+                .map_or(PageAt::Threads(pending.after), PageAt::Tasks);
             self.pages.insert(row.id, at);
         }
     }
