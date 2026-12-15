@@ -62,7 +62,7 @@ mod tests {
     use std::time::Instant;
 
     use async_channel::{Receiver, TryRecvError};
-    use kumochi_protocol::message::{GestureId, Incarnation, ThreadId};
+    use kumochi_protocol::message::{GestureId, Incarnation, ThreadId, ThreadOp};
 
     use super::*;
     use crate::platform::microphone::MicError;
@@ -193,6 +193,111 @@ mod tests {
         }
         assert_eq!(controls.try_recv(), Err(TryRecvError::Empty));
         assert_eq!(runs.take_hold_cancel(), None);
+    }
+
+    fn set_model() -> ControlToBrain {
+        ControlToBrain::ThreadOp(ThreadOp::SetModel {
+            request: 1,
+            thread: ThreadId(1),
+            choice: None,
+        })
+    }
+
+    /// A model change that revoked the watched hold and queued its cancel covers the hold's later
+    /// Runs cancel: the brain hears it once, and the enqueue still counts as accepted, so an
+    /// adopted run's speaker follows. A local revoke, or a change watched on another pair, covers
+    /// nothing. Mutations: don't mark the mutation's cancel; mark a local revoke too.
+    #[test]
+    fn a_model_changes_queued_cancel_covers_only_its_own_hold_on_its_pair() {
+        #[derive(Clone, Copy, Debug)]
+        enum Before {
+            ModelChange,
+            LocalRevoke,
+            WatchedOnAnotherPair,
+        }
+        for before in [
+            Before::ModelChange,
+            Before::LocalRevoke,
+            Before::WatchedOnAnotherPair,
+        ] {
+            let (link, session, mut runs, controls) = recognized_hold();
+            let generation = session.generation();
+            link.track_input(HOLD);
+            let watched = match before {
+                Before::WatchedOnAnotherPair => generation + 1,
+                _ => generation,
+            };
+            link.watch_revoke(HOLD, watched);
+            let mut told = Vec::new();
+            if let Before::LocalRevoke = before {
+                assert!(link.revoke_input_of(HOLD));
+            } else {
+                assert!(link.send_control(&session, set_model()));
+                told.extend(std::iter::from_fn(|| controls.try_recv().ok()));
+                assert_eq!(
+                    told,
+                    [ControlToBrain::GestureCancel { gesture: HOLD }, set_model()]
+                );
+            }
+            assert!(link.was_revoked(HOLD), "{before:?}");
+
+            runs.cancel_hold();
+            let enqueued = enqueue_hold_cancel(&link, Some(&session), &mut runs, None);
+            told.extend(std::iter::from_fn(|| controls.try_recv().ok()));
+            let cancels = (told.iter())
+                .filter(|sent| **sent == ControlToBrain::GestureCancel { gesture: HOLD })
+                .count();
+            let expected = match before {
+                Before::ModelChange | Before::LocalRevoke => 1,
+                Before::WatchedOnAnotherPair => 2,
+            };
+            assert_eq!(cancels, expected, "{before:?}");
+            assert_eq!(enqueued, Enqueued::Accepted, "{before:?}");
+            assert!(session.open(), "{before:?}");
+        }
+    }
+
+    /// The cancel a model change queued for one hold never covers another hold's.
+    #[test]
+    fn a_model_changes_cancel_covers_no_other_hold() {
+        let (link, session, mut runs, controls) = recognized_hold();
+        let other = GestureId(8);
+        link.track_input(other);
+        link.watch_revoke(other, session.generation());
+        assert!(link.send_control(&session, set_model()));
+        let told: Vec<_> = std::iter::from_fn(|| controls.try_recv().ok()).collect();
+        assert_eq!(
+            told,
+            [
+                ControlToBrain::GestureCancel { gesture: other },
+                set_model()
+            ]
+        );
+
+        runs.cancel_hold();
+        let enqueued = enqueue_hold_cancel(&link, Some(&session), &mut runs, None);
+        assert_eq!(enqueued, Enqueued::Accepted);
+        assert_eq!(
+            controls.try_recv(),
+            Ok(ControlToBrain::GestureCancel { gesture: HOLD })
+        );
+        assert_eq!(controls.try_recv(), Err(TryRecvError::Empty));
+    }
+
+    /// The cancel a model change queued on one pair covers nothing on the next.
+    #[test]
+    fn a_model_changes_cancel_covers_nothing_on_the_next_pair() {
+        let (link, session, _runs, controls) = recognized_hold();
+        link.track_input(HOLD);
+        link.watch_revoke(HOLD, session.generation());
+        assert!(link.send_control(&session, set_model()));
+        let cancel = ControlToBrain::GestureCancel { gesture: HOLD };
+        let told: Vec<_> = std::iter::from_fn(|| controls.try_recv().ok()).collect();
+        assert_eq!(told, [cancel.clone(), set_model()]);
+
+        let next = Session::detached(session.generation() + 1, Incarnation(1));
+        assert!(link.send_control(&next, cancel.clone()));
+        assert_eq!(controls.try_recv(), Ok(cancel));
     }
 
     #[test]
