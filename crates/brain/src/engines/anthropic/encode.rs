@@ -89,6 +89,7 @@ pub(crate) enum BodyError {
 /// in the run's memory only.
 pub(crate) struct Conversation {
     head: Map<String, Value>,
+    pub(super) effort: Option<Effort>,
     messages: Vec<String>,
     tag: ConnectionTag,
     prefix: Prefix,
@@ -130,12 +131,6 @@ impl Picture {
 }
 
 impl Conversation {
-    pub(super) fn allows_effort(&self, allowed: Option<Effort>) -> bool {
-        self.head.get("output_config").is_none_or(|config| {
-            allowed.is_some_and(|level| config["effort"].as_str() == Some(effort(level)))
-        })
-    }
-
     /// The body's JSON: the head's fields, then the messages as they were written, and where in
     /// it the picture goes.
     fn wire(&self) -> Result<(Vec<u8>, Option<usize>), BodyError> {
@@ -226,7 +221,7 @@ pub(super) fn admitted_body(
         return Err(BodyError::Envelope);
     };
     head.remove("messages");
-    sealed(head, messages, tag, picture)
+    sealed(head, messages, tag, picture, allowed_effort)
 }
 
 /// The next request of a tool loop: `conversation` unchanged, then `reply` as the assistant's
@@ -260,6 +255,7 @@ fn next_under(
 ) -> Result<(MessagesBody, Conversation), BodyError> {
     let Conversation {
         head,
+        effort,
         mut messages,
         tag: built,
         prefix,
@@ -295,7 +291,7 @@ fn next_under(
         .map(|(call, output)| Ok(tool_result(id(call)?, output)))
         .collect::<Result<Vec<_>, BodyError>>()?;
     messages.push(written(&json!({ "role": "user", "content": results }))?);
-    sealed(head, messages, tag, picture)
+    sealed(head, messages, tag, picture, effort)
 }
 
 fn written(value: &Value) -> Result<String, BodyError> {
@@ -310,6 +306,7 @@ fn sealed(
     messages: Vec<String>,
     tag: ConnectionTag,
     picture: Option<Picture>,
+    effort: Option<Effort>,
 ) -> Result<(MessagesBody, Conversation), BodyError> {
     // Read back only to check pairs and roles; what's sent is `messages` as written.
     let read = messages
@@ -322,6 +319,7 @@ fn sealed(
     }
     let conversation = Conversation {
         head,
+        effort,
         messages,
         tag,
         prefix: Prefix(PREFIXES.fetch_add(1, Ordering::Relaxed)),

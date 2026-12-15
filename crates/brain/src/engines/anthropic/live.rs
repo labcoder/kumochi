@@ -158,7 +158,7 @@ impl Live {
         };
         let capture = state.mapper.capture();
         let ask = async {
-            match gate.ask().await {
+            match gate.ask_anthropic(conversation.effort).await {
                 Answer::Grant(lease) => Some(lease),
                 Answer::Rebuild => None,
             }
@@ -279,7 +279,10 @@ impl Live {
             .filter(|held| {
                 held.run == request.run
                     && held.round + 1 == key.round
-                    && held.conversation.allows_effort(allowed_effort)
+                    && held
+                        .conversation
+                        .effort
+                        .is_none_or(|level| efforts.is_some_and(|set| set.contains(level)))
             })
             .ok_or(())?;
         let model = &request.request.choice.as_ref().ok_or(())?.model;

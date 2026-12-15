@@ -48,7 +48,7 @@ use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::{
     ClearChatOutcome, ConnectionKind, Content, ControlToShell, Cursor, DataToShell, Deleted,
-    Narration, OutputGeneration, PageOf, Phase, RunId, SceneId, SegmentId, SpeechDecision,
+    Effort, Narration, OutputGeneration, PageOf, Phase, RunId, SceneId, SegmentId, SpeechDecision,
     SpeechDispatch, SpeechRetirement, Step, ThreadId, ThreadOp, UserError, WorkingTask,
 };
 
@@ -262,6 +262,13 @@ pub enum Input {
         /// How long its lease may go unsettled, for a send that can go out again until a process
         /// tree ends; capped at `MAX_HOLD`. `None` is `SEND_DEADLINE`.
         hold: Option<Duration>,
+    },
+    /// An Anthropic API-key send whose body sets an explicit effort.
+    AnthropicSendReady {
+        /// The build or job.
+        key: SendKey,
+        /// The effort already encoded in the body.
+        effort: Effort,
     },
     /// The ordered store writer answered a picture authorization.
     ScreenGrantStored {
@@ -1384,11 +1391,10 @@ impl Coordinator {
             Input::Engine { key, event } => self.engine(key, event, &mut effects)?,
             Input::ContextBuilt(built) => self.context_built(built, &mut effects)?,
             Input::SendReady { key, hold } => {
-                let until = hold.map(|hold| tokio::time::Instant::now() + hold.min(MAX_HOLD));
-                match key {
-                    SendKey::Build(key) => self.send_ready(key, until, None, &mut effects),
-                    SendKey::Job(key) => self.job_ready(key, until, &mut effects),
-                }
+                self.request_send(key, hold, None, &mut effects);
+            }
+            Input::AnthropicSendReady { key, effort } => {
+                self.request_send(key, None, Some(effort), &mut effects);
             }
             Input::ScreenGrantStored { lease, result } => {
                 self.screen_grant_stored(lease, result, &mut effects)?;

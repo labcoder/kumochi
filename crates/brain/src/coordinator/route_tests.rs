@@ -635,6 +635,51 @@ pub(crate) fn pictured_run(
     (core, effects)
 }
 
+#[test]
+fn a_pictured_key_send_rechecks_its_effort_after_screen_authorization() {
+    use crate::coordinator::PictureRoutes;
+
+    let (mut core, built) = pictured_run(KEY, PictureRoutes::new(true, false));
+    assert!(started(&built));
+    let key = SendKey::Build(key());
+    let effects = core
+        .handle(Input::AnthropicSendReady {
+            key,
+            effort: Effort::Low,
+        })
+        .expect("current send");
+    let [
+        Effect::Store(StoreOp::GrantScreen { lease }),
+        Effect::ArmSendDeadline { .. },
+    ] = effects.as_slice()
+    else {
+        panic!("expected picture authorization, got {effects:?}");
+    };
+    let Availability::Ready(mut refreshed) = pictured(5, &["m"]) else {
+        unreachable!()
+    };
+    refreshed.models[0].supported_efforts =
+        kumochi_protocol::message::EffortSet::new([Effort::High]);
+    refreshed.models.push(info("other"));
+    assert_eq!(
+        core.handle(Input::Engines(KEY, Availability::Ready(refreshed))),
+        Ok(Vec::new())
+    );
+    let effects = core
+        .handle(Input::ScreenGrantStored {
+            lease: *lease,
+            result: Ok(()),
+        })
+        .expect("current authorization");
+    assert_eq!(failure(&effects), Some(model_unavailable()));
+    assert!(effects.contains(&Effect::Rebuild(key)));
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Grant(_)))
+    );
+}
+
 pub(crate) fn pictured_claude_run(
     available: Availability,
     screen: crate::context::Screen,

@@ -179,7 +179,9 @@ models use adaptive thinking. A reply can carry signed thinking blocks before it
 The key's checked catalog must still offer the selected model. Its exact advertised effort set
 controls whether the selected level goes on the wire; otherwise the field is omitted and the
 provider chooses its default without rewriting the saved choice. A tool continuation keeps the
-sent prefix and does not send if a catalog refresh withdraws its previously sent effort.
+sent prefix, including its effort or absence. The send lease checks the body's explicit effort
+against the current catalog for that exact model, also after picture authorization. A refresh
+that withdraws the effort before the grant drops the body unsent.
 
 The cap is sized from recorded replies, not derived from a bound. At 2,048, Haiku 5.5 spent up to
 1,966 tokens thinking and was cut off before or while writing its `draw` call; the largest drawing
