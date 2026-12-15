@@ -1291,10 +1291,10 @@ index dd30890..05c9bfd 100644
  }
 diff --git a/src/app_window/hosting_tests.rs b/src/app_window/hosting_tests.rs
 new file mode 100644
-index 0000000..cee7c20
+index 0000000..42976e1
 --- /dev/null
 +++ b/src/app_window/hosting_tests.rs
-@@ -0,0 +1,1011 @@
+@@ -0,0 +1,1048 @@
 +// Modified for Kumochi: shader views on visuals (docs/development/shell-nsh.md).
 +//! A fill shader in a see-through window of the app's own: hosted on a
 +//! visual of its own once it settles, drawn again when it moves, and shown
@@ -1936,7 +1936,7 @@ index 0000000..cee7c20
 +    surface.set_shader_renderer_for_test(apart);
 +    let w = Hosting::on(app, MOVING).expect("a shader device");
 +    w.surface().drain();
-+    removed_and_replaced(&w);
++    removed_and_replaced(&w, true);
 +    w.surface().stop();
 +}
 +
@@ -1956,16 +1956,53 @@ index 0000000..cee7c20
 +        )));
 +    let w = Hosting::on(app, MOVING).expect("a shader device");
 +    w.surface().drain();
-+    removed_and_replaced(&w);
++    removed_and_replaced(&w, true);
 +    w.surface().stop();
 +}
 +
-+/// Hosts `w`'s fill, removes its device, and checks the fill is drawn, then
-+/// hosted again on a replacement that renders.
++/// The same with the fill drawn by its window from shared textures when the
++/// device goes: the textures a frame went to keep the removed device until
++/// the window's device is done with them, and then they go too.
 +#[cfg(all(feature = "dx12-shader-recovery", feature = "test-support"))]
-+fn removed_and_replaced(w: &Hosting) {
-+    let _ = w.run_until("hosted");
-+    assert_eq!(w.host(), "hosted");
++#[test]
++#[ignore = "requires a GPU and a process of its own; run cargo test -p nsh-platform-windows --lib a_removed_drawn_device_is_released_and_replaced -- --ignored"]
++fn a_removed_drawn_device_is_released_and_replaced() {
++    if !alone("app_window::hosting_tests::a_removed_drawn_device_is_released_and_replaced") {
++        return;
++    }
++    let app = crate::app::AppView::new(None, Default::default()).unwrap();
++    app.surface()
++        .start(nsh_engine::EngineConfig::new(nsh_engine::App::Rust(
++            nsh_core::element::Root::new::<Still>(|| ()),
++        )));
++    let w = Hosting::on(app, MOVING).expect("a shader device");
++    w.surface().drain();
++    removed_and_replaced(&w, false);
++    w.surface().stop();
++}
++
++/// Hosts `w`'s fill (or has its window draw it once, unhosted), removes its
++/// device, and checks the fill is drawn, then hosted again on a replacement
++/// that renders.
++#[cfg(all(feature = "dx12-shader-recovery", feature = "test-support"))]
++fn removed_and_replaced(w: &Hosting, hosted: bool) {
++    if hosted {
++        let _ = w.run_until("hosted");
++        assert_eq!(w.host(), "hosted");
++    } else {
++        let drawn = bitmaps_for_test();
++        for _ in 0..400 {
++            if w.window.invalid.get() {
++                w.paint();
++            }
++            if bitmaps_for_test() > drawn {
++                break;
++            }
++            w.tick();
++        }
++        assert!(bitmaps_for_test() > drawn, "its window drew it");
++        assert_eq!(w.host(), "drawn");
++    }
 +    let old = w.surface().shader_renderer().expect("the device");
 +    assert!(old.remove_dx12_for_test(), "a DX12 device, removed");
 +    // Every holder lets go of a removed device before its replacement opens.
@@ -4703,7 +4740,7 @@ index 0000000..94235fc
 +    }
 +}
 diff --git a/src/shader.rs b/src/shader.rs
-index f0545e4..dd873ca 100644
+index f0545e4..b915ad4 100644
 --- a/src/shader.rs
 +++ b/src/shader.rs
 @@ -1,3 +1,4 @@
@@ -4739,10 +4776,79 @@ index f0545e4..dd873ca 100644
  }
  
  /// A frame as a Direct2D bitmap.
-@@ -463,6 +478,47 @@ pub(crate) fn clear_thread_cache() {
+@@ -163,6 +178,8 @@ struct Opened {
+     /// The device generation they were opened in.
+     generation: u64,
+     fence: ID3D11Fence,
++    /// The last value it was asked to signal.
++    last: u64,
+     /// The bitmaps by texture handle.
+     bitmaps: Vec<(usize, ID2D1Bitmap1)>,
+ }
+@@ -190,6 +207,7 @@ fn open(
+                 set: shared.set,
+                 generation,
+                 fence,
++                last: 0,
+                 bitmaps: Vec::new(),
+             }
+         }
+@@ -220,6 +238,7 @@ fn open(
+             bitmap
+         }
+     };
++    opened.last = opened.last.max(shared.value);
+     SIGNALS.with(|s| {
+         s.borrow_mut()
+             .push((opened.fence.clone(), shared.value, generation))
+@@ -463,6 +482,91 @@ pub(crate) fn clear_thread_cache() {
      let _ = SIGNALS.try_with(|s| s.borrow_mut().clear());
  }
  
++/// The window device's copies of the shared textures' fences, each with the last value it was
++/// asked to signal: once each passed it, that device is done with the textures.
++struct Consumers(Vec<(ID3D11Fence, u64)>);
++
++// SAFETY: a fence's methods are free-threaded; only `GetCompletedValue` is called.
++unsafe impl Send for Consumers {}
++
++impl Consumers {
++    fn at_rest(&self) -> bool {
++        self.0.iter().all(|(fence, last)| {
++            // SAFETY: a read-only query on a fence this holds; a removed device's reads MAX.
++            let completed = unsafe { fence.GetCompletedValue() };
++            completed >= *last
++        })
++    }
++}
++
++/// Whether the window's device is done with the shared textures `surface`'s views opened, for
++/// the lost device's replacement ([`Renderer::replace_dx12`]); taken before
++/// [`detach_renderer`] forgets them. Submits the signals the device holds.
++pub(crate) fn consumers(surface: &Surface) -> impl Fn() -> bool + Send + 'static {
++    let fences: Vec<_> = surface
++        .shader_views
++        .borrow()
++        .iter()
++        .filter_map(|v| v.upgrade())
++        .filter_map(|view| {
++            let state = view.try_state()?;
++            let opened = state.shader.as_ref()?.opened.borrow();
++            opened.as_ref().map(|o| (o.fence.clone(), o.last))
++        })
++        .collect();
++    if !fences.is_empty()
++        && let Ok(gfx) = crate::gfx::get()
++        // SAFETY: a COM call on the live device.
++        && let Ok(context) = unsafe { gfx.d3d.GetImmediateContext() }
++    {
++        // SAFETY: submits what the immediate context holds, the fences' signals among it.
++        unsafe { context.Flush() };
++    }
++    let consumers = Consumers(fences);
++    move || consumers.at_rest()
++}
++
 +/// Disconnects every view from the removed generation; the replacement reattaches live layers
 +/// ([`renderer_opened`]). A deletion can leave its view painting after the mounter has
 +/// forgotten its id, so detach by view identity.
@@ -4787,7 +4893,7 @@ index f0545e4..dd873ca 100644
  fn is_screen(role: Option<ShaderRole>) -> bool {
      matches!(
          role,
-@@ -527,7 +583,12 @@ pub(crate) fn set(surface: &Rc<Surface>, view: &NshView, layer: Option<Arc<Shade
+@@ -527,7 +631,12 @@ pub(crate) fn set(surface: &Rc<Surface>, view: &NshView, layer: Option<Arc<Shade
              return;
          }
          let shader = state.shader.get_or_insert_with(Default::default);
@@ -4801,7 +4907,7 @@ index f0545e4..dd873ca 100644
          if layer.is_some() && shader.renderer.is_none() {
              shader.renderer = surface.shader_renderer();
              // A texture on another adapter fails to open and sends the view
-@@ -535,9 +596,11 @@ pub(crate) fn set(surface: &Rc<Surface>, view: &NshView, layer: Option<Arc<Shade
+@@ -535,9 +644,11 @@ pub(crate) fn set(surface: &Rc<Surface>, view: &NshView, layer: Option<Arc<Shade
              shader.view.show_on_surfaces(true);
          }
          if layer.is_none() {
@@ -4813,7 +4919,7 @@ index f0545e4..dd873ca 100644
          }
          shader.owner = (screen && layer.is_some()).then(|| view.id());
          shader.given = [None; 4];
-@@ -633,9 +696,11 @@ pub(crate) fn resized(view: &NshView) {
+@@ -633,9 +744,11 @@ pub(crate) fn resized(view: &NshView) {
                  shader.pictured = None;
                  true
              }
@@ -4826,7 +4932,7 @@ index f0545e4..dd873ca 100644
          }
      };
      if redraw {
-@@ -834,10 +899,14 @@ fn tick(view: &NshView) {
+@@ -834,10 +947,14 @@ fn tick(view: &NshView) {
          (surface, initial_deadline, tick_gen)
      };
      let id = view.id();
@@ -4841,7 +4947,7 @@ index f0545e4..dd873ca 100644
          let stale = view
              .state()
              .shader
-@@ -915,13 +984,14 @@ fn frame(surface: &Rc<Surface>, view: &NshView) -> crate::surface::Next {
+@@ -915,13 +1032,14 @@ fn frame(surface: &Rc<Surface>, view: &NshView) -> crate::surface::Next {
              return Next::Done;
          };
          let had_transition = shader.view.has_transition();
@@ -4862,7 +4968,7 @@ index f0545e4..dd873ca 100644
          let now = Instant::now();
          let new = shader
              .view
-@@ -932,6 +1002,9 @@ fn frame(surface: &Rc<Surface>, view: &NshView) -> crate::surface::Next {
+@@ -932,6 +1050,9 @@ fn frame(surface: &Rc<Surface>, view: &NshView) -> crate::surface::Next {
              surface.control(|control| control.shader_first_frame(id, revision));
          }
          let ended = had_transition && !shader.view.has_transition();
@@ -4872,7 +4978,7 @@ index f0545e4..dd873ca 100644
          if collapsed {
              *shader.drawn.get_mut() = None;
              *shader.opened.get_mut() = None;
-@@ -959,6 +1032,12 @@ fn frame(surface: &Rc<Surface>, view: &NshView) -> crate::surface::Next {
+@@ -959,6 +1080,12 @@ fn frame(surface: &Rc<Surface>, view: &NshView) -> crate::surface::Next {
      }
  }
  
@@ -4885,7 +4991,7 @@ index f0545e4..dd873ca 100644
  /// Whether `view` may show: attached to its surface, with neither it nor
  /// an ancestor hidden or concealed (screens below the top one).
  fn in_sight(view: &NshView) -> bool {
-@@ -992,6 +1071,19 @@ fn in_sight_on(surface: &Surface, view: &NshView) -> bool {
+@@ -992,6 +1119,19 @@ fn in_sight_on(surface: &Surface, view: &NshView) -> bool {
      hwnd.is_invalid() || (crate::system::window_shown(hwnd) && crate::presence::screen_seen())
  }
  
@@ -4905,7 +5011,7 @@ index f0545e4..dd873ca 100644
  /// Starts the shader views that came into sight (before every frame of a
  /// window is drawn), and sends those whose shared texture could not be
  /// opened back to reading their frames back.
-@@ -1040,8 +1132,16 @@ pub(crate) fn reveal() {
+@@ -1040,8 +1180,16 @@ pub(crate) fn reveal() {
          shown
      });
      for view in shown {
@@ -4923,7 +5029,7 @@ index f0545e4..dd873ca 100644
          }
          tick(&view);
      }
-@@ -1063,10 +1163,17 @@ fn draw_bitmap(cx: &DrawCx<'_>, bitmap: &ID2D1Bitmap1, frame: Size<Points>, o: f
+@@ -1063,10 +1211,17 @@ fn draw_bitmap(cx: &DrawCx<'_>, bitmap: &ID2D1Bitmap1, frame: Size<Points>, o: f
      };
  }
  
@@ -4943,7 +5049,7 @@ index f0545e4..dd873ca 100644
      let Some(shader) = state.shader.as_ref() else {
          return;
      };
-@@ -1077,12 +1184,15 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
+@@ -1077,12 +1232,15 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
      if w <= 0.0 || h <= 0.0 {
          return;
      }
@@ -4966,7 +5072,7 @@ index f0545e4..dd873ca 100644
  
  /// Whether `state` draws its children through its shader now
 diff --git a/src/surface.rs b/src/surface.rs
-index ad903ef..363cd34 100644
+index ad903ef..9ba267a 100644
 --- a/src/surface.rs
 +++ b/src/surface.rs
 @@ -1,3 +1,4 @@
@@ -5197,7 +5303,7 @@ index ad903ef..363cd34 100644
      /// A worker wake never changes the engine's wake flag. A nested message
      /// during a batch or resize drain leaves delivery to its outer drain.
      pub(crate) fn shader_ready(&self) {
-@@ -527,6 +639,82 @@ impl Surface {
+@@ -527,6 +639,89 @@ impl Surface {
          }
      }
  
@@ -5220,11 +5326,16 @@ index ad903ef..363cd34 100644
 +    }
 +
 +    /// Detaches every view from the lost device, then hands it to `replace`,
-+    /// which opens its replacement: Direct3D 12 opens no new device on the
++    /// which opens its replacement once the window's device is done with the
++    /// textures the views opened: Direct3D 12 opens no new device on the
 +    /// adapter of the process's own removed device while it still lives.
 +    fn lose_shader(
 +        self: &Rc<Self>,
-+        replace: impl FnOnce(Renderer, Box<dyn FnOnce(Option<Renderer>) + Send>) -> bool,
++        replace: impl FnOnce(
++            Renderer,
++            Box<dyn Fn() -> bool + Send>,
++            Box<dyn FnOnce(Option<Renderer>) + Send>,
++        ) -> bool,
 +    ) {
 +        let (ack, applied) = crossbeam_channel::bounded(1);
 +        let (tx, result) = crossbeam_channel::bounded(1);
@@ -5243,6 +5354,7 @@ index ad903ef..363cd34 100644
 +            &mut *self.shader_device.borrow_mut(),
 +            ShaderDevice::Open(None),
 +        );
++        let at_rest = crate::shader::consumers(self);
 +        crate::navigation::device_lost(self);
 +        crate::shader::detach_renderer(self);
 +        let old = match old {
@@ -5256,6 +5368,7 @@ index ad903ef..363cd34 100644
 +        if let Some(old) = old
 +            && replace(
 +                old,
++                Box::new(at_rest),
 +                Box::new(move |candidate| {
 +                    // A successful proof runs on the device worker. A failed thread start can
 +                    // call back synchronously with None, which must never wait on the UI.
@@ -5280,7 +5393,7 @@ index ad903ef..363cd34 100644
      /// Settles [`Surface::shader_renderer`] as opened without a device, as
      /// on a machine with none (tests open no GPU device).
      #[cfg(test)]
-@@ -534,6 +722,13 @@ impl Surface {
+@@ -534,6 +729,13 @@ impl Surface {
          *self.shader_device.borrow_mut() = ShaderDevice::Open(None);
      }
  
@@ -5294,7 +5407,7 @@ index ad903ef..363cd34 100644
      /// A drawing fixture without a running message loop needs the settled
      /// device, not the fallback used during startup.
      #[cfg(test)]
-@@ -541,9 +736,11 @@ impl Surface {
+@@ -541,9 +743,11 @@ impl Surface {
          let _ = self.shader_renderer();
          let renderer = match &*self.shader_device.borrow() {
              ShaderDevice::Open(renderer) => return renderer.is_some(),
@@ -5309,7 +5422,7 @@ index ad903ef..363cd34 100644
              ShaderDevice::Unopened => panic!("device open did not start"),
          };
          let available = renderer.is_some();
-@@ -704,6 +901,7 @@ impl Surface {
+@@ -704,6 +908,7 @@ impl Surface {
      /// Starts `config`'s app, replacing what ran.
      pub(crate) fn start(self: &Rc<Self>, mut config: EngineConfig) {
          self.stop();
@@ -5317,7 +5430,7 @@ index ad903ef..363cd34 100644
          // The main window's state and the displays are known from the
          // first frame on (an embedded surface's window is the host's).
          let top_level = crate::window_state::top_level(self.hwnd());
-@@ -713,7 +911,7 @@ impl Surface {
+@@ -713,7 +918,7 @@ impl Surface {
          let displays = top_level.then(crate::window_state::displays);
          let env = self.environment.get();
          config.viewport = env.window;
@@ -5326,7 +5439,7 @@ index ad903ef..363cd34 100644
          // A test session's app: the test's storage, network and trace.
          #[cfg(feature = "dev")]
          if let Some(model) = &*self.test_model.borrow() {
-@@ -726,6 +924,7 @@ impl Surface {
+@@ -726,6 +931,7 @@ impl Surface {
              tx,
              pending: pending.clone(),
          };
@@ -5334,7 +5447,7 @@ index ad903ef..363cd34 100644
          *self.rx.borrow_mut() = Some(rx);
          *self.pending.borrow_mut() = pending;
          let family = crate::text::ui_family();
-@@ -735,6 +934,9 @@ impl Surface {
+@@ -735,6 +941,9 @@ impl Surface {
          let tokens = self.host_tokens.borrow().clone();
          let launch = self.launch_links.take();
          let setup = |control: &EngineControl| {
@@ -5344,7 +5457,7 @@ index ad903ef..363cd34 100644
              if tokens.is_some() {
                  control.set_tokens(tokens);
              }
-@@ -784,9 +986,14 @@ impl Surface {
+@@ -784,9 +993,14 @@ impl Surface {
              return;
          }
          self.stop_deferred.set(false);
@@ -5361,7 +5474,7 @@ index ad903ef..363cd34 100644
          crate::quit_request::stopped(self);
          // Dropping the engine joins its thread.
          self.control.borrow_mut().take();
-@@ -842,6 +1049,21 @@ impl Surface {
+@@ -842,6 +1056,21 @@ impl Surface {
          self.control(|c| c.dispatch_event(id, kind, payload));
      }
  
@@ -5383,7 +5496,7 @@ index ad903ef..363cd34 100644
      /// A queue as an engine's ([`Surface::start`]'s sink) for a test
      /// without one: what it is sent wakes the window and is drained there.
      #[cfg(test)]
-@@ -896,11 +1118,25 @@ impl Surface {
+@@ -896,11 +1125,25 @@ impl Surface {
          // The embedding app's settings over the system's.
          self.host_environment.get().apply(&mut environment);
          if self.environment.replace(environment) != environment {
@@ -5410,7 +5523,7 @@ index ad903ef..363cd34 100644
      /// Tells the engine the window size and scale the app sees
      /// (`windowSize()`, `pixelRatio()`, the size classes): its primary
      /// window's, the first of its own windows still open
-@@ -924,7 +1160,7 @@ impl Surface {
+@@ -924,7 +1167,7 @@ impl Surface {
          // (`set_environment` applies it again), which a live resize would
          // otherwise do on every step.
          self.environment.set(env);
@@ -5419,7 +5532,7 @@ index ad903ef..363cd34 100644
      }
  
      /// The window's client area is `pixels` big at `scale` pixels per point.
-@@ -1193,6 +1429,7 @@ impl Surface {
+@@ -1193,6 +1436,7 @@ impl Surface {
                  self.0.set(false);
              }
          }
@@ -5427,7 +5540,7 @@ index ad903ef..363cd34 100644
          self.invalid.set(false);
          let deferred = {
              self.painting.set(true);
-@@ -1290,14 +1527,28 @@ impl Surface {
+@@ -1290,14 +1534,28 @@ impl Surface {
  
      /// The composed items the frame just shown drew, where they go, and
      /// the layers it drew (how many items are below each): tells them, and
@@ -5459,7 +5572,7 @@ index ad903ef..363cd34 100644
      }
  
      /// Applies what the engine sent (`WM_NSH_WAKE`).
-@@ -1339,6 +1590,7 @@ impl Surface {
+@@ -1339,6 +1597,7 @@ impl Surface {
              .as_ref()
              .map(|_| std::time::Instant::now());
          self.pending.borrow().store(false, Ordering::Release);
@@ -5467,7 +5580,7 @@ index ad903ef..363cd34 100644
          let messages: Vec<Message> = match &*self.rx.borrow() {
              Some(rx) => rx.try_iter().collect(),
              None => return,
-@@ -1367,6 +1619,9 @@ impl Surface {
+@@ -1367,6 +1626,9 @@ impl Surface {
      /// Handles what the engine sent; true when it applied a batch.
      fn handle(self: &Rc<Self>, message: Message) -> bool {
          match message {
@@ -5477,7 +5590,7 @@ index ad903ef..363cd34 100644
              Message::Batch(batch) => {
                  self.apply(&batch);
                  return true;
-@@ -1699,6 +1954,7 @@ impl Surface {
+@@ -1699,6 +1961,7 @@ impl Surface {
          if self.mounter.try_borrow_mut().is_err() {
              return;
          }
@@ -5485,7 +5598,7 @@ index ad903ef..363cd34 100644
          let started = self
              .fps
              .borrow()
-@@ -1809,20 +2065,25 @@ pub(crate) fn items_placed(
+@@ -1809,20 +2072,25 @@ pub(crate) fn items_placed(
  /// The composed items a window's frame drew (`last`: what its last frame
  /// drew), where they go, and its layers: tells them, and the ones no
  /// longer drawn, and stacks them in `composition`
@@ -5514,7 +5627,7 @@ index ad903ef..363cd34 100644
      }
      for item in &old {
          if !composed.iter().any(|c| Rc::ptr_eq(&c.item, item)) {
-@@ -1836,7 +2097,11 @@ pub(crate) fn composed_placed(
+@@ -1836,7 +2104,11 @@ pub(crate) fn composed_placed(
      }
      if let Some(composition) = composition {
          composition.arrange(&visuals, layers);
@@ -5526,7 +5639,7 @@ index ad903ef..363cd34 100644
  }
  
  /// What changed in a window since its last frame: the main window's
-@@ -2195,6 +2460,66 @@ mod tests {
+@@ -2195,6 +2467,66 @@ mod tests {
          assert!(!surface.wants_frames());
      }
  
@@ -5593,7 +5706,7 @@ index ad903ef..363cd34 100644
      #[test]
      fn a_sent_shader_wake_returns_to_the_loop_before_installing() {
          let surface = Surface::new(Environment::default());
-@@ -2288,6 +2613,18 @@ mod tests {
+@@ -2288,6 +2620,18 @@ mod tests {
              *surface.shader_device.borrow(),
              ShaderDevice::Unopened
          ));
@@ -5612,7 +5725,7 @@ index ad903ef..363cd34 100644
      }
  
      #[test]
-@@ -2653,6 +2990,78 @@ mod tests {
+@@ -2653,6 +2997,78 @@ mod tests {
          nsh_core::prelude::view()
      }
  
@@ -5657,7 +5770,7 @@ index ad903ef..363cd34 100644
 +        mounted("ink", "plain");
 +        let (verified, entered) = crossbeam_channel::bounded(0);
 +        let mut worker = None;
-+        surface.lose_shader(|candidate, reply| {
++        surface.lose_shader(|candidate, _, reply| {
 +            worker = Some(std::thread::spawn(move || {
 +                verified.send(()).unwrap();
 +                reply(Some(candidate));
@@ -5682,7 +5795,7 @@ index ad903ef..363cd34 100644
 +        surface.handle(marker);
 +        worker.unwrap().join().unwrap();
 +        mounted("ink", "plain");
-+        surface.lose_shader(|_, _| false);
++        surface.lose_shader(|_, _, _| false);
 +        mounted("plain", "ink");
 +        assert!(!surface.engine_environment().shaders);
 +        surface.stop();
@@ -8066,7 +8179,7 @@ index f51d4f2..3a3eb32 100644
          || state.style.windows_backdrop.is_some()
          || state.style.blend_mode != BlendMode::Normal
 diff --git a/src/file_requests.rs b/src/file_requests.rs
-index 59b682139..04a81d66c 100644
+index 59b6821..04a81d6 100644
 --- a/src/file_requests.rs
 +++ b/src/file_requests.rs
 @@ -57,8 +57,18 @@ pub(crate) fn request(surface: &Rc<Surface>, id: u32, request: &FileRequest) {

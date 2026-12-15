@@ -34,7 +34,7 @@ use std::sync::{
 };
 
 use windows::Win32::{
-    Foundation::{CloseHandle, GENERIC_ALL, HANDLE},
+    Foundation::{CloseHandle, GENERIC_ALL, HANDLE, HMODULE},
     Graphics::{
         Direct3D12::{
             D3D12_FENCE_FLAG_SHARED, D3D12_HEAP_FLAG_SHARED, D3D12_HEAP_PROPERTIES,
@@ -45,7 +45,9 @@ use windows::Win32::{
         },
         Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC},
     },
+    System::LibraryLoader::GetModuleHandleExW,
 };
+use windows::core::{Owned, w};
 
 use crate::shader_frame::SharedTexture;
 
@@ -72,9 +74,8 @@ mod state {
 /// backend signals it after each frame that drew one of the view's
 /// textures.
 struct Fence {
-    // Dropped before the device that made it, which may go with it.
-    fence: ID3D12Fence,
     device: ID3D12Device,
+    fence: ID3D12Fence,
     handle: HANDLE,
     /// The value the backend signals after the next frame that draws.
     next: AtomicU64,
@@ -186,6 +187,7 @@ impl Drop for Surfaces {
             let retired = Retired {
                 _slots: std::mem::take(&mut self.slots),
                 _fence: self.fence.take(),
+                _runtime: runtime(),
             };
             RETIRED
                 .lock()
@@ -200,6 +202,18 @@ impl Drop for Surfaces {
 struct Retired {
     _slots: Vec<Slot>,
     _fence: Option<Fence>,
+    /// Direct3D 12's loader, which their release calls into: wgpu frees it with the lost
+    /// device's instance. Dropped after them.
+    _runtime: Option<Owned<HMODULE>>,
+}
+
+/// A reference to the loaded `d3d12.dll`.
+fn runtime() -> Option<Owned<HMODULE>> {
+    let mut module = HMODULE::default();
+    // SAFETY: takes a reference to a module this process loaded, written to a local.
+    unsafe { GetModuleHandleExW(0, w!("d3d12.dll"), &mut module) }.ok()?;
+    // SAFETY: the call above took one reference, which `Owned` frees once.
+    Some(unsafe { Owned::new(module) })
 }
 
 // SAFETY: as for `Surfaces`: NT handles and free-threaded Direct3D 12 objects, only dropped.
