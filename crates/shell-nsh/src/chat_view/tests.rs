@@ -1452,6 +1452,10 @@ fn publish_during_thumb_drag(m: &mut Mounted, thumb: &ThumbHost) {
         m.physical_sample().offset.y.0,
         m.end()
     );
+}
+
+fn finish_thumb_drag(m: &mut Mounted, thumb: &ThumbHost) {
+    let end = thumb.state.borrow().y.0;
     scroll::thumb_move(thumb, point(px(0.0), px(-20.0)));
     let up = thumb.state.borrow().y.0;
     assert!(up < end - 1.0, "the held thumb moves up: {end} -> {up}");
@@ -1468,6 +1472,42 @@ fn a_held_chat_thumb_survives_a_row_arriving() {
     stream(&mut m, "A new answer arrived.");
     publish_during_thumb_drag(&mut m, &thumb);
     assert!(m.end() > old_end, "the arriving row grew the list");
+    finish_thumb_drag(&mut m, &thumb);
+}
+
+#[test]
+fn a_held_chat_thumb_follows_a_new_row_as_the_full_window_rotates() {
+    let mut m = Mounted::ending_at(4, 1199);
+    assert_eq!(m.window(), (1000, 1199));
+    m.move_to(0.0);
+    m.settle();
+    assert!(m.tall_row_height() > 82.0);
+    let thumb = hold_thumb_at_end(&mut m);
+    let old_end = m.end();
+    m.chat.fixture_update(|threads, _| {
+        threads.run_state(MAIN);
+        reply(threads, &older(None), 1151..=1200, Some(1151));
+    });
+    publish_during_thumb_drag(&mut m, &thumb);
+    assert_eq!(m.window(), (1001, 1200));
+    assert!(
+        m.end() < old_end - 82.0,
+        "evicting the tall row shrinks the end"
+    );
+    assert_eq!(m.button("Latest ↓"), None);
+    let newest = m
+        .props
+        .iter()
+        .find_map(|(&id, p)| {
+            (p.accessibility.label.as_deref()
+                == Some("You: Row 1200 with text that wraps at a narrow width."))
+            .then_some(id)
+        })
+        .expect("newest message is mounted");
+    let newest = m.core.measure(newest).expect("newest message bounds");
+    let list = m.core.measure(m.list()).expect("list viewport");
+    assert!(newest.page.y + newest.frame.size.height <= list.page.y + list.frame.size.height);
+    finish_thumb_drag(&mut m, &thumb);
 }
 
 #[test]
@@ -1504,6 +1544,7 @@ fn a_held_chat_thumb_survives_the_live_answer_becoming_stored() {
     });
     publish_during_thumb_drag(&mut m, &thumb);
     assert_eq!(m.window().1, 251, "storage owns the final answer");
+    finish_thumb_drag(&mut m, &thumb);
 }
 
 #[test]

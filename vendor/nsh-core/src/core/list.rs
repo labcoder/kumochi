@@ -2335,17 +2335,16 @@ impl ListState {
             // command to pin and follow while its rows are measured.
             let opening = bottom && was.is_nan();
             let distance = was - (self.offset - kept);
-            // Rows above the viewport shrinking while visible ones grow can
-            // leave the end where it was and the offset short of it.
+            // Keeping visible rows in place can leave the offset short of
+            // the end even when the total height did not grow.
             // A negative distance is native overscroll, not a row falling
             // short of the end. Let the platform finish its drag and bounce
             // instead of sending a competing ScrollBy on every report.
             let settle = bottom && (0.0..=PIN_SLACK).contains(&distance);
-            let shrank_past_offset = end < was && end < self.offset && distance >= 0.0;
+            let reconcile = distance >= 0.0
+                && ((kept < 0.0 && end > was + kept) || (end < was && end < self.offset));
             if !opening
-                && (was.is_nan()
-                    || distance > threshold
-                    || (end <= was && !settle && !shrank_past_offset))
+                && (was.is_nan() || distance > threshold || (end <= was && !settle && !reconcile))
             {
                 return 0.0;
             }
@@ -3467,6 +3466,33 @@ mod tests {
         let kept = l.measured(20, 30.0);
         assert_eq!(l.anchor_end(kept), 0.0, "leave native overscroll alone");
         assert_eq!(l.offset, 445.0);
+    }
+
+    #[test]
+    fn a_keyed_window_rotating_at_the_end_keeps_following() {
+        let diff =
+            ListDiff::new(&(0..20).collect::<Vec<_>>(), &(1..21).collect::<Vec<_>>()).unwrap();
+        for (offset, correction, expected) in [
+            (1240.0, 82.0, 1240.0),
+            (1160.0, 0.0, 1078.0),
+            (1245.0, 0.0, 1163.0),
+        ] {
+            let mut l = list(20, 82.0, 400.0);
+            l.follow_end = Some(1.0);
+            for i in 0..20 {
+                l.measured(i, 82.0);
+            }
+            l.anchor_end(0.0);
+            l.reported(offset, 0);
+            l.reorder(&diff);
+            assert_eq!(l.measured(19, 82.0), 0.0);
+            let kept = l.take_splice_anchor();
+            assert_eq!(kept, -82.0);
+            assert_eq!(l.own_end(), 1240.0);
+            assert_eq!(l.offset, offset + kept);
+            assert_eq!(l.anchor_end(kept), correction, "starting offset {offset}");
+            assert_eq!(l.offset, expected);
+        }
     }
 
     #[test]
