@@ -1160,6 +1160,28 @@ pub fn batch<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
+/// Holds what app code the core calls lets go until it returns
+/// ([`r::enter_hold`]), on normal return and unwind alike; nothing where no
+/// graph is entered.
+pub(crate) struct HoldGuard(Option<(u32, u32)>);
+
+impl HoldGuard {
+    #[inline(never)]
+    pub(crate) fn enter() -> Self {
+        let entered = !CURRENT.with(Cell::get).is_null();
+        Self(entered.then(|| r::enter_hold(Rust)))
+    }
+}
+
+impl Drop for HoldGuard {
+    #[inline(never)]
+    fn drop(&mut self) {
+        if let Some(saved) = self.0 {
+            r::leave_hold(Rust, saved);
+        }
+    }
+}
+
 /// Restores the listener saved on entering an untracked scope, on normal
 /// return and unwind alike.
 struct UntrackedGuard(r::SavedOwner);

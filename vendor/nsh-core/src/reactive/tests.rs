@@ -1074,6 +1074,33 @@ fn bench_reactive_updates() {
     }
 }
 
+/// A root a run lets go is freed at once, so the next root takes its slot: a region making its root
+/// again in place relies on that, as what was made under the old root finds the new one there.
+#[test]
+fn a_root_let_go_during_a_run_is_made_again_in_its_slot() {
+    let trigger = signal(0);
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let s = seen.clone();
+    let reader = computed(move || {
+        if get(trigger) == 1 {
+            let (old, ()) = with_root(Test, || ());
+            dispose_owner(Test, old);
+            let (new, ()) = with_root(Test, || ());
+            s.borrow_mut().push((old, new));
+            dispose_owner(Test, new);
+        }
+        0
+    });
+    set(trigger, 1);
+    let roots = seen.borrow().clone();
+    assert_eq!(roots.len(), 1);
+    assert_eq!(
+        roots[0].0, roots[0].1,
+        "the new root took the old one's slot"
+    );
+    dispose(Test, reader);
+}
+
 /// A node a run lets go keeps its slot, generation and value until the outermost run returns, so
 /// a read later in that run finds its last value; then the slot is freed.
 #[test]

@@ -88,9 +88,14 @@ impl fmt::Display for ComponentError {
     }
 }
 
-/// Runs component code, catching a panic as its message.
+/// Runs component code, catching a panic as its message. What it lets go
+/// (a listener closing its own view) stays readable until it returns.
 pub(crate) fn caught<R>(f: impl FnOnce() -> R) -> Result<R, String> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(panic_message)
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _hold = super::reactive::HoldGuard::enter();
+        f()
+    }))
+    .map_err(panic_message)
 }
 
 /// The message of a panic's payload.
