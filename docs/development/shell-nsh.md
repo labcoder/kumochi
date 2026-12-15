@@ -96,9 +96,31 @@ after that, or after the quit, nothing fills it again. The link never relaunches
 Retry: its `Failed` quits, and so does an erase, which ends it `Lost`; the owner opens the app
 again (a `shortcut:` until a relaunch owner is chosen).
 
-`Mac::run` runs `run_app` on the main thread as an accessory app (no Dock icon or app menu),
-with NativeShell's image cache off and the dock's and the typing panel's markers as its native components. The root asks NativeShell for
-the system's quit requests too, so logout, restart and shutdown run the one quit. The quit's last
+`Mac::run` starts `run_app` on the main thread as an accessory app (no Dock icon or app menu),
+with NativeShell's image cache off and the dock's and the typing panel's markers as its native components.
+The shared root supplies the app window (including Welcome) and the Chat/Settings pop-out to the
+Mac switcher. NativeShell's `taskbar` attribute alone doesn't put the app in the macOS Dock:
+the switcher asks AppKit for regular activation policy while either window is open, and accessory
+again when the last one closes or returns to the dock. A refused policy gets one more main-thread
+turn, only while still current; a second refusal logs a warning without blocking the windows.
+NativeShell can report a hidden app window
+before its first frame. Only its first shown or minimized state admits that opening to the switcher;
+switching away or hiding the entire app later doesn't retire it. A Dock reopen targets an existing
+normal window, preferring a non-minimized one, never the ambient dock, panel or quit dialog.
+NativeShell's Mac-only `Reopen` request rechecks that the app is active and unhidden with no key
+window before raising or restoring its target. It runs outside the mount batch so a resize on
+restore can apply its layout. A minimized window deminiaturizes first; the adapter checks the
+window and keyboard again before making it key. Both checks require a live window watch and
+reject a hide still waiting for full screen to end. Unlike explicit `Focus`, this never activates
+the app, so a delayed request can't take back the keyboard after a switch away.
+
+The Mac runner's `on_user_quit` hook sends Quit from the Dock, app menu or Command-Q to the
+same pump decision as tray Quit, including the working-task warning and Cancel. AppKit's
+ordinary termination request is cancelled while the shell decides. NativeShell checks the
+`aevt`/`quit` Apple event's `why?` parameter (falling back to the attribute). Only actual
+logout (`rlgo`), restart (`rest`) and shutdown (`shut`) reach the root's system quit listener,
+with the system reply pending. Quit All, missing and unknown reasons remain user quits.
+The quit's last
 step, `Host::release`, empties the slot on the blocking pool: the log closes, then the lock is
 released. The quit writes nothing after it; a later line from NativeShell's teardown or the link's
 worker is dropped. Closing joins the log's writer, which only the backstop's quit grace bounds. An ordinary quit then returns from `run_app`, which always
@@ -261,6 +283,9 @@ The pop-out and the quit question still answer dormant.
 **The menu bar item.** `macos/tray.rs` shows the tray through NativeShell's `set_tray`. It's set by
 `Dock::tooltip`, which the root's status effect calls on the engine thread, so the item exists
 from the root's mount, while the link is still starting.
+- **Icon.** The Mac adapter embeds the shipped `assets/icon/tray-dark-32.png` and opts in to
+  NativeShell's tray template. AppKit tints it for the menu bar at 18 points without the SVG
+  decoder. Ordinary color icons and the application icon are unchanged.
 - **Clicks.** The item has no permanent menu. A click sends `TrayMenu` with the clicked item's
   binding and center in screen points. The pump admits the menu, holding capture, as it does on Windows.
   `Dock::tray_menu` then opens `popup_tray_menu` for that item, even if the pointer has moved.
@@ -2933,8 +2958,13 @@ applies each call's steps at once.
 
 ## Quit
 
-The tray asks for confirmation only when the current brain says a task is Working and the
-confirmed warning preference is enabled. An ordinary reply is not a task. The separate question
+The tray, Settings and native Mac user Quit share one confirmation decision: ask only when
+the current brain says a task is Working and the confirmed warning preference is enabled.
+An ordinary reply is not a task. Quit replaces a menu still waiting on capture. Once a menu
+is requested, its ticket holds one Quit until the matching menu dismissal; a stale dismissal
+can't release it and a late selection can't displace it. Further Quit requests don't duplicate
+a pending confirmation or save. Once shutdown starts, a menu dismissal, capture retirement
+or late save can't open another question or start a second quit. The separate question
 opens centered on the primary display with Cancel focused; Escape and the close button cancel.
 **Don't show this again** starts unchecked and is saved only when the user presses Quit. For a
 checked Quit, the pump waits up to two seconds for the current connection's authoritative settings

@@ -319,7 +319,7 @@ fn enter_full_screen(watch: &Watch, window: &NSWindow) {
 
 /// `window`, observed with `watch`, is hidden: ordered out, or hidden by
 /// the app and on its way out of full screen ([`hide`]).
-fn hidden(watch: &Watch, window: &NSWindow) -> bool {
+pub(crate) fn hidden(watch: &Watch, window: &NSWindow) -> bool {
     ordered_out(window) || watch.full_screen.get().hiding()
 }
 

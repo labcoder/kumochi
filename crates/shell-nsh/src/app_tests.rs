@@ -10,6 +10,227 @@ use nsh_core::{Core, MountItem, NativeProps, Points, Size, WebSource};
 
 use super::*;
 
+#[cfg(target_os = "macos")]
+mod mac_switcher {
+    use super::*;
+    use crate::platform::TextEngine;
+    use crate::platform::macos::POLICY_SETTER;
+    use kumochi_shell_core::onboarding::Welcome;
+    use kumochi_shell_core::presence::wanted::{Effect, Event, Surfaces, Tab};
+    use kumochi_shell_core::voice::level::VoiceLevel;
+    use nsh_core::desktop::{CloseReason, DesktopCommand, WindowEvent, WindowRequest, WindowState};
+    use nsh_core::{Command, EventKind, EventPayload, NodeId};
+    use nsh_platform_macos::objc2_app_kit::NSApplicationActivationPolicy as Policy;
+
+    thread_local! {
+        static POLICIES: RefCell<Vec<Policy>> = const { RefCell::new(Vec::new()) };
+        static REFUSE: Cell<bool> = const { Cell::new(false) };
+    }
+
+    fn applied(core: &mut Core<TextEngine>) -> Vec<Policy> {
+        for task in core.take_main_thread_tasks() {
+            task.run();
+        }
+        core.run_component_tasks();
+        POLICIES.take()
+    }
+
+    struct Setup;
+
+    impl Component for Setup {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            let (natives, reports) = async_channel::unbounded();
+            let root = Owner::current();
+            let settings = Settings::new(shortcut_section);
+            let popout = popout::Popout::new(
+                root,
+                natives.clone(),
+                surface_view::ViewState::new(),
+                signal(Mood::Ready),
+                settings,
+                HeaderKumo {
+                    facts: computed(|| shell::Told::UNLINKED),
+                    spoken: VoiceLevel::default(),
+                },
+            );
+            let show = app_shower(root, natives, settings, Rc::clone(&popout));
+            show(Screen {
+                page: Page::Welcome(Welcome::Greeting),
+                window: 1,
+                ..Screen::default()
+            });
+            spawn(async move {
+                while let Ok(event) = reports.recv().await {
+                    if matches!(event, NativeEvent::Erase(Press::Close { window: 1 })) {
+                        show(Screen::default());
+                        break;
+                    }
+                }
+            });
+            let [Some(Effect::ShowWindow { generation, tab }), ..] =
+                Surfaces::default().step(Instant::now(), Event::OpenWindow(Tab::Settings))
+            else {
+                panic!("Settings requested a pop-out");
+            };
+            popout.ask(shell::WindowAsk::Show { generation, tab });
+            view()
+        }
+    }
+
+    fn commands(core: &mut Core<TextEngine>) -> impl Iterator<Item = (NodeId, DesktopCommand)> {
+        core.commit()
+            .into_iter()
+            .flat_map(|batch| batch.items)
+            .filter_map(|item| match item {
+                MountItem::Command {
+                    id,
+                    command: Command::Desktop(command),
+                } => Some((id, *command)),
+                _ => None,
+            })
+    }
+
+    fn reopen(core: &mut Core<TextEngine>) -> Vec<NodeId> {
+        core.reopened();
+        commands(core)
+            .filter_map(|(id, command)| {
+                assert_ne!(
+                    command,
+                    DesktopCommand::Request(WindowRequest::Focus),
+                    "a delayed reopen must never force activation"
+                );
+                (command == DesktopCommand::Request(WindowRequest::Reopen)).then_some(id)
+            })
+            .collect()
+    }
+
+    fn notify(core: &mut Core<TextEngine>, id: NodeId, event: WindowEvent) {
+        core.component_event(
+            id,
+            EventKind::Window,
+            &EventPayload::Window(Box::new(event)),
+        );
+        core.run_component_tasks();
+        let _ = core.commit();
+    }
+
+    fn mounted() -> (Core<TextEngine>, NodeId, NodeId) {
+        POLICY_SETTER.set(Some(|policy| {
+            POLICIES.with_borrow_mut(|policies| policies.push(policy));
+            !REFUSE.replace(false)
+        }));
+        let mut core = Core::new(
+            TextEngine::default(),
+            Size::new(Points(440.0), Points(620.0)),
+        );
+        core.set_environment(nsh_core::element::Environment {
+            os: nsh_core::platform::Os::MacOs,
+            ..Default::default()
+        });
+        core.set_tokens(theme::tokens().expect("the product theme"));
+        core.mount_root(&Root::of::<Setup>());
+        let opened: std::collections::HashMap<_, _> = commands(&mut core)
+            .filter_map(|(id, command)| match command {
+                DesktopCommand::OpenWindow(open) => Some((open.options.id, id)),
+                _ => None,
+            })
+            .collect();
+        let welcome = opened["welcome"];
+        let popout = opened["popout"];
+        assert!(reopen(&mut core).is_empty(), "neither window has arrived");
+        assert_eq!(applied(&mut core), [Policy::Accessory]);
+        (core, welcome, popout)
+    }
+
+    #[test]
+    fn a_dock_reopen_reaches_the_minimized_welcome_window_but_prefers_a_shown_popout() {
+        let (mut core, welcome, popout) = mounted();
+        let mut minimized = WindowState::default();
+        minimized.minimized = true;
+        let mut shown = WindowState::default();
+        shown.visible = true;
+        let state = |state| WindowEvent::State(Box::new(state));
+        let close = WindowEvent::ClosePress {
+            reason: CloseReason::default(),
+        };
+        notify(&mut core, welcome, state(minimized));
+        assert_eq!(applied(&mut core), [Policy::Regular]);
+        assert_eq!(reopen(&mut core), [welcome]);
+        notify(&mut core, popout, state(shown));
+        assert_eq!(reopen(&mut core), [popout]);
+        notify(&mut core, welcome, close.clone());
+        notify(&mut core, popout, state(minimized));
+        assert_eq!(reopen(&mut core), [popout], "Welcome retired");
+        notify(&mut core, popout, state(shown));
+        assert_eq!(reopen(&mut core), [popout]);
+        assert_eq!(applied(&mut core), Vec::<Policy>::new());
+        notify(&mut core, popout, close);
+        assert_eq!(applied(&mut core), [Policy::Accessory]);
+        assert!(
+            reopen(&mut core).is_empty(),
+            "a hiding pop-out stays retired"
+        );
+    }
+
+    #[test]
+    fn welcome_waits_for_first_show_but_stays_switchable_through_app_hide() {
+        let (mut core, welcome, popout) = mounted();
+        let state = |state| WindowEvent::State(Box::new(state));
+        let hidden = WindowState::default();
+        let mut shown = hidden;
+        shown.visible = true;
+        let mut minimized = hidden;
+        minimized.minimized = true;
+        let close = WindowEvent::ClosePress {
+            reason: CloseReason::default(),
+        };
+        notify(&mut core, welcome, state(hidden));
+        let pending = applied(&mut core);
+        notify(&mut core, popout, state(shown));
+        notify(&mut core, popout, state(minimized));
+        assert_eq!(reopen(&mut core), [popout], "Welcome is still pending");
+        assert!(pending.is_empty(), "a pre-frame state must stay accessory");
+        assert_eq!(applied(&mut core), [Policy::Regular]);
+        notify(&mut core, welcome, state(shown));
+        notify(&mut core, welcome, state(hidden));
+        notify(&mut core, popout, close.clone());
+        assert_eq!(reopen(&mut core), [welcome], "Hide is not retirement");
+        assert_eq!(applied(&mut core), Vec::<Policy>::new());
+        notify(&mut core, welcome, close);
+        assert_eq!(applied(&mut core), [Policy::Accessory]);
+        assert_eq!(reopen(&mut core), Vec::<NodeId>::new());
+    }
+
+    #[test]
+    fn a_refused_policy_gets_one_fresh_turn_unless_superseded() {
+        let (mut core, welcome, popout) = mounted();
+        let mut state = WindowState::default();
+        state.visible = true;
+        let shown = WindowEvent::State(Box::new(state));
+        let close = WindowEvent::ClosePress {
+            reason: CloseReason::default(),
+        };
+        for (event, policy) in [
+            (shown.clone(), Policy::Regular),
+            (close.clone(), Policy::Accessory),
+        ] {
+            notify(&mut core, welcome, event);
+            REFUSE.set(true);
+            assert_eq!(applied(&mut core), [policy]);
+            assert_eq!(applied(&mut core), [policy]);
+            assert_eq!(applied(&mut core), Vec::<Policy>::new());
+        }
+        notify(&mut core, popout, shown);
+        REFUSE.set(true);
+        assert_eq!(applied(&mut core), [Policy::Regular]);
+        notify(&mut core, popout, close);
+        assert_eq!(applied(&mut core), [Policy::Accessory]);
+    }
+}
+
 /// The replay follows each system's shell rows: a Windows Gate shell and Mac first light's Dev
 /// debug shell replay only with the flag, and a Windows release shell never. The live presenter
 /// follows a stage that hosts, so a release shell's normal app draws too, and Mac first light's

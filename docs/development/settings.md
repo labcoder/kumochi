@@ -334,7 +334,8 @@ The mechanism follows Microsoft's documented APPWINDOW/NOACTIVATE rules, not cal
 taskbar observations: UIA and MSAA both failed an ordinary-window positive control. Native
 window lifecycle tests are ignored in ordinary gates and require an approved window turn.
 Actual button visibility, click, Alt-Tab's blank preview, taskbar Close and Explorer restart
-remain owner installed-build checks. macOS activation policy is not implemented.
+remain owner installed-build checks. The Mac's [Dock presence](shell-nsh.md#the-mac-first-light)
+follows open normal windows, not this Windows preference.
 
 A tray pick moves the dock immediately and joins the settings answer FIFO when admitted.
 While disconnected or the control queue is full, the model retains only the newest unsent

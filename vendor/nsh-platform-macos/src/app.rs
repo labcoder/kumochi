@@ -191,6 +191,10 @@ pub struct AppOptions {
     /// runs, so the Dock never shows an accessory app.
     /// [`background`](Self::background) takes precedence.
     pub activation_policy: ActivationPolicy,
+    /// Standalone handler for Quit from the app menu, keyboard or Dock.
+    /// When set, the app decides whether to quit. System termination still
+    /// follows the configured quit request listener.
+    pub on_user_quit: Option<fn()>,
     /// Hides the standalone window on close while retaining its engine. In
     /// window model v2 the host never shows; a Dock reopen reaches the app's
     /// `reopen` listeners, which open or focus the window they want (an
@@ -281,6 +285,7 @@ impl Default for AppOptions {
             keep_size: false,
             background: false,
             activation_policy: ActivationPolicy::Regular,
+            on_user_quit: None,
             keep_alive_on_close: false,
             components: Default::default(),
             appearance: Appearance::System,
@@ -687,6 +692,7 @@ struct Running {
     keep_alive_on_close: bool,
     quit_options: QuitRequestOptions,
     quit_requests: QuitRequests,
+    on_user_quit: Option<fn()>,
     /// It runs in the background ([`AppOptions::background`]).
     #[cfg(feature = "dev")]
     background: bool,
@@ -945,7 +951,8 @@ define_class!(
 
         #[unsafe(method(applicationShouldTerminate:))]
         fn should_terminate(&self, app: &NSApplication) -> NSApplicationTerminateReply {
-            if let Some(reply) = ask_quit(system_quit()) {
+            let handler = RUNNING.with_borrow(|running| running.as_ref()?.on_user_quit);
+            if let Some(reply) = termination_request(system_quit(), handler) {
                 return reply;
             }
             finish_running(app);
@@ -1133,6 +1140,14 @@ pub(crate) fn restart_app() {
     });
 }
 
+fn termination_request(system: bool, handler: Option<fn()>) -> Option<NSApplicationTerminateReply> {
+    if !system && let Some(ask) = handler {
+        ask();
+        return Some(NSApplicationTerminateReply::TerminateCancel);
+    }
+    ask_quit(system)
+}
+
 /// Reports a standalone quit request without waiting for the engine.
 /// System requests keep AppKit's termination pending until answered.
 fn ask_quit(system: bool) -> Option<NSApplicationTerminateReply> {
@@ -1235,22 +1250,46 @@ fn system_quit() -> bool {
     let Some(class) = AnyClass::get(c"NSAppleEventManager") else {
         return false;
     };
-    // SAFETY: Foundation's shared Apple event manager and the event it
-    // handles now (nil outside one), on the main thread.
-    let event: Option<Retained<AnyObject>> = unsafe {
-        let manager: Option<Retained<AnyObject>> = msg_send![class, sharedAppleEventManager];
-        match manager {
-            Some(manager) => msg_send![&manager, currentAppleEvent],
-            None => None,
-        }
+    // SAFETY: Foundation's shared Apple event manager on the main thread.
+    let manager: Option<Retained<AnyObject>> = unsafe { msg_send![class, sharedAppleEventManager] };
+    let Some(manager) = manager else {
+        return false;
     };
+    // SAFETY: the manager's current NSAppleEventDescriptor, nil outside an event.
+    let event: Option<Retained<AnyObject>> = unsafe { msg_send![&manager, currentAppleEvent] };
     let Some(event) = event else {
         return false;
     };
-    // SAFETY: an `NSAppleEventDescriptor`'s attribute, nil when absent.
-    let reason: Option<Retained<AnyObject>> =
+    // SAFETY: NSAppleEventDescriptor returns an AEEventClass (UInt32).
+    let class: u32 = unsafe { msg_send![&event, eventClass] };
+    // SAFETY: NSAppleEventDescriptor returns an AEEventID (UInt32).
+    let id: u32 = unsafe { msg_send![&event, eventID] };
+    // SAFETY: the event's optional NSAppleEventDescriptor parameter.
+    let parameter: Option<Retained<AnyObject>> =
+        unsafe { msg_send![&event, paramDescriptorForKeyword: QUIT_REASON] };
+    // SAFETY: the event's optional NSAppleEventDescriptor attribute.
+    let attribute: Option<Retained<AnyObject>> =
         unsafe { msg_send![&event, attributeDescriptorForKeyword: QUIT_REASON] };
-    reason.is_some()
+    let code = |reason: Retained<AnyObject>| {
+        // SAFETY: NSAppleEventDescriptor returns a DescType (UInt32).
+        let kind: u32 = unsafe { msg_send![&reason, descriptorType] };
+        if kind == u32::from_be_bytes(*b"enum") {
+            // SAFETY: this enumerated descriptor's OSType is a UInt32.
+            unsafe { msg_send![&reason, enumCodeValue] }
+        } else {
+            // SAFETY: Foundation coerces the descriptor to an OSType (UInt32).
+            unsafe { msg_send![&reason, typeCodeValue] }
+        }
+    };
+    session_ending(class, id, parameter.map(code), attribute.map(code))
+}
+
+fn session_ending(class: u32, id: u32, parameter: Option<u32>, attribute: Option<u32>) -> bool {
+    class == u32::from_be_bytes(*b"aevt")
+        && id == u32::from_be_bytes(*b"quit")
+        && parameter
+            .or(attribute)
+            .is_some_and(|reason| matches!(&reason.to_be_bytes(), b"shut" | b"rest" | b"rlgo"))
 }
 
 /// Ends the standalone event loop, returning process ownership to its caller.
@@ -1477,6 +1516,7 @@ pub fn run_app(source: AppSource, mut options: AppOptions) -> std::process::Exit
             keep_alive_on_close: options.keep_alive_on_close,
             quit_options: QuitRequestOptions::default(),
             quit_requests: QuitRequests::default(),
+            on_user_quit: options.on_user_quit,
             #[cfg(feature = "dev")]
             background: options.background,
             #[cfg(feature = "dev")]
@@ -1557,6 +1597,44 @@ mod tests {
     use objc2_foundation::{NSPoint, NSRect, NSSize};
 
     use super::{ActivationPolicy, AppOptions, AppSource, Bundle, activation_policy, secondary};
+
+    #[test]
+    fn only_session_ending_quit_reasons_bypass_user_confirmation() {
+        use super::session_ending;
+        let class = u32::from_be_bytes(*b"aevt");
+        let quit = u32::from_be_bytes(*b"quit");
+        let all = Some(u32::from_be_bytes(*b"quia"));
+        assert!(!session_ending(class, quit, None, None));
+        for reason in [*b"shut", *b"rest", *b"rlgo"] {
+            let code = Some(u32::from_be_bytes(reason));
+            assert!(session_ending(class, quit, code, None));
+            assert!(session_ending(class, quit, None, code));
+            assert!(!session_ending(class, quit, all, code));
+            assert!(!session_ending(class, 0, code, None));
+            assert!(!session_ending(0, quit, None, code));
+        }
+        for ordinary in [*b"quia", *b"logo", *b"????"] {
+            let code = Some(u32::from_be_bytes(ordinary));
+            assert!(!session_ending(class, quit, code, None));
+            assert!(!session_ending(class, quit, None, code));
+        }
+    }
+
+    #[test]
+    fn only_ordinary_termination_is_redirected_to_the_host() {
+        use objc2_app_kit::NSApplicationTerminateReply;
+        use std::cell::Cell;
+        thread_local!(static ASKED: Cell<u8> = const { Cell::new(0) });
+        let ask = || ASKED.set(ASKED.get() + 1);
+        assert_eq!(super::termination_request(true, Some(ask)), None);
+        assert_eq!(ASKED.get(), 0);
+        assert_eq!(super::termination_request(false, None), None);
+        assert_eq!(
+            super::termination_request(false, Some(ask)),
+            Some(NSApplicationTerminateReply::TerminateCancel)
+        );
+        assert_eq!(ASKED.get(), 1);
+    }
 
     /// The app's policy, unless it runs in the background, which never
     /// activates it.

@@ -7,7 +7,7 @@
 
 use std::io::Write as _;
 use std::process::ExitCode;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use async_channel::Sender;
@@ -23,16 +23,16 @@ use kumochi_shell_core::presence::role::{Report, Role};
 use kumochi_shell_core::voice::gates::CutView;
 use nsh_core::NodeId;
 use nsh_core::desktop::QuitRequestOptions;
-use nsh_core::element::Root;
+use nsh_core::element::desktop::on_reopen;
+use nsh_core::element::{Root, blocking, cleanup, computed, effect, run_on_main_thread, spawn};
 use nsh_platform_macos::objc2::MainThreadMarker;
+use nsh_platform_macos::objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
 use nsh_platform_macos::objc2_foundation::{NSUserDefaults, ns_string};
-use nsh_platform_macos::{
-    ActivationPolicy, AppOptions, AppSource, CacheOptions, Components, run_app,
-};
+use nsh_platform_macos::{ActivationPolicy, AppOptions, AppSource, CacheOptions, run_app};
 
 use super::dormant::Dormant;
-use super::shell::NativeEvent;
-use super::{EscapeSource, Host, Keys, Scheme, Timers};
+use super::shell::{NativeEvent, Pick};
+use super::{EscapeSource, Host, Keys, NormalWindows, Scheme, Timers};
 use crate::launch::{Launch, LaunchError};
 
 mod binding;
@@ -156,37 +156,103 @@ impl Host for Mac {
         QuitRequestOptions::default().system(true)
     }
 
+    fn watch_normal_windows(windows: impl Fn() -> NormalWindows + Clone + 'static) {
+        let open = windows.clone();
+        let policy = computed(move || activation_policy(&open()));
+        effect(move || apply_policy(policy.get()));
+        on_reopen(move || {
+            let target = windows()
+                .into_iter()
+                .flatten()
+                .min_by_key(|(state, _)| (!state.focused, state.minimized));
+            if let Some((state, window)) = target
+                && !state.focused
+            {
+                window.reopen();
+            }
+        });
+    }
+
     /// Empties the slot: the log closes, then the lock is released.
     fn release() {
         slot().end();
     }
 
-    /// Runs the app on the main thread, with no Dock icon or app menu, until it quits; a logout's
+    /// Starts the app on the main thread as an accessory until a normal window opens; a logout's
     /// quit ends the process in `AppKit` instead.
     fn run(root: Root) -> ExitCode {
-        let components = Components::default();
+        let options = app_options();
         let mtm = MainThreadMarker::new().expect("main runs the app on the main thread");
-        binding::register(&components, mtm);
+        binding::register(&options.components, mtm);
         let _displays = DisplayWatch::new(dock::displays_changed, mtm);
         let _keys = KeyWatch::new(|key| pointer::front(dock::front(key)), mtm);
         // Always `SUCCESS` on the Mac: the ending is read from the slot.
-        let _ran = run_app(
-            AppSource::Rust(root),
-            AppOptions {
-                app_id: constants::SHELL_APP_ID.to_owned(),
-                title: constants::DISPLAY_NAME.to_owned(),
-                activation_policy: ActivationPolicy::Accessory,
-                cache: CacheOptions::off(),
-                components,
-                ..AppOptions::default()
-            },
-        );
+        let _ran = run_app(AppSource::Rust(root), options);
         let ending = slot().ending();
         if let Some(line) = ending_line(ending, LINK.get().and_then(LinkHandle::refusal)) {
             let _unwritten = writeln!(std::io::stderr(), "{line}");
         }
         ending
     }
+}
+
+pub(super) fn app_options() -> AppOptions {
+    AppOptions {
+        app_id: constants::SHELL_APP_ID.to_owned(),
+        title: constants::DISPLAY_NAME.to_owned(),
+        activation_policy: ActivationPolicy::Accessory,
+        on_user_quit: Some(|| binding::tell(NativeEvent::Picked(Pick::Quit))),
+        cache: CacheOptions::off(),
+        ..AppOptions::default()
+    }
+}
+
+fn activation_policy(windows: &NormalWindows) -> NSApplicationActivationPolicy {
+    if windows.iter().any(Option::is_some) {
+        NSApplicationActivationPolicy::Regular
+    } else {
+        NSApplicationActivationPolicy::Accessory
+    }
+}
+
+#[cfg(test)]
+type PolicySetter = fn(NSApplicationActivationPolicy) -> bool;
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static POLICY_SETTER: std::cell::Cell<Option<PolicySetter>> = const { std::cell::Cell::new(None) };
+}
+
+fn set_policy(policy: NSApplicationActivationPolicy) -> bool {
+    #[cfg(test)]
+    if let Some(set) = POLICY_SETTER.get() {
+        return set(policy);
+    }
+    let mtm = MainThreadMarker::new().expect("the platform runs this on the main thread");
+    let app = NSApplication::sharedApplication(mtm);
+    app.activationPolicy() == policy || app.setActivationPolicy(policy)
+}
+
+fn apply_policy(policy: NSApplicationActivationPolicy) {
+    let live = Arc::new(AtomicBool::new(true));
+    let retire = Arc::clone(&live);
+    cleanup(move || retire.store(false, Ordering::Release));
+    let attempt = move || {
+        let live = Arc::clone(&live);
+        run_on_main_thread(move || live.load(Ordering::Acquire).then(|| set_policy(policy)))
+    };
+    let applied = attempt();
+    spawn(async move {
+        let result = match applied.await {
+            Ok(Some(false)) => attempt().await,
+            other => other,
+        };
+        if matches!(result, Err(_) | Ok(Some(false))) {
+            drop(blocking(|| {
+                tracing::warn!("could not update the app's Dock presence");
+            }));
+        }
+    });
 }
 
 /// First light's Dev diagnostic. Profile recovery and a busy history can stop the brain after first
@@ -384,6 +450,29 @@ mod tests {
     use nsh_core::{Command, Core, EventKind, EventPayload, MountItem, Points, Size};
 
     use super::*;
+
+    #[test]
+    fn the_last_normal_window_leaves_the_switcher_only_when_retired() {
+        use NSApplicationActivationPolicy as Policy;
+        use nsh_core::desktop::WindowState;
+        use nsh_core::element::desktop::main_window;
+
+        let mut shown = WindowState::default();
+        shown.visible = true;
+        let mut minimized = WindowState::default();
+        minimized.minimized = true;
+        let window = |state| Some((state, main_window()));
+        for open in [
+            [window(shown), None],
+            [window(shown), window(shown)],
+            [None, window(minimized)],
+            [None, window(shown)],
+            [None, window(WindowState::default())],
+        ] {
+            assert_eq!(activation_policy(&open), Policy::Regular);
+        }
+        assert_eq!(activation_policy(&[None, None]), Policy::Accessory);
+    }
 
     #[test]
     fn only_a_brain_started_on_the_replay_gets_its_model_chosen() {

@@ -4798,7 +4798,7 @@ index 0000000..3c7813f
 +    }
 +}
 diff --git a/src/desktop.rs b/src/desktop.rs
-index b42a664..21aa4ce 100644
+index b42a664..9c2ac53 100644
 --- a/src/desktop.rs
 +++ b/src/desktop.rs
 @@ -1407,6 +1407,16 @@ impl MenuRole {
@@ -4833,11 +4833,42 @@ index b42a664..21aa4ce 100644
      /// Closes the context menu [`DesktopCommand::PopupMenu`] showed, if
      /// it is still open, with nothing chosen. The core sends it when the
      /// owner that showed the menu goes, so its choices could no longer
+@@ -1576,6 +1594,8 @@ pub struct Tray {
+     /// panel's text color where the platform has such icons: macOS);
+     /// `None`: the app's icon where the platform has one.
+     pub icon: Option<ImageSource>,
++    /// Draw an explicit icon as a template on macOS, including raster sources.
++    pub icon_template: bool,
+     /// Shown when the pointer rests on it; `""` for the app's name.
+     pub tooltip: String,
+     /// Text beside the icon, in runs each of its own color: what the app
 diff --git a/src/element/desktop.rs b/src/element/desktop.rs
-index 9ec4f2b..3edc79a 100644
+index 9ec4f2b..9ba0e1f 100644
 --- a/src/element/desktop.rs
 +++ b/src/element/desktop.rs
-@@ -1730,7 +1730,7 @@ pub fn set_application_menu(items: impl Into<Option<Vec<MenuItem>>>) {
+@@ -53,7 +53,7 @@ use super::{
+     ParentElement, Signal, cleanup, menus::MenuHandler, task::Answer,
+ };
+ use crate::{
+-    Command, EventKind, EventPayload,
++    Command, EventKind, EventPayload, ImageSource,
+     desktop::{
+         self, CloseReason, DesktopCommand, Display, DisplayId, LaunchAtLoginError, MenuAction,
+         MenuBarMode, MenuRole, Shortcut, TrayTitlePlacement, TrayTitleRun, WindowAttributes,
+@@ -342,6 +342,12 @@ impl WindowRef {
+         self.command(DesktopCommand::Request(WindowRequest::Focus));
+     }
+
++    /// Answers a Dock or Finder reopen while the app still has activation.
++    #[cfg(target_os = "macos")]
++    pub fn reopen(&self) {
++        self.command(DesktopCommand::Request(WindowRequest::Reopen));
++    }
++
+     /// Closes it, whatever `close_on_press` says. A [`window`] reports it
+     /// to [`Window::on_open_change`] with [`WindowCloseCause::Close`], so
+     /// the app's `open` state follows. Only this window closes; the app's
+@@ -1730,7 +1736,7 @@ pub fn set_application_menu(items: impl Into<Option<Vec<MenuItem>>>) {
  /// (at once off desktops), so a button that opened it can look pressed
  /// until then; it need not be awaited.
  pub fn popup_menu(items: Vec<MenuItem>) -> Answer<()> {
@@ -4846,7 +4877,7 @@ index 9ec4f2b..3edc79a 100644
  }
 
  /// As [`popup_menu`], with the menu's top left corner at `at` (the
-@@ -1738,10 +1738,31 @@ pub fn popup_menu(items: Vec<MenuItem>) -> Answer<()> {
+@@ -1738,10 +1744,31 @@ pub fn popup_menu(items: Vec<MenuItem>) -> Answer<()> {
  /// [`on_context_menu`](super::Interactive::on_context_menu)'s
  /// `page_position`; TS: `Menu.popup(items, at)`).
  pub fn popup_menu_at(items: Vec<MenuItem>, at: Point<Points>) -> Answer<()> {
@@ -4855,9 +4886,8 @@ index 9ec4f2b..3edc79a 100644
 +        items,
 +        at: Some(at),
 +    })
- }
-
--fn popup(items: Vec<MenuItem>, at: Option<Point<Points>>) -> Answer<()> {
++}
++
 +/// As [`popup_menu`], but attached to the clicked status item
 +/// ([`TrayClickEvent::anchor`]). Dismissed if it is gone.
 +#[cfg(target_os = "macos")]
@@ -4871,8 +4901,9 @@ index 9ec4f2b..3edc79a 100644
 +        items,
 +        anchor,
 +    })
-+}
-+
+ }
+
+-fn popup(items: Vec<MenuItem>, at: Option<Point<Points>>) -> Answer<()> {
 +fn popup(
 +    items: Vec<MenuItem>,
 +    command: impl FnOnce(std::sync::Arc<[desktop::MenuItem]>) -> DesktopCommand,
@@ -4880,7 +4911,7 @@ index 9ec4f2b..3edc79a 100644
      let (answer, slot) = Answer::new();
      if !desktop_os() {
          slot.borrow_mut().deliver(());
-@@ -1789,10 +1810,7 @@ fn popup(items: Vec<MenuItem>, at: Option<Point<Points>>) -> Answer<()> {
+@@ -1789,10 +1816,7 @@ fn popup(items: Vec<MenuItem>, at: Option<Point<Points>>) -> Answer<()> {
              }
          }
      });
@@ -4892,7 +4923,7 @@ index 9ec4f2b..3edc79a 100644
      answer
  }
 
-@@ -1805,6 +1823,9 @@ pub struct TrayClickEvent {
+@@ -1805,6 +1829,9 @@ pub struct TrayClickEvent {
      /// beside it. `None` when the system does not say where the icon is
      /// (always on Linux).
      pub bounds: Option<Bounds<Points>>,
@@ -4902,16 +4933,46 @@ index 9ec4f2b..3edc79a 100644
  }
 
  /// The app's icon in the system tray, for [`set_tray`] (TS:
-@@ -1821,7 +1842,7 @@ pub struct Tray {
+@@ -1813,7 +1840,7 @@ pub struct TrayClickEvent {
+ #[derive(Default)]
+ #[must_use = "a tray shows nothing until given to set_tray"]
+ pub struct Tray {
+-    icon: Option<ImageSrc>,
++    icon: Option<TrayIcon>,
+     tooltip: String,
+     title: Vec<TrayTitleRun>,
+     title_placement: TrayTitlePlacement,
+@@ -1821,7 +1848,12 @@ pub struct Tray {
      on_click: Option<TrayClick>,
  }
 
 -type TrayClick = Rc<dyn Fn(&TrayClickEvent)>;
++enum TrayIcon {
++    Image(ImageSrc),
++    Template(ImageSource),
++}
++
 +pub(crate) type TrayClick = Rc<dyn Fn(&TrayClickEvent)>;
 
  /// A tray icon to give to [`set_tray`]: the app's icon, its name as the
  /// tooltip, no menu.
-@@ -1933,8 +1954,7 @@ pub fn set_tray(tray: impl Into<Option<Tray>>) {
+@@ -1835,7 +1867,14 @@ impl Tray {
+     /// macOS, drawn in the menu bar's text color; elsewhere it keeps its
+     /// colors. Without one, the app's icon where the system has one.
+     pub fn icon(mut self, src: impl Into<ImageSrc>) -> Self {
+-        self.icon = Some(src.into());
++        self.icon = Some(TrayIcon::Image(src.into()));
++        self
++    }
++
++    /// Draw `src` in the menu bar's text color on macOS, even when it is a
++    /// bitmap. Other platforms keep its colors.
++    pub fn template_icon(mut self, src: ImageSource) -> Self {
++        self.icon = Some(TrayIcon::Template(src));
+         self
+     }
+
+@@ -1933,12 +1972,17 @@ pub fn set_tray(tray: impl Into<Option<Tray>>) {
      let items = decode(tray.menu, super::os() == Os::MacOs, &owner, &mut handlers);
      let click = tray.on_click.map(|f| {
          let id = menus.borrow_mut().next_id();
@@ -4920,7 +4981,18 @@ index 9ec4f2b..3edc79a 100644
 +        let handler: TrayClick = Rc::new(move |event| owner.run(|| f(event)));
          (id, handler)
      });
++    let (icon, icon_template) = match tray.icon {
++        Some(TrayIcon::Image(src)) => (src.menu_icon(), false),
++        Some(TrayIcon::Template(src)) => (Some(src.inline()), true),
++        None => (None, false),
++    };
      let command = desktop::Tray {
+-        icon: tray.icon.as_ref().and_then(ImageSrc::menu_icon),
++        icon,
++        icon_template,
+         tooltip: tray.tooltip,
+         title: tray.title,
+         title_placement: tray.title_placement,
 diff --git a/src/element/menus.rs b/src/element/menus.rs
 index ebc42bf..b18b424 100644
 --- a/src/element/menus.rs
@@ -4967,3 +5039,17 @@ index ebc42bf..b18b424 100644
          self.tray_click
              .as_ref()
              .filter(|(i, _)| *i == id)
+diff --git a/src/desktop/window.rs b/src/desktop/window.rs
+index 91abf29..b47d472 100644
+--- a/src/desktop/window.rs
++++ b/src/desktop/window.rs
+@@ -1047,6 +1047,9 @@ pub enum WindowRequest {
+     /// Shows it, brings it to the front of its level and focuses it (the
+     /// app activates).
+     Focus,
++    /// Raises or restores it on an OS reopen, without activating the app.
++    #[cfg(target_os = "macos")]
++    Reopen,
+     /// Closes it, whatever `closeOnPress` says (the main window: as the
+     /// user closing it, the app ends with its last window).
+     Close,
