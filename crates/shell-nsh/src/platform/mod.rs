@@ -403,6 +403,13 @@ pub(crate) enum LoginState {
     OffInStartupApps,
 }
 
+/// What a press asks of the system's entry: the user's Startup apps choice is never one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LoginChange {
+    On,
+    Off,
+}
+
 /// The system's entry that opens Kumochi at sign-in: the Run value on Windows; on the Mac, later,
 /// `SMAppService`'s main app status, whose contract is the same.
 pub(crate) trait Login {
@@ -416,7 +423,7 @@ pub(crate) trait Login {
     /// Makes the entry `to`: `On` adds it, `Off` removes it. `false` when the system refused,
     /// or when the user turned it off in the system's startup settings, which only they may undo.
     /// Blocks, so never on the UI thread.
-    fn set_login(to: LoginState) -> bool;
+    fn set_login(to: LoginChange) -> bool;
 }
 
 /// The state a Run value `run` gives, with `approved`, the first byte of Startup apps' record of
