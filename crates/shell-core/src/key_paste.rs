@@ -5,11 +5,11 @@ use std::mem;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
+use kumochi_protocol::Secret;
 use kumochi_protocol::message::{
     ConnectionOp, ControlToShell, KeyRecoveryRead, KeyRejection, KeyRemovalFailure,
     KeyStageFailure, KeyStageId, KeyView,
 };
-#[cfg(any(test, feature = "test-support"))]
 use zeroize::Zeroizing;
 
 use crate::platform::clipboard::{
@@ -310,14 +310,7 @@ impl KeyPaste {
         if !self.can_paste() {
             return None;
         }
-        self.confirmation_epoch = self.confirmation_epoch.wrapping_add(1);
-        self.failure = None;
-        self.request = self.request.wrapping_add(1);
-        let at = Attempt {
-            session,
-            request: self.request,
-            deadline: now + PASTE_TIMEOUT,
-        };
+        let at = self.open_attempt(session, now);
         let live = Arc::new(());
         let pending = ClipboardAttempt {
             at,
@@ -325,6 +318,17 @@ impl KeyPaste {
         };
         self.stage = Stage::Reading { at, _live: live };
         Some(pending)
+    }
+
+    fn open_attempt(&mut self, session: u64, now: Instant) -> Attempt {
+        self.confirmation_epoch = self.confirmation_epoch.wrapping_add(1);
+        self.failure = None;
+        self.request = self.request.wrapping_add(1);
+        Attempt {
+            session,
+            request: self.request,
+            deadline: now + PASTE_TIMEOUT,
+        }
     }
 
     pub fn clipboard_read(
@@ -340,18 +344,44 @@ impl KeyPaste {
             return false;
         }
         self.stage = Stage::Idle;
-        let text = match result {
-            Ok(text) if !text.is_empty() => text,
+        match result {
+            Ok(text) if !text.is_empty() => self.accept(at, Secret::new(text), send),
             Err(ClipboardRefusal::TooLong) => {
                 self.failure = Some(PasteFailure::TooLong);
-                return false;
+                false
             }
             _ => {
                 self.failure = Some(PasteFailure::Clipboard);
-                return false;
+                false
             }
-        };
-        if text.len() > MAX_KEY_CLIPBOARD_BYTES {
+        }
+    }
+
+    /// A key typed into the row's entry field: one attempt from the submit, through the same checks
+    /// and plan as a paste. Returns the attempt whose deadline the caller wakes for.
+    pub fn entered(
+        &mut self,
+        session: u64,
+        text: Secret<Zeroizing<String>>,
+        now: Instant,
+        send: impl FnOnce(ConnectionOp) -> bool,
+    ) -> Option<Attempt> {
+        if text.expose().is_empty() || !self.can_paste() {
+            return None;
+        }
+        let at = self.open_attempt(session, now);
+        self.accept(at, text, send).then_some(at)
+    }
+
+    /// Bounds the raw text, validates it as a key and asks the brain for a plan; the key then waits
+    /// in [`Stage::Asked`].
+    fn accept(
+        &mut self,
+        at: Attempt,
+        text: Secret<Zeroizing<String>>,
+        send: impl FnOnce(ConnectionOp) -> bool,
+    ) -> bool {
+        if text.expose().len() > MAX_KEY_CLIPBOARD_BYTES {
             self.failure = Some(PasteFailure::TooLong);
             return false;
         }

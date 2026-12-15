@@ -671,3 +671,145 @@ fn a_captured_read_runs_only_for_a_live_attempt_before_its_deadline() {
     let ran = pending.read_at(now, never);
     assert_eq!(ran.1.err(), Some(ClipboardRefusal::Unavailable), "stale");
 }
+
+fn typed(text: &str) -> Secret<Zeroizing<String>> {
+    Secret::new(Zeroizing::new(text.into()))
+}
+
+/// A typed key goes through the paste's checks and asks for one plan, its deadline counted from the
+/// submit, and its plan writes exactly the trimmed key; past the deadline the attempt ends unsaved
+/// and a late plan is refused. Mutations: skip validation; count the deadline from elsewhere; let
+/// the expired attempt take its plan.
+#[test]
+fn an_entered_key_asks_for_one_plan_and_writes_the_trimmed_key() {
+    let now = Instant::now();
+    let len = u16::try_from(KEY.len()).expect("bounded");
+    let mut state = model(KeyView::Missing);
+    let mut sent = Vec::new();
+    let at = state
+        .entered(SESSION, typed(&format!(" {KEY}\r\n")), now, |op| {
+            sent.push(op);
+            true
+        })
+        .expect("accepted");
+    assert_eq!(
+        at,
+        Attempt {
+            session: SESSION,
+            request: 1,
+            deadline: now + PASTE_TIMEOUT,
+        }
+    );
+    assert_eq!(
+        sent,
+        [ConnectionOp::BeginAnthropicKeyStage { request: 1, len }]
+    );
+    let debug = format!("{state:?}");
+    assert!(!debug.contains(KEY));
+    assert!(!debug.contains(format!("{:?}", KEY.as_bytes()).trim_matches(['[', ']'])));
+    let mut written = Vec::new();
+    state
+        .planned(SESSION, &plan(at.request, len), now)
+        .expect("write job")
+        .run_with(now, |permit, key| {
+            write_stage(permit, key, |_, bytes| {
+                written.extend_from_slice(bytes);
+                Ok(())
+            })
+        });
+    assert_eq!(written, KEY.as_bytes());
+
+    let mut state = model(KeyView::Missing);
+    let at = state
+        .entered(SESSION, typed(KEY), now, |_| true)
+        .expect("accepted");
+    assert!(state.expire(at, at.deadline));
+    assert_eq!(state.failure(), Some(PasteFailure::Unsaved));
+    assert!(
+        state
+            .planned(SESSION, &plan(at.request, len), at.deadline)
+            .is_none()
+    );
+}
+
+/// The bound is on the raw bytes, before trimming, and counts bytes, not characters. Mutations:
+/// trim before the bound; count characters; drop the bound.
+#[test]
+fn an_entered_key_is_bounded_on_its_raw_bytes() {
+    let now = Instant::now();
+    let padded =
+        |len: usize, tail: &str| format!("{KEY}{}{tail}", " ".repeat(len - KEY.len() - tail.len()));
+    let mut state = model(KeyView::Missing);
+    let mut sent = Vec::new();
+    let exact = padded(MAX_KEY_CLIPBOARD_BYTES, "");
+    assert!(
+        state
+            .entered(SESSION, typed(&exact), now, |op| {
+                sent.push(op);
+                true
+            })
+            .is_some()
+    );
+    assert_eq!(
+        sent,
+        [ConnectionOp::BeginAnthropicKeyStage {
+            request: 1,
+            len: u16::try_from(KEY.len()).expect("bounded"),
+        }]
+    );
+    for over in [
+        padded(MAX_KEY_CLIPBOARD_BYTES + 1, ""),
+        padded(MAX_KEY_CLIPBOARD_BYTES + 1, "\u{e9}"),
+    ] {
+        let mut state = model(KeyView::Missing);
+        assert_eq!(
+            state.entered(SESSION, typed(&over), now, |_| panic!("too long to send")),
+            None
+        );
+        assert_eq!(state.failure(), Some(PasteFailure::TooLong));
+        assert!(!state.saving());
+    }
+}
+
+/// Nothing is sent for empty or rejected text, a lost link, or a row that can't take a key now.
+/// Mutations: drop the empty check; skip validation; ignore `can_paste`.
+#[test]
+fn an_entered_key_that_cant_be_saved_now_sends_nothing() {
+    let now = Instant::now();
+    let refuse = |_: ConnectionOp| -> bool { panic!("nothing may be sent") };
+
+    let mut state = model(KeyView::Missing);
+    assert_eq!(state.entered(SESSION, typed(""), now, refuse), None);
+    assert_eq!((state.failure(), state.saving()), (None, false));
+    let admin = format!("sk-ant-admin01-{}", "x".repeat(90));
+    assert_eq!(state.entered(SESSION, typed(&admin), now, refuse), None);
+    assert_eq!(
+        state.failure(),
+        Some(PasteFailure::Rejected(KeyRejection::AdminKey))
+    );
+    assert_eq!(state.entered(SESSION, typed(KEY), now, |_| false), None);
+    assert_eq!(
+        (state.failure(), state.saving()),
+        (Some(PasteFailure::Offline), false)
+    );
+
+    let mut state = model(KeyView::Missing);
+    let first = begin(&mut state, KEY);
+    assert_eq!(state.entered(SESSION, typed(KEY), now, refuse), None);
+    assert_eq!(
+        state.attempt(),
+        Some(first),
+        "the paste in flight keeps its attempt"
+    );
+
+    let mut state = model(KeyView::Missing);
+    let at = begin(&mut state, KEY);
+    let result = fake_success(&mut state, at);
+    state.written(&result, now, |_| true);
+    state.disconnected();
+    assert_eq!(state.failure(), Some(PasteFailure::Unconfirmed));
+    assert_eq!(state.entered(SESSION, typed(KEY), now, refuse), None);
+
+    let mut state = model(KeyView::UnsupportedPlatform);
+    assert_eq!(state.entered(SESSION, typed(KEY), now, refuse), None);
+}

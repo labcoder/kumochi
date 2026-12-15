@@ -99,7 +99,13 @@ without directing the user to Paste. A press owes the app a `ReadKey` and a wake
 The app captures `KeyClipboardRead` as it handles that effect, runs the read in the blocking pool
 and sends the result back as `KeyClipboard`. The brain's plan owes a `WriteKey`, which the app runs
 the same way and answers with `KeyWritten`. `KeyPaste` stays the one state machine, the pump expires the paste when it
-settles at the deadline, and every carrier of the key prints only its name. `clippy.toml` disallows
+settles at the deadline, and every carrier of the key prints only its name.
+A typed key takes the same path. `Connections::enter_key` accepts one only under the row's current
+Paste action, so typing is open exactly where Paste is, and `KeyPaste::entered` opens its own
+attempt at the submit: the same 2,048-byte bound on the raw text, the same validation and the same
+one-use plan, with the 30-second deadline counted from the submit. The text arrives as
+`Secret<Zeroizing<String>>`, and `PastedAnthropicKey` keeps it in that `Secret` until the stage
+write consumes it. The masked entry field that supplies it isn't wired in yet. `clippy.toml` disallows
 NativeShell's `clipboard_text`: it reads the whole pasteboard unbounded, with no change-count or
 item check, so it must never carry a key. The row keeps the billing and per-failure notes and its
 saved line, as well as the GPUI row's paste disclosure and replace warning when applicable.

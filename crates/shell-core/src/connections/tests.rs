@@ -983,6 +983,50 @@ fn only_the_current_paste_action_starts_a_read() {
     assert_row(&model, now, provider, Status::Checking, &[]);
 }
 
+/// A typed key takes the row's current Paste as its authority: a Check, a closed visit's Paste or
+/// an unadmitted build starts nothing. Mutations: accept any action kind; skip the origin check;
+/// ignore admission.
+#[test]
+fn a_typed_key_needs_the_current_paste_action() {
+    let now = Instant::now();
+    let provider = Provider::ClaudeKey;
+    let key = || kumochi_protocol::Secret::new(pasted());
+    let mut model = pasting(now, KeyView::Ready);
+    let check = action(&model, now, provider, ActionKind::Check);
+    assert_eq!(model.enter_key(&check, key(), now, unexpected), None);
+    let paste = action(&model, now, provider, ActionKind::PasteKey);
+    model.close();
+    model.open(unexpected);
+    assert_eq!(model.enter_key(&paste, key(), now, unexpected), None);
+    let paste = action(&model, now, provider, ActionKind::PasteKey);
+    model.refuse_key_paste();
+    assert_eq!(model.enter_key(&paste, key(), now, unexpected), None);
+    model.admit_key_paste();
+    let mut sent = Vec::new();
+    let at = model
+        .enter_key(&paste, key(), now, recorded(&mut sent))
+        .expect("the current Paste");
+    assert_eq!(
+        (at.session, at.deadline),
+        (CURRENT, now + Duration::from_secs(30))
+    );
+    assert_eq!(
+        sent,
+        [ControlToBrain::Connection(
+            ConnectionOp::BeginAnthropicKeyStage {
+                request: 1,
+                len: 100
+            }
+        )]
+    );
+    assert_eq!(
+        model.enter_key(&paste, key(), now, unexpected),
+        None,
+        "one attempt per press"
+    );
+    assert_row(&model, now, provider, Status::Checking, &[]);
+}
+
 #[test]
 fn a_paste_reads_asks_writes_and_saves_through_the_model_past_stale_and_duplicate_plans() {
     let now = Instant::now();
