@@ -1250,22 +1250,46 @@ fn system_quit() -> bool {
     let Some(class) = AnyClass::get(c"NSAppleEventManager") else {
         return false;
     };
-    // SAFETY: Foundation's shared Apple event manager and the event it
-    // handles now (nil outside one), on the main thread.
-    let event: Option<Retained<AnyObject>> = unsafe {
-        let manager: Option<Retained<AnyObject>> = msg_send![class, sharedAppleEventManager];
-        match manager {
-            Some(manager) => msg_send![&manager, currentAppleEvent],
-            None => None,
-        }
+    // SAFETY: Foundation's shared Apple event manager on the main thread.
+    let manager: Option<Retained<AnyObject>> = unsafe { msg_send![class, sharedAppleEventManager] };
+    let Some(manager) = manager else {
+        return false;
     };
+    // SAFETY: the manager's current NSAppleEventDescriptor, nil outside an event.
+    let event: Option<Retained<AnyObject>> = unsafe { msg_send![&manager, currentAppleEvent] };
     let Some(event) = event else {
         return false;
     };
-    // SAFETY: an `NSAppleEventDescriptor`'s attribute, nil when absent.
-    let reason: Option<Retained<AnyObject>> =
+    // SAFETY: NSAppleEventDescriptor returns an AEEventClass (UInt32).
+    let class: u32 = unsafe { msg_send![&event, eventClass] };
+    // SAFETY: NSAppleEventDescriptor returns an AEEventID (UInt32).
+    let id: u32 = unsafe { msg_send![&event, eventID] };
+    // SAFETY: the event's optional NSAppleEventDescriptor parameter.
+    let parameter: Option<Retained<AnyObject>> =
+        unsafe { msg_send![&event, paramDescriptorForKeyword: QUIT_REASON] };
+    // SAFETY: the event's optional NSAppleEventDescriptor attribute.
+    let attribute: Option<Retained<AnyObject>> =
         unsafe { msg_send![&event, attributeDescriptorForKeyword: QUIT_REASON] };
-    reason.is_some()
+    let code = |reason: Retained<AnyObject>| {
+        // SAFETY: NSAppleEventDescriptor returns a DescType (UInt32).
+        let kind: u32 = unsafe { msg_send![&reason, descriptorType] };
+        if kind == u32::from_be_bytes(*b"enum") {
+            // SAFETY: this enumerated descriptor's OSType is a UInt32.
+            unsafe { msg_send![&reason, enumCodeValue] }
+        } else {
+            // SAFETY: Foundation coerces the descriptor to an OSType (UInt32).
+            unsafe { msg_send![&reason, typeCodeValue] }
+        }
+    };
+    session_ending(class, id, parameter.map(code), attribute.map(code))
+}
+
+fn session_ending(class: u32, id: u32, parameter: Option<u32>, attribute: Option<u32>) -> bool {
+    class == u32::from_be_bytes(*b"aevt")
+        && id == u32::from_be_bytes(*b"quit")
+        && parameter
+            .or(attribute)
+            .is_some_and(|reason| matches!(&reason.to_be_bytes(), b"shut" | b"rest" | b"rlgo"))
 }
 
 /// Ends the standalone event loop, returning process ownership to its caller.
@@ -1573,6 +1597,28 @@ mod tests {
     use objc2_foundation::{NSPoint, NSRect, NSSize};
 
     use super::{ActivationPolicy, AppOptions, AppSource, Bundle, activation_policy, secondary};
+
+    #[test]
+    fn only_session_ending_quit_reasons_bypass_user_confirmation() {
+        use super::session_ending;
+        let class = u32::from_be_bytes(*b"aevt");
+        let quit = u32::from_be_bytes(*b"quit");
+        let all = Some(u32::from_be_bytes(*b"quia"));
+        assert!(!session_ending(class, quit, None, None));
+        for reason in [*b"shut", *b"rest", *b"rlgo"] {
+            let code = Some(u32::from_be_bytes(reason));
+            assert!(session_ending(class, quit, code, None));
+            assert!(session_ending(class, quit, None, code));
+            assert!(!session_ending(class, quit, all, code));
+            assert!(!session_ending(class, 0, code, None));
+            assert!(!session_ending(0, quit, None, code));
+        }
+        for ordinary in [*b"quia", *b"logo", *b"????"] {
+            let code = Some(u32::from_be_bytes(ordinary));
+            assert!(!session_ending(class, quit, code, None));
+            assert!(!session_ending(class, quit, None, code));
+        }
+    }
 
     #[test]
     fn only_ordinary_termination_is_redirected_to_the_host() {

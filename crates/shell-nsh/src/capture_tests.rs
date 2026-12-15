@@ -829,6 +829,35 @@ fn the_tray_menu_revokes_capture_and_waits_for_its_matching_end() {
 }
 
 #[test]
+fn quit_supersedes_a_menu_still_waiting_for_capture_to_retire() {
+    use crate::platform::shell::tray::Ask as TrayAsk;
+
+    let now = Instant::now();
+    let (mut shell, _heard) = connected(now);
+    super::tray_tests::working(&mut shell);
+    granted(&mut shell, 0, now);
+    shell.capture.publish(LeaseGeneration(1), 1, HOLD);
+    shell.native(
+        NativeEvent::TrayMenu(crate::platform::test_tray_anchor([1, 2])),
+        now,
+    );
+    shell.native(NativeEvent::Picked(Pick::Quit), now);
+    assert!(
+        !shell
+            .owed
+            .iter()
+            .any(|owed| matches!(owed, Owed::Next(Next::Tray(_))))
+    );
+    shell.apply(done(1, HOLD));
+    let mut pending = shell.owed.iter().filter_map(|owed| match owed {
+        Owed::Next(Next::Tray(ask)) => Some(ask),
+        _ => None,
+    });
+    assert!(matches!(pending.next(), Some(TrayAsk::Question(_))));
+    assert_eq!(pending.next(), None);
+}
+
+#[test]
 fn the_quit_question_fences_capture_through_cancel_and_native_hide() {
     use crate::platform::shell::tray::{Ask as TrayAsk, Decision, Reply as TrayReply};
 

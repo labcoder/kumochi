@@ -1241,20 +1241,23 @@ fn set_look(
     }
 }
 
+fn outside_mount(request: &WindowRequest) -> bool {
+    matches!(
+        request,
+        WindowRequest::SetMode(_) | WindowRequest::SetPlacement(_) | WindowRequest::Reopen
+    )
+}
+
 /// A request to window `id`.
 fn request(surface: &Rc<Surface>, id: NodeId, request: &WindowRequest) {
-    // A mode or a placement asked for by a batch, which holds the mounter,
+    // A mode, placement or reopen asked for by a batch, which holds the mounter,
     // waits for the main queue's next turn. Leaving full screen, AppKit
     // resizes the window within `toggleFullScreen:`: in the batch, that
     // resize could not wait for the layout at the windowed size
     // (`Surface::await_layout`), and the shrink animation showed the full
     // screen content (#3494). A zoom runs its animation's run loop within
     // `zoom:` (#3175).
-    if matches!(
-        request,
-        WindowRequest::SetMode(_) | WindowRequest::SetPlacement(_)
-    ) && surface.mounter.try_borrow_mut().is_err()
-    {
+    if outside_mount(request) && surface.mounter.try_borrow_mut().is_err() {
         let key = surface.key();
         let request = request.clone();
         DispatchQueue::main().exec_async(move || {
@@ -1274,9 +1277,16 @@ fn request(surface: &Rc<Surface>, id: NodeId, request: &WindowRequest) {
         WindowRequest::Focus => show(surface, id, &window, true),
         WindowRequest::Reopen => {
             let app = NSApplication::sharedApplication(mtm);
-            let sight = Sight::of(&window, &app);
-            if sight.can_reopen(app.isActive() && !app.isHidden(), app.keyWindow().is_some()) {
-                window.makeKeyAndOrderFront(None);
+            let current = || {
+                Sight::of(&window, &app)
+                    .can_reopen(app.isActive() && !app.isHidden(), app.keyWindow().is_some())
+            };
+            if current() {
+                let direct =
+                    direct_restore(window.isMiniaturized(), true, window.canBecomeKeyWindow());
+                make_key(&window, direct, || {
+                    window_of(surface, id).as_deref() == Some(&*window) && current()
+                });
             }
         }
         WindowRequest::Close => close_request(surface, id, &window),
@@ -1422,6 +1432,17 @@ fn direct_restore(minimized: bool, key: bool, can_become_key: bool) -> bool {
     minimized && key && can_become_key
 }
 
+fn make_key(window: &NSWindow, direct: bool, after_restore: impl FnOnce() -> bool) {
+    if direct {
+        window.deminiaturize(None);
+        if after_restore() {
+            window.makeKeyWindow();
+        }
+    } else {
+        window.makeKeyAndOrderFront(None);
+    }
+}
+
 /// Orders `window` front: the app activates first when it may (ordering a
 /// window front in an inactive app leaves it behind the front app's), the
 /// window becomes key when it may.
@@ -1435,12 +1456,7 @@ fn order_front(surface: &Surface, window: &NSWindow, activate: bool, key: bool, 
     }
     activation(app.isActive(), in_background(surface.mtm), activate, focus).apply(&app);
     if key && can_become_key {
-        if direct {
-            window.deminiaturize(None);
-            window.makeKeyWindow();
-        } else {
-            window.makeKeyAndOrderFront(None);
-        }
+        make_key(window, direct, || true);
         became_key(surface, window);
     } else {
         window.orderFront(None);
@@ -3008,6 +3024,12 @@ mod tests {
         assert!(!direct_restore(false, true, true));
         assert!(!direct_restore(true, false, true));
         assert!(!direct_restore(true, true, false));
+    }
+
+    #[test]
+    fn a_dock_restore_leaves_the_mounter_free_for_nested_layout() {
+        assert!(outside_mount(&WindowRequest::Reopen));
+        assert!(!outside_mount(&WindowRequest::Focus));
     }
 
     #[test]

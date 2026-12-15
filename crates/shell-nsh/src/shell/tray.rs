@@ -67,7 +67,9 @@ enum Question {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Flow {
-    Menu(Option<TrayAnchor>),
+    WaitingForMenu(TrayAnchor),
+    Menu,
+    QuitAfterMenu,
     Quit(Question),
 }
 
@@ -101,22 +103,30 @@ impl Tray {
                 ticket,
                 Flow::Quit(Question::Open | Question::Saving { .. } | Question::SaveFailed),
             )) => QuitAction::Cancel(ticket),
-            Some((_, Flow::Quit(Question::Waiting | Question::Closing))) => QuitAction::Pending,
-            Some((_, Flow::Menu(_))) | None => QuitAction::Quit,
+            Some((_, Flow::QuitAfterMenu | Flow::Quit(Question::Waiting | Question::Closing))) => {
+                QuitAction::Pending
+            }
+            Some((_, Flow::WaitingForMenu(_) | Flow::Menu)) | None => QuitAction::Quit,
         }
     }
 }
 
 impl Shell {
     pub(super) fn ask_tray_menu(&mut self, at: TrayAnchor) {
-        if !self.quit && self.tray.start(Flow::Menu(Some(at))) {
+        if !self.quit && self.tray.start(Flow::WaitingForMenu(at)) {
             self.capture.revoke();
         }
     }
 
     pub(super) fn ask_tray_quit(&mut self) {
-        if self.tray.pending.is_some() {
-            return;
+        match self.tray.pending {
+            Some((ticket, Flow::Menu)) => {
+                self.tray.pending = Some((ticket, Flow::QuitAfterMenu));
+                return;
+            }
+            Some((_, Flow::QuitAfterMenu | Flow::Quit(_))) => return,
+            Some((_, Flow::WaitingForMenu(_))) => self.tray.pending = None,
+            None => {}
         }
         if self.attention.working().is_some() && self.warn_on_working_quit() {
             if self.tray.start(Flow::Quit(Question::Waiting)) {
@@ -130,7 +140,11 @@ impl Shell {
     pub(super) fn tray_reply(&mut self, reply: Reply, now: Instant) -> Option<Request> {
         let (current, flow) = self.tray.pending?;
         match (reply, flow) {
-            (Reply::MenuClosed(ticket, pick), Flow::Menu(None)) if current == ticket => {
+            (Reply::MenuClosed(ticket, _), Flow::QuitAfterMenu) if current == ticket => {
+                self.tray.pending = None;
+                self.picked(Pick::Quit, now)
+            }
+            (Reply::MenuClosed(ticket, pick), Flow::Menu) if current == ticket => {
                 self.tray.pending = None;
                 pick.and_then(|pick| self.picked(pick, now))
             }
@@ -258,8 +272,8 @@ impl Shell {
                 self.quit_save_failed(ticket);
             }
             _ if self.capture.has_published_capture(now) => {}
-            Flow::Menu(Some(at)) => {
-                self.tray.pending = Some((ticket, Flow::Menu(None)));
+            Flow::WaitingForMenu(at) => {
+                self.tray.pending = Some((ticket, Flow::Menu));
                 let escape = self.escape_control(now);
                 self.owed
                     .push(Owed::Next(Next::Tray(Ask::Menu(ticket, at, escape))));

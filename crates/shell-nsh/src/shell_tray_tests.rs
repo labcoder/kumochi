@@ -165,8 +165,9 @@ fn native_user_quit_asks_during_work_and_only_confirmation_ends_the_shell() {
     let first = ask(&mut shell);
     answer(&mut shell, first, Decision::Cancel, now);
     assert_eq!(asks(&mut shell), [Ask::Dismiss(first)]);
-    shell.native(NativeEvent::Tray(Reply::QuestionClosed(first)), now);
+    shell.native(NativeEvent::Tray(Reply::QuestionUnproved(first)), now);
     assert!(!shell.quit);
+    assert!(shell.tray.blocks_capture());
     let second = ask(&mut shell);
     assert_ne!(first, second);
     answer(&mut shell, second, Decision::Quit { suppress: false }, now);
@@ -181,6 +182,41 @@ fn native_user_quit_asks_during_work_and_only_confirmation_ends_the_shell() {
             .count(),
         1
     );
+}
+
+#[test]
+fn quit_waits_for_the_matching_menu_close_and_is_not_replayed_twice() {
+    let now = Instant::now();
+    let (mut shell, _heard) = connected(now);
+    working(&mut shell);
+    let at = crate::platform::test_tray_anchor([1900, 1030]);
+    let open = |shell: &mut Shell| {
+        shell.native(NativeEvent::TrayMenu(at), now);
+        let [Ask::Menu(ticket, _, _)] = asks(shell)[..] else {
+            panic!("a menu was admitted");
+        };
+        ticket
+    };
+    let close = |ticket| NativeEvent::Tray(Reply::MenuClosed(ticket, None));
+    let old = open(&mut shell);
+    shell.native(close(old), now);
+    let current = open(&mut shell);
+    let quit = || NativeEvent::Picked(Pick::Quit);
+    shell.native(quit(), now);
+    shell.native(quit(), now);
+    shell.native(close(old), now);
+    assert_eq!(asks(&mut shell), []);
+    shell.native(close(current), now);
+    let [Ask::Question(ticket)] = asks(&mut shell)[..] else {
+        panic!("the matching close must release exactly one quit request");
+    };
+    shell.native(close(current), now);
+    shell.native(quit(), now);
+    assert_eq!(asks(&mut shell), []);
+    answer(&mut shell, ticket, Decision::Quit { suppress: true }, now);
+    shell.native(quit(), now);
+    assert_eq!(asks(&mut shell), [Ask::Saving(ticket)]);
+    assert!(!shell.quit);
 }
 
 #[test]

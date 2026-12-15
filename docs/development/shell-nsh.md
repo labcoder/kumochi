@@ -108,14 +108,18 @@ before its first frame. Only its first shown or minimized state admits that open
 switching away or hiding the entire app later doesn't retire it. A Dock reopen targets an existing
 normal window, preferring a non-minimized one, never the ambient dock, panel or quit dialog.
 NativeShell's Mac-only `Reopen` request rechecks that the app is active and unhidden with no key
-window before raising or restoring its target. Unlike explicit `Focus`, it never activates the app,
-so a delayed request can't take back the keyboard after a switch away.
+window before raising or restoring its target. It runs outside the mount batch so a resize on
+restore can apply its layout. A minimized window deminiaturizes first; the adapter checks the
+window and keyboard again before making it key. Unlike explicit `Focus`, this never activates
+the app, so a delayed request can't take back the keyboard after a switch away.
 
 The Mac runner's `on_user_quit` hook sends Quit from the Dock, app menu or Command-Q to the
 same pump decision as tray Quit, including the working-task warning and Cancel. AppKit's
-ordinary termination request is cancelled while the shell decides. NativeShell distinguishes
-system termination before calling that hook: logout, restart and shutdown still reach the
-root's quit listener and run the one quit, with the system reply pending. The quit's last
+ordinary termination request is cancelled while the shell decides. NativeShell checks the
+`aevt`/`quit` Apple event's `why?` parameter (falling back to the attribute). Only actual
+logout (`rlgo`), restart (`rest`) and shutdown (`shut`) reach the root's system quit listener,
+with the system reply pending. Quit All, missing and unknown reasons remain user quits.
+The quit's last
 step, `Host::release`, empties the slot on the blocking pool: the log closes, then the lock is
 released. The quit writes nothing after it; a later line from NativeShell's teardown or the link's
 worker is dropped. Closing joins the log's writer, which only the backstop's quit grace bounds. An ordinary quit then returns from `run_app`, which always
@@ -2946,7 +2950,10 @@ applies each call's steps at once.
 
 The tray, Settings and native Mac user Quit share one confirmation decision: ask only when
 the current brain says a task is Working and the confirmed warning preference is enabled.
-An ordinary reply is not a task. The separate question
+An ordinary reply is not a task. Quit replaces a menu still waiting on capture. Once a menu
+is requested, its ticket holds one Quit until the matching menu dismissal; a stale dismissal
+can't release it and a late selection can't displace it. Further Quit requests don't duplicate
+a pending confirmation or save. The separate question
 opens centered on the primary display with Cancel focused; Escape and the close button cancel.
 **Don't show this again** starts unchecked and is saved only when the user presses Quit. For a
 checked Quit, the pump waits up to two seconds for the current connection's authoritative settings
