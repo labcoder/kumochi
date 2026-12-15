@@ -1518,7 +1518,7 @@ index b82ecd1..6654bc3 100644
              os: Os::default(),
              platform: None,
 diff --git a/src/scroll.rs b/src/scroll.rs
-index 63aed7a..be2aa75 100644
+index 63aed7a..566b3ab 100644
 --- a/src/scroll.rs
 +++ b/src/scroll.rs
 @@ -1,3 +1,4 @@
@@ -1572,7 +1572,271 @@ index 63aed7a..be2aa75 100644
              momentum,
              end,
          },
-@@ -1069,7 +1081,7 @@ fn interrupt(host: &impl ScrollHost) {
+@@ -607,6 +619,263 @@ pub fn reading_order<T>(axis: Axis, children: &mut [T], origin: impl Fn(&T) -> P
+     });
+ }
+ 
++// The reader's row.
++
++/// A mounted view the reader's row walk looks at ([`first_marked_row`]),
++/// as a backend's view tree holds it.
++pub trait ReaderCell: Sized {
++    /// Whether it is drawn: not hidden, concealed or fully transparent.
++    fn drawn(&self) -> bool;
++    /// Whether a transform moves it from its frame.
++    fn transformed(&self) -> bool;
++    /// Its frame's size.
++    fn size(&self) -> Size<Points>;
++    /// Its marked row (`native_id`).
++    fn row(&self) -> Option<String>;
++    /// Its one child and where that child is in it; `None` when it scrolls
++    /// its children or has no child or several.
++    fn only_child(&self) -> Option<(Self, Point<Points>)>;
++}
++
++/// The marked row a reader sees first in a scroll viewport of `size`: its
++/// id, how far the viewport starts into it, and its size. `cells` are the
++/// viewport's children at their places in it. The first drawn, visible cell
++/// along the axis names it, itself or through single-child wrappers (a
++/// recycled cell can wrap the marked row; never an arbitrary descendant's).
++/// `None` when no such row is unambiguously placed, as when a transform
++/// moves a cell.
++pub fn first_marked_row<C: ReaderCell>(
++    size: Size<Points>,
++    horizontal: bool,
++    cells: impl IntoIterator<Item = (C, Point<Points>)>,
++) -> Option<(String, Points, Size<Points>)> {
++    let along = |at: Point<Points>| if horizontal { at.x.0 } else { at.y.0 };
++    let visible = |at: Point<Points>, s: Size<Points>| {
++        s.width.0 > 0.0
++            && s.height.0 > 0.0
++            && at.x.0 < size.width.0
++            && at.y.0 < size.height.0
++            && at.x.0 + s.width.0 > 0.0
++            && at.y.0 + s.height.0 > 0.0
++    };
++    let mut first: Option<(C, Point<Points>)> = None;
++    for (cell, at) in cells {
++        if !cell.drawn() {
++            continue;
++        }
++        if cell.transformed() {
++            return None;
++        }
++        if visible(at, cell.size())
++            && first
++                .as_ref()
++                .is_none_or(|(_, first)| along(at) < along(*first))
++        {
++            first = Some((cell, at));
++        }
++    }
++    let (mut cell, mut at) = first?;
++    loop {
++        if !cell.drawn() || cell.transformed() || !visible(at, cell.size()) {
++            return None;
++        }
++        if let Some(id) = cell.row() {
++            return Some((id, Points(-along(at)), cell.size()));
++        }
++        let (child, d) = cell.only_child()?;
++        at = point(Points(at.x.0 + d.x.0), Points(at.y.0 + d.y.0));
++        cell = child;
++    }
++}
++
++/// A cell of [`check_reader_rows`]'s cases, at `origin` in its parent.
++/// `hidden` is the style's; `concealed` a backend's own hiding (a screen
++/// under the top one); `faded` an opacity of 0.
++#[doc(hidden)]
++#[derive(Debug, Clone, Default)]
++pub struct ReaderFixture {
++    pub origin: Point<Points>,
++    pub size: Size<Points>,
++    pub hidden: bool,
++    pub concealed: bool,
++    pub faded: bool,
++    pub transformed: bool,
++    pub scrolls: bool,
++    pub row: Option<&'static str>,
++    pub children: Vec<ReaderFixture>,
++}
++
++/// The scroll view [`check_reader_rows`] mounts its cells in: 300 × 100
++/// points with a 20-point top content inset, at raw `offset` (0 at the
++/// inset's start).
++#[doc(hidden)]
++#[derive(Debug, Clone, Copy)]
++pub struct ReaderViewport {
++    pub offset: Point<Points>,
++    pub horizontal: bool,
++    pub zoom: f32,
++    pub mirrored: bool,
++}
++
++/// Checks a backend's reader row against the shared cases: `mount` mounts
++/// the cells in the [`ReaderViewport`] and returns its reader sample's row
++/// ([`first_marked_row`]).
++#[doc(hidden)]
++pub fn check_reader_rows(
++    mut mount: impl FnMut(ReaderViewport, &[ReaderFixture]) -> Option<(String, Points, Size<Points>)>,
++) {
++    // The viewport starts 110 points into the content.
++    let down = ReaderViewport {
++        offset: point(Points(0.0), Points(130.0)),
++        horizontal: false,
++        zoom: 1.0,
++        mirrored: false,
++    };
++    let at = |x: f32, y: f32, w: f32, h: f32, row: Option<&'static str>| ReaderFixture {
++        origin: point(Points(x), Points(y)),
++        size: Size {
++            width: Points(w),
++            height: Points(h),
++        },
++        row,
++        ..ReaderFixture::default()
++    };
++    let marked = |y: f32, h: f32, id| at(5.0, y, 290.0, h, Some(id));
++    let wrapper = |y, children| ReaderFixture {
++        children,
++        ..at(5.0, y, 290.0, 50.0, None)
++    };
++    let inner = |id| at(0.0, 2.0, 290.0, 48.0, Some(id));
++    let row = |id: &str, inset: f32, w: f32, h: f32| {
++        Some((
++            id.to_owned(),
++            Points(inset),
++            Size {
++                width: Points(w),
++                height: Points(h),
++            },
++        ))
++    };
++    let wrapped = || {
++        [
++            wrapper(100.0, vec![inner("row-A")]),
++            marked(150.0, 50.0, "row-B"),
++        ]
++    };
++    // A cell that isn't drawn is passed over, and a recycled cell's one
++    // child is the row.
++    let header = marked(95.0, 60.0, "header");
++    for (header, how) in [
++        (
++            ReaderFixture {
++                hidden: true,
++                ..header.clone()
++            },
++            "hidden",
++        ),
++        (
++            ReaderFixture {
++                concealed: true,
++                ..header.clone()
++            },
++            "concealed",
++        ),
++        (
++            ReaderFixture {
++                faded: true,
++                ..header
++            },
++            "faded",
++        ),
++    ] {
++        let mut cells = vec![header];
++        cells.extend(wrapped());
++        assert_eq!(
++            mount(down, &cells),
++            row("row-A", 8.0, 290.0, 48.0),
++            "the wrapped row under a {how} cell"
++        );
++    }
++    // The first along the axis, not in the tree.
++    assert_eq!(
++        mount(
++            down,
++            &[marked(150.0, 50.0, "row-B"), marked(100.0, 50.0, "row-A")]
++        ),
++        row("row-A", 10.0, 290.0, 50.0),
++        "the first on screen"
++    );
++    // A row starting below the viewport's top: a negative inset. An empty
++    // cell above it, on screen, is not a row.
++    assert_eq!(
++        mount(
++            down,
++            &[marked(115.0, 0.0, "empty"), marked(120.0, 50.0, "row-C")]
++        ),
++        row("row-C", -10.0, 290.0, 50.0),
++        "an empty cell and a row below the top"
++    );
++    // No unambiguous row: two children, a scroll view, nothing on screen
++    // (cells touching each edge from outside), a zoomed or mirrored view.
++    assert_eq!(
++        mount(down, &[wrapper(100.0, vec![inner("a"), inner("b")])]),
++        None,
++        "a wrapper of two"
++    );
++    let scrolling = ReaderFixture {
++        scrolls: true,
++        ..wrapper(100.0, vec![inner("row-A")])
++    };
++    assert_eq!(mount(down, &[scrolling]), None, "a nested scroll view");
++    let edges = [
++        marked(60.0, 50.0, "above"),
++        marked(210.0, 50.0, "below"),
++        at(-290.0, 120.0, 290.0, 50.0, Some("left")),
++        at(300.0, 120.0, 290.0, 50.0, Some("right")),
++    ];
++    assert_eq!(mount(down, &edges), None, "nothing on screen");
++    for (viewport, how) in [
++        (ReaderViewport { zoom: 2.0, ..down }, "zoomed"),
++        (
++            ReaderViewport {
++                mirrored: true,
++                ..down
++            },
++            "mirrored",
++        ),
++    ] {
++        assert_eq!(mount(viewport, &wrapped()), None, "a {how} view");
++    }
++    // A transform moves a cell from its frame: no row is placed for sure.
++    let moved = ReaderFixture {
++        transformed: true,
++        ..marked(150.0, 50.0, "moved")
++    };
++    assert_eq!(
++        mount(down, &[marked(100.0, 50.0, "row-A"), moved]),
++        None,
++        "a transformed cell"
++    );
++    // A horizontal view goes by x, 50 points into the content; the top
++    // inset leaves its cells 20 points down.
++    let across = ReaderViewport {
++        offset: point(Points(50.0), Points(0.0)),
++        horizontal: true,
++        ..down
++    };
++    assert_eq!(
++        mount(
++            across,
++            &[
++                at(100.0, -10.0, 100.0, 80.0, Some("lower")),
++                at(40.0, 0.0, 100.0, 80.0, Some("left"))
++            ]
++        ),
++        row("left", 10.0, 100.0, 80.0),
++        "the first along a horizontal view"
++    );
++}
++
+ // The state.
+ 
+ impl ScrollState {
+@@ -1069,7 +1338,7 @@ fn interrupt(host: &impl ScrollHost) {
  
  /// Moves the offset to `to` (not clamped: drags rubber band) and updates
  /// everything that follows it (and a zoom changed since the last move).
@@ -1581,7 +1845,7 @@ index 63aed7a..be2aa75 100644
      let moved = host.scroll_mut(|s, size| {
          let rezoomed = std::mem::take(&mut s.live.rezoomed);
          if s.pos() == to && !rezoomed {
-@@ -1078,6 +1090,7 @@ fn moved_to(host: &impl ScrollHost, to: Offset) {
+@@ -1078,6 +1347,7 @@ fn moved_to(host: &impl ScrollHost, to: Offset) {
          // How far it is pulled past its top, when that changes.
          let pulled =
              (!s.horizontal && (s.y.0 < 0.0 || to.y < 0.0)).then(|| Points((-to.y).max(0.0)));
@@ -1589,7 +1853,7 @@ index 63aed7a..be2aa75 100644
          (s.x, s.y) = (Points(to.x), Points(to.y));
          if !s.horizontal && to.y >= 0.0 {
              s.live.dismissing = false;
-@@ -1092,12 +1105,17 @@ fn moved_to(host: &impl ScrollHost, to: Offset) {
+@@ -1092,12 +1362,17 @@ fn moved_to(host: &impl ScrollHost, to: Offset) {
              s.live.dark = host.dark();
          }
          s.live.report = true;
@@ -1609,7 +1873,7 @@ index 63aed7a..be2aa75 100644
      if let Some(distance) = pulled {
          host.pulled(distance);
      }
-@@ -1110,9 +1128,9 @@ fn moved_to(host: &impl ScrollHost, to: Offset) {
+@@ -1110,9 +1385,9 @@ fn moved_to(host: &impl ScrollHost, to: Offset) {
  }
  
  /// [`moved_to`] `pos` along the main axis.
@@ -1621,7 +1885,7 @@ index 63aed7a..be2aa75 100644
      }
  }
  
-@@ -1139,13 +1157,20 @@ fn report(host: &impl ScrollHost) {
+@@ -1139,13 +1414,20 @@ fn report(host: &impl ScrollHost) {
  }
  
  /// Eases to `to` (clamped to the rest limits).
@@ -1644,7 +1908,7 @@ index 63aed7a..be2aa75 100644
          if momentum {
              emit(host, EventKind::MomentumEnd);
          }
-@@ -1161,6 +1186,7 @@ fn animate_to(host: &impl ScrollHost, to: Offset, duration: f64, momentum: bool,
+@@ -1161,6 +1443,7 @@ fn animate_to(host: &impl ScrollHost, to: Offset, duration: f64, momentum: bool,
              to,
              start: host.now(),
              duration,
@@ -1652,7 +1916,7 @@ index 63aed7a..be2aa75 100644
              momentum,
              end,
          },
-@@ -1169,9 +1195,16 @@ fn animate_to(host: &impl ScrollHost, to: Offset, duration: f64, momentum: bool,
+@@ -1169,9 +1452,16 @@ fn animate_to(host: &impl ScrollHost, to: Offset, duration: f64, momentum: bool,
  }
  
  /// [`animate_to`] `to` along the main axis, the other where it is.
@@ -1671,7 +1935,7 @@ index 63aed7a..be2aa75 100644
      }
  }
  
-@@ -1211,13 +1244,20 @@ fn release(host: &impl ScrollHost, v: Offset, snap_velocity: f32) {
+@@ -1211,13 +1501,20 @@ fn release(host: &impl ScrollHost, v: Offset, snap_velocity: f32) {
      let past = |p: f32, min: f32, max: f32| p < min - 0.5 || p > max + 0.5;
      let room = |v: f32, p: f32, min: f32, max: f32| v > 0.0 && p < max || v < 0.0 && p > min;
      if past(pos.x, min.x, max.x) || past(pos.y, min.y, max.y) || (min.y == 0.0 && pos.y < 0.0) {
@@ -1694,7 +1958,7 @@ index 63aed7a..be2aa75 100644
      } else if v.x.abs().max(v.y.abs()) > MIN_GLIDE
          && (room(v.x, pos.x, min.x, max.x) || room(v.y, pos.y, min.y, max.y))
      {
-@@ -1422,7 +1462,7 @@ pub fn cancel_input(host: &impl ScrollHost) {
+@@ -1422,7 +1719,7 @@ pub fn cancel_input(host: &impl ScrollHost) {
      if let Some((Some((zoom, c, center)), _)) = clamped {
          zoom_at(host, zoom, c, center);
      } else if let Some((None, Some(rest))) = clamped {
@@ -1703,7 +1967,7 @@ index 63aed7a..be2aa75 100644
      }
      host.scroll_mut(|s, _| {
          s.live.dismissing = false;
-@@ -1453,7 +1493,7 @@ fn tick(host: &impl ScrollHost, now: f64) -> Left {
+@@ -1453,7 +1750,7 @@ fn tick(host: &impl ScrollHost, now: f64) -> Left {
              };
              let (x, vx, stop_x) = axis(velocity.x, pos.x, min.x, max.x);
              let (y, vy, stop_y) = axis(velocity.y, pos.y, min.y, max.y);
@@ -1712,7 +1976,7 @@ index 63aed7a..be2aa75 100644
              if stop_x && stop_y {
                  set_phase(host, Phase::Idle);
                  emit(host, EventKind::MomentumEnd);
-@@ -1473,11 +1513,12 @@ fn tick(host: &impl ScrollHost, now: f64) -> Left {
+@@ -1473,11 +1770,12 @@ fn tick(host: &impl ScrollHost, now: f64) -> Left {
              to,
              start,
              duration,
@@ -1726,7 +1990,7 @@ index 63aed7a..be2aa75 100644
              if t >= 1.0 {
                  set_phase(host, Phase::Idle);
                  if momentum {
-@@ -1510,7 +1551,7 @@ fn tick(host: &impl ScrollHost, now: f64) -> Left {
+@@ -1510,7 +1808,7 @@ fn tick(host: &impl ScrollHost, now: f64) -> Left {
              glide,
              ..
          } if now < glide.end() => {
@@ -1735,7 +1999,7 @@ index 63aed7a..be2aa75 100644
          }
          Phase::Wheel {
              last,
-@@ -1523,7 +1564,7 @@ fn tick(host: &impl ScrollHost, now: f64) -> Left {
+@@ -1523,7 +1821,7 @@ fn tick(host: &impl ScrollHost, now: f64) -> Left {
              // snapping views move on to the next snap point in the wheel's
              // direction, and a view pulled past an edge bounces back.
              if glide != wheel_glide::Glide::default() {
@@ -1744,7 +2008,7 @@ index 63aed7a..be2aa75 100644
              }
              set_phase(host, Phase::Idle);
              let snaps = host
-@@ -1543,7 +1584,7 @@ fn tick(host: &impl ScrollHost, now: f64) -> Left {
+@@ -1543,7 +1841,7 @@ fn tick(host: &impl ScrollHost, now: f64) -> Left {
                  || pos.y > max.y.max(min.y) + 0.5
                  || (min.y == 0.0 && pos.y < 0.0) =>
          {
@@ -1753,7 +2017,7 @@ index 63aed7a..be2aa75 100644
          }
          _ => {}
      }
-@@ -1677,7 +1718,7 @@ pub fn scroll_by(host: &impl ScrollHost, delta: Point<Points>) {
+@@ -1677,7 +1975,7 @@ pub fn scroll_by(host: &impl ScrollHost, delta: Point<Points>) {
          return;
      };
      if d != Offset::default() {
@@ -1762,7 +2026,7 @@ index 63aed7a..be2aa75 100644
      }
      report(host);
  }
-@@ -1727,7 +1768,7 @@ pub fn behavior(host: &impl ScrollHost, behavior: &ScrollBehavior) {
+@@ -1727,7 +2025,7 @@ pub fn behavior(host: &impl ScrollHost, behavior: &ScrollBehavior) {
          host.redraw();
      }
      if let Some(room) = held {
@@ -1771,7 +2035,7 @@ index 63aed7a..be2aa75 100644
      }
  }
  
-@@ -1761,9 +1802,9 @@ pub fn refreshing(host: &impl ScrollHost, refreshing: bool) {
+@@ -1761,9 +2059,9 @@ pub fn refreshing(host: &impl ScrollHost, refreshing: bool) {
          return;
      }
      if refreshing && pos <= 0.5 {
@@ -1783,7 +2047,7 @@ index 63aed7a..be2aa75 100644
      }
  }
  
-@@ -1812,9 +1853,9 @@ pub fn command(host: &impl ScrollHost, command: &Command) {
+@@ -1812,9 +2110,9 @@ pub fn command(host: &impl ScrollHost, command: &Command) {
      };
      interrupt(host);
      if animated {
@@ -1795,7 +2059,7 @@ index 63aed7a..be2aa75 100644
      }
      report(host);
  }
-@@ -1854,7 +1895,7 @@ fn zoom_at(host: &impl ScrollHost, scale: f32, c: Offset, at: Offset) {
+@@ -1854,7 +2152,7 @@ fn zoom_at(host: &impl ScrollHost, scale: f32, c: Offset, at: Offset) {
          s.showing(size, c, at)
      });
      if let Some(to) = to {
@@ -1804,7 +2068,7 @@ index 63aed7a..be2aa75 100644
      }
  }
  
-@@ -2029,7 +2070,7 @@ fn drag(host: &impl ScrollHost, dx: f32, dy: f32, since_begin: bool) {
+@@ -2029,7 +2327,7 @@ fn drag(host: &impl ScrollHost, dx: f32, dy: f32, since_begin: bool) {
          return;
      };
      set_phase(host, Phase::Drag { start, moved });
@@ -1813,7 +2077,7 @@ index 63aed7a..be2aa75 100644
  }
  
  /// The drag ended with a velocity of `(vx, vy)` points per second: a
-@@ -2142,7 +2183,7 @@ pub fn thumb_move(host: &impl ScrollHost, moved: Point<Points>) {
+@@ -2142,7 +2440,7 @@ pub fn thumb_move(host: &impl ScrollHost, moved: Point<Points>) {
      }) else {
          return;
      };
@@ -1822,7 +2086,7 @@ index 63aed7a..be2aa75 100644
  }
  
  /// The grabbed indicator was let go: it fades from now, snapping views
-@@ -2298,7 +2339,7 @@ fn wheel_by(host: &impl ScrollHost, delta: Point<Points>, smooth: bool) {
+@@ -2298,7 +2596,7 @@ fn wheel_by(host: &impl ScrollHost, delta: Point<Points>, smooth: bool) {
          },
      );
      if !smooth {
@@ -1831,7 +2095,7 @@ index 63aed7a..be2aa75 100644
      }
      ensure_ticking(host);
  }
-@@ -2398,7 +2439,7 @@ pub fn wheel_step(host: &impl ScrollHost, delta: Point<Points>) {
+@@ -2398,7 +2696,7 @@ pub fn wheel_step(host: &impl ScrollHost, delta: Point<Points>) {
          return;
      }
      interrupt(host);
@@ -1840,7 +2104,7 @@ index 63aed7a..be2aa75 100644
  }
  
  // The keyboard.
-@@ -2501,7 +2542,7 @@ pub fn key_scroll(host: &impl ScrollHost, m: KeyMove, flip: bool) {
+@@ -2501,7 +2799,7 @@ pub fn key_scroll(host: &impl ScrollHost, m: KeyMove, flip: bool) {
      };
      let to = key_target(moved, base, viewport, min, max);
      interrupt(host);
@@ -1849,7 +2113,7 @@ index 63aed7a..be2aa75 100644
      // A list follows its real end from here on (rows never rendered are
      // only estimated), and the other keys leave it. The key's own move,
      // as the backends with a key scroll of their own report it.
-@@ -2574,7 +2615,7 @@ pub fn reveal(host: &impl ScrollHost, start: Points, len: Points) -> Points {
+@@ -2574,7 +2872,7 @@ pub fn reveal(host: &impl ScrollHost, start: Points, len: Points) -> Points {
          return Points(0.0);
      }
      interrupt(host);
@@ -1858,7 +2122,7 @@ index 63aed7a..be2aa75 100644
      Points(to - base)
  }
  
-@@ -2854,6 +2895,7 @@ mod tests {
+@@ -2854,6 +3152,7 @@ mod tests {
              to: y(100.0),
              start: 1.0,
              duration: 300.0,
@@ -1866,7 +2130,7 @@ index 63aed7a..be2aa75 100644
              momentum: false,
              end: true,
          };
-@@ -3279,6 +3321,7 @@ mod tests {
+@@ -3279,6 +3578,7 @@ mod tests {
          /// The key moves it was told of, in order.
          key_moves: std::cell::RefCell<Vec<KeyMove>>,
          events: std::cell::RefCell<Vec<EventKind>>,
@@ -1874,7 +2138,7 @@ index 63aed7a..be2aa75 100644
      }
  
      impl TestHost {
-@@ -3294,6 +3337,7 @@ mod tests {
+@@ -3294,6 +3594,7 @@ mod tests {
                  reports: Default::default(),
                  key_moves: Default::default(),
                  events: Default::default(),
@@ -1882,7 +2146,7 @@ index 63aed7a..be2aa75 100644
              }
          }
  
-@@ -3330,6 +3374,9 @@ mod tests {
+@@ -3330,6 +3631,9 @@ mod tests {
              self.key_moves.borrow_mut().push(key_move);
          }
          fn moved(&self, _: Point<Points>) {}
@@ -1892,7 +2156,7 @@ index 63aed7a..be2aa75 100644
          fn pulled(&self, _: Points) {}
          fn relayout(&self) {}
          fn redraw(&self) {
-@@ -3504,6 +3551,22 @@ mod tests {
+@@ -3504,6 +3808,22 @@ mod tests {
          thumb_end(&host);
      }
  
@@ -1915,7 +2179,7 @@ index 63aed7a..be2aa75 100644
      #[test]
      fn a_key_scroll_tells_the_host_every_key_move() {
          let host = TestHost::new(scroll_state((300.0, 100_000.0), false));
-@@ -3668,6 +3731,7 @@ mod tests {
+@@ -3668,6 +3988,7 @@ mod tests {
                  to: Offset::new(0.0, 400.0),
                  start: 0.0,
                  duration: ANIMATION,

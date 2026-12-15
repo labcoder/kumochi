@@ -57,6 +57,9 @@ pub(crate) fn displayed_facts(
 /// How long the warm-up's point stays after a chord's key-down: past the 300 ms recognition and
 /// the 180 ms a device and pipeline take (docs/development/kumo.md).
 const WARM_FOR: Duration = Duration::from_secs(1);
+/// How long Kumo waits for the cloud's first shaded frame before showing the plain Kumo: a cold
+/// device took 331 to 392 ms on the reference machine (docs/development/kumo.md).
+const FIRST_FRAME_WITHIN: Duration = Duration::from_millis(500);
 
 fn shader_source() -> String {
     let [r, g, b] = COOL_GREY;
@@ -312,8 +315,8 @@ fn cloud(
             let Some(program) = program.clone() else {
                 return view().into_element();
             };
-            // The plain Kumo stays under the cloud until its first shaded frame, which a device
-            // opening with the peek holds back for about 180 ms.
+            // Kumo waits for its first shaded frame, so the plain Kumo never steps in for one that
+            // comes in time; past the bound it stands in under the cloud until that frame.
             let ready = signal(false);
             // Every word goes as one uniform: each bound uniform is a binding the pin resolves
             // again when it changes, so one costs fewer allocation requests than eleven.
@@ -333,7 +336,15 @@ fn cloud(
                 .size_full()
                 .child(when(
                     move || !ready.get(),
-                    move || plain(place, words).absolute(),
+                    move || {
+                        let late = signal(false);
+                        // Ends with the wait, at the first frame or when the mount goes.
+                        spawn(async move {
+                            timer(FIRST_FRAME_WITHIN).await;
+                            late.set(true);
+                        });
+                        when(move || late.get(), move || plain(place, words).absolute())
+                    },
                 ))
                 .child(cloud)
                 .into_element()
