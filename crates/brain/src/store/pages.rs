@@ -70,6 +70,7 @@ fn issue_draft(body: Option<&[u8]>) -> Result<kumochi_protocol::message::DraftId
 
 mod task_page;
 pub(super) use task_page::register;
+use task_page::{SEARCH_HITS, TaskRead};
 #[cfg(test)]
 mod task_page_tests;
 #[cfg(test)]
@@ -315,9 +316,8 @@ impl Pages<'_> {
             }
             PageOf::Tasks { search, seek } => {
                 let now = clock();
-                let read = self.task_rows(search.as_deref(), seek, now, task_page::SEARCH_HITS)?;
-                let result = match read {
-                    task_page::TaskRead::Page(page) => {
+                let result = match self.task_rows(search.as_deref(), seek, now, SEARCH_HITS)? {
+                    TaskRead::Page(page) => {
                         revision = page.revision;
                         let edge = |key| TaskEdge { key, revision };
                         let mut tasks: Vec<_>;
@@ -330,8 +330,8 @@ impl Pages<'_> {
                             totals: page.totals,
                         }
                     }
-                    task_page::TaskRead::Changed => TaskResult::Changed,
-                    task_page::TaskRead::Narrow => TaskResult::Narrow,
+                    TaskRead::Changed => TaskResult::Changed,
+                    TaskRead::Narrow => TaskResult::Narrow,
                 };
                 DataToShell::TaskPage { request, result }
             }
