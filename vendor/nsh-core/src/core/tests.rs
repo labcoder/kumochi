@@ -5602,16 +5602,15 @@ fn list_following_its_end(animated: bool) -> (Core<FakeEngine>, u32) {
 fn list_at_its_end(follow: Option<(f32, bool)>) -> (Core<FakeEngine>, u32) {
     let mut c = core();
     estimated_list(&mut c);
-    if let Some((threshold, animated)) = follow {
-        apply(
-            &mut c,
-            vec![Op::SetProp {
-                id: 2,
-                prop: Prop::FollowEnd(Some(px(threshold)), animated),
-            }],
-        );
-        c.commit();
-    }
+    let (threshold, animated) = follow.map_or((None, false), |(t, a)| (Some(px(t)), a));
+    apply(
+        &mut c,
+        vec![Op::SetProp {
+            id: 2,
+            prop: Prop::FollowEnd(threshold, animated),
+        }],
+    );
+    c.commit();
     let (mut next_id, mut cells) = (100, Vec::new());
     render_binds(&mut c, &mut next_id, &mut cells, 50.0);
     c.commit();
@@ -5695,16 +5694,17 @@ fn follow_end_turned_on_at_the_end_follows_a_row_growing_in_the_same_commit() {
 }
 
 #[test]
-fn follow_end_counts_an_end_within_a_platforms_rounding_as_the_end() {
-    // Kumochi, OSC-1735: the last 2 pt of a reader's scroll stay within
-    // `PIN_SLACK`, so the core keeps its offset 2 pt short of the end.
+fn follow_end_follows_from_an_end_reached_by_a_step_within_the_rounding_slack() {
+    // Kumochi, OSC-1735: the last 2 pt of a reader's scroll are within
+    // `PIN_SLACK`; keeping the core's offset 2 pt short of the end left a
+    // 1 pt threshold unmet.
     let (mut c, last) = list_at_its_end(Some((1.0, false)));
     let end = 100.0 * 50.0 - 400.0;
     for at in [end - 100.0, end - 2.0, end] {
         c.set_scroll_offset(2, point(px(0.0), px(at)), u32::MAX);
         c.commit();
     }
-    assert_eq!(last_row_resized(&mut c, last, 70.0), (vec![], vec![22.0]));
+    assert_eq!(last_row_resized(&mut c, last, 70.0), (vec![], vec![20.0]));
 }
 
 #[test]

@@ -3343,9 +3343,9 @@ The core's patch also adds `ListLayout::follow_end_while`, `follow_end` as a bou
 time the reader arrived at the end or left it, and the tasks that list's scope owned, such as Page
 Up's measurement, were dropped (OSC-1735). Following also starts from the end a laid-out list has
 when it is turned on, so a row growing in that commit is followed; upstream anchors at the grown
-end and stays a line short. And a list within its offset slack of the end (`PIN_SLACK`, 2 pt) is at
-the end whatever the threshold: the core keeps its own offset for a step that small, so the last
-2 pt of a reader's scroll used to leave a 1 pt threshold unmet.
+end and stays a line short. And a reported offset at either end of the range is taken as it is:
+within its 2 pt rounding slack (`PIN_SLACK`) upstream keeps the core's own offset, so a reader's
+last 2 pt to the end left the list 2 pt short of it, and a 1 pt threshold unmet.
 
 The Windows backend's patch keeps the process's multithreaded apartment alive
 (`CoIncrementMTAUsage`) once `richedit::lib` loads `msftedit.dll`. msftedit keeps COM objects

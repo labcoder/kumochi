@@ -1386,10 +1386,8 @@ fn a_reader_arriving_at_the_end_follows_the_answer_streaming_there() {
     stream(&mut m, "\nanother line\na third line\none more line");
     m.change(Change::Publish);
     assert!(m.end() > end + 20.0, "the answer moved the end");
-    assert!(
-        (m.physical_sample().offset.y.0 - m.end()).abs() <= 1.0,
-        "a two-step arrival follows the answer"
-    );
+    let (at, end) = (m.physical_sample().offset.y.0, m.end());
+    assert!((at - end).abs() <= 1.0, "a two-step arrival follows the answer: at {at}, end {end}");
 
     m.scroll(m.end() - 120.0);
     m.reading(HistoryEdge::Inside);
@@ -1406,10 +1404,8 @@ fn a_reader_arriving_at_the_end_follows_the_answer_streaming_there() {
     m.settle();
     arrived(&mut m);
     assert!(m.end() > end + 10.0, "the line moved the end");
-    assert!(
-        (m.physical_sample().offset.y.0 - m.end()).abs() <= 1.0,
-        "growth committed with the arrival is followed"
-    );
+    let (at, end) = (m.physical_sample().offset.y.0, m.end());
+    assert!((at - end).abs() <= 1.0, "growth committed with the arrival is followed: at {at}, end {end}");
     assert_eq!(m.button(LATEST), None);
 }
 

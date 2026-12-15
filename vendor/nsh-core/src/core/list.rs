@@ -1476,7 +1476,11 @@ impl ListState {
         // A native bounce's overshoot past either end is the platform's.
         let range = 0.0..=(self.content_len() - self.viewport).max(0.0);
         let within = range.contains(&at) && range.contains(&self.offset);
-        let at = if within && (at - self.offset).abs() <= PIN_SLACK {
+        // At either end the platform clamped rather than rounded: a reader's
+        // last 2 pt to the end are at the end, which following measures from
+        // (Kumochi, OSC-1735).
+        let edge = at == *range.start() || at == *range.end();
+        let at = if within && !edge && (at - self.offset).abs() <= PIN_SLACK {
             self.offset
         } else {
             at
@@ -2316,9 +2320,7 @@ impl ListState {
             let end = self.own_end();
             let bottom = self.bottom();
             let threshold = match self.follow_end {
-                // An offset within a platform's rounding is the core's own
-                // (`moved_to`): at the end by that slack is at the end.
-                Some(threshold) => threshold.max(PIN_SLACK),
+                Some(threshold) => threshold,
                 None if bottom => PIN_SLACK,
                 None => return 0.0,
             };
