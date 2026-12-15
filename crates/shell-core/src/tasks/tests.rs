@@ -181,6 +181,38 @@ fn a_search_shows_sleeping_hits_and_the_list_reports_why_it_is_empty() {
     assert_eq!(ids(&found.groups), [(Group::Sleeping, vec![6])]);
 }
 
+/// Mutation: list a narrowed search as Ready, so it reads as one that matched nothing.
+#[test]
+fn a_narrowed_search_lists_nothing_and_says_why() {
+    let (mut browse, _) = Threads::task_pair();
+    browse.connected();
+    browse.show();
+    browse.requests();
+    browse.apply(super::task_page_for_tests(
+        1,
+        vec![row(4, TaskState::Done, AT - 10, "")],
+    ));
+    browse.search("the");
+    browse.requests();
+    browse.apply(kumochi_protocol::message::DataToShell::TaskPage {
+        request: 2,
+        result: kumochi_protocol::message::TaskResult::Narrow,
+    });
+    let attention = Attention::paired_for_tests(GENERATION, MAIN);
+    let runs = connected_runs();
+    let shown = overview(
+        &browse,
+        &attention,
+        &runs,
+        None,
+        (GENERATION, wall()),
+        Sleeping::Hidden,
+    );
+    assert_eq!(shown.list, List::Narrow);
+    assert!(shown.groups.is_empty());
+    assert_eq!((shown.tally, shown.hidden), (Tally::default(), 0));
+}
+
 #[test]
 fn the_overview_carries_the_current_pairs_counts() {
     let browse = listed(Vec::new());

@@ -235,6 +235,46 @@ fn a_lost_connection_drops_the_page_in_flight_and_reads_the_first_page_again() {
     assert_eq!(browse.task_totals(), Some(TOTALS));
 }
 
+/// Mutations: keep the shown page's rows, edges or totals under a narrow answer; read a narrowed
+/// search again from the turn that narrowed it; keep it narrowed under new words.
+#[test]
+fn a_narrowed_search_shows_no_page_turn_or_totals_until_its_words_change() {
+    let mut browse = browsing();
+    seeks(&mut browse);
+    browse.apply(window(1, &[9, 8], Some(edge(8))));
+    browse.search("the");
+    let the = || Some("the".to_owned());
+    assert_eq!(seeks(&mut browse), [(2, the(), TaskSeek::First)]);
+    browse.apply(window(2, &[5, 4], Some(edge(4))));
+    assert!(turn(&mut browse, Turn::More));
+    assert_eq!(seeks(&mut browse), [(3, the(), TaskSeek::After(edge(4)))]);
+    browse.apply(DataToShell::TaskPage {
+        request: 3,
+        result: TaskResult::Narrow,
+    });
+    assert!(browse.task_narrow());
+    assert_eq!(rows(&browse), Vec::<u64>::new());
+    assert_eq!(browse.task_totals(), None);
+    assert_eq!(offered(&browse), None, "no edge, total or Retry to offer");
+    browse.hold_tasks(&[ThreadId(4)]);
+    browse.hold_tasks(&[]);
+    assert_eq!(
+        seeks(&mut browse),
+        [(4, the(), TaskSeek::First)],
+        "a narrowed search has no page to read again"
+    );
+    browse.apply(DataToShell::TaskPage {
+        request: 4,
+        result: TaskResult::Narrow,
+    });
+    browse.search("the clouds");
+    assert!(!browse.task_narrow());
+    assert_eq!(
+        seeks(&mut browse),
+        [(5, Some("the clouds".to_owned()), TaskSeek::First)]
+    );
+}
+
 #[test]
 fn a_failed_task_page_keeps_the_shown_one() {
     let mut browse = browsing();

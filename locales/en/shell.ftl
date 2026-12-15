@@ -350,6 +350,7 @@ tasks-page-failed = Couldn't load that page.
 tasks-none = No tasks yet
 tasks-none-line = Start one for anything you'd like kept apart from our chat.
 tasks-no-match = Nothing matches “{ $words }”.
+tasks-narrow = Too many tasks match. Add words to narrow the search.
 # The Tasks tab's name while tasks need you, as a screen reader says it.
 tasks-need-you = { $count ->
     [one] Tasks, 1 needs you

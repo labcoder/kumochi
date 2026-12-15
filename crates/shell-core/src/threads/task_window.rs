@@ -24,6 +24,8 @@ pub(super) struct TaskWindow {
     failed: Option<Read>,
     /// A delete is unanswered: no page replaces the one that holds its card until it is.
     held: bool,
+    /// The search has too many hits to list, so no page shows.
+    narrow: bool,
 }
 
 impl Default for TaskWindow {
@@ -37,6 +39,7 @@ impl Default for TaskWindow {
             turn: TaskSeek::First,
             failed: None,
             held: false,
+            narrow: false,
         }
     }
 }
@@ -126,6 +129,12 @@ impl Threads {
         }
     }
 
+    /// The search has too many hits to list: Browse shows no page, turn or totals, and asks for
+    /// more words.
+    pub fn task_narrow(&self) -> bool {
+        self.tasks.as_ref().is_some_and(|window| window.narrow)
+    }
+
     /// A delete is unanswered, so the page waits and no turn is taken.
     pub fn tasks_held(&self) -> bool {
         self.tasks.as_ref().is_some_and(|window| window.held)
@@ -182,7 +191,7 @@ impl Threads {
         }
         match (result, elsewhere) {
             (TaskResult::Window { tasks, .. }, Some(_)) => self.took(request, &pending, &tasks),
-            (TaskResult::Changed, Some(seek)) => self.forget_task_page(seek),
+            (TaskResult::Changed | TaskResult::Narrow, Some(seek)) => self.forget_task_page(seek),
             (
                 TaskResult::Window {
                     tasks,
@@ -208,6 +217,14 @@ impl Threads {
                 };
                 self.took(request, &pending, &tasks);
                 self.rows = tasks;
+            }
+            (TaskResult::Narrow, None) => {
+                *window = TaskWindow {
+                    request: Some(request),
+                    narrow: true,
+                    ..TaskWindow::default()
+                };
+                self.rows = Vec::new();
             }
             // The shown page stays until the first page replaces it.
             (TaskResult::Changed, None) => {

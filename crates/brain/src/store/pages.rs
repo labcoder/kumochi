@@ -315,8 +315,9 @@ impl Pages<'_> {
             }
             PageOf::Tasks { search, seek } => {
                 let now = clock();
-                let result = match self.task_rows(search.as_deref(), seek, now)? {
-                    Some(page) => {
+                let read = self.task_rows(search.as_deref(), seek, now, task_page::SEARCH_HITS)?;
+                let result = match read {
+                    task_page::TaskRead::Page(page) => {
                         revision = page.revision;
                         let edge = |key| TaskEdge { key, revision };
                         let mut tasks: Vec<_>;
@@ -329,7 +330,8 @@ impl Pages<'_> {
                             totals: page.totals,
                         }
                     }
-                    None => TaskResult::Changed,
+                    task_page::TaskRead::Changed => TaskResult::Changed,
+                    task_page::TaskRead::Narrow => TaskResult::Narrow,
                 };
                 DataToShell::TaskPage { request, result }
             }

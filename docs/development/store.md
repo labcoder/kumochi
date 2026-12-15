@@ -332,6 +332,24 @@ reads (`store/pages.rs`). A kind a newer brain wrote is skipped, so an older bra
 rest of that thread; a shown row whose fields are malformed still fails the page. A new shown kind
 joins with one line in that list.
 
+A task page's search goes through at most `SEARCH_HITS` (200,000) index hits, counting hits in
+notes and tool calls that it doesn't list, and answers `Narrow` past them, so a broad search's read
+has a bound before any grouping. The read's cost follows its hits, about 1.1 µs each. Measured on
+the reference machine with `measure_task_pages` (an opt-level 3 test build, since release builds
+refuse the test hooks; 10 reads each, warm cache, no other builds, other load about 34% CPU), one
+First of a phrase that every hit matches, spread over a tenth as many tasks:
+
+| Hits | Listed | Narrowed (budget one short) |
+|---|---|---|
+| 10,000 | 10.5 ms | 10.4 ms |
+| 50,000 | 53.5 ms | 54.7 ms |
+| 100,000 | 112.8 ms | 123.1 ms |
+| 200,000 | 231.4 ms | 222.3 ms |
+
+A narrowed read costs what the budget's read does, since it reads one hit past it. 231 ms leaves
+most of a page read's 1.5 s (its 2 s lease less `PAGE_ANSWER`) for the wait behind earlier store
+work, a cold cache and longer real messages.
+
 The plain task list and ranked search attach task facts after selecting their rows. In the same
 snapshot, an indexed lookup reads each selected task's latest run by ID. Activity is the latest
 of the stored thread update, run start and real terminal time; the time written by crash recovery
