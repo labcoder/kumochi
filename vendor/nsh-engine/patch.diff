@@ -816,10 +816,10 @@ index 43bac73..406a374 100644
              let (x, y) = (offset.x.0, offset.y.0);
 diff --git a/src/shader/dx12.rs b/src/shader/dx12.rs
 new file mode 100644
-index 0000000..bcbb3b6
+index 0000000..067f5b3
 --- /dev/null
 +++ b/src/shader/dx12.rs
-@@ -0,0 +1,396 @@
+@@ -0,0 +1,410 @@
 +// Modified for Kumochi: Windows shader recovery and frames on visuals (docs/development/shell-nsh.md).
 +//! Open a new device on the removed device's adapter, once the removed one is released.
 +
@@ -1007,8 +1007,10 @@ index 0000000..bcbb3b6
 +                // wgpu waits for the queue as it drops, at once on a removed device.
 +                drop(self);
 +                // Drained on every poll, so a set another surface retires late can't keep the
-+                // adapter from offering a device.
++                // adapter from offering a device, and once more for a refused lookup or a set
++                // retired during the last poll.
 +                let replacement = independent(luid, format, crate::shader_surfaces::release_retired);
++                crate::shader_surfaces::release_retired();
 +                drop(instance);
 +                replacement
 +            },
@@ -1122,9 +1124,17 @@ index 0000000..bcbb3b6
 +    Some(renderer)
 +}
 +
++/// Tests refuse the system runtime lookup with this, and count the looks for the adapter.
++#[cfg(test)]
++pub(super) static SDK_REFUSED: AtomicBool = AtomicBool::new(false);
++#[cfg(test)]
++pub(super) static OFFERS: AtomicU8 = AtomicU8::new(0);
++
 +/// A fresh instance and its adapter with `luid`, once that adapter offers a device: none does
 +/// while the process's own removed device on it still lives.
 +fn offered(luid: LUID, sdk: &wgpu::wgt::Dx12AgilitySDK) -> Option<(wgpu::Instance, wgpu::Adapter)> {
++    #[cfg(test)]
++    OFFERS.fetch_add(1, Ordering::Relaxed);
 +    let mut desc =
 +        super::shader_instance_descriptor(wgpu::Backends::DX12, wgpu::InstanceFlags::empty());
 +    desc.backend_options.dx12.agility_sdk = Some(sdk.clone());
@@ -1145,6 +1155,10 @@ index 0000000..bcbb3b6
 +}
 +
 +fn system_sdk() -> Option<wgpu::wgt::Dx12AgilitySDK> {
++    #[cfg(test)]
++    if SDK_REFUSED.load(Ordering::Relaxed) {
++        return None;
++    }
 +    let mut path = [0u16; 260];
 +    // SAFETY: the API has the size of the supplied writable buffer.
 +    let len = unsafe { GetSystemDirectoryW(Some(&mut path)) } as usize;
@@ -1217,7 +1231,7 @@ index 0000000..bcbb3b6
 +    copied
 +}
 diff --git a/src/shader.rs b/src/shader.rs
-index f78dae3..05e9a00 100644
+index f78dae3..8eddf37 100644
 --- a/src/shader.rs
 +++ b/src/shader.rs
 @@ -1,3 +1,4 @@
@@ -1991,7 +2005,7 @@ index f78dae3..05e9a00 100644
      fn adapter_info(
          backend: wgpu::Backend,
          vendor: u32,
-@@ -2842,6 +3112,178 @@ mod tests {
+@@ -2842,6 +3112,234 @@ mod tests {
          Some(renderer)
      }
  
@@ -2030,9 +2044,21 @@ index f78dae3..05e9a00 100644
 +    }
 +
 +    #[cfg(all(windows, feature = "dx12-shader-recovery"))]
++    #[test]
++    #[ignore = "requires an isolated process and the WARP adapter; run a_refused_runtime_lookup_still_releases_the_retained_sets --ignored"]
++    fn a_refused_runtime_lookup_still_releases_the_retained_sets() {
++        if isolated_removal(
++            "shader::tests::a_refused_runtime_lookup_still_releases_the_retained_sets",
++        ) {
++            exercise_removed_view(RemovedView::RefuseRuntime);
++        }
++    }
++
++    #[cfg(all(windows, feature = "dx12-shader-recovery"))]
 +    enum RemovedView {
 +        RecoverWarp,
 +        RecoverHardware,
++        RefuseRuntime,
 +    }
 +
 +    #[cfg(all(windows, feature = "dx12-shader-recovery"))]
@@ -2041,7 +2067,7 @@ index f78dae3..05e9a00 100644
 +            Win32::{
 +                Foundation::{
 +                    CloseHandle, CompareObjectHandles, DUPLICATE_SAME_ACCESS, DuplicateHandle,
-+                    GetHandleInformation, HANDLE,
++                    HANDLE,
 +                },
 +                Graphics::Direct3D12::ID3D12Device5,
 +                System::Threading::GetCurrentProcess,
@@ -2053,7 +2079,8 @@ index f78dae3..05e9a00 100644
 +        desc.backends = wgpu::Backends::DX12;
 +        desc.flags = wgpu::InstanceFlags::empty();
 +        let instance = wgpu::Instance::new(desc);
-+        let warp = matches!(case, RemovedView::RecoverWarp);
++        let warp = !matches!(case, RemovedView::RecoverHardware);
++        let refuse = matches!(case, RemovedView::RefuseRuntime);
 +        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
 +            force_fallback_adapter: warp,
 +            ..Default::default()
@@ -2075,15 +2102,23 @@ index f78dae3..05e9a00 100644
 +            drop(singleton);
 +            independent
 +        };
-+        let mut view = ShaderView::default();
-+        view.set_size(size(px(1.0), px(1.0)), 1.0);
-+        view.set_layer(Some(layer(
-+            "fn shade(uv: vec2f) -> vec4f { return vec4f(0.0, 1.0, 0.0, 1.0); }",
-+            &[],
-+        )));
-+        view.show_on_surfaces(true);
-+        assert_eq!(texture_frame(&mut view, &old), vec![vec![[0, 255, 0, 255]]]);
++        // SAFETY: a read-only identity query on the live device.
++        let luid = unsafe { old.dx12.as_ref().unwrap().raw.GetAdapterLuid() };
++        let submitted = || {
++            let mut view = ShaderView::default();
++            view.set_size(size(px(1.0), px(1.0)), 1.0);
++            view.set_layer(Some(layer(
++                "fn shade(uv: vec2f) -> vec4f { return vec4f(0.0, 1.0, 0.0, 1.0); }",
++                &[],
++            )));
++            view.show_on_surfaces(true);
++            assert_eq!(texture_frame(&mut view, &old), vec![vec![[0, 255, 0, 255]]]);
++            view
++        };
++        let mut view = submitted();
++        let mut late = submitted();
 +        let shared = view.surface().expect("outstanding consumer fence");
++        let late_shared = late.surface().expect("outstanding consumer fence");
 +        let remove_at_rest = |r: &Renderer| {
 +            use windows::Win32::Graphics::Direct3D12::{D3D12_FENCE_FLAG_NONE, ID3D12Fence};
 +            assert!(
@@ -2121,40 +2156,75 @@ index f78dae3..05e9a00 100644
 +        view.reset_renderer();
 +        assert!(view.surface().is_none());
 +        assert!(!view.pending());
-+        let mut flags = 0;
-+        // SAFETY: a non-owning query; closing the handle early would make this fail.
-+        unsafe { GetHandleInformation(HANDLE(shared.texture), &mut flags) }
-+            .expect("retained shared texture");
-+        // A reference of our own, so a reused handle value can't pass for the retained one.
-+        let mut ours = HANDLE::default();
-+        // SAFETY: duplicates a live handle of this process into a local this test closes.
-+        unsafe {
-+            DuplicateHandle(
-+                GetCurrentProcess(),
-+                HANDLE(shared.texture),
-+                GetCurrentProcess(),
-+                &mut ours,
-+                0,
-+                false,
-+                DUPLICATE_SAME_ACCESS,
-+            )
++        // References of our own, so a reused handle value can't pass for a retained one.
++        let ours = |texture| {
++            let mut ours = HANDLE::default();
++            // SAFETY: duplicates a live handle of this process into a local this test closes.
++            unsafe {
++                DuplicateHandle(
++                    GetCurrentProcess(),
++                    HANDLE(texture),
++                    GetCurrentProcess(),
++                    &mut ours,
++                    0,
++                    false,
++                    DUPLICATE_SAME_ACCESS,
++                )
++            }
++            .expect("a reference to the retained texture");
++            ours
++        };
++        // SAFETY: compares two handle values; the retained one may be closed or reused.
++        let retained = |ours, texture| unsafe { CompareObjectHandles(ours, HANDLE(texture)) }.as_bool();
++        let (first, second) = (ours(shared.texture), ours(late_shared.texture));
++        // WARP offers no device while a set holds its removed one, so its worker can't finish before
++        // the late set retires; a hardware adapter was seen offering one anyway.
++        let arrives_late = matches!(case, RemovedView::RecoverWarp);
++        if !arrives_late {
++            late.reset_renderer();
 +        }
-+        .expect("a reference to the retained texture");
++        if refuse {
++            dx12::SDK_REFUSED.store(true, std::sync::atomic::Ordering::Relaxed);
++        }
 +        let (tx, rx) = mpsc::channel();
-+        // The removed device and its retained set go with its replacement's opening.
++        // The removed device and its retained sets go with its replacement's opening.
 +        assert!(old.replace_dx12(move |r| tx.send(r).expect("test waiting")));
++        if arrives_late {
++            // The late set retires once a drain has released the first, while the worker still
++            // looks for the adapter its device holds.
++            let deadline = Instant::now() + Duration::from_secs(2);
++            while retained(first, shared.texture) {
++                assert!(Instant::now() < deadline, "a drain before the first look");
++                std::thread::yield_now();
++            }
++            late.reset_renderer();
++        }
 +        let reply = rx
 +            .recv_timeout(Duration::from_secs(15))
 +            .expect("the worker returned its verdict");
-+        // SAFETY: compares two handle values; the retained one may be closed or reused.
-+        let retained = unsafe { CompareObjectHandles(ours, HANDLE(shared.texture)) }.as_bool();
-+        // SAFETY: the reference duplicated above, closed once.
-+        unsafe { CloseHandle(ours) }.expect("our reference closes");
-+        assert!(!retained, "the retained set was released");
++        let released = [
++            !retained(first, shared.texture),
++            !retained(second, late_shared.texture),
++        ];
++        for ours in [first, second] {
++            // SAFETY: a reference duplicated above, closed once.
++            unsafe { CloseHandle(ours) }.expect("our reference closes");
++        }
++        assert_eq!(released, [true, true], "both retained sets were released");
++        if refuse {
++            assert!(reply.is_none(), "no replacement without the system runtime");
++            assert_eq!(
++                dx12::OFFERS.load(std::sync::atomic::Ordering::Relaxed),
++                0,
++                "no device opened without the system runtime"
++            );
++            return;
++        }
 +        let new = reply.expect("proved replacement");
 +        assert_eq!(
-+            new.adapter.get_info().device_type == wgpu::DeviceType::Cpu,
-+            warp,
++            // SAFETY: a read-only identity query on the live replacement.
++            unsafe { new.dx12.as_ref().unwrap().raw.GetAdapterLuid() },
++            luid,
 +            "the replacement stays on the lost device's adapter"
 +        );
 +        view.show_on_surfaces(true);
@@ -2170,7 +2240,7 @@ index f78dae3..05e9a00 100644
      #[cfg(windows)]
      #[test]
      fn frames_on_shared_textures_have_the_pixels_read_back_ones_have() {
-@@ -2907,6 +3349,19 @@ mod tests {
+@@ -2907,6 +3405,19 @@ mod tests {
          texture_frame(&mut view, &renderer);
          assert_eq!(view.frame().serial, 2);
          assert_eq!(view.frame().width, 0, "nothing is read back");
@@ -2245,7 +2315,7 @@ index 595d8c7..5a70d82 100644
      pub fn set_layer(&mut self, layer: Option<Arc<ShaderLayer>>) {
          self.layer = layer;
 diff --git a/src/shader_surfaces_windows.rs b/src/shader_surfaces_windows.rs
-index 0083843..30382cf 100644
+index 0083843..24dc6b3 100644
 --- a/src/shader_surfaces_windows.rs
 +++ b/src/shader_surfaces_windows.rs
 @@ -1,3 +1,4 @@
@@ -2311,7 +2381,7 @@ index 0083843..30382cf 100644
      pub(crate) width: u32,
      pub(crate) height: u32,
      /// Tells these textures and fence from those of another size or view.
-@@ -155,6 +166,83 @@ pub(crate) struct Surfaces {
+@@ -155,6 +166,84 @@ pub(crate) struct Surfaces {
      fence: Option<Fence>,
  }
  
@@ -2357,9 +2427,10 @@ index 0083843..30382cf 100644
 +
 +/// Drops every retained set, once the removed device's queue is waited for. The caller holds
 +/// `d3d12.dll` loaded: a set's slots can hold the last wgpu context that keeps it loaded, and
-+/// the set's raw fence, released after them, calls into it.
-+// shortcut: a set retired after the replacement opened stays until exit, since recovery is
-+// one-shot; tie each set to its own device's recovery if recovery ever repeats.
++/// the set's raw fence, released after them, calls into it. This closes only the producer's
++/// shared handles and fence; a consumer's opened copies are its own.
++// shortcut: a set retired after the recovery worker's last drain stays until exit, since
++// recovery is one-shot; tie each set to its own device's recovery if recovery ever repeats.
 +pub(crate) fn release_retired() {
 +    let retired = std::mem::take(
 +        &mut *RETIRED
@@ -2395,7 +2466,7 @@ index 0083843..30382cf 100644
  // SAFETY: the handles are NT handles, valid in the whole process and usable
  // from any thread, and Direct3D 12's objects (the fence) are free-threaded;
  // a view's textures move to the render thread of its GPU views
-@@ -168,9 +256,20 @@ unsafe impl Send for Surfaces {}
+@@ -168,9 +257,20 @@ unsafe impl Send for Surfaces {}
  pub(crate) struct Unavailable;
  
  impl Surfaces {
@@ -2416,7 +2487,7 @@ index 0083843..30382cf 100644
              width,
              height,
              set: SETS.fetch_add(1, Ordering::Relaxed) + 1,
-@@ -184,11 +283,15 @@ impl Surfaces {
+@@ -184,11 +284,15 @@ impl Surfaces {
      /// with, made on `device` while there are fewer than [`SLOTS`];
      /// `Ok(None)` when all are busy.
      pub(crate) fn free(&mut self, device: &wgpu::Device) -> Result<Option<usize>, Unavailable> {
@@ -2437,7 +2508,7 @@ index 0083843..30382cf 100644
          let free = self.slots.iter().position(|s| {
              s.state.load(Ordering::Acquire) == state::IDLE
                  && s.released.load(Ordering::Acquire) <= completed
-@@ -216,6 +319,13 @@ impl Surfaces {
+@@ -216,6 +320,13 @@ impl Surfaces {
          let slot = &mut self.slots[i];
          slot.serial = serial;
          slot.state.store(state::RENDERING, Ordering::Release);
@@ -2451,7 +2522,7 @@ index 0083843..30382cf 100644
          let flag = slot.state.clone();
          queue.on_submitted_work_done(move || flag.store(state::DONE, Ordering::Release));
      }
-@@ -224,6 +334,9 @@ impl Surfaces {
+@@ -224,6 +335,9 @@ impl Surfaces {
      /// when [`Self::shown`] changed. Older frames done go back to the pool
      /// unseen, and so does the one replaced.
      pub(crate) fn collect(&mut self) -> bool {
@@ -2461,7 +2532,7 @@ index 0083843..30382cf 100644
          let shown_serial = self.shown.map_or(0, |i| self.slots[i].serial);
          let newest = self
              .slots
-@@ -274,6 +387,9 @@ impl Surfaces {
+@@ -274,6 +388,9 @@ impl Surfaces {
      /// returned with it, which the backend signals once that frame is
      /// submitted.
      pub(crate) fn shown(&self) -> Option<SharedTexture> {
@@ -2471,7 +2542,7 @@ index 0083843..30382cf 100644
          let slot = &self.slots[self.shown?];
          let fence = self.fence.as_ref()?;
          let value = fence.next.fetch_add(1, Ordering::AcqRel);
-@@ -295,6 +411,9 @@ impl Surfaces {
+@@ -295,6 +412,9 @@ impl Surfaces {
  
      /// The texture of the frame shown.
      pub(crate) fn shown_texture(&self) -> Option<&wgpu::Texture> {
