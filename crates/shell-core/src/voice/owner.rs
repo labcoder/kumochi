@@ -481,7 +481,15 @@ impl Owner<'_> {
         cx.runs.cancel_hold();
         let enqueued = enqueue(cx, covered.into_iter().chain(&deferred));
         if let Some((gesture, session)) = ended.gesture.zip(cx.session) {
-            steps.push(Step::Cancelled(gesture, session.generation(), enqueued));
+            let pair = session.generation();
+            // A press's own cancel for this hold went on its pair, not deferred: the brain was told.
+            let target = |cancel: &InputCancel| cancel.target() == (gesture, pair);
+            let sent = covered.is_some_and(target) && !deferred.as_ref().is_some_and(target);
+            let enqueued = match enqueued {
+                Enqueued::Covered if sent => Enqueued::Accepted,
+                enqueued => enqueued,
+            };
+            steps.push(Step::Cancelled(gesture, pair, enqueued));
         }
         steps.push(self.notice(ended.notice));
         if ended.gesture.is_some() && self.state.pending.is_none() {

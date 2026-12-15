@@ -3332,6 +3332,10 @@ fn authenticated_queued_hold_cancels_or_transfers_only_the_released_gesture() {
         .output()
         .with_locked(|| assert!(handle.send_control(&session, released(gesture))));
     assert!(!handle.send_data(&session, packet(gesture)));
+    assert!(
+        !handle.admits_voice(generation),
+        "a released hold not yet named keeps the pair from another"
+    );
 
     let mut answer = String::new();
     let (mut named, mut done, mut ended, mut held) = (false, false, false, false);

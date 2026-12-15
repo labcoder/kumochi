@@ -2927,3 +2927,27 @@ fn a_delete_retires_only_a_hold_for_its_own_task() {
         );
     }
 }
+
+/// Losing the Tasks host while a hold listens in its task's box retires the hold in that same
+/// settle: one cancel, and the hold is over. Mutation: follow the box before the host's loss.
+#[test]
+fn losing_the_tasks_host_cancels_its_listening_hold_in_the_same_settle() {
+    use kumochi_protocol::message::{ControlToBrain, GestureId};
+
+    use crate::platform::shell::hold::tests::listening;
+
+    const HOLD: GestureId = GestureId(1);
+    let (mut shell, _visit, _sent) = stopped_open();
+    let now = Instant::now();
+    let controls = shell.link.record_controls();
+    let _join = listening(&mut shell, HOLD, now);
+    while controls.try_recv().is_ok() {}
+    let lost = kumochi_shell_core::presence::wanted::Front::Other;
+    let lost = NativeEvent::Typing(crate::platform::shell::TypingEvent::Deactivated(1, lost));
+    let _ = shell.native(lost, now);
+    shell.chat_settle(now);
+    let cancels = std::iter::from_fn(|| controls.try_recv().ok())
+        .filter(|sent| *sent == ControlToBrain::GestureCancel { gesture: HOLD })
+        .count();
+    assert_eq!((shell.hold.state.live(HOLD), cancels), (false, 1));
+}

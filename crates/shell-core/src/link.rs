@@ -1383,8 +1383,11 @@ impl LinkHandle {
                 .unwrap_or_else(PoisonError::into_inner)
                 .as_ref()
                 .is_some_and(|outbox| {
+                    // A hold the pair still holds refuses another's recognition, so it's
+                    // refused here, before the pending hold is touched.
                     outbox.generation == generation
                         && !outbox.pipe.is_aborted()
+                        && outbox.queued_input.hold.is_none()
                         && outbox.queued_input.consent_answers == 0
                         && self.shared.output.queued_hold_ready(generation)
                 })

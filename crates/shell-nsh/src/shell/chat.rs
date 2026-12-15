@@ -925,21 +925,25 @@ impl Shell {
         self.model_settle(now);
         self.follow_drawn();
         self.pace(now);
-        self.compose_settle(now);
-        self.tasks_settle(now);
-        self.issues_settle();
+        // A host lost this turn moves the target first, so custody follows where input is now.
         let hosts = {
             let m = self.chat.0.borrow();
             [&m.visit, &m.tasks].map(|visit| visit.as_ref().map(Visit::host))
         };
         let [chat, tasks] = hosts.map(|host| host.map(|host| self.admits_chat(host)));
+        {
+            let mut model = self.chat.0.borrow_mut();
+            if chat == Some(false) {
+                model.visit = None;
+            }
+            if tasks == Some(false) {
+                model.leave_tasks();
+            }
+        }
+        self.compose_settle(now);
+        self.tasks_settle(now);
+        self.issues_settle();
         let mut model = self.chat.0.borrow_mut();
-        if chat == Some(false) {
-            model.visit = None;
-        }
-        if tasks == Some(false) {
-            model.leave_tasks();
-        }
         let chat = chat == Some(true) && model.threads.open.is_some();
         let tasks = tasks == Some(true);
         let Some(session) = self.session.as_ref().filter(|s| s.open()) else {

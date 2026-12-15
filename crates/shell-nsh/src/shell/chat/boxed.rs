@@ -276,6 +276,11 @@ impl super::Chat {
     }
 
     /// Custody follows the box before a hold is admitted for it.
+    /// Whether a hold now would find no box: custody refuses it as `Nowhere` at its admission.
+    pub(in crate::platform::shell) fn hold_nowhere(&self) -> bool {
+        self.0.borrow().overview_shown()
+    }
+
     pub(in crate::platform::shell) fn follow_box(&self) {
         self.0.borrow_mut().follow_box();
     }
@@ -304,8 +309,13 @@ impl super::Chat {
 
 impl Model {
     /// Where box presses go now. Opening New shows its one draft until a run names it.
+    /// The Tasks overview shows, with no box for a hold to go to.
+    fn overview_shown(&self) -> bool {
+        self.tasks.is_some() && self.overview.open() == Open::Overview
+    }
+
     pub(super) fn box_shown(&mut self) -> Shown {
-        if self.tasks.is_some() && self.overview.open() == Open::Overview {
+        if self.overview_shown() {
             return Shown::Overview;
         }
         // A lent target is the card's, not the box's: the box shows the detail the view has open.

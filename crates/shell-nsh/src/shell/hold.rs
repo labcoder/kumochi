@@ -845,6 +845,8 @@ impl Shell {
         // A seal needs nothing more: a failed enqueue already ended its pair (`owner::enqueue`).
         if let (Follow::Quiet(tail), Some(session)) = (follow, session) {
             self.hold.stops.push(session, tail.run, Told::Brain);
+            // Offered in this turn: the event's own drain may already have run.
+            self.drain_stops(Instant::now());
         }
     }
 

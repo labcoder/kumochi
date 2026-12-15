@@ -39,7 +39,7 @@ pub(in crate::platform::shell) fn speaker_stops(shell: &Shell) -> Vec<(RunId, bo
 }
 
 /// One output change's turn, as `playback_wakes` ticks the pump.
-pub(in crate::platform::shell) fn tick(shell: &mut Shell, now: Instant) {
+pub(super) fn tick(shell: &mut Shell, now: Instant) {
     assert!(shell.native(NativeEvent::Tick, now).is_none());
 }
 
