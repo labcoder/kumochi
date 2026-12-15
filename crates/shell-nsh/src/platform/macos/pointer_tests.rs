@@ -181,15 +181,75 @@ fn the_menu_keeps_all_but_the_mark_and_the_open_corridor_resumes_below_it() {
 }
 
 #[test]
+fn approaching_either_side_of_the_cutout_reveals_the_peek_without_taking_menu_clicks() {
+    for menu in [0, 76] {
+        let area = DockArea {
+            work: [0, menu, 2880, 1800 - menu],
+            top: Some(DisplayTop {
+                width: 2880,
+                cutout: Some([1300, 1580, 64]),
+            }),
+        };
+        let mut g =
+            DockGeometry::new(Position::TopCenter, area, 2.0, Some(Visibility::Rest)).unwrap();
+        let mut pointer = Pointer::default();
+        assert_eq!(pointer.to(Some(g), None), None);
+        for (edge, outside) in [([1268, 0], [1267, 0]), ([1611, 0], [1612, 0])] {
+            assert_eq!(pointer.at(Contact::Moved(edge), AWAY), ENTERED);
+            let covering = pointer
+                .regions
+                .panels()
+                .filter_map(|(rect, input)| {
+                    rect.is_some_and(|rect| contains(rect, edge))
+                        .then_some(input)
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(covering, [PanelInput::HoverOnly]);
+            assert_eq!(pointer.target(edge), None);
+            assert_eq!(pointer.at(Contact::Moved(outside), AWAY), LEFT);
+        }
+        let shoulder = [1299, 0];
+        assert_eq!(pointer.to(Some(g), Some(shoulder)), ENTERED);
+        g.visibility = Some(Visibility::Open);
+        assert_eq!(pointer.to(Some(g), Some(shoulder)), None);
+        assert_eq!(pointer.at(Contact::Moved([1299, 64]), AWAY), None);
+        assert_eq!(pointer.at(Contact::Moved([1440, 64]), AWAY), None);
+        assert_eq!(pointer.target([1440, 64]).map(|p| p.hit), Some(Hit::Bar));
+        assert_eq!(click(&mut pointer, [1376, 65], [1375, 65]), None);
+        assert_eq!(pointer.at(Contact::Moved([1580, 0]), AWAY), None);
+        assert_eq!(pointer.target([1580, 0]), None);
+        assert_eq!(pointer.at(Contact::Moved([1580, 76]), AWAY), LEFT);
+        assert_eq!(pointer.at(Contact::Moved(shoulder), AWAY), ENTERED);
+        let mut regions = native::show(Some(g)).0;
+        regions.approach = None;
+        assert_eq!(
+            told(pointer.set(Some(g), regions, Some(shoulder), AWAY)),
+            LEFT
+        );
+        assert_eq!(pointer.at(Contact::Moved(shoulder), AWAY), None);
+        assert_eq!(pointer.to(Some(g), Some(shoulder)), ENTERED);
+        assert_eq!(pointer.to(None, Some(shoulder)), LEFT);
+        assert_eq!(pointer.at(Contact::Moved(shoulder), AWAY), None);
+        for position in [Position::TopLeft, Position::BottomCenter] {
+            let other = DockGeometry::new(position, area, 2.0, Some(Visibility::Rest)).unwrap();
+            assert_eq!(pointer.to(Some(other), Some(shoulder)), None);
+        }
+    }
+}
+
+#[test]
 fn a_hidden_or_misframed_panel_cannot_synthesize_hover_beside_a_live_card() {
     let g = DockGeometry::new(Position::TopCenter, WITH_MENU, 1.0, Some(Visibility::Open)).unwrap();
     let [mark, corridor, card] = owned(&g);
     let frame = |rect: Option<[i32; 4]>| dock::frame(rect.unwrap(), 1.0, 1124.0).unwrap();
-    let regions = [
-        confirmed(mark, frame(mark), Some(frame(corridor))),
-        confirmed(corridor, frame(corridor), None),
-        confirmed(card, frame(card), Some(frame(card))),
-    ];
+    let regions = Regions {
+        clicks: [
+            confirmed(mark, frame(mark), Some(frame(corridor))),
+            confirmed(corridor, frame(corridor), None),
+            confirmed(card, frame(card), Some(frame(card))),
+        ],
+        approach: None,
+    };
     let mut pointer = Pointer::default();
     assert_eq!(pointer.to(Some(g), Some([1000, 2])), ENTERED);
     assert_eq!(
