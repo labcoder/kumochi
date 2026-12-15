@@ -1848,7 +1848,7 @@ index 081dde1..08b6c72 100644
  /// [`super::ImageAsset`] (`asset!("logo@2x.png")`), which lays out at its
  /// natural size before it loads.
 diff --git a/src/element/component.rs b/src/element/component.rs
-index 29ee6ec..fafde54 100644
+index 29ee6ec8..fafde541 100644
 --- a/src/element/component.rs
 +++ b/src/element/component.rs
 @@ -88,9 +88,14 @@ impl fmt::Display for ComponentError {
@@ -2000,7 +2000,7 @@ index 0023932..8383136 100644
      flow::{Each, If, IntoElements, Reset, catch_error, dynamic, each, when},
      host::{
 diff --git a/src/element/reactive.rs b/src/element/reactive.rs
-index 465d4f8..5bd3070 100644
+index 465d4f80..e05754d6 100644
 --- a/src/element/reactive.rs
 +++ b/src/element/reactive.rs
 @@ -148,10 +148,6 @@ thread_local! {
@@ -2142,8 +2142,40 @@ index 465d4f8..5bd3070 100644
  /// Restores the listener saved on entering an untracked scope, on normal
  /// return and unwind alike.
  struct UntrackedGuard(r::SavedOwner);
+@@ -1324,11 +1346,13 @@ impl Owner {
+     /// Runs `f` with this owner current, so what it makes is this owner's.
+     /// Once the owner is disposed, before `f` or while it runs (a listener
+     /// closing the view it belongs to), what `f` makes from then on is
+-    /// disposed at once: signals and memos panic when used, as disposed ones
+-    /// do, effects never run, cleanups (a task's cancel) run at once, and
+-    /// animated values and element refs do nothing. Unlike [`Self::run`] it
+-    /// is no batch and keeps the listener: writes notify as they happen, as
+-    /// they did before (listeners and tasks run their code this way).
++    /// disposed at once. Signals and memos then panic when used, as disposed
++    /// ones do, except inside a run or a callback the core calls through
++    /// `caught`, which hold them: there they read their last value until the
++    /// outermost of those returns. Effects never run, cleanups (a task's
++    /// cancel) run at once, and animated values and element refs do nothing. Unlike [`Self::run`] it is no batch and keeps
++    /// the listener: writes notify as they happen, as they did before
++    /// (listeners and tasks run their code this way).
+     pub(crate) fn scope<R>(&self, f: impl FnOnce() -> R) -> R {
+         let _guard = ScopeGuard::enter(*self);
+         f()
+@@ -1345,7 +1369,11 @@ impl Owner {
+         }
+     }
+ 
+-    /// Disposes it: what was made under it, its cleanups first.
++    /// Disposes it: the roots set to go with it (`dispose_with`) and
++    /// what was made under it, the last first, then its cleanups, the last
++    /// added first. Those cleanups still read the signals and memos it made,
++    /// wherever the disposal started (a listener, a closed window, a recycled
++    /// list cell).
+     pub fn dispose(&self) {
+         if let Some(h) = self.0
+             && h.live()
 diff --git a/src/element/reactive/tests.rs b/src/element/reactive/tests.rs
-index 0591f59..eb8dcbf 100644
+index 0591f592..19f97132 100644
 --- a/src/element/reactive/tests.rs
 +++ b/src/element/reactive/tests.rs
 @@ -143,24 +143,26 @@ fn a_stored_value_of_a_disposed_owner_is_skipped_by_try_with() {
@@ -2250,7 +2282,7 @@ index 0591f59..eb8dcbf 100644
      assert!(
          runtime.take_failures().is_empty(),
          "disposal during a nested read is no failure"
-@@ -238,6 +248,196 @@ fn a_computation_disposed_in_a_nested_read_stops_quietly() {
+@@ -238,6 +248,226 @@ fn a_computation_disposed_in_a_nested_read_stops_quietly() {
      outer.dispose();
  }
  
@@ -2444,10 +2476,40 @@ index 0591f59..eb8dcbf 100644
 +    );
 +}
 +
++#[test]
++fn a_cleanup_reads_what_its_owner_made_when_the_core_disposes_it() {
++    let runtime = Runtime::default();
++    let _entered = runtime.enter();
++    let before = graph().slots().0;
++    let seen: Rc<Cell<Option<(i32, i32, Option<i32>)>>> = Rc::default();
++    let saw = seen.clone();
++    let (view, count) = create_root(move || {
++        let count = signal(3);
++        let double = computed(move || count.get() * 2);
++        cleanup(move || saw.set(Some((count.get(), double.get(), count.try_get()))));
++        count
++    });
++    // The core closing a view outside any callback: a window the OS closed, a recycled list cell.
++    view.dispose();
++    assert_eq!(seen.get(), Some((3, 6, None)));
++    assert_eq!(
++        graph().slots().0,
++        before,
++        "the view's slots went once it was disposed"
++    );
++    let later = crate::element::component::caught(|| count.get());
++    assert!(
++        later
++            .as_ref()
++            .is_err_and(|m| m.contains("after its owner was disposed")),
++        "{later:?}"
++    );
++}
++
  #[test]
  #[should_panic(expected = "after its owner was disposed")]
  fn reading_a_disposed_signal_panics() {
-@@ -801,13 +1001,19 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
+@@ -801,13 +1031,19 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
      let cleaned = Rc::new(Cell::new(false));
      let leaked_signal: Rc<Cell<Option<Signal<i32>>>> = Rc::default();
      let runs = Rc::new(RefCell::new(0));
@@ -2470,7 +2532,7 @@ index 0591f59..eb8dcbf 100644
              let c2 = c.clone();
              let ls2 = ls.clone();
              let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-@@ -820,7 +1026,6 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
+@@ -820,7 +1056,6 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
              }));
              assert!(caught.is_err());
              assert_eq!(Owner::current(), before_owner);
@@ -2478,7 +2540,7 @@ index 0591f59..eb8dcbf 100644
              // Listener was restored.
              watched.get();
              *r.borrow_mut() += 1;
-@@ -828,6 +1033,12 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
+@@ -828,6 +1063,12 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
          watched
      });
      assert!(!graph().in_round());
@@ -2491,7 +2553,7 @@ index 0591f59..eb8dcbf 100644
      assert!(cleaned.get(), "cleanup of failed root ran");
      assert_eq!(
          leaked_signal.get().expect("signal made").try_get(),
-@@ -841,7 +1052,7 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
+@@ -841,7 +1082,7 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
  }
  
  #[test]
@@ -2500,7 +2562,7 @@ index 0591f59..eb8dcbf 100644
      #[derive(Clone, Copy)]
      enum Kind {
          Batch,
-@@ -866,10 +1077,16 @@ fn disposed_run_unwinds_cleanly_through_all_guards() {
+@@ -866,10 +1107,16 @@ fn disposed_run_unwinds_cleanly_through_all_guards() {
          let owner_cell: Rc<Cell<Option<Owner>>> = Rc::default();
          let root_cleaned = Rc::new(Cell::new(false));
          let still_ran = Rc::new(Cell::new(false));
@@ -2519,7 +2581,7 @@ index 0591f59..eb8dcbf 100644
              computed(move || {
                  let n = trigger.get();
                  if n == 1 {
-@@ -884,10 +1101,11 @@ fn disposed_run_unwinds_cleanly_through_all_guards() {
+@@ -884,10 +1131,11 @@ fn disposed_run_unwinds_cleanly_through_all_guards() {
                          Kind::OwnerRun => other_owner.run(dispose_and_read),
                          Kind::CreateRoot => {
                              let rc = rc.clone();
@@ -2532,7 +2594,7 @@ index 0591f59..eb8dcbf 100644
                          }
                      }
                      sr.set(true);
-@@ -897,15 +1115,23 @@ fn disposed_run_unwinds_cleanly_through_all_guards() {
+@@ -897,15 +1145,23 @@ fn disposed_run_unwinds_cleanly_through_all_guards() {
          });
          owner_cell.set(Some(owner));
          trigger.set(1);
@@ -2756,7 +2818,7 @@ index b82ecd1..6654bc3 100644
              os: Os::default(),
              platform: None,
 diff --git a/src/reactive.rs b/src/reactive.rs
-index b2b6863..dbcfe5d 100644
+index b2b68639..e43e9fdc 100644
 --- a/src/reactive.rs
 +++ b/src/reactive.rs
 @@ -259,8 +259,14 @@ pub struct Graph<H: Host> {
@@ -2934,7 +2996,22 @@ index b2b6863..dbcfe5d 100644
  /// Solid's `cleanNode`: unlinks the node's sources, disposes what it owns
  /// and runs its cleanups.
  fn clean_node<H: Host>(h: H, id: u32) {
-@@ -1487,9 +1551,20 @@ pub fn dispose<H: Host>(h: H, id: u32) {
+@@ -1480,16 +1544,35 @@ pub fn dispose<H: Host>(h: H, id: u32) {
+     if graph.running == id {
+         graph.running = DISPOSED;
+     }
++    // Nothing runs (a window the OS closed, a recycled list cell): hold what
++    // goes with it until its cleanups have run, so they read what it made.
++    // Released before the node itself, which goes last as before.
++    let hold = (graph.running == NONE).then(|| {
++        graph.running = UNOWNED;
++        DisposeHold(h)
++    });
+     clean_node(h, id);
++    drop(hold);
+     let graph = g(h);
+     graph.unlink_observers(id);
+     let n = &mut graph.nodes[id as usize];
      n.disposing = false;
      n.state = CLEAN;
      n.orphaned = false;
@@ -2957,10 +3034,20 @@ index b2b6863..dbcfe5d 100644
          if let Some(f) = func {
              h.free_func(f);
          }
-@@ -1499,6 +1574,49 @@ pub fn dispose<H: Host>(h: H, id: u32) {
+@@ -1499,6 +1582,59 @@ pub fn dispose<H: Host>(h: H, id: u32) {
      }
  }
  
++/// Ends the hold [`dispose`] opens when nothing runs, on normal return and
++/// unwind alike.
++struct DisposeHold<H: Host>(H);
++
++impl<H: Host> Drop for DisposeHold<H> {
++    fn drop(&mut self) {
++        leave_hold(self.0, (NONE, 0));
++    }
++}
++
 +/// Makes host code that runs outside any computation (an event listener, a
 +/// timer, a task) hold what it lets go as a run does: a node it disposes
 +/// keeps its last value until [`leave_hold`] and the outermost run return,
@@ -3008,7 +3095,7 @@ index b2b6863..dbcfe5d 100644
  /// (inside a round too: what is made while rendering reads it right away,
  /// as in Solid without transitions). With `handle`, something outside the
 diff --git a/src/reactive/tests.rs b/src/reactive/tests.rs
-index 3548b43..60901dc 100644
+index 3548b43f..60901dc1 100644
 --- a/src/reactive/tests.rs
 +++ b/src/reactive/tests.rs
 @@ -1073,3 +1073,56 @@ fn bench_reactive_updates() {
