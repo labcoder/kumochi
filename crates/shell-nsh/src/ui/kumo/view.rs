@@ -401,7 +401,12 @@ pub(crate) fn header_face(
     let facts = kumo.facts;
     live_face(
         HEADER,
-        move |shader| header_input(facts.get(), reduce_motion(), shader),
+        // Small beside other content: the header's pace, and no blink at rest.
+        move |shader| {
+            let mut input = Input::new(None, facts.get(), reduce_motion(), shader);
+            input.focus = Focus::Ambient;
+            input
+        },
         appearance,
         (heard, kumo.spoken),
     )
@@ -409,13 +414,6 @@ pub(crate) fn header_face(
 
 /// Kumo's size in the window's header, in points.
 const HEADER: f32 = 40.0;
-
-/// What the window header's Kumo reads: the told facts, small beside other content.
-pub(crate) fn header_input(told: Told, reduced: bool, shader: bool) -> Input {
-    let mut input = Input::new(None, told, reduced, shader);
-    input.focus = Focus::Ambient;
-    input
-}
 
 /// A still-placed Kumo `size` points square, shaded while `input(shader)` asks for it.
 fn live_face(
