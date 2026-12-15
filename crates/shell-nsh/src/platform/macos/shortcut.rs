@@ -55,7 +55,7 @@ impl Listen for Mac {
     fn focus(
         keys: &MacKeys,
         window: &Retained<NSWindow>,
-        tell: impl Fn(shortcut_keys::Event, Instant) + 'static,
+        tell: impl Fn(shortcut_keys::Event, Instant) -> Option<Instant> + 'static,
     ) -> bool {
         let window = window.clone();
         keys.focus_shortcut(move || in_front(&window), tell)

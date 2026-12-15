@@ -478,6 +478,21 @@ pub(crate) fn clear_thread_cache() {
     let _ = SIGNALS.try_with(|s| s.borrow_mut().clear());
 }
 
+/// Whether one of `surface`'s views holds shared textures it opened (tests only).
+#[cfg(test)]
+pub(crate) fn opened_for_test(surface: &Surface) -> bool {
+    surface
+        .shader_views
+        .borrow()
+        .iter()
+        .filter_map(|v| v.upgrade())
+        .any(|view| {
+            view.try_state()
+                .and_then(|state| state.shader.as_ref().map(|s| s.opened.borrow().is_some()))
+                .unwrap_or(false)
+        })
+}
+
 /// Disconnects every view from the removed generation; the replacement reattaches live layers
 /// ([`renderer_opened`]). A deletion can leave its view painting after the mounter has
 /// forgotten its id, so detach by view identity.

@@ -2,6 +2,7 @@ use super::{Focused, Seen, neutral};
 use crate::input::shortcut::{Event, Key, Modifier};
 use crate::input::{Edge, PhysicalKey, TalkHeld};
 use crate::platform::mac_keys::{Flags, Raw};
+use std::time::Instant;
 
 /// One millisecond of the keyboard clock.
 const MS: u64 = 1_000_000;
@@ -71,6 +72,40 @@ fn release(keycode: u16, flags: u64) -> Raw {
 /// An attempt that has proved neutral.
 fn reading() -> Focused {
     Focused::start(ORIGIN, || true).0
+}
+
+#[test]
+fn a_practice_deadline_needs_exact_foreground_keyboard_evidence() {
+    let due = Instant::now();
+    let seen = Seen { stamp: None, ..NOW };
+    assert_eq!(
+        reading().deadline(due, seen, || Flags(0x1), |code| [59, 97].contains(&code)),
+        Some(Event::Deadline {
+            due,
+            held: held([59, 97])
+        })
+    );
+    for (flags, down) in [(0x1, &[59, 97, 0][..]), (0x1, &[97]), (0x41, &[59, 97])] {
+        assert_eq!(
+            reading().deadline(due, seen, || Flags(flags), |code| down.contains(&code)),
+            Some(Event::Uncertain)
+        );
+    }
+    for (front, secure) in [(false, false), (true, true)] {
+        assert_eq!(
+            reading().deadline(
+                due,
+                Seen {
+                    front,
+                    secure,
+                    ..seen
+                },
+                || panic!("no flags while unfocused or secure"),
+                |_| panic!("no key query while unfocused or secure"),
+            ),
+            Some(Event::Uncertain)
+        );
+    }
 }
 
 /// What a reading attempt tells for `raw` alone, with `down` reading the function keys.

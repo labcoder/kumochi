@@ -49,11 +49,12 @@ pub(crate) trait Listen: 'static {
     fn reset(keys: &Self::Keys, proxy: Self::Proxy);
     /// Whether every key is proved up now.
     fn neutral(keys: &Self::Keys) -> bool;
-    /// Focuses the keys on `window`, each observation going to `tell`; false when they can't.
+    /// Focuses the keys on `window`. The callback returns the next requested deadline, which
+    /// must be delivered with fresh held-key proof; false if the keys can't focus.
     fn focus(
         keys: &Self::Keys,
         window: &Self::Window,
-        tell: impl Fn(keys::Event, Instant) + 'static,
+        tell: impl Fn(keys::Event, Instant) -> Option<Instant> + 'static,
     ) -> bool;
     /// Whether the keys could focus on `window` now; observes nothing.
     fn can_focus(keys: &Self::Keys, window: &Self::Window) -> bool;
@@ -219,6 +220,7 @@ impl<L: Listen> Router<L> {
                         if let Some(outcome) = capture.borrow_mut().observe(event) {
                             tell(&output, Event::Captured(route.serial, outcome));
                         }
+                        None
                     })
                 }
                 Target::Practice(owner, chord) if opening == owner => {
@@ -226,9 +228,11 @@ impl<L: Listen> Router<L> {
                     let output = tell_route.clone();
                     L::focus(&keys, &window, move |event, at| {
                         let event = editor.event(event);
-                        if let Some(outcome) = practice.borrow_mut().observe(event, at) {
+                        let mut practice = practice.borrow_mut();
+                        if let Some(outcome) = practice.observe(event, at) {
                             tell(&output, Event::Practiced(route.serial, outcome));
                         }
+                        practice.deadline()
                     })
                 }
                 Target::Check(owner, _) if opening == owner => L::can_focus(&keys, &window),

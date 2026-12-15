@@ -138,6 +138,58 @@ fn capture_coverage_loss_discards_even_a_frozen_candidate() {
 }
 
 #[test]
+fn practice_acknowledges_a_proven_hold_before_any_release() {
+    let t = Instant::now();
+    let mut practice = Practice::new(ShortcutChord::new(1, Some(6)).unwrap());
+    assert_eq!(practice.observe(Event::Neutral, t), None);
+    assert_eq!(practice.observe(key(CTRL, 1, Edge::Down, &[1]), t), None);
+    assert_eq!(practice.observe(key(F6, 2, Edge::Down, &[1, 2]), t), None);
+    let due = at(t, 300);
+    let proof = Event::Deadline {
+        due,
+        held: held(&[1, 2]),
+    };
+    assert_eq!(practice.deadline(), Some(due));
+    assert_eq!(practice.observe(proof, at(t, 299)), None);
+    assert_eq!(practice.observe(proof, due), Some(Practiced::HoldDetected));
+    assert_eq!(practice.deadline(), None);
+    assert_eq!(practice.observe(proof, at(t, 301)), None);
+    assert_eq!(
+        practice.observe(key(F6, 2, Edge::Up, &[1]), at(t, 301)),
+        None
+    );
+    assert_eq!(
+        practice.observe(key(CTRL, 1, Edge::Up, &[]), at(t, 302)),
+        Some(Practiced::Held)
+    );
+}
+
+#[test]
+fn practice_cancels_even_after_acknowledging_a_hold() {
+    let t = Instant::now();
+    let mut practice = Practice::new(ShortcutChord::new(1, Some(6)).unwrap());
+    let due = at(t, 300);
+    for (event, time, outcome) in [
+        (Event::Neutral, t, None),
+        (key(CTRL, 1, Edge::Down, &[1]), t, None),
+        (key(F6, 2, Edge::Down, &[1, 2]), t, None),
+        (
+            Event::Deadline {
+                due,
+                held: held(&[1, 2]),
+            },
+            due,
+            Some(Practiced::HoldDetected),
+        ),
+        (Event::Uncertain, at(t, 301), Some(Practiced::Cancelled)),
+        (key(F6, 2, Edge::Up, &[1]), at(t, 302), None),
+        (key(CTRL, 1, Edge::Up, &[]), at(t, 303), None),
+    ] {
+        assert_eq!(practice.observe(event, time), outcome);
+    }
+}
+
+#[test]
 fn practice_reports_only_completed_gestures_and_never_a_cancelled_hold() {
     let t = Instant::now();
     let mut practice = Practice::new(ShortcutChord::new(1, Some(6)).unwrap());

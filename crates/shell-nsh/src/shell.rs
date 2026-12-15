@@ -27,7 +27,7 @@ use kumochi_shell_core::input::TalkHeld;
 use kumochi_shell_core::input::shortcut::binding::{Listener, Target as ShortcutTarget};
 use kumochi_shell_core::key_paste::{Attempt, KeyWriteResult};
 use kumochi_shell_core::link::{
-    DrawingText, LinkEvent, LinkHandle, LinkState, Session, batch, scene_naming,
+    DrawingText, LinkEvent, LinkHandle, LinkState, Session, batch, policy, scene_naming,
 };
 use kumochi_shell_core::onboarding::{NameAdvance, ThisRun, Welcome};
 use kumochi_shell_core::platform::clipboard::KeyClipboardResult;
@@ -2228,7 +2228,7 @@ impl Shell {
                 control_closed: false,
                 data_ended: false,
             };
-            self.hold_run(generation, tail, phase, &mut applied);
+            self.hold_run(generation, tail, phase, origin, &mut applied);
             self.drive(|driver| driver.marks_run(run, origin, applied.visible));
         }
         self.compose_heard(&event);
@@ -2335,7 +2335,10 @@ impl Shell {
                 bytes,
             } => {
                 if matches!(self.scenes, Scenes::Drawn(_)) {
-                    self.drive(|driver| driver.scene(generation, frame, bytes));
+                    let current = self.session.as_ref().map(Session::generation);
+                    let disposition =
+                        policy::scene_disposition(&self.chat.runs(), current, generation, &frame);
+                    self.drive(|driver| driver.scene(generation, frame, bytes, disposition));
                     None
                 } else {
                     self.frame(generation, scene_naming(&frame), bytes)
