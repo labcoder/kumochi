@@ -3369,7 +3369,8 @@ for crate in nsh-core nsh-engine nsh-gpu nsh-platform-macos nsh-platform-windows
 done
 cargo test --locked --manifest-path "$nsh_src/Cargo.toml" -p nsh-core -p nsh-engine \
     --features nsh-core/shader --lib
-cargo test --locked --manifest-path "$nsh_src/Cargo.toml" -p nsh-engine --test engine
+cargo test --locked --manifest-path "$nsh_src/Cargo.toml" -p nsh-engine \
+    --features websocket --test engine
 ```
 
 The macOS backend's patch opens a context menu given no place under the menu bar item while the
