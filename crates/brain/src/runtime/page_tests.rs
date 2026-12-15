@@ -1024,6 +1024,7 @@ async fn read_pages_and_text(
             }
             other @ (DataToShell::StepCommit { .. }
             | DataToShell::PageFailed { .. }
+            | DataToShell::TaskPage { .. }
             | DataToShell::SceneSnapshot { .. }
             | DataToShell::ScenesRemoved { .. }
             | DataToShell::ScenesReplaced { .. }

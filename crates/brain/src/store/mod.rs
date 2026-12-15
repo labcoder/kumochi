@@ -921,6 +921,7 @@ fn configured(conn: Connection) -> Result<Connection, StoreError> {
          PRAGMA secure_delete = ON;
          PRAGMA temp_store = MEMORY;",
     )?;
+    pages::register(&conn)?;
     Ok(conn)
 }
 

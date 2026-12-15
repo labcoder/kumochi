@@ -10,8 +10,9 @@ use kumochi_shell_core::settings::Field;
 
 use super::erase_tests::{placed_with_a_profile, sent};
 use super::tests::settings_at;
-use super::{NativeEvent, Op, Owed, SettingsPress, Shell, TypingEvent};
-use crate::platform::settings_view::{GeneralPress, NameInput};
+use super::{NativeEvent, Next, Op, Owed, SettingsPress, Shell, TypingEvent};
+use crate::platform::settings_view::{GeneralPress, LoginBusy, LoginDisplay, NameInput};
+use crate::platform::{LoginChange, LoginState};
 
 fn panel_press(shell: &mut Shell, generation: u64, press: GeneralPress, now: Instant) -> bool {
     let event = TypingEvent::Settings(1, SettingsPress::General { generation, press });
@@ -213,4 +214,100 @@ fn esc_while_a_name_saves_dismisses_the_panel() {
     assert_eq!(sent(&heard).len(), 1, "the save is in flight");
     shell.native(NativeEvent::Typing(TypingEvent::Escape(1)), now);
     assert!(shell.panel_hiding());
+}
+
+/// What General's sign-in row asked of the root since the last look: `None` reads the entry.
+fn login_asks(shell: &mut Shell) -> Vec<Option<LoginChange>> {
+    let asks = shell.owed.drain(..).filter_map(|owed| match owed {
+        Owed::Next(Next::Login(change)) => Some(change),
+        _ => None,
+    });
+    asks.collect()
+}
+
+/// Open when Windows starts reads the system's entry when General shows and changes it only once
+/// it's read, from the settings view it was pressed on, one system call at a time. The entry read
+/// back is the row's state: a refusal returns it with the reason, a failed read says so, and a
+/// Startup apps choice can't be switched either way. A system that keeps no entry asks nothing.
+/// Mutations: ask while busy; skip the admission; change from a Startup apps choice; keep the
+/// refusal through a new change; keep a failed read through a good one.
+#[test]
+fn open_at_login_follows_the_system_s_entry() {
+    let now = Instant::now();
+    let (mut shell, _heard) = active_panel(now);
+    let press = |shell: &mut Shell, generation, press| {
+        panel_press(shell, generation, press, now);
+        login_asks(shell)
+    };
+    let read = GeneralPress::ReadLogin;
+    let on = GeneralPress::OpenAtLogin(true);
+    let off = GeneralPress::OpenAtLogin(false);
+    let read_back = |shell: &mut Shell, state, refused| {
+        shell.native(NativeEvent::Login(state, refused), now);
+        shell.erase_screen();
+        shell.screen.general.login
+    };
+    shell.login.offered = false;
+    assert_eq!(press(&mut shell, 1, read.clone()), [], "no entry here");
+    read_back(&mut shell, Some(LoginState::Off), false);
+    assert_eq!(press(&mut shell, 1, on.clone()), [], "no entry here");
+
+    shell.login = LoginDisplay {
+        offered: true,
+        ..LoginDisplay::default()
+    };
+    assert_eq!(press(&mut shell, 1, on.clone()), [], "not read yet");
+    assert_eq!(press(&mut shell, 1, read.clone()), [None]);
+    assert_eq!(press(&mut shell, 1, read.clone()), [], "one read at a time");
+    let shown = read_back(&mut shell, None, false);
+    assert_eq!((shown.state, shown.busy, shown.unread), (None, None, true));
+    assert_eq!(press(&mut shell, 1, read.clone()), [None], "read again");
+    let shown = read_back(&mut shell, Some(LoginState::Off), false);
+    assert_eq!(
+        (shown.state, shown.busy, shown.unread),
+        (Some(LoginState::Off), None, false)
+    );
+
+    assert_eq!(press(&mut shell, 1, read.clone()), [None]);
+    assert_eq!(press(&mut shell, 1, on.clone()), [], "still reading");
+    assert_eq!(shell.screen.general.login.busy, Some(LoginBusy::Reading));
+    read_back(&mut shell, Some(LoginState::Off), false);
+
+    assert_eq!(
+        press(&mut shell, 2, on.clone()),
+        [],
+        "another settings view"
+    );
+    assert_eq!(press(&mut shell, 1, off.clone()), [], "already off");
+    assert_eq!(press(&mut shell, 1, on.clone()), [Some(LoginChange::On)]);
+    assert_eq!(shell.screen.general.login.busy, Some(LoginBusy::Changing));
+    assert_eq!(press(&mut shell, 1, on.clone()), [], "one change at a time");
+    assert_eq!(
+        press(&mut shell, 1, read.clone()),
+        [],
+        "nor a read during one"
+    );
+    let shown = read_back(&mut shell, Some(LoginState::Off), true);
+    assert_eq!(
+        (shown.state, shown.busy, shown.refused),
+        (Some(LoginState::Off), None, true),
+        "back to the entry, with the reason"
+    );
+    assert_eq!(press(&mut shell, 1, on.clone()), [Some(LoginChange::On)]);
+    assert!(!shell.screen.general.login.refused, "a new try");
+    let shown = read_back(&mut shell, Some(LoginState::On), false);
+    assert_eq!((shown.state, shown.refused), (Some(LoginState::On), false));
+
+    assert_eq!(
+        press(&mut shell, 1, read),
+        [None],
+        "Startup apps may have changed it"
+    );
+    read_back(&mut shell, Some(LoginState::OffInStartupApps), false);
+    assert_eq!(
+        press(&mut shell, 1, on),
+        [],
+        "only the user turns it back on there"
+    );
+    assert_eq!(press(&mut shell, 1, off), [], "nor off: it is off");
 }

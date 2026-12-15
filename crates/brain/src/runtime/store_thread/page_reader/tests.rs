@@ -274,6 +274,48 @@ fn admitted_page_sql_uses_the_existing_scoped_handler() {
 }
 
 #[test]
+fn a_page_read_that_runs_out_answers_page_failed_while_its_lease_can_still_send_it() {
+    let scratch = Scratch::new("page-answer-time");
+    let mut store = Store::open(&scratch.db()).unwrap();
+    store.recover().unwrap();
+    for id in 2..=101 {
+        with_thread(&mut store, id);
+    }
+    let key = crate::coordinator::PageKey::for_tests(1, 7);
+    let (entered, heard) = std_mpsc::channel();
+    let (release, held) = std_mpsc::channel();
+    *key.control.test.gate.lock().unwrap() = Some(crate::recall::control::tests::Gate {
+        entered,
+        release: held,
+    });
+    let running = run(store, None);
+    assert!(running.thread.send(StoreOp::ReadPage {
+        key: key.clone(),
+        page: PageOf::Threads {
+            search: None,
+            after: None
+        },
+    }));
+    heard.recv_timeout(PATIENCE).unwrap();
+    *key.control.test.time.lock().unwrap() =
+        Some(key.control.end.checked_sub(super::PAGE_ANSWER).unwrap());
+    release.send(()).unwrap();
+    assert_eq!(
+        running.ack(),
+        Input::PageRead {
+            key: key.clone(),
+            reply: DataToShell::PageFailed { request: 7 }
+        }
+    );
+    assert_eq!(
+        key.control.check(),
+        Ok(()),
+        "the lease still takes the answer"
+    );
+    running.thread.close().blocking_recv().unwrap();
+}
+
+#[test]
 fn page_handler_install_and_cleanup_failures_never_return_partial_success() {
     for fault in 1..=3 {
         let scratch = Scratch::new("page-handler-failure");

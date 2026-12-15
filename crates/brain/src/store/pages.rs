@@ -2,8 +2,8 @@ use kumochi_protocol::frame::{self, FrameError, Pipe};
 use kumochi_protocol::message::{
     DataToShell, DeliveryProof, EventId, HeldScreen, HistoryFailure, MAX_LAST_LINE_BYTES,
     MAX_PAGE_BYTES, MAX_PAGE_ROWS, MAX_TITLE_CHARS, PageEvent, PageEventKind, PageOf, RunId,
-    SceneId, TaskCounts, TaskFact, TaskRun, TaskRunOutcome, TaskState, ThreadCursor, ThreadId,
-    ThreadKind, ThreadRow,
+    SceneId, TaskCounts, TaskEdge, TaskFact, TaskResult, TaskRun, TaskRunOutcome, TaskSeek,
+    TaskState, ThreadCursor, ThreadId, ThreadKind, ThreadRow,
 };
 use markdown::mdast::{Code, Html, Image, ImageReference, InlineCode, Node, Text};
 use rusqlite::{Connection, OptionalExtension as _, Row, params};
@@ -68,6 +68,10 @@ fn issue_draft(body: Option<&[u8]>) -> Result<kumochi_protocol::message::DraftId
     Ok(kumochi_protocol::message::DraftId(metadata.draft))
 }
 
+mod task_page;
+pub(super) use task_page::register;
+#[cfg(test)]
+mod task_page_tests;
 #[cfg(test)]
 mod task_tests;
 #[cfg(test)]
@@ -277,7 +281,15 @@ impl Pages<'_> {
         clock: impl FnOnce() -> i64,
     ) -> Result<DataToShell, StoreError> {
         let newer = matches!(page, PageOf::EventsAfter { .. });
+        let backward = matches!(
+            page,
+            PageOf::Tasks {
+                seek: TaskSeek::Before(_),
+                ..
+            }
+        );
         let mut cursors = Vec::new();
+        let mut revision = 0;
         let mut reply = match page {
             PageOf::Threads { search, after } => {
                 let (mut threads, next);
@@ -301,6 +313,26 @@ impl Pages<'_> {
             PageOf::EventsAfter { thread, after } => {
                 self.event_reply(request, thread, EventPage::After(after))?
             }
+            PageOf::Tasks { search, seek } => {
+                let now = clock();
+                let result = match self.task_rows(search.as_deref(), seek, now)? {
+                    Some(page) => {
+                        revision = page.revision;
+                        let edge = |key| TaskEdge { key, revision };
+                        let mut tasks: Vec<_>;
+                        (tasks, cursors) = page.rows.into_iter().unzip();
+                        self.attach_task_facts(&mut tasks, now)?;
+                        TaskResult::Window {
+                            tasks,
+                            previous: page.previous.map(edge),
+                            next: page.next.map(edge),
+                            totals: page.totals,
+                        }
+                    }
+                    None => TaskResult::Changed,
+                };
+                DataToShell::TaskPage { request, result }
+            }
         };
         while !fits(&reply)? {
             match &mut reply {
@@ -309,6 +341,31 @@ impl Pages<'_> {
                     threads.pop();
                     cursors.pop();
                     *next = cursors.last().copied();
+                }
+                // The farthest task from where the page started goes, and its edge moves in.
+                DataToShell::TaskPage {
+                    result:
+                        TaskResult::Window {
+                            tasks,
+                            previous,
+                            next,
+                            ..
+                        },
+                    ..
+                } if cursors.len() > 1 => {
+                    let edge = |key: &ThreadCursor| TaskEdge {
+                        key: *key,
+                        revision,
+                    };
+                    if backward {
+                        tasks.remove(0);
+                        cursors.remove(0);
+                        *previous = cursors.first().map(edge);
+                    } else {
+                        tasks.pop();
+                        cursors.pop();
+                        *next = cursors.last().map(edge);
+                    }
                 }
                 DataToShell::Page { events, next, .. } if events.len() > 1 => {
                     events.pop();
@@ -515,7 +572,7 @@ impl Pages<'_> {
         // shortcut: every page scores every matching event before taking its rows, ahead of the
         // next write: about 65 ms at 20k matching events and 335 ms at 100k on the reference
         // machine; OSC-152 moves page reads to their own read-only connection.
-        let phrase = format!("\"{}\"", words.replace('"', "\"\""));
+        let phrase = phrase(words);
         let mut query = self
             .0
             .prepare(
@@ -844,6 +901,11 @@ fn push_plain(node: &Node, plain: &mut String) {
     }
 }
 
+/// `words` as one literal FTS phrase.
+fn phrase(words: &str) -> String {
+    format!("\"{}\"", words.replace('"', "\"\""))
+}
+
 fn bounded_id(id: u64) -> i64 {
     i64::try_from(id).unwrap_or(i64::MAX)
 }
@@ -947,7 +1009,11 @@ fn fits(reply: &DataToShell) -> Result<bool, StoreError> {
 
 fn single_text(reply: &mut DataToShell) -> Result<&mut String, StoreError> {
     match reply {
-        DataToShell::ThreadList { threads, .. } => threads.last_mut().map(|row| &mut row.title),
+        DataToShell::ThreadList { threads, .. }
+        | DataToShell::TaskPage {
+            result: TaskResult::Window { tasks: threads, .. },
+            ..
+        } => threads.last_mut().map(|row| &mut row.title),
         DataToShell::Page { events, .. } => events.first_mut().map(|event| {
             event.cut = true;
             &mut event.text

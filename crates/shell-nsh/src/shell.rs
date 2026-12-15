@@ -66,7 +66,7 @@ use crate::platform::shortcut::{
     keys_wired_for,
 };
 use crate::platform::welcome_view::WelcomeInput;
-use crate::platform::{EscapeSource, Host as _, Keys as _, Os, Watch as _};
+use crate::platform::{EscapeSource, Host as _, Keys as _, Login as _, LoginState, Os, Watch as _};
 use crate::ui::theme::Backdrop;
 
 /// How long a request that asks the UI thread for something new, a bind or a place, waits for its
@@ -221,6 +221,8 @@ pub(crate) enum NativeEvent {
     Documents([bool; 2]),
     /// The system didn't open a document.
     DocumentFailed,
+    /// The sign-in entry as the system read it back, and whether it refused the change asked.
+    Login(Option<LoginState>, bool),
     /// The profile's folder wasn't there to open, or the system didn't open it.
     ProfileFolderFailed,
     PreviewSubmitted(voice_settings::PreviewReceipt),
@@ -316,6 +318,7 @@ impl fmt::Debug for NativeEvent {
             Self::MicrophonePrivacy(..) => "MicrophonePrivacy",
             Self::Documents(_) => "Documents",
             Self::DocumentFailed => "DocumentFailed",
+            Self::Login(..) => "Login",
             Self::ProfileFolderFailed => "ProfileFolderFailed",
             Self::PreviewSubmitted(..) => "PreviewSubmitted",
             Self::Chat(_, _) => "Chat",
@@ -664,6 +667,8 @@ pub(crate) enum Next {
     Post(Post),
     /// Open one of About's documents.
     Document(crate::platform::settings_view::Document),
+    /// Read the system's sign-in entry, after making it `On` or `Off` when one is asked.
+    Login(Option<crate::platform::LoginChange>),
     /// Open the profile's folder in the system's file manager.
     ProfileFolder,
     /// The bind's first final outcome, for its log line.
@@ -871,6 +876,8 @@ pub(crate) struct Shell {
     window: u64,
     /// What the last Clear of Kumo's chat came to, until the next Settings visit.
     clear_said: Option<Text>,
+    /// Open when Windows starts, as the system's entry last read.
+    login: crate::platform::settings_view::LoginDisplay,
     /// The profile's folder didn't open, until the next press or Settings visit.
     folder_failed: bool,
     /// The documents the platform found to open, and whether the last one failed to, until the
@@ -944,6 +951,10 @@ impl Shell {
             openings: 0,
             window: 0,
             clear_said: None,
+            login: crate::platform::settings_view::LoginDisplay {
+                offered: Os::LOGIN,
+                ..Default::default()
+            },
             folder_failed: false,
             about: crate::platform::settings_view::AboutDisplay::default(),
         }
@@ -1142,6 +1153,13 @@ impl Shell {
             }
             NativeEvent::DocumentFailed => {
                 self.about.failed = true;
+                None
+            }
+            NativeEvent::Login(state, refused) => {
+                self.login.state = state;
+                self.login.busy = None;
+                self.login.refused = refused;
+                self.login.unread = state.is_none();
                 None
             }
             NativeEvent::ProfileFolderFailed => {

@@ -521,8 +521,33 @@ points. A custom point shows **Custom position** and describes its nearest prese
 selecting it; only an explicit pick requests a save. The projection follows pending and refused
 saves through the existing Settings state. A `GeneralPress` carries a name's text, so Settings
 presses aren't `Copy`, and its Debug
-prints only lengths. Show in the taskbar and Open when Windows starts aren't drawn: NativeShell has
-no taskbar entry to show, and starting with the system waits on its own work. Kumo's frame rate is
+prints only lengths. Show in the taskbar isn't drawn: NativeShell has no taskbar entry to show.
+**Open when Windows starts** is a switch over the system's own sign-in entry, its only record:
+nothing is saved beside it, so a choice the user made in Task Manager is what the row reads.
+
+- The platform's `Login` trait owns the entry. On Windows (`platform/windows/login.rs`) it is the
+  per-user Run value, named for the edition (`ProductIdentity::display_name`, so a Dev build
+  never touches an installed Kumochi) and holding this executable's quoted path, read with Task
+  Manager's Startup apps record of it (`login_state`). The Mac's `SMAppService` status is the
+  same contract, but its backend is dormant: `LOGIN` is false, nothing asks the system, and the
+  row isn't drawn.
+- General showing asks `GeneralPress::ReadLogin` where the system keeps an entry (as Voice asks
+  for its microphones), since Startup apps can change it meanwhile; a switch press asks
+  `OpenAtLogin` under the settings view it was pressed on. The pump keeps one read or change out
+  at a time (`LoginDisplay::busy`) and owes `Next::Login`, which the root runs on the blocking
+  pool: change, then read back. `NativeEvent::Login` brings the entry read back, which is the
+  row's state, whether the change was refused ("Windows said no to that one.") and whether the
+  read failed ("Couldn't read this from Windows.").
+- A user's Startup apps choice is theirs. The entry reads `OffInStartupApps`, the switch is
+  inert and says to turn it back on there, the adapter refuses to write over it, and nothing ever
+  touches that record. A disabled record left without a Run value reads Off, since Task Manager
+  lists no entry to turn back on; turning on writes the value, the read-back shows the Startup
+  apps line, and Task Manager now lists it. A Run value opening another path reads Off, and
+  turning on takes it over for this executable.
+- The installer doesn't remove the Run value yet: uninstalling leaves it pointing at a removed
+  executable, which Windows skips.
+
+Kumo's frame rate is
 a dropdown row under General; it saves with the appearance and shows Saving… and a refusal in its
 notes. A voice model's row is one line, what it does, its
 status and its size (`Strings::voice_model_line`, from the catalog's `installed_bytes`); the
@@ -1441,8 +1466,9 @@ host takes a stamp that decides only which host is admitted; which box writes th
 custody's, so an older editor can't overwrite them after a handover.
 
 Open as window asks `presence::wanted::Surfaces` for a window generation. The native owner
-reports `Shown` only after the new window is visible and focused; the reducer then hides the
-old panel. Back to the dock asks for a panel on the current tab and keeps the window until
+reports `Shown` and shows the contents once the new window is visible; the reducer then hides the
+old panel. Focus never gates that: Windows can refuse it to a window opened after the tray menu
+closes, and the requested tab's focus then waits for the first real focus. Back to the dock asks for a panel on the current tab and keeps the window until
 the panel reports `Activated`. A refused panel leaves the window open. Close hides the pop-out
 without quitting; close confirms the native window is hidden, not just minimized. Minimize leaves
 the dock at rest, and the shortcut, peek or tray open restores the existing window on the requested
@@ -2980,8 +3006,16 @@ into `Next::ProfileFolder`. The root asks shell-core's `platform::profile_folder
 pool for this edition's product folder in the per-user data root (`%LOCALAPPDATA%` on Windows,
 Application Support on the Mac). It answers only while that folder exists and is admitted as the
 storage layer admits it: the user's own, through plain names, and no junction or link out of the
-profile. It never creates the folder. The root then opens that one path with NativeShell's
-`open_path`, so Explorer or Finder shows it. Nothing else can be named, and the path isn't logged.
+profile. It never creates the folder: on Windows storage's `existing_product_folder` looks it
+up without making anything, as the Mac's `Support::product_folder` does. The answer is a
+`ProfileFolder` holding what admitted it, which the root keeps until NativeShell's `open_path`
+answers, or for 5 s if it doesn't, so Explorer or Finder shows that one path. On Windows the
+held handle may list the folder and shares read and write but not delete, so the folder itself
+can't be renamed or removed before the open, while Explorer can still list it and open what's in
+it; folders above it aren't pinned, so a moved or junctioned application data folder still works.
+A Mac descriptor can't pin a name, so there the open follows the admission by one hop off the
+blocking pool. The file manager looks the name up again itself in either case. Nothing else can be named,
+and the path isn't logged.
 If the folder isn't there or the system refuses, `NativeEvent::ProfileFolderFailed` puts a fixed
 line under the row until the next press or Settings visit.
 
@@ -3308,9 +3342,12 @@ ends COM unloads their DLLs while msftedit still uses them. The backend's three 
 tests run only with the `svg` feature, which Kumochi's build leaves off. Text on Windows is
 greyscale-antialiased on every target since 0.9 (ClearType level 0), so the patch makes the
 motion-cache text tests assert no colour fringes; upstream's versions skip that check on every
-host. Of the vendored tests, CI runs only this backend's reader rows (`scroll::tests::reader`,
-below). The rest run with `cargo test -p nsh-platform-windows --lib`, with NativeShell's
-`examples/gallery` fonts and animations copied to `examples/gallery` at the repository root.
+host. A file request whose worker thread can't start is answered failed at once
+(`file_requests::answer_unstarted`); upstream only logs it, so Open folder's caller waited for
+good and never showed its failure line. Of the vendored tests, CI runs only this backend's reader
+rows (`scroll::tests::reader`, below). The rest run with `cargo test -p nsh-platform-windows --lib`,
+with NativeShell's `examples/gallery` fonts and animations copied to `examples/gallery` at the
+repository root.
 
 A window with a DirectComposition tree draws only what changed unless its last frame placed a
 composed item (a web view or a component's visual). Upstream draws such a window whole for as
@@ -3344,7 +3381,8 @@ its configuration (a refused one, a lost device) or fails to give a texture thre
 row is dropped, and the fill is drawn again; an opaque window never asks to host. Hiding or
 closing the window, removing the layer and replacing the Direct3D 12 device end hosting at once:
 the visual's content is cleared and committed before the surface goes, so a hidden dock holds no
-swap chain. Snapshots draw fills only from textures, so they miss a hosted one (a `shortcut:`
+swap chain. A fill whose window hid renders one frame to shared textures right away, collected as
+it comes back into sight, so the window's first frame after the show draws it. Snapshots draw fills only from textures, so they miss a hosted one (a `shortcut:`
 in `host.rs`). The hosting tests (`app_window/hosting_tests.rs`) need a GPU, so all of them are
 `#[ignore]`d: each runs by name with `--ignored`, locally, not in CI, and fails rather than skips
 without one. Some use nsh-engine's `test-support` hooks

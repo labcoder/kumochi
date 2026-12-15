@@ -355,7 +355,8 @@ impl Popout {
             }));
             self.report(life.generation, WindowReport::Minimized);
         } else if state.visible {
-            if life.stage == Stage::Minimized || life.stage == Stage::Opening && state.focused {
+            // A refused focus (the foreground lock after a tray menu) never hides the contents.
+            if matches!(life.stage, Stage::Minimized | Stage::Opening) {
                 self.admit(life, &mounted);
             }
             if state.focused

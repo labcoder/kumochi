@@ -1059,6 +1059,7 @@ mod tests {
                                     next: (!retry).then_some(EventId(1)),
                                 }
                             }
+                            PageOf::Tasks { .. } => panic!("the GPUI shell reads no task page"),
                         });
                     }
                     state.failed = retry;

@@ -478,6 +478,7 @@ fn the_histories_follow_the_scene_the_presenter_has_on_screen() {
                         events: vec![step.clone()],
                         next: None,
                     },
+                    PageOf::Tasks { .. } => panic!("chat reads no task page"),
                 }
             })
             .collect()

@@ -53,7 +53,8 @@ use crate::platform::shell::{
 };
 use crate::platform::shortcut::{self, Section as ShortcutSection};
 use crate::platform::{
-    Aids as _, DOCK_MARKER, Dock, Host as _, Keys, Log as _, Os, Scheme as _, Surfaces, Watch as _,
+    Aids as _, DOCK_MARKER, Dock, Host as _, Keys, Log as _, Login as _, Os, Scheme as _, Surfaces,
+    Watch as _,
 };
 use crate::platform::{
     check_source, clipboard, dock_view, hold_source, panel, popout, surface_view,
@@ -452,6 +453,15 @@ impl Component for EmptyApp {
                 }
                 Next::Microphone(work) => Os::microphones(&poster, work),
                 Next::Document(document) => open_document(root, document, &poster),
+                Next::Login(change) => {
+                    let route = poster.clone();
+                    drop(blocking(move || {
+                        let refused = change.is_some_and(|to| !Os::set_login(to));
+                        route
+                            .try_send(NativeEvent::Login(Os::login(), refused))
+                            .ok();
+                    }));
+                }
                 Next::ProfileFolder => open_profile_folder(root, &poster),
                 Next::Shortcut(next) => {
                     if shortcut::advance(next.route.serial) {
@@ -997,6 +1007,10 @@ pub(crate) fn run(launch: &Launch, deadline: Option<Instant>, backstop: Backstop
 #[path = "app_tests.rs"]
 mod tests;
 
+/// How long the admitted profile folder stays held for an open that hasn't answered, so a file
+/// request that never answers can't keep it until the root ends.
+const FOLDER_HELD: Duration = Duration::from_secs(5);
+
 /// Opens the profile's folder in the system's file manager, telling `natives` if it wasn't there
 /// to open or didn't open. Only the platform's profile folder is ever opened.
 fn open_profile_folder(root: Owner, natives: &Sender<NativeEvent>) {
@@ -1004,7 +1018,13 @@ fn open_profile_folder(root: Owner, natives: &Sender<NativeEvent>) {
     root.run(|| {
         drop(spawn(async move {
             let opened = match blocking(kumochi_shell_core::platform::profile_folder).await {
-                Ok(Some(folder)) => open_path(folder).await.is_ok(),
+                // shortcut: the file manager looks the path up again itself, so the held folder
+                // pins only its own name until the open answers; hand it the folder by identity
+                // if the platform's file request ever takes one.
+                Ok(Some(folder)) => {
+                    let open = open_path(folder.path().to_owned());
+                    opened_holding(folder, async { open.await.is_ok() }, timer(FOLDER_HELD)).await
+                }
                 Ok(None) | Err(_) => false,
             };
             if !opened {
@@ -1012,6 +1032,21 @@ fn open_profile_folder(root: Owner, natives: &Sender<NativeEvent>) {
             }
         }));
     });
+}
+
+/// `open`'s answer, holding `held` until `open` answers or `due` passes, whichever comes first.
+async fn opened_holding<T>(
+    held: T,
+    open: impl Future<Output = bool>,
+    due: impl Future<Output = ()>,
+) -> bool {
+    let mut open = pin!(open);
+    let first = before(open.as_mut(), due).await;
+    drop(held);
+    match first {
+        Some(opened) => opened,
+        None => open.await,
+    }
 }
 
 /// Opens `document` from beside the executable in the system's viewer, telling `natives` if it
