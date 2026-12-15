@@ -44,6 +44,100 @@ fn scoped_gate_requires_a_connected_generation_even_after_a_whole_quit_write() {
 }
 
 #[test]
+fn scoped_gate_does_not_credit_an_unconfirmed_pipe_end_even_if_the_child_exits_zero() {
+    use super::{Attempt, QuitOutcome};
+    use crate::platform::{Exit, Settled};
+
+    let attempt = Attempt::default();
+    attempt.generation.set(7).unwrap();
+    attempt.quit_written.store(true, Ordering::Release);
+    let zero = Settled::Reaped(Exit::Code(0));
+    let refused = QuitOutcome::Reaped(Exit::Code(0));
+    let link = LinkHandle::detached();
+    assert!(link.begin_quit());
+    assert_eq!(attempt.outcome::<false>(zero), QuitOutcome::Clean);
+    assert_eq!(attempt.outcome::<true>(zero), refused);
+    attempt.data_ended(super::reader::DataEnd::Cancelled, &link.shared);
+    attempt.control_eof.store(true, Ordering::Release);
+    assert_eq!(attempt.outcome::<true>(zero), refused);
+    for data_first in [false, true] {
+        let attempt = Attempt::default();
+        attempt.quit_written.store(true, Ordering::Release);
+        if data_first {
+            attempt.data_ended(super::reader::DataEnd::Eof, &link.shared);
+        }
+        attempt.control_eof.store(true, Ordering::Release);
+        if !data_first {
+            attempt.data_ended(super::reader::DataEnd::Cancelled, &link.shared);
+        }
+        assert_eq!(attempt.outcome::<true>(zero), QuitOutcome::Clean);
+        attempt.data_ended(super::reader::DataEnd::Failed, &link.shared);
+        assert_eq!(attempt.outcome::<true>(zero), refused);
+    }
+}
+
+#[test]
+#[cfg(windows)]
+fn scoped_gate_only_control_eof_can_finish_the_written_quit() {
+    use super::{Attempt, Attendance, QuitOutcome, Relaunch, watch};
+    use crate::platform::{Exit, Settled, test_pair};
+    use kumochi_protocol::frame::{self, Pipe};
+    use kumochi_protocol::message::ControlToShell;
+
+    for case in ["eof", "abort", "timeout", "protocol"] {
+        let name = format!(
+            r"\\.\pipe\{}-quit-{case}-{}",
+            kumochi_protocol::constants::OBJECT_PREFIX,
+            std::process::id()
+        );
+        let (server, client) = test_pair(&name).unwrap();
+        client.set_timeout(Some(Duration::from_millis(50)));
+        let link = LinkHandle::detached();
+        assert!(link.begin_quit());
+        let attempt = Attempt::default();
+        attempt.generation.set(7).unwrap();
+        attempt.quit_written.store(true, Ordering::Release);
+        match case {
+            "eof" => drop(server),
+            "abort" => client.abort(),
+            "timeout" => {}
+            "protocol" => frame::write(
+                &mut &server,
+                &ControlToShell::BuildMismatch {
+                    brain_build: "repeated".to_owned(),
+                },
+                Pipe::Control,
+            )
+            .unwrap(),
+            _ => unreachable!(),
+        }
+        let (out, _commands) = bounded(1);
+        let (events, _heard) = bounded(1);
+        watch::<true>(
+            &client,
+            &out,
+            &events,
+            7,
+            &link.shared,
+            None,
+            Relaunch::Never,
+            &mut Attendance::Lost,
+            &attempt,
+        );
+        let zero = Settled::Reaped(Exit::Code(0));
+        assert_eq!(
+            attempt.outcome::<true>(zero),
+            if case == "eof" {
+                QuitOutcome::Clean
+            } else {
+                QuitOutcome::Reaped(Exit::Code(0))
+            },
+            "{case}"
+        );
+    }
+}
+
+#[test]
 fn unavailable_transport_reports_failed_without_retry_or_quit_work() {
     let (events, states) = bounded(1);
     let link = prepare_disconnected(&events).unwrap();

@@ -204,6 +204,8 @@ pub const GATE_IDENTITY: bool = cfg!(feature = "gate-identity");
 
 /// A one-shot Windows test pair, never an ordinary Gate tool or a shipping build.
 pub const SCOPED_GATE: bool = cfg!(feature = "scoped-gate");
+/// A launch mode, not an edition. Ordinary Gate recovery has no authority over this pair.
+pub const SCOPED_GATE_MARKER: &str = "kumochi-launch-scoped-pair";
 const _: () = assert!(
     !SCOPED_GATE
         || (GATE_IDENTITY

@@ -854,6 +854,28 @@ impl fmt::Debug for AtReady {
 struct Attempt {
     generation: OnceLock<u64>,
     quit_written: AtomicBool,
+    control_eof: AtomicBool,
+    fault: AtomicBool,
+}
+
+impl Attempt {
+    fn data_ended(&self, end: reader::DataEnd, shared: &Shared) {
+        let normal = match end {
+            reader::DataEnd::Drained => true,
+            reader::DataEnd::Eof => shared.quitting(),
+            reader::DataEnd::Cancelled => self.control_eof.load(Ordering::Acquire),
+            reader::DataEnd::Failed => false,
+        };
+        if !normal {
+            self.fault.store(true, Ordering::Release);
+        }
+    }
+
+    fn outcome<const SCOPED: bool>(&self, settled: platform::Settled) -> QuitOutcome {
+        let orderly = !SCOPED
+            || (self.control_eof.load(Ordering::Acquire) && !self.fault.load(Ordering::Acquire));
+        QuitOutcome::of(orderly.then_some(self), settled)
+    }
 }
 
 /// What [`LinkHandle::quit_end`] knows of how Quit ended the link.
@@ -1605,13 +1627,13 @@ impl LinkHandle {
     /// Finishes the scoped tray request off the UI thread. Only the connected generation that
     /// delivered it and observed its child exit in time can supply the shell's half of the proof.
     pub fn finish_gate_quit(&self, generation: u64, asked: Instant, limit: Instant) {
-        let deadline = asked + CONNECT_TIMEOUT + QUIT_TIMEOUT;
+        let deadline = (asked + CONNECT_TIMEOUT + QUIT_TIMEOUT).min(limit);
         self.finish_quit_by(deadline);
         if kumochi_protocol::constants::SCOPED_GATE
             && !self.restarting()
             && self
                 .quit_end()
-                .delivered(generation, Instant::now(), deadline.min(limit))
+                .delivered(generation, Instant::now(), deadline)
         {
             tracing::info!("scoped gate tray quit delivered and child exited");
         }
@@ -2563,7 +2585,15 @@ impl Link {
                     error: platform::LinkError::Quitting,
                     child: None,
                 }) if events.is_closed() => return,
-                Err(platform::Failed { error, .. }) => {
+                Err(platform::Failed { error, child }) => {
+                    if kumochi_protocol::constants::SCOPED_GATE
+                        && let Some(child) = child
+                    {
+                        let _first = self.shared.quit_end.set(QuitEnd {
+                            generation: None,
+                            outcome: QuitOutcome::unconnected(child),
+                        });
+                    }
                     error.log_unreachable();
                     if self.relaunch == Relaunch::Never {
                         self.refuse(events, error.refusal());
@@ -2586,7 +2616,8 @@ impl Link {
                 if let Some(settled) = settled {
                     let _first = self.shared.quit_end.set(QuitEnd {
                         generation: attempt.generation.get().copied(),
-                        outcome: QuitOutcome::of(Some(&attempt), settled),
+                        outcome: attempt
+                            .outcome::<{ kumochi_protocol::constants::SCOPED_GATE }>(settled),
                     });
                 }
                 return;
@@ -2959,7 +2990,7 @@ impl Link {
                     write_control(
                         &control,
                         &control_queue,
-                        &attempt.quit_written,
+                        &attempt,
                         #[cfg(any(test, feature = "test-support"))]
                         &ended.shared.hold_control_writer,
                     );
@@ -2969,11 +3000,15 @@ impl Link {
             spawn_helper("link-data-writer", &mut helpers, {
                 let (data, credit) = (Arc::clone(&data), Arc::clone(&credit));
                 let ended = ended.clone();
+                let receipt = kumochi_protocol::constants::SCOPED_GATE.then(|| Arc::clone(attempt));
                 let closing = Arc::clone(&closing);
                 move || {
-                    write_data(&*data, &data_queue, &credit, &ended.shared, || {
+                    let sent = write_data(&*data, &data_queue, &credit, &ended.shared, || {
                         ended.alive.load(Ordering::Acquire) && !closing.load(Ordering::Acquire)
                     });
+                    if let Some(attempt) = receipt {
+                        attempt.data_ended(sent, &ended.shared);
+                    }
                     drop(ended);
                 }
             })
@@ -3006,13 +3041,14 @@ impl Link {
             spawn_helper("link-data-reader", &mut helpers, {
                 let (data, control, events) =
                     (Arc::clone(&data), Arc::clone(&control), events.clone());
-                let (ended, credit) = (ended.clone(), Arc::clone(&credit));
+                let (mut ended, credit) = (ended.clone(), Arc::clone(&credit));
+                let receipt = kumochi_protocol::constants::SCOPED_GATE.then(|| Arc::clone(attempt));
                 let reader = reader.clone();
                 move || {
                     if let Some(reader) = &reader {
                         let _first = reader.set(thread::current());
                     }
-                    read_data(
+                    let end = read_data(
                         data.as_ref(),
                         || {
                             if !queued {
@@ -3024,12 +3060,19 @@ impl Link {
                         &credit,
                         queued.then_some((&ended.shared.output, credit.narrated.as_deref())),
                     );
+                    if let Some(attempt) = receipt {
+                        attempt.data_ended(end, &ended.shared);
+                        if end == reader::DataEnd::Eof && ended.shared.quitting() {
+                            ended.queued = false;
+                        }
+                    }
+                    drop(ended);
                 }
             })
         });
         let mut attendance = Attendance::Lost;
         match read {
-            Ok(()) if open => watch(
+            Ok(()) if open => watch::<{ kumochi_protocol::constants::SCOPED_GATE }>(
                 &control,
                 &control_out,
                 events,
@@ -3038,6 +3081,7 @@ impl Link {
                 queued.then_some(&credit),
                 self.relaunch,
                 &mut attendance,
+                attempt,
             ),
             Ok(()) => {}
             Err(error) => tracing::error!(%error, "can't start the link's threads"),
@@ -3064,6 +3108,7 @@ impl Link {
         }
         for helper in helpers {
             if helper.join().is_err() {
+                attempt.fault.store(true, Ordering::Release);
                 tracing::error!("a link thread panicked");
             }
         }
@@ -3121,7 +3166,7 @@ fn wait_for_retry(events: &Sender<LinkEvent>, retries: &Receiver<()>, state: Lin
     clippy::too_many_arguments,
     reason = "the connection's pipes, ids and the link's policy, all read per message"
 )]
-fn watch(
+fn watch<const SCOPED: bool>(
     control: &PipeClient,
     out: &Sender<ControlToBrain>,
     events: &Sender<LinkEvent>,
@@ -3130,6 +3175,7 @@ fn watch(
     queued: Option<&Arc<SessionIo>>,
     relaunch: Relaunch,
     attendance: &mut Attendance,
+    attempt: &Attempt,
 ) {
     let mut named = (RunId(0), ThreadId(0));
     let mut opening = true;
@@ -3137,7 +3183,12 @@ fn watch(
         let read = frame::read::<ControlToShell>(&mut &*control, Pipe::Control);
         let first = std::mem::take(&mut opening);
         match read {
-            Ok(None) => return,
+            Ok(None) => {
+                if SCOPED && shared.quitting() && !control.is_aborted() {
+                    attempt.control_eof.store(true, Ordering::Release);
+                }
+                return;
+            }
             Ok(Some(ControlToShell::SpeechDecisionTaken(key))) => {
                 if !queued
                     .and_then(|io| io.narrated.as_ref())
@@ -3791,11 +3842,11 @@ pub mod credit_fixture {
 }
 
 /// Writes queued control messages in order until the queue closes or the pipe fails. Marks
-/// `written` once `Quitting` was written whole, the receipt a clean Quit needs.
+/// the attempt once `Quitting` was written whole, the receipt a clean Quit needs.
 fn write_control(
     control: &PipeClient,
     queue: &Receiver<ControlToBrain>,
-    written: &AtomicBool,
+    attempt: &Attempt,
     #[cfg(any(test, feature = "test-support"))] hold: &std::sync::atomic::AtomicU8,
 ) {
     while let Ok(message) = queue.recv_blocking() {
@@ -3808,11 +3859,14 @@ fn write_control(
             return;
         }
         if let Err(error) = frame::write(&mut &*control, &message, Pipe::Control) {
+            if kumochi_protocol::constants::SCOPED_GATE {
+                attempt.fault.store(true, Ordering::Release);
+            }
             tracing::debug!(%error, "control pipe write failed");
             return;
         }
         if message == ControlToBrain::Quitting {
-            written.store(true, Ordering::Release);
+            attempt.quit_written.store(true, Ordering::Release);
         }
     }
 }
@@ -3825,7 +3879,7 @@ fn write_data(
     credit: &SessionIo,
     shared: &Shared,
     open: impl Fn() -> bool,
-) {
+) -> reader::DataEnd {
     let mut encoded = Zeroizing::new(Vec::new());
     while let Ok(out) = queue.recv_blocking() {
         let submitted = match &out {
@@ -3876,12 +3930,18 @@ fn write_data(
             Ok(()) => {}
             Err(FrameError::Io(error)) => {
                 tracing::debug!(%error, "data pipe write failed");
-                return;
+                return reader::DataEnd::from_io(&error);
             }
             // Never one the shell sends: turns are checked against the cap before they're queued.
-            Err(error) => tracing::error!(%error, "a data message couldn't be encoded"),
+            Err(error) => {
+                tracing::error!(%error, "a data message couldn't be encoded");
+                if kumochi_protocol::constants::SCOPED_GATE {
+                    return reader::DataEnd::Failed;
+                }
+            }
         }
     }
+    reader::DataEnd::Drained
 }
 
 fn write_data_frame(

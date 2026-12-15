@@ -1194,8 +1194,18 @@ impl Brain {
             (audio == AudioSession::QueuedRequired).then_some(Cell::new(Registration::Awaiting));
         let registration = registration.as_ref();
 
-        let control_reader =
-            read_control::<WATCH_FATAL>(&mut control_in, &controls_tx, &quit, fence);
+        let control_reader = async {
+            let read = read_control::<WATCH_FATAL>(&mut control_in, &controls_tx, &quit, fence);
+            if kumochi_protocol::constants::SCOPED_GATE {
+                tokio::select! {
+                    biased;
+                    () = ipc::ended(crate::platform::gate_shell()) => Ended::Lost,
+                    ended = read => ended,
+                }
+            } else {
+                read.await
+            }
+        };
         tokio::pin!(control_reader);
         // The writers outlive the select, unpolled, until the disposition is settled: dropping a
         // frame part way refuses a pair whose frames can't resume, turning ordinary loss fatal.

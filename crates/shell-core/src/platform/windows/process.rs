@@ -14,11 +14,20 @@ use windows::Win32::System::Threading::{
 };
 
 use crate::platform::child::{ChildOwner, Exit, Observation, Os, Report, SpawnWord};
+use crate::platform::{Failed, LinkError, Unconnected};
 
 struct GateChild {
     command: Command,
     pid: Arc<OnceLock<u32>>,
     process: Option<Child>,
+    deadline: Instant,
+}
+
+fn spawn_before(deadline: Instant, spawn: impl FnOnce() -> io::Result<Child>) -> io::Result<Child> {
+    if Instant::now() >= deadline {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
+    spawn()
 }
 
 impl Os for GateChild {
@@ -27,7 +36,7 @@ impl Os for GateChild {
     }
 
     fn spawn(&mut self) -> io::Result<()> {
-        let child = self.command.spawn()?;
+        let child = spawn_before(self.deadline, || self.command.spawn())?;
         self.pid
             .set(child.id())
             .expect("the owner spawns just once");
@@ -54,7 +63,7 @@ pub(crate) fn launch_gate(
     exe: &Path,
     word: &Arc<SpawnWord>,
     deadline: Instant,
-) -> io::Result<(ChildOwner, u32)> {
+) -> Result<(ChildOwner, u32), Failed> {
     let mut command = command(exe);
     command
         .creation_flags(DETACHED_PROCESS.0 | CREATE_NEW_PROCESS_GROUP.0)
@@ -65,14 +74,21 @@ pub(crate) fn launch_gate(
         command,
         pid: Arc::clone(&pid),
         process: None,
+        deadline,
     };
-    let owner = ChildOwner::start(os, Arc::clone(word), crate::link::QUIT_TIMEOUT)?;
+    let not_started = |error| Failed {
+        error: LinkError::Launch(error),
+        child: Some(Unconnected::NotSpawned),
+    };
+    let owner =
+        ChildOwner::start(os, Arc::clone(word), crate::link::QUIT_TIMEOUT).map_err(not_started)?;
     match owner.spawned(deadline) {
-        Ok(Report::Spawned) if Instant::now() < deadline => {
-            Ok((owner, *pid.get().expect("reported spawn")))
-        }
-        Ok(Report::NotSpawned(error)) => Err(io::Error::other(error)),
-        _ => Err(io::ErrorKind::TimedOut.into()),
+        Ok(Report::Spawned) => Ok((owner, *pid.get().expect("reported spawn"))),
+        Ok(Report::NotSpawned(error)) => Err(not_started(io::Error::other(error))),
+        _ => Err(Failed {
+            error: LinkError::ConnectExpired,
+            child: Some(Unconnected::Pending),
+        }),
     }
 }
 
@@ -122,6 +138,18 @@ mod tests {
     use super::*;
 
     type Env = BTreeMap<OsString, OsString>;
+
+    #[test]
+    fn scoped_gate_does_not_start_a_child_after_the_owner_wakes_late() {
+        let deadline = Instant::now();
+        let error =
+            spawn_before(deadline, || Err(io::ErrorKind::PermissionDenied.into())).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        let early = Instant::now() + crate::link::QUIT_TIMEOUT;
+        let error =
+            spawn_before(early, || Err(io::ErrorKind::PermissionDenied.into())).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    }
 
     /// The environment of the process `command` starts from a parent whose environment is `env`.
     fn started(mut env: Env, command: &Command) -> Env {

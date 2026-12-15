@@ -40,11 +40,7 @@ pub(crate) fn prepare(
     mode: Mode,
 ) -> Result<(Arc<Job>, Prepared), BrainError> {
     kernel_contained(mode)?;
-    let models = if kumochi_protocol::constants::SCOPED_GATE {
-        None
-    } else {
-        super::data_dir().map(|data| data.join(kumochi_protocol::voice::MODELS_DIR))
-    };
+    let models = super::data_dir().map(|data| data.join(kumochi_protocol::voice::MODELS_DIR));
     let stuck = models
         .as_deref()
         .map_or_default(|models| brain.finish_removals(models));
@@ -61,7 +57,7 @@ pub(crate) fn prepare(
 
 /// First in `prepare`, so a mode without Job containment, a parent-bound Group included,
 /// removes nothing and starts no worker.
-fn kernel_contained(mode: Mode) -> Result<(), BrainError> {
+pub(crate) fn kernel_contained(mode: Mode) -> Result<(), BrainError> {
     if super::containment(mode) == Containment::RuntimeEnabled(ContainmentTier::Kernel) {
         Ok(())
     } else {

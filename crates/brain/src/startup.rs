@@ -89,6 +89,11 @@ pub(super) async fn run_admitted(
     let mode = admission?;
     #[cfg(test)]
     starting();
+    let peer = platform::gate_shell();
+    if SCOPED_GATE && peer.is_none() {
+        return Err(BrainError::GateIncomplete);
+    }
+    check_initiator(peer)?;
     let mut lifecycle = Lifecycle::acquire(platform::session_id()?)?;
     let store = store::default_path()?;
     // Nothing is logged until the profile is known to owe no erase, so an erase writes no log.
@@ -116,12 +121,14 @@ pub(super) async fn run_admitted(
         return Err(BrainError::Logging);
     }
     let opened = open_state(mode, &lifecycle.exe, profile, &store, &mut false)?;
-    let mut lifecycle = lifecycle.start(Mode::Detached, opened, accounts, |_, _| Ok(()))?;
+    let mut lifecycle = lifecycle.start(Mode::Detached, opened, accounts, |_, _| {
+        check_initiator(peer)
+    })?;
     if let Some(receipt) = receipt {
         let brain = lifecycle.stages.brain.as_mut().expect("started brain");
         brain.owe_erase_receipt(receipt);
     }
-    let identity = lifecycle.publish_capability(credential::store)?;
+    let identity = lifecycle.publish_to(peer, credential::store)?;
     tracing::info!(target: STARTUP_LOG_TARGET, incarnation = ?identity.incarnation, build = BUILD_ID, "listening");
     let brain = lifecycle.stages.brain.as_mut().expect("started brain");
     let ended = serve(&mut lifecycle.pipes, &identity, brain).await;
@@ -148,6 +155,13 @@ struct Settlement {
     /// Deleting the published capability, which has none either; Confirmed when nothing was
     /// published.
     item: Stage,
+}
+
+fn check_initiator(peer: Option<&platform::ShellProcess>) -> Result<(), BrainError> {
+    if peer.is_some_and(|shell| !matches!(shell.exited(), Ok(false))) {
+        return Err(BrainError::GateIncomplete);
+    }
+    Ok(())
 }
 
 impl Settlement {
@@ -227,8 +241,14 @@ impl Lifecycle {
                     }
                     Ok(())
                 })?;
-        let claude_setting = claude_setting.expect("read after the opened state");
         let stages = &mut self.stages;
+        if SCOPED_GATE {
+            native_workers::kernel_contained(mode)?;
+            stages.jobs = Some(Arc::new(Job::new().map_err(BrainError::Helpers)?));
+            checkpoint(Checkpoint::Helpers, stages)?;
+            return Ok(self);
+        }
+        let claude_setting = claude_setting.expect("read after the opened state");
         // shortcut: a parent loss during the removal pass doesn't stop the Job from starting; fence
         // the Job's creation when containment lands.
         let (jobs, workers) = native_workers::prepare(
@@ -238,9 +258,6 @@ impl Lifecycle {
         )?;
         stages.jobs = Some(jobs);
         checkpoint(Checkpoint::Helpers, stages)?;
-        if SCOPED_GATE {
-            return Ok(self);
-        }
         // shortcut: a parent loss after voice starts doesn't stop the Claude lane or the screen
         // worker; fence each start when containment lands.
         let brain = self.stages.brain.as_mut().expect("built brain");
@@ -250,8 +267,9 @@ impl Lifecycle {
         Ok(self)
     }
 
-    fn publish_capability(
+    fn publish_to(
         &mut self,
+        peer: Option<&platform::ShellProcess>,
         store: impl FnOnce(u32, &Capability) -> Result<(), credential::CredentialError>,
     ) -> Result<Identity, BrainError> {
         let mut bytes = [0; CAPABILITY_LEN];
@@ -261,6 +279,7 @@ impl Lifecycle {
             incarnation: Incarnation(getrandom::u64()?),
             shell_image: self.exe.with_file_name(SHELL_EXE),
         };
+        check_initiator(peer)?;
         store(self.session, &identity.capability).map_err(BrainError::publish_refused)?;
         self.published = true;
         Ok(identity)
@@ -304,7 +323,7 @@ impl Lifecycle {
         if matches!(first, EraseState::Complete { .. }) {
             return Ok(Some(first));
         }
-        let identity = self.publish_capability(store)?;
+        let identity = self.publish_to(None, store)?;
         let epochs = &mut self.stages.epochs;
         let incarnation = identity.incarnation;
         let maintained = self

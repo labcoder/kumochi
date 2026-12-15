@@ -380,11 +380,56 @@ fn connect_gate(
     audio: AudioSession,
     deadline: Instant,
     quitting: impl Fn() -> bool,
+    text_metrics: impl FnMut(Instant) -> DrawingText,
+) -> Result<(Connection, Option<super::ChildOwner>), Failed> {
+    check_attempt(Some(deadline)).map_err(not_spawned)?;
+    let (owner, pid) = super::windows::launch_gate(brain, word, deadline)?;
+    let result = gate_handshake(
+        brain,
+        session,
+        (&owner, pid),
+        audio,
+        deadline,
+        quitting,
+        text_metrics,
+    );
+    finish_gate_attempt(owner, result)
+}
+
+#[cfg(windows)]
+pub(super) fn finish_gate_attempt(
+    owner: super::ChildOwner,
+    result: Result<Connection, LinkError>,
+) -> Result<(Connection, Option<super::ChildOwner>), Failed> {
+    match result {
+        Ok(connection) => {
+            let legs = [&connection.control, &connection.data].map(Arc::downgrade);
+            owner.on_end(move |settled| {
+                if !settled.is_clean() {
+                    for leg in legs.iter().filter_map(std::sync::Weak::upgrade) {
+                        leg.abort();
+                    }
+                }
+            });
+            Ok((connection, Some(owner)))
+        }
+        Err(error) => Err(Failed {
+            error,
+            child: Some(super::Unconnected::Settled(owner.settle())),
+        }),
+    }
+}
+
+#[cfg(windows)]
+fn gate_handshake(
+    brain: &Path,
+    session: u32,
+    (owner, pid): (&super::ChildOwner, u32),
+    audio: AudioSession,
+    deadline: Instant,
+    quitting: impl Fn() -> bool,
     mut text_metrics: impl FnMut(Instant) -> DrawingText,
-) -> Result<(Connection, Option<super::ChildOwner>), LinkError> {
-    check_attempt(Some(deadline))?;
-    let (owner, pid) =
-        super::windows::launch_gate(brain, word, deadline).map_err(LinkError::Launch)?;
+) -> Result<Connection, LinkError> {
     let ready = || {
         check_attempt(Some(deadline))?;
         if quitting() {
@@ -434,7 +479,7 @@ fn connect_gate(
         || leg(Pipe::Data),
     )?;
     ready()?;
-    Ok((connection, Some(owner)))
+    Ok(connection)
 }
 
 #[cfg(windows)]
@@ -598,8 +643,7 @@ pub(crate) fn connect(
             deadline,
             quitting,
             text_metrics,
-        )
-        .map_err(Failed::from);
+        );
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -791,7 +835,7 @@ fn shut_down(ends: &[std::os::unix::net::UnixStream; 2]) {
 }
 
 /// An attempt refused before any spawn.
-#[cfg(target_os = "macos")]
+#[cfg(any(windows, target_os = "macos"))]
 fn not_spawned(error: LinkError) -> Failed {
     Failed {
         error,

@@ -239,6 +239,9 @@ fn start_logging() -> bool {
         edition = constants::EDITION,
         "brain started"
     );
+    if constants::SCOPED_GATE {
+        tracing::info!(mode = constants::SCOPED_GATE_MARKER, "launch mode");
+    }
     true
 }
 

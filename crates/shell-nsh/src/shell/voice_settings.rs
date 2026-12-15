@@ -146,8 +146,12 @@ pub(super) struct Devices {
 
 impl Devices {
     pub(super) fn for_host() -> Self {
+        Self::with_microphones::<{ Os::MICROPHONES }>()
+    }
+
+    fn with_microphones<const AVAILABLE: bool>() -> Self {
         Self {
-            observed: if Os::MICROPHONES {
+            observed: if AVAILABLE {
                 Observation::Unknown
             } else {
                 Observation::Unsupported
@@ -527,6 +531,21 @@ mod tests {
     use kumochi_shell_core::link::LinkEvent;
 
     use super::*;
+
+    #[test]
+    fn scoped_gate_voice_settings_cannot_probe_or_open_system_settings() {
+        let mut shell = Shell::new(LinkHandle::detached());
+        shell.devices = Devices::with_microphones::<false>();
+        let admission = Admission {
+            host: SettingsHost::Panel(1),
+            generation: 1,
+        };
+        shell.owed.clear();
+        shell.microphone_pressed(admission, MicPress::Refresh);
+        shell.microphone_pressed(admission, MicPress::Privacy(0));
+        assert!(shell.owed.is_empty());
+        assert_eq!(shell.microphone_view().observed, Observation::Unsupported);
+    }
 
     #[test]
     fn leaving_welcome_voice_stops_its_sample() {

@@ -365,6 +365,14 @@ pub fn admit_gate(pid: std::num::NonZeroU32) -> std::io::Result<()> {
     }
 }
 
+pub(crate) fn gate_shell() -> Option<&'static ShellProcess> {
+    #[cfg(windows)]
+    if kumochi_protocol::constants::SCOPED_GATE {
+        return windows::GATE_SHELL.get();
+    }
+    None
+}
+
 pub(crate) fn instance_pipe(
     pipe: kumochi_protocol::frame::Pipe,
     session: u32,

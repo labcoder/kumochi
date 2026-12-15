@@ -37,10 +37,10 @@ pub type PipeServer = NamedPipeServer;
 
 pub(crate) type PipeClient = NamedPipeClient;
 
-static GATE_SHELL: std::sync::OnceLock<super::super::ShellProcess> = std::sync::OnceLock::new();
+pub(crate) static GATE_SHELL: std::sync::OnceLock<super::super::ShellProcess> =
+    std::sync::OnceLock::new();
 
 pub(crate) fn admit_gate(pid: std::num::NonZeroU32) -> io::Result<()> {
-    kumochi_storage::GateRun::brain(pid, session_id()?).map_err(io::Error::other)?;
     let handle = open_process(
         pid.get(),
         PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
@@ -53,8 +53,11 @@ pub(crate) fn admit_gate(pid: std::num::NonZeroU32) -> io::Result<()> {
     {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
+    let shell = super::super::ShellProcess::new(pid.get(), handle);
+    kumochi_storage::GateRun::brain(pid, session_id()?, || matches!(shell.exited(), Ok(false)))
+        .map_err(io::Error::other)?;
     GATE_SHELL
-        .set(super::super::ShellProcess::new(pid.get(), handle))
+        .set(shell)
         .map_err(|_| io::ErrorKind::AlreadyExists.into())
 }
 

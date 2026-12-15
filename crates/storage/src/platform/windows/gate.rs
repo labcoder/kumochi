@@ -2,7 +2,7 @@
 
 use std::fs::{self, File, TryLockError};
 use std::num::{NonZeroU32, NonZeroU128};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use kumochi_protocol::constants::{
@@ -16,6 +16,7 @@ use super::{
 };
 
 const INVALID: AppDataError = AppDataError::InvalidOverride;
+const WINDOW_STATE: &str = "window-state";
 static RUN: OnceLock<GateRun> = OnceLock::new();
 
 /// The validated public scope and its pinned pair of roots, held for this process.
@@ -33,9 +34,12 @@ impl std::fmt::Debug for GateRun {
 }
 
 #[derive(Clone, Copy)]
-enum Claim {
+enum Claim<'a> {
     Shell,
-    Brain { session: u32 },
+    Brain {
+        session: u32,
+        live: &'a dyn Fn() -> bool,
+    },
 }
 
 impl GateRun {
@@ -54,11 +58,21 @@ impl GateRun {
     ///
     /// # Errors
     /// As for [`Self::shell`]; also refuses a missing shell lock or prior brain.
-    pub fn brain(shell: NonZeroU32, session: u32) -> Result<(), AppDataError> {
-        Self::claim(Claim::Brain { session }, shell)
+    pub fn brain(
+        shell: NonZeroU32,
+        session: u32,
+        live: impl Fn() -> bool,
+    ) -> Result<(), AppDataError> {
+        Self::claim(
+            Claim::Brain {
+                session,
+                live: &live,
+            },
+            shell,
+        )
     }
 
-    fn claim(claim: Claim, shell: NonZeroU32) -> Result<(), AppDataError> {
+    fn claim(claim: Claim<'_>, shell: NonZeroU32) -> Result<(), AppDataError> {
         if !SCOPED_GATE
             || RUN.get().is_some()
             || [
@@ -96,6 +110,18 @@ impl GateRun {
             _held: held,
         })
         .map_err(|_| INVALID)
+    }
+
+    /// Window state and activation id for this run's native shell.
+    ///
+    /// # Errors
+    /// Refuses an unclaimed run.
+    pub fn shell_host() -> Result<(PathBuf, String), AppDataError> {
+        let run = RUN.get().ok_or(INVALID)?;
+        Ok((
+            run.pair.local.join(WINDOW_STATE),
+            qualified(constants::SHELL_APP_ID, run.label, run.shell),
+        ))
     }
 
     /// Qualifies an IPC name without ever falling back from a scoped build.
@@ -159,7 +185,7 @@ fn hold(folder: &Path) -> Result<File, AppDataError> {
 
 fn claim_pair(
     pair: &Pair,
-    claim: Claim,
+    claim: Claim<'_>,
     label: NonZeroU128,
     shell: NonZeroU32,
 ) -> Result<Vec<File>, AppDataError> {
@@ -168,20 +194,22 @@ fn claim_pair(
     held.extend([hold(parent)?, hold(&pair.local)?, hold(&pair.roaming)?]);
     contents(parent, &["local", "roaming"])?;
     let data = pair.local.join(DATA_DIR);
+    let windows = pair.local.join(WINDOW_STATE);
     match claim {
         Claim::Shell => {
             claim_empty(pair)?;
             held.push(new_owner_only_dir(&data).map_err(|_| INVALID)?);
+            held.push(new_owner_only_dir(&windows).map_err(|_| INVALID)?);
         }
-        Claim::Brain { session } => {
+        Claim::Brain { session, live } => {
             let roaming = pair.roaming.join(DATA_DIR);
             let logs = data.join(LOGS_DIR);
-            held.extend([hold(&data)?, hold(&roaming)?, hold(&logs)?]);
+            held.extend([hold(&data)?, hold(&roaming)?, hold(&logs)?, hold(&windows)?]);
             let lock = format!(
                 "{}.lock",
                 qualified(&format!("{SHELL_LOCK}-{session}"), label, shell)
             );
-            contents(&pair.local, &[DATA_DIR])?;
+            contents(&pair.local, &[DATA_DIR, WINDOW_STATE])?;
             contents(&pair.roaming, &[DATA_DIR])?;
             contents(&roaming, &[])?;
             contents(&data, &[LOGS_DIR, &lock])?;
@@ -198,7 +226,7 @@ fn claim_pair(
             let file = hold_plain(&data.join(lock))
                 .map_err(|_| INVALID)?
                 .ok_or(INVALID)?;
-            if !matches!(file.try_lock(), Err(TryLockError::WouldBlock)) {
+            if !matches!(file.try_lock(), Err(TryLockError::WouldBlock)) || !live() {
                 return Err(INVALID);
             }
             held.push(new_owner_only_dir(&pair.local.join(HOST_ANCHOR_DIR)).map_err(|_| INVALID)?);
@@ -283,11 +311,15 @@ mod tests {
             "{SHELL_LOCK}-3-run-0000000000000000000000000000002a-17.lock"
         )))
         .unwrap();
-        let brain = || claim_pair(&pair, Claim::Brain { session: 3 }, label, shell);
+        let live = Claim::Brain {
+            session: 3,
+            live: &|| true,
+        };
+        let brain = || claim_pair(&pair, live, label, shell);
         assert_eq!(brain().unwrap_err(), INVALID);
         lock.lock().unwrap();
         assert_eq!(
-            claim_pair(&pair, Claim::Brain { session: 3 }, label, NonZeroU32::MIN).unwrap_err(),
+            claim_pair(&pair, live, label, NonZeroU32::MIN).unwrap_err(),
             INVALID
         );
         let copied = data.join(constants::AUTHORITY_FILE);
@@ -295,7 +327,16 @@ mod tests {
         assert_eq!(brain().unwrap_err(), INVALID);
         assert_eq!(fs::read(&copied).unwrap(), b"kept");
         fs::remove_file(copied).unwrap();
+        let dead = Claim::Brain {
+            session: 3,
+            live: &|| false,
+        };
+        assert_eq!(claim_pair(&pair, dead, label, shell).unwrap_err(), INVALID);
+        assert!(!pair.local.join(HOST_ANCHOR_DIR).exists());
+        let placement = pair.local.join("window-state").join("storage.json");
+        fs::write(&placement, b"bounds").unwrap();
         let _held = brain().unwrap();
+        assert_eq!(fs::read(placement).unwrap(), b"bounds");
         assert!(pair.local.join(HOST_ANCHOR_DIR).is_dir());
         assert_eq!(brain().unwrap_err(), INVALID);
     }

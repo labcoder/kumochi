@@ -258,6 +258,12 @@ impl Pipes {
         tap: &mut Tap,
         launched: &mut Option<oneshot::Receiver<Option<i32>>>,
     ) -> Result<Session, IpcError> {
+        if kumochi_protocol::constants::SCOPED_GATE {
+            let Some(peer) = platform::gate_shell() else {
+                return Ok(Session::ShellLost);
+            };
+            return self.scoped_session(peer, identity, brain, tap).await;
+        }
         loop {
             // A shell the brain relaunched, or one still running, tells it to stop once it
             // connects, so only an idle brain gives up.
@@ -283,9 +289,6 @@ impl Pipes {
             let session = self
                 .session(identity, brain, tap, Instant::now() + HANDSHAKE_TIMEOUT)
                 .await;
-            if kumochi_protocol::constants::SCOPED_GATE {
-                return session.map_err(|error| IpcError::Accept(io::Error::other(error)));
-            }
             self.renew()?;
             // From admission on, only the admitted shell's own process decides a relaunch.
             if self.served.is_some() {
@@ -306,6 +309,24 @@ impl Pipes {
         self.served.as_ref()
     }
 
+    async fn scoped_session(
+        &mut self,
+        peer: &platform::ShellProcess,
+        identity: &Identity,
+        brain: &mut Brain,
+        tap: &mut Tap,
+    ) -> Result<Session, IpcError> {
+        tokio::select! {
+            biased;
+            () = ended(Some(peer)) => return Ok(Session::ShellLost),
+            accepted = self.control.connect() => accepted?,
+            () = tokio::time::sleep(NO_SHELL_TIMEOUT) => return Ok(Session::NoShell),
+        }
+        self.session(identity, brain, tap, Instant::now() + HANDSHAKE_TIMEOUT)
+            .await
+            .map_err(|error| IpcError::Accept(io::Error::other(error)))
+    }
+
     async fn session(
         &mut self,
         identity: &Identity,
@@ -318,10 +339,18 @@ impl Pipes {
             pipes: self,
             identity,
         };
-        let greeted = greet(&mut legs, tap, deadline, || {
+        let greeting = greet(&mut legs, tap, deadline, || {
             brain.reserve_issue_session(identity.incarnation)
-        })
-        .await?;
+        });
+        let greeted = if kumochi_protocol::constants::SCOPED_GATE {
+            tokio::select! {
+                biased;
+                () = ended(platform::gate_shell()) => return Ok(Session::ShellLost),
+                result = greeting => result?,
+            }
+        } else {
+            greeting.await?
+        };
         let Some(Admitted {
             peer: process,
             audio,
@@ -1616,6 +1645,27 @@ mod tests {
         .expect("the departed shell's exit ends the wait");
         assert_eq!(result.unwrap(), Session::ShellLost);
         brain.close().await;
+    }
+
+    #[cfg(windows)]
+    #[tokio::test(start_paused = true)]
+    async fn scoped_gate_a_lost_initiator_ends_the_wait_before_first_control() {
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicU8;
+
+        let scratch = Scratch::new("ipc-gate");
+        let mut brain = test_support::brain(&scratch, "");
+        for state in [1, 2] {
+            let mut pipes = Pipes::create_for_startup_test(81 + u32::from(state)).unwrap();
+            let peer = crate::platform::ShellProcess::fixture(7, Arc::new(AtomicU8::new(state)));
+            let now = tokio::time::Instant::now();
+            let session = pipes
+                .scoped_session(&peer, &identity(), &mut brain, &mut Tap::from_env())
+                .await
+                .unwrap();
+            assert_eq!(session, Session::ShellLost);
+            assert_eq!(tokio::time::Instant::now(), now);
+        }
     }
 
     #[cfg(windows)]

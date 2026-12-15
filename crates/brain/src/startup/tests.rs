@@ -272,6 +272,22 @@ const CONFIRMED: Settlement = Settlement {
     item: Stage::Confirmed,
 };
 
+#[tokio::test]
+async fn scoped_gate_refuses_publication_after_peer_loss() {
+    let state = Arc::new(AtomicU8::new(0));
+    let peer = ShellProcess::fixture(7, Arc::clone(&state));
+    assert!(matches!(check_initiator(Some(&peer)), Ok(())));
+    for lost in [1, 2] {
+        state.store(lost, std::sync::atomic::Ordering::Release);
+        let mut startup = lifecycle(84);
+        assert!(matches!(
+            startup.publish_to(Some(&peer), |_, _| panic!("published after loss")),
+            Err(BrainError::GateIncomplete)
+        ));
+        assert!(!startup.published);
+    }
+}
+
 #[test]
 fn scoped_gate_seed_has_no_installed_parts_or_claude_lane_to_start() {
     let seed = gate_seed(ThreadId(1));

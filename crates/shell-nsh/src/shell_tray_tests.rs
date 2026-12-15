@@ -118,6 +118,19 @@ fn scoped_gate_only_the_first_tray_quit_can_name_the_connected_generation() {
             .iter()
             .any(|owed| matches!(owed, Owed::Act(Act::TrayQuit(1))))
     );
+    let backstop = super::Backstop::arm(
+        crate::platform::backstop::Limit::Start(now),
+        Duration::from_secs(60),
+        Duration::from_secs(60),
+        |_| {},
+    )
+    .unwrap();
+    let owner = super::Quit::new(backstop, Some(shell.link.clone()));
+    assert!(matches!(owner.begin(), Some(super::Begun::Finish(_))));
+    let Some(Owed::Act(Act::TrayQuit(1))) = shell.owed.pop() else {
+        panic!("the earlier tray post is still queued");
+    };
+    assert!(owner.begin().is_none(), "the timer already won at the root");
     let (mut shell, _) = connected(now);
     let pick = open(&mut shell);
     assert!(matches!(shell.closed(), Some(Act::Quit)));

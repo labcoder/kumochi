@@ -46,6 +46,8 @@ overrides and is never removed by gate cleanup.
 NativeShell and brain. Build both in release mode with **both** that feature and
 `kumochi-protocol/gate-identity`; neither enables the other. Do not mix these images with
 ordinary Gate images or use the gate tools' recovery: that cleanup owns different names.
+Both scoped images log `kumochi-launch-scoped-pair` at startup. Ordinary prebuilt admission
+rejects that marker independently of the edition and the pinned hashes.
 
 The launch owner must pin both sibling images (`kumochi-nsh.exe` staged as `kumochi.exe`,
 and `kumochid.exe`), start the deadline before launch, and keep the pair inside one
@@ -55,23 +57,26 @@ is a random nonzero 128-bit value written as 32 lowercase hex digits. Never reus
 after interruption. Set `KUMOCHI_GATE_RUN` to the ID and the two override variables to
 exactly that parent's empty `local` and `roaming` folders, respectively. Stage no files
 there. The only shell flag is the required `--quit-after-ms=<1..=120000>`. Do not set
-fixture, recording or live-check overrides.
+fixture, recording or live-check overrides, `NSH_FPS` or `NSH_RESTART_AFTER`.
 
-The shell claims its product folder exclusively. The child inherits the scope, checks
-the initiating shell's held lock and claims the run-local anchor folder exclusively.
-Both pipe names and the session capability account append `-run-<id>-<shell PID>`.
+The shell claims its product folder and a private `local\window-state` exclusively.
+NativeShell restores and saves window placement there. Both pipe names, the session
+capability account and the Windows app ID for toast activation append `-run-<id>-<shell PID>`.
+The child checks the initiating shell's process and held lock before claiming the
+run-local anchor folder. The held process guards startup, publication and connection.
 The label is not authentication. Both legs still
 require the expected processes, images, build and random capability. No second child,
 repair or relaunch is allowed. The seed is onboarded, in memory and accountless. The
 host anchor uses normal custody under `local`, not Known Local AppData. The run has no
-authority over the ordinary voice container, login setting or profile erase.
+authority over the ordinary voice container, microphone settings, login setting or profile erase.
 
 Require both events in this run's private logs:
 
 - `scoped gate brain settled` after a served, non-erase Quit, complete clear and confirmed
   store, settings, Claude, account, helper Job and deletion of the exact published item;
 - `scoped gate tray quit delivered and child exited` after the first accepted tray Quit,
-  the complete write on its connected generation and that child's timely zero exit.
+  the complete write on its connected generation, orderly control EOF without a known
+  transport fault and that child's timely zero exit.
 
 Also require a zero shell exit and a naturally empty outer Job before the launch deadline.
 An automatic Quit, missing event, timeout, interruption, sweep or uncertain cleanup is not
