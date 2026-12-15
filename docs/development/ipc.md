@@ -730,7 +730,9 @@ come from kept counts.
 A page read runs under its 2 s lease less `PAGE_ANSWER` (500 ms [guess]): its wait behind
 earlier store work and its SQL stop there and answer `PageFailed`, which the lease still lets
 the writer send. A page that is answered but not written by the lease's end, as when the shell
-stops reading, still ends the connection.
+stops reading, still ends the connection. The shell then reconnects: the page it waited for
+goes with the old connection, its read slot is freed, and Browse reads its first page again
+(`Threads::disconnected`, then `connected`).
 
 - **Credit.** The brain may send 512 KiB of data frames, headers included, before the shell
   grants more with `Credit`. That holds the largest frame the pipe allows, so no frame is too

@@ -149,8 +149,6 @@ impl TasksState {
     }
 }
 
-// shortcut: only Browse's first page shows, so "Show sleeping" counts the sleeping tasks on that
-// page, not the brain's count across every page; see the follow-up for paging and per-state counts.
 // The wide overview lays the same groups out in columns (`board`) while `wide` holds.
 #[expect(
     clippy::too_many_lines,
@@ -581,7 +579,7 @@ fn group_view<S: Fn(TasksInput) + Clone + 'static>(
                         .text_color(move || ink(group)),
                 )
                 .child(muted(move || {
-                    item.with(|(_, cards)| cards.len().to_string())
+                    state.cards.with(|c| c.tally.of(group).to_string())
                 }))
                 .child(view().flex_1())
                 .child(when(hidable, move || {

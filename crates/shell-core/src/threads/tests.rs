@@ -6,6 +6,7 @@ use kumochi_protocol::message::{
 mod clear;
 #[cfg(windows)]
 mod history_window;
+mod task_window;
 
 fn pending_requests(state: &Threads) -> Vec<(u32, View)> {
     state

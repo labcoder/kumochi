@@ -78,8 +78,9 @@ Done, Earlier and Sleeping.
 - A card is Deleting while `Runs` holds its delete slot, or DeleteFailed when it is the task whose
   delete the shell last saw answered with nothing changed.
 - Sleeping shows only when the session's `Sleeping::Shown` is on, or during a search.
-- The tab's number and "Show sleeping" come from the brain's `TaskCounts`, since pages hold only
-  the rows read so far.
+- The tab's number comes from the brain's `TaskCounts`. Each group's count (`Overview::tally`) and
+  "Show sleeping" come from the shown page's `TaskTotals`, which count the whole list, with the
+  working task moved out of the group it was read in while its card is on the page.
 - `List` says whether the list is offline, loading its first page, failed before one landed, or
   ready, so the empty line never shows before a page lands.
 - A card's said line prints only its length under `Debug`.
@@ -103,7 +104,12 @@ any `apply`, so a stale intent never undoes the move:
 
 Both functions select the list member's open thread only when it changes.
 
-NativeShell keeps both members of `Threads::bounded_pair()`. They share the four read slots. Chat
+NativeShell keeps both members of `Threads::task_pair()`: `bounded_pair()` with Browse reading
+`PageOf::Tasks` one page at a time (`threads/task_window.rs`). More (`more_threads`, whose
+control comes with the page controls) replaces the shown page with the one after its `next`
+edge, and a change reads the shown page again from where it started. A `Changed` reply keeps the
+shown rows and reads the first page; a new search or a reconnect starts from the first page and
+drops the totals until it lands. The two members share the four read slots. Chat
 stays on Kumo's thread, so its reading position survives a tab switch. Browse lists tasks only
 while a host shows the Tasks tab:
 - The mount tells the pump when a Tasks visit begins and ends, as it does for Chat. Entering shows

@@ -261,7 +261,7 @@ fn a_rename_is_checked_by_the_titles_rule_then_sent_and_the_list_read_again() {
         reads(&sent).iter().any(|read| matches!(
             read,
             DataToBrain::PageRequest {
-                page: PageOf::Threads { .. },
+                page: PageOf::Tasks { .. },
                 ..
             }
         )),

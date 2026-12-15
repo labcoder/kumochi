@@ -8,7 +8,7 @@ use kumochi_protocol::frame::{self, Pipe};
 use kumochi_protocol::message::{
     DataToBrain, DataToShell, DraftId, EventId, MAX_ISSUE_CARDS, MAX_PAGE_BYTES, MAX_PAGE_ROWS,
     MAX_VISIBLE_SCENES, ModelName, PageEvent, PageEventKind, PageOf, RunId, SceneId, SettingsView,
-    ThreadCursor, ThreadId, ThreadKind, ThreadRow,
+    TaskSeek, ThreadCursor, ThreadId, ThreadKind, ThreadRow,
 };
 use kumochi_scene::text::Bounded;
 
@@ -19,6 +19,7 @@ pub use cards::{Entry as IssueEntry, Feedback as IssueFeedback};
 pub mod chat;
 mod rename;
 pub use rename::Rename;
+mod task_window;
 #[cfg(test)]
 mod tests;
 
@@ -189,6 +190,8 @@ struct Pending {
     /// The run states heard when this read was sent.
     heard: u64,
     after: Option<ThreadCursor>,
+    /// Where a task page read starts; none for any other read.
+    seek: Option<TaskSeek>,
     proves: Option<RunId>,
 }
 
@@ -283,6 +286,8 @@ pub struct Threads {
     /// uncertainty. A bare ID costs no reads, and the IDs are bounded by the renamed live tasks
     /// whose rows `cached` already keeps; `deleted` and `disconnected` clear them.
     unconfirmed: HashMap<ThreadId, Option<PendingRename>>,
+    /// Browse reads its list as task pages, one shown at a time; none for every other list.
+    tasks: Option<task_window::TaskWindow>,
 }
 
 impl std::fmt::Debug for Threads {
@@ -356,6 +361,13 @@ impl Threads {
         let (mut browse, mut chat) = Self::pair();
         browse.window = Some(HistoryWindow::default());
         chat.window = Some(HistoryWindow::default());
+        (browse, chat)
+    }
+
+    /// Like [`Self::bounded_pair`], with Browse reading only tasks, a page at a time, with totals.
+    pub fn task_pair() -> (Self, Self) {
+        let (mut browse, chat) = Self::bounded_pair();
+        browse.tasks = Some(task_window::TaskWindow::default());
         (browse, chat)
     }
 
@@ -756,9 +768,11 @@ impl Threads {
         self.deferred_search = None;
         self.reread.clear();
         self.unconfirmed.clear();
+        self.restart_tasks();
     }
 
     pub fn refresh(&mut self) {
+        self.restart_tasks();
         self.reread.clear();
         self.deferred_search = None;
         self.list_revision = self.list_revision.wrapping_add(1);
@@ -770,16 +784,21 @@ impl Threads {
         if self.search == search {
             return;
         }
-        let candidate = DataToBrain::PageRequest {
-            request: u32::MAX,
-            page: PageOf::Threads {
+        let page = if self.tasks.is_some() {
+            task_window::widest(search.clone())
+        } else {
+            PageOf::Threads {
                 search: search.clone(),
                 after: Some(ThreadCursor {
                     updated_ms: i64::MAX,
                     id: ThreadId(u64::MAX),
                     rank_bits: u64::MAX,
                 }),
-            },
+            }
+        };
+        let candidate = DataToBrain::PageRequest {
+            request: u32::MAX,
+            page,
         };
         self.search_error = frame::encode(&candidate, Pipe::Data)
             .is_err()
@@ -884,7 +903,7 @@ impl Threads {
     }
 
     pub fn more_threads(&mut self) {
-        if self.next.is_some() && !self.listing() {
+        if (self.next.is_some() || self.more_tasks()) && !self.listing() {
             self.list_needed = Some(Read::More);
         }
     }
@@ -1099,6 +1118,16 @@ impl Threads {
             | Read::NoteAnchor
             | Read::WindowRefresh(_) => None,
         };
+        let (page, seek) = match self.task_page(read) {
+            Some((page, seek)) => (page, Some(seek)),
+            None => (
+                PageOf::Threads {
+                    search: self.search.clone(),
+                    after,
+                },
+                None,
+            ),
+        };
         self.list_pending = Some(Pending {
             request,
             thread: None,
@@ -1107,15 +1136,10 @@ impl Threads {
             stale: false,
             heard: self.run_states,
             after,
+            seek,
             proves: None,
         });
-        Some(DataToBrain::PageRequest {
-            request,
-            page: PageOf::Threads {
-                search: self.search.clone(),
-                after,
-            },
-        })
+        Some(DataToBrain::PageRequest { request, page })
     }
 
     fn request_event_page(&mut self) -> Option<DataToBrain> {
@@ -1147,6 +1171,7 @@ impl Threads {
             stale: false,
             heard: self.run_states,
             after: None,
+            seek: None,
             proves: if matches!(
                 read,
                 Read::First | Read::Repair | Read::Refresh | Read::Newer
@@ -1206,6 +1231,7 @@ impl Threads {
             return;
         }
         if let DataToShell::ThreadList { request, .. }
+        | DataToShell::TaskPage { request, .. }
         | DataToShell::Page { request, .. }
         | DataToShell::PageFailed { request } = &message
         {
@@ -1223,7 +1249,7 @@ impl Threads {
                 return;
             }
             let pending = match &message {
-                DataToShell::ThreadList { .. } => self.list_pending,
+                DataToShell::ThreadList { .. } | DataToShell::TaskPage { .. } => self.list_pending,
                 DataToShell::Page { .. } => self.event_pending,
                 DataToShell::PageFailed { .. } => self
                     .list_pending
@@ -1283,8 +1309,8 @@ impl Threads {
                 }
             }
             DataToShell::PageFailed { request } => self.read_failed(request),
-            DataToShell::TaskPage { .. }
-            | DataToShell::IssueCard(_)
+            DataToShell::TaskPage { request, result } => self.apply_tasks(request, result),
+            DataToShell::IssueCard(_)
             | DataToShell::IssueCardRead { .. }
             | DataToShell::IssueCardsDone { .. }
             | DataToShell::IssueReview { .. }
@@ -1441,42 +1467,27 @@ impl Threads {
         }
     }
 
-    fn apply_list(&mut self, request: u32, threads: Vec<ThreadRow>, next: Option<ThreadCursor>) {
-        let Some(pending) = self
+    /// Takes the list read `request` answers: one more read if it went stale while in flight,
+    /// and none to apply if the list changed meanwhile.
+    fn list_reply(&mut self, request: u32) -> Option<Pending> {
+        let pending = self
             .list_pending
-            .filter(|pending| pending.request == request)
-        else {
-            return;
-        };
+            .filter(|pending| pending.request == request)?;
         self.list_pending = None;
         if pending.stale && self.list_needed.is_none() {
             self.list_needed = Some(Read::Repair);
         }
-        if pending.revision != self.list_revision {
+        (pending.revision == self.list_revision).then_some(pending)
+    }
+
+    fn apply_list(&mut self, request: u32, threads: Vec<ThreadRow>, next: Option<ThreadCursor>) {
+        let Some(pending) = self.list_reply(request) else {
             return;
-        }
+        };
         if pending.read == Read::First {
             self.pages.clear();
         }
-        for row in &threads {
-            if !pending.stale
-                && let Some(Some(rename)) = self.unconfirmed.get(&row.id)
-                && rename.prior_request != Some(request)
-                && rename.single_target.as_ref() == Some(&row.title)
-            {
-                self.unconfirmed.remove(&row.id);
-            }
-            self.cached.insert(row.id, row.clone());
-            self.fresh.insert(row.id);
-            if self
-                .moved
-                .get(&row.id)
-                .is_some_and(|&moved| moved <= pending.heard)
-            {
-                self.moved.remove(&row.id);
-            }
-            self.pages.insert(row.id, pending.after);
-        }
+        self.took(request, &pending, &threads);
         match pending.read {
             Read::First | Read::Refresh => {
                 self.rows = threads;
