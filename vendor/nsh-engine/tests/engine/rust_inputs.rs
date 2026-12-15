@@ -1,3 +1,4 @@
+// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 //! A Rust component's input on the engine: its bar over the keyboard is an
 //! input accessory holding its content, and the selection, keys and text
 //! the platform reports reach the listeners decoded. A rich editor's bar is
@@ -305,4 +306,73 @@ fn a_rich_editors_accessory_stays_empty_off_ios() {
     );
     assert!(!seen.shows("Bold"));
     assert_eq!(seen.accessories.get(&notes), Some(&None));
+}
+
+/// A sensitive input, and every change and key its listeners and its parent's heard.
+#[component]
+fn KeyField() -> impl IntoElement {
+    let heard = signal(Vec::<String>::new());
+    view()
+        .flex_1()
+        .on_key_down(move |key: &nsh_core::KeyEvent| {
+            heard.update(|h| h.push(format!("down {}", key.key)))
+        })
+        .child(
+            nsh_core::element::input()
+                .sensitive()
+                .on_change(move |v: &str| heard.update(|h| h.push(format!("change {v}"))))
+                .on_key_press(move |key: &str| heard.update(|h| h.push(format!("key {key}"))))
+                .on_sensitive_change(move |s: &nsh_core::sensitive::SensitiveState| {
+                    heard.update(|h| h.push(format!("state {} {} {}", s.filled, s.shown, s.epoch)))
+                }),
+        )
+        .child(text(move || {
+            format!("heard: {}", heard.with(|h| h.join(", ")))
+        }))
+}
+
+#[test]
+fn a_sensitive_inputs_text_never_reaches_its_listeners() {
+    let (engine, rx, mut seen) =
+        start_root(Root::of::<KeyField>(), nsh_core::platform::Os::Windows);
+    let input = seen.of(ViewKind::Input);
+    let control = engine.control();
+    // A typed key reaches the parent only as the engine sealed it at the input.
+    let mut typed = nsh_core::KeyEvent::default();
+    typed.key = nsh_core::element::SharedString::from("k".to_owned());
+    control.dispatch_event(input, EventKind::KeyDown, EventPayload::Key(typed));
+    for key in ["k", "Enter"] {
+        control.dispatch_event(
+            input,
+            EventKind::KeyPress,
+            EventPayload::Map(vec![("key", PayloadValue::Str(key.into()))]),
+        );
+    }
+    control.dispatch_event(
+        input,
+        EventKind::ChangeText,
+        EventPayload::Text {
+            text: "sk-secret".into(),
+            count: 1,
+        },
+    );
+    let state = |fields: &[(&'static str, PayloadValue)]| EventPayload::Map(fields.to_vec());
+    let (filled, shown, epoch) = (
+        ("filled", PayloadValue::Bool(true)),
+        ("shown", PayloadValue::Bool(false)),
+        ("epoch", PayloadValue::Number(7.0)),
+    );
+    // A state without `shown` is no state, never a hidden one.
+    for fields in [
+        vec![filled.clone(), epoch.clone()],
+        vec![filled, shown, epoch],
+    ] {
+        control.dispatch_event(input, EventKind::SensitiveChange, state(&fields));
+    }
+    seen.drain(&rx);
+    assert!(
+        seen.shows("heard: down Unidentified, key Enter, state true false 7"),
+        "{:?}",
+        seen.texts
+    );
 }
