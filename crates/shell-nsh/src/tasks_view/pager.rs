@@ -32,11 +32,9 @@ pub(super) fn pager(
     };
     let strings = Strings::english();
     let failed = strings.get(Text::TasksPageFailed);
-    // The live line stays mounted and empty while turns are offered, so a failure changes its
-    // text, which every reader announces; a line mounted already holding it is only read on
-    // arrival by some.
-    // shortcut: a page offering no turn mounts the line with its failure, so VoiceOver may skip
-    // it; give the tab one live line once a check shows Narrator ignores an empty one.
+    // The live line stays mounted, empty and folded away, so a failure, with turns or none,
+    // changes its text, which every reader announces; a line mounted already holding it is only
+    // read on arrival by some.
     let failing = move || offered().is_some_and(|pager| pager.paging.retry);
     let said = move || {
         if failing() {
@@ -48,22 +46,19 @@ pub(super) fn pager(
     view()
         .flex_col()
         .items_center()
-        .child(when(
-            move || offered().is_some(),
-            move || {
-                view()
-                    .accessibility_live_region(|| LiveRegion::Polite)
-                    .overflow_hidden()
-                    .h(move || {
-                        if failing() {
-                            Length::Auto
-                        } else {
-                            px(0.0).into()
-                        }
-                    })
-                    .child(muted(said.clone()).text_center())
-            },
-        ))
+        .child(
+            view()
+                .accessibility_live_region(|| LiveRegion::Polite)
+                .overflow_hidden()
+                .h(move || {
+                    if failing() {
+                        Length::Auto
+                    } else {
+                        px(0.0).into()
+                    }
+                })
+                .child(muted(said).text_center()),
+        )
         .child(
             view()
                 .flex_row()

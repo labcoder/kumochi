@@ -653,15 +653,45 @@ fn the_page_turns_show_where_the_tab_is_and_send_the_turn_pressed() {
     );
 }
 
-/// Mutation: mount the failure line only once a turn failed, which a reader may not announce.
+/// A single page's Retry alone, after a refresh of it failed.
+fn retry_only() -> Paging {
+    let (mut browse, _) = Threads::task_pair();
+    browse.connected();
+    browse.show();
+    let _ = browse.requests();
+    let _ = browse.receive(
+        kumochi_shell_core::tasks::task_page_for_tests(1, Vec::new()),
+        0,
+    );
+    assert_eq!(browse.task_paging(), None, "a single page offers no turn");
+    browse.changed();
+    let _ = browse.requests();
+    let _ = browse.receive(DataToShell::PageFailed { request: 2 }, 0);
+    browse.task_paging().expect("Retry")
+}
+
+/// Mutations: mount the failure line only once a read failed, or only while a turn is offered;
+/// either way some readers don't announce it.
 #[test]
-fn a_failed_turn_changes_the_text_already_in_its_live_region() {
+fn a_failed_read_changes_the_text_already_in_its_live_region_with_or_without_turns() {
     let (both, retry) = offered(Some(edge(9)), Some(edge(4)));
+    let unturned = Cards {
+        pager: None,
+        ..board_cards()
+    };
+    for (before, after) in [
+        (paged(Open::Overview, both), retry),
+        (unturned, retry_only()),
+    ] {
+        failure_changes_its_line(before, paged(Open::Overview, after));
+    }
+}
+
+fn failure_changes_its_line(before: Cards, after: Cards) {
     let (next, cards) = async_channel::unbounded();
     NEXT.set(Some(cards));
-    let (mut core, idle) = mounted(paged(Open::Overview, both), 920.0, Part::Overview);
-    next.try_send(paged(Open::Overview, retry))
-        .expect("the mounted tab listens");
+    let (mut core, idle) = mounted(before, 920.0, Part::Overview);
+    next.try_send(after).expect("the mounted tab listens");
     core.run_component_tasks();
     let failed = core.commit().expect("the failure shows").items;
     let line = failed

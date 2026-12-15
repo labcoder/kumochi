@@ -1026,13 +1026,14 @@ impl Threads {
     /// confirmed, since its earlier reread may have beaten the commit. A rename that can't be
     /// confirmed (two different titles were queued) is read again on every notice while shown.
     pub fn changed(&mut self) {
-        if self.searching() {
-            return;
-        }
         for rename in self.unconfirmed.values().flatten() {
             if !self.reread.contains(&rename.after) {
                 self.reread.push_back(rename.after);
             }
+        }
+        // A ranked search isn't read again for others' changes, only for its renames.
+        if self.searching() {
+            return;
         }
         if let Some(pending) = &mut self.list_pending {
             pending.stale = true;

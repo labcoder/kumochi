@@ -171,11 +171,15 @@ impl Threads {
             self.list_needed.get_or_insert(Read::Repair);
             return;
         }
-        // A rename's page that isn't the shown one only refreshes the rows it holds.
+        // A rename's page that isn't the shown one only refreshes the rows it holds, and answers
+        // its own failed read.
         let elsewhere = match pending.read {
             Read::Renamed(PageAt::Tasks(seek)) => (seek != window.shown).then_some(seek),
             _ => None,
         };
+        if elsewhere.is_some() && window.failed == Some(pending.read) {
+            window.failed = None;
+        }
         match (result, elsewhere) {
             (TaskResult::Window { tasks, .. }, Some(_)) => self.took(request, &pending, &tasks),
             (TaskResult::Changed, Some(seek)) => self.forget_task_page(seek),
@@ -188,12 +192,18 @@ impl Threads {
                 },
                 None,
             ) => {
+                let shown = pending.seek.unwrap_or(TaskSeek::First);
+                // Another page's failed rename read keeps its Retry: this page can't answer it.
+                let failed = window.failed.filter(
+                    |read| matches!(read, Read::Renamed(PageAt::Tasks(seek)) if *seek != shown),
+                );
                 *window = TaskWindow {
-                    shown: pending.seek.unwrap_or(TaskSeek::First),
+                    shown,
                     request: Some(request),
                     previous,
                     next,
                     totals: Some(totals),
+                    failed,
                     ..TaskWindow::default()
                 };
                 self.took(request, &pending, &tasks);
@@ -216,6 +226,7 @@ impl Threads {
     fn forget_task_page(&mut self, seek: TaskSeek) {
         let gone = PageAt::Tasks(seek);
         self.pages.retain(|_, at| *at != gone);
+        self.reread.retain(|at| *at != gone);
         for rename in self.unconfirmed.values_mut().flatten() {
             if rename.after == gone {
                 rename.after = PageAt::Threads(None);
