@@ -8,7 +8,7 @@ use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::{progress, theme};
 use nsh_core::element::{
     Accessible as _, ElementRef, ElementTarget, IntoElement, ParentElement, Signal, Styled,
-    computed, dynamic, px, view, when,
+    computed, dynamic, font_scale, px, view, when,
 };
 
 use super::super::erase::Screen;
@@ -641,10 +641,10 @@ fn model(
                 }),
         )
     });
-    row(local(label), notes, |_| buttons)
-        .flex_col()
-        .items_stretch()
-        .gap(px(8.0))
+    row(local(label), notes, |_| buttons).style_when(
+        move || intents.with(|intents| intents.iter().all(Option::is_some)) || font_scale() > 1.0,
+        |s| s.flex_col().items_stretch().gap(px(8.0)),
+    )
 }
 
 /// Install and Remove say only the verb, so the model's line fits beside them; the hint names the model.

@@ -592,8 +592,9 @@ no shell is connected, and Quit and close write what's left before they end.
 
 ## Voice section
 
-NativeShell places a model's actions below its status and uses the same wrapping action strip
-as Connections, so Retry, Load and Remove do not compete with the model description for width.
+NativeShell uses the same wrapping action strip for Voice model actions and Connections.
+Voice keeps ordinary single-action rows compact; multiple actions or enlarged text get a
+full-width strip beneath the model status.
 
 `shell-core::settings::Settings::voice_section` projects the saved choices and the current
 brain's `VoiceView` into one framework-free section. Use voice saves the hold-to-talk choice,
