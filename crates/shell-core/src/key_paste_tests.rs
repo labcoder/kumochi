@@ -678,8 +678,8 @@ fn typed(text: &str) -> Secret<Zeroizing<String>> {
 
 /// A typed key goes through the paste's checks and asks for one plan, its deadline counted from the
 /// submit, and its plan writes exactly the trimmed key; past the deadline the attempt ends unsaved
-/// and a late plan is refused. Mutations: skip validation; count the deadline from elsewhere; let
-/// the expired attempt take its plan.
+/// and a late plan is refused, whether the wake or the plan comes first. Mutations: skip validation;
+/// count the deadline from elsewhere; let the expired attempt take its plan.
 #[test]
 fn an_entered_key_asks_for_one_plan_and_writes_the_trimmed_key() {
     let now = Instant::now();
@@ -730,6 +730,22 @@ fn an_entered_key_asks_for_one_plan_and_writes_the_trimmed_key() {
             .planned(SESSION, &plan(at.request, len), at.deadline)
             .is_none()
     );
+
+    // The plan is dequeued before the wake: the plan itself finds the attempt expired.
+    let mut state = model(KeyView::Missing);
+    let at = state
+        .entered(SESSION, typed(KEY), now, |_| true)
+        .expect("accepted");
+    let late = now + Duration::from_secs(30);
+    assert!(
+        state
+            .planned(SESSION, &plan(at.request, len), late)
+            .is_none()
+    );
+    assert_eq!(
+        (state.failure(), state.saving(), state.writing()),
+        (Some(PasteFailure::Unsaved), false, false)
+    );
 }
 
 /// The bound is on the raw bytes, before trimming, and counts bytes, not characters. Mutations:
@@ -741,7 +757,7 @@ fn an_entered_key_is_bounded_on_its_raw_bytes() {
         |len: usize, tail: &str| format!("{KEY}{}{tail}", " ".repeat(len - KEY.len() - tail.len()));
     let mut state = model(KeyView::Missing);
     let mut sent = Vec::new();
-    let exact = padded(MAX_KEY_CLIPBOARD_BYTES, "");
+    let exact = padded(2048, "");
     assert!(
         state
             .entered(SESSION, typed(&exact), now, |op| {
@@ -757,10 +773,7 @@ fn an_entered_key_is_bounded_on_its_raw_bytes() {
             len: u16::try_from(KEY.len()).expect("bounded"),
         }]
     );
-    for over in [
-        padded(MAX_KEY_CLIPBOARD_BYTES + 1, ""),
-        padded(MAX_KEY_CLIPBOARD_BYTES + 1, "\u{e9}"),
-    ] {
+    for over in [padded(2049, ""), padded(2049, "\u{e9}")] {
         let mut state = model(KeyView::Missing);
         assert_eq!(
             state.entered(SESSION, typed(&over), now, |_| panic!("too long to send")),
@@ -771,8 +784,10 @@ fn an_entered_key_is_bounded_on_its_raw_bytes() {
     }
 }
 
-/// Nothing is sent for empty or rejected text, a lost link, or a row that can't take a key now.
-/// Mutations: drop the empty check; skip validation; ignore `can_paste`.
+/// Nothing is sent for empty or rejected text, a lost link, or a row that can't take a key now:
+/// a paste in flight, a save left unconfirmed, a removal under way, an unsupported platform. Each
+/// row is otherwise admissible. Mutations: drop the empty check; skip validation; ignore the
+/// unconfirmed save; ignore the removal.
 #[test]
 fn an_entered_key_that_cant_be_saved_now_sends_nothing() {
     let now = Instant::now();
@@ -807,7 +822,15 @@ fn an_entered_key_that_cant_be_saved_now_sends_nothing() {
     let result = fake_success(&mut state, at);
     state.written(&result, now, |_| true);
     state.disconnected();
+    state.receive(KeyView::Missing, None);
     assert_eq!(state.failure(), Some(PasteFailure::Unconfirmed));
+    assert_eq!(state.entered(SESSION, typed(KEY), now, refuse), None);
+
+    let mut state = model(KeyView::Ready);
+    let confirmation = state.removal_confirmation().expect("a saved key");
+    state.remove(confirmation, |_| true);
+    state.receive(KeyView::Ready, Some(1));
+    assert_eq!(state.removal(), Removal::Waiting);
     assert_eq!(state.entered(SESSION, typed(KEY), now, refuse), None);
 
     let mut state = model(KeyView::UnsupportedPlatform);

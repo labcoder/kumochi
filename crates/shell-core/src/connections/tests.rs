@@ -983,9 +983,9 @@ fn only_the_current_paste_action_starts_a_read() {
     assert_row(&model, now, provider, Status::Checking, &[]);
 }
 
-/// A typed key takes the row's current Paste as its authority: a Check, a closed visit's Paste or
-/// an unadmitted build starts nothing. Mutations: accept any action kind; skip the origin check;
-/// ignore admission.
+/// A typed key takes the row's current Paste as its authority: a Check, a closed visit's Paste,
+/// an unadmitted build or a Paste already spent on a refused send starts nothing. Mutations: accept
+/// any action kind; skip the origin check; ignore admission; keep the action after a refused send.
 #[test]
 fn a_typed_key_needs_the_current_paste_action() {
     let now = Instant::now();
@@ -1002,6 +1002,14 @@ fn a_typed_key_needs_the_current_paste_action() {
     model.refuse_key_paste();
     assert_eq!(model.enter_key(&paste, key(), now, unexpected), None);
     model.admit_key_paste();
+    let paste = action(&model, now, provider, ActionKind::PasteKey);
+    assert_eq!(model.enter_key(&paste, key(), now, |_| false), None);
+    assert_eq!(
+        model.enter_key(&paste, key(), now, unexpected),
+        None,
+        "a refused send spends the press"
+    );
+    let paste = action(&model, now, provider, ActionKind::PasteKey);
     let mut sent = Vec::new();
     let at = model
         .enter_key(&paste, key(), now, recorded(&mut sent))
@@ -1014,7 +1022,7 @@ fn a_typed_key_needs_the_current_paste_action() {
         sent,
         [ControlToBrain::Connection(
             ConnectionOp::BeginAnthropicKeyStage {
-                request: 1,
+                request: 2,
                 len: 100
             }
         )]

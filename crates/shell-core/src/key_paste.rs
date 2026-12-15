@@ -359,7 +359,7 @@ impl KeyPaste {
 
     /// A key typed into the row's entry field: one attempt from the submit, through the same checks
     /// and plan as a paste. Returns the attempt whose deadline the caller wakes for.
-    pub fn entered(
+    pub(crate) fn entered(
         &mut self,
         session: u64,
         text: Secret<Zeroizing<String>>,
