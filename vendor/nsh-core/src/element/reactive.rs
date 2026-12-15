@@ -1162,11 +1162,11 @@ pub fn batch<R>(f: impl FnOnce() -> R) -> R {
 
 /// Holds what app code the core calls lets go until it returns
 /// ([`r::enter_hold`]), on normal return and unwind alike; nothing where no
-/// graph is entered.
+/// graph is entered. Inlined: only freeing what was let go is out of line.
 pub(crate) struct HoldGuard(Option<(u32, u32)>);
 
 impl HoldGuard {
-    #[inline(never)]
+    #[inline]
     pub(crate) fn enter() -> Self {
         let entered = !CURRENT.with(Cell::get).is_null();
         Self(entered.then(|| r::enter_hold(Rust)))
@@ -1174,7 +1174,7 @@ impl HoldGuard {
 }
 
 impl Drop for HoldGuard {
-    #[inline(never)]
+    #[inline]
     fn drop(&mut self) {
         if let Some(saved) = self.0 {
             r::leave_hold(Rust, saved);
@@ -1346,11 +1346,12 @@ impl Owner {
     /// Runs `f` with this owner current, so what it makes is this owner's.
     /// Once the owner is disposed, before `f` or while it runs (a listener
     /// closing the view it belongs to), what `f` makes from then on is
-    /// disposed at once: signals and memos panic when used, as disposed ones
-    /// do, effects never run, cleanups (a task's cancel) run at once, and
-    /// animated values and element refs do nothing. Unlike [`Self::run`] it
-    /// is no batch and keeps the listener: writes notify as they happen, as
-    /// they did before (listeners and tasks run their code this way).
+    /// disposed at once: signals and memos read their last value until the
+    /// callback returns and panic after, as disposed ones do, effects never
+    /// run, cleanups (a task's cancel) run at once, and animated values and
+    /// element refs do nothing. Unlike [`Self::run`] it is no batch and keeps
+    /// the listener: writes notify as they happen, as they did before
+    /// (listeners and tasks run their code this way).
     pub(crate) fn scope<R>(&self, f: impl FnOnce() -> R) -> R {
         let _guard = ScopeGuard::enter(*self);
         f()
@@ -1367,7 +1368,9 @@ impl Owner {
         }
     }
 
-    /// Disposes it: what was made under it, its cleanups first.
+    /// Disposes it: what was made under it, its cleanups first. Its
+    /// cleanups still read what it made, even where the core disposes it
+    /// outside any callback (a closed window, a recycled list cell).
     pub fn dispose(&self) {
         if let Some(h) = self.0
             && h.live()

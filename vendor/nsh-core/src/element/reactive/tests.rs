@@ -439,6 +439,36 @@ fn a_listener_that_closes_its_view_through_state_reads_its_last_values() {
 }
 
 #[test]
+fn a_cleanup_reads_what_its_owner_made_when_the_core_disposes_it() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let before = graph().slots().0;
+    let seen: Rc<Cell<Option<(i32, i32, Option<i32>)>>> = Rc::default();
+    let saw = seen.clone();
+    let (view, count) = create_root(move || {
+        let count = signal(3);
+        let double = computed(move || count.get() * 2);
+        cleanup(move || saw.set(Some((count.get(), double.get(), count.try_get()))));
+        count
+    });
+    // The core closing a view outside any callback: a window the OS closed, a recycled list cell.
+    view.dispose();
+    assert_eq!(seen.get(), Some((3, 6, None)));
+    assert_eq!(
+        graph().slots().0,
+        before,
+        "the view's slots went once it was disposed"
+    );
+    let later = crate::element::component::caught(|| count.get());
+    assert!(
+        later
+            .as_ref()
+            .is_err_and(|m| m.contains("after its owner was disposed")),
+        "{later:?}"
+    );
+}
+
+#[test]
 #[should_panic(expected = "after its owner was disposed")]
 fn reading_a_disposed_signal_panics() {
     let runtime = Runtime::default();

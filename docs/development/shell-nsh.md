@@ -3405,7 +3405,9 @@ let go before it had a value computes once, untracked, on its first read. Probes
 such a signal is dropped, while `update` stores its value, observed by no one. A run that replaces N rows peaks at about 2N slots until it returns.
 App code the core calls outside any run (a listener, timer, task or method, through `caught`) holds
 what it lets go the same way until it returns (`enter_hold`), so a listener that closes its own
-view can still read the view's signals (OSC-1732); after it returns they are gone. The same
+view can still read the view's signals (OSC-1732); after it returns they are gone. A disposal
+that starts while nothing runs holds until its cleanups have run, so a cleanup reads what its owner
+made wherever the disposal started: a window the OS closed, a recycled list cell (OSC-1750). The same
 abort makes the component-failure display test-only in release: any other panic in a component
 still ends the shell, and so would one inside `svg::guarded`, which Kumochi doesn't use for
 untrusted SVG today.
