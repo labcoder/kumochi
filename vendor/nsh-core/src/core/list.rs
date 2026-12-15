@@ -2348,11 +2348,10 @@ impl ListState {
             {
                 return 0.0;
             }
-            // A row growing under its own layout animation: the scroll
-            // would land at once while the row slides open, so the content
-            // above jumps. The list keeps its place, the row grows below
-            // the viewport, as it does further from the end (#2218).
-            if revealing && !opening && end > was {
+            // A revealing row grows below the kept viewport rather than
+            // scrolling ahead of its animation (#2218). If the end did not
+            // grow, leave bottom settling and backward corrections alone.
+            if revealing && !opening && (end > was || (!settle && end > self.offset)) {
                 return 0.0;
             }
             let delta = end - self.offset;
@@ -3492,6 +3491,32 @@ mod tests {
             assert_eq!(l.offset, offset + kept);
             assert_eq!(l.anchor_end(kept), correction, "starting offset {offset}");
             assert_eq!(l.offset, expected);
+        }
+    }
+
+    #[test]
+    fn a_kept_shift_does_not_scroll_ahead_of_a_revealing_row() {
+        for (alignment, revealing, expected) in [
+            (ListAlignment::Top, true, 0.0),
+            (ListAlignment::Top, false, 40.0),
+            (ListAlignment::Bottom, true, 40.0),
+        ] {
+            let mut l = list(20, 82.0, 400.0);
+            l.set_alignment(alignment);
+            l.follow_end = Some(1.0);
+            for i in 0..20 {
+                l.measured(i, 82.0);
+            }
+            l.anchor_end(0.0);
+            l.reported(1240.0, 0);
+            let kept = l.measured(10, 42.0);
+            assert_eq!(kept, -40.0);
+            assert_eq!(l.measured(19, 122.0), 0.0);
+            l.offset += kept;
+            l.revealing = revealing;
+            assert_eq!(l.own_end(), 1240.0);
+            assert_eq!(l.anchor_end(kept), expected, "revealing: {revealing}");
+            assert_eq!(l.offset, 1200.0 + expected);
         }
     }
 
