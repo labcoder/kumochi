@@ -3,7 +3,7 @@
 //! opens and what it may do, the UI thread's asks, and the host of the shortcut section, which the
 //! typing panel and the pop-out use too.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::pin::pin;
 use std::process::ExitCode;
@@ -28,7 +28,7 @@ use kumochi_shell_core::voice::gates::CutView;
 use nsh_core::access::{Capabilities, OpenUrlGrant, WindowsGrant};
 use nsh_core::desktop::{
     QuitMode, WindowAttributes, WindowFrameStyle, WindowKind, WindowLevel, WindowPointerEvents,
-    Workspaces,
+    WindowState, Workspaces,
 };
 use nsh_core::element::desktop::{
     WindowRef, current_window, on_quit_request, open_window, quit, set_quit_mode,
@@ -346,7 +346,7 @@ impl Component for EmptyApp {
             move || ask_quit(&owner, root, &natives, &panel, &cleanups)
         };
         let close = asker(&owner);
-        let show = app_shower(root, natives.clone(), settings);
+        let show = app_shower(root, natives.clone(), settings, Rc::clone(&popout));
         hear_quits(asker(&owner));
         if let Some(left) = props.quit_after_ms {
             let ask = asker(&owner);
@@ -548,24 +548,50 @@ impl Component for EmptyApp {
 }
 
 /// The open app window, under the pump's id for it.
-type AppWindow = Rc<RefCell<Option<(u64, WindowRef)>>>;
+#[derive(PartialEq)]
+struct AppWindow {
+    id: u64,
+    window: WindowRef,
+    admitted: Cell<bool>,
+}
+
+impl AppWindow {
+    fn switchable(&self) -> Option<(WindowState, WindowRef)> {
+        let state = self.window.state()?;
+        if state.visible || state.minimized {
+            self.admitted.set(true);
+        }
+        self.admitted.get().then(|| (state, self.window.clone()))
+    }
+}
 
 /// What the root does with each screen the pump hands it: shows it in the one app window.
-fn app_shower(root: Owner, natives: Sender<NativeEvent>, settings: Settings) -> impl Fn(Screen) {
+fn app_shower(
+    root: Owner,
+    natives: Sender<NativeEvent>,
+    settings: Settings,
+    popout: Rc<popout::Popout>,
+) -> impl Fn(Screen) {
     let screen = settings.screen;
-    let app: AppWindow = Rc::default();
-    let tried = Rc::new(std::cell::Cell::new(0_u64));
+    let app = signal(None::<Rc<AppWindow>>);
+    Os::watch_normal_windows(move || {
+        [
+            app.get().and_then(|app| app.switchable()),
+            popout.switchable(),
+        ]
+    });
+    let tried = Cell::new(0_u64);
     move |next: Screen| {
         let (page, id) = (next.page, next.window);
         if page == Page::Maintenance
             && screen.with_untracked(|s| s.page != page)
-            && let Some((current, window)) = app.borrow().as_ref()
-            && *current == id
+            && let Some(current) = app.get_untracked()
+            && current.id == id
         {
-            window.focus();
+            current.window.focus();
         }
         screen.set(next);
-        show_app((page, id), root, (&app, &tried), settings, &natives);
+        show_app((page, id), root, (app, &tried), settings, &natives);
     }
 }
 
@@ -575,18 +601,16 @@ fn app_shower(root: Owner, natives: Sender<NativeEvent>, settings: Settings) -> 
 fn show_app(
     (page, id): (Page, u64),
     root: Owner,
-    (app, tried): (&AppWindow, &Rc<std::cell::Cell<u64>>),
+    (app, tried): (Signal<Option<Rc<AppWindow>>>, &Cell<u64>),
     settings: Settings,
     natives: &Sender<NativeEvent>,
 ) {
-    let shown = app.borrow_mut().take();
-    match shown {
-        Some((current, window)) if current == id && page != Page::Hidden => {
-            app.replace(Some((current, window)));
+    if let Some(current) = app.get_untracked() {
+        if current.id == id && page != Page::Hidden {
             return;
         }
-        Some((_, window)) => window.close(),
-        None => {}
+        app.set(None);
+        current.window.close();
     }
     if page == Page::Hidden || tried.replace(id) == id {
         return;
@@ -638,19 +662,20 @@ fn show_app(
         unshown();
         return;
     };
-    app.replace(Some((id, window)));
-    let app = Rc::clone(app);
+    app.set(Some(Rc::new(AppWindow {
+        id,
+        window,
+        admitted: Cell::new(false),
+    })));
     root.run(|| {
         spawn(async move {
             timer(APP_SHOWN_BY).await;
-            let never_opened = app
-                .borrow()
-                .as_ref()
-                .is_some_and(|(current, window)| *current == id && window.state().is_none());
-            // Closed too, so the declaration can't open late as a window nothing answers.
-            let late = never_opened.then(|| app.borrow_mut().take()).flatten();
-            if let Some((_, window)) = late {
-                window.close();
+            if let Some(current) = app.get_untracked()
+                && current.id == id
+                && current.window.state().is_none()
+            {
+                app.set(None);
+                current.window.close();
                 unshown();
             }
         })
