@@ -1346,10 +1346,11 @@ impl Owner {
     /// Runs `f` with this owner current, so what it makes is this owner's.
     /// Once the owner is disposed, before `f` or while it runs (a listener
     /// closing the view it belongs to), what `f` makes from then on is
-    /// disposed at once: signals and memos read their last value until the
-    /// callback returns and panic after, as disposed ones do, effects never
-    /// run, cleanups (a task's cancel) run at once, and animated values and
-    /// element refs do nothing. Unlike [`Self::run`] it is no batch and keeps
+    /// disposed at once. Signals and memos then panic when used, as disposed
+    /// ones do, except inside a run or a callback the core calls through
+    /// `caught`, which hold them: there they read their last value until the
+    /// outermost of those returns. Effects never run, cleanups (a task's
+    /// cancel) run at once, and animated values and element refs do nothing. Unlike [`Self::run`] it is no batch and keeps
     /// the listener: writes notify as they happen, as they did before
     /// (listeners and tasks run their code this way).
     pub(crate) fn scope<R>(&self, f: impl FnOnce() -> R) -> R {
@@ -1368,9 +1369,11 @@ impl Owner {
         }
     }
 
-    /// Disposes it: what was made under it, its cleanups first. Its
-    /// cleanups still read what it made, even where the core disposes it
-    /// outside any callback (a closed window, a recycled list cell).
+    /// Disposes it: the roots set to go with it (`dispose_with`) and
+    /// what was made under it, the last first, then its cleanups, the last
+    /// added first. Those cleanups still read the signals and memos it made,
+    /// wherever the disposal started (a listener, a closed window, a recycled
+    /// list cell).
     pub fn dispose(&self) {
         if let Some(h) = self.0
             && h.live()
