@@ -368,7 +368,7 @@ async fn a_key_continuation_cannot_resend_an_effort_the_catalog_withdrew() {
             crate::connections::anthropic::error::Failure::Request
         )))
     );
-    assert!(events.is_empty());
+    assert_eq!(events, Vec::<TurnEvent>::new());
     assert_eq!(peer.bodies().len(), 1);
 }
 
