@@ -62,15 +62,12 @@ pub(super) fn board<S: Fn(TasksInput) + Clone + 'static>(
         )))
 }
 
-/// A column's count: the cards it shows on this page, Earlier's under Done's, so the tiles add up
-/// to the visible tasks.
-// shortcut: this page only, not every task; see the follow-up for paging and per-state counts.
+/// A column's count: every listed task it would show, Earlier's under Done's, not only this page's.
 fn tile(column: Column, cards: Signal<Cards>, strings: &Rc<Strings>) -> impl IntoElement + use<> {
     let group = column.groups()[0];
     let count = move || {
-        let shown =
-            cards.with(|c| column.count(c.groups.iter().map(|(group, held)| (*group, held.len()))));
-        u32::try_from(shown).unwrap_or(u32::MAX)
+        let held = cards.with(|c| column.count(c.tally.held()));
+        u32::try_from(held).unwrap_or(u32::MAX)
     };
     let (named, strings) = (Rc::clone(strings), Rc::clone(strings));
     view()
@@ -234,7 +231,7 @@ pub(crate) fn sidebar(
     keep_focus(part, wide, focus::home());
     when(wide, move || {
         let strings = Rc::new(Strings::english());
-        let (back, send) = (send.clone(), send.clone());
+        let (back, send, turn) = (send.clone(), send.clone(), send.clone());
         let cards = state.cards;
         let overview = strings.get(Text::TasksOverview);
         view()
@@ -271,6 +268,11 @@ pub(crate) fn sidebar(
                             move || cards.with(|c| c.groups.clone()),
                             |(group, _)| *group,
                             move |item, _| side_group(item, (state, send.clone()), &strings),
+                        ))
+                        .child(super::pager::pager(
+                            cards,
+                            |open| open != Open::Overview,
+                            turn,
                         )),
                 ),
             )

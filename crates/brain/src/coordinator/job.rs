@@ -12,7 +12,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use kumochi_protocol::message::{ConnectionKind, EventId, RunId, ThreadId, ThreadTitle};
+use kumochi_protocol::message::{ConnectionKind, Effort, EventId, RunId, ThreadId, ThreadTitle};
 
 use super::admission::origin;
 use super::{BuildKey, Coordinator, Effect, SendKey, Stale, StoreOp, SummaryText, Unbuilt};
@@ -372,6 +372,7 @@ impl Coordinator {
         &mut self,
         key: JobKey,
         hold: Option<tokio::time::Instant>,
+        effort: Option<Effort>,
         effects: &mut Vec<Effect>,
     ) {
         let sources = self
@@ -381,7 +382,8 @@ impl Coordinator {
             .filter(|job| self.refusal(job.route).is_none())
             .and_then(|job| match &job.stage {
                 Stage::Sending { sources, model, .. }
-                    if !job.voided(sources) && self.offered(job.route, model.as_deref()) =>
+                    if !job.voided(sources)
+                        && self.offered(job.route, model.as_deref(), effort) =>
                 {
                     Some(sources.clone())
                 }

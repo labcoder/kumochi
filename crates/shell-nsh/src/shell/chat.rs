@@ -20,7 +20,7 @@ use kumochi_shell_core::threads::chat::{
     Answer, AnswerHandoff, Card, CardFacts, ChatRows, Connected, Day, LiveAnswer, Mapping,
     MineFacts, Reading, RunPreview,
 };
-use kumochi_shell_core::threads::{HistoryEdge, MainHistoryInvalidation, Threads};
+use kumochi_shell_core::threads::{HistoryEdge, MainHistoryInvalidation, Threads, Turn};
 
 use super::{Next, Owed, Page, Scenes, Shell};
 
@@ -117,6 +117,8 @@ pub(crate) enum TasksInput {
     Search(String),
     /// Show sleeping or Hide.
     Sleeping(Sleeping),
+    /// Previous, More tasks or Retry, pressed on the turns offered.
+    Page(Box<tasks::Pager>, Turn),
     /// What a Needs you card's reply field tells the pump, as a custody editor on its task.
     Card(ThreadId, boxed::BoxInput),
     /// A card, a reply's Open the task, All tasks, Next or New task.
@@ -145,6 +147,7 @@ impl fmt::Debug for TasksInput {
             Self::Leave => f.write_str("Leave"),
             Self::Search(words) => f.debug_struct("Search").field("len", &words.len()).finish(),
             Self::Sleeping(sleeping) => f.debug_tuple("Sleeping").field(sleeping).finish(),
+            Self::Page(pager, turn) => f.debug_tuple("Page").field(pager).field(turn).finish(),
             Self::Card(thread, input) => f.debug_tuple("Card").field(thread).field(input).finish(),
             Self::Open(open) => f.debug_tuple("Open").field(open).finish(),
             Self::Delete(thread) => f.debug_tuple("Delete").field(thread).finish(),
@@ -394,7 +397,7 @@ impl Model {
 
 impl Chat {
     pub(crate) fn new(day_at: fn(i64) -> Day) -> Self {
-        let (browse, mut threads) = Threads::bounded_pair();
+        let (browse, mut threads) = Threads::task_pair();
         threads.show();
         Self(Rc::new(RefCell::new(Model {
             threads,
@@ -666,6 +669,14 @@ impl Chat {
             TasksInput::Leave => m.leave_tasks(),
             TasksInput::Search(words) => due = Some(m.overview.search_later(words, now)),
             TasksInput::Sleeping(sleeping) => m.overview.sleeping = sleeping,
+            // Browse turns only the page this was offered on, and none while a read is out; none
+            // either while typed words wait, since that page is going.
+            TasksInput::Page(pager, turn) => {
+                if m.overview.search_at.is_some() || !m.browse.turn_tasks(pager.paging, turn) {
+                    return None;
+                }
+                m.requests = true;
+            }
             TasksInput::Open(open) => {
                 m.overview.show(open);
                 m.intend(Tab::Tasks);
@@ -813,6 +824,7 @@ pub(super) fn takes(message: &DataToShell) -> bool {
             | DataToShell::ReplySpeech { .. }
             | DataToShell::ReplySegment { .. }
             | DataToShell::ThreadList { .. }
+            | DataToShell::TaskPage { .. }
             | DataToShell::Page { .. }
             | DataToShell::PageFailed { .. }
             | DataToShell::IssueCardRead { .. }
@@ -1125,6 +1137,7 @@ impl Shell {
             }
             DataToShell::Page { request, .. }
             | DataToShell::ThreadList { request, .. }
+            | DataToShell::TaskPage { request, .. }
             | DataToShell::PageFailed { request }
             | DataToShell::IssueCardRead { request, .. }
             | DataToShell::IssueCardsDone { request, .. }

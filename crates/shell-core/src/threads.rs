@@ -8,7 +8,7 @@ use kumochi_protocol::frame::{self, Pipe};
 use kumochi_protocol::message::{
     DataToBrain, DataToShell, DraftId, EventId, MAX_ISSUE_CARDS, MAX_PAGE_BYTES, MAX_PAGE_ROWS,
     MAX_VISIBLE_SCENES, ModelName, PageEvent, PageEventKind, PageOf, RunId, SceneId, SettingsView,
-    ThreadCursor, ThreadId, ThreadKind, ThreadRow,
+    TaskSeek, ThreadCursor, ThreadId, ThreadKind, ThreadRow,
 };
 use kumochi_scene::text::Bounded;
 
@@ -19,6 +19,8 @@ pub use cards::{Entry as IssueEntry, Feedback as IssueFeedback};
 pub mod chat;
 mod rename;
 pub use rename::Rename;
+mod task_window;
+pub use task_window::{Paging, Turn};
 #[cfg(test)]
 mod tests;
 
@@ -169,7 +171,15 @@ enum Read {
     Repair,
     /// The newest page, replacing every cached row, so older ones reload through pagination.
     Refresh,
-    Renamed(Option<ThreadCursor>),
+    Renamed(PageAt),
+}
+
+/// Where a row's page starts, so a rename reads that page again: a thread page's cursor, or the
+/// seek of the task page that held it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PageAt {
+    Threads(Option<ThreadCursor>),
+    Tasks(TaskSeek),
 }
 
 impl Read {
@@ -189,11 +199,13 @@ struct Pending {
     /// The run states heard when this read was sent.
     heard: u64,
     after: Option<ThreadCursor>,
+    /// Where a task page read starts; none for any other read.
+    seek: Option<TaskSeek>,
     proves: Option<RunId>,
 }
 
 struct PendingRename {
-    after: Option<ThreadCursor>,
+    after: PageAt,
     /// A page can match only if all outstanding submissions agree on one known title.
     single_target: Option<String>,
     /// The one list read that was already in flight when this rename was queued.
@@ -275,14 +287,16 @@ pub struct Threads {
     moved: HashMap<ThreadId, u64>,
     /// The run states heard so far.
     run_states: u64,
-    pages: HashMap<ThreadId, Option<ThreadCursor>>,
-    reread: VecDeque<Option<ThreadCursor>>,
+    pages: HashMap<ThreadId, PageAt>,
+    reread: VecDeque<PageAt>,
     /// Task IDs whose cached title may not be current. At most `MAX_PAGE_ROWS` are active: they
     /// hold a page cursor and cost a reread per notice. Any other ID is kept bare (`None`), as is
     /// every ID once the query changes or the view is left: the words and cursor go, not the
     /// uncertainty. A bare ID costs no reads, and the IDs are bounded by the renamed live tasks
     /// whose rows `cached` already keeps; `deleted` and `disconnected` clear them.
     unconfirmed: HashMap<ThreadId, Option<PendingRename>>,
+    /// Browse reads its list as task pages, one shown at a time; none for every other list.
+    tasks: Option<task_window::TaskWindow>,
 }
 
 impl std::fmt::Debug for Threads {
@@ -356,6 +370,13 @@ impl Threads {
         let (mut browse, mut chat) = Self::pair();
         browse.window = Some(HistoryWindow::default());
         chat.window = Some(HistoryWindow::default());
+        (browse, chat)
+    }
+
+    /// Like [`Self::bounded_pair`], with Browse reading only tasks, a page at a time, with totals.
+    pub fn task_pair() -> (Self, Self) {
+        let (mut browse, chat) = Self::bounded_pair();
+        browse.tasks = Some(task_window::TaskWindow::default());
         (browse, chat)
     }
 
@@ -575,7 +596,11 @@ impl Threads {
     /// The link queued this normalized task title. Reread its page now and on title notices.
     /// After conflicting sends, a matching reply could have preceded both writes.
     pub fn renamed(&mut self, thread: ThreadId, title: &str) {
-        let after = self.pages.get(&thread).copied().flatten();
+        let after = self
+            .pages
+            .get(&thread)
+            .copied()
+            .unwrap_or(PageAt::Threads(None));
         let previous = self.unconfirmed.remove(&thread);
         let holding = self.unconfirmed.values().flatten().count();
         let pending = (self.shown && holding < MAX_PAGE_ROWS).then(|| PendingRename {
@@ -756,9 +781,11 @@ impl Threads {
         self.deferred_search = None;
         self.reread.clear();
         self.unconfirmed.clear();
+        self.forget_tasks();
     }
 
     pub fn refresh(&mut self) {
+        self.restart_tasks();
         self.reread.clear();
         self.deferred_search = None;
         self.list_revision = self.list_revision.wrapping_add(1);
@@ -770,16 +797,21 @@ impl Threads {
         if self.search == search {
             return;
         }
-        let candidate = DataToBrain::PageRequest {
-            request: u32::MAX,
-            page: PageOf::Threads {
+        let page = if self.tasks.is_some() {
+            task_window::widest(search.clone())
+        } else {
+            PageOf::Threads {
                 search: search.clone(),
                 after: Some(ThreadCursor {
                     updated_ms: i64::MAX,
                     id: ThreadId(u64::MAX),
                     rank_bits: u64::MAX,
                 }),
-            },
+            }
+        };
+        let candidate = DataToBrain::PageRequest {
+            request: u32::MAX,
+            page,
         };
         self.search_error = frame::encode(&candidate, Pipe::Data)
             .is_err()
@@ -790,6 +822,7 @@ impl Threads {
         self.forget_rename_pages();
         self.next = None;
         self.listed = false;
+        self.forget_tasks();
         self.refresh();
     }
 
@@ -862,7 +895,9 @@ impl Threads {
         self.cached.remove(&thread);
         self.pages.remove(&thread);
         self.unconfirmed.remove(&thread);
-        self.rows.retain(|row| row.id != thread);
+        let at = self.rows.iter().position(|row| row.id == thread);
+        let row = at.map(|at| self.rows.remove(at));
+        self.task_deleted(row.as_ref());
         if self.shown
             && let Some(Pending {
                 revision,
@@ -969,9 +1004,11 @@ impl Threads {
             pending.stale = true;
             return;
         }
-        // A stopped task's note reads its row's latest run, so then even the first row is read again.
+        // A stopped task's note reads its row's latest run, and a task page counts every row's
+        // state, so then even the first row is read again.
         if self.list_needed.is_none()
             && ((self.view == View::Chat && self.names_stopped_tasks())
+                || self.tasks.is_some()
                 || self.rows.first().is_none_or(|row| row.id != thread))
         {
             self.list_needed = Some(Read::Repair);
@@ -989,13 +1026,14 @@ impl Threads {
     /// confirmed, since its earlier reread may have beaten the commit. A rename that can't be
     /// confirmed (two different titles were queued) is read again on every notice while shown.
     pub fn changed(&mut self) {
-        if self.searching() {
-            return;
-        }
         for rename in self.unconfirmed.values().flatten() {
             if !self.reread.contains(&rename.after) {
                 self.reread.push_back(rename.after);
             }
+        }
+        // A ranked search isn't read again for others' changes, only for its renames.
+        if self.searching() {
+            return;
         }
         if let Some(pending) = &mut self.list_pending {
             pending.stale = true;
@@ -1074,30 +1112,43 @@ impl Threads {
     }
 
     fn list_request(&mut self) -> Option<DataToBrain> {
-        if self.list_pending.is_some() || self.deferred_search.is_some() {
+        // A search too long to send claims no slot: nothing would answer it.
+        if self.list_pending.is_some()
+            || self.deferred_search.is_some()
+            || self.search_error.is_some()
+            || self.tasks_held()
+        {
             return None;
         }
-        let read = self
-            .reread
-            .front()
-            .copied()
-            .map(Read::Renamed)
-            .or(self.list_needed)?;
+        let renamed = self.reread.front().copied();
+        let read = renamed.map(Read::Renamed).or(self.list_needed)?;
         let request = self.reads.borrow_mut().admit(self.view)?;
-        if matches!(read, Read::Renamed(_)) {
+        // Retry owes a failed rename's reread too, so the queue it came from is the one taken.
+        if renamed.is_some() {
             self.reread.pop_front();
         } else {
             self.list_needed = None;
         }
         let after = match read {
             Read::More => self.next,
-            Read::Renamed(after) => after,
-            Read::First
+            Read::Renamed(PageAt::Threads(after)) => after,
+            Read::Renamed(PageAt::Tasks(_))
+            | Read::First
             | Read::Repair
             | Read::Refresh
             | Read::Newer
             | Read::NoteAnchor
             | Read::WindowRefresh(_) => None,
+        };
+        let (page, seek) = match self.task_page(read) {
+            Some((page, seek)) => (page, Some(seek)),
+            None => (
+                PageOf::Threads {
+                    search: self.search.clone(),
+                    after,
+                },
+                None,
+            ),
         };
         self.list_pending = Some(Pending {
             request,
@@ -1107,15 +1158,10 @@ impl Threads {
             stale: false,
             heard: self.run_states,
             after,
+            seek,
             proves: None,
         });
-        Some(DataToBrain::PageRequest {
-            request,
-            page: PageOf::Threads {
-                search: self.search.clone(),
-                after,
-            },
-        })
+        Some(DataToBrain::PageRequest { request, page })
     }
 
     fn request_event_page(&mut self) -> Option<DataToBrain> {
@@ -1147,6 +1193,7 @@ impl Threads {
             stale: false,
             heard: self.run_states,
             after: None,
+            seek: None,
             proves: if matches!(
                 read,
                 Read::First | Read::Repair | Read::Refresh | Read::Newer
@@ -1206,6 +1253,7 @@ impl Threads {
             return;
         }
         if let DataToShell::ThreadList { request, .. }
+        | DataToShell::TaskPage { request, .. }
         | DataToShell::Page { request, .. }
         | DataToShell::PageFailed { request } = &message
         {
@@ -1223,7 +1271,7 @@ impl Threads {
                 return;
             }
             let pending = match &message {
-                DataToShell::ThreadList { .. } => self.list_pending,
+                DataToShell::ThreadList { .. } | DataToShell::TaskPage { .. } => self.list_pending,
                 DataToShell::Page { .. } => self.event_pending,
                 DataToShell::PageFailed { .. } => self
                     .list_pending
@@ -1283,8 +1331,8 @@ impl Threads {
                 }
             }
             DataToShell::PageFailed { request } => self.read_failed(request),
-            DataToShell::TaskPage { .. }
-            | DataToShell::IssueCard(_)
+            DataToShell::TaskPage { request, result } => self.apply_tasks(request, result),
+            DataToShell::IssueCard(_)
             | DataToShell::IssueCardRead { .. }
             | DataToShell::IssueCardsDone { .. }
             | DataToShell::IssueReview { .. }
@@ -1441,42 +1489,27 @@ impl Threads {
         }
     }
 
-    fn apply_list(&mut self, request: u32, threads: Vec<ThreadRow>, next: Option<ThreadCursor>) {
-        let Some(pending) = self
+    /// Takes the list read `request` answers: one more read if it went stale while in flight,
+    /// and none to apply if the list changed meanwhile.
+    fn list_reply(&mut self, request: u32) -> Option<Pending> {
+        let pending = self
             .list_pending
-            .filter(|pending| pending.request == request)
-        else {
-            return;
-        };
+            .filter(|pending| pending.request == request)?;
         self.list_pending = None;
         if pending.stale && self.list_needed.is_none() {
             self.list_needed = Some(Read::Repair);
         }
-        if pending.revision != self.list_revision {
+        (pending.revision == self.list_revision).then_some(pending)
+    }
+
+    fn apply_list(&mut self, request: u32, threads: Vec<ThreadRow>, next: Option<ThreadCursor>) {
+        let Some(pending) = self.list_reply(request) else {
             return;
-        }
+        };
         if pending.read == Read::First {
             self.pages.clear();
         }
-        for row in &threads {
-            if !pending.stale
-                && let Some(Some(rename)) = self.unconfirmed.get(&row.id)
-                && rename.prior_request != Some(request)
-                && rename.single_target.as_ref() == Some(&row.title)
-            {
-                self.unconfirmed.remove(&row.id);
-            }
-            self.cached.insert(row.id, row.clone());
-            self.fresh.insert(row.id);
-            if self
-                .moved
-                .get(&row.id)
-                .is_some_and(|&moved| moved <= pending.heard)
-            {
-                self.moved.remove(&row.id);
-            }
-            self.pages.insert(row.id, pending.after);
-        }
+        self.took(request, &pending, &threads);
         match pending.read {
             Read::First | Read::Refresh => {
                 self.rows = threads;
@@ -1523,7 +1556,11 @@ impl Threads {
             .filter(|pending| pending.request == request)
         {
             self.list_pending = None;
-            pending.revision == self.list_revision
+            let current = pending.revision == self.list_revision;
+            if current {
+                self.task_read_failed(request, pending.read);
+            }
+            current
         } else if let Some(pending) = self
             .event_pending
             .filter(|pending| pending.request == request)

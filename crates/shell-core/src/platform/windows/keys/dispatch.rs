@@ -197,6 +197,10 @@ impl Keys {
                 self.disarm(hwnd);
                 Event::Deadline
             }
+            WM_TIMER if wparam.0 == focused::PRACTICE_TIMER => {
+                self.focused_deadline(at.instant);
+                return true;
+            }
             WM_INPUT_DEVICE_CHANGE => {
                 let removed = (u32::try_from(wparam.0) == Ok(GIDC_REMOVAL)).then(|| {
                     HANDLE(std::ptr::with_exposed_provenance_mut(

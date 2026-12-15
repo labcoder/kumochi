@@ -6,8 +6,8 @@ use kumochi_protocol::message::{
 };
 
 use super::{
-    Ago, Card, Column, Group, Line, List, Open, Pending, Sleeping, ago, apply, columns, overview,
-    reconcile, wide,
+    Ago, Card, Column, Group, Line, List, Open, Pending, Sleeping, Tally, ago, apply, columns,
+    overview, reconcile, wide,
 };
 use crate::link::LinkEvent;
 use crate::presence::kumo::task::Attention;
@@ -494,4 +494,108 @@ fn a_column_counts_the_cards_it_shows_so_the_tiles_add_up_to_the_visible_tasks()
     assert_eq!(counts(&[(Group::Earlier, 1)]), [0, 0, 1]);
     assert_eq!(counts(&[]), [0, 0, 0], "no cards, every tile 0");
     assert_eq!(Column::Working.count([(Group::Done, 3)]), 0);
+}
+
+fn shown<'a>(
+    browse: &'a Threads,
+    (attention, runs): (&'a Attention, &'a Runs),
+    sleeping: Sleeping,
+) -> super::Overview<'a> {
+    overview(
+        browse,
+        attention,
+        runs,
+        None,
+        (GENERATION, wall()),
+        sleeping,
+    )
+}
+
+#[test]
+fn the_tally_counts_every_listed_task_moving_only_the_cards_shown_elsewhere() {
+    use kumochi_protocol::message::{DataToBrain, DataToShell, TaskResult, TaskTotals};
+
+    let (mut browse, _) = Threads::task_pair();
+    browse.connected();
+    browse.show();
+    let [DataToBrain::PageRequest { request, .. }] = browse.requests()[..] else {
+        panic!("one task page read");
+    };
+    browse.apply(DataToShell::TaskPage {
+        request,
+        result: TaskResult::Window {
+            tasks: vec![
+                row(2, TaskState::NeedsYou, AT - 30, "Which folder?"),
+                row(8, TaskState::Done, AT - 20, "Old answer"),
+                row(6, TaskState::Sleeping, AT - 10, ""),
+            ],
+            previous: None,
+            next: None,
+            totals: TaskTotals {
+                needs_you: 40,
+                done: 10,
+                earlier: 5,
+                sleeping: 7,
+                as_of_ms: AT,
+            },
+        },
+    });
+    let mut attention = Attention::paired_for_tests(GENERATION, MAIN);
+    attention.apply(
+        &LinkEvent::RunState {
+            generation: GENERATION,
+            thread: ThreadId(8),
+            run: RunId(80),
+            phase: Phase::Thinking,
+            origin: None,
+            error: None,
+        },
+        || panic!("run phases read no clock"),
+    );
+    let runs = connected_runs();
+    let hidden = shown(&browse, (&attention, &runs), Sleeping::Hidden);
+    assert_eq!(
+        ids(&hidden.groups),
+        [(Group::NeedsYou, vec![2]), (Group::Working, vec![8])]
+    );
+    assert_eq!(
+        hidden.tally,
+        Tally {
+            needs_you: 40,
+            working: 1,
+            done: 9,
+            earlier: 5,
+            sleeping: 7,
+        },
+        "the working task left Done; every other task counts where it was read"
+    );
+    assert_eq!(
+        hidden.hidden, 7,
+        "Show sleeping brings in every sleeping task"
+    );
+    assert_eq!(Column::Done.count(hidden.tally.held()), 14);
+    let all = shown(&browse, (&attention, &runs), Sleeping::Shown);
+    assert_eq!((all.hidden, all.tally), (0, hidden.tally));
+    browse.search("folder");
+    let [DataToBrain::PageRequest { request, .. }] = browse.requests()[..] else {
+        panic!("one search page read");
+    };
+    browse.apply(DataToShell::TaskPage {
+        request,
+        result: TaskResult::Window {
+            tasks: vec![row(6, TaskState::Sleeping, AT - 10, "")],
+            previous: None,
+            next: None,
+            totals: TaskTotals {
+                sleeping: 3,
+                ..TaskTotals::default()
+            },
+        },
+    });
+    let searched = shown(&browse, (&attention, &runs), Sleeping::Hidden);
+    assert_eq!(
+        (ids(&searched.groups), searched.hidden),
+        (vec![(Group::Sleeping, vec![6])], 0),
+        "a search shows its sleeping hits, so nothing is hidden behind Show sleeping"
+    );
 }

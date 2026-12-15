@@ -93,7 +93,7 @@ pub(super) fn press(core: &mut Core<TextEngine>, node: NodeId) -> bool {
 }
 
 /// The newest button named `label`, or holding a text that reads it, disabled or not.
-fn pressable(items: &[MountItem], label: &str) -> NodeId {
+pub(super) fn pressable(items: &[MountItem], label: &str) -> NodeId {
     let named = items.iter().rev().find_map(|item| match item {
         MountItem::ViewProps { id, props }
             if props.accessibility.label.as_deref() == Some(label)
@@ -178,7 +178,7 @@ pub(super) fn field(items: &[MountItem], label: &str) -> NodeId {
         .unwrap_or_else(|| panic!("no field named {label:?}"))
 }
 
-fn disabled(items: &[MountItem], node: NodeId) -> Option<bool> {
+pub(super) fn disabled(items: &[MountItem], node: NodeId) -> Option<bool> {
     items.iter().rev().find_map(|item| match item {
         MountItem::ViewProps { id, props } if *id == node => {
             Some(props.accessibility.state.disabled)

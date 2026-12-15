@@ -2,7 +2,7 @@
 
 use std::time::SystemTime;
 
-use kumochi_protocol::message::{Phase, TaskCounts, TaskState, ThreadId, ThreadRow};
+use kumochi_protocol::message::{Phase, TaskCounts, TaskState, TaskTotals, ThreadId, ThreadRow};
 
 use crate::presence::kumo::task::{Attention, Status};
 use crate::presence::wanted::Tab;
@@ -115,6 +115,72 @@ pub fn columns(groups: impl IntoIterator<Item = Group>) -> &'static [Column] {
     }
 }
 
+/// The listed tasks by the group each shows in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Tally {
+    pub needs_you: u32,
+    pub working: u32,
+    pub done: u32,
+    pub earlier: u32,
+    pub sleeping: u32,
+}
+
+impl Tally {
+    pub fn of(self, group: Group) -> u32 {
+        match group {
+            Group::NeedsYou => self.needs_you,
+            Group::Working => self.working,
+            Group::Done => self.done,
+            Group::Earlier => self.earlier,
+            Group::Sleeping => self.sleeping,
+        }
+    }
+
+    /// Every group with its count, for [`Column::count`].
+    pub fn held(self) -> impl Iterator<Item = (Group, usize)> {
+        [
+            Group::NeedsYou,
+            Group::Working,
+            Group::Done,
+            Group::Earlier,
+            Group::Sleeping,
+        ]
+        .into_iter()
+        .map(move |group| (group, usize::try_from(self.of(group)).unwrap_or(usize::MAX)))
+    }
+
+    fn slot(&mut self, group: Group) -> &mut u32 {
+        match group {
+            Group::NeedsYou => &mut self.needs_you,
+            Group::Working => &mut self.working,
+            Group::Done => &mut self.done,
+            Group::Earlier => &mut self.earlier,
+            Group::Sleeping => &mut self.sleeping,
+        }
+    }
+
+    /// One task read in `from` shows in `to` now.
+    fn moved(&mut self, from: Group, to: Group) {
+        if from != to {
+            let left = self.slot(from);
+            *left = left.saturating_sub(1);
+            *self.slot(to) += 1;
+        }
+    }
+}
+
+impl From<TaskTotals> for Tally {
+    fn from(totals: TaskTotals) -> Self {
+        Self {
+            needs_you: totals.needs_you,
+            working: 0,
+            done: totals.done,
+            earlier: totals.earlier,
+            sleeping: totals.sleeping,
+        }
+    }
+}
+
 /// What the list can show before, or instead of, its rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum List {
@@ -131,12 +197,19 @@ pub struct Overview<'a> {
     /// The brain's counts: the tab's number and "Show sleeping"; none before they arrive.
     pub counts: Option<TaskCounts>,
     pub list: List,
-    /// The sleeping tasks this page holds and Sleeping hides.
+    /// The sleeping tasks Sleeping hides: every one the list holds once its totals arrive.
     pub hidden: u32,
+    /// Every listed task by group, not just this page's: the read's totals, with each card here
+    /// that shows in another group than it was read in, such as the working task, moved there.
+    // shortcut: the working task moves only while its card is on this page; off it, it counts
+    // where it was read until the page holds it again.
+    pub tally: Tally,
 }
 
 /// The overview of the current pair's listed tasks, newest activity first within each group.
-/// `failed` is the task whose delete was answered with nothing changed.
+/// `failed` is the task whose delete was answered with nothing changed. Outside a search its card,
+/// with Try again, and each unanswered delete's card stay even when the page read since doesn't
+/// hold them.
 pub fn overview<'a>(
     browse: &'a Threads,
     attention: &Attention,
@@ -147,14 +220,31 @@ pub fn overview<'a>(
 ) -> Overview<'a> {
     let searching = browse.searching();
     let mut hidden = 0_u32;
+    let totals = browse.task_totals();
+    let mut tally = totals.map_or_default(Tally::from);
+    let kept = runs
+        .deleting()
+        .iter()
+        .copied()
+        .chain(failed)
+        .filter(|id| !searching && browse.rows.iter().all(|row| row.id != *id))
+        .filter_map(|id| browse.row(id));
     let mut cards: Vec<(Group, Card<'a>)> = browse
         .rows
         .iter()
-        .filter_map(|row| {
+        .map(|row| (row, true))
+        .chain(kept.map(|row| (row, false)))
+        .filter_map(|(row, on_page)| {
             let (group, line) = match attention.state(generation, row, wall)? {
                 Status::Working(_) => (Group::Working, attention.working_phase().map(Line::Phase)),
                 Status::Saved(state) => (group(state), said(row)),
             };
+            match (totals, row.task) {
+                _ if !on_page => {}
+                (Some(_), Some(read)) => tally.moved(self::group(read.state), group),
+                (None, _) => *tally.slot(group) += 1,
+                (Some(_), None) => {}
+            }
             let pending = if runs.deleting().contains(&row.id) {
                 Pending::Deleting
             } else if failed == Some(row.id) {
@@ -193,11 +283,19 @@ pub fn overview<'a>(
     } else {
         List::Loading
     };
+    if totals.is_some() {
+        hidden = if sleeping == Sleeping::Shown || searching {
+            0
+        } else {
+            tally.sleeping
+        };
+    }
     Overview {
         groups,
         counts: attention.counts(),
         list,
         hidden,
+        tally,
     }
 }
 
@@ -305,3 +403,30 @@ pub fn reconcile(runs: &Runs, browse: &mut Threads) -> Open {
 
 #[cfg(test)]
 mod tests;
+
+/// A task page answering `request` with `rows` as the whole list, totals counted from the rows'
+/// saved states.
+#[cfg(any(test, feature = "test-support"))]
+pub fn task_page_for_tests(
+    request: u32,
+    rows: Vec<ThreadRow>,
+) -> kumochi_protocol::message::DataToShell {
+    let mut totals = TaskTotals::default();
+    for fact in rows.iter().filter_map(|row| row.task) {
+        *match fact.state {
+            TaskState::NeedsYou => &mut totals.needs_you,
+            TaskState::Done => &mut totals.done,
+            TaskState::Earlier => &mut totals.earlier,
+            TaskState::Sleeping => &mut totals.sleeping,
+        } += 1;
+    }
+    kumochi_protocol::message::DataToShell::TaskPage {
+        request,
+        result: kumochi_protocol::message::TaskResult::Window {
+            tasks: rows,
+            previous: None,
+            next: None,
+            totals,
+        },
+    }
+}

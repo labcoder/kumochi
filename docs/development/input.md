@@ -100,8 +100,10 @@ unchanged.
 
 `Capture` takes one scoped press, validates the full candidate on its first proven break, and
 offers it only after the last participant releases. It never saves on a valid prefix. `Practice`
-uses the same recognizer but offers only hold or double-tap feedback after a clean release; it
-doesn't issue input, speech, capture or focus effects.
+uses the same recognizer. It acknowledges a hold after the deadline and fresh proof that the
+participants are still down, but keeps the practice route until all keys come up or the attempt
+is cancelled. Double-tap success still waits for a clean release. Practice doesn't issue input,
+speech, capture or focus effects.
 
 `Binding` retires the listener route before an edit, practice or change. A check on the current
 route authorizes one `SetShortcut` on the same open Settings pair. The shell's existing Settings
@@ -127,8 +129,10 @@ device bank. Starting it checks that the editor is owned and in front. For each 
 it checks the current layout and exact down set against the desktop's current key state. Presses
 before neutral do not count. Losing the window, layout, device or input evidence ends the attempt
 without a success or an inferred release. The section reports only the normalized candidate or a
-local outcome, never raw key text or physical identities. It doesn't need a global hook or a
-second timer. Its positive practice result arrives only after release.
+local outcome, never raw key text or physical identities. Windows uses a separate scoped timer
+on the existing proxy, so a practice check can't advance the live gesture. The Mac schedules
+the same focused check on its existing run-loop timer, accounting for the focused and live
+deadlines separately. Neither timer alone is proof that the chord is down.
 
 A plain Esc on the focused capture or practice control belongs to the UI. A fresh Raw Input press
 after neutral suspends the attempt before another key can advance it; the focused Escape
