@@ -7,6 +7,7 @@ use kumochi_shell_core::escape::Escape;
 use kumochi_shell_core::settings::{QuitWarningAnswer, Save};
 
 use super::{Next, Owed, Pick, Request, Shell};
+use crate::platform::TrayAnchor;
 
 const SAVE_BY: Duration = Duration::from_secs(2);
 
@@ -47,8 +48,8 @@ pub(crate) enum Reply {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Ask {
-    /// The menu at the point, mirroring the peek's Esc control while it shows.
-    Menu(Ticket, [i32; 2], Option<Escape>),
+    /// The menu at the clicked anchor, mirroring the peek's Esc control while it shows.
+    Menu(Ticket, TrayAnchor, Option<Escape>),
     Question(Ticket),
     Saving(Ticket),
     SaveFailed(Ticket),
@@ -66,7 +67,7 @@ enum Question {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Flow {
-    Menu(Option<[i32; 2]>),
+    Menu(Option<TrayAnchor>),
     Quit(Question),
 }
 
@@ -107,7 +108,7 @@ impl Tray {
 }
 
 impl Shell {
-    pub(super) fn ask_tray_menu(&mut self, at: [i32; 2]) {
+    pub(super) fn ask_tray_menu(&mut self, at: TrayAnchor) {
         if !self.quit && self.tray.start(Flow::Menu(Some(at))) {
             self.capture.revoke();
         }

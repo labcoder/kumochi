@@ -61,10 +61,19 @@ index 3f3357e..93ca4f1 100644
  features = ["agent"]
  optional = true
 diff --git a/src/chrome.rs b/src/chrome.rs
-index 33d8e4a..b226435 100644
+index 33d8e4a..8535f78 100644
 --- a/src/chrome.rs
 +++ b/src/chrome.rs
-@@ -1009,31 +1009,19 @@ pub(crate) fn command(surface: &Rc<Surface>, command: &DesktopCommand) {
+@@ -172,6 +172,8 @@ pub(crate) struct Chrome {
+     /// (`DesktopCommand::SetQuitOnRequest(false)`): the Quit item and
+     /// Command-Q ask it ([`ask_quit`]).
+     pub(crate) asks_quit: Cell<bool>,
++    /// Advances when this surface acquires the status item, not when it updates it.
++    pub(crate) tray_binding: Cell<u32>,
+     /// The context menus the core asked for ([`DesktopCommand::PopupMenu`]),
+     /// counted: each shows from the run loop later, unless a
+     /// [`DesktopCommand::ClosePopupMenu`] came first.
+@@ -1009,31 +1011,16 @@ pub(crate) fn command(surface: &Rc<Surface>, command: &DesktopCommand) {
          // The menu bar is the system's.
          DesktopCommand::SetMenuBar(_) => {}
          DesktopCommand::PopupMenu { items, at } => {
@@ -83,17 +92,15 @@ index 33d8e4a..b226435 100644
 -                    && surface.chrome.popups_closed.get() < asked
 -                {
 -                    popup(&surface, &items, at);
+-                }
 +            queue_popup(surface, items.clone(), move |surface, menu| {
-+                context_menu(surface, menu, at);
++                context_menu(surface, menu, at)
 +            });
 +        }
 +        DesktopCommand::PopupTrayMenu { items, anchor } => {
 +            let anchor = *anchor;
-+            let target = crate::tray::target(surface);
 +            queue_popup(surface, items.clone(), move |surface, menu| {
-+                if let Some(status) = &target {
-+                    crate::tray::popup(surface, status, anchor, menu);
-                 }
++                crate::tray::popup(surface, anchor, menu)
              });
 -            // SAFETY: the common modes' name is a constant of Foundation's.
 -            let modes = objc2_foundation::NSArray::from_slice(&[unsafe {
@@ -106,7 +113,7 @@ index 33d8e4a..b226435 100644
          }
          // The owner that showed it went: the menu closes, or does not show
          // if it has not yet (#4484).
-@@ -1960,33 +1948,76 @@ pub(crate) fn close_open_menu() -> Result<(), String> {
+@@ -1960,52 +1947,116 @@ pub(crate) fn close_open_menu() -> Result<(), String> {
      Ok(())
  }
 
@@ -115,7 +122,7 @@ index 33d8e4a..b226435 100644
 +fn queue_popup(
 +    surface: &Surface,
 +    items: Arc<[MenuItem]>,
-+    show: impl Fn(&Rc<Surface>, &NSMenu) + 'static,
++    show: impl Fn(&Rc<Surface>, &NSMenu) -> bool + 'static,
 +) {
 +    let key = surface.key();
 +    let chrome = &surface.chrome;
@@ -139,7 +146,7 @@ index 33d8e4a..b226435 100644
  /// the window the last pointer event was in (the main one, or a window of
  /// the app's own, whose content `at` is in then).
 -fn popup(surface: &Rc<Surface>, items: &Arc<[MenuItem]>, at: Option<(f32, f32)>) {
-+fn context_menu(surface: &Rc<Surface>, menu: &NSMenu, at: Option<(f32, f32)>) {
++fn context_menu(surface: &Rc<Surface>, menu: &NSMenu, at: Option<(f32, f32)>) -> bool {
      let root = crate::input::event_root(surface);
      let root = root.ns();
 -    // Kept while the menu is open: an icon that arrives then shows at once.
@@ -153,6 +160,7 @@ index 33d8e4a..b226435 100644
 -    let location = match at.or_else(|| crate::input::pointer_location(surface)) {
 -        Some((x, y)) => NSPoint::new(x as f64, y as f64),
 -        None => {
+-            let Some(window) = root.window() else { return };
 +    // place, under the tray item while the mouse is on it (a menu bar click
 +    // is none of the root's pointer events), in screen coordinates; else
 +    // where the root's pointer events put the mouse: the hardware cursor's
@@ -170,7 +178,9 @@ index 33d8e4a..b226435 100644
 +        (Some(under), _) => under,
 +        (None, Some((x, y))) => NSPoint::new(x as f64, y as f64),
 +        (None, None) => {
-             let Some(window) = root.window() else { return };
++            let Some(window) = root.window() else {
++                return false;
++            };
              let in_window = window.convertPointFromScreen(NSEvent::mouseLocation());
              root.convertPoint_fromView(in_window, None)
          }
@@ -180,9 +190,14 @@ index 33d8e4a..b226435 100644
 +        location,
 +        under_item.is_none().then_some(root),
 +    );
++    true
 +}
 +
-+fn popup(surface: &Rc<Surface>, items: &[MenuItem], show: impl FnOnce(&Rc<Surface>, &NSMenu)) {
++fn popup(
++    surface: &Rc<Surface>,
++    items: &[MenuItem],
++    show: impl FnOnce(&Rc<Surface>, &NSMenu) -> bool,
++) {
 +    // Kept while the menu is open: an icon that arrives then shows at once.
 +    let mut loads = Vec::new();
 +    let menu = menu(surface, "", items, &mut loads);
@@ -191,10 +206,82 @@ index 33d8e4a..b226435 100644
      let before = surface.chrome.open_popup.replace(Some(menu.clone()));
      // Returns once the menu closed (the chosen item's action sent).
 -    menu.popUpMenuPositioningItem_atLocation_inView(None, location, Some(root));
-+    show(surface, &menu);
++    let tracked = show(surface, &menu);
      surface.chrome.open_popup.replace(before);
      drop(loads);
      #[cfg(feature = "dev")]
+     OPEN_MENU.with(|open| open.borrow_mut().take());
++    if let Some(closed) = finish_popup(
++        tracked,
++        surface.chrome.popup_closed_by_core.replace(false),
++        || {
++            crate::input::cancel_pointer(surface);
++        },
++    ) {
++        surface.event(ROOT_ID, EventKind::Menu, closed);
++    }
++}
++
++fn finish_popup(
++    tracked: bool,
++    closed_by_core: bool,
++    cancel_pointer: impl FnOnce(),
++) -> Option<EventPayload> {
+     // A menu opened during a press (`onPressDown`, a long press) took its
+     // release: the press ends here, or the view would stay pressed.
+-    crate::input::cancel_pointer(surface);
+-    if surface.chrome.popup_closed_by_core.replace(false) {
+-        return;
++    if tracked {
++        cancel_pointer();
++    }
++    if closed_by_core {
++        return None;
+     }
+     // The app's `Menu.popup` promise settles.
+-    surface.event(
+-        ROOT_ID,
+-        EventKind::Menu,
+-        EventPayload::Map(vec![
+-            ("id", PayloadValue::Number(0.0)),
+-            ("closed", PayloadValue::Bool(true)),
+-        ]),
+-    );
++    Some(EventPayload::Map(vec![
++        ("id", PayloadValue::Number(0.0)),
++        ("closed", PayloadValue::Bool(true)),
++    ]))
+ }
+
+ /// The root view moved to a window, or the window changed: a hidden title
+@@ -2029,6 +2080,27 @@ pub(crate) fn window_changed(surface: &Surface) {
+ mod tests {
+     use super::*;
+
++    #[test]
++    fn a_declined_popup_closes_without_consuming_the_app_press() {
++        let mut press = Some(7);
++        let close = finish_popup(false, false, || press = None);
++        assert_eq!(press.take(), Some(7));
++        let Some(EventPayload::Map(fields)) = close else {
++            panic!("missing dismissal")
++        };
++        assert_eq!(
++            fields,
++            vec![
++                ("id", PayloadValue::Number(0.0)),
++                ("closed", PayloadValue::Bool(true))
++            ]
++        );
++
++        let mut press = Some(8);
++        assert!(finish_popup(true, true, || press = None).is_none());
++        assert_eq!(press, None);
++    }
++
+     /// The first bar takes the bundle's language, and English bundles keep
+     /// the default labels (#3770).
+     #[test]
 diff --git a/src/input.rs b/src/input.rs
 index 192784d..986e945 100644
 --- a/src/input.rs
@@ -2697,7 +2784,7 @@ index 0000000..5893901
 +    }
 +}
 diff --git a/src/tray.rs b/src/tray.rs
-index 3abd1b5..b1020cb 100644
+index 3abd1b5..ebfbcbe 100644
 --- a/src/tray.rs
 +++ b/src/tray.rs
 @@ -8,7 +8,14 @@
@@ -2716,15 +2803,16 @@ index 3abd1b5..b1020cb 100644
  //! - A title (`Tray::title`) shows right of the icon (left with
  //!   `TrayTitlePlacement::Left`), its runs each in its color, in the menu
  //!   bar's font; the item grows to fit it.
-@@ -24,19 +31,20 @@ use nsh_core::{
+@@ -23,7 +30,7 @@ use std::{cell::RefCell, sync::Arc};
+ use nsh_core::{
      EventKind, EventPayload, ImageSource, PayloadValue, ROOT_ID, ResizeMode,
      color::Rgba,
-     desktop::{MenuItem, Tray, TrayTitlePlacement, TrayTitleRun},
--    geometry::{Bounds, Points, size},
-+    geometry::{Bounds, Point, Points, size},
+-    desktop::{MenuItem, Tray, TrayTitlePlacement, TrayTitleRun},
++    desktop::{MenuItem, Tray, TrayAnchor, TrayTitlePlacement, TrayTitleRun},
+     geometry::{Bounds, Points, size},
      image::Want,
  };
- use objc2::{
+@@ -31,12 +38,13 @@ use objc2::{
      MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained, runtime::NSObject, sel,
  };
  use objc2_app_kit::{
@@ -2750,7 +2838,53 @@ index 3abd1b5..b1020cb 100644
                  open_menu(mtm);
              } else {
                  report_click(mtm);
-@@ -341,6 +350,13 @@ fn report_click(mtm: MainThreadMarker) {
+@@ -112,7 +121,14 @@ pub(crate) fn set(surface: &Surface, tray: Option<&Tray>) {
+     let mtm = surface.mtm;
+     let mut loads = Vec::new();
+     let menu = (!tray.menu.is_empty()).then(|| chrome::menu(surface, "", &tray.menu, &mut loads));
+-    let mut item = ITEM.with(|i| i.borrow_mut().take()).unwrap_or_else(|| {
++    let previous = ITEM.take();
++    let binding = &surface.chrome.tray_binding;
++    binding.set(next_binding(
++        binding.get(),
++        previous.as_ref().map(|item| item.owner),
++        surface.key(),
++    ));
++    let mut item = previous.unwrap_or_else(|| {
+         let status =
+             NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
+         Item {
+@@ -161,6 +177,14 @@ pub(crate) fn set(surface: &Surface, tray: Option<&Tray>) {
+     ITEM.with(|i| *i.borrow_mut() = Some(item));
+ }
+
++fn next_binding(current: u32, previous_owner: Option<u64>, owner: u64) -> u32 {
++    if previous_owner == Some(owner) {
++        current
++    } else {
++        current.checked_add(1).expect("tray binding exhausted")
++    }
++}
++
+ /// `surface`'s labels changed: the menu of its tray, if it set the tray,
+ /// is made again with them.
+ pub(crate) fn relabel(surface: &Surface) {
+@@ -333,7 +357,13 @@ fn report_click(mtm: MainThreadMarker) {
+     if click != 0
+         && let Some(surface) = Surface::with_key(owner)
+     {
+-        let mut payload = vec![("id", PayloadValue::Number(f64::from(click)))];
++        let mut payload = vec![
++            ("id", PayloadValue::Number(f64::from(click))),
++            (
++                "trayBinding",
++                PayloadValue::Number(f64::from(surface.chrome.tray_binding.get())),
++            ),
++        ];
+         if let Some(bounds) = bounds(&status, mtm) {
+             payload.push(("bounds", PayloadValue::Bounds(bounds)));
+         }
+@@ -341,6 +371,13 @@ fn report_click(mtm: MainThreadMarker) {
      }
  }
  
@@ -2764,7 +2898,7 @@ index 3abd1b5..b1020cb 100644
  /// The item's frame in screen points: its button's window, which the menu
  /// bar sizes to the item.
  fn bounds(status: &NSStatusItem, mtm: MainThreadMarker) -> Option<Bounds<Points>> {
-@@ -351,9 +367,51 @@ fn bounds(status: &NSStatusItem, mtm: MainThreadMarker) -> Option<Bounds<Points>
+@@ -351,9 +388,56 @@ fn bounds(status: &NSStatusItem, mtm: MainThreadMarker) -> Option<Bounds<Points>
      ))
  }
  
@@ -2788,53 +2922,63 @@ index 3abd1b5..b1020cb 100644
 +    on.then_some(min)
 +}
 +
-+/// Keep the clicked item, not a borrow of the tray or a sample of the mouse.
-+pub(crate) fn target(surface: &Surface) -> Option<Retained<NSStatusItem>> {
-+    ITEM.with_borrow(|item| {
++/// Only a live binding can enter tracking. No borrow of the tray crosses it.
++pub(crate) fn popup(surface: &Surface, anchor: TrayAnchor, menu: &NSMenu) -> bool {
++    let mtm = surface.mtm;
++    let live = ITEM.with_borrow(|item| {
 +        let item = item.as_ref().filter(|item| item.owner == surface.key())?;
 +        Some(item.status.clone())
-+    })
-+}
-+
-+pub(crate) fn popup(surface: &Surface, status: &NSStatusItem, anchor: Point<i32>, menu: &NSMenu) {
-+    let mtm = surface.mtm;
-+    if let Some(live) = target(surface)
-+        && std::ptr::eq(&*live, status)
++    });
++    if let Some(status) = live
 +        && let Some(window) = status.button(mtm).and_then(|button| button.window())
 +        && window.screen().is_some()
-+        && clicked_item(window.frame(), window_state::primary_height(mtm), anchor)
++        && clicked_item(
++            window.frame(),
++            window_state::primary_height(mtm),
++            anchor,
++            surface.chrome.tray_binding.get(),
++        )
 +    {
-+        track(status, menu, mtm);
++        return track(&status, menu, mtm);
 +    }
++    false
 +}
 +
 +/// The screen point identifies the item, not the menu's top. On a notched
 +/// display the status window can end inside the menu bar.
-+fn clicked_item(frame: NSRect, primary_height: f64, anchor: Point<i32>) -> bool {
-+    let click = NSPoint::new(f64::from(anchor.x), primary_height - f64::from(anchor.y));
-+    under(frame, click).is_some()
++fn clicked_item(frame: NSRect, primary_height: f64, anchor: TrayAnchor, live: u32) -> bool {
++    let click = NSPoint::new(
++        f64::from(anchor.center.x),
++        primary_height - f64::from(anchor.center.y),
++    );
++    anchor.binding == live && under(frame, click).is_some()
 +}
 +
 +/// A secondary click, with an `onClick` and a menu of the item's own.
  fn open_menu(mtm: MainThreadMarker) {
      // Not kept borrowed: the app can set the tray while the menu tracks.
      let Some((status, menu)) = ITEM.with(|i| {
-@@ -363,20 +421,24 @@ fn open_menu(mtm: MainThreadMarker) {
+@@ -363,20 +447,26 @@ fn open_menu(mtm: MainThreadMarker) {
      }) else {
          return;
      };
 -    status.setMenu(Some(&menu));
+-    if let Some(button) = status.button(mtm) {
+-        // SAFETY: a click without a sender. Returns once the menu closed.
+-        unsafe { button.performClick(None) };
+-    }
 +    track(&status, &menu, mtm);
 +}
 +
 +/// AppKit highlights the item and fits the menu below the menu bar only
 +/// for a menu of its own. Tracking can re-enter `set` or `release`.
-+fn track(status: &NSStatusItem, menu: &NSMenu, mtm: MainThreadMarker) {
++fn track(status: &NSStatusItem, menu: &NSMenu, mtm: MainThreadMarker) -> bool {
++    let Some(button) = status.button(mtm) else {
++        return false;
++    };
 +    status.setMenu(Some(menu));
-     if let Some(button) = status.button(mtm) {
-         // SAFETY: a click without a sender. Returns once the menu closed.
-         unsafe { button.performClick(None) };
-     }
++    // SAFETY: a click without a sender. Returns once the menu closed.
++    unsafe { button.performClick(None) };
      // The item as the app has it now.
 -    ITEM.with(|i| {
 -        let item = i.borrow();
@@ -2849,10 +2993,20 @@ index 3abd1b5..b1020cb 100644
 +            .and_then(|item| item.menu.clone())
      });
 +    status.setMenu(restore.as_deref());
++    true
  }
 
  /// The app of the surface with `key` stopped or removed its tray: its item
-@@ -411,4 +473,42 @@ mod tests {
+@@ -394,7 +484,7 @@ pub(crate) fn release(key: u64) {
+
+ #[cfg(test)]
+ mod tests {
+-    use nsh_core::color::rgb;
++    use nsh_core::{Point, color::rgb};
+
+     use super::*;
+
+@@ -411,4 +501,57 @@ mod tests {
          ];
          assert_eq!(plain_title(&colored), None);
      }
@@ -2871,12 +3025,27 @@ index 3abd1b5..b1020cb 100644
 +    fn a_deferred_click_stays_with_its_item_after_the_pointer_moves() {
 +        let primary = NSRect::new(NSPoint::new(1200.0, 876.0), NSSize::new(30.0, 24.0));
 +        let notched = NSRect::new(NSPoint::new(-420.0, 1090.0), NSSize::new(30.0, 24.0));
-+        let anchor = Point::new(-405, -202);
++        let anchor = TrayAnchor {
++            center: Point::new(-405, -202),
++            binding: 1,
++        };
 +        let moved = NSPoint::new(1215.0, 888.0);
 +        assert_eq!(under(notched, moved), None);
-+        assert!(clicked_item(notched, 900.0, anchor));
-+        assert!(!clicked_item(primary, 900.0, anchor));
-+        assert!(clicked_item(primary, 900.0, Point::new(1215, 12)));
++        let updated = next_binding(1, Some(7), 7);
++        assert!(clicked_item(notched, 900.0, anchor, updated));
++        assert!(!clicked_item(primary, 900.0, anchor, updated));
++        let plain = TrayAnchor {
++            center: Point::new(1215, 12),
++            binding: 1,
++        };
++        assert!(clicked_item(primary, 900.0, plain, updated));
++        for previous in [None, Some(8)] {
++            let replacement = next_binding(updated, previous, 7);
++            assert!(
++                !clicked_item(notched, 900.0, anchor, replacement),
++                "replacement in the same slot"
++            );
++        }
 +    }
 +
 +    /// A menu opened while the mouse is on the item, its top edge included,

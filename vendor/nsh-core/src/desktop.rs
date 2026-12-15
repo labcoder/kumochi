@@ -1407,6 +1407,16 @@ impl MenuRole {
     }
 }
 
+/// The status item binding and screen point of a deferred tray click.
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TrayAnchor {
+    /// A point in the clicked item, in whole screen points.
+    pub center: Point<i32>,
+    /// Identifies one continuous ownership of the item, across tooltip changes.
+    pub binding: u32,
+}
+
 /// A desktop command, on a window's root node (the root for the main
 /// window and what is the app's: menus, the tray, global shortcuts).
 #[derive(Debug, Clone, PartialEq)]
@@ -1482,8 +1492,8 @@ pub enum DesktopCommand {
     PopupTrayMenu {
         /// Its items.
         items: Arc<[MenuItem]>,
-        /// A point inside the clicked item, in whole screen points.
-        anchor: Point<i32>,
+        /// The clicked status item.
+        anchor: TrayAnchor,
     },
     /// Closes the context menu [`DesktopCommand::PopupMenu`] showed, if
     /// it is still open, with nothing chosen. The core sends it when the

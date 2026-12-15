@@ -9,7 +9,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use async_channel::Sender;
 use kumochi_shell_core::escape::Escape;
 use kumochi_shell_core::presence::tray::{TrayMenu, TrayPick};
-use nsh_core::Point;
+use nsh_core::desktop::TrayAnchor;
 use nsh_core::element::desktop::{MenuItem, popup_tray_menu, set_tray, tray};
 use nsh_core::element::{Owner, spawn};
 
@@ -40,13 +40,12 @@ fn shown() -> MutexGuard<'static, Shown> {
 
 /// Sets the item with `text` as its tooltip, on the engine thread. A click, primary or secondary
 /// (the vendored backend reports a secondary one, since the item has no menu of its own), asks the
-/// pump for the menu at the center of the clicked item, in whole screen points.
+/// pump for the menu with the clicked item's binding and center.
 pub(super) fn tooltip(text: String, natives: &Sender<NativeEvent>) {
     let natives = natives.clone();
     set_tray(tray().tooltip(text).on_click(move |event| {
-        if let Some(bounds) = event.bounds {
-            let at = bounds.center().map(|p| p.to_device_pixels(1.0).0);
-            natives.try_send(NativeEvent::TrayMenu([at.x, at.y])).ok();
+        if let Some(anchor) = event.anchor {
+            natives.try_send(NativeEvent::TrayMenu(anchor)).ok();
         }
     }));
     shown().set = true;
@@ -70,7 +69,7 @@ pub(super) fn placed(position: usize) {
 /// owns, and tells `natives` what was picked once it closes; with no item, it closes unpicked.
 pub(super) fn menu(
     ticket: Ticket,
-    [x, y]: [i32; 2],
+    anchor: TrayAnchor,
     escape: Option<Escape>,
     root: Owner,
     natives: &Sender<NativeEvent>,
@@ -89,7 +88,7 @@ pub(super) fn menu(
         .map(|row| item(row, &chosen))
         .collect();
     root.run(|| {
-        let closed = popup_tray_menu(items, Point::new(x, y));
+        let closed = popup_tray_menu(items, anchor);
         spawn(async move {
             closed.await;
             let pick = chosen
@@ -208,7 +207,7 @@ impl crate::platform::Dock for super::Mac {
 
     fn tray_menu(
         ticket: Ticket,
-        at: [i32; 2],
+        at: TrayAnchor,
         escape: Option<Escape>,
         root: Owner,
         natives: &Sender<NativeEvent>,
@@ -238,7 +237,7 @@ mod tests {
     };
     use nsh_core::platform::Os;
     use nsh_core::{
-        Command, Core, EventKind, EventPayload, MountBatch, MountItem, PayloadValue, Points,
+        Command, Core, EventKind, EventPayload, MountBatch, MountItem, PayloadValue, Point, Points,
         ROOT_ID, Size,
     };
 
@@ -377,7 +376,7 @@ mod tests {
         }
     }
 
-    type Request = (Ticket, [i32; 2]);
+    type Request = (Ticket, TrayAnchor);
 
     thread_local! {
         static NATIVES: RefCell<Option<Sender<NativeEvent>>> = const { RefCell::new(None) };
@@ -401,6 +400,31 @@ mod tests {
 
     fn chosen(core: &mut Core<TextEngine>, fields: Vec<(&'static str, PayloadValue)>) {
         core.component_event(ROOT_ID, EventKind::Menu, &EventPayload::Map(fields));
+    }
+
+    fn click_item(
+        core: &mut Core<TextEngine>,
+        id: u32,
+        heard: &Receiver<NativeEvent>,
+    ) -> TrayAnchor {
+        let click = ("id", PayloadValue::Number(f64::from(id)));
+        let binding = ("trayBinding", PayloadValue::Number(42.0));
+        let bounds = (
+            "bounds",
+            PayloadValue::Bounds(nsh_core::Bounds::new(
+                Point::new(Points(-420.0), Points(-214.0)),
+                Size::new(Points(30.0), Points(24.0)),
+            )),
+        );
+        chosen(core, vec![click.clone(), binding.clone()]);
+        assert!(heard.is_empty(), "a detached item can't open a menu");
+        chosen(core, vec![click.clone(), bounds.clone()]);
+        assert!(heard.is_empty(), "a location alone isn't a binding");
+        chosen(core, vec![click, binding, bounds]);
+        let NativeEvent::TrayMenu(anchor) = heard.try_recv().expect("the clicked item") else {
+            panic!("not a menu request");
+        };
+        anchor
     }
 
     fn closed(
@@ -459,26 +483,14 @@ mod tests {
         assert!(offer(Some(5)), "the item is set");
         placed(2);
 
-        let click = ("id", PayloadValue::Number(f64::from(item.click)));
-        chosen(&mut core, vec![click.clone()]);
-        assert!(heard.is_empty(), "a detached item can't open a menu");
-        chosen(
-            &mut core,
-            vec![
-                click,
-                (
-                    "bounds",
-                    PayloadValue::Bounds(nsh_core::Bounds::new(
-                        Point::new(Points(-420.0), Points(-214.0)),
-                        Size::new(Points(30.0), Points(24.0)),
-                    )),
-                ),
-            ],
+        let anchor = click_item(&mut core, item.click, &heard);
+        assert_eq!(
+            anchor,
+            TrayAnchor {
+                center: Point::new(-405, -202),
+                binding: 42
+            }
         );
-        let NativeEvent::TrayMenu(anchor) = heard.try_recv().expect("the clicked item") else {
-            panic!("not a menu request");
-        };
-        assert_eq!(anchor, [-405, -202]);
 
         ask.try_send((Ticket::new(1), anchor)).expect("asked");
         core.run_component_tasks();
@@ -489,7 +501,7 @@ mod tests {
                 _ => None,
             })
             .expect("the menu");
-        assert_eq!(at, Point::new(-405, -202));
+        assert_eq!(at, anchor);
         let MenuItem::Action(retry) = &items[0] else {
             panic!("Retry leads: {items:?}");
         };

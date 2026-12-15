@@ -398,7 +398,7 @@ index 37f94db..4b4d2e8 100644
  
      /// Puts `FOCUS_VISIBLE` on the focus while it shows and takes it off
 diff --git a/src/core/components.rs b/src/core/components.rs
-index 3f98e58..b704498 100644
+index 3f98e58..4a7aea3 100644
 --- a/src/core/components.rs
 +++ b/src/core/components.rs
 @@ -1,3 +1,4 @@
@@ -563,7 +563,26 @@ index 3f98e58..b704498 100644
      /// Whether node `id` has a listener for `event` (a JS handler or a Rust
      /// component's), as the platform sees it mounted. The engine skips
      /// nodes without one when it fans a key notification out.
-@@ -10268,3 +10331,48 @@ fn page_content(url: &str) -> bool {
+@@ -9309,7 +9372,17 @@ impl<M: TextEngine> Core<M> {
+                         }),
+                         _ => None,
+                     };
+-                    let result = caught(|| click(bounds));
++                    let event = crate::element::desktop::TrayClickEvent {
++                        bounds,
++                        #[cfg(target_os = "macos")]
++                        anchor: bounds.zip(number("trayBinding")).map(|(bounds, binding)| {
++                            crate::desktop::TrayAnchor {
++                                center: bounds.center().map(|p| p.to_device_pixels(1.0).0),
++                                binding: binding as u32,
++                            }
++                        }),
++                    };
++                    let result = caught(|| click(&event));
+                     self.apply_actions();
+                     if let Err(message) = result {
+                         log::error!(target: "js", "the tray's click failed: {message}");
+@@ -10268,3 +10341,48 @@ fn page_content(url: &str) -> bool {
      url.contains(':')
          && (scheme.eq_ignore_ascii_case("data") || scheme.eq_ignore_ascii_case("blob"))
  }
@@ -4580,10 +4599,27 @@ index 0000000..3c7813f
 +    }
 +}
 diff --git a/src/desktop.rs b/src/desktop.rs
-index b42a664..94cbff3 100644
+index b42a664..21aa4ce 100644
 --- a/src/desktop.rs
 +++ b/src/desktop.rs
-@@ -1477,6 +1477,14 @@ pub enum DesktopCommand {
+@@ -1407,6 +1407,16 @@ impl MenuRole {
+     }
+ }
+
++/// The status item binding and screen point of a deferred tray click.
++#[cfg(target_os = "macos")]
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct TrayAnchor {
++    /// A point in the clicked item, in whole screen points.
++    pub center: Point<i32>,
++    /// Identifies one continuous ownership of the item, across tooltip changes.
++    pub binding: u32,
++}
++
+ /// A desktop command, on a window's root node (the root for the main
+ /// window and what is the app's: menus, the tray, global shortcuts).
+ #[derive(Debug, Clone, PartialEq)]
+@@ -1477,6 +1487,14 @@ pub enum DesktopCommand {
          /// Where its top left corner goes.
          at: Option<Point<Points>>,
      },
@@ -4592,14 +4628,14 @@ index b42a664..94cbff3 100644
 +    PopupTrayMenu {
 +        /// Its items.
 +        items: Arc<[MenuItem]>,
-+        /// A point inside the clicked item, in whole screen points.
-+        anchor: Point<i32>,
++        /// The clicked status item.
++        anchor: TrayAnchor,
 +    },
      /// Closes the context menu [`DesktopCommand::PopupMenu`] showed, if
      /// it is still open, with nothing chosen. The core sends it when the
      /// owner that showed the menu goes, so its choices could no longer
 diff --git a/src/element/desktop.rs b/src/element/desktop.rs
-index 9ec4f2b..6037c29 100644
+index 9ec4f2b..3edc79a 100644
 --- a/src/element/desktop.rs
 +++ b/src/element/desktop.rs
 @@ -1730,7 +1730,7 @@ pub fn set_application_menu(items: impl Into<Option<Vec<MenuItem>>>) {
@@ -4623,10 +4659,10 @@ index 9ec4f2b..6037c29 100644
  }
 
 -fn popup(items: Vec<MenuItem>, at: Option<Point<Points>>) -> Answer<()> {
-+/// As [`popup_menu`], but attached to the status item clicked at `anchor`
-+/// (screen points from [`TrayClickEvent::bounds`]). Dismissed if it is gone.
++/// As [`popup_menu`], but attached to the clicked status item
++/// ([`TrayClickEvent::anchor`]). Dismissed if it is gone.
 +#[cfg(target_os = "macos")]
-+pub fn popup_tray_menu(items: Vec<MenuItem>, anchor: Point<i32>) -> Answer<()> {
++pub fn popup_tray_menu(items: Vec<MenuItem>, anchor: desktop::TrayAnchor) -> Answer<()> {
 +    if super::access().is_some_and(|access| !access.allows_application()) {
 +        let (answer, slot) = Answer::new();
 +        slot.borrow_mut().deliver(());
@@ -4645,7 +4681,7 @@ index 9ec4f2b..6037c29 100644
      let (answer, slot) = Answer::new();
      if !desktop_os() {
          slot.borrow_mut().deliver(());
-@@ -1789,9 +1810,6 @@ fn popup(items: Vec<MenuItem>, at: Option<Point<Points>>) -> Answer<()> {
+@@ -1789,10 +1810,7 @@ fn popup(items: Vec<MenuItem>, at: Option<Point<Points>>) -> Answer<()> {
              }
          }
      });
@@ -4656,3 +4692,79 @@ index 9ec4f2b..6037c29 100644
 +    super::desktop_command(command(items.into()));
      answer
  }
+
+@@ -1805,6 +1823,9 @@ pub struct TrayClickEvent {
+     /// beside it. `None` when the system does not say where the icon is
+     /// (always on Linux).
+     pub bounds: Option<Bounds<Points>>,
++    /// The clicked item for [`popup_tray_menu`], if it was attached.
++    #[cfg(target_os = "macos")]
++    pub anchor: Option<desktop::TrayAnchor>,
+ }
+
+ /// The app's icon in the system tray, for [`set_tray`] (TS:
+@@ -1821,7 +1842,7 @@ pub struct Tray {
+     on_click: Option<TrayClick>,
+ }
+
+-type TrayClick = Rc<dyn Fn(&TrayClickEvent)>;
++pub(crate) type TrayClick = Rc<dyn Fn(&TrayClickEvent)>;
+
+ /// A tray icon to give to [`set_tray`]: the app's icon, its name as the
+ /// tooltip, no menu.
+@@ -1933,8 +1954,7 @@ pub fn set_tray(tray: impl Into<Option<Tray>>) {
+     let items = decode(tray.menu, super::os() == Os::MacOs, &owner, &mut handlers);
+     let click = tray.on_click.map(|f| {
+         let id = menus.borrow_mut().next_id();
+-        let handler: super::menus::TrayClickHandler =
+-            Rc::new(move |bounds| owner.run(|| f(&TrayClickEvent { bounds })));
++        let handler: TrayClick = Rc::new(move |event| owner.run(|| f(event)));
+         (id, handler)
+     });
+     let command = desktop::Tray {
+diff --git a/src/element/menus.rs b/src/element/menus.rs
+index ebc42bf..b18b424 100644
+--- a/src/element/menus.rs
++++ b/src/element/menus.rs
+@@ -16,11 +16,8 @@
+
+ use std::rc::Rc;
+
+-use super::task::AnswerSlot;
+-use crate::{
+-    desktop::Shortcut,
+-    geometry::{Bounds, Points},
+-};
++use super::{desktop::TrayClick, task::AnswerSlot};
++use crate::desktop::Shortcut;
+
+ /// A menu item's handler.
+ pub(crate) type MenuHandler = Rc<dyn Fn()>;
+@@ -52,7 +49,7 @@ pub(crate) struct ViewMenus {
+     /// The tray's menu handlers.
+     pub(crate) tray: Vec<(u32, MenuHandler)>,
+     /// The tray click's id and handler.
+-    pub(crate) tray_click: Option<(u32, TrayClickHandler)>,
++    pub(crate) tray_click: Option<(u32, TrayClick)>,
+     /// Counts the trays set, as `app_generation`.
+     pub(crate) tray_generation: u64,
+     /// The global shortcuts registered.
+@@ -69,9 +66,6 @@ pub(crate) struct AppMenu {
+     pub(crate) labels: crate::desktop::MenuLabels,
+ }
+
+-/// The tray click's handler, given the icon's frame on the screen.
+-pub(crate) type TrayClickHandler = Rc<dyn Fn(Option<Bounds<Points>>)>;
+-
+ /// A global shortcut a view registered.
+ pub(crate) struct Global {
+     pub(crate) id: u32,
+@@ -107,7 +101,7 @@ impl ViewMenus {
+     }
+
+     /// The tray click's handler, when `id` is its.
+-    pub(crate) fn tray_click(&self, id: u32) -> Option<TrayClickHandler> {
++    pub(crate) fn tray_click(&self, id: u32) -> Option<TrayClick> {
+         self.tray_click
+             .as_ref()
+             .filter(|(i, _)| *i == id)

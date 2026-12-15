@@ -172,6 +172,8 @@ pub(crate) struct Chrome {
     /// (`DesktopCommand::SetQuitOnRequest(false)`): the Quit item and
     /// Command-Q ask it ([`ask_quit`]).
     pub(crate) asks_quit: Cell<bool>,
+    /// Advances when this surface acquires the status item, not when it updates it.
+    pub(crate) tray_binding: Cell<u32>,
     /// The context menus the core asked for ([`DesktopCommand::PopupMenu`]),
     /// counted: each shows from the run loop later, unless a
     /// [`DesktopCommand::ClosePopupMenu`] came first.
@@ -1011,16 +1013,13 @@ pub(crate) fn command(surface: &Rc<Surface>, command: &DesktopCommand) {
         DesktopCommand::PopupMenu { items, at } => {
             let at = at.map(|p| (p.x.0, p.y.0));
             queue_popup(surface, items.clone(), move |surface, menu| {
-                context_menu(surface, menu, at);
+                context_menu(surface, menu, at)
             });
         }
         DesktopCommand::PopupTrayMenu { items, anchor } => {
             let anchor = *anchor;
-            let target = crate::tray::target(surface);
             queue_popup(surface, items.clone(), move |surface, menu| {
-                if let Some(status) = &target {
-                    crate::tray::popup(surface, status, anchor, menu);
-                }
+                crate::tray::popup(surface, anchor, menu)
             });
         }
         // The owner that showed it went: the menu closes, or does not show
@@ -1953,7 +1952,7 @@ pub(crate) fn close_open_menu() -> Result<(), String> {
 fn queue_popup(
     surface: &Surface,
     items: Arc<[MenuItem]>,
-    show: impl Fn(&Rc<Surface>, &NSMenu) + 'static,
+    show: impl Fn(&Rc<Surface>, &NSMenu) -> bool + 'static,
 ) {
     let key = surface.key();
     let chrome = &surface.chrome;
@@ -1976,7 +1975,7 @@ fn queue_popup(
 /// Shows a context menu at `at` (root coordinates) or at the mouse, in
 /// the window the last pointer event was in (the main one, or a window of
 /// the app's own, whose content `at` is in then).
-fn context_menu(surface: &Rc<Surface>, menu: &NSMenu, at: Option<(f32, f32)>) {
+fn context_menu(surface: &Rc<Surface>, menu: &NSMenu, at: Option<(f32, f32)>) -> bool {
     let root = crate::input::event_root(surface);
     let root = root.ns();
     // The root view is flipped: y goes down, as the app's. Without a
@@ -1997,7 +1996,9 @@ fn context_menu(surface: &Rc<Surface>, menu: &NSMenu, at: Option<(f32, f32)>) {
         (Some(under), _) => under,
         (None, Some((x, y))) => NSPoint::new(x as f64, y as f64),
         (None, None) => {
-            let Some(window) = root.window() else { return };
+            let Some(window) = root.window() else {
+                return false;
+            };
             let in_window = window.convertPointFromScreen(NSEvent::mouseLocation());
             root.convertPoint_fromView(in_window, None)
         }
@@ -2007,9 +2008,14 @@ fn context_menu(surface: &Rc<Surface>, menu: &NSMenu, at: Option<(f32, f32)>) {
         location,
         under_item.is_none().then_some(root),
     );
+    true
 }
 
-fn popup(surface: &Rc<Surface>, items: &[MenuItem], show: impl FnOnce(&Rc<Surface>, &NSMenu)) {
+fn popup(
+    surface: &Rc<Surface>,
+    items: &[MenuItem],
+    show: impl FnOnce(&Rc<Surface>, &NSMenu) -> bool,
+) {
     // Kept while the menu is open: an icon that arrives then shows at once.
     let mut loads = Vec::new();
     let menu = menu(surface, "", items, &mut loads);
@@ -2017,26 +2023,40 @@ fn popup(surface: &Rc<Surface>, items: &[MenuItem], show: impl FnOnce(&Rc<Surfac
     OPEN_MENU.with(|open| *open.borrow_mut() = Some(menu.clone()));
     let before = surface.chrome.open_popup.replace(Some(menu.clone()));
     // Returns once the menu closed (the chosen item's action sent).
-    show(surface, &menu);
+    let tracked = show(surface, &menu);
     surface.chrome.open_popup.replace(before);
     drop(loads);
     #[cfg(feature = "dev")]
     OPEN_MENU.with(|open| open.borrow_mut().take());
+    if let Some(closed) = finish_popup(
+        tracked,
+        surface.chrome.popup_closed_by_core.replace(false),
+        || {
+            crate::input::cancel_pointer(surface);
+        },
+    ) {
+        surface.event(ROOT_ID, EventKind::Menu, closed);
+    }
+}
+
+fn finish_popup(
+    tracked: bool,
+    closed_by_core: bool,
+    cancel_pointer: impl FnOnce(),
+) -> Option<EventPayload> {
     // A menu opened during a press (`onPressDown`, a long press) took its
     // release: the press ends here, or the view would stay pressed.
-    crate::input::cancel_pointer(surface);
-    if surface.chrome.popup_closed_by_core.replace(false) {
-        return;
+    if tracked {
+        cancel_pointer();
+    }
+    if closed_by_core {
+        return None;
     }
     // The app's `Menu.popup` promise settles.
-    surface.event(
-        ROOT_ID,
-        EventKind::Menu,
-        EventPayload::Map(vec![
-            ("id", PayloadValue::Number(0.0)),
-            ("closed", PayloadValue::Bool(true)),
-        ]),
-    );
+    Some(EventPayload::Map(vec![
+        ("id", PayloadValue::Number(0.0)),
+        ("closed", PayloadValue::Bool(true)),
+    ]))
 }
 
 /// The root view moved to a window, or the window changed: a hidden title
@@ -2059,6 +2079,27 @@ pub(crate) fn window_changed(surface: &Surface) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_declined_popup_closes_without_consuming_the_app_press() {
+        let mut press = Some(7);
+        let close = finish_popup(false, false, || press = None);
+        assert_eq!(press.take(), Some(7));
+        let Some(EventPayload::Map(fields)) = close else {
+            panic!("missing dismissal")
+        };
+        assert_eq!(
+            fields,
+            vec![
+                ("id", PayloadValue::Number(0.0)),
+                ("closed", PayloadValue::Bool(true))
+            ]
+        );
+
+        let mut press = Some(8);
+        assert!(finish_popup(true, true, || press = None).is_none());
+        assert_eq!(press, None);
+    }
 
     /// The first bar takes the bundle's language, and English bundles keep
     /// the default labels (#3770).

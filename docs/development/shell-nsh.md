@@ -261,8 +261,8 @@ The pop-out and the quit question still answer dormant.
 **The menu bar item.** `macos/tray.rs` shows the tray through NativeShell's `set_tray`. It's set by
 `Dock::tooltip`, which the root's status effect calls on the engine thread, so the item exists
 from the root's mount, while the link is still starting.
-- **Clicks.** The item has no permanent menu. A click sends `TrayMenu` with the center of the
-  clicked item in screen points. The pump admits the menu, holding capture, as it does on Windows.
+- **Clicks.** The item has no permanent menu. A click sends `TrayMenu` with the clicked item's
+  binding and center in screen points. The pump admits the menu, holding capture, as it does on Windows.
   `Dock::tray_menu` then opens `popup_tray_menu` for that item, even if the pointer has moved.
   AppKit fits the menu below the menu bar, including on a notched display. A missing target
   dismisses the menu instead of opening it elsewhere. `MenuClosed` carries the pick or dismissal.
@@ -3394,10 +3394,12 @@ The macOS backend's `tray::under_item` (OSC-1468) places an ordinary unpositione
 below the status window while the pointer is on it. That is not a deferred tray click: the
 pointer can move during admission, and a status window's bottom need not be the menu bar's.
 The Rust `nsh-core` patch adds a macOS-only `PopupTrayMenu` command (OSC-1740) using the same
-menu handlers, icon checks, owner cancellation and close answer as a context menu. The backend
-retains the surface's status item across run-loop dispatch and checks ownership, identity and
-the clicked point against its live window. It temporarily attaches the menu to the item and
-restores the current binding when tracking returns. The backend also reports a secondary click on an item with no menu
+menu handlers, icon checks, owner cancellation and close answer as a context menu. A surface's
+binding changes when it acquires the item, not on a tooltip update. At dispatch the backend
+checks ownership, that binding and the clicked point against the live window, so a replacement
+in the same slot cannot inherit the click. It temporarily attaches the menu and restores the
+current binding when tracking returns. A refusal still answers unpicked, but only tracking can
+consume an app press. The backend also reports a secondary click on an item with no menu
 of its own like a primary one (`tray::opens_menu`, OSC-1433); upstream sends it to that menu, so
 Kumochi's item, which has none, never heard it. The patch also gives Chat the typed reader samples the Windows
 backend sends (OSC-1672). The Mac backend has its own scroll engine, which only reported
