@@ -611,10 +611,6 @@ fn a_shader_refused_after_mount_shows_the_plain_body_and_both_eyes() {
     assert_ne!(body, left);
 }
 
-/// Kumo waits for the cloud's first shaded frame: nothing stands in for a frame that comes within
-/// 500 ms, and past that the plain Kumo (its view, the silhouette's four shapes and two eyes)
-/// stands in until the frame deletes it. Mutation: drop the `late` gate, a bound that never
-/// fires, or never set `ready`.
 /// The pop-out window's header Kumo is the shaded cloud, which sleeps at rest with no blink and
 /// moves when the state changes (OSC-1734). Mutation: mount the still plain Kumo, read the input
 /// in focus, or drop the facts from what it reads.
@@ -646,6 +642,10 @@ fn the_window_header_s_kumo_is_shaded_sleeps_at_rest_and_follows_the_state() {
     assert_eq!(thinking, 20, "thinking draws on each step after it starts");
 }
 
+/// Kumo waits for the cloud's first shaded frame: nothing stands in for a frame that comes within
+/// 500 ms, and past that the plain Kumo (its view, the silhouette's four shapes and two eyes)
+/// stands in until the frame deletes it. Mutation: drop the `late` gate, a bound that never
+/// fires, or never set `ready`.
 #[test]
 fn kumo_waits_for_its_first_shaded_frame_and_shows_the_plain_one_only_past_the_bound() {
     fn count(items: &[MountItem], kind: fn(&MountItem) -> bool) -> usize {
