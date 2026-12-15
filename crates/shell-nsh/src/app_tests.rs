@@ -14,11 +14,13 @@ use super::*;
 mod mac_switcher {
     use super::*;
     use crate::platform::TextEngine;
+    use crate::platform::macos::POLICIES;
     use kumochi_shell_core::onboarding::Welcome;
     use kumochi_shell_core::presence::wanted::{Effect, Event, Surfaces, Tab};
     use kumochi_shell_core::voice::level::VoiceLevel;
     use nsh_core::desktop::{CloseReason, DesktopCommand, WindowEvent, WindowRequest, WindowState};
     use nsh_core::{Command, EventKind, EventPayload, NodeId};
+    use nsh_platform_macos::objc2_app_kit::NSApplicationActivationPolicy as Policy;
 
     struct Setup;
 
@@ -97,8 +99,7 @@ mod mac_switcher {
         let _ = core.commit();
     }
 
-    #[test]
-    fn a_dock_reopen_reaches_the_minimized_welcome_window_but_prefers_a_shown_popout() {
+    fn mounted() -> (Core<TextEngine>, NodeId, NodeId) {
         let mut core = Core::new(
             TextEngine::default(),
             Size::new(Points(440.0), Points(620.0)),
@@ -118,6 +119,13 @@ mod mac_switcher {
         let welcome = opened["welcome"];
         let popout = opened["popout"];
         assert!(reopen(&mut core).is_empty(), "neither window has arrived");
+        assert_eq!(POLICIES.take(), [Policy::Accessory]);
+        (core, welcome, popout)
+    }
+
+    #[test]
+    fn a_dock_reopen_reaches_the_minimized_welcome_window_but_prefers_a_shown_popout() {
+        let (mut core, welcome, popout) = mounted();
         let mut minimized = WindowState::default();
         minimized.minimized = true;
         let mut shown = WindowState::default();
@@ -127,6 +135,7 @@ mod mac_switcher {
             reason: CloseReason::default(),
         };
         notify(&mut core, welcome, state(minimized));
+        assert_eq!(POLICIES.take(), [Policy::Regular]);
         assert_eq!(reopen(&mut core), [welcome]);
         notify(&mut core, popout, state(shown));
         assert_eq!(reopen(&mut core), [popout]);
@@ -135,11 +144,42 @@ mod mac_switcher {
         assert_eq!(reopen(&mut core), [popout], "Welcome retired");
         notify(&mut core, popout, state(shown));
         assert_eq!(reopen(&mut core), [popout]);
+        assert_eq!(POLICIES.take(), [] as [Policy; 0]);
         notify(&mut core, popout, close);
+        assert_eq!(POLICIES.take(), [Policy::Accessory]);
         assert!(
             reopen(&mut core).is_empty(),
             "a hiding pop-out stays retired"
         );
+    }
+
+    #[test]
+    fn welcome_waits_for_first_show_but_stays_switchable_through_app_hide() {
+        let (mut core, welcome, popout) = mounted();
+        let state = |state| WindowEvent::State(Box::new(state));
+        let hidden = WindowState::default();
+        let mut shown = hidden;
+        shown.visible = true;
+        let mut minimized = hidden;
+        minimized.minimized = true;
+        let close = WindowEvent::ClosePress {
+            reason: CloseReason::default(),
+        };
+        notify(&mut core, welcome, state(hidden));
+        let pending = POLICIES.take();
+        notify(&mut core, popout, state(shown));
+        notify(&mut core, popout, state(minimized));
+        assert_eq!(reopen(&mut core), [popout], "Welcome is still pending");
+        assert!(pending.is_empty(), "a pre-frame state must stay accessory");
+        assert_eq!(POLICIES.take(), [Policy::Regular]);
+        notify(&mut core, welcome, state(shown));
+        notify(&mut core, welcome, state(hidden));
+        notify(&mut core, popout, close.clone());
+        assert_eq!(reopen(&mut core), [welcome], "Hide is not retirement");
+        assert_eq!(POLICIES.take(), [] as [Policy; 0]);
+        notify(&mut core, welcome, close);
+        assert_eq!(POLICIES.take(), [Policy::Accessory]);
+        assert_eq!(reopen(&mut core), [] as [NodeId; 0]);
     }
 }
 

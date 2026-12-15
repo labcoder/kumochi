@@ -216,7 +216,14 @@ fn activation_policy(windows: &NormalWindows) -> NSApplicationActivationPolicy {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static POLICIES: std::cell::RefCell<Vec<NSApplicationActivationPolicy>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 fn apply_policy(policy: NSApplicationActivationPolicy) {
+    #[cfg(test)]
+    POLICIES.with_borrow_mut(|policies| policies.push(policy));
     let applied = run_on_main_thread(move || {
         let mtm = MainThreadMarker::new().expect("the platform runs this on the main thread");
         let app = NSApplication::sharedApplication(mtm);

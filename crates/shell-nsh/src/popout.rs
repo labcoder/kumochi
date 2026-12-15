@@ -116,9 +116,12 @@ impl Popout {
         })
     }
 
-    pub(super) fn switchable(&self) -> Option<WindowRef> {
+    pub(super) fn switchable(&self) -> Option<(WindowState, WindowRef)> {
         match self.life.get()?.stage {
-            Stage::Shown | Stage::Minimized => self.window.borrow().clone(),
+            Stage::Shown | Stage::Minimized => {
+                let window = self.window.borrow().clone()?;
+                Some((window.state()?, window))
+            }
             Stage::Opening | Stage::Hiding => None,
         }
     }
