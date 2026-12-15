@@ -23,8 +23,10 @@ use kumochi_shell_core::presence::role::{Report, Role};
 use kumochi_shell_core::voice::gates::CutView;
 use nsh_core::NodeId;
 use nsh_core::desktop::QuitRequestOptions;
-use nsh_core::element::Root;
+use nsh_core::element::desktop::on_reopen;
+use nsh_core::element::{Root, blocking, computed, effect, run_on_main_thread, spawn};
 use nsh_platform_macos::objc2::MainThreadMarker;
+use nsh_platform_macos::objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
 use nsh_platform_macos::objc2_foundation::{NSUserDefaults, ns_string};
 use nsh_platform_macos::{
     ActivationPolicy, AppOptions, AppSource, CacheOptions, Components, run_app,
@@ -32,7 +34,7 @@ use nsh_platform_macos::{
 
 use super::dormant::Dormant;
 use super::shell::NativeEvent;
-use super::{EscapeSource, Host, Keys, Scheme, Timers};
+use super::{EscapeSource, Host, Keys, NormalWindows, Scheme, Timers};
 use crate::launch::{Launch, LaunchError};
 
 mod binding;
@@ -156,12 +158,29 @@ impl Host for Mac {
         QuitRequestOptions::default().system(true)
     }
 
+    fn watch_normal_windows(windows: impl Fn() -> NormalWindows + Clone + 'static) {
+        let open = windows.clone();
+        let policy = computed(move || activation_policy(&open()));
+        effect(move || apply_policy(policy.get()));
+        on_reopen(move || {
+            let target = windows()
+                .into_iter()
+                .flatten()
+                .min_by_key(|(state, _)| (!state.focused, state.minimized));
+            if let Some((state, window)) = target
+                && !state.focused
+            {
+                window.focus();
+            }
+        });
+    }
+
     /// Empties the slot: the log closes, then the lock is released.
     fn release() {
         slot().end();
     }
 
-    /// Runs the app on the main thread, with no Dock icon or app menu, until it quits; a logout's
+    /// Starts the app on the main thread as an accessory until a normal window opens; a logout's
     /// quit ends the process in `AppKit` instead.
     fn run(root: Root) -> ExitCode {
         let components = Components::default();
@@ -187,6 +206,29 @@ impl Host for Mac {
         }
         ending
     }
+}
+
+fn activation_policy(windows: &NormalWindows) -> NSApplicationActivationPolicy {
+    if windows.iter().any(Option::is_some) {
+        NSApplicationActivationPolicy::Regular
+    } else {
+        NSApplicationActivationPolicy::Accessory
+    }
+}
+
+fn apply_policy(policy: NSApplicationActivationPolicy) {
+    let applied = run_on_main_thread(move || {
+        let mtm = MainThreadMarker::new().expect("the platform runs this on the main thread");
+        let app = NSApplication::sharedApplication(mtm);
+        app.activationPolicy() == policy || app.setActivationPolicy(policy)
+    });
+    spawn(async move {
+        if !matches!(applied.await, Ok(true)) {
+            drop(blocking(|| {
+                tracing::warn!("could not update the app's Dock presence");
+            }));
+        }
+    });
 }
 
 /// First light's Dev diagnostic. Profile recovery and a busy history can stop the brain after first
@@ -384,6 +426,29 @@ mod tests {
     use nsh_core::{Command, Core, EventKind, EventPayload, MountItem, Points, Size};
 
     use super::*;
+
+    #[test]
+    fn the_last_normal_window_leaves_the_switcher_only_when_retired() {
+        use NSApplicationActivationPolicy as Policy;
+        use nsh_core::desktop::WindowState;
+        use nsh_core::element::desktop::main_window;
+
+        let mut shown = WindowState::default();
+        shown.visible = true;
+        let mut minimized = WindowState::default();
+        minimized.minimized = true;
+        let window = |state| Some((state, main_window()));
+        for open in [
+            [window(shown), None],
+            [window(shown), window(shown)],
+            [None, window(minimized)],
+            [None, window(shown)],
+            [None, window(WindowState::default())],
+        ] {
+            assert_eq!(activation_policy(&open), Policy::Regular);
+        }
+        assert_eq!(activation_policy(&[None, None]), Policy::Accessory);
+    }
 
     #[test]
     fn only_a_brain_started_on_the_replay_gets_its_model_chosen() {

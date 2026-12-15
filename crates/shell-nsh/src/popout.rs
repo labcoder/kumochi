@@ -116,6 +116,13 @@ impl Popout {
         })
     }
 
+    pub(super) fn switchable(&self) -> Option<WindowRef> {
+        match self.life.get()?.stage {
+            Stage::Shown | Stage::Minimized => self.window.borrow().clone(),
+            Stage::Opening | Stage::Hiding => None,
+        }
+    }
+
     pub(super) fn ask(self: &Rc<Self>, ask: WindowAsk) {
         match ask {
             WindowAsk::Show { generation, tab } => self.show(generation, tab),

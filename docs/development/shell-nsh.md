@@ -96,8 +96,16 @@ after that, or after the quit, nothing fills it again. The link never relaunches
 Retry: its `Failed` quits, and so does an erase, which ends it `Lost`; the owner opens the app
 again (a `shortcut:` until a relaunch owner is chosen).
 
-`Mac::run` runs `run_app` on the main thread as an accessory app (no Dock icon or app menu),
-with NativeShell's image cache off and the dock's and the typing panel's markers as its native components. The root asks NativeShell for
+`Mac::run` starts `run_app` on the main thread as an accessory app (no Dock icon or app menu),
+with NativeShell's image cache off and the dock's and the typing panel's markers as its native components.
+The shared root supplies the app window (including Welcome) and the Chat/Settings pop-out to the
+Mac switcher. NativeShell's `taskbar` attribute alone doesn't put the app in the macOS Dock:
+the switcher asks AppKit for regular activation policy while either window is open, and accessory
+again when the last one closes or returns to the dock. A pending open doesn't count. Minimizing,
+switching away or hiding the entire app doesn't retire a window. A Dock reopen focuses an existing
+normal window, preferring a non-minimized one, never the ambient dock, panel or quit dialog.
+
+The root asks NativeShell for
 the system's quit requests too, so logout, restart and shutdown run the one quit. The quit's last
 step, `Host::release`, empties the slot on the blocking pool: the log closes, then the lock is
 released. The quit writes nothing after it; a later line from NativeShell's teardown or the link's

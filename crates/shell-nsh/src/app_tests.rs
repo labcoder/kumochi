@@ -10,6 +10,139 @@ use nsh_core::{Core, MountItem, NativeProps, Points, Size, WebSource};
 
 use super::*;
 
+#[cfg(target_os = "macos")]
+mod mac_switcher {
+    use super::*;
+    use crate::platform::TextEngine;
+    use kumochi_shell_core::onboarding::Welcome;
+    use kumochi_shell_core::presence::wanted::{Effect, Event, Surfaces, Tab};
+    use kumochi_shell_core::voice::level::VoiceLevel;
+    use nsh_core::desktop::{CloseReason, DesktopCommand, WindowEvent, WindowRequest, WindowState};
+    use nsh_core::{Command, EventKind, EventPayload, NodeId};
+
+    struct Setup;
+
+    impl Component for Setup {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            let (natives, reports) = async_channel::unbounded();
+            let root = Owner::current();
+            let settings = Settings::new(shortcut_section);
+            let popout = popout::Popout::new(
+                root,
+                natives.clone(),
+                surface_view::ViewState::new(),
+                signal(Mood::Ready),
+                settings,
+                HeaderKumo {
+                    facts: computed(|| shell::Told::UNLINKED),
+                    spoken: VoiceLevel::default(),
+                },
+            );
+            let show = app_shower(root, natives, settings, Rc::clone(&popout));
+            show(Screen {
+                page: Page::Welcome(Welcome::Greeting),
+                window: 1,
+                ..Screen::default()
+            });
+            spawn(async move {
+                while let Ok(event) = reports.recv().await {
+                    if matches!(event, NativeEvent::Erase(Press::Close { window: 1 })) {
+                        show(Screen::default());
+                        break;
+                    }
+                }
+            });
+            let [Some(Effect::ShowWindow { generation, tab }), ..] =
+                Surfaces::default().step(Instant::now(), Event::OpenWindow(Tab::Settings))
+            else {
+                panic!("Settings requested a pop-out");
+            };
+            popout.ask(shell::WindowAsk::Show { generation, tab });
+            view()
+        }
+    }
+
+    fn commands(core: &mut Core<TextEngine>) -> impl Iterator<Item = (NodeId, DesktopCommand)> {
+        core.commit()
+            .into_iter()
+            .flat_map(|batch| batch.items)
+            .filter_map(|item| match item {
+                MountItem::Command {
+                    id,
+                    command: Command::Desktop(command),
+                } => Some((id, *command)),
+                _ => None,
+            })
+    }
+
+    fn reopen(core: &mut Core<TextEngine>) -> Vec<NodeId> {
+        core.reopened();
+        commands(core)
+            .filter_map(|(id, command)| {
+                (command == DesktopCommand::Request(WindowRequest::Focus)).then_some(id)
+            })
+            .collect()
+    }
+
+    fn notify(core: &mut Core<TextEngine>, id: NodeId, event: WindowEvent) {
+        core.component_event(
+            id,
+            EventKind::Window,
+            &EventPayload::Window(Box::new(event)),
+        );
+        core.run_component_tasks();
+        let _ = core.commit();
+    }
+
+    #[test]
+    fn a_dock_reopen_reaches_the_minimized_welcome_window_but_prefers_a_shown_popout() {
+        let mut core = Core::new(
+            TextEngine::default(),
+            Size::new(Points(440.0), Points(620.0)),
+        );
+        core.set_environment(nsh_core::element::Environment {
+            os: nsh_core::platform::Os::MacOs,
+            ..Default::default()
+        });
+        core.set_tokens(theme::tokens().expect("the product theme"));
+        core.mount_root(&Root::of::<Setup>());
+        let opened: std::collections::HashMap<_, _> = commands(&mut core)
+            .filter_map(|(id, command)| match command {
+                DesktopCommand::OpenWindow(open) => Some((open.options.id, id)),
+                _ => None,
+            })
+            .collect();
+        let welcome = opened["welcome"];
+        let popout = opened["popout"];
+        assert!(reopen(&mut core).is_empty(), "neither window has arrived");
+        let mut minimized = WindowState::default();
+        minimized.minimized = true;
+        let mut shown = WindowState::default();
+        shown.visible = true;
+        let state = |state| WindowEvent::State(Box::new(state));
+        let close = WindowEvent::ClosePress {
+            reason: CloseReason::default(),
+        };
+        notify(&mut core, welcome, state(minimized));
+        assert_eq!(reopen(&mut core), [welcome]);
+        notify(&mut core, popout, state(shown));
+        assert_eq!(reopen(&mut core), [popout]);
+        notify(&mut core, welcome, close.clone());
+        notify(&mut core, popout, state(minimized));
+        assert_eq!(reopen(&mut core), [popout], "Welcome retired");
+        notify(&mut core, popout, state(shown));
+        assert_eq!(reopen(&mut core), [popout]);
+        notify(&mut core, popout, close);
+        assert!(
+            reopen(&mut core).is_empty(),
+            "a hiding pop-out stays retired"
+        );
+    }
+}
+
 /// The replay follows each system's shell rows: a Windows Gate shell and Mac first light's Dev
 /// debug shell replay only with the flag, and a Windows release shell never. The live presenter
 /// follows a stage that hosts, so a release shell's normal app draws too, and Mac first light's
