@@ -1,3 +1,4 @@
+// Modified for Kumochi: retire sensitive navigation pictures (docs/development/shell-nsh.md).
 //! Shader views: the layer [`MountItem::Shader`](nsh_core::MountItem)
 //! mounts on a view, rendered by `nsh_engine::shader` and shown as the contents of
 //! a sublayer under the view's children, clipped to its rounded box as a
@@ -2019,7 +2020,6 @@ fn rgba_image<'a>(
 /// it with its motion, [`LINGER`] after the shader's run.
 pub(crate) struct NavOverlay {
     view: RefCell<ShaderView>,
-    layer: Retained<CALayer>,
     host: NshView,
     upper: Retained<objc2_app_kit::NSView>,
     /// What the upper side shows, when it is a picture navigation hosts
@@ -2042,6 +2042,56 @@ pub(crate) struct NavOverlay {
 pub(crate) struct Mark {
     host: Retained<objc2_app_kit::NSView>,
     dirty: Cell<bool>,
+    layer: Retained<CALayer>,
+    retired: Cell<bool>,
+}
+
+impl Mark {
+    fn new(surface: &Surface, host: &NshView) -> Rc<Self> {
+        let mark = Rc::new(Self {
+            host: Retained::from(host.ns()),
+            dirty: Cell::new(false),
+            layer: CALayer::new(),
+            retired: Cell::new(false),
+        });
+        surface
+            .shaders
+            .overlays
+            .borrow_mut()
+            .push(Rc::downgrade(&mark));
+        mark
+    }
+
+    pub(crate) fn retired(&self) -> bool {
+        self.retired.get()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn detached_output(surface: &Surface, host: &NshView) -> Rc<Self> {
+        let mark = Self::new(surface, host);
+        host.ns().layer().unwrap().addSublayer(&mark.layer);
+        mark
+    }
+
+    #[cfg(test)]
+    pub(crate) fn attached(&self) -> bool {
+        self.layer.superlayer().is_some()
+    }
+}
+
+pub(crate) fn retire_overlays(surface: &Surface, owner: &NshView, pad: &objc2_app_kit::NSView) {
+    for mark in surface
+        .shaders
+        .overlays
+        .borrow()
+        .iter()
+        .filter_map(Weak::upgrade)
+    {
+        if !mark.retired() && (owner.is_within(&mark.host) || pad.isDescendantOf(&mark.host)) {
+            mark.retired.set(true);
+            crate::surface::quiet(|| mark.layer.removeFromSuperlayer());
+        }
+    }
 }
 
 impl NavOverlay {
@@ -2064,19 +2114,10 @@ impl NavOverlay {
         let mut view = surface_view();
         view.set_layer(Some(shader.layer.clone()));
         view.set_size(size, picture.2 as f32);
-        let mark = Rc::new(Mark {
-            host: Retained::from(host.ns()),
-            dirty: Cell::new(false),
-        });
-        surface
-            .shaders
-            .overlays
-            .borrow_mut()
-            .push(Rc::downgrade(&mark));
+        let mark = Mark::new(surface, host);
         sync_picturing(surface);
         let overlay = NavOverlay {
             view: RefCell::new(view),
-            layer: CALayer::new(),
             host: host.clone(),
             upper: Retained::from(upper),
             image,
@@ -2089,9 +2130,10 @@ impl NavOverlay {
         };
         // SAFETY: an immutable Core Animation constant.
         overlay
+            .mark
             .layer
             .setContentsGravity(unsafe { kCAGravityResize });
-        overlay.layer.setZPosition(OVER);
+        overlay.mark.layer.setZPosition(OVER);
         // Until its first frame: what showed. Coming, the lower side (the
         // host as it is, the upper side left out); going, the views at rest
         // show it (the upper side on top).
@@ -2108,13 +2150,15 @@ impl NavOverlay {
             .flatten();
         let contents = image.as_deref().map(crate::decor::image_object);
         crate::surface::quiet(|| {
-            overlay.layer.setFrame(CGRect::new(
+            overlay.mark.layer.setFrame(CGRect::new(
                 CGPoint::new(0.0, 0.0),
                 CGSize::new(size.width.0 as f64, size.height.0 as f64),
             ));
             // SAFETY: a CGImage is a valid `contents` object.
-            unsafe { overlay.layer.setContents(contents.as_deref()) };
-            layer.addSublayer(&overlay.layer);
+            unsafe { overlay.mark.layer.setContents(contents.as_deref()) };
+            if !overlay.mark.retired() {
+                layer.addSublayer(&overlay.mark.layer);
+            }
         });
         Some(overlay)
     }
@@ -2134,12 +2178,12 @@ impl NavOverlay {
         let canvas = Canvas::of(canvas, self.picture)?;
         Some(canvas.render(&host, (0.0, 0.0), |context| {
             use objc2_core_graphics::CGContext;
-            let hidden = (upper.isHidden(), self.layer.isHidden());
+            let hidden = (upper.isHidden(), self.mark.layer.isHidden());
             upper.setHidden(true);
-            self.layer.setHidden(true);
+            self.mark.layer.setHidden(true);
             host.renderInContext(context);
             upper.setHidden(hidden.0);
-            self.layer.setHidden(hidden.1);
+            self.mark.layer.setHidden(hidden.1);
             if with_upper {
                 CGContext::save_g_state(Some(context));
                 CGContext::translate_ctm(Some(context), at.x, at.y);
@@ -2180,6 +2224,9 @@ impl NavOverlay {
     /// clock ended it renders nothing more and shows the frames still on
     /// their way ([`LINGER`] keeps it up for them).
     pub(crate) fn tick(&self, surface: &Surface) {
+        if self.mark.retired() {
+            return;
+        }
         let Some(renderer) = surface.shaders.renderer() else {
             return;
         };
@@ -2190,7 +2237,7 @@ impl NavOverlay {
         let now = Instant::now();
         if !first && !view.transitioning(now) {
             if view.collect_frame(renderer) {
-                display_frame(&self.layer, &view);
+                display_frame(&self.mark.layer, &view);
             }
             return;
         }
@@ -2210,14 +2257,14 @@ impl NavOverlay {
             }
         }
         if view.render(renderer, now) {
-            display_frame(&self.layer, &view);
+            display_frame(&self.mark.layer, &view);
         }
     }
 }
 
 impl Drop for NavOverlay {
     fn drop(&mut self) {
-        crate::surface::quiet(|| self.layer.removeFromSuperlayer());
+        crate::surface::quiet(|| self.mark.layer.removeFromSuperlayer());
     }
 }
 

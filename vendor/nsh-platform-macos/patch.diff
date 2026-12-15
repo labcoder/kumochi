@@ -1612,7 +1612,7 @@ index 53d0616..3b40927 100644
          // opens no window, starts no application or event monitor, and keeps
          // every view on this thread.
 diff --git a/src/text_input.rs b/src/text_input.rs
-index c6bf889..797ce25 100644
+index c6bf889..2abc783 100644
 --- a/src/text_input.rs
 +++ b/src/text_input.rs
 @@ -1,3 +1,4 @@
@@ -1727,19 +1727,25 @@ index c6bf889..797ce25 100644
              Editor::Line { field, .. } => field.currentEditor().is_some(),
              Editor::Area { view, .. } => view.window().is_some_and(|w| {
                  crate::popup::focus_window(&w)
-@@ -344,6 +368,11 @@ impl Editor {
+@@ -340,10 +364,17 @@ impl Editor {
+         }
+     }
+
++    fn can_focus(&self) -> bool {
++        !matches!(self, Editor::Sensitive(field) if field.editable().is_none())
++    }
++
+     /// Focuses it, with the caret at the end unless `keep_selection` (a
      /// pending selection or `selectTextOnFocus` decides it; AppKit selects a
      /// field's whole text when it takes the focus, an app's input does not).
      fn focus(&self, keep_selection: bool) {
-+        if let Editor::Sensitive(field) = self
-+            && field.editable().is_none()
-+        {
++        if !self.can_focus() {
 +            return;
 +        }
          let responder = self.responder();
          let Some(window) = responder.window() else {
              return;
-@@ -372,6 +401,12 @@ struct Lift {
+@@ -372,6 +403,12 @@ struct Lift {
      alpha: f32,
  }
 
@@ -1752,7 +1758,7 @@ index c6bf889..797ce25 100644
  /// The native side of an input view ([`crate::view::ViewState::input`]).
  pub(crate) struct InputState {
      editor: RefCell<Editor>,
-@@ -386,6 +421,7 @@ pub(crate) struct InputState {
+@@ -386,6 +423,7 @@ pub(crate) struct InputState {
      config: RefCell<InputConfig>,
      /// A configuration was applied (auto focus happens on the first).
      configured: Cell<bool>,
@@ -1760,7 +1766,7 @@ index c6bf889..797ce25 100644
      /// Content box; the whole view until the core sends one.
      content: Cell<Option<Bounds<Points>>>,
      /// Where the pad is hosted while the transforms above the input cannot
-@@ -514,6 +550,11 @@ impl Ctx {
+@@ -514,6 +552,11 @@ impl Ctx {
      }
 
      fn key_press(&self, key: &str) {
@@ -1772,7 +1778,7 @@ index c6bf889..797ce25 100644
          self.send(EventKind::KeyPress, || {
              EventPayload::Map(vec![("key", PayloadValue::Str(key.to_owned()))])
          });
-@@ -524,6 +565,9 @@ impl Ctx {
+@@ -524,6 +567,9 @@ impl Ctx {
          let Some((surface, view, input)) = self.get() else {
              return;
          };
@@ -1782,7 +1788,7 @@ index c6bf889..797ce25 100644
          input.update_placeholder();
          input.editing.set(false);
          if input.applying.get() {
-@@ -564,6 +608,9 @@ impl Ctx {
+@@ -564,6 +610,9 @@ impl Ctx {
          let Some(input) = self.input.upgrade() else {
              return;
          };
@@ -1792,7 +1798,7 @@ index c6bf889..797ce25 100644
          // Marked text is in the editor's text, though no change is told.
          input.update_placeholder();
          if input.applying.get() {
-@@ -769,6 +816,9 @@ impl Ctx {
+@@ -769,6 +818,9 @@ impl Ctx {
          let Some((surface, view, input)) = self.get() else {
              return true;
          };
@@ -1802,7 +1808,7 @@ index c6bf889..797ce25 100644
          let (id, listens) = {
              let s = view.state();
              (s.id, s.events.contains(EventKind::Paste))
-@@ -796,6 +846,7 @@ impl Ctx {
+@@ -796,6 +848,7 @@ impl Ctx {
          };
          let mut pending = None;
          if focused {
@@ -1810,7 +1816,7 @@ index c6bf889..797ce25 100644
              let editor = input.style_editor();
              pending = input.pending_selection.take();
              if let Some((start, end)) = pending {
-@@ -873,6 +924,17 @@ impl Ctx {
+@@ -873,6 +926,17 @@ impl Ctx {
 
      /// Submits the input's live draft value (`blur`: and unfocuses it).
      fn submit_editing(&self, input: &InputState, blur: bool) {
@@ -1828,7 +1834,7 @@ index c6bf889..797ce25 100644
          let text = input.editor.borrow().text();
          let count = input.count.get();
          self.send(EventKind::SubmitEditing, || EventPayload::Text {
-@@ -937,6 +999,7 @@ impl Ctx {
+@@ -937,6 +1001,7 @@ impl Ctx {
              return false;
          }
          match &*editor {
@@ -1836,7 +1842,7 @@ index c6bf889..797ce25 100644
              Editor::Line { field, .. } => field.isEnabled() && field.isEditable(),
              Editor::Area { view, .. } => view.isEditable(),
          }
-@@ -1040,6 +1103,9 @@ impl Ctx {
+@@ -1040,6 +1105,9 @@ impl Ctx {
          let Some(input) = self.user_edit() else {
              return true;
          };
@@ -1846,7 +1852,7 @@ index c6bf889..797ce25 100644
          let Some(replacement) = replacement else {
              // Attribute changes only.
              return true;
-@@ -1174,10 +1240,7 @@ impl Ctx {
+@@ -1174,10 +1242,7 @@ impl Ctx {
          if backward || command == sel!(insertTab:) || command == sel!(selectNextKeyView:) {
              // Tab and Control+Tab move the focus (in a text view too, as
              // in a single-line field), within the newest modal.
@@ -1858,7 +1864,7 @@ index c6bf889..797ce25 100644
              if let Some(surface) = self.surface.upgrade() {
                  tab(&surface, &from, backward);
              }
-@@ -3051,6 +3114,10 @@ define_class!(
+@@ -3051,6 +3116,10 @@ define_class!(
  );
 
  impl InputState {
@@ -1869,7 +1875,7 @@ index c6bf889..797ce25 100644
      fn clear_undo(&self, editor: &Editor) {
          let fallback = self.undo_manager.borrow().clone();
          if let Some(manager) = editor.clear_undo(fallback.as_ref()) {
-@@ -3310,6 +3377,7 @@ pub(crate) fn create(surface: &Rc<Surface>, view: &NshView) {
+@@ -3310,6 +3379,7 @@ pub(crate) fn create(surface: &Rc<Surface>, view: &NshView) {
              placeholder,
              config: RefCell::new(InputConfig::default()),
              configured: Cell::new(false),
@@ -1877,7 +1883,7 @@ index c6bf889..797ce25 100644
              content: Cell::new(None),
              lift: RefCell::new(None),
              clips: RefCell::new(Vec::new()),
-@@ -3606,6 +3674,9 @@ fn new_editor(
+@@ -3606,6 +3676,9 @@ fn new_editor(
 
  impl Drop for InputState {
      fn drop(&mut self) {
@@ -1887,7 +1893,7 @@ index c6bf889..797ce25 100644
          let fallback = self.undo_manager.get_mut().clone();
          self.editor.get_mut().clear_undo(fallback.as_ref());
          // A pad hosted above the transforms around its input would outlive
-@@ -3683,7 +3754,12 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
+@@ -3683,7 +3756,12 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
      let Some(input) = view.state().input.clone() else {
          return;
      };
@@ -1900,7 +1906,7 @@ index c6bf889..797ce25 100644
          Editor::Line { secure, .. } => config.multiline || *secure != config.secure,
          Editor::Area { .. } => !config.multiline,
      };
-@@ -3725,6 +3801,7 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
+@@ -3725,6 +3803,7 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
          NSWritingDirection::Natural
      };
      match &editor {
@@ -1908,7 +1914,7 @@ index c6bf889..797ce25 100644
          Editor::Line { field, .. } => {
              let editing = field.currentEditor().is_some();
              let composing = editor.marked_text().is_some();
-@@ -3859,6 +3936,9 @@ pub(crate) fn deleted(view: &NshView) {
+@@ -3859,6 +3938,9 @@ pub(crate) fn deleted(view: &NshView) {
          return;
      };
      let editor = input.editor.borrow().clone();
@@ -1918,7 +1924,7 @@ index c6bf889..797ce25 100644
      input.clear_undo(&editor);
  }
 
-@@ -4357,9 +4437,59 @@ fn placeholder(
+@@ -4357,9 +4439,59 @@ fn placeholder(
      }
  }
 
@@ -1978,7 +1984,7 @@ index c6bf889..797ce25 100644
      let weak = Rc::downgrade(input);
      let mut frames = 0;
      surface.add_draw_callback(move |_, _| {
-@@ -4368,11 +4498,21 @@ fn auto_focus(surface: &Rc<Surface>, input: &Rc<InputState>) {
+@@ -4368,11 +4500,21 @@ fn auto_focus(surface: &Rc<Surface>, input: &Rc<InputState>) {
              return false;
          };
          let editor = input.editor.borrow().clone();
@@ -2002,7 +2008,7 @@ index c6bf889..797ce25 100644
          false
      });
  }
-@@ -4489,7 +4629,89 @@ fn surroundings(view: &NshView, bounds: Bounds<Points>, content: Bounds<Points>)
+@@ -4489,7 +4631,92 @@ fn surroundings(view: &NshView, bounds: Bounds<Points>, content: Bounds<Points>)
 
  fn set_hidden(input: &InputState, hidden: bool) {
      if input.pad.isHidden() != hidden {
@@ -2052,6 +2058,9 @@ index c6bf889..797ce25 100644
 +fn retire_pad(input: &InputState, field: &sensitive::Field) {
 +    input.pending_focus.set(None);
 +    field.erase();
++    if let Some((surface, owner, _)) = input.cx.get() {
++        crate::shader::retire_overlays(&surface, &owner, &input.pad);
++    }
 +    input.pad.setHidden(true);
 +    if let Some(layer) = input.pad.layer() {
 +        layer.setHidden(true);
@@ -2092,7 +2101,7 @@ index c6bf889..797ce25 100644
      }
  }
 
-@@ -4550,6 +4772,7 @@ fn place(view: &NshView, input: &InputState) {
+@@ -4550,6 +4777,7 @@ fn place(view: &NshView, input: &InputState) {
      }
      let editor = input.editor.borrow();
      match &*editor {
@@ -2100,7 +2109,7 @@ index c6bf889..797ce25 100644
          Editor::Line { field, .. } => {
              // One line, centered in the box as UIKit centers it; a box
              // shorter than the line grows around its center. The cell
-@@ -5061,6 +5284,9 @@ pub(crate) fn value(view: &NshView, text: &str, count: u32) -> bool {
+@@ -5061,6 +5289,9 @@ pub(crate) fn value(view: &NshView, text: &str, count: u32) -> bool {
          return false;
      };
      let editor = input.editor.borrow().clone();
@@ -2110,7 +2119,7 @@ index c6bf889..797ce25 100644
      if input.composition.borrow().is_some() || editor.marked_text().is_some() {
          *input.pending_value.borrow_mut() = Some((text.to_owned(), count));
          return false;
-@@ -5084,6 +5310,7 @@ pub(crate) fn animated(view: &NshView) {
+@@ -5084,6 +5315,7 @@ pub(crate) fn animated(view: &NshView) {
      }
      let color = input.text_color();
      match &*input.editor.borrow() {
@@ -2118,7 +2127,7 @@ index c6bf889..797ce25 100644
          Editor::Line { field, .. } => {
              field.setTextColor(Some(&color));
              match field.currentEditor() {
-@@ -5125,17 +5352,31 @@ pub(crate) fn accessibility_element(view: &NshView) -> Retained<NSView> {
+@@ -5125,18 +5357,39 @@ pub(crate) fn accessibility_element(view: &NshView) -> Retained<NSView> {
          .input
          .as_ref()
          .map(|i| i.editor.borrow().clone());
@@ -2146,15 +2155,24 @@ index c6bf889..797ce25 100644
  pub(crate) fn focus(view: &NshView) {
      let input = view.state().input.clone();
      if let Some(input) = input {
-+        if input.editor.borrow().focused()
-+            && let Some(surface) = input.cx.surface.upgrade()
-+        {
-+            focus_claimed(&surface, view);
+-        input.focus_editor(false);
++        if input.editor.borrow().focused() {
++            claim_current(view, &input);
++        } else {
++            input.focus_editor(false);
 +        }
-         input.focus_editor(false);
++    }
++}
++
++fn claim_current(view: &NshView, input: &InputState) {
++    if input.editor.borrow().can_focus()
++        && let Some(surface) = input.cx.surface.upgrade()
++    {
++        focus_claimed(&surface, view);
      }
  }
-@@ -5144,6 +5385,7 @@ pub(crate) fn focus(view: &NshView) {
+
+@@ -5144,6 +5397,7 @@ pub(crate) fn focus(view: &NshView) {
  pub(crate) fn blur(view: &NshView) {
      let input = view.state().input.clone();
      if let Some(input) = input {
@@ -2162,7 +2180,7 @@ index c6bf889..797ce25 100644
          input.cx.unfocus();
      }
  }
-@@ -5151,6 +5393,11 @@ pub(crate) fn blur(view: &NshView) {
+@@ -5151,6 +5405,11 @@ pub(crate) fn blur(view: &NshView) {
  /// Unfocuses whatever input of the surface has focus, in any of its
  /// windows (the main one and the app's own).
  pub(crate) fn blur_all(surface: &Rc<Surface>) {
@@ -2174,7 +2192,7 @@ index c6bf889..797ce25 100644
      let roots = std::iter::once(surface.root.clone()).chain(crate::window::roots(surface));
      for root in roots {
          if let Some(window) = root.ns().window()
-@@ -5245,9 +5492,11 @@ pub(crate) fn editing_in(root: &NshView) -> bool {
+@@ -5245,9 +5504,11 @@ pub(crate) fn editing_in(root: &NshView) -> bool {
      else {
          return false;
      };
@@ -2189,7 +2207,7 @@ index c6bf889..797ce25 100644
  }
 
  /// Clips a replacement to the characters left by the selected range.
-@@ -5308,6 +5557,10 @@ pub(crate) fn paste(view: &NshView) {
+@@ -5308,6 +5569,10 @@ pub(crate) fn paste(view: &NshView) {
      let Some(input) = view.state().input.clone() else {
          return;
      };
@@ -2913,10 +2931,10 @@ index 0000000..f89b97e
 +mod tests;
 diff --git a/src/text_input/sensitive/tests.rs b/src/text_input/sensitive/tests.rs
 new file mode 100644
-index 0000000..a74059b
+index 0000000..59366c8
 --- /dev/null
 +++ b/src/text_input/sensitive/tests.rs
-@@ -0,0 +1,528 @@
+@@ -0,0 +1,680 @@
 +// Added for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 +use super::*;
 +
@@ -3444,6 +3462,158 @@ index 0000000..a74059b
 +        surface.detached_events.take(),
 +        [(NODE, EventKind::SensitiveChange, returned.to_payload())]
 +    );
++}
++
++#[test]
++fn sensitive_departure_detaches_only_the_transition_output_that_sampled_it() {
++    use crate::shader::Mark;
++    use nsh_core::{MountItem, ROOT_ID};
++
++    let _guard = crate::text::detached_views_lock();
++    let (surface, _, field) = mounted_field();
++    let apply = |item| surface.mounter.borrow_mut().apply(&surface, &item);
++    let insert = |parent, child| {
++        apply(MountItem::Insert {
++            parent,
++            child,
++            before: None,
++        })
++    };
++    let add = |parent, id, kind| {
++        apply(MountItem::Create { id, kind });
++        insert(parent, id);
++        let view = surface.mounter.borrow().views[&id].clone();
++        view.state_mut().frame = surface.root.state().frame;
++        view
++    };
++    let outer = add(ROOT_ID, 2, ViewKind::Stack);
++    let page = add(2, 3, ViewKind::Screen);
++    let child = add(3, 4, ViewKind::Stack);
++    add(4, 5, ViewKind::Screen);
++    insert(5, PARENT);
++    let other = add(ROOT_ID, 6, ViewKind::Stack);
++    crate::navigation::end_batch(&surface);
++    let unrelated = Mark::detached_output(&surface, &other);
++    let output = || {
++        field.update(|draft| draft.fill("abc", None)).0.unwrap();
++        field.update(|draft| draft.show(true));
++        Mark::detached_output(&surface, &child)
++    };
++    let first = output();
++    assert!(first.attached());
++    add(outer.id(), 7, ViewKind::Screen);
++    crate::navigation::end_batch(&surface);
++    assert!(surface.wants_frames());
++    assert!(!page.state().nav_hidden);
++    assert!(first.retired());
++    assert!(!first.attached());
++    assert!(unrelated.attached());
++    insert(2, 3);
++    crate::navigation::end_batch(&surface);
++    let second = output();
++    crate::navigation::test_back(&surface, outer.id());
++    assert!(second.retired());
++    assert!(!second.attached());
++    assert!(!unrelated.retired());
++    assert!(unrelated.attached());
++}
++
++#[test]
++fn sensitive_outer_return_publishes_only_the_final_inner_top() {
++    use nsh_core::{MountItem, ROOT_ID};
++
++    let _guard = crate::text::detached_views_lock();
++    let (surface, x, field) = mounted_field();
++    let apply = |item| surface.mounter.borrow_mut().apply(&surface, &item);
++    let insert = |parent, child| {
++        apply(MountItem::Insert {
++            parent,
++            child,
++            before: None,
++        })
++    };
++    for (parent, id, kind) in [
++        (ROOT_ID, 2, ViewKind::Stack),
++        (2, 3, ViewKind::Screen),
++        (3, 4, ViewKind::Stack),
++        (4, 5, ViewKind::Screen),
++        (4, 6, ViewKind::Screen),
++        (6, 7, ViewKind::Input),
++        (2, 8, ViewKind::Screen),
++    ] {
++        apply(MountItem::Create { id, kind });
++        insert(parent, id);
++    }
++    insert(5, PARENT);
++    let y = surface.mounter.borrow().views[&7].clone();
++    for owner in [&x, &y] {
++        owner
++            .state_mut()
++            .events
++            .set(EventKind::SensitiveChange, true);
++    }
++    let mut config = InputConfig::default();
++    config.sensitive = true;
++    apply(MountItem::Input {
++        id: 7,
++        config: Box::new(config),
++    });
++    let initial = surface.detached_events.take();
++    let previous = SensitiveState::from_payload(&initial.last().unwrap().2).unwrap();
++    crate::navigation::end_batch(&surface);
++    surface.detached_events.take();
++    apply(MountItem::Remove { id: 8 });
++    insert(4, 5);
++    crate::navigation::end_batch(&surface);
++    let returned = field.ivars().draft.borrow().state();
++    assert!(!returned.shown && !returned.filled);
++    assert!(mounted(&x, returned.epoch).is_some());
++    assert!(mounted(&y, previous.epoch).is_none());
++    assert_eq!(
++        surface.detached_events.take(),
++        [(NODE, EventKind::SensitiveChange, returned.to_payload())]
++    );
++    let child = surface.mounter.borrow().views[&4].clone();
++    let output = crate::shader::Mark::detached_output(&surface, &child);
++    apply(MountItem::Remove { id: 3 });
++    assert!(output.retired());
++    assert!(!output.attached());
++}
++
++#[test]
++fn sensitive_disabled_current_responder_cannot_cancel_another_autofocus() {
++    use nsh_core::{MountItem, ROOT_ID};
++    let _guard = crate::text::detached_views_lock();
++    let (surface, owner, field) = mounted_field();
++    let current = field.editable().unwrap();
++    let apply = |item| surface.mounter.borrow_mut().apply(&surface, &item);
++    apply(MountItem::Create {
++        id: 12,
++        kind: ViewKind::Input,
++    });
++    apply(MountItem::Insert {
++        parent: ROOT_ID,
++        child: 12,
++        before: None,
++    });
++    let mut config = InputConfig::default();
++    config.sensitive = true;
++    config.auto_focus = true;
++    apply(MountItem::Input {
++        id: 12,
++        config: Box::new(config),
++    });
++    let pending = surface.mounter.borrow().views[&12]
++        .state()
++        .input
++        .clone()
++        .unwrap();
++    owner.state_mut().props_mut().accessibility.state.disabled = true;
++    claim_current(&owner, &current);
++    assert!(pending.pending_focus.get() == Some(PendingFocus::Automatic));
++    owner.state_mut().props_mut().accessibility.state.disabled = false;
++    claim_current(&owner, &current);
++    assert!(pending.pending_focus.get().is_none());
 +}
 diff --git a/src/tray.rs b/src/tray.rs
 index 3abd1b5..149df78 100644
@@ -4259,8 +4429,186 @@ index 51833cd..4b0bcce 100644
 +pub(crate) fn hidden(watch: &Watch, window: &NSWindow) -> bool {
      ordered_out(window) || watch.full_screen.get().hiding()
  }
+diff --git a/src/shader.rs b/src/shader.rs
+index 64e28e1..8fc77fd 100644
+--- a/src/shader.rs
++++ b/src/shader.rs
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: retire sensitive navigation pictures (docs/development/shell-nsh.md).
+ //! Shader views: the layer [`MountItem::Shader`](nsh_core::MountItem)
+ //! mounts on a view, rendered by `nsh_engine::shader` and shown as the contents of
+ //! a sublayer under the view's children, clipped to its rounded box as a
+@@ -2019,7 +2020,6 @@ fn rgba_image<'a>(
+ /// it with its motion, [`LINGER`] after the shader's run.
+ pub(crate) struct NavOverlay {
+     view: RefCell<ShaderView>,
+-    layer: Retained<CALayer>,
+     host: NshView,
+     upper: Retained<objc2_app_kit::NSView>,
+     /// What the upper side shows, when it is a picture navigation hosts
+@@ -2042,6 +2042,56 @@ pub(crate) struct NavOverlay {
+ pub(crate) struct Mark {
+     host: Retained<objc2_app_kit::NSView>,
+     dirty: Cell<bool>,
++    layer: Retained<CALayer>,
++    retired: Cell<bool>,
++}
++
++impl Mark {
++    fn new(surface: &Surface, host: &NshView) -> Rc<Self> {
++        let mark = Rc::new(Self {
++            host: Retained::from(host.ns()),
++            dirty: Cell::new(false),
++            layer: CALayer::new(),
++            retired: Cell::new(false),
++        });
++        surface
++            .shaders
++            .overlays
++            .borrow_mut()
++            .push(Rc::downgrade(&mark));
++        mark
++    }
++
++    pub(crate) fn retired(&self) -> bool {
++        self.retired.get()
++    }
++
++    #[cfg(test)]
++    pub(crate) fn detached_output(surface: &Surface, host: &NshView) -> Rc<Self> {
++        let mark = Self::new(surface, host);
++        host.ns().layer().unwrap().addSublayer(&mark.layer);
++        mark
++    }
++
++    #[cfg(test)]
++    pub(crate) fn attached(&self) -> bool {
++        self.layer.superlayer().is_some()
++    }
++}
++
++pub(crate) fn retire_overlays(surface: &Surface, owner: &NshView, pad: &objc2_app_kit::NSView) {
++    for mark in surface
++        .shaders
++        .overlays
++        .borrow()
++        .iter()
++        .filter_map(Weak::upgrade)
++    {
++        if !mark.retired() && (owner.is_within(&mark.host) || pad.isDescendantOf(&mark.host)) {
++            mark.retired.set(true);
++            crate::surface::quiet(|| mark.layer.removeFromSuperlayer());
++        }
++    }
+ }
+
+ impl NavOverlay {
+@@ -2064,19 +2114,10 @@ impl NavOverlay {
+         let mut view = surface_view();
+         view.set_layer(Some(shader.layer.clone()));
+         view.set_size(size, picture.2 as f32);
+-        let mark = Rc::new(Mark {
+-            host: Retained::from(host.ns()),
+-            dirty: Cell::new(false),
+-        });
+-        surface
+-            .shaders
+-            .overlays
+-            .borrow_mut()
+-            .push(Rc::downgrade(&mark));
++        let mark = Mark::new(surface, host);
+         sync_picturing(surface);
+         let overlay = NavOverlay {
+             view: RefCell::new(view),
+-            layer: CALayer::new(),
+             host: host.clone(),
+             upper: Retained::from(upper),
+             image,
+@@ -2089,9 +2130,10 @@ impl NavOverlay {
+         };
+         // SAFETY: an immutable Core Animation constant.
+         overlay
++            .mark
+             .layer
+             .setContentsGravity(unsafe { kCAGravityResize });
+-        overlay.layer.setZPosition(OVER);
++        overlay.mark.layer.setZPosition(OVER);
+         // Until its first frame: what showed. Coming, the lower side (the
+         // host as it is, the upper side left out); going, the views at rest
+         // show it (the upper side on top).
+@@ -2108,13 +2150,15 @@ impl NavOverlay {
+             .flatten();
+         let contents = image.as_deref().map(crate::decor::image_object);
+         crate::surface::quiet(|| {
+-            overlay.layer.setFrame(CGRect::new(
++            overlay.mark.layer.setFrame(CGRect::new(
+                 CGPoint::new(0.0, 0.0),
+                 CGSize::new(size.width.0 as f64, size.height.0 as f64),
+             ));
+             // SAFETY: a CGImage is a valid `contents` object.
+-            unsafe { overlay.layer.setContents(contents.as_deref()) };
+-            layer.addSublayer(&overlay.layer);
++            unsafe { overlay.mark.layer.setContents(contents.as_deref()) };
++            if !overlay.mark.retired() {
++                layer.addSublayer(&overlay.mark.layer);
++            }
+         });
+         Some(overlay)
+     }
+@@ -2134,12 +2178,12 @@ impl NavOverlay {
+         let canvas = Canvas::of(canvas, self.picture)?;
+         Some(canvas.render(&host, (0.0, 0.0), |context| {
+             use objc2_core_graphics::CGContext;
+-            let hidden = (upper.isHidden(), self.layer.isHidden());
++            let hidden = (upper.isHidden(), self.mark.layer.isHidden());
+             upper.setHidden(true);
+-            self.layer.setHidden(true);
++            self.mark.layer.setHidden(true);
+             host.renderInContext(context);
+             upper.setHidden(hidden.0);
+-            self.layer.setHidden(hidden.1);
++            self.mark.layer.setHidden(hidden.1);
+             if with_upper {
+                 CGContext::save_g_state(Some(context));
+                 CGContext::translate_ctm(Some(context), at.x, at.y);
+@@ -2180,6 +2224,9 @@ impl NavOverlay {
+     /// clock ended it renders nothing more and shows the frames still on
+     /// their way ([`LINGER`] keeps it up for them).
+     pub(crate) fn tick(&self, surface: &Surface) {
++        if self.mark.retired() {
++            return;
++        }
+         let Some(renderer) = surface.shaders.renderer() else {
+             return;
+         };
+@@ -2190,7 +2237,7 @@ impl NavOverlay {
+         let now = Instant::now();
+         if !first && !view.transitioning(now) {
+             if view.collect_frame(renderer) {
+-                display_frame(&self.layer, &view);
++                display_frame(&self.mark.layer, &view);
+             }
+             return;
+         }
+@@ -2210,14 +2257,14 @@ impl NavOverlay {
+             }
+         }
+         if view.render(renderer, now) {
+-            display_frame(&self.layer, &view);
++            display_frame(&self.mark.layer, &view);
+         }
+     }
+ }
+
+ impl Drop for NavOverlay {
+     fn drop(&mut self) {
+-        crate::surface::quiet(|| self.layer.removeFromSuperlayer());
++        crate::surface::quiet(|| self.mark.layer.removeFromSuperlayer());
+     }
+ }
+
 diff --git a/src/navigation.rs b/src/navigation.rs
-index 653cf5b..416a7c2 100644
+index 653cf5b..606cf20 100644
 --- a/src/navigation.rs
 +++ b/src/navigation.rs
 @@ -1,3 +1,4 @@
@@ -4301,7 +4649,7 @@ index 653cf5b..416a7c2 100644
      }
 
      /// Ends the transitions `which` selects at once.
-@@ -1067,6 +1068,14 @@ impl Nav {
+@@ -1067,6 +1068,11 @@ impl Nav {
          let prev = st.screens.reconcile(&ids);
          let desired = st.screens.shown().to_vec();
          let (old, new) = (prev.last().copied(), desired.last().copied());
@@ -4310,13 +4658,10 @@ index 653cf5b..416a7c2 100644
 +                crate::text_input::cover_screen(screen, true);
 +            }
 +        }
-+        if let Some(top) = new.and_then(find) {
-+            crate::text_input::cover_screen(&top, false);
-+        }
          let frame = stack.state().frame;
          // The image the top screen showed when the app removed it.
          let image = st
-@@ -1179,6 +1188,12 @@ impl Nav {
+@@ -1179,6 +1185,12 @@ impl Nav {
          let children = stack.child_views();
          let find = |id: NodeId| children.iter().find(|c| c.id() == id).cloned();
          let below = st.screens.top().and_then(find);
@@ -4329,7 +4674,7 @@ index 653cf5b..416a7c2 100644
          st.top = below.clone();
          let animation = self.screens.get(&top).map(|s| s.config.animation);
          let shader = self.shader(surface, top);
-@@ -1516,6 +1531,11 @@ pub(crate) fn go_back(surface: &Rc<Surface>) -> bool {
+@@ -1516,6 +1528,11 @@ pub(crate) fn go_back(surface: &Rc<Surface>) -> bool {
      go_back_in(surface, &root)
  }
 
@@ -4341,3 +4686,20 @@ index 653cf5b..416a7c2 100644
  fn go_back_in(surface: &Rc<Surface>, root: &NshView) -> bool {
      match surface.nav.try_borrow_mut() {
          Ok(mut nav) => crate::surface::quiet(|| nav.go_back(surface, root)),
+@@ -1926,9 +1943,15 @@ pub(crate) fn surface_resized(surface: &Surface, _width: f32, _height: f32) {
+ pub(crate) fn end_batch(surface: &Rc<Surface>) {
+     let mut nav = surface.nav.borrow_mut();
+     nav.follow_appearance(surface);
+-    for stack in std::mem::take(&mut nav.dirty) {
++    let dirty = std::mem::take(&mut nav.dirty);
++    for &stack in &dirty {
+         nav.reconcile(surface, stack);
+     }
++    for stack in dirty {
++        if let Some(top) = nav.stacks.get(&stack).and_then(|st| st.top.as_ref()) {
++            crate::text_input::cover_screen(top, false);
++        }
++    }
+     for id in std::mem::take(&mut nav.presenting) {
+         nav.size_modal(surface, id);
+         nav.show_modal(surface, id);

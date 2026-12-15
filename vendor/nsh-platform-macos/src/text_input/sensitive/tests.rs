@@ -526,3 +526,155 @@ fn sensitive_nested_return_respects_coverage_and_later_focus_intent() {
         [(NODE, EventKind::SensitiveChange, returned.to_payload())]
     );
 }
+
+#[test]
+fn sensitive_departure_detaches_only_the_transition_output_that_sampled_it() {
+    use crate::shader::Mark;
+    use nsh_core::{MountItem, ROOT_ID};
+
+    let _guard = crate::text::detached_views_lock();
+    let (surface, _, field) = mounted_field();
+    let apply = |item| surface.mounter.borrow_mut().apply(&surface, &item);
+    let insert = |parent, child| {
+        apply(MountItem::Insert {
+            parent,
+            child,
+            before: None,
+        })
+    };
+    let add = |parent, id, kind| {
+        apply(MountItem::Create { id, kind });
+        insert(parent, id);
+        let view = surface.mounter.borrow().views[&id].clone();
+        view.state_mut().frame = surface.root.state().frame;
+        view
+    };
+    let outer = add(ROOT_ID, 2, ViewKind::Stack);
+    let page = add(2, 3, ViewKind::Screen);
+    let child = add(3, 4, ViewKind::Stack);
+    add(4, 5, ViewKind::Screen);
+    insert(5, PARENT);
+    let other = add(ROOT_ID, 6, ViewKind::Stack);
+    crate::navigation::end_batch(&surface);
+    let unrelated = Mark::detached_output(&surface, &other);
+    let output = || {
+        field.update(|draft| draft.fill("abc", None)).0.unwrap();
+        field.update(|draft| draft.show(true));
+        Mark::detached_output(&surface, &child)
+    };
+    let first = output();
+    assert!(first.attached());
+    add(outer.id(), 7, ViewKind::Screen);
+    crate::navigation::end_batch(&surface);
+    assert!(surface.wants_frames());
+    assert!(!page.state().nav_hidden);
+    assert!(first.retired());
+    assert!(!first.attached());
+    assert!(unrelated.attached());
+    insert(2, 3);
+    crate::navigation::end_batch(&surface);
+    let second = output();
+    crate::navigation::test_back(&surface, outer.id());
+    assert!(second.retired());
+    assert!(!second.attached());
+    assert!(!unrelated.retired());
+    assert!(unrelated.attached());
+}
+
+#[test]
+fn sensitive_outer_return_publishes_only_the_final_inner_top() {
+    use nsh_core::{MountItem, ROOT_ID};
+
+    let _guard = crate::text::detached_views_lock();
+    let (surface, x, field) = mounted_field();
+    let apply = |item| surface.mounter.borrow_mut().apply(&surface, &item);
+    let insert = |parent, child| {
+        apply(MountItem::Insert {
+            parent,
+            child,
+            before: None,
+        })
+    };
+    for (parent, id, kind) in [
+        (ROOT_ID, 2, ViewKind::Stack),
+        (2, 3, ViewKind::Screen),
+        (3, 4, ViewKind::Stack),
+        (4, 5, ViewKind::Screen),
+        (4, 6, ViewKind::Screen),
+        (6, 7, ViewKind::Input),
+        (2, 8, ViewKind::Screen),
+    ] {
+        apply(MountItem::Create { id, kind });
+        insert(parent, id);
+    }
+    insert(5, PARENT);
+    let y = surface.mounter.borrow().views[&7].clone();
+    for owner in [&x, &y] {
+        owner
+            .state_mut()
+            .events
+            .set(EventKind::SensitiveChange, true);
+    }
+    let mut config = InputConfig::default();
+    config.sensitive = true;
+    apply(MountItem::Input {
+        id: 7,
+        config: Box::new(config),
+    });
+    let initial = surface.detached_events.take();
+    let previous = SensitiveState::from_payload(&initial.last().unwrap().2).unwrap();
+    crate::navigation::end_batch(&surface);
+    surface.detached_events.take();
+    apply(MountItem::Remove { id: 8 });
+    insert(4, 5);
+    crate::navigation::end_batch(&surface);
+    let returned = field.ivars().draft.borrow().state();
+    assert!(!returned.shown && !returned.filled);
+    assert!(mounted(&x, returned.epoch).is_some());
+    assert!(mounted(&y, previous.epoch).is_none());
+    assert_eq!(
+        surface.detached_events.take(),
+        [(NODE, EventKind::SensitiveChange, returned.to_payload())]
+    );
+    let child = surface.mounter.borrow().views[&4].clone();
+    let output = crate::shader::Mark::detached_output(&surface, &child);
+    apply(MountItem::Remove { id: 3 });
+    assert!(output.retired());
+    assert!(!output.attached());
+}
+
+#[test]
+fn sensitive_disabled_current_responder_cannot_cancel_another_autofocus() {
+    use nsh_core::{MountItem, ROOT_ID};
+    let _guard = crate::text::detached_views_lock();
+    let (surface, owner, field) = mounted_field();
+    let current = field.editable().unwrap();
+    let apply = |item| surface.mounter.borrow_mut().apply(&surface, &item);
+    apply(MountItem::Create {
+        id: 12,
+        kind: ViewKind::Input,
+    });
+    apply(MountItem::Insert {
+        parent: ROOT_ID,
+        child: 12,
+        before: None,
+    });
+    let mut config = InputConfig::default();
+    config.sensitive = true;
+    config.auto_focus = true;
+    apply(MountItem::Input {
+        id: 12,
+        config: Box::new(config),
+    });
+    let pending = surface.mounter.borrow().views[&12]
+        .state()
+        .input
+        .clone()
+        .unwrap();
+    owner.state_mut().props_mut().accessibility.state.disabled = true;
+    claim_current(&owner, &current);
+    assert!(pending.pending_focus.get() == Some(PendingFocus::Automatic));
+    owner.state_mut().props_mut().accessibility.state.disabled = false;
+    claim_current(&owner, &current);
+    assert!(pending.pending_focus.get().is_none());
+}

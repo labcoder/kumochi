@@ -364,13 +364,15 @@ impl Editor {
         }
     }
 
+    fn can_focus(&self) -> bool {
+        !matches!(self, Editor::Sensitive(field) if field.editable().is_none())
+    }
+
     /// Focuses it, with the caret at the end unless `keep_selection` (a
     /// pending selection or `selectTextOnFocus` decides it; AppKit selects a
     /// field's whole text when it takes the focus, an app's input does not).
     fn focus(&self, keep_selection: bool) {
-        if let Editor::Sensitive(field) = self
-            && field.editable().is_none()
-        {
+        if !self.can_focus() {
             return;
         }
         let responder = self.responder();
@@ -4675,6 +4677,9 @@ pub(crate) fn cover_screen(screen: &NshView, covered: bool) {
 fn retire_pad(input: &InputState, field: &sensitive::Field) {
     input.pending_focus.set(None);
     field.erase();
+    if let Some((surface, owner, _)) = input.cx.get() {
+        crate::shader::retire_overlays(&surface, &owner, &input.pad);
+    }
     input.pad.setHidden(true);
     if let Some(layer) = input.pad.layer() {
         layer.setHidden(true);
@@ -5372,12 +5377,19 @@ pub(crate) fn request_focus(surface: &Surface, view: &NshView) {
 pub(crate) fn focus(view: &NshView) {
     let input = view.state().input.clone();
     if let Some(input) = input {
-        if input.editor.borrow().focused()
-            && let Some(surface) = input.cx.surface.upgrade()
-        {
-            focus_claimed(&surface, view);
+        if input.editor.borrow().focused() {
+            claim_current(view, &input);
+        } else {
+            input.focus_editor(false);
         }
-        input.focus_editor(false);
+    }
+}
+
+fn claim_current(view: &NshView, input: &InputState) {
+    if input.editor.borrow().can_focus()
+        && let Some(surface) = input.cx.surface.upgrade()
+    {
+        focus_claimed(&surface, view);
     }
 }
 

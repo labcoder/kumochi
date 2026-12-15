@@ -1073,9 +1073,6 @@ impl Nav {
                 crate::text_input::cover_screen(screen, true);
             }
         }
-        if let Some(top) = new.and_then(find) {
-            crate::text_input::cover_screen(&top, false);
-        }
         let frame = stack.state().frame;
         // The image the top screen showed when the app removed it.
         let image = st
@@ -1946,8 +1943,14 @@ pub(crate) fn surface_resized(surface: &Surface, _width: f32, _height: f32) {
 pub(crate) fn end_batch(surface: &Rc<Surface>) {
     let mut nav = surface.nav.borrow_mut();
     nav.follow_appearance(surface);
-    for stack in std::mem::take(&mut nav.dirty) {
+    let dirty = std::mem::take(&mut nav.dirty);
+    for &stack in &dirty {
         nav.reconcile(surface, stack);
+    }
+    for stack in dirty {
+        if let Some(top) = nav.stacks.get(&stack).and_then(|st| st.top.as_ref()) {
+            crate::text_input::cover_screen(top, false);
+        }
     }
     for id in std::mem::take(&mut nav.presenting) {
         nav.size_modal(surface, id);
