@@ -376,23 +376,65 @@ pub(crate) fn listening_face(
     heard: Signal<VoiceLevel>,
     appearance: Signal<AppearanceSettings>,
 ) -> View {
-    let place = computed(|| Some(quiet_place(WELCOME)));
+    live_face(
+        WELCOME,
+        move |shader| welcome_input(listening(), reduce_motion(), shader),
+        appearance,
+        (heard, VoiceLevel::default()),
+    )
+}
+
+/// What the root gives the pop-out window's header Kumo: the peek's facts and the voice he speaks
+/// with.
+#[derive(Clone)]
+pub(crate) struct HeaderKumo {
+    pub(crate) facts: Memo<Told>,
+    pub(crate) spoken: VoiceLevel,
+}
+
+/// The pop-out window's header Kumo: the peek's facts at a header's pace, with no blink at rest.
+pub(crate) fn header_face(
+    kumo: HeaderKumo,
+    appearance: Signal<AppearanceSettings>,
+    heard: Signal<VoiceLevel>,
+) -> View {
+    let facts = kumo.facts;
+    live_face(
+        HEADER,
+        move |shader| header_input(facts.get(), reduce_motion(), shader),
+        appearance,
+        (heard, kumo.spoken),
+    )
+}
+
+/// Kumo's size in the window's header, in points.
+const HEADER: f32 = 40.0;
+
+/// What the window header's Kumo reads: the told facts, small beside other content.
+pub(crate) fn header_input(told: Told, reduced: bool, shader: bool) -> Input {
+    let mut input = Input::new(None, told, reduced, shader);
+    input.focus = Focus::Ambient;
+    input
+}
+
+/// A still-placed Kumo `size` points square, shaded while `input(shader)` asks for it.
+fn live_face(
+    size: f32,
+    input: impl Fn(bool) -> Input + Copy + 'static,
+    appearance: Signal<AppearanceSettings>,
+    voices: (Signal<VoiceLevel>, VoiceLevel),
+) -> View {
+    let place = computed(move || Some(quiet_place(size)));
     // Its own compile, beside the peek's: the cost of a second pipeline, measured at the desk.
     let program = Shader::compile(&shader_source()).ok();
     let compiles = program.is_some();
     let refused = signal(false);
-    let read = move || {
-        welcome_input(
-            listening(),
-            reduce_motion(),
-            compiles && !refused.get() && shaders_available(),
-        )
-    };
-    let (words, _) = staged(read, now(), appearance, (heard, VoiceLevel::default()));
+    let read = move || input(compiles && !refused.get() && shaders_available());
+    let (words, _) = staged(read, now(), appearance, voices);
     let drawn = computed(move || read().shader);
     view().items_center().child(
         view()
-            .size(px(WELCOME))
+            .size(px(size))
             .accessibility_elements_hidden(true)
             .child(cloud(program, place, words, (drawn, refused))),
     )
@@ -424,10 +466,6 @@ fn quiet_place(size: f32) -> Place {
 
 pub(crate) fn about_face() -> View {
     quiet_face(160.0)
-}
-
-pub(crate) fn header_face() -> View {
-    quiet_face(40.0)
 }
 
 fn quiet_face(size: f32) -> View {

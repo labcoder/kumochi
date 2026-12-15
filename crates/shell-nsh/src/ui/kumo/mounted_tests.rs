@@ -24,7 +24,7 @@ use nsh_core::{
 };
 
 use super::Preset;
-use super::view::{displayed_facts, listening_face, on_peek};
+use super::view::{HeaderKumo, displayed_facts, header_face, listening_face, on_peek};
 use crate::platform::shell::{DockGeometry, PeekCopy, Told};
 use crate::platform::{counting, fine_held};
 use crate::ui::motion::Reveal;
@@ -194,6 +194,33 @@ impl Component for Welcome {
             || true,
             signal_with(VoiceLevel::default(), SignalEquals::Never),
             signal(AppearanceSettings::default()),
+        )
+    }
+}
+
+/// The pop-out window's header Kumo: ready, then thinking from `THINKS_AFTER`.
+struct WindowHeader;
+
+const THINKS_AFTER: Duration = Duration::from_secs(5);
+
+impl Component for WindowHeader {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        let live = signal(Told::only(Facts::READY));
+        spawn(async move {
+            timer(THINKS_AFTER).await;
+            let thinking = Preset::parse("thinking").expect("a state");
+            live.set(thinking.facts_at_mount(nsh_core::time::now()));
+        });
+        header_face(
+            HeaderKumo {
+                facts: computed(move || live.get()),
+                spoken: VoiceLevel::default(),
+            },
+            signal(AppearanceSettings::default()),
+            signal_with(VoiceLevel::default(), SignalEquals::Never),
         )
     }
 }
@@ -588,6 +615,37 @@ fn a_shader_refused_after_mount_shows_the_plain_body_and_both_eyes() {
 /// 500 ms, and past that the plain Kumo (its view, the silhouette's four shapes and two eyes)
 /// stands in until the frame deletes it. Mutation: drop the `late` gate, a bound that never
 /// fires, or never set `ready`.
+/// The pop-out window's header Kumo is the shaded cloud, which sleeps at rest with no blink and
+/// moves when the state changes (OSC-1734). Mutation: mount the still plain Kumo, read the input
+/// in focus, or drop the facts from what it reads.
+#[test]
+fn the_window_header_s_kumo_is_shaded_sleeps_at_rest_and_follows_the_state() {
+    let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+    let time = clock.enter();
+    let mut core = Core::new(ApproxTextEngine, Size::new(Points(584.0), Points(656.0)));
+    core.set_tokens(theme::tokens().expect("the theme reads"));
+    core.mount_root(&Root::new::<WindowHeader>(|| ()));
+    let first = core.commit().map_or_default(|batch| batch.items);
+    let first = drawn(&mut core, first);
+    cloud_layer(&first);
+    let at = clock.now();
+    let mut header = Mounted {
+        core,
+        clock,
+        _time: time,
+        at,
+    };
+    header.step_by(Duration::ZERO);
+    assert!(!header.core.wants_frame());
+    assert_eq!(header.core.next_task_timer(), Some(at + THINKS_AFTER));
+    let resting: usize = (0..290).map(|_| layers(&header.step()).len()).sum();
+    assert_eq!(resting, 0, "a ready header draws nothing");
+    let thinking = (0..30)
+        .filter(|_| !layers(&header.step()).is_empty())
+        .count();
+    assert!(thinking >= 10, "thinking draws, {thinking} of 30 steps");
+}
+
 #[test]
 fn kumo_waits_for_its_first_shaded_frame_and_shows_the_plain_one_only_past_the_bound() {
     fn count(items: &[MountItem], kind: fn(&MountItem) -> bool) -> usize {
