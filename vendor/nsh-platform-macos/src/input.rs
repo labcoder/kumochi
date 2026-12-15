@@ -391,7 +391,10 @@ fn update_hover_tracking(surface: &Surface, view: &NshView) {
 /// handlers must not run.
 pub(crate) fn removed(surface: &Surface, view: &NshView) {
     view.state_mut().removed = true;
-    crate::text_input::retire_sensitive(view);
+    if view.state().input_count != 0 {
+        crate::text_input::retire_sensitive(view);
+        surface.nav.borrow_mut().finish_retired(surface);
+    }
     let input = &surface.input;
     if view.state().style().cursor == Cursor::Grabbing {
         input.cursor_dirty.set(true);
@@ -1565,7 +1568,11 @@ pub(crate) fn is_key_control(view: &NshView) -> bool {
 /// it as Tab moves it there (its `becomeFirstResponder` sets `focus:` and
 /// reports `onFocus`), if it is a stop of Tab ([`is_key_stop`]).
 pub(crate) fn focus_control(surface: &Surface, view: &NshView) {
-    if !is_key_stop(view) || has_key_focus(view) {
+    if !is_key_stop(view) {
+        return;
+    }
+    if has_key_focus(view) {
+        crate::text_input::focus_claimed(surface, view);
         return;
     }
     let Some(window) = view.key_window() else {

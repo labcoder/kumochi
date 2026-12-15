@@ -364,10 +364,17 @@ impl Editor {
         }
     }
 
+    fn can_focus(&self) -> bool {
+        !matches!(self, Editor::Sensitive(field) if field.editable().is_none())
+    }
+
     /// Focuses it, with the caret at the end unless `keep_selection` (a
     /// pending selection or `selectTextOnFocus` decides it; AppKit selects a
     /// field's whole text when it takes the focus, an app's input does not).
     fn focus(&self, keep_selection: bool) {
+        if !self.can_focus() {
+            return;
+        }
         let responder = self.responder();
         let Some(window) = responder.window() else {
             return;
@@ -396,6 +403,12 @@ struct Lift {
     alpha: f32,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PendingFocus {
+    Automatic,
+    AfterNavigation,
+}
+
 /// The native side of an input view ([`crate::view::ViewState::input`]).
 pub(crate) struct InputState {
     editor: RefCell<Editor>,
@@ -410,6 +423,7 @@ pub(crate) struct InputState {
     config: RefCell<InputConfig>,
     /// A configuration was applied (auto focus happens on the first).
     configured: Cell<bool>,
+    pending_focus: Cell<Option<PendingFocus>>,
     /// Content box; the whole view until the core sends one.
     content: Cell<Option<Bounds<Points>>>,
     /// Where the pad is hosted while the transforms above the input cannot
@@ -834,6 +848,7 @@ impl Ctx {
         };
         let mut pending = None;
         if focused {
+            focus_claimed(&surface, &view);
             let editor = input.style_editor();
             pending = input.pending_selection.take();
             if let Some((start, end)) = pending {
@@ -986,7 +1001,7 @@ impl Ctx {
             return false;
         }
         match &*editor {
-            Editor::Sensitive(_) => true,
+            Editor::Sensitive(_) => admitted(&view),
             Editor::Line { field, .. } => field.isEnabled() && field.isEditable(),
             Editor::Area { view, .. } => view.isEditable(),
         }
@@ -3364,6 +3379,7 @@ pub(crate) fn create(surface: &Rc<Surface>, view: &NshView) {
             placeholder,
             config: RefCell::new(InputConfig::default()),
             configured: Cell::new(false),
+            pending_focus: Cell::new(None),
             content: Cell::new(None),
             lift: RefCell::new(None),
             clips: RefCell::new(Vec::new()),
@@ -4423,9 +4439,59 @@ fn placeholder(
     }
 }
 
+fn defer_focus(surface: &Surface, input: &Rc<InputState>, intent: PendingFocus) {
+    let mut pending = surface.pending_sensitive_focus.borrow_mut();
+    pending.retain(|weak| {
+        weak.upgrade()
+            .is_some_and(|other| other.pending_focus.get().is_some() && !Rc::ptr_eq(&other, input))
+    });
+    input.pending_focus.set(Some(intent));
+    pending.push(Rc::downgrade(input));
+}
+
+pub(crate) fn focus_claimed(surface: &Surface, view: &NshView) {
+    let mut pending = surface.pending_sensitive_focus.borrow_mut();
+    if pending.is_empty() {
+        return;
+    }
+    let root = crate::window::root_containing(surface, view);
+    pending.retain(|weak| {
+        let Some((_, owner, input)) = weak.upgrade().and_then(|input| input.cx.get()) else {
+            return false;
+        };
+        if crate::window::root_containing(surface, &owner) == root {
+            input.pending_focus.set(None);
+        }
+        input.pending_focus.get().is_some()
+    });
+}
+
+pub(crate) fn focus_after_navigation(surface: &Surface) {
+    let pending: Vec<_> = surface
+        .pending_sensitive_focus
+        .borrow()
+        .iter()
+        .rev()
+        .filter_map(Weak::upgrade)
+        .filter(|input| input.pending_focus.get() == Some(PendingFocus::AfterNavigation))
+        .collect();
+    for input in pending {
+        if input.pending_focus.take() == Some(PendingFocus::AfterNavigation)
+            && let Some((_, view, _)) = input.cx.get()
+            && admitted(&view)
+        {
+            place(&view, &input);
+            input.focus_editor(false);
+        }
+    }
+}
+
 /// Focuses the input once it is in a window (`autoFocus`): the view is
 /// configured before it is inserted.
 fn auto_focus(surface: &Rc<Surface>, input: &Rc<InputState>) {
+    if input.sensitive() {
+        defer_focus(surface, input, PendingFocus::Automatic);
+    }
     let weak = Rc::downgrade(input);
     let mut frames = 0;
     surface.add_draw_callback(move |_, _| {
@@ -4434,11 +4500,21 @@ fn auto_focus(surface: &Rc<Surface>, input: &Rc<InputState>) {
             return false;
         };
         let editor = input.editor.borrow().clone();
+        if let Editor::Sensitive(field) = &editor
+            && (input.pending_focus.get() != Some(PendingFocus::Automatic)
+                || field.editable().is_none())
+        {
+            return false;
+        }
         if editor.responder().window().is_none() {
             // Not on screen yet; an input never shown stops trying.
-            return frames < 120;
+            if frames < 120 {
+                return true;
+            }
+        } else {
+            input.focus_editor(false);
         }
-        input.focus_editor(false);
+        input.pending_focus.set(None);
         false
     });
 }
@@ -4555,27 +4631,69 @@ fn surroundings(view: &NshView, bounds: Bounds<Points>, content: Bounds<Points>)
 
 fn set_hidden(input: &InputState, hidden: bool) {
     if input.pad.isHidden() != hidden {
-        if hidden && let Editor::Sensitive(field) = &*input.editor.borrow() {
-            field.clear();
+        if let Editor::Sensitive(field) = &*input.editor.borrow() {
+            if hidden {
+                field.clear();
+            } else if !input.cx.get().is_some_and(|(_, view, _)| admitted(&view)) {
+                return;
+            }
         }
         input.pad.setHidden(hidden);
+        if input.sensitive()
+            && let Some(layer) = input.pad.layer()
+        {
+            layer.setHidden(hidden);
+        }
     }
 }
 
 /// The input's logical parents, not the superviews of its possibly raised pad.
 pub(crate) fn admitted(view: &NshView) -> bool {
     std::iter::successors(Some(view.clone()), NshView::parent_view)
-        .all(|v| v.try_state().is_some_and(|s| !s.removed))
+        .all(|v| v.try_state().is_some_and(|s| !s.removed && !s.covered))
+}
+
+pub(crate) fn cover_screen(screen: &NshView, covered: bool) {
+    let previous = std::mem::replace(&mut screen.state_mut().covered, covered);
+    if previous == covered
+        || screen.state().input_count == 0
+        || screen.state().removed
+        || screen
+            .parent_view()
+            .is_some_and(|parent| !admitted(&parent))
+    {
+        return;
+    }
+    if covered {
+        for_sensitive(screen, |input, field| {
+            retire_pad(input, field);
+            input.cx.unfocus();
+        });
+    } else {
+        clear_sensitive(screen);
+    }
+}
+
+fn retire_pad(input: &InputState, field: &sensitive::Field) {
+    input.pending_focus.set(None);
+    field.erase();
+    if let Some((surface, owner, _)) = input.cx.get() {
+        crate::shader::retire_overlays(&surface, &owner, &input.pad);
+    }
+    input.pad.setHidden(true);
+    if let Some(layer) = input.pad.layer() {
+        layer.setHidden(true);
+    }
 }
 
 pub(crate) fn retire_sensitive(view: &NshView) {
     for_sensitive(view, |input, field| {
-        field.erase();
         if input.focused.replace(false)
             && let Some((surface, owner, _)) = input.cx.get()
         {
             set_focused(&surface, &owner, false);
         }
+        retire_pad(input, field);
         // The native responder can be outside the removed subtree when its pad is raised.
         input.cx.unfocus();
     });
@@ -4596,7 +4714,9 @@ fn for_sensitive(view: &NshView, visit: fn(&InputState, &sensitive::Field)) {
         visit(&input, field);
     }
     for child in view.child_views() {
-        for_sensitive(&child, visit);
+        if !child.state().removed && !child.state().covered {
+            for_sensitive(&child, visit);
+        }
     }
 }
 
@@ -5240,11 +5360,36 @@ pub(crate) fn accessibility_element(view: &NshView) -> Retained<NSView> {
     editor.map_or_else(|| objc2::Message::retain(view.ns()), |e| e.responder())
 }
 
+pub(crate) fn request_focus(surface: &Surface, view: &NshView) {
+    let input = view.state().input.clone();
+    if let Some(input) = input
+        && input.sensitive()
+        && std::iter::successors(view.parent_view(), NshView::parent_view)
+            .any(|v| v.kind() == ViewKind::Screen && (v.state().covered || v.state().nav_hidden))
+    {
+        defer_focus(surface, &input, PendingFocus::AfterNavigation);
+        return;
+    }
+    focus(view);
+}
+
 /// `focus()`.
 pub(crate) fn focus(view: &NshView) {
     let input = view.state().input.clone();
     if let Some(input) = input {
-        input.focus_editor(false);
+        if input.editor.borrow().focused() {
+            claim_current(view, &input);
+        } else {
+            input.focus_editor(false);
+        }
+    }
+}
+
+fn claim_current(view: &NshView, input: &InputState) {
+    if input.editor.borrow().can_focus()
+        && let Some(surface) = input.cx.surface.upgrade()
+    {
+        focus_claimed(&surface, view);
     }
 }
 
@@ -5252,6 +5397,7 @@ pub(crate) fn focus(view: &NshView) {
 pub(crate) fn blur(view: &NshView) {
     let input = view.state().input.clone();
     if let Some(input) = input {
+        input.pending_focus.set(None);
         input.cx.unfocus();
     }
 }
@@ -5259,6 +5405,11 @@ pub(crate) fn blur(view: &NshView) {
 /// Unfocuses whatever input of the surface has focus, in any of its
 /// windows (the main one and the app's own).
 pub(crate) fn blur_all(surface: &Rc<Surface>) {
+    for weak in surface.pending_sensitive_focus.take() {
+        if let Some(input) = weak.upgrade() {
+            input.pending_focus.set(None);
+        }
+    }
     let roots = std::iter::once(surface.root.clone()).chain(crate::window::roots(surface));
     for root in roots {
         if let Some(window) = root.ns().window()

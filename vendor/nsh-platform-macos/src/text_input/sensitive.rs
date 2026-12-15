@@ -227,10 +227,9 @@ pub(crate) fn install() {
     nsh_core::sensitive::install(Rc::new(MacEditors));
 }
 
-pub(crate) fn focused(window: &objc2_app_kit::NSWindow) -> bool {
-    crate::popup::focus_window(window)
-        .firstResponder()
-        .is_some_and(|r| r.downcast_ref::<Field>().is_some())
+pub(crate) fn focused(window: &objc2_app_kit::NSWindow) -> Option<u64> {
+    let responder = crate::popup::focus_window(window).firstResponder()?;
+    Some(responder.downcast_ref::<Field>()?.ivars().admission.get())
 }
 
 fn mounted(view: &NshView, epoch: u64) -> Option<Retained<Field>> {
@@ -303,6 +302,7 @@ pub(super) fn configure(
         input.cx.unfocus();
         old.host().removeFromSuperview();
         input.placeholder.removeFromSuperview();
+        input.pad.setWantsLayer(true);
         let field = Field::create(surface.mtm, input.cx.clone());
         *input.editor.borrow_mut() = Editor::Sensitive(field.clone());
         let initial = field.ivars().draft.borrow().state();
@@ -326,6 +326,7 @@ pub(super) fn configure(
 pub(super) struct FieldState {
     cx: Ctx,
     draft: RefCell<Draft>,
+    admission: Cell<u64>,
     offset: Cell<f64>,
 }
 
@@ -358,7 +359,7 @@ define_class!(
 
         #[unsafe(method(resignFirstResponder))]
         fn resign_first_responder(&self) -> bool {
-            self.update(|draft| draft.show(false));
+            self.end_admission();
             self.ivars().cx.focus_changed(false);
             true
         }
@@ -368,7 +369,7 @@ define_class!(
             if let Some(window) = self.window()
                 && notification.object().is_some_and(|object| std::ptr::eq(&*object, &*window as &AnyObject))
             {
-                self.update(|draft| draft.show(false));
+                self.end_admission();
             }
         }
 
@@ -469,9 +470,15 @@ define_class!(
                 || action == Some(sel!(selectAll:))) && self.editable().is_some()
         }
 
+        #[unsafe(method(acceptsFirstMouse:))]
+        fn accepts_first_mouse(&self, _event: Option<&NSEvent>) -> bool {
+            true
+        }
+
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &NSEvent) {
-            if let Some(window) = self.window()
+            if self.editable().is_some()
+                && let Some(window) = self.window()
                 && crate::popup::make_first_responder(&window, Some(self))
             {
                 if event.clickCount() > 1 {
@@ -487,7 +494,7 @@ define_class!(
 
         #[unsafe(method_id(menuForEvent:))]
         fn menu_for_event(&self, _: &NSEvent) -> Option<Retained<objc2_app_kit::NSMenu>> {
-            self.window().filter(|w| crate::popup::make_first_responder(w, Some(self))).map(|_| {
+            self.window().filter(|w| self.editable().is_some() && crate::popup::make_first_responder(w, Some(self))).map(|_| {
                 let menu = objc2_app_kit::NSMenu::new(self.mtm());
                 let paste = nsh_core::desktop::MenuRole::Paste.label();
                 let title = NSString::from_str(&crate::text::appkit_title(paste, paste));
@@ -507,6 +514,7 @@ impl Field {
         let this = Self::alloc(mtm).set_ivars(FieldState {
             cx,
             draft: RefCell::new(Draft::new()),
+            admission: Cell::new(next_epoch()),
             offset: Cell::new(0.0),
         });
         // SAFETY: NSView's designated initializer on the main thread.
@@ -524,7 +532,20 @@ impl Field {
         field
     }
 
-    fn editable(&self) -> Option<Rc<InputState>> {
+    fn end_admission(&self) {
+        self.ivars().admission.set(next_epoch());
+        if self.ivars().draft.borrow().shown
+            || self
+                .ivars()
+                .cx
+                .get()
+                .is_some_and(|(_, view, _)| admitted(&view))
+        {
+            self.update(|draft| draft.show(false));
+        }
+    }
+
+    pub(super) fn editable(&self) -> Option<Rc<InputState>> {
         let (_, view, input) = self.ivars().cx.get()?;
         if !admitted(&view)
             || !input.config.try_borrow().ok()?.editable
@@ -577,6 +598,7 @@ impl Field {
     }
 
     pub(super) fn erase(&self) {
+        self.ivars().admission.set(next_epoch());
         self.ivars().draft.borrow_mut().clear();
         self.setNeedsDisplay(true);
     }

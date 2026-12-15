@@ -187,6 +187,7 @@ pub(crate) struct ViewState {
     pub(crate) fade: f32,
     /// Removed from the logical tree, even if an exit animation still hosts the view.
     pub(crate) removed: bool,
+    pub(crate) covered: bool,
     /// A modal retained only for its exit animation, outside keyboard navigation.
     pub(crate) modal_exiting: bool,
     /// Hidden by navigation (a screen under the top one, a header item
@@ -235,6 +236,7 @@ impl ViewState {
     pub(crate) fn new(id: NodeId, kind: ViewKind) -> Self {
         ViewState {
             removed: false,
+            covered: false,
             modal_exiting: false,
             nav_hidden: false,
             id,
@@ -1045,6 +1047,7 @@ define_class!(
                 crate::input::set_state(&surface, &view, nsh_core::tailwind::state::FOCUSED, true);
                 // The stops Tab reaches report it, as inputs do.
                 if view.id() != ROOT_ID && !crate::popup::refocusing() {
+                    crate::text_input::focus_claimed(&surface, &view);
                     surface.event(view.id(), nsh_core::EventKind::Focus, nsh_core::EventPayload::None);
                     // A stop the keyboard or the app focuses scrolls into
                     // view, as a field does; one a click focuses is
@@ -4127,25 +4130,27 @@ impl NshView {
     /// the focus of a view removed from its superview, so a press that
     /// raises (zIndex) the panel it focused would lose it (#3244). Whether
     /// it did: otherwise the caller takes it out and inserts it again.
-    pub(crate) fn restack_focused(&self, parent: &NshView, before: Option<&NshView>) -> bool {
+    pub(crate) fn restack(&self, parent: &NshView, before: Option<&NshView>) -> bool {
         if self.is_leaf_layer() || parent.is_leaf_layer() {
             return false;
         }
         let container = parent.container();
-        if !holds_focus(&container, self.ns()) {
+        let focused = holds_focus(&container, self.ns());
+        if !(focused || parent.kind() == ViewKind::Stack && self.kind() == ViewKind::Screen) {
             return false;
         }
-        let above = Self::stacked_under(parent, &container, before);
-        restack_around(&container, self.ns(), above.as_deref());
+        if focused {
+            let above = Self::stacked_under(parent, &container, before);
+            restack_around(&container, self.ns(), above.as_deref());
+        } else {
+            self.position_in(parent, before);
+        }
         parent.raise_natives();
         self.place();
         true
     }
 
-    fn insert_view(&self, parent: &NshView, before: Option<&NshView>) {
-        self.ensure_backed();
-        *self.ivars().parent.borrow_mut() = Some(objc2::rc::Weak::from_retained(&parent.0));
-        self.ivars().parent_id.set(Some(parent.id()));
+    fn position_in(&self, parent: &NshView, before: Option<&NshView>) {
         let container = parent.container();
         match Self::stacked_under(parent, &container, before) {
             Some(above) => container.addSubview_positioned_relativeTo(
@@ -4155,6 +4160,13 @@ impl NshView {
             ),
             None => container.addSubview(self.ns()),
         }
+    }
+
+    fn insert_view(&self, parent: &NshView, before: Option<&NshView>) {
+        self.ensure_backed();
+        *self.ivars().parent.borrow_mut() = Some(objc2::rc::Weak::from_retained(&parent.0));
+        self.ivars().parent_id.set(Some(parent.id()));
+        self.position_in(parent, before);
         parent.raise_natives();
         let inputs = self.state().input_count;
         parent.track_inputs(inputs, true);
