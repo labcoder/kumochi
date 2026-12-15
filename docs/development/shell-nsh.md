@@ -3341,7 +3341,9 @@ ends COM unloads their DLLs while msftedit still uses them. The backend's three 
 tests run only with the `svg` feature, which Kumochi's build leaves off. Text on Windows is
 greyscale-antialiased on every target since 0.9 (ClearType level 0), so the patch makes the
 motion-cache text tests assert no colour fringes; upstream's versions skip that check on every
-host. CI doesn't run the vendored tests: `cargo test -p nsh-platform-windows --lib` does, with
+host. A file request whose worker thread can't start is answered failed at once
+(`file_requests::answer_unstarted`); upstream only logs it, so Open folder's caller waited for
+good and never showed its failure line. CI doesn't run the vendored tests: `cargo test -p nsh-platform-windows --lib` does, with
 NativeShell's `examples/gallery` fonts and animations copied to `examples/gallery` at the
 repository root.
 
