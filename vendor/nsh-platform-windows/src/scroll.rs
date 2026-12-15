@@ -915,6 +915,10 @@ mod tests {
                         size: f.size,
                     };
                     state.style.hidden = f.hidden;
+                    state.concealed = f.concealed;
+                    if f.faded {
+                        state.style.opacity = 0.0;
+                    }
                     if f.transformed {
                         state
                             .style
@@ -927,13 +931,15 @@ mod tests {
                 mount(&view, &f.children, next);
             }
         }
-        nsh_core::scroll::check_reader_rows(|y, fixtures| {
-            let view = scroll_view(300.0, 100.0, (300.0, 2000.0), false);
+        nsh_core::scroll::check_reader_rows(|viewport, fixtures| {
+            let view = scroll_view(300.0, 100.0, (2000.0, 2000.0), viewport.horizontal);
             {
                 let mut state = view.state_mut();
                 let s = state.scroll.as_mut().unwrap();
                 s.behavior.content_inset.top = Points(20.0);
-                s.y = Points(y);
+                (s.x, s.y) = (viewport.offset.x, viewport.offset.y);
+                s.zoom = viewport.zoom;
+                s.mirrored = viewport.mirrored;
             }
             mount(&view, fixtures, &mut 2);
             let state = view.state();

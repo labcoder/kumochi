@@ -4684,6 +4684,10 @@ mod tests {
                         size: f.size,
                     };
                     state.style_box_mut().hidden = f.hidden;
+                    state.nav_hidden = f.concealed;
+                    if f.faded {
+                        state.style_box_mut().opacity = 0.0;
+                    }
                     if f.transformed {
                         state
                             .style_box_mut()
@@ -4695,14 +4699,17 @@ mod tests {
                 })
                 .collect()
         }
-        nsh_core::scroll::check_reader_rows(|y, fixtures| {
+        nsh_core::scroll::check_reader_rows(|at, fixtures| {
             let mut viewport = ViewState::new(2, ViewKind::Scroll);
             viewport.frame.size = size(Points(300.0), Points(100.0));
             {
                 let s = viewport.scroll.as_mut().unwrap();
-                s.content = (300.0, 2000.0);
+                s.content = (2000.0, 2000.0);
                 s.behavior.content_inset.top = Points(20.0);
-                s.y = y;
+                (s.x, s.y) = (at.offset.x.0, at.offset.y.0);
+                s.horizontal = at.horizontal;
+                s.zoom = at.zoom;
+                s.mirrored = at.mirrored;
             }
             let cells = mount(fixtures);
             first_marked_row(&viewport, cells.iter().collect())

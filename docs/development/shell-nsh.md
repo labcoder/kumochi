@@ -3308,9 +3308,9 @@ ends COM unloads their DLLs while msftedit still uses them. The backend's three 
 tests run only with the `svg` feature, which Kumochi's build leaves off. Text on Windows is
 greyscale-antialiased on every target since 0.9 (ClearType level 0), so the patch makes the
 motion-cache text tests assert no colour fringes; upstream's versions skip that check on every
-host. CI doesn't run the vendored tests: `cargo test -p nsh-platform-windows --lib` does, with
-NativeShell's `examples/gallery` fonts and animations copied to `examples/gallery` at the
-repository root.
+host. Of the vendored tests, CI runs only this backend's reader rows (`scroll::tests::reader`,
+below). The rest run with `cargo test -p nsh-platform-windows --lib`, with NativeShell's
+`examples/gallery` fonts and animations copied to `examples/gallery` at the repository root.
 
 A window with a DirectComposition tree draws only what changed unless its last frame placed a
 composed item (a web view or a component's visual). Upstream draws such a window whole for as
@@ -3367,7 +3367,8 @@ wrappers). Without a mounted, unambiguously placed row the receipt carries movem
 row; it never consults a newer engine layout. Both backends find that row with the carried
 `nsh-core` walk, `scroll::first_marked_row`, reading their views through its `ReaderCell` trait.
 `scroll::check_reader_rows` holds the cases each backend's `reader_rows_pass_the_shared_cases`
-runs on its own views; CI runs the Windows backend's (OSC-1715). The engine rejects an obsolete visit before
+runs on its own views; CI runs the Windows backend's (OSC-1715), and on a Mac
+`cargo test -p nsh-platform-macos --lib reader_rows` runs the Mac backend's. The engine rejects an obsolete visit before
 changing the viewport. A stale mapping carries only direction; a partial mount cannot
 authorize paging. The handler may measure the offset only when the engine installed it and
 no newer command superseded it. The ordinary coalesced `on_scroll` is unchanged.

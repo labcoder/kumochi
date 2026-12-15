@@ -689,97 +689,136 @@ pub fn first_marked_row<C: ReaderCell>(
 }
 
 /// A cell of [`check_reader_rows`]'s cases, at `origin` in its parent.
+/// `hidden` is the style's; `concealed` a backend's own hiding (a screen
+/// under the top one); `faded` an opacity of 0.
 #[doc(hidden)]
 #[derive(Debug, Clone, Default)]
 pub struct ReaderFixture {
     pub origin: Point<Points>,
     pub size: Size<Points>,
     pub hidden: bool,
+    pub concealed: bool,
+    pub faded: bool,
     pub transformed: bool,
     pub scrolls: bool,
     pub row: Option<&'static str>,
     pub children: Vec<ReaderFixture>,
 }
 
-/// Checks a backend's reader row against the shared cases. `mount` mounts
-/// `cells` in a vertical scroll view of 300 × 100 points with a 20-point
-/// top content inset, scrolled to `y` (0 at the inset's start), and returns
-/// its reader sample's row ([`first_marked_row`]).
+/// The scroll view [`check_reader_rows`] mounts its cells in: 300 × 100
+/// points with a 20-point top content inset, at raw `offset` (0 at the
+/// inset's start).
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy)]
+pub struct ReaderViewport {
+    pub offset: Point<Points>,
+    pub horizontal: bool,
+    pub zoom: f32,
+    pub mirrored: bool,
+}
+
+/// Checks a backend's reader row against the shared cases: `mount` mounts
+/// the cells in the [`ReaderViewport`] and returns its reader sample's row
+/// ([`first_marked_row`]).
 #[doc(hidden)]
 pub fn check_reader_rows(
-    mut mount: impl FnMut(f32, &[ReaderFixture]) -> Option<(String, Points, Size<Points>)>,
+    mut mount: impl FnMut(ReaderViewport, &[ReaderFixture]) -> Option<(String, Points, Size<Points>)>,
 ) {
-    let cell = |y: f32, h: f32, row: Option<&'static str>, children| ReaderFixture {
-        origin: point(Points(5.0), Points(y)),
+    // The viewport starts 110 points into the content.
+    let down = ReaderViewport {
+        offset: point(Points(0.0), Points(130.0)),
+        horizontal: false,
+        zoom: 1.0,
+        mirrored: false,
+    };
+    let at = |x: f32, y: f32, w: f32, h: f32, row: Option<&'static str>| ReaderFixture {
+        origin: point(Points(x), Points(y)),
         size: Size {
-            width: Points(290.0),
+            width: Points(w),
             height: Points(h),
         },
         row,
+        ..ReaderFixture::default()
+    };
+    let marked = |y: f32, h: f32, id| at(5.0, y, 290.0, h, Some(id));
+    let wrapper = |y, children| ReaderFixture {
         children,
-        ..ReaderFixture::default()
+        ..at(5.0, y, 290.0, 50.0, None)
     };
-    let marked = |y: f32, h: f32, id| cell(y, h, Some(id), vec![]);
-    let wrapper = |y, children| cell(y, 50.0, None, children);
-    let inner = |id| ReaderFixture {
-        origin: point(Points(0.0), Points(2.0)),
-        size: Size {
-            width: Points(290.0),
-            height: Points(48.0),
-        },
-        row: Some(id),
-        ..ReaderFixture::default()
-    };
-    let hidden = ReaderFixture {
-        hidden: true,
-        ..marked(95.0, 60.0, "hidden")
-    };
-    let row = |id: &str, inset: f32, h: f32| {
+    let inner = |id| at(0.0, 2.0, 290.0, 48.0, Some(id));
+    let row = |id: &str, inset: f32, w: f32, h: f32| {
         Some((
             id.to_owned(),
             Points(inset),
             Size {
-                width: Points(290.0),
+                width: Points(w),
                 height: Points(h),
             },
         ))
     };
-    // The viewport starts 110 points into the content: a hidden cell is
-    // passed over, and a recycled cell's one child is the row.
-    assert_eq!(
-        mount(
-            130.0,
-            &[
-                hidden,
-                wrapper(100.0, vec![inner("row-A")]),
-                marked(150.0, 50.0, "row-B")
-            ]
+    let wrapped = || {
+        [
+            wrapper(100.0, vec![inner("row-A")]),
+            marked(150.0, 50.0, "row-B"),
+        ]
+    };
+    // A cell that isn't drawn is passed over, and a recycled cell's one
+    // child is the row.
+    let header = marked(95.0, 60.0, "header");
+    for (header, how) in [
+        (
+            ReaderFixture {
+                hidden: true,
+                ..header.clone()
+            },
+            "hidden",
         ),
-        row("row-A", 8.0, 48.0),
-        "the wrapped row under the hidden cell"
-    );
+        (
+            ReaderFixture {
+                concealed: true,
+                ..header.clone()
+            },
+            "concealed",
+        ),
+        (
+            ReaderFixture {
+                faded: true,
+                ..header
+            },
+            "faded",
+        ),
+    ] {
+        let mut cells = vec![header];
+        cells.extend(wrapped());
+        assert_eq!(
+            mount(down, &cells),
+            row("row-A", 8.0, 290.0, 48.0),
+            "the wrapped row under a {how} cell"
+        );
+    }
     // The first along the axis, not in the tree.
     assert_eq!(
         mount(
-            130.0,
+            down,
             &[marked(150.0, 50.0, "row-B"), marked(100.0, 50.0, "row-A")]
         ),
-        row("row-A", 10.0, 50.0),
+        row("row-A", 10.0, 290.0, 50.0),
         "the first on screen"
     );
     // A row starting below the viewport's top: a negative inset. An empty
-    // cell above it is not a row.
+    // cell above it, on screen, is not a row.
     assert_eq!(
         mount(
-            130.0,
-            &[marked(100.0, 0.0, "empty"), marked(120.0, 50.0, "row-C")]
+            down,
+            &[marked(115.0, 0.0, "empty"), marked(120.0, 50.0, "row-C")]
         ),
-        row("row-C", -10.0, 50.0),
+        row("row-C", -10.0, 290.0, 50.0),
         "an empty cell and a row below the top"
     );
-    // No unambiguous row: two children, a scroll view, nothing on screen.
+    // No unambiguous row: two children, a scroll view, nothing on screen
+    // (cells touching each edge from outside), a zoomed or mirrored view.
     assert_eq!(
-        mount(130.0, &[wrapper(100.0, vec![inner("a"), inner("b")])]),
+        mount(down, &[wrapper(100.0, vec![inner("a"), inner("b")])]),
         None,
         "a wrapper of two"
     );
@@ -787,21 +826,53 @@ pub fn check_reader_rows(
         scrolls: true,
         ..wrapper(100.0, vec![inner("row-A")])
     };
-    assert_eq!(mount(130.0, &[scrolling]), None, "a nested scroll view");
-    assert_eq!(
-        mount(130.0, &[marked(0.0, 50.0, "above")]),
-        None,
-        "nothing on screen"
-    );
+    assert_eq!(mount(down, &[scrolling]), None, "a nested scroll view");
+    let edges = [
+        marked(60.0, 50.0, "above"),
+        marked(210.0, 50.0, "below"),
+        at(-290.0, 120.0, 290.0, 50.0, Some("left")),
+        at(300.0, 120.0, 290.0, 50.0, Some("right")),
+    ];
+    assert_eq!(mount(down, &edges), None, "nothing on screen");
+    for (viewport, how) in [
+        (ReaderViewport { zoom: 2.0, ..down }, "zoomed"),
+        (
+            ReaderViewport {
+                mirrored: true,
+                ..down
+            },
+            "mirrored",
+        ),
+    ] {
+        assert_eq!(mount(viewport, &wrapped()), None, "a {how} view");
+    }
     // A transform moves a cell from its frame: no row is placed for sure.
     let moved = ReaderFixture {
         transformed: true,
         ..marked(150.0, 50.0, "moved")
     };
     assert_eq!(
-        mount(130.0, &[marked(100.0, 50.0, "row-A"), moved]),
+        mount(down, &[marked(100.0, 50.0, "row-A"), moved]),
         None,
         "a transformed cell"
+    );
+    // A horizontal view goes by x, 50 points into the content; the top
+    // inset leaves its cells 20 points down.
+    let across = ReaderViewport {
+        offset: point(Points(50.0), Points(0.0)),
+        horizontal: true,
+        ..down
+    };
+    assert_eq!(
+        mount(
+            across,
+            &[
+                at(100.0, -10.0, 100.0, 80.0, Some("lower")),
+                at(40.0, 0.0, 100.0, 80.0, Some("left"))
+            ]
+        ),
+        row("left", 10.0, 100.0, 80.0),
+        "the first along a horizontal view"
     );
 }
 
