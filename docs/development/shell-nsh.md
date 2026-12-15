@@ -1468,7 +1468,8 @@ custody's, so an older editor can't overwrite them after a handover.
 Open as window asks `presence::wanted::Surfaces` for a window generation. The native owner
 reports `Shown` and shows the contents once the new window is visible; the reducer then hides the
 old panel. Focus never gates that: Windows can refuse it to a window opened after the tray menu
-closes, and the requested tab's focus then waits for the first real focus. Back to the dock asks for a panel on the current tab and keeps the window until
+closes, and the requested tab's field focus then waits for the first real focus. A tray open that
+reuses a shown window selects its tab at once, with the same wait for the field. Back to the dock asks for a panel on the current tab and keeps the window until
 the panel reports `Activated`. A refused panel leaves the window open. Close hides the pop-out
 without quitting; close confirms the native window is hidden, not just minimized. Minimize leaves
 the dock at rest, and the shortcut, peek or tray open restores the existing window on the requested

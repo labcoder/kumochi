@@ -396,3 +396,45 @@ fn an_opening_window_shows_its_contents_when_visible_though_focus_never_comes() 
         MountItem::Text { text, .. } if text.text == "shown"
     )));
 }
+
+/// A tray open that reuses a shown pop-out for another tab shows that tab at once, though focus
+/// is refused; only the tab's field waits for focus. Mutation: select the tab only on a fresh
+/// generation.
+#[test]
+fn a_reused_window_shows_the_requested_tab_though_focus_never_comes() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let (natives, reports) = async_channel::unbounded();
+    let view = ViewState::new();
+    let popout = Popout::new(
+        Owner::detached(),
+        natives,
+        view,
+        signal(Mood::Ready),
+        Settings::new(crate::platform::shortcut_section),
+    );
+    let generation = generation();
+    popout.life.set(Some(Life {
+        generation,
+        stage: Stage::Shown,
+    }));
+    popout
+        .window
+        .replace(Some(nsh_core::element::desktop::main_window()));
+    let header = Header::mounted(view.selected(Tab::Tasks));
+    header.admitted.set(true);
+    popout.mounted.replace(Some(Rc::new(Mounted {
+        header,
+        field: element_ref(),
+        writer: Cell::default(),
+    })));
+    popout.show(generation, Tab::Settings);
+    assert_eq!(header.navigation.get_untracked().tab(), Tab::Settings);
+    assert!(header.admitted.get_untracked(), "the contents stay shown");
+    assert_eq!(
+        popout.focus_tab.get(),
+        Some(Tab::Settings),
+        "the field still waits for focus"
+    );
+    assert!(reports.is_empty(), "a reuse reports nothing new");
+}
