@@ -1086,9 +1086,9 @@ mod tests {
         }
     }
 
-    struct FailedModelRow;
+    struct ModelRow<const RETRY: bool>;
 
-    impl Component for FailedModelRow {
+    impl<const RETRY: bool> Component for ModelRow<RETRY> {
         type Props = ();
         type Event = NoEvent;
 
@@ -1097,14 +1097,16 @@ mod tests {
             use kumochi_protocol::voice::VoicePart;
 
             let mut voice = VoiceDisplay::installed([670_478_772, 65_051_089]);
-            voice.talking_back.state = Some(PartState::Failed {
-                key: ErrorKey::VoiceStorage,
-                installed: true,
-            });
-            voice.talking_back.setup = Some(VoiceIntent::for_tests(
-                VoicePart::SpokenReplies,
-                VoiceAction::Retry,
-            ));
+            if RETRY {
+                voice.talking_back.state = Some(PartState::Failed {
+                    key: ErrorKey::VoiceStorage,
+                    installed: true,
+                });
+                voice.talking_back.setup = Some(VoiceIntent::for_tests(
+                    VoicePart::SpokenReplies,
+                    VoiceAction::Retry,
+                ));
+            }
             let screen = signal(Screen {
                 voice: Some(Arc::new(voice)),
                 ..Screen::default()
@@ -1121,15 +1123,37 @@ mod tests {
         }
     }
 
-    #[test]
-    fn voice_model_actions_stay_in_bounds_at_minimum_width_and_large_text() {
+    fn mounted_model_row<const RETRY: bool>(
+        font_scale: f32,
+    ) -> (Core<ApproxTextEngine>, Vec<MountItem>) {
         // The 520pt Settings window leaves 332pt for its content.
         let mut core = Core::new(ApproxTextEngine, Size::new(Points(332.0), Points(480.0)));
         core.set_tokens(tokens::tokens().expect("the theme reads"));
-        core.set_font_scale(1.4);
+        core.set_font_scale(font_scale);
+        core.set_environment(nsh_core::element::Environment {
+            font_scale,
+            ..nsh_core::element::Environment::default()
+        });
         core.set_tree_order_tracking(true);
-        core.mount_root(&Root::new::<FailedModelRow>(|| ()));
+        core.mount_root(&Root::new::<ModelRow<RETRY>>(|| ()));
         let items = core.commit().expect("the voice model row mounted").items;
+        (core, items)
+    }
+
+    fn frame(items: &[MountItem], node: u32) -> nsh_core::Bounds<Points> {
+        items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::Frame { id, frame } if *id == node => Some(*frame),
+                _ => None,
+            })
+            .expect("the node is laid out")
+    }
+
+    #[test]
+    fn voice_model_actions_stay_in_bounds_at_minimum_width_and_large_text() {
+        let (core, items) = mounted_model_row::<true>(1.4);
         let order = items
             .iter()
             .find_map(|item| match item {
@@ -1137,16 +1161,6 @@ mod tests {
                 _ => None,
             })
             .expect("tab traversal order");
-        let frame = |node| {
-            items
-                .iter()
-                .rev()
-                .find_map(|item| match item {
-                    MountItem::Frame { id, frame } if *id == node => Some(*frame),
-                    _ => None,
-                })
-                .expect("the action or its ancestor is laid out")
-        };
         let mut labels = Vec::new();
         for node in order {
             let props = items.iter().rev().find_map(|item| match item {
@@ -1166,8 +1180,8 @@ mod tests {
                 }))
                 .take_while(|(_, parent)| *parent != nsh_core::ROOT_ID)
             {
-                let child = frame(child);
-                let parent = frame(parent);
+                let child = frame(&items, child);
+                let parent = frame(&items, parent);
                 assert!(
                     child.origin.x >= Points::ZERO
                         && child.origin.y >= Points::ZERO
@@ -1179,6 +1193,38 @@ mod tests {
             labels.extend(words);
         }
         assert_eq!(labels, ["Retry spoken replies setup", "Remove"]);
+    }
+
+    #[test]
+    fn a_single_voice_model_action_stays_beside_its_label_until_text_grows() {
+        for (font_scale, stacked) in [(1.0, false), (1.4, true)] {
+            let (_, items) = mounted_model_row::<false>(font_scale);
+            let bounds = |words: &str| {
+                let node = text_id(&items, words);
+                let mut bounds = frame(&items, node);
+                for ancestor in
+                    std::iter::successors(parent(&items, node), |&id| parent(&items, id))
+                        .take_while(|id| *id != nsh_core::ROOT_ID)
+                {
+                    let origin = frame(&items, ancestor).origin;
+                    bounds.origin.x += origin.x;
+                    bounds.origin.y += origin.y;
+                }
+                bounds
+            };
+            let label = bounds(&local(Text::VoiceTalkingBack));
+            let remove = bounds(&local(Text::VoiceRemove));
+            if stacked {
+                assert!(remove.origin.y >= label.bottom(), "at {font_scale}×");
+            } else {
+                assert!(
+                    remove.origin.x >= label.right()
+                        && remove.origin.y < label.bottom()
+                        && label.origin.y < remove.bottom(),
+                    "at {font_scale}×: {remove:?} is not beside {label:?}"
+                );
+            }
+        }
     }
 
     #[test]
