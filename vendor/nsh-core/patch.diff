@@ -1155,6 +1155,27 @@ index 081dde1..08b6c72 100644
  /// An image loading `src`: a URL, a file path or `asset:/` URI, or an
  /// [`super::ImageAsset`] (`asset!("logo@2x.png")`), which lays out at its
  /// natural size before it loads.
+diff --git a/src/element/component.rs b/src/element/component.rs
+index 29ee6ec8..fafde541 100644
+--- a/src/element/component.rs
++++ b/src/element/component.rs
+@@ -88,9 +88,14 @@ impl fmt::Display for ComponentError {
+     }
+ }
+ 
+-/// Runs component code, catching a panic as its message.
++/// Runs component code, catching a panic as its message. What it lets go
++/// (a listener closing its own view) stays readable until it returns.
+ pub(crate) fn caught<R>(f: impl FnOnce() -> R) -> Result<R, String> {
+-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(panic_message)
++    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
++        let _hold = super::reactive::HoldGuard::enter();
++        f()
++    }))
++    .map_err(panic_message)
+ }
+ 
+ /// The message of a panic's payload.
 diff --git a/src/element/env.rs b/src/element/env.rs
 index 990d828..1bc40ff 100644
 --- a/src/element/env.rs
@@ -1274,7 +1295,7 @@ index 0023932..8383136 100644
      flow::{Each, If, IntoElements, Reset, catch_error, dynamic, each, when},
      host::{
 diff --git a/src/element/reactive.rs b/src/element/reactive.rs
-index 465d4f80..c845ade7 100644
+index 465d4f80..5bd30705 100644
 --- a/src/element/reactive.rs
 +++ b/src/element/reactive.rs
 @@ -148,10 +148,6 @@ thread_local! {
@@ -1387,8 +1408,37 @@ index 465d4f80..c845ade7 100644
      }
  }
  
+@@ -1160,6 +1160,28 @@ pub fn batch<R>(f: impl FnOnce() -> R) -> R {
+     f()
+ }
+ 
++/// Holds what app code the core calls lets go until it returns
++/// ([`r::enter_hold`]), on normal return and unwind alike; nothing where no
++/// graph is entered.
++pub(crate) struct HoldGuard(Option<(u32, u32)>);
++
++impl HoldGuard {
++    #[inline(never)]
++    pub(crate) fn enter() -> Self {
++        let entered = !CURRENT.with(Cell::get).is_null();
++        Self(entered.then(|| r::enter_hold(Rust)))
++    }
++}
++
++impl Drop for HoldGuard {
++    #[inline(never)]
++    fn drop(&mut self) {
++        if let Some(saved) = self.0 {
++            r::leave_hold(Rust, saved);
++        }
++    }
++}
++
+ /// Restores the listener saved on entering an untracked scope, on normal
+ /// return and unwind alike.
+ struct UntrackedGuard(r::SavedOwner);
 diff --git a/src/element/reactive/tests.rs b/src/element/reactive/tests.rs
-index 0591f592..2f9891d5 100644
+index 0591f592..b0c4c9ca 100644
 --- a/src/element/reactive/tests.rs
 +++ b/src/element/reactive/tests.rs
 @@ -143,24 +143,26 @@ fn a_stored_value_of_a_disposed_owner_is_skipped_by_try_with() {
@@ -1495,7 +1545,7 @@ index 0591f592..2f9891d5 100644
      assert!(
          runtime.take_failures().is_empty(),
          "disposal during a nested read is no failure"
-@@ -238,6 +248,113 @@ fn a_computation_disposed_in_a_nested_read_stops_quietly() {
+@@ -238,6 +248,150 @@ fn a_computation_disposed_in_a_nested_read_stops_quietly() {
      outer.dispose();
  }
  
@@ -1606,10 +1656,47 @@ index 0591f592..2f9891d5 100644
 +    later.dispose();
 +}
 +
++#[test]
++fn a_listener_that_closes_its_own_view_reads_its_last_values() {
++    let runtime = Runtime::default();
++    let _entered = runtime.enter();
++    let before = graph().slots().0;
++    let (view, (count, double)) = create_root(|| {
++        let count = signal(3);
++        (count, computed(move || count.get() * 2))
++    });
++    let seen: Rc<Cell<Option<(i32, i32, Option<i32>)>>> = Rc::default();
++    let saw = seen.clone();
++    let close: crate::element::Listener<()> = view.run(|| {
++        (move |_: &()| {
++            // The close button: the view goes, then the listener reads what it showed.
++            view.dispose();
++            saw.set(Some((count.get(), double.get(), count.try_get())));
++        })
++        .into()
++    });
++    let called = crate::element::component::caught(|| close.call(&()));
++    assert_eq!(called, Ok(()));
++    assert_eq!(seen.get(), Some((3, 6, None)));
++    assert_eq!(
++        graph().slots().0,
++        before,
++        "the view's slots went once it returned"
++    );
++    // Once the listener returned, the view's signals are gone for later code.
++    let later = crate::element::component::caught(|| count.get());
++    assert!(
++        later
++            .as_ref()
++            .is_err_and(|m| m.contains("after its owner was disposed")),
++        "{later:?}"
++    );
++}
++
  #[test]
  #[should_panic(expected = "after its owner was disposed")]
  fn reading_a_disposed_signal_panics() {
-@@ -801,13 +918,19 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
+@@ -801,13 +955,19 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
      let cleaned = Rc::new(Cell::new(false));
      let leaked_signal: Rc<Cell<Option<Signal<i32>>>> = Rc::default();
      let runs = Rc::new(RefCell::new(0));
@@ -1632,7 +1719,7 @@ index 0591f592..2f9891d5 100644
              let c2 = c.clone();
              let ls2 = ls.clone();
              let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-@@ -820,7 +943,6 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
+@@ -820,7 +980,6 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
              }));
              assert!(caught.is_err());
              assert_eq!(Owner::current(), before_owner);
@@ -1640,7 +1727,7 @@ index 0591f592..2f9891d5 100644
              // Listener was restored.
              watched.get();
              *r.borrow_mut() += 1;
-@@ -828,6 +950,12 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
+@@ -828,6 +987,12 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
          watched
      });
      assert!(!graph().in_round());
@@ -1653,7 +1740,7 @@ index 0591f592..2f9891d5 100644
      assert!(cleaned.get(), "cleanup of failed root ran");
      assert_eq!(
          leaked_signal.get().expect("signal made").try_get(),
-@@ -841,7 +969,7 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
+@@ -841,7 +1006,7 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
  }
  
  #[test]
@@ -1662,7 +1749,7 @@ index 0591f592..2f9891d5 100644
      #[derive(Clone, Copy)]
      enum Kind {
          Batch,
-@@ -866,10 +994,16 @@ fn disposed_run_unwinds_cleanly_through_all_guards() {
+@@ -866,10 +1031,16 @@ fn disposed_run_unwinds_cleanly_through_all_guards() {
          let owner_cell: Rc<Cell<Option<Owner>>> = Rc::default();
          let root_cleaned = Rc::new(Cell::new(false));
          let still_ran = Rc::new(Cell::new(false));
@@ -1681,7 +1768,7 @@ index 0591f592..2f9891d5 100644
              computed(move || {
                  let n = trigger.get();
                  if n == 1 {
-@@ -884,10 +1018,11 @@ fn disposed_run_unwinds_cleanly_through_all_guards() {
+@@ -884,10 +1055,11 @@ fn disposed_run_unwinds_cleanly_through_all_guards() {
                          Kind::OwnerRun => other_owner.run(dispose_and_read),
                          Kind::CreateRoot => {
                              let rc = rc.clone();
@@ -1694,7 +1781,7 @@ index 0591f592..2f9891d5 100644
                          }
                      }
                      sr.set(true);
-@@ -897,15 +1032,23 @@ fn disposed_run_unwinds_cleanly_through_all_guards() {
+@@ -897,15 +1069,23 @@ fn disposed_run_unwinds_cleanly_through_all_guards() {
          });
          owner_cell.set(Some(owner));
          trigger.set(1);
@@ -1824,12 +1911,16 @@ index b82ecd1..6654bc3 100644
              os: Os::default(),
              platform: None,
 diff --git a/src/reactive.rs b/src/reactive.rs
-index b2b68639..47d91f01 100644
+index b2b68639..dbcfe5df 100644
 --- a/src/reactive.rs
 +++ b/src/reactive.rs
-@@ -261,6 +261,11 @@ pub struct Graph<H: Host> {
+@@ -259,8 +259,14 @@ pub struct Graph<H: Host> {
+     listener: u32,
+     owner: u32,
      /// The innermost running computation ([`NONE`] outside any run,
-     /// [`DISPOSED`] once it was disposed while it ran).
+-    /// [`DISPOSED`] once it was disposed while it ran).
++    /// [`DISPOSED`] once it was disposed while it ran, [`UNOWNED`] while
++    /// host code holds what it lets go: [`enter_hold`]).
      running: u32,
 +    /// Nodes let go while a computation ran, each with its generation, in
 +    /// disposal order: they keep their slots and values until the outermost
@@ -1839,7 +1930,7 @@ index b2b68639..47d91f01 100644
      /// Solid's `Updates`: computations to run in this round (`None`: not
      /// in a round).
      updates: Option<Vec<u32>>,
-@@ -293,6 +298,7 @@ impl<H: Host> Graph<H> {
+@@ -293,6 +299,7 @@ impl<H: Host> Graph<H> {
              listener: NONE,
              owner: NONE,
              running: NONE,
@@ -1847,7 +1938,7 @@ index b2b68639..47d91f01 100644
              updates: None,
              effects: None,
              spare: Vec::new(),
-@@ -467,6 +473,16 @@ impl<H: Host> Graph<H> {
+@@ -467,6 +474,16 @@ impl<H: Host> Graph<H> {
              .is_some_and(|n| n.generation & mask == generation & mask && n.kind != Kind::Free)
      }
  
@@ -1864,7 +1955,7 @@ index b2b68639..47d91f01 100644
      /// The slots in use and all slots (freed ones are reused).
      pub fn slots(&self) -> (usize, usize) {
          (self.nodes.len() - self.free.len(), self.nodes.len())
-@@ -518,12 +534,18 @@ impl<H: Host> Graph<H> {
+@@ -518,12 +535,18 @@ impl<H: Host> Graph<H> {
          self.nodes[id as usize].state != CLEAN
      }
  
@@ -1886,7 +1977,7 @@ index b2b68639..47d91f01 100644
      }
  
      /// Node `id`'s generation when it has observers to notify after a write.
-@@ -703,12 +725,6 @@ impl<H: Host> Graph<H> {
+@@ -703,12 +726,6 @@ impl<H: Host> Graph<H> {
          };
      }
  
@@ -1899,7 +1990,7 @@ index b2b68639..47d91f01 100644
      /// Whether a live owner owns what runs now.
      pub fn has_owner(&self) -> bool {
          self.is_live_owner(self.owner)
-@@ -970,6 +986,7 @@ impl<H: Host> Graph<H> {
+@@ -970,6 +987,7 @@ impl<H: Host> Graph<H> {
              n.kind = Kind::Free;
          }
          self.companions.clear();
@@ -1907,7 +1998,7 @@ index b2b68639..47d91f01 100644
      }
  
      /// Makes live root `root` go with live owner `owner` ([`dispose_with`]).
-@@ -1221,8 +1238,8 @@ pub fn update_computation<H: Host>(h: H, id: u32) {
+@@ -1221,8 +1239,8 @@ pub fn update_computation<H: Host>(h: H, id: u32) {
      n.failed = false;
      n.orphaned = false;
      clean_node(h, id);
@@ -1918,7 +2009,7 @@ index b2b68639..47d91f01 100644
          return;
      }
      let exec = g(h).exec;
-@@ -1255,6 +1272,10 @@ fn run_computation<H: Host>(h: H, id: u32, time: u64) {
+@@ -1255,6 +1273,10 @@ fn run_computation<H: Host>(h: H, id: u32, time: u64) {
      graph.leave_listener(listener);
      graph.leave_owner(owner);
      graph.leave_running(running);
@@ -1929,7 +2020,7 @@ index b2b68639..47d91f01 100644
      // The run let the node go (its owner was disposed: a list letting a
      // cell's content go) and its slot was freed, maybe made another node
      // since: the result is no one's.
-@@ -1295,8 +1316,15 @@ fn run_computation<H: Host>(h: H, id: u32, time: u64) {
+@@ -1295,8 +1317,15 @@ fn run_computation<H: Host>(h: H, id: u32, time: u64) {
      };
      let n = &mut graph.nodes[id as usize];
      if n.disposed {
@@ -1947,7 +2038,7 @@ index b2b68639..47d91f01 100644
          return;
      }
      if n.updated_at.is_none_or(|t| t <= time) {
-@@ -1397,7 +1425,9 @@ fn notify_observers<H: Host>(h: H, id: u32) {
+@@ -1397,7 +1426,9 @@ fn notify_observers<H: Host>(h: H, id: u32) {
  /// another reference to the value.
  pub fn read<H: Host>(h: H, id: u32) -> H::Value {
      let n = &g(h).nodes[id as usize];
@@ -1958,7 +2049,7 @@ index b2b68639..47d91f01 100644
          let (generation, last) = (n.generation, h.dup(&n.value));
          if n.state == STALE || n.failed {
              update_computation(h, id);
-@@ -1422,6 +1452,39 @@ pub fn read<H: Host>(h: H, id: u32) -> H::Value {
+@@ -1422,6 +1453,39 @@ pub fn read<H: Host>(h: H, id: u32) -> H::Value {
      h.dup(&graph.nodes[id as usize].value)
  }
  
@@ -1998,13 +2089,17 @@ index b2b68639..47d91f01 100644
  /// Solid's `cleanNode`: unlinks the node's sources, disposes what it owns
  /// and runs its cleanups.
  fn clean_node<H: Host>(h: H, id: u32) {
-@@ -1487,9 +1550,16 @@ pub fn dispose<H: Host>(h: H, id: u32) {
+@@ -1487,9 +1551,20 @@ pub fn dispose<H: Host>(h: H, id: u32) {
      n.disposing = false;
      n.state = CLEAN;
      n.orphaned = false;
 -    if n.handle {
 -        let func = n.func.take();
-+    if n.handle || graph.running != NONE {
++    // Only what a read finds keeps its slot during a run. A root or an effect
++    // is freed at once, so a root made again in its place (a region's run)
++    // takes the same slot, where what was made under the old one finds it.
++    let read = matches!(n.kind, Kind::Signal | Kind::Memo);
++    if n.handle || (read && graph.running != NONE) {
 +        // A memo let go before it had a value keeps its function: a read
 +        // later in the run computes it once ([`read`]).
 +        let keep_func = !n.handle && n.kind == Kind::Memo && n.updated_at.is_none();
@@ -2017,10 +2112,29 @@ index b2b68639..47d91f01 100644
          if let Some(f) = func {
              h.free_func(f);
          }
-@@ -1499,6 +1569,30 @@ pub fn dispose<H: Host>(h: H, id: u32) {
+@@ -1499,6 +1574,49 @@ pub fn dispose<H: Host>(h: H, id: u32) {
      }
  }
  
++/// Makes host code that runs outside any computation (an event listener, a
++/// timer, a task) hold what it lets go as a run does: a node it disposes
++/// keeps its last value until [`leave_hold`] and the outermost run return,
++/// so a listener closing its own view can still read what the view showed.
++#[inline(never)]
++pub(crate) fn enter_hold<H: Host>(h: H) -> (u32, u32) {
++    g(h).enter_running(UNOWNED)
++}
++
++/// Ends [`enter_hold`]: frees what was let go once nothing runs.
++#[inline(never)]
++pub(crate) fn leave_hold<H: Host>(h: H, saved: (u32, u32)) {
++    let graph = g(h);
++    graph.leave_running(saved);
++    if graph.running == NONE && !graph.retired.is_empty() {
++        release_retired(h);
++    }
++}
++
 +/// Frees the nodes let go during the outermost run, which just returned, in
 +/// the order they went. What a freed value runs as it drops finds no run on
 +/// the stack, so what it lets go is freed at once.
@@ -2049,13 +2163,40 @@ index b2b68639..47d91f01 100644
  /// (inside a round too: what is made while rendering reads it right away,
  /// as in Solid without transitions). With `handle`, something outside the
 diff --git a/src/reactive/tests.rs b/src/reactive/tests.rs
-index 3548b43f..851563bc 100644
+index 3548b43f..60901dc1 100644
 --- a/src/reactive/tests.rs
 +++ b/src/reactive/tests.rs
-@@ -1073,3 +1073,29 @@ fn bench_reactive_updates() {
+@@ -1073,3 +1073,56 @@ fn bench_reactive_updates() {
          check_links();
      }
  }
++
++/// A root a run lets go is freed at once, so the next root takes its slot: a region making its root
++/// again in place relies on that, as what was made under the old root finds the new one there.
++#[test]
++fn a_root_let_go_during_a_run_is_made_again_in_its_slot() {
++    let trigger = signal(0);
++    let seen = Rc::new(RefCell::new(Vec::new()));
++    let s = seen.clone();
++    let reader = computed(move || {
++        if get(trigger) == 1 {
++            let (old, ()) = with_root(Test, || ());
++            dispose_owner(Test, old);
++            let (new, ()) = with_root(Test, || ());
++            s.borrow_mut().push((old, new));
++            dispose_owner(Test, new);
++        }
++        0
++    });
++    set(trigger, 1);
++    let roots = seen.borrow().clone();
++    assert_eq!(roots.len(), 1);
++    assert_eq!(
++        roots[0].0, roots[0].1,
++        "the new root took the old one's slot"
++    );
++    dispose(Test, reader);
++}
 +
 +/// A node a run lets go keeps its slot, generation and value until the outermost run returns, so
 +/// a read later in that run finds its last value; then the slot is freed.
