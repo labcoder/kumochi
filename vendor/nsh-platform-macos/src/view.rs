@@ -1,3 +1,4 @@
+// Modified for Kumochi: track logical removal (docs/development/shell-nsh.md).
 //! `NshView`: the AppKit view of one node.
 //!
 //! The core lays everything out, so a view never measures itself: it sits
@@ -184,6 +185,8 @@ pub(crate) struct ViewState {
     pub(crate) shift: (f32, f32),
     /// Extra opacity (screen and modal transitions).
     pub(crate) fade: f32,
+    /// Removed from the logical tree, even if an exit animation still hosts the view.
+    pub(crate) removed: bool,
     /// A modal retained only for its exit animation, outside keyboard navigation.
     pub(crate) modal_exiting: bool,
     /// Hidden by navigation (a screen under the top one, a header item
@@ -231,6 +234,7 @@ const _: () = assert!(std::mem::size_of::<ViewState>() <= 256);
 impl ViewState {
     pub(crate) fn new(id: NodeId, kind: ViewKind) -> Self {
         ViewState {
+            removed: false,
             modal_exiting: false,
             nav_hidden: false,
             id,
