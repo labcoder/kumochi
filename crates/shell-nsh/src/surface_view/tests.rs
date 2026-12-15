@@ -40,7 +40,7 @@ fn a_chat_visit_retires_when_the_other_host_takes_the_shared_draft() {
         panic!("the window was asked");
     };
     let conversation = Conversation::new(chat::Chat::default());
-    let state = ViewState::with_chat(conversation);
+    let state = ViewState::with_chat(conversation, None);
     let [panel, window] = [(); 2].map(|()| Header {
         navigation: signal(Navigation::default()),
         admitted: signal(false),
@@ -53,6 +53,7 @@ fn a_chat_visit_retires_when_the_other_host_takes_the_shared_draft() {
         state.tasks(),
         move || state.owns(panel_stamp).then_some(chat::Host::Panel(1)),
         natives.clone(),
+        state.fence(),
     );
     let (root, b) = create_root(|| {
         window.chat_mount(
@@ -64,6 +65,7 @@ fn a_chat_visit_retires_when_the_other_host_takes_the_shared_draft() {
                     .then_some(chat::Host::Window(generation))
             },
             natives,
+            state.fence(),
         )
     });
     assert!(reports.is_empty());
@@ -124,7 +126,7 @@ fn a_panel_activated_after_its_mount_enters_chat_and_tasks_as_that_opening() {
     let _entered = runtime.enter();
     let (natives, reports) = async_channel::unbounded();
     let conversation = Conversation::new(chat::Chat::default());
-    let state = ViewState::with_chat(conversation);
+    let state = ViewState::with_chat(conversation, None);
     let header = Header {
         navigation: signal(Navigation::default()),
         admitted: signal(false),
@@ -145,6 +147,7 @@ fn a_panel_activated_after_its_mount_enters_chat_and_tasks_as_that_opening() {
             }
         },
         natives,
+        state.fence(),
     );
     for id in [1, 2] {
         opening.set(Some(id));
@@ -360,7 +363,7 @@ fn the_boxs_route_answers_every_entry_and_outlives_its_content() {
     let runtime = Runtime::default();
     let _entered = runtime.enter();
     let (natives, reports) = async_channel::unbounded();
-    let state = ViewState::with_chat(Conversation::new(chat::Chat::default()));
+    let state = ViewState::with_chat(Conversation::new(chat::Chat::default()), None);
     let header = Header {
         navigation: signal(Navigation::default()),
         admitted: signal(false),
@@ -373,6 +376,7 @@ fn the_boxs_route_answers_every_entry_and_outlives_its_content() {
             state.tasks(),
             move || state.owns(stamp).then_some(chat::Host::Panel(1)),
             natives,
+            state.fence(),
         );
         let editor = BoxEditor::new(state.editors());
         editor.connect(ChatMount::composing(Some(&mount), state.editors()));
@@ -440,7 +444,7 @@ fn a_cards_route_answers_every_entry_and_outlives_its_content() {
     let runtime = Runtime::default();
     let _entered = runtime.enter();
     let (natives, reports) = async_channel::unbounded();
-    let state = ViewState::with_chat(Conversation::new(chat::Chat::default()));
+    let state = ViewState::with_chat(Conversation::new(chat::Chat::default()), None);
     let header = Header {
         navigation: signal(state.selected(Tab::Tasks)),
         admitted: signal(false),
@@ -453,6 +457,7 @@ fn a_cards_route_answers_every_entry_and_outlives_its_content() {
             state.tasks(),
             move || state.owns(stamp).then_some(chat::Host::Panel(1)),
             natives,
+            state.fence(),
         );
         let editor = BoxEditor::card(state.editors());
         let reply = ChatMount::replying(Some(&mount), state.editors());
@@ -512,5 +517,62 @@ fn a_cards_route_answers_every_entry_and_outlives_its_content() {
         reports.try_recv(),
         Ok(NativeEvent::Tasks(left, chat::TasksInput::Card(ThreadId(3), BoxInput::Leave { .. })))
             if left == visit
+    ));
+}
+
+/// H1: the box's Stop resolves its route first. With no visit to go with it does nothing: its
+/// hold keeps its input and nothing is posted. Control: once a visit shows, the same press revokes
+/// the hold's input and is posted with that visit. Mutation: revoke before the route is resolved.
+#[test]
+fn a_stop_with_no_visit_revokes_nothing_and_posts_nothing() {
+    use kumochi_protocol::message::GestureId;
+    use kumochi_shell_core::link::LinkHandle;
+
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let (natives, reports) = async_channel::unbounded();
+    let (link, _data) = LinkHandle::recording();
+    let held = GestureId(1);
+    link.track_input(held);
+    let chat = Conversation::new(chat::Chat::default());
+    let state = ViewState::with_chat(chat, Some(link.input_fence()));
+    let header = Header {
+        navigation: signal(Navigation::default()),
+        admitted: signal(false),
+        targets: None,
+    };
+    let stamp = state.claim();
+    let (_content, mount) = create_root(|| {
+        header.chat_mount(
+            state.chat.expect("a chat"),
+            state.tasks(),
+            move || state.owns(stamp).then_some(chat::Host::Panel(1)),
+            natives,
+            state.fence(),
+        )
+    });
+    let post = ChatMount::composing(Some(&mount), state.editors());
+    let stop = compose::StopFor {
+        pair: 1,
+        hold: Some(held),
+        run: None,
+        newest: 0,
+        waiting: None,
+        drain: None,
+        cover: None,
+    };
+    post(compose::Input::Stop(stop));
+    assert!(link.input_is(held), "the hold keeps its input");
+    assert!(reports.is_empty(), "nothing is posted");
+
+    header.admitted.set(true);
+    let Ok(NativeEvent::Chat(visit, chat::Input::Enter)) = reports.try_recv() else {
+        panic!("the admitted host entered Chat");
+    };
+    post(compose::Input::Stop(stop));
+    assert!(!link.input_is(held), "the press revokes its hold's input");
+    assert!(matches!(
+        reports.try_recv(),
+        Ok(NativeEvent::Compose(asked, compose::Input::Stop(posted))) if asked == visit && posted == stop
     ));
 }

@@ -293,6 +293,9 @@ pub enum Told {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Veto {
     Stop,
+    /// The box's Stop: like [`Veto::Stop`], but it retires only the hold it was pressed for, by
+    /// its gesture and pair, and leaves the waiting intent to [`Custody::withdraw_of`].
+    StopFor(Option<(GestureId, u64)>),
     Delete(ThreadId),
     ClearMain,
     Erase,
@@ -629,6 +632,16 @@ impl Custody {
         self.close_pending(|intent| intent.asking.is_none());
     }
 
+    /// The pending intent, which a Stop pressed now takes back.
+    pub fn waiting(&self) -> Option<u64> {
+        self.pending.map(|intent| intent.id)
+    }
+
+    /// The pending intent `id` closes unsent, a question's too: a newer one stays.
+    pub fn withdraw_of(&mut self, id: u64) {
+        self.close_pending(|intent| intent.id == id);
+    }
+
     /// A canned press waits for its pair: the one pending intent has no field and asks nothing.
     pub fn waits_canned(&self) -> bool {
         self.pending
@@ -809,12 +822,19 @@ impl Custody {
     /// Returns the rollbacks that ending them settles, and the hold's retirement.
     pub fn veto(&mut self, veto: Veto) -> (Vec<Told>, Retirement) {
         let key = match veto {
-            Veto::Stop => {
+            Veto::Stop | Veto::StopFor(_) => {
                 self.claims.clear();
-                self.pending = None;
+                if veto == Veto::Stop {
+                    self.pending = None;
+                }
                 let mut told = Vec::new();
                 self.settle(&mut told);
-                return (told, self.retire(|_| true));
+                let retired = match veto {
+                    Veto::StopFor(Some((gesture, pair))) => self.end(gesture, pair),
+                    Veto::StopFor(None) => Retirement::NOTHING,
+                    _ => self.retire(|_| true),
+                };
+                return (told, retired);
             }
             Veto::Erase => {
                 let retired = self.retire(|_| true);

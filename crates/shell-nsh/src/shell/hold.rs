@@ -10,15 +10,12 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::{
-    CaptureFor, ControlToBrain, GestureId, HoldStatus, LeaseGeneration, Phase, RunId, RunOrigin,
-    ScreenHolds,
+    CaptureFor, ControlToBrain, GestureId, HoldStatus, LeaseGeneration, Phase, RunId, ScreenHolds,
 };
 use kumochi_shell_core::custody::{Enqueued, Follow, Retirement};
 use kumochi_shell_core::input::TalkHeld;
 use kumochi_shell_core::link::Session;
-use kumochi_shell_core::link::policy::{
-    self, Offered, RunStop, STOP_RETRY, Sent, SpeakerStops, Told,
-};
+use kumochi_shell_core::link::policy::{self, Offered, STOP_RETRY, Sent, SpeakerStops, Told};
 use kumochi_shell_core::platform::microphone::{
     Finalization, Generation, MicError, MicOwner, Reserved, Running, StopReason,
 };
@@ -64,6 +61,11 @@ pub(super) struct HoldOwner {
     pub(super) stops: SpeakerStops<Session>,
     /// When a busy speaker is offered its stop again.
     stop_retry: Option<Instant>,
+    /// The run whose speaker stop the last told stop offered or sealed, on its pair.
+    offered: Option<(u64, RunId)>,
+    /// The run a box's Stop already offered its speaker's stop, on its pair: the hold it retires
+    /// in the same event doesn't offer another.
+    quieted: Option<(u64, RunId)>,
     /// The drain of speech a hold cut, and the wake it last owed the pump.
     barge: Barge<DrainSend>,
     barge_woken: Option<Instant>,
@@ -156,8 +158,14 @@ impl HoldOwner {
     /// ends.
     pub(super) fn sent(&mut self, session: Session, sent: Sent) {
         match sent {
-            Sent::StopSpeaker(run) => self.stops.push(session, run, Told::Brain),
-            Sent::Seal(Some(run)) => session.stop_playback(run),
+            Sent::StopSpeaker(run) => {
+                self.offered = Some((session.generation(), run));
+                self.stops.push(session, run, Told::Brain);
+            }
+            Sent::Seal(Some(run)) => {
+                self.offered = Some((session.generation(), run));
+                session.stop_playback(run);
+            }
             Sent::Seal(None) | Sent::Told | Sent::Refused => {}
         }
     }
@@ -465,7 +473,6 @@ impl Shell {
         generation: u64,
         tail: RunTail,
         phase: Phase,
-        origin: Option<RunOrigin>,
         applied: &mut Applied,
     ) {
         let (run, thread) = (tail.run, tail.thread);
@@ -476,25 +483,42 @@ impl Shell {
         let now = Instant::now();
         self.apply_hold(steps, now);
         self.spoken_settle(Some((run, phase)), now);
-        // A released hold's run named after its retirement is stopped through the drawings, as
-        // the GPUI shell stops it: its scenes are cut, or its own stop goes in their place.
+        // A run stopped before it was named, a retired hold's or a cancelled turn's, is stopped
+        // by name as the GPUI shell stops a hold's: its own scenes are cut, or its stop goes.
         let session = (self.session.clone()).filter(|s| s.generation() == generation);
-        if let Some((stop, session)) = applied.stop.take().zip(session) {
-            match RunStop::owed(origin, stop) {
-                RunStop::Hold { run, revealed } if matches!(self.scenes, Scenes::Drawn(_)) => {
-                    self.drive(|driver| {
-                        let effects = policy::hold_run_stop(driver.presenter(), run, revealed, now);
-                        scene_effects(driver, effects);
-                    });
-                }
-                RunStop::Hold { run, revealed } => {
-                    self.tell_stop(session, ControlToBrain::Stop { run, revealed });
-                }
-                RunStop::Ordinary(stop) => {
-                    self.tell_stop(session, stop);
-                }
-            }
+        if let Some((ControlToBrain::Stop { run, revealed }, session)) =
+            applied.stop.take().zip(session)
+        {
+            self.stop_named(session, run, revealed, now);
         }
+    }
+
+    /// Stops `run`, already fenced, by name on `session`: on a drawing shell its own scenes are
+    /// cut, or its `Stop` goes in their place; never another run's. Its speaker is offered one stop.
+    pub(super) fn stop_named(
+        &mut self,
+        session: Session,
+        run: RunId,
+        revealed: Vec<u32>,
+        now: Instant,
+    ) {
+        if matches!(self.scenes, Scenes::Drawn(_)) {
+            self.drive(|driver| {
+                let effects = policy::hold_run_stop(driver.presenter(), run, revealed, now);
+                scene_effects(driver, effects);
+            });
+        } else {
+            self.tell_stop(session, ControlToBrain::Stop { run, revealed });
+        }
+    }
+
+    /// [`Self::stop_named`] for a box's Stop: the speaker stop it offers stands for the one
+    /// its hold's retirement would offer in the same event.
+    pub(super) fn stop_pressed(&mut self, session: Session, run: RunId, revealed: Vec<u32>) {
+        self.hold.offered = None;
+        self.stop_named(session.clone(), run, revealed, Instant::now());
+        self.hold.quieted =
+            (self.hold.offered.take()).filter(|offered| *offered == (session.generation(), run));
     }
 
     /// `run` on the open pair, if its speech is bound there.
@@ -821,6 +845,7 @@ impl Shell {
     pub(super) fn carry_out(&mut self, now: Instant) {
         let retired = self.chat.take_retired(None);
         let Some(gesture) = retired.as_ref().and_then(Retirement::gesture) else {
+            self.hold.quieted = None;
             return;
         };
         if self.hold.state.owns(gesture) {
@@ -832,8 +857,8 @@ impl Shell {
             let enqueued = match retired.cancel() {
                 Some(_) => self.owner(|_, mut cx| {
                     cx.link.revoke_input_of(gesture);
-                    cx.runs.cancel_hold();
-                    owner::enqueue(&mut cx, None)
+                    cx.runs.cancel_hold_of(gesture);
+                    owner::enqueue(&mut cx, Some(gesture), None)
                 }),
                 None => Enqueued::Covered,
             };
@@ -841,6 +866,7 @@ impl Shell {
         }
         // An owner that ended it without a cancel owed none: nothing is left to publish.
         let _unpublished = self.chat.take_retired(None);
+        self.hold.quieted = None;
     }
 
     /// The voice owner ended `gesture`'s hold on `pair`, its cancel `enqueued`: custody's
@@ -862,7 +888,9 @@ impl Shell {
             .custody(|custody| custody.published(retired, enqueued));
         let session = (self.session.clone()).filter(|s| Some(s.generation()) == pair);
         // A seal needs nothing more: a failed enqueue already ended its pair (`owner::enqueue`).
-        if let (Follow::Quiet(tail), Some(session)) = (follow, session) {
+        if let (Follow::Quiet(tail), Some(session)) = (follow, session)
+            && self.hold.quieted != Some((session.generation(), tail.run))
+        {
             self.hold.stops.push(session, tail.run, Told::Brain);
             // Offered in this turn: the event's own drain may already have run.
             self.drain_stops(Instant::now());

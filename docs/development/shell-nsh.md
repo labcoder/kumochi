@@ -1826,7 +1826,8 @@ sequenceDiagram
   words home, when its pair or target goes, when an accepted send overtakes it, and when Esc, Stop
   or a committed clear of Kumo's chat cancels it, since no send may follow a cancel the user saw.
   A press waiting for its pair's `TextReady`, a box's or a card's, is taken back by the same
-  cancels (`Custody::withdraw`), so neither its ticket nor a later ready sends it.
+  cancels (`Custody::withdraw`), so neither its ticket nor a later ready sends it. The box's Stop
+  takes back only the waiting send it was pressed for (`Custody::withdraw_of`, by identity).
   It is refused, its words kept, when a task starts working (`AnotherTaskWorking`), at the drain's
   deadline (`TurnBusy`), or when the drain fails for any other reason, which the drain reports as
   `HoldFailed` (a successor run's speech, a blocker that isn't speech, speech not proven, the
@@ -1847,6 +1848,20 @@ sequenceDiagram
   press; a press on Send or Stop hands the focus back to the field, since that button leaves. An
   Esc from the field that stops or clears takes the focus back too, since the pin's navigation takes
   it on Esc.
+- **Stop.** The box's Stop stops only the work it was pressed for. The press carries a `StopFor`
+  from the composer the view was last told: its pair, the hold taking input, the run shown, the
+  newest turn sent, and what waits by identity (custody's intent, the send waiting on the drain,
+  the pictured send's cover). `compose::press_stop` resolves the route first: with no visit it
+  does nothing. Otherwise it revokes that hold's input through the view's `InputFence` (a link
+  handle that can only revoke), so no captured audio crosses before the pump hears, and posts the
+  press. At delivery, on the same pair, the run is stopped only with proof that it is that work:
+  it is the shown run, it answers a turn sent by then, or it is that hold's (`Runs::stoppable_for`).
+  It is fenced and stopped by name with its own drawing and speaker (`stop_pressed`), and only
+  then is its hold alone retired (`Veto::StopFor`), with that hold's cancel owed once. Turns sent
+  by then are cancelled (`Runs::cancel_through`); a later turn keeps going, and so do a newer
+  waiting send, a later cover and another hold. A cancelled turn named late owns its stop, so its
+  late commits are stopped as a retired hold's are. A press whose visit is gone by delivery ends
+  only its hold. Esc keeps its own order and stops whatever moves.
 - **Held Esc.** While a drawing is shown (the presenter's, or the runs' while the panel is open)
   or Kumo speaks, the pump asks the dock's keys to hold plain Esc system-wide, as D1 does. The
   ask follows that one yes or no, even while drawings are refused, so speech holds Esc in a build

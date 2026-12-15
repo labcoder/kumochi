@@ -36,6 +36,7 @@ impl Panel {
                     panel.opening.get().map(chat::Host::Panel)
                 },
                 self.natives.clone(),
+                self.view.fence(),
             )
         });
         let (pressed, focused, escaped) = (Rc::clone(self), Rc::clone(self), Rc::clone(self));

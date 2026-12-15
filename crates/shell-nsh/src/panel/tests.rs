@@ -472,7 +472,7 @@ impl Component for FailedChatPanel {
             None,
             None,
             Some(Settings::new(crate::platform::shortcut_section)),
-            ViewState::with_chat(Conversation::new(chat)),
+            ViewState::with_chat(Conversation::new(chat), None),
         );
         panel.window_life.set(Some(1));
         let field = element_ref();

@@ -138,8 +138,8 @@ A press is decided once, from the editor's own slot and fresh `Facts`:
 | otherwise | `Send(Permit)` |
 
 One pending intent exists in the whole shell. A fresh press, its editor's `leave`, another editor entering
-its slot or its host, and a lost pair end it; `withdraw` (Esc, Stop, a committed main clear) ends one
-waiting for its pair, whatever its slot, and leaves a question's for its own answer. An edit doesn't end it, but leaves it unusable: a
+its slot or its host, and a lost pair end it; `withdraw` (Esc, a committed main clear) ends one
+waiting for its pair, whatever its slot, and leaves a question's for its own answer. `withdraw_of` (the box's Stop) ends only the intent it names. An edit doesn't end it, but leaves it unusable: a
 confirmation or resume needs the exact source the intent was made at, so its ticket is `Stale`. `intent(shown)` doesn't: an offer outlives a move of the intent (Open
 New, then confirm the still-visible card question), and a resume rechecks where it goes. A waiting pictured
 send whose screen check is gone is `Kept(Unpictured)`, never sent plain.
@@ -169,7 +169,7 @@ another slot's claim.
 | Named, then a sign-in failure before answering (`End::SignIn`) | pair and run | Home as not sent. The task stays: the brain may have stored the turn. |
 | The pair is lost | pair | Unconfirmed promotions go back to their New drafts first (`Told::Moved`), so a thread number the next brain reuses never shows them. Its waiting permits are released as refused, and every claim comes home as delivery unknown. Nothing is sent. |
 | Answering, done, any other end | pair and run | The claim ends. Answering or done also confirms a promoted New. |
-| Esc, delete, main clear, erase (`veto`) | — | The claims end with nothing to return. Delete, main clear and erase also drop the slot's item. Esc returns the rollbacks it settles. |
+| Esc, the box's Stop, delete, main clear, erase (`veto`) | — | The claims end with nothing to return. Delete, main clear and erase also drop the slot's item. Esc and Stop return the rollbacks they settle. Esc retires any hold and the waiting intent; Stop (`Veto::StopFor`) retires only the hold it was pressed for, by gesture and pair, and leaves the waiting intent to `withdraw_of`. |
 
 **Home** is one rule. If the slot is still at the generation the send spent, untouched, with no item, no
 write in flight and nothing parked: with no editor mounted the words are parked; with one, they are offered
@@ -270,9 +270,11 @@ NativeShell's chat model (`shell/chat/boxed.rs`) wires custody in and decides no
   box's, so its words come home the same way. `Told::Home` names the field that sent them (`from`),
   so a card says its reply came back even once its field closed. Esc, main
   clear, erase and a hiding delete are `veto`es; Esc ends the claims whether or not anything moved.
-  Esc, Stop and a committed main clear also take back a press waiting on the drain: its permit goes
+  Esc and a committed main clear also take back a press waiting on the drain: its permit goes
   back through `unsent`, so nothing is sent after the cancel. They take back a press waiting for its
   pair's `TextReady` too (`withdraw`), a card's as well as a box's, so its ticket resumes nothing.
+  The box's Stop takes back only the ones it was pressed for, by identity (`withdraw_of`, the
+  drain send's source), so a newer waiting send survives it.
 - Holds go through custody too. `Step::Begin` asks `hold` after the box's move is followed and any
   retirement it made is carried out, so that cancel is never owed against the new hold; `Owed` or
   `Nowhere` refuses the hold as a failed admission does. One executor, `Shell::carry_out`
@@ -281,8 +283,10 @@ NativeShell's chat model (`shell/chat/boxed.rs`) wires custody in and decides no
   `GestureCancel` from `owner::enqueue`. `published` then decides the rest: `Follow::Quiet` queues
   exactly the adopted run's speaker stop, and a refused cancel has already ended its pair. The settle,
   a confirmed delete (`retire_on`, only that task's hold) and a new hold all retire through it.
-  A run named after its released hold was retired is stopped through `tell_stop`, so its speaker
-  stop follows, or a refusal seals the pair.
+  A run named after its released hold was retired is stopped by name (`stop_named`: its own scenes
+  cut on a drawing shell, else `tell_stop`), so its speaker stop follows, or a refusal seals the pair.
+  A retired hold's cancel debt is gesture-scoped (`Runs::cancel_hold_of`, `owner::enqueue` with its
+  gesture), so it never cancels a newer hold.
 - The box shows the slot `Runs` targets. While a card's reply holds the target, it shows the detail
   the Tasks view has open, or Kumo's chat, never the lent task's slot.
 - Carry on and a repeat are canned presses (`shell/chat/canned.rs`). The pump keeps the press with the

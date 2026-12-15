@@ -419,6 +419,7 @@ impl Popout {
                 state.tasks(),
                 move || this.chat_host(&identity),
                 self.natives.clone(),
+                state.fence(),
             )
         });
         let contents = Mount {

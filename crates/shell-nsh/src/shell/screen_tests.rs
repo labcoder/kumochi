@@ -2095,7 +2095,7 @@ fn esc_while_a_pictured_send_is_covered_writes_nothing_and_keeps_its_words_and_c
         if panel {
             assert!(!typed.shell.escape(Panel::Open, now));
         } else {
-            typed.ask(chat::compose::Input::Stop, now);
+            typed.ask(typed.shell.stop_for_tests(), now);
         }
         typed.shell.exclusion_turn(now);
         drawing_excluded(&mut typed.shell, &typed.stage, exclude, now);
@@ -2776,6 +2776,24 @@ fn a_pictured_send_whose_visit_or_pair_ends_while_covered_is_refused_once() {
     }
 }
 
+/// H2: a Stop pressed before a pictured send leaves that send's cover alone when it is delivered:
+/// the send still covers, its lease kept. Control: a Stop pressed while it covers gives it back.
+#[test]
+fn a_stale_stop_leaves_a_later_cover() {
+    let now = Instant::now();
+    let mut typed = typed_ready(now);
+    let stale = typed.shell.stop_for_tests();
+    typed.send_pictured(WORDS, now);
+    assert!(typed.shell.covering(), "the pictured send covers");
+    typed.ask(stale, now);
+    assert!(typed.shell.covering(), "the later send still covers");
+    assert_ne!(
+        typed.shell.capture.stand(),
+        Stand::Idle,
+        "its lease is kept"
+    );
+}
+
 /// Esc gives a covered send's lease back, and once its restores are all in, the same press with
 /// the check still ticked covers again. Mutation: drop the check from Esc's give-back.
 #[test]
@@ -2786,7 +2804,7 @@ fn a_ticked_press_after_esc_covers_again_once_restored() {
     let excludes = snapshots(&mut typed.shell, now);
     land(&mut typed.shell, excludes, now);
     let exclude = drawing_exclude(&typed.stage);
-    typed.ask(chat::compose::Input::Stop, now);
+    typed.ask(typed.shell.stop_for_tests(), now);
     drawing_excluded(&mut typed.shell, &typed.stage, exclude, now);
     let told = typed.told_box(now);
     assert!(told.is_empty(), "{told:?}");

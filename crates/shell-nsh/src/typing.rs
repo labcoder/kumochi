@@ -647,8 +647,10 @@ fn send_row(
         !(shows(Trailing::Stop)() && admitted.get())
     })
     .on_press(move || {
-        if shows(Trailing::Stop)() {
-            stop_with(compose::Input::Stop);
+        if shows(Trailing::Stop)()
+            && let Some(stop) = composer.with_untracked(|c| c.stop)
+        {
+            stop_with(compose::Input::Stop(stop));
         }
         field.focus();
     });

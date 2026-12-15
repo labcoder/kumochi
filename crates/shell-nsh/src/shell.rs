@@ -2228,7 +2228,7 @@ impl Shell {
                 control_closed: false,
                 data_ended: false,
             };
-            self.hold_run(generation, tail, phase, origin, &mut applied);
+            self.hold_run(generation, tail, phase, &mut applied);
             self.drive(|driver| driver.marks_run(run, origin, applied.visible));
         }
         self.compose_heard(&event);

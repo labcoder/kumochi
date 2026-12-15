@@ -92,8 +92,59 @@ impl VoiceBox {
         let shown: Composer = (self.shell)
             .composer_for_tests()
             .expect("the view was told a composer");
-        assert!(shown.working, "the shown composer offers Stop");
-        NativeEvent::Compose(self.visit.clone(), compose::Input::Stop)
+        let stop = shown.stop.expect("the shown composer offers Stop");
+        let mut pressed = None;
+        let fence = self.shell.link.input_fence();
+        compose::press_stop(stop, Some(&fence), |input| {
+            pressed = Some(NativeEvent::Compose(self.visit.clone(), input));
+        });
+        pressed.expect("a Stop with its visit is posted")
+    }
+
+    /// Kumo's box mounted as editor 9 and `words` sent from it: turn 1 goes.
+    fn send(&mut self, words: &str, now: Instant) {
+        use kumochi_shell_core::custody::{Answer, EditorId, Entered, SlotKey, Source};
+
+        use super::super::super::chat::boxed::{BoxInput, BoxTold};
+
+        let visit = self.visit.clone();
+        let boxed = move |input| NativeEvent::Compose(visit.clone(), compose::Input::Box(input));
+        let (editor, pane) = (EditorId(9), self.shell.chat.box_pane_for_tests());
+        let enter = boxed(BoxInput::Enter {
+            editor,
+            slot: SlotKey::Kumo,
+            pane,
+        });
+        self.deliver(enter, now);
+        let took = |owed: Owed| match owed {
+            Owed::Next(Next::Compose(compose::Told::Box(BoxTold::Entered {
+                entered: Entered::Took { write, .. },
+                ..
+            }))) => Some(write),
+            _ => None,
+        };
+        let write = (self.shell.owed.drain(..).find_map(took)).expect("the box takes Kumo's slot");
+        let at = Source {
+            editor,
+            basis: write.generation,
+            edits: 0,
+        };
+        let answer = Answer::Applied(at);
+        self.deliver(
+            boxed(BoxInput::Answered {
+                id: write.id,
+                answer,
+            }),
+            now,
+        );
+        let source = Source { edits: 1, ..at };
+        let words = words.into();
+        self.deliver(boxed(BoxInput::Press { source, words }), now);
+        self.shell.owed.clear();
+        let turns = std::iter::from_fn(|| self.data.try_recv().ok())
+            .filter(|frame| matches!(frame, DataToBrain::TextSubmit { turn: 1, .. }))
+            .count();
+        assert_eq!(turns, 1, "turn 1 goes");
     }
 
     /// A start that counts its attempts and starts nothing.
@@ -200,7 +251,11 @@ fn finish_cancelled(voice: &mut VoiceBox, now: Instant) {
     key(&mut voice.shell, end, now);
     key(&mut voice.shell, HoldKey::Disengaged, now);
     voice.shell.native(NativeEvent::Tick, now);
-    assert_eq!(voice.shell.hold.gates.held(G1), None, "G1's inhibit retired");
+    assert_eq!(
+        voice.shell.hold.gates.held(G1),
+        None,
+        "G1's inhibit retired"
+    );
     let told = voice.controls();
     assert!(
         !told
@@ -243,7 +298,11 @@ fn a_box_stop_before_admission_starts_no_microphone_and_the_next_hold_listens() 
         let retired = !voice.shell.hold.state.owns(G1) && !voice.shell.link.input_is(G1);
         admitted_status(&mut voice.shell, G1, now);
         assert!(retired, "{branch:?}: Stop retired G1 before its admission");
-        assert_eq!(starts.load(Ordering::Relaxed), 0, "{branch:?}: no late start");
+        assert_eq!(
+            starts.load(Ordering::Relaxed),
+            0,
+            "{branch:?}: no late start"
+        );
         assert_eq!(cancellations(&voice.controls()), [G1], "{branch:?}");
 
         let now = now + RECHECK;
@@ -271,7 +330,10 @@ fn an_admission_between_the_press_and_its_delivery_starts_no_microphone() {
         voice.shell.chat_settle(now);
         let early = starts.load(Ordering::Relaxed);
         voice.deliver(stop, now);
-        assert_eq!(early, 0, "{branch:?}: no start between the press and its delivery");
+        assert_eq!(
+            early, 0,
+            "{branch:?}: no start between the press and its delivery"
+        );
         assert_eq!(starts.load(Ordering::Relaxed), 0, "{branch:?}");
         assert!(!voice.shell.hold.state.owns(G1), "{branch:?}");
         assert_eq!(cancellations(&voice.controls()), [G1], "{branch:?}");
@@ -279,7 +341,8 @@ fn an_admission_between_the_press_and_its_delivery_starts_no_microphone() {
 }
 
 /// H1: G1's running receipt found the output busy; its retry comes due as Stop is delivered. The
-/// pump's own retry inside that delivery opens no collection.
+/// pump's own retry inside that delivery joins G1's microphone to end it, never to collect: its
+/// input is fenced and nothing listens, and once its receipt is in, G1 is gone with one cancel.
 #[test]
 fn a_busy_receipt_due_as_stop_is_delivered_opens_no_collection() {
     for branch in BRANCHES {
@@ -299,12 +362,49 @@ fn a_busy_receipt_due_as_stop_is_delivered_opens_no_collection() {
         drop(voice.controls());
         voice.shell.owed.clear();
 
-        voice.deliver(stop, now + RECHECK);
-        let collects = (voice.shell.owed.iter()).any(|owed| matches!(owed, Owed::Next(Next::Join(_))));
-        assert!(!collects, "{branch:?}: no collection opens at the retry");
-        assert_ne!(voice.shell.hold.state.status, Some(Text::HoldListening), "{branch:?}");
-        assert!(!voice.shell.hold.state.owns(G1), "{branch:?}");
-        assert_eq!(cancellations(&voice.controls()), [G1], "{branch:?}");
+        let at = now + RECHECK;
+        voice.deliver(stop, at);
+        let join = (voice.shell.owed.iter())
+            .position(|owed| matches!(owed, Owed::Next(Next::Join(_))))
+            .map(|at| voice.shell.owed.remove(at));
+        let Some(Owed::Next(Next::Join(join))) = join else {
+            panic!("{branch:?}: the retry joins G1's microphone");
+        };
+        let Join {
+            mut mic,
+            token,
+            session,
+            ..
+        } = *join;
+        assert!(
+            !voice.shell.link.input_is(G1),
+            "{branch:?}: G1's input is fenced"
+        );
+        assert_ne!(
+            token.mode(&session.alive(), at),
+            Ok(Mode::Collecting),
+            "{branch:?}: no collection opens at the retry"
+        );
+        assert_ne!(
+            voice.shell.hold.state.status,
+            Some(Text::HoldListening),
+            "{branch:?}"
+        );
+        let told = voice.controls();
+        let receipt = joined(&mut mic).expect("the fake worker joined");
+        voice
+            .shell
+            .native(NativeEvent::Mic(MicEvent::Received(token)), at);
+        let receipt = MicEvent::Receipt {
+            gesture: G1,
+            receipt: Ok(receipt.finalization),
+            count: 0,
+            stopped: None,
+        };
+        voice.shell.native(NativeEvent::Mic(receipt), at);
+        let told: Vec<_> = told.into_iter().chain(voice.controls()).collect();
+        assert!(!voice.shell.hold.state.owns(G1), "{branch:?}: G1 retired");
+        assert_eq!(cancellations(&told), [G1], "{branch:?}");
     }
 }
 
@@ -374,7 +474,9 @@ fn a_box_stop_while_collecting_drops_buffered_pcm_and_cancels_once() {
         packets.try_send(pcm(1)).expect("a live packet");
         let _ = forwarding.as_mut().poll(&mut cx);
         let _ = voice.data.try_recv();
-        packets.try_send(pcm(2)).expect("a packet buffered before delivery");
+        packets
+            .try_send(pcm(2))
+            .expect("a packet buffered before delivery");
 
         voice.deliver(stop, now);
         let revoked = !voice.shell.link.input_is(G1);
@@ -423,8 +525,15 @@ fn a_box_stop_pressed_for_one_hold_cannot_cancel_its_successor() {
         drop(voice.controls());
 
         voice.deliver(stale, now);
-        assert_eq!(voice.shell.hold.state.escape_owner(), Some(G2), "{branch:?}");
-        assert!(voice.shell.link.input_is(G2), "{branch:?}: G2 keeps its input");
+        assert_eq!(
+            voice.shell.hold.state.escape_owner(),
+            Some(G2),
+            "{branch:?}"
+        );
+        assert!(
+            voice.shell.link.input_is(G2),
+            "{branch:?}: G2 keeps its input"
+        );
         assert_eq!(cancellations(&voice.controls()), [], "{branch:?}");
         voice.shell.hold_cancel();
     }
@@ -441,15 +550,26 @@ fn a_typed_runs_stop_delivered_beside_a_new_hold_stops_the_run_and_leaves_the_ho
         let stop = voice.press(now);
         warm(&mut voice.shell, G2, now);
         recognize(&mut voice.shell, G2, None, now);
-        assert_eq!(voice.shell.hold.state.escape_owner(), Some(G2), "{branch:?}: G2 holds");
+        assert_eq!(
+            voice.shell.hold.state.escape_owner(),
+            Some(G2),
+            "{branch:?}: G2 holds"
+        );
         drop(voice.controls());
 
         voice.deliver(stop, now);
         let told = voice.controls();
         assert_eq!(stops(&told), [&plain_stop(RUN)], "{branch:?}: R5 stops");
         assert_eq!(cancellations(&told), [], "{branch:?}");
-        assert!(voice.shell.link.input_is(G2), "{branch:?}: G2 keeps its input");
-        assert_eq!(voice.shell.hold.state.escape_owner(), Some(G2), "{branch:?}");
+        assert!(
+            voice.shell.link.input_is(G2),
+            "{branch:?}: G2 keeps its input"
+        );
+        assert_eq!(
+            voice.shell.hold.state.escape_owner(),
+            Some(G2),
+            "{branch:?}"
+        );
         voice.shell.hold_cancel();
     }
 }
@@ -499,7 +619,11 @@ fn a_stale_stop_cannot_stop_later_work() {
 
             voice.deliver(stop, now);
             let told = voice.controls();
-            assert_eq!(stops(&told), Vec::<&ControlToBrain>::new(), "{branch:?} {later:?}");
+            assert_eq!(
+                stops(&told),
+                Vec::<&ControlToBrain>::new(),
+                "{branch:?} {later:?}"
+            );
             assert_eq!(
                 voice.shell.chat.runs().stoppable(),
                 Some(LATER),
@@ -536,59 +660,97 @@ fn a_box_stop_on_an_adopted_hold_stops_its_run_and_speaker_once() {
             assert_eq!(stops(&told), [&plain_stop(RUN)], "{branch:?} busy {busy}");
             assert_eq!(cancellations(&told), [G1], "{branch:?} busy {busy}");
             let commands: Vec<_> = commands.try_iter().collect();
-            assert_eq!(commands, [Command::Stop(RUN)], "{branch:?} busy {busy}: one offer");
+            assert_eq!(
+                commands,
+                [Command::Stop(RUN)],
+                "{branch:?} busy {busy}: one offer"
+            );
             assert!(!voice.shell.hold.state.owns(G1), "{branch:?}");
         }
     }
 }
 
 /// CAPS-909: a model change already queued G1's cancel; Stop before its reply sends no second
-/// one, and the pair stays open. Control: a local-only revoke still owes the cancel.
+/// one, and the pair stays open. Control: a local-only revoke still owes the cancel. Each change
+/// comes before the press, then after it: a press already fenced G1's input, so a later local
+/// revoke finds none and a later model change cancels nothing.
 #[test]
 fn a_box_stop_after_a_model_change_sends_no_second_cancel() {
     for model_change in [false, true] {
-        let now = Instant::now();
-        let mut voice = VoiceBox::open(Branch::Typed, now);
-        warm(&mut voice.shell, G1, now);
-        recognize(&mut voice.shell, G1, None, now);
-        let stop = voice.press(now);
-        let starts = voice.count_starts();
-        let pair = voice.shell.open_session().expect("the hold's pair");
-        drop(voice.controls());
-        let change = ControlToBrain::ThreadOp(ThreadOp::SetModel {
-            request: 1,
-            thread: ThreadId(1),
-            choice: None,
-        });
-        if model_change {
-            assert!(voice.shell.link.send_control(&pair, change.clone()));
-        } else {
-            assert!(voice.shell.link.revoke_input_of(G1));
-        }
-        let before = voice.controls();
+        for pressed_first in [false, true] {
+            let case = format!("model change {model_change}, pressed first {pressed_first}");
+            let now = Instant::now();
+            let mut voice = VoiceBox::open(Branch::Typed, now);
+            warm(&mut voice.shell, G1, now);
+            recognize(&mut voice.shell, G1, None, now);
+            let starts = voice.count_starts();
+            let pair = voice.shell.open_session().expect("the hold's pair");
+            drop(voice.controls());
+            let change = ControlToBrain::ThreadOp(ThreadOp::SetModel {
+                request: 1,
+                thread: ThreadId(1),
+                choice: None,
+            });
+            let pressed = pressed_first.then(|| voice.press(now));
+            if model_change {
+                assert!(
+                    voice.shell.link.send_control(&pair, change.clone()),
+                    "{case}"
+                );
+            } else {
+                assert_eq!(
+                    voice.shell.link.revoke_input_of(G1),
+                    !pressed_first,
+                    "{case}"
+                );
+            }
+            let before = voice.controls();
+            let owed = if model_change && !pressed_first {
+                vec![ControlToBrain::GestureCancel { gesture: G1 }, change]
+            } else if model_change {
+                vec![change]
+            } else {
+                vec![]
+            };
+            assert_eq!(before, owed, "{case}: before the delivery");
+            let stop = pressed.unwrap_or_else(|| voice.press(now));
 
-        voice.deliver(stop, now);
-        admitted_status(&mut voice.shell, G1, now);
-        let told: Vec<_> = before.into_iter().chain(voice.controls()).collect();
-        assert_eq!(cancellations(&told), [G1], "model change: {model_change}");
-        assert_eq!(starts.load(Ordering::Relaxed), 0, "no late start");
-        assert!(pair.open(), "the pair stays open");
+            voice.deliver(stop, now);
+            admitted_status(&mut voice.shell, G1, now);
+            let told: Vec<_> = before.into_iter().chain(voice.controls()).collect();
+            assert_eq!(cancellations(&told), [G1], "{case}");
+            assert_eq!(starts.load(Ordering::Relaxed), 0, "{case}: no late start");
+            assert!(pair.open(), "{case}: the pair stays open");
+        }
     }
 }
 
 // --- The drawing ---
 
 /// A presenter on pair 1 with a first step shown for each of `runs`' scenes.
-fn drawn(voice: &mut VoiceBox, runs: &[(RunId, SceneId)], late: &[SceneId], now: Instant) -> async_channel::Receiver<Completion> {
+fn drawn(
+    voice: &mut VoiceBox,
+    runs: &[(RunId, SceneId)],
+    late: &[SceneId],
+    now: Instant,
+) -> async_channel::Receiver<Completion> {
     let (mut presenter, _) = drawing::live();
-    for scene in runs.iter().map(|(_, scene)| *scene).chain(late.iter().copied()) {
+    for scene in runs
+        .iter()
+        .map(|(_, scene)| *scene)
+        .chain(late.iter().copied())
+    {
         drop(drawing::begin(&mut presenter, scene, now));
     }
     for (run, scene) in runs {
         let effects = drawing::commit_as(&mut presenter, *run, *scene, 0, drawing::rect("a"), now)
             .expect("a first step");
         let result = drawing::only_job(effects).run(&mut drawing::Shaper);
-        drop(presenter.completed(result, now).expect("the first step prepared"));
+        drop(
+            presenter
+                .completed(result, now)
+                .expect("the first step prepared"),
+        );
         assert_eq!(drawing::held(&presenter, *scene), (1, 0));
     }
     let (painter, _stage) = stage::painter();
@@ -633,6 +795,57 @@ fn a_box_stop_on_an_adopted_run_cuts_only_its_own_drawing() {
     assert_eq!(cancellations(&told), [G1]);
 }
 
+/// H2: Stop pressed on G1 released and unnamed, then G1's run named and answering before delivery:
+/// that run stops, by its hold. Mutation: drop the hold proof from `Runs::stoppable_for`.
+#[test]
+fn a_stop_pressed_before_its_hold_s_run_is_named_stops_that_run() {
+    for branch in BRANCHES {
+        let now = Instant::now();
+        let mut voice = VoiceBox::open(branch, now);
+        released(&mut voice, now);
+        let stop = voice.press(now);
+        state(&mut voice.shell, 1, RUN, Phase::Thinking, HOLD);
+        state(&mut voice.shell, 1, RUN, Phase::Answering, None);
+        voice.shell.chat_settle(now);
+        drop(voice.controls());
+
+        voice.deliver(stop, now);
+        assert_eq!(stops(&voice.controls()), [&plain_stop(RUN)], "{branch:?}");
+    }
+}
+
+/// H1: the press is posted and its Visit is lost before delivery: delivery ends exactly the hold
+/// it was pressed for, and stops no run.
+#[test]
+fn a_stop_whose_visit_is_lost_after_posting_ends_only_its_hold() {
+    for branch in BRANCHES {
+        let now = Instant::now();
+        let mut voice = VoiceBox::open(branch, now);
+        state(&mut voice.shell, 1, RUN, Phase::Answering, None);
+        warm(&mut voice.shell, G1, now);
+        recognize(&mut voice.shell, G1, None, now);
+        let stop = voice.press(now);
+        let again = NativeEvent::Chat(Visit::new(Host::Panel(1)), chat::Input::Enter);
+        voice.deliver(again, now);
+        assert!(
+            voice.shell.hold.state.owns(G1),
+            "{branch:?}: a new Visit keeps G1"
+        );
+        drop(voice.controls());
+
+        voice.deliver(stop, now);
+        let told = voice.controls();
+        assert_eq!(
+            stops(&told),
+            Vec::<&ControlToBrain>::new(),
+            "{branch:?}: no run stops"
+        );
+        assert_eq!(cancellations(&told), [G1], "{branch:?}");
+        assert!(!voice.shell.hold.state.owns(G1), "{branch:?}: G1 retired");
+        assert_eq!(voice.shell.chat.runs().stoppable(), Some(RUN), "{branch:?}");
+    }
+}
+
 /// H3: G1 released and stopped before its run is named: the run named late is stopped with only
 /// its own drawing, and its first late scene commit never shows.
 #[test]
@@ -646,7 +859,10 @@ fn a_late_named_hold_stops_only_its_drawing_and_fences_its_late_commit() {
     drop(voice.controls());
 
     voice.deliver(stop, now);
-    assert!(stops(&voice.controls()).is_empty(), "no stop before the run is known");
+    assert!(
+        stops(&voice.controls()).is_empty(),
+        "no stop before the run is known"
+    );
     state(&mut voice.shell, 1, RUN, Phase::Thinking, HOLD);
     voice.shell.chat_settle(now);
     let told = voice.controls();
@@ -675,4 +891,107 @@ fn a_late_named_hold_stops_only_its_drawing_and_fences_its_late_commit() {
     let told = voice.controls();
     assert!(told.contains(&drawing::failed(late, 0, SceneFailure::Cancelled)));
     assert!(stops(&told).is_empty(), "no second run stop");
+}
+
+/// H3: turn 1 cancelled by the box's Stop before it is named, then named late as R5 beside R6's
+/// moving scene: one exact stop cuts R5's own scene alone, R5's late commit is admitted once and
+/// cancelled back, credited, with nothing prepared after, and R6's scene takes its next step;
+/// with R5's `RunEnd` before its terminal state and after it. Mutation: a cancelled typed turn
+/// named late records no owned stop.
+#[test]
+fn a_cancelled_turn_named_late_stops_only_its_drawing_and_cancels_its_late_commit() {
+    for end_first in [false, true] {
+        let now = Instant::now();
+        let mut voice = VoiceBox::open(Branch::Typed, now);
+        voice.send("draw it", now);
+        let (owned, other, late) = (SceneId(20), SceneId(21), SceneId(22));
+        let work = drawn(&mut voice, &[(RUN, owned), (LATER, other)], &[late], now);
+        let stop = voice.press(now);
+        drop(voice.controls());
+
+        voice.deliver(stop, now);
+        assert!(
+            stops(&voice.controls()).is_empty(),
+            "{end_first}: no run is known yet"
+        );
+        state(
+            &mut voice.shell,
+            1,
+            RUN,
+            Phase::Thinking,
+            Some(RunOrigin::Typed { turn: 1 }),
+        );
+        voice.shell.chat_settle(now);
+        let told = voice.controls();
+        assert!(
+            matches!(
+                stops(&told).as_slice(),
+                [ControlToBrain::StopScenes { run: RUN, cuts }]
+                    if cuts.iter().map(|cut| (cut.scene, &cut.cut)).eq([(owned, &drawing::zero_cut())])
+            ),
+            "{end_first}: only R5 and its own scene: {:?}",
+            stops(&told)
+        );
+        drop(voice.controls());
+
+        let pair = voice.shell.session.clone().expect("pair 1");
+        let granted = pair.granted();
+        voice.shell.apply(LinkEvent::SceneData {
+            generation: 1,
+            frame: kumochi_scene::deferred::Deferred::new(
+                drawing::commit_frame(late, 0, drawing::rect("late")),
+                0,
+            ),
+            bytes: drawing::FRAME,
+        });
+        let admitted = work.try_recv().expect("the late commit is admitted once");
+        voice.deliver(NativeEvent::Prepared(Box::new(admitted)), now);
+        assert!(
+            work.is_empty(),
+            "{end_first}: nothing of R5's commit is prepared after"
+        );
+        let told = voice.controls();
+        let failed: Vec<_> = (told.iter())
+            .filter(|sent| matches!(sent, ControlToBrain::StepFailed { .. }))
+            .collect();
+        assert_eq!(
+            failed,
+            [&drawing::failed(late, 0, SceneFailure::Cancelled)],
+            "{end_first}: {told:?}"
+        );
+        assert_eq!(
+            pair.granted(),
+            granted + drawing::FRAME,
+            "{end_first}: credited"
+        );
+        if end_first {
+            run_end(&mut voice.shell, 1, RUN);
+            state(&mut voice.shell, 1, RUN, Phase::Done, None);
+        } else {
+            state(&mut voice.shell, 1, RUN, Phase::Done, None);
+            run_end(&mut voice.shell, 1, RUN);
+        }
+        voice.shell.chat_settle(now);
+        assert!(
+            stops(&voice.controls()).is_empty(),
+            "{end_first}: no second stop"
+        );
+
+        let next = DataToShell::SceneStepCommit {
+            run: LATER,
+            scene: other,
+            index: 1,
+            step: drawing::rect("next"),
+            speech: None,
+        };
+        voice.shell.apply(LinkEvent::SceneData {
+            generation: 1,
+            frame: kumochi_scene::deferred::Deferred::new(next, 0),
+            bytes: drawing::FRAME,
+        });
+        assert!(
+            work.try_recv().is_ok(),
+            "{end_first}: R6's next step prepares"
+        );
+    }
 }

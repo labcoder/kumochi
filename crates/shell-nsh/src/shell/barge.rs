@@ -8,6 +8,7 @@ use std::time::Instant;
 
 use kumochi_protocol::geometry::PhysicalPoint;
 use kumochi_protocol::message::{GestureId, RunId};
+use kumochi_shell_core::custody::Source;
 use kumochi_shell_core::link::Session;
 use kumochi_shell_core::link::output::TurnBlock;
 use kumochi_shell_core::platform::microphone::{Generation, Mode};
@@ -109,6 +110,22 @@ impl Shell {
         self.chat.withdraw();
         let steps = self.hold.barge.drop_typed(&self.hold.gates);
         self.apply_barge(steps, now);
+    }
+
+    /// The send waiting on the drain on `pair`, by where its box pressed it.
+    pub(in crate::platform::shell) fn drain_waiting(&self, pair: u64) -> Option<Source> {
+        (self.hold.barge.typed())
+            .filter(|typed| typed.pair() == pair)
+            .map(DrainSend::source)
+    }
+
+    /// The box's Stop gives up only the send it was pressed for, the one waiting on the drain
+    /// from `source`: a newer one keeps its place.
+    pub(in crate::platform::shell) fn drain_gave_way(&mut self, source: Source, now: Instant) {
+        if (self.hold.barge.typed()).is_some_and(|typed| typed.source() == source) {
+            let steps = self.hold.barge.drop_typed(&self.hold.gates);
+            self.apply_barge(steps, now);
+        }
     }
 
     /// One wake for the drain, read in one pass right before it decides.

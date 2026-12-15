@@ -28,6 +28,9 @@ use kumochi_shell_core::escape::SpeechEscapeOwner;
 #[path = "boxed_tests.rs"]
 mod boxed;
 
+#[path = "stop_tests.rs"]
+mod stop;
+
 struct Opened {
     shell: Shell,
     sent: Receiver<DataToBrain>,
@@ -312,6 +315,7 @@ fn an_open_chat_shows_an_online_box_with_nothing_working() {
         Some(Composer {
             online: true,
             working: false,
+            stop: None,
             stops: false,
             asking: None,
             chip: kumo_checking(),
@@ -591,12 +595,12 @@ fn a_replacement_the_brain_refuses_gives_its_words_back() {
 #[test]
 fn stop_stops_the_moving_run_and_the_box_shows_it_working_until_then() {
     let mut chat = chat_open();
-    chat.ask(Input::Stop);
+    chat.ask(chat.shell.stop_for_tests());
     assert_eq!(controls_of(&chat.controls), [], "nothing works yet");
     let _ = chat.shell.apply(run_state(1, 5, Phase::Answering));
     let (composer, _) = chat.step();
     assert_eq!(composer.map(|c| c.working), Some(true));
-    chat.ask(Input::Stop);
+    chat.ask(chat.shell.stop_for_tests());
     assert!(matches!(
         controls_of(&chat.controls).as_slice(),
         [ControlToBrain::Stop { run: RunId(5), .. }]
@@ -656,6 +660,7 @@ fn another_tasks_run_keeps_send_so_a_send_can_ask() {
         Some(Composer {
             online: true,
             working: false,
+            stop: None,
             stops: true,
             asking: None,
             chip: kumo_checking(),
@@ -704,6 +709,7 @@ fn what_the_box_is_told_never_prints_its_words() {
     let carried = [Next::Composer(Composer {
         online: true,
         working: false,
+        stop: None,
         stops: false,
         asking: Some(Asking {
             task: Some(MARK.into()),

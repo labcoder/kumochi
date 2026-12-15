@@ -54,6 +54,13 @@ pub(super) fn taken(
         .map(|taken| taken.map(|ticked_now| (ticked_now, ticked)))
 }
 
+impl ScreenSend {
+    /// The pair and turn it covers for: its identity.
+    pub(super) fn covers(&self) -> (u64, u32) {
+        (self.pair, self.turn)
+    }
+}
+
 impl Shell {
     /// The check the box's context would be ticked as now; none while no screen is offered.
     pub(super) fn screen_now(&self) -> Option<ScreenCheck> {

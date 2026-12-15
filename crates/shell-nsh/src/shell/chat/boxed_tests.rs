@@ -164,7 +164,7 @@ fn esc_ends_the_claim_so_a_later_refusal_brings_nothing_home() {
     let mut chat = chat_open();
     let (field, _) = chat.mount(1);
     let _ = chat.sent(field, "stopped");
-    chat.ask(Input::Stop);
+    chat.ask(chat.shell.stop_for_tests());
     drop(chat.step());
     refused(&mut chat, 1, 1);
     let (composer, told) = chat.step();
@@ -763,7 +763,7 @@ fn esc_on_a_drawing_shell_ends_the_claim_too() {
     assert!(matches!(chat.shell.scenes, Scenes::Drawn(_)));
     let (field, _) = chat.mount(1);
     let _ = chat.sent(field, "stopped");
-    chat.ask(Input::Stop);
+    chat.ask(chat.shell.stop_for_tests());
     drop(chat.step());
     refused(&mut chat, 1, 1);
     let (composer, told) = chat.step();
@@ -962,7 +962,7 @@ fn a_waiting_canned_press_is_taken_back() {
                     let closed = kumochi_shell_core::escape::Panel::Closed;
                     let _ = chat.shell.escape(closed, Instant::now());
                 }
-                Back::Stop => chat.ask(Input::Stop),
+                Back::Stop => chat.ask(chat.shell.stop_for_tests()),
                 Back::Clear => {
                     let asked = (chat.shell.chat.runs_mut()).confirm_clear_main_chat(|message| {
                         matches!(message, ControlToBrain::ClearMainChat { .. })
@@ -1136,7 +1136,7 @@ fn the_boxs_stop_takes_back_a_drained_press() {
     let t0 = Instant::now();
     let (mut chat, typed) = pressed_over_speech(t0);
     drop(chat.box_told());
-    chat.ask(Input::Stop);
+    chat.ask(chat.shell.stop_for_tests());
     taken_back(&mut chat, typed, t0);
 }
 

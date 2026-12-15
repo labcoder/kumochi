@@ -237,6 +237,11 @@ impl DrainSend {
         self.pair
     }
 
+    /// Where its box pressed it: its identity.
+    pub(crate) fn source(&self) -> Source {
+        self.source
+    }
+
     /// A confirmed replacement: the working task it stops never refuses it.
     pub(crate) fn consented(&self) -> bool {
         self.consent.is_some()
